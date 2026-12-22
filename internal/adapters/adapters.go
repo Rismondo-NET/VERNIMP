@@ -56,6 +56,10 @@ type Capabilities struct {
 	// ReportsCredentialExpiry: the inventory says when the target stops
 	// accepting the credential of the connection (Inventory.CredentialExpires).
 	ReportsCredentialExpiry bool `json:"reports_credential_expiry,omitempty"`
+	// RequiresTrustedCA: a new connection is verified by the CA certificate
+	// entered for it. The target replaces its own server certificate and key,
+	// so a pinned key alone would break the connection with every renewal.
+	RequiresTrustedCA bool `json:"requires_trusted_ca,omitempty"`
 	// ChangesPlatform (changes_platform): delivering here changes the
 	// installation itself, such as the console's own certificate. Such a
 	// target belongs to the default tenant only. Not published in the API yet.
@@ -114,6 +118,21 @@ type BindingKind struct {
 	// BindingInitializer), started only under that setup's single-use
 	// approval. Ordinary delivery never sets a place up for the first time.
 	Initialization bool `json:"initialization,omitempty"`
+	// Listed is what one place of this kind is called, in the singular, if the
+	// inventory of the connection lists them to choose from.
+	Listed string `json:"listed,omitempty"`
+	// Snippets give VERNIMP the access it needs at one place of this kind.
+	Snippets []Snippet `json:"snippets,omitempty"`
+}
+
+// Snippet is text the operator applies on the target. In a binding kind,
+// {name} stands for the parameter of that name.
+type Snippet struct {
+	Title string `json:"title"`
+	Hint  string `json:"hint,omitempty"`
+	Text  string `json:"text"`
+	// When names the binding options and values this text is for.
+	When map[string]string `json:"when,omitempty"`
 }
 
 // PEMTemplate describes a service with separate full chain and key files.
@@ -150,6 +169,7 @@ type Field struct {
 // Manifest describes an adapter.
 type Manifest struct {
 	Setup        []string      `json:"setup,omitempty"`
+	Snippets     []Snippet     `json:"snippets,omitempty"`
 	Type         string        `json:"type"`
 	DisplayName  string        `json:"display_name"`
 	BindingKinds []BindingKind `json:"binding_kinds"`
@@ -252,6 +272,16 @@ type ConnectionValidator interface {
 type AtomicBindingAdapter interface {
 	Adapter
 	Upload(context.Context, Target, Binding, Change, Request) error
+}
+
+// ChangeCheck is implemented when a target can say more about a changed place
+// than that its selection differs. CheckChange reads the place and says why the
+// change is no longer allowed there. It writes nothing. The core asks before
+// its own comparison, so that the operator reads the exact reason; Upload has
+// to refuse the same changes by itself.
+type ChangeCheck interface {
+	AtomicBindingAdapter
+	CheckChange(context.Context, Target, Binding, Change) error
 }
 
 // UploadOutcomeAdapter is implemented when the target keeps every upload
@@ -466,6 +496,8 @@ type Inventory struct {
 	// CredentialExpires is when the target stops accepting the connection's
 	// credential, for a target that says so.
 	CredentialExpires time.Time `json:"credential_expires_at,omitzero"`
+	// Notice says why Places is empty or incomplete.
+	Notice *InventoryIssue `json:"notice,omitempty"`
 	// Review is advisory metadata for delivery preview only. Never use it
 	// to authorize a binding change or to prove an object can be retired.
 	Review *ReferenceReview `json:"-"`
@@ -521,6 +553,9 @@ type Change struct {
 	FromFingerprint string
 	// Restoring is set by the rollback handler for a retained version.
 	Restoring bool
+	// Planned are the selections the plan recorded at this binding, as in
+	// Place.Current. Only atomic bindings carry them, also when restoring.
+	Planned []string
 	// OperationID identifies one recorded upload for UploadOutcomeAdapter. It
 	// stays the same for every repeat until the outcome is known.
 	OperationID string

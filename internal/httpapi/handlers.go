@@ -2109,7 +2109,11 @@ func (s *Server) getPolicy(c *call) (int, any, error) {
 }
 
 func (s *Server) setPolicy(c *call) (int, any, error) {
-	var in policyView
+	var in struct {
+		policyView
+		// A client may send back what it read. Another value has its own route.
+		RenewalSharePercent *int `json:"renewalSharePercent"`
+	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
@@ -2125,10 +2129,13 @@ func (s *Server) setPolicy(c *call) (int, any, error) {
 		return failed(fmt.Errorf("%w: dnsFixedDelaySeconds must not be negative or exceed 3600", lifecycle.ErrInvalid))
 	}
 	delay := time.Duration(in.DNSFixedDelaySeconds) * time.Second
-	if in.DNSFixedDelaySeconds == 0 || in.BackupMaxAgeDays == nil || in.ApprovalNoticeDays == nil {
+	if in.DNSFixedDelaySeconds == 0 || in.BackupMaxAgeDays == nil || in.ApprovalNoticeDays == nil || in.RenewalSharePercent != nil {
 		current, err := s.Service.Policy(c.r.Context())
 		if err != nil {
 			return failed(err)
+		}
+		if in.RenewalSharePercent != nil && *in.RenewalSharePercent != current.RenewalShare {
+			return failed(fmt.Errorf("%w: renewalSharePercent is changed through /api/v1/policy/renewal-default", lifecycle.ErrInvalid))
 		}
 		if in.DNSFixedDelaySeconds == 0 {
 			delay = current.DNSFixedDelay

@@ -607,6 +607,9 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 			return p, invalid("a pin is the SHA-256 of the server's public key as 64 hex characters")
 		}
 	}
+	if a.Manifest().Capabilities.RequiresTrustedCA && (len(in.Pins) != 0 || in.TrustedRootsPEM == "") {
+		return p, invalid("this target is verified by its CA certificate: enter it as trusted_roots_pem and no pins")
+	}
 	if len(in.Pins) == 0 && in.TrustedRootsPEM == "" {
 		return p, invalid("a pinned key or a trusted chain is required; verification cannot be switched off")
 	}

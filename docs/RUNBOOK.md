@@ -1573,6 +1573,20 @@ Open the delivery and read its cause. FLYTIMP says how each delivery ended, so d
 
 Setup and the first delivery are described in [FLYTIMP console](adapters/flytimp.md).
 
+## A Kubernetes secret did not take its certificate
+
+Open the delivery and read its cause. Nothing in the secret changes unless the update was accepted.
+
+- **A right is missing.** The cause names the right, the secret and the namespace. The binding form shows the complete role. Add the right, then choose **Retry delivery**.
+- **The token expired or was refused.** All deliveries of this connection stop. Create a new token for the same service account and use **Replace credential…** on the connection.
+- **The secret belongs to another tool.** Let that tool manage the certificate, or use another secret. Removing the label or annotation helps only if the tool really no longer manages it.
+- **The certificate, chain or key was changed.** Nothing was overwritten. Find out who changed it, for example with `kubectl get secret NAME -n NAMESPACE -o yaml --show-managed-fields`. This prints the private key too, so do not share the output. Then preview and deliver again. A retry stops at the same place, because it keeps the old plan.
+- **The secret was deleted, was created again, or did not exist at planning.** VERNIMP writes only to the secret the plan found. One with the same name and another UID is another secret. Find out who replaced or created it, then preview and deliver again. The same applies to a rollback that stops with this reason.
+- **The certificate of the API server is not trusted.** The cluster has a new CA, or the certificate does not cover the address. No token was sent. After a change of the CA, see [the steps for a new CA](adapters/kubernetes.md#the-cluster-has-a-new-ca-or-service-account).
+- **The account has a new identity.** The service account was deleted and created again. Remove the bindings, the consumers and the connection, then [add them again](adapters/kubernetes.md#the-cluster-has-a-new-ca-or-service-account) with the new token.
+
+Setup, the role and the recognised tools are described in [Kubernetes TLS secret](adapters/kubernetes.md).
+
 ## Confirming an approval
 
 Review the action and named objects each time. A confirmation proves who is at the console. It does not grant permission to act on a different certificate or host. The approval you create has its own scope, lifetime and usage rules.

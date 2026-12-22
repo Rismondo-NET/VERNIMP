@@ -393,6 +393,7 @@ adapter:entra-appproxy
 adapter:f5_bigip
 adapter:flytimp
 adapter:fortios
+adapter:kubernetes
 adapter:netscaler
 adapter:opnsense
 adapter:packetfence
@@ -567,6 +568,7 @@ setting:PUT /api/v1/policy#renewalSpacingMinutes
 	{step: "policies", mode: "linked", evidence: "['Default renewal time', '#settings/policy']", items: `
 api:GET /api/v1/policy/renewal-default
 api:PUT /api/v1/policy/renewal-default
+setting:PUT /api/v1/policy#renewalSharePercent
 setting:PUT /api/v1/policy/renewal-default#currentSharePercent
 setting:PUT /api/v1/policy/renewal-default#sharePercent
 `},

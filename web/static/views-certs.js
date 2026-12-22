@@ -2381,6 +2381,7 @@
         if (!controller || namesController(certificate)) return '';
         return `${certificate.name} does not contain the exact name ${controller}, which Windows needs for LDAPS. A wildcard name alone is not enough. Choose a certificate with this name, or add it to the certificate first.`;
       };
+      const listed = {}; // what the target listed, kept while the form is redrawn
       const fieldsFor = (values) => {
         const certificateId = values.certificateId ?? (route.certificate ? certificates.find((c) => c.id === route.certificate)?.id || '' : certificates.length === 1 ? certificates[0].id : '');
         const creating = certificateId === NEW_CERTIFICATE;
@@ -2422,6 +2423,15 @@
             : kind ? html`${description}${presenceHint(kind)}${kind.agent_platform && V.evidence?.service.has(kind.kind) ? " " + V.evidence.service.get(kind.kind) : ""}${kind.affects_control_channel ? html` <strong>This changes the certificate of the connection VERNIMP uses to manage the system.</strong>` : ''}${kind.read_back_only ? ' VERNIMP reads back the selection after delivery. A TLS check cannot confirm it.' : ''}${kind.kind === 'pkcs12_unit' ? ' The agent checks the new file and activates the approved service. A restart can interrupt connections.' : linux && kind.kind !== 'pkcs12_file' ? ' Enter at least one certificate, full chain, or combined PEM path.' : ''}` : agentHint };
         // Nothing about a service is asked before the service is chosen.
         if (creating || !kind) return [certificateField, kindField];
+        const kindOptions = manualOptions(kind);
+        // What the target lists goes above the names, what it must allow below the last choice.
+        const canList = kind.listed && may('manage') && !api.isSample();
+        const beside = (first, last) => (first && canList) || (last && kind.snippets) ? { enhance(wrap, form) {
+          if (first && canList) V.snippets.choose(wrap, form, { noun: kind.listed, kind: kind.kind, saved: listed,
+            load: () => api.call('connectionInventory', { params: { id: consumer.connectionProfileId } }) });
+          if (last && kind.snippets) V.snippets.follow(wrap, form, kind.snippets.map((s) => ({ ...s,
+            when: Object.fromEntries(Object.entries(s.when || {}).map(([name, value]) => [choiceField({ name }), value])) })));
+        } } : {};
         const setup = templates.length ? [{ name: 'pemTemplate', type: 'select', label: 'Service template', placeholder: 'Enter settings manually',
           options: templates.map(t => ({ value: t.unit, label: `${t.label} (${t.unit})` })),
           hint: template ? template.guidance : 'These units appear in the host’s last report. Confirm the generic_unit profile and configuration test on the host.' }] : [];
@@ -2430,7 +2440,7 @@
           certificateField,
           kindField,
           ...setup,
-          ...params.filter((param) => !additional.includes(param)).map((p) => {
+          ...params.filter((param) => !additional.includes(param)).map((p, index, all) => {
             const required = !kind.optional_params?.includes(p) && !(adoption && kind.kind === 'iis' && p === 'hostname');
             if ((kind.kind === 'pkcs12_unit' || gateway || unchecked) && p === 'unit') {
               const units = gateway ? gatewayUnits : unchecked ? uncheckedUnits : serviceUnits;
@@ -2447,14 +2457,15 @@
             if (gateway && p === 'key_gid') copy.hint = 'If you override key permissions, omitted IDs default to root.';
             if (p === 'dc_fqdn') return domainControllerField(values);
             const value = values['param.' + p] ?? (kind === prefill ? prefillParams.get(p) : '');
-            return { name: 'param.' + p, ...copy, type: 'text', required, value, advanced: gateway && !required && !value };
+            return { name: 'param.' + p, ...copy, type: 'text', required, value, advanced: gateway && !required && !value,
+              ...beside(index === 0, !kindOptions.length && index === all.length - 1) };
           }),
           // Options are choices about how to deliver to the place, not part of which place it is.
-          ...manualOptions(kind).map((opt) => ({ name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: value })) })),
+          ...kindOptions.map((opt, index) => ({ ...beside(false, index === kindOptions.length - 1), name: choiceField(opt), label: opt.label, type: 'select', required: true, value: values[choiceField(opt)] ?? opt.default, options: opt.values.map((value) => ({ value, label: value })) })),
           ...(model.isStore(kind) || kind.endpoint_from_target || kind.read_back_only ? [] : [{ name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !kind.endpoint_optional,
             value: values.endpoints ?? adoption?.endpoints ?? (kind === prefill && draft?.protocol === 'tls' ? [{ host: draft.host, port: draft.port }] : undefined),
             hint: gateway ? 'Use the TLS address and port of the gateway itself (usually 18789). VERNIMP must reach it directly to verify the certificate.'
-              : `After a delivery VERNIMP connects to each endpoint and sees which certificate it serves. That live check is the only thing that marks a binding as verified. ${kind.endpoint_optional ? 'This place may be left without an endpoint; it then ends at “bound, not probed (no endpoint)”.' : 'At least one is required here.'}` }]),
+              : `After a delivery VERNIMP connects to each endpoint and sees which certificate it serves. That live check is the only thing that marks a binding as verified. ${kind.endpoint_optional ? 'Enter the address clients use, for example of a load balancer, an ingress or a gateway. This place may be left without an endpoint; it then ends at “bound, not probed (no endpoint)”.' : 'At least one is required here.'}` }]),
         ];
       };
       const form = {

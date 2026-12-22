@@ -48,6 +48,11 @@ func TestDefaultRenewalTimeMovesTheSchedule(t *testing.T) {
 	c.must(200, "PUT", renewalDefaultPath, shareChange(0, 50))
 	c.must(409, "PUT", renewalDefaultPath, shareChange(0, 40))
 	w.expect(w.get("/api/v1/policy"), "renewalSharePercent", 50.0)
+	// A script reads the policy, changes one setting and sends everything back.
+	policy := w.get("/api/v1/policy")
+	c.must(204, "PUT", "/api/v1/policy", with(policy, "approvalNoticeDays", 9))
+	c.must(400, "PUT", "/api/v1/policy", with(policy, "renewalSharePercent", 40))
+	w.expect(w.get("/api/v1/policy"), "renewalSharePercent", 50.0)
 	after := w.get(path)
 	w.expect(after, "renewalSource", "default")
 	w.expect(after, "renewalSharePercent", 50.0)
