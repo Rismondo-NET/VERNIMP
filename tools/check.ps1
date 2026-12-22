@@ -292,7 +292,7 @@ function Assert-GroupQueue {
     catch { throw 'Invalid group queue.' }
 }
 
-# Run the synthetic checks or one hosted app partition sequentially.
+# Run the synthetic checks or one hosted partition sequentially.
 function Invoke-GroupedGoTests([string] $Component, [int[]] $Ordinals) {
     $plan = Get-GoTestPlan $Component
     if ($Ordinals) {
@@ -582,25 +582,30 @@ Invoke-Step 'Go test coverage and failure propagation' {
     $global:LASTEXITCODE = 0
 }
 
-# Keep process-heavy app groups on separate runners. Check the partition
+# Keep heavy app and store groups on separate runners. Check each partition
 # against the complete queue before selecting any matrix slot.
 $hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
 if ($hosted) {
     $E2EInMatrix = $true
-    $appJobs = [ordered]@{
-        'app-1' = @(2, 3)
-        'app-2' = @(5, 1)
-        'app-3' = @(4, 6)
-        'app-4' = @(7)
+    $partitions = @{
+        app = @(@(2, 3), @(5, 1), @(4, 6), @(7))
+        store = @(@(3), @(1, 2, 4))
     }
     Assert-GroupQueue
-    $appKeys = @($groupQueue | Where-Object { $_ -clike 'app/*' })
-    $assigned = @(foreach ($part in $appJobs.Values) {
-        if (!$part.Count) { throw 'Empty app partition.' }
-        foreach ($ordinal in $part) { "app/$ordinal" }
-    })
-    Assert-CompletedPackages $appKeys $assigned
-    $jobs = @('other') + @($appJobs.Keys) + @($testGroups.Keys | Where-Object { $_ -cne 'app' })
+    $jobs = @('other')
+    foreach ($component in $testGroups.Keys) {
+        if (!$partitions.ContainsKey($component)) {
+            $jobs += $component
+            continue
+        }
+        $keys = @($groupQueue | Where-Object { $_ -clike "$component/*" })
+        $assigned = @(foreach ($part in $partitions[$component]) {
+            if (!$part.Count) { throw 'Empty package partition.' }
+            foreach ($ordinal in $part) { "$component/$ordinal" }
+        })
+        Assert-CompletedPackages $keys $assigned
+        for ($i = 1; $i -le $partitions[$component].Count; $i++) { $jobs += "$component-$i" }
+    }
     if (!$IsLinux -or $PackageJobs -ne $jobs.Count -or
         $PackageJob -lt 0 -or $PackageJob -ge $jobs.Count -or $jobs[$PackageJob] -cne $PackageSuite) {
         throw 'Unexpected Go package matrix.'
@@ -646,8 +651,10 @@ if ($IsLinux) {
         }
         $packages = @($packages -cnotlike $suffix)
     }
-    if ($hosted -and $appJobs.Contains($PackageSuite)) {
-        Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests 'app' $appJobs[$PackageSuite] }
+    if ($hosted -and $PackageSuite -cmatch '^([a-z]+)-([0-9]+)$') {
+        $component = $Matches[1]
+        $ordinals = $partitions[$component][[int]$Matches[2] - 1]
+        Invoke-Step "$PackageSuite (race detector)" { Invoke-GroupedGoTests $component $ordinals }
         return
     }
     if ($hosted -and $PackageJob -gt 0) {
