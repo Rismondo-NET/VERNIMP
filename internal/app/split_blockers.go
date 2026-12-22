@@ -47,7 +47,7 @@ func conversionAdvices() map[string]conversionAdvice {
 		"directory_certificate":       {"directory_certificate", "The Microsoft Entra sign-in certificate is expired or doesn’t match.", "Renew the certificate in the sign-in settings and test the sign-in.", "#settings/signin"},
 		"directory_accounts":          {"directory_accounts", "Some accounts can’t be assigned.", "Check that every account from a directory belongs to the active sign-in method, and retire the ones that don’t.", "#settings/users"},
 		"keys_unreadable":             {"keys_unreadable", "Some stored keys can’t be opened or don’t match their certificate.", "Renew or remove the listed certificates and re-enter the listed credentials.", ""},
-		"key_missing":                 {"key_missing", "Some certificates have no stored key and no record says why.", "Restore a backup that still has the keys, or renew the listed certificates and delete the old ones.", ""},
+		"key_missing":                 {"key_missing", "Some certificates have no stored key and no record says why.", "Restore a backup that still has the keys, or create a replacement for each listed certificate, deliver it, then archive and delete the listed one.", ""},
 		"record_missing":              {"record_missing", "Some certificates are gone and no record says that they were deleted.", "Restore a backup that still has them. The list names their IDs from the audit log.", ""},
 		"erasure_unverified":          {"erasure_unverified", "The record of erased certificate keys could not be verified.", "Restart the VERNIMP service, which finishes interrupted deletions, and check again. If an alert reports the record as damaged, restore an intact copy as described in the runbook.", "#alerts"},
 
