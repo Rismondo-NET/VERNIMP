@@ -102,7 +102,7 @@ func CheckRegistered(root fs.FS, ids []string) ([]Violation, error) {
 					// Concatenations are folded, so an ID split across
 					// literals is still seen.
 					v, ok := constString(x.(ast.Expr))
-					if !ok || strings.Contains(v, "github.com/") {
+					if !ok {
 						break
 					}
 					if slices.Contains(registeredExceptions[path], v) {
@@ -131,9 +131,9 @@ func CheckRegistered(root fs.FS, ids []string) ([]Violation, error) {
 			return out, err
 		}
 	}
-	for path, matched := range used {
-		for _, text := range registeredExceptions[path] {
-			if !matched[text] {
+	for path, matched := range registeredExceptions {
+		for _, text := range matched {
+			if !used[path][text] {
 				out = append(out, Violation{RuleRegistered, path, 0, "the exception " + strconv.Quote(text) + " no longer matches; remove it"})
 			}
 		}

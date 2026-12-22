@@ -372,7 +372,8 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoin
 		// requires it to remain active. Only added cells can be suspended.
 		pin := pair.added[child.DB.Path()]
 		active := child.Default || (pin != nil && pin.active)
-		if child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && active) {
+		held, err := tenantChainHeld(ctx, a.Platform.DB.SQL(), string(child.ID))
+		if err != nil || held || child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && active) {
 			return zero, tenancy.ErrUnavailable
 		}
 		if child.Default {

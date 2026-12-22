@@ -299,15 +299,28 @@ func migrationList() ([]migration, error) {
 	return migrations, nil
 }
 
-// Tx runs fn in an immediate transaction and commits if it returns nil.
+// Tx runs fn in an immediate transaction. With a recovery image retained,
+// end empty maintenance passes by rollback. SQLite invokes the commit hook
+// even for BEGIN IMMEDIATE with no changes. Never bypass it on a commit.
 func (d *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	var before tenantChanges
+	track := d.live != nil && ctx.Value(maintenanceDB{}) == d && d.live.hasImage() && before.read(ctx, tx)
 	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
 		return err
+	}
+	if track {
+		var after tenantChanges
+		if after.read(ctx, tx) && before == after {
+			if err := tx.Rollback(); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

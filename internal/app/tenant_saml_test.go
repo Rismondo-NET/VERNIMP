@@ -169,8 +169,14 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		// Refill the ordinary per-source budget after each rejected flow.
 		clk.Advance(time.Minute)
 	}
-	change(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
-		VALUES('login-test','test','login-test','host','test','running',10,1,1)`)
+	const work = `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
+		VALUES('login-test','test','login-test','host','test','running',10,1,1)`
+	_, err = mine.DB.SQL().ExecContext(ctx, work)
+	splitCheck(t, err)
+	blocked(subject, group)
+	_, err = mine.DB.SQL().ExecContext(ctx, "DELETE FROM jobs WHERE id='login-test'")
+	splitCheck(t, err)
+	change(work)
 	change(`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,next_run_ms)
 		VALUES('login-test',0,'check','unknown','login-test/check','unknown',10)`)
 	if other.idleForSuspension(ctx) {

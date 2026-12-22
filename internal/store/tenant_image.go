@@ -32,6 +32,40 @@ func (c *liveConnector) dropImageLocked() {
 	c.imageSum = [32]byte{}
 }
 
+func (c *liveConnector) hasImage() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.image != nil
+}
+
+type maintenanceDB struct{}
+
+// MaintenanceContext marks background passes that only change rows in d.
+// No schema or connection settings may be written by these passes.
+func (d *DB) MaintenanceContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, maintenanceDB{}, d)
+}
+
+// DiscardTenantImage wipes a point whose journal or anchor could not be confirmed.
+func (d *DB) DiscardTenantImage() {
+	if d.live != nil {
+		d.live.invalidateImage()
+	}
+}
+
+// Use connection-local counters only inside the same immediate transaction.
+// Also account for DDL and AUTOINCREMENT progress from ignored inserts.
+// If inspection fails, ordinary commit and invalidation still apply.
+type tenantChanges struct {
+	rows, schema int64
+	sequences    string
+}
+
+func (v *tenantChanges) read(ctx context.Context, tx *sql.Tx) bool {
+	return tx.QueryRowContext(ctx, `SELECT total_changes(),(SELECT schema_version FROM pragma_schema_version),
+ (SELECT json_group_array(json_array(name,seq) ORDER BY rowid) FROM main.sqlite_sequence)`).Scan(&v.rows, &v.schema, &v.sequences) == nil
+}
+
 func (c *liveConnector) invalidateImage() {
 	c.mu.Lock()
 	c.dropImageLocked()
@@ -214,7 +248,10 @@ func (d *DB) RestoreTenantImage(ctx context.Context, digest [32]byte) (err error
 	if sum := sha256.Sum256(image); subtle.ConstantTimeCompare(sum[:], digest[:]) != 1 {
 		return ErrConflict
 	}
-	src, cleanup, err := writeRestoreSource(image)
+	if ctx.Err() != nil || !owner.approveRestore() {
+		return ErrConflict
+	}
+	src, cleanup, err := writeRestoreSource(filepath.Dir(d.Path()), image)
 	if err != nil {
 		return ErrConflict
 	}
@@ -242,7 +279,7 @@ func (d *DB) restorePages(ctx context.Context, owner *liveConnector, src string)
 	if err != nil {
 		return ErrConflict
 	}
-	if ctx.Err() != nil || !owner.approveRestore() {
+	if ctx.Err() != nil {
 		return errors.Join(ErrConflict, conn.Close())
 	}
 	err = conn.Raw(func(raw any) error {
@@ -286,8 +323,8 @@ func (c *liveConnector) approveRestore() (ok bool) {
 
 // writeRestoreSource writes image to a new private file and returns an
 // immutable read-only SQLite URI for it, plus its cleanup.
-func writeRestoreSource(image []byte) (string, func() error, error) {
-	dir, err := os.MkdirTemp("", "vernimp-image-*")
+func writeRestoreSource(parent string, image []byte) (string, func() error, error) {
+	dir, err := os.MkdirTemp(parent, "vernimp-image-*")
 	if err != nil {
 		return "", nil, err
 	}

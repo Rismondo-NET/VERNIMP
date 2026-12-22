@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"context"
 	"database/sql"
 	"net/http/httptest"
 	"reflect"
@@ -23,6 +24,14 @@ func exerciseTenantRegistry(t *testing.T) *world {
 	a, err := app.New(ctx, w.cfg, opt)
 	cellOK(t, err)
 	w.app = a
+	// This fixture has no supervisor. Exercise the HTTP boundary here and
+	// the guarded database restore in TestSplitCoordinatorRestart.
+	a.API.TenantRestore = func(_ context.Context, token, active, target, op, point string) (string, error) {
+		if token == "" || active != "alpha" || target != "beta" || op != "checkpoint" || point != "" {
+			return "", store.ErrConflict
+		}
+		return "point-test", nil
+	}
 	w.srv = httptest.NewTLSServer(a.API.Handler())
 	defer w.close()
 	const path = "/api/v1/tenants"
@@ -56,6 +65,13 @@ func exerciseTenantRegistry(t *testing.T) *world {
 		}
 	}
 	checkAccess(403)
+	body := map[string]string{"id": "beta", "operation": "checkpoint"}
+	if code, _ := local.do("POST", path+"/restore", body, tab); code != 403 {
+		t.Fatalf("tenant administrator recovery: %d", code)
+	}
+	if code, result := admin.do("POST", path+"/restore", body, tab); code != 200 || result["pointId"] != "point-test" || result["restored"] != false {
+		t.Fatalf("platform administrator checkpoint: %d", code)
+	}
 	// Keep the same session and tenant role across grant and revocation.
 	cellOK(t, store.CreateTenantMember(ctx, q, store.TenantMember{UserID: member.ID, Target: store.PlatformTarget, Role: "admin", Created: w.clk.Now()}))
 	checkAccess(200)

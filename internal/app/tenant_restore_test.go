@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
@@ -69,6 +73,26 @@ func checkTenantRestore(t *testing.T, a *App, password, target string) {
 	request("restore", point, 409)
 	point = request("checkpoint", "", 200)
 	request("restore", point+"x", 409)
+	// Run the actual idle callbacks for two passes, without wall-clock sleeps.
+	maintenance := c.DB.MaintenanceContext(ctx)
+	idle := c.Service.SchedulerPass(2 * time.Second)
+	heartbeat := c.heartbeatPass(2 * time.Second)
+	for range 2 {
+		splitCheck(t, c.Service.Notifications.Tick(maintenance))
+		if c.Service.Workers != nil {
+			splitCheck(t, c.Service.Workers.Sweep(maintenance))
+		}
+		idle(maintenance)
+		heartbeat(maintenance)
+		if !c.DB.HasTenantImage(c.recovery.Digest) {
+			t.Fatal("idle background pass expired checkpoint")
+		}
+	}
+	anchor, err := os.ReadFile(c.anchorPath())
+	splitCheck(t, err)
+	splitCheck(t, os.WriteFile(c.anchorPath(), append(anchor, 'x'), 0600))
+	request("restore", point, 409)
+	splitCheck(t, os.WriteFile(c.anchorPath(), anchor, 0600))
 	head, err := c.Audit.Head(ctx)
 	splitCheck(t, err)
 	// A second handle simulates damage outside the guarded service.
@@ -81,8 +105,15 @@ func checkTenantRestore(t *testing.T, a *App, password, target string) {
 	if c.writeAnchor(ctx) == nil || c.Available() || !b.Available() {
 		t.Fatal("audit damage did not isolate only the target")
 	}
-	if request("restore", point, 200) != point {
-		t.Fatal("wrong recovery point")
+	observed := false
+	a.Platform.Audit.Observe(func(_ context.Context, _ *sql.Tx, e audit.Event, _ time.Time) error {
+		if e.Action == "tenant.restored" {
+			observed = c.chainAlert.Load() && !c.admission.open() && !c.drainedForHandoff(ctx, false)
+		}
+		return nil
+	})
+	if request("restore", point, 200) != point || !observed {
+		t.Fatal("wrong recovery point or hold cleared before confirmation")
 	}
 	request("restore", point, 409)
 	after, err := b.Audit.Head(ctx)

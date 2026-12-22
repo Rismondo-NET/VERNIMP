@@ -143,9 +143,46 @@ func TestTenantImageRestoreExact(t *testing.T) {
 	}
 }
 
+func TestTenantImageMaintenance(t *testing.T) {
+	f := newImageFixture(t)
+	ctx := f.db.MaintenanceContext(t.Context())
+	run := func(stmt string) {
+		t.Helper()
+		if err := f.db.Tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, stmt)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{
+		"DELETE FROM image_rows WHERE id=2",
+		"CREATE TABLE sequence_probe(id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER NOT NULL)",
+		"INSERT OR IGNORE INTO sequence_probe(n) VALUES(NULL)",
+	} {
+		sum, err := f.db.CaptureTenantImage(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run("DELETE FROM image_rows WHERE id=-1")
+		if !f.db.HasTenantImage(sum) {
+			t.Fatal("empty maintenance expired the point")
+		}
+		run(stmt)
+		if f.db.HasTenantImage(sum) {
+			t.Fatal("maintenance committed without invalidating the point")
+		}
+	}
+	var seq int
+	if err := f.db.SQL().QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name='sequence_probe'").Scan(&seq); err != nil || seq != 1 {
+		t.Fatal("lost sequence advance")
+	}
+}
+
 func TestTenantImageStaleRefusals(t *testing.T) {
 	ctx := t.Context()
 	cases := map[string]func(t *testing.T, f *imageFixture){
+		"discard": func(t *testing.T, f *imageFixture) { f.db.DiscardTenantImage() },
 		"exec": func(t *testing.T, f *imageFixture) {
 			_, _ = f.db.SQL().ExecContext(ctx, `INSERT INTO image_rows(note) VALUES('later')`)
 		},

@@ -24,7 +24,7 @@ func (a *App) enterBackground() bool {
 // registerBackground binds each callback to its own cell. Install the watchdog
 // hook before dispatch starts. Keep installation work outside the cell group.
 func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Scheduler, interval time.Duration) func() {
-	g := scheduler.Group(ctx)
+	g := scheduler.Group(a.DB.MaintenanceContext(ctx))
 	every := func(lane string, period time.Duration, pass func(context.Context)) {
 		g.Every(lane, 0, period, func(ctx context.Context) {
 			if !a.enterBackground() {

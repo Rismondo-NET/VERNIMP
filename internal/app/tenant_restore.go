@@ -21,11 +21,18 @@ type tenantRecoveryPoint struct {
 	Generation int
 	Head       audit.Head
 	Digest     [32]byte
+	Anchor     [32]byte
+	anchorFile os.FileInfo
+}
+
+func (p *tenantRecoveryPoint) anchorMatches(c *App) bool {
+	sum, err := splitClosedHash(c.anchorPath(), p.anchorFile)
+	return err == nil && sum == p.Anchor
 }
 
 func (p tenantRecoveryPoint) event(actor, action, id string) audit.Event {
 	return audit.Event{Actor: actor, Action: action, ObjectType: "tenant", ObjectID: id, Detail: map[string]any{
-		"pointId": p.ID, "instanceId": p.Instance, "generation": p.Generation, "headSeq": p.Head.Seq, "headHash": p.Head.Hash, "digest": hex.EncodeToString(p.Digest[:]),
+		"pointId": p.ID, "instanceId": p.Instance, "generation": p.Generation, "headSeq": p.Head.Seq, "headHash": p.Head.Hash, "digest": hex.EncodeToString(p.Digest[:]), "anchorDigest": hex.EncodeToString(p.Anchor[:]),
 	}}
 }
 
@@ -121,6 +128,9 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 	defer func() {
 		if reopen {
 			c.admission.reopen()
+		} else {
+			c.recovery = nil
+			c.DB.DiscardTenantImage()
 		}
 	}()
 	if c.Engine.Running() != 0 || (capture && c.chainAlert.Load()) {
@@ -167,7 +177,7 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 					return store.ErrConflict
 				}
 			case "tenant.restore_intent":
-				if held != c.chainAlert.Load() || !c.DB.HasTenantImage(p.Digest) || !p.recorded(ctx, tx, id, "tenant.restore_checkpoint") {
+				if held != c.chainAlert.Load() || !p.anchorMatches(c) || !c.DB.HasTenantImage(p.Digest) || !p.recorded(ctx, tx, id, "tenant.restore_checkpoint") {
 					return store.ErrConflict
 				}
 				if !held {
@@ -196,6 +206,7 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 			}
 			if action == "tenant.restore_intent" {
 				reopen = false
+				c.chainAlert.Store(true)
 			}
 			return nil
 		})
@@ -213,11 +224,18 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 			return "", store.ErrConflict
 		}
 		p = &tenantRecoveryPoint{ID: store.NewID("point"), Instance: instance, Generation: c.Generation, Head: head}
-		if !a.recoveryCell(ctx, c, p) {
+		p.anchorFile, err = os.Lstat(c.anchorPath())
+		if err != nil {
 			return "", store.ErrConflict
 		}
+		p.Anchor, err = splitClosedHash(c.anchorPath(), p.anchorFile)
+		if err != nil || !a.recoveryCell(ctx, c, p) {
+			return "", store.ErrConflict
+		}
+		c.recovery = nil
 		p.Digest, err = c.DB.CaptureTenantImage(ctx)
-		if err != nil || record("tenant.restore_checkpoint") != nil || a.writeAnchor(ctx) != nil || !c.DB.HasTenantImage(p.Digest) {
+		if err != nil || record("tenant.restore_checkpoint") != nil || a.writeAnchor(ctx) != nil || !p.anchorMatches(c) || !c.DB.HasTenantImage(p.Digest) {
+			c.DB.DiscardTenantImage()
 			return "", store.ErrConflict
 		}
 		c.recovery = p
@@ -232,26 +250,23 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 	c.recovery = nil
 	// Until both journals and anchors agree, the tenant stays closed even if
 	// the client disconnects or SQLite reports an uncertain outcome.
-	c.anchorMu.Lock()
-	c.chainAlert.Store(true)
-	c.anchorMu.Unlock()
-	if a.writeAnchor(ctx) != nil || !a.recoveryFiles(c) || c.DB.RestoreTenantImage(ctx, p.Digest) != nil || !a.recoveryCell(ctx, c, p) {
+	if a.writeAnchor(ctx) != nil || !a.recoveryFiles(c) || !p.anchorMatches(c) || c.DB.RestoreTenantImage(ctx, p.Digest) != nil || !a.recoveryCell(ctx, c, p) {
 		return "", tenancy.ErrUnavailable
 	}
 	if c.Audit.Append(audit.WithoutActingTeam(ctx), p.event("system", "tenant.restored", id)) != nil {
 		return "", tenancy.ErrUnavailable
 	}
-	c.anchorMu.Lock()
-	c.chainAlert.Store(false)
-	c.anchorMu.Unlock()
-	if c.writeAnchor(ctx) != nil || c.chainAlert.Load() {
-		return "", tenancy.ErrUnavailable
-	}
 	end, err := c.Audit.Head(ctx)
-	if err != nil || end.Seq != p.Head.Seq+1 || c.Audit.CheckAnchor(ctx, p.Head.Seq, p.Head.Hash) != nil ||
-		!stoppedAnchor(ctx, c.DB.SQL(), c.DB.Path(), end) || record("tenant.restored") != nil || a.writeAnchor(ctx) != nil || a.chainAlert.Load() {
+	if err != nil || end.Seq != p.Head.Seq+1 || c.Audit.CheckAnchor(ctx, p.Head.Seq, p.Head.Hash) != nil || !p.anchorMatches(c) {
 		return "", tenancy.ErrUnavailable
 	}
+	c.anchorMu.Lock()
+	err = c.appendAnchorLocked(end)
+	c.anchorMu.Unlock()
+	if err != nil || !stoppedAnchor(ctx, c.DB.SQL(), c.DB.Path(), end) || record("tenant.restored") != nil || a.writeAnchor(ctx) != nil || a.chainAlert.Load() {
+		return "", tenancy.ErrUnavailable
+	}
+	c.chainAlert.Store(false)
 	reopen = true
 	return p.ID, nil
 }

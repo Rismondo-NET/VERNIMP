@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -31,6 +32,8 @@ func (s *Server) restoreTenant(c *call) (int, any, error) {
 	switch {
 	case errors.Is(err, authn.ErrSession):
 		return 401, map[string]string{"error": "sign in required"}, nil
+	case errors.Is(err, authz.ErrRole):
+		return failed(errForbidden)
 	case errors.Is(err, store.ErrConflict):
 		return 409, map[string]string{"error": "No current recovery point or tenant unavailable. Check tenant history before taking further action."}, nil
 	case err != nil:
