@@ -99,6 +99,8 @@ func TestSplitUsedLocalHistory(t *testing.T) {
 	f := splitBootstrapOnly(t, open(t))
 	in, out, last := usedSplitEvents()
 	for _, name := range []string{"minimal", "two teams", "legacy", "unclosed", "extra logout", "second login",
+		"other sessions", "empty count", "all counted", "extra detail", "wrong signer",
+		"revoked poll", "poll before revocation", "unrelated denial",
 		"team outside", "team twice", "last team", "wrong actor", "wrong object", "denied", "method", "zone", "padded",
 		"logout detail", "team detail", "team update", "team grant", "blob", "unknown", "bad link", "same hash",
 		"early", "fraction", "missing session", "extra session", "wrong session time", "missing team", "extra team", "extra grant"} {
@@ -123,6 +125,36 @@ func TestSplitUsedLocalHistory(t *testing.T) {
 			want := ErrConflict
 			var drift string
 			switch name {
+			case "revoked poll", "poll before revocation", "unrelated denial":
+				end, denied := last, last
+				end.action, end.detail = "session.others_signed_out", `{"count":1}`
+				denied.kind, denied.id, denied.actor, denied.action, denied.outcome = "", "", "anonymous", "request.denied", "denied"
+				denied.detail = `{"method":"GET","path":"/api/v1/session","source":"192.0.2.3","status":401}`
+				events = []splitLoginEvent{in, team, last, end, denied}
+				if name == "revoked poll" {
+					want = nil
+				} else if name == "poll before revocation" {
+					events[3], events[4] = denied, end
+				} else {
+					events[4].actor = splitAdminNamed
+					events[4].detail = `{"method":"POST","path":"/api/v1/users","source":"192.0.2.3","status":403}`
+				}
+			case "other sessions", "empty count", "all counted", "extra detail", "wrong signer":
+				end := last
+				end.action, end.detail = "session.others_signed_out", `{"count":1}`
+				switch name {
+				case "other sessions":
+					want = nil
+				case "empty count":
+					end.detail = `{"count":0}`
+				case "all counted":
+					end.detail = `{"count":2}`
+				case "extra detail":
+					end.detail = `{"count":1,"extra":1}`
+				case "wrong signer":
+					end.actor = splitAdminOther
+				}
+				events = []splitLoginEvent{in, team, last, end}
 			case "two teams":
 				events = []splitLoginEvent{in, team, usedSplitTeam(t, tx, "Local 2"), out, last}
 				want = nil

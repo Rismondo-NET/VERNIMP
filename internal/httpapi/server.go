@@ -248,6 +248,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/session/switch", false, "", s.switchTenant, scopePlatform, viaNone},
 		{get, conversionPath, false, "", s.convertTenant, scopePlatform, viaNone},
 		{post, conversionPath, false, "", s.convertTenant, scopePlatform, viaNone},
+		{post, conversionPath + "/sign-out-others", false, "", s.signOutOthers, scopePlatform, viaNone},
 		{get, tenantsPath, false, "", s.listTenants, scopePlatform, viaNone},
 		{get, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},
 		{post, tenantSAMLPath, false, "", s.configureTenantSAML, scopePlatform, viaNone},

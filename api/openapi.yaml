@@ -2662,7 +2662,7 @@ paths:
     get:
       operationId: get_tenant_conversion
       summary: Check whether this combined installation can convert to local tenant storage
-      description: Requires an active local or Microsoft Entra administrator and no other sessions. Keep an enabled local administrator for recovery. Additional local and Microsoft Entra accounts are allowed. A check never starts conversion.
+      description: Requires an active local or Microsoft Entra administrator. When other_sessions blocks conversion, returns the other unexpired sessions and a revision for confirmation. Idle logins can still block conversion. Keep an enabled local administrator for recovery. A check never starts conversion.
       responses:
         '200':
           description: Eligibility and the first reason for refusal.
@@ -2674,6 +2674,19 @@ paths:
                 properties:
                   ready: {type: boolean}
                   reason: {type: string, enum: [ready, managed_service_required, single_admin_required, other_sessions, sign_in_again, update_check_required, maintenance_pending, credentials_unsupported, history_unsupported, certificates_unverified, storage_unavailable, recovery_required, busy]}
+                  revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  otherSessions:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, source, createdAt, lastSeenAt, expiresAt, idle]
+                      properties:
+                        name: {type: string}
+                        source: {type: string, enum: [local, entra, ldap]}
+                        createdAt: {type: string, format: date-time}
+                        lastSeenAt: {type: string, format: date-time}
+                        expiresAt: {type: string, format: date-time}
+                        idle: {type: boolean, description: Last activity exceeds the idle timeout.}
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -2748,6 +2761,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/tenant-conversion/sign-out-others:
+    post:
+      operationId: sign_out_other_conversion_sessions
+      summary: Sign out all other unexpired console sessions before conversion
+      description: Requires the combined administrator who reviewed the list, TLS, CSRF and a local password or Microsoft confirmation for sign_out_others and the same revision. Keeps the caller signed in. Recheck eligibility after an uncertain response.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: {type: string, pattern: '^[a-f0-9]{64}$'}
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string, writeOnly: true}
+      responses:
+        '204':
+          description: The other sessions ended. Conversion has not started.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/tenants:
     get:
       summary: List registered tenants for a platform administrator in tenant mode
@@ -12546,7 +12592,8 @@ components:
       description: The change to be confirmed; only the fields of its action count.
       required: [action]
       properties:
-        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants]}
+        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants, sign_out_others]}
+        revision: {type: string, pattern: '^[a-f0-9]{64}$', description: Required for sign_out_others.}
         name: {type: string, minLength: 1, maxLength: 128, description: First tenant name required for convert_tenants.}
         acknowledged: {type: boolean, enum: [true], description: Backup and snapshot risk acknowledgement required for convert_tenants.}
         policy:

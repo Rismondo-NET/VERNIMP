@@ -72,6 +72,7 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 	JOIN main.audit_log e ON e.seq=?2 JOIN main.audit_log prev ON prev.seq=e.seq-1
 	WHERE s.user_id=?1 AND s.active_tenant_id IS NULL
 	AND typeof(s.created_ms)='integer' AND s.created_ms BETWEEN prev.ts_ms AND e.ts_ms
+	AND (prev.action<>'session.sign_in' OR prev.actor<>s.user_id OR s.created_ms>prev.ts_ms)
 	AND typeof(s.expires_ms)='integer' AND s.expires_ms>e.ts_ms
 	AND typeof(s.last_seen_ms)='integer' AND s.last_seen_ms>=s.created_ms AND s.last_seen_ms<s.expires_ms
 	AND s.order_install_confirm=0 AND s.renewal_confirm=0 AND s.host_adoption_confirm=0)
@@ -79,7 +80,7 @@ const splitUsedSession = `SELECT EXISTS(SELECT 1 FROM main.sessions s
 
 type splitLocalProfile struct {
 	h0, teams, extraUsers int
-	// The last event other than a catalog check or automatic updater result.
+	// Ending other sessions does not replace the retained login as the anchor.
 	anchor int
 	// Rows contributed by manual certificates: one CA profile per used
 	// environment, one certificate and manual profile each, and one request,
@@ -130,8 +131,10 @@ func splitOriginalProfile(ctx context.Context, tx *sql.Tx, role string) (splitLo
 // which actions each actor and outcome may carry.
 const splitUsedEventChecks = ` WHERE e.seq BETWEEN ?3 AND ?2
 	AND (e.actor=?1 COLLATE BINARY OR e.actor='system' COLLATE BINARY OR e.actor='system:update' COLLATE BINARY
+		OR (e.actor='anonymous' AND e.outcome='denied' AND e.action IN ('request.denied','request.denied.repeated'))
 		OR EXISTS(SELECT 1 FROM main.users WHERE id=e.actor COLLATE BINARY) OR (e.actor='cli' AND e.action='backup.created' AND e.object_type='instance'))
-	AND e.outcome IN ('ok','failed') AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
+	AND (e.outcome IN ('ok','failed') OR (e.outcome='denied' AND e.action IN ('session.reauthenticate','session.reauthenticate.repeated','request.denied','request.denied.repeated')))
+	AND typeof(e.actor)='text' AND typeof(e.outcome)='text'
 	AND typeof(e.ts_ms)='integer' AND typeof(b.ts_ms)='integer' AND e.ts_ms>=b.ts_ms AND b.ts_ms>0
 	AND typeof(b.hash)='text' AND b.hash<>'' AND e.prev_hash=b.hash COLLATE BINARY
 	AND typeof(e.hash)='text' AND e.hash<>b.hash AND length(e.hash)=64 AND instr(e.hash,char(0))=0
@@ -201,6 +204,7 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	var directory splitSignInHistory
 	var session int64
 	var lastLogin int
+	var revoked bool
 	for rows.Next() {
 		var seq int
 		var ts, prev int64
@@ -211,11 +215,20 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 		}
 		hashes[hash] = true
 		acme.at(seq, hash)
-		if by != splitUpdaterActor && action != "update.check_intent" && action != "update.check_result" {
-			anchor = seq
-		}
 		if !booted && action != "bootstrap.used" && by != splitUpdaterActor && by != "cli" {
 			return splitLocalProfile{}, false
+		}
+		if outcome == "denied" {
+			// A refused confirmation neither creates a login nor changes
+			// the login that must be proven by the surviving browser.
+			if kind != "" || id != "" || !accounts[by].confirmationDenied(action, detail, ts, by == "anonymous" && revoked) {
+				return splitLocalProfile{}, false
+			}
+			last = seq
+			continue
+		}
+		if by != splitUpdaterActor && action != "update.check_intent" && action != "update.check_result" && action != "session.others_signed_out" {
+			anchor = seq
 		}
 		if by == "cli" {
 			// Scheduled and pre-update backups have no interactive request.
@@ -267,6 +280,29 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 				lastLogin = seq
 				adminLogins = append(adminLogins, ts)
 				signedIn, session = true, ts
+			}
+		case "session.others_signed_out":
+			// Only the confirming browser survives. The actual row must still
+			// match the login anchor in splitUsedSession before admission.
+			var d struct {
+				Count int `json:"count"`
+			}
+			total := 0
+			for _, n := range sessions {
+				total += n
+			}
+			if sessions[by] == 0 || accounts[by].role != "admin" || accounts[by].disabled || accounts[by].retired ||
+				kind != "user" || id != by || outcome != "ok" || acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
+				json.Unmarshal([]byte(detail), &d) != nil || d.Count < 1 || d.Count >= total || detail != jsonString(d) {
+				return splitLocalProfile{}, false
+			}
+			clear(sessions)
+			revoked = true
+			sessions[by] = 1
+			if by == actor {
+				adminLogins = []int64{session}
+			} else {
+				signedIn, session, adminLogins = false, 0, nil
 			}
 		case "session.sign_out":
 			if sessions[by] == 0 || detail != "{}" {

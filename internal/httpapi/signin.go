@@ -559,6 +559,7 @@ type confirmation struct {
 // administration is one such change. A user of the directory signs in again for
 // exactly this.
 type administration struct {
+	Revision     string `json:"revision,omitempty"`
 	Name         string `json:"name,omitempty"`
 	Acknowledged bool   `json:"acknowledged,omitempty"`
 	authn.EntraOptions
@@ -686,9 +687,24 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	if in.Action == "convert_tenants" {
+	if in.Action == "convert_tenants" || in.Action == "sign_out_others" {
 		if !s.canConvertTenant(c) || authn.UserSource(c.user) != authn.SourceDirectory || c.r.TLS == nil || s.atRegisteredAddress(c) != nil || s.TenantConversion == nil {
 			return failed(errForbidden)
+		}
+		if in.Action == "sign_out_others" {
+			ctx := c.r.Context()
+			if s.TenantConversion(ctx, c.user, c.token, source(c.r), "", vault.Secret{}) != "other_sessions" {
+				return failed(store.ErrConflict)
+			}
+			list, revision, err := s.Auth.OtherConversionSessions(ctx, c.user, c.token)
+			if err != nil {
+				return failed(err)
+			}
+			if len(list) == 0 || revision != in.Revision {
+				return failed(store.ErrConflict)
+			}
+			departure, err := f.StartConfirmation(ctx, authn.PurposeAdministration, c.user, c.token, authn.SignOutOthersRequest(revision))
+			return s.leaveToConfirm(c, departure, err)
 		}
 		if !in.Acknowledged || !tenantDisplayName.MatchString(in.Name) || strings.TrimSpace(in.Name) != in.Name {
 			return failed(errBadRequest)

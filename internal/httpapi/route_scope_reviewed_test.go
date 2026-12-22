@@ -308,6 +308,7 @@ POST /api/v1/settings/production-agent-updates/release-slot tenant session
 POST /api/v1/setup-guide/finish tenant session +platform
 POST /api/v1/teams tenant session
 POST /api/v1/tenant-conversion platform none
+POST /api/v1/tenant-conversion/sign-out-others platform none
 POST /api/v1/tenants/create platform none
 POST /api/v1/tenants/rename platform none
 POST /api/v1/tenants/restore platform none +tenant

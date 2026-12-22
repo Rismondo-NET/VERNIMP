@@ -20,37 +20,47 @@ func TenantConversionRequest(name string) any {
 // separate reauthentication event here would move the reviewed login head.
 func (s *Service) SpendTenantConversion(ctx context.Context, user store.User, token, name, id string) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := s.checkTenantConfirmation(ctx, tx, user, token, name, id, store.FlowConfirmed, s.Clock.Now()); err != nil {
-			return err
-		}
-		_, hash, err := requestDigest(TenantConversionRequest(name))
-		if err != nil {
-			return err
-		}
-		ok, err := store.UseSignInFlow(ctx, tx, id, PurposeAdministration, user.ID, digest(token), hash, s.Clock.Now().Add(-ConfirmationLifetime))
-		if err != nil || !ok {
+		if name == "" {
 			return ErrSession
 		}
-		return nil
+		return s.spendTenantProof(ctx, tx, user, token, id, TenantConversionRequest(name))
 	})
+}
+
+func (s *Service) spendTenantProof(ctx context.Context, tx *sql.Tx, user store.User, token, id string, request any) error {
+	if err := s.checkTenantConfirmation(ctx, tx, user, token, request, id, store.FlowConfirmed, s.Clock.Now()); err != nil {
+		return err
+	}
+	_, hash, err := requestDigest(request)
+	if err != nil {
+		return err
+	}
+	ok, err := store.UseSignInFlow(ctx, tx, id, PurposeAdministration, user.ID, digest(token), hash, s.Clock.Now().Add(-ConfirmationLifetime))
+	if err != nil || !ok {
+		return ErrSession
+	}
+	return nil
 }
 
 // CheckSpentTenantConversion verifies the proof for the entire sealed order
 // window, both before requesting downtime and again in the admission writer.
 // A spent ID alone must never authorize a new submission.
 func (s *Service) CheckSpentTenantConversion(ctx context.Context, tx *sql.Tx, user store.User, token, name, id string, deadline time.Time) error {
-	return s.checkTenantConfirmation(ctx, tx, user, token, name, id, store.FlowUsed, deadline)
+	if name == "" {
+		return ErrSession
+	}
+	return s.checkTenantConfirmation(ctx, tx, user, token, TenantConversionRequest(name), id, store.FlowUsed, deadline)
 }
 
-func (s *Service) checkTenantConfirmation(ctx context.Context, tx *sql.Tx, user store.User, token, name, id, state string, through time.Time) error {
-	if UserSource(user) != SourceDirectory || user.Role != string(authz.Admin) || user.Disabled || user.Retired || name == "" || id == "" || s.CheckAccountSession(ctx, tx, user, token) != nil {
+func (s *Service) checkTenantConfirmation(ctx context.Context, tx *sql.Tx, user store.User, token string, change any, id, state string, through time.Time) error {
+	if UserSource(user) != SourceDirectory || user.Role != string(authz.Admin) || user.Disabled || user.Retired || id == "" || s.CheckAccountSession(ctx, tx, user, token) != nil {
 		return ErrSession
 	}
 	cfg, err := store.GetSignInSettings(ctx, tx)
 	if err != nil || !cfg.Active || cfg.TenantID != user.IDPTenant {
 		return ErrSession
 	}
-	request, hash, err := requestDigest(TenantConversionRequest(name))
+	request, hash, err := requestDigest(change)
 	if err != nil {
 		return ErrSession
 	}

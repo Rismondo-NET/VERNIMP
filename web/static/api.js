@@ -23,6 +23,7 @@
     setTenantRetention: ['POST', '/api/v1/tenants/retention'],
     tenantConversion: ['GET', '/api/v1/tenant-conversion'],
     startTenantConversion: ['POST', '/api/v1/tenant-conversion'],
+    signOutOthers: ['POST', '/api/v1/tenant-conversion/sign-out-others'],
     signOut: ['DELETE', '/api/v1/session'],
     setupGuide: ['GET', '/api/v1/setup-guide'],
     saveSetupGuide: ['PUT', '/api/v1/setup-guide'],
@@ -475,7 +476,7 @@ ${JSON.stringify(body)}`);
         throw new ApiError('This page is not available.', { status: 403 });
     } else if (['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention'].includes(name) && !V.ui.canManageTenants())
       throw new ApiError('This page is not available.', { status: 403 });
-    if (['tenantConversion', 'startTenantConversion'].includes(name) && !V.ui.canConvertTenants())
+    if (['tenantConversion', 'startTenantConversion', 'signOutOthers'].includes(name) && !V.ui.canConvertTenants())
       throw new ApiError('This page is not available.', { status: 403 });
     if (name === 'startTenantConversion' && (body?.acknowledged !== true || typeof body.name !== 'string' ||
         (V.app.session.user.source === 'entra' ? typeof body.reauthId !== 'string' || 'password' in body
@@ -559,7 +560,7 @@ ${JSON.stringify(body)}`);
     if (response.status === 503 && HOLD_TEXT.test(text))
       throw new ApiError(HOLD_WORDS, { status: 503, updateHold: true, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')) });
     if (response.ok && response.status !== 204 &&
-        ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts'].includes(name))
+        ['deleteCertificateTemplate', 'setBindingEndpoints', 'acknowledgeCT', 'undoCTAcknowledgement', 'clearAlerts', 'signOutOthers'].includes(name))
       throw new ApiError('The server did not confirm the change. Reload the item to check its state.', { status: response.status });
     if (response.ok && name === 'setTenantRetention' && response.status !== 200)
       throw new ApiError('Backup retention change not confirmed.', { status: response.status });

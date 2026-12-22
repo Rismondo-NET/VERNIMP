@@ -425,8 +425,8 @@
   const CONVERSION_STEPS = {
     managed_service_required: ['This is not the standard managed installation.', 'Use the standard Linux managed installation with the updater enabled, or stay combined.'],
     single_admin_required: ['Sign in as an active local or Microsoft Entra administrator.', 'Keep the other accounts. Sign out of all other sessions before converting.'],
-    other_sessions: ['Other sessions are signed in.', 'Sign out the other sessions, then check again.'],
-    sign_in_again: ['Your sign-in is too old for this change.', 'Sign out and sign back in without optional confirmations, then check again.'],
+    other_sessions: ['Other sessions are signed in.', 'Reload to review the sessions that block conversion.'],
+    sign_in_again: ['Conversion needs a fresh sign-in.', 'Sign out and sign back in without optional confirmations, then check again.'],
     update_check_required: ['Update history isn’t ready for conversion.', 'Finish any pending update, then use Check for updates in Platform updates. If this persists, keep this server in single mode.'],
     maintenance_pending: ['Jobs or updates are still pending.', 'Let them finish, then check again.'],
     credentials_unsupported: ['Some accounts or credentials can’t be transferred.', 'Check the active Microsoft Entra configuration and finish any pending credential change. Keep unsupported configurations in single mode.'],
@@ -439,6 +439,16 @@
   const conversionHeading = (actions = '') => settingsTitle('tenants', 'Convert this combined installation to tenants.', actions);
   const checkAgain = html`<button type="button" data-action="reload-view">Check again</button>`;
   let pendingConversion;
+  const sessionMethods = { local: 'Local account', entra: 'Microsoft Entra', ldap: 'LDAP' };
+  function conversionSessions(rows) {
+    return html`<p role="status"><strong>Other signed-in sessions (${rows.length})</strong></p>
+      <p>Only your current session can stay signed in for conversion. Idle sessions and closed browsers can still count until expiry.</p>
+      ${table(['Account', 'Sign-in method', 'Signed in', 'Last activity', 'Expires'], rows.map(row => [
+        html`<strong class="break"><bdi>${row.name}</bdi></strong>`, sessionMethods[row.source], V.ui.when(row.createdAt),
+        html`${V.ui.when(row.lastSeenAt)}<small>${row.idle ? 'Idle' : 'Recent'}</small>`, V.ui.when(row.expiresAt),
+      ]), 'Other unexpired sessions')}
+      <div class="actions"><button type="button" id="sign-out-others">Sign out all other sessions…</button></div>`;
+  }
   const conversionView = {
     async load() {
       const session = V.app.session;
@@ -450,10 +460,20 @@
       if (typeof result?.ready !== 'boolean' || typeof result.reason !== 'string' ||
           result.ready !== (result.reason === 'ready') || (!result.ready && !Object.hasOwn(CONVERSION_STEPS, result.reason)))
         throw new Error('The conversion check returned an incomplete answer. Check again.');
+      if (result.reason === 'other_sessions') {
+        const { otherSessions, revision } = result;
+        if (!Array.isArray(otherSessions) || !otherSessions.length || typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision) ||
+            !otherSessions.every(row => row && typeof row.name === 'string' && Object.hasOwn(sessionMethods, row.source) &&
+              typeof row.idle === 'boolean' && [row.createdAt, row.lastSeenAt, row.expiresAt].every(t => typeof t === 'string' && Number.isFinite(Date.parse(t)))))
+          throw new Error('The session list is incomplete. Check again.');
+        return { ready: false, reason: result.reason, otherSessions, revision };
+      }
       return { ready: result.ready, reason: result.reason };
     },
-    render({ ready, reason }) {
+    render({ ready, reason, otherSessions }) {
       if (!V.ui.canConvertTenants()) return '';
+      if (reason === 'other_sessions')
+        return html`<div class="tenant-registry">${conversionHeading(checkAgain)}${conversionSessions(otherSessions)}</div>`;
       const body = ready
         ? html`<p role="status">This installation can be converted.</p>
           <ul>
@@ -467,17 +487,47 @@
         ${body}</div>`;
     },
     bind(main, data) {
-      if (!V.ui.canConvertTenants() || data.accepted || !data.ready) return;
+      if (!V.ui.canConvertTenants() || data.accepted) return;
       const { session } = V.app;
       const { token, hash } = V.current;
       const current = () => V.ui.canConvertTenants() && V.app.session === session && V.current.token === token && V.current.data === data && location.hash === hash;
+      if (data.reason === 'other_sessions') {
+        $('#sign-out-others', main).onclick = () => {
+          if (!current() || pendingConversion) return;
+          V.confirm.dialog({
+            heading: 'Sign out all other sessions?',
+            body: html`<p>Everyone on the list will be signed out and may lose unsaved work. Your current session stays signed in. Conversion won’t start automatically.</p>`,
+            confirm: 'Sign out all other sessions', danger: true,
+            change: { action: 'sign_out_others', revision: data.revision },
+            async send(proof) {
+              if (!current() || pendingConversion) return V.forms.CANCELLED;
+              try {
+                pendingConversion = api.call('signOutOthers', { body: { revision: data.revision, ...proof } });
+                return await pendingConversion;
+              } catch (error) {
+                if (error.status === 409) throw new api.ApiError('The session list changed. Close this dialog and choose Check again.', { status: 409 });
+                throw error;
+              } finally {
+                pendingConversion = null;
+              }
+            },
+            done() {
+              if (!current()) return;
+              toast('Other sessions signed out.');
+              V.app.redraw();
+            },
+          });
+        };
+        return;
+      }
+      if (!data.ready) return;
       const activeForm = (form) => current() && !pendingConversion && form.isConnected && $('#modal').open;
       $('#convert-tenants', main).onclick = () => {
         if (!current() || pendingConversion) return;
         const microsoft = V.confirm.microsoft();
         const root = V.ui.openModal(html`<form class="tenant-registry" id="convert-form">
           <h2 id="modal-title">Convert to tenants</h2>
-          <p>The service goes offline during conversion and restarts automatically on success. Sign in again afterwards.${microsoft ? '' : ' A wrong password adds an audit entry that can prevent later conversion.'}</p>
+          <p>The service goes offline during conversion and restarts automatically on success. Sign in again afterwards.</p>
           <label>Tenant name<input id="convert-name" required autofocus autocomplete="off" aria-describedby="convert-name-help" /></label>
           <p id="convert-name-help">${tenantNameHelp}</p>
           ${microsoft ? V.confirm.note() : html`<label>Current password<input id="convert-password" type="password" required autocomplete="current-password" /></label>`}

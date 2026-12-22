@@ -18,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/setupguide"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
@@ -133,6 +134,35 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	} else {
 		session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
 		splitCheck(t, err)
+		if protocol == "" {
+			// A later login cannot stand in for the browser that was kept.
+			for _, name := range []string{"admin", "alternate"} {
+				site.clk.Advance(time.Second)
+				_, err = a.Auth.Login(ctx, name, pw, splitLoginSource)
+				splitCheck(t, err)
+				rows, rev, err := a.Auth.OtherConversionSessions(ctx, session.User, session.Token)
+				splitCheck(t, err)
+				if len(rows) != 1 || rows[0].Name != name {
+					t.Fatal("wrong session list")
+				}
+				splitCheck(t, a.Auth.SignOutOthers(ctx, session.User, session.Token, rev, "", true))
+				splitCheck(t, u.Check(ctx, session.User.ID, false))
+				if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got != "sign_in_again" {
+					t.Fatalf("older login: %s", got)
+				}
+			}
+			site.clk.Advance(time.Second)
+			session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
+			splitCheck(t, err)
+			wrong := vault.SecretString(store.NewID("wrong"))
+			defer wrong.Zero()
+			if err := a.Auth.Reauthenticate(ctx, session.User, wrong, splitLoginSource); err != authn.ErrCredentials {
+				t.Fatal("wrong password accepted")
+			}
+			_, rev, err := a.Auth.OtherConversionSessions(ctx, session.User, session.Token)
+			splitCheck(t, err)
+			splitCheck(t, a.Auth.SignOutOthers(ctx, session.User, session.Token, rev, "", true))
+		}
 	}
 	site.clk.Advance(time.Second)
 	splitCheck(t, u.Check(ctx, session.User.ID, false))
@@ -338,6 +368,8 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 	splitCheck(t, a.Auth.Logout(ctx, other.Token, other.User.ID))
 	firstExchange := true
 	start := func() (*authn.Session, string) {
+		previous := arrive(f.Complete(ctx, respond(f.StartSignIn(ctx))))
+		clk.(*clock.Fake).Advance(time.Second)
 		admin := arrive(f.Complete(ctx, respond(f.StartSignIn(ctx))))
 		if admin == nil {
 			t.Fatal("missing conversion session")
@@ -347,11 +379,15 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 		splitCheck(t, err)
 		handoffs := 0
 		var flow struct{ ReauthID, URL string }
+		blocked := true
 		a.API.TenantConversion = func(_ context.Context, operator store.User, session, source, name string, credential vault.Secret) string {
 			if operator.ID != admin.User.ID || session != admin.Token {
 				t.Fatal("wrong approver")
 			}
 			if name == "" {
+				if blocked {
+					return "other_sessions"
+				}
 				return "ready"
 			}
 			if name != "Amber" || string(credential.Reveal()) != flow.ReauthID {
@@ -374,15 +410,55 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 			}
 			return w
 		}
-		w := request("auth/reauth", `{"action":"convert_tenants","name":"Amber","acknowledged":true}`, 200)
-		splitCheck(t, json.Unmarshal(w.Body.Bytes(), &flow))
-		d := authn.Departure{FlowID: flow.ReauthID, URL: flow.URL}
-		for _, cookie := range w.Result().Cookies() {
-			if cookie.Name == authn.SignInCookie {
-				d.Cookie = cookie.Value
+		confirm := func(body string) authn.Departure {
+			w := request("auth/reauth", body, 200)
+			splitCheck(t, json.Unmarshal(w.Body.Bytes(), &flow))
+			d := authn.Departure{FlowID: flow.ReauthID, URL: flow.URL}
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == authn.SignInCookie {
+					d.Cookie = cookie.Value
+				}
+			}
+			arrive(f.Complete(ctx, respond(d, nil)))
+			return d
+		}
+		list, revision, err := a.Auth.OtherConversionSessions(ctx, admin.User, admin.Token)
+		splitCheck(t, err)
+		if len(list) != 1 || list[0].Source != authn.SourceDirectory {
+			t.Fatal("missing other Entra login")
+		}
+		if oidc != nil {
+			cb := respond(f.StartConfirmation(ctx, authn.PurposeAdministration, admin.User, admin.Token, authn.SignOutOthersRequest(revision)))
+			cb.Code, cb.Error = "", "access_denied"
+			out, err := f.Complete(ctx, cb)
+			splitCheck(t, err)
+			if out.Problem != "sign_in_cancelled" {
+				t.Fatal("expected cancelled confirmation")
 			}
 		}
-		arrive(f.Complete(ctx, respond(d, nil)))
+		stale := confirm(store.JSONString(authn.SignOutOthersRequest(revision)))
+		staleBody := store.JSONString(map[string]string{"revision": revision, "reauthId": stale.FlowID})
+		blocked = false
+		request("tenant-conversion/sign-out-others", staleBody, 409)
+		blocked = true
+		request("tenant-conversion/sign-out-others", staleBody, 403)
+		if _, err := a.Auth.Authenticate(ctx, previous.Token); err != nil {
+			t.Fatal("stale confirmation ended another session")
+		}
+		proof := confirm(store.JSONString(authn.SignOutOthersRequest(revision)))
+		if a.Auth.SpendTenantConversion(ctx, admin.User, admin.Token, "Amber", proof.FlowID) == nil {
+			t.Fatal("sign-out authorized conversion")
+		}
+		request("tenant-conversion/sign-out-others", store.JSONString(map[string]string{"revision": revision, "reauthId": proof.FlowID}), 204)
+		poll := httptest.NewRequest("GET", "https://"+origin.Host+"/api/v1/session", nil)
+		poll.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: previous.Token})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, poll)
+		if w.Code != 401 {
+			t.Fatal("other session survived")
+		}
+		blocked = false
+		d := confirm(`{"action":"convert_tenants","name":"Amber","acknowledged":true}`)
 		if a.Auth.SpendTenantConversion(ctx, admin.User, token, "Amber", d.FlowID) == nil {
 			t.Fatal("wrong session accepted")
 		}
