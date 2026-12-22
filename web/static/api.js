@@ -215,6 +215,7 @@
     importDiscoveryKey: ['POST', '/api/v1/discovery/sightings/{id}/import-key'],
     host: ['GET', '/api/v1/hosts/{id}'],
     hostCertificateReview: ['GET', '/api/v1/hosts/{id}?include=certificate_matches'],
+    hostServiceSteps: ['GET', '/api/v1/hosts/{id}?include=service_steps'],
     hostInventory: ['GET', '/api/v1/hosts/{id}/inventory'],
     inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
     renameHost: ['PUT', '/api/v1/hosts/{id}/display-name'],

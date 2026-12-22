@@ -2025,7 +2025,7 @@
 
   const linuxFileRoles = { certificate: 'Certificate', fullchain: 'Full chain', combined: 'Combined PEM', chain: 'Chain', key: 'Private key', pkcs12: 'PKCS#12 file' };
   const linuxBindingField = (param) => {
-    if (param === 'unit') return { label: 'Systemd unit', hint: 'Use a unit allowed on the host, such as nginx.service.' };
+    if (param === 'unit') return { label: 'Systemd unit', hint: 'Use a unit allowed on the host, such as nginx.service. A name that starts with vernimp-container@ is one Docker container. A delivery restarts it, so it is unavailable for a short time.' };
     if (param === 'password_secret_id') return { label: 'Password reference', hint: 'Use the reference from Store PKCS#12 password on this host’s page.' };
     const match = /^([a-z0-9]+)_(path|uid|gid|mode)$/.exec(param);
     if (!match || !Object.hasOwn(linuxFileRoles, match[1])) return null;
@@ -2255,6 +2255,8 @@
       const [placeKind, encodedParams] = (route.place || '').split('?', 2);
       const prefill = kinds.find((k) => draft ? k.kind === draft.kind : k.kind === route.kind && k.kind === placeKind);
       const prefillParams = new URLSearchParams(draft ? draft.params || {} : encodedParams);
+      // File settings the host reported. They stay out of the address.
+      for (const [name, value] of Object.entries(adoption?.params || {})) prefillParams.set(name, value);
       const first = prefill?.kind || (kinds.length === 1 ? kinds[0].kind : '');
       const storeKinds = new Set(kinds.filter(model.isStore).map((k) => k.kind).concat(storeKind));
       const stored = (consumer.bindings || []).filter((b) => storeKinds.has(b.kind));
@@ -2421,6 +2423,7 @@
             const optional = kind.optional_params || [];
             for (const [k, val] of Object.entries(v)) if (k.startsWith('param.') && (val || !optional.includes(k.slice(6)))) params[k.slice(6)] = val;
             for (const opt of manualOptions(kind)) if (v[choiceField(opt)]) params[opt.name] = v[choiceField(opt)];
+            if (adoption?.params?.[probeOption]) params[probeOption] = adoption.params[probeOption];
           }
           const endpoints = kind.read_back_only ? [] : setup ? setup.endpoints : v.endpoints || [];
           const body = { certificateId: v.certificateId, kind: v.kind, firstDelivery: v.firstDelivery, params, endpoints: endpoints.map((e) => ({ host: e.host, port: Number(e.port), ...(e.sni ? { sni: e.sni } : {}) })) };
@@ -2549,7 +2552,7 @@
         </p>
         ${options.map((opt) => {
           const value = b.params?.[opt.name] ?? opt.default;
-          const label = opt.name === probeOption ? ({ tls: 'Direct TLS', smtp_starttls: 'SMTP STARTTLS' })[value] : value;
+          const label = opt.name === probeOption ? ({ tls: 'Direct TLS', smtp_starttls: 'SMTP STARTTLS', postgresql_starttls: 'PostgreSQL', ftp_starttls: 'FTP with TLS', zabbix_tls: 'Zabbix TLS' })[value] : value;
           return html`<p class="muted">${opt.label}: ${label ?? value}</p>`;
         })}
         ${b.inactiveEndpoints?.length > 0 && html`<details class="destination" data-detail="inactive-${b.id}">

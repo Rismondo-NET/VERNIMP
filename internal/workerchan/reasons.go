@@ -160,8 +160,8 @@ var (
 // KnownReason reports whether the server has a name for the code.
 func KnownReason(code string) bool {
 	switch code {
-	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_file_set_changed", "linux_password_unavailable",
-		"linux_file_owner_not_allowed", "linux_chain_not_allowed":
+	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_password_unavailable",
+		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready":
 		return true
 	}
 	_, ok := reasonDetails[code]

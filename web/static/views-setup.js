@@ -382,7 +382,7 @@
       ${section('1. Choose how to connect',
         'Choose one path for your system. For expiry checks alone, use monitoring below.',
         html`${serviceGuide(values.adapters)}<h4>Windows or Linux agent</h4>
-          <p>Prepare the package, create a code and enroll from the machine. Confirm the pending host and inspect it before allowing delivery.</p>
+          <p>Prepare the package, create a code and enroll from the machine. Confirm the pending host and inspect it before allowing delivery. On Linux, the inspection lists the services that use a certificate and the local commands that allow a delivery.</p>
           <div class="actions">${actionButton('Download agent', { action: 'agent-downloads' })}
             ${actionButton('Add a host…', { action: 'add-host' })}${linkButton('Open Hosts', '#hosts')}</div>
           ${listHost('hosts', hostList(values))}

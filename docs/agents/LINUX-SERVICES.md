@@ -1,0 +1,412 @@
+# Linux services and their certificates
+
+The Linux agent reads the configuration of the services below and reports which certificate files they use. The report works in **Inspect only** mode and needs no local grant. Delivery stays separate: it needs the local scope, a binding, the approvals and the host's delivery mode.
+
+## See the services of a host
+
+Open **Hosts**, choose the host and choose **Inspect host**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the host** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP cannot check over the network has no commands.
+
+On the host, the same list is available offline:
+
+```sh
+sudo vernimp-agent services
+sudo vernimp-agent services --json
+```
+
+To turn the inspection off or on again, run `sudo vernimp-agent allow --service-inspection off` or `on`. The console then says that it is off.
+
+## Set up a delivery
+
+1. Choose **Manage with VERNIMP** beside the certificate. **Open services** lists the services that are ready. The others are listed with the reason.
+2. Choose the service, the consumer and the certificate. The binding form opens with the unit, the file paths, their owner and mode, and the port from the configuration. Check them before you save.
+3. Preview and deliver as described in [Inspect and confirm before delivery](README.md#inspect-and-confirm-before-delivery).
+
+To allow a service from the list, use its ID:
+
+```sh
+sudo vernimp-agent allow --path /etc/web-tls
+sudo vernimp-agent allow --service nginx --unit nginx.service
+```
+
+`--service` sets the profile, the action and the configuration test from the table. The test is used only if its program and the configuration file it names exist on the host. `--unit` can be left out if one loaded unit matches. If the table names one unit after **only**, `--service` accepts no other unit of that service. A service with **Reported only** in the table cannot be allowed with `--service`. Add `--action restart` or `--action reload` to change the action. For a PKCS#12 file, add `--profile pkcs12_unit`. For a service that is not in the table, use `--unit` with `--profile generic_unit` and your own test command, as in [Local delivery scope](README.md#local-delivery-scope).
+
+## What the agent reads
+
+- **Certificates.** The agent reads the certificate files and reports the SHA-256, the names, the expiry, the owner and the mode. VERNIMP matches a managed certificate by the SHA-256 of the public certificate.
+- **Private keys.** The agent reports the path, owner and mode of the key file. The report never contains key contents. For a file that holds the certificate and the key, only the certificate is taken from it.
+- **Configuration files.** Includes, quotes, line continuations and the documented variables are followed. The agent runs no command to read a configuration.
+- **Sources other than files.** A certificate, key or chain can come from a hardware token or be written into the configuration, for example as `pkcs11:`, `engine:`, `data:` or a PEM block. The agent then reports only that the certificate comes from another provider, never the value. `file://` works like a path.
+- **Variables.** A variable is filled in only if its value starts with `/`, or with another variable, and its name does not say that it is a secret, such as a password, PIN, secret or token. Otherwise the path is reported as not known.
+- **Limits.** Files, sizes, includes, nesting and time are limited. If a part could not be read, the service shows **Partly read** and the reason. The agent does not guess a value.
+- **System files.** The agent reads regular files only. It refuses `/proc`, `/sys` and `/dev`, except the command line of a running service.
+- **Home directories.** The agent service has no access to `/home` and `/root`, so files there are reported as not readable. This includes the default MinIO directory. `sudo vernimp-agent services` runs outside the service and can read them.
+- **Containers.** Certificates that Docker containers, including those of Compose, and Podman Quadlets mount from the host are reported with the container name. The agent reads the definitions in `/var/lib/docker/containers` and `/etc/containers/systemd`. Another data directory of Docker and other Podman containers are not listed. The agent does not look inside containers. [Containers](#containers) says when a delivery can restart one.
+- **Jenkins.** Besides the command line, the agent reads `JENKINS_HTTPS_KEYSTORE` in `/etc/systemd/system/jenkins.service.d/*.conf`, `/etc/default/jenkins` and `/etc/sysconfig/jenkins`.
+
+## What a delivery does
+
+The agent writes the new files, runs the test in the table and then reloads or restarts the unit. GitLab has a command of its own, see [GitLab](#gitlab). For a container, see [Containers](#containers). All commands are fixed in the agent. Nothing from the console or a configuration file becomes part of a command.
+
+- **Test fails:** the previous files are restored. The service is not touched.
+- **Reload or restart fails:** the previous files are restored and the unit is activated once more. The delivery ends with `linux_activation_failed`. If the second activation fails too, the host holds further writes as `linux_activation_unknown`.
+- **The report of that failure is lost:** the agent keeps the failure in its state directory and answers a repeated delivery of the same certificate to the same binding with `linux_activation_failed`. It does not write or activate again until the server has confirmed a report. A retry after that is a new attempt.
+- **Read during an activation:** the agent answers `linux_activation_unknown`, because the files do not show what the service runs with.
+- **Unit is running** in the test column means that the service has no command that tests its configuration without starting it. The agent then checks only that the unit runs. A wrong file shows up at the reload or restart.
+- **A restart interrupts connections.** Restarting `docker.service` also stops containers unless live restore is enabled.
+
+Only the live check from the VERNIMP server verifies a delivery. Where the table shows **None**, VERNIMP cannot check the service. A failed check can trigger a rollback, which restarts the service again. The console, `vernimp-agent services` and `allow --service` therefore offer no delivery that activates it. [MySQL and MariaDB](#mysql-and-mariadb) are in this group. The same applies to the certificates that Elasticsearch and OpenSearch use between their nodes. To install only the files for such a service, use **Linux PEM certificate and key files** and restart the service yourself.
+
+These files are reported, but a delivery needs a change on the host first. [Prepare a service on the host](#prepare-a-service-on-the-host) has the steps.
+
+- Paths that contain a symbolic link, and files below `/etc/letsencrypt/live`, which belong to an ACME client.
+- Directories reserved for the system, such as `/etc/ssl` and `/etc/pki`.
+- Java keystores in the JKS format, and keystores without the extension `.p12` or `.pfx`, such as the one of UniFi Network. Convert them to PKCS#12 first.
+- Postfix with one combined file, with files that do not belong to root, or with another unit than `postfix.service`.
+
+## Prepare a service on the host
+
+The agent writes only into directories that belong to root and are allowed for it, and it follows no symbolic link. Some services therefore need new paths before VERNIMP can deliver to them: files behind a symbolic link or below `/etc/letsencrypt/live`, files in a reserved directory such as `/etc/ssl` or `/etc/pki`, and JKS keystores.
+
+Open **Hosts**, choose the host and choose **Steps for the host…** beside the certificate. The dialog shows the complete steps with the paths, owners, configuration lines and commands of this host. A root administrator runs them. VERNIMP and the agent never run them, and the agent never edits a service configuration.
+
+- Each step says what it changes. **Undo this step** says how to take it back.
+- The steps come from the latest inspection. If something changed since, choose **Inspect host** first.
+- A key keeps the account that can read it today. The certificate file belongs to root and is readable by everybody.
+- No command contains a password. `keytool` asks for it.
+- If a value is missing, for example the owner of the key, the dialog says so and shows no steps.
+- The copied files are not renewed by the previous ACME client. Set up the delivery soon after the steps.
+
+### Example: nginx with files of certbot
+
+nginx uses `/etc/letsencrypt/live/www.example.test/fullchain.pem` and `privkey.pem`, set in `/etc/nginx/sites-enabled/www`, line 12.
+
+1. Create a directory for the certificate files.
+
+   ```sh
+   sudo install -d -o root -g root -m 0755 -- /etc/nginx-tls
+   ```
+
+2. Copy the current files. `install` copies the contents behind the links and sets the owner and mode. If a file with the new name exists, the command does nothing.
+
+   ```sh
+   sudo test '!' -e /etc/nginx-tls/www.example.test.pem && sudo install -o 0 -g 0 -m 0644 -- /etc/letsencrypt/live/www.example.test/fullchain.pem /etc/nginx-tls/www.example.test.pem
+   sudo test '!' -e /etc/nginx-tls/www.example.test.key && sudo install -o 0 -g 0 -m 0600 -- /etc/letsencrypt/live/www.example.test/privkey.pem /etc/nginx-tls/www.example.test.key
+   ```
+
+3. Save the configuration outside `/etc/nginx`, so that nginx does not load the copy, and find the lines.
+
+   ```sh
+   sudo test '!' -e /root/before-vernimp_etc_nginx_sites-enabled_www && sudo cp -p -- /etc/nginx/sites-enabled/www /root/before-vernimp_etc_nginx_sites-enabled_www
+   sudo grep -nHF -e /etc/letsencrypt/live/www.example.test/fullchain.pem -e /etc/letsencrypt/live/www.example.test/privkey.pem -- /etc/nginx/sites-enabled/www
+   ```
+
+   Open the file as root and change both lines:
+
+   ```nginx
+   ssl_certificate /etc/nginx-tls/www.example.test.pem;
+   ssl_certificate_key /etc/nginx-tls/www.example.test.key;
+   ```
+
+4. Test and reload. Clients see the same certificate as before. Continue only if the test passes.
+
+   ```sh
+   sudo /usr/sbin/nginx -t
+   sudo systemctl reload -- nginx.service
+   sudo systemctl is-active -- nginx.service
+   ```
+
+5. Allow the agent to deliver here.
+
+   ```sh
+   sudo vernimp-agent allow --path /etc/nginx-tls
+   sudo vernimp-agent allow --service nginx --unit nginx.service
+   ```
+
+6. Choose **Inspect host**, then **Manage with VERNIMP**. Set up the binding and deliver.
+7. Wait until the live check has verified the first delivery. Only then stop the previous renewal. If another service on the host uses the same certbot certificate, move that service first.
+
+   ```sh
+   sudo mv -n -- /etc/letsencrypt/renewal/www.example.test.conf /etc/letsencrypt/renewal/www.example.test.conf.disabled
+   ```
+
+   certbot renews every certificate with a `.conf` file in this directory. The command deletes nothing. To take it back, rename the file again.
+
+To return to the previous files before step 7, put the old paths back in the configuration, test and reload. Then withdraw the grants with `sudo vernimp-agent allow --remove --path /etc/nginx-tls` and `sudo vernimp-agent allow --remove --unit nginx.service`, and delete the copies.
+
+### Example: Tomcat with a JKS keystore
+
+Tomcat uses `/etc/tomcat10/server.jks`, set in `/etc/tomcat10/server.xml`, line 88. The file belongs to root and the group 991, which is the group of Tomcat on this host.
+
+1. Create a directory for the keystore.
+
+   ```sh
+   sudo install -d -o root -g root -m 0755 -- /etc/tomcat-tls
+   ```
+
+2. Check what the keystore contains. It must show exactly one `PrivateKeyEntry`. If `keytool` is not found, use the one in the `bin` directory of the Java that runs Tomcat.
+
+   ```sh
+   sudo keytool -list -keystore /etc/tomcat10/server.jks
+   ```
+
+3. Convert it to PKCS#12. `keytool` asks for the passwords. For the new keystore, enter the password that the **key** has now, because a PKCS#12 keystore has one password for the store and the key. If step 2 showed more entries, add `-srcalias` and the alias of the server key.
+
+   ```sh
+   sudo keytool -importkeystore -srckeystore /etc/tomcat10/server.jks -destkeystore /root/vernimp-server.p12 -deststoretype PKCS12
+   sudo keytool -list -storetype PKCS12 -keystore /root/vernimp-server.p12
+   ```
+
+4. Put the new keystore in place. The group of Tomcat can read it.
+
+   ```sh
+   sudo test '!' -e /etc/tomcat-tls/server.p12 && sudo install -o 0 -g 991 -m 0640 -- /root/vernimp-server.p12 /etc/tomcat-tls/server.p12 && sudo rm -- /root/vernimp-server.p12
+   ```
+
+5. Save the configuration and find the line.
+
+   ```sh
+   sudo test '!' -e /root/before-vernimp_etc_tomcat10_server.xml && sudo cp -p -- /etc/tomcat10/server.xml /root/before-vernimp_etc_tomcat10_server.xml
+   sudo grep -nHF -e /etc/tomcat10/server.jks -- /etc/tomcat10/server.xml
+   ```
+
+   Open the file as root and change the path and the type. The password setting changes only if you chose another password.
+
+   ```xml
+   <Certificate certificateKeystoreFile="/etc/tomcat-tls/server.p12" certificateKeystoreType="PKCS12" certificateKeystorePassword="..." />
+   ```
+
+   If the `Connector` names the keystore with `keystoreFile`, change that and set `keystoreType="PKCS12"` there.
+
+6. Restart. This interrupts connections. Tomcat has no command that tests its configuration first, so a mistake shows only now.
+
+   ```sh
+   sudo systemctl restart -- tomcat10.service
+   sudo systemctl is-active -- tomcat10.service
+   ```
+
+7. Allow the agent to deliver here.
+
+   ```sh
+   sudo vernimp-agent allow --path /etc/tomcat-tls --uids 0 --gids 0,991
+   sudo vernimp-agent allow --service tomcat --unit tomcat10.service --profile pkcs12_unit
+   ```
+
+8. On the page of the host, choose **Store PKCS#12 password…** and enter the password of the new keystore. Choose **Inspect host**, then **Manage with VERNIMP**. Set up the binding and deliver.
+9. After the first verified delivery, stop whatever renewed the JKS keystore. The JKS file stays as the way back until then.
+
+The conversion was tested with `keytool` of Java 8 and keystores made for the test. The commands of the nginx example and their undo were run in a Linux shell with stand-ins for nginx, systemd and the agent. Neither example was tested with the real service. For a stricter local test of the keystore, see [Java PKCS#12 service on Linux](README.md#java-pkcs12-service-on-linux).
+
+### If the service cannot read the new files
+
+AppArmor or SELinux can allow a service to read only its usual directories, even if the owner and mode are right. `sudo journalctl -k` then shows a refusal for the new path. Allow the new directory in the local policy of the service, or put the previous paths back. The steps do not change such a policy.
+
+### Services with a special way
+
+- **OpenLDAP with `slapd.d`.** The settings are in the `cn=config` database, whose files must not be edited. The dialog shows an `ldapmodify` command for both paths. If one file holds the certificate and the key, both settings name it. For a keystore or a separate chain file, the dialog says what to change first.
+- **Exim on Debian.** The configuration is generated. Set `MAIN_TLS_CERTIFICATE` and `MAIN_TLS_PRIVATEKEY` below `/etc/exim4` and run `sudo update-exim4.conf`.
+- **Path on the command line.** Change the unit with `sudo systemctl edit`, so that the file of the package stays as it is.
+- **GitLab.** GitLab generates the nginx files that the agent reports. The dialog shows the settings in `/etc/gitlab/gitlab.rb` instead, with `gitlab-ctl reconfigure` and its effect.
+- **Containers.** The dialog keeps the paths inside the container. You mount the new files in place of the current ones in the Compose file, the `.container` file or your own `docker run` command, and create the container again.
+- **Fixed location.** UniFi Network, for example, has one place for its keystore and no setting for it. The dialog says that no steps are possible.
+
+## Services with their own rules
+
+### GitLab
+
+This applies to the Linux package. systemd runs all of GitLab as one unit, so a restart of `gitlab-runsvdir.service` would interrupt everything. The agent never does that. It tests the configuration of the bundled nginx and then runs `gitlab-ctl hup nginx`, the command that GitLab documents for new certificate files. Both commands are fixed in the agent. `allow --service gitlab` stores only the name of the service, and refuses another action or profile. An earlier `allow --unit` for `gitlab-runsvdir.service` is not enough.
+
+If the test fails, the previous files are restored. If the command fails, the previous files are restored and the command runs once more, as for every other service. `gitlab-ctl` only sends the signal, so it can report success although nginx kept the old files. The live check then finds the previous certificate.
+
+| Part of GitLab | Where its certificate is used | New files after the command |
+| --- | --- | --- |
+| Web interface | Bundled nginx | Yes |
+| Container registry | Bundled nginx. The registry itself has no certificate for clients | Yes |
+| Pages | Bundled nginx | Yes |
+| Pages with `external_https`, for custom domains | The Pages service itself. The agent does not report it | No. Restart that part yourself with `sudo gitlab-ctl restart gitlab-pages` |
+| Mattermost, in versions that include it | Bundled nginx | Yes |
+| KAS | Bundled nginx | Yes |
+
+- **Let's Encrypt in GitLab.** GitLab can renew its own certificate and then overwrites the same files. Set `letsencrypt['enable'] = false` in `/etc/gitlab/gitlab.rb` and run `sudo gitlab-ctl reconfigure` before VERNIMP takes over.
+- **`gitlab-ctl reconfigure`** applies every pending change in `gitlab.rb` and can restart parts of GitLab. The agent never runs it. The steps for the host contain it only if the paths have to change.
+- **An nginx of your own.** If GitLab uses a web server that you installed, that server is reported under its own name.
+
+### Containers
+
+A delivery can restart one container, if a root administrator allowed exactly that container on the host. VERNIMP never restarts `docker.service` or `podman.service`, never runs a command inside a container and sends no signal.
+
+```sh
+sudo vernimp-agent allow --path /srv/web/certs
+sudo vernimp-agent allow --container web
+sudo vernimp-agent allow --quadlet proxy.service
+```
+
+`--container` names one Docker container. `--quadlet` names the systemd unit of one Podman Quadlet container. The only action is a restart. The console and the server cannot add or change such a grant, and they send no command, image, argument or signal. In a binding, a Docker container appears as `vernimp-container@web.service`. No systemd unit with that name exists. To withdraw the grant, add `--remove`.
+
+**The container is unavailable for a short time.** The console says so before the delivery. A failed live check can trigger a rollback, which restarts the container again.
+
+**Who talks to Docker.** The agent service does not. The root service that also runs the configuration tests looks up the local grant and runs `docker container inspect` and `docker container restart` with fixed arguments and the fixed address `unix:///run/docker.sock`. After `allow`, the agent service also cannot open the sockets of Docker and Podman that exist when it starts. This is an extra precaution and not a security boundary, because the agent runs as root.
+
+#### Which container counts
+
+| What happened after `allow` | What a delivery does |
+| --- | --- |
+| Compose created the container again, with the same name, project and service | Restarts it |
+| A container without Compose was created again under the same name | Refuses. Check the container, then allow it again |
+| The name now belongs to another Compose project or service | Refuses |
+| Renamed or removed | Refuses |
+| Stopped or paused | Refuses. A delivery does not start a container |
+| Restarted by Docker again and again | Restarts it, because new files can be the correction |
+| Now managed by Swarm or Kubernetes, or a single `docker compose run` | Refuses |
+
+There is one exception for stopped containers. If a delivery restarted the container and it ended within one minute, taking that delivery back may start it again. If somebody stops the container in that minute, a rollback starts it too.
+
+A grant for Compose also covers a new image or a changed definition of the same service. Whoever can change the Compose project decides what runs there.
+
+#### Which files count
+
+Every file of the delivery must reach the container through a bind mount from the host.
+
+- **A mounted directory** is the simple case.
+- **A single mounted file** works as well. Until the restart, the container keeps the old file, because the agent replaces the file and the mount still points to the old one. Docker mounts the path again at every start, so the restart brings in the new file. A Quadlet creates the container again.
+- **A named volume, or a file in the image,** is not offered. The agent writes only files of the host.
+- If another mount covers the place inside the container, the container does not see the new file, and the delivery is refused.
+
+If a check refuses the container, the previous files are restored, nothing is restarted and the delivery ends with `linux_container_not_ready`. If the container does not run three seconds after the restart, the previous files are restored and the container is restarted once more. Only the live check from the VERNIMP server verifies the certificate.
+
+#### Limits
+
+- **Stop timeout.** A container with its own stop timeout above 15 seconds is refused, because the root service ends after 30 seconds.
+- **Names.** The name of a Docker container can have at most 83 characters.
+- **Several containers with the same files.** Only the container of the binding is restarted. The console names the others. Restart them yourself.
+- **Containers that share the network of this one** (`network_mode: "service:web"` or `container:web`) lose their connection when it restarts. Restart them yourself. The agent does not detect this.
+- **Reload.** `docker kill --signal` reaches only the first process of a container, and what that does depends on the image. The agent therefore has no reload.
+- **Podman.** Only Quadlet containers of the system, with a `.container` file directly in `/etc/containers/systemd`, are covered. The agent reads `Volume=` lines in that file, not `Mount=` lines, additional `.conf` files or systemd specifiers. Templates, pods and containers started with `podman run` are not covered.
+- **Rootless** Docker and Podman are not covered. Their containers belong to an account and not to the system.
+- **Between check and restart** there are a few milliseconds. The restart uses the ID of the container that was checked, so a new container under the same name is not touched.
+
+#### After an agent rollback
+
+An earlier agent does not know the grants for containers and for GitLab. They have their own entry in `/etc/vernimp-agent/config.json`, which earlier agents ignore. The unit is then not allowed, and a delivery ends with `unit_not_allowed`. All other grants keep working. If an earlier agent changes the file, for example with `allow` or an agent update, these grants are lost. Allow them again after the next update.
+
+### Harbor
+
+VERNIMP delivers the files that `harbor.yml` names, but does not activate them. Add a binding of the type **Linux PEM certificate and key files**. **Steps for the host…** beside the certificate shows the complete commands for this installation. A person runs them after every delivery, also after a renewal. Until then, Harbor presents the previous certificate, and VERNIMP does not see that.
+
+There is no automatic way, for these reasons:
+
+- The [documented procedure](https://goharbor.io/docs/latest/install-config/configure-https/) runs `prepare`, removes all containers of Harbor and starts them again. `prepare` applies every pending change in `harbor.yml`, not only the certificate, and replaces the generated configuration. Putting the old certificate files back does not undo that.
+- `prepare` needs the same options as the installation, such as `--with-trivy`. The agent cannot know them for certain. Without the option, Trivy disappears from Harbor.
+- `prepare` starts a privileged container that mounts the whole host. A fixed command of the agent should not do that.
+- Harbor can take longer to start than the 30 seconds that the root service of the agent has.
+- Only the container `nginx` presents the certificate, and restarting it alone would be quick. It reads copies below the data directory of Harbor, which the next `prepare` replaces with the files from `harbor.yml`. VERNIMP therefore offers no delivery to these copies.
+
+### Zabbix
+
+The live check opens a TLS connection to port 10051 of the server or proxy, or port 10050 of an agent, and reads the certificate. Zabbix accepts only callers with a certificate, and VERNIMP has none. Zabbix therefore ends the connection. The check still counts, but only if the server has proved before that it has the key of the certificate. In every other case the check fails. Each check leaves an entry about a refused connection in the log of Zabbix.
+
+A delivery is offered only where the port presents the certificate:
+
+- **Server and proxy:** `StartTrappers` is not `0`. A server with `HANodeName` belongs to a high-availability cluster. Only its active node answers, so VERNIMP offers no delivery that restarts it.
+- **Agent and agent 2:** `Server` is set and `TLSAccept` lists `cert`. Without that, the agent uses its certificate only for its own connections. `StartAgents=0` also means that nothing listens.
+- **Agent 2** answers only the addresses in `Server`. Add the address of the VERNIMP server there, otherwise the check fails and the delivery is rolled back. An entry in `Server` lets that address ask the agent for values if `TLSAccept` allows it, so keep `unencrypted` out of `TLSAccept`.
+
+### MySQL and MariaDB
+
+These servers count connections that end before a sign-in. After `max_connect_errors` of them in a row, they block the address. The default is 100 and the lowest value is 1. Only a successful sign-in clears the counter.
+
+A check without an account cannot avoid this. If it stops after the certificate, the server counts it every time. If it continues with a name that does not exist, the server does not count it, but logs a failed sign-in and can delay the answers. A lost connection or a timeout during a check counts in both cases, so a value of 1 blocks VERNIMP after one interruption. VERNIMP therefore has no live check for these services and restarts none of them.
+
+Deliver the files with **Linux PEM certificate and key files**, then load them yourself. MySQL 8.0.16 and later has the statement `ALTER INSTANCE RELOAD TLS`, and MariaDB 10.4 and later has `FLUSH SSL`. Both keep existing connections. A restart also works.
+
+## Services that VERNIMP does not activate
+
+VERNIMP reports the certificates of these services, but offers no delivery that activates them. For the services with **Linux PEM certificate and key files**, VERNIMP writes the files and you load them. VERNIMP then knows that the files are installed. It does not know what the service presents.
+
+| Service | ID | Why | What you can do today | Planned |
+| --- | --- | --- | --- | --- |
+| 389 Directory Server | `389ds` | The certificate is in an NSS database | Import the certificate with the tools of 389 Directory Server | Planned for later, if a safe way back can be built |
+| FreeRADIUS | `freeradius` | No live check. The certificate is sent inside EAP over RADIUS | Deliver the files, then restart the service yourself | Planned: a check with VERNIMP as a RADIUS client |
+| PacketFence | `packetfence` | Has its own connection type | Add it under **Consumers** as PacketFence | Not planned for the agent |
+| OpenVPN | `openvpn` | No live check. TLS runs inside the control channel of OpenVPN | Deliver the files, then restart the instance yourself. This ends its connections | Planned: a check of the control channel |
+| strongSwan | `strongswan` | No live check. IKEv2 sends the certificate encrypted | Deliver the files, then load them yourself with `sudo swanctl --load-all` | Planned only for setups in which the server sends its certificate first |
+| MySQL or MariaDB | `mysql` | No live check. The server blocks an address after connections without a sign-in, see [above](#mysql-and-mariadb) | Deliver the files, then load them with a statement or restart the service yourself | Not planned without an account for the check |
+| Icinga 2 | `icinga2` | The service has its own CA and renews these certificates itself | Nothing is needed. Icinga Web is covered through nginx or Apache | Not planned |
+| Harbor | `harbor` | Its `prepare` script copies the certificate, and all of Harbor restarts, see [above](#harbor) | Deliver the files that `harbor.yml` names, then follow **Steps for the host…** after each delivery | Not planned |
+| Cockpit | `cockpit` | The unit stops when idle, so the agent has no reliable test | Deliver to `/etc/cockpit/ws-certs.d`, then restart `cockpit.service` yourself | Not planned so far |
+| Proxmox VE | `proxmox` | Has its own connection type | Add it under **Consumers** as Proxmox VE | Not planned for the agent |
+
+Some services are covered only in part:
+
+- **HAProxy** with an instance unit such as `haproxy@web.service`, **Caddy** with `caddy-api.service`, **Postfix** with an instance unit and **exporters of Prometheus** need `allow --unit` with `--profile generic_unit` and your own test command. The table below names the units that `--service` accepts.
+- **Elasticsearch and OpenSearch** use a second certificate between their nodes. It is reported without a delivery, because the live check does not see it.
+
+## Services
+
+The locations are those of the upstream projects and of the packages for Debian, Ubuntu, RHEL and its rebuilds, and SUSE. If the unit names another configuration file on its command line, the agent follows it where the service documents such an option.
+
+**How this was tested.** Detection of every row is tested with invented configurations that follow the linked documentation. No row was tested with a real daemon in this release. File replacement, test, activation and restore are tested with a simulated systemd. The check for Zabbix is tested with a TLS server that demands a client certificate as Zabbix does, not with Zabbix. The commands for GitLab follow its documentation and source and were not run. The commands for Docker and Podman follow their documentation and source too. The tests use a stand-in for Docker and systemd, not a real container. Try a service in staging before you rely on it. nginx was also exercised earlier in an isolated lab, before the detection existed.
+
+| Service | ID | systemd units | Configuration read | Delivery | Test before activation | Live check and usual port |
+| --- | --- | --- | --- | --- | --- | --- |
+| [nginx](https://nginx.org/en/docs/http/ngx_http_ssl_module.html) | `nginx` | `nginx.service` | `/etc/nginx/nginx.conf` | Reload (`nginx`) | Test of the profile | TLS, 443 |
+| [OpenResty](https://github.com/openresty/openresty-packaging/blob/master/deb/openresty/debian/openresty.service) | `openresty` | `openresty.service` | `/usr/local/openresty/nginx/conf/nginx.conf` | Reload | `/usr/local/openresty/nginx/sbin/nginx -t` | TLS, 443 |
+| [Angie](https://en.angie.software/angie/docs/configuration/) | `angie` | `angie.service` | `/etc/angie/angie.conf` | Reload | `/usr/sbin/angie -t` | TLS, 443 |
+| [Apache HTTP Server](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html) | `apache` | `apache2.service`, `httpd.service` | `/etc/apache2/apache2.conf`, `/etc/apache2/httpd.conf`, `/etc/httpd/conf/httpd.conf` | Reload (`apache`) | Test of the profile | TLS, 443 |
+| [HAProxy](https://docs.haproxy.org/3.0/configuration.html#5.1-crt) | `haproxy` | `haproxy.service`, `haproxy@*.service` | `/etc/haproxy/haproxy.cfg` | Reload, only `haproxy.service` (`haproxy`) | Test of the profile | TLS, 443 |
+| [Caddy](https://caddyserver.com/docs/caddyfile/directives/tls) | `caddy` | `caddy.service`, `caddy-api.service` | `/etc/caddy/Caddyfile` | Reload, only `caddy.service` | `/usr/bin/caddy validate --config /etc/caddy/Caddyfile` | TLS, 443 |
+| [Traefik](https://doc.traefik.io/traefik/https/tls/) | `traefik` | `traefik.service` | `/etc/traefik/traefik.yml`, `/etc/traefik/traefik.yaml`, `/etc/traefik/traefik.toml` | Restart | Unit is running | TLS, 443 |
+| [lighttpd](https://redmine.lighttpd.net/projects/lighttpd/wiki/Docs_SSL) | `lighttpd` | `lighttpd.service` | `/etc/lighttpd/lighttpd.conf` | Restart | `/usr/sbin/lighttpd -tt -f /etc/lighttpd/lighttpd.conf` | TLS, 443 |
+| [Envoy](https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/transport_sockets/tls/v3/common.proto) | `envoy` | `envoy.service` | `/etc/envoy/envoy.yaml`, `/etc/envoy/envoy.json` | Restart | `/usr/bin/envoy --mode validate -c /etc/envoy/envoy.yaml`, `/usr/bin/envoy --mode validate -c /etc/envoy/envoy.json` | TLS, 443 |
+| [GitLab (Linux package)](https://docs.gitlab.com/omnibus/settings/ssl/) | `gitlab` | `gitlab-runsvdir.service` | `/var/opt/gitlab/nginx/conf/nginx.conf` | Reload of its nginx with `/opt/gitlab/bin/gitlab-ctl hup nginx` | `/opt/gitlab/embedded/sbin/nginx -p /var/opt/gitlab/nginx -t` | TLS, 443 |
+| [stunnel](https://www.stunnel.org/manual.html) | `stunnel` | `stunnel4.service`, `stunnel.service`, `stunnel@*.service`, `stunnel4@*.service` | `/etc/stunnel/*.conf` | Restart | Unit is running | TLS, 443 |
+| [Postfix](https://www.postfix.org/postconf.5.html#smtpd_tls_cert_file) | `postfix` | `postfix.service`, `postfix@*.service` | `/etc/postfix/main.cf` | Reload, only `postfix.service` | `/usr/sbin/postfix check` | SMTP STARTTLS, 25 |
+| [Dovecot](https://doc.dovecot.org/2.3/configuration_manual/dovecot_ssl_configuration/) | `dovecot` | `dovecot.service` | `/etc/dovecot/dovecot.conf` | Reload | `/usr/bin/doveconf -n`, `/usr/sbin/dovecot -n` | TLS, 993 |
+| [Exim](https://www.exim.org/exim-html-current/doc/html/spec_html/ch-encrypted_smtp_connections_using_tlsssl.html) | `exim` | `exim4.service`, `exim.service` | `/var/lib/exim4/config.autogenerated`, `/etc/exim/exim.conf`, `/etc/exim4/exim4.conf` | Restart | `/usr/sbin/exim4 -bV`, `/usr/sbin/exim -bV` | TLS, 465 |
+| [Cyrus IMAP](https://www.cyrusimap.org/imap/reference/manpages/configs/imapd.conf.html) | `cyrus` | `cyrus-imapd.service`, `cyrus-imap.service` | `/etc/imapd.conf` | Restart | Unit is running | TLS, 993 |
+| [ProFTPD](https://github.com/proftpd/proftpd/blob/master/doc/contrib/mod_tls.html) | `proftpd` | `proftpd.service` | `/etc/proftpd/proftpd.conf`, `/etc/proftpd.conf` | Restart | `/usr/sbin/proftpd -t` | FTP with TLS, 21 |
+| [vsftpd](https://security.appspot.com/vsftpd/vsftpd_conf.html) | `vsftpd` | `vsftpd.service`, `vsftpd@*.service` | `/etc/vsftpd.conf`, `/etc/vsftpd/vsftpd.conf` | Restart | Unit is running | FTP with TLS, 21 |
+| [OpenLDAP](https://www.openldap.org/software/man.cgi?query=slapd-config&format=html) | `openldap` | `slapd.service`, `slapd-ltb.service` | `/etc/ldap/slapd.d/cn=config.ldif`, `/etc/openldap/slapd.d/cn=config.ldif`, `/etc/ldap/slapd.conf`, `/etc/openldap/slapd.conf` | Restart | `/usr/sbin/slaptest -u` | TLS, 636 |
+| [389 Directory Server](https://www.port389.org/docs/389ds/howto/howto-ssl.html) | `389ds` | `dirsrv@*.service` | `/etc/dirsrv/slapd-*/cert9.db` | Reported only. The files are an NSS database |  |  |
+| [Samba AD DC](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html) | `samba` | `samba-ad-dc.service`, `samba.service` | `/etc/samba/smb.conf` | Restart | `/usr/bin/testparm -s` | TLS, 636 |
+| [FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap) | `freeradius` | `freeradius.service`, `radiusd.service` | `/etc/freeradius/3.0/radiusd.conf`, `/etc/freeradius/radiusd.conf`, `/etc/raddb/radiusd.conf` | Reported only. No live check |  | None |
+| [PacketFence](https://www.packetfence.org/doc/PacketFence_Installation_Guide.html) | `packetfence` | `packetfence-config.service`, `packetfence-httpd.admin_dispatcher.service` | `/usr/local/pf/conf/ssl/server.pem`, `/usr/local/pf/raddb/certs/server.crt` | Reported only. Use its own connection type |  |  |
+| [OpenVPN](https://openvpn.net/community-resources/reference-manual-for-openvpn-2-6/) | `openvpn` | `openvpn-server@*.service`, `openvpn@*.service` | `/etc/openvpn/server/*.conf`, `/etc/openvpn/*.conf` | Reported only. No live check |  | None |
+| [strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html) | `strongswan` | `strongswan.service`, `strongswan-starter.service`, `strongswan-swanctl.service` | `/etc/swanctl/swanctl.conf`, `/etc/strongswan/swanctl/swanctl.conf` | Reported only. No live check |  | None |
+| [coturn](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf) | `coturn` | `coturn.service`, `turnserver.service` | `/etc/turnserver.conf`, `/etc/coturn/turnserver.conf`, command line of the unit | Restart | Unit is running | TLS, 5349 |
+| [Asterisk or FreePBX](https://github.com/asterisk/asterisk/blob/master/configs/samples/pjsip.conf.sample) | `asterisk` | `asterisk.service`, `freepbx.service` | `/etc/asterisk/pjsip.conf`, `/etc/asterisk/http.conf`, `/etc/asterisk/sip.conf` | Restart | Unit is running | TLS, 5061 |
+| [CUPS](https://www.cups.org/doc/encryption.html) | `cups` | `cups.service` | `/etc/cups/ssl/*.crt` | Restart | `/usr/sbin/cupsd -t` | TLS, 631 |
+| [PostgreSQL](https://www.postgresql.org/docs/current/ssl-tcp.html) | `postgresql` | `postgresql.service`, `postgresql@*.service`, `postgresql-*.service` | `/etc/postgresql/*/*/postgresql.conf`, `/var/lib/pgsql/data/postgresql.conf`, `/var/lib/pgsql/*/data/postgresql.conf` | Reload | Unit is running | PostgreSQL, 5432 |
+| [MySQL or MariaDB](https://mariadb.com/docs/server/security/encryption/data-in-transit-encryption/ssltls-system-variables) | `mysql` | `mysql.service`, `mysqld.service`, `mariadb.service` | `/etc/mysql/my.cnf`, `/etc/my.cnf` | Reported only. No live check |  | None |
+| [MongoDB](https://www.mongodb.com/docs/manual/tutorial/configure-ssl/) | `mongodb` | `mongod.service`, `mongos.service` | `/etc/mongod.conf`, command line of the unit | Restart | Unit is running | TLS, 27017 |
+| [Redis or Valkey](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/) | `redis` | `redis-server.service`, `redis.service`, `valkey.service`, `valkey-server.service`, `redis-server@*.service` | `/etc/redis/redis.conf`, `/etc/redis.conf`, `/etc/valkey/valkey.conf` | Restart | Unit is running | TLS, 6379 |
+| [RabbitMQ](https://www.rabbitmq.com/docs/ssl) | `rabbitmq` | `rabbitmq-server.service` | `/etc/rabbitmq/rabbitmq.conf`, `/etc/rabbitmq/conf.d/*.conf` | Restart | Unit is running | TLS, 5671 |
+| [Mosquitto](https://mosquitto.org/man/mosquitto-conf-5.html) | `mosquitto` | `mosquitto.service` | `/etc/mosquitto/mosquitto.conf` | Reload | Unit is running | TLS, 8883 |
+| [Elasticsearch](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-settings.html) | `elasticsearch` | `elasticsearch.service` | `/etc/elasticsearch/elasticsearch.yml` | Restart | Unit is running | TLS, 9200 |
+| [OpenSearch](https://docs.opensearch.org/latest/security/configuration/tls/) | `opensearch` | `opensearch.service` | `/etc/opensearch/opensearch.yml` | Restart | Unit is running | TLS, 9200 |
+| [Kibana or OpenSearch Dashboards](https://www.elastic.co/guide/en/kibana/current/settings.html) | `kibana` | `kibana.service`, `opensearch-dashboards.service` | `/etc/kibana/kibana.yml`, `/etc/opensearch-dashboards/opensearch_dashboards.yml` | Restart | Unit is running | TLS, 5601 |
+| [Grafana](https://grafana.com/docs/grafana/latest/setup-grafana/set-up-https/) | `grafana` | `grafana-server.service`, `grafana.service` | `/etc/grafana/grafana.ini` | Restart | Unit is running | TLS, 3000 |
+| [Prometheus and exporters](https://prometheus.io/docs/prometheus/latest/configuration/https/) | `prometheus` | `prometheus.service`, `prometheus-*.service`, `alertmanager.service`, `node_exporter.service` | `/etc/prometheus/web.yml`, `/etc/prometheus/web-config.yml` | Restart, only `prometheus.service` | Unit is running | TLS, 9090 |
+| [Zabbix server](https://www.zabbix.com/documentation/current/en/manual/appendix/config/zabbix_server) | `zabbix-server` | `zabbix-server.service` | `/etc/zabbix/zabbix_server.conf` | Restart | Unit is running | Zabbix, 10051 |
+| [Zabbix proxy](https://www.zabbix.com/documentation/current/en/manual/appendix/config/zabbix_proxy) | `zabbix-proxy` | `zabbix-proxy.service` | `/etc/zabbix/zabbix_proxy.conf` | Restart | Unit is running | Zabbix, 10051 |
+| [Zabbix agent](https://www.zabbix.com/documentation/current/en/manual/appendix/config/zabbix_agentd) | `zabbix-agent` | `zabbix-agent.service` | `/etc/zabbix/zabbix_agentd.conf` | Restart | Unit is running | Zabbix, 10050 |
+| [Zabbix agent 2](https://www.zabbix.com/documentation/current/en/manual/appendix/config/zabbix_agent2) | `zabbix-agent2` | `zabbix-agent2.service` | `/etc/zabbix/zabbix_agent2.conf` | Restart | Unit is running | Zabbix, 10050 |
+| [Nagios NRPE](https://github.com/NagiosEnterprises/nrpe/blob/master/README.SSL.md) | `nrpe` | `nagios-nrpe-server.service`, `nrpe.service` | `/etc/nagios/nrpe.cfg` | Restart | Unit is running | TLS, 5666 |
+| [Icinga 2](https://icinga.com/docs/icinga-2/latest/doc/06-distributed-monitoring/) | `icinga2` | `icinga2.service` | `/var/lib/icinga2/certs/*.crt` | Reported only. The service has its own CA |  |  |
+| [Graylog](https://github.com/Graylog2/graylog2-server/blob/master/misc/graylog.conf) | `graylog` | `graylog-server.service` | `/etc/graylog/server/server.conf` | Restart | Unit is running | TLS, 9000 |
+| [Gitea or Forgejo](https://docs.gitea.com/administration/https-setup) | `gitea` | `gitea.service`, `forgejo.service` | `/etc/gitea/app.ini`, `/etc/forgejo/app.ini` | Restart | Unit is running | TLS, 3000 |
+| [Jenkins](https://github.com/jenkinsci/packaging/blob/master/systemd/jenkins.service) | `jenkins` | `jenkins.service` | command line of the unit | Restart | Unit is running | TLS, 8443 |
+| [Apache Tomcat](https://tomcat.apache.org/tomcat-10.1-doc/config/http.html) | `tomcat` | `tomcat.service`, `tomcat[0-9]*.service` | `/etc/tomcat*/server.xml`, `/opt/tomcat*/conf/server.xml`, `/usr/share/tomcat*/conf/server.xml` | Restart | Unit is running | TLS, 8443 |
+| [Jetty](https://jetty.org/docs/jetty/12/operations-guide/modules/standard.html) | `jetty` | `jetty.service`, `jetty[0-9]*.service` | `/etc/jetty*/start.d/ssl.ini`, `/etc/jetty*/start.ini` | Restart | Unit is running | TLS, 8443 |
+| [WildFly](https://docs.wildfly.org/34/WildFly_Elytron_Security.html) | `wildfly` | `wildfly.service`, `jboss-eap*.service` | `/opt/wildfly/standalone/configuration/standalone.xml`, `/etc/wildfly/standalone.xml` | Restart | Unit is running | TLS, 8443 |
+| [Keycloak](https://www.keycloak.org/server/enabletls) | `keycloak` | `keycloak.service` | `/opt/keycloak/conf/keycloak.conf`, `/etc/keycloak/keycloak.conf`, command line of the unit | Restart | Unit is running | TLS, 8443 |
+| [HashiCorp Vault or OpenBao](https://developer.hashicorp.com/vault/docs/configuration/listener/tcp) | `vault` | `vault.service`, `openbao.service` | `/etc/vault.d/*.hcl`, `/etc/openbao/*.hcl` | Reload | Unit is running | TLS, 8200 |
+| [MinIO](https://min.io/docs/minio/linux/operations/network-encryption.html) | `minio` | `minio.service` | `/home/minio-user/.minio/certs/public.crt`, `/home/minio-user/.minio/certs/*/public.crt` | Restart | Unit is running | TLS, 9000 |
+| [Container registry](https://distribution.github.io/distribution/about/configuration/) | `registry` | `docker-registry.service`, `docker-distribution.service` | `/etc/docker/registry/config.yml`, `/etc/docker-distribution/registry/config.yml` | Restart | Unit is running | TLS, 5000 |
+| [Docker Engine API](https://docs.docker.com/engine/security/protect-access/) | `docker` | `docker.service` | `/etc/docker/daemon.json`, command line of the unit | Restart | Unit is running | TLS, 2376 |
+| [Harbor](https://goharbor.io/docs/latest/install-config/configure-https/) | `harbor` |  | `/opt/harbor/harbor.yml` | Reported only. Harbor needs its own script |  |  |
+| [Cockpit](https://manpages.debian.org/bookworm/cockpit-ws/cockpit-tls.8.en.html) | `cockpit` | `cockpit.service` | `/etc/cockpit/ws-certs.d/*.c[er]*rt` | Reported only. No verified test and activation |  |  |
+| [Webmin](https://webmin.com/docs/modules/webmin-configuration/) | `webmin` | `webmin.service` | `/etc/webmin/miniserv.conf` | Restart | Unit is running | TLS, 10000 |
+| [Usermin](https://webmin.com/docs/modules/usermin-configuration/) | `usermin` | `usermin.service` | `/etc/usermin/miniserv.conf` | Restart | Unit is running | TLS, 20000 |
+| [UniFi Network](https://help.ui.com/hc/en-us/articles/212500127) | `unifi` | `unifi.service` | `/usr/lib/unifi/data/keystore`, `/var/lib/unifi/keystore` | Restart | Unit is running | TLS, 8443 |
+| [Proxmox VE](https://pve.proxmox.com/wiki/Certificate_Management) | `proxmox` | `pveproxy.service` | `/etc/pve/local/pveproxy-ssl.pem`, `/etc/pve/local/pve-ssl.pem` | Reported only. Use its own connection type |  |  |
+| [Containers](https://docs.docker.com/engine/storage/bind-mounts/) | `containers` | `docker.service`, `podman.service` | Definitions on the host | Restart of the one container that was allowed | Container runs and mounts the files | TLS, 443 |

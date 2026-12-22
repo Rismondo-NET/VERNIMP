@@ -83,7 +83,7 @@ func validLinuxReceiptKeys(scope *linuxbinding.HostScope, keys []string) bool {
 func (b Binding) AgentSelection() Binding {
 	if b.Kind == linuxbinding.Generic {
 		switch b.Params[linuxbinding.ProbeOption] {
-		case linuxbinding.SMTPStartTLS, "tls":
+		case linuxbinding.SMTPStartTLS, linuxbinding.PostgreSQLStartTLS, linuxbinding.FTPStartTLS, linuxbinding.ZabbixTLS, "tls":
 			b.Params = maps.Clone(b.Params)
 			delete(b.Params, linuxbinding.ProbeOption)
 		}

@@ -6541,7 +6541,11 @@ paths:
         alongside this option. Both files must be distinct, within reported scope and use the default
         root ownership and modes. Every configured endpoint must use TCP 25. The server requires
         an EHLO STARTTLS offer and a successful upgrade before observing the certificate on that connection.
-        No authentication or mail commands are sent. The option participates in pairing approval and
+        No authentication or mail commands are sent. The values postgresql_starttls and ftp_starttls send only the
+        TLS request of that protocol. They require the unit and all files within the reported scope and allow any port
+        and file owner. The value zabbix_tls has the same conditions and needs a unit of the Zabbix server, proxy or agent.
+        Zabbix ends the TLS handshake of a caller without a certificate. The check counts only if the server has
+        already proved the key of its certificate. The option participates in pairing approval and
         is omitted from the agent selector. Neither a unit name nor a port selects SMTP automatically.
       operationId: post_consumers_id_bindings
       x-role: admin
@@ -9015,8 +9019,11 @@ paths:
       - $ref: '#/components/parameters/WorkerHostID'
       - name: include
         in: query
-        description: Match installed SHA-256 fingerprints to all versions of visible active certificate records. This read does not contact the host, authorize a change or confirm live service use.
-        schema: {type: string, enum: [certificate_matches]}
+        description: >-
+          certificate_matches matches installed SHA-256 fingerprints to all versions of visible active certificate records.
+          service_steps writes the steps for a root administrator from the latest inspection of a Linux host. Neither read contacts
+          the host, authorizes a change or confirms live service use.
+        schema: {type: string, enum: [certificate_matches, service_steps]}
       responses:
         '200':
           description: Host detail with observations (not live endpoint verification)
@@ -9034,6 +9041,10 @@ paths:
                       additionalProperties:
                         type: array
                         items: {type: string}
+                    serviceSteps:
+                      type: array
+                      description: When requested for a Linux host, one plan for each certificate that has to move or needs a conversion before a delivery is possible.
+                      items: {$ref: '#/components/schemas/WorkerServiceSteps'}
                     observations: {$ref: '#/components/schemas/WorkerObservations'}
                     agent_updates: {$ref: '#/components/schemas/AgentUpdateStatus'}
         default: {$ref: '#/components/responses/Error'}
@@ -12985,6 +12996,134 @@ components:
         issuer: {type: string, maxLength: 64, description: 'One simple issuer name, normally the common name.'}
         dns_names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: 'Subject alternative DNS names only; never e-mail, UPN, URI, IP or directory names.'}
         more_dns_names: {type: boolean, description: The leaf lists more DNS names than shown.}
+    WorkerLinuxServices:
+      type: object
+      additionalProperties: false
+      description: >-
+        Services on a Linux host whose configuration names a certificate, from an explicit inspection after the poll response
+        offered the linux-services feature. It is display text and a suggestion for a new binding. It authorizes no path, unit or
+        command, and it never contains key or configuration contents. Absent from older agents.
+      required: [status, services]
+      properties:
+        status:
+          type: string
+          enum: [read, partial, truncated, unavailable, 'off']
+          description: Off means that the host administrator turned the service inspection off. Unavailable and off carry no services.
+        services:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label, state, uses]
+            properties:
+              id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'}
+              label: {type: string}
+              unit: {type: string, description: Absent when no single systemd unit was found.}
+              state: {type: string, enum: [running, stopped, absent, unknown]}
+              reasons:
+                type: array
+                maxItems: 16
+                description: What the agent did not read.
+                items: {type: string, enum: [variable, include_missing, file_unreadable, syntax, limit, relative_path, included_command, other_format, config_not_found, key_unmatched, home_directory, external_source, path_characters]}
+              action: {type: string, enum: [reload, restart]}
+              config_test: {type: boolean, description: Absent when no command tests the configuration without starting the service.}
+              check: {type: string, enum: [tls, smtp_starttls, postgresql_starttls, ftp_starttls, zabbix_tls, unsupported], description: How the server can observe the served certificate.}
+              port: {type: integer, minimum: 1, maximum: 65535, description: The usual port.}
+              uses:
+                type: array
+                maxItems: 128
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [layout, state]
+                  properties:
+                    config: {type: string, maxLength: 252}
+                    line: {type: integer, minimum: 1}
+                    layout: {type: string, enum: [separate, combined, pkcs12, jks, nss, unknown]}
+                    state: {type: string, enum: [read, missing, unreadable, password_required, unsupported, no_certificate, issuer_first, unresolved]}
+                    certificate: {type: string, maxLength: 252}
+                    key: {type: string, maxLength: 252, description: Path of the private key file.}
+                    chain: {type: string, maxLength: 252}
+                    fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+                    certificate_file: {$ref: '#/components/schemas/WorkerLinuxFileOwner'}
+                    key_file: {$ref: '#/components/schemas/WorkerLinuxFileOwner'}
+                    names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: DNS names in the service configuration.}
+                    port: {type: integer, minimum: 1, maximum: 65535}
+                    container: {type: string, maxLength: 128}
+                    unit: {type: string, description: 'What a binding names for this container. For Docker it stands for the container, for a Podman Quadlet it is the systemd unit. Present only with container.'}
+                    kind: {type: string, description: Binding kind that can deliver here.}
+                    blockers:
+                      type: array
+                      maxItems: 12
+                      description: What has to change before a delivery is possible.
+                      items: {type: string, enum: [path_not_allowed, unit_not_allowed, owner_not_allowed, shared_directory, symbolic_link, directory_access, path_characters, file_extension, java_keystore, nss_database, key_unknown, key_order, acme_client, unit_missing, separate_adapter, own_ca, container, container_name, container_managed, container_stopped, container_changed, container_copy, container_stop_timeout, no_unit_reload, unit_not_supported, no_live_check, unresolved]}
+    WorkerServiceSteps:
+      type: object
+      additionalProperties: false
+      description: >-
+        Steps that a root administrator runs on the host. They are display text built from the reported paths and the fixed commands
+        of the service. The server and the agent never run them, and no command contains a password.
+      required: [service, label, certificate, steps]
+      properties:
+        service: {type: string}
+        label: {type: string}
+        unit: {type: string}
+        containers: {type: string, description: The containers that read the files. Present in place of a unit.}
+        certificate: {type: string, maxLength: 252}
+        key: {type: string, maxLength: 252, description: Path of the private key file.}
+        chain: {type: string, maxLength: 252}
+        convert: {type: boolean, description: The certificate is in a JKS keystore that has to become PKCS#12.}
+        directory: {type: string, description: The new directory for the files.}
+        not_after: {type: string, format: date-time, description: Expiry of the certificate the service uses today.}
+        unavailable: {type: string, description: Why the steps cannot be filled in. The list of steps is then empty.}
+        steps:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, text]
+            properties:
+              title: {type: string}
+              text: {type: string, description: What the step changes.}
+              lines:
+                type: array
+                description: Paths to replace in the service configuration.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [current, new]
+                  properties:
+                    file: {type: string}
+                    line: {type: integer, minimum: 1, description: Absent if only the file is known.}
+                    current: {type: string}
+                    new: {type: string}
+                    written: {type: string, description: 'The whole setting, if its spelling is certain.'}
+              commands:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [command]
+                  properties:
+                    text: {type: string}
+                    command: {type: string}
+              undo:
+                type: object
+                additionalProperties: false
+                description: Absent if the step changes nothing on the host.
+                required: [text]
+                properties:
+                  text: {type: string}
+                  commands: {type: array, items: {type: string}}
+    WorkerLinuxFileOwner:
+      type: object
+      additionalProperties: false
+      required: [uid, gid, mode]
+      properties:
+        uid: {type: integer, minimum: 0}
+        gid: {type: integer, minimum: 0}
+        mode: {type: string, pattern: '^0[0-7]{3}$'}
     WorkerObservations:
       type: object
       additionalProperties: false
@@ -13018,6 +13157,7 @@ components:
                       paths: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: Linux files in which the host found the leaf. A path alone does not establish who installed it or which service uses it.}
                       details: {$ref: '#/components/schemas/WorkerCertificateDetails'}
                 bindings: {type: array, maxItems: 0, items: {type: object}}
+                linux_services: {$ref: '#/components/schemas/WorkerLinuxServices'}
                 discovery:
                   type: object
                   description: Optional Windows service observations or Linux Tomcat snapshot independent of configured bindings. These cannot authorize removal or prove live service.

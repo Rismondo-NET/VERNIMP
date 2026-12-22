@@ -457,3 +457,234 @@ test('renewal on hold, manual CSR and preauthorized-only proof remain distinct',
     assert.equal(writes(f).length, 0);
   }
 });
+
+// ---- services in the configuration of a Linux host ---------------------------------------------
+const root = { uid: 0, gid: 0, mode: '0644' };
+const rootKey = { uid: 0, gid: 0, mode: '0600' };
+const site = (extra = {}) => ({ config: '/etc/nginx/conf.d/site.conf', line: 7, layout: 'separate', state: 'read', certificate: '/srv/tls/site.pem', key: '/srv/tls/site.key',
+  fingerprint, certificate_file: root, key_file: rootKey, names: ['*.example.test', 'one.example.test'], port: 8443, kind: 'nginx', ...extra });
+const nginx = (uses = [site()], extra = {}) => ({ id: 'nginx', label: 'nginx', unit: 'nginx.service', state: 'running', action: 'reload', config_test: true, check: 'tls', port: 443, uses, ...extra });
+const database = (extra = {}, more = {}) => ({ id: 'postgresql', label: 'PostgreSQL', unit: 'postgresql@17-main.service', state: 'running', action: 'reload', check: 'postgresql_starttls', port: 5432,
+  uses: [site({ config: '/etc/postgresql/17/main/postgresql.conf', certificate: '/srv/tls/db.pem', key: '/srv/tls/db.key', key_file: { uid: 114, gid: 120, mode: '0600' }, names: [], port: undefined, kind: 'generic_unit', ...extra })], ...more });
+const mail = (extra = {}, more = {}) => ({ id: 'postfix', label: 'Postfix', unit: 'postfix.service', state: 'running', action: 'reload', config_test: true, check: 'smtp_starttls', port: 25,
+  uses: [site({ config: '/etc/postfix/main.cf', certificate: '/srv/tls/mail.pem', key: '/srv/tls/mail.key', key_file: { ...rootKey, mode: '0640' }, port: 587, kind: 'generic_unit', ...extra })], ...more });
+
+function linuxFixture(services, status = 'read', role) {
+  const f = fixture(role);
+  f.host.linux = { arch: 'amd64', units: ['nginx.service'], paths: ['/srv/tls'] };
+  f.host.mode = 'deliver';
+  f.consumer.agentPlatform = 'linux';
+  f.leaf.paths = ['/srv/tls/site.pem'];
+  f.discovery.uses = [];
+  f.discovery.coverage = { tomcat: 'read' };
+  const files = ['certificate', 'fullchain', 'combined', 'chain', 'key'].flatMap(r => ['path', 'uid', 'gid', 'mode'].map(x => r + '_' + x));
+  f.adapter.binding_kinds.push(
+    { kind: 'nginx', agent_platform: 'linux', params: ['unit', ...files], optional_params: files },
+    { kind: 'generic_unit', agent_platform: 'linux', params: ['unit', ...files], optional_params: files, options: [
+      { name: 'option.probe_protocol', label: 'Live check protocol', default: 'tls', values: ['tls', 'smtp_starttls', 'postgresql_starttls', 'ftp_starttls', 'zabbix_tls'] }] },
+    { kind: 'pkcs12_unit', agent_platform: 'linux', params: ['unit', 'password_secret_id', 'pkcs12_path', 'pkcs12_uid', 'pkcs12_gid', 'pkcs12_mode'], optional_params: ['pkcs12_uid', 'pkcs12_gid', 'pkcs12_mode'] });
+  if (services) f.host.observations.inventory.result.linux_services = { status, services };
+  f.hostPage = () => f.V.views.host.render({ host: f.host, alerts: [], connectionProfiles: [], consumers: [], services: [], known: [] }).text;
+  return f;
+}
+const filled = f => Object.fromEntries(f.form.fields({}).filter(x => x.name.startsWith('param.') && x.value).map(x => [x.name.slice(6), x.value]));
+
+test('the host page lists service certificates, what blocks a delivery and the exact host commands', () => {
+  const f = linuxFixture([
+    nginx([site(), site({ certificate: '/srv/other/site.pem', key: '/srv/other/site.key', key_file: { uid: 33, gid: 33, mode: '0600' }, blockers: ['path_not_allowed', 'unit_not_allowed'] })]),
+    { id: 'tomcat', label: 'Apache Tomcat', unit: 'tomcat10.service', state: 'stopped', action: 'restart', check: 'tls', port: 8443, uses: [
+      site({ layout: 'pkcs12', kind: 'pkcs12_unit', certificate: '/srv/tls/app.p12', key: undefined, fingerprint: undefined, state: 'password_required', blockers: ['unit_not_allowed'] })] },
+    { id: 'containers', label: 'Containers', state: 'running', uses: [site({ container: 'web-1', kind: undefined, blockers: ['container'] })] },
+    { id: 'redis', label: 'Redis or Valkey', unit: 'redis.service', state: 'running', reasons: ['include_missing', 'variable'], uses: [] },
+  ], 'partial');
+  const page = f.hostPage();
+  assert.match(page, /Services with certificates/);
+  assert.match(page, /Set in \/etc\/nginx\/conf\.d\/site\.conf, line 7/);
+  assert.match(page, /Allowed on this host/);
+  assert.match(page, /sudo vernimp-agent allow --path \/srv\/other --uids 0,33 --gids 0,33</);
+  assert.match(page, /sudo vernimp-agent allow --service nginx --unit nginx\.service</);
+  assert.match(page, /sudo vernimp-agent allow --service tomcat --unit tomcat10\.service --profile pkcs12_unit</);
+  assert.match(page, /The file needs a password/);
+  assert.match(page, /Container web-1/);
+  assert.match(page, /does not restart containers/);
+  assert.match(page, /Some configurations were not read completely/);
+  assert.match(page, /Services without a certificate · 1/);
+  assert.match(page, /Partly read · an included file is missing; a value uses a variable/);
+  assert.match(page, /<h3>Certificates in files<\/h3>/);
+  assert.doesNotMatch(page, /undefined|\[object/);
+});
+
+test('an older agent, a switched-off inspection and a failed report each say what to do', () => {
+  assert.match(linuxFixture().hostPage(), /no service list\. Update the agent, then choose Inspect host/);
+  assert.match(linuxFixture().hostPage(), /Certificates in allowed PEM files/);
+  assert.match(linuxFixture([], 'off').hostPage(), /allow --service-inspection on/);
+  assert.match(linuxFixture([], 'unavailable').hostPage(), /sudo vernimp-agent services/);
+  assert.match(linuxFixture([], 'truncated').hostPage(), /the list is incomplete/);
+  assert.match(linuxFixture([]).hostPage(), /No service configuration with a certificate was found/);
+  const windows = fixture();
+  windows.host.observations.inventory.result.linux_services = { status: 'read', services: [nginx()] };
+  assert.doesNotMatch(windows.V.views.host.render({ host: windows.host, alerts: [], connectionProfiles: [], consumers: [] }).text, /Services with certificates/);
+});
+
+test('reported text stays text and an unusual path never becomes a command', () => {
+  const f = linuxFixture([nginx([site({ certificate: '/srv/a b;$(id)/<img src=x>.pem', key: '/srv/tls/`id`/k.key', container: '<b>x</b>', blockers: ['path_not_allowed'] })], { label: '<script>x</script>' })]);
+  const page = f.hostPage();
+  assert.doesNotMatch(page, /<script>x|<img src=x|<b>x/);
+  assert.match(page, /&lt;script&gt;x/);
+  assert.doesNotMatch(page, /allow --path[^<]*(;|\$\(|`)/);
+});
+
+test('a service without blockers fills the binding, and the key path stays out of the route', async () => {
+  const f = linuxFixture([nginx([site(), site({ line: 30 })])]);
+  await f.start();
+  assert.equal(f.boxes.length, 1);
+  assert.match(f.page, /<strong>nginx<\/strong> · nginx\.service · \/srv\/tls\/site\.pem/);
+  assert.match(f.page, /A delivery reloads nginx\.service\./);
+  assert.deepEqual(filled(f), { unit: 'nginx.service', fullchain_path: '/srv/tls/site.pem', key_path: '/srv/tls/site.key' });
+  assert.deepEqual(plain(f.form.fields({}).find(x => x.name === 'endpoints').value), [{ host: 'server.example.test', port: 8443, sni: 'one.example.test' }]);
+  assert.doesNotMatch(JSON.stringify(f.V.current.params), /site\.key/);
+  const values = Object.fromEntries(f.form.fields({}).map(x => [x.name, x.value]));
+  await f.form.onSubmit({ ...values, firstDelivery: 'hold' }, { keyFor: () => 'synthetic' });
+  assert.deepEqual(plain(f.pair.params), { unit: 'nginx.service', fullchain_path: '/srv/tls/site.pem', key_path: '/srv/tls/site.key' });
+  await f.render();
+  assert.equal(f.boxes.length, 0);
+  assert.match(f.page, /Already managed · Local/);
+});
+
+test('owner, separate chain and the PostgreSQL check reach the saved binding', async () => {
+  const f = linuxFixture([database({ chain: '/srv/tls/chain.pem' })]);
+  await f.start();
+  assert.match(f.step.innerHTML, /The agent cannot test this configuration first\. The live check uses PostgreSQL\./);
+  const values = Object.fromEntries(f.form.fields({}).map(x => [x.name, x.value]));
+  await f.form.onSubmit({ ...values, firstDelivery: 'hold' }, { keyFor: () => 'synthetic' });
+  assert.deepEqual(plain(f.pair.params), { unit: 'postgresql@17-main.service', certificate_path: '/srv/tls/db.pem', chain_path: '/srv/tls/chain.pem',
+    key_path: '/srv/tls/db.key', key_uid: '114', key_gid: '120', 'option.probe_protocol': 'postgresql_starttls' });
+  assert.equal(f.pair.endpoints[0].port, 5432);
+});
+
+test('a Zabbix service uses its own check, or says why there is none', async () => {
+  const agent = (extra = {}) => database({ config: '/etc/zabbix/zabbix_agent2.conf', ...extra },
+    { id: 'zabbix-agent2', label: 'Zabbix agent 2', unit: 'zabbix-agent2.service', action: 'restart', check: 'zabbix_tls', port: 10050 });
+  const f = linuxFixture([agent()]);
+  await f.start();
+  assert.match(f.step.innerHTML, /The live check uses Zabbix TLS\./);
+  const values = Object.fromEntries(f.form.fields({}).map(x => [x.name, x.value]));
+  await f.form.onSubmit({ ...values, firstDelivery: 'hold' }, { keyFor: () => 'synthetic' });
+  assert.equal(f.pair.params['option.probe_protocol'], 'zabbix_tls');
+  assert.equal(f.pair.endpoints[0].port, 10050);
+  const page = linuxFixture([agent({ kind: undefined, blockers: ['no_live_check'] })]).hostPage();
+  assert.match(page, /needs an address in Server and cert in TLSAccept\./);
+  assert.doesNotMatch(page, /allow --service zabbix/);
+});
+
+test('GitLab says that only its nginx is reloaded', () => {
+  const gitlab = (extra = {}) => nginx([site({ config: '/var/opt/gitlab/nginx/conf/gitlab-http.conf', certificate: '/etc/gitlab/ssl/git.example.test.crt', key: '/etc/gitlab/ssl/git.example.test.key', kind: 'generic_unit', ...extra })],
+    { id: 'gitlab', label: 'GitLab (Linux package)', unit: 'gitlab-runsvdir.service' });
+  const page = linuxFixture([gitlab()]).hostPage();
+  assert.match(page, /A delivery reloads the nginx of GitLab\. The other parts of GitLab keep running\./);
+  assert.doesNotMatch(page, /reloads gitlab-runsvdir/);
+  assert.match(linuxFixture([gitlab({ blockers: ['unit_not_allowed'] })]).hostPage(), /sudo vernimp-agent allow --service gitlab --unit gitlab-runsvdir\.service</);
+});
+
+test('Postfix gets exactly the settings of its live check, or an explanation', async () => {
+  const f = linuxFixture([mail()]);
+  await f.start();
+  const values = Object.fromEntries(f.form.fields({}).map(x => [x.name, x.value]));
+  await f.form.onSubmit({ ...values, firstDelivery: 'hold' }, { keyFor: () => 'synthetic' });
+  assert.deepEqual(plain(f.pair.params), { unit: 'postfix.service', fullchain_path: '/srv/tls/mail.pem', key_path: '/srv/tls/mail.key', 'option.probe_protocol': 'smtp_starttls' });
+  assert.equal(f.pair.endpoints[0].port, 25);
+  for (const service of [mail({ layout: 'combined', key: undefined }), mail({ key_file: { uid: 5, gid: 0, mode: '0600' } }), mail({}, { unit: 'postfix@-.service' })]) {
+    const g = linuxFixture([service]);
+    await g.render();
+    assert.equal(g.boxes.length, 0);
+    assert.match(g.page, /needs postfix\.service with a separate full chain and key/);
+  }
+});
+
+test('host commands name every distinct owner and nothing for a service without a live check', () => {
+  const owned = nginx([site({ certificate_file: { uid: 0, gid: 115, mode: '0640' }, key_file: { uid: 112, gid: 118, mode: '0600' }, blockers: ['path_not_allowed'] })]);
+  assert.match(linuxFixture([owned]).hostPage(), /sudo vernimp-agent allow --path \/srv\/tls --uids 0,112 --gids 0,115,118</);
+  const blocked = ['path_not_allowed', 'unit_not_allowed'];
+  for (const service of [
+    database({ blockers: ['no_live_check'] }, { id: 'mysql', label: 'MySQL or MariaDB', unit: 'mariadb.service', check: 'unsupported', port: 0 }),
+    database({ blockers: blocked }, { id: 'mysql', label: 'MySQL or MariaDB', unit: 'mariadb.service', check: 'unsupported', port: 0 }), // an older agent
+    nginx([site({ blockers: ['unit_not_supported'] })], { id: 'haproxy', label: 'HAProxy', unit: 'haproxy@web.service' }),
+  ]) {
+    const page = linuxFixture([service]).hostPage();
+    assert.doesNotMatch(page, /allow --path \/|allow --service [a-z0-9]|Commands for the host/);
+  }
+  assert.match(linuxFixture([database({ blockers: ['no_live_check'] })]).hostPage(), /cannot check this certificate over the network/);
+  assert.match(linuxFixture([nginx([site({ blockers: ['unit_not_supported'] })])]).hostPage(), /no verified test and activation for this unit/);
+});
+
+test('the link to manage a service certificate needs the inspection that lists it', () => {
+  const link = /Manage with VERNIMP<span class="visually-hidden"> for nginx, /;
+  const f = linuxFixture([nginx()]);
+  assert.match(f.hostPage(), link);
+  f.host.observations.inventory.result.certificates = [];
+  assert.doesNotMatch(f.hostPage(), link);
+  const g = linuxFixture([nginx()]);
+  g.host.observations.inventory.job_id = '';
+  assert.doesNotMatch(g.hostPage(), link);
+});
+
+test('blocked, uncheckable and container services are explained and cannot be selected', async () => {
+  const f = linuxFixture([nginx([site({ blockers: ['acme_client'] })]),
+    database({ certificate: '/srv/tls/radius.pem' }, { id: 'freeradius', label: 'FreeRADIUS', unit: 'freeradius.service', check: 'unsupported', port: 0 }),
+    { id: 'containers', label: 'Containers', state: 'running', uses: [site({ container: 'web-1', kind: undefined, blockers: ['container'] })] }]);
+  await f.render();
+  assert.equal(f.boxes.length, 0);
+  assert.match(f.page, /An ACME client on this host manages these files/);
+  assert.match(f.page, /cannot check this certificate over the network/);
+  assert.match(f.page, /does not restart containers/);
+  assert.match(f.page, /Not ready for delivery/);
+});
+
+test('a PKCS#12 service asks only for the password reference', async () => {
+  const f = linuxFixture([{ id: 'tomcat', label: 'Apache Tomcat', unit: 'tomcat10.service', state: 'running', action: 'restart', check: 'tls', port: 8443,
+    uses: [site({ layout: 'pkcs12', certificate: '/srv/tls/app.p12', key: undefined, certificate_file: { uid: 0, gid: 998, mode: '0640' }, kind: 'pkcs12_unit' })] }]);
+  f.host.linux.units = f.host.linux.pkcs12_units = ['tomcat10.service'];
+  f.discovery.uses = [use('tomcat', 'Connector 8443')];
+  await f.start();
+  assert.equal(f.boxes.length, 1);
+  assert.deepEqual(filled(f), { unit: 'tomcat10.service', pkcs12_path: '/srv/tls/app.p12', pkcs12_gid: '998', pkcs12_mode: '0640' });
+  assert.ok(f.form.fields({}).some(x => x.name === 'param.password_secret_id' && x.required && !x.value));
+  assert.doesNotMatch(f.page, /exact destination is unknown/);
+});
+
+const containers = uses => ({ id: 'containers', label: 'Containers', unit: 'docker.service', state: 'running', action: 'restart', check: 'tls', port: 443, uses });
+const inContainer = (over = {}) => site({ container: 'web', unit: 'vernimp-container@web.service', kind: 'generic_unit', config: '/var/lib/docker/containers/ab/config.v2.json', line: undefined, port: 9443, ...over });
+
+test('a container is allowed by its name and never through the engine', () => {
+  const page = linuxFixture([containers([
+    inContainer({ blockers: ['path_not_allowed', 'unit_not_allowed'] }),
+    inContainer({ container: 'proxy', unit: 'proxy.service', certificate: '/srv/tls/p.pem', blockers: ['unit_not_allowed'] }),
+    inContainer({ container: 'moved', unit: 'vernimp-container@moved.service', certificate: '/srv/tls/m.pem', blockers: ['container_changed'] }),
+    inContainer({ container: 'off', unit: 'vernimp-container@off.service', certificate: '/srv/tls/o.pem', kind: undefined, blockers: ['container_stopped'] }),
+    inContainer({ container: 'odd', unit: 'vernimp-container@$(id).service', certificate: '/srv/tls/x.pem', blockers: ['unit_not_allowed'] }),
+  ])]).hostPage();
+  assert.match(page, /sudo vernimp-agent allow --container web</);
+  assert.match(page, /sudo vernimp-agent allow --quadlet proxy\.service</);
+  assert.match(page, /sudo vernimp-agent allow --container moved</);
+  assert.match(page, /Another container has this name now/);
+  assert.match(page, /a delivery does not start it/);
+  assert.doesNotMatch(page, /allow --container off|allow [^<]*(docker\.service|--service containers|\$\()/);
+});
+
+test('the console says before a delivery that the container is unavailable', async () => {
+  const f = linuxFixture([containers([inContainer(), inContainer({ container: 'mail', unit: 'vernimp-container@mail.service', blockers: ['unit_not_allowed'] })])]);
+  assert.match(f.hostPage(), /A delivery restarts the container web\. It is unavailable for a short time\. mail reads the same file and must be restarted by hand/);
+  await f.start();
+  assert.equal(f.boxes.length, 1);
+  assert.match(f.page, /It is unavailable for a short time/);
+  assert.deepEqual(filled(f), { unit: 'vernimp-container@web.service', fullchain_path: '/srv/tls/site.pem', key_path: '/srv/tls/site.key' });
+  assert.equal(plain(f.form.fields({}).find(x => x.name === 'endpoints').value)[0].port, 9443);
+});
+
+test('Harbor gets steps for a person and no delivery that restarts it', () => {
+  const page = linuxFixture([{ id: 'harbor', label: 'Harbor', state: 'absent', uses: [site({ kind: undefined, blockers: ['container', 'path_not_allowed'] })] }]).hostPage();
+  assert.match(page, /Harbor copies this certificate with its own script/);
+  assert.match(page, /Steps for the host…/);
+  assert.match(page, /sudo vernimp-agent allow --path \/srv\/tls</);
+  assert.doesNotMatch(page, /allow --service harbor|allow --container/);
+});

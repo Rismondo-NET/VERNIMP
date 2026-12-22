@@ -154,6 +154,12 @@ func (t *linuxTransport) exchange(req Request, timeout time.Duration) (Reply, er
 		return Reply{HasReport: true, Failed: report.Status == "failed"}, nil
 	case "report":
 		r, err := t.request(ctx, http.MethodPost, "report", t.report, nil, 0)
+		if o := t.lease.Operation.Operation; err == nil && r.status == http.StatusNoContent && o.Kind == workerchan.Bind && o.Binding != nil {
+			// The server has the outcome. If the file stays, the next attempt
+			// repeats the refusal once and does not touch the service.
+			raw, _ := json.Marshal(*o.Binding)
+			_ = t.delivery.files.reported(string(raw))
+		}
 		return linuxReply(r, err), nil
 	case "finish":
 		t.lease, t.report = linuxLease{}, nil
@@ -238,6 +244,8 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 					lease.extendedDiscovery = true
 				case workerchan.CertificateDetailsFeature:
 					lease.certificateDetails = true
+				case workerchan.LinuxServicesFeature:
+					lease.linuxServices = true
 				}
 			}
 			answer.LeaseSeconds, t.lease = lease.Seconds, lease

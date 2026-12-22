@@ -259,6 +259,8 @@ type InventoryResult struct {
 	Certificates []Installed `json:"certificates"`
 	Bindings     []Selection `json:"bindings"`
 	Discovery    *Discovery  `json:"discovery,omitempty"`
+	// LinuxServices needs LinuxServicesFeature in the same lease.
+	LinuxServices *LinuxServices `json:"linux_services,omitempty"`
 }
 
 // Discovery is a partial, read-only snapshot. Places are display labels only,
@@ -414,7 +416,7 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		*v = v.normalized()
 	case *InventoryResult:
 		if v.Certificates == nil || v.Bindings == nil || len(v.Certificates) > 256 || len(v.Bindings) != len(o.Bindings) || !v.Discovery.valid(o) ||
-			!validCertificateDetails(v.Certificates, details) {
+			!validCertificateDetails(v.Certificates, details) || !v.LinuxServices.valid(details) {
 			return "", ErrInvalid
 		}
 		want := map[string]bool{}

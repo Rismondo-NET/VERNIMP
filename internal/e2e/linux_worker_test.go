@@ -57,6 +57,51 @@ func TestLinuxWorkerBindingFailureAndRecovery(t *testing.T) {
 	}
 }
 
+// The steps come from the stored report and the fixed catalogue. Reading them
+// needs no more than the host itself, and gives the host no work.
+func TestLinuxHostStepsFromInspection(t *testing.T) {
+	w := workerInspectSetup(t, false, adapters.Binding{Kind: linuxbinding.Nginx, Params: map[string]string{"unit": "nginx.service", "combined_path": "/etc/web-tls/server.pem"}})
+	host := "/api/v1/hosts/" + w.worker.ID
+	viewer := w.user("viewer")
+	steps := func() []map[string]any {
+		t.Helper()
+		list, ok := viewer.must(200, "GET", host+"?include=service_steps", nil)["serviceSteps"].([]any)
+		if !ok {
+			t.Fatal("a Linux host without a list of steps")
+		}
+		return objects(list)
+	}
+	if len(steps()) != 0 {
+		t.Fatal("steps before the first inspection")
+	}
+	live := "/etc/letsencrypt/live/www.example.test/"
+	root := func(mode string) *workerchan.LinuxFileOwner { return &workerchan.LinuxFileOwner{Mode: mode} }
+	w.worker.LinuxServices = &workerchan.LinuxServices{Status: "read", Services: []workerchan.LinuxService{
+		{ID: "nginx", Label: "nginx", Unit: "nginx.service", State: "running", Action: "reload", ConfigTest: true, Check: "tls", Port: 443, Uses: []workerchan.LinuxServiceUse{
+			{Config: "/etc/nginx/conf.d/www.conf", Line: 7, Layout: "separate", State: "read", Certificate: live + "fullchain.pem", Key: live + "privkey.pem",
+				CertFile: root("0644"), KeyFile: root("0600"), Kind: "nginx", Blockers: []string{"acme_client"}}}},
+		{ID: "gitlab", Label: "GitLab", Unit: "gitlab-runsvdir.service", State: "running", Uses: []workerchan.LinuxServiceUse{
+			{Layout: "separate", State: "read", Certificate: "/etc/gitlab/ssl/a.crt", Key: "/etc/gitlab/ssl/a.key", Blockers: []string{"no_unit_reload"}}}}}}
+	inspect(t, w)
+	if _, included := viewer.must(200, "GET", host, nil)["serviceSteps"]; included {
+		t.Fatal("ordinary host read included the steps")
+	}
+	var before, after int
+	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT COUNT(*) FROM worker_operations`).Scan(&before))
+	plans := steps()
+	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT COUNT(*) FROM worker_operations`).Scan(&after))
+	if len(plans) != 1 || plans[0]["service"] != "nginx" || plans[0]["directory"] != "/etc/nginx-tls" || before != after {
+		t.Fatalf("steps: %v, operations %d → %d", plans, before, after)
+	}
+	raw, err := json.Marshal(plans)
+	backupOK(t, err)
+	for _, want := range []string{live + "privkey.pem /etc/nginx-tls/www.example.test.key", "sudo /usr/sbin/nginx -t", `"line":7`} {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Errorf("the steps miss %q", want)
+		}
+	}
+}
+
 func TestLinuxWorkerReadsModeAndPlatformSpecificRelease(t *testing.T) {
 	w := newWorldWith(t, worldOptions{workers: true, noCA: true, noDev: true})
 	d := pendingWorker(t, w, workerServer(t, w), "release-linux.lab.test", "lab")

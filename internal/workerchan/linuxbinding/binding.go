@@ -20,6 +20,12 @@ const (
 	Generic      = "generic_unit"
 	ProbeOption  = "option.probe_protocol"
 	SMTPStartTLS = "smtp_starttls"
+	// PostgreSQL and FTP also start TLS inside their own protocol.
+	PostgreSQLStartTLS = "postgresql_starttls"
+	FTPStartTLS        = "ftp_starttls"
+	// Zabbix speaks TLS from the first byte and ends the handshake of a caller
+	// without a certificate, after it has proved its own.
+	ZabbixTLS = "zabbix_tls"
 	// OpenClaw delivers a PEM certificate chain and key to the OpenClaw
 	// Gateway's TLS listener. The host chooses file watching or restart.
 	OpenClaw = "openclaw_gateway"
@@ -34,6 +40,16 @@ var (
 
 func Path(s string) bool { return filePath.MatchString(s) && path.Clean(s) == s }
 func Unit(s string) bool { return unitName.MatchString(s) }
+
+// ZabbixUnit reports whether the check for Zabbix fits the unit. The check
+// accepts a handshake that the service ends, so it is not offered elsewhere.
+func ZabbixUnit(s string) bool {
+	switch s {
+	case "zabbix-server.service", "zabbix-proxy.service", "zabbix-agent.service", "zabbix-agent2.service":
+		return true
+	}
+	return false
+}
 
 type HostScope struct {
 	Arch        string   `json:"arch"`
@@ -128,6 +144,9 @@ func (s *HostScope) Allows(kind string, params map[string]string) bool {
 			return s != nil && slices.Contains(s.Units, unit) && !slices.Contains(s.PKCS12Units, unit) &&
 				!slices.Contains(s.OpenClawUnits, unit) && s.covers(params["fullchain_path"]) && s.covers(params["key_path"])
 		}
+		if p := params[ProbeOption]; p == PostgreSQLStartTLS || p == FTPStartTLS || p == ZabbixTLS {
+			return s.AllowsServiceFiles(params)
+		}
 		return true
 	case PFXUnit:
 		return s.AllowsPKCS12Unit(params)
@@ -136,6 +155,21 @@ func (s *HostScope) Allows(kind string, params map[string]string) bool {
 	default:
 		return true
 	}
+}
+
+// AllowsServiceFiles requires the unit with a PEM profile and every file of
+// the binding in the scope the agent reported on its most recent poll.
+func (s *HostScope) AllowsServiceFiles(params map[string]string) bool {
+	unit := params["unit"]
+	if s == nil || !slices.Contains(s.Units, unit) || slices.Contains(s.PKCS12Units, unit) || slices.Contains(s.OpenClawUnits, unit) {
+		return false
+	}
+	for _, role := range pemRoles {
+		if name := params[role+"_path"]; name != "" && !s.covers(name) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *HostScope) covers(name string) bool {

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -25,12 +24,19 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/linuxservices"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 	"golang.org/x/sys/unix"
 )
 
 const linuxCLI = "/usr/local/bin/vernimp-agent"
+
+// linuxEngineSockets hides the container engines from the agent service. Only
+// the root service with its fixed commands talks to them. This is a second
+// line: an engine that starts later makes a new socket, which stays visible.
+const linuxEngineSockets = "InaccessiblePaths=-/run/docker.sock -/run/podman/podman.sock\n"
+
 const linuxScopeDropIn = linuxUnitDir + "/" + linuxServiceName + ".d/10-local-scope.conf"
 
 var linuxUnitNames = []string{linuxServiceName, linuxWatchdogName, linuxWatchdogPath, linuxConfigTestPrefix + ".service"}
@@ -341,23 +347,70 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 	recursive := flags.Bool("recursive", false, "also allow subdirectories")
 	uids := flags.String("uids", "", "additional numeric file owners, comma-separated")
 	gids := flags.String("gids", "", "additional numeric file groups, comma-separated")
+	service := flags.String("service", "", "service from vernimp-agent services, with its fixed profile and configuration test")
+	container := flags.String("container", "", "one Docker container that a delivery may restart")
+	quadlet := flags.String("quadlet", "", "systemd unit of one Podman Quadlet container that a delivery may restart")
+	inspection := flags.String("service-inspection", "", "on or off: read service configurations during an inspection")
 	if flags.Parse(args) != nil {
 		return errors.New("invalid allowlist arguments")
 	}
-	actionSet := false
-	flags.Visit(func(f *flag.Flag) { actionSet = actionSet || f.Name == "action" })
+	actionSet := linuxFlagSet(flags, "action")
+	var serviceUnit linuxUnit
+	if *service != "" {
+		if *remove || *haproxy != "" || flags.NArg() != 0 {
+			return errors.New("--service sets the configuration test. Remove a grant with --unit NAME --remove")
+		}
+		chosen := linuxServiceOptions{id: *service, unit: *name, profile: *profile}
+		if actionSet {
+			chosen.action = *action
+		}
+		grantCtx, cancel := clock.WithTimeout(ctx, requestBudget)
+		var err error
+		*name, serviceUnit, err = chosen.grant(grantCtx, linuxUnitShow)
+		cancel()
+		if err != nil {
+			return err
+		}
+		*profile, *action = serviceUnit.Profile, serviceUnit.Action
+	}
+	if *container != "" || *quadlet != "" {
+		if *container != "" && *quadlet != "" || *name != "" || *service != "" || *profile != "" || *haproxy != "" || *uids != "" || *gids != "" || flags.NArg() != 0 {
+			return errors.New("--container and --quadlet name one container and take no other option than --action restart or --remove")
+		}
+		if actionSet && *action != "restart" {
+			return errors.New("the only action for a container is restart. No signal is known to load new files in every image")
+		}
+		if *name = *quadlet; *container != "" {
+			if *name = linuxservices.ContainerUnit(*container); *name == "" {
+				return errors.New("invalid container name. It has at most 83 letters, digits, underscores, periods and hyphens")
+			}
+		}
+		if !linuxservices.QuadletUnit(*quadlet) && *quadlet != "" {
+			return errors.New("invalid unit name")
+		}
+		if !*remove {
+			var err error
+			containers := linuxContainers{clock: c, state: linuxState, show: linuxUnitShow, run: linuxCommand}
+			if serviceUnit, err = containers.allow(ctx, *name, *quadlet != ""); err != nil {
+				return err
+			}
+		}
+	}
 	if *profile == linuxbinding.OpenClaw && !actionSet {
 		// New gateways watch the TLS files. Restart is a local opt-in.
 		*action = "watch"
 	}
 	entries := 0
-	for _, v := range []string{*path, *name, *digest} {
+	if *inspection != "" && *inspection != "on" && *inspection != "off" || *inspection != "" && *remove {
+		return errors.New("--service-inspection takes on or off")
+	}
+	for _, v := range []string{*path, *name, *digest, *inspection} {
 		if v != "" {
 			entries++
 		}
 	}
 	if entries != 1 || flags.NArg() != 0 && *name == "" {
-		return errors.New("specify one of --path, --unit or --update-sha256")
+		return errors.New("specify one of --path, --unit, --service, --container, --quadlet, --service-inspection or --update-sha256")
 	}
 	if *path == "" && *name == "" && (*recursive || *uids != "" || *gids != "") || *path == "" && *recursive {
 		return errors.New("directory recursion requires --path and UID/GID options require --path or --unit")
@@ -409,6 +462,8 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 		}
 		if *remove {
 			delete(config.Units, *name)
+		} else if serviceUnit.Container != nil {
+			config.Units[*name] = serviceUnit
 		} else {
 			owners, err := linuxParseIDs(*uids)
 			if err != nil || len(owners) > 1 {
@@ -425,8 +480,16 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 			if err != nil {
 				return err
 			}
-			config.Units[*name] = linuxUnit{Profile: *profile, Action: *action, HAProxyConfig: *haproxy, Test: flags.Args(), UID: uid, GID: gid}
+			unit := linuxUnit{Profile: *profile, Action: *action, HAProxyConfig: *haproxy, Test: flags.Args()}
+			if *service != "" {
+				unit = serviceUnit
+			}
+			unit.UID, unit.GID = uid, gid
+			config.Units[*name] = unit
 		}
+	} else if *inspection != "" {
+		entry = "service inspection " + *inspection
+		config.ServicesOff = *inspection == "off"
 	} else {
 		entry = *digest
 		config.UpdateDigests = linuxScopeEntry(config.UpdateDigests, *digest, *remove)
@@ -460,6 +523,7 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 		rw.WriteString(" " + path)
 	}
 	rw.WriteByte('\n')
+	rw.WriteString(linuxEngineSockets)
 	if err := linuxAtomic(linuxScopeDropIn, []byte(rw.String()), 0644); err != nil {
 		return err
 	}

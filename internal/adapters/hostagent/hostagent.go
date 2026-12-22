@@ -73,7 +73,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 		if kinds[i].Kind == linuxbinding.Generic {
 			kinds[i].Options = []adapters.BindingOption{{
 				Name: linuxbinding.ProbeOption, Label: "Live check protocol", Default: "tls",
-				Values: []string{"tls", linuxbinding.SMTPStartTLS},
+				Values: []string{"tls", linuxbinding.SMTPStartTLS, linuxbinding.PostgreSQLStartTLS, linuxbinding.FTPStartTLS, linuxbinding.ZabbixTLS},
 			}}
 			kinds[i].PEMTemplates = []adapters.PEMTemplate{
 				{Label: "Caddy HTTPS", Unit: "caddy.service", Port: 443, KeyOwner: "service",
@@ -139,6 +139,15 @@ func serviceProtocol(b adapters.Binding) (string, error) {
 			len(b.Params) == 4 && b.Params["fullchain_path"] != "" && b.Params["key_path"] != "" {
 			return protocol, nil
 		}
+		if protocol == linuxbinding.PostgreSQLStartTLS || protocol == linuxbinding.FTPStartTLS {
+			return protocol, nil // these services also listen on other ports
+		}
+		if protocol == linuxbinding.ZabbixTLS {
+			if linuxbinding.ZabbixUnit(b.Params["unit"]) {
+				return protocol, nil
+			}
+			return "", errors.New("the live check for Zabbix needs zabbix-server.service, zabbix-proxy.service, zabbix-agent.service or zabbix-agent2.service")
+		}
 	}
 	return "", errors.New("choose direct TLS or use the Postfix SMTP STARTTLS template with a separate full chain and key")
 }
@@ -151,7 +160,7 @@ func (*Adapter) ProbeProtocol(b adapters.Binding, port int) (string, error) {
 	if err := selection(b).Validate(); err != nil {
 		return "", err
 	}
-	if port != postfixPort {
+	if protocol == linuxbinding.SMTPStartTLS && port != postfixPort {
 		return "", errors.New("use port 25 for Postfix SMTP STARTTLS")
 	}
 	return protocol, nil

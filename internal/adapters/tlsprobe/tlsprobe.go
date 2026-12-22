@@ -1,7 +1,7 @@
 // Package tlsprobe observes what an endpoint actually serves. It dials with the
 // configured SNI and records the leaf fingerprint, the chain result and the
-// name match as separate facts. Only an explicit SMTP probe sends a fixed
-// preface. No application data is exchanged over TLS.
+// name match as separate facts. Only an explicit SMTP, PostgreSQL or FTP probe
+// sends a fixed preface. No application data is exchanged over TLS.
 package tlsprobe
 
 import (
@@ -62,7 +62,8 @@ type Prober struct {
 
 // Probe observes one endpoint through d.
 func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Result {
-	if r.Protocol != "" && r.Protocol != "smtp_starttls" {
+	preface, ok := prefaceFor(r.Protocol)
+	if !ok {
 		return Result{ChainResult: ChainUnreachable, Error: "unsupported TLS probe protocol"}
 	}
 	timeout := p.Timeout
@@ -82,20 +83,29 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 		return fail(err)
 	}
 	defer raw.Close()
-	if r.Protocol == "smtp_starttls" {
+	if preface.start != nil {
 		// Interrupt blocked reads and writes on cancellation, including the
 		// shared deadline for dialing, the preface and the TLS handshake.
 		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 		defer stop()
-		if err := smtpStartTLS(raw); err != nil {
+		if err := preface.start(raw); err != nil {
 			return fail(err)
 		}
 	}
 	// Observation only: whatever is served is recorded and judged below.
-	conn := tls.Client(raw, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, Time: p.Now})
-	if err := conn.HandshakeContext(ctx); err != nil {
-		if r.Protocol == "smtp_starttls" {
-			return Result{ChainResult: ChainUnreachable, Error: "TLS handshake failed after SMTP STARTTLS"}
+	config := &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, Time: p.Now}
+	var server identity
+	if preface.endsWithoutClient {
+		server.watch(config)
+	}
+	conn := tls.Client(raw, config)
+	if err := conn.HandshakeContext(ctx); err != nil && !(server.proven(conn.ConnectionState()) && peerEnded(ctx, err)) {
+		if preface.start != nil {
+			return Result{ChainResult: ChainUnreachable, Error: "TLS handshake failed after " + preface.name}
+		}
+		if preface.endsWithoutClient && peerEnded(ctx, err) {
+			return Result{ChainResult: ChainUnreachable, Error: "The service ended the TLS handshake before it proved its certificate. " +
+				"An agent accepts certificates only if TLSAccept lists cert, and Zabbix agent 2 answers only the addresses in its Server setting"}
 		}
 		return fail(err)
 	}
