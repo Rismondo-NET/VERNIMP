@@ -3044,6 +3044,58 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/tenants/restore:
+    post:
+      summary: Capture or restore a current recovery point for another active tenant
+      operationId: post_tenants_restore
+      description: Platform administrators on a supervised service only. Capture an idle checkpoint before damage. Supply its pointId for a single restore in the same process, before any subsequent target commit. Local evidence cannot detect a rollback of the entire VM. Check audit history after any uncertain outcome. Never retry automatically.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: Active tenant of the rendered tab, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, operation]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                operation: {type: string, enum: [checkpoint, restore]}
+                pointId: {type: string, maxLength: 128}
+      responses:
+        '200':
+          description: Checkpoint recorded or recovery verified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, pointId, restored, warning]
+                properties:
+                  id: {type: string}
+                  pointId: {type: string}
+                  restored: {type: boolean}
+                  warning: {type: string}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/tenants/state:
     post:
       summary: Suspend or reactivate another non-default tenant
@@ -16900,6 +16952,12 @@ components:
           type: string
         displayName:
           type: string
+        help:
+          type: string
+          description: Setup guidance from the registered provider.
+        tested:
+          type: string
+          description: Historical test evidence, independent of current availability.
         singleZone:
           type: boolean
           description: When true, profiles require exactly one zone. Defaults to false.

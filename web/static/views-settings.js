@@ -1111,9 +1111,7 @@
             { name: 'provider', label: 'Provider', type: 'select', required: true, value: providers.length === 1 ? providers[0].id : '',
               options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName })),
               hint: [chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
-                : chosen?.id === 'rfc2136' ? 'Checks propagation at the zone’s name servers and removes only the TXT value it wrote.'
-                : chosen?.id === 'cloudflare' ? 'Checks propagation at the zone’s name servers when available and removes only the TXT record it wrote.'
-                : 'What VERNIMP asks for below depends on the provider.', V.evidence?.dns.get(chosen?.id)].filter(Boolean).join(' ') },
+                : chosen?.help || 'What VERNIMP asks for below depends on the provider.', chosen?.tested].filter(Boolean).join(' ') },
             chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
                 ? 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider.'
                 : 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider. The server decides the environment from the zones: staging when every zone is one the server lists as a staging zone, production otherwise. In production nothing is ordered, delivered or changed until an administrator has named it in an approval.' },

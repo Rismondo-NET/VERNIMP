@@ -634,6 +634,8 @@ type providerFieldView struct {
 }
 
 type providerView struct {
+	Help          string              `json:"help,omitempty"`
+	Tested        string              `json:"tested,omitempty"`
 	ID            string              `json:"id"`
 	DisplayName   string              `json:"displayName"`
 	SingleZone    bool                `json:"singleZone,omitempty"`
@@ -647,7 +649,7 @@ type providerView struct {
 func (s *Server) listDNSProviders(c *call) (int, any, error) {
 	out := []providerView{}
 	for _, d := range s.Service.DNS.Definitions() {
-		v := providerView{ID: d.ID, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
+		v := providerView{ID: d.ID, Help: d.Help, Tested: d.Tested, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
 		if v.DisplayName == "" {
 			v.DisplayName = d.ID
 		}

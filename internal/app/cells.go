@@ -266,6 +266,9 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	a.API.PrepareTenant = a.prepareTenant
 	a.API.SplitRequest = a.splitRequest
 	a.API.TenantTransition = a.tenantTransition
+	if a.initialPair != nil && a.initialPair.live != nil {
+		a.API.TenantRestore = a.restoreTenant
+	}
 	a.API.SessionCell = a.admitSession(edge.Sessions(a.registry))
 	if a.initialPair != nil {
 		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, RedirectURI: signInRedirect(publicURL, cfg)}

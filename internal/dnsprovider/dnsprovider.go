@@ -180,6 +180,12 @@ type Definition struct {
 	LabOnly       bool // may only be used by profiles in the lab environment
 	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
 	Delegated     bool // previous releases may have journaled the alias of a limited account
+	// Help is one plain sentence for the setup form on what VERNIMP does with
+	// this provider's challenge records. Empty means the form's generic text.
+	Help string
+	// Tested is historical test evidence shown beside Help. It states no
+	// capability, policy or current service state.
+	Tested string
 	// RequiresPlatformIdentity (requires_platform_identity): every profile of
 	// this provider acts with the server's own identity. Default tenant only.
 	RequiresPlatformIdentity bool

@@ -49,7 +49,7 @@ func (s *Server) internalMCPRead(w http.ResponseWriter, r *http.Request, rt rout
 func splitRoute(rt route) bool {
 	if rt.scope == scopePlatform && rt.via == viaNone {
 		switch rt.method + " " + rt.path {
-		case "GET " + tenantsPath, "POST " + createTenantPath, "POST " + renameTenantPath, "POST " + retentionTenantPath, "POST " + stateTenantPath:
+		case "GET " + tenantsPath, "POST " + createTenantPath, "POST " + renameTenantPath, "POST " + retentionTenantPath, "POST " + stateTenantPath, "POST " + restoreTenantPath:
 			return !rt.public
 		case "GET /api/v1/health", "GET /api/v1/internal-ca", "GET /api/v1/session", "POST /api/v1/session", "DELETE /api/v1/session", "POST /api/v1/session/switch":
 			return true

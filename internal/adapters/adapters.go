@@ -587,7 +587,9 @@ type Adapter interface {
 	Inventory(ctx context.Context, t Target) (Inventory, error)
 	// Plan says what delivering r to bindings would change. Read only.
 	Plan(ctx context.Context, t Target, r Request, bindings []Binding) (Plan, error)
-	// Stage prepares delivery and returns the object name. It must refuse a
+	// Stage prepares delivery and returns the object name. Read only: it
+	// changes nothing on the target, so it is safe to repeat after a crash
+	// without a read-back. Every change belongs to Import. It must refuse a
 	// name that exists with a different certificate.
 	Stage(ctx context.Context, t Target, r Request) (string, error)
 	// Import creates the certificate object.

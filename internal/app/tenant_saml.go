@@ -49,9 +49,14 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 	}
 	observed := make(map[string]audit.Head, len(cells))
 	plan := authn.SplitSAMLSignInPlan{PlatformHead: head}
-	plan.Check = func(request context.Context, pt *sql.Tx, target authn.SAMLRevocationTarget, u store.User) error {
+	plan.Check = func(request context.Context, pt *sql.Tx, target authn.SAMLRevocationTarget, u store.User, authorized string) error {
 		c := cells[target.TenantID]
-		if c == nil || !authn.IsSplitSAMLUser(u) || c.Approvals == nil || c.Approvals.DB != c.DB || c.Engine.Running() != 0 || c.chainAlert.Load() ||
+		// Work only matters in a cell the verified grant reaches: the session
+		// enters it at the next audit row. A platform-wide grant reaches every
+		// cell. Identity, binding, approval and audit evidence is required from
+		// every cell regardless.
+		reached := authorized == store.PlatformTarget || authorized == target.TenantID
+		if authorized == "" || c == nil || !authn.IsSplitSAMLUser(u) || c.Approvals == nil || c.Approvals.DB != c.DB || (reached && c.Engine.Running() != 0) || c.chainAlert.Load() ||
 			!pinned(a.Platform.DB) || !pinned(c.DB) || !a.Platform.Audit.MatchesTenant(request, pt, target.TenantID, c.DB, c.Audit) ||
 			!splitPlatformReady(request, pt, a.initialPair.activationHash) {
 			return store.ErrConflict
@@ -70,33 +75,42 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 		if err != nil {
 			return store.ErrConflict
 		}
+		var actual audit.Head
 		err = r.Tx(request, func(tx *sql.Tx) error {
 			instance, _, err := store.GetInstance(request, tx)
 			if err != nil {
 				return store.ErrConflict
 			}
 			b := store.SplitCellDirectoryBinding{CellInstanceID: instance, PlatformInstanceID: target.PlatformInstanceID, TenantID: target.TenantID, UserID: u.ID, Source: authn.SourceDirectory, IDPTenant: u.IDPTenant, IDPSubject: u.IDPSubject}
-			actual, err := splitSnapshotHead(request, tx)
-			// A viewer never takes ownership of a scheduled job. Check its
-			// journal in the same snapshot as the identity and audit head.
-			// Running work and unresolved effects still prevent sign-in.
+			actual, err = splitSnapshotHead(request, tx)
+			// A viewer never takes ownership of a scheduled job. Check the
+			// journal of each reached cell in the same snapshot as the identity
+			// and audit head: running work and unresolved effects prevent entry.
 			// CheckSplitCellDirectoryAbsent includes the approval actors and
 			// confirmedBy references. A reconcile check would require an
 			// existing directory account in the cell, which is forbidden here.
 			var conflict bool
-			if err != nil || actual != expected || audit.CheckSnapshot(request, tx, actual.Seq, actual.Hash) != nil ||
+			if err != nil || !cellSnapshotHead(request, tx, expected, actual, reached) ||
 				a.checkDirectoryGeneration(request, pt, tx, target, b, true) != nil ||
-				!handoffWorkSafe(request, tx, true) ||
+				(reached && !handoffWorkSafe(request, tx, true)) ||
 				tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
-				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || c.Engine.Running() != 0 {
+				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || (reached && c.Engine.Running() != 0) {
 				return store.ErrConflict
 			}
 			return nil
 		})
-		if err = errors.Join(err, r.Close()); err == nil {
+		if err = errors.Join(err, r.Close()); err != nil {
+			return store.ErrConflict
+		}
+		// An unreached cell keeps working and may have appended since. Its live
+		// chain must still contain the snapshot that proved absence.
+		if !reached && (c.Audit.CheckAnchor(request, actual.Seq, actual.Hash) != nil || !pinned(c.DB) || c.chainAlert.Load()) {
+			return store.ErrConflict
+		}
+		if reached {
 			observed[target.TenantID] = expected
 		}
-		return err
+		return nil
 	}
 	out, err := a.API.SignIn.SignInSplitSAML(ctx, in, plan)
 	if err != nil {
@@ -122,4 +136,15 @@ func (a *App) signInPlatformSAML(parent context.Context, in authn.Callback) (aut
 		return none, store.ErrConflict
 	}
 	return out, nil
+}
+
+// A reached cell must not have moved since the live head was read: the session
+// intent follows it directly. An unreached cell may have appended meanwhile;
+// its snapshot must still extend the live head read before it. Either way the
+// complete snapshot chain, up to actual read in this transaction, verifies.
+func cellSnapshotHead(ctx context.Context, tx *sql.Tx, expected, actual audit.Head, reached bool) bool {
+	if expected.Seq < 1 || actual.Seq < expected.Seq || (reached && actual != expected) {
+		return false
+	}
+	return audit.CheckSnapshot(ctx, tx, expected.Seq, expected.Hash) == nil
 }

@@ -36,6 +36,8 @@ type DB struct {
 	sql     *sql.DB
 	path    string
 	guarded bool
+	// live is the commit guard of a database opened by OpenGuardedExisting.
+	live *liveConnector
 	// afterCommit, when set, runs after every transaction that committed.
 	afterCommit func(context.Context)
 	// A dedicated offline writer cannot retry compaction, even on error.

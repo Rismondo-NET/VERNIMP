@@ -310,6 +310,7 @@ POST /api/v1/teams tenant session
 POST /api/v1/tenant-conversion platform none
 POST /api/v1/tenants/create platform none
 POST /api/v1/tenants/rename platform none
+POST /api/v1/tenants/restore platform none +tenant
 POST /api/v1/tenants/retention platform none
 POST /api/v1/tenants/saml platform none
 POST /api/v1/tenants/state platform none

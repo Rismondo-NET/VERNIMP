@@ -53,7 +53,30 @@ test('nginx rollback evidence is limited to a failed configuration check before 
   assert.match(V.evidence.service.get('nginx'), /failed configuration test.*before reload/);
 });
 
-test('DNS evidence keeps setup guidance', () => {
-  const dns = mount('settings-dns-new', { providers: [{ id: 'rfc2136', fields: [] }] });
-  assert.match(dns('provider', 'rfc2136'), /propagation.*Lab.*BIND/s);
+test('DNS provider help and test notes come from the server catalogue, not from the provider id', () => {
+  const providers = [
+    { id: 'example-update', displayName: 'Example update', fields: [],
+      help: 'Checks propagation at the example name servers.', tested: 'Lab tested with Example DNS 1.0.' },
+    { id: 'rfc2136', displayName: 'Without metadata', fields: [] },
+    { id: 'example-lab', displayName: 'Example lab', labOnly: true, fields: [], help: 'Not shown for a lab provider.', tested: 'Lab tested with Example lab 2.' },
+    { id: 'example-help-only', displayName: 'Help only', fields: [], help: 'Removes only the TXT value it wrote.' },
+  ];
+  const dns = mount('settings-dns-new', { providers });
+  assert.equal(dns('provider', 'example-update'), 'Checks propagation at the example name servers. Lab tested with Example DNS 1.0.');
+  // A known id without metadata gets the generic sentence: the console holds no provider knowledge.
+  assert.equal(dns('provider', 'rfc2136'), 'What VERNIMP asks for below depends on the provider.');
+  assert.match(dns('provider', 'example-lab'), /^This provider works only against a server in the lab.*Lab tested with Example lab 2\.$/);
+  assert.doesNotMatch(dns('provider', 'example-lab'), /Not shown/);
+  assert.equal(dns('provider', 'example-help-only'), 'Removes only the TXT value it wrote.');
+  assert.equal(dns('provider', ''), 'What VERNIMP asks for below depends on the provider.');
+});
+
+test('the console keeps no per-provider DNS evidence', () => {
+  const V = {};
+  vm.runInNewContext(readFileSync(new URL('../../static/compatibility.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
+  assert.equal(V.evidence.dns, undefined);
+  for (const script of ['compatibility', 'views-settings']) {
+    const source = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /id === '(rfc2136|cloudflare)'|evidence\??\.dns/);
+  }
 });

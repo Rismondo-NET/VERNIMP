@@ -1,18 +1,22 @@
 package app
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/idfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -135,27 +139,31 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		t.Helper()
 		return exchange(subject, group, true)
 	}
-	// A scheduled retry in another tenant must not lock every guest out.
-	// Keep the signed exchange and the ordinary session checks below.
-	var other *App
+	// Work in another tenant does not reach a viewer of this one. Running and
+	// unresolved work there must not lock the viewer out, while identity
+	// evidence, the state-change fence and platform-wide grants stay strict.
+	var other, mine *App
 	for _, cell := range a.splitCells {
-		if string(cell.ID) == a.initialPair.tenant {
+		switch string(cell.ID) {
+		case a.initialPair.tenant:
 			other = cell
+		case target:
+			mine = cell
 		}
 	}
-	if other == nil || string(other.ID) == target {
+	if other == nil || mine == nil || other == mine {
 		t.Fatal("expected a separate tenant")
 	}
-	change := func(query string) {
+	change := func(query string, args ...any) {
 		t.Helper()
-		result, err := other.DB.SQL().ExecContext(ctx, query)
+		result, err := other.DB.SQL().ExecContext(ctx, query, args...)
 		splitCheck(t, err)
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			t.Fatal("unexpected change to pending work")
+			t.Fatal("unexpected change to the other tenant")
 		}
 	}
 	clk := a.API.Clock.(*clock.Fake)
-	blocked := func() {
+	blocked := func(subject, group string) {
 		t.Helper()
 		exchange(subject, group, false)
 		// Refill the ordinary per-source budget after each rejected flow.
@@ -163,24 +171,45 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	}
 	change(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms)
 		VALUES('login-test','test','login-test','host','test','running',10,1,1)`)
-	blocked()
-	change(`UPDATE jobs SET state='queued' WHERE id='login-test'`)
 	change(`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,next_run_ms)
 		VALUES('login-test',0,'check','unknown','login-test/check','unknown',10)`)
-	blocked()
-	change(`UPDATE steps SET state='retry',outcome='failed_retryable',next_run_ms=11 WHERE job_id='login-test'`)
-	blocked()
-	change(`UPDATE steps SET next_run_ms=10 WHERE job_id='login-test'`)
 	if other.idleForSuspension(ctx) {
-		t.Fatal("scheduled work must still block suspension")
+		t.Fatal("unresolved work must still block suspension")
 	}
+	// A platform-wide grant reaches the busy tenant: refused before commit.
+	blocked(idfixture.UUID(98), idfixture.UUID(97))
+	var registered int
+	splitCheck(t, a.Platform.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM main.users WHERE CAST(idp_subject AS TEXT)=?`, idfixture.UUID(98)).Scan(&registered))
+	if registered != 0 {
+		t.Fatal("a platform-wide grant committed while another tenant had unresolved work")
+	}
+	other.stateChange.Lock()
+	blocked(subject, group)
+	other.stateChange.Unlock()
+	// An unrelated tenant must still prove that the identity is absent. Even a
+	// disabled account with the same directory identity there blocks entry.
+	change(`INSERT INTO users(id,username,password_hash,role,disabled,created_ms,idp_tenant,idp_subject)
+		VALUES('usr_login_test','login-test','','viewer',1,1,?,?)`, directory, subject)
+	blocked(subject, group)
+	change(`DELETE FROM users WHERE id='usr_login_test'`)
+	entries := func(c *App) (n int) {
+		t.Helper()
+		splitCheck(t, c.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM main.audit_log WHERE action='session.tenant_entered'`).Scan(&n))
+		return n
+	}
+	otherBefore, targetBefore := entries(other), entries(mine)
 	guest := login(subject, group)
-	change(`DELETE FROM steps WHERE job_id='login-test' AND state='retry' AND outcome='failed_retryable' AND next_run_ms=10`)
-	change(`DELETE FROM jobs WHERE id='login-test' AND state='queued' AND next_run_ms=10`)
+	change(`DELETE FROM steps WHERE job_id='login-test' AND state='unknown'`)
+	change(`DELETE FROM jobs WHERE id='login-test' AND state='running'`)
 	user, session, err := a.Auth.AuthenticateSession(ctx, guest.Value)
 	splitCheck(t, err)
 	if !authn.IsSplitSAMLUser(user) || user.Role != "viewer" || session.PlatformAdmin || session.ActiveTenantID != target || len(session.TenantIDs) != 1 {
 		t.Fatal("unbound guest")
+	}
+	var sessions int
+	splitCheck(t, a.Platform.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM main.sessions WHERE CAST(user_id AS TEXT)=?`, user.ID).Scan(&sessions))
+	if sessions != 1 || entries(other) != otherBefore || entries(mine) != targetBefore+1 {
+		t.Fatal("sign-in did not create exactly one session in its own tenant")
 	}
 	read := func(endpoint, tab string, want int) {
 		t.Helper()
@@ -240,7 +269,7 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	post("certificates", all.ActiveTenantID, "{}", 403)
 	post("tenants/saml", all.ActiveTenantID, `{"disable":true,"expectedVersion":1}`, 403)
 	status(1, true)
-	for _, op := range []string{"create", "rename", "retention", "state"} {
+	for _, op := range []string{"create", "rename", "retention", "state", "restore"} {
 		post("tenants/"+op, all.ActiveTenantID, "{}", 403)
 	}
 	// A returning administrator can have a remembered tenant. The new
@@ -347,4 +376,56 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	read("certificates", all.ActiveTenantID, 401)
 	guest = viewer
 	read("certificates", target, 401)
+}
+
+// An unrelated cell keeps appending while sign-in reads it. Accept a snapshot
+// that extends the earlier live head and stays in the live chain; a reached
+// cell must not move at all, and no foreign or older chain is accepted.
+func TestCellSnapshotHeadAdvance(t *testing.T) {
+	ctx := t.Context()
+	open := func(name string) (*store.DB, *audit.Writer) {
+		path := filepath.Join(t.TempDir(), name)
+		dbfixture.Seed(t, path)
+		db, err := store.Open(ctx, path)
+		splitCheck(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		w := audit.New(db, clock.NewFake(time.Unix(1_700_000_000, 0)))
+		for i := range 2 {
+			splitCheck(t, w.Append(ctx, audit.Event{Actor: "system", Action: "test.work", ObjectType: "job", ObjectID: name, Detail: map[string]any{"i": i}}))
+		}
+		return db, w
+	}
+	db, w := open("cell.db")
+	_, foreign := open("foreign.db")
+	before, err := w.Head(ctx)
+	splitCheck(t, err)
+	splitCheck(t, w.Append(ctx, audit.Event{Actor: "system", Action: "test.work", ObjectType: "job", ObjectID: "advance"}))
+	elsewhere, err := foreign.Head(ctx)
+	splitCheck(t, err)
+	r, err := store.OpenReadOnly(ctx, db.Path())
+	splitCheck(t, err)
+	var actual audit.Head
+	splitCheck(t, r.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if actual, err = splitSnapshotHead(ctx, tx); err != nil || actual.Seq != before.Seq+1 {
+			t.Fatal("snapshot did not see the appended row")
+		}
+		if !cellSnapshotHead(ctx, tx, before, actual, false) || !cellSnapshotHead(ctx, tx, actual, actual, true) {
+			t.Fatal("a current snapshot was refused")
+		}
+		if cellSnapshotHead(ctx, tx, before, actual, true) {
+			t.Fatal("a reached cell moved between the live head and the snapshot")
+		}
+		ahead := actual
+		ahead.Seq++
+		if cellSnapshotHead(ctx, tx, ahead, actual, false) || cellSnapshotHead(ctx, tx, elsewhere, actual, false) || cellSnapshotHead(ctx, tx, audit.Head{}, actual, false) {
+			t.Fatal("an older snapshot or a foreign chain was accepted")
+		}
+		return nil
+	}))
+	splitCheck(t, r.Close())
+	splitCheck(t, w.Append(ctx, audit.Event{Actor: "system", Action: "test.work", ObjectType: "job", ObjectID: "after"}))
+	if w.CheckAnchor(ctx, actual.Seq, actual.Hash) != nil || foreign.CheckAnchor(ctx, actual.Seq, actual.Hash) == nil {
+		t.Fatal("live chain containment is wrong")
+	}
 }

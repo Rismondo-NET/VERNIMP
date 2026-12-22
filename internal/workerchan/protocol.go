@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -274,6 +275,15 @@ type CertificateUse struct {
 	Shared      bool   `json:"shared,omitempty"`
 }
 
+// windowsCoverage are the providers every Windows inventory reports a status
+// for. Each is also an accepted coverage key, so a key added here is accepted
+// without a second edit.
+var windowsCoverage = []string{"personal_store", "iis", "http_sys", "rdgw", "rdp_listener", "winrm_https", "ldaps", "sstp", "rds_role"}
+
+// extraCoverage are the other accepted coverage keys: extensions of a Windows
+// inventory and the standalone JVM inventory of Linux. None of them is required.
+var extraCoverage = []string{"adfs", "exchange", "tomcat"}
+
 var discoveryLabel = regexp.MustCompile(`^[a-zA-Z0-9 ._:\[\]*()-]{1,320}$`)
 
 func (d *Discovery) valid(o Operation) bool {
@@ -286,16 +296,14 @@ func (d *Discovery) valid(o Operation) bool {
 	// Linux can send a standalone, locally collected JVM inventory. Windows
 	// payloads must retain the complete original coverage, even when extended.
 	if len(d.Coverage) != 1 || d.Coverage["tomcat"] == "" {
-		for _, k := range []string{"personal_store", "iis", "http_sys", "rdgw", "rdp_listener", "winrm_https", "ldaps", "sstp", "rds_role"} {
+		for _, k := range windowsCoverage {
 			if d.Coverage[k] == "" {
 				return false
 			}
 		}
 	}
 	for provider, status := range d.Coverage {
-		switch provider {
-		case "personal_store", "iis", "http_sys", "rdgw", "rdp_listener", "winrm_https", "ldaps", "sstp", "rds_role", "adfs", "exchange", "tomcat":
-		default:
+		if !slices.Contains(windowsCoverage, provider) && !slices.Contains(extraCoverage, provider) {
 			return false
 		}
 		switch status {
