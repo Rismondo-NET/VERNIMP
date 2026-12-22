@@ -74,7 +74,7 @@ func TestCheckSplitCompletedDrift(t *testing.T) {
 		"cache":          projectAnswer,
 		"platform-seed":  `INSERT INTO main.agent_console_address(singleton) VALUES(1)`,
 		"registry": `INSERT INTO main.tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms)
-			VALUES('` + projectTenant + `','Default',1,'active',1,104,5,5)`,
+			VALUES('` + projectTenant + `','Default',1,'active',1,105,5,5)`,
 		"scheduler": `UPDATE main.heartbeat_settings SET next_attempt_ms=1`,
 		"policy":    `UPDATE main.access_policy SET revision=2`,
 		"schema":    `CREATE TABLE main.unexpected(v)`,

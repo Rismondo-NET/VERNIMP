@@ -28,6 +28,7 @@ func init() {
 		admin.must(200, "POST", path+"/reset-password", confirmed(map[string]any{"password": userPassword}))
 		admin.must(200, "POST", path+"/role", confirmed(map[string]any{"role": "scoped"}))
 		admin.must(200, "POST", path+"/retire", confirmed(nil))
+		admin.must(204, "POST", path+"/delete", confirmed(nil))
 		changeOption(admin, "requests", false, 200)
 		changeOption(admin, "requests", true, 200)
 	})
@@ -90,6 +91,129 @@ func TestAccountPasswordAndRetirement(t *testing.T) {
 	}
 	if strings.Contains(w.answers.String(), changedPassword) || w.count(`SELECT count(*) FROM audit_log WHERE detail LIKE ? OR detail LIKE '%argon2id%'`, "%"+changedPassword+"%") != 0 {
 		t.Fatal("credential material escaped")
+	}
+}
+
+// accountListed reports whether the user list shows the account.
+func accountListed(c *client, id string) bool {
+	c.w.t.Helper()
+	for _, u := range c.must(200, "GET", users, nil)["users"].([]any) {
+		if u.(map[string]any)["id"] == id {
+			return true
+		}
+	}
+	return false
+}
+
+// auditActors returns the names the audit log shows for one action.
+func auditActors(c *client, action string) []string {
+	c.w.t.Helper()
+	var out []string
+	for _, e := range c.must(200, "GET", "/api/v1/audit", nil)["entries"].([]any) {
+		if entry := e.(map[string]any); entry["action"] == action {
+			out = append(out, entry["actor"].(string))
+		}
+	}
+	return out
+}
+
+func TestDeleteRetiredAccount(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	admin, viewer := w.admin(), w.user("viewer")
+	setMCP(admin, true)
+	createMCPToken(t, viewer, map[string]any{})
+	id := w.userID("viewer-user")
+	path := users + "/" + id
+	mine := users + "/" + w.userID("admin")
+	team := admin.must(201, "POST", "/api/v1/teams", map[string]any{"name": "Night shift",
+		"memberSources": []map[string]any{{"source": "local", "principal": id, "access": "read"}}})
+	viewer.must(200, "POST", ownPasswordPath, map[string]any{"ownPassword": userPassword, "password": changedPassword})
+
+	// Not while the person can sign in, not oneself, not without proof.
+	viewer.signIn("viewer-user", changedPassword)
+	viewer.must(403, "POST", path+"/delete", map[string]any{"ownPassword": changedPassword})
+	admin.must(409, "POST", path+"/delete", confirmed(nil))
+	admin.must(403, "POST", mine+"/delete", confirmed(nil))
+	admin.must(200, "POST", path+"/disable", confirmed(nil))
+	admin.must(409, "POST", path+"/delete", confirmed(nil))
+	admin.must(200, "POST", path+"/retire", confirmed(nil))
+	admin.must(403, "POST", path+"/delete", map[string]any{"ownPassword": "wrong"})
+	if !accountListed(admin, id) {
+		t.Fatal("a refused deletion removed the account")
+	}
+
+	// A failure undoes everything.
+	w.exec(`CREATE TRIGGER stop_delete BEFORE INSERT ON audit_log WHEN NEW.action='user.delete' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	admin.must(500, "POST", path+"/delete", confirmed(nil))
+	w.exec(`DROP TRIGGER stop_delete`)
+	if !accountListed(admin, id) || w.count(`SELECT count(*) FROM mcp_tokens WHERE user_id=?`, id) != 1 ||
+		w.count(`SELECT count(*) FROM team_member_sources WHERE principal=?`, id) != 1 {
+		t.Fatal("a failed deletion left a partial change")
+	}
+
+	admin.must(204, "POST", path+"/delete", confirmed(nil))
+	if accountListed(admin, id) {
+		t.Fatal("the deleted account is still listed")
+	}
+	for _, table := range []string{"sessions", "mcp_tokens", "sign_in_flows"} {
+		if n := w.count(`SELECT count(*) FROM `+table+` WHERE user_id=?`, id); n != 0 {
+			t.Fatalf("%s still holds %d rows of the deleted account", table, n)
+		}
+	}
+	if w.count(`SELECT count(*) FROM team_member_sources WHERE team_id=?`, team["id"]) != 0 {
+		t.Fatal("the deleted account is still a team member")
+	}
+	for _, action := range []string{"/delete", "/retire", "/enable", "/disable"} {
+		if status, _ := admin.do("POST", path+action, confirmed(nil), nil); status != 404 && status != 409 {
+			t.Fatalf("%s on a deleted account answered %d", action, status)
+		}
+	}
+
+	// History names the person and the chain verifies.
+	if got := auditActors(admin, "user.change_password"); !reflect.DeepEqual(got, []string{"viewer-user (deleted)"}) {
+		t.Fatalf("the audit log names %v", got)
+	}
+	if admin.must(200, "GET", "/api/v1/audit/verify", nil)["ok"] != true {
+		t.Fatal("the audit chain does not verify")
+	}
+
+	// The name is free, and the new account shares nothing with the old one.
+	next := w.newClient()
+	if next.passwordSignIn("viewer-user", changedPassword) != 401 {
+		t.Fatal("the deleted account can sign in")
+	}
+	admin.must(201, "POST", users, confirmed(map[string]any{"username": "viewer-user", "role": "viewer", "password": userPassword}))
+	next.signIn("viewer-user", userPassword)
+	if w.userID("viewer-user") == id {
+		t.Fatal("the new account took over the old identity")
+	}
+	if got := auditActors(admin, "user.change_password"); !reflect.DeepEqual(got, []string{"viewer-user (deleted)"}) {
+		t.Fatalf("the audit log gives the old events to the new account: %v", got)
+	}
+}
+
+// Disabling blocks a person of the directory. Deleting only forgets the account.
+func TestDeleteDirectoryAccount(t *testing.T) {
+	w, d, directory, _ := approvalWorld(t)
+	admin := w.admin()
+	old := w.userID(entradouble.Admin.Name)
+	path := users + "/" + old
+	admin.must(409, "POST", path+"/delete", confirmed(nil))
+	admin.must(200, "POST", path+"/disable", confirmed(nil))
+	directory.must(401, "GET", session, nil)
+	refused := w.newClient()
+	if location, _ := refused.comeBack(d, refused.leave(), entradouble.Admin); problemOf(location) != "account_disabled" {
+		t.Fatalf("a disabled person: %s", location)
+	}
+	admin.must(204, "POST", path+"/delete", confirmed(nil))
+	if accountListed(admin, old) || w.count(`SELECT count(*) FROM users WHERE id=? AND idp_subject='' AND idp_tenant='' AND directory_verified_ms IS NULL`, old) != 1 {
+		t.Fatal("the deleted account keeps its directory identity")
+	}
+	// The person still holds the role in the directory, so signing in makes a new account.
+	w.directorySignIn(d, entradouble.Admin)
+	again := w.userID(entradouble.Admin.Name)
+	if again == old || !accountListed(admin, again) {
+		t.Fatal("signing in again brought the deleted account back")
 	}
 }
 

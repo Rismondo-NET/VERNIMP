@@ -56,9 +56,9 @@ When you create a bulk code, give it a descriptive name and choose one environme
 
 Under **Hosts → Bulk enrollment codes**, expand **Devices** for a code to see the computers that used it. Follow the host link to review the request or the current identity. The list distinguishes an expired request from an expired identity. A host paused after a restore requires review before it can resume. **Uses** counts accepted submissions, including requests that were later rejected. Codes with the same name have separate device lists.
 
-**Delete…** immediately invalidates the code and rejects pending requests, including those for an expired code. Confirmed hosts remain enrolled. Expand **Deleted bulk codes** to review the code name, dates and devices. You cannot restore the code or retrieve its value. To remove an individual host's access, revoke the host separately.
+**Delete…** immediately invalidates the code and rejects pending requests, including those for an expired code. Confirmed hosts remain enrolled, and a host that used the code still shows its name. The code itself is gone for good. **History** keeps the record of the deletion. To remove an individual host's access, revoke the host separately.
 
-Over the API, `POST /api/v1/hosts/enrollment-codes` takes `name`, `environment` and an optional RFC 3339 `expiresAt`. Leave out `expiresAt` for a code that is valid until it is revoked. Administrators can list the history with `GET /api/v1/hosts/enrollment-codes?includeDeleted=true`. Use `DELETE /api/v1/hosts/enrollment-codes/{id}` for revocation or `DELETE /api/v1/hosts/enrollment-codes/{id}/record` for deletion.
+Over the API, `POST /api/v1/hosts/enrollment-codes` takes `name`, `environment` and an optional RFC 3339 `expiresAt`. Leave out `expiresAt` for a code that is valid until it is revoked. Administrators can list the codes with `GET /api/v1/hosts/enrollment-codes`. Use `DELETE /api/v1/hosts/enrollment-codes/{id}` for revocation or `DELETE /api/v1/hosts/enrollment-codes/{id}/record` for permanent deletion. A host that used a deleted code still names it as `bulkCodeName`.
 
 Your server administrator can turn adoption off. In that case every host needs a one-use or bulk code.
 
@@ -746,7 +746,7 @@ Type `yes` to confirm, or add `--silent` for unattended removal. An unfinished c
 
 On both platforms, removal keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later reinstall can pick the identity up again. Keep these directories protected, because they contain private key material.
 
-To retire a host permanently, also choose **Hosts → Remove host…** in the console and type the host name. This revokes the agent's identity. Before enrolling the same machine afresh, move the retained agent state to protected, administrator-only storage.
+To retire a host permanently, also choose **Hosts → Remove host…** in the console and type the host name. This revokes the agent's identity. The host then stays under **Removed and rejected hosts** until an administrator chooses **Delete permanently…** there. Before enrolling the same machine afresh, move the retained agent state to protected, administrator-only storage.
 
 ## Troubleshooting
 

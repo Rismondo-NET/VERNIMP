@@ -44,6 +44,7 @@ export function liveRoutes({ production }) {
     ['settings-users-new', 'settings/users/new'],
     ['settings-signin', 'settings/signin'],
     ['settings-backup', 'settings/backup'],
+    ['settings-cleanup', 'settings/cleanup'],
     ['settings-monitoring', 'settings/monitoring'],
     ['settings-notifications', 'settings/notifications'],
     ['settings-connection-pins', `consumers/connections/${production.prodConnId}/pins`],

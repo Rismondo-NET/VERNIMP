@@ -25,6 +25,7 @@ func (s *Server) mcpAdminRoutes() []route {
 		{http.MethodPost, "/api/v1/mcp/tokens", false, authz.Read, s.createMCPToken, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/mcp/tokens/reauth", false, authz.Read, s.reauthMCPToken, scopeTenant, viaSession},
 		{http.MethodDelete, "/api/v1/mcp/tokens/{id}", false, authz.Read, s.revokeMCPToken, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/mcp/tokens/{id}/delete", false, authz.Read, s.deleteMCPToken, scopeTenant, viaSession},
 	}
 }
 
@@ -210,6 +211,18 @@ func (s *Server) reauthMCPToken(c *call) (int, any, error) {
 	}
 	departure, err := f.StartConfirmation(ctx, authn.PurposeAdministration, c.user, c.token, mcpTokenProof(request))
 	return s.leaveToConfirm(c, departure, err)
+}
+
+// deleteMCPToken removes an ended token from the list. A valid one is revoked first.
+func (s *Server) deleteMCPToken(c *call) (int, any, error) {
+	err := s.mcpCredentials().Delete(c.r.Context(), c.user, c.id())
+	if errors.Is(err, store.ErrMCPTokenActive) {
+		return http.StatusConflict, map[string]string{"error": "the token is still valid. Revoke it first"}, nil
+	}
+	if err != nil {
+		return failed(err)
+	}
+	return nothing()
 }
 
 func (s *Server) revokeMCPToken(c *call) (int, any, error) {

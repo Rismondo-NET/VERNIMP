@@ -107,6 +107,11 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = deleted.exercised[key]
 	}
 
+	// So does erasing the keys of versions that expired long ago.
+	const expiredRoute = "POST /api/v1/certificates/{id}/expired-keys/erase"
+	w.exercised[expiredRoute] = exerciseExpiredKeyErasure(t).exercised[expiredRoute]
+	w.exercised[cleanupReauthRoute] = exerciseCleanupReauth(t).exercised[cleanupReauthRoute]
+
 	switched := exerciseBindingSwitch(t)
 	for _, key := range []string{
 		"POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview",

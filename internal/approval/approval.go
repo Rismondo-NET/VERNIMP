@@ -69,6 +69,8 @@ const (
 	ActionACMERenewGrant          = "acme_grant_renew"
 	ActionACMEEnroll              = "acme_enroll"
 	ActionCertificateDelete       = "certificate_delete"
+	ActionExpiredKeyErase         = "expired_key_erase"
+	ActionRetention               = "expired_retention"
 	ActionSCEPGrant               = "scep_grant_create"
 	ActionSCEPEnroll              = "scep_enroll"
 )
@@ -177,6 +179,9 @@ type Scope struct {
 	// Initialization is the reviewed preflight and intent of the first setup of
 	// one binding (ActionInitializeBinding). Its single-use approval names it.
 	Initialization BindingInitialization
+	// Versions are the expired versions whose private keys are erased
+	// (ActionExpiredKeyErase). Its single-use approval names each of them.
+	Versions []string
 }
 
 // AdoptionEnvironmentType names the environment chosen for an unassigned
@@ -242,6 +247,11 @@ func (s Scope) Named() []Ref {
 	case ActionExportKey:
 		add("certificate", s.Certificate)
 		add("version", s.Version)
+	case ActionExpiredKeyErase:
+		add("certificate", s.Certificate)
+		for _, id := range s.Versions {
+			add("version", id)
+		}
 	case ActionRetireImport:
 		add("deployment", s.Deployment)
 		add("certificate", s.Certificate)
@@ -417,7 +427,7 @@ func scan(r interface{ Scan(...any) error }) (Approval, error) {
 	store.DecodeJSON(bindings, &a.BindingIDs)
 	store.DecodeJSON(actions, &a.Actions)
 	a.Created, a.Used, a.Revoked = store.T(created), store.FromNullMs(used), store.FromNullMs(revoked)
-	if !a.renewalStanding() || expires != noStandingEnd {
+	if !a.canHaveNoEnd() || expires != noStandingEnd {
 		a.Expires = store.T(expires)
 	}
 	return a, nil
@@ -1167,7 +1177,7 @@ var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, A
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionPinChange, ActionCredentialReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
 	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
-	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionSCEPGrant}
+	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant}
 
 func ADCSResubmitScope(job, certificate, ca, host string) Scope {
 	return Scope{Action: ActionADCSResubmit, Job: job, Certificate: certificate, CAProfile: ca, WorkerHost: host, RequireSingleUse: true}
@@ -1292,6 +1302,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			}
 			if in.Action == ActionCertificateDelete && (IsMCP(ctx) || len(in.Objects) != 1 || in.Objects[0].Type != "certificate") {
 				return invalid("approve the permanent deletion of one certificate in the console")
+			}
+			if in.Action == ActionExpiredKeyErase && IsMCP(ctx) {
+				return invalid("approve the erasure of expired private keys in the console")
 			}
 			if in.Action == ActionReissueDeliver {
 				return s.draftReissue(ctx, q, &a, in.Objects)

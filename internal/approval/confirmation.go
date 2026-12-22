@@ -31,6 +31,8 @@ var confirmationRules = map[string]ConfirmationRule{
 
 	// Destroys every private key of the certificate. Nothing brings them back.
 	ActionCertificateDelete: {TypedName: true, Fresh: true},
+	// Erased keys cannot be brought back. The approval is the confirmation.
+	ActionExpiredKeyErase: {Fresh: true},
 }
 
 func RuleFor(action string) ConfirmationRule { return confirmationRules[action] }

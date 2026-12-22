@@ -16,6 +16,7 @@ func init() {
 		"ReinstateWorkerHost":      authz.Manage,
 		"RejectWorkerHost":         authz.Manage,
 		"RevokeWorkerHost":         authz.Manage,
+		"DeleteWorkerHost":         authz.Manage,
 		"GetWorkerHost":            authz.Read,
 		"WorkerInventory":          authz.Read,
 		"InspectWorkerHost":        authz.Deploy,

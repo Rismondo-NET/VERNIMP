@@ -218,6 +218,31 @@ test('Windows setup describes the enrollment code as optional', () => {
   assert.match(V.root.markup, /enrollment code is optional in the wizard/);
 });
 
+test('a removed host can be deleted for good, a host in use cannot', () => {
+  const removed = pendingHost({ state: 'revoked' });
+  const page = (V, hosts) => V.views.hosts.render(listData(hosts)).text;
+  const V = hostsConsole('admin');
+  assert.match(page(V, [removed]), /Removed and rejected hosts \(1\).*data-action="delete-host" data-id="h1">Delete permanently…<span class="visually-hidden"> app01\.example\.test/s);
+  assert.doesNotMatch(page(V, [pendingHost({ state: 'active' }), pendingHost({ id: 'h2', state: 'suspended' })]), /delete-host/);
+  const detail = (host) => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
+  assert.match(detail(removed), /data-action="delete-host"/);
+  assert.doesNotMatch(detail(removed), /revoke-host/);
+  assert.doesNotMatch(detail(pendingHost({ state: 'active', mode: 'inspect' })), /delete-host/);
+  assert.doesNotMatch(page(hostsConsole('operator'), [removed]), /delete-host/);
+  assert.doesNotMatch(page(hostsConsole('admin', { sample: true }), [removed]), /delete-host/);
+
+  V.current.data = listData([removed, pendingHost({ id: 'h2', state: 'active' })]);
+  V.handlers.get('delete-host')({ dataset: { id: 'h2' } });
+  assert.equal(V.performed.length, 0, 'an active host has to be removed first');
+  V.handlers.get('delete-host')({ dataset: { id: 'h1' } });
+  const [spec] = V.performed;
+  assert.match(spec.heading, /Delete app01\.example\.test permanently/);
+  assert.match(spec.body.text, /cannot be undone/);
+  assert.match(spec.body.text, /can enroll again as a new host/);
+  assert.equal(spec.noDefault, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['deleteHost', { params: { id: 'h1' } }]);
+});
+
 test('only administrators outside sample mode read and see bulk codes', async () => {
   const base = { hosts: { hosts: [] }, alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] } };
   for (const [role, sample] of [['viewer', false], ['operator', false], ['scoped', false], ['admin', true]]) {
@@ -369,7 +394,8 @@ test('the API knows the bulk code endpoints', () => {
   const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto });
   vm.runInContext(readFileSync(new URL('../../static/api.js', import.meta.url), 'utf8'), ctx);
   const { ENDPOINTS } = ctx.window.Vernimp.api;
-  assert.deepEqual([...ENDPOINTS.hostEnrollmentCodes], ['GET', '/api/v1/hosts/enrollment-codes?includeDeleted=true']);
+  assert.deepEqual([...ENDPOINTS.deleteHost], ['POST', '/api/v1/hosts/{id}/delete']);
+  assert.deepEqual([...ENDPOINTS.hostEnrollmentCodes], ['GET', '/api/v1/hosts/enrollment-codes']);
   assert.deepEqual([...ENDPOINTS.deleteHostEnrollmentCode], ['DELETE', '/api/v1/hosts/enrollment-codes/{id}/record']);
   assert.deepEqual([...ENDPOINTS.createHostEnrollmentCode], ['POST', '/api/v1/hosts/enrollment-codes']);
   assert.deepEqual([...ENDPOINTS.revokeHostEnrollmentCode], ['DELETE', '/api/v1/hosts/enrollment-codes/{id}']);
@@ -385,8 +411,6 @@ const devices = [
 const withDevices = [
   { ...codes[0], devices },
   codes[1], codes[2], codes[3],
-  { id: 'c5', name: 'Gone batch', environment: 'staging', createdAt: '2026-10-01T08:00:00Z', deletedAt: '2026-11-04T08:00:00Z', uses: 2,
-    devices: [{ id: 'h-e', hostname: 'old01.example.test', state: 'active' }] },
 ];
 
 test('each bulk code lists its devices by host ID with state, links and confirmed or submitted stage', () => {
@@ -420,28 +444,19 @@ test('expired identities and requests are neither active nor waiting for review'
   assert.doesNotMatch(page, /1 active|1 waiting for review/);
 });
 
-test('deleted codes are hidden in a closed disclosure and never offer actions', () => {
+test('the page keeps no list of deleted codes, and a host names the code it used', () => {
   const V = hostsConsole('admin');
   const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
-  const main = page.slice(0, page.indexOf('id="deleted-enrollment-codes"'));
-  const hidden = page.slice(page.indexOf('id="deleted-enrollment-codes"'));
-  assert.doesNotMatch(main, /Gone batch/, 'a deleted code is not in the main list');
-  assert.match(page, /<details class="destination" id="deleted-enrollment-codes"><summary>Deleted bulk codes \(1\)<\/summary>/);
-  assert.match(hidden, /Gone batch/);
-  assert.match(hidden, /href="#hosts\/h-e"/);
-  assert.doesNotMatch(hidden.slice(0, hidden.indexOf('</details>', hidden.indexOf('Gone batch') + 200)), /data-id="c5"/);
-  assert.match(page, /panel-count">4</, 'the count leaves deleted codes out');
-  const none = V.views.hosts.render(listData([], { enrollmentCodes: { items: codes } })).text;
-  assert.doesNotMatch(none, /Deleted bulk codes/);
+  assert.match(page, /panel-count">4</);
+  assert.doesNotMatch(page, /Deleted bulk codes/);
 });
 
-test('Revoke stays for usable codes and Delete is offered for every code that is not deleted', () => {
+test('Revoke stays for usable codes and Delete is offered for every code', () => {
   const V = hostsConsole('admin');
   const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
   for (const id of ['c1', 'c2']) assert.match(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}">Revoke…`));
   for (const id of ['c3', 'c4']) assert.doesNotMatch(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}"`));
   for (const id of ['c1', 'c2', 'c3', 'c4']) assert.match(page, new RegExp(`data-action="delete-enrollment-code" data-id="${id}">Delete…`));
-  assert.doesNotMatch(page, /data-action="delete-enrollment-code" data-id="c5"/);
   assert.match(page, /Expired/);
   assert.match(page, /Revoked/);
 });
@@ -449,9 +464,6 @@ test('Revoke stays for usable codes and Delete is offered for every code that is
 test('deleting explains its effects and sends the record DELETE for that code only', () => {
   const V = hostsConsole('admin');
   V.current.data = { enrollmentCodes: { items: withDevices } };
-  V.handlers.get('delete-enrollment-code')({ dataset: { id: 'c5' } });
-  V.handlers.get('revoke-enrollment-code')({ dataset: { id: 'c5' } });
-  assert.equal(V.performed.length, 0, 'a deleted code is not deleted or revoked again');
   V.handlers.get('delete-enrollment-code')({ dataset: { id: 'c1' } });
   const active = V.performed[0];
   assert.equal(active.heading, 'Delete Vienna rollout');
@@ -462,13 +474,14 @@ test('deleting explains its effects and sends the record DELETE for that code on
   assert.match(active.body.text, /rejects all pending requests/);
   assert.match(active.body.text, /1 device is waiting for review/);
   assert.match(active.body.text, /Confirmed hosts keep their access/);
-  assert.match(active.body.text, /Deleted bulk codes/);
+  assert.match(active.body.text, /Each host that used this code still shows its name\./);
   assert.match(active.body.text, /cannot be undone/);
   assert.deepEqual(JSON.parse(JSON.stringify(active.request())), ['deleteHostEnrollmentCode', { params: { id: 'c1' } }]);
   for (const id of ['c3', 'c4']) {
     V.handlers.get('delete-enrollment-code')({ dataset: { id } });
     const spec = V.performed.at(-1);
     assert.match(spec.body.text, /already inactive/);
+    assert.doesNotMatch(spec.body.text, /still shows its name/, 'no host used it');
     assert.doesNotMatch(spec.body.text, /revokes the code now/);
     assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['deleteHostEnrollmentCode', { params: { id } }]);
   }
@@ -483,12 +496,12 @@ test('deleting is for administrators outside sample mode only', () => {
   }
 });
 
-test('the Hosts page reads bulk codes including deleted ones', async () => {
+test('the Hosts page reads bulk codes', async () => {
   const V = hostsConsole('admin', { answers: { hosts: { hosts: [] }, alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] },
     hostEnrollmentCodes: { items: withDevices } } });
   const data = await V.views.hosts.load();
   assert.ok(V.calls.some(([name]) => name === 'hostEnrollmentCodes'));
-  assert.equal(data.enrollmentCodes.items.length, 5);
+  assert.equal(data.enrollmentCodes.items.length, 4);
 });
 
 test('silent installation explains code files, omitting them for adoption, and the optional prompt', () => {

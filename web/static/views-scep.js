@@ -33,7 +33,7 @@
   // A device receives a certificate that Intune authorized only after Intune has its report.
   const REPORT = { pending: ['info', 'Reporting to Intune'], failed: ['warning', 'Issued, not delivered'] };
   const requestStatus = (r) => chip(...(r.revoked ? ['warning', 'Revoked'] : (r.state === 'issued' && REPORT[r.report]) || ({
-    issued: ['success', 'Issued'], pending: ['info', 'Waiting for approval'], issuing: ['info', 'Waiting for the public CA'], refused: ['error', 'Refused'], denied: ['error', 'Denied'],
+    issued: ['success', 'Issued'], pending: ['info', 'Waiting for approval'], issuing: ['info', 'Waiting for the public CA'], refused: ['error', 'Refused'], denied: ['error', 'Denied'], deleted: ['neutral', 'Expired and deleted'],
   })[r.state] || ['neutral', r.state]));
 
   // Name kinds in the order of the form. The key is the field of the API.
@@ -305,7 +305,7 @@
       ]), 'One-time challenges') : empty('No challenges', 'Create one for the first device. It is shown once.')}`, { count: challenges.length });
   }
 
-  const requested = (r) => r.names?.length ? r.names.join(', ') : 'Name not readable';
+  const requested = (r) => r.names?.length ? r.names.join(', ') : r.state === 'deleted' ? 'Name deleted with the certificate' : 'Name not readable';
   function history(p, ca, requests, admin) {
     return panel('Enrollments', requests.length ? table(['Requested names', fit('Outcome'), 'Cause', fit('Received'), ''], requests.map((r) => [
       html`<strong class="break">${r.certificateId ? html`<a href="#certificates/${r.certificateId}">${requested(r)}</a>` : requested(r)}</strong>

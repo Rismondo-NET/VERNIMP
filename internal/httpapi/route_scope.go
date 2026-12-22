@@ -137,6 +137,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/users/{id}/reset-password":         {scopeTenant, "revokes the user's MCP tokens (authn/accounts.go:134 via accounts.go:54)"},
 	"POST /api/v1/users/{id}/role":                   {scopeTenant, "revokes MCP tokens and approvals, reconciles approver alerts (authn/accounts.go:134-141, approval/approver.go:69)"},
 	"POST /api/v1/users/{id}/retire":                 {scopeTenant, "revokes MCP tokens and approvals, reconciles approver alerts (authn/accounts.go:134-141, approval/approver.go:69)"},
+	"POST /api/v1/users/{id}/delete":                 {scopeTenant, "deletes MCP tokens and team memberships and reconciles approver alerts (store.DeleteUser, authn/accounts.go, approval/approver.go:69)"},
 	"POST /api/v1/users/{id}/disable":                {scopeTenant, "revokes MCP tokens and the approvals the user gave (authn/authn.go:485, signin.go:691)"},
 	"POST /api/v1/users/{id}/enable":                 {scopeTenant, "revokes the user's MCP tokens and reconciles approver alerts (authn/authn.go:481-487, signin.go:691, approval/approver.go:89)"},
 	"POST /api/v1/session":                           {scopeTenant, "LDAP sign-in records verified team groups and on lost access revokes MCP tokens (authn/ldap_signin.go:380,430,474)"},
@@ -191,6 +192,7 @@ var crossings = map[string]crossing{
 	"PUT /api/v1/certificates/{id}/name":                                     {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/device-addresses":                                  {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/mcp":                                               {scopePlatform, confirmationUse},
+	"PUT /api/v1/cleanup":                                                    {scopePlatform, confirmationUse},
 	"POST /api/v1/mcp/tokens":                                                {scopePlatform, confirmationUse},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             {scopePlatform, confirmationUse},
 	"POST /api/v1/requests/{id}/approve":                                     {scopePlatform, confirmationUse},
@@ -201,6 +203,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": {scopePlatform, reauthFlow},
 	"POST /api/v1/settings/device-addresses/reauth":                          {scopePlatform, reauthFlow},
 	"POST /api/v1/settings/mcp/reauth":                                       {scopePlatform, reauthFlow},
+	"POST /api/v1/cleanup/reauth":                                            {scopePlatform, reauthFlow},
 	"POST /api/v1/mcp/tokens/reauth":                                         {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      {scopePlatform, reauthFlow},
 }

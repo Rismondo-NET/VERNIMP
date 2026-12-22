@@ -13,12 +13,11 @@ import (
 // selector. Like the Hosts page, take the last receipt in insertion order,
 // even if a clock correction made an older receipt look newer.
 const inspections = `
-SELECT h.connection_id,h.linux_scope<>'',o.kind,o.observed_ms,o.result
+SELECT COALESCE(h.connection_id,h.id),h.linux_scope<>'',o.kind,o.observed_ms,o.result
 FROM worker_hosts h
 LEFT JOIN worker_observations o ON o.host_id=h.id AND o.rowid IN (
  SELECT max(rowid) FROM worker_observations GROUP BY host_id,kind,binding
-)
-WHERE h.connection_id IS NOT NULL`
+)`
 
 type reportedUse struct {
 	file, service bool
@@ -31,6 +30,7 @@ type inspection struct {
 	uses    map[string]reportedUse
 }
 
+// The key is the host's connection, or its own ID while it has none.
 // Only positive matches provide evidence. A bounded inspection cannot prove
 // absence. Discovery labels, file paths and selectors never leave this lookup.
 func hostInspections(ctx context.Context, q store.Querier) (map[string]*inspection, error) {

@@ -41,7 +41,7 @@ const credentialRecoveryFrom = ` FROM jobs j
 // StoppedDeliveries groups the recovery links on the administrator's connection list.
 func StoppedDeliveries(ctx context.Context, q store.Querier) (map[string][]StoppedDelivery, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.id,d.id,j.id,c.id,c.name,cert.name,d.version_id,
-		(SELECT count(*) FROM versions WHERE certificate_id=cert.id)`+credentialRecoveryFrom+
+		(SELECT count(*)+max(deleted_before) FROM versions WHERE certificate_id=cert.id)`+credentialRecoveryFrom+
 		` AND d.state IN ('failed','needs_attention') ORDER BY c.name,cert.name`)
 	if err != nil {
 		return nil, err

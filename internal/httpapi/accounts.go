@@ -61,6 +61,9 @@ func (s *Server) localChange(action string) func(*call) (int, any, error) {
 		if action == authn.ChangePassword {
 			http.SetCookie(c.w, &http.Cookie{Name: CookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 		}
+		if action == authn.DeleteAccount {
+			return nothing()
+		}
 		return ok(viewUser(u))
 	}
 }

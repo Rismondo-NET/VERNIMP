@@ -16,16 +16,15 @@ type WorkerBulkCodeInput struct {
 	Expires     *time.Time `json:"expiresAt,omitempty"`
 }
 
-// WorkerBulkCodes lists bulk enrollment codes. Deleted codes are included only
-// when includeDeleted is set.
-func (a Acting) WorkerBulkCodes(ctx context.Context, includeDeleted bool) ([]workerchan.BulkCode, error) {
+// WorkerBulkCodes lists bulk enrollment codes. Deleted codes are gone.
+func (a Acting) WorkerBulkCodes(ctx context.Context) ([]workerchan.BulkCode, error) {
 	if err := a.allow(authz.Manage); err != nil {
 		return nil, err
 	}
 	if a.s.Workers == nil {
 		return []workerchan.BulkCode{}, nil
 	}
-	return a.s.Workers.BulkCodes(ctx, includeDeleted)
+	return a.s.Workers.BulkCodes(ctx)
 }
 
 func (a Acting) CreateWorkerBulkCode(ctx context.Context, in WorkerBulkCodeInput) (workerchan.BulkCode, vault.Secret, error) {

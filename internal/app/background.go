@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
@@ -47,6 +48,12 @@ func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Sch
 	every("notifications", interval, func(ctx context.Context) {
 		if err := a.Service.Notifications.Tick(ctx); err != nil && ctx.Err() == nil {
 			a.Log.Error("notification scheduler failed")
+		}
+	})
+	// Each cleanup keeps its own daily schedule in the database.
+	every("cleanup", time.Hour, func(ctx context.Context) {
+		if err := errors.Join(a.Service.CleanupExpired(ctx), a.Service.CleanupHistory(ctx)); err != nil && ctx.Err() == nil {
+			a.Log.Error("cleanup failed", "error", err)
 		}
 	})
 	// Audit quarantine must still retry its outstanding platform hold even

@@ -56,6 +56,14 @@ test('the history shows outcome and cause, and offers only fitting actions', () 
   assert.match(page(V, { requests: [refused] }), /delete-scep-profile/);
 });
 
+test('an enrollment that retention deleted stays without names and without actions', () => {
+  const { V } = load();
+  const out = page(V, { requests: [{ ...request, names: [], state: 'deleted', versionId: '' }] });
+  assert.match(out, /Expired and deleted/);
+  assert.match(out, /Name deleted with the certificate/);
+  assert.doesNotMatch(out, /data-action="(?:revoke|approve|deny)-scep/);
+});
+
 test('people without administrator rights see the state without actions', () => {
   const { V } = load({ role: 'viewer' });
   const out = page(V, { requests: [{ ...request, state: 'pending', certificateId: '' }] });

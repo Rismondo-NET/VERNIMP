@@ -68,7 +68,7 @@ type evidence struct {
 // Version numbering and same-clock deployment order follow store.List*.
 const records = `
 WITH versions_numbered AS (
- SELECT id, fingerprint, row_number() OVER (PARTITION BY certificate_id ORDER BY created_ms, rowid) AS number
+ SELECT id, fingerprint, deleted_before+row_number() OVER (PARTITION BY certificate_id ORDER BY created_ms, rowid) AS number
  FROM versions
 ), latest AS MATERIALIZED (
  SELECT binding_id, deployment_id, host, port, sni, checked_ms, purpose, expected_fp, served_leaf_fp, fingerprint_match, name_match, chain_result, error,

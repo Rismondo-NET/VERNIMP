@@ -13,10 +13,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// Only standing certificate renewal approvals interpret zero milliseconds as
-// no end date. Dated grants keep the existing NOT NULL column and end dates.
+// Only standing approvals for certificate renewal and for the retention of
+// expired certificates interpret zero milliseconds as no end date. Dated grants keep the existing NOT NULL column and end dates.
 const noStandingEnd = 0
-const liveExpiry = `(expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`
+const liveExpiry = `(expires_ms>? OR (kind='standing' AND action IN ('','` + ActionRetention + `') AND expires_ms=0))`
 
 // StateScopeChanged is the visible state of a standing grant that no longer
 // matches the certificate and pairings it was given for.
@@ -51,7 +51,11 @@ func (r standingRecord) legacy() bool { return r.Scope == "" && r.PairingCheck =
 
 func (a Approval) renewalStanding() bool { return a.Kind == Standing && a.Action == "" }
 
-func (a Approval) hasNoEnd() bool { return a.renewalStanding() && a.Expires.IsZero() }
+func (a Approval) canHaveNoEnd() bool {
+	return a.renewalStanding() || a.Kind == Standing && a.Action == ActionRetention
+}
+
+func (a Approval) hasNoEnd() bool { return a.canHaveNoEnd() && a.Expires.IsZero() }
 
 func (a Approval) encodedObjects() string {
 	if a.renewalStanding() {

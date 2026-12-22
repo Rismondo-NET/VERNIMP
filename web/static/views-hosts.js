@@ -563,6 +563,11 @@
   /** How a pending host enrolled, in the words of the list and the review dialog. Unreported: nothing. */
   const enrollmentWords = (h) => {
     if (h.state !== 'pending') return '';
+    return enrollmentMethod(h);
+  };
+  /** The same for any host: a host that used a bulk code names it, also after the code was deleted. */
+  const enrollmentMethod = (h) => {
+    if (h.enrollmentMethod === 'adoption' && h.state !== 'pending') return 'Adopted without a code';
     if (h.enrollmentMethod === 'adoption') return h.unassigned ? 'Adoption request from an unassigned network' : 'Adoption request without a code';
     if (h.enrollmentMethod === 'bulk') return h.bulkCodeName ? `Bulk code ${h.bulkCodeName}` : 'Bulk code';
     return '';
@@ -780,20 +785,14 @@
     const intro = html`<p>Several machines can enroll with one bulk code. Each machine still waits here as pending until you review its key fingerprint. Use <strong>Add a host</strong> for a single machine.</p>`;
     if (error) return panel('Bulk enrollment codes', html`${intro}<p class="notice" role="status" id="enrollment-codes-error">Bulk codes could not be read. ${error}</p>`, { id: 'enrollment-codes' });
     const byDate = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
-    const live = items.filter((c) => !c.deletedAt).sort((a, b) => Number(!!a.revokedAt) - Number(!!b.revokedAt) || byDate(a, b));
-    const deleted = items.filter((c) => c.deletedAt).sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+    const live = [...items].sort((a, b) => Number(!!a.revokedAt) - Number(!!b.revokedAt) || byDate(a, b));
     const uses = (c) => (Number.isInteger(c.uses) ? String(c.uses) : 'Not reported');
-    const deletedList = deleted.length > 0 && html`<details class="destination" id="deleted-enrollment-codes"><summary>Deleted bulk codes (${deleted.length})</summary>
-      <p>These codes no longer work. Hosts confirmed with them keep their access and history.</p>
-      ${table(['Name', fit('Environment'), fit('Created'), fit('Deleted'), fit('Uses'), 'Devices'], deleted.map((c) => [
-        html`<strong class="break">${c.name}</strong>`, ui.environment(c.environment), dateTime(c.createdAt), dateTime(c.deletedAt), uses(c), devicesCell(c),
-      ]), 'Deleted bulk codes')}</details>`;
     return panel('Bulk enrollment codes', html`${intro}${live.length
       ? table(['Name', fit('Environment'), fit('Created'), fit('Expires'), fit('Uses'), 'Devices', fit('State'), ''], live.map((c) => [
           html`<strong class="break">${c.name}</strong>`, ui.environment(c.environment), dateTime(c.createdAt),
           c.expiresAt ? dateTime(c.expiresAt) : 'No expiry', uses(c), devicesCell(c), codeState(c), codeActions(c),
         ]), 'Bulk enrollment codes')
-      : empty('No bulk codes', 'Create one before you install the agent on several machines. Revoke it when the rollout is done.', create)}${deletedList}`,
+      : empty('No bulk codes', 'Create one before you install the agent on several machines. Revoke it when the rollout is done.', create)}`,
     { id: 'enrollment-codes', count: live.length, actions: live.length ? create : '' });
   }
 
@@ -868,7 +867,7 @@
 
   V.actions.register('revoke-enrollment-code', (el) => {
     const c = V.current.data?.enrollmentCodes?.items?.find((item) => item.id === el.dataset.id);
-    if (!c || c.revokedAt || c.deletedAt || !may('manage') || api.isSample()) return;
+    if (!c || c.revokedAt || !may('manage') || api.isSample()) return;
     V.approvals.perform({
       heading: `Revoke ${c.name}`, confirm: 'Revoke code', tone: 'danger', hasKey: false,
       body: html`${codeIdentity(c)}<p>This rejects pending requests made with this code and prevents new ones. Confirmed hosts keep their access. Revocation cannot be undone.</p>`,
@@ -879,14 +878,14 @@
 
   V.actions.register('delete-enrollment-code', (el) => {
     const c = V.current.data?.enrollmentCodes?.items?.find((item) => item.id === el.dataset.id);
-    if (!c || c.deletedAt || !may('manage') || api.isSample()) return;
+    if (!c || !may('manage') || api.isSample()) return;
     const usable = !c.revokedAt && !codeExpired(c);
     const waiting = codeDevices(c).filter((d) => d.state === 'pending').length;
     V.approvals.perform({
       heading: `Delete ${c.name}`, confirm: 'Delete code', tone: 'danger', hasKey: false,
       body: html`${codeIdentity(c)}<p>${usable ? 'This revokes the code now.' : 'This code is already inactive.'}
         Deleting it rejects all pending requests.${waiting ? html` <strong>${waiting === 1 ? '1 device is' : `${waiting} devices are`} waiting for review.</strong>` : ''}</p>
-        <p>Confirmed hosts keep their access. You can still see the device list under <strong>Deleted bulk codes</strong>. Deletion cannot be undone.</p>`,
+        <p>Confirmed hosts keep their access.${codeDevices(c).length ? ' Each host that used this code still shows its name.' : ''} Deletion cannot be undone.</p>`,
       request: () => ['deleteHostEnrollmentCode', { params: { id: c.id } }],
       done: 'Bulk code deleted.', after: () => V.app.reload(),
     });
@@ -953,8 +952,9 @@
         ${may('manage') && !api.isSample() && enrollmentCodes && codesPanel(enrollmentCodes)}
         ${removed.length > 0 && html`<details class="destination"><summary>Removed and rejected hosts (${removed.length})</summary>
           <p>These agent identities have been revoked. Enroll again to reconnect a machine.</p>
-          ${table(['Host', 'Last address', 'Last seen'], removed.map(h => [
+          ${table(['Host', 'Last address', 'Last seen', ''], removed.map(h => [
             html`<a href="#hosts/${h.id}">${h.hostname}</a>`, h.address, when(h.last_seen, { none: 'Never' }),
+            html`<div class="row-actions">${may('manage') && !api.isSample() && adminButton(html`Delete permanently…<span class="visually-hidden"> ${h.hostname}</span>`, 'delete-host', h.id)}</div>`,
           ]), 'Removed and rejected hosts')}</details>`}
         ${updates && panel('Agent updates', html`<dl class="definition">
           <div><dt>Version in this release</dt><dd>${updates.available_version || 'Unavailable'}</dd></div>
@@ -1835,7 +1835,7 @@
           <div><dt>Console mode</dt><dd id="host-mode">${modeChip(h)}<small>${MODE_SENTENCE[h.mode] || 'The server did not report a mode.'}${!h.linux && ' Check Windows service roles for individual permissions.'}</small></dd></div>
           ${MODE[h.legacy_local_mode] && html`<div><dt>Previous local mode</dt><dd>${MODE[h.legacy_local_mode][1]}<small>Reported during the move from the script worker.</small></dd></div>`}
           <div><dt>Environment</dt><dd>${hostEnvironment(h)}${adoption(h) && html`<small>${h.unassigned ? 'The source address belongs to no configured environment. Choose one when you adopt the host.' : 'Determined by the host’s source address.'}</small>`}${h.reviewedAddress && html`<small>Adopted from an unassigned network. Only ${h.reviewedAddress} may connect for this host.</small>`}</dd></div>
-          ${enrollmentWords(h) && html`<div><dt>Enrollment</dt><dd>${enrollmentWords(h)}</dd></div>`}
+          ${enrollmentMethod(h) && html`<div><dt>Enrollment</dt><dd>${enrollmentMethod(h)}</dd></div>`}
           <div><dt>Source address</dt><dd>${h.address}</dd></div>
           <div><dt>Key fingerprint</dt><dd>${h.state === 'pending' && html`<span class="match-code small">${matchCode(h)}</span><small>Match code. The agent shows the same four groups.</small>`}${ui.fingerprint(h.fingerprint)}</dd></div>
           <div><dt>Agent version</dt><dd>${h.agent_version || 'Not reported'}</dd></div>
@@ -1854,7 +1854,8 @@
           <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the host here revokes its identity. ${h.linux
             ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
             : 'To uninstall locally, open Programs and Features and select VERNIMP Agent → Uninstall.'}</p>
-        </details>`}`, { actions: may('manage') && ['active', 'suspended'].includes(h.state) ? adminButton('Remove host…', 'revoke-host', h.id, 'danger') : '' })}
+        </details>`}`, { actions: may('manage') && ['active', 'suspended'].includes(h.state) ? adminButton('Remove host…', 'revoke-host', h.id, 'danger')
+          : may('manage') && h.state === 'revoked' && !api.isSample() ? adminButton('Delete permanently…', 'delete-host', h.id, 'danger') : '' })}
         ${h.linux && panel('Local certificate delivery scope', html`<dl class="definition">
           <div><dt>Allowed directories</dt><dd>${h.linux.paths.length ? h.linux.paths.map((path) => html`<div><code class="break">${path}</code> · ${h.linux.direct_paths?.includes(path) ? 'Direct files only' : 'Includes subdirectories'}</div>`) : 'None reported'}</dd></div>
           <div><dt>Allowed systemd units</dt><dd>${h.linux.units.length ? h.linux.units.map((unit) => html`<div><code>${unit}</code>${h.linux.pkcs12_units?.includes(unit) && ' · PKCS#12 activation allowed'}${h.linux.openclaw_units?.includes(unit) && ' · OpenClaw Gateway TLS allowed'}</div>`) : 'None reported'}</dd></div>
@@ -2158,6 +2159,23 @@
       showResult: removing && (() => html`<p role="status">Host removed. Its identity was revoked.</p>
         <p>The list reflects the check before removal. Review each affected consumer before resuming delivery.</p>${impact}`),
       after: removing ? () => $('#modal').addEventListener('close', refresh, { once: true }) : refresh,
+    });
+  });
+
+  /** Only a host whose identity is already revoked is offered for deletion. */
+  V.actions.register('delete-host', (el) => {
+    const h = getHost(el.dataset.id);
+    if (!h || h.state !== 'revoked' || !may('manage') || api.isSample()) return;
+    V.approvals.perform({
+      heading: `Delete ${h.hostname} permanently?`, confirm: 'Delete permanently', tone: 'danger', hasKey: false, noDefault: true,
+      body: html`<p>${h.hostname} disappears from Hosts, with its inspection results and its unused target connection. This cannot be undone.</p>
+        <p>The audit log and past deliveries stay. Nothing changes on the machine itself: an installed agent stays there and can enroll again as a new host.</p>`,
+      request: () => ['deleteHost', { params: { id: h.id } }],
+      done: `${h.hostname} is deleted.`,
+      after() {
+        if (V.current.data?.host) location.hash = '#hosts';
+        else return V.app.reload();
+      },
     });
   });
 

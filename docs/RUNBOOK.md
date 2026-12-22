@@ -380,7 +380,9 @@ For another account, a global administrator opens **Settings → Users**. Confir
 - **Change role** replaces global access. Review **Settings → Teams** separately because team memberships stay in place. Both password resets and role changes end all sessions and revoke MCP tokens for this account.
 - **Disable** blocks sign-in until another administrator enables the account. Use this when the person might return or a directory account needs to be blocked here. LDAP and Microsoft passwords belong to the directory. Review their group mappings under **Settings → Sign-in**.
 - **Directory groups stored at sign-in.** Each Microsoft or LDAP sign-in stores, with the account, the group values the directory reported for it and, for Microsoft, its app roles. Groups that have no role mapping are stored too. A Microsoft sign-in that reports more than 200 groups (150 with SAML) or no complete list stores none. The list is replaced at the next sign-in and does not change what the account may do in this version. It is part of the database and of every backup made after that sign-in.
-- **Retire** permanently disables another local account and removes its password hash. The user name stays reserved. History and references remain available. This cannot be undone. Create a different account and explicitly assign its access if needed.
+- **Retire** permanently disables another local account and removes its password hash. The account moves to **Retired accounts**, and its user name stays reserved until you delete it. History and references remain available. This cannot be undone. Create a different account and explicitly assign its access if needed.
+- **Delete permanently** removes a retired local account, or a disabled directory account, from the list for good. It ends all sessions and removes the account's MCP tokens, team memberships and sign-in details. The user name becomes free. The audit log and other history keep showing the person's name with “(deleted)” added, and a new account with the same name starts without any of it. This cannot be undone. Your own account and the last usable local administrator cannot be deleted, because neither can be retired or disabled first.
+- **Deleting a directory account does not block the person.** If they still hold a group or app role that is mapped here, their next sign-in creates a new account with that role. Remove the access in the directory first, or keep the account disabled instead of deleting it.
 
 Disabling, retiring or removing global administrator access revokes unused single-use approvals. Standing approvals stay in force. The **Disable** and **Retire** dialogs list what will continue. Cancel to leave the account and approvals unchanged. Review each alert under **Approvals** as a global administrator.
 
@@ -643,7 +645,7 @@ Servers running 0.1.26 or 0.1.27 can report all of these conditions as a leased 
 
 ## Retire a bulk enrollment code
 
-Under **Hosts → Bulk enrollment codes**, expand the device count to see current states and open each host. **Revoke…** blocks further use and rejects pending requests. **Delete…** does the same and moves the entry to **Deleted bulk codes**. Both preserve confirmed host identities and the audit history. Revoke a host separately if it should lose access. A deleted code cannot be reactivated. For a new rollout, create a new code and replace the protected file in your deployment tool.
+Under **Hosts → Bulk enrollment codes**, expand the device count to see current states and open each host. **Revoke…** blocks further use and rejects pending requests. **Delete…** does the same and removes the code for good. Both preserve confirmed host identities and the audit history. A host that used a deleted code still names it under **Enrollment** on its own page. Revoke a host separately if it should lose access. A deleted code cannot be reactivated. For a new rollout, create a new code and replace the protected file in your deployment tool.
 
 Going back to an earlier release does not keep this history. An earlier server refuses to open a database that a later release has migrated, so it never shows newer records. To go back, restore the backup taken just before the update, using the release that wrote it. Follow [Restore an archive](#restore-an-archive) and the rollback limits under [A platform update stopped](#a-platform-update-stopped). The restored data knows nothing that happened after the backup: deleted codes, adoptions, device requests, renamed or removed consumers and deliveries are back in their earlier state or missing. A restore revokes every bulk code. Create fresh codes for any installations still to come, and review the hosts and requests before resuming work.
 
@@ -1546,6 +1548,25 @@ For an unresolved profile test, use **Review cleanup…** as described above. Hi
 
 In **Hosts → Remove host**, review the consumers and bindings using that host’s connection. Open a consumer or binding to inspect it. If the read fails, close the dialog, refresh Hosts and try again. Confirm with the host name only after reviewing the impact. Revocation leaves bindings, history and installed certificates in place. The result repeats the links from the preview so you can review each affected service. Changes made concurrently can appear after a refresh.
 
+### Delete a removed host
+
+Removed and rejected hosts stay listed under **Hosts → Removed and rejected hosts**. Choose **Delete permanently…** there or on the page of the host. An administrator can do it, also with `POST /api/v1/hosts/{id}/delete`.
+
+The host, its inspection results and the target connection that was created for it are deleted. This cannot be undone. The audit log records the deletion with the host name, and past deliveries stay readable. The agent on the machine is not uninstalled. The machine can enroll again as a new host.
+
+The deletion is refused in these cases:
+
+- The host is not removed or rejected yet. Choose **Remove host…** first.
+- A consumer still uses the connection of the host. Remove the consumer or move it to another host. If the machine is coming back, enroll it again with the same key instead: its consumers then continue.
+- A CA profile still issues through the host. Delete that profile first.
+- An agent update of a production host still holds an update slot. Release the slot under **Updates** once the update has stopped.
+
+Restoring a backup from before the deletion brings the host back in the state of that backup.
+
+## Delete ended MCP tokens
+
+Revoked and expired tokens stay listed under **Settings → MCP → Tokens** until someone deletes them. Choose **Delete…** beside the token. Administrators can delete any ended token, other users their own. A token that is still valid has to be revoked first. The audit log keeps who created, revoked and deleted it.
+
 ## Read the release notes before downloading
 
 In **Settings → Platform updates**, administrators can expand **Release notes for** the offered version before choosing **Download & verify**. Notes come from the release source as plain text and carry no publisher verification. The console marks truncation at 16 KiB. Older cached offers may have no notes. Check again when available. Installation still requires separate confirmation.
@@ -1637,6 +1658,71 @@ Use this to delete the private keys of a certificate nobody needs any more from 
 **What this does not reach.** Backups made before the deletion, including the backup taken before an update, still contain the certificate and its private keys, encrypted with the installation key, until you remove them. VERNIMP records each key's ID in its [erasure ledger](#certificate-key-erasure) before deletion. A restore with the newest intact ledger deletes those keys again before publishing the database. Without a newer ledger, keys deleted since the backup may be back, and the restored server warns that later deletions are unknown. If the keys must not survive at all, remove the older backups and their off-host copies as well. Copies installed on devices are not touched.
 
 A refusal leaves the certificate unchanged. If the transaction fails after the key IDs are recorded, the certificate stays archived. VERNIMP tries to finish the recorded deletions immediately and checks again at startup. If the ledger cannot be trusted, repair it first. Open the certificate and delete it once more to finish. If the answer was lost, open the certificate again. A deleted certificate says so.
+
+## Clean up expired certificates and old job records
+
+**Settings → Cleanup** sets how long expired certificates, their private keys and old job records stay. Each value is a number of days or **Keep without limit**. Only a global administrator can see or change it, in the console or through `/api/v1/cleanup`. MCP tokens are refused. Changes are recorded in **History** as `retention.policy.changed`.
+
+**Nothing is deleted for the first 14 days** after an installation or after the update that added this page. The page shows the date. After you set or shorten a period, nothing is deleted for at least a day. If the server was stopped for more than two days, or its clock was changed, the overdue pass is postponed by a day, so that current checks can come in first. During a platform update and on a restored server on hold nothing is deleted.
+
+### Certificate retention
+
+Each environment has two values, counted from the expiry of a version:
+
+| | Private keys of expired certificates | Expired certificates |
+|---|---|---|
+| Lab, Staging | 90 days | Without limit |
+| Production | Without limit | Without limit |
+
+The table shows the defaults. A period is 1 to 36500 days. A certificate cannot go before its private key, so its period is never the shorter one. Where a value has no limit, the page says how many keys and certificates have piled up because of it.
+
+Once a day VERNIMP
+
+- erases the private key of an expired version that a newer version replaced. The version stays with its public certificate, serial, fingerprint and deliveries.
+- deletes the record of such a version after its key: the public certificate, its deliveries with their results and jobs, and its order. The issuance job stays in the job history. The other versions keep their numbers.
+- treats an archived certificate in the same way and includes its latest version. Once every version is past the period for certificates, the definition goes as with [**Delete permanently**](#delete-an-archived-certificate-permanently).
+
+The latest version of a certificate that is not archived always stays with its key, even long after expiry. Anything archived or stored less than 14 days ago waits.
+
+A certificate belongs to its own environment and to those of its CA, of the CAs that issued older versions, and of every consumer and connection it is or was delivered to. If these are different, the longest period applies, and **Keep without limit** is the longest. If one of them is production, the rules for production apply as well. If VERNIMP cannot tell to which environment the root of a manual certificate belongs, everything of that certificate stays.
+
+**Production.** A period for production is the standing approval to delete without asking again. Before you save it, VERNIMP shows how many keys and certificates it affects now, the names of the certificates and the first run. You confirm with your password or a Microsoft sign-in. The approval appears under **Approvals** as *Delete expired production certificates on schedule*. It has no end date and covers exactly these periods. Each deletion under it is recorded as `approval.used` with the certificate and version. While it is in force, a shorter period for Lab or Staging needs the same review and confirmation, because a certificate can belong to several environments.
+
+To stop it, choose **Keep without limit** for both production values, or revoke the approval. Either works at once, also while a cleanup is running: VERNIMP checks the approval again before each key and each certificate. If the approval or the stored policy is missing or not readable, everything stays. A restore ends the approval with all others. Set the period again after you have acknowledged the restore.
+
+While production keys are kept without limit, you can still erase them by hand. Choose **Erase…** on the page. That needs a single-use **expired_key_erase** approval, which names the certificate and each version. For an archived production certificate, open the certificate and choose **Delete permanently…**.
+
+**Kept.** The page shows what is due but still needed, with the reason. A private key and its certificate are kept while the certificate has an open job, order or request, or while the version is
+
+- used by a binding, or its rollback copy
+- still served where a binding, a monitored endpoint, a discovery scan or a host agent last saw it. The last sighting counts until something else is seen there, however old it is. Certificate Transparency entries do not count.
+- used for the console
+- named by an active approval, or waiting for its revocation to be confirmed
+- part of a delivery, rollback, removal or agent operation that is not finished or was never confirmed. A step or agent operation with an unknown result counts until a later delivery to the same places succeeds or the consumer is removed.
+
+An archived certificate also stays while any of its versions is in use.
+
+The record of a certificate is also kept, without its key, while
+
+- it was revoked by a VERNIMP CA, and no revocation list issued after its expiry carries it yet. A CA generation that no longer publishes lists keeps its revoked certificates for good.
+- an ACME client or an external CSR enrollment is recognized by it and has no newer certificate
+- it was revoked and a device enrolled it through SCEP. VERNIMP recognizes the key by it and never certifies that key again.
+- a later delivery refers to it
+- a copy that VERNIMP imported is still on a target and can be removed under **Consumers → Certificate retention**
+- an open alert is about one of its deliveries
+- the newest version does not last longer. The renewal needs both to notice that the CA gives no longer certificates.
+
+**What a deleted certificate leaves.** The audit log is never shortened. It gains `key.erased` for each key, `certificate.version_deleted` for each record with fingerprint, serial, expiry, the number of deliveries and the names of copies that remain on targets, and `certificate.deleted` for a whole certificate. On a schedule the actor is `system:retention`. Reports, searches and the delivery history no longer show the version. A SCEP profile lists the enrollment as **Expired and deleted** without its names. This entry stays, so that a repeated message of the device is not taken for a new one. If the certificate is still in use somewhere VERNIMP does not know of, discovery lists it there as **Unmanaged**. It can no longer be revoked in VERNIMP, which is only possible before expiry anyway.
+
+**Backups.** Keys go through the [erasure ledger](#certificate-key-erasure), so restoring an older backup with the current ledger erases them again. Deleted records are not in the ledger: an older backup brings them back without their private keys. The next cleanup deletes them again if the policy in the backup still covers them. To remove them everywhere, remove the older backups as well.
+
+If something could not be deleted, the page says so and the server log has the reason under `cleanup failed`. It stays complete, and the next cleanup tries again.
+
+### Old job records
+
+90 days after they finished by default, VERNIMP deletes discovery scans, Certificate Transparency polls and monitoring checks together with their steps. Choose 7 to 36500 days or **Keep without limit**. The latest run of each schedule, runs that need attention and runs whose result a monitored endpoint still shows stay. Jobs that change something, such as issuance, delivery, rollback and removal, are not deleted here. Repeated check results of a delivery are deleted after the same period but never before 400 days, because the endpoint history report covers a year. The first result, the first that proved the delivery, the last certificate seen and the last result stay. The audit log is never shortened.
+
+Large backlogs are deleted in parts, an hour apart. SQLite reuses the space inside the database file, so the file does not shrink.
 
 ## Revoke one ACME certificate version
 

@@ -2777,6 +2777,24 @@ paths:
           description: Revoked.
         default:
           $ref: '#/components/responses/Error'
+  /api/v1/mcp/tokens/{id}/delete:
+    post:
+      summary: Delete a revoked or expired MCP token
+      description: >-
+        Removes the token from the list for good. The audit trail is kept. A token that is still valid is refused with
+        409; revoke it first. Administrators may delete any ended token. Other users may delete their own.
+      operationId: delete_ended_mcp_token
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '204':
+          description: Deleted.
+        default:
+          $ref: '#/components/responses/Error'
   /api/v1/health:
     get:
       summary: Liveness and version
@@ -3740,7 +3758,7 @@ paths:
     post:
       summary: Permanently retire another local account
       operationId: post_users_id_retire
-      description: Fresh administrator confirmation required. Disables the account, erases its password hash, revokes sessions, tokens and unspent single-use approvals and preserves history. The name stays reserved. Standing approvals remain active with alerts.
+      description: Fresh administrator confirmation required. Disables the account, erases its password hash, revokes sessions, tokens and unspent single-use approvals and preserves history. The name stays reserved until the account is deleted. Standing approvals remain active with alerts.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -3762,6 +3780,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/users/{id}/delete:
+    post:
+      summary: Permanently delete a retired or disabled account
+      operationId: post_users_id_delete
+      description: >-
+        Fresh administrator confirmation required. A local account must be retired first and a directory account
+        disabled, otherwise 409. You cannot delete your own account. Deletes the sign-in link, sessions, MCP tokens
+        and team memberships and frees the user name. Audit events, requests and approvals keep referring to the
+        account, whose name then ends in "(deleted)". It no longer appears in the user list. A deleted directory
+        account does not block the person: if the directory still assigns a role, the next sign-in creates a new account.
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '204':
+          description: The account is deleted
         default:
           $ref: '#/components/responses/Error'
   /api/v1/settings/access-policy:
@@ -3844,6 +3891,7 @@ paths:
   /api/v1/users:
     get:
       summary: List users
+      description: Includes disabled and retired accounts, not deleted ones.
       operationId: get_users
       x-role: admin
       responses:
@@ -6353,6 +6401,46 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/certificates/{id}/expired-keys/erase:
+    post:
+      summary: Erase the private keys of expired production versions
+      description: >-
+        Permanently erases the private keys of exactly these expired versions. For production keys that stay without
+        limit; with a period they go on schedule. The certificate, the versions and their history stay. Spends a
+        single-use expired_key_erase approval that names the certificate and each version. Take the versions from
+        GET /api/v1/cleanup, where they are erasable. Refused with 409 if the versions that can be erased now are not
+        exactly these, during a platform update and on a restored server on hold. Uses the erasure ledger
+        like the permanent deletion of a certificate. Not available to MCP tokens.
+      operationId: eraseExpiredKeys
+      x-role: admin
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [versionIds]
+              properties:
+                versionIds: {type: array, maxItems: 19, items: {type: string}}
+      responses:
+        '200':
+          description: The keys are erased.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [erased]
+                properties:
+                  erased: {type: integer}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates/{id}/deletion:
     get:
       summary: Review the permanent deletion of an archived certificate
@@ -7840,6 +7928,149 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/cleanup:
+    get:
+      summary: Preview what the scheduled cleanup deletes
+      description: >-
+        Lists expired certificates, when their private keys and records go and what keeps them. Changes nothing. The
+        first pass runs 14 days after the installation or update that added the cleanup. nextRunAt is absent until the
+        server has planned it and while nothing has a period. A production period without its standing approval in force
+        is shown as null, because nothing is deleted then.
+      operationId: getCleanup
+      x-role: admin
+      responses:
+        '200':
+          description: Both schedules and the preview.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cleanup'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Change how long expired certificates or finished checks stay
+      description: >-
+        Send either certificates or historyDays. null keeps without limit. A new or changed period for production is the
+        standing approval expired_retention to delete on schedule. It needs the review of POST /api/v1/cleanup/review and
+        a fresh confirmation: ownPassword, or reauthId from POST /api/v1/cleanup/reauth. While production has a period, a
+        shorter one for lab or staging needs both as well, because a certificate can belong to several environments. null for both production periods
+        withdraws the approval at once, also for a pass that is running, and needs no confirmation. After a shorter period
+        nothing is deleted for at least a day. Audited as retention.policy.changed. Not available to MCP tokens.
+      operationId: putCleanup
+      x-role: admin
+      x-setup-setting: true
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                certificates:
+                  type: object
+                  additionalProperties: false
+                  required: [policy]
+                  properties:
+                    policy: {$ref: '#/components/schemas/ExpiredCertificatePolicy'}
+                    review: {type: string, description: Required for a new or changed period for production.}
+                historyDays:
+                  type: integer
+                  nullable: true
+                  minimum: 7
+                  maximum: 36500
+                  description: >-
+                    Days after which finished discovery and monitoring runs are deleted. Replaced endpoint results follow
+                    after at least 400 days. null keeps them without limit.
+                ownPassword: {type: string, format: password, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '200':
+          description: Both schedules after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cleanup'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/cleanup/review:
+    post:
+      summary: Review what a retention policy deletes
+      description: >-
+        Counts what the first pass deletes under this policy and names the affected production certificates. A
+        certificate counts as production if its CA or a target is, whichever period applies. Changes nothing. Not available to MCP tokens.
+      operationId: reviewCleanup
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [policy]
+              properties:
+                policy: {$ref: '#/components/schemas/ExpiredCertificatePolicy'}
+      responses:
+        '200':
+          description: The effect of the policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [now, names, moreNames, firstRunAt, review]
+                properties:
+                  now: {$ref: '#/components/schemas/ExpiredCertificateCounts'}
+                  names: {type: array, maxItems: 200, items: {type: string}, description: Affected production certificates.}
+                  moreNames: {type: integer, description: How many names are left out.}
+                  firstRunAt: {type: string, format: date-time, description: Nothing is deleted before.}
+                  review: {type: string, description: Send it with the policy. It is no longer valid once the policy or what it affects changes.}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/cleanup/reauth:
+    post:
+      summary: Begin fresh directory confirmation of a production retention period
+      operationId: reauthCleanup
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [policy, review]
+              properties:
+                policy: {$ref: '#/components/schemas/ExpiredCertificatePolicy'}
+                review: {type: string}
+      responses:
+        '200':
+          description: Directory confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reauthId, url]
+                properties:
+                  reauthId: {type: string}
+                  url: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/retention:
     get:
       summary: Review stored delivery evidence and certificate retention across all consumers
@@ -9744,14 +9975,8 @@ paths:
       description: >-
         Lists named, reusable enrollment codes with their use count and the hosts that asked to enroll with each
         code. Hosts are matched by the code's id, not its name. The code value itself is never returned here.
-        Deleted codes are omitted unless includeDeleted is true.
+        Deleted codes are never listed.
       x-role: admin
-      parameters:
-        - name: includeDeleted
-          in: query
-          required: false
-          description: Also list deleted codes, with deletedAt. Any value other than true or false is refused with 400.
-          schema: {type: boolean, default: false}
       responses:
         '200':
           description: Bulk enrollment codes
@@ -9816,10 +10041,9 @@ paths:
       summary: Delete a bulk enrollment code (administrator)
       description: >-
         In one transaction, revokes the code if it is still active, discards its stored digest, rejects requests
-        still pending with it and marks the record deleted. The code then no longer appears in the list unless
-        includeDeleted is true. Hosts already confirmed keep their identities and their reference to the code,
-        and the audit trail is kept. Deleting a deleted code changes nothing and returns 204. An unknown id
-        returns 404. DELETE /api/v1/hosts/enrollment-codes/{id} still revokes without deleting.
+        still pending with it and deletes the code for good. Hosts already confirmed keep their identities. A host
+        that used the code keeps showing its name as bulkCodeName, and the audit trail is kept. An unknown or
+        already deleted id returns 404. DELETE /api/v1/hosts/enrollment-codes/{id} still revokes without deleting.
       x-role: admin
       parameters:
         - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/WorkerID'}}
@@ -9882,6 +10106,20 @@ paths:
                 typedName: {type: string, description: The worker host name.}
       responses:
         '204': {description: Identity revoked}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/hosts/{id}/delete:
+    post:
+      summary: Delete a removed or rejected host for good (administrator)
+      description: >-
+        Only a host whose identity is revoked can be deleted. In one transaction the host leaves the inventory, its
+        inspection results go, and the connection that was created for its key is deleted. Past deliveries and the audit
+        trail are kept. Refused with 409 while the host is not revoked, while a consumer still uses its connection, or
+        while a CA profile still issues through it. The machine can enroll again as a new host. An unknown or already
+        deleted id returns 404.
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
+      responses:
+        '204': {description: Host deleted}
         default: {$ref: '#/components/responses/Error'}
   # M5-WF: worker review
   /api/v1/hosts/{id}/reinstate:
@@ -12171,7 +12409,7 @@ components:
         identity: {type: object, description: The requested subject and alternative names.}
         keyType: {type: string}
         keySha256: {type: string, description: SHA-256 of the public key.}
-        state: {type: string, enum: [pending, issuing, issued, denied, refused], description: pending waits for a decision. issuing waits for the order at an ACME CA.}
+        state: {type: string, enum: [pending, issuing, issued, deleted, denied, refused], description: 'pending waits for a decision. issuing waits for the order at an ACME CA. deleted was issued, has expired and its record was deleted by certificate retention.'}
         cause: {type: string}
         message: {type: string, description: The cause in words.}
         certificateId: {type: string}
@@ -13145,7 +13383,7 @@ components:
       description: The change to be confirmed; only the fields of its action count.
       required: [action]
       properties:
-        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants, sign_out_others]}
+        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, user.delete, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants, sign_out_others]}
         revision: {type: string, pattern: '^[a-f0-9]{64}$', description: Required for sign_out_others.}
         name: {type: string, minLength: 1, maxLength: 128, description: First tenant name required for convert_tenants.}
         acknowledged: {type: boolean, enum: [true], description: Backup and snapshot risk acknowledgement required for convert_tenants.}
@@ -13178,7 +13416,7 @@ components:
             enabled: {type: boolean}
             revision: {type: integer, format: int64, minimum: 1}
         requestId: {type: string, description: Required when confirming a production certificate request.}
-        userId: {type: string, description: 'user.disable, user.enable, user.change_role, user.reset_password, user.retire'}
+        userId: {type: string, description: 'user.disable, user.enable, user.change_role, user.reset_password, user.retire, user.delete'}
         username: {type: string, description: user.create}
         role: {type: string, description: 'user.create, user.change_role'}
         protocol: {type: string, enum: [oidc, saml], description: 'sign_in.configure; omitted means oidc'}
@@ -13409,7 +13647,7 @@ components:
         connection_profile_id: {type: string}
         linux: {$ref: '#/components/schemas/LinuxAgentScope'}
         enrollmentMethod: {type: string, enum: [adoption, bulk], description: How the host enrolled when it did not use a one-use code. Omitted for one-use code enrollment.}
-        bulkCodeName: {type: string, description: Name of the code used for bulk enrollment.}
+        bulkCodeName: {type: string, description: "Name of the code used for bulk enrollment, also after the code was deleted."}
         adoptionDisabled: {type: boolean, description: True when adoption requests cannot be confirmed.}
         unassignedAdoptionDisabled: {type: boolean, description: True when unassigned adoption requests cannot be adopted.}
     HostEnrollmentCode:
@@ -13423,7 +13661,6 @@ components:
         expiresAt: {type: string, format: date-time}
         uses: {type: integer, minimum: 0, description: Number of enrollments accepted with this code.}
         revokedAt: {type: string, format: date-time}
-        deletedAt: {type: string, format: date-time, description: "Present only on deleted codes, which are listed only with includeDeleted=true."}
         devices:
           type: array
           description: Hosts that asked to enroll with this code, oldest first, in any state. Empty when none did.
@@ -14334,6 +14571,118 @@ components:
           $ref: '#/components/schemas/ApprovalLifetime'
         standing:
           $ref: '#/components/schemas/ApprovalLifetime'
+    CleanupSchedule:
+      type: object
+      properties:
+        nextRunAt: {type: string, format: date-time}
+        lastRun:
+          type: object
+          required: [at, keys, certificates, records, failed]
+          properties:
+            at: {type: string, format: date-time}
+            keys: {type: integer, description: Private keys erased.}
+            certificates: {type: integer, description: Expired certificates whose record was deleted.}
+            records: {type: integer, description: Finished runs and endpoint results deleted.}
+            failed: {type: integer, description: What could not be deleted. The next pass tries again.}
+    Cleanup:
+      type: object
+      required: [certificates, history]
+      properties:
+        certificates: {$ref: '#/components/schemas/ExpiredCertificatesReport'}
+        history:
+          allOf:
+            - $ref: '#/components/schemas/CleanupSchedule'
+            - type: object
+              required: [days, stored]
+              properties:
+                days: {type: integer, nullable: true, minimum: 7, maximum: 36500, default: 90, description: null keeps them without limit.}
+                stored: {type: integer, description: Finished discovery and monitoring runs there are now.}
+    ExpiredCertificatePeriods:
+      type: object
+      additionalProperties: false
+      required: [keyDays, recordDays]
+      properties:
+        keyDays:
+          type: integer
+          nullable: true
+          minimum: 1
+          maximum: 36500
+          description: Days after expiry until the private key is erased. null keeps it without limit.
+        recordDays:
+          type: integer
+          nullable: true
+          minimum: 1
+          maximum: 36500
+          description: >-
+            Days after expiry until the record of the certificate is deleted with its deliveries and orders. At least
+            keyDays, and null while keyDays is null. null keeps it without limit.
+    ExpiredCertificatePolicy:
+      type: object
+      additionalProperties: false
+      description: >-
+        The environment of a certificate, of its CA and of its targets counts. If they differ, the longest period
+        applies, and production needs its standing approval.
+      required: [lab, staging, production]
+      properties:
+        lab: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
+        staging: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
+        production: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
+    ExpiredCertificateCounts:
+      type: object
+      required: [lab, staging, production]
+      additionalProperties:
+        type: object
+        required: [keys, certificates]
+        properties:
+          keys: {type: integer}
+          certificates: {type: integer}
+    ExpiredCertificatesReport:
+      allOf:
+        - $ref: '#/components/schemas/CleanupSchedule'
+        - type: object
+          required: [policy, generatedAt, counts, keptWithoutLimit, items]
+          properties:
+            policy: {$ref: '#/components/schemas/ExpiredCertificatePolicy'}
+            generatedAt: {type: string, format: date-time}
+            counts:
+              type: object
+              description: How many are in each state. Covers everything, also what items leaves out.
+              required: [scheduled, due, held, unlimited]
+              additionalProperties: {type: integer}
+            keptWithoutLimit:
+              description: What has piled up, by the environment whose period applies.
+              allOf:
+                - $ref: '#/components/schemas/ExpiredCertificateCounts'
+            items:
+              type: array
+              description: The first 500. The latest version of a certificate that is not archived is never among them.
+              items:
+                type: object
+                required: [certificateId, certificateName, environment, versionId, versionNumber, fingerprint, expiredAt, goes, decidedBy, state, erasable]
+                properties:
+                  certificateId: {type: string}
+                  certificateName: {type: string}
+                  environment: {type: string}
+                  versionId: {type: string}
+                  versionNumber: {type: integer}
+                  fingerprint: {type: string}
+                  expiredAt: {type: string, format: date-time}
+                  goes:
+                    type: string
+                    enum: [key, record, certificate]
+                    description: >-
+                      What goes next. key is the private key, record the version with its deliveries and orders,
+                      certificate the definition of an archived certificate before its last version.
+                  decidedBy: {type: string, enum: [lab, staging, production], description: The environment whose period applies.}
+                  goesAfter: {type: string, format: date-time, description: Absent without limit.}
+                  state:
+                    type: string
+                    enum: [scheduled, due, held, unlimited]
+                    description: >-
+                      scheduled waits for goesAfter. due goes with the next pass. held is still needed, for the reason
+                      given. unlimited stays.
+                  reason: {type: string}
+                  erasable: {type: boolean, description: The private key can be erased now with a single-use expired_key_erase approval. Only for production without limit.}
     RetentionPolicy:
       type: object
       additionalProperties: false
@@ -14907,7 +15256,7 @@ components:
               fresh: {type: boolean}
         recentConfirmation:
           type: object
-          description: A successful interactive approval confirmation for a local or Microsoft account. It lasts ten minutes from confirmedAt in the same session and role. Reuse does not extend it. It can confirm multiple separately submitted approvals unless confirmationRules marks the action fresh. Standing approvals, reconfirm_standing, remove_end_date, export_key, initialize_binding and certificate_delete cannot use it. A local renewalConfirm choice can separately confirm eligible standing approvals. Sign-in choices never open this window. LDAP sessions never return or use it.
+          description: A successful interactive approval confirmation for a local or Microsoft account. It lasts ten minutes from confirmedAt in the same session and role. Reuse does not extend it. It can confirm multiple separately submitted approvals unless confirmationRules marks the action fresh. Standing approvals, reconfirm_standing, remove_end_date, export_key, initialize_binding, certificate_delete and expired_key_erase cannot use it. A local renewalConfirm choice can separately confirm eligible standing approvals. Sign-in choices never open this window. LDAP sessions never return or use it.
           additionalProperties: false
           required: [method, confirmedAt, expiresAt]
           properties:
@@ -17643,7 +17992,7 @@ components:
             chainPem: {type: string}
         versionId:
           type: string
-          description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two. certificate_delete takes certificateId alone.
+          description: Exact version for ca_revoke, acme_revoke_version or export_key. Supply certificateId for the last two. certificate_delete and expired_key_erase take certificateId alone.
         consumerId:
           type: string
         bindingId:

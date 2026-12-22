@@ -57,7 +57,7 @@
     const stateId = f.state ? `${id}-state` : '';
     const errorId = `${id}-error`;
     const described = [hintId, stateId, errorId].filter(Boolean).join(' ');
-    const flag = f.type === 'checkbox' || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
+    const flag = f.type === 'checkbox' || f.type === 'period' || f.flag === false ? '' : html` <span class="field-flag">${f.required ? FLAG.required : FLAG.optional}</span>`;
     const common = html`id="${id}" name="${f.name}" aria-describedby="${described}" ${f.required && html`aria-required="true"`}`;
     let control;
     switch (f.type) {
@@ -81,6 +81,14 @@
       case 'radio':
         control = html`<div class="radio-choices" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
           ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}</span></label>`)}
+        </div>`;
+        break;
+      case 'period':
+        // One value: a number of days, or null for no limit.
+        control = html`<div class="period-choice" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
+          <div class="period-days"><label class="check"><input type="radio" id="${id}" name="${f.name}" value="days" ${value !== null && html`checked`} /><span>${f.after}</span></label>
+            <input data-period-days type="text" inputmode="numeric" autocomplete="off" maxlength="5" aria-label="${f.label}: ${f.after.toLowerCase()} this many days" value="${value ?? ''}" ${value === null && html`disabled`} /><span aria-hidden="true">days</span></div>
+          <label class="check"><input type="radio" id="${id}-unlimited" name="${f.name}" value="" ${value === null && html`checked`} /><span>Keep without limit</span></label>
         </div>`;
         break;
       case 'display':
@@ -146,6 +154,13 @@
     </div>`;
   }
 
+  /** NaN stands for a number of days that is missing or not a number. */
+  function periodValue(wrap) {
+    if (!wrap.querySelector('input[value=days]').checked) return null;
+    const text = wrap.querySelector('[data-period-days]').value.trim();
+    return /^\d+$/.test(text) ? Number(text) : NaN;
+  }
+
   const dnsNameRow = (id, value, described) => html`<div class="dns-name-row" data-dns-name-row>
     <span aria-hidden="true">DNS</span>
     <input ${id && html`id="${id}"`} data-dns-name aria-label="DNS name" aria-describedby="${described}" value="${value}" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -161,7 +176,7 @@
       row.querySelector('[data-remove-dns-name]').id = `${id}-remove`;
     });
   }
-  const groupField = (f) => ['endpoints', 'choices', 'radio', 'accountRows', 'groupRoles', 'dnsNames'].includes(f.type);
+  const groupField = (f) => ['endpoints', 'choices', 'radio', 'period', 'accountRows', 'groupRoles', 'dnsNames'].includes(f.type);
   const groupRoleRow = (f, row = {}) => html`<fieldset data-group-role>
     <legend>Group mapping</legend>
     <label>${f.groupLabel}<input data-group-part="group" value="${row.group || ''}" autocomplete="off" spellcheck="false" /></label>
@@ -302,8 +317,8 @@
           const members = plain.filter((item) => item.group === f.group);
           if (members[0] !== f) return '';
           const hintId = `${formId}-${f.name}-group-hint`;
-          return html`<fieldset class="editor-field-group" aria-describedby="${hintId}"><legend>${f.group}</legend>
-            <p class="hint" id="${hintId}">${f.groupHint}</p>${members.map(renderField)}</fieldset>`;
+          return html`<fieldset class="editor-field-group" ${f.groupHint && html`aria-describedby="${hintId}"`}><legend>${f.group}</legend>
+            ${f.groupHint && html`<p class="hint" id="${hintId}">${f.groupHint}</p>`}${members.map(renderField)}</fieldset>`;
         })}
           ${advanced.length > 0 && html`<details class="form-advanced" data-form-advanced="${column}" ${advancedOpen && html`open`}><summary>Advanced</summary>${advanced.map(renderField)}</details>`}`;
       };
@@ -344,7 +359,8 @@
     const field = (name) => el()?.querySelector(`[data-field="${CSS.escape(name)}"]`);
     const control = (name) => {
       const wrap = field(name);
-      return wrap?.querySelector('input[type=radio]:checked') || wrap?.querySelector('input,textarea,select');
+      const checked = wrap?.querySelector('input[type=radio]:checked');
+      return (checked?.value === 'days' && wrap.querySelector('[data-period-days]')) || checked || wrap?.querySelector('input,textarea,select');
     };
 
     function read() {
@@ -363,6 +379,9 @@
             break;
           case 'radio':
             out[f.name] = wrap.querySelector('input:checked')?.value || '';
+            break;
+          case 'period':
+            out[f.name] = periodValue(wrap);
             break;
           case 'checkbox':
             out[f.name] = c.checked;
@@ -413,6 +432,7 @@
         if (!wrap || f.transient || f.type === 'secret' || f.type === 'secretText' || f.type === 'accountRows') continue;
         const c = control(f.name);
         if (f.type === 'checkbox') out[f.name] = c.checked;
+        else if (f.type === 'period') out[f.name] = periodValue(wrap);
         else if (f.type === 'choices') out[f.name] = [...wrap.querySelectorAll('input[type=checkbox]')].filter((x) => x.checked).map((x) => x.value);
         else if (f.type === 'groupRoles') out[f.name] = groupRoleValues(wrap);
         else if (f.type === 'list') out[f.name] = c.value.split(/\r?\n/);
@@ -437,6 +457,7 @@
       const issue = own?.problem?.() || [...enhanced.values()].map((e) => e?.problemFor?.(f.name)).find(Boolean);
       if (issue) return issue;
       const label = f.label.replace(/\s*\(.*$/, '');
+      if (f.type === 'period' && value !== null && !(Number.isInteger(value) && value >= f.min && value <= f.max)) return `Enter ${f.min} to ${f.max} days.`;
       const blank =
         value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0) || (f.type === 'number' && Number.isNaN(value));
       if (f.required && f.type !== 'checkbox' && blank) return f.requiredText || `${label} is required.`;
@@ -550,6 +571,13 @@
         const wrap = event.target.closest?.('[data-field]');
         if (!wrap) return;
         const name = wrap.dataset.field;
+        const days = event.target.type === 'radio' && wrap.querySelector('[data-period-days]');
+        if (days) {
+          days.disabled = event.target.value !== 'days';
+          show(name, '');
+          days.removeAttribute('aria-invalid');
+          if (!days.disabled) days.focus();
+        }
         const keep = snapshot();
         values = { ...values, ...keep };
         const dependsOn = fieldsNow().some((f) => f.showWhen);

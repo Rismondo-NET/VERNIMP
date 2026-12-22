@@ -26,6 +26,7 @@ const (
 	statePending = "pending"
 	stateIssuing = "issuing"
 	stateIssued  = "issued"
+	stateDeleted = "deleted" // only in answers: issued, and its record is gone
 	stateDenied  = "denied"
 	stateRefused = "refused"
 )
@@ -212,10 +213,10 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 			return s.outcome(ctx, tx, known)
 		}
 		v, err := store.GetVersion(ctx, tx, known.version)
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) { // retention deletes only expired versions
 			return reply{}, err
 		}
-		if s.now().Before(v.NotAfter) && known.identity.equal(r.identity) {
+		if err == nil && s.now().Before(v.NotAfter) && known.identity.equal(r.identity) {
 			return s.outcome(ctx, tx, known)
 		}
 		// The same key asks again after its certificate expired or for other
@@ -555,6 +556,9 @@ func (s *Server) outcome(ctx context.Context, q store.Querier, row record) (repl
 		return reply{}, refuse(wire.FailInfo(row.info), row.cause)
 	}
 	v, err := store.GetVersion(ctx, q, row.version)
+	if errors.Is(err, store.ErrNotFound) { // expired and deleted by retention
+		return reply{}, refuse(wire.BadCertID, causeUnknownRequest)
+	}
 	if err != nil {
 		return reply{}, err
 	}
@@ -723,6 +727,8 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		if end.Valid {
 			at := store.T(end.Int64)
 			r.NotAfter = &at
+		} else if r.State == stateIssued {
+			r.State, r.VersionID = stateDeleted, ""
 		}
 		out = append(out, r)
 	}

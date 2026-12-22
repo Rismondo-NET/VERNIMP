@@ -46,6 +46,44 @@ func SetUserDisabled(ctx context.Context, q Querier, id string, disabled bool) e
 	return err
 }
 
+// A deleted account keeps its row as the historical identity of what the person
+// did: requests, tokens created for others and audit events refer to it. The
+// row gives up the user name, the password, the directory identity and every
+// access. Its user name becomes its own ID, which no account can hold: the ID
+// is random and assigned at creation. The display name still says who it was.
+
+// Deleted reports whether only the historical identity of the account is left.
+func (u User) Deleted() bool { return u.Retired && u.Username == u.ID }
+
+// DeleteUser removes the account of a user who can no longer sign in and frees
+// the user name or the directory identity. ErrConflict means that the account
+// can still be enabled or is deleted already.
+func DeleteUser(ctx context.Context, tx *sql.Tx, u User) error {
+	for _, statement := range []string{
+		`DELETE FROM sessions WHERE user_id=?`,
+		`DELETE FROM sign_in_flows WHERE user_id=?`,
+		`DELETE FROM mcp_tokens WHERE user_id=?`,
+		`DELETE FROM verified_team_groups WHERE user_id=?`,
+		`DELETE FROM platform_verified_groups WHERE user_id=?`,
+		`DELETE FROM team_member_sources WHERE source='local' AND principal=?`,
+		`DELETE FROM alert_clearances WHERE user_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, u.ID); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE users SET username=id,display_name=?,password_hash='',disabled=1,retired=1,
+		idp_tenant='',idp_subject='',idp_login='',directory_verified_ms=NULL
+		WHERE id=? AND username=? AND username<>id AND disabled=1 AND (retired=1 OR idp_subject<>'')`,
+		u.Name()+" (deleted)", u.ID, u.Username)
+	if ok, err := oneRow(res, err); err != nil {
+		return mapUnique(err)
+	} else if !ok {
+		return ErrConflict
+	}
+	return nil
+}
+
 // DeleteUserSessions ends every session of one user.
 func DeleteUserSessions(ctx context.Context, q Querier, userID string) error {
 	_, err := q.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, userID)

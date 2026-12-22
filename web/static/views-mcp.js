@@ -187,6 +187,20 @@
     hasKey: false,
   }));
 
+  /** Only a token that no longer works is offered for deletion. */
+  V.actions.register('delete-mcp-token', (el) => V.pieces.confirmAction({
+    heading: `Delete ${el.dataset.name}`,
+    body: html`<p>This token no longer works. Deleting it removes it from this list for good. The audit log keeps its record.</p>`,
+    confirm: 'Delete token',
+    tone: 'danger',
+    request: () => ['deleteMCPToken', { params: { id: el.dataset.id } }],
+    done: 'Token deleted.',
+    after: () => V.app.reload(),
+    hasKey: false,
+  }));
+
+  const tokenEnd = (t) => t.revokedAt ? 'Revoked' : t.expiresAt && Date.parse(t.expiresAt) <= V.ui.clock.now() ? 'Expired' : '';
+
   // The empty token list names the next step: a token, and, while MCP is off, who turns it on.
   const noTokens = (enabled) => empty('No tokens yet', html`${may('manage')
     ? 'Choose New token for each MCP client. A token acts with the current role of the user it is created for.'
@@ -249,14 +263,14 @@
         `)}
         ${panel('Tokens', tokens.length
           ? table(['Name', 'User', 'Role', fit('Created'), fit('Last used'), fit('Expires'), fit('Directory verified until'), ''], tokens.map((t) => [
-            html`<strong>${t.name}</strong><div class="muted">Created by ${t.createdByName}</div>`,
+            html`<strong>${t.name}</strong>${tokenEnd(t) && html`<div>${chip('neutral', tokenEnd(t))}</div>`}<div class="muted">Created by ${t.createdByName}</div>`,
             t.userName,
             roles[t.role] || t.role,
             dateTime(t.createdAt),
             t.lastUsedAt ? dateTime(t.lastUsedAt) : 'Never',
             t.expiresAt ? dateTime(t.expiresAt) : 'No expiry',
             t.directoryVerifiedUntil ? dateTime(t.directoryVerifiedUntil) : t.directory ? 'Sign in again' : '—',
-            t.revokedAt ? chip('neutral', 'Revoked') : button('Revoke…', { action: 'revoke-mcp-token', data: { id: t.id, name: t.name } }),
+            button(tokenEnd(t) ? 'Delete…' : 'Revoke…', { action: tokenEnd(t) ? 'delete-mcp-token' : 'revoke-mcp-token', data: { id: t.id, name: t.name } }),
           ]), 'MCP tokens')
           : noTokens(enabled), { count: tokens.length })}
       `;

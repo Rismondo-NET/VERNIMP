@@ -325,7 +325,7 @@ func (s *Service) observed(ctx context.Context, tx *sql.Tx, j engine.Job, e Endp
 		return err
 	}
 	// Keep the evidence for the latest readings and up to 50 fingerprint
-	// changes. The engine retains the older probe job journal.
+	// changes. The cleanup of old records deletes the older probe jobs.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitor_observations WHERE endpoint_id=? AND changed=0
 		AND (status<>'observed' OR observation_id NOT IN (SELECT observation_id FROM monitor_observations
 		    WHERE endpoint_id=? AND status='observed' ORDER BY observation_id DESC LIMIT ?))`,

@@ -36,7 +36,7 @@ func (sn *snapshot) addCertificate(ctx context.Context, q store.Querier, cert st
 	sn.certificates[cert.ID] = cert
 	sn.versions[cert.ID] = versions
 	if len(versions) > 0 {
-		sn.heads[cert.ID] = store.VersionHead{Version: versions[0], Number: len(versions)}
+		sn.heads[cert.ID] = store.VersionHead{Version: versions[0], Number: versions[0].Number}
 	}
 	return nil
 }

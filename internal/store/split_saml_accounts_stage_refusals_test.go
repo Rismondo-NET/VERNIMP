@@ -116,7 +116,7 @@ func TestStageSplitSAMLAccountsTarget(t *testing.T) {
 		"instance":       `UPDATE instance SET instance_id='inst_'||lower(hex(randomblob(12)))`,
 		"flow":           splitAccessFlow,
 		"audit":          splitUpdateAudit + `(1,'system','platform.preparing','instance','fixture','ok','{}','','fixture')`,
-		"registry":       `INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms) VALUES('` + projectTenant + `','Default',1,'active',1,104,5,5)`,
+		"registry":       `INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms) VALUES('` + projectTenant + `','Default',1,'active',1,105,5,5)`,
 		"prior-actor":    `UPDATE setup_guide SET updated_by='` + f.want[0].UserID + `'`,
 		"insert-trigger": `CREATE TRIGGER extra AFTER INSERT ON users BEGIN SELECT 1; END`,
 		"lost-trigger":   `DROP TRIGGER sign_in_clear_test_on_disable`,

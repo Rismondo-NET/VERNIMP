@@ -116,15 +116,20 @@ func (a Acting) DeleteConnectionProfile(ctx context.Context, id, confirmName str
 		if confirmName != p.Name {
 			return conflictf("type the current connection name exactly as shown")
 		}
-		if err := s.closeConnectionAlerts(ctx, tx, id); err != nil {
-			return err
-		}
-		if err := store.DeleteConnectionProfile(ctx, tx, id); err != nil {
-			return err
-		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "connection_profile.deleted", ObjectType: "connection_profile", ObjectID: id,
-			Detail: map[string]any{"name": p.Name, "environment": p.Environment}})
+		return a.deleteConnection(ctx, tx, p)
 	})
+}
+
+// deleteConnection removes a connection that the caller found unused.
+func (a Acting) deleteConnection(ctx context.Context, tx *sql.Tx, p store.ConnectionProfile) error {
+	if err := a.s.closeConnectionAlerts(ctx, tx, p.ID); err != nil {
+		return err
+	}
+	if err := store.DeleteConnectionProfile(ctx, tx, p.ID); err != nil {
+		return err
+	}
+	return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "connection_profile.deleted", ObjectType: "connection_profile", ObjectID: p.ID,
+		Detail: map[string]any{"name": p.Name, "environment": p.Environment}})
 }
 
 func (s *Service) closeConnectionAlerts(ctx context.Context, tx *sql.Tx, id string) error {
