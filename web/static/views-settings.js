@@ -1129,9 +1129,10 @@
   const dnsRowActions = (p, provider) => {
     if (!may('manage')) return '';
     const replace = button('Replace credential…', { action: 'replace-dns', data: { id: p.id, name: p.name } });
-    const edits = profileAdmin() && html`${button(provider?.singleZone ? 'Edit zone…' : 'Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
+    const edits = profileAdmin() && html`${button(p.challenge ? 'Edit names…' : provider?.singleZone ? 'Edit zone…' : 'Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
     if (provider?.journaledOnly) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, replace, edits) : replace;
-    const test = button('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' ') } });
+    const test = button('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' '), challenge: p.challenge || '' } });
+    if (p.challenge) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, test, edits) : test;
     if (p.testCleanup && profileAdmin()) {
       const review = button('Review cleanup…', { action: 'review-dns-cleanup', data: { id: p.id } });
       return rowMenu(`dns-actions-${p.id}`, p.name, review, html`${replace}${test}`);
@@ -1149,7 +1150,7 @@
     },
     render({ dnsProfiles, providers }, { profile } = {}) {
       const actions = html`${addButton('Add a DNS provider', '#settings/dns/new', dnsProfiles.length)}${V.issuanceSettingsButton()}`;
-      return html`${settingsTitle('dns', 'Where VERNIMP creates the temporary records that prove you own a name.', actions)}
+      return html`${settingsTitle('dns', 'How VERNIMP proves to an ACME CA that you control a name: with a temporary DNS record, or with an answer from this server.', actions)}
         ${profileNote(dnsProfiles, profile)}
         ${panel('DNS providers', dnsProfiles.length
           ? V.tables.list('dns-profile', profileFirst(dnsProfiles, profile), {
@@ -1159,7 +1160,7 @@
               columns: [
                 { id: 'name', label: 'Name', locked: true, value: (p) => p.name, cell: (p) => html`<strong>${p.name}</strong>` },
                 { id: 'provider', label: 'Provider', value: (p) => providerName(providers, p.provider), cell: (p) => html`${providerName(providers, p.provider)}${providers.find((x) => x.id === p.provider)?.labOnly && html`<small>Lab only</small>`}${providers.find((x) => x.id === p.provider)?.journaledOnly && html`<small>${dnsTestHelp}</small>`}` },
-                { id: 'zones', label: 'Zones', value: (p) => p.zones[0], cell: (p) => p.zones.join(', ') },
+                { id: 'zones', label: 'Zones or names', value: (p) => p.zones[0], cell: (p) => p.zones.join(', ') },
                 V.tables.environmentColumn(),
                 { id: 'state', label: 'State', fit: true, cell: (p) => html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}` },
                 { id: 'actions', label: '', locked: true, cell: (p) => html`<div class="row-actions">${dnsRowActions(p, providers.find((x) => x.id === p.provider))}</div>` },
@@ -1207,12 +1208,18 @@
     hint: 'Enter one zone, such as example.org. Use a separate profile for each zone. The server decides the environment from the zone.',
     validate: (zone) => /[\s,;]/.test(zone) ? 'Enter exactly one zone.' : '',
   });
+  const namesField = (value) => ({
+    name: 'zones', label: 'Names', type: 'list', required: true, rows: 3, value,
+    hint: 'One name per line, for example www.example.net. Each entry also covers the names below it. The server decides the environment from the names: staging when each one is in a staging zone, production otherwise.',
+    validate: (names) => names.some((name) => name.startsWith('*')) ? 'Enter names without *. A wildcard needs a DNS provider.' : '',
+  });
+  const sentence = (text) => text ? text[0].toUpperCase() + text.slice(1) + '.' : '';
   const zoneList = (zones) => Array.isArray(zones) ? zones : [zones];
 
   views['settings-dns-new'] = {
     base: '#settings/dns',
     title: 'New DNS provider',
-    description: 'Give VERNIMP a credential that can manage challenge records in the zones you list.',
+    description: 'Give VERNIMP a credential that can manage challenge records in the zones you list, or let this server answer the CA itself.',
     load: (_route, { providers }) => ({ providers }),
     unavailable: ({ providers }) => !providers.length && html`<p>This server offers no DNS provider.</p>`,
     bind(root, { providers }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel } = {}) {
@@ -1230,10 +1237,11 @@
           return [
             { name: 'name', label: 'Name', type: 'text', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
             { name: 'provider', label: 'Provider', type: 'picker', required: true, placeholder: 'Choose a provider…', search: 'Search providers', noun: 'provider', value: providers.length === 1 ? providers[0].id : '',
+              validate: (id) => sentence(providers.find((x) => x.id === id)?.problem),
               options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName, group: x.common ? 'Most used' : 'All other providers' })),
               hint: [chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
-                : chosen?.help || 'What VERNIMP asks for below depends on the provider.', chosen?.tested].filter(Boolean).join(' ') },
-            chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
+                : [sentence(chosen?.problem), chosen?.help].filter(Boolean).join(' ') || 'What VERNIMP asks for below depends on the provider.', chosen?.tested].filter(Boolean).join(' ') },
+            chosen?.challenge ? namesField() : chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
                 ? 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider.'
                 : 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider. The server decides the environment from the zones: staging when every zone is one the server lists as a staging zone, production otherwise. In production nothing is ordered, delivered or changed until an administrator has named it in an approval.' },
             ...dnsFields(chosen),
@@ -1289,11 +1297,12 @@
     if (!p) return;
     const single = V.current.data.providers?.find((provider) => provider.id === p.provider)?.singleZone;
     settingsDialog({
-      id: 'edit-dns-zones', heading: `Edit ${single ? 'zone' : 'zones'} for ${p.name}`,
-      intro: `Only unused profiles can change zones. This profile must stay in ${p.environment}. Saving keeps the stored credential. No DNS records change.`,
-      fields: [single ? singleZoneField(p.zones[0]) : { name: 'zones', label: 'Zones', type: 'list', value: p.zones, rows: 4, required: true,
+      id: 'edit-dns-zones', heading: `Edit ${p.challenge ? 'names' : single ? 'zone' : 'zones'} for ${p.name}`,
+      intro: p.challenge ? `Only unused profiles can change names. This profile must stay in ${p.environment}.`
+        : `Only unused profiles can change zones. This profile must stay in ${p.environment}. Saving keeps the stored credential. No DNS records change.`,
+      fields: [p.challenge ? namesField(p.zones) : single ? singleZoneField(p.zones[0]) : { name: 'zones', label: 'Zones', type: 'list', value: p.zones, rows: 4, required: true,
         hint: 'Enter one zone per line, such as example.org. The credential can be used for names in these zones. For a different environment, add a separate profile.' }],
-      submit: single ? 'Save zone' : 'Save zones', done: 'DNS profile saved. Check the DNS plan before issuing a certificate.',
+      submit: p.challenge ? 'Save names' : single ? 'Save zone' : 'Save zones', done: 'DNS profile saved. Check the DNS plan before issuing a certificate.',
       request: (v) => api.call('setDnsZones', { params: { id: p.id }, body: { expectedZones: p.zones, zones: zoneList(v.zones) } }),
     });
   });
@@ -1321,6 +1330,7 @@
     if (step('check credential')?.ok === false) return html`${step('remove record')?.ok === false && chip('error', 'Cleanup incomplete')}${chip('warning', 'Credential changed')}`;
     if (result.cleanupPending) return chip('error', 'Cleanup incomplete');
     if (!result.ok) return chip('error', 'Test failed');
+    if (step('reach name')) return chip('success', 'Test passed');
     const lookup = step('look for record');
     const visibility = !lookup || /^not checked:/.test(lookup.detail) ? 'Visibility unchecked'
       : !lookup.ok ? 'Not observed during test' : '';
@@ -1332,6 +1342,17 @@
   V.actions.register('test-dns', (el) => {
     const zones = (el.dataset.zones || '').split(' ').filter(Boolean);
     const context = V.actions.context(el);
+    if (el.dataset.challenge) return V.pieces.confirmAction({
+      heading: `Test ${el.dataset.name}`,
+      body: html`<p>Publishes a test answer on this server and asks for it under the public name, as a CA would. No CA is contacted and no certificate is ordered.</p>
+        <label>Host name<input id="test-name" value="${zones[0]}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <p class="hint">This profile covers ${zones.join(', ')} and the names below.</p>`,
+      confirm: 'Run the test', tone: 'primary', hasKey: false,
+      request: (root) => ['testDnsProfile', { params: { id: el.dataset.id }, body: { zone: $('#test-name', root)?.value || zones[0] } }],
+      after: (result) => context?.tested(el.dataset.id, result),
+      showResult: (r) => html`<p id="dns-test-summary" role="status">${V.dnsTestStatus(r)} <code class="break">${r.zone}</code></p>
+        <p>${r.ok ? 'The test answer was found under this name.' : sentence(r.steps[0].detail)}</p>`,
+    });
     return V.approvals.perform({
       heading: `Test ${el.dataset.name}`,
       body: html`<p>Writes <strong>one TXT record</strong> under <code>_acme-challenge</code> in a zone of this provider. Checks whether its name servers serve the record and removes the test value where the provider allows it. No certificate is ordered.</p>

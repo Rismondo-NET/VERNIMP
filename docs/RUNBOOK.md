@@ -1795,7 +1795,7 @@ Overview shows the next step for the first delivery from the current inventory. 
 
 ## Choose or replace a DNS provider
 
-In **Settings → DNS providers → Add a DNS provider**, the **Provider** field is a searchable list. [DNS providers for DNS-01](DNS-PROVIDERS.md) states the access, limits and test status of each one.
+In **Settings → DNS providers → Add a DNS provider**, the **Provider** field is a searchable list. [DNS providers for DNS-01](DNS-PROVIDERS.md) states the access, limits and test status of each one. To answer the CA without DNS changes, see [Validate names without DNS](#validate-names-without-dns-http-01-and-tls-alpn-01).
 
 If a test or an order stops at the DNS step, check these in order:
 
@@ -1805,6 +1805,63 @@ If a test or an order stops at the DNS step, check these in order:
 4. **The outcome of the change is unknown.** VERNIMP reads the name before it writes again. Do not add or delete the record by hand while the order is open.
 
 A server you run yourself needs a public address in staging and production. The address of a PowerDNS, Technitium, Infoblox or webhook profile cannot change when you replace its credential. Create another profile for another server.
+
+## Validate names without DNS (HTTP-01 and TLS-ALPN-01)
+
+VERNIMP can answer an ACME CA itself instead of writing a DNS record. Two listeners do this. Both are off by default and serve nothing else: no console, no API, no redirect, and the same empty answer for every unknown request.
+
+| Setting in `vernimpd.json` | Method | Port the CA uses |
+| --- | --- | --- |
+| `http_validation_listen` | HTTP-01 | 80 |
+| `tls_validation_listen` | TLS-ALPN-01 | 443 |
+
+A wildcard such as `*.example.com` always needs a DNS provider. One certificate can mix the methods.
+
+### Open the listener
+
+1. Choose how port 80 reaches VERNIMP:
+   - **Port forwarding or a proxy (recommended).** Set a high port, for example `"http_validation_listen": "0.0.0.0:8080"`, and forward public port 80 of the name to it.
+   - **A web server that already owns the name.** Forward only the validation path to VERNIMP and keep the original `Host` header. For nginx:
+
+     ```nginx
+     location /.well-known/acme-challenge/ {
+         proxy_pass http://10.0.0.10:8080;
+         proxy_set_header Host $host;
+     }
+     ```
+   - **Port 80 on the VERNIMP server itself.** The service runs without privileges and cannot open ports below 1024. An administrator can lower that limit for the whole host with `net.ipv4.ip_unprivileged_port_start=80` in a file under `/etc/sysctl.d/`, followed by `sysctl --system`. Every account on the host may then open ports from 80 up.
+2. For TLS-ALPN-01, VERNIMP must receive the TLS connection unopened. Forward port 443, or use TLS passthrough by server name. A proxy that ends TLS itself cannot be used.
+3. Open the port in the host firewall and any firewall in front, from every address: a public CA does not publish the addresses it checks from. For firewalld, `firewall-cmd --permanent --add-port=8080/tcp`, then `firewall-cmd --reload`. For ufw, `ufw allow 8080/tcp`.
+4. Restart the service. If the port cannot be opened, the console keeps running, the alert **Validation listener is closed** opens and VERNIMP tries again every 30 seconds.
+
+Behind a proxy or port forwarding that hides the source address, all requests share one limit for wrong paths. Requests for an open order are always answered.
+
+### Use it for a certificate
+
+1. In **Settings → DNS providers → Add a DNS provider**, choose **HTTP-01 through this server** or **TLS-ALPN-01 through this server** and enter the names. An entry also covers the names below it. No credential is needed.
+2. Choose **Test…** on the new row and enter the host name. VERNIMP publishes a random answer and asks for it under the public name.
+3. Select the profile under **DNS providers** in the certificate form. If a DNS provider covers the same name, the most exact zone or name decides. The certificate page shows the method of each name.
+
+Before each order, VERNIMP runs the same check for every name. If it fails, no order is placed and no attempt at the CA is used. Between renewals it checks the names of issued certificates every 6 hours. A name that fails twice within a minute opens the alert **A CA cannot check a name through this server** on the certificate. The alert closes by itself. A failed DNS lookup neither opens nor closes it.
+
+If you switch a listener off while certificates need it, the alert opens on each of them when the service starts. After you switch it on again, VERNIMP checks the names a minute after the start and closes the alerts.
+
+With TLS-ALPN-01 a name has one answer at a time. If several certificates share names, their orders run one after the other, in the order in which they began to wait: an order takes all of its names or waits without any. An order that stopped without ending loses its names or its place after 5 minutes. A normal wait takes seconds and is no alert.
+
+After an hour of waiting the job stops with **Needs attention**, and the alert on the certificate says **gave up waiting after 1h0m0s** with the name. A renewal tries again by itself after the hours set in **Settings → Renewal policy**, and the alert closes when it succeeds. Retry a first issue yourself. Look in **Jobs** for an order that is stuck with the same name, or for many certificates that share it. A restart of the service, or a time in which jobs are held, does not count towards the hour.
+
+### If the check fails
+
+- **The listener is off.** Set the listen address in `vernimpd.json` and restart the service.
+- **The address could not be looked up.** The DNS servers of the VERNIMP host did not answer. Check them. This says nothing about the name.
+- **No address in DNS.** Create the A or AAAA record. Every address of the name must lead to VERNIMP, IPv6 included.
+- **Nothing answered.** Check the firewall and the forwarding. If the name works from the internet but not from the server, add NAT loopback or an internal DNS record: VERNIMP asks through the public name.
+- **Another server answers.** The name leads to another system, or the proxy drops the `Host` header.
+- **Redirected.** VERNIMP follows a redirect to HTTPS under the same name only. Exclude the validation path from any other redirect.
+
+The check uses the DNS of the VERNIMP server. If internal DNS gives another address than public DNS, a passed check does not prove that a public CA reaches the server.
+
+With several tenants, only the default tenant can use the listeners. The other tenants share the same addresses, and VERNIMP cannot tell who owns a name that leads there. They use a DNS provider.
 
 ## Amazon Route 53
 

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -430,6 +431,7 @@ type dnsProfileView struct {
 	ID            string                `json:"id"`
 	Name          string                `json:"name"`
 	Provider      string                `json:"provider"`
+	Challenge     string                `json:"challenge,omitempty"`
 	Environment   string                `json:"environment"`
 	Zones         []string              `json:"zones"`
 	AllowLoopback bool                  `json:"allowLoopback"`
@@ -579,6 +581,10 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	challenges := map[string]string{}
+	for _, d := range s.Service.DNS.Definitions() {
+		challenges[d.ID] = d.Challenge
+	}
 	out := []dnsProfileView{}
 	for _, p := range all {
 		var pending *store.DNSTestCleanup
@@ -588,7 +594,7 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 				return failed(err)
 			}
 		}
-		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
+		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Challenge: challenges[p.Provider], Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail})
 	}
 	return ok(map[string]any{"dnsProfiles": out})
@@ -669,6 +675,8 @@ type providerView struct {
 	Common        bool                `json:"common,omitempty"`
 	LabOnly       bool                `json:"labOnly"`
 	JournaledOnly bool                `json:"journaledOnly,omitempty"`
+	Challenge     string              `json:"challenge,omitempty"`
+	Problem       string              `json:"problem,omitempty"`
 	Fields        []providerFieldView `json:"fields"`
 }
 
@@ -680,7 +688,7 @@ func (s *Server) listDNSProviders(c *call) (int, any, error) {
 	definitions := s.Service.DNS.Definitions()
 	slices.SortFunc(definitions, dnsprovider.ListOrder)
 	for _, d := range definitions {
-		v := providerView{ID: d.ID, Common: d.Rank > 0, Help: d.Help, Tested: d.Tested, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Fields: []providerFieldView{}}
+		v := providerView{ID: d.ID, Common: d.Rank > 0, Help: d.Help, Tested: d.Tested, DisplayName: d.DisplayName, SingleZone: d.SingleZone, LabOnly: d.LabOnly, JournaledOnly: d.JournaledOnly, Challenge: d.Challenge, Problem: d.Problem, Fields: []providerFieldView{}}
 		if v.DisplayName == "" {
 			v.DisplayName = d.ID
 		}
@@ -1287,6 +1295,7 @@ type dnsPlanView struct {
 type dnsDomainView struct {
 	Domain    string   `json:"domain"`
 	Names     []string `json:"names"`
+	Method    string   `json:"method"`
 	Challenge string   `json:"challenge"`
 	Record    string   `json:"record"`
 	ViaCNAME  bool     `json:"viaCname"`
@@ -1375,7 +1384,7 @@ func (s *Server) dnsPlan(c *call, cert store.Certificate) (int, any, error) {
 	}
 	for _, a := range plan {
 		mode, delay := s.Service.DNSCheck(ctx, a)
-		out.Domains = append(out.Domains, dnsDomainView{Domain: a.Domain, Names: list(a.Names), Challenge: strings.TrimSuffix(a.Challenge, "."),
+		out.Domains = append(out.Domains, dnsDomainView{Domain: a.Domain, Names: list(a.Names), Method: cmp.Or(a.Method, "dns-01"), Challenge: strings.TrimSuffix(a.Challenge, "."),
 			Record: strings.TrimSuffix(a.Record, "."), ViaCNAME: a.ViaCNAME, WildcardCNAME: strings.TrimSuffix(a.WildcardCNAME, "."), ProfileID: a.Profile.ID, Profile: a.Profile.Name, ProfileStatus: a.Profile.Status, Zone: a.Zone,
 			Check: mode, DelaySeconds: int(delay / time.Second)})
 	}
@@ -2576,6 +2585,7 @@ var alertTitles = map[string]string{
 	store.StatusCredentialRejected: "Credential rejected",
 	"console_names":                "Console names without a certificate",
 	"console_certificate":          "Console certificate needs attention",
+	"validation_listener_closed":   "Validation listener is closed",
 	"audit_chain":                  "Audit log does not verify",
 	cause.DiskSpace:                "Server disk space is low",
 	cause.TenantUnavailable:        "Tenant is closed",

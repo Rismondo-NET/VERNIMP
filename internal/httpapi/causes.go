@@ -317,6 +317,9 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		}
 		ev["detail"] = a.Message
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
+	case cause.NameUnreachable:
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"certificateId": a.ObjectID}},
+			"warning", "A CA cannot check a name through this server"
 	case cause.HostInspectOnly:
 		why := cause.Cause{Code: kind, Evidence: map[string]any{"consumerId": a.ObjectID}}
 		return newCause(why, false, "warning"), "warning", "Worker delivery disabled"

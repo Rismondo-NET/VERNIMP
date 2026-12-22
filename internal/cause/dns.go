@@ -18,10 +18,43 @@ const (
 	DNSWorkerZoneRefused   = "dns_worker_zone_refused"
 	DNSWorkerModuleMissing = "dns_worker_module_missing"
 	DNSWorkerReadFailed    = "dns_worker_read_failed"
+	// NameUnreachable: a name that HTTP-01 or TLS-ALPN-01 has to prove does not
+	// lead to the validation listener of this server. Evidence: name, method,
+	// reason (the constants of internal/challenge) and what was found.
+	NameUnreachable = "name_validation_unreachable"
 )
+
+func nameUnreachable(c Cause) string {
+	ev := c.Evidence
+	name, port, found := text(ev, "name"), "80", text(ev, "found")
+	method, setting := "HTTP-01", "http_validation_listen"
+	tls := text(ev, "method") == "tls-alpn-01"
+	if tls {
+		port, method, setting = "443", "TLS-ALPN-01", "tls_validation_listen"
+	}
+	switch text(ev, "reason") {
+	case "listener_off":
+		return "The " + method + " listener of this server is off, so a CA cannot check " + name + ". Set " + setting + " in the server configuration and restart the service"
+	case "other_tenant":
+		return "The validation listeners of this server do not answer for " + name + " in this tenant. Use a DNS provider for it"
+	case "unresolved":
+		return name + " has no address in DNS. Create an A or AAAA record that leads to this server"
+	case "address_refused":
+		return name + " leads to an address this server may not check. A private address must be in the device networks of the environment, or belong to this server"
+	case "no_answer":
+		return "Nothing answered at " + name + " on port " + port + " (" + found + "). Open the port in the firewall and forward it to the validation listener. If the name works from the internet, this server needs a way to reach it too: NAT loopback, or an internal DNS record"
+	case "redirected":
+		return name + " redirects the validation request to " + found + ", and VERNIMP answers only under " + name + ". Exclude /.well-known/acme-challenge/ from the redirect"
+	}
+	if tls {
+		return "Another server answers at " + name + " on port 443. Point the name at this server, or pass TLS connections for it through to the validation listener unopened"
+	}
+	return "Another server answers at " + name + " on port 80 (" + found + "). Point the name at this server, or forward /.well-known/acme-challenge/ to the validation listener with the original Host header"
+}
 
 func init() {
 	registerSentences(map[string]func(Cause, bool) string{
+		NameUnreachable: func(c Cause, rolledBack bool) string { return finishSentence(nameUnreachable(c), rolledBack) },
 		DNSWorkerZoneRefused: func(_ Cause, rolledBack bool) string {
 			return finishSentence("The worker refused the DNS zone. Check its local list of allowed zones", rolledBack)
 		},

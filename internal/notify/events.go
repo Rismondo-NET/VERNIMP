@@ -444,7 +444,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	sev := "error"
 	rolledBack := false
 	switch code {
-	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, cause.HostIdentityExpiring:
+	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, cause.HostIdentityExpiring, cause.NameUnreachable:
 		sev = "warning"
 	case cause.DiscoveryExpiring:
 		sev = "warning"

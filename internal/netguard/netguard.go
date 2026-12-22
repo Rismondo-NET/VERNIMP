@@ -204,6 +204,15 @@ func (p Policy) allowsHost(host string) bool {
 	return false
 }
 
+var errNoAddress = errors.New("has no address")
+
+// NoAddress reports whether err of a lookup says that the name has no address.
+// Any other error of a lookup says nothing about the name.
+func NoAddress(err error) bool {
+	var lookup *net.DNSError
+	return errors.Is(err, errNoAddress) || errors.As(err, &lookup) && lookup.IsNotFound
+}
+
 // Resolve returns every address host stands for: the literal itself, or the
 // answers of the resolver. It does not apply a policy.
 func (g *Guard) Resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -219,7 +228,7 @@ func (g *Guard) Resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 		return nil, fmt.Errorf("netguard: resolve %s: %w", host, err)
 	}
 	if len(addrs) == 0 {
-		return nil, fmt.Errorf("netguard: %s has no address", host)
+		return nil, fmt.Errorf("netguard: %s %w", host, errNoAddress)
 	}
 	return addrs, nil
 }

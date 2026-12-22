@@ -40,6 +40,7 @@ var explanations = map[string]explanation{
 	"renewal_not_extended":       {"The last automatic renewal did not extend the certificate’s expiry date.", "Check the CA subscription. Reissue after repairing this account. If a new account is required, create a CA profile and certificate and review the bindings."},
 	"renewal_too_soon":           {"The CA asks to replace another certificate after an early replacement already occurred.", "Use force renewal if this replacement is wanted."},
 	"clock_skew":                 {"This server's clock and the dates the CA put in a certificate disagree.", "Check the time synchronisation of the server."},
+	cause.NameUnreachable:        {"A CA cannot check a name of this certificate through this server any more. The next renewal would fail.", "Open Settings, DNS providers and test the name. The result says what to correct."},
 	cause.ManualCSRReady:         {"A fresh CSR is ready to download and send to the signing CA.", "Open the certificate, download its CSR, and upload the signed certificate and chain."},
 	cause.IssuingCARetired:       {"The CA that issued this certificate was retired without a successor.", "Create a replacement certificate with an active CA and move its bindings."},
 	cause.ADCSCAError:            {"", nextADCS},
@@ -121,6 +122,7 @@ var explanations = map[string]explanation{
 	"device_claimed_by_other_tenant": {"This tenant tried to use a device that already belongs to another tenant. The request was refused.", "Check which tenant manages the device before you change its connection."},
 	"console_certificate":            {"The server could not renew its console certificate.", "Open Settings, Server address and check the console certificate."},
 	"console_names":                  {"The console is opened under a name that its certificate does not cover.", "Open Settings, Server address and assign a certificate that covers every name."},
+	"validation_listener_closed":     {"The server could not open its validation listener. Certificates that a CA validates through it are not renewed.", "Check that no other service uses the port and that VERNIMP may open it. VERNIMP tries again every 30 seconds."},
 	"sign_in_certificate_expiry":     {"The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.", "Open Settings, Sign-in. Prepare a new certificate, register it in Entra, test it and activate it."},
 	cause.DestinationAddressesPending: {"Notifications are on hold for a channel because its destination address is not allowed yet.",
 		"Open Settings, Notifications and add the channel's private addresses."},
@@ -142,10 +144,12 @@ var systemObjects = map[string][2]string{
 	"backup":           {"Backup", "settings/backup"},
 	"console":          {"Server address", "settings/address"},
 	"destinations":     {"Notification channels", "settings/notifications"},
+	"http_validation":  {"HTTP-01 listener", "settings/dns"},
 	"erasures":         {"Record of deleted keys", "settings/backup"},
 	"platform_updates": {"Platform updates", "settings/updates"},
 	"restore":          {"Restore", "settings/backup"},
 	"storage":          {"Server storage", "alerts"},
+	"tls_validation":   {"TLS-ALPN-01 listener", "settings/dns"},
 }
 
 // A tenant does not have the pages for the server itself. Its messages link to

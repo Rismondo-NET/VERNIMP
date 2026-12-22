@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/tls"
@@ -390,7 +391,7 @@ func (s *Issuer) provider(ctx context.Context, p store.DNSProfile) (dnsprovider.
 func (s *Issuer) DNSPlanProfile(ctx context.Context, p store.DNSProfile) dnsplan.Profile {
 	out := dnsplan.Profile{ID: p.ID, Name: p.Name, Status: p.Status, Zones: p.Zones}
 	if def, err := s.DNS.Lookup(p.Provider); err == nil {
-		out.CheckRecord = def.CheckRecord
+		out.CheckRecord, out.Method = def.CheckRecord, def.Challenge
 	}
 	if prov, err := s.buildProvider(ctx, p); err == nil {
 		out.Delegation = dnsprovider.DelegationOf(prov)
@@ -411,10 +412,14 @@ func (s *Issuer) buildProvider(ctx context.Context, p store.DNSProfile) (dnsprov
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "open DNS credential", err)
 	}
+	policy := s.endpointPolicy(p.Environment, p.AllowLoopback)
+	if def.Challenge != "" {
+		policy = s.namePolicy(p.Environment)
+	}
 	prov, err := def.New(cred, dnsprovider.Env{
 		Zones:  p.Zones,
 		Guard:  s.Guard,
-		Policy: s.endpointPolicy(p.Environment, p.AllowLoopback),
+		Policy: policy,
 		Now:    s.Clock.Now,
 		Sleep:  s.Clock.Sleep,
 	})
@@ -716,6 +721,9 @@ func (s *Issuer) order(ctx context.Context, job engine.Job) error {
 	if err := s.preflightCAA(ctx, job, sub, true); err != nil {
 		return err
 	}
+	if err := s.reachNames(ctx, sub); err != nil {
+		return err
+	}
 	cl, err := s.session(ctx, sub.ca)
 	if err != nil {
 		return err
@@ -850,9 +858,10 @@ func (s *Issuer) abandonUnanswered(ctx context.Context, orderID string, sub subj
 	})
 }
 
-func dns01(a legoacme.Authorization) (legoacme.Challenge, bool) {
+// offered returns the challenge of an authorization for a method; "" is dns-01.
+func offered(a legoacme.Authorization, method string) (legoacme.Challenge, bool) {
 	for _, c := range a.Challenges {
-		if c.Type == "dns-01" {
+		if c.Type == cmp.Or(method, "dns-01") {
 			return c, true
 		}
 	}
@@ -909,7 +918,8 @@ func authorizationRequired(sub subject) error {
 		cause.CAAuthorizationRequired, map[string]any{"caProfileId": sub.ca.ID})
 }
 
-// authorize publishes the TXT records, journalling each before creating it.
+// authorize publishes the TXT records and the answers of the validation
+// listeners, journalling each before creating it.
 func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 	sub, err := s.job(ctx, job)
 	if err != nil {
@@ -956,6 +966,13 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 	}
 	defer release()
 	providers := map[string]dnsprovider.Provider{}
+	type answer struct {
+		target  dnsplan.Assignment
+		value   string
+		profile store.DNSProfile
+	}
+	var answers []answer
+	listening := listeningAnswers{}
 	for _, au := range o.AuthzURLs {
 		a, err := cl.authorization(au)
 		if err != nil {
@@ -964,7 +981,8 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 		if a.Status == legoacme.StatusValid {
 			continue
 		}
-		ch, ok := dns01(a)
+		target, planned := dnsplan.For(plan, a.Identifier.Value, a.Wildcard)
+		ch, ok := offered(a, target.Method)
 		if a.Status != legoacme.StatusPending {
 			err := remote.Errorf(remote.Terminal, "authorization for %s is %s", a.Identifier.Value, a.Status)
 			return cl.withIssuanceProblem(err, ch.Error)
@@ -972,18 +990,16 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 		if sub.cert.ACMEPreauthorizedOnly {
 			return authorizationRequired(sub)
 		}
-		if !ok {
-			return remote.Errorf(remote.Terminal, "the CA offers no dns-01 challenge for %s", a.Identifier.Value)
+		if !planned {
+			return remote.Errorf(remote.Terminal, "the CA asks for %s, which is none of the names of the certificate", a.Identifier.Value)
 		}
-		value, err := cl.txtValue(ch.Token)
+		if !ok {
+			return remote.Errorf(remote.Terminal, "the CA offers no %s challenge for %s", cmp.Or(target.Method, "dns-01"), a.Identifier.Value)
+		}
+		value, err := cl.answer(target.Method, ch.Token)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(plan, func(p dnsplan.Assignment) bool { return dnsprovider.EqualDNSName(p.Domain, a.Identifier.Value) })
-		if i < 0 {
-			return remote.Errorf(remote.Terminal, "the CA asks for %s, which is none of the names of the certificate", a.Identifier.Value)
-		}
-		target := plan[i]
 		profile := sub.profiles[target.Profile.ID]
 		if err := usable(profile); err != nil {
 			return err
@@ -1001,7 +1017,16 @@ func (s *Issuer) authorize(ctx context.Context, job engine.Job) error {
 		if !InZones(fqdn, profile.Zones) && !delegatedTo(prov, target) {
 			return remote.Errorf(remote.Terminal, "%s is outside the zones this DNS profile may write", fqdn)
 		}
-		if err := s.presentRecord(ctx, o.ID, target, value, profile, prov); err != nil {
+		answers = append(answers, answer{target, value, profile})
+		listening.add(target.Method, prov, fqdn, value)
+	}
+	// The names on a listener are taken together as well, and before anything
+	// is published: an order that waits for them holds nothing.
+	if err := listening.hold(ctx, sub.cert.ID); err != nil {
+		return err
+	}
+	for _, a := range answers {
+		if err := s.presentRecord(ctx, o.ID, a.target, a.value, a.profile, providers[a.profile.ID]); err != nil {
 			return err
 		}
 	}
@@ -1068,8 +1093,11 @@ func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnspl
 				published, orderID, fqdn, value)
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "dns.record.created", ObjectType: "dns_profile", ObjectID: profile.ID,
-			Detail: map[string]any{"name": fqdn, "order": orderID, "domain": target.Domain, "via_cname": target.ViaCNAME}})
+		action, detail := "dns.record.created", map[string]any{"name": fqdn, "order": orderID, "domain": target.Domain, "via_cname": target.ViaCNAME}
+		if target.Method != "" {
+			action, detail = "acme.answer.published", map[string]any{"name": target.Domain, "order": orderID, "method": target.Method}
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: action, ObjectType: "dns_profile", ObjectID: profile.ID, Detail: detail})
 	})
 }
 
@@ -1100,11 +1128,19 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 	if err := s.propagated(ctx, sub, o.ID); err != nil {
 		return err
 	}
+	methods, err := s.answeredBy(ctx, o.ID)
+	if err != nil {
+		return err
+	}
 	pending := false
 	for _, au := range o.AuthzURLs {
 		a, err := cl.authorization(au)
 		if err != nil {
 			return err
+		}
+		method := ""
+		if !a.Wildcard {
+			method = methods[strings.ToLower(a.Identifier.Value)]
 		}
 		switch a.Status {
 		case legoacme.StatusValid:
@@ -1113,13 +1149,13 @@ func (s *Issuer) validate(ctx context.Context, job engine.Job) error {
 				return authorizationRequired(sub)
 			}
 			pending = true
-			if ch, ok := dns01(a); ok && ch.Status == legoacme.StatusPending {
+			if ch, ok := offered(a, method); ok && ch.Status == legoacme.StatusPending {
 				if err := cl.accept(ch.URL); err != nil {
 					return err
 				}
 			}
 		default:
-			ch, _ := dns01(a)
+			ch, _ := offered(a, method)
 			err := remote.Errorf(remote.Terminal, "validation of %s failed: %s", a.Identifier.Value, problemText(ch.Error))
 			return cl.withIssuanceProblem(err, ch.Error)
 		}
@@ -1485,7 +1521,11 @@ func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, pro
 		if _, err := tx.ExecContext(ctx, `UPDATE dns_records SET state='removed',updated_ms=? WHERE id=?`, store.Ms(s.Clock.Now()), r.id); err != nil {
 			return err
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "dns.record.removed", ObjectType: "dns_profile", ObjectID: profile.ID,
+		action := "dns.record.removed"
+		if _, ok := prov.(dnsprovider.Listening); ok {
+			action = "acme.answer.withdrawn"
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: action, ObjectType: "dns_profile", ObjectID: profile.ID,
 			Detail: map[string]any{"name": r.name, "order": orderID}})
 	})
 }
@@ -1554,6 +1594,11 @@ func (s *Issuer) SweepWithEngine(ctx context.Context, eng *engine.Engine) error 
 		// Include the journaled writers even if the allowed profiles changed.
 		profiles, err := s.recordProfiles(ctx, l.order)
 		if err != nil {
+			return err
+		}
+		// Answers of this server's own listeners change nothing outside it, so
+		// they do not wait for an approval.
+		if profiles, err = s.withdrawAnswers(ctx, l.order, profiles); err != nil || len(profiles) == 0 {
 			return err
 		}
 		scope := approval.Scope{Certificate: l.certificate, CAProfile: l.ca, DNSProfiles: cert.DNSProfileIDs}
@@ -1929,6 +1974,22 @@ func (s *Issuer) propagated(ctx context.Context, sub subject, orderID string) er
 	if pol, err := store.GetPolicy(ctx, s.DB.SQL()); err == nil && pol.DNSFixedDelay > 0 {
 		fixed = pol.DNSFixedDelay
 	}
+	// A restart took the names from the listeners, and another order may have
+	// some of them by now.
+	listening := listeningAnswers{}
+	for _, r := range recs {
+		p, ok := sub.profiles[r.profile]
+		if def, err := s.DNS.Lookup(p.Provider); !ok || err != nil || def.Challenge == "" {
+			continue
+		} else if prov, err := s.provider(ctx, p); err != nil {
+			return err
+		} else {
+			listening.add(def.Challenge, prov, r.name, r.value)
+		}
+	}
+	if err := listening.hold(ctx, sub.cert.ID); err != nil {
+		return err
+	}
 	now := s.Clock.Now()
 	for _, r := range recs {
 		p, ok := sub.profiles[r.profile]
@@ -1938,6 +1999,12 @@ func (s *Issuer) propagated(ctx context.Context, sub subject, orderID string) er
 		prov, err := s.provider(ctx, p)
 		if err != nil {
 			return err
+		}
+		if l, ok := prov.(dnsprovider.Listening); ok {
+			if err := s.answered(ctx, l, r.name, r.value, now.Sub(r.at) > propagationLimit); err != nil {
+				return err
+			}
+			continue
 		}
 		if d := prov.PropagationDelay(); d > 0 && r.at.Add(d).After(now) {
 			return &engine.Wait{After: r.at.Add(d).Sub(now), Reason: "DNS propagation"}

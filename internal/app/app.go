@@ -35,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/challenge"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/discovery"
@@ -76,6 +77,12 @@ type Config struct {
 	// WorkerListen is an optional private address for the dedicated worker
 	// HTTPS listener. It always uses the internal CA, independently of TLSCert.
 	WorkerListen string `json:"worker_listen"`
+	// HTTPValidationListen and TLSValidationListen are the addresses where this
+	// server answers a public or private ACME CA for HTTP-01 (port 80) and
+	// TLS-ALPN-01 (port 443), directly or behind a proxy or port forwarding.
+	// They serve nothing else. Empty is off.
+	HTTPValidationListen string `json:"http_validation_listen,omitempty"`
+	TLSValidationListen  string `json:"tls_validation_listen,omitempty"`
 	// Refuse code-free requests on installations that require prepared codes.
 	DisableWorkerAdoption bool `json:"disable_worker_adoption,omitempty"`
 	// Refuse code-free requests from source addresses in no configured
@@ -218,6 +225,9 @@ type Options struct {
 	// the system's own (/etc/resolv.conf on Linux); tests pass a function
 	// returning none so that they never depend on the machine they run on.
 	HostResolvers func() []string
+	// Validation carries the ports and the resolver that a test uses for
+	// HTTP-01 and TLS-ALPN-01. Nil is ports 80 and 443 and the system resolver.
+	Validation *challenge.Index
 }
 
 // App is a wired server.
@@ -235,6 +245,7 @@ type App struct {
 	stateChange  sync.Mutex           // per child, never taken by ordinary admissions
 	admission    tenantAdmission
 	sharedBudget *processwork.Budget
+	validation   *challenge.Index // one for the process, shared with the children
 	Issuer       *acme.Issuer
 	Deployer     *deploy.Deployer
 	Approvals    *approval.Service
@@ -351,6 +362,9 @@ func (a *App) start(ctx context.Context, opt Options) error {
 		cfg.KEKVersion = 1
 	}
 	a.Config = cfg
+	if a.validation, err = validationIndex(cfg, opt); err != nil {
+		return err
+	}
 	started := false
 	defer func() {
 		if !started {
@@ -470,7 +484,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	resolver := &dnscheck.Resolver{Guard: guard, Recursive: cfg.DNSResolvers, HostResolvers: hostResolvers, ZoneServers: cfg.DNSZoneServers}
 	resolver.PublicOnly = opt.Split && !cell.Default
-	opt.DNS = opt.DNS.WithChallengeJournal(db.SQL())
+	opt.DNS = opt.DNS.With(a.validationProviders()...).WithChallengeJournal(db.SQL())
 	issuer := &acme.Issuer{DB: db, Clock: clk, Keys: keys, Guard: guard, DNS: opt.DNS, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	deployer := &deploy.Deployer{DB: db, Clock: clk, Keys: keys, Guard: guard, Adapters: opt.Adapters,
 		Prober: &tlsprobe.Prober{Now: clk.Now, Timeout: 10 * time.Second}, Audit: aud, Log: log, Pauses: eng, Environments: envs, Jobs: eng, Approvals: approvals,
@@ -897,6 +911,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	stopCell := a.registerAll(ctx, scheduler, interval)
 	wg.Go(func() { scheduler.Run(ctx) })
 	wg.Go(func() { a.watchDisk(ctx) })
+	wg.Go(func() { a.serveValidation(ctx) })
 	if a.updateGate != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.checkUpdates(ctx) }()

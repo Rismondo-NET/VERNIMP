@@ -8,6 +8,8 @@ If your service is not listed, use one of these:
 - **acme-dns**, if you can create one permanent CNAME but have no API. See [acme-dns, for DNS without an API](issuers/README.md#acme-dns-for-dns-without-an-api).
 - **HTTPS webhook (your own endpoint)**, if you can run a small HTTPS endpoint. See [DNS-01 webhook](DNS-WEBHOOK.md).
 
+If you cannot change DNS at all, VERNIMP can answer the CA itself. See [Validate names without DNS](RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). Wildcards need a DNS provider.
+
 ## What VERNIMP does with your zone
 
 - It writes only TXT records at `_acme-challenge` names inside the zones of the DNS provider profile.

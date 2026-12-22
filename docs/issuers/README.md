@@ -9,6 +9,7 @@ It assumes a running VERNIMP server and an administrator account. If you don't h
 | Source | Use it when | Proves the names by | Unattended renewal | Where to set it up |
 | --- | --- | --- | --- | --- |
 | ACME with DNS-01 | Your CA speaks ACME (RFC 8555): Let's Encrypt, Google Trust Services, ZeroSSL, SSL.com, a commercial or private CA | A TXT record that VERNIMP writes through a DNS provider | Yes | **Settings → Certificate authorities → Add an ACME CA**, then **Settings → DNS providers** |
+| ACME with HTTP-01 or TLS-ALPN-01 | You cannot change DNS automatically, and the names lead to VERNIMP or to a proxy in front of it. No wildcards | An answer that VERNIMP gives the CA on port 80 or 443 | Yes, while the names keep leading to VERNIMP | Same CA profile. **Settings → DNS providers → HTTP-01 through this server** or **TLS-ALPN-01 through this server** |
 | ACME with names the CA has already validated | The CA validates your domains in advance, for example through an account-level domain validation | The CA's existing validation. VERNIMP changes no DNS records | Yes, while the CA keeps accepting the validation | Same CA profile. Choose **Use only names already validated by the CA** on the certificate |
 | Microsoft AD CS | An enterprise CA in Active Directory signs your internal certificates | The CA template and the enrolling computer's permissions | Yes | **Settings → Certificate authorities → Add Microsoft AD CS** |
 | VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → Create VERNIMP CA** |
@@ -138,6 +139,17 @@ If your service is not in the list, use signed dynamic updates (RFC 2136), acme-
 A safer layout is to delegate validation with a CNAME: point `_acme-challenge.www.example.com` at a record in a separate validation zone and give VERNIMP a credential for that zone only. VERNIMP follows the CNAME when the server has a resolver. The DNS plan on the certificate shows the record it will write.
 
 Most of these integrations have only been tested against local stand-ins for the provider's API. The form shows this below the provider. Run the staging test in [Test before you rely on it](#test-before-you-rely-on-it) with your own account before you depend on them.
+
+### Without DNS changes: HTTP-01 and TLS-ALPN-01
+
+VERNIMP can answer the CA under the name itself. The server administrator first opens a listener, see [Validate names without DNS](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01) in the runbook.
+
+1. In **Settings → DNS providers → Add a DNS provider**, choose **HTTP-01 through this server** or **TLS-ALPN-01 through this server**. If the listener is off, the form names the setting that opens it.
+2. Enter the names, one per line. An entry also covers the names below it.
+3. Choose **Test…** and enter a host name. The result says what to correct: no address, a closed port, another server or a redirect.
+4. Select the profile in the certificate form. Add a DNS provider as well if the certificate has a wildcard. The most exact zone or name decides who answers for each name.
+
+VERNIMP checks every name before each order, so a name that does not lead to it uses no attempt at the CA. CAA records apply as with DNS-01. With several tenants, only the default tenant can use the listeners.
 
 ### Names the CA has already validated
 

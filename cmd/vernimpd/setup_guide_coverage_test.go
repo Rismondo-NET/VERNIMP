@@ -17,6 +17,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
+	"github.com/Rismondo-NET/VERNIMP/internal/challenge"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/setupguide"
@@ -46,7 +47,7 @@ func TestSetupGuideCoverage(t *testing.T) {
 			}
 		}
 	}
-	for _, provider := range options(nil).DNS.Definitions() {
+	for _, provider := range options(nil).DNS.With((&challenge.Index{}).Definitions(challenge.Cell{})...).Definitions() {
 		actual["dns:"+provider.ID] = true
 	}
 	for _, ca := range cacatalogue.Default() {

@@ -405,6 +405,15 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 	if err != nil {
 		return invalid("%v", err)
 	}
+	if l, ok := client.(dnsprovider.Listening); ok {
+		var members map[string]any
+		if json.Unmarshal(credential.Reveal(), &members) != nil || len(members) != 0 {
+			return invalid("%s has no credential: send an empty object", def.ID)
+		}
+		if err := l.Ready(ctx); err != nil {
+			return invalid("%s", errText(err))
+		}
+	}
 	if next, ok := client.(dnsprovider.FixedProfile); ok {
 		if next.ProfileIdentity() == "" {
 			return invalid("the DNS profile needs a destination")
@@ -978,10 +987,17 @@ func (s *Service) PlanDNS(ctx context.Context, c store.Certificate) (plan []dnsp
 	return plan, cn != nil, err
 }
 
+// CheckName is the check of a name that is validated through a listener of this
+// server: the answer is asked for through the public name.
+const CheckName = "name"
+
 // DNSCheck says how the record of a planned domain is waited for before the CA
 // is asked (dnscheck.ModeAuthoritative, ModeResolvers or ModeDelay) and, for the
 // delay, how long it is.
 func (s *Service) DNSCheck(ctx context.Context, a dnsplan.Assignment) (mode string, delay time.Duration) {
+	if a.Method != "" {
+		return CheckName, 0
+	}
 	var prov dnsprovider.Provider
 	if p, err := store.GetDNSProfile(ctx, s.DB.SQL(), a.Profile.ID); err == nil {
 		if built, err := s.Issuer.Provider(ctx, p); err == nil {

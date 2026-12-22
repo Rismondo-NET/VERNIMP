@@ -36,6 +36,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/vernimpconsole"
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/challenge"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/acmedns"
@@ -134,6 +135,8 @@ type worldOptions struct {
 	configure func(*app.Config)
 	// cloudflare starts the Cloudflare test double (implied by productionDNS).
 	cloudflare bool
+	// validation returns the index of the validation listeners for each open.
+	validation func() *challenge.Index
 	// noCA and noDev skip starting Pebble or the FortiOS double when unused.
 	noCA, noDev bool
 }
@@ -268,8 +271,13 @@ func (w *world) open() {
 	cf := cloudflare.Definition(cfURL)
 	cf.LabOnly = !w.wired.productionDNS
 	defs := []dnsprovider.Definition{challtestsrv.Definition(), cf, rfc2136.Definition(), acmedns.Definition()}
+	var validation *challenge.Index
+	if w.wired.validation != nil {
+		validation = w.wired.validation()
+	}
 	a, err := app.New(w.ctx, w.cfg, app.Options{
 		Clock:            w.clk,
+		Validation:       validation,
 		Adapters:         adapters.NewRegistry(fortios.New(), hostagent.New(), vernimpconsole.New()),
 		WorkerAdapter:    hostagent.Type,
 		DNS:              dnsprovider.NewRegistry(append(defs, w.wired.dnsProviders...)...),

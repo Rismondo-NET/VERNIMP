@@ -87,6 +87,34 @@ type Retaining interface {
 	Retains() string
 }
 
+// The ACME challenge types a provider can answer other than dns-01.
+const (
+	HTTP01    = "http-01"
+	TLSALPN01 = "tls-alpn-01"
+)
+
+// Listening is implemented by a provider that answers for a name on a listener
+// of this server instead of writing a TXT record (Definition.Challenge). Its
+// Present and CleanUp take the name itself and the full key authorization.
+type Listening interface {
+	Provider
+	// Hold takes the names of an order together, before the first of them is
+	// presented and again before each look at them. Where a name has one answer
+	// at a time and another order has it, or has waited longer for it, the order
+	// gets none of its names and an engine.Wait that is not counted, until it has
+	// waited too long and gets an engine.Parked. order names the waiting order
+	// and stays the same when it asks again. The answers are the names of every
+	// profile of this challenge type.
+	Hold(ctx context.Context, order string, answers map[string]string) error
+	// Reach asks for a presented value through the public name, the way a CA
+	// does, and says in plain words what answered instead.
+	Reach(ctx context.Context, name, value string) error
+	// Ready says, without asking anyone, why the names cannot be answered for:
+	// the listener is off, or this tenant may not use it. Without names it
+	// looks at those of the profile.
+	Ready(ctx context.Context, names ...string) error
+}
+
 // Env is what a provider may use to reach the network.
 type Env struct {
 	Guard  *netguard.Guard
@@ -184,6 +212,12 @@ type Definition struct {
 	LabOnly       bool // may only be used by profiles in the lab environment
 	JournaledOnly bool // writes need an issuance job and cannot run in an inline test
 	Delegated     bool // previous releases may have journaled the alias of a limited account
+	// Challenge is the ACME challenge type of a Listening provider, whose zones
+	// are the names it answers for. Empty is dns-01, the only type for wildcards.
+	Challenge string
+	// Problem says why no profile can be made for the provider now, for example
+	// because its listener is off. Empty when nothing is in the way.
+	Problem string
 	// Help is one plain sentence for the setup form on what VERNIMP does with
 	// this provider's challenge records. Empty means the form's generic text.
 	Help string
@@ -300,11 +334,23 @@ func NewRegistry(defs ...Definition) *Registry {
 
 // Lookup returns the definition of a provider id.
 func (r *Registry) Lookup(id string) (Definition, error) {
-	d, ok := r.defs[id]
+	var d Definition
+	ok := false
+	if r != nil {
+		d, ok = r.defs[id]
+	}
 	if !ok {
 		return Definition{}, fmt.Errorf("dnsprovider: unknown provider %q", id)
 	}
 	return d, nil
+}
+
+// With returns a copy of the registry with more providers.
+func (r *Registry) With(defs ...Definition) *Registry {
+	if r == nil || len(defs) == 0 {
+		return r
+	}
+	return NewRegistry(append(r.Definitions(), defs...)...)
 }
 
 // Definitions lists the registered providers by id.

@@ -350,7 +350,7 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		opt.HostResolvers = func() []string { return nil }
 	}
 	c := &tenancy.Cell{ID: tenancy.TenantID(row.ID), Default: row.Default, Generation: row.Generation, DB: db, Keys: keys, Audit: audit.New(db, opt.Clock)}
-	b := &App{Config: cfg, Platform: p, Cell: c, Auth: p.Auth, Log: logging.ForTenant(opt.Log, row.ID), lock: lock, sharedBudget: &a.budget}
+	b := &App{Config: cfg, Platform: p, Cell: c, Auth: p.Auth, Log: logging.ForTenant(opt.Log, row.ID), lock: lock, sharedBudget: &a.budget, validation: a.validation}
 	ok := false
 	defer func() {
 		if !ok {
@@ -456,7 +456,7 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 		defs := append(opt.DNS.Definitions(), opt.WorkerDNS(ch, b.Engine))
 		// Rebuilding from the installation options must preserve the same
 		// identity restrictions and challenge journal as wireCell.
-		b.Issuer.DNS = dnsprovider.NewRegistry(defs...).ForTenant(b.Default).WithChallengeJournal(b.DB.SQL())
+		b.Issuer.DNS = dnsprovider.NewRegistry(defs...).ForTenant(b.Default).With(b.validationProviders()...).WithChallengeJournal(b.DB.SQL())
 		svc.DNS = b.Issuer.DNS
 		ch.CheckDNSPolicy = func(p store.DNSProfile) error {
 			d, err := svc.DNS.Lookup(p.Provider)

@@ -6,8 +6,12 @@ import (
 	"crypto/tls"
 	"encoding/asn1"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +91,44 @@ func verifyACMEProof(state tls.ConnectionState, host string, digest [32]byte, no
 
 // ErrACMEProof means a TLS peer was reached but did not prove the challenge.
 var ErrACMEProof = errors.New("TLS-ALPN-01 proof did not match")
+
+// ACMERedirect means that the answer to a challenge request leads somewhere an
+// answer under the requested name cannot come from.
+type ACMERedirect struct{ Host string }
+
+func (e *ACMERedirect) Error() string { return "the challenge request is redirected to " + e.Host }
+
+// GetACMEToken asks host for a challenge token as a CA does for HTTP-01:
+// redirects are followed on the two web ports, and the certificate behind a
+// redirect to HTTPS is not verified. The caller compares the body with a value
+// of its own, and the request carries nothing but the public token.
+func (d *Dialer) GetACMEToken(ctx context.Context, host, httpPort, httpsPort, token string) (status int, body string, err error) {
+	c := d.Client(Options{Timeout: 10 * time.Second, DisableKeepAlives: true,
+		TLS: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}})
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		u := req.URL
+		if len(via) > 10 || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || !strings.EqualFold(u.Hostname(), host) ||
+			!slices.Contains([]string{"", "80", "443", httpPort, httpsPort}, u.Port()) {
+			return &ACMERedirect{Host: u.Host}
+		}
+		return nil
+	}
+	u := url.URL{Scheme: "http", Host: host, Path: "/.well-known/acme-challenge/" + token}
+	if httpPort != "80" {
+		u.Host = net.JoinHostPort(host, httpPort)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode, strings.TrimRight(string(raw), " \r\n\t"), err
+}
 
 func reverseAddress(addr netip.Addr) string {
 	// The DNS helper constructs the RFC 8738 SNI name without contacting a resolver.

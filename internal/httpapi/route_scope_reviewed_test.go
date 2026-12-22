@@ -7,6 +7,7 @@ package httpapi
 // touches the other side (crossings).
 const reviewedRouteScopes = `
 * / public none
+* /.well-known/acme-challenge/ public none
 * /api/ public none
 * /pki/ public none
 DELETE /api/v1/acme-profiles/{id}/eab/{key} tenant session

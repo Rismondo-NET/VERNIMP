@@ -171,8 +171,8 @@ type Handler interface {
 type Wait struct {
 	After  time.Duration
 	Reason string
-	// Free waits (an operator's pause) are not counted against the poll limit,
-	// because only the operator ends them.
+	// Free waits are not counted against the poll limit, because the job cannot
+	// end them itself: an operator's pause, or a name that another order holds.
 	Free bool
 }
 

@@ -2,7 +2,7 @@
 // and gives the behaviour check a small client for its control port and for the API.
 // Nothing here leaves the machine. Only the process id started here is ever stopped.
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync } from 'node:fs';
+import { copyFileSync, rmSync } from 'node:fs';
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
@@ -26,7 +26,14 @@ export async function startDevServer({ root, outDir, args = [], go }) {
     ['-static', process.env.VERNIMP_CHECK_STATIC || join(root, 'web', 'static'), '-brand', join(root, 'web', 'brand'), ...args],
     { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  const exited = new Promise((done) => child.once('exit', done));
+  // The program has some 50 MB, and every run builds its own. Screenshots beside it stay.
+  const exited = new Promise((done) => child.once('exit', done)).then(() => {
+    try {
+      rmSync(exe, { force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      console.log('left the development server', exe);
+    }
+  });
   let output = '';
   let errors = '';
   child.stderr.on('data', (chunk) => (errors += chunk));
@@ -107,7 +114,8 @@ export async function startDevServer({ root, outDir, args = [], go }) {
       }
     }
     if (child.exitCode === null) child.kill(); // only the process started above
+    await exited;
     return child.exitCode;
   };
-  return { info, control, client, stop, child, errors: () => errors, exe, exists: existsSync(exe) };
+  return { info, control, client, stop, child, errors: () => errors };
 }
