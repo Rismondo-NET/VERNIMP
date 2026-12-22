@@ -5,18 +5,19 @@ import (
 	"crypto/rsa"
 	"database/sql"
 	"errors"
-	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
-	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitpreflight"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -70,7 +71,7 @@ func inspectCombined(ctx context.Context, cfg Config) (blockers []string, err er
 		return nil, tenancy.ErrUnavailable
 	}
 	defer ring.Zero()
-	keys := &keystore.Keystore{Vault: ring}
+	keys := &keystore.Keystore{Vault: ring, Clock: clock.Real()}
 	err = db.Tx(ctx, func(tx *sql.Tx) error {
 		source := inspectSplitDatabase(ctx, tx, path, keys)
 		if !source.Verified || source.Role != (store.DatabaseRole{Role: "combined"}) || store.CheckNoSplitAttempt(ctx, tx, false) != nil {
@@ -181,7 +182,7 @@ func validMigrationCredential(ctx context.Context, tx *sql.Tx, keys *keystore.Ke
 	}
 	if cfg.Protocol == store.SignInProtocolSAML {
 		var fingerprint string
-		return tx.QueryRowContext(ctx, `SELECT json_extract(detail,'$.samlSigningSHA256') FROM main.audit_log WHERE action='sign_in.configured' ORDER BY seq DESC LIMIT 1`).Scan(&fingerprint) == nil && fingerprint == pki.Fingerprint(chain[0])
+		return tx.QueryRowContext(ctx, `SELECT json_extract(detail,'$.samlSigningSHA256') FROM main.audit_log WHERE action='sign_in.configured' AND outcome='ok' AND object_type='sign_in' AND object_id='sign-in' AND typeof(detail)='text' ORDER BY seq DESC LIMIT 1`).Scan(&fingerprint) == nil && fingerprint == pki.Fingerprint(chain[0])
 	}
 	if cfg.Protocol != store.SignInProtocolOIDC || !entraid.ValidID(cfg.ClientID) {
 		return false

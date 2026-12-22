@@ -61,6 +61,13 @@ func (f *Federation) ConfigureTenantSAML(ctx context.Context, token, active, sou
 		if err != nil || !reflect.DeepEqual(local, user) {
 			return ErrSession
 		}
+		// A converted provider owns its mappings. Never replace them with
+		// the separate guest policy, including when disabling guest access.
+		var converted bool
+		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.audit_log WHERE seq=2 AND action='access.prepared'
+			AND json_extract(detail,'$.directoryMigration')=1)`).Scan(&converted) != nil || converted {
+			return store.ErrConflict
+		}
 		old, err := store.GetSignInSettings(ctx, tx)
 		if errors.Is(err, store.ErrNotFound) {
 			old = store.SignInSettings{}

@@ -163,9 +163,9 @@ func inactiveInventory(ctx context.Context, tx *sql.Tx, role string, p splitLoca
 			case splitPreview:
 				counts["approvals"], counts["split_attempts"] = 0, 0
 				counts["sessions"], counts["audit_log"] = 1, p.h0
-				// An expired session of another account may remain in the database
-				// without a logout. Count only those already expired at the final login.
-				if p.extraUsers > 0 {
+				// Expired sessions can remain without a logout, even for the
+				// converting administrator. The final login must be the only live row.
+				if p.h0 >= 8 {
 					var expired int
 					if tx.QueryRowContext(ctx, `SELECT count(*) FROM main.sessions WHERE typeof(expires_ms)='integer'
        AND expires_ms>created_ms AND expires_ms<=(SELECT ts_ms FROM main.audit_log WHERE seq=?)`, p.anchor).Scan(&expired) != nil {

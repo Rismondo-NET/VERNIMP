@@ -234,6 +234,21 @@ func TestConvertedSAMLSignInKeepsRoles(t *testing.T) {
 		t.Fatal("session survived logout")
 	}
 
+	// A grant only in another tenant must not reuse the original role.
+	version, err := store.LatestSchemaVersion()
+	accessOK(t, err)
+	accessOK(t, store.CreateTenant(ctx, l.service.DB.SQL(), store.Tenant{ID: splitSecond, Name: "Second", Created: l.clk.Now(), SchemaVersion: version}))
+	accessOK(t, store.CreateTenantRoleMapping(ctx, l.service.DB.SQL(), store.TenantRoleMapping{
+		Target: splitSecond, DisplayName: "Readers", Role: "viewer", Created: l.clk.Now(),
+		DirectoryClaim: store.DirectoryClaim{Source: SourceDirectory, Kind: "group", Value: convertedOther},
+	}))
+	in, _ = l.callback(t, convertedOperator, nil, []string{convertedOther})
+	out, err = l.fed.SignInConverted(ctx, in, l.plan(t))
+	accessOK(t, err)
+	if out.Session == nil || out.Session.ActiveTenantID != splitSecond || out.Session.User.Role != "viewer" || out.Session.PlatformAdmin || len(out.Session.TenantIDs) != 1 {
+		t.Fatal("secondary grant leaked or lost access")
+	}
+
 	in, _ = l.callback(t, convertedAdmin, []string{entraid.RoleAdmin}, []string{accessGroup})
 	out, err = l.fed.SignInConverted(ctx, in, l.plan(t))
 	accessOK(t, err)
@@ -287,7 +302,7 @@ func TestConvertedSAMLSignInRefusals(t *testing.T) {
 	out, _ := l.fed.SignInConverted(ctx, in, ConvertedSignInPlan{Check: func(context.Context, *sql.Tx, store.User, ConvertedAccess) error { return store.ErrConflict }})
 	groups, err := store.ListPlatformVerifiedGroups(ctx, q, l.users[convertedOperator].ID)
 	accessOK(t, err)
-	if out.Session != nil || len(groups) != 0 {
+	if out.Session != nil || out.Problem != entraid.Internal || len(groups) != 0 {
 		t.Fatal("failed owner check still signed in")
 	}
 }

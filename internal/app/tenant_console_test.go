@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
@@ -73,14 +74,20 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}); got != "other_sessions" {
 			t.Fatalf("concurrent session: %s", got)
 		}
-		splitCheck(t, a.Auth.Logout(ctx, session.Token, session.User.ID))
+		// Expiration does not append a sign-out. The older session can still
+		// exist or be removed when its browser returns after the idle limit.
+		other, e := a.Auth.Login(ctx, "admin", pw, splitLoginSource)
+		splitCheck(t, e)
 		site.clk.Advance(authn.SessionLifetime + time.Second)
+		if _, e = a.Auth.Authenticate(ctx, other.Token); e != authn.ErrSession {
+			t.Fatal("expired session accepted")
+		}
 		session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
 		splitCheck(t, err)
 	} else {
 		splitCheck(t, a.Auth.Logout(ctx, login.Token, login.User.ID))
 	}
-	var after func(*App)
+	var after func(*App) *authn.Session
 	if protocol != "" {
 		after = conversionDirectory(t, a, session.User, session.Token, protocol)
 	}
@@ -165,14 +172,61 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		opt.Split = true
 		live, e := retained.open(ctx, site.cfg, opt)
 		splitCheck(t, e)
-		defer live.Close()
+		defer func() {
+			if live != nil {
+				splitCheck(t, live.Close())
+			}
+		}()
 		members, e := store.ListTenantMembers(ctx, live.Platform.DB.SQL(), store.PlatformTarget)
 		splitCheck(t, e)
 		if len(members) != 2 {
 			t.Fatal("expected only the two active local administrators")
 		}
 		if after != nil {
-			after(live)
+			if live.API.SplitSAML != nil {
+				t.Fatal("guest policy can replace the converted directory")
+			}
+			first := after(live)
+			splitCheck(t, live.Auth.Logout(ctx, first.Token, first.User.ID))
+			added := checkMigratedAdmin(t, live, password, first.ActiveTenantID)
+			pending := after(live)
+			if pending.ActiveTenantID != first.ActiveTenantID {
+				t.Fatal("entered a tenant before reload")
+			}
+			splitCheck(t, live.Auth.Logout(ctx, pending.Token, pending.User.ID))
+			current := live
+			live = nil // serve owns shutdown through the supervised stop
+			retained.First, retained.Previous = "", stopWithPreparedTenant(t, current, retained.storage(site.cfg), opt)
+			live, e = retained.open(ctx, site.cfg, opt)
+			splitCheck(t, e)
+			second := after(live)
+			switched, e := live.Auth.SwitchTenant(ctx, second.Token, second.ActiveTenantID, added)
+			splitCheck(t, e)
+			for _, cell := range live.splitCells {
+				if string(cell.ID) == added {
+					_, e = cell.DB.SQL().ExecContext(ctx, `INSERT INTO idempotent_answers(actor,route,key,request_hash,status,response,created_ms)
+						VALUES(?,?,?,?,200,'{}',?)`, switched.User.ID, "example", store.NewID("key"), strings.Repeat("a", 64), site.clk.Now().UnixMilli())
+					splitCheck(t, e)
+				}
+			}
+			splitCheck(t, live.Auth.Logout(ctx, switched.Token, switched.User.ID))
+			again := after(live)
+			if again.ActiveTenantID != added {
+				t.Fatal("lost access to the second tenant after activity")
+			}
+			splitCheck(t, live.Auth.Logout(ctx, again.Token, again.User.ID))
+			admin, e := live.Auth.Login(ctx, "alternate", pw, splitLoginSource)
+			splitCheck(t, e)
+			if admin.ActiveTenantID == added {
+				admin, e = live.Auth.SwitchTenant(ctx, admin.Token, added, first.ActiveTenantID)
+				splitCheck(t, e)
+			}
+			site.clk.Advance(time.Second)
+			_, e = live.Auth.ChangeTenantState(ctx, admin.Token, first.ActiveTenantID, added, "active", "suspended", live.tenantTransition)
+			splitCheck(t, e)
+			if active := after(live); active.ActiveTenantID != first.ActiveTenantID || len(active.TenantIDs) != 1 {
+				t.Fatal("suspended tenant affected active tenant access")
+			}
 		}
 		return nil
 	}
@@ -197,7 +251,7 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		t.Fatal("stopped handoff refused", e)
 	}
 }
-func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol string) func(*App) {
+func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol string) func(*App) *authn.Session {
 	ctx := t.Context()
 	f := a.API.SignIn
 	clk := f.Service.Clock
@@ -253,11 +307,46 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 	if before == nil {
 		t.Fatal("missing initial session")
 	}
+	other := arrive(f.Complete(ctx, respond(f.StartSignIn(ctx))))
 	splitCheck(t, a.Auth.Logout(ctx, before.Token, before.User.ID))
-	return func(live *App) {
+	splitCheck(t, a.Auth.Logout(ctx, other.Token, other.User.ID))
+	firstExchange := true
+	return func(live *App) *authn.Session {
+		t.Helper()
 		fed := live.API.SignIn
 		if oidc != nil {
 			fed.Provider.Test = oidc.Network()
+			if firstExchange {
+				firstExchange = false
+				oidc.Set(entradouble.Faults{WrongKey: true})
+				bad, _ := live.API.ConvertedSignIn(ctx, respond(fed.StartConvertedSignIn(ctx)))
+				if bad.Session != nil || bad.Problem == "" {
+					t.Fatal("invalid OIDC signature did not fail verification")
+				}
+				// A platform event can commit during the token exchange.
+				// No cell may be locked until the identity has been verified.
+				observed := make(chan bool, 1)
+				oidc.Set(entradouble.Faults{Claims: func(map[string]any) {
+					cell := live.splitCells[0]
+					if !cell.stateChange.TryLock() {
+						observed <- false
+						return
+					}
+					cell.stateChange.Unlock()
+					observed <- live.Platform.Audit.Append(ctx, audit.Event{Actor: "system", Action: "test.concurrent", ObjectType: "platform", ObjectID: "platform"}) == nil
+				}})
+				defer func() {
+					oidc.Set(entradouble.Faults{})
+					select {
+					case ok := <-observed:
+						if !ok {
+							t.Error("provider exchange blocked platform activity")
+						}
+					default:
+						t.Error("provider exchange not observed")
+					}
+				}()
+			}
 		}
 		cb := respond(fed.StartConvertedSignIn(ctx))
 		now := arrive(live.API.ConvertedSignIn(ctx, cb))
@@ -272,5 +361,6 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 		if replay, _ := live.API.ConvertedSignIn(ctx, cb); replay.Session != nil {
 			t.Fatal("accepted replay")
 		}
+		return now
 	}
 }

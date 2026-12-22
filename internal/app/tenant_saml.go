@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -37,15 +38,30 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 		return none, store.ErrConflict
 	}
 	cells := make(map[string]*App, len(a.splitCells))
-	for _, c := range a.splitCells {
-		if c == nil || c.Cell == nil || c.Platform != a.Platform || cells[string(c.ID)] != nil || !c.stateChange.TryLock() {
-			return none, store.ErrConflict
+	var held []*App
+	defer func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			held[i].admission.leave()
+			held[i].stateChange.Unlock()
 		}
-		defer c.stateChange.Unlock()
+	}()
+	hold := func(c *App) bool {
+		if !c.stateChange.TryLock() {
+			return false
+		}
 		if !c.admission.enter() {
+			c.stateChange.Unlock()
+			return false
+		}
+		held = append(held, c)
+		return true
+	}
+	for _, c := range a.splitCells {
+		// Converted sign-in holds only reached cells after the provider
+		// exchange. Guest sign-in still checks every cell for absence.
+		if c == nil || c.Cell == nil || c.Platform != a.Platform || cells[string(c.ID)] != nil || (!converted && !hold(c)) {
 			return none, store.ErrConflict
 		}
-		defer c.admission.leave()
 		cells[string(c.ID)] = c
 	}
 	if a.writeAnchor(ctx) != nil {
@@ -100,22 +116,24 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 			var conflict bool
 			if err != nil || !cellSnapshotHead(request, tx, expected, actual, reached) ||
 				a.checkDirectoryGeneration(request, pt, tx, target, b, true) != nil ||
-				!pinned(c.DB) {
+				!pinned(c.DB) || (reached && !handoffWorkSafe(request, tx, true)) {
 				return store.ErrConflict
 			}
 			if converted && target.Default {
-				// Only the original tenant carries the migrated identity. A new
-				// tenant must prove absence below, including all historical references.
+				// Only the original tenant carries the migrated identity.
 				account, err := store.GetUser(request, tx, u.ID)
 				if err != nil || account.Disabled || account.Retired || account.IDPTenant != u.IDPTenant || account.IDPSubject != u.IDPSubject ||
-					account.Username != u.Username || account.Role != u.Role || account.PasswordHash != "" || account.IDPLogin != "" {
+					account.Username != u.Username || account.Role != u.Role || account.PasswordHash != "" || account.IDPLogin != "" || !pinned(c.DB) || c.Engine.Running() != 0 {
 					return store.ErrConflict
 				}
 				return nil
 			}
-			if (reached && !handoffWorkSafe(request, tx, true)) ||
-				tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
-				store.CheckSplitCellDirectoryAbsent(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || (reached && c.Engine.Running() != 0) {
+			check := store.CheckSplitCellDirectoryAbsent
+			if converted {
+				check = store.CheckConvertedCellDirectory
+			}
+			if tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
+				check(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || (reached && c.Engine.Running() != 0) {
 				return store.ErrConflict
 			}
 			return nil
@@ -140,15 +158,38 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 			if err != nil || audit.CheckSnapshot(request, pt, head.Seq, head.Hash) != nil {
 				return store.ErrConflict
 			}
+			// Other platform events can commit during OIDC redemption. The
+			// verified chain must extend the anchor, and the session must
+			// follow the actual head of this writer.
+			head, err = splitSnapshotHead(request, pt)
+			if err != nil || a.chainAlert.Load() || !pinned(a.Platform.DB) {
+				return store.ErrConflict
+			}
 			for id, role := range g.Tenants {
 				t, err := store.GetTenant(request, pt, id)
-				if err != nil || t.State != "active" || t.Default != (id == g.DefaultTenant) || (!t.Default && !g.PlatformAdmin) || string(role) != u.Role {
+				if err != nil || t.State != "active" || t.Default != (id == g.DefaultTenant) || (t.Default && string(role) != u.Role) {
+					return store.ErrConflict
+				}
+				c := cells[id]
+				if c == nil && !t.Default && t.Generation == 1 && t.Created.Equal(t.StateSince) {
+					// A newly prepared tenant has no journal until restart.
+					// LoginTenant cannot select it and dispatch cannot reach it.
+					path, err := cellpath.CellPath(a.splitBase, t)
+					blocked, readErr := tenantChainHeld(request, pt, id)
+					if err == nil && readErr == nil && !blocked && a.initialPair.added[path] == nil {
+						continue
+					}
+				}
+				if c == nil || !hold(c) {
 					return store.ErrConflict
 				}
 				target := authn.SAMLRevocationTarget{SAMLCellGeneration: authn.SAMLCellGeneration{PlatformInstanceID: instance, TenantID: id, Generation: t.Generation}, State: authn.SAMLTargetActive, Default: t.Default, SchemaVersion: t.SchemaVersion, StateSince: t.StateSince}
 				if plan.Check(request, pt, target, u, id) != nil {
 					return store.ErrConflict
 				}
+			}
+			if len(observed) == 0 {
+				return store.ErrConflict
 			}
 			return nil
 		}
@@ -173,7 +214,14 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 	}
 	const event = "SELECT json_extract(detail,'$.correlationId') FROM main.audit_log WHERE action='session.tenant_entered' AND actor=? AND object_id=? AND object_type='tenant' AND seq"
 	var pair, intent string
-	if a.Platform.DB.SQL().QueryRowContext(ctx, event+" IN (?+1,?+2) AND outcome='ok' AND seq=(SELECT max(seq)-1 FROM main.audit_log)", session.User.ID, id, head.Seq, head.Seq).Scan(&pair) != nil ||
+	receipt := event + " IN (?+1,?+2) AND outcome='ok' AND seq=(SELECT max(seq)-1 FROM main.audit_log)"
+	if converted {
+		// The platform may advance again after commit. Verify this exact
+		// pair and sign-in instead of depending on the current tip.
+		receipt = event + `=?+1 AND outcome='ok' AND EXISTS(SELECT 1 FROM main.audit_log
+			WHERE seq=?+2 AND action='session.sign_in' AND actor=?1 AND object_id=?1 AND object_type='user' AND outcome='ok')`
+	}
+	if a.Platform.DB.SQL().QueryRowContext(ctx, receipt, session.User.ID, id, head.Seq, head.Seq).Scan(&pair) != nil ||
 		pair == "" || child.DB.SQL().QueryRowContext(ctx, event+"=?+1 AND outcome='intended' AND json_extract(detail,'$.direction')='enter'", session.User.ID, id, before.Seq).Scan(&intent) != nil || intent != pair ||
 		child.writeAnchor(ctx) != nil || a.writeAnchor(ctx) != nil || ctx.Err() != nil {
 		return none, store.ErrConflict

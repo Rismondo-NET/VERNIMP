@@ -275,7 +275,9 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		provider := &entraid.Client{Guard: &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}, Clock: opt.Clock}
 		a.API.ConvertedSignIn = a.signInConverted
 		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, Provider: provider, RedirectURI: signInRedirect(publicURL, cfg)}
-		a.API.SplitSAML = a.signInPlatformSAML
+		if !a.API.SignIn.ConvertedDirectory(ctx) {
+			a.API.SplitSAML = a.signInPlatformSAML
+		}
 	}
 	return a.writeAnchor(ctx)
 }

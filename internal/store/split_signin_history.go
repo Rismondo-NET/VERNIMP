@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
 func (a splitAccount) login(detail string) bool {
@@ -51,7 +52,7 @@ type splitSignInHistory struct {
 	TenantID, Protocol, ClientID, SAMLEntityID, SAMLSigningSHA256, LocalSignIn string
 	DirectorySessionMinutes                                                    int
 	RoleSources                                                                EntraRoles
-	Active                                                                     bool
+	Active, LoginLabelChanged                                                  bool
 	active, tested                                                             bool
 }
 
@@ -61,6 +62,19 @@ func (h *splitSignInHistory) event(action, detail string) bool {
 		var cfg splitSignInHistory
 		if json.Unmarshal([]byte(detail), &cfg) != nil || !directoryGroupID(cfg.TenantID) ||
 			(cfg.Protocol != SignInProtocolSAML && cfg.Protocol != SignInProtocolOIDC) || cfg.Active && !h.active {
+			return false
+		}
+		expected := map[string]any{
+			"tenantId": cfg.TenantID, "protocol": cfg.Protocol, "localSignIn": cfg.LocalSignIn,
+			"directorySessionMinutes": cfg.DirectorySessionMinutes, "roleSources": cfg.RoleSources,
+			"active": cfg.Active, "loginLabelChanged": cfg.LoginLabelChanged,
+		}
+		if cfg.Protocol == SignInProtocolSAML {
+			expected["samlEntityId"], expected["samlSigningSHA256"] = cfg.SAMLEntityID, cfg.SAMLSigningSHA256
+		} else {
+			expected["clientId"] = cfg.ClientID
+		}
+		if detail != jsonString(expected) {
 			return false
 		}
 		cfg.active = cfg.Active
@@ -91,6 +105,12 @@ func (h splitSignInHistory) match(ctx context.Context, tx *sql.Tx) bool {
 		return inactiveCheck(ctx, tx, `SELECT NOT EXISTS(SELECT 1 FROM main.sign_in_settings)`)
 	}
 	s, err := GetSignInSettings(ctx, tx)
+	if s.Protocol == SignInProtocolSAML {
+		certs, err := pki.ParseCertificatesPEM([]byte(s.SAMLSigningCertificate))
+		if err != nil || len(certs) != 1 || h.SAMLSigningSHA256 != pki.Fingerprint(certs[0]) {
+			return false
+		}
+	}
 	roles := s.Roles
 	if roles == nil {
 		roles = &EntraRoles{AppRoles: true, Groups: []GroupRole{}}

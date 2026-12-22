@@ -151,11 +151,14 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 			return nil
 		}
 		var action string
-		if tx.QueryRowContext(ctx, "SELECT action FROM main.audit_log WHERE actor<>'system:update' AND action NOT IN ('update.check_intent','update.check_result') ORDER BY seq DESC LIMIT 1").Scan(&action) != nil {
+		var last int64
+		if tx.QueryRowContext(ctx, "SELECT action,ts_ms FROM main.audit_log WHERE actor<>'system:update' AND action NOT IN ('update.check_intent','update.check_result') ORDER BY seq DESC LIMIT 1").Scan(&action, &last) != nil {
 			return tenancy.ErrUnavailable
 		}
 		var plain bool
-		if tx.QueryRowContext(ctx, "SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0 FROM main.sessions WHERE expires_ms>?", now).Scan(&plain) != nil {
+		if tx.QueryRowContext(ctx, `SELECT order_install_confirm=0 AND renewal_confirm=0 AND host_adoption_confirm=0
+			AND NOT EXISTS(SELECT 1 FROM main.sessions WHERE expires_ms>?2 AND expires_ms<=?1)
+			FROM main.sessions WHERE expires_ms>?1`, now, last).Scan(&plain) != nil {
 			return tenancy.ErrUnavailable
 		}
 		if action != "session.sign_in" || !plain {

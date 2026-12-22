@@ -20,8 +20,8 @@ import (
 // (OIDC or SAML), its directory accounts and its role mappings. It is marked
 // by the second row of the platform journal, written by
 // PrepareAccountMigration on the default tenant. Directory accounts carry no
-// static membership: every session needs a fresh verified answer whose role
-// for the default tenant matches the account's stored projection.
+// static membership. Each session needs a fresh verified answer. Any grant
+// for the default tenant must match the account's stored projection.
 
 func convertedMarker() string {
 	data, _ := json.Marshal(map[string]any{DirectoryMigrationKey: true})
@@ -104,9 +104,9 @@ type ConvertedAccess struct {
 // ConvertedSignInPlan belongs to the owner of the live platform and cells.
 // Check runs inside the platform writer after the identity, its projection
 // and its grants have been verified, and before any session, snapshot or
-// journal row is written. It must confirm the fence and that each reached
-// cell holds the same account (ID, identity, enabled, role); it must never
-// mutate or commit the platform transaction. Any error refuses the sign-in.
+// journal row is written. Check each reached cell's fence, the migrated
+// identity in the original cell and absence of independent access in added
+// cells. Never mutate or commit the platform transaction here.
 type ConvertedSignInPlan struct {
 	Check func(context.Context, *sql.Tx, store.User, ConvertedAccess) error
 }
@@ -249,12 +249,10 @@ func (f *Federation) convertedSignIn(ctx context.Context, flow store.SignInFlow,
 		for _, r := range access {
 			assigned = assigned || authz.ValidAccountRole(r)
 		}
-		role, err := signInRole(ctx, tx, target, claims, "")
-		if err != nil {
-			return err
-		}
-		switch {
-		case !assigned, role != "" && role != authz.Role(u.Role):
+		// The migrated projection belongs only to the original tenant.
+		// Other tenants use their own freshly matched roles.
+		role := access.RoleFor(target)
+		if !assigned || role != "" && role != authz.Role(u.Role) {
 			// A verified answer that withdraws or changes the role ends what
 			// the account holds. A higher role is never taken over silently.
 			if err := f.Service.revokeDirectory(ctx, tx, u.ID); err != nil {
@@ -266,9 +264,6 @@ func (f *Federation) convertedSignIn(ctx context.Context, flow store.SignInFlow,
 			}
 			refused = &entraid.Problem{Code: entraid.NoRole, Detail: map[string]any{"user": u.ID, "reason": reason}}
 			return nil
-		case role == "":
-			// Assigned, but no active tenant: suspension is not withdrawal.
-			return &entraid.Problem{Code: entraid.NoRole, Detail: map[string]any{"user": u.ID, "reason": "no_active_tenant"}}
 		}
 		grant := ConvertedAccess{DefaultTenant: target, Tenants: map[string]authz.Role{}, PlatformAdmin: access[store.PlatformTarget] == authz.Admin}
 		tenants, err := store.ListTenants(ctx, tx)
@@ -281,10 +276,11 @@ func (f *Federation) convertedSignIn(ctx context.Context, flow store.SignInFlow,
 			}
 		}
 		if len(grant.Tenants) == 0 {
-			return store.ErrConflict
+			// Assigned, but no active tenant: suspension is not withdrawal.
+			return &entraid.Problem{Code: entraid.NoRole, Detail: map[string]any{"user": u.ID, "reason": "no_active_tenant"}}
 		}
 		if err := p.Check(ctx, tx, u, grant); err != nil {
-			return store.ErrConflict
+			return &entraid.Problem{Code: entraid.Internal, Detail: map[string]any{"user": u.ID, "reason": "tenant_check"}}
 		}
 		now := f.Service.Clock.Now()
 		if err := f.Service.snapshot(ctx, tx, u.ID, claims); err != nil {

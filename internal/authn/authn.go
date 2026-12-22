@@ -49,7 +49,7 @@ const (
 // Session lifetimes.
 const (
 	SessionLifetime = 12 * time.Hour
-	SessionIdle     = 30 * time.Minute
+	SessionIdle     = store.SessionIdle
 )
 
 // freeAttempts is how many failures are not slowed down.

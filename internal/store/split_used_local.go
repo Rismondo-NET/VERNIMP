@@ -185,7 +185,10 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	updater := &splitUpdaterHistory{admin: actor}
 	last, anchor, teamSeq := start-1, 0, 0
 	signedIn := false
-	sessions := make(map[string]bool)
+	// Logout records identify the account, not the browser. Expiry has no
+	// audit event. Track possible sessions, never use them as credentials.
+	sessions := make(map[string]int)
+	var adminLogins []int64
 	var directory splitSignInHistory
 	var session int64
 	for rows.Next() {
@@ -234,23 +237,28 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 			}
 			booted = true
 		case "session.sign_in":
-			if sessions[by] || !accounts[by].login(detail) {
+			if !accounts[by].login(detail) {
 				return splitLocalProfile{}, false
 			}
-			sessions[by] = true
+			sessions[by]++
 			if by == actor {
+				adminLogins = append(adminLogins, ts)
 				signedIn, session = true, ts
 			}
 		case "session.sign_out":
-			if !sessions[by] || detail != "{}" {
+			if sessions[by] == 0 || detail != "{}" {
 				return splitLocalProfile{}, false
 			}
-			delete(sessions, by)
+			sessions[by]--
 			if by == actor {
-				signedIn, session = false, 0
+				adminLogins = adminLogins[:len(adminLogins)-1]
+				signedIn, session = len(adminLogins) > 0, 0
+				if signedIn {
+					session = adminLogins[len(adminLogins)-1]
+				}
 			}
 		case "sign_in.configured", "sign_in.credential_prepared", "sign_in.credential_discarded", "sign_in.tested", "sign_in.credential_activated", "sign_in.deactivated":
-			if !sessions[by] || accounts[by].role != "admin" || kind != "sign_in" || id != "sign-in" || outcome != "ok" ||
+			if sessions[by] == 0 || accounts[by].role != "admin" || kind != "sign_in" || id != "sign-in" || outcome != "ok" ||
 				!directory.event(action, detail) {
 				return splitLocalProfile{}, false
 			}
@@ -262,13 +270,15 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 				if !directory.active || !accounts.directoryChange(by, action, id, detail) {
 					return splitLocalProfile{}, false
 				}
-			} else if !sessions[by] || (accounts[by].role != "admin" && action != "user.change_password") ||
+			} else if sessions[by] == 0 || (accounts[by].role != "admin" && action != "user.change_password") ||
 				!accounts.change(by, action, id, detail) {
 				return splitLocalProfile{}, false
 			}
 			if accounts[id].disabled || action == "user.reset_password" || action == "user.change_role" {
 				delete(sessions, id)
-				signedIn = sessions[actor]
+				if id == actor {
+					signedIn, session, adminLogins = false, 0, nil
+				}
 			}
 		case "setup_guide.changed":
 			if acme.spent != "" || acme.excluding != "" || acme.backupSeq != 0 ||
@@ -298,6 +308,12 @@ func splitLoginHistory(ctx context.Context, tx *sql.Tx, actor string, head int, 
 	}
 	if last != head || !signedIn || !booted || !updater.idle() || anchor == 0 || anchor == teamSeq ||
 		rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
+		return splitLocalProfile{}, false
+	}
+	// Even if every logout ended the newest browser, any other unmatched
+	// administrator sign-in must be old enough to have expired silently.
+	// Preview separately checks the actual rows and the final login.
+	if n := len(adminLogins); n > 1 && session-adminLogins[n-2] <= SessionIdle.Milliseconds() {
 		return splitLocalProfile{}, false
 	}
 	if !accounts.match(ctx, tx) || !directory.match(ctx, tx) {
