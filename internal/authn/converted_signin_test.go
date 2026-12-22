@@ -92,7 +92,7 @@ func TestPrepareAccountMigrationGrants(t *testing.T) {
 	ctx := t.Context()
 	f := prepareConverted(t, true)
 	s, q := f.service, f.service.DB.SQL()
-	for _, actor := range []string{"", "missing", f.off.ID, f.users[convertedAdmin].ID} {
+	for _, actor := range []string{"", "missing", f.off.ID, f.users[convertedOperator].ID, f.users[convertedDisabled].ID} {
 		if s.PrepareAccountMigration(ctx, splitFirst, "First", actor) == nil {
 			t.Fatalf("accepted ineligible administrator %q", actor)
 		}
@@ -140,6 +140,9 @@ func TestPrepareAccountMigrationWithoutSignInSettings(t *testing.T) {
 	ctx := t.Context()
 	f := prepareConverted(t, false)
 	q := f.service.DB.SQL()
+	if f.service.PrepareAccountMigration(ctx, splitFirst, "First", f.users[convertedAdmin].ID) == nil {
+		t.Fatal("accepted directory administrator without active sign-in settings")
+	}
 	accessOK(t, f.service.PrepareAccountMigration(ctx, splitFirst, "First", f.root.ID))
 	var detail string
 	accessOK(t, q.QueryRowContext(ctx, `SELECT detail FROM audit_log WHERE seq=2 AND action='access.prepared'`).Scan(&detail))

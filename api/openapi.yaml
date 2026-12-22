@@ -2662,7 +2662,7 @@ paths:
     get:
       operationId: get_tenant_conversion
       summary: Check whether this combined installation can convert to local tenant storage
-      description: Requires an active local administrator and no other sessions. Additional local and Microsoft Entra accounts are allowed. A check never starts conversion.
+      description: Requires an active local or Microsoft Entra administrator and no other sessions. Keep an enabled local administrator for recovery. Additional local and Microsoft Entra accounts are allowed. A check never starts conversion.
       responses:
         '200':
           description: Eligibility and the first reason for refusal.
@@ -2689,7 +2689,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/CSRF'
       summary: Request offline conversion to the first tenant
-      description: Requires a local administrator session over TLS, CSRF, password and acknowledgement of backup and whole-machine snapshot risks. Never replay after a lost response.
+      description: Requires an administrator session over TLS, CSRF and acknowledgement of backup and whole-machine snapshot risks. Supply the current password for a local account or a fresh single-use Microsoft reauthId for convert_tenants with the same name and acknowledgement. Never replay after a lost response.
       requestBody:
         required: true
         content:
@@ -2697,10 +2697,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [name, password, acknowledged]
+              required: [name, acknowledged]
+              oneOf:
+                - required: [password]
+                - required: [reauthId]
               properties:
                 name: {type: string, minLength: 1, maxLength: 128}
-                password: {type: string, format: password, writeOnly: true}
+                password: {type: string, format: password, writeOnly: true, minLength: 1}
+                reauthId: {type: string, writeOnly: true, minLength: 1}
                 acknowledged: {type: boolean, enum: [true]}
       responses:
         '202':
@@ -9968,7 +9972,7 @@ paths:
           $ref: '#/components/responses/Error'
   /api/v1/auth/reauth:
     post:
-      summary: 'Sign in again to confirm exactly this change of accounts or of the sign-in'
+      summary: 'Sign in again to confirm this account, sign-in or tenant conversion change'
       operationId: post_auth_reauth
       description: >-
         For administrators signed in with Microsoft. Send the browser to url (prompt=login, max_age=0), then make the
@@ -12542,7 +12546,9 @@ components:
       description: The change to be confirmed; only the fields of its action count.
       required: [action]
       properties:
-        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request]}
+        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants]}
+        name: {type: string, minLength: 1, maxLength: 128, description: First tenant name required for convert_tenants.}
+        acknowledged: {type: boolean, enum: [true], description: Backup and snapshot risk acknowledgement required for convert_tenants.}
         policy:
           type: object
           required: [feature, revision]

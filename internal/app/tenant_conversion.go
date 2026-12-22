@@ -19,12 +19,13 @@ import (
 type TenantWriter func(ctx context.Context, attemptID string) (io.WriteCloser, io.ReadCloser, func() error, error)
 
 type LocalConversion struct {
+	directory                 bool
 	Admin, Name, Source, Cold string
 	UsedLocal                 bool
 	Deadline                  time.Time
 }
 
-// Convert requires an offline local administrator. The caller transfers
+// Convert requires an offline administrator confirmation. The caller transfers
 // ownership of the confirmation secret. Success leaves the service stopped.
 // Any uncertain result needs inspection with the installation still offline.
 func (l TenantLaunch) Convert(ctx context.Context, cfg Config, opt Options, c LocalConversion, token string,
@@ -53,7 +54,7 @@ func (l TenantLaunch) convert(ctx context.Context, cfg Config, opt Options, c Lo
 		return tenancy.ErrUnavailable
 	}
 	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: l.Installation, version: l.Version,
-		admin: c.Admin, name: c.Name, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors, clock: opt.Clock}
+		admin: c.Admin, name: c.Name, directory: c.directory, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors, clock: opt.Clock}
 	s := l.storage(cfg)
 	var first splitFlipPath
 	var records, external splitFlipPath

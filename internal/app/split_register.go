@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -53,13 +54,19 @@ func (s splitPreviewSource) registerWithStorage(ctx context.Context, auth *authn
 	}
 	user, err := auth.Authenticate(ctx, token)
 	if err != nil || user.ID != plan.AdminID || user.Role != string(authz.Admin) || user.Disabled || user.Retired ||
-		authn.UserSource(user) != authn.SourceLocal || auth.Reauthenticate(ctx, user, password, source) != nil {
+		!s.matchesConversionSource(user) || (!s.directory && auth.Reauthenticate(ctx, user, password, source) != nil) {
 		return zero, tenancy.ErrUnavailable
 	}
 	confirmed := authn.Confirmation{Method: "password", At: s.keys.Clock.Now()}
 	var ref approval.SplitOrderRef
 	publishing := false
 	err = issuer.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if s.directory {
+			if auth.CheckSpentTenantConversion(ctx, tx, user, token, plan.TenantName, string(password.Reveal()), time.UnixMilli(plan.DeadlineMS)) != nil {
+				return tenancy.ErrUnavailable
+			}
+			confirmed = authn.Confirmation{Method: "directory", At: s.keys.Clock.Now()}
+		}
 		if s.localHistory(ctx, tx, user.ID) != nil {
 			return tenancy.ErrUnavailable
 		}

@@ -33,7 +33,7 @@ func CheckSplitHistory(ctx context.Context, tx *sql.Tx, expected SpentSplit, aut
 		"kind": SingleUse, "action": splitrecovery.PlanAction, "objects": refs,
 		"certificate": "", "bindings": nil, "actions": nil,
 		"expires_ms": expected.ExpiresMS, "reason": splitApprovalReason,
-		"authentication": "password", "authenticated_ms": authenticatedMS, "authentication_reused": false,
+		"authentication": splitConfirmationMethod(ctx, tx, expected.Actor), "authenticated_ms": authenticatedMS, "authentication_reused": false,
 	})
 	used := store.JSONString(map[string]any{
 		"kind": SingleUse, "action": splitrecovery.PlanAction, "named": refs,

@@ -24,7 +24,7 @@ type splitConfirmation struct {
 }
 
 // WithSplitConfirmation is for the server immediately after verifying the
-// local password for this preview. Bind the authenticated actor, actual purpose
+// local password or Microsoft confirmation for this preview. Bind the authenticated actor, actual purpose
 // and server-computed plan digest, never fields supplied by a client. session
 // must revalidate that same session using only the supplied transaction and
 // return its authenticated user ID. Do not retain a password or persist ctx.
@@ -49,7 +49,7 @@ func CheckSplitConfirmation(ctx context.Context, tx *sql.Tx, actor string, plan 
 	}
 	if tx == nil || ctx.Err() != nil || bound.session == nil ||
 		ctx.Value(confirmationKey{}) != nil || ctx.Value(portalGrantKey{}) != nil ||
-		bound.proof.Method != "password" || bound.purpose != PurposeSplitConfirmation ||
+		bound.proof.Method == "" || bound.proof.Method != splitConfirmationMethod(ctx, tx, actor) || bound.purpose != PurposeSplitConfirmation ||
 		actor != bound.actor || actor != plan.AdminID || plan.CheckWindow(now) != nil ||
 		bound.proof.At.Before(time.UnixMilli(plan.PreviewMS)) {
 		return ErrInvalid
@@ -73,4 +73,12 @@ func CheckSplitConfirmation(ctx context.Context, tx *sql.Tx, actor string, plan 
 		return ErrInvalid
 	}
 	return nil
+}
+
+func splitConfirmationMethod(ctx context.Context, tx *sql.Tx, actor string) string {
+	var method string
+	if tx.QueryRowContext(ctx, "SELECT CASE WHEN idp_subject='' THEN 'password' ELSE 'directory' END FROM main.users WHERE id=?", actor).Scan(&method) != nil {
+		return ""
+	}
+	return method
 }

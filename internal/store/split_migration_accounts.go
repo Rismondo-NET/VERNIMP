@@ -116,6 +116,9 @@ const accountProjection = `WITH expected(user_id,target,tenant_id,role) AS (
  FROM main.users WHERE retired=0 AND idp_subject=''
  UNION ALL SELECT id,'platform',NULL,'admin' FROM main.users WHERE idp_subject='' AND retired=0 AND disabled=0 AND role='admin'
 )
-SELECT EXISTS(SELECT 1 FROM expected WHERE user_id=?2 AND target='platform')
+SELECT EXISTS(SELECT 1 FROM expected WHERE target='platform')
+ AND (EXISTS(SELECT 1 FROM expected WHERE user_id=?2 AND target='platform')
+ OR EXISTS(SELECT 1 FROM main.users u JOIN main.sign_in_settings s ON s.active=1 AND s.tenant_id=u.idp_tenant
+ WHERE u.id=?2 AND u.idp_subject<>'' AND u.role='admin' AND u.disabled=0 AND u.retired=0 AND u.team_only=0 AND u.request_only=0))
  AND NOT EXISTS(SELECT 1 FROM main.users WHERE directory_verified_ms IS NOT NULL)
  AND ` + splitGrantChecks

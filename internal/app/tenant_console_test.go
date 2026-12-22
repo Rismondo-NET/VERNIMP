@@ -3,7 +3,11 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/setupguide"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -29,13 +34,14 @@ func (c conversionCatalog) Latest(context.Context, string, vault.Secret) (*updat
 	return c.next, nil
 }
 
-func TestConsoleOrder(t *testing.T) { consoleOrderCase(t, "") }
+func TestConsoleOrder(t *testing.T) { consoleOrderCase(t, "", false) }
 func TestConsoleEntra(t *testing.T) {
 	for _, protocol := range []string{store.SignInProtocolOIDC, store.SignInProtocolSAML} {
-		t.Run(protocol, func(t *testing.T) { t.Parallel(); consoleOrderCase(t, protocol) })
+		t.Run(protocol, func(t *testing.T) { t.Parallel(); consoleOrderCase(t, protocol, false) })
+		t.Run(protocol+"-initiator", func(t *testing.T) { t.Parallel(); consoleOrderCase(t, protocol, true) })
 	}
 }
-func consoleOrderCase(t *testing.T, protocol string) {
+func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	ctx := t.Context()
 	password := store.NewID("test")
 	site := newSeededSite(t)
@@ -71,7 +77,7 @@ func consoleOrderCase(t *testing.T, protocol string) {
 	login, err := a.Auth.Login(ctx, "alternate", pw, splitLoginSource)
 	splitCheck(t, err)
 	if protocol == "" {
-		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}); got != "other_sessions" {
+		if got := a.checkConsoleOrder(ctx, site.cfg, session.Token, &consoleOrder{Admin: session.User.ID}, vault.Secret{}); got != "other_sessions" {
 			t.Fatalf("concurrent session: %s", got)
 		}
 		// Expiration does not append a sign-out. The older session can still
@@ -88,8 +94,9 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		splitCheck(t, a.Auth.Logout(ctx, login.Token, login.User.ID))
 	}
 	var after func(*App) *authn.Session
+	var start func() (*authn.Session, string)
 	if protocol != "" {
-		after = conversionDirectory(t, a, session.User, session.Token, protocol)
+		after, start = conversionDirectory(t, a, session.User, session.Token, protocol)
 	}
 	guide := setupguide.Progress{DB: a.DB, Audit: a.Audit, Clock: site.clk}
 	_, err = guide.Change(ctx, session.User.ID, 0, "show")
@@ -117,16 +124,35 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		splitCheck(t, u.RecordOutcome(ctx))
 	}
 	splitCheck(t, a.Auth.Logout(ctx, session.Token, session.User.ID))
-	session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
-	splitCheck(t, err)
+	credential := pw
+	if directory {
+		admin, id := start()
+		session = *admin
+		credential = vault.SecretString(id)
+		defer credential.Zero()
+	} else {
+		session, err = a.Auth.Login(ctx, "admin", pw, splitLoginSource)
+		splitCheck(t, err)
+	}
 	site.clk.Advance(time.Second)
 	splitCheck(t, u.Check(ctx, session.User.ID, false))
 	order := consoleOrder{Admin: session.User.ID, Version: "0.1.38", Name: "Amber", Source: splitLoginSource, Issued: site.clk.Now().UnixMilli()}
-	if reason := a.checkConsoleOrder(ctx, site.cfg, session.Token, &order); reason != "ready" {
+	if reason := a.checkConsoleOrder(ctx, site.cfg, session.Token, &order, credential); reason != "ready" {
 		t.Fatalf("combined check: %s", reason)
 	}
+	if directory {
+		// Four minutes into a five-minute proof, a fresh two-minute order
+		// must be refused before the service is taken offline.
+		splitCheck(t, a.DB.Tx(ctx, func(tx *sql.Tx) error {
+			deadline := site.clk.Now().Add(4*time.Minute + consoleOrderLifetime)
+			if a.Auth.CheckSpentTenantConversion(ctx, tx, session.User, session.Token, order.Name, string(credential.Reveal()), deadline) == nil {
+				t.Fatal("confirmation expires during conversion")
+			}
+			return nil
+		}))
+	}
 	id := "update_1234567890abcdef1234567890abcdef"
-	packet, err := order.seal(a.Platform.Vault, id, session.Token, pw)
+	packet, err := order.seal(a.Platform.Vault, id, session.Token, credential)
 	splitCheck(t, err)
 	err = a.Close()
 	a = nil
@@ -141,7 +167,7 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		plan := splitrecovery.Plan{IntentRef: splitrecovery.IntentRef{InstallationID: instance}, AdminID: c.Admin, ServerVersion: order.Version, TenantName: c.Name, H0: order.Head, ProjectionSHA256: order.Projection, DeadlineMS: c.Deadline.UnixMilli()}
 		p, e := confirm(plan)
 		defer p.Zero()
-		if e != nil || string(p.Reveal()) != password {
+		if e != nil || string(p.Reveal()) != string(credential.Reveal()) || c.directory != directory {
 			t.Fatal("confirmation refused")
 		}
 		plan.H0.Seq++
@@ -251,7 +277,7 @@ func consoleOrderCase(t *testing.T, protocol string) {
 		t.Fatal("stopped handoff refused", e)
 	}
 }
-func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol string) func(*App) *authn.Session {
+func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol string) (func(*App) *authn.Session, func() (*authn.Session, string)) {
 	ctx := t.Context()
 	f := a.API.SignIn
 	clk := f.Service.Clock
@@ -311,6 +337,69 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 	splitCheck(t, a.Auth.Logout(ctx, before.Token, before.User.ID))
 	splitCheck(t, a.Auth.Logout(ctx, other.Token, other.User.ID))
 	firstExchange := true
+	start := func() (*authn.Session, string) {
+		admin := arrive(f.Complete(ctx, respond(f.StartSignIn(ctx))))
+		if admin == nil {
+			t.Fatal("missing conversion session")
+		}
+		// Use the real console endpoints. Substitute only the privileged socket.
+		origin, err := url.Parse(f.RedirectURI)
+		splitCheck(t, err)
+		handoffs := 0
+		var flow struct{ ReauthID, URL string }
+		a.API.TenantConversion = func(_ context.Context, operator store.User, session, source, name string, credential vault.Secret) string {
+			if operator.ID != admin.User.ID || session != admin.Token {
+				t.Fatal("wrong approver")
+			}
+			if name == "" {
+				return "ready"
+			}
+			if name != "Amber" || string(credential.Reveal()) != flow.ReauthID {
+				t.Fatal("wrong confirmation")
+			}
+			handoffs++
+			return "accepted"
+		}
+		handler := a.API.Handler()
+		request := func(path, body string, want int) *httptest.ResponseRecorder {
+			t.Helper()
+			r := httptest.NewRequest("POST", "https://"+origin.Host+"/api/v1/"+path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.AddCookie(&http.Cookie{Name: httpapi.CookieName, Value: admin.Token})
+			r.Header.Set(httpapi.CSRFHeader, admin.CSRF)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != want {
+				t.Fatalf("%s: got %d want %d", path, w.Code, want)
+			}
+			return w
+		}
+		w := request("auth/reauth", `{"action":"convert_tenants","name":"Amber","acknowledged":true}`, 200)
+		splitCheck(t, json.Unmarshal(w.Body.Bytes(), &flow))
+		d := authn.Departure{FlowID: flow.ReauthID, URL: flow.URL}
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.Name == authn.SignInCookie {
+				d.Cookie = cookie.Value
+			}
+		}
+		arrive(f.Complete(ctx, respond(d, nil)))
+		if a.Auth.SpendTenantConversion(ctx, admin.User, token, "Amber", d.FlowID) == nil {
+			t.Fatal("wrong session accepted")
+		}
+		body := store.JSONString(map[string]any{"name": "Amber", "acknowledged": true, "reauthId": flow.ReauthID})
+		request("tenant-conversion", `{"name":"Amber","acknowledged":true,"password":"invalid"}`, 400)
+		if a.Auth.SpendTenantConversion(ctx, admin.User, admin.Token, "Other", d.FlowID) == nil {
+			t.Fatal("different tenant name accepted")
+		}
+		request("tenant-conversion", body, 202)
+		if a.Auth.SpendTenantConversion(ctx, admin.User, admin.Token, "Amber", d.FlowID) == nil {
+			t.Fatal("replayed conversion")
+		}
+		if handoffs != 1 {
+			t.Fatal("wrong handoff count")
+		}
+		return admin, d.FlowID
+	}
 	return func(live *App) *authn.Session {
 		t.Helper()
 		fed := live.API.SignIn
@@ -362,5 +451,5 @@ func conversionDirectory(t *testing.T, a *App, u store.User, token, protocol str
 			t.Fatal("accepted replay")
 		}
 		return now
-	}
+	}, start
 }
