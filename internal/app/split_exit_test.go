@@ -235,7 +235,7 @@ func runSplitProcess[T any](t *testing.T, test, marker string, in any, want int,
 	var exit *exec.ExitError
 	expected := want == 0 && err == nil || want != 0 && errors.As(err, &exit) && exit.ExitCode() == want
 	if !ok || readErr != nil || ctx.Err() != nil || !expected {
-		t.Fatalf("writer missed boundary: pin=%t, result=%v", ok, err)
+		t.Fatalf("writer missed boundary: pin=%t, result=%v, context=%v", ok, err, ctx.Err())
 	}
 	if confirmed != nil {
 		*confirmed = proposed
