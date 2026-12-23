@@ -43,6 +43,16 @@ function Invoke-WorkerFastParallelSuite {
         @{ Shell = 'pwsh.exe';       Label = 'ps7';  PureShards = [Math]::Max(1, [Math]::Min(3, [int][Math]::Floor($cpuCount / 6))) }
     )
 
+    # Give the shards and the processes they start only Pester and the modules of
+    # the shell itself. A build host can have hundreds of other modules, and every
+    # new PowerShell process would search them all.
+    $pester = @(Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -eq [version]'5.9.1' })
+    if ($pester.Count -eq 0) { throw 'Pester 5.9.1 was not found.' }
+    $pesterRoot = Split-Path -Parent (Split-Path -Parent $pester[0].ModuleBase)
+    $windowsModules = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules'
+    $shellPlans[0].Modules = @($pesterRoot, $windowsModules)
+    $shellPlans[1].Modules = @($pesterRoot, (Join-Path (Split-Path -Parent (Get-Command pwsh.exe -CommandType Application | Select-Object -First 1).Source) 'Modules'), $windowsModules)
+
     # Binary takeover starts a fresh Windows PowerShell for each scenario.
     # On a four-core runner it can take longer than all other files combined.
     # The third shard keeps the matrices of ServiceTargets apart from the rest.
@@ -90,16 +100,7 @@ function Invoke-WorkerFastParallelSuite {
                 $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError = $true
-                $childPsModulePath = $env:PSModulePath
-                if ($plan.Shell -ceq 'powershell.exe') {
-                    $winPsModules = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules'
-                    $sep = [IO.Path]::PathSeparator
-                    $filtered = @($env:PSModulePath.Split($sep) | Where-Object {
-                        $_ -and ($_ -notmatch '(?i)\\PowerShell\\(\d+\\)?Modules\\?$')
-                    })
-                    if ($filtered -notcontains $winPsModules) { $filtered += $winPsModules }
-                    $childPsModulePath = $filtered -join $sep
-                }
+                $childPsModulePath = $plan.Modules -join [IO.Path]::PathSeparator
                 $psi.EnvironmentVariables['TEMP'] = $shardTemp
                 $psi.EnvironmentVariables['TMP'] = $shardTemp
                 $psi.EnvironmentVariables['PSModulePath'] = $childPsModulePath
@@ -161,6 +162,7 @@ function Invoke-WorkerFastParallelSuite {
                 $dur = if ($null -ne $summary -and $null -ne $summary.DurationSeconds) { [double]$summary.DurationSeconds } else { $job.Stopwatch.Elapsed.TotalSeconds }
                 $passedText = if ($null -ne $summary) { "$($summary.PassedCount)/$($summary.TotalCount)" } else { 'no-summary' }
                 Write-Host ("  [{0}] {1} ({2}): exit={3} tests={4} files={5} in {6:N2}s" -f $job.ShardId, $job.Kind, $job.Shell, $exitVal, $passedText, $job.AssignedFiles.Count, $dur)
+                if ($null -ne $summary) { foreach ($slow in @($summary.SlowTests)) { if ($slow) { Write-Host "      $slow" } } }
                 if ($exitVal -ne 0 -or $null -eq $summary -or $summary.Result -cne 'Passed' -or [int]$summary.FailedCount -ne 0 -or [int]$summary.SkippedCount -ne 0 -or [int]$summary.NotRunCount -ne 0) {
                     $failedLogs.Add("--- shard $($job.ShardId) ($($job.Shell)) exit=$exitVal ---`n$stdoutText`n$stderrText")
                 }
@@ -252,6 +254,8 @@ if ($ShardSpec) {
         NotRunCount       = [int]$result.NotRunCount
         DurationSeconds   = [Math]::Round($result.Duration.TotalSeconds, 3)
         ExecutedFiles     = @($executed)
+        SlowTests         = @($result.Tests | Where-Object { $_.Duration.TotalSeconds -ge 10 } | Sort-Object Duration -Descending | Select-Object -First 5 |
+            ForEach-Object { '{0:N0}s {1}' -f $_.Duration.TotalSeconds, $_.ExpandedPath })
     }
     [IO.File]::WriteAllText([string]$spec.ResultPath, (ConvertTo-Json -Depth 4 -InputObject $summaryObj), [Text.UTF8Encoding]::new($false))
     exit ([int]($result.Result -ne 'Passed' -or $result.TotalCount -eq 0 -or $result.FailedCount -ne 0 -or $result.SkippedCount -ne 0 -or $result.InconclusiveCount -ne 0 -or $result.NotRunCount -ne 0))
