@@ -127,6 +127,78 @@ try {
   await page.wait(created, 'the profile of the public CA', 8000);
   await both('scep-profile-public');
 
+  // The walk has no Windows agent, so the answers for the AD CS CA and its profile are intercepted.
+  const authorities = await must('GET', '/api/v1/ca-profiles');
+  const adcs = { ...authorities.caProfiles[0], id: 'ca_adcs', name: 'Office CA', source: 'adcs-agent', environment: 'production', adcs: { hostId: 'h', hostIds: ['h'], agents: [{ id: 'h', name: 'enroll01.example.test' }], caConfig: 'ca01.example.test\\Office CA', template: 'WebServer', allowedNames: [], allowedSuffixes: [], renewalDays: 0 } };
+  const devices = { ...saved, id: 'scp_adcs', name: 'Notebooks', caId: adcs.id, issuer: 'adcs', template: 'DeviceAuthentication', environment: 'production', authorization: 'one_time', extendedKeyUsages: ['client_auth'], validityDays: 0, renewalDays: 30, status: 'grant_needed', grantId: 'apr', grantState: 'scope_changed' };
+  const registration = { id: 'crt_registration', name: 'pki.example.test', expiresAt: '2027-12-01T08:00:00Z' };
+  Object.assign(devices, { registrationCertificateId: registration.id, registrationCertificate: registration, caFingerprintOf: 'issuing_ca', caThumbprint: '5d1e'.repeat(10) });
+  await page.rules([
+    { match: (url) => url.endsWith('/ca_adcs/registration-certificates'), fulfill: { body: { certificates: [registration] } } },
+    { match: (url) => url.endsWith('/ca-profiles'), fulfill: { body: { ...authorities, caProfiles: [...authorities.caProfiles, adcs] } } },
+    { match: (url) => url.endsWith('/hosts/h/adcs-directory'), fulfill: { body: { supported: false } } },
+    { match: (url) => url.endsWith('/scep-profiles/scp_adcs'), fulfill: { body: devices } },
+    { match: (url) => url.endsWith('/scp_adcs/challenges'), fulfill: { body: { challenges: [] } } },
+    { match: (url) => url.endsWith('/scp_adcs/requests'), fulfill: { body: { requests: [
+      { ...row, state: 'issuing', certificateId: 'crt1', adcsRequestId: 73, caMessage: 'Taken Under Submission' },
+      { ...row, id: 'q2', state: 'issued', certificateId: 'crt2', versionId: 'ver', notAfter: '2027-03-22T08:00:00Z', adcsRequestId: 72 },
+      { ...row, id: 'q3', state: 'refused', certificateId: 'crt3', adcsRequestId: 71, caMessage: 'Denied by Policy Module', message: 'The CA denied the request.' },
+    ] } } },
+  ]);
+  await page.eval("location.hash = 'settings/scep/new'");
+  await page.wait("document.querySelector('#scep-profile-caId')", 'the profile form');
+  check('AD CS: the first CA asks for no template', !(await page.eval("!!document.querySelector('#scep-profile-template')")));
+  await choose('Office CA');
+  await page.wait("document.querySelector('#scep-profile-template')", 'the template field');
+  check('AD CS: the only fitting registration certificate is chosen', (await page.eval("document.querySelector('#scep-profile-registrationCertificateId').value")) === registration.id);
+  await page.fill('#scep-profile-template-name', 'Device Authentication');
+  await page.eval("(()=>{const c=[...document.querySelectorAll('#scep-profile input')].find(i=>i.value==='client_auth'); if(!c.checked) c.click()})()");
+  await page.wait("/KB5014754/.test(document.querySelector('#scep-profile').innerText)", 'the note about client authentication');
+  await both('scep-new-adcs');
+  await page.click('#scep-profile-submit');
+  check('AD CS: a display name is refused', /not the display name/.test(await page.text('#scep-profile')));
+  await page.click('#close-modal');
+  await page.click('[data-discard-edits]');
+  await page.eval("location.hash = 'settings/scep/scp_adcs'");
+  await page.wait("/AD CS request 73/.test(document.querySelector('#main').textContent)", 'the AD CS profile');
+  await page.eval("document.querySelectorAll('details').forEach(d => d.open = true)");
+  await both('scep-profile-adcs');
+  await page.click('[data-action=record-scep-revocation]');
+  await page.shot('scep-adcs-revoked', { viewport: true });
+  await page.click('#scep-decision-cancel');
+
+  // The profile after a wrong certificate, and the page of a certificate that a device got in two versions.
+  const held = (n) => ({ adcsRequestId: n, names: [`laptop${n}.example.test`], certificateId: 'crt3' });
+  const version = (number, requestId, revoked) => ({ id: 'v' + number, number, issuedAt: '2026-12-01T08:00:00Z', notBefore: '2026-12-01T08:00:00Z', notAfter: '2027-11-01T08:00:00Z', serial: '61000000' + number, fingerprint: String(number).repeat(64),
+    adcsDevice: { profileId: 'scp_adcs', id: 'q' + number, requestId, revoked } });
+  const enrolled = { id: 'crt2', name: 'laptop.example.test', names: ['laptop.example.test'], source: 'scep', scepProfileId: 'scp_adcs', environment: 'production', caProfile: adcs.name, caProfileId: adcs.id, state: 'valid', notAfter: '2027-11-01T08:00:00Z',
+    currentVersion: 2, dnsProfiles: [], totalBindings: 0, versions: [version(2, 91, false), version(1, 72, true)], deployments: [], destinations: [], latestIssueJob: null, actions: {},
+    adcsRequest: { state: 'issued', requestId: 91, jobId: 'job', device: true, hostId: 'h', hostName: 'enroll01.example.test' } };
+  await page.rules([
+    { match: (url) => url.endsWith('/ca_adcs/registration-certificates'), fulfill: { body: { certificates: [registration] } } },
+    { match: (url) => url.endsWith('/ca-profiles'), fulfill: { body: { ...authorities, caProfiles: [...authorities.caProfiles, adcs] } } },
+    { match: (url) => url.endsWith('/scep-profiles/scp_adcs'), fulfill: { body: { ...devices, status: 'stopped', grantState: 'active', stopped: { at: '2026-12-22T08:00:00Z', certificates: [held(104), held(105)] } } } },
+    { match: (url) => url.endsWith('/scp_adcs/challenges'), fulfill: { body: { challenges: [] } } },
+    { match: (url) => url.endsWith('/scp_adcs/requests'), fulfill: { body: { requests: [] } } },
+    { match: (url) => url.includes('/certificates/crt2'), fulfill: { body: enrolled } },
+  ]);
+  await page.eval("location.hash = 'settings/scep'");
+  await page.wait("/Office printers/.test(document.querySelector('#main').textContent)", 'the list');
+  await page.eval("location.hash = 'settings/scep/scp_adcs'");
+  await page.wait("document.querySelector('[data-action=resume-scep-profile]')", 'the stopped profile');
+  await both('scep-profile-stopped');
+  await page.click('[data-action=resume-scep-profile]');
+  await page.shot('scep-resume', { viewport: true });
+  await page.click('#scep-decision-cancel');
+  await page.eval("location.hash = 'certificates/crt2'");
+  await page.wait("document.querySelector('[data-action=record-version-revocation]')", 'the certificate of a device');
+  check('AD CS: only the version that is not marked offers it', (await page.eval("document.querySelectorAll('[data-action=record-version-revocation]').length")) === 1);
+  await both('certificate-device-adcs');
+  await page.click('[data-action=record-version-revocation]');
+  await page.shot('certificate-device-revoked', { viewport: true });
+  await page.click('#scep-decision-cancel');
+  await page.rules([]);
+
   await page.eval("location.hash = 'settings/scep/new'");
   await page.wait("document.querySelector('#scep-profile-caId')", 'the profile form');
   await choose('Device issuing CA');

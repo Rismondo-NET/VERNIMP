@@ -1,6 +1,7 @@
 package adcs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -8,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -38,6 +40,10 @@ var confirmedFailureCauses = []string{cause.ADCSCAError, cause.ADCSIssuedOutOfBa
 
 type Transport interface {
 	Enroll(context.Context, string, workerchan.Operation) (workerchan.EnrollmentResult, error)
+	EnrollmentBlock(ctx context.Context, q store.Querier, hostID, environment string) (string, error)
+	DeviceEnrollmentBlock(ctx context.Context, q store.Querier, hostID string) (string, error)
+	EnrollmentOffer(ctx context.Context, q store.Querier, jobID string, poll int) (workerchan.EnrollmentOffer, error)
+	WithdrawEnrollment(ctx context.Context, tx *sql.Tx, jobID string, poll int) error
 }
 
 type KeyStore interface {
@@ -54,12 +60,14 @@ type Issuer struct {
 	Audit        *audit.Writer
 	Approvals    *approval.Service
 	Environments authz.Environments
+	Devices      func() Devices // nil until SCEP and EST are available
 }
 
 type subject struct {
 	certificate store.Certificate
 	ca          store.CAProfile
 	profile     store.ADCSProfile
+	device      bool // the request of a SCEP or EST device
 }
 
 func (s *Issuer) subject(ctx context.Context, q store.Querier, job engine.Job) (subject, error) {
@@ -72,6 +80,9 @@ func (s *Issuer) subject(ctx context.Context, q store.Querier, job engine.Job) (
 		return sub, err
 	}
 	sub.profile, err = store.GetADCSProfile(ctx, q, sub.ca.ID)
+	if sub.device = approval.IsDeviceOrder(job); sub.device {
+		sub.profile.Template = job.Params[approval.SCEPTemplateParam]
+	}
 	return sub, err
 }
 
@@ -83,11 +94,23 @@ func (s *Issuer) Gate(ctx context.Context, job engine.Job, _ string) error {
 	if err := s.Environments.CheckCAProfile(ctx, s.DB.SQL(), sub.ca); err != nil {
 		return &engine.Parked{Code: cause.ADCSProfileEnvironment, Reason: err.Error()}
 	}
-	if err := s.Approvals.Gate(ctx, job, approval.Scope{Certificate: sub.certificate.ID, CAProfile: sub.ca.ID, WorkerHost: sub.profile.HostID}); err != nil {
+	if sub.device {
+		if err := s.checkDevice(ctx, job); err != nil {
+			return err
+		}
+	}
+	r, err := requestOf(ctx, s.DB.SQL(), job.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := s.Approvals.Gate(ctx, job, approval.Scope{Certificate: sub.certificate.ID, CAProfile: sub.ca.ID, WorkerHost: r.host}); err != nil {
 		return err
 	}
 	if s.Transport == nil {
 		return &engine.Parked{Code: cause.ADCSAgent, Reason: "the worker listener is disabled"}
+	}
+	if sub.device { // checked against the SCEP or EST profile instead
+		return nil
 	}
 	for _, name := range sub.certificate.Names {
 		if !Profile(sub.profile).Allows(name) {
@@ -110,6 +133,8 @@ func (s *Issuer) Steps(engine.Job) []engine.Step {
 type request struct {
 	state, keyID, disposition string
 	resubmitApproval          string
+	host                      string
+	passed                    map[string]passed
 	restoreSeq                int64
 	operatorID                bool
 	csr                       []byte
@@ -121,10 +146,14 @@ type request struct {
 func requestOf(ctx context.Context, q store.Querier, jobID string) (request, error) {
 	var r request
 	var deadline int64
-	err := q.QueryRowContext(ctx, `SELECT state,key_secret_id,csr_der,request_id,poll,deadline_ms,disposition,resubmit_approval_id,restore_audit_seq,operator_request_id
-		FROM adcs_requests WHERE job_id=?`, jobID).Scan(&r.state, &r.keyID, &r.csr, &r.id, &r.poll, &deadline, &r.disposition, &r.resubmitApproval, &r.restoreSeq, &r.operatorID)
+	var passedAgents string
+	err := q.QueryRowContext(ctx, `SELECT state,key_secret_id,csr_der,request_id,poll,deadline_ms,disposition,resubmit_approval_id,restore_audit_seq,operator_request_id,COALESCE(host_id,''),passed_agents
+		FROM adcs_requests WHERE job_id=?`, jobID).Scan(&r.state, &r.keyID, &r.csr, &r.id, &r.poll, &deadline, &r.disposition, &r.resubmitApproval, &r.restoreSeq, &r.operatorID, &r.host, &passedAgents)
+	if err != nil {
+		return r, err
+	}
 	r.deadline = store.T(deadline)
-	return r, err
+	return r, json.Unmarshal([]byte(passedAgents), &r.passed)
 }
 
 func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
@@ -134,6 +163,9 @@ func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
 	sub, err := s.subject(ctx, s.DB.SQL(), job)
 	if err != nil {
 		return err
+	}
+	if approval.IsDeviceOrder(job) {
+		return s.prepareDevice(ctx, job, sub)
 	}
 	key, err := pki.GenerateKey(pki.KeyPolicy(sub.certificate.KeyPolicy))
 	if err != nil {
@@ -149,26 +181,38 @@ func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
 	}
 	defer sealed.Zero()
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		var unresolved bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests r JOIN jobs j ON j.id=r.job_id
-			WHERE j.subject_id=? AND r.job_id<>? AND r.state IN ('submitting','unknown','pending','parked'))`,
-			sub.certificate.ID, job.ID).Scan(&unresolved)
-		if err != nil {
+		if err := noneOpen(ctx, tx, job); err != nil {
 			return err
-		}
-		if unresolved {
-			return &engine.Parked{Code: cause.ADCSUnknown, Reason: "complete the earlier AD CS request before starting another"}
 		}
 		keyID, err := s.Keys.Put(ctx, tx, job.ID, keystore.PurposeCertificateKey, sealed)
 		if err != nil {
 			return err
 		}
-		now := s.Clock.Now()
-		_, err = tx.ExecContext(ctx, `INSERT INTO adcs_requests(job_id,ca_profile_id,key_secret_id,csr_der,state,deadline_ms,submitted_ms,enrollment_revision,restore_audit_seq)
-			VALUES(?,?,?,?,'submitting',?,?,?,`+restoreCheckpoint+`)`,
-			job.ID, sub.ca.ID, keyID, csr, store.Ms(now.Add(window)), store.Ms(now), sub.profile.EnrollmentRevision)
-		return err
+		return s.record(ctx, tx, job, sub, keyID, csr)
 	})
+}
+
+func noneOpen(ctx context.Context, tx *sql.Tx, job engine.Job) error {
+	var unresolved bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests r JOIN jobs j ON j.id=r.job_id
+		WHERE j.subject_id=? AND r.job_id<>? AND r.state IN ('submitting','unknown','pending','parked'))`,
+		job.SubjectID, job.ID).Scan(&unresolved)
+	if err != nil {
+		return err
+	}
+	if unresolved {
+		return &engine.Parked{Code: cause.ADCSUnknown, Reason: "complete the earlier AD CS request before starting another"}
+	}
+	return nil
+}
+
+// record stores the intent before anything is submitted.
+func (s *Issuer) record(ctx context.Context, tx *sql.Tx, job engine.Job, sub subject, keyID string, csr []byte) error {
+	now := s.Clock.Now()
+	_, err := tx.ExecContext(ctx, `INSERT INTO adcs_requests(job_id,ca_profile_id,key_secret_id,csr_der,state,deadline_ms,submitted_ms,enrollment_revision,restore_audit_seq)
+		VALUES(?,?,?,?,'submitting',?,?,?,`+restoreCheckpoint+`)`,
+		job.ID, sub.ca.ID, keyID, csr, store.Ms(now.Add(window)), store.Ms(now), sub.profile.EnrollmentRevision)
+	return err
 }
 
 func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
@@ -180,7 +224,7 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 	case "issued":
 		return nil
 	case "failed":
-		return confirmedFailure(r.disposition, "", r.id)
+		return confirmedFailure(job, r.disposition, "", r.id)
 	case "denied", "refused":
 		return terminal(r.state, r.disposition, r.id)
 	}
@@ -204,20 +248,47 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return err
 	}
+	if r.state == "submitting" && r.resubmitApproval != "" {
+		if ended, err := s.endResubmission(ctx, job, r); err != nil {
+			return err
+		} else if ended {
+			r.state = "unknown"
+			return parked(r)
+		}
+	}
 	if !s.Clock.Now().Before(r.deadline) {
 		return parked(r)
 	}
 	e := &workerchan.EnrollmentOperation{CAConfig: sub.profile.CAConfig, Template: sub.profile.Template, Intent: job.ID, Poll: r.poll}
+	if r.state == "submitting" && r.resubmitApproval == "" {
+		if r, err = s.route(ctx, job, sub, r); err != nil {
+			return err
+		}
+	}
+	if r.host == "" {
+		// A backup from before the first offer does not say which agent got
+		// the request afterwards. A person can enter the request ID.
+		r.host = sub.profile.HostIDs[0]
+		if err := s.saveAgent(ctx, s.DB.SQL(), job.ID, r); err != nil {
+			return err
+		}
+	}
+	if r.state != "submitting" && r.id != 0 {
+		if r, err = s.readElsewhere(ctx, job, sub, r); err != nil {
+			return err
+		}
+	}
 	op := workerchan.Operation{Kind: workerchan.SubmitCSR, Enrollment: e}
 	if r.state == "submitting" {
 		e.CSR = r.csr
 		e.Resubmit = r.resubmitApproval != ""
+		e.Device = sub.device
 	} else {
 		op.Kind = workerchan.RetrieveRequest
 		e.RequestID = r.id
 	}
 
-	result, err := s.Transport.Enroll(ctx, sub.profile.HostID, op)
+	result, err := s.Transport.Enroll(ctx, r.host, op)
 	if err != nil {
 		if failure, ok := remote.As(err); !ok || failure.Kind != remote.Unknown {
 			return err
@@ -233,8 +304,28 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 	confirmed := r.id > 0 && !r.operatorID
 	switch result.State {
 	case "not_leased", "not_submitted":
-		if err := s.update(ctx, job.ID, r, r.state, r.disposition); err != nil {
+		if op.Kind == workerchan.SubmitCSR && !e.Resubmit {
+			why := passed{Code: cause.ADCSAgent}
+			if result.State == "not_submitted" {
+				why.Code = result.Disposition
+			}
+			moves, err := s.notSubmitted(ctx, job, sub, r, why)
+			if err != nil {
+				return err
+			}
+			if moves {
+				return movesOn(why.Code)
+			}
+		} else if err := s.update(ctx, job.ID, r, r.state, r.disposition); err != nil {
 			return err
+		} else if e.Resubmit {
+			r.poll++
+			if ended, err := s.endResubmission(ctx, job, r); err != nil {
+				return err
+			} else if ended {
+				r.state = "unknown"
+				return parked(r)
+			}
 		}
 		code, reason := cause.ADCSAgent, "The Windows agent did not lease this operation. Waiting to offer it again."
 		if result.State == "not_submitted" {
@@ -243,7 +334,11 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 		return cause.With(&engine.Wait{After: min(pollDelay(job.ID, r.poll), max(0, r.deadline.Sub(s.Clock.Now()))), Free: true, Reason: reason}, code, requestEvidence(r.id))
 	case "parked":
 		if confirmed {
-			return s.failConfirmed(ctx, job, r, result.Disposition, "")
+			reason := ""
+			if result.Disposition == cause.ADCSInvalidCertificate {
+				reason = workerchan.ForeignKeyIdentifier // the only reason why the agent withholds one
+			}
+			return s.failConfirmed(ctx, job, r, result.Disposition, reason)
 		}
 		if err := s.update(ctx, job.ID, r, "parked", result.Disposition); err != nil {
 			return err
@@ -255,6 +350,14 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 			var bad *engine.Parked
 			if !errors.As(err, &bad) {
 				return err
+			}
+			if !confirmed && sub.device && sameKey(r.csr, result.Leaf) {
+				// Only the CA could have issued for the key of the device, so the
+				// entered ID is the one of its request.
+				if _, err := s.DB.SQL().ExecContext(ctx, `UPDATE adcs_requests SET operator_request_id=0 WHERE job_id=?`, job.ID); err != nil {
+					return err
+				}
+				confirmed = true
 			}
 			if confirmed {
 				return s.failConfirmed(ctx, job, r, bad.Code, bad.Reason)
@@ -285,6 +388,28 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 			}
 			return &engine.Parked{Code: result.Disposition, Reason: "The Windows agent refused enrollment. The original AD CS request is unresolved.", Evidence: requestEvidence(r.id)}
 		}
+		if result.State == "refused" {
+			// The agent refuses before it calls the CA, so another may try.
+			all, rest, err := s.refusedByAll(ctx, job, sub, r)
+			if err != nil {
+				return err
+			}
+			if !all {
+				moves, err := s.notSubmitted(ctx, job, sub, r, passed{Code: result.Disposition, Refused: true})
+				if err != nil {
+					return err
+				}
+				if moves {
+					return movesOn(result.Disposition)
+				}
+				return cause.With(&engine.Wait{After: min(pollDelay(job.ID, r.poll), max(0, r.deadline.Sub(s.Clock.Now()))), Free: true,
+					Reason: "A Windows agent refused the request. Waiting for another agent of this CA."}, result.Disposition, nil)
+			}
+			if err := s.update(ctx, job.ID, r, result.State, result.Disposition); err != nil {
+				return err
+			}
+			return refusedAgent(result.Disposition, unapproved(rest))
+		}
 		if err := s.update(ctx, job.ID, r, result.State, result.Disposition); err != nil {
 			return err
 		}
@@ -299,6 +424,19 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 	default:
 		return &engine.Parked{Code: cause.ADCSUnknown, Reason: "the enrollment response did not contain a valid disposition"}
 	}
+}
+
+func sameKey(csr, leaf []byte) bool {
+	request, err := x509.ParseCertificateRequest(csr)
+	if err != nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(leaf)
+	return err == nil && bytes.Equal(request.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo)
+}
+
+func movesOn(code string) error {
+	return cause.With(&engine.Wait{After: time.Second, Free: true, Reason: "The request was not submitted. The next Windows agent of this CA takes it."}, code, nil)
 }
 
 func pollDelay(id string, poll int) time.Duration {
@@ -326,7 +464,7 @@ func certificateIssued(code string) bool {
 
 func (s *Issuer) failConfirmed(ctx context.Context, job engine.Job, r request, code, reason string) error {
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if certificateIssued(code) {
+		if certificateIssued(code) && r.keyID != "" {
 			if err := s.Keys.Delete(ctx, tx, r.keyID, job.ID, keystore.PurposeCertificateKey); err != nil {
 				return err
 			}
@@ -341,7 +479,7 @@ func (s *Issuer) failConfirmed(ctx context.Context, job engine.Job, r request, c
 	if err != nil {
 		return err
 	}
-	return confirmedFailure(code, reason, r.id)
+	return confirmedFailure(job, code, reason, r.id)
 }
 
 func requestEvidence(id int32) map[string]any {
@@ -351,7 +489,10 @@ func requestEvidence(id int32) map[string]any {
 	return map[string]any{"request_id": id}
 }
 
-func confirmedFailure(code, reason string, id int32) error {
+func confirmedFailure(job engine.Job, code, reason string, id int32) error {
+	if approval.IsDeviceOrder(job) {
+		return deviceFailure(code, reason, id)
+	}
 	if reason == "" {
 		reason = cause.Sentence(cause.Cause{Code: code}, false)
 		if code == cause.ADCSInvalidCertificate {
@@ -367,9 +508,13 @@ func confirmedFailure(code, reason string, id int32) error {
 	return cause.With(remote.Errorf(remote.Terminal, "%s", reason), code, requestEvidence(id))
 }
 
+func refusedAgent(code, more string) error {
+	return cause.With(remote.Errorf(remote.Terminal, "the Windows agent refused enrollment (%s)%s", code, more), code, nil)
+}
+
 func terminal(state, message string, id int32) error {
 	if state == "refused" {
-		return cause.With(remote.Errorf(remote.Terminal, "the Windows agent refused enrollment (%s)", message), message, nil)
+		return refusedAgent(message, "")
 	}
 	// The CA disposition is externally supplied data. It is returned only
 	// with certificate status, never attached to an error, audit or alert.
@@ -394,7 +539,11 @@ func parked(r request) *engine.Parked {
 }
 
 func (s *Issuer) saveVersion(ctx context.Context, job engine.Job, sub subject, r request, result workerchan.EnrollmentResult) error {
-	leaf, chain, err := s.verify(ctx, job, sub, r, result)
+	verify := s.verify
+	if approval.IsDeviceOrder(job) {
+		verify = s.verifyDevice
+	}
+	leaf, chain, err := verify(ctx, job, sub, r, result)
 	if err != nil {
 		return err
 	}
@@ -417,9 +566,7 @@ func (s *Issuer) saveVersion(ctx context.Context, job engine.Job, sub subject, r
 }
 
 func (s *Issuer) verify(ctx context.Context, job engine.Job, sub subject, r request, result workerchan.EnrollmentResult) (*x509.Certificate, []*x509.Certificate, error) {
-	bad := func(why string) (*x509.Certificate, []*x509.Certificate, error) {
-		return nil, nil, &engine.Parked{Code: cause.ADCSInvalidCertificate, Reason: why, Evidence: requestEvidence(r.id)}
-	}
+	bad := func(why string) (*x509.Certificate, []*x509.Certificate, error) { return nil, nil, unusable(why, r) }
 	leaf, err := x509.ParseCertificate(result.Leaf)
 	if err != nil || leaf.IsCA {
 		return bad("AD CS returned an invalid leaf certificate")
@@ -476,22 +623,39 @@ func (s *Issuer) verify(ctx context.Context, job engine.Job, sub subject, r requ
 	if !sub.profile.AllowClientAuth && slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 		return bad("The template adds Client Authentication. " + clientAuthRemedy)
 	}
+	chain, why := s.chain(sub, leaf, result, x509.ExtKeyUsageServerAuth)
+	if why != "" {
+		return bad(why)
+	}
+	return leaf, chain, nil
+}
+
+func unusable(why string, r request) error {
+	return &engine.Parked{Code: cause.ADCSInvalidCertificate, Reason: why, Evidence: requestEvidence(r.id)}
+}
+
+// chain returns the intermediate certificates up to a trust anchor of the
+// profile, or why there is no valid chain.
+func (s *Issuer) chain(sub subject, leaf *x509.Certificate, result workerchan.EnrollmentResult, usage x509.ExtKeyUsage) ([]*x509.Certificate, string) {
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(sub.ca.IssuerRootsPEM)) {
-		return bad("the AD CS profile has no usable trust anchor")
+		return nil, "the AD CS profile has no usable trust anchor"
 	}
 	for _, der := range result.Chain {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
-			return bad("AD CS returned a malformed certificate chain")
+			return nil, "AD CS returned a malformed certificate chain"
 		}
 		intermediates.AddCert(cert)
 	}
-	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: s.Clock.Now()})
+	chains, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: s.Clock.Now(), KeyUsages: []x509.ExtKeyUsage{usage}})
 	if err != nil || len(chains[0]) < 2 {
-		return bad("the AD CS certificate is not valid for TLS server use under the configured trust anchors")
+		if usage != x509.ExtKeyUsageServerAuth {
+			return nil, "the AD CS certificate is not valid under the configured trust anchors"
+		}
+		return nil, "the AD CS certificate is not valid for TLS server use under the configured trust anchors"
 	}
-	return leaf, chains[0][1 : len(chains[0])-1], nil
+	return chains[0][1 : len(chains[0])-1], ""
 }
 
 // Go exposes only selected GeneralName variants on x509.Certificate. Inspect
@@ -577,7 +741,7 @@ func (s *Issuer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]st
 	if r.state == "denied" || r.state == "refused" || r.state == "failed" {
 		return nil, engine.ErrNotRetryable
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE adcs_requests SET deadline_ms=? WHERE job_id=?`, store.Ms(s.Clock.Now().Add(window)), job.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE adcs_requests SET deadline_ms=?,passed_agents='{}' WHERE job_id=?`, store.Ms(s.Clock.Now().Add(window)), job.ID)
 	return nil, err
 }
 

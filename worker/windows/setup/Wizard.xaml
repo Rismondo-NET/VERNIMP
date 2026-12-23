@@ -74,6 +74,10 @@
           <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
           <PasswordBox Name="Code" Padding="6,4" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to request adoption"/>
           <TextBlock Name="CodeHint" Margin="0,4,0,0" FontSize="14">Enter a one-use or bulk code from Hosts. Leave it blank to send an adoption request instead. An administrator then adopts this computer in Hosts.</TextBlock>
+          <CheckBox Name="CertificateRequests" Margin="0,18,0,0" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
+            <TextBlock TextWrapping="Wrap">Allow certificate requests to Microsoft AD CS through this computer</TextBlock>
+          </CheckBox>
+          <TextBlock Margin="24,4,0,0" FontSize="14">Only needed if VERNIMP uses this computer for an AD CS CA. You can change it later by running this setup again.</TextBlock>
         </StackPanel>
         <StackPanel Name="Review" Visibility="Collapsed">
           <Label Target="{Binding ElementName=HostDetails}">Computer and worker address</Label>
@@ -107,6 +111,13 @@
             <TextBlock Name="LdapsDeliveryNote"/>
             <TextBox Name="LdapsDeliveryCommand" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that allows delivery on this computer"/>
           </StackPanel>
+        </StackPanel>
+        <StackPanel Name="Adcs" Visibility="Collapsed">
+          <Label Target="{Binding ElementName=AdcsHost}">Computer and worker address</Label>
+          <TextBox Name="AdcsHost" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and worker address"/>
+          <Label Target="{Binding ElementName=AdcsState}">Certificate requests</Label>
+          <TextBox Name="AdcsState" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="0,2" FontWeight="SemiBold" AutomationProperties.Name="Certificate requests to Microsoft AD CS"/>
+          <TextBlock Name="AdcsWhat" Margin="0,12,0,0"/>
         </StackPanel>
         <StackPanel Name="DcNote" Visibility="Collapsed" Margin="0,18,0,0">
           <TextBlock FontWeight="SemiBold">First LDAPS setup on this domain controller</TextBlock>

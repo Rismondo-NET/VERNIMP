@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -133,6 +134,9 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 			return u, err
 		}
 	}
+	if err := u.registrations(ctx, q); err != nil {
+		return u, err
+	}
 	hosts, err := hostInspections(ctx, q)
 	if err != nil {
 		return u, err
@@ -158,6 +162,25 @@ func collect(ctx context.Context, q store.Querier, into map[string]string, why, 
 			return err
 		}
 		into[id] = why
+	}
+	return rows.Err()
+}
+
+// registrations keeps the current version of a certificate with which a SCEP
+// profile answers devices.
+func (u Uses) registrations(ctx context.Context, q store.Querier) error {
+	rows, err := q.QueryContext(ctx, `SELECT v.id,p.name FROM scep_profiles p JOIN versions v ON v.id=(SELECT id FROM versions
+		WHERE certificate_id=json_extract(p.policy,'$.registrationCertificateId') ORDER BY created_ms DESC,rowid DESC LIMIT 1) ORDER BY p.name`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		u.versions[id] = "The SCEP profile " + strconv.Quote(name) + " uses it as its registration certificate."
 	}
 	return rows.Err()
 }

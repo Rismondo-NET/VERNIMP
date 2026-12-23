@@ -25,7 +25,7 @@ func retainedReferenceFields(slot string) (string, bool) {
 	case "manual_certificate_requests.key_secret_id":
 		return `r.id,r.certificate_id,ifnull(r.version_id,0)`, true
 	case "adcs_requests.key_secret_id":
-		return `r.job_id,r.ca_profile_id,(SELECT p.host_id FROM main.adcs_profiles p WHERE p.ca_profile_id=r.ca_profile_id),
+		return `r.job_id,r.ca_profile_id,COALESCE(r.host_id,(SELECT p.host_id FROM main.adcs_profiles p WHERE p.ca_profile_id=r.ca_profile_id)),
 			(SELECT c.id FROM main.jobs j JOIN main.certificates c ON c.id=j.subject_id WHERE j.id=r.job_id)`, true
 	case "acmes_eab.secret_id":
 		return `r.id,r.profile_id,(SELECT p.ca_id FROM main.acmes_profiles p WHERE p.id=r.profile_id)`, true

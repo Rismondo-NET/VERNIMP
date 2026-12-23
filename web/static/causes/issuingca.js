@@ -1,9 +1,10 @@
 (() => {
   'use strict';
   const V = window.Vernimp;
-  const { register } = V.causes;
+  const { register, plain } = V.causes;
 
   register({
+    ca_environment_required: plain('certificate', 'the CA belongs to another environment', 'Choose the environment of its root certificate or Production.'),
     issuing_ca_trust_changed: {
       icon: 'certificate',
       short: 'the issuing CA trust anchors changed',

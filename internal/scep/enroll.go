@@ -1,6 +1,7 @@
 package scep
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -77,7 +79,7 @@ type material struct {
 // operate answers one PKI message. An error other than the named ones is an
 // internal failure without an outcome: the client repeats the message.
 func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source string, t *turn) ([]byte, error) {
-	credentials, err := s.credentials(ctx, s.db(), p.ID)
+	credentials, err := s.credentials(ctx, s.db(), p)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +121,7 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	if err != nil {
 		return reply{}, nil, err
 	}
-	if p.Issuer == issuerACME {
+	if p.ordered() {
 		if err := s.settle(ctx, p.ID); err != nil {
 			return reply{}, nil, err
 		}
@@ -327,6 +329,12 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	if err := s.requireWork(ctx, tx); err != nil {
 		return reply{}, err
 	}
+	if err := s.finalOrder(ctx, tx, p, r); err != nil {
+		return reply{}, err
+	}
+	if p.stopped != 0 {
+		return reply{}, refuse(wire.BadRequest, causeStopped)
+	}
 	grant, err := s.admit(ctx, tx, p)
 	if err != nil {
 		return reply{}, err
@@ -396,15 +404,15 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	if a.allowed != nil {
 		return reply{}, a.allowed
 	}
-	if p.Issuer == issuerACME {
-		if err := s.checkForwarded(ctx, tx, p, r.challenge, challenge); err != nil {
+	if p.ordered() {
+		if err := s.checkForwarded(ctx, tx, p, r, challenge); err != nil {
 			return reply{}, err
 		}
 	}
 	if failed != nil && s.now().Before(failed.next) {
-		return reply{}, &refusal{info: wire.BadRequest, cause: causeOrder, wait: failed.next.Sub(s.now())}
+		return reply{}, &refusal{info: wire.BadRequest, cause: failed.cause, wait: failed.next.Sub(s.now()), recorded: true}
 	}
-	// An order counts even if the public CA refused it.
+	// An order counts even if the CA refused it.
 	var recent int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM scep_requests WHERE profile_id=? AND (state<>'refused' OR job_id<>'') AND created_ms>?",
 		p.ID, store.Ms(s.now().Add(-time.Hour))).Scan(&recent); err != nil {
@@ -422,10 +430,10 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 		return reply{}, errValidate
 	}
 	stored := material{PublicKey: r.csr.RawSubjectPublicKeyInfo, Subject: r.subject, SAN: r.san}
-	if p.Issuer == issuerACME {
+	if p.ordered() {
 		stored = material{}
 	}
-	if p.Issuer == issuerACME || p.Authorization == AuthIntune {
+	if p.ordered() || p.Authorization == AuthIntune {
 		stored.CSR = r.csr.Raw
 	}
 	row.material = []byte(store.JSONString(stored))
@@ -528,8 +536,14 @@ func (s *Server) answers(ctx context.Context, q store.Querier, row record, r *re
 }
 
 // checkForwarded keeps a challenge that still authorizes something out of the
-// CSR a public CA receives. used is the one-time challenge this request spent.
-func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile, sent, used string) error {
+// CSR another CA receives. used is the one-time challenge this request spent.
+func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile, r *request, used string) error {
+	if p.Issuer == issuerADCS {
+		if err := p.checkContent(r.csr); err != nil {
+			return err
+		}
+	}
+	sent := r.challenge
 	// With EST the field only holds the value that binds it to a connection.
 	if sent == "" || used != "" || p.Authorization == AuthIntune || p.Protocol == ProtocolEST {
 		return nil
@@ -543,9 +557,11 @@ func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile,
 }
 
 // revocations are those of the version v: 2 for a certain one, 1 for one whose
-// outcome at a public CA is not known yet.
+// outcome at a public CA is not known yet. Those at an AD CS CA are recorded by
+// an administrator.
 const revocations = `(SELECT 2 AS level,reason_code AS reason FROM issuing_ca_revocations WHERE version_id=v.id
-	UNION ALL SELECT CASE state WHEN 'revoked' THEN 2 ELSE 1 END,reason FROM acme_revocations WHERE state IN ('unknown','revoked') AND fingerprint=v.fingerprint)`
+	UNION ALL SELECT CASE state WHEN 'revoked' THEN 2 ELSE 1 END,reason FROM acme_revocations WHERE state IN ('unknown','revoked') AND fingerprint=v.fingerprint
+	UNION ALL SELECT 2,0 FROM adcs_requests WHERE job_id=v.order_id AND revoked_ms IS NOT NULL)`
 
 func refuseRevoked(level int) error {
 	switch level {
@@ -589,16 +605,10 @@ func (s *Server) checkSuccessors(ctx context.Context, q store.Querier, p Profile
 		return refuse(wire.BadRequest, causeReplaced)
 	}
 	// Superseded (4) stops only the certificate itself.
+	if err := s.checkLine(ctx, q, p, previous.version, true); err != nil || intune {
+		return err
+	}
 	var level int
-	if err := q.QueryRowContext(ctx, `WITH RECURSIVE line(version) AS (SELECT ?2 UNION
-			SELECT q.replaces FROM line JOIN scep_requests q ON q.version_id=line.version WHERE q.profile_id=?1 AND q.message_type='17' AND NOT ?3)
-		SELECT COALESCE(max((SELECT max(level) FROM `+revocations+` WHERE reason<>4 OR v.id=?2)),0) FROM line JOIN versions v ON v.id=line.version`,
-		p.ID, previous.version, intune).Scan(&level); err != nil {
-		return err
-	}
-	if err := refuseRevoked(level); err != nil || intune {
-		return err
-	}
 	// The order of the versions counts, because a request can wait for a person
 	// or for a public CA.
 	rows, err := q.QueryContext(ctx, `SELECT q.identity,COALESCE((SELECT max(level) FROM `+revocations+` WHERE reason<>4),0) FROM versions v JOIN scep_requests q ON q.version_id=v.id
@@ -622,6 +632,22 @@ func (s *Server) checkSuccessors(ctx context.Context, q store.Querier, p Profile
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	return refuseRevoked(level)
+}
+
+// checkLine refuses if a certificate or one of those it was renewed from, back
+// to the first enrollment, counts as revoked. Superseded (4) says nothing
+// against the line, only that the device went on. It counts for the certificate
+// itself if superseded is set. With Intune the line has one member, because
+// every renewal has a challenge of its own.
+func (s *Server) checkLine(ctx context.Context, q store.Querier, p Profile, version string, superseded bool) error {
+	var level int
+	if err := q.QueryRowContext(ctx, `WITH RECURSIVE line(version) AS (SELECT ?2 UNION
+			SELECT q.replaces FROM line JOIN scep_requests q ON q.version_id=line.version WHERE q.profile_id=?1 AND q.message_type='17' AND NOT ?3)
+		SELECT COALESCE(max((SELECT max(level) FROM `+revocations+` WHERE reason<>4 OR (?4 AND v.id=?2))),0) FROM line JOIN versions v ON v.id=line.version`,
+		p.ID, version, p.Authorization == AuthIntune, superseded).Scan(&level); err != nil {
 		return err
 	}
 	return refuseRevoked(level)
@@ -690,7 +716,11 @@ func (s *Server) admit(ctx context.Context, q store.Querier, p Profile) (string,
 	if p.Environment != store.EnvProduction {
 		return "", nil
 	}
-	err := s.ca.Approvals.CheckSCEPEnrollment(ctx, q, p.GrantID, p.ID, p.CAID)
+	scope, err := s.grantScope(ctx, q, p)
+	if err != nil {
+		return "", err
+	}
+	err = s.ca.Approvals.CheckSCEPEnrollment(ctx, q, p.GrantID, scope)
 	if errors.Is(err, approval.ErrUnavailable) || errors.Is(err, store.ErrNotFound) {
 		return "", refuse(wire.BadRequest, causeGrant)
 	}
@@ -704,7 +734,7 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if err := json.Unmarshal(row.material, &stored); err != nil {
 		return err
 	}
-	if p.Issuer == issuerACME {
+	if p.ordered() {
 		return s.order(ctx, tx, p, row, stored.CSR, certificate, grant)
 	}
 	public, err := x509.ParsePKIXPublicKey(stored.PublicKey)
@@ -824,6 +854,9 @@ func (s *Server) outcome(ctx context.Context, q store.Querier, row record) (repl
 	if revoked {
 		return reply{}, refuse(wire.BadRequest, causeRevoked)
 	}
+	if err := s.checkPredecessors(ctx, q, row); err != nil {
+		return reply{}, err
+	}
 	switch row.report {
 	case reportPending:
 		return reply{status: wire.PENDING}, nil
@@ -832,6 +865,20 @@ func (s *Server) outcome(ctx context.Context, q store.Querier, row record) (repl
 	}
 	certs, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM + v.ChainPEM))
 	return reply{status: wire.SUCCESS, certs: certs}, err
+}
+
+// checkPredecessors keeps the certificate of a renewal from the device once one
+// that it goes back to counts as revoked: whoever held that key may have
+// ordered it. A renewal can wait for days, for a person or for another CA.
+func (s *Server) checkPredecessors(ctx context.Context, q store.Querier, row record) error {
+	if row.kind != "17" {
+		return nil
+	}
+	p, err := s.profile(ctx, q, row.profile)
+	if err != nil {
+		return err
+	}
+	return s.checkLine(ctx, q, p, row.replaces, false)
 }
 
 // poll answers CertPoll. The transaction belongs to whoever holds the key of
@@ -900,7 +947,7 @@ func (s *Server) recordRefusal(ctx context.Context, p Profile, m *message, r *re
 		Outcome: audit.OutcomeDenied, Detail: map[string]any{"source": source, "cause": no.cause}}); err != nil {
 		s.opts.Log.Error("audit of a refused enrollment failed", "error", err.Error())
 	}
-	if m.kind == wire.CertPoll || m.kind == wire.GetCert || no.wait > 0 { // the refused order is in the history already
+	if m.kind == wire.CertPoll || m.kind == wire.GetCert || no.recorded {
 		return
 	}
 	row := record{hash: "", key: digestOf(m.signerKey()), identity: identity{Subject: []attribute{}}}
@@ -952,23 +999,36 @@ type Request struct {
 	VersionID     string       `json:"versionId,omitempty"`
 	NotAfter      *time.Time   `json:"notAfter,omitempty"`
 	Revoked       bool         `json:"revoked"`
-	DecidedBy     string       `json:"decidedBy,omitempty"`
-	Report        string       `json:"report,omitempty"`
-	CreatedAt     time.Time    `json:"createdAt"`
-	UpdatedAt     time.Time    `json:"updatedAt"`
+	// RenewsRevoked says that a certificate this one goes back to is revoked. The
+	// device does not get this one, but the CA has issued it.
+	RenewsRevoked bool   `json:"renewsRevoked,omitempty"`
+	DecidedBy     string `json:"decidedBy,omitempty"`
+	Report        string `json:"report,omitempty"`
+	// ADCSRequestID is the number of the request at the AD CS CA, and CAMessage
+	// the reason the CA gave for a refusal.
+	ADCSRequestID int32     `json:"adcsRequestId,omitempty"`
+	CAMessage     string    `json:"caMessage,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 // Requests returns the newest requests of a profile. Waiting ones come first.
 func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error) {
-	if _, err := s.profile(ctx, s.db(), profile); err != nil {
+	p, err := s.profile(ctx, s.db(), profile)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := s.db().QueryContext(ctx, `SELECT q.id,q.transaction_id,q.message_type,q.identity,q.key_type,q.key_hash,q.state,q.cause,
 		COALESCE(q.certificate_id,''),COALESCE(q.version_id,''),v.not_after_ms,
-		COALESCE(EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id) OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint),0),
-		q.decided_by,q.report_state,q.created_ms,q.updated_ms
-		FROM scep_requests q LEFT JOIN versions v ON v.id=q.version_id WHERE q.profile_id=?
-		ORDER BY q.state='pending' DESC,q.created_ms DESC,q.rowid DESC LIMIT 500`, profile)
+		COALESCE(EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id) OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint) OR a.revoked_ms IS NOT NULL,0),
+		q.message_type='17' AND q.state='issued' AND EXISTS(WITH RECURSIVE line(version) AS (SELECT q.replaces UNION
+			SELECT r.replaces FROM line JOIN scep_requests r ON r.version_id=line.version WHERE r.profile_id=q.profile_id AND r.message_type='17' AND NOT ?2)
+			SELECT 1 FROM line JOIN versions v ON v.id=line.version WHERE EXISTS(SELECT 1 FROM `+revocations+` WHERE level=2 AND reason<>4)),
+		q.decided_by,q.report_state,COALESCE(a.request_id,0),CASE WHEN a.state='denied' THEN a.disposition ELSE '' END,COALESCE(j.cause_code,''),
+		COALESCE(q.state='issuing' AND j.state='needs_attention' AND NOT `+orderEnded+`,0),COALESCE(j.cause_evidence,'{}'),
+		COALESCE(a.state IN ('unknown','parked') AND a.request_id=0 OR a.operator_request_id=1,0),q.created_ms,q.updated_ms
+		FROM scep_requests q LEFT JOIN versions v ON v.id=q.version_id LEFT JOIN adcs_requests a ON a.job_id=q.job_id LEFT JOIN jobs j ON j.id=q.job_id WHERE q.profile_id=?1
+		ORDER BY q.state='pending' DESC,q.created_ms DESC,q.rowid DESC LIMIT 500`, profile, p.Authorization == AuthIntune)
 	if err != nil {
 		return nil, err
 	}
@@ -976,11 +1036,12 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 	out := []Request{}
 	for rows.Next() {
 		var r Request
-		var kind, raw string
+		var kind, raw, stopped, evidence string
+		var parked, unresolved bool
 		var end sql.NullInt64
 		var created, updated int64
 		if err := rows.Scan(&r.ID, &r.Transaction, &kind, &raw, &r.KeyType, &r.KeyHash, &r.State, &r.Cause, &r.CertificateID, &r.VersionID, &end,
-			&r.Revoked, &r.DecidedBy, &r.Report, &created, &updated); err != nil {
+			&r.Revoked, &r.RenewsRevoked, &r.DecidedBy, &r.Report, &r.ADCSRequestID, &r.CAMessage, &stopped, &parked, &evidence, &unresolved, &created, &updated); err != nil {
 			return nil, err
 		}
 		var who identity
@@ -989,6 +1050,16 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		}
 		r.Names = slices.DeleteFunc(who.names(), func(n string) bool { return n == "" })
 		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", causeText(r.Cause)
+		if r.Cause == OrderNotSent {
+			r.Message = notSentText(stopped)
+		}
+		if parked {
+			why := causes.Cause{Code: cmp.Or(stopped, causes.Parked)}
+			if err := json.Unmarshal([]byte(evidence), &why.Evidence); err != nil {
+				return nil, err
+			}
+			r.Cause, r.Message = why.Code, parkedText(why, unresolved)
+		}
 		if r.Subject = who.Subject; r.Subject == nil {
 			r.Subject = []attribute{}
 		}
@@ -1020,6 +1091,9 @@ func (s *Server) Approve(ctx context.Context, actor, profile, id string) error {
 		}
 		if !p.Enabled {
 			return conflict("this profile is switched off")
+		}
+		if p.stopped != 0 {
+			return refuse(wire.BadRequest, causeStopped)
 		}
 		grant, err := s.admit(ctx, tx, p)
 		if err != nil {

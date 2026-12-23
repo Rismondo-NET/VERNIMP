@@ -1167,7 +1167,7 @@
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
                 environment(p.environment),
-                html`Windows agent<small>${p.adcs.allowClientAuth
+                html`${V.adcs.availability(p.adcs)}<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
                   : 'Server authentication only'}</small>`,
                 html`<div class="row-actions">${V.templates.templateButton(p)}${V.caReissue?.button(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}</div>`,
@@ -1269,65 +1269,6 @@
       };
       host.addEventListener('change', drawSummary);
       drawSummary();
-    },
-  };
-
-  views['settings-ca-adcs'] = {
-    section: 'settings',
-    parent: ['settings/ca', 'Settings'],
-    title: ({ profile }) => profile ? 'Edit Microsoft AD CS' : 'Add Microsoft AD CS',
-    form: true,
-    async load({ id }) {
-      const [{ caProfiles }, { hosts }] = await Promise.all([load('caProfiles'), load('hosts')]);
-      return { hosts, profile: id ? caProfiles.find((p) => p.id === id && p.adcs) : null };
-    },
-    render({ profile }, { id } = {}) {
-      if (!may('manage')) return noAccess('Microsoft AD CS');
-      if (id && !profile) return title('AD CS profile unavailable');
-      return html`${title(profile ? 'Edit Microsoft AD CS' : 'Add Microsoft AD CS')}<div id="form-host"></div>`;
-    },
-    bind(root, { hosts = [], profile = null } = {}, _route, { host = $('#form-host', root), labelledBy, onSaved } = {}) {
-      if (!host) return;
-      const active = hosts.filter((h) => h.state === 'active' && h.mode === 'deliver' &&
-        h.agent_version && !h.linux && h.connection_profile_id && Date.parse(h.not_after) > V.ui.clock.now());
-      if (!active.length) {
-        put(host, html`<p>Enroll a domain-joined Windows agent, enable delivery and wait for its first check-in.</p>
-          <div class="actions">${linkButton('Open Hosts', '#hosts')}${_route?.resume && linkButton('Back to certificate setup', _route.resume)}</div>`);
-        return;
-      }
-      const settings = profile?.adcs || {};
-      V.forms.mount(host, {
-        id: 'adcs-form', labelledBy, submit: profile ? 'Save changes' : 'Add CA',
-        cancel: !onSaved && { href: _route?.resume || '#settings/ca' },
-        fields: [
-          { name: 'name', label: 'Name', type: 'text', required: true, value: profile?.name },
-          V.settingsFields.environment(profile?.environment),
-          { name: 'hostId', label: 'Enrolled Windows agent', type: 'select', required: true,
-            value: profile ? (active.some(h => h.id === settings.hostId) ? settings.hostId : '') : (active.length === 1 ? active[0].id : ''),
-            validate: (id, values) => values.environment !== 'production' && active.find(h => h.id === id)?.environment !== values.environment
-              ? 'Choose an agent in the same environment as this CA.' : '',
-            options: active.map((h) => ({ value: h.id, label: `${h.hostname} (${h.environment})` })),
-            hint: 'Only Windows agents with delivery enabled appear here. The computer account needs permission to enroll on the template.' },
-          { name: 'caConfig', label: 'CA configuration', type: 'text', required: true, value: settings.caConfig, placeholder: 'ca.example.net\\Example Issuing CA' },
-          { name: 'template', label: 'Template name', type: 'text', required: true, value: settings.template, hint: 'Use the template’s internal name.' },
-          { name: 'allowedNames', label: 'Allowed DNS names', type: 'list', rows: 3, value: settings.allowedNames || [], hint: 'One exact name per line. Enter a wildcard explicitly to allow it.' },
-          { name: 'allowedSuffixes', label: 'Allowed DNS suffixes', type: 'list', rows: 3, value: settings.allowedSuffixes || [], hint: 'One suffix per line. A suffix allows its subdomains. Enter the suffix itself under Allowed DNS names to allow it too.' },
-          { name: 'renewalDays', label: 'Template renewal period in days', type: 'number', min: 0, max: 3650, value: settings.renewalDays || 0, hint: 'Use 0 for timing based on the issued certificate lifetime.' },
-          { name: 'allowClientAuth', label: 'Allow client authentication', type: 'checkbox', value: !!settings.allowClientAuth,
-            hint: 'Enable only for a dedicated template when these certificates must also authenticate as clients.' },
-          { name: 'issuerRootsPem', label: 'Trust anchors (PEM)', type: 'textarea', mono: true, rows: 5, required: true, value: profile?.issuerRootsPem },
-        ],
-        onSubmit(v, { keyFor }) {
-          const body = { ...v, renewalDays: v.renewalDays || 0 };
-          return profile ? api.call('updateAdcsProfile', { params: { id: profile.id }, body })
-            : api.call('createAdcsProfile', { body, idempotencyKey: keyFor(body) });
-        },
-        onSuccess(result, _values, submitter) {
-          toast(profile ? 'CA profile saved.' : 'CA added.');
-          if (onSaved) return onSaved(result, submitter);
-          location.hash = _route?.resume || '#settings/ca';
-        },
-      });
     },
   };
 

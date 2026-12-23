@@ -34,6 +34,10 @@ func reportedOperationFailure(kind, result string) error {
 	if !readOnly(kind) {
 		return err
 	}
+	if kind == ADCSDirectory {
+		// A person waits for this read and can start it again.
+		err = remote.Errorf(remote.Terminal, "the agent could not read Active Directory")
+	}
 	var report FailureReason
 	if json.Unmarshal([]byte(result), &report) != nil || !KnownReason(report.Reason) {
 		return err

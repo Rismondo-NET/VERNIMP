@@ -292,12 +292,16 @@ func (s *Server) internal(w http.ResponseWriter, err error) {
 // and its parents. A public CA is only known from the certificates it has issued,
 // so before the first one there is only the registration authority.
 func (s *Server) caCertificates(ctx context.Context, p Profile) ([]byte, string, error) {
-	credentials, err := s.credentials(ctx, s.db(), p.ID)
+	credentials, err := s.credentials(ctx, s.db(), p)
 	if err != nil {
 		return nil, "", err
 	}
 	ra := credentials[0].cert
-	chain, err := s.issuerChain(ctx, p)
+	read := s.issuerChain
+	if p.RegistrationCertificateID != "" {
+		read = s.registrationChain
+	}
+	chain, err := read(ctx, p)
 	if err != nil && !(p.Issuer == issuerACME && errors.Is(err, store.ErrNotFound)) {
 		return nil, "", err
 	}

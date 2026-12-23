@@ -68,6 +68,7 @@ func DeleteUnusedDNSProfile(ctx context.Context, tx *sql.Tx, id, purpose string)
 // profile. No issuing keys, templates or order history are removed.
 func DeleteUnusedCAProfile(ctx context.Context, tx *sql.Tx, id, eabPurpose string) error {
 	for _, stmt := range []string{
+		"DELETE FROM adcs_profile_agents WHERE ca_profile_id=?",
 		"DELETE FROM adcs_profiles WHERE ca_profile_id=?",
 		"DELETE FROM private_acme_profiles WHERE ca_profile_id=?",
 		"DELETE FROM ca_profiles WHERE id=?",

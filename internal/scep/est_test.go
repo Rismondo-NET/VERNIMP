@@ -22,7 +22,6 @@ import (
 	"github.com/smallstep/pkcs7"
 	"github.com/smallstep/scep/x509util"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -491,8 +490,7 @@ func TestESTInProduction(t *testing.T) {
 	secret, _ := w.secret(p, 1, "device.example.test")
 	d := w.estDevice(p, "device.example.test")
 	d.want(d.enroll(secret), http.StatusForbidden, causeGrant)
-	_, err := w.s.ca.Approvals.Create(w.ctx, "admin", approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionSCEPGrant, Objects: []approval.Ref{{Type: "scep_profile", ID: p.ID}}})
-	w.ok(err)
+	w.approveGrant(p.ID)
 	granted, err := w.s.Grant(w.ctx, "admin", p.ID, 30)
 	if err != nil || granted.Status != "active" {
 		t.Fatalf("grant = %+v, %v", granted, err)

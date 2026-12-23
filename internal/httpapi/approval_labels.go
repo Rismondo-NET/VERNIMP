@@ -36,6 +36,9 @@ func (s *Server) approvalLabels(ctx context.Context, views []approvalView, names
 		for _, ref := range a.Objects {
 			add(ref.Type, ref.ID)
 		}
+		for _, id := range a.EnrollmentAgentIDs {
+			add("worker_host", id)
+		}
 		if kind, id, ok := strings.Cut(a.UsedBy, ":"); ok {
 			add(kind, id)
 		}

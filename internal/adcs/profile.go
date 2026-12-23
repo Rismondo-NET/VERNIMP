@@ -2,6 +2,7 @@ package adcs
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -18,7 +19,20 @@ func dnsName(s string) string {
 
 // Validate normalizes a profile's explicit DNS names and strict subdomain suffixes.
 func Validate(p *store.ADCSProfile) error {
-	if p.HostID == "" || !workerchan.ValidEnrollmentPair(p.CAConfig, p.Template) {
+	if p.HostID != "" && len(p.HostIDs) == 0 {
+		p.HostIDs = []string{p.HostID}
+	}
+	if len(p.HostIDs) > store.MaxADCSAgents {
+		return fmt.Errorf("select at most %d Windows agents", store.MaxADCSAgents)
+	}
+	seen := map[string]bool{}
+	for _, host := range p.HostIDs {
+		if seen[host] {
+			return errors.New("each Windows agent can be selected once")
+		}
+		seen[host] = true
+	}
+	if len(p.HostIDs) == 0 || seen[""] || !workerchan.ValidEnrollmentPair(p.CAConfig, p.Template) {
 		return errors.New("select an enrolled Windows agent and enter a CA configuration (host\\CA name) and template name")
 	}
 	if p.RenewalDays < 0 || p.RenewalDays > 3650 {

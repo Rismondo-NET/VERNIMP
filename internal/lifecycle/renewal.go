@@ -682,6 +682,10 @@ type renewalCoverageCheck struct {
 func (s *Service) renewalChecks(ctx context.Context, db store.Querier, c store.Certificate, preview bool) ([]renewalCoverageCheck, []RenewalBinding, error) {
 	var checks []renewalCoverageCheck
 	add := func(sc approval.Scope, b []RenewalBinding) error {
+		sc, err := sc.WithEnrollmentAgents(ctx, db, "")
+		if err != nil {
+			return err
+		}
 		prod, err := approval.ProductionObjects(ctx, db, sc)
 		if len(prod) > 0 {
 			checks = append(checks, renewalCoverageCheck{sc, b})
@@ -842,19 +846,22 @@ func later(a, b time.Time) time.Time {
 // StandingPreview describes the grant that would be created if all named
 // bindings and actions are selected. It does not create or modify an approval.
 type StandingPreview struct {
-	CertificateID     string               `json:"certificateId"`
-	CertificateName   string               `json:"certificateName"`
-	CertificateNames  []string             `json:"certificateNames"`
-	Environment       string               `json:"environment"`
-	ScopeHash         string               `json:"scopeHash"`
-	TemplateName      string               `json:"templateName,omitempty"`
-	TemplateVersion   int                  `json:"templateVersion,omitempty"`
-	CAProfileID       string               `json:"caProfileId"`
-	CAProfileName     string               `json:"caProfileName"`
-	Bindings          []RenewalBinding     `json:"bindings"`
-	Actions           []string             `json:"actions"`
-	CoversNextRenewal bool                 `json:"coversNextRenewal"`
-	Previous          *approval.PriorGrant `json:"previous,omitempty"`
+	CertificateID     string           `json:"certificateId"`
+	CertificateName   string           `json:"certificateName"`
+	CertificateNames  []string         `json:"certificateNames"`
+	Environment       string           `json:"environment"`
+	ScopeHash         string           `json:"scopeHash"`
+	TemplateName      string           `json:"templateName,omitempty"`
+	TemplateVersion   int              `json:"templateVersion,omitempty"`
+	CAProfileID       string           `json:"caProfileId"`
+	CAProfileName     string           `json:"caProfileName"`
+	Bindings          []RenewalBinding `json:"bindings"`
+	Actions           []string         `json:"actions"`
+	CoversNextRenewal bool             `json:"coversNextRenewal"`
+	// EnrollmentAgents are the Windows agents the approval would name. It is
+	// empty when the CA uses only the agent chosen with it.
+	EnrollmentAgents []EnrollmentAgent    `json:"enrollmentAgents,omitempty"`
+	Previous         *approval.PriorGrant `json:"previous,omitempty"`
 }
 
 func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPreview, error) {
@@ -895,6 +902,14 @@ func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPrevi
 			return out, err
 		}
 	}
+	grant := approval.Approval{Kind: approval.Standing, State: approval.StateActive, CertificateID: c.ID, CAProfileID: ca.ID,
+		Created: s.Clock.Now(), Actions: out.Actions}
+	if err := grant.NameAgents(ctx, tx, ca.ID); err != nil {
+		return out, err
+	}
+	if out.EnrollmentAgents, err = enrollmentAgentNames(ctx, tx, grant.EnrollmentAgents()); err != nil {
+		return out, err
+	}
 	if err := tx.Commit(); err != nil {
 		return out, err
 	}
@@ -910,8 +925,6 @@ func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPrevi
 		return out, err
 	}
 	now := s.Clock.Now()
-	grant := approval.Approval{Kind: approval.Standing, State: approval.StateActive, CertificateID: c.ID, CAProfileID: ca.ID,
-		Created: now, Actions: out.Actions}
 	for _, b := range bindings {
 		grant.BindingIDs = append(grant.BindingIDs, b.ID)
 	}

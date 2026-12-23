@@ -18,6 +18,10 @@ param(
     # Off by default; asked for at the console; ends after one completed setup or 24 hours.
     [switch] $AllowLdapsInitialization,
     [switch] $RevokeLdapsInitialization,
+    # The local consent to certificate requests to Microsoft AD CS through this computer account.
+    # Off by default. With a new installation, or on its own for an installed agent.
+    [switch] $AllowCertificateRequests,
+    [switch] $RevokeCertificateRequests,
     # In-process wizard feedback only. Never return response bodies or exception details.
     [hashtable] $SetupProgress = @{}
 )
@@ -170,6 +174,35 @@ if ($AllowLdapsInitialization -or $RevokeLdapsInitialization) {
     }
     exit 0
 }
+if ($RevokeCertificateRequests -or ($AllowCertificateRequests -and $existing)) {
+    # This run changes only that consent: no code, mode, identity or task.
+    if (($AllowCertificateRequests -and $RevokeCertificateRequests) -or $EnableDelivery -or $ReadOnly -or $AllowDowngrade -or
+        $ReleaseDirectory -or $FreshInstallOnly -or $CodeFile -or $RequestAdoption -or !$existing) {
+        Write-Host 'Use -AllowCertificateRequests or -RevokeCertificateRequests on its own for an installed agent. No changes were made.'
+        exit 1
+    }
+    try {
+        Initialize-WorkerTls
+        Assert-WorkerStateTree $directory -ServiceInstalled:($null -ne (Get-WorkerLocalService 'VERNIMPAgent'))
+        $operationLock = Open-WorkerOperationLock $directory
+        try {
+            if ($RevokeCertificateRequests) {
+                Remove-WorkerEnrollmentConsent $directory
+                Write-Host 'Certificate requests to Microsoft AD CS are no longer allowed by a local consent.'
+                if ([IO.File]::Exists((Join-Path $directory 'adcs-operations.json'))) { Write-Host 'adcs-operations.json still allows the pairs listed in it. Remove the file to stop them too.' }
+            } else {
+                Save-WorkerEnrollmentConsent $directory
+                Write-Host (Get-WorkerEnrollmentWarning)
+                Write-Host 'Certificate requests to Microsoft AD CS allowed on this computer.'
+                if ([IO.File]::Exists((Join-Path $directory 'adcs-operations.json'))) { Write-Host 'adcs-operations.json exists. Only the pairs listed in it are allowed.' }
+            }
+        } finally { $operationLock.Dispose() }
+    } catch {
+        Write-Host (Get-WorkerEventText $_.Exception.Message)
+        exit 1
+    }
+    exit 0
+}
 $compiled = $false
 try {
     $source = $PSScriptRoot
@@ -210,6 +243,7 @@ try {
                 Write-WorkerText (Join-Path $directory 'roles-disabled') 'disabled'
                 [IO.File]::Delete((Join-Path $directory 'delivery-consent.json'))
                 Remove-WorkerInitializeConsent $directory
+                Remove-WorkerEnrollmentConsent $directory
                 if ($null -ne (Get-OwnedWorkerTask $directory)) { Set-WorkerMode $directory $true }
                 Write-Host 'Local Windows role delivery consent revoked. Change the agent service mode in Hosts.'
             } else {
@@ -232,9 +266,11 @@ try {
     $owned.Add((Join-Path $directory 'instance.lock'))
     $readOnly = $mode -cne 'delivery'
     foreach ($file in @('identity.json','identity.json.new','identity.json.old','mode.json','mode.json.new','mode.json.old',
-        'delivery-consent.json','delivery-consent.json.new','delivery-consent.json.old')) { $owned.Add((Join-Path $directory $file)) }
+        'delivery-consent.json','delivery-consent.json.new','delivery-consent.json.old',
+        'enrollment-consent.json','enrollment-consent.json.new','enrollment-consent.json.old')) { $owned.Add((Join-Path $directory $file)) }
     Set-WorkerMode $directory $readOnly
     if (!$readOnly) { Save-WorkerRoleConsent $directory }
+    if ($AllowCertificateRequests) { Save-WorkerEnrollmentConsent $directory }
     Write-Host ('Local mode of this new installation: ' + (Get-WorkerModeName $directory) + '.')
     $state = [ordered]@{
         origin = $origin.AbsoluteUri; hostname = $HostName; root = $RootFingerprint

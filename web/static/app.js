@@ -92,7 +92,7 @@
       if (['dns', 'ca'].includes(b) && !c && selected.has('profile'))
         return { name: `settings-${b}`, params: { profile: selected.get('profile') } };
       if (b === 'ca' && c === 'adcs' && d && parts.length === 4)
-        return { name: 'settings-ca-adcs', params: d === 'new' ? resumeCertificate(selected) : { id: d } };
+        return { ...editor('settings-ca', 'settings-ca-adcs', d === 'new' ? {} : { id: d }), resume: d === 'new' ? resumeCertificate(selected).resume : '' };
       if (b === 'ca' && c === 'vernimp' && d && parts.length === 4) {
         const context = resumeCertificate(selected);
         return d === 'new' ? { ...editor('settings-ca', 'issuing-ca-new', context), resume: context.resume }
@@ -448,7 +448,7 @@
           history.replaceState(null, '', to);
           return navigate({ focus: true, restoreFocus: selector });
         };
-        const root = V.ui.openEditor(editor.title, {
+        const root = V.ui.openEditor(typeof editor.title === 'function' ? editor.title(route.editorParams) : editor.title, {
           description: !route.resume ? editor.description
             : editor.destination ? `${editor.description} Activate this CA before continuing to the certificate.`
             : `${editor.description} After saving, you’ll return to the new certificate.`, wide: editor.wide, hash: current.hash,

@@ -67,13 +67,14 @@ await runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase })
   // What holds it is named with the way there, and nothing can be confirmed.
   await serve(archived, [api('GET', deletion, { body: { ...plan, holds: [
     { kind: 'approval', message: 'An active approval names it. Revoke it under Approvals or let it expire.' },
+    { kind: 'enrollment_profile', message: 'The SCEP profile “Notebooks” uses it as its registration certificate.' },
     { kind: 'notification_rule', message: 'Notification rules select it: “Portal team”. Change them under Settings, Notifications.' }] } })]);
   await open('#certificates/cert', 'Old portal');
   if (capture) await page.shot('archived-page', { viewport: true });
   await page.click(remove);
   await opened(heading);
   await page.wait(`document.querySelector('#modal a[href="#approvals"]')`, 'what holds it', 5000);
-  assert.match(await page.text('#modal'), /Something still uses this certificate[\s\S]*An active approval names it[\s\S]*Open approvals[\s\S]*Portal team[\s\S]*Open notifications/);
+  assert.match(await page.text('#modal'), /Something still uses this certificate[\s\S]*An active approval names it[\s\S]*Open approvals[\s\S]*Notebooks[\s\S]*Open SCEP and EST[\s\S]*Portal team[\s\S]*Open notifications/);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal-body button')].map((b) => b.textContent)`), ['Close']);
   await looks('delete-held');
   await page.click('#action-cancel');

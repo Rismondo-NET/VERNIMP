@@ -94,8 +94,8 @@ func (s *Server) ServeEST(w http.ResponseWriter, r *http.Request) {
 	serve(w, r, p, source)
 }
 
-// estCACerts returns the issuing CA and its parents. A public CA is only known
-// from the certificates it has issued.
+// estCACerts returns the issuing CA and its parents. Another CA is only known
+// from the certificates it has issued, and AD CS from its root certificates too.
 func (s *Server) estCACerts(w http.ResponseWriter, r *http.Request, p Profile, _ string) {
 	chain, err := s.issuerChain(r.Context(), p)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && len(chain) == 0) {
@@ -118,13 +118,32 @@ func (s *Server) issuerChain(ctx context.Context, p Profile) ([]*x509.Certificat
 	var chain string
 	err := s.db().QueryRowContext(ctx, `SELECT v.chain_pem FROM versions v JOIN certificates c ON c.id=v.certificate_id
 		WHERE c.ca_profile_id=? AND v.chain_pem<>'' ORDER BY v.created_ms DESC,v.rowid DESC LIMIT 1`, p.CAID).Scan(&chain)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, store.ErrNotFound
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return pki.ParseCertificatesPEM([]byte(chain))
+	roots := ""
+	if p.Issuer == issuerADCS { // the profile of the CA holds its root certificates
+		ca, err := store.GetCAProfile(ctx, s.db(), p.CAID)
+		if err != nil {
+			return nil, err
+		}
+		roots = ca.IssuerRootsPEM
+	}
+	if chain+roots == "" {
+		return nil, store.ErrNotFound
+	}
+	all, err := pki.ParseCertificatesPEM([]byte(chain + "\n" + roots))
+	return unique(all), err
+}
+
+func unique(certs []*x509.Certificate) []*x509.Certificate {
+	var out []*x509.Certificate
+	for _, c := range certs {
+		if !slices.ContainsFunc(out, c.Equal) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // writeCertificates sends a certs-only PKCS #7 message in base64.
@@ -255,7 +274,7 @@ func (s *Server) estDecide(r *http.Request, p Profile, m *message, body []byte, 
 	if err == nil {
 		// EST has no transactions. A device repeats a request with the same key.
 		m.transaction, req.secret = req.key, secret
-		if p.Issuer == issuerACME {
+		if p.ordered() {
 			err = s.settle(r.Context(), p.ID)
 		}
 		if err == nil {
@@ -304,11 +323,13 @@ func (s *Server) estRefuse(w http.ResponseWriter, no *refusal) {
 	switch causeKind(no.cause) {
 	case causeChallenge, causeChallengeUsed:
 		askSecret(w)
-	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeExtension, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName:
+	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeExtension, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName, causeAccount, causeContent, OrderRepeated:
 		fail(w, http.StatusBadRequest, causeText(no.cause))
-	case causeOrder:
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(no.wait.Seconds()))))
-		fail(w, http.StatusForbidden, "the public CA did not issue the certificate, the reason is in the enrollment history of the profile")
+	case causeOrder, OrderDenied, OrderUnusable, OrderFailed, OrderClosed, OrderNotSent:
+		if no.wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(no.wait.Seconds()))))
+		}
+		fail(w, http.StatusForbidden, "the CA did not issue the certificate, the reason is in the enrollment history of the profile")
 	case causeLimit:
 		w.Header().Set("Retry-After", "600")
 		fail(w, http.StatusTooManyRequests, "too many requests")

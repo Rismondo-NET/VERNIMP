@@ -124,6 +124,10 @@
       case 'accountRows':
         control = html`<div data-account-rows role="group" aria-labelledby="${id}-legend" aria-describedby="${described}">${accountRow()}<button type="button" data-add-account>Add another registration</button></div>`;
         break;
+      case 'custom':
+        // The field's enhance draws the controls, and gives and checks the value.
+        control = html`<div id="${id}" data-custom role="group" aria-labelledby="${id}-legend" aria-describedby="${described}"></div>`;
+        break;
       case 'choices': {
         const choices = (f.options || []).map(
             (o, i) => html`<label class="check" for="${id}-${i}"
@@ -178,7 +182,7 @@
       row.querySelector('[data-remove-dns-name]').id = `${id}-remove`;
     });
   }
-  const groupField = (f) => ['endpoints', 'choices', 'radio', 'period', 'accountRows', 'groupRoles', 'dnsNames'].includes(f.type);
+  const groupField = (f) => ['endpoints', 'choices', 'radio', 'period', 'accountRows', 'groupRoles', 'dnsNames', 'custom'].includes(f.type);
   const groupRoleRow = (f, row = {}) => html`<fieldset data-group-role>
     <legend>Group mapping</legend>
     <label>${f.groupLabel}<input data-group-part="group" value="${row.group || ''}" autocomplete="off" spellcheck="false" /></label>
@@ -438,7 +442,8 @@
         const wrap = field(f.name);
         if (!wrap || f.transient || f.type === 'secret' || f.type === 'secretText' || f.type === 'accountRows') continue;
         const c = control(f.name);
-        if (f.type === 'checkbox') out[f.name] = c.checked;
+        if (f.type === 'custom') out[f.name] = enhanced.get(f.name).read();
+        else if (f.type === 'checkbox') out[f.name] = c.checked;
         else if (f.type === 'period') out[f.name] = periodValue(wrap);
         else if (f.type === 'choices') out[f.name] = [...wrap.querySelectorAll('input[type=checkbox]')].filter((x) => x.checked).map((x) => x.value);
         else if (f.type === 'groupRoles') out[f.name] = groupRoleValues(wrap);
@@ -546,7 +551,7 @@
         // Leaving the summary of a folded field is not leaving the field. It would open again at once.
         if (!wrap || wrap.hidden || event.target.matches('.field-fold > summary')) return;
         const f = fieldsNow().find((x) => x.name === wrap.dataset.field);
-        if (!f || f.type === 'endpoints' || f.type === 'choices') return;
+        if (!f || ['endpoints', 'choices', 'custom'].includes(f.type)) return;
         if (f.type === 'accountRows' && wrap.contains(event.relatedTarget)) return;
         const all = read();
         // Only judge a field once it has been left, and only when it has a value or is required.

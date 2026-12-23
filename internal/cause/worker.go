@@ -102,6 +102,7 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"powershell_logging_active":           {"PowerShell Module Logging or Transcription is on there, or whether it is cannot be read", "Turn it off for that host by policy, or leave the host read-only; then retry."},
 	"import_leaf_foreign_key":             {"the certificate is already installed with a key VERNIMP did not deliver", "Check what uses it and remove it on the host, or deliver a new certificate."},
 	"import_leaf_selected":                {"the RDP listener or RD Gateway uses the installed certificate, and importing would replace its key", "Select another certificate there by hand, then retry."},
+	"adcs_directory_unavailable":          {"the agent could not read the certificate authorities in Active Directory", "Check that the computer is joined to the domain and reaches a domain controller, then detect again. You can also enter the CA and the template name."},
 	"import_selection_unreadable":         {"the RDP listener or RD Gateway selection cannot be read, so whether the installed certificate is in use is unknown", "Check those roles on the host, then retry."},
 	"binding_http_sys_rdgw":               {"RD Gateway uses this HTTPS port, so it is not bound through IIS", "Set the gateway's certificate with an rdgw binding."},
 	"binding_http_sys_foreign_owner":      {"the HTTP.sys entry of this endpoint belongs to another application than IIS", "Find its owner with netsh http show sslcert; deliver to that application, or move the IIS binding to another port."},

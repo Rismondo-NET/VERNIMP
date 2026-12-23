@@ -459,6 +459,20 @@ func main() {
 			check(a.Engine.RunDue(ctx))
 			fmt.Fprintln(os.Stdout, j.ID)
 			continue
+		case "adcs-read":
+			// A read of the certificate templates through the real lifecycle
+			// service. Prints the job id in place of "ok".
+			check(a.Engine.RunDue(ctx))
+			j, _, err := admin.ReadADCSDirectory(ctx, host.ID, "")
+			check(err)
+			check(a.Engine.RunDue(ctx))
+			fmt.Fprintln(os.Stdout, j.ID)
+			continue
+		case "adcs-view":
+			view, err := admin.ADCSDirectory(ctx, host.ID)
+			check(err)
+			check(enc.Encode(view))
+			continue
 		case "observed":
 			// The stored inventory observation of the confirmed host, as the
 			// console reads it: one JSON line with the job id and certificates.

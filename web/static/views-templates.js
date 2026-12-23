@@ -82,11 +82,12 @@
       list.setAttribute('role', 'status');
       put(list, html`Loading templates…`);
       try {
-        const [read, authority] = await Promise.all([listTemplates(ca.id),
-          ca.source === 'vernimp' && !api.isSample() ? api.call('issuingCa', { params: { id: ca.id } }) : null]);
+        const [read, authority, profiles] = await Promise.all([listTemplates(ca.id),
+          ca.source === 'vernimp' && !api.isSample() ? api.call('issuingCa', { params: { id: ca.id } }) : null,
+          ca.source === adcsSource && !api.isSample() ? api.call('caProfiles') : null]);
         if (!open()) return;
         templates = read;
-        ca = { ...ca, policy: authority?.policy, environment: authority?.environment };
+        ca = { ...ca, policy: authority?.policy, environment: authority?.environment, adcs: profiles?.caProfiles.find((p) => p.id === ca.id)?.adcs };
         const editable = may('manage') && !api.isSample();
         list.removeAttribute('role');
         put(list, html`${templateNotice(ca, templates[0])}${table(['Template', 'Certificate use', 'SAN types', 'State', ''],
@@ -276,7 +277,8 @@
       { name: 'name', label: 'Template name', type: 'text', required: true, value: t.name },
       ...(isACME ? [{ name: 'acmeProfile', label: 'ACME profile', type: 'text', required: true, value: t.acmeProfile,
         hint: 'Use the exact profile name advertised by the CA directory.' }] : []),
-      ...(isADCS ? [{ name: 'adcsTemplate', label: 'AD CS template name', type: 'text', required: true, value: t.adcsTemplate }] : []),
+      ...(isADCS ? [{ name: 'adcsTemplate', label: 'AD CS template', type: 'custom', required: true, enhance: V.adcs.chooser({
+        agents: () => ca.adcs?.agents || [], ca: ca.adcs?.caConfig, value: { template: t.adcsTemplate } }) }] : []),
       group('keyPolicies', 'Allowed keys', allowedKeys, t.keyPolicies || allowedKeys.map((o) => o.value)),
       ...(!isACME ? [
         group('extendedKeyUsages', 'Extended key usages', allowedEKUs, t.extendedKeyUsages || [allowedEKUs[0].value], !isADCS),
@@ -309,7 +311,7 @@
         const body = { name: v.name, disabled: v.disabled, allowWildcard: v.allowWildcard, keyPolicies: v.keyPolicies, allowedNamePatterns: v.allowedNamePatterns,
           sanTypes: v.sanTypes || ['dns'], subjectFields, extendedKeyUsages: v.extendedKeyUsages || [],
           keyUsages: v.keyUsages || [], validityDays: v.validityDays || 0,
-          ...(existing && { expectedVersionId: t.versionId }), ...(isACME && { acmeProfile: v.acmeProfile }), ...(isADCS && { adcsTemplate: v.adcsTemplate }) };
+          ...(existing && { expectedVersionId: t.versionId }), ...(isACME && { acmeProfile: v.acmeProfile }), ...(isADCS && { adcsTemplate: v.adcsTemplate.template }) };
         const params = { id: ca.id, templateId: t.id };
         return api.call(existing ? 'updateCertificateTemplate' : 'createCertificateTemplate', { params, body, idempotencyKey: keyFor(body) });
       },

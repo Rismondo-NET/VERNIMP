@@ -47,6 +47,8 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost, scopeTenant, viaSession},
 		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/inspect", false, authz.Deploy, s.workerInspect, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.adcsDirectory, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.readADCSDirectory, scopeTenant, viaSession},
 		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode, scopeTenant, viaSession},
@@ -431,6 +433,8 @@ const (
 	workerJSONDepth      = workerchan.ReportJSONDepth
 	maxWorkerLease       = 32 << 10
 	maxEnrollmentLease   = 48 << 10
+	// An agent that receives the allowed names accepts a larger lease.
+	maxNamedEnrollmentLease = 80 << 10
 )
 
 type workerRoute struct {
@@ -714,6 +718,9 @@ func (edge *Server) workerListener() http.Handler {
 			limit := maxWorkerLease
 			if v.Operation.Enrollment != nil {
 				limit = maxEnrollmentLease
+				if len(v.Operation.Enrollment.AllowedNames)+len(v.Operation.Enrollment.AllowedSuffixes) != 0 {
+					limit = maxNamedEnrollmentLease
+				}
 			}
 			if err != nil || len(payload) > limit {
 				writeError(w, http.StatusServiceUnavailable, "worker channel is unavailable")

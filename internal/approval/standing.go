@@ -28,6 +28,8 @@ type standingRecord struct {
 	Scope        string `json:"scope"`
 	ConfirmedBy  string `json:"confirmedBy,omitempty"`
 	PairingCheck string `json:"pairingCheck,omitempty"`
+	// Agents are the AD CS enrollment agents it covers, if it names any.
+	Agents []string `json:"agents,omitempty"`
 }
 
 // Keep the signed-off snapshot intact. After a pairing addition, require the
@@ -99,6 +101,7 @@ type PriorGrant struct {
 	Actions          []string   `json:"actions"`
 	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
 	ScopeChanged     bool       `json:"scopeChanged"`
+	AgentIDs         []string   `json:"enrollmentAgentIds,omitempty"`
 	ApproverDisabled bool       `json:"approverDisabled,omitempty"`
 }
 
@@ -107,12 +110,21 @@ func StandingReplacement(ctx context.Context, q store.Querier, c store.Certifica
 	if err != nil {
 		return "", nil, err
 	}
-	return replacementHash(ctx, q, c.ID, scope, now)
+	return replacementHash(ctx, q, c, scope, now)
 }
 
 // Keep the stored scope digest unchanged. Only the preview token also
 // commits to the prior grant, so two open editors cannot overwrite each other.
-func replacementHash(ctx context.Context, q store.Querier, id, scope string, now time.Time) (string, *PriorGrant, error) {
+func replacementHash(ctx context.Context, q store.Querier, c store.Certificate, scope string, now time.Time) (string, *PriorGrant, error) {
+	id := c.ID
+	_, agents, err := enrollmentAgents(ctx, q, c.CAProfileID)
+	if err != nil {
+		return "", nil, err
+	}
+	current := scope
+	if len(agents) > 0 {
+		scope += ":agents:" + store.JSONString(agents)
+	}
 	a, err := scan(q.QueryRowContext(ctx, `SELECT `+cols+` FROM approvals
 		WHERE kind='standing' AND action='' AND certificate_id=? AND state='active'
 		AND superseded_by='' AND `+liveExpiry+` ORDER BY created_ms DESC,id LIMIT 1`, id, store.Ms(now)))
@@ -122,7 +134,7 @@ func replacementHash(ctx context.Context, q store.Querier, id, scope string, now
 	if err != nil {
 		return "", nil, err
 	}
-	prev := &PriorGrant{ID: a.ID, BindingIDs: append([]string{}, a.BindingIDs...), Actions: a.Actions, ScopeChanged: !a.standing.matches(scope)}
+	prev := &PriorGrant{ID: a.ID, BindingIDs: append([]string{}, a.BindingIDs...), Actions: a.Actions, ScopeChanged: !a.standing.matches(current), AgentIDs: a.EnrollmentAgents()}
 	if prev.ApproverDisabled, err = a.approverDisabled(ctx, q); err != nil {
 		return "", nil, err
 	}

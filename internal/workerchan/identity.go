@@ -106,6 +106,7 @@ type Host struct {
 	WindowsRoles          string                  `json:"windows_roles,omitempty"`
 	WindowsRoleReport     string                  `json:"windows_role_report,omitempty"`
 	WindowsPayloadVersion string                  `json:"windows_payload_version,omitempty"`
+	ADCSPermission        string                  `json:"adcs_permission,omitempty"`
 	NotAfter              time.Time               `json:"not_after,omitzero"`
 	ConnectionID          string                  `json:"connection_profile_id,omitempty"`
 	StateReason           string                  `json:"state_reason,omitempty"`
@@ -164,7 +165,7 @@ type identity struct {
 const hostCols = `id,hostname,address,environment,fingerprint,state,created_ms,last_seen_ms,agent_version,expires_ms,COALESCE(connection_id,''),csr,certificate,serial,previous_serial,suspension_reason,last_renewed_ms,mode,legacy_local_mode,
 	` + store.WorkerAgentUpdatePolicySQL + `,
 	CASE WHEN environment<>'production' THEN '' WHEN production_agent_update_override='' THEN 'default' ELSE 'override' END,agent_update_supported,linux_scope,windows_payload_version,
-	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name`
+	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name,adcs_permission`
 
 func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var h identity
@@ -172,7 +173,7 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var linux string
 	err := row.Scan(&h.ID, &h.Hostname, &h.Address, &h.Environment, &h.Fingerprint, &h.State, &created, &seen,
 		&h.AgentVersion, &expires, &h.ConnectionID, &h.csr, &h.certificate, &h.serial, &h.previousSerial, &h.StateReason, &renewed, &h.Mode, &h.LegacyLocalMode,
-		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName)
+		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName, &h.ADCSPermission)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, store.ErrNotFound
 	}
@@ -700,7 +701,9 @@ func (c *Channel) DeleteTx(ctx context.Context, tx *sql.Tx, actor, id string) (H
 		AND NOT EXISTS (SELECT 1 FROM worker_operations WHERE host_id=?1)
 		AND NOT EXISTS (SELECT 1 FROM worker_observations WHERE host_id=?1)
 		AND NOT EXISTS (SELECT 1 FROM worker_agent_updates WHERE host_id=?1)
-		AND NOT EXISTS (SELECT 1 FROM device_requests WHERE host_id=?1)`, id)
+		AND NOT EXISTS (SELECT 1 FROM device_requests WHERE host_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM adcs_requests WHERE host_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM adcs_profiles WHERE host_id=?1)`, id)
 	if err != nil {
 		return Host{}, err
 	}

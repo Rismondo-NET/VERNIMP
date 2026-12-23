@@ -224,6 +224,10 @@ func (o Operation) Validate() error {
 		seen[k] = true
 	}
 	switch o.Kind {
+	case ADCSDirectory:
+		if o.Binding == nil && len(o.Bindings) == 0 && o.Fingerprint == "" && o.Previous == nil && o.Current == "" {
+			return nil
+		}
 	case Inventory:
 		if o.Binding == nil && o.Previous == nil && o.Current == "" {
 			return nil
@@ -425,6 +429,11 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 			into = &PreflightResult{}
 		case SubmitCSR, RetrieveRequest:
 			into = &EnrollmentResult{}
+		case ADCSDirectory:
+			if !ValidReportJSON(r.Result) {
+				return "", ErrInvalid
+			}
+			into = &DirectoryResult{}
 		default:
 			into = &struct{}{}
 		}
@@ -483,6 +492,10 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		}
 	case *PreflightResult:
 		if (!details && v.ServedNames != nil) || !v.valid(o) {
+			return "", ErrInvalid
+		}
+	case *DirectoryResult:
+		if !v.valid() {
 			return "", ErrInvalid
 		}
 	case *ReadResult:

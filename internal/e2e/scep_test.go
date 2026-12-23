@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -99,9 +100,19 @@ func (d *scepDevice) enroll(name, challenge string) *wire.PKIMessage {
 // send asks for a certificate for key, signed with the identity of the device.
 func (d *scepDevice) send(kind wire.MessageType, key *rsa.PrivateKey, name, challenge string) *wire.PKIMessage {
 	d.w.t.Helper()
-	certs := d.authority()
-	der, err := x509util.CreateCertificateRequest(rand.Reader, &x509util.CertificateRequest{ChallengePassword: challenge,
-		CertificateRequest: x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}}}, key)
+	return d.ask(kind, key, challenge, x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}})
+}
+
+// ask is send with everything a request can contain.
+func (d *scepDevice) ask(kind wire.MessageType, key *rsa.PrivateKey, challenge string, content x509.CertificateRequest) *wire.PKIMessage {
+	d.w.t.Helper()
+	return d.askWith(d.authority(), kind, key, challenge, content)
+}
+
+// askWith is ask with the answer of GetCACert that the device kept.
+func (d *scepDevice) askWith(certs []*x509.Certificate, kind wire.MessageType, key *rsa.PrivateKey, challenge string, content x509.CertificateRequest) *wire.PKIMessage {
+	d.w.t.Helper()
+	der, err := x509util.CreateCertificateRequest(rand.Reader, &x509util.CertificateRequest{ChallengePassword: challenge, CertificateRequest: content}, key)
 	if err != nil {
 		d.w.t.Fatal(err)
 	}
@@ -307,8 +318,13 @@ func exerciseSCEPGrant(t *testing.T) *world {
 	if !named {
 		t.Fatalf("the console has no label for %v", question["productionObjects"])
 	}
-	approval := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers of the test site",
+	bare := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers", "password": adminPassword,
 		"objects": []map[string]any{{"type": "scep_profile", "id": profile}}}
+	if refused := admin.must(400, "POST", "/api/v1/approvals", bare); !strings.Contains(fmt.Sprint(refused), "with its settings") {
+		t.Fatalf("an approval without the settings answers %v", refused)
+	}
+	approval := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers of the test site",
+		"objects": question["named"]}
 	w.approve(admin, approval)
 	admin.must(400, "POST", path+"/grant", map[string]any{"grantDays": 91})
 	open := admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
@@ -332,4 +348,60 @@ func exerciseSCEPGrant(t *testing.T) *world {
 		t.Fatal("the revoked grant still issues")
 	}
 	return w
+}
+
+// scepGrantObjects is what the console lets a person approve for the grant.
+func scepGrantObjects(c *client, profile any) any {
+	return c.must(200, "POST", "/api/v1/approvals/preview", map[string]any{"action": "scep_grant_create", "scepProfileId": profile})["named"]
+}
+
+// Somebody approves the profile as it is. A wider one needs an approval of its
+// own, whatever CA issues.
+func TestSCEPApprovalDoesNotCoverAWiderProfile(t *testing.T) {
+	check := func(t *testing.T, w *world, admin *client, path string, body map[string]any, change func(map[string]any)) {
+		t.Helper()
+		profile := strings.TrimPrefix(path, scepProfiles+"/")
+		approve := func(objects any) {
+			w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "devices", "objects": objects})
+		}
+		seen := scepGrantObjects(admin, profile)
+		approve(seen)
+		body["name"] = "Another name"
+		admin.must(200, "PUT", path, body)
+		change(body)
+		admin.must(200, "PUT", path, body)
+		admin.must(403, "POST", path+"/grant", map[string]any{"grantDays": 30})
+		approve(seen) // what somebody saw before the change
+		admin.must(403, "POST", path+"/grant", map[string]any{"grantDays": 30})
+		approve(scepGrantObjects(admin, profile))
+		if got := admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30}); got["status"] != "active" {
+			t.Fatalf("granted profile = %v", got)
+		}
+		body["name"] = "One more name"
+		if got := admin.must(200, "PUT", path, body); got["status"] != "active" {
+			t.Fatalf("after a new name the profile is %v", got["status"])
+		}
+	}
+	names := func(body map[string]any) {
+		body["names"] = map[string]any{"commonNames": []string{"*"}, "upnSuffixes": []string{"example.test"}, "dns": []string{"*.example.test"}}
+	}
+	t.Run("AD CS", func(t *testing.T) {
+		d := newDeviceCA(t, "production")
+		body := d.body("Laptops", "one_time")
+		path, _ := d.profile(body)
+		check(t, d.world, d.admin(), path, body, names)
+	})
+	t.Run("AD CS with another use", func(t *testing.T) {
+		d := newDeviceCA(t, "production")
+		body := d.body("Laptops", "one_time")
+		path, _ := d.profile(body)
+		check(t, d.world, d.admin(), path, body, func(body map[string]any) { body["extendedKeyUsages"] = []string{"client_auth", "server_auth"} })
+	})
+	t.Run("public CA", func(t *testing.T) {
+		w, admin := publicSCEP(t)
+		w.exec("UPDATE ca_profiles SET environment='production' WHERE id=?", w.caID)
+		body := publicBody(w, "Production", "manual")
+		created := admin.must(201, "POST", scepProfiles, body)
+		check(t, w, admin, scepProfiles+"/"+created["id"].(string), body, func(body map[string]any) { body["authorization"] = "one_time" })
+	})
 }

@@ -1,6 +1,7 @@
 package scep
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,18 +11,20 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// Order is one certificate to get from a public CA for a request.
+// Order is one certificate to get from a public CA or an AD CS CA for a request.
 type Order struct {
 	Request, Profile, Grant, Actor string
+	Template                       string // of AD CS
 	Certificate                    store.Certificate
 }
 
-// Orders runs orders at public CAs as ordinary issue jobs, with their DNS
-// automation, reconciliation and history.
+// Orders runs orders at other CAs as ordinary issue jobs, with their DNS
+// automation or agent, reconciliation and history.
 type Orders interface {
 	// Place stores the job in the caller's transaction. The request ID is its
 	// idempotency key.
@@ -29,12 +32,19 @@ type Orders interface {
 	// Busy says whether an order for the certificate is open or may have been
 	// issued without having been collected.
 	Busy(ctx context.Context, q store.Querier, certificate string) (bool, error)
-	// Result returns the version of a finished job. done without a version means
-	// that no certificate was and none will be issued by this job.
-	Result(ctx context.Context, tx *sql.Tx, job string) (version string, done bool, err error)
+	// Result returns the outcome of a finished job.
+	Result(ctx context.Context, tx *sql.Tx, job string) (Outcome, error)
 }
 
-// order hands the request to the public CA. The device keeps its key, and its
+// Outcome is what a finished job did. Done without a version means that the
+// device gets no certificate from this job. Refusal then says why, for AD CS.
+type Outcome struct {
+	Version string
+	Done    bool
+	Refusal string
+}
+
+// order hands the request to the other CA. The device keeps its key, and its
 // CSR goes to the CA unchanged. It gets PENDING until the job ends.
 func (s *Server) order(ctx context.Context, tx *sql.Tx, p Profile, row *record, csr []byte, certificate, grant string) error {
 	c, err := s.orderedCertificate(ctx, tx, p, *row, certificate)
@@ -44,7 +54,7 @@ func (s *Server) order(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 	if err := store.ReplaceCertificatePublicCSR(ctx, tx, c.ID, csr); err != nil {
 		return err
 	}
-	job, err := s.opts.Orders.Place(ctx, tx, Order{Request: row.id, Profile: p.ID, Grant: grant, Actor: p.actor(), Certificate: c})
+	job, err := s.opts.Orders.Place(ctx, tx, Order{Request: row.id, Profile: p.ID, Grant: grant, Actor: p.actor(), Template: p.Template, Certificate: c})
 	if err != nil {
 		return err
 	}
@@ -85,11 +95,11 @@ const (
 	maxOrderWait   = 24 * time.Hour
 )
 
-// failedOrder is the last order for a device after which the public CA issued
-// nothing.
+// failedOrder is the last order for a device after which the CA issued nothing
+// for it.
 type failedOrder struct {
-	id, key, challenge string
-	next               time.Time // no other order before
+	id, key, challenge, cause string
+	next                      time.Time // no other order before
 }
 
 // failedOrder returns nil if the last order for these names, or for the renewal
@@ -97,11 +107,11 @@ type failedOrder struct {
 // in a row, so that a device that keeps asking recovers by itself once the
 // cause is corrected, without an order for each of its requests.
 func (s *Server) failedOrder(ctx context.Context, q store.Querier, p Profile, who identity, replaces string) (*failedOrder, error) {
-	if p.Issuer != issuerACME {
+	if !p.ordered() {
 		return nil, nil
 	}
 	// Six refusals reach the longest wait.
-	rows, err := q.QueryContext(ctx, `SELECT id,key_hash,COALESCE(challenge_id,''),state,updated_ms FROM scep_requests WHERE profile_id=?1 AND job_id<>''
+	rows, err := q.QueryContext(ctx, `SELECT id,key_hash,COALESCE(challenge_id,''),cause,state,updated_ms FROM scep_requests WHERE profile_id=?1 AND job_id<>''
 		AND (identity=?2 OR (?3<>'' AND replaces=?3 AND message_type='17')) ORDER BY created_ms DESC,rowid DESC LIMIT 6`, p.ID, store.JSONString(who), replaces)
 	if err != nil {
 		return nil, err
@@ -114,7 +124,7 @@ func (s *Server) failedOrder(ctx context.Context, q store.Querier, p Profile, wh
 		var o failedOrder
 		var state string
 		var updated int64
-		if err := rows.Scan(&o.id, &o.key, &o.challenge, &state, &updated); err != nil {
+		if err := rows.Scan(&o.id, &o.key, &o.challenge, &o.cause, &state, &updated); err != nil {
 			return nil, err
 		}
 		if state != stateRefused {
@@ -133,9 +143,10 @@ func (s *Server) failedOrder(ctx context.Context, q store.Querier, p Profile, wh
 
 // resumeOrder moves the use of a challenge from a refused order to the next one.
 // The same device with the same key, names and challenge has got nothing for it
-// yet. It returns nothing if the request needs an authorization of its own.
+// yet. It returns nothing if the request needs an authorization of its own, as
+// after every order that an AD CS CA has seen.
 func (s *Server) resumeOrder(ctx context.Context, tx *sql.Tx, o *failedOrder, r *request) (string, error) {
-	if o == nil || o.key != r.key {
+	if o == nil || o.key != r.key || slices.Contains(finalOrders, o.cause) {
 		return "", nil
 	}
 	digest := sha256.Sum256([]byte(r.secret))
@@ -150,11 +161,27 @@ func (s *Server) resumeOrder(ctx context.Context, tx *sql.Tx, o *failedOrder, r 
 	return o.challenge, nil
 }
 
+// orderEnded holds for a stopped job j that nobody can take up again.
+const orderEnded = `(j.cause_code IN ('` + causes.ADCSDeviceOrder + `','` + causes.ADCSDeviceRepeated + `')
+	OR EXISTS(SELECT 1 FROM adcs_requests a WHERE a.job_id=j.id AND a.state IN ('denied','refused','failed')))`
+
+// parkedText says why the order of a waiting request stopped and what makes it
+// go on. unresolved means that nobody knows its request ID at the AD CS CA.
+func parkedText(why causes.Cause, unresolved bool) string {
+	next := "Once this is corrected, an administrator has to choose Retry on the job. Open the certificate for it."
+	if unresolved {
+		next = "Open the certificate. An administrator has to enter the request ID from the CA there or close the request."
+	}
+	return causes.Sentence(why, false) + " The request has stopped. " + next
+}
+
 // settle records the outcome of finished orders. It runs before a device is
 // answered and on every sweep, and changes nothing while an order is open.
 func (s *Server) settle(ctx context.Context, profile string) error {
 	rows, err := s.db().QueryContext(ctx, `SELECT q.id FROM scep_requests q JOIN jobs j ON j.id=q.job_id
-		WHERE q.state='issuing' AND (?1='' OR q.profile_id=?1) AND j.state IN ('succeeded','failed','cancelled') ORDER BY q.created_ms LIMIT 200`, profile)
+		WHERE q.state='issuing' AND (?1='' OR q.profile_id=?1) AND (j.state IN ('succeeded','failed','cancelled') OR (j.state='needs_attention'
+			AND `+orderEnded+`))
+		ORDER BY q.created_ms LIMIT 200`, profile)
 	if err != nil {
 		return err
 	}
@@ -187,13 +214,13 @@ func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	version, done, err := s.opts.Orders.Result(ctx, tx, row.job)
-	if err != nil || !done {
+	result, err := s.opts.Orders.Result(ctx, tx, row.job)
+	if err != nil || !result.Done {
 		return err
 	}
 	now := store.Ms(s.now())
-	if version != "" {
-		v, err := store.GetVersion(ctx, tx, version)
+	if result.Version != "" {
+		v, err := store.GetVersion(ctx, tx, result.Version)
 		if err != nil {
 			return err
 		}
@@ -209,9 +236,18 @@ func (s *Server) settleOne(ctx context.Context, tx *sql.Tx, id string) error {
 		}
 		s.opts.Log.Error("an order for a device returned a certificate for another key", "request", id, "version", v.ID)
 	}
+	cause := causeOrder
+	if p.Issuer == issuerADCS {
+		cause = cmp.Or(result.Refusal, OrderUnusable)
+	}
 	if _, err := tx.ExecContext(ctx, "UPDATE scep_requests SET state='refused',fail_info=?,cause=?,report_state=CASE WHEN material IS NULL THEN '' ELSE 'pending' END,updated_ms=? WHERE id=?",
-		string(wire.BadRequest), causeOrder, now, id); err != nil {
+		string(wire.BadRequest), cause, now, id); err != nil {
 		return err
 	}
-	return s.event(ctx, tx, "system", p.Protocol+".order_failed", row.profile, map[string]any{"request": id, "certificate": row.certificate, "job": row.job})
+	if p.Issuer == issuerADCS && cause == OrderUnusable {
+		if err := s.stop(ctx, tx, p, row, now); err != nil {
+			return err
+		}
+	}
+	return s.event(ctx, tx, "system", p.Protocol+".order_failed", row.profile, map[string]any{"request": id, "certificate": row.certificate, "job": row.job, "cause": cause})
 }

@@ -122,6 +122,8 @@ func (r Ref) String() string { return r.Type + " " + r.ID }
 // caller.
 type Scope struct {
 	portalRequestID   string
+	chosenAgent       string
+	agents            []string
 	Action            string
 	Certificate       string
 	Certificates      []string
@@ -132,6 +134,8 @@ type Scope struct {
 	ACMEProfile       string
 	ACMEAccount       string
 	SCEPProfile       string
+	SCEPSettings      string // a digest, see SCEPSettingsType
+	Enrollment        ADCSEnrollment
 	Consumer          string
 	Connection        string
 	WorkerHost        string
@@ -245,6 +249,9 @@ func (s Scope) Named() []Ref {
 	case ActionIssue, ActionForceRenew, ActionRenew:
 		add("certificate", s.Certificate)
 		add(TemplateVersionType, s.TemplateVersionID)
+		for _, id := range s.agents {
+			add(workerHostType, id)
+		}
 	case ActionTemplateAssign:
 		add("ca_profile", s.CAProfile)
 		add(TemplateVersionType, s.TemplateVersionID)
@@ -337,6 +344,9 @@ func (s Scope) Named() []Ref {
 		}
 	case ActionRetry:
 		add("job", s.Job)
+		for _, id := range s.agents {
+			add(workerHostType, id)
+		}
 	case ActionADCSResubmit:
 		add("job", s.Job)
 		add("certificate", s.Certificate)
@@ -368,6 +378,10 @@ func (s Scope) Named() []Ref {
 		add("acme_account", s.ACMEAccount)
 	case ActionSCEPGrant, ActionSCEPEnroll:
 		add("scep_profile", s.SCEPProfile)
+		if s.Action == ActionSCEPGrant {
+			add(SCEPSettingsType, s.SCEPSettings)
+		}
+		out = append(out, s.Enrollment.refs()...)
 	}
 	add(portalRequestType, s.portalRequestID)
 	slices.SortFunc(out, func(a, b Ref) int { return strings.Compare(a.String(), b.String()) })
@@ -454,6 +468,9 @@ type Service struct {
 	Audit           *audit.Writer
 	Environments    authz.Environments
 	CurrentIssueJob func(context.Context, store.Querier, string) (engine.Job, error)
+	// DeviceOrder checks the order of a device at an AD CS CA against its
+	// profile as it is now. Without it every such order is refused.
+	DeviceOrder func(context.Context, store.Querier, engine.Job) (DeviceOrder, error)
 	// Preflights reads explicit preflight evidence for the first setup of a
 	// binding. Without it every first setup is refused.
 	Preflights PreflightSource
@@ -670,7 +687,7 @@ func (a Approval) covers(sc Scope) bool {
 	if (sc.Consumer != "" || sc.Connection != "") && len(sc.Bindings) == 0 {
 		return false
 	}
-	return true
+	return a.coversAgents(sc)
 }
 
 // names says whether a single-use approval is for exactly this action on
@@ -723,6 +740,9 @@ func (s *Service) active(ctx context.Context, q store.Querier) ([]Approval, erro
 func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, error) {
 	sc, err := sc.withTemplatePin(ctx, q)
 	if err != nil {
+		return Need{}, err
+	}
+	if sc, err = sc.WithEnrollmentAgents(ctx, q, ""); err != nil {
 		return Need{}, err
 	}
 	if sc.Action == ActionExportKey && (IsMCP(ctx) || sc.MCPPreview) {
@@ -1014,6 +1034,9 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 	if err != nil {
 		return "", err
 	}
+	if sc, err = sc.WithEnrollmentAgents(ctx, q, job.ID); err != nil {
+		return "", err
+	}
 	prod, err := ProductionObjects(ctx, q, sc)
 	if err != nil {
 		return "", err
@@ -1080,17 +1103,25 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			}
 		}
 	}
-	if len(prod) == 0 && !sc.ForcePair && !sc.RequireSingleUse && sc.Action != ActionAgentUpdate {
+	device := IsDeviceOrder(job)
+	if len(prod) == 0 && !sc.ForcePair && !sc.RequireSingleUse && sc.Action != ActionAgentUpdate && !device {
 		return "", nil
 	}
 	if job.Params[SCEPProfileParam] != "" {
 		// No other approval stands in for the grant.
-		id, err := s.checkSCEPOrder(ctx, q, job, sc)
+		check := s.checkSCEPOrder
+		if device {
+			check = func(ctx context.Context, q store.Querier, job engine.Job, sc Scope) (string, error) {
+				return s.checkDeviceOrder(ctx, q, job, sc, len(prod) != 0)
+			}
+		}
+		id, err := check(ctx, q, job, sc)
 		if errors.Is(err, ErrUnavailable) {
 			return "", missing("the enrollment profile is off, has no enrollment grant or no longer allows this certificate")
 		}
 		return id, err
 	}
+	replaced := ""
 	if job.ApprovalID != "" {
 		a, err := s.Get(ctx, q, job.ApprovalID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -1102,7 +1133,7 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			// else, and only such an approval runs one.
 			case (a.Action == ActionInitializeBinding) != (sc.Action == ActionInitializeBinding):
 			case a.Kind == SingleUse && a.State == "used" && (a.UsedBy == job.ID || a.UsedBy == job.Params["covers_job"]) &&
-				(!templateBoundAction(a.Action) || a.templateVersion() == sc.TemplateVersionID) &&
+				(!templateBoundAction(a.Action) || a.templateVersion() == sc.TemplateVersionID) && a.coversAgents(sc) &&
 				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport && sc.Action != ActionInitializeBinding) ||
 					(a.UsedBy == job.ID && a.names(sc))):
 				if !byPerson || s.Clock.Now().Before(a.Used.Add(RetryWindow)) {
@@ -1115,8 +1146,13 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 				if err != nil {
 					return "", err
 				}
-				if covers {
+				if covers && (a.SupersededBy == "" || len(sc.agents) == 0) {
 					return a.ID, nil
+				}
+				if covers {
+					// The newer approval may name agents that this one does not.
+					// Until the request was sent, it decides if it covers the job.
+					replaced = a.ID
 				}
 			}
 		}
@@ -1137,12 +1173,17 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			}
 		}
 	}
+	if replaced != "" {
+		return replaced, nil
+	}
 	why := "no approval covers it"
 	if job.ApprovalID != "" {
 		if a, err := s.Get(ctx, q, job.ApprovalID); err == nil {
 			status := a.Status(s.Clock.Now())
 			why = fmt.Sprintf("%s approval %s is %s", strings.ReplaceAll(a.Kind, "_", "-"), a.ID, status)
-			if status == StateExpired {
+			if !a.coversAgents(sc) {
+				why = fmt.Sprintf("%s approval %s names none of the Windows agents that this CA uses now", strings.ReplaceAll(a.Kind, "_", "-"), a.ID)
+			} else if status == StateExpired {
 				why += " since " + a.Expires.UTC().Format(time.RFC3339)
 			} else if a.Kind == Standing && status == StateActive {
 				why = fmt.Sprintf("standing approval %s no longer covers the scope", a.ID)
@@ -1173,6 +1214,9 @@ type CreateInput struct {
 	ScopeHash     string
 	BindingIDs    []string
 	Actions       []string
+	// keepAgents repeats the agents of an approval that is given again.
+	keepAgents bool
+	agents     []string
 }
 
 func invalid(format string, args ...any) error {
@@ -1375,6 +1419,20 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					a.Objects = append(a.Objects, o)
 					continue
 				}
+				if o.Type == SCEPSettingsType {
+					if in.Action != ActionSCEPGrant || !validSCEPSettings(o.ID) {
+						return invalid("the settings of the profile are written as in the preview of the enrollment grant")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
+				if o.Type == ADCSTemplateType {
+					if in.Action != ActionSCEPGrant || !validADCSTemplate(o.ID) {
+						return invalid("the AD CS template is written as in the preview of the enrollment grant")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
 				if o.Type == CACertificateType {
 					var target CAActivation
 					if in.Action != ActionCAActivate || len(o.ID) > 5000 ||
@@ -1432,8 +1490,8 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				(len(a.Objects) != 1 || a.Objects[0].Type != "acme_profile") {
 				return invalid("this ACME approval must name one enrollment profile")
 			}
-			if in.Action == ActionSCEPGrant && (len(a.Objects) != 1 || a.Objects[0].Type != "scep_profile") {
-				return invalid("this approval must name one SCEP or EST profile")
+			if in.Action == ActionSCEPGrant && !namesSCEPProfile(a.Objects) {
+				return invalid("this approval must name one SCEP or EST profile with its settings and, for AD CS, the template and the agent from its preview")
 			}
 			if in.Action == ActionACMERenewGrant {
 				var profile, account string
@@ -1494,7 +1552,7 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			// as removing an end date or taking over an approval in place.
 			confirmed, _ := ctx.Value(confirmationKey{}).(confirmation)
 			if in.ScopeHash != "" || confirmed.proof.Reused {
-				hash, previous, err := replacementHash(ctx, q, cert.ID, a.standing.Scope, now)
+				hash, previous, err := replacementHash(ctx, q, cert, a.standing.Scope, now)
 				if err != nil {
 					return err
 				}
@@ -1536,6 +1594,11 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				if cert2 != cert.ID {
 					return invalid("binding %s belongs to another certificate", b)
 				}
+			}
+			if in.keepAgents {
+				a.standing.Agents = in.agents
+			} else if err := a.NameAgents(ctx, q, cert.CAProfileID); err != nil {
+				return err
 			}
 			a.CertificateID, a.CAProfileID, a.BindingIDs = cert.ID, cert.CAProfileID, slices.Clone(in.BindingIDs)
 			a.Actions = slices.Clone(in.Actions)

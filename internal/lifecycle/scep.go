@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
+	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
@@ -32,10 +36,12 @@ func (s *Service) EnableSCEP(origin string, grantWarningDays int, publish, withd
 		return err
 	}
 	s.SCEP = server
+	s.Approvals.DeviceOrder = server.DeviceOrder
 	return nil
 }
 
-// scepOrders runs the orders of SCEP requests as issue jobs of the ACME issuer.
+// scepOrders runs the orders of SCEP requests as issue jobs of the ACME or AD CS
+// issuer.
 // Nothing else may order for such a certificate, because only the device can ask
 // for one with its key.
 type scepOrders struct{ s *Service }
@@ -47,11 +53,19 @@ func (o scepOrders) Place(ctx context.Context, tx *sql.Tx, order scep.Order) (st
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
+	ca, err := store.GetCAProfile(ctx, tx, order.Certificate.CAProfileID)
+	if err != nil {
+		return "", err
+	}
+	params := map[string]string{acme.ParamCertificate: order.Certificate.ID, "action": approval.ActionIssue, issueSourceParam: ca.Source,
+		approval.SCEPProfileParam: order.Profile, "after_version": after}
+	if order.Template != "" {
+		params[approval.SCEPTemplateParam] = order.Template
+	}
 	job, created, err := o.s.Engine.SubmitTx(ctx, tx, engine.JobSpec{
 		Kind: acme.Kind, IdempotencyKey: "scep:" + order.Request, SubjectType: "certificate", SubjectID: order.Certificate.ID,
 		LockKey: "certificate:" + order.Certificate.ID, Actor: order.Actor,
-		Params: map[string]string{acme.ParamCertificate: order.Certificate.ID, "action": approval.ActionIssue, issueSourceParam: store.CASourceACME,
-			approval.SCEPProfileParam: order.Profile, "after_version": after},
+		Params: params,
 		// The registration authority has checked the grant in this transaction.
 		// The approval gate checks it again before every step of the order.
 		Admit: func(context.Context, *sql.Tx, string) (string, error) { return order.Grant, nil },
@@ -72,6 +86,11 @@ func (o scepOrders) Busy(ctx context.Context, q store.Querier, certificate strin
 		case engine.JobQueued, engine.JobRunning, engine.JobNeedsAttention:
 			return true, nil
 		}
+		if h, ok := o.s.issuers().forJob(j).(issuerSubmission); ok {
+			if open, err := h.SubmissionUnresolved(ctx, q, j.ID); err != nil || open {
+				return open, err
+			}
+		}
 		if open, err := o.s.uncollectedOrder(ctx, q, j); err != nil || open {
 			return open, err
 		}
@@ -81,26 +100,66 @@ func (o scepOrders) Busy(ctx context.Context, q store.Querier, certificate strin
 
 // Result cancels a failed job, so that nobody can take up an order again for
 // which the device has already been refused. An order the CA may have issued
-// stays open until its certificate has been collected.
-func (o scepOrders) Result(ctx context.Context, tx *sql.Tx, id string) (string, bool, error) {
+// stays open until its certificate has been collected. A job whose step was
+// interrupted is parked even when its AD CS request has ended, or when the
+// profile no longer lets it be sent.
+func (o scepOrders) Result(ctx context.Context, tx *sql.Tx, id string) (scep.Outcome, error) {
+	var out scep.Outcome
 	job, err := engine.JobIn(ctx, tx, id)
 	if err != nil {
-		return "", false, err
+		return out, err
 	}
 	switch job.State {
 	case engine.JobSucceeded:
 		v, err := store.PortalVersionByJob(ctx, tx, id)
 		if errors.Is(err, store.ErrNotFound) {
-			return "", true, nil
+			err = nil
 		}
-		return v.ID, true, err
-	case engine.JobFailed, engine.JobCancelled:
-		if open, err := o.s.uncollectedOrder(ctx, tx, job); err != nil || open {
-			return "", false, err
+		out.Version, out.Done = v.ID, err == nil
+		return out, err
+	case engine.JobFailed, engine.JobCancelled, engine.JobNeedsAttention:
+		if job.State == engine.JobNeedsAttention {
+			if !approval.IsDeviceOrder(job) {
+				return out, nil
+			}
+			if ended, err := adcs.DeviceEnded(ctx, tx, job); err != nil || !ended {
+				return out, err
+			}
 		}
-		return "", true, o.s.Engine.CancelIn(ctx, tx, id, "system", "the request of the device was refused; it has to ask again")
+		open := false
+		if approval.IsDeviceOrder(job) {
+			out.Refusal, open, err = adcsRefusal(ctx, tx, job)
+		} else {
+			open, err = o.s.uncollectedOrder(ctx, tx, job)
+		}
+		if err != nil || open {
+			return scep.Outcome{}, err
+		}
+		out.Done = true
+		return out, o.s.Engine.CancelIn(ctx, tx, id, "system", "the request of the device was refused; it has to ask again")
 	}
-	return "", false, nil
+	return out, nil
+}
+
+// adcsRefusal says why an ended AD CS request brought the device nothing. While
+// the CA may still have the request the device keeps waiting.
+func adcsRefusal(ctx context.Context, tx *sql.Tx, job engine.Job) (string, bool, error) {
+	state, disposition, open, err := adcs.DeviceOutcome(ctx, tx, job.ID)
+	switch {
+	case err != nil || open:
+		return "", open, err
+	case state == "" && job.CauseCode == causes.ADCSDeviceRepeated:
+		return scep.OrderRepeated, false, nil
+	case disposition == causes.ADCSDeviceClosed:
+		return scep.OrderClosed, false, nil
+	case state == "" || state == "refused":
+		return scep.OrderNotSent, false, nil
+	case state == "denied":
+		return scep.OrderDenied, false, nil
+	case disposition == causes.ADCSCAError, disposition == causes.ADCSRevoked:
+		return scep.OrderFailed, false, nil
+	}
+	return scep.OrderUnusable, false, nil
 }
 
 func (a Acting) scepAccess(ctx context.Context, action authz.Action, work bool) error {
@@ -139,6 +198,26 @@ func (a Acting) SCEPProfile(ctx context.Context, id string) (scep.Profile, error
 		return scep.Profile{}, err
 	}
 	return a.s.SCEP.Profile(ctx, id)
+}
+
+// SCEPRegistrationCertificates lists what a profile of the AD CS CA can answer
+// devices with.
+func (a Acting) SCEPRegistrationCertificates(ctx context.Context, ca string) ([]scep.RegistrationCertificate, error) {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return nil, err
+	}
+	out, err := a.s.SCEP.RegistrationCertificates(ctx, ca)
+	return out, scepError(err)
+}
+
+// registrationUse names the SCEP profiles that answer devices with the
+// certificate, or returns "".
+func registrationUse(ctx context.Context, q store.Querier, certificate string) (string, error) {
+	names, err := store.RegistrationProfiles(ctx, q, certificate)
+	for i, name := range names {
+		names[i] = strconv.Quote(name)
+	}
+	return strings.Join(names, ", "), err
 }
 
 func (a Acting) CreateSCEPProfile(ctx context.Context, in scep.ProfileInput) (scep.Profile, vault.Secret, error) {
@@ -232,6 +311,24 @@ func (a Acting) SCEPRequests(ctx context.Context, id string) ([]scep.Request, er
 		return nil, err
 	}
 	return a.s.SCEP.Requests(ctx, id)
+}
+
+// RecordSCEPRevocation stays possible while work is held, because it only stops
+// renewals.
+func (a Acting) RecordSCEPRevocation(ctx context.Context, id, request string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, false); err != nil {
+		return err
+	}
+	return scepError(a.s.SCEP.RecordRevocation(ctx, a.who.ID, id, request))
+}
+
+// ResumeSCEPProfile lets a profile send requests again that stopped after AD CS
+// issued a certificate it does not allow.
+func (a Acting) ResumeSCEPProfile(ctx context.Context, id string) error {
+	if err := a.scepAccess(ctx, authz.ManageEnrollment, true); err != nil {
+		return err
+	}
+	return scepError(a.s.SCEP.Resume(ctx, a.who.ID, id))
 }
 
 func (a Acting) DecideSCEPRequest(ctx context.Context, id, request string, approve bool) error {

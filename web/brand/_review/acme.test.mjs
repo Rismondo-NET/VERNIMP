@@ -108,6 +108,18 @@ test('an ACME enrollment grant names the profile and can be revoked', () => {
   assert.match(output, /revoke-approval apv_1/);
 });
 
+test('a device enrollment grant for AD CS names the template and the host', () => {
+  const app = views('approvals.js', ['manage']);
+  const grant = { id: 'apv_2', state: 'active', kind: 'standing', action: 'scep_enroll', bindingIds: [], actions: ['scep_enroll'], expiresAt: '2027-01-01T00:00:00Z',
+    objects: [{ type: 'scep_profile', id: 'scp_1' }, { type: 'adcs_template', id: 'ca01.example.test\\Office CA\\DeviceAuth' }, { type: 'worker_host', id: 'h_1' }, { type: 'scep_settings', id: 'ab12cd34'.repeat(8) }] };
+  const map = new Map([['scep_profile:scp_1', { name: 'Notebooks' }], ['worker_host:h_1', { name: 'agent01.example.test' }]]);
+  const output = app.views.approvals.render({ approvals: [grant], jobs: [], map });
+  assert.match(output, /href="#settings\/scep\/scp_1">Notebooks/);
+  assert.ok(output.includes('AD CS template: DeviceAuth at ca01.example.test\\Office CA'), output);
+  assert.match(output, /agent01\.example\.test/);
+  assert.match(output, /Profile settings: as of the approval \(ab12cd34\)/);
+});
+
 test('an expired ACME grant is visible on the credential and account', () => {
   const app = views('views-acmes.js', ['manage']);
   const expiry = '2027-01-01T00:00:00Z';

@@ -66,6 +66,10 @@
     retry: ['Retry such a job when it stops', 'Resumes the same work with the same certificate. Never orders a new one.'],
     rollback_compensating: ['Roll back by itself if a delivery cannot be verified', 'Restores the previous selection and checks it again.'],
   };
+  /** The Windows agents a standing approval names, when its CA uses others than the one chosen with it. */
+  const agentsRow = (agents) => agents?.length > 0 && html`<div><dt>Requests sent by</dt><dd><ul class="plain">${agents.map((a) => html`<li>${a.name}</li>`)}</ul><small>An agent added later needs a new approval.</small></dd></div>`;
+  /** An agent that cannot take the request now. The approval names this agent alone, so nothing happens until it can. */
+  const agentNote = (agent) => agent?.text && html`<p class="notice">${agent.name} cannot take the request now. ${agent.text} The approved request waits for this agent.</p>`;
   const TYPE_WORDS = {
     agent_release: 'Agent release',
     certificate: 'Certificate', consumer: 'System', binding: 'Binding', job: 'Job', connection_profile: 'Target connection',
@@ -79,6 +83,8 @@
     ca_certificate: 'CA certificate',
     acme_profile: 'ACME profile',
     scep_profile: 'SCEP or EST profile',
+    adcs_template: 'AD CS template',
+    scep_settings: 'Profile settings',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
   };
@@ -392,6 +398,7 @@
                   ? html`${need.message} <a href="#approvals">View approvals</a>`
                   : html`A <strong>single-use approval</strong> (<a href="#approvals">${need.coveredBy}</a>) covers this. Starting the action uses it up.`}</p>
             ${objectList(state.objects)}
+            ${agentNote(need.enrollmentAgent)}
             ${placesList(need.places)}
             ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
             ${details && html`<div class="approval-details">${details}</div>`}
@@ -435,6 +442,7 @@
             <h4>What you are approving</h4>
             <p class="approval-action"><strong>${ACTION_WORDS[need.action] || need.action}.</strong></p>`}
           ${objectList(state.objects)}
+          ${agentNote(need.enrollmentAgent)}
           ${placesList(need.places)}
           ${details && html`<div class="approval-details">${details}</div>`}
           ${state.aftermath && html`<p class="approval-aftermath" role="status">${state.aftermath}</p>`}
@@ -1119,6 +1127,7 @@
         <dl class="definition">
           <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
           <div><dt>Certificate authority</dt><dd>${preview.caProfileName}<small>The approval is for orders at this CA only.</small></dd></div>
+          ${agentsRow(preview.enrollmentAgents)}
           ${preview.templateVersion && html`<div><dt>Template</dt><dd>${preview.templateName}, version ${preview.templateVersion}</dd></div>`}
         </dl>
         ${previous && html`<section class="notice">
@@ -1346,6 +1355,7 @@
           <dl class="definition">
             <div><dt>Certificate</dt><dd><strong>${c.name}</strong> ${environment(c.environment)}<small>${c.names.join(', ')}</small></dd></div>
             <div><dt>Certificate authority</dt><dd>${nameOf(map, 'ca_profile', a.caProfileId)}</dd></div>
+            ${agentsRow(a.enrollmentAgentIds?.map((id) => ({ name: nameOf(map, 'worker_host', id) })))}
             <div><dt>May be delivered to</dt><dd>${a.bindingIds.length ? html`<ul class="plain">${a.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No bindings'}</dd></div>
             <div><dt>Allowed actions</dt><dd>${actionList(a.actions)}</dd></div>
           </dl>`;
@@ -1382,7 +1392,7 @@
     if (type === 'ca_certificate') {
       try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
     }
-    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place'].includes(type))
+    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place', 'adcs_template', 'scep_settings'].includes(type))
       return nameOf(map, type, id, templates);
     return map.get(type + ':' + id)?.name || 'Name unavailable';
   }
@@ -1436,11 +1446,19 @@
     if (mode === 'pin_current') return 'Select the current certificate before a separate delivery';
     return mode === 'adopt_served' ? 'Adopt the certificate that is served' : mode === 'first_activation' ? 'First activation of a version' : 'First setup of a binding';
   }
+  /** The server names a template after the configuration of its CA: host\CA\template. */
+  function adcsTemplateName(id) {
+    const at = String(id).lastIndexOf('\\');
+    return `${id.slice(at + 1)} at ${id.slice(0, at)}`;
+  }
   function nameOf(map, type, id, templateVersionLabels) {
     if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
     if (type === 'adoption_environment') return V.ui.ENVIRONMENTS[id] || (id ? String(id) : 'Unassigned');
     if (type === 'windows_role') return V.windowsRoleName?.(id) || id;
     if (type === 'binding_initialization') return initializationName(id);
+    if (type === 'adcs_template') return adcsTemplateName(id);
+    // The profile page shows the settings. A later change makes this approval useless.
+    if (type === 'scep_settings') return `as of the approval (${String(id).slice(0, 8)})`;
     return map?.get(type + ':' + id)?.name || (type === 'binding_place' ? placeName(id) : type === 'worker_host' ? 'Host (name not available)' : id);
   }
 
@@ -1458,13 +1476,15 @@
     if (a.action === 'scep_enroll') {
       const profile = a.objects.find((o) => o.type === 'scep_profile');
       return html`<strong>Device enrollment grant</strong>
-        ${profile && html`<small><a href="#settings/scep/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
+        ${profile && html`<small><a href="#settings/scep/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}
+        ${a.objects.filter((o) => o !== profile).map((o) => html`<small class="break">${TYPE_WORDS[o.type] || o.type}: ${displayName(map, o.type, o.id)}</small>`)}`;
     }
     if (a.kind === 'standing' && a.action === 'agent_update')
       return html`<strong>Automatic agent updates</strong><small>${a.objects.map((o) => displayName(map, o.type, o.id)).join(', ')}</small>`;
     if (a.kind === 'standing')
       return html`<strong>${a.actions.includes('renew') ? 'Unattended renewal of' : 'Unattended delivery of'} ${displayName(map, 'certificate', a.certificateId)}</strong>
         ${a.caProfileId && html`<small>CA: ${displayName(map, 'ca_profile', a.caProfileId)}</small>`}
+        ${a.enrollmentAgentIds?.length > 0 && html`<small>Requests sent by: ${a.enrollmentAgentIds.map((id) => displayName(map, 'worker_host', id)).join('; ')}</small>`}
         <small>${a.bindingIds.length ? 'May deliver to: ' + a.bindingIds.map((id) => displayName(map, 'binding', id)).join('; ') : 'Delivers nowhere by itself'}</small>
         <small>Allows: ${a.actions.map((x) => lcFirst((STANDING_WORDS[x] && STANDING_WORDS[x][0]) || ACTION_WORDS[x] || x)).join('; ')}</small>`;
     const release = a.objects.find((o) => o.type === 'agent_release');

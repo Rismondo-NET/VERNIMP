@@ -276,7 +276,7 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
         } else { Write-Host ('Installed code is unchanged. Digest: ' + (Get-WorkerCodeDigest $Directory)) }
         Set-WorkerMode $Directory $readOnly
         if ($Mode -ceq 'delivery') { Save-WorkerRoleConsent $Directory }
-        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')); Remove-WorkerInitializeConsent $Directory }
+        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')); Remove-WorkerInitializeConsent $Directory; Remove-WorkerEnrollmentConsent $Directory }
         Write-Host (Format-WorkerModeStatement $before $readOnly)
         $done = $true
     } finally {
@@ -438,6 +438,34 @@ function Assert-WorkerInitializeConsent([string] $Directory, [datetime] $Utc) {
 function Remove-WorkerInitializeConsent([string] $Directory) {
     # A consent left behind only allows what the server still has to approve on its own.
     try { [IO.File]::Delete((Join-Path $Directory 'initialize-consent.json')) } catch { }
+}
+# The host administrator's consent to certificate requests through this computer's account. Without
+# it, and without adcs-operations.json, no server can make this agent request a certificate.
+# A signed-in server never writes it: only the installer and setup do, on this computer.
+function Save-WorkerEnrollmentConsent([string] $Directory) {
+    $consent = [ordered]@{ version = $script:WorkerV1.Agent; kinds = @('adcs') }
+    Write-WorkerText (Join-Path $Directory 'enrollment-consent.json') (ConvertTo-Json -Compress $consent)
+}
+function Test-WorkerEnrollmentConsent([string] $Directory) {
+    try {
+        $file = [IO.FileInfo]::new((Join-Path $Directory 'enrollment-consent.json'))
+        if (!$file.Exists -or $file.Length -gt 1024) { return $false }
+        $consent = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($file.FullName))
+        Assert-WorkerShape $consent @('version','kinds')
+        Assert-WorkerAgentVersion $consent.version
+        return ($consent.kinds -is [array] -and 'adcs' -cin $consent.kinds)
+    } catch { return $false }
+}
+function Remove-WorkerEnrollmentConsent([string] $Directory) {
+    # Not swallowed: a consent that stays behind must not be reported as revoked.
+    [IO.File]::Delete((Join-Path $Directory 'enrollment-consent.json'))
+}
+function Get-WorkerEnrollmentWarning {
+    return @(
+        'This allows VERNIMP to request certificates from Microsoft AD CS through this computer.'
+        'The CA sees the requests as coming from this computer account. Which CAs and templates are used is set in the VERNIMP console, and only certificates with approval are requested.'
+        'To limit this computer to certain CAs and templates, also create adcs-operations.json as described in the Windows agent guide.'
+    ) -join [Environment]::NewLine
 }
 function Get-WorkerInitializeWarning {
     return @(
@@ -1253,7 +1281,7 @@ $script:WorkerFailureCodes = @(
     'binding_service_unfinished','binding_service_too_many','binding_sql_topology_unknown',
     'binding_service_key','binding_service_identity','binding_service_key_type','binding_sql_instance_missing','binding_sql_clustered',
     'binding_service_unbound','binding_service_copies_differ','binding_service_shared_port','binding_service_settings_changed','binding_report_server_missing','binding_management_service_missing','binding_federation_unavailable','binding_certificate_names',
-    'artifact_unavailable','binding_certificate_missing_or_ambiguous','binding_certificate_not_delivered',
+    'adcs_directory_unavailable','artifact_unavailable','binding_certificate_missing_or_ambiguous','binding_certificate_not_delivered',
     'binding_certificate_usage','binding_certificate_validity','binding_clear_requires_operator',
     'binding_desired_key_missing','binding_failed','binding_http_sys_absent_sni',
     'binding_http_sys_absent_specific_ip','binding_http_sys_foreign_owner','binding_http_sys_other_changed',
@@ -1316,6 +1344,7 @@ function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
 }
 
 $script:WorkerEventText = @{
+    adcs_directory_unavailable = 'The certificate authorities and templates in Active Directory could not be read. Check that this computer is joined to the domain and reaches a domain controller.'
     worker_mode_change_cancelled = 'ENABLE was not typed. Delivery was not enabled and nothing was changed.'
     worker_read_only = 'Delivery is off on this host (local read-only mode). A host administrator must reinstall with -EnableDelivery after review.'
     powershell_logging_active = 'Delivery is refused: Module Logging or Transcription is on by policy, or whether it is cannot be read, and it could record worker activity.'

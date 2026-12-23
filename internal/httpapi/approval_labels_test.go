@@ -50,14 +50,14 @@ func TestApprovalLabelsStandingAndMissing(t *testing.T) {
 	t.Parallel()
 	s := certificateListServer(t, 2)
 	labels, err := s.approvalLabels(t.Context(), []approvalView{{
-		CertificateID: "0", CAProfileID: "ca", BindingIDs: []string{"0", "removed"},
+		CertificateID: "0", CAProfileID: "ca", BindingIDs: []string{"0", "removed"}, EnrollmentAgentIDs: []string{"agent"},
 		Objects: []approval.Ref{{Type: "deployment", ID: "0"}, {Type: "worker_host", ID: "host"}},
-	}}, map[string]string{"host": "web.example.test", "other": "Unrelated"})
+	}}, map[string]string{"host": "web.example.test", "agent": "ca-agent.example.test", "other": "Unrelated"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"certificate:0": "Cert 7", "ca_profile:ca": "Sample", "binding:0": "0: sample",
-		"deployment:0": "Cert 7 → 0", "worker_host:host": "web.example.test"}
+		"deployment:0": "Cert 7 → 0", "worker_host:host": "web.example.test", "worker_host:agent": "ca-agent.example.test"}
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("labels = %v, want %v", labels, want)
 	}

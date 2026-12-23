@@ -104,6 +104,13 @@ func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Ce
 	if anyProductionDelivery && allStanding {
 		plan.Mode = ReissueStanding
 	}
+	_, agents, err := enrollmentAgents(ctx, q, c.CAProfileID)
+	if err != nil {
+		return plan, err
+	}
+	for _, agent := range agents {
+		plan.Objects = append(plan.Objects, Ref{Type: workerHostType, ID: agent})
+	}
 	digest, err := standingScope(ctx, q, c)
 	if err != nil {
 		return plan, err

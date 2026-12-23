@@ -47,3 +47,73 @@ dialog:has([data-template-editor]) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* AD CS: the agents in their order, and the templates read from Active Directory. */
+.adcs-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+.adcs-choice > *,
+.adcs-choice .actions {
+  margin-block: 0;
+}
+.adcs-choice > :is(label, .field-legend, .notice) {
+  margin-top: var(--space-2);
+}
+.adcs-templates {
+  max-height: 300px;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.adcs-unfit li + li,
+.adcs-root + .adcs-root {
+  margin-top: var(--space-2);
+}
+.adcs-choice :is(.adcs-unfit, .adcs-root) small,
+.adcs-agents small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--type-metadata);
+  overflow-wrap: anywhere;
+}
+.adcs-choice .adcs-warning,
+.choices label.check small.adcs-warning,
+.adcs-agents small.adcs-warning {
+  color: var(--orange);
+}
+.adcs-agents {
+  margin: var(--space-2) 0;
+  padding: 0;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  list-style: none;
+  counter-reset: agent;
+}
+.adcs-agents li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  counter-increment: agent;
+}
+.adcs-agents li::before {
+  content: counter(agent) '.';
+  color: var(--muted);
+}
+.adcs-agents li > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.adcs-agents li + li {
+  border-top: 1px solid var(--line);
+}
+.adcs-agents .actions {
+  flex: none;
+  flex-wrap: nowrap;
+  margin: 0;
+}
+.adcs-agents button {
+  min-width: 44px;
+}

@@ -142,3 +142,11 @@ test('re-confirmation reads a fresh scope and one certificate, refusing an inact
   await assert.rejects(confirm(), /no longer active/);
   assert.deepEqual(calls, ['approvals', 'certificate', 'approvals']);
 });
+
+test('a standing approval lists the Windows agents that may send its requests', async () => {
+  const { view, standing, lists } = fixture();
+  assert.doesNotMatch(view.render(await view.load()).text, /Requests sent by/);
+  standing.enrollmentAgentIds = ['one', 'two'];
+  Object.assign(lists.approvals.objectLabels, { 'worker_host:one': 'one.example.test', 'worker_host:two': 'two.example.test' });
+  assert.match(view.render(await view.load()).text, /Requests sent by: one\.example\.test; two\.example\.test/);
+});

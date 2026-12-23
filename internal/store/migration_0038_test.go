@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -12,7 +13,9 @@ func TestADCSAndMonitorMigrationsPreservePopulatedSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	latest := migrations[len(migrations)-1].version
+	// Later migrations need the tables of 0037. The upgrade at the end runs them.
+	const latest = 120
+	migrations = slices.DeleteFunc(migrations, func(m migration) bool { return m.version > latest })
 	for _, tc := range []struct {
 		name      string
 		remaining int
@@ -95,6 +98,11 @@ func TestADCSAndMonitorMigrationsPreservePopulatedSchemas(t *testing.T) {
 			}
 			if rows := readMigrationRows(t, db, "PRAGMA foreign_key_check").rows; len(rows) != 0 {
 				t.Errorf("upgrade broke foreign keys: %v", rows)
+			}
+			// 0121: an existing profile keeps its agent, and so does its open request.
+			if got := readMigrationRows(t, db, `SELECT a.host_id,a.position,r.host_id,r.passed_agents,p.host_id,h.adcs_permission FROM adcs_profile_agents a
+				JOIN adcs_profiles p USING(ca_profile_id) JOIN adcs_requests r USING(ca_profile_id) JOIN worker_hosts h ON h.id=a.host_id`).rows; !reflect.DeepEqual(got, [][]any{{"enroller", int64(0), "enroller", "{}", "enroller", ""}}) {
+				t.Errorf("the upgrade lost the agent of an AD CS profile: %v", got)
 			}
 			if _, err := db.SQL().ExecContext(ctx, caProfileMigrationFixture, "unsupported", "unsupported", "unsupported"); err == nil {
 				t.Error("upgrade lost the source constraint")

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
@@ -451,6 +452,7 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 		return err
 	}
 	svc.Workers, svc.WorkerAdapter, b.Deployer.Workers = ch, opt.WorkerAdapter, ch
+	b.Engine.Register(acme.Kind, svc.IssuanceHandler()) // AD CS needs the agents
 	b.Engine.Register(workerchan.InspectionKind, ch.InspectionHandler())
 	b.Engine.Register(workerchan.PreflightJobKind, ch.PreflightHandler())
 	b.Approvals.Preflights = ch

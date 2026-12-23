@@ -7,6 +7,7 @@ import vm from 'node:vm';
 function load({ role = 'admin', api = {}, overrides = {} } = {}) {
   const handlers = new Map();
   const forms = [];
+  const choosers = [];
   const node = () => ({ classList: { toggle() {}, remove() {}, add() {} }, addEventListener() {}, removeEventListener() {}, focus() {}, showModal() {}, close() {}, querySelector: node, closest: node, querySelectorAll: () => [] });
   const document = { querySelector: node, getElementById: node, createElement: node, addEventListener() {}, documentElement: { dataset: {} } };
   const window = { Vernimp: {
@@ -21,8 +22,9 @@ function load({ role = 'admin', api = {}, overrides = {} } = {}) {
   V.settingsTitle = (_, description, actions) => V.ui.html`${description}${actions}`;
   V.forms = { mount: (_, spec) => forms.push(spec), explain: (e) => e.message };
   Object.assign(V.ui, overrides);
+  V.adcs = { chooser: (spec) => { choosers.push(spec); return () => {}; } };
   run('views-scep.js');
-  return { V, forms, handlers };
+  return { V, forms, handlers, choosers };
 }
 
 const caProfiles = [{ id: 'ca_1', name: 'Lab issuing CA', source: 'vernimp', environment: 'lab' }, { id: 'ca_2', name: 'Public', source: 'acme', environment: 'staging' }];
@@ -109,7 +111,7 @@ test('a public CA gets only the settings it supports, and the form says what it 
 
 test('a profile of a public CA shows its orders and never links to a VERNIMP CA', () => {
   const { V } = load();
-  const out = page(V, { profile: publicProfile, ca: caProfiles[1], dnsProfiles, requests: [{ ...request, id: 'q_4', state: 'issuing' }, request] });
+  const out = page(V, { profile: { ...publicProfile, caFingerprintOf: 'registration_authority' }, ca: caProfiles[1], dnsProfiles, requests: [{ ...request, id: 'q_4', state: 'issuing' }, request] });
   assert.match(out, /Waiting for the public CA/);
   assert.match(out, /Registration certificate fingerprint/);
   assert.match(out, /Set by the CA/);
@@ -117,6 +119,178 @@ test('a profile of a public CA shows its orders and never links to a VERNIMP CA'
   assert.equal(out.match(/Open to revoke/g).length, 1);
   assert.doesNotMatch(out, /settings\/ca\/vernimp|revoke-scep-certificate|approve-scep-request|undefined/);
   assert.doesNotMatch(out, /delete-scep-profile/, 'an open order keeps the profile');
+});
+
+const adcsCA = { id: 'ca_3', name: 'Office CA', source: 'adcs-agent', environment: 'production', adcs: { hostId: 'h_1', hostIds: ['h_1', 'h_2'], agents: [{ id: 'h_1', name: 'agent1.example.test' }, { id: 'h_2', name: '<agent2>' }], caConfig: 'ca01.example.test\\Office CA', template: 'WebServer' } };
+const adcsProfile = { ...profile, caId: 'ca_3', issuer: 'adcs', template: 'DeviceAuth', environment: 'production', validityDays: 0, renewalDays: 30, grantId: 'apr_1', grantState: 'active' };
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('an AD CS CA asks for the template and its uses and warns about client authentication', async () => {
+  const sent = [];
+  const { V, forms, choosers } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return profile; } } });
+  V.views['settings-scep-new'].bind(null, { caProfiles: [...caProfiles, adcsCA] }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  const [form] = forms;
+  const fields = form.fields({ caId: 'ca_3' });
+  const field = (name) => fields.find((f) => f.name === name);
+  assert.deepEqual([...field('caId').options].map((o) => o.label), ['Lab issuing CA (lab)', 'Office CA (AD CS, production)']);
+  assert.equal(field('template').required, true);
+  assert.match(field('template').validate({ template: 'Device Auth' }), /not the display name/);
+  assert.equal(field('template').validate({ template: 'DeviceAuth' }), '');
+  // The shared chooser judges for devices, and a redraw keeps only a template of the same CA.
+  const chooser = (template) => { form.fields({ caId: 'ca_3', template }).find((f) => f.name === 'template').enhance(null, null, null); return choosers.at(-1); };
+  assert.deepEqual([chooser().devices, chooser().ca, plain(chooser().agents()).length], [true, 'ca01.example.test\\Office CA', 2]);
+  assert.equal(chooser({ caConfig: 'ca01.example.test\\Office CA', template: 'DeviceAuth' }).value.template, 'DeviceAuth');
+  assert.equal(chooser({ caConfig: 'other.example.test\\Other CA', template: 'DeviceAuth' }).value.template, '');
+  assert.deepEqual([...field('authorization').options].map((o) => o.value), ['one_time', 'manual', 'intune'], 'the CA would see a shared challenge');
+  for (const name of ['commonNames', 'dns', 'ipRanges', 'emailDomains', 'upnSuffixes', 'uriPrefixes', 'subject']) assert.ok(field(name), name);
+  assert.equal(field('validityDays'), undefined);
+  assert.equal(field('publicLimits'), undefined);
+  assert.equal(field('extendedKeyUsages').required, true);
+  assert.equal([...field('keyUsage').options][0].value, 'digital_signature,key_encipherment', 'the first option replaces the choice of another CA');
+  assert.match(field('agentLimits').value, /adcs-operations\.json/);
+  assert.equal(field('agentLimits').showWhen({ emailDomains: [''], uriPrefixes: ['https://example.test/devices'] }), false);
+  for (const names of [{ emailDomains: ['example.test'] }, { upnSuffixes: ['example.test'] }, { subject: ['O=Example', ' emailaddress = *@example.test'] }, { uriPrefixes: ['tag:microsoft.com,2022-09-14:sid:'] }]) assert.equal(field('agentLimits').showWhen(names), true);
+  assert.equal(field('clientAuthNote').showWhen({ extendedKeyUsages: ['server_auth'] }), false);
+  assert.equal(field('clientAuthNote').showWhen({ extendedKeyUsages: ['client_auth'] }), true);
+  assert.match(field('clientAuthNote').value, /KB5014754/);
+  assert.equal(form.fields({ caId: 'ca_1' }).find((f) => f.name === 'template'), undefined);
+  await form.onSubmit({ name: 'Notebooks', caId: 'ca_3', template: { caConfig: 'ca01.example.test\\Office CA', template: 'DeviceAuth' }, authorization: 'one_time', dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'],
+    keyTypes: ['rsa-2048'], validityDays: 30, renewalDays: null, maxPerHour: 60, allowRenewal: true }, { keyFor: () => 'k' });
+  assert.deepEqual([sent[0].template, sent[0].validityDays, plain(sent[0].keyUsages), plain(sent[0].extendedKeyUsages)], ['DeviceAuth', 0, ['digital_signature'], ['client_auth']]);
+});
+
+test('an AD CS profile shows the template, the CA request and why the agent or the CA refused', () => {
+  const { V } = load();
+  const waiting = { ...request, id: 'q_5', state: 'issuing', adcsRequestId: 73, caMessage: '<Taken under submission>' };
+  const refused = { ...request, id: 'q_6', state: 'refused', certificateId: 'crt_2', adcsRequestId: 74, message: 'The CA refused the request.' };
+  const show = (data) => page(V, { profile: adcsProfile, ca: adcsCA, requests: [], ...data });
+  const out = show({ requests: [{ ...request, adcsRequestId: 72 }, waiting, refused] });
+  assert.match(out, /DeviceAuth/);
+  assert.match(out, /Set by the template/);
+  assert.match(out, /href="#settings\/ca\/adcs\/ca_3"/);
+  assert.match(out, /Waiting for AD CS/);
+  assert.match(out, /A CA manager may have to issue the request/);
+  assert.match(out, /AD CS request 73: &lt;Taken under submission&gt;/);
+  assert.match(out, /The CA refused the request\..*AD CS request 74/s);
+  assert.equal(out.match(/data-action="record-scep-revocation"/g).length, 1);
+  assert.doesNotMatch(out, /public CA|revoke-scep-certificate|settings\/ca\/vernimp|undefined|\[object|NaN|Infinity/i);
+  const renewed = { ...request, id: 'q_7', renewal: true, renewsRevoked: true };
+  assert.match(show({ requests: [renewed] }), /A certificate that this one was renewed from is revoked\..*Revoke it too\./s);
+  assert.doesNotMatch(show({ requests: [{ ...renewed, revoked: true }] }), /Revoke it too/);
+  assert.match(show({ profile: { ...adcsProfile, status: 'agent_update_needed' } }), /No Windows agent.*new enough for SCEP and EST.*href="#hosts"/s);
+  assert.match(out, /agent1\.example\.test, &lt;agent2&gt;/);
+  assert.match(show({ profile: { ...adcsProfile, unapprovedAgents: ['<agent2>'] } }), /does not name &lt;agent2&gt;.*Approve enrollment/s);
+  assert.match(show({ profile: { ...adcsProfile, status: 'grant_needed', grantState: 'scope_changed' } }), /none of the approved Windows agents is left.*Approve enrollment/s);
+  assert.doesNotMatch(show({ profile: { ...adcsProfile, authorization: 'intune', intune: { tenantId: 't', clientId: 'c' } } }), /NaN|Infinity|Renewal threshold/);
+});
+
+const registrations = { ca_3: [{ id: 'crt_r', name: '<pki.example.test>', expiresAt: '2027-05-01T00:00:00Z' }, { id: 'crt_w', name: 'web.example.test', expiresAt: '2027-05-01T00:00:00Z', problem: 'key_usage', message: 'its key usage has to allow both' }] };
+const registrationForm = (fields) => ({ field: fields.find((f) => f.name === 'registrationCertificateId'), warning: fields.find((f) => f.name === 'registrationWarning') });
+
+test('a SCEP profile of AD CS offers the certificates that fit as its registration certificate', () => {
+  const { V, forms } = load();
+  const bind = (list) => { V.views['settings-scep-new'].bind(null, { caProfiles: [...caProfiles, adcsCA], estAvailable: true, registrations: list }, {}, { host: {}, onSaved: async () => {}, onCancel() {} }); return forms.at(-1); };
+  const form = bind(registrations);
+  const { field, warning } = registrationForm(form.fields({ caId: 'ca_3' }));
+  assert.equal(field.value, 'crt_r', 'the only one that fits is chosen');
+  assert.deepEqual([...field.options].map((o) => o.value), ['', 'crt_r']);
+  assert.match(field.options[1].label, /<pki\.example\.test> \(valid until .*2027\)/);
+  assert.match(field.hint, /Windows and Microsoft Intune need a certificate from the same CA/);
+  assert.doesNotMatch(field.hint, /issued none/);
+  assert.equal(warning.showWhen({ authorization: 'intune', registrationCertificateId: '' }), true);
+  assert.equal(warning.showWhen({ authorization: 'intune', registrationCertificateId: 'crt_r' }), false);
+  assert.equal(warning.showWhen({ authorization: 'one_time', registrationCertificateId: '' }), false);
+  assert.equal(registrationForm(form.fields({ caId: 'ca_3', registrationCertificateId: '' })).field.value, '', 'a redraw keeps the choice of none');
+  assert.equal(registrationForm(form.fields({ caId: 'ca_3', registrationCertificateId: 'of_another_ca' })).field.value, 'crt_r');
+  const second = { ca_3: [...registrations.ca_3, { id: 'crt_s', name: 'second.example.test', expiresAt: '2027-06-01T00:00:00Z' }] };
+  assert.equal(registrationForm(bind(second).fields({ caId: 'ca_3' })).field.value, '', 'with two, a person decides');
+  const none = registrationForm(bind({ ca_3: registrations.ca_3.slice(1) }).fields({ caId: 'ca_3' })).field;
+  assert.equal(none.value, '');
+  assert.match(none.hint, /issued none that fits.*Create a certificate with the name of this server.*Not usable: web\.example\.test, because its key usage/s);
+  for (const values of [{ caId: 'ca_3', protocol: 'est' }, { caId: 'ca_1' }, { caId: 'ca_2' }]) assert.equal(registrationForm(form.fields(values)).field, undefined);
+});
+
+test('the registration certificate is sent, and turning a profile on or editing it keeps it', async () => {
+  const sent = [];
+  const { V, forms, handlers } = load({ api: { createSCEPProfile: ({ body }) => { sent.push(body); return profile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return adcsProfile; } },
+    overrides: { toast() {}, openEditor: () => ({}), focusEditor() {}, $: () => ({ querySelector: () => null }) } });
+  const values = { name: 'Notebooks', caId: 'ca_3', template: { template: 'DeviceAuth' }, authorization: 'one_time', dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'], keyTypes: ['rsa-2048'], allowRenewal: true };
+  const data = { caProfiles: [...caProfiles, adcsCA], estAvailable: true, registrations };
+  V.views['settings-scep-new'].bind(null, data, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  await forms[0].onSubmit({ ...values, registrationCertificateId: 'crt_r' }, { keyFor: () => 'k' });
+  await forms[0].onSubmit({ ...values, protocol: 'est', estKeyTypes: ['rsa-2048'], registrationCertificateId: 'crt_r' }, { keyFor: () => 'k' });
+  assert.deepEqual(sent.map((b) => b.registrationCertificateId), ['crt_r', undefined]);
+  // One that does not work any more stays in the form, marked, until a person replaces it.
+  const broken = { ...adcsProfile, registrationCertificateId: 'crt_old', registrationCertificate: { id: 'crt_old', name: 'old.example.test', problem: 'expired', message: 'it has expired. Renew it' } };
+  V.current.data = { profile: broken, ca: adcsCA, ...data };
+  await handlers.get('start-scep-profile')();
+  assert.equal(sent[2].registrationCertificateId, 'crt_old');
+  handlers.get('edit-scep-profile')({});
+  const { field } = registrationForm(forms.at(-1).fields);
+  assert.deepEqual([field.value, field.options[1].label, field.options.length], ['crt_old', 'old.example.test (cannot be used)', 3]);
+});
+
+test('the profile page shows the registration certificate, what is wrong with it and which fingerprint to compare', () => {
+  const { V } = load();
+  const good = { ...adcsProfile, registrationCertificateId: 'crt_r', registrationCertificate: { id: 'crt_r', name: '<pki.example.test>', expiresAt: '2027-05-01T00:00:00Z' }, caFingerprint: 'AB:CD', caFingerprintOf: 'issuing_ca', caThumbprint: 'a1b2' };
+  const show = (p) => page(V, { profile: p, ca: adcsCA });
+  const out = show(good);
+  assert.match(out, /<dt>CA fingerprint \(SHA-256\)/);
+  assert.match(out, /CA thumbprint \(SHA-1\).*a1b2.*Windows shows it/s);
+  assert.match(out, /href="#certificates\/crt_r">&lt;pki\.example\.test&gt;<\/a>\s*<small>Valid until/);
+  assert.doesNotMatch(out, /registration certificate of VERNIMP|undefined|\[object|<pki/);
+  const without = show({ ...adcsProfile, caFingerprintOf: 'registration_authority' });
+  assert.match(without, /Registration certificate fingerprint \(SHA-256\)/);
+  assert.match(without, /Made by VERNIMP<small>Windows devices cannot use this profile/);
+  assert.doesNotMatch(without, /SHA-1\)|undefined/);
+  const broken = show({ ...good, status: 'registration_needed', registrationCertificate: { ...good.registrationCertificate, problem: 'revoked', message: 'its current version is revoked. Renew it' } });
+  assert.match(broken, /Needs a registration certificate.*its current version is revoked\. Renew it\..*does not use another one instead.*Choose another certificate/s);
+  assert.match(show({ ...good, status: 'registration_needed', registrationCertificate: { id: 'crt_r', name: '', problem: 'missing', message: 'it does not exist or was deleted' } }), /because the chosen certificate cannot be/);
+  assert.match(show({ ...good, registrationCertificate: { ...good.registrationCertificate, otherIssuer: true } }), /now signs with a new CA certificate/);
+  const managed = { ...adcsProfile, authorization: 'intune', intune: { tenantId: 't', clientId: 'c' } };
+  assert.match(show(managed), /Windows devices cannot enroll\. They need a registration certificate from Office CA.*href="#certificates\/new"/s);
+  assert.doesNotMatch(show({ ...good, authorization: 'intune', intune: managed.intune }), /Windows devices cannot enroll/);
+});
+
+test('a revocation at AD CS is only recorded, and the dialog says so', async () => {
+  const calls = [];
+  let shown;
+  const buttons = {};
+  const { V, handlers } = load({ api: { recordSCEPRevocation: (o) => { calls.push(o); } }, overrides: {
+    openModal: (content) => { shown = content.text; return {}; }, closeModal() {}, $: (selector) => (buttons[selector] ||= { focus() {} }) } });
+  V.current.data = { profile: adcsProfile, ca: adcsCA, requests: [{ ...request, adcsRequestId: 72 }] };
+  handlers.get('record-scep-revocation')({ dataset: { id: 'q_1' } });
+  assert.match(shown, /First revoke the certificate at Office CA.*under request 72\. VERNIMP cannot do that/s);
+  assert.equal(calls.length, 0, 'the dialog alone records nothing');
+  await buttons['#scep-decision-confirm'].onclick();
+  assert.deepEqual(plain(calls[0].params), { id: 'scp_1', request: 'q_1' });
+});
+
+test('the certificate page records the revocation of one version at AD CS', async () => {
+  const calls = [];
+  let shown;
+  const buttons = {};
+  const { V, handlers } = load({ api: { recordSCEPRevocation: (o) => { calls.push(o); } }, overrides: {
+    openModal: (content) => { shown = content.text; return {}; }, closeModal() {}, $: (selector) => (buttons[selector] ||= { focus() {} }) } });
+  const version = (id, number, more) => ({ id, number, serial: 'a1b2', notAfter: '2027-03-22T08:00:00Z', ...more });
+  V.current.data = { id: 'crt_1', names: ['<laptop.example.test>'], caProfile: 'Office CA', versions: [
+    version('v2', 2, { adcsDevice: { profileId: 'scp_1', id: 'q_9', requestId: 91 } }),
+    version('v1', 1, { caProfile: 'Earlier CA', adcsDevice: { profileId: 'scp_1', id: 'q_1', requestId: 72 } }), version('v0', 0, {})] };
+  handlers.get('record-version-revocation')({ dataset: { id: 'v0' } });
+  assert.equal(shown, undefined, 'a version of another source has nothing to record');
+  handlers.get('record-version-revocation')({ dataset: { id: 'v1' } });
+  assert.match(shown, /Mark version 1 as revoked.*&lt;laptop\.example\.test&gt;.*a1b2.*First revoke the certificate at Earlier CA.*under request 72\. VERNIMP cannot do that/s);
+  assert.equal(calls.length, 0, 'the dialog alone records nothing');
+  await buttons['#scep-decision-confirm'].onclick();
+  assert.deepEqual(plain(calls[0].params), { id: 'scp_1', request: 'q_1' });
+});
+
+test('turning an AD CS profile on keeps its template', async () => {
+  const sent = [];
+  const { V, handlers } = load({ api: { updateSCEPProfile: ({ body }) => { sent.push(body); return adcsProfile; } }, overrides: { toast() {} } });
+  V.current.data = { profile: { ...adcsProfile, enabled: false }, ca: adcsCA };
+  await handlers.get('start-scep-profile')();
+  assert.deepEqual([sent[0].template, sent[0].enabled, sent[0].validityDays], ['DeviceAuth', true, 0]);
 });
 
 test('the form sends one policy, keeps settings on edit and never keeps a challenge', async () => {
@@ -232,11 +406,26 @@ test('an EST profile shows its address, the secrets with their use and commands 
   assert.match(out, /read -rsp/, 'the shell asks for the secret');
   assert.doesNotMatch(out, /--user|--fail/, 'the secret is no argument, and the helper reads the status itself');
   assert.match(out, /EST=https:[^\n]*est_1\n/);
-  assert.match(out, /est simplereenroll device-new\.crt/);
+  assert.match(out, /-keyout device-new\.key[\s\S]*est simplereenroll device-new\.crt [^\n]*@device-new\.b64/, 'a renewal starts with a new key and request');
   assert.match(out, /device01\.example\.test/);
   assert.doesNotMatch(out, /SCEP|One-time challenge|Plain HTTP|undefined|\[object/);
   const viewer = page(load({ role: 'viewer' }).V, { profile: estProfile });
   assert.doesNotMatch(viewer, /Enrollment secrets/);
+});
+
+test('a stopped profile names the certificates to revoke and offers to go on', async () => {
+  const sent = [];
+  const { V, handlers } = load({ api: { resumeSCEPProfile: ({ params }) => { sent.push(params.id); return null; } } });
+  const stopped = { ...adcsProfile, status: 'stopped', stopped: { at: '2027-01-01T00:00:00Z', certificates: [{ adcsRequestId: 104, names: ['laptop<1>.example.test'], certificateId: 'crt_9' }] } };
+  const out = page(V, { profile: stopped, ca: caProfiles.find((c) => c.source === 'adcs-agent') });
+  assert.match(out, /Stopped/);
+  assert.match(out, /CA request 104: <a [^>]*href="#certificates\/crt_9">laptop&lt;1&gt;\.example\.test/);
+  assert.match(out, /data-action="resume-scep-profile"/);
+  assert.doesNotMatch(out, /undefined|\[object/);
+  const viewer = page(load({ role: 'viewer' }).V, { profile: stopped, ca: caProfiles.find((c) => c.source === 'adcs-agent') });
+  assert.match(viewer, /An administrator then lets the profile go on/);
+  assert.doesNotMatch(viewer, /resume-scep-profile/);
+  assert.ok(handlers.has('resume-scep-profile'));
 });
 
 test('without the listener an EST profile says what is missing', () => {

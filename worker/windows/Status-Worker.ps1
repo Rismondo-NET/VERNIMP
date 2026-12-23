@@ -4,6 +4,7 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
+. "$PSScriptRoot/Adcs.ps1"
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
 try {
     $directory = Get-WorkerDirectory
@@ -19,6 +20,12 @@ try {
     $readOnly = Read-WorkerMode $directory
     $mode = if ($readOnly) { 'read-only (inventory and read_binding; imports and bindings are refused)' } else { 'delivery enabled' }
     Write-Host ('Local mode: ' + $mode)
+    Write-Host ('Certificate requests to AD CS: ' + $(switch (Get-WorkerEnrollmentPermission $directory) {
+        'on' { 'allowed on this computer' }
+        'file' { 'limited to the pairs in adcs-operations.json' }
+        'invalid' { 'refused, because adcs-operations.json cannot be used' }
+        default { 'not allowed. Install-Worker.ps1 -AllowCertificateRequests or the agent setup allows them' }
+    }))
     # The task runs as SYSTEM: report what SYSTEM sees, not this administrator's own user hive.
     $logging = Get-WorkerSystemLoggingPolicy
     Write-Host ((Format-WorkerLoggingPolicy $logging 'SYSTEM''s user hive') + ' (as the SYSTEM task sees it)')

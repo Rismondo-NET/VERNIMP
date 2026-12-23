@@ -7,12 +7,20 @@ function Assert-WorkerEnrollmentOperation($Operation) {
     Assert-WorkerShape $Operation @('kind','enrollment')
     $e = $Operation.enrollment
     if ($Operation.kind -ceq 'submit_csr') {
-        Assert-WorkerShape $e @('ca_config','template','intent','csr') @('poll','resubmit')
+        Assert-WorkerShape $e @('ca_config','template','intent','csr') @('poll','resubmit','allowed_names','allowed_suffixes','devices')
         Assert-WorkerPattern $e.csr '\A[A-Za-z0-9+/]{1,43692}={0,2}\z'
         $der = [Convert]::FromBase64String($e.csr)
         if ([Convert]::ToBase64String($der) -cne $e.csr -or $der.Length -gt 32768) { throw 'protocol_adcs_csr' }
         if ($e.Contains('poll') -and ($e.poll -isnot [long] -or $e.poll -lt 1 -or $e.poll -gt 2147483647)) { throw 'protocol_adcs_poll' }
         if ($e.Contains('resubmit') -and (!$e.Contains('poll') -or $e.resubmit -isnot [bool] -or !$e.resubmit)) { throw 'protocol_adcs_poll' }
+        foreach ($list in @('allowed_names','allowed_suffixes')) {
+            if (!$e.Contains($list)) { continue }
+            if ($e[$list] -isnot [array] -or $e[$list].Count -notin (1..256)) { throw 'protocol_adcs_names' }
+            foreach ($name in $e[$list]) { Assert-WorkerEnrollmentName $name -Wildcard:($list -ceq 'allowed_names') }
+        }
+        # The request of a device goes to the CA once. Its limits are read later, so that limits
+        # this agent does not know are a refusal and not a lease without an answer.
+        if ($e.Contains('devices') -and ($e.devices -isnot [Collections.IDictionary] -or $e.Contains('resubmit') -or $e.Contains('allowed_names') -or $e.Contains('allowed_suffixes'))) { throw 'protocol_adcs_devices' }
     } else {
         Assert-WorkerShape $e @('ca_config','template','intent','poll') @('request_id')
         if ($e.poll -isnot [long] -or $e.poll -lt 1 -or $e.poll -gt 2147483647) { throw 'protocol_adcs_poll' }
@@ -22,6 +30,12 @@ function Assert-WorkerEnrollmentOperation($Operation) {
     }
     Assert-WorkerEnrollmentPair $e
     Assert-WorkerId $e.intent
+    # The receipt is adcs-<intent>.json. It must never be the administrator's own file.
+    if ($e.intent -ceq 'operations') { throw 'protocol_adcs_intent' }
+}
+function Assert-WorkerEnrollmentName($Name, [switch] $Wildcard) {
+    if ($Wildcard -and $Name -is [string] -and $Name.StartsWith('*.', [StringComparison]::Ordinal)) { $Name = $Name.Substring(2) }
+    Assert-WorkerDNS $Name
 }
 function Get-WorkerEnrollmentDNSNames([string] $CSR) {
     # CertEnroll decodes the signed request locally. It does not enroll or
@@ -30,14 +44,16 @@ function Get-WorkerEnrollmentDNSNames([string] $CSR) {
     try {
         $request = New-Object -ComObject 'X509Enrollment.CX509CertificateRequestPkcs10' -ErrorAction Stop
         $request.InitializeDecode($CSR, 1)
+        # The SID extension maps a certificate to a Windows account.
+        if (@($request.X509Extensions | Where-Object { $_.ObjectId.Value -ceq '1.3.6.1.4.1.311.25.2' }).Count -ne 0) { throw 'adcs_agent_name_policy' }
         $extensions = @($request.X509Extensions | Where-Object { $_.ObjectId.Value -ceq '2.5.29.17' })
-        if ($extensions.Count -ne 1 -or $request.Subject.Name -cnotmatch '\ACN=([A-Za-z0-9.-]+)\z') { throw 'adcs_agent_name_policy' }
+        if ($extensions.Count -ne 1 -or $request.Subject.Name -cnotmatch '\ACN=((?:\*\.)?[A-Za-z0-9.-]+)\z') { throw 'adcs_agent_name_policy' }
         $commonName = $Matches[1]
         $san = New-Object -ComObject 'X509Enrollment.CX509ExtensionAlternativeNames' -ErrorAction Stop
         $san.InitializeDecode(1, $extensions[0].RawData(1))
         $names = @(foreach ($name in $san.AlternativeNames) {
             if ($name.Type -ne 3) { throw 'adcs_agent_name_policy' }
-            Assert-WorkerDNS $name.strValue
+            Assert-WorkerEnrollmentName $name.strValue -Wildcard
             $name.strValue
         })
         if ($names -notcontains $commonName) { throw 'adcs_agent_name_policy' }
@@ -48,37 +64,343 @@ function Get-WorkerEnrollmentDNSNames([string] $CSR) {
         }
     }
 }
-function Test-WorkerEnrollmentAllowed([string] $Directory, $Enrollment, [ref] $Reason) {
-    try {
-        $file = [IO.FileInfo]::new((Join-Path $Directory 'adcs-operations.json'))
-        if (!$file.Exists -or $file.Length -gt 16384) { return $false }
-        $config = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($file.FullName))
-        Assert-WorkerShape $config @('enrollment')
-        if ($config.enrollment -isnot [array] -or $config.enrollment.Count -gt 32) { return $false }
-        $match = $null
-        foreach ($pair in $config.enrollment) {
-            Assert-WorkerShape $pair @('ca_config','template') @('allowed_suffixes')
-            Assert-WorkerEnrollmentPair $pair
-            if ($pair.Contains('allowed_suffixes')) {
-                if ($pair.allowed_suffixes -isnot [array] -or $pair.allowed_suffixes.Count -notin (1..32)) { return $false }
-                foreach ($suffix in $pair.allowed_suffixes) { Assert-WorkerDNS $suffix }
-            }
-            if ($pair.ca_config -ceq $Enrollment.ca_config -and $pair.template -ceq $Enrollment.template) {
-                if ($null -ne $match) { return $false }
-                $match = $pair
+# The pairs of the local file adcs-operations.json. Exists is false only when Windows says that the
+# file is not there. A file that cannot be read or used throws: it is never taken for no file.
+function Read-WorkerEnrollmentPairs([string] $Directory) {
+    $path = Join-Path $Directory 'adcs-operations.json'
+    try { $null = [IO.File]::GetAttributes($path) }
+    catch { if (Test-WorkerNotThere $_) { return @{ Exists = $false; Pairs = @() } }; throw }
+    $file = [IO.FileInfo]::new($path)
+    if ($file.Length -gt 16384) { throw 'adcs_operations_file' }
+    $config = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+    Assert-WorkerShape $config @('enrollment')
+    if ($config.enrollment -isnot [array] -or $config.enrollment.Count -gt 32) { throw 'adcs_operations_file' }
+    foreach ($pair in $config.enrollment) {
+        Assert-WorkerShape $pair @('ca_config','template') @('allowed_suffixes','devices')
+        Assert-WorkerEnrollmentPair $pair
+        if ($pair.Contains('devices')) { Assert-WorkerDeviceLimits $pair.devices }
+        if ($pair.Contains('allowed_suffixes')) {
+            if ($pair.allowed_suffixes -isnot [array] -or $pair.allowed_suffixes.Count -notin (1..32)) { throw 'adcs_operations_file' }
+            foreach ($suffix in $pair.allowed_suffixes) { Assert-WorkerDNS $suffix }
+        }
+    }
+    return @{ Exists = $true; Pairs = $config.enrollment }
+}
+# What the poll reports to the console. The agent decides again for each request.
+function Get-WorkerEnrollmentPermission([string] $Directory) {
+    try { $local = Read-WorkerEnrollmentPairs $Directory } catch { return 'invalid' }
+    if ($local.Exists) { return 'file' }
+    if (Test-WorkerEnrollmentConsent $Directory) { return 'on' }
+    return 'off'
+}
+function Test-WorkerNameUnder([string] $Name, $Suffixes) {
+    if ($Name.StartsWith('*', [StringComparison]::Ordinal)) { return $false }
+    foreach ($suffix in $Suffixes) { if ($Name.EndsWith('.' + $suffix, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+# Limits for the request of a SCEP or EST device. The server sends those of the profile, and a pair
+# in the local file has its own as devices. A kind of name or usage without an entry is refused.
+$script:workerDeviceSubject = @{ # by the encoded object identifier
+    '55040a' = 'O'; '55040b' = 'OU'; '550406' = 'C'; '550408' = 'ST'; '550407' = 'L'; '550405' = 'SERIALNUMBER'; '2a864886f70d010901' = 'EMAILADDRESS'
+    '0992268993f22c640119' = 'DC'; '0992268993f22c640101' = 'UID'; '2a864886f70d010902' = 'UNSTRUCTUREDNAME'; '2a864886f70d010908' = 'UNSTRUCTUREDADDRESS'
+}
+$script:workerAccountURI = 'tag:microsoft.com,2022-09-14:sid:'
+$script:workerDeviceUsages = @{ '1.3.6.1.5.5.7.3.1' = 'server_auth'; '1.3.6.1.5.5.7.3.2' = 'client_auth' }
+# These attributes name nothing: extensions, unstructured name, challenge password, unstructured
+# address (Cisco IOS), friendly name (certmonger), key provider, Windows version, client information.
+$script:workerDeviceAttributes = @('1.2.840.113549.1.9.14','1.2.840.113549.1.9.2','1.2.840.113549.1.9.7','1.2.840.113549.1.9.8','1.2.840.113549.1.9.20',
+    '1.3.6.1.4.1.311.13.2.2','1.3.6.1.4.1.311.13.2.3','1.3.6.1.4.1.311.21.20')
+function Assert-WorkerDeviceLimits($Limits) {
+    Assert-WorkerShape $Limits @() @('usages','common_names','dns_names','dns_suffixes','ip_ranges','email_domains','upn_suffixes','uri_prefixes','subject')
+    foreach ($kind in $Limits.Keys) {
+        if ($Limits[$kind] -isnot [array] -or $Limits[$kind].Count -notin (1..200)) { throw 'adcs_device_limits' }
+        foreach ($value in $Limits[$kind]) {
+            Assert-WorkerPattern $value '\A[^\p{Cc}]{1,600}\z'
+            switch ($kind) {
+                'usages' { if ($value -cnotin @('server_auth','client_auth')) { throw 'adcs_device_limits' } }
+                { $_ -cin @('dns_suffixes','email_domains','upn_suffixes') } { Assert-WorkerDNS $value }
+                'dns_names' { Assert-WorkerEnrollmentName $value -Wildcard }
+                'ip_ranges' { $null = Test-WorkerAddress $value ([byte[]]::new(4)) }
+                'uri_prefixes' { Assert-WorkerPattern $value '\A[A-Za-z][A-Za-z0-9+.-]*:[^\s\\?#@%]*\z' }
+                'subject' { Assert-WorkerPattern $value ('\A(?:' + ($script:workerDeviceSubject.Values -join '|') + ')=.+\z') }
             }
         }
-        if ($null -eq $match) { return $false }
-        if ($match.Contains('allowed_suffixes') -and $Enrollment.Contains('csr')) {
+    }
+}
+function Test-WorkerAddress([string] $Range, [byte[]] $Address) {
+    $network, $length = $Range -split '/', 2
+    $parsed = $null
+    if ($network -cnotmatch '\A(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)\z' -or ![Net.IPAddress]::TryParse($network, [ref]$parsed)) { throw 'adcs_device_limits' }
+    $bytes = $parsed.GetAddressBytes()
+    $bits = 8 * $bytes.Length
+    if ($null -ne $length) {
+        if ($length -cnotmatch '\A[0-9]{1,3}\z' -or [int]$length -gt $bits) { throw 'adcs_device_limits' }
+        $bits = [int]$length
+    }
+    if ($bytes.Length -ne $Address.Length) { return $false }
+    for ($i = 0; $bits -gt 0; $i++, ($bits -= 8)) {
+        $mask = if ($bits -ge 8) { 255 } else { 256 - [Math]::Pow(2, 8 - $bits) }
+        if (($bytes[$i] -band $mask) -ne ($Address[$i] -band $mask)) { return $false }
+    }
+    return $true
+}
+function Test-WorkerListed($List, [string] $Value) {
+    # -in compares by language rules, which pass over characters that nobody sees.
+    foreach ($entry in $List) { if ([string]::Equals($entry, $Value, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+function Test-WorkerMailbox($Domains, [string] $Value) {
+    # Programs disagree about which one of several at signs separates the domain.
+    return $Value -match '\A[^\s<>()\[\],;:\\"@\uFF20\uFE6B]+@([^@]+)\z' -and (Test-WorkerListed $Domains $Matches[1])
+}
+function Test-WorkerURI($Prefixes, [string] $Value) {
+    if ($Value -match '[\s\\\p{Cc}]|%2e|%2f|%5c|(?:\A|[/:])\.{1,2}(?:[/?#]|\z)' -or $Value -match '\A[^/?#]*//[^/?#]*@') { return $false }
+    # An account identifier in a URI maps the certificate to that Windows account
+    # (KB5014754). Only a prefix that names this kind of URI allows it.
+    $account = $script:workerAccountURI
+    $isAccount = $Value.StartsWith($account, [StringComparison]::OrdinalIgnoreCase)
+    # Scheme and host are the same in capitals.
+    $lower = { param($uri) [regex]::Replace($uri, '\A[^:/?#]*:(?://[^/?#]*)?', { param($start) $start.Value.ToLowerInvariant() }) }
+    $Value = & $lower $Value
+    foreach ($entry in $Prefixes) {
+        $prefix = & $lower $entry
+        if (!$Value.StartsWith($prefix, [StringComparison]::Ordinal) -or ($isAccount -and !$prefix.StartsWith($account, [StringComparison]::Ordinal))) { continue }
+        # A prefix ends at a whole part, so /printers does not allow /printers-2.
+        if ($Value.Length -eq $prefix.Length -or $prefix -match '[/:]\z' -or $Value[$prefix.Length] -eq '/' -or
+            ($Value[$prefix.Length] -eq ':' -and !$prefix.Contains('//'))) { return $true }
+    }
+    return $false
+}
+function Test-WorkerText($Patterns, [string] $Value) {
+    foreach ($pattern in $Patterns) {
+        if ([regex]::IsMatch($Value, '\A' + [regex]::Escape($pattern).Replace('\*', '.*') + '\z', 'IgnoreCase, CultureInvariant, Singleline')) { return $true }
+    }
+    return $false
+}
+function Test-WorkerDeviceUsages($Limits, [string[]] $Usages) {
+    foreach ($usage in $Usages) {
+        if (!$script:workerDeviceUsages.Contains($usage) -or $script:workerDeviceUsages[$usage] -cnotin $Limits['usages']) { return $false }
+    }
+    return $Usages.Count -gt 0
+}
+function Read-WorkerDer([byte[]] $Bytes, [int] $At, [int] $End, [byte[]] $Tags) {
+    # One DER element with its first byte, its content and where the next one starts.
+    if ($At + 2 -gt $End -or $Bytes[$At] -notin $Tags) { throw 'adcs_request_der' }
+    $start = $At + 2
+    $length = [int]$Bytes[$At + 1]
+    if ($length -ge 128) {
+        $size = $length -band 127
+        if ($size -notin (1..3) -or $start + $size -gt $End) { throw 'adcs_request_der' }
+        $length = 0
+        for ($i = 0; $i -lt $size; $i++) { $length = 256 * $length + $Bytes[$start++] }
+        if ($length -lt 128 -or $length -lt [Math]::Pow(256, $size - 1)) { throw 'adcs_request_der' }
+    }
+    if ($start + $length -gt $End) { throw 'adcs_request_der' }
+    return @{ Tag = $Bytes[$At]; At = $At; Start = $start; End = $start + $length }
+}
+function Read-WorkerRequestBody([string] $CSR) {
+    # Where the subject and the public key are in the request itself.
+    $bytes = [Convert]::FromBase64String($CSR)
+    $request = Read-WorkerDer $bytes 0 $bytes.Length 0x30
+    if ($request.End -ne $bytes.Length) { throw 'adcs_request_der' }
+    $body = Read-WorkerDer $bytes $request.Start $request.End 0x30
+    $version = Read-WorkerDer $bytes $body.Start $body.End 2
+    $subject = Read-WorkerDer $bytes $version.End $body.End 0x30
+    $key = Read-WorkerDer $bytes $subject.End $body.End 0x30
+    return @{ Bytes = $bytes; Subject = $subject; Key = [byte[]]$bytes[$key.At..($key.End - 1)] }
+}
+function Read-WorkerSubject($Body) {
+    # Every field of the subject, read from the request itself. The text that Windows makes of a
+    # subject can leave out fields, for example all of them after a NUL.
+    $set = @{ End = $Body.Subject.Start }
+    $pair = @{ End = $Body.Subject.Start }
+    while ($pair.End -lt $Body.Subject.End) {
+        # Cisco IOS puts its serial number and host name into one set.
+        if ($pair.End -eq $set.End) {
+            $set = Read-WorkerDer $Body.Bytes $set.End $Body.Subject.End 0x31
+            $pair = @{ End = $set.Start }
+        }
+        $pair = Read-WorkerDer $Body.Bytes $pair.End $set.End 0x30
+        $type = Read-WorkerDer $Body.Bytes $pair.Start $pair.End 6
+        $text = Read-WorkerDer $Body.Bytes $type.End $pair.End @(12, 18, 19, 20, 22, 30)
+        if ($text.End -ne $pair.End -or $text.Start -eq $text.End -or $type.Start -eq $type.End) { throw 'adcs_request_subject' }
+        $raw = [byte[]]$Body.Bytes[$text.Start..($text.End - 1)]
+        $value = switch ($text.Tag) {
+            12 { [Text.UTF8Encoding]::new($false, $true).GetString($raw) }
+            30 { [Text.UnicodeEncoding]::new($true, $false, $true).GetString($raw) }
+            default {
+                if (@($raw | Where-Object { $_ -ge 128 }).Count) { throw 'adcs_request_subject' }
+                [Text.Encoding]::ASCII.GetString($raw)
+            }
+        }
+        if ($value -match '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\uFFFD]') { throw 'adcs_request_subject' }
+        @{ Type = ConvertTo-WorkerHex $Body.Bytes[$type.Start..($type.End - 1)]; Value = $value }
+    }
+}
+function Get-WorkerKeyIdentifiers([byte[]] $Key) {
+    # The extension values that are computed from the key: SHA-1 and SHA-256 of its bits or of the
+    # whole public key, SHA-256 also cut to 20 bytes.
+    $whole = Read-WorkerDer $Key 0 $Key.Length 0x30
+    $bits = Read-WorkerDer $Key (Read-WorkerDer $Key $whole.Start $whole.End 0x30).End $whole.End 3
+    if ($bits.End -ne $Key.Length -or $Key[$bits.Start] -ne 0) { throw 'adcs_request_der' }
+    $short = [Security.Cryptography.SHA1]::Create()
+    $long = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($start in @(($bits.Start + 1), 0)) {
+            $of = [byte[]]$Key[$start..($Key.Length - 1)]
+            [Convert]::ToBase64String([byte[]](@(4, 20) + $short.ComputeHash($of)))
+            $hash = $long.ComputeHash($of)
+            [Convert]::ToBase64String([byte[]](@(4, 32) + $hash))
+            [Convert]::ToBase64String([byte[]](@(4, 20) + $hash[0..19]))
+        }
+    } finally { $short.Dispose(); $long.Dispose() }
+}
+function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
+    # The template can honour everything in the request, so whatever is not known
+    # and limited here is refused. An error of the decoder is a refusal too.
+    $com = [Collections.Generic.List[object]]::new()
+    try {
+        $body = Read-WorkerRequestBody $CSR
+        $request = New-Object -ComObject 'X509Enrollment.CX509CertificateRequestPkcs10' -ErrorAction Stop
+        $com.Add($request)
+        $request.InitializeDecode($CSR, 1)
+        $seen = @{}
+        foreach ($attribute in $request.CryptAttributes) {
+            $id = $attribute.ObjectId.Value
+            if ($seen.Contains($id) -or $id -cnotin $script:workerDeviceAttributes -or $attribute.Values.Count -ne 1) { return $false }
+            $seen[$id] = $true
+        }
+        $names = [Collections.Generic.List[string]]::new()
+        foreach ($extension in $request.X509Extensions) {
+            $id = $extension.ObjectId.Value
+            if ($seen.Contains($id)) { return $false }
+            $seen[$id] = $true
+            $encoded = $extension.RawData(1)
+            $data = [Security.Cryptography.AsnEncodedData]::new($id, [Convert]::FromBase64String($encoded))
+            switch -CaseSensitive ($id) {
+                '2.5.29.14' {
+                    # The value may be wrong, as that of certmonger is. See Test-WorkerIssuedIdentifier.
+                    $raw = $data.RawData
+                    if ($raw.Length -notin @(22, 34) -or $raw[0] -ne 4 -or $raw[1] -ne $raw.Length - 2) { return $false }
+                }
+                '1.2.840.113549.1.9.15' { } # S/MIME capabilities
+                '2.5.29.19' {
+                    if ([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($data, $false).CertificateAuthority) { return $false }
+                }
+                '2.5.29.15' {
+                    # Digital signature, key encipherment and key agreement.
+                    if ([int][Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new($data, $false).KeyUsages -band -bnot 0xa8) { return $false }
+                }
+                '2.5.29.37' {
+                    $usages = @([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($data, $false).EnhancedKeyUsages | ForEach-Object { $_.Value })
+                    if (!(Test-WorkerDeviceUsages $Limits $usages)) { return $false }
+                }
+                '1.3.6.1.4.1.311.21.10' {
+                    # AD CS gives application policies priority over the usages.
+                    $policies = New-Object -ComObject 'X509Enrollment.CX509ExtensionMSApplicationPolicies' -ErrorAction Stop
+                    $com.Add($policies)
+                    $policies.InitializeDecode(1, $encoded)
+                    if (!(Test-WorkerDeviceUsages $Limits @($policies.Policies | ForEach-Object { $_.ObjectId.Value }))) { return $false }
+                }
+                '2.5.29.17' {
+                    $san = New-Object -ComObject 'X509Enrollment.CX509ExtensionAlternativeNames' -ErrorAction Stop
+                    $com.Add($san)
+                    $san.InitializeDecode(1, $encoded)
+                    foreach ($name in $san.AlternativeNames) {
+                        if ($name.Type -eq 8) {
+                            $address = [Convert]::FromBase64String($name.RawData(1))
+                            if (!(@($Limits['ip_ranges']) -ne $null | Where-Object { Test-WorkerAddress $_ $address })) { return $false }
+                            $names.Add([Net.IPAddress]::new($address).ToString())
+                            continue
+                        }
+                        $value = $name.strValue
+                        $allowed = switch ($name.Type) {
+                            2 { Test-WorkerMailbox $Limits['email_domains'] $value }
+                            3 {
+                                Assert-WorkerEnrollmentName $value.ToLowerInvariant() -Wildcard
+                                (Test-WorkerListed $Limits['dns_names'] $value) -or (Test-WorkerNameUnder $value $Limits['dns_suffixes'])
+                            }
+                            7 { Test-WorkerURI $Limits['uri_prefixes'] $value }
+                            11 { Test-WorkerMailbox $Limits['upn_suffixes'] $value }
+                        }
+                        if (!$allowed) { return $false }
+                        $names.Add($value)
+                    }
+                }
+                default { return $false }
+            }
+        }
+        $named = $names.Count -gt 0
+        foreach ($part in @(Read-WorkerSubject $body)) {
+            $field = $script:workerDeviceSubject[$part.Type]
+            if ($part.Type -ceq '550403') { # common name
+                if (!(Test-WorkerListed $names $part.Value) -and !(Test-WorkerText $Limits['common_names'] $part.Value)) { return $false }
+                $named = $true
+            } elseif (!$field -or !(Test-WorkerText @($Limits['subject'] | Where-Object { $_ -like ($field + '=*') }) ($field + '=' + $part.Value))) {
+                return $false
+            }
+        }
+        return $named
+    } catch { return $false } finally {
+        foreach ($object in $com) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
+    }
+}
+# Whether the server may allow this device request alone, without a pair in the local file. A name
+# that belongs to a Windows or mail account needs an administrator of this computer to list it.
+function Test-WorkerDeviceAccount($Limits) {
+    if ($Limits.Contains('email_domains') -or $Limits.Contains('upn_suffixes')) { return $true }
+    foreach ($prefix in $Limits['uri_prefixes']) { if ($prefix.StartsWith($script:workerAccountURI, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    foreach ($field in $Limits['subject']) { if ($field.StartsWith('EMAILADDRESS=', [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+# A request needs the permission of a local administrator and the pair and names from the server.
+# The permission is either the pair in adcs-operations.json or, without that file, the consent
+# given during setup. A submission without names comes from an older server, which relies on the
+# file and knows no other refusal. A read-back never has names.
+function Test-WorkerEnrollmentAllowed([string] $Directory, $Enrollment, [ref] $Reason) {
+    try {
+        $submit = $Enrollment.Contains('csr')
+        $device = $Enrollment.Contains('devices')
+        $named = $Enrollment.Contains('allowed_names') -or $Enrollment.Contains('allowed_suffixes')
+        $local = Read-WorkerEnrollmentPairs $Directory
+        $match = $null
+        if ($local.Exists) {
+            foreach ($pair in $local.Pairs) {
+                if ($pair.ca_config -ceq $Enrollment.ca_config -and $pair.template -ceq $Enrollment.template) {
+                    if ($null -ne $match) { return $false }
+                    $match = $pair
+                }
+            }
+            if ($null -eq $match) { return $false }
+        } else {
+            if ($submit -and !$named -and !$device) { return $false }
+            if (!(Test-WorkerEnrollmentConsent $Directory)) {
+                $Reason.Value = 'adcs_permission_off'
+                return $false
+            }
+        }
+        if (!$submit) { return $true }
+        $limited = $null -ne $match -and $match.Contains('allowed_suffixes')
+        if ($device) {
+            $Reason.Value = 'adcs_agent_device_limits'
+            Assert-WorkerDeviceLimits $Enrollment.devices
+            if ($local.Exists) { if (!$match.Contains('devices')) { return $false } }
+            elseif (Test-WorkerDeviceAccount $Enrollment.devices) { return $false }
+            $Reason.Value = 'adcs_agent_name_policy'
+            return (Test-WorkerDeviceRequest $Enrollment.csr $Enrollment.devices) -and (!$local.Exists -or (Test-WorkerDeviceRequest $Enrollment.csr $match.devices))
+        }
+        if ($null -ne $match -and $match.Contains('devices') -and !$limited) {
+            # A pair with limits for devices only has no other requests to allow.
+            $Reason.Value = 'adcs_agent_name_policy'
+            if (!(Test-WorkerDeviceRequest $Enrollment.csr $match.devices)) { return $false }
+        }
+        if ($named -or $limited) {
             $Reason.Value = 'adcs_agent_name_policy'
             $names = @(Get-WorkerEnrollmentDNSNames $Enrollment.csr)
             if ($names.Count -eq 0) { return $false }
             foreach ($name in $names) {
-                $allowed = $false
-                foreach ($suffix in $match.allowed_suffixes) {
-                    if ($name.EndsWith('.' + $suffix, [StringComparison]::OrdinalIgnoreCase)) { $allowed = $true; break }
-                }
-                if (!$allowed) { return $false }
+                if ($limited -and !(Test-WorkerNameUnder $name $match.allowed_suffixes)) { return $false }
+                if ($named -and $name -notin @($Enrollment['allowed_names']) -and !(Test-WorkerNameUnder $name $Enrollment['allowed_suffixes'])) { return $false }
             }
         }
         return $true
@@ -106,6 +428,24 @@ function Get-WorkerEnrollmentCertificate($Client, [int] $Id) {
         if ($chain.Count -gt 8 -or ($leaf.Length + $package.Length) -gt 90000) { throw 'adcs_invalid_chain' }
         return @{ state = 'issued'; request_id = $Id; leaf = $leafBase64; chain = $chain }
     } finally { foreach ($cert in $certs) { $cert.Dispose() } }
+}
+function Test-WorkerIssuedIdentifier([byte[]] $Certificate) {
+    # Active Directory can map a certificate to an account by its key identifier, and a CA without
+    # the updates of April 2025 takes the one of the request (CVE-2025-27740). Such a certificate
+    # stays here. An error of the reader withholds it too.
+    try {
+        $whole = Read-WorkerDer $Certificate 0 $Certificate.Length 0x30
+        $body = Read-WorkerDer $Certificate $whole.Start $whole.End 0x30
+        $at = $body.Start
+        # Version, serial number, algorithm, issuer, validity and subject come before the key.
+        foreach ($tag in 0xa0, 2, 0x30, 0x30, 0x30, 0x30) { $at = (Read-WorkerDer $Certificate $at $body.End $tag).End }
+        $key = Read-WorkerDer $Certificate $at $body.End 0x30
+        $allowed = @(Get-WorkerKeyIdentifiers ([byte[]]$Certificate[$key.At..($key.End - 1)]))
+        $parsed = [Security.Cryptography.X509Certificates.X509Certificate2]::new($Certificate)
+        try {
+            return @($parsed.Extensions | Where-Object { $_.Oid.Value -ceq '2.5.29.14' -and [Convert]::ToBase64String($_.RawData) -cnotin $allowed }).Count -eq 0
+        } finally { $parsed.Dispose() }
+    } catch { return $false }
 }
 function Test-WorkerSubmitNotDispatched([Exception] $Exception) {
     # HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE) explicitly says the remote
@@ -214,7 +554,13 @@ function Invoke-WorkerEnrollment($Context, $Operation, [scriptblock] $BeforeCall
                 $result.disposition = $message.Substring(0, [Math]::Min(500, $message.Length))
                 $result.state = 'denied'
             }
-            3 { if ($id -gt 0) { return Get-WorkerEnrollmentCertificate $client $id } }
+            3 {
+                if ($id -gt 0) {
+                    $issued = Get-WorkerEnrollmentCertificate $client $id
+                    if (Test-WorkerIssuedIdentifier ([Convert]::FromBase64String($issued.leaf))) { return $issued }
+                    $result.state = 'parked'; $result.disposition = 'adcs_invalid_certificate'
+                }
+            }
             4 { $result.state = 'parked'; $result.disposition = 'adcs_issued_out_of_band' }
             5 { if ($id -gt 0) { $result.state = 'pending'; $result.Remove('disposition') } }
             6 { $result.state = 'parked'; $result.disposition = 'adcs_request_revoked' }
@@ -230,4 +576,296 @@ function Invoke-WorkerEnrollment($Context, $Operation, [scriptblock] $BeforeCall
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($client)
         }
     }
+}
+
+# Detection of CAs and templates: a read of the Public Key Services container in the configuration
+# partition with the computer account. Everything read was written by others. It is bounded in
+# number and size, checked for its characters and only reported. The server decides what it means.
+$script:WorkerEnrollRight = [guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55' # MS-CRTD 2.5.1
+
+function Open-WorkerDirectory {
+    # Sign and seal with the computer account. No credential is supplied or stored.
+    Add-Type -AssemblyName System.DirectoryServices, System.DirectoryServices.Protocols -ErrorAction Stop
+    $domain = [DirectoryServices.ActiveDirectory.Domain]::GetComputerDomain()
+    $controller = $null
+    try {
+        $name = $domain.Name
+        $controller = $domain.FindDomainController()
+        $server = $controller.Name
+    } finally { if ($null -ne $controller) { $controller.Dispose() }; $domain.Dispose() }
+    $connection = [DirectoryServices.Protocols.LdapConnection]::new([DirectoryServices.Protocols.LdapDirectoryIdentifier]::new($server, 389, $true, $false))
+    try {
+        $connection.AuthType = [DirectoryServices.Protocols.AuthType]::Kerberos
+        $connection.Timeout = [TimeSpan]::FromSeconds(10)
+        $connection.SessionOptions.ProtocolVersion = 3
+        $connection.SessionOptions.Signing = $true
+        $connection.SessionOptions.Sealing = $true
+        $connection.SessionOptions.ReferralChasing = [DirectoryServices.Protocols.ReferralChasingOptions]::None
+        $connection.Bind()
+    } catch { $connection.Dispose(); throw }
+    return @{ Connection = $connection; Domain = $name }
+}
+function Get-WorkerComputerSid([string] $Domain) {
+    return [Security.Principal.NTAccount]::new($Domain, [Environment]::MachineName + '$').Translate([Security.Principal.SecurityIdentifier])
+}
+# One search, returned as plain data: @{ More; Entries = @(@{ name = @(values) }) }. Values are byte
+# arrays. This is the only function that talks to Active Directory.
+function Search-WorkerDirectory($Session, [string] $Base, [string] $Filter, [string[]] $Attributes, [int] $Limit, [string] $Scope = 'OneLevel') {
+    $entries = [Collections.Generic.List[object]]::new()
+    $request = [DirectoryServices.Protocols.SearchRequest]::new($Base, $Filter, [DirectoryServices.Protocols.SearchScope]$Scope, $Attributes)
+    $request.TimeLimit = [TimeSpan]::FromSeconds(10)
+    if ('nTSecurityDescriptor' -cin $Attributes) {
+        [void]$request.Controls.Add([DirectoryServices.Protocols.SecurityDescriptorFlagControl]::new([DirectoryServices.Protocols.SecurityMasks]::Dacl))
+    }
+    $page = $null
+    if ($Scope -cne 'Base') {
+        $page = [DirectoryServices.Protocols.PageResultRequestControl]::new(100)
+        [void]$request.Controls.Add($page)
+    }
+    while ($true) {
+        # A search can have many pages, each with its own time limit.
+        if ($null -ne $Session['Clock']) { Assert-WorkerLeaseTime $Session.Clock $Session.Deadline 30 }
+        $response = $Session.Connection.SendRequest($request)
+        foreach ($entry in $response.Entries) {
+            if ($entries.Count -ge $Limit) { return @{ More = $true; Entries = $entries.ToArray() } }
+            $values = @{}
+            foreach ($name in $Attributes) {
+                $attribute = $entry.Attributes[$name]
+                if ($null -ne $attribute) { $values[$name] = [object[]]$attribute.GetValues([byte[]]) }
+            }
+            $entries.Add($values)
+        }
+        $next = @($response.Controls | Where-Object { $_ -is [DirectoryServices.Protocols.PageResultResponseControl] })
+        if ($null -eq $page -or $next.Count -ne 1 -or $next[0].Cookie.Length -eq 0) { break }
+        $page.Cookie = $next[0].Cookie
+    }
+    return @{ More = $false; Entries = $entries.ToArray() }
+}
+function Get-WorkerDirectoryValues($Entry, [string] $Name) {
+    # An absent attribute has no values. The comma keeps a single byte array in one piece.
+    if ($null -eq $Entry[$Name]) { return ,([object[]]@()) }
+    return ,([object[]]$Entry[$Name])
+}
+function Get-WorkerDirectoryText($Entry, [string] $Name) {
+    $values = Get-WorkerDirectoryValues $Entry $Name
+    if ($values.Count -eq 0 -or $values[0] -isnot [byte[]] -or $values[0].Length -gt 4096) { return '' }
+    return [Text.UTF8Encoding]::new($false).GetString($values[0])
+}
+function Get-WorkerDirectoryNumber($Entry, [string] $Name, [long] $Default = 0) {
+    $value = [long]0
+    if ([long]::TryParse((Get-WorkerDirectoryText $Entry $Name), [Globalization.NumberStyles]::AllowLeadingSign, [Globalization.CultureInfo]::InvariantCulture, [ref]$value)) { return $value }
+    return $Default
+}
+# One line of visible text. Control, format, surrogate and unassigned characters are replaced.
+function ConvertTo-WorkerDirectoryLabel([string] $Text) {
+    $label = ($Text -creplace '[^\p{L}\p{Mn}\p{Mc}\p{Me}\p{N}\p{P}\p{S} ]', '?').Trim()
+    if ($label.Length -gt 256) { $label = $label.Substring(0, 256) }
+    while ([Text.Encoding]::UTF8.GetByteCount($label) -gt 256) { $label = $label.Substring(0, $label.Length - 1) }
+    return $label
+}
+function Test-WorkerDirectoryName([string] $Text) { return ($Text -cne '' -and (ConvertTo-WorkerDirectoryLabel $Text) -ceq $Text) }
+function Get-WorkerDirectoryPeriod($Entry, [string] $Name) {
+    # An interval of 100 ns units, stored as a negative number (MS-CRTD 2.11 and 2.15).
+    $values = Get-WorkerDirectoryValues $Entry $Name
+    if ($values.Count -ne 1 -or $values[0] -isnot [byte[]] -or $values[0].Length -ne 8) { return [long]0 }
+    $ticks = [BitConverter]::ToInt64($values[0], 0)
+    if ($ticks -ge 0) { return [long]0 }
+    return [long][Math]::Floor(-[decimal]$ticks / 10000000)
+}
+# Whether the DACL gives one of these SIDs the Enroll right: MS-CRTD 2.5.1 and MS-WCCE
+# 3.2.2.6.2.1.4.3. The first matching entry decides. A conditional entry cannot be decided here.
+function Get-WorkerEnrollRight($Entry, $Sids) {
+    try {
+        $values = Get-WorkerDirectoryValues $Entry 'nTSecurityDescriptor'
+        if ($values.Count -ne 1 -or $null -eq $Sids -or $Sids.Count -eq 0) { return 'unknown' }
+        $dacl = [Security.AccessControl.RawSecurityDescriptor]::new([byte[]]$values[0], 0).DiscretionaryAcl
+        if ($null -eq $dacl) { return 'unknown' }
+        foreach ($ace in $dacl) {
+            if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue } # the enum has bytes, which 5.1 cannot combine
+            if ($ace -isnot [Security.AccessControl.QualifiedAce]) { return 'unknown' }
+            if (!($ace.AccessMask -band 0x100) -or !$Sids.Contains($ace.SecurityIdentifier.Value)) { continue }
+            if ($ace -is [Security.AccessControl.ObjectAce] -and ($ace.ObjectAceFlags -band [Security.AccessControl.ObjectAceFlags]::ObjectAceTypePresent) -and
+                $ace.ObjectAceType -ne $script:WorkerEnrollRight) { continue }
+            if ($ace.IsCallback) { return 'unknown' }
+            switch ($ace.AceQualifier) { 'AccessAllowed' { return 'yes' }; 'AccessDenied' { return 'no' }; default { return 'unknown' } }
+        }
+        return 'no'
+    } catch { return 'unknown' }
+}
+function ConvertTo-WorkerDirectoryTemplate($Entry, $Sids) {
+    $name = Get-WorkerDirectoryText $Entry 'cn'
+    if (!(Test-WorkerDirectoryName $name)) { return $null }
+    $label = ConvertTo-WorkerDirectoryLabel (Get-WorkerDirectoryText $Entry 'displayName')
+    if ($label -ceq '') { $label = $name }
+    $usages = @(foreach ($value in (Get-WorkerDirectoryValues $Entry 'pKIExtendedKeyUsage')) { [Text.Encoding]::UTF8.GetString([byte[]]$value) })
+    foreach ($oid in $usages) { if ($oid.Length -gt 128 -or $oid -cnotmatch '\A[0-2](?:\.(?:0|[1-9][0-9]{0,9})){1,31}\z') { return $null } }
+    # More uses than fit still show that the template allows more than TLS.
+    if ($usages.Count -gt 32) { $usages = $usages[0..31] }
+    $usage = Get-WorkerDirectoryValues $Entry 'pKIKeyUsage'
+    $bits = 0
+    if ($usage.Count -eq 1 -and $usage[0] -is [byte[]]) {
+        if ($usage[0].Length -gt 0) { $bits = [int]$usage[0][0] }
+        if ($usage[0].Length -gt 1) { $bits = $bits -bor ([int]$usage[0][1] -shl 8) }
+    }
+    $size = Get-WorkerDirectoryNumber $Entry 'msPKI-Minimal-Key-Size'
+    $signatures = Get-WorkerDirectoryNumber $Entry 'msPKI-RA-Signature'
+    $template = @{
+        name = $name; display_name = $label; flags = Get-WorkerDirectoryNumber $Entry 'flags'
+        name_flags = Get-WorkerDirectoryNumber $Entry 'msPKI-Certificate-Name-Flag'
+        enrollment_flags = Get-WorkerDirectoryNumber $Entry 'msPKI-Enrollment-Flag'
+        private_key_flags = Get-WorkerDirectoryNumber $Entry 'msPKI-Private-Key-Flag'
+        # A negative number is no valid value. The largest one makes the template unfit.
+        signatures = $(if ($signatures -lt 0) { [long][int]::MaxValue } else { $signatures })
+        schema_version = Get-WorkerDirectoryNumber $Entry 'msPKI-Template-Schema-Version' 1
+        min_key_size = $(if ($size -lt 0) { [long][int]::MaxValue } else { $size })
+        key_usage = $bits; usages = $usages
+        validity_seconds = Get-WorkerDirectoryPeriod $Entry 'pKIExpirationPeriod'
+        renewal_seconds = Get-WorkerDirectoryPeriod $Entry 'pKIOverlapPeriod'
+        enroll = Get-WorkerEnrollRight $Entry $Sids
+    }
+    # Name`Type`Value` triplets for templates with a key storage provider (MS-CRTD 2.23.2).
+    if ((Get-WorkerDirectoryText $Entry 'msPKI-RA-Application-Policies') -cmatch 'msPKI-Asymmetric-Algorithm`[A-Za-z_]{1,20}`([A-Za-z0-9_.:-]{1,64})`') { $template.key_algorithm = $Matches[1] }
+    return $template
+}
+function Get-WorkerDirectorySids($Session, [string] $Naming) {
+    # The groups of the computer account as the domain controller computes them, plus the two that
+    # every signed-in account has. Without them the Enroll right is reported as unknown.
+    try {
+        $sid = Get-WorkerComputerSid $Session.Domain
+        $found = Search-WorkerDirectory $Session ('<SID=' + $sid.Value + '>') '(objectClass=*)' @('tokenGroups') 1 'Base'
+        if ($found.Entries.Count -ne 1) { return $null }
+        $sids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($value in @($sid.Value, 'S-1-1-0', 'S-1-5-11')) { [void]$sids.Add($value) }
+        $groups = Get-WorkerDirectoryValues $found.Entries[0] 'tokenGroups'
+        if ($groups.Count -eq 0) { return $null }
+        foreach ($value in $groups) { [void]$sids.Add([Security.Principal.SecurityIdentifier]::new([byte[]]$value, 0).Value) }
+        return ,$sids
+    } catch { return $null }
+}
+function Read-WorkerDirectoryCertificate($Value) {
+    # Returns $null for anything but one X.509 certificate of ordinary size.
+    try {
+        $raw = [byte[]]$Value
+        if ($raw.Length -eq 0 -or $raw.Length -gt 4096 -or [Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { return $null }
+        $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+        try {
+            if ($cert.RawData.Length -ne $raw.Length) { return $null }
+            return @{ Raw = $raw; Id = Get-WorkerSha256 $raw; Subject = [Convert]::ToBase64String($cert.SubjectName.RawData)
+                Issuer = [Convert]::ToBase64String($cert.IssuerName.RawData); Name = $cert.GetNameInfo('SimpleName', $false) }
+        } finally { $cert.Dispose() }
+    } catch { return $null }
+}
+function Get-WorkerDirectoryCAName([string] $Name, $Certificates) {
+    # The directory replaces special characters by !XXXX and shortens long names with a hash.
+    # A shortened name cannot be undone. The CA certificate then has the full one.
+    if ($Name.Length -ge 51 -and @($Certificates).Count -gt 0 -and $Certificates[0].Name) { return $Certificates[0].Name }
+    return [regex]::Replace($Name, '!([0-9A-Fa-f]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+}
+function Read-WorkerEnrollmentDirectory($Context, $Lease, $Clock, [double] $Deadline) {
+    $session = $null
+    try {
+        $session = Open-WorkerDirectory
+        $session.Clock = $Clock; $session.Deadline = $Deadline
+        $root = Search-WorkerDirectory $session '' '(objectClass=*)' @('configurationNamingContext') 1 'Base'
+        $naming = if ($root.Entries.Count -eq 1) { Get-WorkerDirectoryText $root.Entries[0] 'configurationNamingContext' } else { '' }
+        if ($naming -cnotmatch '\ACN=Configuration,DC=') { throw 'configuration' }
+        $services = 'CN=Public Key Services,CN=Services,' + $naming
+        $truncated = $false
+
+        $pool = [ordered]@{}
+        $authorities = [Collections.Generic.List[object]]::new()
+        $found = Search-WorkerDirectory $session ('CN=Enrollment Services,' + $services) '(objectClass=pKIEnrollmentService)' @('cn','dNSHostName','cACertificate','certificateTemplates') 16
+        if ($found.More) { $truncated = $true }
+        $published = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $configs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $found.Entries) {
+            $certificates = @(foreach ($value in (Get-WorkerDirectoryValues $entry 'cACertificate')) { $parsed = Read-WorkerDirectoryCertificate $value; if ($null -ne $parsed) { $parsed } })
+            if ($certificates.Count -gt 8) { $certificates = $certificates[0..7]; $truncated = $true }
+            $name = Get-WorkerDirectoryCAName (Get-WorkerDirectoryText $entry 'cn') $certificates
+            $config = (Get-WorkerDirectoryText $entry 'dNSHostName') + '\' + $name
+            try { Assert-WorkerEnrollmentPair @{ ca_config = $config; template = 'template' } } catch { $truncated = $true; continue }
+            # A CA whose name cannot be shown safely is left out. It can still be typed.
+            if (!(Test-WorkerDirectoryName $name) -or !$configs.Add($config)) { $truncated = $true; continue }
+            foreach ($certificate in $certificates) { if (!$pool.Contains($certificate.Id) -and $pool.Count -lt 32) { $pool[$certificate.Id] = $certificate } }
+            $names = @(foreach ($value in (Get-WorkerDirectoryValues $entry 'certificateTemplates')) { [Text.Encoding]::UTF8.GetString([byte[]]$value) })
+            foreach ($item in $names) { [void]$published.Add($item) }
+            $authorities.Add(@{ config = $config; name = $name; ids = @($certificates | ForEach-Object { $_.Id }); names = $names })
+        }
+
+        $templates = [Collections.Generic.List[object]]::new()
+        if ($published.Count -gt 0) {
+            Assert-WorkerLeaseTime $Clock $Deadline 30
+            $sids = Get-WorkerDirectorySids $session
+            $found = Search-WorkerDirectory $session ('CN=Certificate Templates,' + $services) '(objectClass=pKICertificateTemplate)' @(
+                'cn','displayName','flags','pKIKeyUsage','pKIExtendedKeyUsage','pKIExpirationPeriod','pKIOverlapPeriod','msPKI-Certificate-Name-Flag','msPKI-Enrollment-Flag',
+                'msPKI-Private-Key-Flag','msPKI-RA-Signature','msPKI-Minimal-Key-Size','msPKI-Template-Schema-Version','msPKI-RA-Application-Policies','nTSecurityDescriptor') 1000
+            if ($found.More) { $truncated = $true }
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($entry in $found.Entries) {
+                if (!$published.Contains((Get-WorkerDirectoryText $entry 'cn'))) { continue }
+                $template = ConvertTo-WorkerDirectoryTemplate $entry $sids
+                if ($null -eq $template -or $templates.Count -ge 200 -or !$seen.Add($template.name)) { $truncated = $true; continue }
+                $templates.Add($template)
+            }
+            # A subordinate CA needs its root. Issuers are found by name only; the server checks signatures.
+            Assert-WorkerLeaseTime $Clock $Deadline 30
+            $parents = @(foreach ($container in @('CN=Certification Authorities,','CN=AIA,')) {
+                $found = Search-WorkerDirectory $session ($container + $services) '(objectClass=certificationAuthority)' @('cACertificate') 64
+                if ($found.More) { $truncated = $true }
+                foreach ($entry in $found.Entries) { foreach ($value in (Get-WorkerDirectoryValues $entry 'cACertificate')) { $parsed = Read-WorkerDirectoryCertificate $value; if ($null -ne $parsed) { $parsed } } }
+            })
+            for ($depth = 0; $depth -lt 5; $depth++) {
+                $wanted = @($pool.Values | Where-Object { $_.Issuer -cne $_.Subject } | ForEach-Object { $_.Issuer })
+                $added = $false
+                foreach ($parent in $parents) {
+                    if ($parent.Subject -cin $wanted -and !$pool.Contains($parent.Id) -and $pool.Count -lt 32) { $pool[$parent.Id] = $parent; $added = $true }
+                }
+                if (!$added) { break }
+            }
+        }
+
+        $result = @{ authorities = @(); templates = @(); certificates = @(); truncated = $false }
+        try {
+            $local = Read-WorkerEnrollmentPairs $Context.Directory
+            if ($local.Exists) { $result.local_pairs = @($local.Pairs | ForEach-Object { $pair = @{ ca_config = $_.ca_config; template = $_.template }; if ($_.Contains('devices')) { $pair.devices = $true }; $pair }) }
+        } catch { } # the poll reports a file that cannot be used
+        # The report and its journal row have fixed limits. What does not fit is left out and said so.
+        $free = Get-WorkerReportSize $Lease $result
+        $left = [Math]::Min($free.Bytes, $free.Chars) - 1024
+        $index = @{}
+        $room = 65536
+        $certificates = @(foreach ($certificate in $pool.Values) {
+            $text = [Convert]::ToBase64String($certificate.Raw)
+            if ($text.Length + 3 -gt $room) { $truncated = $true; continue }
+            $room -= $text.Length + 3; $left -= $text.Length + 3
+            $index[$certificate.Id] = $index.Count
+            $text
+        })
+        $known = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($template in $templates) { $known[$template.name] = $template.name }
+        $size = { param($Item) $script:WorkerUtf8.GetByteCount((ConvertTo-Json -InputObject $Item -Compress -Depth 6)) + 1 }
+        $listed = @(foreach ($ca in $authorities) {
+            $item = @{
+                config = $ca.config; name = $ca.name
+                certificates = @($ca.ids | Where-Object { $index.ContainsKey($_) } | ForEach-Object { $index[$_] })
+                templates = @($ca.names | Where-Object { $known.ContainsKey($_) } | ForEach-Object { $known[$_] } | Select-Object -Unique)
+            }
+            $need = & $size $item
+            if ($need -gt $left) { $truncated = $true; continue }
+            $left -= $need
+            $item
+        })
+        $kept = @(foreach ($template in $templates) {
+            $need = & $size $template
+            if ($need -gt $left) { $truncated = $true; continue }
+            $left -= $need
+            $template
+        })
+        $result.certificates = $certificates; $result.authorities = $listed; $result.templates = $kept; $result.truncated = $truncated
+        return $result
+    } catch {
+        if ($_.Exception.Message -ceq 'lease_expired') { throw }
+        # The text of a platform error can name accounts and servers. It stays on this computer.
+        throw 'adcs_directory_unavailable'
+    } finally { if ($null -ne $session) { $session.Connection.Dispose() } }
 }

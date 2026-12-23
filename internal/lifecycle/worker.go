@@ -339,11 +339,11 @@ func (a Acting) DeleteWorkerHost(ctx context.Context, id string) error {
 			return conflictf("only a removed or rejected host can be deleted. Remove the host first")
 		}
 		var issues bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_profiles WHERE host_id=?)`, id).Scan(&issues); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_profile_agents WHERE host_id=?)`, id).Scan(&issues); err != nil {
 			return err
 		}
 		if issues {
-			return conflictf("a certificate authority still issues through this host. Delete that CA profile first")
+			return conflictf("a certificate authority still issues through this host. Choose another agent for that CA, or delete the CA profile first")
 		}
 		var connection store.ConnectionProfile
 		if h.ConnectionID != "" {

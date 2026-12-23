@@ -33,7 +33,8 @@ $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
 foreach ($name in @('Heading','Intro','Connect','Manual','ManualRoot','Configured','ConfiguredUrl','ConfiguredRoot','RootConfirmed','Address','ServerName','RootFile','Browse','Fingerprint','Code',
     'Review','HostDetails','MatchCode','Key','Mode','ServiceStep','Checked','CheckedText','Status','Action','CloseSetup','Tray','TrayNote','TrayCommand',
-    'Ldaps','LdapsHost','LdapsState','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','LdapsDelivery','LdapsDeliveryNote','LdapsDeliveryCommand','DcNote','DcNoteText')) {
+    'Ldaps','LdapsHost','LdapsState','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','LdapsDelivery','LdapsDeliveryNote','LdapsDeliveryCommand','DcNote','DcNoteText',
+    'CertificateRequests','Adcs','AdcsHost','AdcsState','AdcsWhat')) {
     $controls[$name] = $window.FindName($name)
 }
 $state = @{ ExitCode = 1602; Busy = $false; Next = 'Enrol'; Configured = $null }
@@ -136,12 +137,42 @@ function Show-SetupLdaps($Result) {
     elseif ($Result['Changed'] -ceq 'Revoked') { $controls.Status.Text = 'Consent revoked. A first LDAPS setup is refused until you allow it again.' }
 }
 
+# Whether this computer may request certificates from AD CS. Shown when setup runs again.
+function Show-SetupAdcs($Result) {
+    $state.ExitCode = 0
+    $controls.Heading.Text = 'Certificate requests on this computer'
+    $controls.Intro.Text = 'The agent service is installed and active. Here you decide whether VERNIMP may request certificates from Microsoft AD CS through this computer.'
+    $controls.Adcs.Visibility = 'Visible'
+    $controls.AdcsHost.Text = $Result.Name + [Environment]::NewLine + $Result.Address
+    $controls.AdcsWhat.Text = $Result.Warning
+    $controls.Action.IsDefault = $false
+    $controls.Action.IsEnabled = $true
+    $controls.Action.Visibility = 'Visible'
+    $controls.CloseSetup.Content = 'Close'
+    if ($Result.Allowed) {
+        $state.Next = 'RevokeAdcs'
+        $controls.Action.Content = 'Stop allowing'
+        $controls.AdcsState.Text = 'Allowed.'
+    } else {
+        $state.Next = 'AllowAdcs'
+        $controls.Action.Content = 'Allow requests'
+        $controls.AdcsState.Text = 'Not allowed.'
+    }
+    # The file decides on its own, with or without this consent.
+    if ($Result.LocalFile) { $controls.AdcsState.Text = 'Limited to the CAs and templates in adcs-operations.json on this computer. The setting here counts once that file is removed: ' + $(if ($Result.Allowed) { 'allowed.' } else { 'not allowed.' }) }
+    if ($Result['Message']) { $controls.Status.Text = $Result.Message }
+    elseif ($Result['Changed'] -ceq 'Allowed') { $controls.Status.Text = 'Certificate requests allowed. The console shows it after the next contact with the agent.' }
+    elseif ($Result['Changed'] -ceq 'Revoked') { $controls.Status.Text = 'Certificate requests are no longer allowed.' }
+    [void]$controls.AdcsState.Focus()
+}
+
 function Set-SetupResult($Result) {
     $state.Busy = $false
     $controls.CloseSetup.IsEnabled = $true
     $controls.Connect.IsEnabled = $true
     $controls.Review.IsEnabled = $true
     $controls.Ldaps.IsEnabled = $true
+    $controls.Adcs.IsEnabled = $true
     $controls.Status.Text = ''
     switch ($Result.Step) {
         'Connect' {
@@ -223,12 +254,14 @@ function Set-SetupResult($Result) {
             [void]$controls.Key.Focus()
         }
         'Ldaps' { Show-SetupLdaps $Result }
+        'Adcs' { Show-SetupAdcs $Result }
         default {
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
             $controls.Connect.Visibility = 'Collapsed'
             $controls.Review.Visibility = 'Collapsed'
             $controls.Ldaps.Visibility = 'Collapsed'
+            $controls.Adcs.Visibility = 'Collapsed'
             if ($Result.Step -eq 'Done') {
                 $state.ExitCode = 0
                 $controls.Heading.Text = 'Windows service installed'
@@ -261,6 +294,7 @@ function Start-SetupStep([string] $Phase) {
     $controls.Connect.IsEnabled = $false
     $controls.Review.IsEnabled = $false
     $controls.Ldaps.IsEnabled = $false
+    $controls.Adcs.IsEnabled = $false
     $state.Fields = @{}
     if ($Phase -eq 'Check' -and $SetupFile) {
         $state.Fields.SetupFile = $SetupFile
@@ -272,6 +306,7 @@ function Start-SetupStep([string] $Phase) {
             Address = $state.Configured.ServerUrl; Name = $controls.ServerName.Text
             Fingerprint = $state.Configured.Fingerprint
             Code = $controls.Code.SecurePassword
+            CertificateRequests = [bool]$controls.CertificateRequests.IsChecked
         }
         $controls.Code.Clear()
     } elseif ($Phase -eq 'Enrol') {
@@ -280,6 +315,7 @@ function Start-SetupStep([string] $Phase) {
             Address = $controls.Address.Text; Name = $controls.ServerName.Text
             Fingerprint = $controls.Fingerprint.Text; File = $controls.RootFile.Text
             Code = $controls.Code.SecurePassword
+            CertificateRequests = [bool]$controls.CertificateRequests.IsChecked
         }
         $controls.Code.Clear()
     } elseif ($Phase -eq 'Install') {
@@ -291,6 +327,8 @@ function Start-SetupStep([string] $Phase) {
         $controls.LdapsConfirmation.Clear()
     } elseif ($Phase -eq 'RevokeLdaps') {
         $controls.Status.Text = 'Revoking the local consent...'
+    } elseif ($Phase -in @('AllowAdcs', 'RevokeAdcs')) {
+        $controls.Status.Text = 'Saving the setting...'
     }
     try {
         $state.Runspace = [RunspaceFactory]::CreateRunspace()

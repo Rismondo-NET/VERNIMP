@@ -28,6 +28,7 @@ type AgentPoll struct {
 	WindowsRoleReport       string
 	Enrollment              bool
 	EnrollmentRecovery      bool
+	ADCSPermission          string
 	DNSChallenge            bool
 	WindowsPayloadVersion   string
 	Supported               bool

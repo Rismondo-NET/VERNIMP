@@ -575,6 +575,15 @@ func TestClosedProfilesLookUnknown(t *testing.T) {
 	}
 }
 
+// approveGrant approves the enrollment grant as the preview names it.
+func (w *world) approveGrant(id string) {
+	w.t.Helper()
+	sc, err := w.s.GrantScope(w.ctx, w.s.ca.DB.SQL(), id)
+	w.ok(err)
+	_, err = w.s.ca.Approvals.Create(w.ctx, "admin", approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionSCEPGrant, Objects: sc.Named()})
+	w.ok(err)
+}
+
 func TestProductionNeedsAGrantForThisProfile(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvProduction, nil)
@@ -586,10 +595,7 @@ func TestProductionNeedsAGrantForThisProfile(t *testing.T) {
 	if status, _, _ := w.get(p, "operation=GetCACert"); status != http.StatusNotFound {
 		t.Fatalf("GetCACert before the grant = %d", status)
 	}
-	approve := func(id string) {
-		_, err := w.s.ca.Approvals.Create(w.ctx, "admin", approval.CreateInput{Kind: approval.SingleUse, Action: approval.ActionSCEPGrant, Objects: []approval.Ref{{Type: "scep_profile", ID: id}}})
-		w.ok(err)
-	}
+	approve := func(id string) { w.approveGrant(id) }
 	approve(other.ID)
 	if _, err := w.s.Grant(w.ctx, "admin", p.ID, 30); !errors.Is(err, approval.ErrRequired) {
 		t.Fatalf("a grant under the approval of another profile: %v", err)

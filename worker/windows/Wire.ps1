@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.41'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.42'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -140,7 +140,7 @@ function Assert-WorkerLease($Lease) {
     if ($Lease.lease_seconds -isnot [long] -or $Lease.lease_seconds -lt 1 -or $Lease.lease_seconds -gt $script:WorkerV1.Lease) { throw 'protocol_lease_time' }
     $op = $Lease.operation
     Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment','initialize')
-    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|preflight_binding|initialize_binding)\z'
+    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|adcs_directory|preflight_binding|initialize_binding)\z'
     switch ($op.kind) {
         'inventory' {
             Assert-WorkerShape $op @('kind') @('fingerprint','bindings')
@@ -170,6 +170,7 @@ function Assert-WorkerLease($Lease) {
         }
         'submit_csr' { Assert-WorkerEnrollmentOperation $op }
         'retrieve_request' { Assert-WorkerEnrollmentOperation $op }
+        'adcs_directory' { Assert-WorkerShape $op @('kind') }
         'read_binding' {
             Assert-WorkerShape $op @('kind','binding')
             Assert-WorkerBinding $op.binding
@@ -383,6 +384,9 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             }
             $request.Headers.Add('Vernimp-Agent-Enrollment', '1')
             $request.Headers.Add('Vernimp-Agent-Enrollment-Recovery', '1')
+            if ($Context['Directory'] -and (Get-Command Get-WorkerEnrollmentPermission -CommandType Function -ErrorAction SilentlyContinue)) {
+                $request.Headers.Add('Vernimp-Adcs-Permission', (Get-WorkerEnrollmentPermission $Context.Directory))
+            }
             if (Get-Command Invoke-WorkerDnsChallenge -CommandType Function -ErrorAction SilentlyContinue) {
                 $request.Headers.Add('Vernimp-Worker-DNS', '1')
             }
@@ -413,7 +417,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         $status = [int]$response.StatusCode
         if ($Route -ceq 'poll' -and $status -eq 200 -and $response.Headers.Contains('Vernimp-Agent-Enrollment')) {
             $enrollment = @($response.Headers.GetValues('Vernimp-Agent-Enrollment'))
-            if ($enrollment.Count -eq 1 -and $enrollment[0] -ceq '1') { $limit = 49152 }
+            if ($enrollment.Count -eq 1 -and $enrollment[0] -ceq '1') { $limit = 81920 } # a request of 32 KiB with its allowed names
         }
         if ($status -ge 300 -and $status -lt 400) { throw 'transport_redirect' }
         if (!$response.Headers.Contains('Vernimp-Worker-Versions') -or !(Test-WorkerVersionHeader @($response.Headers.GetValues('Vernimp-Worker-Versions')))) { throw 'protocol_version' }

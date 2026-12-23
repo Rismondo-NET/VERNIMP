@@ -47,6 +47,8 @@ const (
 	causeIntuneSetup     = "intune_setup"
 	causeIntuneReport    = "intune_report"
 	causeOrder           = "acme_order"
+	causeAccount         = "account_identifier"
+	causeContent         = "request_content"
 	causeBinding         = "channel_binding"
 )
 
@@ -104,7 +106,7 @@ func causeText(cause string) string {
 	case causeChallengeName:
 		return "The challenge or enrollment secret was created for other names."
 	case causeChallengeUnused:
-		return "The request contains a challenge password. It would be sent to the public CA, so remove it on the device."
+		return "The request contains a challenge password. It would be sent to the CA, so remove it on the device."
 	case causeTransaction:
 		return "The transaction ID already belongs to a request with another key."
 	case causeUnknownSigner:
@@ -149,6 +151,24 @@ func causeText(cause string) string {
 		return "Intune did not accept the report about this certificate, so the device did not receive it. Revoke the certificate."
 	case causeOrder:
 		return "The public CA did not issue the certificate. Open the certificate for the order details. If the device asks again, VERNIMP places the next order after an hour at the earliest, and after each further refusal later, up to a day."
+	case causeAccount:
+		return "The request names a Windows account by its identifier (SID). VERNIMP does not pass that on, because the certificate could then sign in as that account. Remove the identifier from the request."
+	case causeContent:
+		return "The request asks the CA for a usage or setting that this profile does not allow, or contains one that VERNIMP does not know. It would go to the CA unchanged, so VERNIMP does not send it."
+	case OrderDenied:
+		return "The AD CS CA denied the request. The device has to create a new request."
+	case OrderUnusable:
+		return "AD CS issued a certificate that this profile does not allow, so the device did not receive it. Revoke it at the CA and correct the template or the profile. The device then has to create a new request."
+	case OrderFailed:
+		return "AD CS reported an error or a revoked request. Check the request in the history of the CA. The device has to create a new request."
+	case OrderClosed:
+		return "An administrator closed the request. The device has to create a new request."
+	case OrderNotSent:
+		return notSentText("")
+	case causeStopped:
+		return "This profile sends nothing to the CA, because AD CS issued a certificate that the profile does not allow. The profile page says what to do. The challenge or secret of the device stays valid."
+	case OrderRepeated:
+		return "The AD CS CA already received this very request, and VERNIMP sends a request only once. The device has to create a new one. A device that keeps its RSA key creates the same request again, so let it create a new key for each renewal."
 	case causeBinding:
 		return "The challenge password in the request does not belong to this TLS connection. Leave it out, and connect without a proxy that ends TLS."
 	default:

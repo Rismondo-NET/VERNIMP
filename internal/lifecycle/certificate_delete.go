@@ -38,6 +38,7 @@ const (
 	HoldApproval     = "approval"
 	HoldConsole      = "console_certificate"
 	HoldNotification = "notification_rule"
+	HoldRegistration = "enrollment_profile"
 )
 
 // DeletionHold is one thing that has to be resolved before a certificate can
@@ -443,6 +444,11 @@ func (s *Service) certificateHolds(ctx context.Context, q store.Querier, c store
 		"%d active approvals are stored in a form this server cannot read, so they may name this certificate. Revoke them under Approvals or let them expire.")
 	if len(use.ConsoleNames) > 0 {
 		add(HoldConsole, 1, "The console serves it for "+strings.Join(use.ConsoleNames, ", ")+". Choose another certificate for the console first.", "")
+	}
+	if profiles, err := registrationUse(ctx, q, c.ID); err != nil {
+		return nil, err
+	} else if profiles != "" {
+		add(HoldRegistration, 1, "SCEP profiles use it as their registration certificate: "+profiles+". Choose another one there first.", "")
 	}
 	if len(use.NotificationRules) > 0 {
 		quoted := make([]string, len(use.NotificationRules))

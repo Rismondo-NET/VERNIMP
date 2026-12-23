@@ -328,6 +328,28 @@ A restore suspends every active host in the backup, expires pending registration
 
 Console writes require a session with the stated role and CSRF; enrollment, confirmation, reinstatement, rejection and revocation require an administrator. For a production host, confirmation and reinstatement each consume a single-use `confirm_worker` approval naming that `worker_host` ID. Pairing must name the certificate, consumer, worker host, and exact binding place. Use the connection profile from confirmation rather than creating a generic one. Pull targets do not support import-only or synchronous live preview. Revocation closes open worker alerts and parks affected work; read back before attempting any previously leased write again.
 
+## Certificate requests to AD CS
+
+Windows payload 1.1.41 adds the authenticated poll header `Vernimp-Adcs-Permission` with the local state: `off` (never allowed on this computer), `on` (allowed by a local administrator), `file` (limited by `adcs-operations.json`) or `invalid` (that file cannot be used). The server stores it, shows it and prefers other agents of the CA to one that reports `off` or `invalid`. If no other agent is left, it still offers the request, and the agent refuses it. The agent decides on its own for every lease. A request without this header comes from an earlier payload.
+
+`submit_csr` carries `ca_config`, `template`, `intent`, `poll` and `csr`. For an agent that sends the header, the lease also carries `allowed_names` and `allowed_suffixes` of the CA profile, at most 256 entries each. They are part of the lease only, never of the stored operation. `retrieve_request` reads back with the same `intent` and an optional `request_id`. Before it calls the CA, the agent:
+
+1. Answers `unknown` if a receipt for this `intent` exists, and sends nothing.
+2. Requires the pair in `adcs-operations.json` if the file exists. Without the file it requires the local consent and at least one list of allowed names. Otherwise it reports `refused` with `adcs_pair_not_allowed` or `adcs_permission_off`.
+3. Checks every DNS name in the CSR against the allowed names and, if set, the suffixes of the file.
+4. Writes the receipt durably, then submits.
+
+Payload 1.1.42 also takes the requests of SCEP and EST devices. Such a lease carries `devices` instead of the two name lists: an object with any of `usages`, `common_names`, `dns_names`, `dns_suffixes`, `ip_ranges`, `email_domains`, `upn_suffixes`, `uri_prefixes` and `subject`, each a list of 1 to 200 strings. The server sends only the entries of the profile that this request needs. A kind that is missing is not allowed. If the local file exists, its pair needs `devices` too and the request has to fit both. Without the file, `email_domains`, `upn_suffixes` and an account identifier in `uri_prefixes` are refused with `adcs_agent_device_limits`. A request outside the limits is refused with `adcs_agent_name_policy`. The server gives these leases to no earlier payload and never submits the request of a device a second time.
+
+A request belongs to one agent from the moment it is offered. The server gives it to another one only after an offer that was never leased, a report of `not_submitted`, or `refused` on a first submission. Every other outcome, silence included, is read back from the same agent. Only a revoked host is replaced: another agent of the CA may then read back a request whose ID is known, or resubmit it under a single-use approval that names that agent.
+
+`adcs_directory` reads enrollment services and certificate templates from the configuration partition with the computer account, over LDAP with Kerberos signing and sealing. It takes no parameters, writes nothing and runs in either mode. `local_pairs` lists the pairs of the local file, and `devices` in a pair says whether it has limits for devices. The result has `authorities`, `templates` and `truncated`. The agent bounds the number and size of the entries, replaces characters it cannot show and shortens the report to 128 KiB. The server checks the shape and the limits again and treats all of it as data. An agent that cannot read reports `failed` with `adcs_directory_unavailable`. The server offers the operation only to an agent that sends the header.
+
+| Console route | Purpose |
+| --- | --- |
+| `POST /api/v1/hosts/{id}/adcs-directory` | Administrator queues a directory read as an `inspect_host` job. An earlier payload is refused with `409`. |
+| `GET /api/v1/hosts/{id}/adcs-directory` | Administrator reads the last result. This does not contact the host. |
+
 ## What the agent must never do
 
 - Never write PFX bytes, PFX password or artifact token to a file (even temporarily), journal, log, event log, error, command line or environment variable. Never persist a raw poll answer. Clear those buffers as far as the runtime allows; do not use an import cmdlet or utility that needs a PFX file path.

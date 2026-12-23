@@ -29,6 +29,12 @@ func (s *Service) issuers() issueSources {
 		transport = s.Workers
 	}
 	agent := &adcs.Issuer{DB: s.DB, Clock: s.Clock, Keys: s.Keys, Audit: s.Audit, Approvals: s.Approvals, Environments: s.Environments, Transport: transport}
+	agent.Devices = func() adcs.Devices { // the engine keeps this issuer, and SCEP starts after it
+		if s.SCEP == nil {
+			return nil
+		}
+		return s.SCEP
+	}
 	return issueSources{store.CASourceACME: s.Issuer, store.CASourceVernimp: s.IssuingCA, store.CASourceADCS: agent}
 }
 

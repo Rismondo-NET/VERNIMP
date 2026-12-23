@@ -663,7 +663,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
 		return Lease{}, ErrInvalid
 	}
-	if !validRoleReport(agentPoll) {
+	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
 		return Lease{}, ErrInvalid
 	}
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
@@ -696,8 +696,8 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			agentPoll.WindowsRoleReport = "blocked"
 		}
 		now := c.Clock.Now()
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=? WHERE id=?`,
-			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, h.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, h.ID); err != nil {
 			return err
 		}
 		h.WindowsRoleReport = agentPoll.WindowsRoleReport
@@ -778,8 +778,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			AND (? OR json_extract(operation,'$.enrollment') IS NULL)
 			AND (? OR json_extract(operation,'$.kind')<>'submit_csr' OR COALESCE(json_extract(operation,'$.enrollment.poll'),0)=0)
 			AND (? OR json_extract(operation,'$.kind')<>?)
+			AND (? OR json_extract(operation,'$.kind')<>?)
 			AND NOT EXISTS(SELECT 1 FROM worker_operations WHERE host_id=? AND `+openLease+`) ORDER BY offered_ms,id LIMIT 1`,
-			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, h.ID, store.Ms(now)))
+			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, agentPoll.ADCSPermission != "", ADCSDirectory, h.ID, store.Ms(now)))
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.offerAgentUpdate(ctx, tx, h, version, agentPoll, &out)
 		}
@@ -804,7 +805,8 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		currentHost.AgentVersion = version
 		currentHost.AgentUpdateSupported = agentPoll.Supported
 		currentHost.WindowsPayloadVersion = agentPoll.WindowsPayloadVersion
-		if currentHost.checkKnownKinds(o) != nil || (o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil) {
+		if currentHost.checkKnownKinds(o) != nil || (o.Kind == Bind && currentHost.CheckBindingPayload(*o.Binding) != nil) ||
+			(o.Enrollment != nil && o.Enrollment.Device && (!currentHost.SupportsDeviceEnrollment() || agentPoll.ADCSPermission == "")) {
 			return c.invalidate(ctx, tx, `id=?`, r.id)
 		}
 		if initializationKind(o.Kind) && !currentHost.SupportsBindingInitialization() {
@@ -831,6 +833,11 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			// Validate the report against the selector actually sent to this worker.
 			wire, _ := json.Marshal(o)
 			r.raw = string(wire)
+		}
+		if o.Kind == SubmitCSR && agentPoll.ADCSPermission != "" {
+			if o, err = c.addEnrollmentNames(ctx, tx, r.job, o); err != nil {
+				return err
+			}
 		}
 		lease := store.NewID("wls")
 		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
@@ -919,7 +926,8 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 			if err := c.authorize(ctx, tx, r, h, o); err != nil {
 				return err
 			}
-			// A preflight stays in the operation journal (ReadPreflight); the
+			// A preflight stays in the operation journal (ReadPreflight), and a
+			// directory read as well (Directory); the
 			// observation table holds inventories and binding reads only.
 			if report.Status == "ok" && (o.Kind == Inventory || o.Kind == ReadBinding) {
 				if err := c.recordObservation(ctx, tx, r, o, result); err != nil {

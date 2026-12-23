@@ -13,6 +13,9 @@ import (
 const (
 	iisModePayload    = "1.1.23"
 	httpSysAppPayload = "1.1.40"
+	// deviceEnrollmentPayload is the first release that checks the names of a
+	// device against limits of its own (Adcs.ps1).
+	deviceEnrollmentPayload = "1.1.42"
 )
 
 // RequiresIISModePayload reports whether the operator chose an explicit IIS mode.
@@ -32,6 +35,10 @@ func (b Binding) withoutIISMode() Binding {
 func (h Host) supportsIISMode() bool { return h.payloadFrom(iisModePayload) }
 
 func (h Host) supportsHTTPSysApp() bool { return h.payloadFrom(httpSysAppPayload) }
+
+// SupportsDeviceEnrollment says whether the agent can submit requests of SCEP
+// and EST devices.
+func (h Host) SupportsDeviceEnrollment() bool { return h.payloadFrom(deviceEnrollmentPayload) }
 
 func (h Host) payloadFrom(first string) bool {
 	version := h.WindowsPayloadVersion

@@ -767,6 +767,69 @@ Use this binding when an OpenClaw Gateway system service with a static account t
 4. In **Consumers**, open the Linux host's consumer and choose **Add a binding**. Under **Where on the system**, choose **OpenClaw Gateway TLS (Linux)**. Check the **Approved systemd unit**, then enter the same two paths. Leave the key owner, group and mode blank. The key then belongs to the service account with mode `0600`.
 5. Under **Endpoints to check**, enter the address and port where the gateway itself serves TLS, as set in its configuration. Preview, approve and deliver.
 
+## Certificate requests to AD CS
+
+A Windows agent on a domain-joined computer can request certificates from Microsoft AD CS with its computer account. [Microsoft AD CS](../issuers/README.md#microsoft-ad-cs) in the issuer guide describes the CA side. This needs Windows worker 1.1.41 or later.
+
+**Allow it on the computer.** Without this step the agent refuses every request, whatever the server sends. Only a local administrator can allow it:
+
+- In the setup wizard, select **Allow certificate requests to Microsoft AD CS through this computer**. It is off by default. Silent setup never turns it on.
+- On an installed agent, run `VERNIMP-Setup.exe` again and choose **Allow requests**. **Stop allowing** withdraws it.
+- On a domain controller, setup shows the LDAPS page instead. Run `Install-Worker.ps1 -AllowCertificateRequests` from the installed worker folder in an elevated Windows PowerShell. `-RevokeCertificateRequests` withdraws it.
+
+**The agent must not be read-only.** An agent that runs as a Windows service follows the mode in the console, so **Allow delivery…** on the host is enough. An agent that runs as a scheduled task, installed with `Install-Worker.ps1`, also has a mode of its own on the computer. It starts read-only, and the console cannot change or show that. Such an agent reads the templates and reports that requests are allowed, but refuses each request with `worker_read_only`. `Status-Worker.ps1` shows it as **Local mode**. To change it, a local administrator extracts the Windows agent ZIP from **Hosts**, opens Windows PowerShell as administrator in that folder and runs the installer again with the values of the installation:
+
+```powershell
+.\Install-Worker.ps1 -ServerUrl 'https://vernimp.example.test:8443' -HostName 'enroll01.example.test' -RootFile "$env:ProgramData\VERNIMP-Worker\root.cer" -RootFingerprint '<SHA-256 of the root>' -EnableDelivery
+```
+
+It asks for the word `ENABLE`. This also allows deliveries to this computer, as far as the console allows them.
+
+Which CAs and templates the agent uses then follows from the CAs in the console that name it. The server sends the pair and the allowed names with each request, and the agent checks the names in the request against them.
+
+**Limit it further with a file.** The file `adcs-operations.json` in the protected data directory of the agent, `%ProgramData%\VERNIMP-Worker`, is optional. If it exists, the agent uses only the pairs in it, with or without the step above:
+
+```json
+{"enrollment":[{"ca_config":"ca01.example.test\\Example Issuing CA","template":"ExampleTLS","allowed_suffixes":["svc.example.test"]}]}
+```
+
+`allowed_suffixes` is optional. When it is set, the agent refuses names outside those suffixes and refuses wildcards. A file that cannot be read stops every request. Use the file where a compromised VERNIMP server must not be able to reach other templates: without it, the server decides which pairs and names an agent that allows requests will use. Agents before 1.1.41 need the file.
+
+### Limits for devices
+
+Requests of SCEP and EST devices need worker 1.1.42 or later. The server sends the names and uses of the profile with each request, and the agent refuses everything outside them. It also refuses extensions it does not know, requests for a CA or enrollment agent certificate, and the Windows account extension `1.3.6.1.4.1.311.25.2`. It does not hand over a certificate whose subject key identifier is not computed from its key.
+
+If `adcs-operations.json` exists, a pair serves devices only with its own `devices` limits. A request must then fit both. Without the file, a request with an email address, also in the subject, a user principal name or a Windows account identifier is refused, because such a name can stand for a Windows account.
+
+```json
+{"enrollment":[{
+  "ca_config":"ca01.example.test\\Example Issuing CA",
+  "template":"ExampleDevices",
+  "devices":{
+    "usages":["client_auth"],
+    "dns_suffixes":["devices.example.test"],
+    "subject":["O=Example"]
+  }
+}]}
+```
+
+| Limit | What it allows |
+| --- | --- |
+| `usages` | `client_auth`, `server_auth` or both |
+| `common_names` | Common names. An asterisk stands for any text. A common name that equals an allowed alternative name needs no entry. |
+| `dns_names` | Exact DNS names. Enter a wildcard name to allow exactly that one. |
+| `dns_suffixes` | DNS names below these domains |
+| `ip_ranges` | Addresses or ranges such as `192.0.2.0/24` |
+| `email_domains`, `upn_suffixes` | Email addresses and user principal names of these domains |
+| `uri_prefixes` | URIs that start with these parts |
+| `subject` | Further subject fields, one `FIELD=value` each, with an asterisk for any text |
+
+A kind of name without an entry is refused. A pair with `devices` and without `allowed_suffixes` holds these limits for every other request too.
+
+**Check it.** Open the host in **Hosts**. **AD CS certificate requests** shows **Allowed on this computer**, **Not allowed on this computer**, **Limited by a local file** or **Local file cannot be used**. `Status-Worker.ps1` shows the same on the computer.
+
+**What the agent reads.** For the AD CS form, the agent reads the enrollment services and certificate templates of its own forest over signed and encrypted LDAP. This changes nothing and works in **Inspect only** mode and without the permission above. It reports names, usages, periods, key settings, CA certificates and whether its computer account may enroll.
+
 ## File protection
 
 | | Windows | Linux |
@@ -855,6 +918,10 @@ To retire a host permanently, also choose **Hosts → Remove host…** in the co
 | `request --submit` reports HTTP 409 | A request for another destination is waiting, or the host's state does not allow requests. Ask an administrator. |
 | Deliveries started right after **Allow delivery…** | A version issued while the host was in Inspect only was waiting. See [Inspect and confirm before delivery](#inspect-and-confirm-before-delivery). |
 | An endpoint is refused with `endpoint_not_allowed` on a host adopted from an unassigned network | The adopted address allows only the worker channel, not live checks. See [What an adopted unassigned address allows](#what-an-adopted-unassigned-address-allows). |
+| AD CS: certificate requests are not allowed on the Windows agent | Run `VERNIMP-Setup.exe` again on that computer and choose **Allow requests**. See [Certificate requests to AD CS](#certificate-requests-to-ad-cs). |
+| AD CS: the Windows agent is set to read-only on its computer | The agent runs as a scheduled task and its local mode is read-only. Run `Install-Worker.ps1` again there with `-EnableDelivery`. For a Windows service, choose **Allow delivery…** on the host. See [Certificate requests to AD CS](#certificate-requests-to-ad-cs). |
+| AD CS: the local file does not allow this CA and template | Add the pair to `adcs-operations.json` on the agent. |
+| AD CS: the agent has no limits for this device request | Add `devices` with every kind of name to the pair in `adcs-operations.json`. Email addresses, user principal names and account identifiers need this file. See [Limits for devices](#limits-for-devices). |
 | LDAPS delivery parks with `binding_ldaps_store_*` or `binding_ldaps_selection_uncertain` | Settle `NTDS\My` on the host. See [Active Directory LDAPS](#active-directory-ldaps). |
 | LDAPS is missing or **not confirmed** | Run **Inspect host** on the domain controller. See [Active Directory LDAPS](#active-directory-ldaps). |
 
