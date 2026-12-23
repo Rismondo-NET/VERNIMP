@@ -18,7 +18,7 @@ var ErrRecoveryUnavailable = errors.New("AD CS recovery requires a parked reques
 // ErrAgentRevoked refuses a resubmission that no agent could ever receive.
 var ErrAgentRevoked = errors.New("the Windows agent that has this request was revoked, and no other agent of this CA can take it now. Add another agent to this CA first, or start one that is offline")
 
-const restoreCheckpoint = `(SELECT COALESCE(MAX(seq),0) FROM audit_log WHERE action='backup.restored')`
+const restoreCheckpoint = approval.RestoreCheckpoint
 
 func (s *Issuer) RecoveryScope(ctx context.Context, q store.Querier, job engine.Job) (approval.Scope, error) {
 	var scope approval.Scope
@@ -26,6 +26,12 @@ func (s *Issuer) RecoveryScope(ctx context.Context, q store.Querier, job engine.
 		return scope, ErrRecoveryUnavailable
 	}
 	r, err := requestOf(ctx, q, job.ID)
+	if err == nil && approval.IsDeviceOrder(job) {
+		var restored bool
+		if restored, err = restoredUnsent(ctx, q, job.ID); restored {
+			r.state = "unknown"
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !r.operatorID && (r.id != 0 || (r.state != "parked" && r.state != "unknown"))) {
 		return scope, ErrRecoveryUnavailable
 	}
@@ -56,6 +62,15 @@ func (s *Issuer) CheckResubmit(ctx context.Context, q store.Querier, scope appro
 		err = ErrAgentRevoked
 	}
 	return err
+}
+
+// restoredUnsent says whether a request was still to be submitted when the
+// backup was made that this server was restored from. The original server may
+// have sent it since.
+func restoredUnsent(ctx context.Context, q store.Querier, jobID string) (bool, error) {
+	var restored bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests WHERE job_id=? AND state='submitting' AND restore_audit_seq<>`+restoreCheckpoint+`)`, jobID).Scan(&restored)
+	return restored, err
 }
 
 // ErrOtherOrder refuses a CA request ID that another order already has.

@@ -157,15 +157,15 @@ func requestOf(ctx context.Context, q store.Querier, jobID string) (request, err
 }
 
 func (s *Issuer) prepare(ctx context.Context, job engine.Job) error {
-	if _, err := requestOf(ctx, s.DB.SQL(), job.ID); !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
 	sub, err := s.subject(ctx, s.DB.SQL(), job)
 	if err != nil {
 		return err
 	}
-	if approval.IsDeviceOrder(job) {
+	if sub.device {
 		return s.prepareDevice(ctx, job, sub)
+	}
+	if _, err := requestOf(ctx, s.DB.SQL(), job.ID); !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	key, err := pki.GenerateKey(pki.KeyPolicy(sub.certificate.KeyPolicy))
 	if err != nil {

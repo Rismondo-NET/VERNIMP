@@ -645,7 +645,7 @@ If AD CS issues a certificate that the profile does not allow, VERNIMP withholds
 
 1. Open the certificate of the request, then **AD CS request**.
 2. In the Certification Authority console, look under **Issued Certificates**, **Pending Requests** and **Failed Requests** for a request of the agent's computer account at that time. **AD CS request** names the agent.
-3. If you find it, choose **Enter CA request ID…**. VERNIMP reads the certificate and checks it against the original request. An ID that belongs to another order is refused.
+3. If you find it, choose **Enter CA request ID…**. VERNIMP reads the certificate and checks it against the original request. An ID that belongs to another order in VERNIMP is refused. A device can use the same key for several requests. If the CA also has requests that this VERNIMP does not know, for example from before a restore, compare the certificate request that the CA shows with the one in VERNIMP before you enter the ID.
 4. If the CA has none, choose **Close request…**. The device is refused and can enroll again with a new challenge.
 
 **Close request…** ends every request of a device whose job stopped without a certificate, and a renewal is then possible again. The dialog says what applies:

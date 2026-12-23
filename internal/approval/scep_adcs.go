@@ -15,6 +15,9 @@ import (
 // templates: the CA configuration, a backslash and the template.
 const ADCSTemplateType = "adcs_template"
 
+// RestoreCheckpoint is the last restore that the audit log knows of.
+const RestoreCheckpoint = `(SELECT COALESCE(MAX(seq),0) FROM audit_log WHERE action='backup.restored')`
+
 // SCEPTemplateParam is the template an order of a device was placed for.
 const SCEPTemplateParam = "scep_template"
 
@@ -105,9 +108,13 @@ func (a Approval) coversEnrollment(sc Scope) bool {
 // DeviceRequestSent says whether the CA may have the request of a job: an agent
 // took it and did not prove that nothing was sent. An agent refuses before it
 // calls the CA, and never once it has a receipt.
+//
+// After a restore a request that was still to be submitted counts as sent: the
+// original server may have done so after the backup.
 func DeviceRequestSent(ctx context.Context, q store.Querier, job string) (bool, error) {
 	var sent bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests WHERE job_id=?1 AND state IN ('unknown','pending','parked'))
+		OR EXISTS(SELECT 1 FROM adcs_requests WHERE job_id=?1 AND state='submitting' AND restore_audit_seq<>`+RestoreCheckpoint+`)
 		OR EXISTS(SELECT 1 FROM worker_operations WHERE job_id=?1 AND (state='unknown' OR (lease<>'' AND NOT (state='reported' AND reported_status='ok'
 			AND CASE WHEN json_valid(result) THEN json_extract(result,'$.state') IN ('not_submitted','refused') ELSE 0 END))))`, job).Scan(&sent)
 	return sent, err

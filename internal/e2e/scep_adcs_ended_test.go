@@ -351,32 +351,43 @@ func TestSCEPADCSEnteredRequestIDOfAnotherOrder(t *testing.T) {
 	d.wantSubmissions(2)
 }
 
-// A backup can hold an accepted order whose request was not recorded yet. The
-// original server may have sent it, so nothing is sent after the restore.
-func TestSCEPADCSRestoredBeforeTheRequestIsRecorded(t *testing.T) {
-	for _, stopped := range []bool{false, true} {
+func (d *deviceCA) restored() {
+	d.t.Helper()
+	if err := d.app.Audit.Append(d.ctx, audit.Event{Actor: "system", Action: "backup.restored", ObjectType: "system", ObjectID: "x"}); err != nil {
+		d.t.Fatal(err)
+	}
+	d.reopen()
+}
+
+// nothingSent lets the time pass in which a request would reach the CA.
+func (d *deviceCA) nothingSent() {
+	d.t.Helper()
+	for range 3 {
+		d.clk.Advance(13 * time.Hour)
+		adcsTick(d.world)
+		if l := d.poll(); l.ID != "" && l.Operation.Kind == workerchan.SubmitCSR {
+			d.t.Fatal("the request is sent again")
+		}
+	}
+}
+
+// A backup can hold an accepted order that was not sent yet. The original server
+// may have sent it, so nothing is sent after the restore.
+func TestSCEPADCSRestoredBeforeTheRequestIsSent(t *testing.T) {
+	for _, parked := range []bool{false, true} {
 		d := newDeviceCA(t, "lab")
 		path, url := d.profile(d.body("Laptops", "one_time"))
 		secret := d.challenge(path, endedName)
 		device := newSCEPDevice(d.world, url)
-		if r := device.enroll(endedName, secret); r.PKIStatus != wire.PENDING || d.count(`SELECT count(*) FROM adcs_requests`) != 0 {
+		if r := device.enroll(endedName, secret); r.PKIStatus != wire.PENDING || d.count(`SELECT count(*) FROM adcs_requests WHERE state='submitting'`) != 1 {
 			t.Fatalf("enrollment answers %v, %d requests recorded", r.PKIStatus, d.count(`SELECT count(*) FROM adcs_requests`))
 		}
-		if err := d.app.Audit.Append(d.ctx, audit.Event{Actor: "system", Action: "backup.restored", ObjectType: "system", ObjectID: "x"}); err != nil {
-			t.Fatal(err)
+		if parked { // it waited for a grant when the backup was made
+			d.exec(`UPDATE jobs SET state='needs_attention',cause_code='approval_missing' WHERE id=?`, d.newestJob().ID)
 		}
-		d.reopen()
+		d.restored()
 		d.at(device)
-		if stopped { // before the request is recorded at all
-			d.exec(`UPDATE jobs SET state='needs_attention',cause_code='adcs_device_order' WHERE id=?`, d.newestJob().ID)
-		}
-		for range 3 {
-			d.clk.Advance(13 * time.Hour)
-			adcsTick(d.world)
-			if l := d.poll(); l.ID != "" && l.Operation.Kind == workerchan.SubmitCSR {
-				t.Fatal("the request is sent again")
-			}
-		}
+		d.nothingSent()
 		if r := device.enroll(endedName, secret); r.PKIStatus != wire.PENDING {
 			t.Fatalf("before a person decides: %v\n%s", r.PKIStatus, d.jobs())
 		}
@@ -385,6 +396,55 @@ func TestSCEPADCSRestoredBeforeTheRequestIsRecorded(t *testing.T) {
 			t.Fatalf("the closed request answers %v", r.PKIStatus)
 		}
 		d.wantEnded(path, "adcs_closed")
+		d.wantSubmissions(0)
+	}
+}
+
+// The same holds when the device asks through another profile after the restore.
+// The result of the first request can be read although its profile is off, or
+// was waiting for a grant when the backup was made.
+func TestSCEPADCSRestoredRequestThroughAnotherProfile(t *testing.T) {
+	for _, parked := range []bool{false, true} {
+		d := newDeviceCA(t, "lab")
+		first, firstURL := d.profile(d.body("Laptops", "manual"))
+		second, secondURL := d.profile(d.body("Other laptops", "manual"))
+		device := newSCEPDevice(d.world, firstURL)
+		device.enroll(endedName, "")
+		d.admin().must(204, "POST", first+"/requests/"+d.history(first)["id"].(string)+"/approve", nil)
+		job := d.newestJob()
+		var csr []byte
+		if err := d.app.DB.SQL().QueryRow(`SELECT csr_der FROM adcs_requests WHERE job_id=?`, job.ID).Scan(&csr); err != nil {
+			t.Fatal(err)
+		}
+		if parked {
+			d.exec(`UPDATE jobs SET state='needs_attention',cause_code='approval_missing' WHERE id=?`, job.ID)
+		}
+		d.restored()
+		body := d.body("Laptops", "manual")
+		body["enabled"] = false
+		d.admin().must(200, "PUT", first, body)
+
+		device.url = secondURL
+		d.at(device)
+		if r := device.enroll(endedName, ""); r.PKIStatus == wire.PENDING {
+			d.admin().do("POST", second+"/requests/"+d.history(second)["id"].(string)+"/approve", nil, nil)
+		}
+		if h := d.history(second); h["cause"] != "adcs_repeated" {
+			t.Fatalf("the second profile answers %v\n%s", h, d.jobs())
+		}
+		d.nothingSent()
+
+		view, _ := d.admin().must(200, "GET", "/api/v1/certificates/"+job.SubjectID, nil)["adcsRequest"].(map[string]any)
+		if view["canRecover"] != true || view["state"] == "submitting" {
+			t.Fatalf("request = %v\n%s", view, d.jobs())
+		}
+		issued := d.sign(csr, nil) // by the original server
+		d.admin().must(202, "POST", "/api/v1/jobs/"+job.ID+"/adcs-recovery", map[string]any{"decision": "read_back", "requestId": issued.RequestID})
+		d.report(d.lease(workerchan.RetrieveRequest), issued)
+		d.drive()
+		if h := d.history(first); h["state"] != "issued" {
+			t.Fatalf("history = %v\n%s", h, d.jobs())
+		}
 		d.wantSubmissions(0)
 	}
 }
