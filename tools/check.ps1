@@ -427,6 +427,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             'TestSplitTerminalProcessExit'
             'TestPrepareLocalConversion'
             'TestPrepareTenantSource'
+            'TestCrashSample'
         }
         'TestSplitFlipWorkerExtra'
         'TestSplitSAMLGuestSample'
@@ -497,14 +498,15 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 7 -or
+        if ($patterns.Count -ne 8 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
             $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
             $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption)$' -or
             $patterns[3] -cne '^(TestSplitCoordinatorRestart)$' -or
             $patterns[4] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
             $patterns[5] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
-            $patterns[6] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[6] -cne '^(TestCrashSample)$' -or
+            $patterns[7] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
