@@ -48,6 +48,8 @@
     ca_revoke: 'Revoke an issued certificate version',
     ca_template_logon: 'Allow Kerberos KDC authentication and smart card logon on a CA',
     certificate_delete: 'Delete the certificate and its private keys permanently',
+    expired_key_erase: 'Erase the private keys of expired certificate versions',
+    expired_retention: 'Delete expired production certificates on schedule',
     certificate_template_assign: 'Change the template version used by the selected certificates',
     acme_profile_activate: 'Activate an ACME enrollment profile',
     acme_eab_create: 'Create a production EAB credential',
@@ -1446,6 +1448,9 @@
       return html`<strong>ACME enrollment grant</strong>
         ${profile && html`<small><a href="#settings/acme/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
     }
+    if (a.action === 'expired_retention')
+      return html`<strong>${ACTION_WORDS[a.action]}</strong>
+        ${a.objects.map((o) => html`<small>After expiry: ${o.id}</small>`)}<small><a href="#settings/cleanup">Certificate retention</a></small>`;
     if (a.action === 'scep_enroll') {
       const profile = a.objects.find((o) => o.type === 'scep_profile');
       return html`<strong>SCEP enrollment grant</strong>
@@ -1474,6 +1479,7 @@
     }
     if (a.action === 'agent_update') return html`<a href="#hosts">See host updates</a>`;
     if (['acme_enroll', 'scep_enroll'].includes(a.action)) return 'Enrollment and renewal';
+    if (a.action === 'expired_retention') return html`<a href="#history">See deletions in History</a>`;
     const under = jobs.byApproval[a.id] || [];
     if (!under.length) return 'No jobs in this list';
     return html`${under.length} job${under.length === 1 ? '' : 's'}

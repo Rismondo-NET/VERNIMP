@@ -25,7 +25,7 @@ func CheckSplitCompleted(ctx context.Context, tx *sql.Tx, terminal SplitTerminal
 	r := terminal.Role
 	p, ok := splitOriginalProfile(ctx, tx, r.Role)
 	completionSeq := p.h0 + 7
-	if !ok || !completedInventory(ctx, tx, completionSeq, p) || !inactiveMigrations(ctx, tx, 104) ||
+	if !ok || !completedInventory(ctx, tx, completionSeq, p) || !inactiveMigrations(ctx, tx, 105) ||
 		!inactiveCheck(ctx, tx, inactiveIdentity, r.Role, r.Preparing, r.TenantID, r.PlatformInstanceID, terminal.InstallationID) ||
 		!inactiveSeeds(ctx, tx, r.Role) || !inactiveCheck(ctx, tx, completedApproval) ||
 		!inactiveCheck(ctx, tx, inactiveOriginalAudit, terminal.InstallationID, terminal.AttemptID, terminal.ApprovalID, r.Role, p.h0-5) ||

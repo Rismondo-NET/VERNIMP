@@ -107,6 +107,12 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		}
 		return s.certificateDeletionScope(ctx, s.DB.SQL(), c)
 	}
+	if q.Action == approval.ActionExpiredKeyErase {
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return approval.Scope{}, invalid("review the erasure of expired private keys in the console")
+		}
+		return s.expiredKeyScope(ctx, s.DB.SQL(), q.CertificateID)
+	}
 	if q.Action == approval.ActionExportKey {
 		return s.Monitor.ExportScope(ctx, s.DB.SQL(), q.CertificateID, q.VersionID)
 	}

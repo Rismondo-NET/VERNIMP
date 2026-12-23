@@ -121,10 +121,25 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		}
 		query := `SELECT * FROM "` + table + `" ORDER BY ` + strings.Join(order, ",")
 		before := readMigrationRows(t, old, query)
-		if table == "sessions" {
-			before.columns = append(before.columns, "active_tenant_id")
+		added := map[string]string{"sessions": "active_tenant_id", "worker_hosts": "deleted_ms", "versions": "deleted_before"}[table]
+		if added != "" {
+			before.columns = append(before.columns, added)
 			for i := range before.rows {
 				before.rows[i] = append(before.rows[i], nil)
+			}
+		}
+		if table == "policy" {
+			// Migration 0105 adds both cleanups with nothing planned yet.
+			for _, c := range []struct {
+				name  string
+				value any
+			}{{"retention_lab_key_days", int64(90)}, {"retention_lab_record_days", nil}, {"retention_staging_key_days", int64(90)},
+				{"retention_staging_record_days", nil}, {"retention_production_key_days", nil}, {"retention_production_record_days", nil},
+				{"retention_next_ms", nil}, {"retention_last", "{}"}, {"history_days", int64(90)}, {"history_next_ms", nil}, {"history_last", "{}"}} {
+				before.columns = append(before.columns, c.name)
+				for i := range before.rows {
+					before.rows[i] = append(before.rows[i], c.value)
+				}
 			}
 		}
 		if !reflect.DeepEqual(before, readMigrationRows(t, db, query)) {

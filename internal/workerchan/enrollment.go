@@ -20,7 +20,6 @@ type BulkCode struct {
 	Created     time.Time `json:"createdAt"`
 	Expires     time.Time `json:"expiresAt,omitzero"`
 	Revoked     time.Time `json:"revokedAt,omitzero"`
-	Deleted     time.Time `json:"deletedAt,omitzero"`
 	Uses        int64     `json:"uses"`
 	// Devices are the hosts that asked to enrol with this code, matched by the
 	// code's id. Never nil.
@@ -35,16 +34,16 @@ type BulkCodeDevice struct {
 	State    string `json:"state"`
 }
 
-// BulkCodes lists the codes, newest first. Deleted codes are listed only when
-// includeDeleted is set.
-func (c *Channel) BulkCodes(ctx context.Context, includeDeleted bool) ([]BulkCode, error) {
+// BulkCodes lists the codes, newest first. What is left of a deleted code is
+// its name at the hosts that used it, never an entry here.
+func (c *Channel) BulkCodes(ctx context.Context) ([]BulkCode, error) {
 	// Read codes and devices in one snapshot. A concurrent enrollment or
 	// deletion must not pair an old count with a new set of devices.
 	now := c.Clock.Now()
-	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT b.id,b.name,b.environment,b.created_ms,b.expires_ms,b.revoked_ms,b.deleted_ms,b.uses,
+	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT b.id,b.name,b.environment,b.created_ms,b.expires_ms,b.revoked_ms,b.uses,
 		h.id,h.hostname,h.state,h.suspension_reason,h.created_ms,h.expires_ms
 		FROM worker_bulk_codes b LEFT JOIN worker_hosts h ON h.bulk_code_id=b.id
-		WHERE ? OR b.deleted_ms IS NULL ORDER BY b.created_ms DESC,b.id,h.created_ms,h.id`, includeDeleted)
+		WHERE b.deleted_ms IS NULL ORDER BY b.created_ms DESC,b.id,h.created_ms,h.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -53,9 +52,9 @@ func (c *Channel) BulkCodes(ctx context.Context, includeDeleted bool) ([]BulkCod
 	for rows.Next() {
 		var item BulkCode
 		var created int64
-		var expires, revoked, deleted, requested, validUntil sql.NullInt64
+		var expires, revoked, requested, validUntil sql.NullInt64
 		var id, hostname, state, suspension sql.NullString
-		if err := rows.Scan(&item.ID, &item.Name, &item.Environment, &created, &expires, &revoked, &deleted, &item.Uses,
+		if err := rows.Scan(&item.ID, &item.Name, &item.Environment, &created, &expires, &revoked, &item.Uses,
 			&id, &hostname, &state, &suspension, &requested, &validUntil); err != nil {
 			return nil, err
 		}
@@ -66,9 +65,6 @@ func (c *Channel) BulkCodes(ctx context.Context, includeDeleted bool) ([]BulkCod
 			}
 			if revoked.Valid {
 				item.Revoked = store.T(revoked.Int64)
-			}
-			if deleted.Valid {
-				item.Deleted = store.T(deleted.Int64)
 			}
 			item.Devices = []BulkCodeDevice{}
 			items = append(items, item)
@@ -157,10 +153,10 @@ func (c *Channel) RevokeBulkCode(ctx context.Context, actor, id string) error {
 	})
 }
 
-// DeleteBulkCode removes a code from the list in one transaction: it revokes
-// the code if it is still active, discards its digest, rejects hosts still
-// pending with it and marks the record deleted. Confirmed hosts keep working
-// and keep their reference to the code. Deleting a deleted code changes nothing.
+// DeleteBulkCode deletes a code for good in one transaction: it revokes the
+// code if it is still active, discards its digest and rejects hosts still
+// pending with it. The row goes unless a host used the code. Then it stays as
+// the host's record of how it enrolled. Confirmed hosts keep working.
 func (c *Channel) DeleteBulkCode(ctx context.Context, actor, id string) error {
 	return c.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var revoked, deleted, expires sql.NullInt64
@@ -168,8 +164,11 @@ func (c *Channel) DeleteBulkCode(ctx context.Context, actor, id string) error {
 		if errors.Is(err, sql.ErrNoRows) {
 			return store.ErrNotFound
 		}
-		if err != nil || deleted.Valid {
+		if err != nil {
 			return err
+		}
+		if deleted.Valid {
+			return store.ErrNotFound
 		}
 		now := c.Clock.Now()
 		// Include expired codes. An earlier request can still be awaiting review.
@@ -178,8 +177,16 @@ func (c *Channel) DeleteBulkCode(ctx context.Context, actor, id string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE worker_bulk_codes SET deleted_ms=? WHERE id=?`, store.Ms(now), id); err != nil {
+		removed, err := tx.ExecContext(ctx, `DELETE FROM worker_bulk_codes WHERE id=? AND NOT EXISTS (SELECT 1 FROM worker_hosts WHERE bulk_code_id=worker_bulk_codes.id)`, id)
+		if err != nil {
 			return err
+		}
+		if gone, err := removed.RowsAffected(); err != nil {
+			return err
+		} else if gone == 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_bulk_codes SET deleted_ms=? WHERE id=?`, store.Ms(now), id); err != nil {
+				return err
+			}
 		}
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.bulk_code_deleted", ObjectType: "worker_bulk_code", ObjectID: id,
 			Detail: audit.MCPDetail(ctx, map[string]any{"pending_rejected": n, "was_active": wasActive})})

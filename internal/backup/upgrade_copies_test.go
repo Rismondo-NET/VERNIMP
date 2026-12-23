@@ -111,15 +111,18 @@ func sameDigests(a, b map[string][32]byte) bool {
 	return true
 }
 
-// upgradeSource is one release older than this binary. With only the embedded
-// migrations that is 0102, below the product minimum, so the transition uses
-// the same code with a lowered minimum. A private go -overlay that adds a
-// synthetic 0104 exercises the public entry point from 0103.
+// upgradeSource is one migration older than this binary. Numbers can have gaps,
+// so the previous one is read from a database, not calculated.
 func upgradeSource(t *testing.T) (int, int) {
 	t.Helper()
 	latest, err := store.LatestSchemaVersion()
 	must(t, err)
-	return latest - 1, latest
+	db, err := store.OpenMigrationReference(t.Context(), latest-1, nil)
+	must(t, err)
+	defer db.Close()
+	var from int
+	must(t, db.SQL().QueryRowContext(t.Context(), `SELECT max(version) FROM schema_migrations`).Scan(&from))
+	return from, latest
 }
 
 func upgradeFrom(t *testing.T, l upgradeLab, from int) error {

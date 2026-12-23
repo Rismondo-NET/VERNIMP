@@ -520,7 +520,7 @@ func (a Acting) DeviceRequests(ctx context.Context) ([]DeviceRequest, error) {
  LEFT JOIN request_progress l ON l.request_id=r.id
  LEFT JOIN device_request_proposals p ON p.request_id=r.id AND r.decision IS NULL
  LEFT JOIN worker_observations o ON o.operation_id=p.operation_id AND o.host_id=h.id AND o.kind='inventory' AND o.binding=''
- WHERE r.decision IS NULL OR r.decision='approve' ORDER BY r.created_ms,r.id`)
+ WHERE h.deleted_ms IS NULL AND (r.decision IS NULL OR r.decision='approve') ORDER BY r.created_ms,r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -563,7 +563,7 @@ func (a Acting) DecideDeviceRequest(ctx context.Context, id, decision string) er
 	}
 	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var host, dest, state string
-		err := tx.QueryRowContext(ctx, `SELECT h.id,r.destination,h.state FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id WHERE r.id=? AND r.decision IS NULL`, id).Scan(&host, &dest, &state)
+		err := tx.QueryRowContext(ctx, `SELECT h.id,r.destination,h.state FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id AND h.deleted_ms IS NULL WHERE r.id=? AND r.decision IS NULL`, id).Scan(&host, &dest, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			return conflictf("This request is no longer waiting for review.")
 		}

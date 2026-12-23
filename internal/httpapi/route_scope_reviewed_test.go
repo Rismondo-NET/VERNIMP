@@ -63,6 +63,7 @@ GET /api/v1/certificates/{id}/deletion tenant session
 GET /api/v1/certificates/{id}/dns-plan tenant session
 GET /api/v1/certificates/{id}/manual tenant session
 GET /api/v1/certificates/{id}/manual/requests/{requestId} tenant session
+GET /api/v1/cleanup tenant session
 GET /api/v1/connection-profiles tenant session
 GET /api/v1/connection-profiles/{id}/credential-certificate tenant session
 GET /api/v1/connection-profiles/{id}/credential-certificate/prepared tenant session
@@ -215,6 +216,7 @@ POST /api/v1/certificates/manual tenant session
 POST /api/v1/certificates/{id}/deletion tenant session +platform
 POST /api/v1/certificates/{id}/deletion/reauth tenant session +platform
 POST /api/v1/certificates/{id}/dns-plan/caa tenant session
+POST /api/v1/certificates/{id}/expired-keys/erase tenant session
 POST /api/v1/certificates/{id}/force-renew tenant session
 POST /api/v1/certificates/{id}/issue tenant session
 POST /api/v1/certificates/{id}/manual/requests tenant session
@@ -226,6 +228,8 @@ POST /api/v1/certificates/{id}/revisions/preview tenant session
 POST /api/v1/certificates/{id}/versions/{versionId}/bundle tenant session +platform
 POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth tenant session +platform
 POST /api/v1/certificates/{id}/versions/{versionId}/revoke-acme tenant session
+POST /api/v1/cleanup/reauth tenant session +platform
+POST /api/v1/cleanup/review tenant session
 POST /api/v1/connection-profiles tenant session
 POST /api/v1/connection-profiles/inspect-certificate tenant session
 POST /api/v1/connection-profiles/{id}/credential-certificate/activate tenant session
@@ -277,6 +281,7 @@ POST /api/v1/hosts/enrolments tenant session +platform
 POST /api/v1/hosts/{id}/agent-update tenant session
 POST /api/v1/hosts/{id}/agent-update-policy tenant session
 POST /api/v1/hosts/{id}/confirm tenant session +platform
+POST /api/v1/hosts/{id}/delete tenant session
 POST /api/v1/hosts/{id}/inspect tenant session
 POST /api/v1/hosts/{id}/mode tenant session
 POST /api/v1/hosts/{id}/pkcs12-passwords tenant session
@@ -296,6 +301,7 @@ POST /api/v1/jobs/{id}/adcs-recovery tenant session
 POST /api/v1/jobs/{id}/retry tenant session
 POST /api/v1/mcp/tokens tenant session +platform
 POST /api/v1/mcp/tokens/reauth tenant session +platform
+POST /api/v1/mcp/tokens/{id}/delete tenant session
 POST /api/v1/notification-channels tenant session
 POST /api/v1/notification-channels/{id}/test tenant session
 POST /api/v1/notification-rules tenant session
@@ -338,6 +344,7 @@ POST /api/v1/updates/install platform none +tenant
 POST /api/v1/updates/install/reauth platform none +tenant
 POST /api/v1/updates/prepare platform none
 POST /api/v1/users platform none +tenant
+POST /api/v1/users/{id}/delete platform none +tenant
 POST /api/v1/users/{id}/disable platform none +tenant
 POST /api/v1/users/{id}/enable platform none +tenant
 POST /api/v1/users/{id}/reset-password platform none +tenant
@@ -363,6 +370,7 @@ PUT /api/v1/certificates/{id}/name tenant session +platform
 PUT /api/v1/certificates/{id}/owner-team tenant session
 PUT /api/v1/certificates/{id}/paused tenant session
 PUT /api/v1/certificates/{id}/renewal-timing tenant session
+PUT /api/v1/cleanup tenant session +platform
 PUT /api/v1/connection-profiles/{id}/available-teams tenant session
 PUT /api/v1/connection-profiles/{id}/credential tenant session
 PUT /api/v1/connection-profiles/{id}/pins tenant session

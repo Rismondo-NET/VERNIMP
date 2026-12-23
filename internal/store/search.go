@@ -61,11 +61,11 @@ func (x *VersionIndex) Find(ctx context.Context, q Querier, digits string, minPr
 	return out, nil
 }
 
-// VersionNumber is the position of a version among those of its certificate,
-// as the console counts them.
+// VersionNumber counts from the certificate's first version, deleted ones
+// included, as the console does.
 func VersionNumber(ctx context.Context, q Querier, m VersionMark) (int, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM versions v, versions w
+	err := q.QueryRowContext(ctx, `SELECT count(*)+COALESCE(max(w.deleted_before),0) FROM versions v, versions w
 		WHERE w.id=?1 AND v.certificate_id=?2 AND (v.created_ms,v.rowid)<=(w.created_ms,w.rowid)`, m.ID, m.CertificateID).Scan(&n)
 	return n, err
 }

@@ -23,7 +23,7 @@ func allowTeamRoute(c *call, rt route) bool {
 	switch rt.method + " " + rt.path {
 	case "POST /api/v1/certificates", "POST /api/v1/consumers",
 		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth",
-		"DELETE /api/v1/mcp/tokens/{id}":
+		"DELETE /api/v1/mcp/tokens/{id}", "POST /api/v1/mcp/tokens/{id}/delete":
 		return true
 	case "POST /api/v1/certificates/{id}/issue", "POST /api/v1/certificates/{id}/force-renew",
 		"POST /api/v1/certificates/{id}/dns-plan/caa",

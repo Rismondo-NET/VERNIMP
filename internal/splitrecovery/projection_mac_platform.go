@@ -36,7 +36,7 @@ func preparingTables() []projectionTable {
 		{"heartbeat_settings", "id:i enabled:i url_secret_id:t? interval_minutes:i failure_suffix:t generation:i next_attempt_ms:i last_attempt_ms:i? last_success_ms:i? result:t cause:t http_status:i private_addresses:t private_addresses_pending:i", "id", 1},
 		{"metrics_access", "id:i token_hash:b? include_certificate_names:i changed_ms:i?", "id", 1},
 		{"setup_guide", "id:i fresh:i shown:i step:t steps_json:t version:i finished:i updated_by:t? updated_ms:i?", "id", 1},
-		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i", "id", 1},
+		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i retention_lab_key_days:i? retention_lab_record_days:i? retention_staging_key_days:i? retention_staging_record_days:i? retention_production_key_days:i? retention_production_record_days:i? retention_next_ms:i? retention_last:t history_days:i? history_next_ms:i? history_last:t", "id", 1},
 		{"discovery_sources", "id:t kind:t name:t settings:t revision:i ct_token_secret_id:t? ct_endpoint_revision:i", "id COLLATE BINARY", 2},
 		{"discovery_policy", "id:i expiring_days:i", "id", 1},
 		{"mcp_settings", "singleton:i mcp_enabled:i lab_approval_required:i production_approval_required:i directory_verification_days:i", "singleton", 1},

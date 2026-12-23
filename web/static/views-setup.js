@@ -14,7 +14,7 @@
     { id: 'dns', label: 'DNS validation', heading: 'Set up DNS validation', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders'] },
     { id: 'targets', label: 'Targets', heading: 'Choose where certificates go', href: '#consumers', reads: ['adapters', 'consumers', 'connectionProfiles', 'hosts', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
     { id: 'notifications', label: 'Notifications', heading: 'Choose how to receive alerts', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates', 'teams'] },
-    { id: 'policies', label: 'Policies', heading: 'Review automation policies', href: '#settings/policy', reads: ['mcpSettings', 'approvals', 'policy', 'discoveryPolicy'] },
+    { id: 'policies', label: 'Policies', heading: 'Review automation policies', href: '#settings/policy', reads: ['mcpSettings', 'approvals', 'policy', 'discoveryPolicy', 'cleanup'] },
     { id: 'review', label: 'Review', heading: 'Review your setup' },
   ];
   const statusText = { saved: 'Reviewed', deferred: 'Deferred', untouched: 'Not reviewed' };
@@ -413,13 +413,16 @@
         listHost('notifications', notificationsList(values)))}`;
   }
 
-  function policies({ mcpSettings: mcp, approvals, productionAgentUpdates, policy }) {
+  function policies({ mcpSettings: mcp, approvals, productionAgentUpdates, policy, cleanup }) {
     const standing = approvals?.approvals.filter((item) => item.kind === 'standing' && item.state === 'active');
     const agentModes = { automatic: 'Automatic', manual: 'Manual', off: 'Off' };
     return html`${section('1. Review renewal and rollback',
       'Choose how often VERNIMP retries and when it warns you, including the maximum backup age. Turn automatic rollback off if an operator will handle every failed verification.',
       policy ? editor('policy', 'Edit renewal policy') : html`<p>Could not load the renewal policy.</p>`)}
-      ${section('2. Review updates, access and approvals', 'Choose which actions run automatically and when a person must approve them.', html`
+      ${section('2. Choose how long expired certificates stay',
+      'Set a number of days for each environment, or keep everything without limit. Production stays without limit until you set a period and confirm it. The latest version of an active certificate is never deleted.',
+      cleanup ? editor('retention', 'Edit certificate retention') : html`<p>Could not load certificate retention.</p>`)}
+      ${section('3. Review updates, access and approvals', 'Choose which actions run automatically and when a person must approve them.', html`
       ${definitions([
         ['Agent updates', api.ENDPOINTS.productionAgentUpdates
           ? html`Production default ${agentModes[productionAgentUpdates?.default] || 'unavailable'}.
@@ -431,8 +434,8 @@
         ['Active standing approvals', standing ? String(standing.length) : 'Unavailable'],
       ])}
       <p>Use the MCP settings to switch access or either approval requirement off. Open a certificate to approve unattended renewal for the actions and bindings you choose. Standing approvals have no end date by default. You can set an end date, revoke the approval or pause renewal.</p>
-      <p>Set the review period for superseded certificates under Certificate retention. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
-      ${links(['Certificate retention', '#consumers/retention'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
+      <p>Set the review period for replaced certificates that are still on devices under Certificate retention on devices. Under Cleanup, you can also choose how long old job records stay. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
+      ${links(['Certificate retention on devices', '#consumers/retention'], ['Cleanup', '#settings/cleanup'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
         ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
   }
 
@@ -594,6 +597,8 @@
       const host = $(`[data-setup-editor-host="${id}"]`, layout);
       if (host) V.views[view].bind(root, settings, {}, { host, onSaved, labelledBy: `setup-${id}-title`, defaultEnvironment: 'staging' });
     }
+    const retentionHost = $('[data-setup-editor-host="retention"]', layout);
+    if (retentionHost) V.views['settings-cleanup'].bindRetention(retentionHost, data.values.cleanup.certificates, { onSaved, labelledBy: 'setup-retention-title' });
     const channelHost = $('[data-setup-editor-host="channel"]', layout);
     if (channelHost) V.views['settings-notifications'].bindChannel(channelHost, data.values.notificationKinds, { onSaved, labelledBy: 'setup-channel-title' });
     const certificateHost = $('[data-setup-editor-host="test-certificate"]', layout);

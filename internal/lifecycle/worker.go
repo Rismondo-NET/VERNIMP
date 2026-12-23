@@ -313,6 +313,55 @@ func (a Acting) disableWorker(ctx context.Context, id string, reject bool) error
 	return workerStateError(a.s.Workers.Disable(ctx, a.who.ID, id, reject))
 }
 
+// DeleteWorkerHost deletes a removed or rejected host for good. The connection
+// was created for this machine's key and is of no use without the host, so it
+// goes too. While a consumer or an issuing CA still depends on the host, it
+// stays: enrolling the same key again brings those back to work.
+func (a Acting) DeleteWorkerHost(ctx context.Context, id string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	if a.s.Workers == nil {
+		return store.ErrNotFound
+	}
+	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		h, err := workerchan.GetHost(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if h.State != "revoked" {
+			return conflictf("only a removed or rejected host can be deleted. Remove the host first")
+		}
+		var issues bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_profiles WHERE host_id=?)`, id).Scan(&issues); err != nil {
+			return err
+		}
+		if issues {
+			return conflictf("a certificate authority still issues through this host. Delete that CA profile first")
+		}
+		var connection store.ConnectionProfile
+		if h.ConnectionID != "" {
+			if connection, err = store.GetConnectionProfile(ctx, tx, h.ConnectionID); err != nil {
+				return err
+			}
+			use, err := store.GetConnectionUse(ctx, tx, connection)
+			if err != nil {
+				return err
+			}
+			if use.Consumers {
+				return conflictf("a consumer still uses the connection of this host. Remove the consumer or move it to another host first")
+			}
+		}
+		if _, err := a.s.Workers.DeleteTx(ctx, tx, a.who.ID, id); err != nil {
+			return workerStateError(err)
+		}
+		if h.ConnectionID == "" {
+			return nil
+		}
+		return a.deleteConnection(ctx, tx, connection)
+	})
+}
+
 // workerRole cannot be attached to a console account; its caller must still
 // prove a bootstrap credential or current TLS identity for every request.
 const workerRole authz.Role = "worker_channel"

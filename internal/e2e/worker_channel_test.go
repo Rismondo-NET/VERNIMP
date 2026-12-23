@@ -166,6 +166,7 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	backupOK(t, err)
 	w.admin().must(204, "POST", rollout+"/clear-halt", map[string]string{"version": "1.2.3", "sha256": digest})
 	w.admin().must(204, "POST", "/api/v1/hosts/"+d.ID+"/revoke", typedName(d.Name))
+	w.admin().must(204, "POST", "/api/v1/hosts/"+d.ID+"/delete", nil)
 	// The preceding enrolments and claims share the loopback bootstrap limit.
 	w.clk.Advance(10 * time.Second)
 	linux := pendingWorker(t, w, s, "linux.lab.test", "lab")

@@ -767,6 +767,9 @@ type Version struct {
 	ClockSetback               time.Time
 	ImportRestriction          string
 	ImportBindingID            string
+	// Number counts from the certificate's first version. Deleting an older
+	// version does not change it. Only ListVersions fills it in.
+	Number int
 }
 
 const verCols = `id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,received_ms,clock_disagreement_ms,clock_setback_ms,import_restriction,import_binding_id`
@@ -808,10 +811,11 @@ func (v Version) IssuedAt(now time.Time) time.Time {
 // the one before it: a clock that was set back must not put a new version
 // behind an old one, where it would never be delivered or renewed.
 func CreateVersion(ctx context.Context, q Querier, v Version) error {
-	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+verCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,
-		MAX(?, COALESCE((SELECT MAX(created_ms)+1 FROM versions WHERE certificate_id=?), 0)),?,?,?,?,?)`,
+	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+verCols+`,deleted_before) VALUES(?,?,?,?,?,?,?,?,?,?,
+		MAX(?, COALESCE((SELECT MAX(created_ms)+1 FROM versions WHERE certificate_id=?), 0)),?,?,?,?,?,
+		COALESCE((SELECT MAX(deleted_before) FROM versions WHERE certificate_id=?), 0))`,
 		v.ID, v.CertificateID, v.OrderID, v.LeafPEM, v.ChainPEM, v.KeySecretID, v.Fingerprint, Ms(v.NotBefore), Ms(v.NotAfter), v.Serial, Ms(v.Created), v.CertificateID,
-		NullMs(v.Created), NullMs(v.ClockDisagreement), NullMs(v.ClockSetback), v.ImportRestriction, v.ImportBindingID)
+		NullMs(v.Created), NullMs(v.ClockDisagreement), NullMs(v.ClockSetback), v.ImportRestriction, v.ImportBindingID, v.CertificateID)
 	return mapUnique(err)
 }
 
@@ -829,18 +833,23 @@ func GetVersionByOrder(ctx context.Context, q Querier, orderID string) (Version,
 
 // ListVersions lists a certificate's versions, newest first.
 func ListVersions(ctx context.Context, q Querier, certificateID string) ([]Version, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+verCols+` FROM versions WHERE certificate_id=? ORDER BY created_ms DESC, rowid DESC`, certificateID)
+	rows, err := q.QueryContext(ctx, `SELECT `+verCols+`,deleted_before FROM versions WHERE certificate_id=? ORDER BY created_ms DESC, rowid DESC`, certificateID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Version
 	for rows.Next() {
-		v, err := scanVersion(rows)
+		var deleted int
+		v, err := scanVersion(rows, &deleted)
 		if err != nil {
 			return nil, err
 		}
+		v.Number = deleted
 		out = append(out, v)
+	}
+	for i := range out {
+		out[i].Number += len(out) - i
 	}
 	return out, rows.Err()
 }

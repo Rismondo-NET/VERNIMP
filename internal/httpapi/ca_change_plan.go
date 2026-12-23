@@ -187,7 +187,7 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 		item := changeCertificate{ID: cert.ID, Name: cert.Name, ProfileID: cert.CAProfileID, Paused: cert.Paused, Archived: cert.Archived, Versions: []changeVersion{}}
 		member := profiles[cert.CAProfileID]
 		versions := sn.versions[cert.ID]
-		for i, v := range versions {
+		for _, v := range versions {
 			signer := ""
 			if generations[signers[v.ID]] {
 				signer = signers[v.ID]
@@ -196,7 +196,7 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 					leaves[v.Fingerprint] = true
 				}
 			}
-			item.Versions = append(item.Versions, changeVersion{ID: v.ID, Number: len(versions) - i, GenerationID: signer, Fingerprint: v.Fingerprint, NotBefore: v.NotBefore, NotAfter: v.NotAfter, Revoked: sn.revoked[v.Fingerprint]})
+			item.Versions = append(item.Versions, changeVersion{ID: v.ID, Number: v.Number, GenerationID: signer, Fingerprint: v.Fingerprint, NotBefore: v.NotBefore, NotAfter: v.NotAfter, Revoked: sn.revoked[v.Fingerprint]})
 		}
 		if member {
 			visible[cert.ID] = true

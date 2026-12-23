@@ -15,7 +15,9 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/retention"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -103,6 +105,64 @@ func TestRenewalWithTheExistingCertificate(t *testing.T) {
 	if a := e.enroll(); a.status != wire.SUCCESS || a.cert.Equal(late.cert) {
 		t.Fatalf("new enrollment after expiry = %+v", a)
 	}
+}
+
+func TestRetentionForgetsNamesAndKeepsTheProtection(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 100, store.EnvLab, func(p *issuingca.Policy) { p.LeafValidityDays = 200 })
+	p, challenge := w.profile("Retention", AuthStatic, func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 200, 190 })
+	d := w.device(p, 1, challenge, "device.example.test")
+	first := d.enroll()
+	bad := w.device(p, 4, challenge, "revoked.example.test")
+	revoked := bad.enroll()
+	w.revoke(w.version(revoked.cert).ID)
+	w.clk.Advance(150 * 24 * time.Hour)
+	renewed := *d
+	renewed.challenge, renewed.id = "", "renewal"
+	renewed.renewal(first.cert, 2)
+	second := renewed.send(renewed.message(wire.RenewalReq, renewed.csr(), wrapping{}))
+	if first.status != wire.SUCCESS || second.status != wire.SUCCESS {
+		t.Fatalf("answers = %+v, %+v", first, second)
+	}
+	w.clk.Advance(60 * 24 * time.Hour)
+	old, blocked := w.version(first.cert), w.version(revoked.cert)
+	holds, err := retention.RecordHolds(w.ctx, w.s.db(), adapters.NewRegistry(), []string{old.ID, blocked.ID})
+	w.ok(err)
+	if holds[old.ID] != "" || holds[blocked.ID] == "" {
+		t.Fatalf("holds = %v", holds)
+	}
+	expired, err := retention.ExpiredVersions(w.ctx, w.s.db(), old.CertificateID, w.clk.Now())
+	w.ok(err)
+	if len(expired) != 1 || expired[0].ID != old.ID {
+		t.Fatalf("expired = %+v", expired)
+	}
+	w.ok(w.s.ca.DB.Tx(w.ctx, func(tx *sql.Tx) error {
+		_, err := retention.DeleteRecord(w.ctx, tx, expired[0], "")
+		return err
+	}))
+
+	list, err := w.s.Requests(w.ctx, p.ID)
+	w.ok(err)
+	n := slices.IndexFunc(list, func(r Request) bool { return r.State == stateDeleted })
+	if n < 0 || len(list[n].Names) != 0 || list[n].VersionID != "" || list[n].NotAfter != nil {
+		t.Fatalf("requests = %+v", list)
+	}
+	// Polling finds no certificate, and the same message needs a new authorization.
+	if got := d.send(d.message(wire.CertPoll, []byte{0x30, 0x00}, wrapping{})); got.status != wire.FAILURE || got.info != wire.BadCertID {
+		t.Fatalf("poll = %+v", got)
+	}
+	d.challenge = "wrong"
+	d.wantRefusal(d.enroll(), wire.BadRequest, causeChallenge)
+	d.challenge = challenge
+	again := d.enroll()
+	if again.status != wire.SUCCESS || again.cert.Equal(first.cert) {
+		t.Fatalf("new enrollment = %+v", again)
+	}
+	if repeated := d.enroll(); repeated.cert == nil || !repeated.cert.Equal(again.cert) {
+		t.Fatal("the repeated enrollment was issued again")
+	}
+	bad.id = "after revocation"
+	bad.wantRefusal(bad.enroll(), wire.BadRequest, causeRevoked)
 }
 
 func TestRenewalCanBeSwitchedOffAndStaysInItsProfile(t *testing.T) {

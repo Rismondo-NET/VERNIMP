@@ -21,7 +21,9 @@ func TestFirstDeliveryMigrationKeepsExistingPairings(t *testing.T) {
         VALUES('existing','cons','conn','cert','service',0)`)
 	must(CreateCertificate(ctx, q, Certificate{ID: "empty", Name: "empty", CAProfileID: "ca", Environment: EnvLab}))
 	for _, cert := range []string{"cert", "empty"} {
-		must(CreateVersion(ctx, q, Version{ID: cert, CertificateID: cert, OrderID: cert}))
+		_, err := q.ExecContext(ctx, `INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms)
+			VALUES(?1,?1,?1,'','','','',0,0,'',0)`, cert)
+		must(err)
 	}
 	for _, id := range []string{"queued", "retry", "empty", "import", "planned"} {
 		cert, state, mode := "cert", "queued", "deploy"

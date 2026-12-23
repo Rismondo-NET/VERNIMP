@@ -154,47 +154,58 @@ func (a Acting) DeleteCertificate(ctx context.Context, id, review string) error 
 		if err != nil {
 			return err
 		}
-		keys := plan.keyDeletion()
-		// Everything that can refuse comes before the intent is recorded.
-		if err := s.checkCertificateKeys(ctx, tx, keys); err != nil {
-			return err
-		}
-		if err := store.ReleaseCertificateKeys(ctx, tx, keys.CertificateID); err != nil {
-			return err
-		}
-		alerts, err := store.OpenCertificateAlerts(ctx, tx, c.ID)
-		if err != nil {
-			return err
-		}
-		for _, alert := range alerts {
-			if err := s.Audit.CloseAlertWithReason(ctx, tx, alert.ObjectType, alert.ObjectID, alert.Condition, "certificate deleted"); err != nil {
-				return err
-			}
-		}
-		removed, err := store.DeleteCertificate(ctx, tx, c.ID, c.Name, approval.ActionCertificateDelete)
-		if err != nil {
-			return err
-		}
-		versions := make([]map[string]any, len(plan.Versions))
-		for i, v := range plan.Versions {
-			versions[i] = map[string]any{"version": v.ID, "fingerprint": v.Fingerprint, "serial": v.Serial, "not_after": v.NotAfter.UTC().Format(time.RFC3339)}
-		}
-		detail := map[string]any{"name": c.Name, "ownerTeamId": c.OwnerTeamID, "environment": c.Environment, "ca_profile": c.CAProfileID,
-			"names": c.Names, "versions": versions, "keys_deleted": plan.Keys, "monitored_endpoints_released": removed.Endpoints, "approval": grant}
-		approval.ConfirmationDetail(ctx, detail)
-		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "certificate.deleted", ObjectType: "certificate", ObjectID: c.ID, Detail: detail}); err != nil {
-			return err
-		}
-		if len(keys.Keys) == 0 {
-			// Even the last step of an interrupted deletion must refuse a
-			// damaged ledger, and finish any earlier intents after repair.
-			entries, err := erasure.ReplayIn(ctx, tx, s.DB.Path(), s.Keys, s.Audit)
-			intended = entries > 0
-			return err
-		}
-		intended = true
-		return s.deleteCertificateKeys(ctx, tx, a.who.ID, keys)
+		intended, err = s.deletePlannedCertificate(ctx, tx, a.who.ID, plan, c, grant)
+		return err
 	})
+	return s.settleErasure(ctx, intended, err)
+}
+
+// deletePlannedCertificate deletes the certificate as planned in the same
+// transaction. Rights, holds and approval are checked before. intended says
+// that the erasure ledger holds an intent, whatever becomes of the transaction.
+func (s *Service) deletePlannedCertificate(ctx context.Context, tx *sql.Tx, actor string, plan CertificateDeletion, c store.Certificate, grant string) (intended bool, err error) {
+	keys := plan.keyDeletion()
+	// Everything that can refuse comes before the intent is recorded.
+	if err := s.checkCertificateKeys(ctx, tx, keys); err != nil {
+		return false, err
+	}
+	if err := store.ReleaseCertificateKeys(ctx, tx, keys.CertificateID); err != nil {
+		return false, err
+	}
+	alerts, err := store.OpenCertificateAlerts(ctx, tx, c.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, alert := range alerts {
+		if err := s.Audit.CloseAlertWithReason(ctx, tx, alert.ObjectType, alert.ObjectID, alert.Condition, "certificate deleted"); err != nil {
+			return false, err
+		}
+	}
+	removed, err := store.DeleteCertificate(ctx, tx, c.ID, c.Name, approval.ActionCertificateDelete)
+	if err != nil {
+		return false, err
+	}
+	versions := make([]map[string]any, len(plan.Versions))
+	for i, v := range plan.Versions {
+		versions[i] = map[string]any{"version": v.ID, "fingerprint": v.Fingerprint, "serial": v.Serial, "not_after": v.NotAfter.UTC().Format(time.RFC3339)}
+	}
+	detail := map[string]any{"name": c.Name, "ownerTeamId": c.OwnerTeamID, "environment": c.Environment, "ca_profile": c.CAProfileID,
+		"names": c.Names, "versions": versions, "keys_deleted": plan.Keys, "monitored_endpoints_released": removed.Endpoints, "approval": grant}
+	approval.ConfirmationDetail(ctx, detail)
+	if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "certificate.deleted", ObjectType: "certificate", ObjectID: c.ID, Detail: detail}); err != nil {
+		return false, err
+	}
+	if len(keys.Keys) == 0 {
+		// Even the last step of an interrupted deletion must refuse a
+		// damaged ledger, and finish any earlier intents after repair.
+		entries, err := erasure.ReplayIn(ctx, tx, s.DB.Path(), s.Keys, s.Audit)
+		return entries > 0, err
+	}
+	return true, s.deleteCertificateKeys(ctx, tx, actor, keys)
+}
+
+// settleErasure follows the transaction that erases keys, whose result is err.
+func (s *Service) settleErasure(ctx context.Context, intended bool, err error) error {
 	if err != nil {
 		if intended || errors.Is(err, erasure.ErrLedger) {
 			// The intent stands. Complete it now if possible, so that backups
@@ -368,8 +379,8 @@ func (s *Service) certificateDeletion(ctx context.Context, q store.Querier, id s
 		return plan, c, err
 	}
 	now := s.Clock.Now()
-	for i, v := range versions {
-		plan.Versions = append(plan.Versions, DeletedVersion{ID: v.ID, Number: len(versions) - i, Fingerprint: v.Fingerprint, Serial: v.Serial,
+	for _, v := range versions {
+		plan.Versions = append(plan.Versions, DeletedVersion{ID: v.ID, Number: v.Number, Fingerprint: v.Fingerprint, Serial: v.Serial,
 			NotAfter: v.NotAfter, Valid: now.Before(v.NotAfter) && !revoked[v.Fingerprint]})
 	}
 	keys, err := store.CertificateKeys(ctx, q, id)

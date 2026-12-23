@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -243,6 +244,24 @@ func TouchMCPToken(ctx context.Context, q Querier, id string, now time.Time) err
 	_, err := q.ExecContext(ctx, `UPDATE mcp_tokens SET last_used_ms=? WHERE id=? AND (last_used_ms IS NULL OR last_used_ms<?)`,
 		Ms(now), id, Ms(now))
 	return err
+}
+
+// ErrMCPTokenActive refuses the deletion of a token that still gives access.
+var ErrMCPTokenActive = errors.New("the token is still valid")
+
+// DeleteMCPToken removes a token that has ended and returns whose it was.
+// Another user's token is treated as absent.
+func DeleteMCPToken(ctx context.Context, q Querier, id, owner string, now time.Time) (user, name string, err error) {
+	var ended bool
+	if err := q.QueryRowContext(ctx, `SELECT user_id,name,revoked_ms IS NOT NULL OR COALESCE(expires_ms<=?,0) FROM mcp_tokens WHERE id=? AND (?='' OR user_id=?)`,
+		Ms(now), id, owner, owner).Scan(&user, &name, &ended); err != nil {
+		return "", "", notFound(err)
+	}
+	if !ended {
+		return "", "", ErrMCPTokenActive
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM mcp_tokens WHERE id=?`, id)
+	return user, name, err
 }
 
 // RevokeMCPToken is idempotent and treats another user's token as absent.

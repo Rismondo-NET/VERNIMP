@@ -48,6 +48,7 @@
       ['notifications', 'Notifications', 'Microsoft Teams channels, email, webhooks and alert rules'],
       ['monitoring', 'Monitoring', 'Health checks, heartbeat and metrics'],
       ['backup', 'Backup', 'Backup status, recovery and restore checks'],
+      ['cleanup', 'Cleanup', 'How long expired certificates, private keys and old job records stay'],
     ]],
     ['Platform', [
       ['tenants', 'Tenants', 'Registry status, backup retention and display names'],
@@ -59,7 +60,7 @@
   ];
   function visibleSetting([key]) {
     if (key === 'tenants') return V.ui.canManageTenants() || V.ui.canConvertTenants();
-    if (['setup', 'teams', 'address', 'devices'].includes(key)) return may('manage') && !api.isSample();
+    if (['setup', 'teams', 'address', 'devices', 'cleanup'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
   }
@@ -2428,7 +2429,7 @@
     const nameOf = (type, object) => map.get(type + ':' + object)?.name || object;
     const words = (action) => V.approvals.ACTION_WORDS[action] || action;
     return html`<p>${retire
-      ? `${name} cannot sign in again. This permanently removes the password, ends all sessions and revokes MCP tokens. The name stays reserved and the account history stays available.`
+      ? `${name} cannot sign in again. This permanently removes the password, ends all sessions and revokes MCP tokens. The account history stays available. Delete the account afterwards to free the name.`
       : `${name} is signed out at once, loses all MCP tokens and cannot sign in until enabled again.`}</p>
       ${id === V.app.session.user.id && html`<p class="notice">This is your own account: you are signed out as soon as you confirm, and another administrator has to enable it again.</p>`}
       <h4>Single-use approvals that are revoked</h4>
@@ -2541,14 +2542,37 @@
       change: { action: 'user.retire', userId: id },
       send: (proof) => api.call('retireUser', { params: { id }, body: proof }),
       done() {
-        toast(`${name} is retired. The account history is still available.`);
+        toast(`${name} is retired. Find the account under Retired accounts.`);
+        V.app.reload();
+      },
+    });
+  });
+
+  /** Only an account that can no longer sign in is offered for deletion. */
+  V.actions.register('delete-user', (el) => {
+    const { id, name, source } = el.dataset;
+    const local = source === 'local';
+    return V.confirm.dialog({
+      heading: `Delete ${name} permanently?`,
+      body: html`<p>${name} disappears from Users. VERNIMP deletes the sign-in link, MCP tokens and team memberships of this account. This cannot be undone.</p>
+        <p>The audit log stays complete and shows the name as <strong>${name} (deleted)</strong>.</p>
+        ${local ? html`<p>The user name becomes available for a new account.</p>`
+          : html`<p class="notice"><strong>Deleting does not block this person.</strong> If the directory still assigns a VERNIMP role, the next sign-in creates a new account. Remove the assignment in the directory first, or keep the account disabled.</p>`}`,
+      confirm: 'Delete permanently',
+      danger: true,
+      change: { action: 'user.delete', userId: id },
+      send: (proof) => api.call('deleteUser', { params: { id }, body: proof }),
+      done() {
+        toast(`${name} is deleted.`);
         V.app.reload();
       },
     });
   });
 
   function userActions(user) {
-    if (user.retired || api.isSample()) return '';
+    if (api.isSample()) return '';
+    const erase = button('Delete permanently…', { action: 'delete-user', data: { id: user.id, name: user.name, source: user.source } });
+    if (user.retired) return html`<div class="row-actions">${erase}</div>`;
     const data = { id: user.id, name: user.name, role: user.role, disabled: String(user.disabled) };
     const local = user.source === 'local';
     const me = user.id === V.app.session.user.id;
@@ -2558,6 +2582,7 @@
       ${local && !me && button('Reset password…', { action: 'reset-password', data })}
       ${user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data })}
       ${local && !me && button('Retire…', { action: 'retire-user', data })}
+      ${!local && !me && user.disabled && erase}
     </div>`;
   }
 
@@ -2750,17 +2775,19 @@
     },
     render(data) {
       if (!data) return html`${settingsTitle('users', 'Who can sign in, and what each role may do.')}${panel('Users', html`<p>${roleReason('manage')}</p>`)}`;
-      const users = data.users;
+      const users = data.users.filter((u) => !u.retired);
+      const retired = data.users.filter((u) => u.retired);
       return html`${settingsTitle('users', 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
-        ${panel('Users', table(['Name', 'Global role', fit('Signs in with'), fit('State'), 'Actions'],
+        ${panel('Users', html`${table(['Name', 'Global role', fit('Signs in with'), fit('State'), 'Actions'],
           users.map((u) => [
             html`<strong>${u.name}</strong>`,
             html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}`,
             V.ui.accessWords(u).source,
-            u.retired ? chip('neutral', 'Retired') : u.disabled ? chip('neutral', 'Disabled') : chip('success', 'Active'),
+            u.disabled ? chip('neutral', 'Disabled') : chip('success', 'Active'),
             userActions(u),
-          ]), 'Users'), { count: users.length })}
-        <p class="muted">Directory users appear after their first sign-in. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
+          ]), 'Users')}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
+            ${table(['Name', 'Global role', 'Actions'], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length })}
+        <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>. Manage team access under <a href="#settings/teams">Teams</a>.</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
         ${panel('What the roles may do', html`<ul class="plain spaced">

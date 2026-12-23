@@ -11,7 +11,7 @@ type VersionHead struct {
 
 func CertificateVersionHeads(ctx context.Context, q Querier, ids []string) (map[string]VersionHead, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+verCols+`,
-		(SELECT count(*) FROM versions n WHERE n.certificate_id=v.certificate_id)
+		deleted_before+(SELECT count(*) FROM versions n WHERE n.certificate_id=v.certificate_id)
 		FROM versions v WHERE v.rowid IN (
 			SELECT (SELECT rowid FROM versions WHERE certificate_id=wanted.value
 				ORDER BY created_ms DESC,rowid DESC LIMIT 1) FROM json_each(?) wanted

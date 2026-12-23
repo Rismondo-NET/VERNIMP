@@ -56,8 +56,8 @@ func (s *Server) approvalLabels(ctx context.Context, views []approvalView, names
 		UNION ALL SELECT 'deployment',d.id,c.name,c.owner_team_id,k.owner_team_id,'','',c.id,' → ' || COALESCE(k.removed_name,k.name)
 			FROM deployments d JOIN consumers k ON k.id=d.consumer_id JOIN certificates c ON c.id=d.certificate_id
 			WHERE d.id IN (SELECT value FROM json_each(?1,'$.deployment'))
-		UNION ALL SELECT 'version',v.id,c.name,NULL,NULL,'','',c.id,', version ' || (SELECT count(*) FROM versions p
-			WHERE p.certificate_id=v.certificate_id AND (p.created_ms,p.rowid)<=(v.created_ms,v.rowid))
+		UNION ALL SELECT 'version',v.id,c.name,NULL,NULL,'','',c.id,', version ' || (v.deleted_before+(SELECT count(*) FROM versions p
+			WHERE p.certificate_id=v.certificate_id AND (p.created_ms,p.rowid)<=(v.created_ms,v.rowid)))
 			FROM versions v JOIN certificates c ON c.id=v.certificate_id
 			WHERE v.id IN (SELECT value FROM json_each(?1,'$.version'))
 		UNION ALL SELECT 'ca_profile',id,name,NULL,NULL,'','','','' FROM ca_profiles

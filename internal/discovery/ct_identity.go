@@ -6,9 +6,21 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
 var ctSCTList = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2}
+
+// CTIdentity is what a transparency log and an issued certificate have in
+// common. It is empty when the certificate cannot be read that way.
+func CTIdentity(leafPEM string) string {
+	certs, err := pki.ParseCertificatesPEM([]byte(leafPEM))
+	if err != nil || len(certs) == 0 {
+		return ""
+	}
+	return ctTBS(certs[0])
+}
 
 // ctTBS fingerprints the original signed fields, including RawIssuer,
 // after dropping the two CT extensions that differ between the records.

@@ -250,7 +250,9 @@ func TestBulkEnrollmentCodeExpiresAtItsDeadline(t *testing.T) {
 	wantPendingWithoutCertificate(t, w, before)
 
 	admin.must(204, "DELETE", enrollmentCodes+"/"+codeID+"/record", nil)
-	wantDevices(t, "expired bulk code", codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[codeID], map[string]string{before.ID: "revoked"})
+	if codesByID(t, admin, enrollmentCodes)[codeID] != nil || hostView(t, w, before.ID)["state"] != "revoked" {
+		t.Fatal("the deleted expired code is still listed or its request still waits")
+	}
 	var wasActive bool
 	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT json_extract(detail,'$.was_active') FROM audit_log
 		WHERE action='worker.bulk_code_deleted' AND object_id=?`, codeID).Scan(&wasActive))
@@ -545,15 +547,33 @@ func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
 		t.Fatal("a code was listed with devices null")
 	}
 
-	// Only administrators delete codes or list deleted ones.
+	// Only administrators delete codes.
 	for _, c := range []*client{w.user("operator"), w.user("viewer")} {
 		c.must(403, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
-		c.must(403, "GET", enrollmentCodes+"?includeDeleted=true", nil)
+		c.must(403, "GET", enrollmentCodes, nil)
 	}
 	admin.must(404, "DELETE", enrollmentCodes+"/bec_missing/record", nil)
-	if status, _ := admin.do("GET", enrollmentCodes+"?includeDeleted=yes", nil, nil); status != 400 {
-		t.Fatalf("includeDeleted=yes: %d, want 400", status)
+
+	// A failure undoes the revocation, the rejection and the deletion.
+	w.exec(`CREATE TRIGGER stop_delete BEFORE INSERT ON audit_log WHEN NEW.action='worker.bulk_code_deleted' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	for _, id := range []string{firstID, unusedID} {
+		if status, _ := admin.do("DELETE", enrollmentCodes+"/"+id+"/record", nil, nil); status < 500 {
+			t.Fatalf("deletion without an audit record: %d", status)
+		}
 	}
+	w.exec(`DROP TRIGGER stop_delete`)
+	codes = codesByID(t, admin, enrollmentCodes)
+	wantDevices(t, "first Fleet code after a failed deletion", codes[firstID], map[string]string{confirmed.ID: "active", pending.ID: "pending"})
+	if codes[unusedID] == nil || str(codes[firstID]["revokedAt"]) != "" {
+		t.Fatal("a failed deletion left a partial change")
+	}
+
+	// No host used this one, so nothing of it stays but the audit trail.
+	admin.must(204, "DELETE", enrollmentCodes+"/"+unusedID+"/record", nil)
+	if codesByID(t, admin, enrollmentCodes)[unusedID] != nil || w.count(`SELECT count(*) FROM worker_bulk_codes WHERE id=?`, unusedID) != 0 {
+		t.Fatal("the deleted unused code is still stored")
+	}
+	admin.must(404, "DELETE", enrollmentCodes+"/"+unusedID+"/record", nil)
 
 	// Deleting an active code revokes it, rejects its pending request and
 	// hides it from the list. The confirmed host keeps working.
@@ -562,27 +582,10 @@ func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
 	if _, ok := codes[firstID]; ok {
 		t.Fatal("deleted code is still listed")
 	}
-	if str(codes[secondID]["revokedAt"]) != "" || str(codes[secondID]["deletedAt"]) != "" {
+	if str(codes[secondID]["revokedAt"]) != "" {
 		t.Fatalf("deleting one Fleet code changed the other: %v", codes[secondID])
 	}
 	wantDevices(t, "second Fleet code after the first was deleted", codes[secondID], map[string]string{other.ID: "pending"})
-	all := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")
-	deleted := all[firstID]
-	if deleted == nil {
-		t.Fatal("includeDeleted=true omits the deleted code")
-	}
-	for _, field := range []string{"deletedAt", "revokedAt"} {
-		if _, err := time.Parse(time.RFC3339, str(deleted[field])); err != nil {
-			t.Fatalf("deleted code %s %v: %v", field, deleted[field], err)
-		}
-	}
-	if !w.clk.Now().Truncate(time.Millisecond).Equal(mustTime(t, str(deleted["deletedAt"]))) {
-		t.Fatalf("deletedAt %v is not the injected clock %s", deleted["deletedAt"], w.clk.Now())
-	}
-	wantDevices(t, "deleted code", deleted, map[string]string{confirmed.ID: "active", pending.ID: "revoked"})
-	if str(all[secondID]["deletedAt"]) != "" {
-		t.Fatal("includeDeleted marked a live code deleted")
-	}
 	_, status, err = confirmed.Poll(w.ctx)
 	wantWorkerStatus(t, 204, status, err)
 	if h := hostView(t, w, confirmed.ID); h[fieldBulkCodeName] != "Fleet" || h["state"] != "active" {
@@ -602,32 +605,27 @@ func TestDeletingBulkEnrollmentCodeKeepsEnrolledDevices(t *testing.T) {
 		t.Fatal("deleted code kept its digest")
 	}
 
-	// Deleting again changes nothing.
-	before := deleted["deletedAt"]
-	w.clk.Advance(time.Minute)
-	admin.must(204, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
-	if again := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[firstID]; again["deletedAt"] != before {
-		t.Fatalf("second delete moved deletedAt from %v to %v", before, again["deletedAt"])
-	}
+	// It is gone for good.
+	admin.must(404, "DELETE", enrollmentCodes+"/"+firstID+"/record", nil)
 
-	// The older DELETE still only revokes. Deleting a revoked code keeps its
-	// revocation time.
+	// The older DELETE still only revokes. A revoked code can
+	// be deleted afterwards.
 	admin.must(204, "DELETE", enrollmentCodes+"/"+secondID, nil)
 	revoked := codesByID(t, admin, enrollmentCodes)[secondID]
-	if revoked == nil || str(revoked["revokedAt"]) == "" || str(revoked["deletedAt"]) != "" {
+	if revoked == nil || str(revoked["revokedAt"]) == "" {
 		t.Fatalf("revocation by the older DELETE: %v", revoked)
 	}
-	w.clk.Advance(time.Minute)
 	admin.must(204, "DELETE", enrollmentCodes+"/"+secondID+"/record", nil)
-	gone := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[secondID]
-	if gone["revokedAt"] != revoked["revokedAt"] || str(gone["deletedAt"]) == "" {
-		t.Fatalf("deleting a revoked code: %v, revoked at %v", gone, revoked["revokedAt"])
+	if h := hostView(t, w, other.ID); h[fieldBulkCodeName] != "Fleet" || h["state"] != "revoked" {
+		t.Fatalf("rejected host lost its code reference: %v", h)
 	}
-	wantDevices(t, "deleted revoked code", gone, map[string]string{other.ID: "revoked"})
+	if left := codesByID(t, admin, enrollmentCodes); len(left) != 0 {
+		t.Fatalf("deleted codes are still listed: %v", left)
+	}
 
 	admin.must(200, "GET", "/api/v1/audit", nil)
-	if n := strings.Count(w.answers.String(), "worker.bulk_code_deleted"); n < 2 {
-		t.Fatalf("audit answer shows %d deletions, want at least 2", n)
+	if n := strings.Count(w.answers.String(), "worker.bulk_code_deleted"); n < 3 {
+		t.Fatalf("audit answer shows %d deletions, want at least 3", n)
 	}
 	for _, code := range []string{firstCode, secondCode} {
 		if strings.Count(w.answers.String(), code) != 1 {
@@ -657,11 +655,9 @@ func TestRestoreKeepsDeletedBulkEnrollmentCodeDeleted(t *testing.T) {
 	if _, ok := codesByID(t, admin, enrollmentCodes)[id]; ok {
 		t.Fatal("restore listed a deleted code again")
 	}
-	restored := codesByID(t, admin, enrollmentCodes+"?includeDeleted=true")[id]
-	if restored == nil || str(restored["deletedAt"]) == "" {
-		t.Fatalf("restored deleted code: %v", restored)
+	if h := hostView(t, w, d.ID); h[fieldBulkCodeName] != "Fleet" || h["state"] != "suspended" {
+		t.Fatalf("restored host lost its code reference: %v", h)
 	}
-	wantDevices(t, "restored devices", restored, map[string]string{d.ID: "suspended"})
 }
 
 // enrol0 asks to enrol with code and returns the double. Its ID is empty when

@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp'];
+  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp', 'cleanup'];
 
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
@@ -251,6 +251,7 @@
         ['Network ranges', 'Review allowed addresses for Discovery', '#discovery/sources'],
         ['Setup guide', 'Configure certificate issuance and delivery', '#settings/setup'],
         ['Review old certificates', 'Import retention, cleanup and rollback protection', '#consumers/retention'],
+        ['Cleanup', 'How long expired certificates, private keys and old job records stay', '#settings/cleanup'],
         ['Download agent', 'Windows and Linux installers and package verification', '#hosts?show=downloads'],
         ['Microsoft Entra sign-in', 'Check the callback URL and console login settings', '#settings/signin'],
         ['Teams', 'Manage team membership and permissions', '#settings/teams'],

@@ -227,7 +227,7 @@ func TestScopedGlobalRouteRefusals(t *testing.T) {
 		"GET /api/v1/deployments", "GET /api/v1/deployments/{id}", "POST /api/v1/deployments/{id}/retry", "POST /api/v1/deployments/{id}/rollback",
 		"GET /api/v1/adapters", "GET /api/v1/hosts", "GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/retry",
 		"GET /api/v1/alerts", "POST /api/v1/alerts/clear", "GET /api/v1/approvals", "POST /api/v1/approvals/preview", "GET /api/v1/reports/certificates", "GET /api/v1/reports/expiry.ics",
-		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth", "DELETE /api/v1/mcp/tokens/{id}",
+		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth", "DELETE /api/v1/mcp/tokens/{id}", "POST /api/v1/mcp/tokens/{id}/delete",
 	}
 	for _, route := range httpapi.Routes() {
 		key := route.Method + " " + route.Path

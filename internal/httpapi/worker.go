@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -67,6 +66,7 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodPost, "/api/v1/hosts/{id}/confirm", false, authz.Manage, s.workerConfirm, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/reject", false, authz.Manage, s.workerReject, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/revoke", false, authz.Manage, s.workerRevoke, scopeTenant, viaSession},
+		{http.MethodPost, "/api/v1/hosts/{id}/delete", false, authz.Manage, s.workerDelete, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/reinstate", false, authz.Manage, s.workerReinstate, scopeTenant, viaSession},
 	}
 }
@@ -293,17 +293,7 @@ func (s *Server) workerEnrolment(c *call) (int, any, error) {
 }
 
 func (s *Server) workerBulkCodes(c *call) (int, any, error) {
-	var includeDeleted bool
-	if q := c.r.URL.Query(); q.Has("includeDeleted") {
-		switch q.Get("includeDeleted") {
-		case "true":
-			includeDeleted = true
-		case "false":
-		default:
-			return failed(fmt.Errorf("%w: includeDeleted is true or false", errBadRequest))
-		}
-	}
-	items, err := s.as(c).WorkerBulkCodes(c.r.Context(), includeDeleted)
+	items, err := s.as(c).WorkerBulkCodes(c.r.Context())
 	if err != nil {
 		return workerAdminStatus(err)
 	}
@@ -404,6 +394,18 @@ func (s *Server) workerRevoke(c *call) (int, any, error) {
 		return failed(err)
 	}
 	return http.StatusNoContent, nil, s.as(c).RevokeWorkerHost(c.r.Context(), c.id())
+}
+
+func (s *Server) workerDelete(c *call) (int, any, error) {
+	if c.r.ContentLength != 0 {
+		if err := decode(c, &struct{}{}); err != nil {
+			return 0, nil, err
+		}
+	}
+	if err := s.as(c).DeleteWorkerHost(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return nothing()
 }
 
 func (s *Server) workerReinstate(c *call) (int, any, error) {

@@ -201,7 +201,7 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 }
 
 func get(ctx context.Context, q store.Querier, id string) (identity, error) {
-	return scanIdentity(q.QueryRowContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE id=?`, id))
+	return scanIdentity(q.QueryRowContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE id=? AND deleted_ms IS NULL`, id))
 }
 
 func (c *Channel) OutboundHost(ctx context.Context, connectionID string) (Host, error) {
@@ -236,7 +236,7 @@ func (h identity) deliveryStatus(now time.Time) error {
 func (h identity) active(now time.Time) bool { return h.State == "active" && now.Before(h.NotAfter) }
 
 func (c *Channel) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT `+hostCols+` FROM worker_hosts ORDER BY hostname,created_ms,id`)
+	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE deleted_ms IS NULL ORDER BY hostname,created_ms,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -646,6 +646,50 @@ func (c *Channel) Disable(ctx context.Context, actor, id string, reject bool) er
 		}
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker." + verb, ObjectType: "worker_host", ObjectID: id, Detail: map[string]any{"closed_alerts": closed}})
 	})
+}
+
+// DeleteTx removes a host whose identity is already revoked. History that names
+// the host keeps an unlisted row without a connection; nothing can revive it.
+// The caller has checked what still depends on the connection.
+func (c *Channel) DeleteTx(ctx context.Context, tx *sql.Tx, actor, id string) (Host, error) {
+	h, err := get(ctx, tx, id)
+	if err != nil {
+		return Host{}, err
+	}
+	if h.State != "revoked" {
+		return Host{}, ErrConflict
+	}
+	for _, q := range []string{
+		`UPDATE worker_hosts SET connection_id=NULL,destination_group_id=NULL,bulk_code_id=NULL,enrollment_method='' WHERE id=?`,
+		// Read results of a machine that is no longer known here. A request
+		// keeps the one its proposal was made from.
+		`DELETE FROM worker_observations WHERE host_id=? AND operation_id NOT IN (SELECT operation_id FROM device_request_proposals)`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return Host{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_bulk_codes WHERE deleted_ms IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM worker_hosts WHERE bulk_code_id=worker_bulk_codes.id)`); err != nil {
+		return Host{}, err
+	}
+	removed, err := tx.ExecContext(ctx, `DELETE FROM worker_hosts WHERE id=?1
+		AND NOT EXISTS (SELECT 1 FROM worker_operations WHERE host_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM worker_observations WHERE host_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM worker_agent_updates WHERE host_id=?1)
+		AND NOT EXISTS (SELECT 1 FROM device_requests WHERE host_id=?1)`, id)
+	if err != nil {
+		return Host{}, err
+	}
+	if n, err := removed.RowsAffected(); err != nil {
+		return Host{}, err
+	} else if n == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET deleted_ms=? WHERE id=?`, store.Ms(c.Clock.Now()), id); err != nil {
+			return Host{}, err
+		}
+	}
+	return h.Host, c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.deleted", ObjectType: "worker_host", ObjectID: id,
+		Detail: audit.MCPDetail(ctx, map[string]any{"hostname": h.Hostname})})
 }
 
 // Peer is a verified TLS client identity. The channel checks its database state

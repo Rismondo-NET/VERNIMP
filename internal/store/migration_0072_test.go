@@ -23,7 +23,9 @@ func TestRetiredConsumerUpgrade(t *testing.T) {
 	}
 	must(CreateCAProfile(ctx, q, CAProfile{ID: "ca", Name: "ca", Environment: EnvLab, Created: at}))
 	must(CreateCertificate(ctx, q, Certificate{ID: "cert", Name: "cert", CAProfileID: "ca", Names: []string{"lab.test"}, KeyPolicy: "ecdsa-p256", Environment: EnvLab, Created: at}))
-	must(CreateVersion(ctx, q, Version{ID: "v", CertificateID: "cert", Fingerprint: "fp", Created: at, NotBefore: at, NotAfter: at.Add(time.Hour)}))
+	_, err := q.ExecContext(ctx, `INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms)
+		VALUES('v','cert','','','','','fp',?1,?2,'',?1)`, Ms(at), Ms(at.Add(time.Hour)))
+	must(err)
 	must(CreateConnectionProfile(ctx, q, ConnectionProfile{ID: "conn", Name: "device", Adapter: "test", Host: "lab.test", Port: 443, Environment: EnvLab, Created: at}))
 	profile := ConnectionProfile{ID: "former", Name: "former", Adapter: "test", Host: "former.lab.test", Port: 443, Environment: EnvLab, Created: at}
 	must(CreateConnectionProfile(ctx, q, profile))

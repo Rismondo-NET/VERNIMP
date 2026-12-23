@@ -267,6 +267,28 @@ func TestMCPTokenOwnership(t *testing.T) {
 	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='mcp.token_revoked' AND object_id=?`, tokenID); n != 1 {
 		t.Errorf("repeated revocation recorded %d successful changes, want one", n)
 	}
+
+	// Only an ended token leaves the list, and only its owner or an
+	// administrator removes it.
+	remove := func(token string) string { return mcpTokensPath + "/" + token + "/delete" }
+	admin.must(409, "POST", remove(adminToken), nil)
+	admin.must(204, "DELETE", mcpTokensPath+"/"+adminToken, nil)
+	viewer.must(404, "POST", remove(adminToken), nil)
+	w.exec(`CREATE TRIGGER stop_delete BEFORE INSERT ON audit_log WHEN NEW.action='mcp.token_deleted' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	viewer.must(500, "POST", remove(tokenID), nil)
+	if len(objects(viewer.must(200, "GET", mcpTokensPath, nil)["tokens"])) != 1 {
+		t.Fatal("a token went without an audit event")
+	}
+	w.exec(`DROP TRIGGER stop_delete`)
+	viewer.must(204, "POST", remove(tokenID), nil)
+	viewer.must(404, "POST", remove(tokenID), nil)
+	if len(objects(viewer.must(200, "GET", mcpTokensPath, nil)["tokens"])) != 0 || w.count(`SELECT COUNT(*) FROM audit_log WHERE action='mcp.token_deleted' AND object_id=?`, tokenID) != 1 {
+		t.Fatal("the deleted token is still listed or its deletion was not recorded once")
+	}
+	_, expiring := createMCPToken(t, admin, map[string]any{"expiresAt": w.clk.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	admin.must(409, "POST", remove(expiring), nil)
+	w.clk.Advance(time.Hour)
+	w.admin().must(204, "POST", remove(expiring), nil)
 }
 
 func TestMCPRoleAndDelivery(t *testing.T) {
@@ -526,6 +548,7 @@ func exerciseMCPEndpoints(t *testing.T, w *world) {
 	w.markExercised("GET /mcp")
 	admin.must(200, "GET", mcpTokensPath, nil)
 	admin.must(204, "DELETE", mcpTokensPath+"/"+tokenID, nil)
+	admin.must(204, "POST", mcpTokensPath+"/"+tokenID+"/delete", nil)
 
 	d := activateDirectory(w)
 	external, _ := w.directorySignIn(d, entradouble.Admin)

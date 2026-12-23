@@ -296,7 +296,9 @@ func (s *Server) listUsers(c *call) (int, any, error) {
 	}
 	out := []userView{}
 	for _, u := range users {
-		out = append(out, viewUser(u))
+		if !u.Deleted() {
+			out = append(out, viewUser(u))
+		}
 	}
 	return ok(map[string]any{"users": out})
 }
@@ -1790,7 +1792,7 @@ func (s *Server) probeBinding(c *call) (int, any, error) {
 		out.Attention = newCause(cause.Cause{Code: cause.DeliveryNeedsAttention}, false, "warning")
 	}
 	if i := slices.IndexFunc(all, func(v store.Version) bool { return v.ID == got.Version.ID }); i >= 0 {
-		out.VersionNumber = len(all) - i
+		out.VersionNumber = all[i].Number
 	}
 	if got.Why.Code != "" {
 		out.Cause = newCause(got.Why, false, "warning")
@@ -1830,13 +1832,12 @@ func (s *Server) version(c *call, certificateID string, number int) (store.Versi
 	if err != nil {
 		return store.Version{}, err
 	}
-	if number == 0 {
-		number = len(all)
+	for _, v := range all {
+		if number == 0 || v.Number == number {
+			return v, nil
+		}
 	}
-	if number < 1 || number > len(all) {
-		return store.Version{}, fmt.Errorf("%w: there is no such version", lifecycle.ErrConflict)
-	}
-	return all[len(all)-number], nil
+	return store.Version{}, fmt.Errorf("%w: there is no such version", lifecycle.ErrConflict)
 }
 
 type bindingRequest struct {

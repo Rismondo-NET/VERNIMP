@@ -592,7 +592,7 @@ func (a administration) canonical() (administration, bool) {
 		out.Username, out.Role = a.Username, a.Role
 	case disableAccount, enableAccount:
 		out.UserID = a.UserID
-	case authn.ResetPassword, authn.RetireAccount:
+	case authn.ResetPassword, authn.RetireAccount, authn.DeleteAccount:
 		out.UserID = a.UserID
 	case authn.ChangeRole:
 		out.UserID, out.Role = a.UserID, a.Role
@@ -623,7 +623,7 @@ func (a administration) canonical() (administration, bool) {
 func (s *Server) refused(c *call, change administration) error {
 	ctx := c.r.Context()
 	switch change.Action {
-	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount:
+	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount, authn.DeleteAccount:
 		_, err := authn.CheckLocalChange(ctx, s.platformDB(), c.user, change.Action, change.UserID, change.Role)
 		return err
 	case changeAccess:

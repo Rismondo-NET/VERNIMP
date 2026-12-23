@@ -340,7 +340,7 @@ func (sn *snapshot) versionViews(certificateID string) []versionView {
 	all := sn.versions[certificateID]
 	out := make([]versionView, 0, len(all))
 	for i, v := range all {
-		out = append(out, versionView{ID: v.ID, Number: len(all) - i, IssuedAt: stamp(v.IssuedAt(sn.now)), NotBefore: stamp(v.NotBefore),
+		out = append(out, versionView{ID: v.ID, Number: v.Number, IssuedAt: stamp(v.IssuedAt(sn.now)), NotBefore: stamp(v.NotBefore),
 			NotAfter: stamp(v.NotAfter), Fingerprint: v.Fingerprint, Serial: v.Serial, LeafNames: versionNames(v),
 			ImportRestriction: v.ImportRestriction, ImportBindingID: v.ImportBindingID})
 		if r, ok := sn.acmeHolds[v.Fingerprint]; ok {
@@ -399,9 +399,9 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 	deploy.ApplyProbePolicy(s.Service.Adapters, sn.consumers[d.ConsumerID].Adapter, places)
 	v.Failure = deliveryCause(d, places)
 	s.credentialGuidance(ctx, d.ID, v.Failure)
-	for i, ver := range sn.versions[d.CertificateID] {
+	for _, ver := range sn.versions[d.CertificateID] {
 		if ver.ID == d.VersionID {
-			v.VersionNumber, v.VersionFingerprint, v.IssuedAt = len(sn.versions[d.CertificateID])-i, ver.Fingerprint, stamp(ver.IssuedAt(sn.now))
+			v.VersionNumber, v.VersionFingerprint, v.IssuedAt = ver.Number, ver.Fingerprint, stamp(ver.IssuedAt(sn.now))
 			break
 		}
 	}

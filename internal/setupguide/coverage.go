@@ -489,11 +489,21 @@ api:GET /api/v1/notification-rules/{id}
 	{step: "excluded", reason: "The server sets request limits and exact preauthorization rules. Administrators can restrict those settings further in the console.", items: `
 host-config:request_policy
 `},
-	{step: "policies", mode: "linked", evidence: "['Certificate retention', '#consumers/retention']", items: `
+	{step: "policies", mode: "linked", evidence: "['Certificate retention on devices', '#consumers/retention']", items: `
 api:GET /api/v1/retention
 api:PUT /api/v1/retention
 setting:PUT /api/v1/retention#graceDays
 setting:PUT /api/v1/retention#automatic
+`},
+	{step: "policies", mode: "embedded", evidence: "editor('retention', 'Edit certificate retention')", items: `
+api:GET /api/v1/cleanup
+api:PUT /api/v1/cleanup
+api:POST /api/v1/cleanup/reauth
+api:POST /api/v1/cleanup/review
+setting:PUT /api/v1/cleanup#certificates
+`},
+	{step: "policies", mode: "linked", evidence: "['Cleanup', '#settings/cleanup']", items: `
+setting:PUT /api/v1/cleanup#historyDays
 `},
 	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
 api:GET /api/v1/policy
@@ -558,6 +568,7 @@ api:POST /api/v1/settings/mcp/reauth
 	{step: "excluded", reason: "Account lifecycle is a separate task after first-administrator bootstrap.", items: `
 api:GET /api/v1/users/{id}/approvals
 api:POST /api/v1/users
+api:POST /api/v1/users/{id}/delete
 api:POST /api/v1/users/{id}/disable
 api:POST /api/v1/users/{id}/enable
 api:POST /api/v1/users/{id}/reset-password
@@ -592,6 +603,7 @@ api:POST /api/v1/hosts/{id}/agent-update-policy
 api:POST /api/v1/hosts/{id}/reinstate
 api:POST /api/v1/hosts/{id}/reject
 api:POST /api/v1/hosts/{id}/revoke
+api:POST /api/v1/hosts/{id}/delete
 api:POST /api/v1/issuing-cas/{id}/renewal
 api:POST /api/v1/issuing-cas/{id}/retry-crl
 api:POST /api/v1/issuing-cas/{id}/revocations
@@ -699,6 +711,7 @@ setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#expectedVersionId
 `},
 	{step: "excluded", reason: "MCP client identity and credentials are configured separately when onboarding each client.", items: `
 api:DELETE /api/v1/mcp/tokens/{id}
+api:POST /api/v1/mcp/tokens/{id}/delete
 api:GET /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens/reauth

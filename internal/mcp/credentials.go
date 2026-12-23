@@ -168,3 +168,15 @@ func (s Credentials) Revoke(ctx context.Context, actor store.User, id string) er
 			ObjectID: id, Outcome: audit.OutcomeOK})
 	})
 }
+
+// Delete removes a revoked or expired token from the list for good.
+func (s Credentials) Delete(ctx context.Context, actor store.User, id string) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		user, name, err := store.DeleteMCPToken(ctx, tx, id, tokenOwner(actor), s.Clock.Now())
+		if err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: "mcp.token_deleted", ObjectType: "mcp_token",
+			ObjectID: id, Outcome: audit.OutcomeOK, Detail: map[string]any{"user_id": user, "name": name}})
+	})
+}
