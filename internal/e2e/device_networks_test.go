@@ -449,6 +449,7 @@ func TestDeviceReviewOffersOnlyWhatCanBeAdded(t *testing.T) {
 	backupOK(t, err)
 	changeDevices(c, 200, "lab", "allow", "10.100.0.10")
 	w.app.Service.Environments.TenantNetworks = netguard.NewTenantScope(limits)
+	backupOK(t, w.app.Service.LoadDeviceAddresses(w.ctx)) // as after every change of the networks
 	line = lineOf(t, reviewDevices(c, "production", "allow", "10.100.0.0-10.100.1.127"), "blocked", "")
 	if got := choiceOf(line, "without"); got != nil {
 		t.Errorf("offered networks outside the tenant: %v", got)
