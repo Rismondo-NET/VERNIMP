@@ -8,6 +8,7 @@
 package dnsprovider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,9 @@ type Env struct {
 	Guard  *netguard.Guard
 	Policy netguard.Policy // restrictions of the DNS profile
 	Now    func() time.Time
+	// Sleep waits between read-backs of a change that a service applies with a
+	// delay. Nil means that a provider reads once and leaves the wait to its caller.
+	Sleep func(context.Context, time.Duration) error
 	// Zones are the zones of the DNS profile; a provider writes nothing outside.
 	Zones []string
 	// OutstandingChallenges finds other values written by VERNIMP for this
@@ -186,6 +190,9 @@ type Definition struct {
 	// Tested is historical test evidence shown beside Help. It states no
 	// capability, policy or current service state.
 	Tested string
+	// Rank puts a widely used service at the top of the console's provider
+	// list, lowest first. Services without a rank follow by name.
+	Rank int
 	// RequiresPlatformIdentity (requires_platform_identity): every profile of
 	// this provider acts with the server's own identity. Default tenant only.
 	RequiresPlatformIdentity bool
@@ -307,6 +314,26 @@ func (r *Registry) Definitions() []Definition {
 		out = append(out, r.defs[id])
 	}
 	return out
+}
+
+// SimulatedOnly is the Tested text of a provider without a recorded use of the
+// real service.
+const SimulatedOnly = "Tested against a simulated service only. No use of the real service is recorded."
+
+// ListOrder compares two definitions for a list that people read: widely used
+// services first, the others by name, lab servers last.
+func ListOrder(a, b Definition) int {
+	place := func(d Definition) int {
+		switch {
+		case d.LabOnly:
+			return 2
+		case d.Rank == 0:
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(place(a)-place(b), a.Rank-b.Rank,
+		strings.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName)), strings.Compare(a.ID, b.ID))
 }
 
 // IDs lists the registered providers.

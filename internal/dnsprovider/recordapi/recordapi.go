@@ -49,7 +49,7 @@ func (a api) definition() dnsprovider.Definition {
 	if a.account != nil {
 		fields = []dnsprovider.Field{*a.account, a.field}
 	}
-	return dnsprovider.Definition{ID: a.id, DisplayName: a.name, Fields: fields, New: a.newProvider}
+	return dnsprovider.Definition{ID: a.id, DisplayName: a.name, Rank: a.rank, Tested: dnsprovider.SimulatedOnly, Fields: fields, New: a.newProvider}
 }
 
 func (a api) newProvider(credential vault.Secret, env dnsprovider.Env) (dnsprovider.Provider, error) {

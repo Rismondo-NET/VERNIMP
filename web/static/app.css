@@ -3784,3 +3784,91 @@ ul.stacked li > small {
     transform: rotate(360deg);
   }
 }
+
+/* A searchable choice in a form (picker.js). */
+.picker-trigger {
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  background: var(--control);
+  font-weight: var(--weight-regular);
+  text-align: start;
+}
+.picker-trigger > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.picker-trigger > svg {
+  flex: none;
+  color: var(--muted);
+}
+.has-error .picker-trigger {
+  border-color: var(--red);
+}
+.picker-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+.picker-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+.picker-search {
+  padding: var(--space-3);
+  border-block-end: 1px solid var(--line);
+}
+.picker-search > input {
+  margin: 0;
+}
+.picker-options {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  scroll-padding: var(--space-1);
+}
+.picker-group {
+  margin: 0;
+  padding: var(--space-3) var(--space-2) var(--space-1);
+  color: var(--muted);
+  font-size: var(--type-metadata);
+  font-weight: var(--weight-semibold);
+}
+.picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.picker-option:is(:hover, .is-active) {
+  background: var(--hover);
+}
+.picker-option.is-active {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.picker-empty,
+.picker-count {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--muted);
+  font-size: var(--type-metadata);
+}
+.picker-count {
+  border-block-start: 1px solid var(--line);
+}

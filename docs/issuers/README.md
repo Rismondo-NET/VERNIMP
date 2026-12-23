@@ -126,19 +126,18 @@ If the CNAME is missing or wrong, VERNIMP names the exact record to create in th
 
 ### Other DNS providers
 
-| Provider | What VERNIMP needs |
-| --- | --- |
-| DNS dynamic update (RFC 2136, TSIG) | Server `host:port`, TSIG key name, algorithm (`hmac-sha256`, `hmac-sha384` or `hmac-sha512`) and secret. Grant the key updates to TXT records at the exact `_acme-challenge` names only. Works with BIND, Knot, PowerDNS and other servers that accept signed dynamic updates. |
-| Azure DNS | One public zone per profile, the subscription, resource group, tenant and client ID, and a certificate, client secret or workload identity. Assign a role at the zone scope that can read the zone and read, write and delete TXT record sets. |
-| Amazon Route 53 | One public hosted zone per profile. Enter the hosted zone ID without the path, the AWS access key ID and the secret access key. Include the session token for temporary credentials. Use simple TXT records and [limit access to the challenge names](../RUNBOOK.md#amazon-route-53). |
-| Windows DNS Server | An enrolled VERNIMP Windows agent on the DNS server, with the zone in the agent's local list of allowed zones. Test it by issuing a certificate. The inline **Test…** is not available for this provider. |
-| DigitalOcean DNS | A custom-scoped token with `domain:read` and `domain:update`. |
-| DNSimple | The numeric account ID and a token with zone access limited to the validation zones. |
-| Vultr DNS | The API key of a dedicated service user with DNS list, read, create and delete permissions. |
+VERNIMP writes challenge records through Cloudflare, Amazon Route 53, Azure DNS, Google Cloud DNS, Windows DNS Server, Hetzner, IONOS, OVHcloud, GoDaddy and more than twenty other services. [DNS providers for DNS-01](../DNS-PROVIDERS.md) lists all of them with the access each one needs, its limits and how far it has been tested.
 
-For each provider, use a dedicated validation zone where you can, and give the credential access to that zone only. A safer layout is to delegate validation with a CNAME: point `_acme-challenge.www.example.com` at a record in a separate validation zone and give VERNIMP a credential for that zone only. VERNIMP follows the CNAME when the server has a resolver. The DNS plan on the certificate shows the record it will write.
+1. Create the credential as described there. Use a dedicated validation zone where you can, and give the credential access to that zone only.
+2. Open **Settings → DNS providers → Add a DNS provider** and select the **Provider** field. Search by name or choose from the list. The most used services come first.
+3. Fill in the fields. Their descriptions name the permissions to grant.
+4. Save and run **Test…**. It is not available for Windows DNS Server. Test that provider by issuing a certificate.
 
-Some of these integrations have only been tested against local stand-ins for the provider's API. Run the staging test in [Test before you rely on it](#test-before-you-rely-on-it) with your own account before you depend on them.
+If your service is not in the list, use signed dynamic updates (RFC 2136), acme-dns or the [HTTPS webhook](../DNS-WEBHOOK.md).
+
+A safer layout is to delegate validation with a CNAME: point `_acme-challenge.www.example.com` at a record in a separate validation zone and give VERNIMP a credential for that zone only. VERNIMP follows the CNAME when the server has a resolver. The DNS plan on the certificate shows the record it will write.
+
+Most of these integrations have only been tested against local stand-ins for the provider's API. The form shows this below the provider. Run the staging test in [Test before you rely on it](#test-before-you-rely-on-it) with your own account before you depend on them.
 
 ### Names the CA has already validated
 

@@ -36,7 +36,7 @@ function consoleFor({ role = 'admin', sample = false, items = three, answer, fil
   const root = { querySelector, querySelectorAll: () => boxes };
   const ctx = vm.createContext({ window: { Vernimp: V }, document: root, URLSearchParams, TextEncoder, structuredClone,
     CustomEvent, CSS: { escape: (s) => s } });
-  for (const script of ['ui', 'model', 'forms', 'views-discovery'])
+  for (const script of ['ui', 'model', 'picker', 'forms', 'views-discovery'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   const view = V.views['discovery-ct-watch'];
   const data = { watch, items };

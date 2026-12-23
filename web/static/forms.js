@@ -75,6 +75,9 @@
           )}
         </select>`;
         break;
+      case 'picker':
+        control = V.picker.markup(id, f, value, described);
+        break;
       case 'radio':
         control = html`<div class="radio-choices" role="radiogroup" aria-labelledby="${id}-legend" aria-describedby="${described}">
           ${f.options.map((o, i) => html`<label class="check"><input type="radio" id="${i ? `${id}-${o.value}` : id}" name="${f.name}" value="${o.value}" ${o.value === value && html`checked`} /><span>${o.label}</span></label>`)}
@@ -133,7 +136,7 @@
           ${f.list && html`<datalist id="${id}-list">${f.list.map((o) => html`<option value="${o}"></option>`)}</datalist>`}`;
     }
     const grouped = groupField(f);
-    const label = f.type === 'checkbox' || grouped ? '' : html`<label for="${id}">${f.label}${flag}</label>`;
+    const label = f.type === 'checkbox' || grouped ? '' : html`<label for="${f.type === 'picker' ? `${id}-trigger` : id}"${f.type === 'picker' && html` id="${id}-label"`}>${f.label}${flag}</label>`;
     return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
       ${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
       ${control}
@@ -485,7 +488,7 @@
         show(f.name, issue);
         if (issue) {
           count++;
-          first ||= issue.input || control(f.name);
+          first ||= issue.input || V.picker.focusable(control(f.name));
         }
       }
       return { all, first, count };
@@ -494,6 +497,7 @@
     function bind() {
       const form = el();
       form.querySelectorAll('[data-dns-names]').forEach(indexDnsNames);
+      form.querySelectorAll('[data-picker]').forEach(V.picker.bind);
       enhanced.clear();
       for (const f of fieldsNow()) {
         if (f.enhance) enhanced.set(f.name, f.enhance(field(f.name), form, (issue) => show(f.name, issue), show));
@@ -557,7 +561,7 @@
           }
           draw();
           for (const [n, v] of Object.entries(secrets)) if (control(n) && v) control(n).value = v;
-          (document.getElementById(event.target.id) || control(name))?.focus();
+          V.picker.focusable(document.getElementById(event.target.id) || control(name))?.focus();
         } else if (dependsOn) {
           for (const f of fieldsNow()) if (f.showWhen) field(f.name).hidden = !f.showWhen(read());
         }

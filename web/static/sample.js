@@ -272,7 +272,7 @@
         heartbeat: { enabled: false, urlConfigured: false, intervalMinutes: 5, failureSuffix: '/fail', result: '' },
         metrics: { enabled: false, includeCertificateNames: false },
       },
-      dnsProviders: { providers: [{ id: 'example-dns', displayName: 'Example DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }] },
+      dnsProviders: { providers: [{ id: 'example-dns', common: true, displayName: 'Example DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', hint: 'The token needs permission to add and remove TXT records.', secret: true, required: true }] }, { id: 'sample-dns', displayName: 'Sample DNS (sample)', labOnly: false, fields: [{ name: 'api_token', description: 'API token that may edit the zone', secret: true, required: true }] }] },
       caCatalogue: { publicationOrigin: 'http://vernimp.example.test', entries: [{ id: 'example-ca', name: 'Example CA (sample)', directoryUrl: 'https://acme.staging.example.test/directory', eab: 'optional', environment: 'staging', docsUrl: 'https://example.test/acme', eabHelp: 'Your account at the CA shows both.', notes: '' }] },
       caProfiles: { caProfiles }, dnsProfiles: { dnsProfiles }, connectionProfiles: { connectionProfiles }, adapters: { adapters },
       certificates: { certificates }, consumers: { consumers }, deployments: { deployments }, jobs: { jobs }, alerts: { alerts },

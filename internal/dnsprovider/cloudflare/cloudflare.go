@@ -100,6 +100,7 @@ func Definition(base string) dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID:          ID,
 		DisplayName: "Cloudflare",
+		Rank:        10,
 		Help:        "Checks propagation at the zone’s name servers when available and removes only the TXT record it wrote.",
 		Tested:      "Tested with the Cloudflare API for DNS-01 issuance.",
 		Fields: []dnsprovider.Field{

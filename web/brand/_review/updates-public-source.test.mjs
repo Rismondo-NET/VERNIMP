@@ -31,7 +31,7 @@ function fixture(overrides = {}) {
     },
   });
   const load = (name) => vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), ctx);
-  for (const name of ['api', 'ui', 'forms', 'causes', 'causes/updates']) load(name);
+  for (const name of ['api', 'ui', 'picker', 'forms', 'causes', 'causes/updates']) load(name);
   let spec, form;
   Object.assign(V.ui, {
     openEditor() { return root; }, focusEditor() { events.push('focus'); }, requestModalClose() { events.push('cancel'); },

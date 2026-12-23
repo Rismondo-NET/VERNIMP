@@ -71,6 +71,7 @@ func DefinitionForTest(arm, authority string) dnsprovider.Definition {
 func definition(arm, authority string) dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID: ID, SingleZone: true, DisplayName: "Azure DNS",
+		Rank: 30, Tested: dnsprovider.SimulatedOnly,
 		Fields: []dnsprovider.Field{
 			{Name: "subscription_id", Description: "Azure subscription ID", Required: true},
 			{Name: "resource_group", Description: "Resource group containing the DNS zone", Required: true},
