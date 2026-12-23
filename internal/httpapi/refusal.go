@@ -32,7 +32,8 @@ func styleHash(page string) string {
 	if i < 0 || j < i {
 		panic("httpapi: the page has no style element")
 	}
-	sum := sha256.Sum256([]byte(page[i+len(open) : j]))
+	// A browser reads CRLF as LF before it hashes the element.
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(page[i+len(open):j], "\r\n", "\n")))
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 }
 

@@ -33,6 +33,15 @@ func TestLegalPagesOfferTheSourceOfTheRunningVersion(t *testing.T) {
 	}
 }
 
+// A checkout with Windows line endings must not lock the page out of its style.
+func TestStyleHashIgnoresWindowsLineEndings(t *testing.T) {
+	t.Parallel()
+	page := "<style>\na { color: red; }\n</style>"
+	if styleHash(page) != styleHash(strings.ReplaceAll(page, "\n", "\r\n")) {
+		t.Error("the hash depends on the line endings")
+	}
+}
+
 // The pages need no session, on the ordinary console handler.
 func TestLegalTextsAreServedWithoutSigningIn(t *testing.T) {
 	t.Parallel()
