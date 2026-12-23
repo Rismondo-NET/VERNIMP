@@ -628,13 +628,16 @@ func (l *listenWorld) turn() {
 const aHold = 5 * time.Minute
 
 // settle runs the engine until every certificate is issued.
-func (l *listenWorld) settle(certificates int) {
+func (l *listenWorld) settle(certificates int, turns ...func()) {
 	l.t.Helper()
 	for end := l.clk.Now().Add(aHold); l.clk.Now().Before(end); {
 		if err := l.app.Service.Schedule(l.ctx); err != nil {
 			l.t.Fatal(err)
 		}
 		l.turn()
+		for _, turn := range turns {
+			turn()
+		}
 		if l.versionCount() == certificates && l.app.Engine.Running() == 0 {
 			l.app.Engine.Crash = nil
 			l.drive()
@@ -664,9 +667,29 @@ func TestOverlappingTLSOrdersSurviveARestart(t *testing.T) {
 			l.app.Engine.Wait()
 			l.restart()
 			l.app.Engine.Concurrency = len(certs)
-			l.settle(len(certs))
+			l.settle(len(certs), l.refusedMeanwhile())
 			l.nothingLeft()
 		})
+	}
+}
+
+// refusedMeanwhile starts an order again, once for each certificate, that the CA
+// refused because it asked while VERNIMP was down. A real CA does the same, and
+// an administrator then issues again.
+func (l *listenWorld) refusedMeanwhile() func() {
+	again := map[string]bool{}
+	return func() {
+		l.t.Helper()
+		jobs, err := l.app.Engine.Jobs(l.ctx)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.State == engine.JobFailed && strings.Contains(j.LastError, "Failed to connect to ") && !again[j.SubjectID] {
+				again[j.SubjectID] = true
+				l.admin().must(202, "POST", "/api/v1/certificates/"+j.SubjectID+"/issue", nil)
+			}
+		}
 	}
 }
 
