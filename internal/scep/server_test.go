@@ -338,7 +338,7 @@ func TestStaticChallengeEnrollment(t *testing.T) {
 	if c.CheckSignatureFrom(d.ra[1]) != nil || !d.key.PublicKey.Equal(c.PublicKey) || !slices.Equal(c.DNSNames, []string{"printer1.example.test"}) ||
 		c.Subject.CommonName != "printer1.example.test" || !slices.Equal(c.Subject.Organization, []string{"Example"}) || c.IsCA ||
 		c.KeyUsage != x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment || len(c.ExtKeyUsage) != 2 ||
-		c.NotAfter.Sub(w.clk.Now()) != 30*24*time.Hour {
+		c.NotAfter.Sub(c.NotBefore) != 30*24*time.Hour {
 		t.Fatalf("certificate = %+v", c)
 	}
 	// A repetition, by POST or GET, returns the same certificate.

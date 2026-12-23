@@ -588,7 +588,7 @@
   const request = (el) => V.current.data.requests.find((r) => r.id === el.dataset.id);
   function identity(r) {
     return html`<dl class="facts"><div><dt>Requested names</dt><dd class="break">${requested(r)}</dd></div>
-      ${r.subject?.length > 0 && html`<div><dt>Subject</dt><dd class="break">${r.subject.map((a) => a.type + '=' + a.value).join(', ')}</dd></div>`}
+      ${r.subject?.length > 0 && html`<div><dt>Subject</dt><dd class="break">${r.subject.map((a, i) => html`${i > 0 && html`<br>`}${a.type}=${a.value}`)}</dd></div>`}
       <div><dt>Key</dt><dd>${labels(keyChoices, [r.keyType])}<small class="break">SHA-256 ${r.keySha256}</small></dd></div>
       <div><dt>Received</dt><dd>${dateTime(r.createdAt)}</dd></div></dl>`;
   }

@@ -178,6 +178,10 @@ func exerciseSCEP(t *testing.T) *world {
 	if reply.PKIStatus != wire.SUCCESS || !slices.Equal(reply.Certificate.DNSNames, []string{"printer.lab.example.test"}) {
 		t.Fatalf("enrollment answers %v %v", reply.PKIStatus, reply.FailInfo)
 	}
+	// Windows and others refuse a certificate that is not valid yet by their own clock.
+	if c := reply.Certificate; !c.NotBefore.Equal(w.clk.Now().UTC().Truncate(time.Second).Add(-5*time.Minute)) || c.NotAfter.Sub(c.NotBefore) != 30*24*time.Hour {
+		t.Fatalf("valid from %v to %v at %v", c.NotBefore, c.NotAfter, w.clk.Now())
+	}
 	history := objects(viewer.must(200, "GET", path+"/requests", nil)["requests"])
 	if len(history) != 2 || history[0]["state"] != "issued" || history[1]["cause"] != "challenge" || !strings.Contains(history[1]["message"].(string), "challenge") {
 		t.Fatalf("history = %v", history)
