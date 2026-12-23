@@ -1,7 +1,7 @@
 // Package tlsprobe observes what an endpoint actually serves. It dials with the
 // configured SNI and records the leaf fingerprint, the chain result and the
-// name match as separate facts. Only an explicit SMTP, PostgreSQL or FTP probe
-// sends a fixed preface. No application data is exchanged over TLS.
+// name match as separate facts. Only an explicit SMTP, PostgreSQL, FTP or
+// SQL Server probe sends a fixed preface. No application data is exchanged over TLS.
 package tlsprobe
 
 import (
@@ -91,6 +91,9 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 		if err := preface.start(raw); err != nil {
 			return fail(err)
 		}
+	}
+	if preface.wrap != nil {
+		raw = preface.wrap(raw)
 	}
 	// Observation only: whatever is served is recorded and judged below.
 	config := &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, Time: p.Now}

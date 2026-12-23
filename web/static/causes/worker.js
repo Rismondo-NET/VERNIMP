@@ -21,6 +21,7 @@
     worker_binding_shared: plain('devices', 'two bindings share one certificate', 'Changing it would affect both, so no bind was offered. Give each binding its own address and port.'),
     worker_reported_expiry: plain('expired', 'the host reported the previous certificate as expired', 'The server has no expiry of its own and did not restore it. Check what the host serves.'),
     rdgw_restart_may_be_needed: plain('alert', 'the gateway still serves the previous certificate', 'A restart of the gateway service in a maintenance window may be needed.'),
+    service_restart_needed: plain('alert', 'the service still serves the previous certificate', 'The new certificate is selected. Restart the service at a suitable time, then check the binding again. The agent can restart it on later deliveries if the host allows that under Windows service roles.'),
     worker_import_not_completed: plain('alert', 'the host did not complete the import', 'Check local read-only mode, artifact availability and the certificate store on the host, then retry.', undefined),
     worker_bind_not_completed: workerStep('alert', 'the host did not complete the bind', 'Check local read-only mode, whether the agent imported the certificate, shared endpoints and what the host actually serves, then retry.'),
     worker_bind_written_with_side_effect: workerStep('alert', 'the host wrote the certificate and reported a side effect', 'Nothing was undone. Check worker.log on the host and what it serves, for IIS also netsh http show sslcert, then retry.', `${RELEASE_HOLD} Nothing was undone.`),

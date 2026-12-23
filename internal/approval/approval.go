@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -176,6 +177,10 @@ type Scope struct {
 	// is the environment of that host for the production gate, and a
 	// single-use approval for the adoption names it.
 	AdoptionEnvironment string
+	// WindowsRoles are the Windows service roles a host gains by the change. A
+	// single-use approval names each of them, so that it allows no other
+	// service and no other restart.
+	WindowsRoles []string
 	// Initialization is the reviewed preflight and intent of the first setup of
 	// one binding (ActionInitializeBinding). Its single-use approval names it.
 	Initialization BindingInitialization
@@ -187,6 +192,12 @@ type Scope struct {
 // AdoptionEnvironmentType names the environment chosen for an unassigned
 // adoption request in a single-use approval for confirm_worker.
 const AdoptionEnvironmentType = "adoption_environment"
+
+// WindowsRoleType names one Windows service role that a host gains, in a
+// single-use approval for enable_worker_delivery.
+const WindowsRoleType = "windows_role"
+
+var windowsRoleName = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
 
 // Place is one place a rollback puts back, as the preview and the approval show
 // it: the binding, what kind of place it is and where, the object it selects now
@@ -271,6 +282,9 @@ func (s Scope) Named() []Ref {
 		}
 	case ActionEnableWorkerDelivery:
 		add("worker_host", s.WorkerHost)
+		for _, role := range s.WindowsRoles {
+			add(WindowsRoleType, role)
+		}
 	case ActionInitializeBinding:
 		add("certificate", s.Certificate)
 		add("version", s.Version)
@@ -1343,6 +1357,13 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				if o.Type == AdoptionEnvironmentType {
 					if in.Action != ActionConfirmWorker || (o.ID != store.EnvLab && o.ID != store.EnvStaging && o.ID != store.EnvProduction) {
 						return invalid("an adoption environment is lab, staging or production, and only for confirm_worker")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
+				if o.Type == WindowsRoleType {
+					if in.Action != ActionEnableWorkerDelivery || !windowsRoleName.MatchString(o.ID) {
+						return invalid("a Windows service role comes from the preview of a role change, and only for enable_worker_delivery")
 					}
 					a.Objects = append(a.Objects, o)
 					continue

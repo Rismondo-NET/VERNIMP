@@ -216,6 +216,13 @@ label.check {
   gap: var(--space-2);
   font-weight: var(--weight-regular);
 }
+label.dependent {
+  margin-inline-start: calc(18px + var(--space-2));
+}
+label.dependent small {
+  display: block;
+  color: var(--muted);
+}
 #incident-selection .check {
   align-items: center;
   min-height: 44px;

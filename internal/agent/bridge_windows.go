@@ -391,10 +391,10 @@ func (b *bridge) exchange(req Request, timeout time.Duration) (Reply, error) {
 		return Reply{}, errors.New("Windows operation process stopped")
 	}
 	var timedOut <-chan struct{}
-	// Execute and journal recovery can be inside an uninterruptible Windows
+	// Execute, settle and journal recovery can be inside an uninterruptible Windows
 	// mutation. Let it return and flush its result before stopping or polling
 	// again. The Go and PowerShell lease clocks still forbid a late new write.
-	if req.Action != "execute" && req.Action != "init" {
+	if req.Action != "execute" && req.Action != "settle" && req.Action != "init" {
 		ctx, cancel := clock.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		timedOut = ctx.Done()

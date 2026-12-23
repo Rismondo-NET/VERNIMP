@@ -8,7 +8,7 @@ BeforeAll {
 Describe 'Worker failure reason coverage' {
     It 'classifies and logs every named operation refusal' {
         $functions = @{}
-        foreach ($file in @('Agent.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','Dns.ps1','Bootstrap-Worker.ps1','Wire.ps1','State.ps1','Clock.ps1')) {
+        foreach ($file in @('Agent.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','ServiceTargets.ps1','Dns.ps1','Bootstrap-Worker.ps1','Wire.ps1','State.ps1','Clock.ps1')) {
             $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $base $file), [ref]$null, [ref]$null)
             foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
                 $functions[$node.Name] = $node.Body
@@ -19,6 +19,8 @@ Describe 'Worker failure reason coverage' {
         # Get-WorkerRoleReport returns a policy source or local veto. A throw
         # with any of these names still needs a classified refusal.
         $stateWords = @('unreadable','none','on','off','delivery','keep','local','managed','blocked')
+        # These return only the state of a service or its settings. A throw in them still counts.
+        $stateFunctions = @('Compare-WorkerServiceState','Get-WorkerSqlTopology','Restart-WorkerServices')
         function Add-ReachableRefusals([string] $Name) {
             if (!$functions.ContainsKey($Name) -or !$seen.Add($Name)) { return }
             $body = $functions[$Name]
@@ -29,7 +31,7 @@ Describe 'Worker failure reason coverage' {
                 # Literal throws, including code:detail producers, and helper return codes
                 # that callers throw dynamically. Only the known helper state words are exempt.
                 if ($node.Extent.Text -cmatch '^(throw|return)\s+\(?[''"]([a-z][a-z0-9_]*)(?:[''"]|:)') {
-                    if ($Matches[1] -ceq 'throw' -or $Matches[2] -cnotin $stateWords) { [void]$codes.Add($Matches[2]) }
+                    if ($Matches[1] -ceq 'throw' -or ($Matches[2] -cnotin $stateWords -and $Name -cnotin $stateFunctions)) { [void]$codes.Add($Matches[2]) }
                 } elseif ($node.Extent.Text -cmatch '^throw\s+\(?\$([a-zA-Z_][a-zA-Z0-9_]*)(?:\))?$') {
                     $variable = $Matches[1]
                     # Check all literal assignments in this function, including branches.
@@ -55,6 +57,9 @@ Describe 'Worker failure reason coverage' {
             }
         }
         Add-ReachableRefusals 'Invoke-WorkerOperation'
+        # The outcome of a service change is handed on as a value and thrown by its caller.
+        foreach ($match in [regex]::Matches($functions['Complete-WorkerServiceChange'].Extent.Text, '''(binding_[a-z_]+[a-z])''')) { [void]$codes.Add($match.Groups[1].Value) }
+        foreach ($reason in $script:WorkerServiceHoldReasons) { [void]$codes.Add($reason) }
         # These are added as post-write checks and thrown together. TLS validation returns
         # its fixed codes through the request helper rather than throwing PowerShell literals.
         foreach ($match in [regex]::Matches($functions['Set-WorkerBindingHash'].Extent.Text, '\$problems \+= ''([a-z0-9_]+)''')) {

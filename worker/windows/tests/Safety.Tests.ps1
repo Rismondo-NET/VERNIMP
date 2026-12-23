@@ -158,6 +158,7 @@ catch { 'refused=' + $_.Exception.Message }
         $text | Should -Match 'RDS'
         $text | Should -Match 'removes the previous certificate entry from NTDS\\My'
         $text | Should -Match 'SSTP and RDS certificate updates may restart the affected service'
+        $text | Should -Match 'SQL Server, report servers, .+ are not included\. Each needs its own choice for this host in the console, and so does a restart of SQL Server'
     }
     It 'decides the mode before the installer creates anything, and suspends the task to upgrade' {
         $path = Join-Path $base 'Install-Worker.ps1'

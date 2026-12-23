@@ -64,6 +64,7 @@
       },
     },
     binding_read_back_only: plain('info', 'the binding supports API read-back only', 'Remove TLS probe endpoints from the binding.'),
+    binding_needs_own_consumer: plain('info', 'SQL Server needs a consumer of its own', 'Add another consumer for this host and create the binding there. Deliveries to the other services then continue while SQL Server holds a change.'),
     rollback_version_key_unavailable: plain('key', 'the matching private key is not kept', 'Nothing was uploaded. Issue the certificate again, or deliver a version whose key is kept.'),
     version_key_unavailable: plain('key', 'the matching private key is not kept', 'Nothing was uploaded. Issue the certificate again, or deliver a version whose key is kept.'),
     binding_endpoint_required: plain('alert', 'this binding needs an endpoint', 'Keep at least one endpoint for this binding, so that what it serves can be verified.'),

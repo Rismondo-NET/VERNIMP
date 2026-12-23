@@ -23,6 +23,7 @@ function consoleFor(role, scripts, { hash = '' } = {}) {
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; };
     V.ui.closeModal = () => { V.modal = null; };
+    V.ui.$ = (selector) => V.nodes?.[selector] || null;
     V.ui.toast = (text, options) => V.toasts.push([text, options?.tone || 'info']);
   }
   return { V, location };
@@ -151,12 +152,17 @@ test('deterministic host answers offer no Retry; transient ones keep it; NTDS em
     'HTTP.sys application, 0.0.0.0:8443, app id 7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10');
   for (const code of ['worker_role_consent_required', 'binding_ldaps_dc_unavailable', 'binding_ldaps_certificate_name', 'binding_ldaps_store_ambiguous',
     'binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain', 'binding_sstp_selection_uncertain', 'binding_winrm_shared_port',
-    'binding_rds_role_missing', 'binding_iis_payload_required', 'binding_http_sys_app_payload_required', 'binding_http_sys_app_missing', 'binding_http_sys_app_reserved', 'binding_http_sys_app_unsettled', 'binding_http_sys_extended_changed']) {
+    'binding_rds_role_missing', 'binding_iis_payload_required', 'binding_http_sys_app_payload_required', 'binding_service_payload_required', 'binding_service_restored', 'binding_service_down', 'binding_service_blocked', 'binding_service_changed', 'binding_service_not_restored', 'binding_service_restart_left', 'binding_service_unreadable', 'binding_service_stop_uncertain', 'binding_service_settings_changed', 'binding_sql_topology_unknown', 'binding_sql_clustered', 'binding_http_sys_app_missing', 'binding_http_sys_app_reserved', 'binding_http_sys_app_unsettled', 'binding_http_sys_extended_changed']) {
     assert.equal(V.causes.retryRestriction({ code }), 'recover', code);
     assert.equal(V.causes.wants({ code }, { retry: true }), '', code + ' never asks for Retry');
   }
   for (const code of ['binding_ldaps_store_write_failed', 'binding_winrm_set_failed', 'binding_sstp_set_failed'])
     assert.equal(V.causes.retryRestriction({ code }), '', code + ' may be retried');
+  for (const code of ['binding_service_changed', 'binding_service_unreadable']) {
+    const text = (evidence) => V.causes.CODES[code].step({ code, evidence }).text;
+    assert.match(text({ hostDetail: 'ExampleReport+MSSQL$PROD01' }), /did not run when the agent checked: ExampleReport, MSSQL\$PROD01\. Start them in this order before you release the change\./, code);
+    assert.doesNotMatch(text({}), /did not run/, code + ' names nothing without a name');
+  }
   const step = (evidence) => V.causes.CODES.binding_ldaps_store_empty.step({ code: 'binding_ldaps_store_empty', evidence }).text;
   assert.match(step({ servedFingerprint: 'ab'.repeat(32) }), /Port 636 serves a certificate, but NTDS Personal is empty/);
   assert.match(step({}), /port 636 presented no certificate VERNIMP could read/);
@@ -233,6 +239,21 @@ test('a requested destination is kept, preselected only when confirmed, and neve
 
   const linuxOnly = await requestPage('pkcs12_unit');
   assert.match(linuxOnly.page, /can’t serve it\. Confirm with the requester/);
+});
+
+test('a request does not put SQL Server into a consumer with other bindings', async () => {
+  const { V } = await requestPage('auto');
+  const consumer = { id: 'web', name: 'Web', bindings: [{ id: 'b', kind: 'iis' }] };
+  V.current.data = { admin: { machine: host('deliver'), profile: { id: 'p' }, services: [consumer], places: [{ kind: 'sql_server' }, { kind: 'rdgw' }] } };
+  const error = { hidden: true, focus() {} };
+  V.nodes = { '#request-place': { value: 'sql_server' }, '#destination-error': error };
+  await V.actions.run('choose-device-certificate', { dataset: { use: 'existing' }, isConnected: true });
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /SQL Server needs a consumer of its own/);
+  error.hidden = true;
+  V.nodes['#request-place'].value = 'rdgw';
+  await V.actions.run('choose-device-certificate', { dataset: { use: 'existing' }, isConnected: true });
+  assert.equal(error.hidden, true);
 });
 
 test('an unknown platform asks for an inspection; Linux units need the host’s allowance', async () => {

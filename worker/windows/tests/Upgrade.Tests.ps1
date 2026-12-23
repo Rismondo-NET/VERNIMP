@@ -88,7 +88,7 @@ function Get-WorkerDirectory {
     ) {
         param($scenario, $taskPresent, $options, $refusal)
         $fixture = New-Directory
-        foreach ($scriptName in @('Install-Worker.ps1','State.ps1','Wire.ps1','Clock.ps1','Windows.ps1','Dns.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1')) {
+        foreach ($scriptName in @('Install-Worker.ps1','State.ps1','Wire.ps1','Clock.ps1','Windows.ps1','Dns.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','ServiceTargets.ps1')) {
             [IO.File]::Copy((Join-Path $base $scriptName), (Join-Path $fixture $scriptName))
         }
         # Exercise the actual bootstrap and tree checks with in-memory ACLs.

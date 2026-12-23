@@ -7874,6 +7874,8 @@ paths:
         endpoints are changed later; otherwise the pairing is refused with the cause endpoint_not_allowed and nothing is spent.
         A read_back_only kind, including FortiGate SAML SP signing, accepts only omitted or empty endpoints.
         A nonempty list returns 400 with binding_read_back_only before spending pairing approval.
+        An own_consumer kind (sql_server) is refused with 409 and binding_needs_own_consumer on a consumer that has a binding,
+        and so is any other binding on the consumer of such a kind. Nothing is spent.
         A host-agent LDAPS binding must name the enrolled host's own DNS name as dc_fqdn: another name is refused with 409 and
         the cause binding_ldaps_host_mismatch, a host without a full DNS name with binding_ldaps_host_name_unknown. A certificate
         whose DNS names do not contain dc_fqdn exactly (a wildcard alone is not enough) is refused with 400 and the cause
@@ -10925,7 +10927,7 @@ paths:
   /api/v1/hosts/{id}/windows-roles:
     post:
       summary: Replace the allowed Windows service roles for one delivering host
-      description: Requires a current Windows agent report except to revoke all previously saved roles. For a missing report send an empty string. Production requires a single-use enable_worker_delivery approval for the host. A stale report or policy, or an unfinished write, prevents the change.
+      description: Requires a current Windows agent report except to revoke all previously saved roles. For a missing report send an empty string. Production requires a single-use enable_worker_delivery approval that names the host and, as windows_role objects, exactly the roles that the change adds. A stale report or policy, or an unfinished write, prevents the change.
       x-role: admin
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
@@ -10937,7 +10939,7 @@ paths:
               additionalProperties: false
               required: [roles, previous, report]
               properties:
-                roles: {type: string, description: 'Sorted unique roles joined by + (http_sys_app from Windows payload 1.1.40, iis, ldaps, rdgw, rdp_listener, rds_role, sstp, winrm_https) or - for none.'}
+                roles: {type: string, description: 'Sorted unique roles joined by + (http_sys_app from Windows payload 1.1.40, iis, ldaps, rdgw, rdp_listener, rds_role, reporting_services, sql_server and sql_server_restart from Windows payload 1.1.41, sstp, wap from Windows payload 1.1.41, winrm_https, wmsvc from Windows payload 1.1.41) or - for none. A role ending in _restart lets the agent restart the service after a certificate change. The roles from Windows payload 1.1.41 are never granted by the local rules of the host.'}
                 previous: {type: string, description: 'Previous windows_roles or an empty string for local control.'}
                 report: {type: string, description: 'Exact windows_role_report reviewed by the administrator.'}
       responses:
@@ -11608,6 +11610,8 @@ paths:
                     `detail`, kept only if it matches the pattern of the reason. For
                     `binding_failed`, `pfx_failed`, and `operation_failed`, this can be a
                     bounded platform exception type such as `System.UnauthorizedAccessException`.
+                    For a held change of a Windows service it names the services that the agent
+                    stopped, or may have stopped, and did not see running again, joined with `+`.
                     An IIS selection that fails confirmation can report `binding_iis_not_applied`.
                       A successful AD CS report has `state` (issued, pending, denied, refused,
                       unknown, parked, or not_submitted), a `request_id` when known, and a
@@ -15369,7 +15373,7 @@ components:
       additionalProperties: false
       required: [kind, params]
       properties:
-        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
+        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, sql_server, reporting_services, wmsvc, wap, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
         params:
           type: object
           description: >-
@@ -15383,7 +15387,11 @@ components:
             non-SNI HTTP.sys wildcard registrations on TCP 443. RDS uses role
             (RDWebAccess, RDRedirector, or RDPublishing). An HTTP.sys application
             (http_sys_app, Windows worker payload 1.1.40 or later) uses address,
-            port and app_id of its existing registration.
+            port and app_id of its existing registration. A SQL Server instance
+            (sql_server) and a report server (reporting_services) use instance
+            and require Windows worker payload 1.1.41 or later. So do the IIS
+            Management Service (wmsvc) and Web Application Proxy (wap), which
+            take no parameters.
             See docs/WORKER-PROTOCOL.md for the other selectors.
           additionalProperties: {type: string, maxLength: 253}
     WorkerLease:
@@ -17702,6 +17710,9 @@ components:
               certificate_store:
                 type: boolean
                 description: Import and read back each certificate separately without selecting it for a service.
+              own_consumer:
+                type: boolean
+                description: A consumer with a binding of this kind has no other binding. Pairing refuses it with 409 and the cause binding_needs_own_consumer.
               read_back_only:
                 type: boolean
                 description: TLS probe endpoints are refused. Delivery ends at bound. This includes FortiGate SAML SP signing selections.
@@ -18922,7 +18933,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, consumer, environment, kind, production, receivesKey, nameProblem]
+            required: [id, consumer, environment, kind, production, receivesKey, nameProblem, keyProblem]
             properties:
               id: {type: string}
               consumer: {type: string}
@@ -18931,6 +18942,7 @@ components:
               production: {type: boolean, description: A production object is involved in the proposed pairing.}
               receivesKey: {type: boolean}
               nameProblem: {type: boolean, description: The adapter rejected the proposed names for this place.}
+              keyProblem: {type: boolean, description: The service of this place cannot use the proposed key type.}
               uncovered: {type: array, items: {type: string}, description: Endpoint SNI or host names missing from the proposed SANs.}
     CertificateDetail:
       type: object
@@ -19547,7 +19559,8 @@ components:
           description: >-
             One of certificate, certificate_template_version, consumer, connection_profile, dns_profile, ca_profile, ca_certificate,
             binding, job, job_attempt, deployment, binding_place, binding_initialization (the reviewed first setup of a binding), version, worker_host, agent_release, adoption_environment (lab,
-            staging or production, only for confirm_worker on an unassigned host), reissue_scope or
+            staging or production, only for confirm_worker on an unassigned host), windows_role (one Windows service role that a role change
+            adds, only for enable_worker_delivery), reissue_scope or
             certificate_request, renewal_job or ca_reissue_item. The last three references are added by the server to bind a grant to a request, a scheduled renewal
             or one certificate of a CA reissue.
         id:
@@ -19721,6 +19734,9 @@ components:
           type: string
           enum: [lab, staging, production]
           description: For confirm_worker on a host whose unassigned is true, the environment chosen for it. Required for such a host and refused for every other.
+        windowsRoles:
+          type: string
+          description: For enable_worker_delivery, the new roles of a windows-roles change, as sent there. The answer names each role that the host does not have yet. Leave it out to ask about allowing delivery.
         agentVersion:
           $ref: '#/components/schemas/AgentUpdateVersion'
         agentSha256:

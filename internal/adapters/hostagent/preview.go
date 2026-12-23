@@ -75,5 +75,6 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 	// The inspection inventory lists every leaf with a key, not only the
 	// agent's imports, so a store place is planned as a change.
 	plan, err = planPlaces(req, bindings, inv, false)
+	nameServiceEffects(&plan, h, bindings)
 	return plan, inv, view.Inventory.ObservedAt, err
 }

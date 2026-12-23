@@ -1129,7 +1129,8 @@
       return;
     }
     const selectedCA = id => choices.find(p => p.id === id) || (choices.length === 1 ? choices[0] : null);
-    const kindsFor = consumer => V.model.bindingKinds(consumer, adapters.find(a => a.type === consumer?.adapterType));
+    const kindsFor = consumer => V.model.bindingKinds(consumer, adapters.find(a => a.type === consumer?.adapterType))
+      .filter(k => !V.model.consumerConflict(consumer, k));
     const eligible = consumers.filter((consumer) => kindsFor(consumer).length);
     const fields = (values) => {
       const adapterDraft = x.host && x.port && values.draftMode === 'adapter';

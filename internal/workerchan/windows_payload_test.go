@@ -94,6 +94,20 @@ func TestHTTPSysAppBindingSelector(t *testing.T) {
 	}
 }
 
+func TestSQLServerBindingSelector(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{"MSSQLSERVER": true, "PROD_01": true, "#a$1": true, "": false, "1PROD": false,
+		"PROD-01": false, "PROD 01": false, "ABCDEFGHIJKLMNOPQ": false, `A\B`: false, "A\n": false} {
+		b := Binding{Kind: SQLServerBinding, Params: map[string]string{"instance": name}}
+		if err := b.Validate(); (err == nil) != want {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	if (Binding{Kind: SQLServerBinding, Params: map[string]string{"instance": "PROD", "port": "1433"}}).Validate() == nil {
+		t.Error("an additional field was accepted")
+	}
+}
+
 func TestHTTPSysAppReadsNeedPayload(t *testing.T) {
 	t.Parallel()
 	b := httpSysAppBinding()

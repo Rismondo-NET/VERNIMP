@@ -73,7 +73,7 @@ function Enter-WorkerUninstall([string] $Directory, $Clock, [scriptblock] $Stop,
 }
 # The installed code, in the order it is hashed and replaced. Bootstrap comes first: it is what
 # undoes a half-done upgrade, so it has to be in place before anything else changes.
-$script:WorkerCodeFiles = @('Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Wire.ps1','State.ps1','Agent.ps1','TlsValidation.cs','Secrets.cs','HttpSys.cs','WindowsTargets.cs','Start-Worker.ps1','Status-Worker.ps1','Clear-WorkerHold.ps1','Uninstall-Worker.ps1','Dns.ps1','Adcs.ps1','Services.ps1')
+$script:WorkerCodeFiles = @('Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Wire.ps1','State.ps1','Agent.ps1','TlsValidation.cs','Secrets.cs','HttpSys.cs','WindowsTargets.cs','Start-Worker.ps1','Status-Worker.ps1','Clear-WorkerHold.ps1','Uninstall-Worker.ps1','Dns.ps1','Adcs.ps1','Services.ps1','ServiceTargets.ps1')
 # Record the first release containing each file added to the installed set.
 # A downgrade can remove only names owned by the installed release.
 $script:WorkerCodeIntroduced = @{
@@ -83,6 +83,7 @@ $script:WorkerCodeIntroduced = @{
     'WindowsTargets.cs' = [version]'1.1.18'
     'Adcs.ps1' = [version]'1.1.22'
     'Services.ps1' = [version]'1.1.40'
+    'ServiceTargets.ps1' = [version]'1.1.41'
 }
 # Parallel releases carry different files even when their version numbers overlap in these ranges.
 $script:WorkerCodeOmitted = @{
@@ -154,10 +155,12 @@ function Test-WorkerDowngrade([string] $Source, [string] $Directory) {
     if ($installed -ceq '' -or $offered -ceq '') { return $true }
     return ([version]$installed -gt [version]$offered)
 }
-function Test-WorkerReadsServiceBindings([string] $Source) {
-    # service-bindings.jsonl exists since 1.1.40. An unreadable number is not shown to know it.
+function Test-WorkerReadsServiceBindings([string] $Source, $Journal) {
+    # service-bindings.jsonl exists since 1.1.40, service-changes.jsonl since 1.1.41. An unreadable
+    # number is not shown to know them.
+    $needed = if (@(Get-WorkerServiceIntents $Journal -Kind service).Count) { '1.1.41' } else { '1.1.40' }
     $offered = Get-WorkerCodeRelease $Source
-    return ($offered -cne '' -and [version]$offered -ge [version]'1.1.40')
+    return ($offered -cne '' -and [version]$offered -ge [version]$needed)
 }
 function Move-WorkerCodeFile([string] $New, [string] $Target, [string] $Old) {
     if ([IO.File]::Exists($Target)) { [IO.File]::Replace($New, $Target, $Old) } else { [IO.File]::Move($New, $Target) }
@@ -249,9 +252,9 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
             # An unfinished first LDAPS setup is known only to releases that read its journal. Even
             # with -AllowDowngrade, no older release (or one whose number cannot be read) replaces them.
             if ($null -ne $journal.LdapsInit -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_ldaps_initialize_open' }
-            # The same for an unfinished change of an HTTP.sys application, which older releases do not see.
+            # The same for an unfinished change of an HTTP.sys application or a service, which older releases do not see.
             $openService = Test-WorkerServiceIntentOpen $journal
-            if ($openService -and !(Test-WorkerReadsServiceBindings $Source)) { throw 'worker_service_binding_open' }
+            if ($openService -and !(Test-WorkerReadsServiceBindings $Source $journal)) { throw 'worker_service_binding_open' }
             if (Test-WorkerReportMayBePending $Directory $journal $Clock) { throw 'worker_report_may_be_pending' }
             $stopped = $true
             $locks = Enter-WorkerUninstall $Directory $Clock $Stop {} $operation
@@ -259,7 +262,7 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
             # Before comparing: staging over an unfinished swap would delete the only previous copy.
             $null = Restore-WorkerCode $Directory
             if ($null -ne $journal.LdapsInit -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_ldaps_initialize_open' }
-            if ($openService -and !(Test-WorkerReadsServiceBindings $Source)) { throw 'worker_service_binding_open' }
+            if ($openService -and !(Test-WorkerReadsServiceBindings $Source $journal)) { throw 'worker_service_binding_open' }
             if (!$AllowDowngrade -and (Test-WorkerDowngrade $Source $Directory)) { throw 'worker_downgrade_refused' }
             if ($null -ne $journal.Pending) {
                 Write-WorkerLog @{ Directory = $Directory; Clock = $Clock } 'upgrade_dead_intent' $journal.Pending
@@ -315,8 +318,16 @@ function Read-WorkerMode([string] $Directory) {
 function Set-WorkerMode([string] $Directory, [bool] $ReadOnly) {
     Write-WorkerText (Join-Path $Directory 'mode.json') (ConvertTo-Json -Compress @{ read_only = $ReadOnly })
 }
+# Every name a grant can hold. One with _restart allows the restart of that service. A service with
+# its own certificate selection, and its restart, needs an explicit choice in the console: neither
+# -EnableDelivery nor a consent file on this host allows it.
+$script:WorkerRestartRoles = @('sql_server_restart')
+$script:WorkerRoleNames = [string[]](@('http_sys_app','iis','ldaps','rdgw','rdp_listener','rds_role','sstp','winrm_https') +
+    $script:WorkerServiceTargetKinds + $script:WorkerRestartRoles)
+[Array]::Sort($script:WorkerRoleNames, [StringComparer]::Ordinal)
+function Test-WorkerConsoleRole([string] $Name) { return ((Test-WorkerServiceTarget $Name) -or $Name -cin $script:WorkerRestartRoles) }
 function Save-WorkerRoleConsent([string] $Directory) {
-    $consent = @{ version = $script:WorkerV1.Agent; kinds = @('iis','rdgw','rdp_listener','ldaps','winrm_https','sstp','rds_role','http_sys_app') }
+    $consent = @{ version = $script:WorkerV1.Agent; kinds = @($script:WorkerRoleNames | Where-Object { !(Test-WorkerConsoleRole $_) }) }
     Write-WorkerText (Join-Path $Directory 'delivery-consent.json') (ConvertTo-Json -Compress $consent)
 }
 # A service operator can veto console role grants locally. Unmanaged
@@ -326,10 +337,10 @@ function Test-WorkerRoleBlock([string] $Directory) {
 }
 function Test-WorkerRoleSet([string] $Value) {
     if ($Value -ceq '-') { return $true }
-    if (!$Value -or $Value.Length -gt 96) { return $false }
+    if (!$Value -or $Value.Length -gt 256) { return $false }
     $previous = ''
     foreach ($part in $Value.Split('+')) {
-        if ($part -cnotin @('http_sys_app','iis','ldaps','rdgw','rdp_listener','rds_role','sstp','winrm_https') -or
+        if ($part -cnotin $script:WorkerRoleNames -or
             [string]::CompareOrdinal($previous,$part) -ge 0) { return $false }
         $previous = $part
     }
@@ -342,7 +353,7 @@ function Get-WorkerRoleReport($Context) {
         return ('managed:' + $Context.ConsoleRoles)
     }
     # The original three selectors use the host delivery mode alone.
-    $names = foreach ($kind in @('http_sys_app','iis','ldaps','rdgw','rdp_listener','rds_role','sstp','winrm_https')) {
+    $names = foreach ($kind in $script:WorkerRoleNames) {
         if ($kind -cin @('iis','rdgw','rdp_listener')) { $kind; continue }
         try { Assert-WorkerRoleConsent $Context.Directory $kind; $kind } catch { }
     }
@@ -352,12 +363,14 @@ function Split-WorkerRoleReport([string] $Report) {
     # A server before worker 1.1.40 refuses a poll that names a role it does not know, and ignores
     # a header it does not know. Later roles therefore travel in their own header.
     $source, $roles = $Report.Split(':')
-    if (!$roles) { return @{ Roles = $Report; Extra = '' } }
+    if (!$roles) { return @{ Roles = $Report; Extra = ''; Services = '' } }
     $names = $roles.Split('+')
-    $rest = @($names | Where-Object { $_ -cne 'http_sys_app' })
+    $services = @($names | Where-Object { Test-WorkerConsoleRole $_ })
+    $rest = @($names | Where-Object { $_ -cne 'http_sys_app' -and $_ -cnotin $services })
     return @{
         Roles = $source + ':' + $(if ($rest.Count) { $rest -join '+' } else { '-' })
         Extra = $(if ('http_sys_app' -cin $names) { 'http_sys_app' } else { '' })
+        Services = $services -join '+'
     }
 }
 function Assert-WorkerBindingRoles([string] $Directory, $Binding, [string] $ConsoleRoles) {
@@ -371,12 +384,17 @@ function Assert-WorkerBindingRoles([string] $Directory, $Binding, [string] $Cons
         Assert-WorkerRoleConsent $Directory 'rdp_listener' $ConsoleRoles
     }
 }
+function Test-WorkerRestartGrant([string] $Directory, [string] $Kind, [string] $ConsoleRoles) {
+    if (!$ConsoleRoles) { return $false }
+    try { Assert-WorkerRoleConsent $Directory ($Kind + '_restart') $ConsoleRoles; return $true } catch { return $false }
+}
 function Assert-WorkerRoleConsent([string] $Directory, [string] $Kind, [string] $ConsoleRoles = '') {
     if (Test-WorkerRoleBlock $Directory) { throw 'worker_role_consent_required' }
     if ($ConsoleRoles) {
         if (!(Test-WorkerRoleSet $ConsoleRoles) -or $Kind -cnotin $ConsoleRoles.Split('+')) { throw 'worker_role_consent_required' }
         return
     }
+    if (Test-WorkerConsoleRole $Kind) { throw 'worker_role_consent_required' }
     try {
         $path = Join-Path $Directory 'delivery-consent.json'
         if (([IO.FileInfo]::new($path)).Length -gt 1024) { throw 'worker_role_consent_required' }
@@ -442,6 +460,7 @@ function Get-WorkerDeliveryWarning {
         '  - for the RDP listener, grant NETWORK SERVICE read access to the key it imported.'
         'An LDAPS rotation removes the previous certificate entry from NTDS\My. Its key and its LocalMachine\My copy are retained.'
         'SSTP and RDS certificate updates may restart the affected service.'
+        'SQL Server, report servers, the IIS Management Service and Web Application Proxy are not included. Each needs its own choice for this host in the console, and so does a restart of SQL Server.'
         'Confirm only after the host, the roles and the paired bindings have been verified.'
     ) -join [Environment]::NewLine
 }
@@ -560,11 +579,12 @@ function Get-WorkerBindingKey($Binding) {
         'iis' { return ('iis|' + $p.site + '|' + $p.ip + '|' + $p.port + '|' + $p.hostname) }
         'winrm_https' { return ('winrm_https|' + $p.address) }
         'rds_role' { return ('rds_role|' + $p.role) }
+        { $_ -cin @('reporting_services','sql_server') } { return ($_ + '|' + $p.instance) }
         'http_sys_app' { return ('http_sys_app|' + $p.address + '|' + $p.port + '|' + $p.app_id) }
         default { return $Binding.kind }
     }
 }
-function Test-WorkerRoleBindIntent($Binding) { return ($Binding.kind -cin @('ldaps','winrm_https','sstp','rds_role','http_sys_app')) }
+function Test-WorkerRoleBindIntent($Binding) { return ($Binding.kind -cin @('ldaps','winrm_https','sstp','rds_role','http_sys_app') -or (Test-WorkerServiceTarget $Binding.kind)) }
 function Test-WorkerRoleLeafRecorded($Journal, [string] $Fingerprint) {
     foreach ($intent in $Journal.RoleBindIntents.Values) {
         if ($intent.previous -ceq $Fingerprint -or $intent.written -ceq $Fingerprint) { return $true }
@@ -574,7 +594,7 @@ function Test-WorkerRoleLeafRecorded($Journal, [string] $Fingerprint) {
     if (($null -ne $init -and $init.written -ceq $Fingerprint) -or $Journal['LdapsInitialized'] -ceq $Fingerprint) { return $true }
     foreach ($table in @($Journal.Previous, $Journal.Written)) {
         foreach ($key in $table.Keys) {
-            if ($key -cmatch '\A(?:ldaps\z|sstp\z|winrm_https\||rds_role\||http_sys_app\|)' -and $table[$key] -ceq $Fingerprint) { return $true }
+            if (($key -cmatch '\A(?:ldaps\z|sstp\z|winrm_https\||rds_role\||http_sys_app\|)' -or (Test-WorkerServiceTarget $key.Split('|')[0])) -and $table[$key] -ceq $Fingerprint) { return $true }
         }
     }
     return $false
@@ -586,7 +606,7 @@ function Set-WorkerRoleBindIntent($Journal, $Row) {
     Assert-WorkerFingerprint $Row.written
     Assert-WorkerFingerprint $Row.scope -Optional
     $httpsScope = $Row.binding.kind -cin @('sstp','http_sys_app') -or ($Row.binding.kind -ceq 'rds_role' -and $Row.binding.params.role -ceq 'RDWebAccess')
-    if (!(Test-WorkerRoleBindIntent $Row.binding) -or $Row.previous -ceq $Row.written -or $httpsScope -ne ($Row.scope -cne '')) { throw 'journal_invalid' }
+    if (!(Test-WorkerRoleBindIntent $Row.binding) -or (Test-WorkerServiceTarget $Row.binding.kind) -or $Row.previous -ceq $Row.written -or $httpsScope -ne ($Row.scope -cne '')) { throw 'journal_invalid' }
     if ($Row.Contains('rollback') -and ($Row.binding.kind -cne 'ldaps' -or $Row.rollback -isnot [bool])) { throw 'journal_invalid' }
     $Journal.RoleBindIntents[(Get-WorkerBindingKey $Row.binding)] = $Row
 }
@@ -638,6 +658,136 @@ function Set-WorkerRoleEvent($Journal, $Row) {
         }
         default { throw 'journal_invalid' }
     }
+}
+# A certificate change of a service with its own selection (ServiceTargets.ps1) keeps its own journal,
+# service-changes.jsonl, which an older agent does not read. The phases are explained there.
+function Set-WorkerServiceRightsOver($Journal, [string] $Key, [string] $Leaf, [bool] $Over) {
+    # Over: no process of the service has this certificate.
+    foreach ($right in @($Journal.ServiceRights.Values)) {
+        if ($right.leaf -cne $Leaf -or (Get-WorkerBindingKey $right.binding) -cne $Key) { continue }
+        if ($Over) { $right['over'] = $true } else { foreach ($name in @('over','process')) { [void]$right.Remove($name) } }
+    }
+}
+function Set-WorkerServiceEvent($Journal, $Row) {
+    Assert-WorkerId $Row.id
+    if (!$Journal.Seen.Contains($Row.id)) { throw 'journal_invalid' }
+    Assert-WorkerBinding $Row.binding
+    if (!(Test-WorkerServiceTarget $Row.binding.kind)) { throw 'journal_invalid' }
+    $key = Get-WorkerBindingKey $Row.binding
+    if ($Row.phase -ceq 'service_intent') {
+        Assert-WorkerShape $Row @('phase','id','binding','previous','written','from','to','settings','grant','services','stamp')
+        Assert-WorkerFingerprint $Row.previous -Optional
+        Assert-WorkerFingerprint $Row.written
+        if ($Journal.RoleBindIntents.ContainsKey($key) -or $Row.previous -ceq $Row.written -or $Row.from -isnot [array] -or $Row.to -isnot [array] -or
+            $Row.from.Count -lt 1 -or $Row.from.Count -gt 256 -or $Row.to.Count -ne $Row.from.Count) { throw 'journal_invalid' }
+        for ($i = 0; $i -lt $Row.from.Count; $i++) {
+            foreach ($fact in @($Row.from[$i], $Row.to[$i])) { Assert-WorkerPattern $fact '\A[\x20-\x7e]{1,1023}=[\x20-\x7e]{0,255}\z' }
+            if ((Split-WorkerServiceFact $Row.from[$i])[0] -cne (Split-WorkerServiceFact $Row.to[$i])[0]) { throw 'journal_invalid' }
+        }
+        Assert-WorkerFingerprint $Row.settings -Optional
+        Assert-WorkerPattern $Row.stamp '\A[0-9]{0,19}\z'
+        if ($Row.grant -cne '') { Assert-WorkerPattern $Row.grant '\AS-1-[0-9-]{3,180}\z' }
+        if ($Row.services -isnot [array] -or $Row.services.Count -gt 32) { throw 'journal_invalid' }
+        foreach ($service in $Row.services) {
+            Assert-WorkerShape $service @('name','process')
+            Assert-WorkerPattern $service.name ('\A' + $script:WorkerServiceName + '\z')
+            # Process 0: the service was stopped before the change. Then it is the only one here.
+            if (($service.process -isnot [int] -and $service.process -isnot [long]) -or $service.process -lt $(if ($Row.services.Count -eq 1) { 0 } else { 1 })) { throw 'journal_invalid' }
+        }
+        $Journal.RoleBindIntents[$key] = $Row
+        Set-WorkerServiceRightsOver $Journal $key $Row.written $false
+        if ($Row.grant -cne '') { $Journal.ServiceRights[$Row.id] = @{ id = $Row.id; binding = $Row.binding; leaf = $Row.written; reader = $Row.grant } }
+        return
+    }
+    # Read access that the agent gave to a service, by the operation that gave it.
+    if ($Row.phase -ceq 'service_right') {
+        Assert-WorkerShape $Row @('phase','id','binding','leaf','reader')
+        Assert-WorkerFingerprint $Row.leaf
+        Assert-WorkerPattern $Row.reader '\AS-1-[0-9-]{3,180}\z'
+        if ($Journal.ServiceRights.ContainsKey($Row.id)) { throw 'journal_invalid' }
+        $Journal.ServiceRights[$Row.id] = @{ id = $Row.id; binding = $Row.binding; leaf = $Row.leaf; reader = $Row.reader }
+        return
+    }
+    if ($Row.phase -cin @('service_right_waits','service_right_ended')) {
+        # waits: another certificate is selected, but this process can still have the one of the right. 0: not any more.
+        $ended = $Row.phase -ceq 'service_right_ended'
+        Assert-WorkerShape $Row $(if ($ended) { @('phase','id','binding') } else { @('phase','id','binding','process') })
+        if (!$Journal.ServiceRights.ContainsKey($Row.id) -or (Get-WorkerBindingKey $Journal.ServiceRights[$Row.id].binding) -cne $key) { throw 'journal_invalid' }
+        if ($ended) { [void]$Journal.ServiceRights.Remove($Row.id); return }
+        if (($Row.process -isnot [int] -and $Row.process -isnot [long]) -or $Row.process -lt 0) { throw 'journal_invalid' }
+        $Journal.ServiceRights[$Row.id]['process'] = $Row.process
+        [void]$Journal.ServiceRights[$Row.id].Remove('over')
+        return
+    }
+    if (!$Journal.RoleBindIntents.ContainsKey($key) -or $Journal.RoleBindIntents[$key].id -cne $Row.id) { throw 'journal_invalid' }
+    $intent = $Journal.RoleBindIntents[$key]
+    switch -CaseSensitive ($Row.phase) {
+        'service_writing' {
+            Assert-WorkerShape $Row @('phase','id','binding')
+            if (@($intent.services).Count -eq 0) { throw 'journal_invalid' }
+            $intent['touched'] = $true
+        }
+        'service_selected' {
+            # process: what ran when the new selection was seen, or 0. It can have read either one.
+            Assert-WorkerShape $Row @('phase','id','binding','process','stamp')
+            Assert-WorkerPattern $Row.stamp '\A[0-9]{0,19}\z'
+            if (($Row.process -isnot [int] -and $Row.process -isnot [long]) -or $Row.process -lt 0 -or
+                @($intent.services).Count -eq 0 -or ($intent.Contains('selected') -and $intent.stamp -ceq $Row.stamp) -or $intent['back']) { throw 'journal_invalid' }
+            $intent['selected'] = $Row.process
+            $intent['stamp'] = $Row.stamp
+        }
+        { $_ -cin @('service_stopping','service_stopped','service_started') } {
+            Assert-WorkerShape $Row @('phase','id','binding','name')
+            $service = @($intent.services | Where-Object { $_.name -ceq $Row.name })
+            if ($service.Count -ne 1) { throw 'journal_invalid' }
+            $before = @{ service_stopping = @($null,'stopping','stopped','started'); service_stopped = @('stopping'); service_started = @('stopping','stopped') }[$Row.phase]
+            if ($service[0]['state'] -cnotin $before) { throw 'journal_invalid' }
+            $service[0]['state'] = $Row.phase.Substring(8)
+            # The service was seen stopped, so no process from before is left.
+            if ($Row.phase -ceq 'service_stopped' -and $Row.name -ceq @($intent.services)[-1].name) {
+                foreach ($process in @('selected','stale')) { if ($intent.Contains($process)) { $intent[$process] = 0 } }
+            }
+        }
+        'service_back' {
+            # stale: the process that can still have another certificate, or 0.
+            Assert-WorkerShape $Row @('phase','id','binding','stale','stamp')
+            Assert-WorkerPattern $Row.stamp '\A[0-9]{0,19}\z'
+            if (($Row.stale -isnot [int] -and $Row.stale -isnot [long]) -or $Row.stale -lt 0 -or ($intent.Contains('stale') -and $intent.stamp -ceq $Row.stamp)) { throw 'journal_invalid' }
+            $intent['back'] = $true
+            $intent['stale'] = $Row.stale
+            $intent['stamp'] = $Row.stamp
+        }
+        'service_held' {
+            Assert-WorkerShape $Row @('phase','id','binding','reason','down')
+            if ($Row.reason -cnotin $script:WorkerServiceHoldReasons -or $Row.down -isnot [array] -or @($Row.down | Where-Object { $_ -cnotin @($intent.services | ForEach-Object { $_.name }) }).Count) { throw 'journal_invalid' }
+            $intent['held'] = $Row.reason
+            $intent['down'] = $Row.down
+            # Another selection could have been in place, so the recorded processes prove nothing now.
+            if ($Row.reason -cin @('binding_service_changed','binding_service_unreadable')) {
+                $intent['touched'] = $true
+                foreach ($process in @('selected','stale')) { [void]$intent.Remove($process) }
+            }
+        }
+        'service_closed' {
+            Assert-WorkerShape $Row @('phase','id','binding','outcome')
+            if ($Row.outcome -cnotin @('applied','unapplied','cleared')) { throw 'journal_invalid' }
+            # The service was proven to run with one of the two, so its process has no other certificate.
+            if ($Row.outcome -cne 'cleared' -and @($intent.services).Count) {
+                foreach ($leaf in @($intent.previous, $intent.written)) { Set-WorkerServiceRightsOver $Journal $key $leaf ($leaf -cne $(if ($Row.outcome -ceq 'applied') { $intent.written } else { $intent.previous })) }
+            }
+            if ($Row.outcome -ceq 'unapplied') { [void]$Journal.RoleBindIntents.Remove($key); return }
+            # Cleared by a host administrator (Clear-WorkerHold.ps1): the service can have either
+            # certificate, so the keys of both stay protected as after a write.
+            Set-WorkerJournalEffect $Journal $Row.id @{ kind = 'bind'; binding = $intent.binding; previous = $intent.previous; written = $intent.written }
+        }
+        default { throw 'journal_invalid' }
+    }
+}
+function Add-WorkerServiceEvent($Journal, $Row) {
+    try {
+        Set-WorkerServiceEvent $Journal $Row
+        Write-WorkerJournalRow @{ Path = $Journal.ServiceChangePath } $Row
+    } catch { throw 'journal_fault' }
 }
 # The first setup of the LDAPS binding keeps its own journal, ldaps-initialize.jsonl, which an
 # older agent does not read: its rows never change what an older agent finds in the other two.
@@ -720,14 +870,17 @@ function Test-WorkerAgentUpdateBlocked($Journal) {
     # offered agent carries is not known here, and a payload before the first setup existed does not
     # read its journal: it would bind or rotate LDAPS under an entry it does not know.
     if ($null -ne $Journal.Import -or $null -ne $Journal['LdapsInit']) { return $true }
-    # An unfinished change of an HTTP.sys application: a payload before 1.1.40 does not read its journal.
+    # An unfinished change of an HTTP.sys application or a service: an older payload does not read its journal.
     if (!(Test-WorkerServiceIntentOpen $Journal)) { return $false }
     try { Sync-WorkerServiceIntents $Journal } catch { return $true }
     return Test-WorkerServiceIntentOpen $Journal
 }
-function Get-WorkerServiceIntents($Journal) {
+function Get-WorkerServiceIntents($Journal, [ValidateSet('all','app','service')] [string] $Kind = 'all') {
+    # Open changes of HTTP.sys applications (app) and of services with their own selection (service).
     if ($null -eq $Journal['RoleBindIntents']) { return }
-    foreach ($intent in @($Journal.RoleBindIntents.Values)) { if ($intent.binding.kind -ceq 'http_sys_app') { $intent } }
+    foreach ($intent in @($Journal.RoleBindIntents.Values)) {
+        if (($Kind -cne 'service' -and $intent.binding.kind -ceq 'http_sys_app') -or ($Kind -cne 'app' -and (Test-WorkerServiceTarget $intent.binding.kind))) { $intent }
+    }
 }
 function Test-WorkerServiceIntentOpen($Journal) { return (@(Get-WorkerServiceIntents $Journal).Count -gt 0) }
 function Sync-WorkerServiceIntents($Journal) {
@@ -742,14 +895,41 @@ function Sync-WorkerServiceIntents($Journal) {
 }
 function Format-WorkerServiceIntent($Intent) {
     $p = $Intent.binding.params
-    return ((Format-WorkerEndpoint $p.address $p.port) + '  application ID ' + $p.app_id + '  new certificate SHA-256 ' + $Intent.written + '  previous ' + $(if ($Intent.previous) { $Intent.previous } else { 'unknown' }))
+    $place = if ($Intent.binding.kind -ceq 'http_sys_app') { (Format-WorkerEndpoint $p.address $p.port) + '  application ID ' + $p.app_id } else { Get-WorkerServiceLabel $Intent.binding }
+    return ($place + '  new certificate SHA-256 ' + $Intent.written + '  previous ' + $(if ($Intent.previous) { $Intent.previous } else { 'unknown' }))
 }
-function Clear-WorkerHttpSysAppIntents($Context, [scriptblock] $Confirm) {
-    # The administrator's release of unfinished HTTP.sys application changes, at the console, as CLEAR
-    # is asked. It writes only the agent's journal. Only what was shown is closed.
-    $shown = @(Get-WorkerServiceIntents (Open-WorkerJournal $Context.Directory))
-    if ($shown.Count -eq 0) { Write-Host 'No unfinished change of an HTTP.sys application is recorded on this host.'; return }
-    foreach ($intent in $shown) { Write-Host ('  ' + (Format-WorkerServiceIntent $intent)) }
+function Get-WorkerServiceLabel($Binding) {
+    $name = switch -CaseSensitive ($Binding.kind) {
+        'sql_server' { 'SQL Server' }; 'reporting_services' { 'Report server' }; 'wmsvc' { 'IIS Management Service' }; 'wap' { 'Web Application Proxy' }
+    }
+    if ($Binding.params.Contains('instance')) { $name += ' ' + $Binding.params.instance }
+    return $name
+}
+function Get-WorkerServiceHoldLines($Intent) {
+    # What a host administrator needs to settle a held change: the reason, and both states.
+    Format-WorkerServiceIntent $Intent
+    Get-WorkerEventText $(if ($Intent['held']) { $Intent.held } else { 'binding_service_unfinished' })
+    for ($i = 0; $i -lt @($Intent.from).Count; $i++) {
+        $place, $before = Split-WorkerServiceFact $Intent.from[$i]
+        $after = (Split-WorkerServiceFact $Intent.to[$i])[1]
+        if ($before -ine $after) { '  ' + $place + '  before ' + $(if ($before) { $before } else { '(empty)' }) + '  after ' + $after }
+    }
+    # A held change names what did not run then, any other one what the agent stopped.
+    $services = @($Intent.services); [Array]::Reverse($services)
+    if ($Intent['held']) { $services = @($services | Where-Object { $_.name -cin $Intent.down }) }
+    foreach ($line in @(@('stopped','Stopped by the agent and not started again'), @('stopping','Possibly stopped by the agent'), @('','Ran before the change and does not run, not stopped by the agent'))) {
+        $names = @($services | Where-Object { $(if ($_['state'] -cin @('stopped','stopping')) { $_.state } else { '' }) -ceq $line[0] } | ForEach-Object { $_.name })
+        if ($names.Count -and ($line[0] -or $Intent['held'])) { '  ' + $line[1] + '. Check and start: ' + ($names -join ', ') }
+    }
+}
+function Clear-WorkerHttpSysAppIntents($Context, [scriptblock] $Confirm, [switch] $Service) {
+    # The administrator's release of unfinished HTTP.sys application changes, or with -Service of held
+    # service changes, at the console, as CLEAR is asked. It writes only the agent's journal. Only
+    # what was shown is closed.
+    $kind = if ($Service) { 'service' } else { 'app' }
+    $shown = @(Get-WorkerServiceIntents (Open-WorkerJournal $Context.Directory) -Kind $kind)
+    if ($shown.Count -eq 0) { Write-Host $(if ($Service) { 'No unfinished certificate change of a service is recorded on this host.' } else { 'No unfinished change of an HTTP.sys application is recorded on this host.' }); return }
+    foreach ($intent in $shown) { if ($Service) { foreach ($line in @(Get-WorkerServiceHoldLines $intent)) { Write-Host ('  ' + $line) } } else { Write-Host ('  ' + (Format-WorkerServiceIntent $intent)) } }
     if (Test-WorkerInputRedirected) { throw 'worker_hold_no_console' }
     try { $answer = & $Confirm } catch { throw 'worker_hold_no_console' }
     if ($answer -cne 'CLEAR') { throw 'worker_hold_clear_cancelled' }
@@ -757,8 +937,14 @@ function Clear-WorkerHttpSysAppIntents($Context, [scriptblock] $Confirm) {
     try {
         $journal = Open-WorkerJournal $Context.Directory
         $ids = @($shown | ForEach-Object { $_.id })
-        foreach ($intent in @(Get-WorkerServiceIntents $journal)) {
+        foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind $kind)) {
             if ($intent.id -cnotin $ids) { continue }
+            if ($Service) {
+                Add-WorkerServiceEvent $journal @{ phase = 'service_closed'; id = $intent.id; binding = $intent.binding; outcome = 'cleared' }
+                Write-WorkerLog $Context 'service_change_cleared'
+                Get-WorkerServiceLabel $intent.binding
+                continue
+            }
             Add-WorkerRoleEvent $journal @{ phase = 'bind_cleared'; id = $intent.id; binding = $intent.binding }
             Write-WorkerLog $Context 'http_sys_app_cleared'
             Format-WorkerEndpoint $intent.binding.params.address $intent.binding.params.port
@@ -902,6 +1088,7 @@ function Open-WorkerJournal([string] $Directory) {
     $journal = @{
         Path = Join-Path $Directory 'journal.jsonl'; Directory = $Directory
         RolePath = Join-Path $Directory 'role-bindings.jsonl'; ServicePath = Join-Path $Directory 'service-bindings.jsonl'
+        ServiceChangePath = Join-Path $Directory 'service-changes.jsonl'
         InitPath = Join-Path $Directory 'ldaps-initialize.jsonl'; LdapsInit = $null; LdapsInitialized = ''; LdapsInitLast = $null
         ClosedLdapsOperations = @{}
         Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -909,6 +1096,7 @@ function Open-WorkerJournal([string] $Directory) {
         Written = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         IisEffects = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         RoleBindIntents = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        ServiceRights = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
         Import = $null; Pending = $null; LdapsWasRollback = $false
     }
     $pending = $null
@@ -965,13 +1153,16 @@ function Open-WorkerJournal([string] $Directory) {
             }
         } finally { $reader.Dispose() }
     }
-    foreach ($path in @($journal.RolePath, $journal.ServicePath)) {
+    foreach ($path in @($journal.RolePath, $journal.ServicePath, $journal.ServiceChangePath)) {
         if (![IO.File]::Exists($path)) { continue }
         $reader = Open-WorkerJournalReader $path
         try {
             while ($null -ne ($line = $reader.ReadLine())) {
-                if ($line.Length -gt 4096) { throw 'journal_invalid' }
-                Set-WorkerRoleEvent $journal (ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line)))
+                # A service change holds the whole state of the service, at most ConvertTo-WorkerServiceFacts twice.
+                $changes = $path -ceq $journal.ServiceChangePath
+                if ($line.Length -gt $(if ($changes) { 131072 } else { 4096 })) { throw 'journal_invalid' }
+                $row = ConvertFrom-WorkerJson ($script:WorkerUtf8.GetBytes($line))
+                if ($changes) { Set-WorkerServiceEvent $journal $row } else { Set-WorkerRoleEvent $journal $row }
             }
         } finally { $reader.Dispose() }
     }
@@ -990,6 +1181,7 @@ function Open-WorkerJournal([string] $Directory) {
     return $journal
 }
 function Repair-WorkerJournal($Journal, [bool] $Machine = $true, [string] $Personal = 'My', [string] $Intermediate = 'CA') {
+    Repair-WorkerServiceChanges $Journal (New-WorkerClock)
     if ($null -eq $Journal.Import) { return }
     Undo-WorkerPfx $Journal.Import $Machine $Personal $Intermediate
     Add-WorkerJournal $Journal @{ phase = 'import_recovered'; id = $Journal.Import.id }
@@ -1012,6 +1204,8 @@ function Write-WorkerJournalRow($Journal, $Row) {
         $stream.Flush($true)
     } finally { $stream.Dispose() }
 }
+# Why a certificate change of a service stays open. Each text says what an administrator does.
+$script:WorkerServiceHoldReasons = @('binding_service_blocked','binding_service_changed','binding_service_unreadable','binding_service_not_restored','binding_service_restart_left','binding_service_down','binding_service_dependents','binding_service_stop_uncertain','binding_service_settings_changed')
 # The fixed operation codes are shared by the report classifier and log writer.
 $script:WorkerFailureCodes = @(
     'binding_ldaps_initialize_pending',
@@ -1054,6 +1248,11 @@ $script:WorkerFailureCodes = @(
     'binding_https_role_scope_changed',
     'binding_http_sys_app_missing','binding_http_sys_app_reserved','binding_http_sys_app_set_failed','binding_http_sys_app_not_applied',
     'binding_http_sys_app_unsettled','binding_http_sys_extended_unreadable','binding_http_sys_extended_changed',
+    'binding_service_set_failed','binding_service_restored','binding_service_down','binding_service_dependents','binding_service_stop_uncertain',
+    'binding_service_blocked','binding_service_changed','binding_service_unreadable','binding_service_not_restored','binding_service_restart_left','binding_service_stop_refused',
+    'binding_service_unfinished','binding_service_too_many','binding_sql_topology_unknown',
+    'binding_service_key','binding_service_identity','binding_service_key_type','binding_sql_instance_missing','binding_sql_clustered',
+    'binding_service_unbound','binding_service_copies_differ','binding_service_shared_port','binding_service_settings_changed','binding_report_server_missing','binding_management_service_missing','binding_federation_unavailable','binding_certificate_names',
     'artifact_unavailable','binding_certificate_missing_or_ambiguous','binding_certificate_not_delivered',
     'binding_certificate_usage','binding_certificate_validity','binding_clear_requires_operator',
     'binding_desired_key_missing','binding_failed','binding_http_sys_absent_sni',
@@ -1091,7 +1290,8 @@ $script:WorkerLocalEvents = @(
     'ready','pending','auth_stopped','identity_expired_reenrol',
     'certificate_request_intent','certificate_request_accepted','certificate_request_refused','certificate_request_unknown',
     'auth_suspended_reinstate_in_console','auth_resumed','poll_on_hold','poll_resumed',
-    'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared','http_sys_app_cleared','http_sys_settings_unread',
+    'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared','http_sys_app_cleared','http_sys_settings_unread','service_next_start',
+    'service_change_held','service_change_cleared','service_key_right_left',
     'worker_hold_no_console','worker_hold_clear_cancelled','worker_hold_busy','transport_failed',
     'ldaps_init_closed','worker_ldaps_init_no_console','worker_ldaps_init_close_cancelled','worker_ldaps_init_busy',
     'worker_ldaps_init_changed','worker_ldaps_init_unreadable','worker_ldaps_init_entry_present',
@@ -1103,8 +1303,9 @@ function Write-WorkerLog($Context, $Code, [string] $Detail = '') {
         throw [ArgumentException]::new('Invalid worker log event.')
     }
     # Details are typed as endpoint names, TLS flags, an operation ID, a local
-    # refusal code, or a CLR exception type.
+    # refusal code, or a CLR exception type. A service change names services.
     $safe = '\A(?:|(?:disable_[a-z0-9_]+)(?:\+disable_[a-z0-9_]+){0,4}|[a-z0-9.-]{1,253}:[0-9]{1,5}|(?:\*|\[[0-9a-f:.]+\]):[0-9]{1,5}|(?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?|[a-z0-9_]{1,80}|' + $script:WorkerExceptionType + ')\z'
+    if ($Code -clike 'binding_service_*' -or $Code -ceq 'service_next_start') { $safe = '\A(?:|' + $script:WorkerServiceNames + ')\z' }
     if ($Detail -cnotmatch $safe) { throw [ArgumentException]::new('Invalid worker log detail.') }
     $path = Join-Path $Context.Directory 'worker.log'
     $word = if ($Detail -cne '') { $Code + ':' + $Detail } else { $Code }
@@ -1126,7 +1327,7 @@ $script:WorkerEventText = @{
     worker_operation_unresolved = 'The journal holds an interrupted import. Nothing was changed. Start the worker task and let it recover, then run the installer again.'
     worker_downgrade_refused = 'The installed code is from a newer release than this installer, or its release number cannot be read. The requested release was not installed. Use the newer release, or add -AllowDowngrade after reading the downgrade notes.'
     worker_ldaps_initialize_open = 'An unfinished first LDAPS setup is recorded on this host, and the requested release is older than the installed one or its release number cannot be read. An older release does not know that setup and could change LDAPS under it, so it was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the setup; let it be settled, then run the installer again.'
-    worker_service_binding_open = 'An unfinished certificate change of an HTTP.sys application is recorded on this host, and the requested release is older than 1.1.40 or its release number cannot be read. It does not know that record, so it was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the record. Read the binding from VERNIMP again, or check the port and run Clear-WorkerHold.ps1 -HttpSysApp, then run the installer again.'
+    worker_service_binding_open = 'An unfinished certificate change of an HTTP.sys application or a service is recorded on this host, and the requested release does not know that record or its release number cannot be read. It was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the record. For an HTTP.sys application, read the binding from VERNIMP again, or check the port and run Clear-WorkerHold.ps1 -HttpSysApp. For a service, follow the text of the record and run Clear-WorkerHold.ps1 -ServiceChange. Then run the installer again.'
     worker_release_incomplete = 'This copy of the release is missing worker files. Nothing was changed.'
     worker_upgrade_failed = 'The code could not be replaced. The previous set is back in place.'
     worker_upgrade_restore_failed = 'The code could not be replaced and the previous set could not be put back. The worker will not load a half-replaced set; rerun the installer.'
@@ -1150,7 +1351,38 @@ $script:WorkerEventText = @{
     binding_http_sys_app_unsettled = 'Refused: an earlier certificate change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp after checking.'
     binding_http_sys_extended_unreadable = 'Write refused: extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, could not be read, so whether a change keeps them cannot be checked.'
     binding_http_sys_extended_changed = 'HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Nothing was undone. Compare the settings, then release the hold with Clear-WorkerHold.ps1 (with -HttpSysApp for an HTTP.sys application).'
+    binding_service_set_failed = 'The change did not complete. The configuration of the service shows the same state as before.'
+    binding_service_restored = 'The service did not keep running with the new certificate. The previous selection is back and the service runs. Check the event log of the service.'
+    binding_service_stop_refused = 'The service, or one that depends on it, did not stop or was not in a state to be restarted. The previous selection is in place, and nothing that ran before is left stopped. Check these services, then deliver again.'
+    binding_service_down = 'Held: the service does not run. Check its event log and start it now. If it does not start with the selected certificate, select the previous one.'
+    binding_service_dependents = 'Held: the service runs, but a service that depends on it did not start again. Start that service now.'
+    binding_service_stop_uncertain = 'Held: a certificate change was interrupted while the agent stopped a service. The service is stopped, and the agent does not know who stopped it, so it does not start it. Check it and start it.'
+    binding_service_changed = 'Held or refused: the configuration of the service is not the one that the agent read or wrote. Somebody else changed it, so the agent does not change it. Check the certificate of the service.'
+    binding_service_unreadable = 'Held or refused: the agent cannot read the complete configuration of the service, so it does not know which certificate is in use and does not change it. Check that the service and its management interface answer.'
+    binding_service_not_restored = 'Held: the change did not complete, and the agent could not put the previous state back. Set the certificate of the service with its own configuration tool now.'
+    binding_service_blocked = 'Held: the previous certificate has to be selected again, and the agent is not allowed to write now. It continues by itself when the host is in deliver mode, has the role and has no local block.'
+    binding_service_restart_left = 'Held: the agent cannot prove that the service runs with the selected certificate. Somebody may have changed the network settings of the service after its last start, or selected another certificate in between. Restart the service, then the agent. If you know that the service uses the selected certificate, run Clear-WorkerHold.ps1 -ServiceChange.'
+    binding_service_unfinished = 'A certificate change of this service was interrupted. The agent settles it at its next start, or with the next delivery.'
+    binding_service_too_many = 'Refused: the service has more bindings than the agent reads completely. Change its certificate with its own configuration tool.'
+    binding_sql_topology_unknown = 'Refused before any change: the agent cannot tell whether this SQL Server instance belongs to a failover cluster or an availability group, so it must not restart it. Remove the role Restart SQL Server from this host, deliver again, and restart the instance yourself.'
+    service_change_held = 'An unfinished certificate change of a service is held. Status-Worker.ps1 shows the service, the reason and both states. Correct the cause. The next start of the agent or the next delivery checks again, and Clear-WorkerHold.ps1 -ServiceChange releases it after a check.'
+    service_change_cleared = 'A host administrator released a held certificate change of a service.'
+    service_key_right_left = 'A service no longer uses a certificate, and the read access to its private key that the agent gave to the service could not be taken back. Check the key file.'
+    binding_service_key = 'Refused: the account of the service could not be given read access to the private key.'
+    binding_service_identity = 'Refused: the service has no identity of its own, and its account can be used by other services. Run sc.exe sidtype <service> unrestricted, restart the service and deliver again.'
+    binding_service_key_type = 'Refused: this service needs an RSA key in the older Windows key provider, and this certificate has another key. Choose a certificate with an RSA key, or renew this one if it has an RSA key already.'
+    binding_sql_instance_missing = 'SQL Server has no instance with this name on this host.'
+    binding_sql_clustered = 'Refused: this SQL Server instance belongs to a failover cluster. Set its certificate with SQL Server Configuration Manager.'
+    binding_service_unbound = 'Refused: the service has no certificate binding yet. Create the first one with its own configuration tool.'
+    binding_service_copies_differ = 'Refused: the service and HTTP.sys do not name the same certificate everywhere. Select one certificate for all bindings of the service with its own configuration tool.'
+    binding_service_shared_port = 'Refused: the agent cannot show that this address and port belong to this service alone. IIS, another Windows role or another program has a registration or a URL reservation there. Compare netsh http show sslcert and netsh http show urlacl.'
+    binding_service_settings_changed = 'Held: the certificate is in place, but settings of the HTTP.sys registration of the service, such as client certificates or TLS limits, are different from before the change or could not be read back. Compare netsh http show sslcert with the intended settings and restore them.'
+    binding_report_server_missing = 'There is no report server with this name on this host, or it has more than one version.'
+    binding_management_service_missing = 'The IIS Management Service is not installed on this host.'
+    binding_federation_unavailable = 'Web Application Proxy is not installed on this host, or its commands do not answer. Check that its services run.'
+    binding_certificate_names = 'Refused: the certificate lacks a host name that the service uses now.'
     http_sys_app_cleared = 'A host administrator cleared the record of an unfinished HTTP.sys application change.'
+    service_next_start = 'The new certificate is selected. The service was stopped before the change and still is, so it uses this certificate from its next start.'
     http_sys_settings_unread = 'The certificate was changed. Windows does not return some extended settings of the HTTP.sys registrations on this port, such as TLS session ticket keys, so whether they are unchanged is unknown. If you set such settings, check them now.'
     binding_http_sys_foreign_owner = 'IIS write refused: the HTTP.sys entry for this endpoint belongs to another application than IIS, so the change would alter its certificate.'
     binding_http_sys_absent_specific_ip = 'IIS write refused: this address has no HTTP.sys entry yet, and creating one would take precedence over other users of this port. Assign the first certificate by hand.'
@@ -1196,6 +1428,8 @@ function Get-WorkerEventText([string] $Code) {
     $text = $script:WorkerEventText[$name]
     if ($name -like 'binding_http_sys_other_*') { if ($detail) { $text += ' Entries: ' + $detail.Replace('+', ', ') + '.' } }
     elseif ($name -like 'iis_hold_*' -or $name -cin @('binding_iis_write_held','http_sys_settings_unread')) { if ($detail) { $text += ' Address and port: ' + $detail + '.' } }
+    elseif ($name -like 'binding_service_*') { if ($detail) { $text += ' Ran before the change and did not run when the agent looked: ' + $detail.Replace('+', ', ') + '. Start them in this order before you release the change.' } }
+    elseif ($name -ceq 'service_next_start') { if ($detail) { $text += ' Service: ' + $detail + '.' } }
     elseif ($name -ceq 'upgrade_dead_intent') { if ($detail) { $text += ' Operation: ' + $detail + '.' } }
     elseif ($detail -cmatch ':') { $text += ' Host name and port: ' + $detail + '.' }
     elseif ($detail) { $text += ' Set on this binding: ' + (@(foreach ($flag in $detail.Split('+')) { $script:WorkerFlagText[$flag] }) -join ', ') + '.' }

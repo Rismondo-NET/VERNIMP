@@ -328,6 +328,10 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | SSTP VPN | Routing and Remote Access settings | Settings and HTTP.sys registration | Read back, previous selection restored |
 | RD Web Access, Connection Broker publishing and redirector | RDS snapshot | Remote Desktop deployment cmdlets | Read back, previous selection restored |
 | Other HTTP.sys applications, such as DNS over HTTPS, Work Folders, Citrix Delivery Controller or a WCF service | HTTP.sys registrations with an application ID of their own | The existing HTTP.sys registration is updated, without a restart. Needs agent 1.1.40 or later and the service role **HTTP.sys application**. Tested with stand-ins only. | Entry, settings and the other entries of the port are read back. The previous certificate is restored on a rollback. |
+| SQL Server | Registry selection of each instance | The selection of the instance is changed. It serves the new certificate after a restart, which the agent does only with the service role **Restart SQL Server**. Needs agent 1.1.41 or later. Tested with stand-ins only. | Selection read back, service checked after a restart. The previous selection is restored. |
+| SQL Server Reporting Services and Power BI Report Server | WMI provider of the report server | All bindings of the report server are removed and created again with the new certificate, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Its own list and HTTP.sys are read back and must agree. The previous certificate is restored. |
+| IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Both are read back and must agree. The previous certificate is restored. |
+| Web Application Proxy | HTTP.sys registrations of the proxy | `Set-WebApplicationProxySslCertificate` on this proxy, without a restart. Published applications keep their own selection. Needs agent 1.1.41 or later. Tested with stand-ins only. | Bindings read back, previous certificate restored |
 | Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
 
 **Services VERNIMP only reports.** For most of them, add a **Windows Certificate Store** binding to renew and install the certificate, then select it in the service yourself.
@@ -337,13 +341,9 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | WSUS, Configuration Manager site system, RD Web Access, AD CS web services, Citrix StoreFront | Application path in IIS, then the HTTPS bindings of that site | Delivered through the **IIS HTTPS site binding** of the site | Stand-in |
 | IIS FTP | FTP SSL settings of each site with an FTP binding | The live check has no FTPS probe. Needs an FTP site and an explicit-TLS check. | Stand-in |
 | IIS central certificate store | Registry, only whether it is on | The certificates are files on a share with its own account | Stand-in |
-| IIS Management Service | Registry selection and port | Needs a restart of the service and a server with the role | Stand-in |
 | AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | Every farm node and proxy must change together. Token signing and decryption certificates also change what partners trust. Needs a farm with a proxy. | Stand-in |
-| Web Application Proxy | HTTP.sys registrations of the proxy | Applications keep their own copy of the selection. Needs an AD FS farm with a proxy. | Stand-in |
 | Exchange | IIS applications and the Exchange snapshot | Service assignment covers SMTP, IMAP, POP and connectors. Needs an Exchange server. | Stand-in |
 | Network Policy Server | Server certificate in the EAP settings of the local policies. Shared secrets in the same file are not kept or reported. The file location is not documented by Microsoft. | A wrong certificate locks out Wi-Fi, VPN and wired clients, and the change needs a restart. Needs an NPS server and a client that authenticates. | Stand-in |
-| SQL Server | Registry selection of each instance | A wrong certificate or key permission stops the instance from starting. Needs an instance, a maintenance window and a TDS check. | Stand-in |
-| SQL Server Reporting Services | WMI provider of the report server | The report server keeps its own copy of the registration. Needs a report server. | Stand-in |
 | Hyper-V Replica | WMI replication settings | The host and each replicated machine select the certificate, and the partner must accept it. Needs two hosts. | Stand-in |
 | SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
 | DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
@@ -479,7 +479,7 @@ A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That on
 
 #### Service roles on Windows
 
-Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). From worker 1.1.35 a local administrator can block service changes with the service installer’s `-ReadOnly`. A refusal on an older worker left no block marker. Reapply that restriction using the updated installer before anyone assigns console roles to this host. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change.
+Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). IIS Management Service, Report server, SQL Server, its restart and Web Application Proxy can be allowed only there. The local settings never allow them, so a worker that runs as a scheduled task cannot deliver to them. From worker 1.1.35 a local administrator can block service changes with the service installer’s `-ReadOnly`. A refusal on an older worker left no block marker. Reapply that restriction using the updated installer before anyone assigns console roles to this host. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change. A block or read-only mode also stops the agent from putting a certificate back after an interrupted change. See [When a change is unfinished or held](#when-a-change-is-unfinished-or-held).
 
 #### First LDAPS setup
 
@@ -545,6 +545,95 @@ Application ID   : {7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10}
 2. If the port is right as it is now, run `Clear-WorkerHold.ps1 -HttpSysApp` in an elevated console and type `CLEAR`. It changes only the agent's journal. Then read the binding again and deliver.
 
 Do this before installing an agent older than 1.1.40 or removing the agent. While the record is open, the older release is refused. **Uninstall** in Installed apps warns you and keeps the record; `Uninstall-Worker.ps1` refuses.
+
+### Services with their own certificate selection
+
+These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later. **They have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
+
+1. Under **Hosts → Windows service roles**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
+2. Choose **Inspect host**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
+3. Preview. The preview says whether the service is restarted and what that ends for its users. Then approve and deliver.
+
+Change the certificate of the service in one place at a time. The agent compares the complete configuration directly before it writes and refuses if somebody else changed it (`binding_service_changed`). Windows has no way to lock these settings, so do not use the configuration tool of the service during a delivery.
+
+- **Without the restart role** SQL Server keeps serving the previous certificate. The delivery waits with **the service still serves the previous certificate**. Restart the service yourself, then retry the check.
+- **With the restart role** the agent stops every running service that depends on SQL Server, then SQL Server itself, and starts them in reverse. The service must run as a new process and still be that process five seconds later. Only a process that started after the agent saw the new selection counts. A restart by somebody else before that does not. If the service does not keep running, the agent puts the previous selection back and starts the services again. The delivery then fails with `binding_service_restored`.
+- If a service does not stop, or another service began to depend on it in the meantime, the agent puts the previous selection back and starts what it had stopped (`binding_service_stop_refused`).
+- A service that was stopped before the delivery stays stopped. It takes the new certificate at its next start, and `worker.log` says so. If somebody starts it during the delivery, the agent restarts it once more, because it can have read the previous certificate.
+- SQL Server needs read access to the private key. The agent gives it to the instance's own identity, `NT SERVICE\MSSQLSERVER` or `NT SERVICE\MSSQL$<instance>`, not to the logon account, which other services can share. It takes the access back when the instance no longer uses the certificate: after a delivery that did not take effect, and after a later certificate or a rollback once SQL Server has restarted. A rollback gives it again. A right that was there before stays. Taking back its own right is also allowed while the host is blocked or read-only.
+
+##### When a change is unfinished or held
+
+The agent records the exact state before and after each change. If the agent or the computer stops in the middle, the agent settles the change after its next start: it completes it, or it puts the previous certificate back. It starts services that it had stopped itself, in reverse order, also when it holds the change. It never stops one at that point. If it ended after it asked a service to stop and before it saw the service stopped, it does not know who stopped it. It then starts neither that service nor one that depends on it, and names them. It also never starts a service that ended by itself or that somebody else stopped.
+
+The agent closes a change only if one of the two certificates is selected, the service runs in a process that has it, and every service that ran before runs again. Otherwise it holds the change and names each service that does not run, in the order to start them. Another start of the agent does not clear the hold while this is still the case.
+
+The agent puts a certificate back only on a host that it may change: in deliver mode, with the role of the service and without a local block. It asks VERNIMP first, so without a connection it writes nothing. Until then it holds the change with `binding_service_blocked` and continues by itself when it may write. It checks the block and the role **Restart SQL Server** again directly before it stops the first service. It starts services that it had stopped itself also on a host that is blocked or read-only, because they would stay down otherwise.
+
+If the service shows a state that the agent did not leave behind, the agent leaves the selection alone. It holds the change until somebody has looked at it. No delivery to this service, no agent update and no removal of the agent goes ahead until then.
+
+1. On the host, run `Status-Worker.ps1`. It shows the service, the reason, each place with its certificate before and after the change, and the services that ran before and do not run now. It says which of them the agent stopped or possibly stopped. The delivery names these services too.
+2. Correct the cause:
+
+| Reason | What to do on the host |
+| --- | --- |
+| `binding_service_changed` | Somebody else changed the configuration. Set the certificate you want with the configuration tool of the service. Check and start every service that is named. |
+| `binding_service_unreadable` | Check that the service and its management interface answer. Check and start every service that is named. |
+| `binding_service_not_restored` | Set the certificate of the service now. The previous one could not be put back. |
+| `binding_service_blocked` | The previous certificate has to be selected again. Set the host to deliver mode, allow the role of the service and remove a local block. The agent then continues by itself. If the host is to stay as it is, set the certificate yourself. |
+| `binding_service_restart_left` | The agent cannot prove that the service runs with the selected certificate. It did not see the service restart, or something was written to the same registry key since: another certificate that was selected in between, or another network setting of SQL Server such as **Force Encryption**. Restart the service and change nothing there before step 3. If you know that it uses the selected certificate, go to step 4 instead. A delivery to a host with the role **Restart SQL Server** restarts it too. |
+| `binding_service_down` | Start the service at once, then the others that are named. Its event log says why it does not run. If it does not start with the selected certificate, select the previous one. |
+| `binding_service_dependents` | Start the dependent service that is down. |
+| `binding_service_stop_uncertain` | Check the services that are named and start them. If SQL Server does not start, set the previous certificate and start it again. |
+| `binding_service_settings_changed` | Compare `netsh http show sslcert` with the settings you want, such as client certificates or TLS limits, and restore them. |
+
+3. Restart the agent service or deliver again. The agent checks once more, and closes the change if the service shows the state before or after it.
+4. If you chose a third certificate, or want to keep the present state, first check that every named service runs. Then run `Clear-WorkerHold.ps1 -ServiceChange` in an elevated console and type `CLEAR`. It changes only the agent's journal and starts nothing.
+
+#### SQL Server
+
+The binding names the instance, `MSSQLSERVER` for the default instance. Upper and lower case count.
+
+- SQL Server needs a consumer of its own, one for each instance. A delivery reads and changes all bindings of a consumer together, so a change that SQL Server holds would stop the other services too. VERNIMP refuses to add SQL Server to a consumer that has a binding, and to add any other binding to the consumer of SQL Server (`binding_needs_own_consumer`). Choose **Consumers → Add consumer** and select the same host. The certificate can be the same.
+- The certificate needs an RSA key. VERNIMP refuses to pair SQL Server with an ECDSA certificate. Use a certificate of its own for SQL Server then.
+- The agent stores the key in the older Windows key provider, because Microsoft requires an exchange key (`AT_KEYEXCHANGE`) for SQL Server. IIS and the other services on the host keep working with the same certificate, and their key is stored there too from the next renewal on. If the certificate was installed before you added SQL Server, its key is in the newer provider. SQL Server then refuses it (`binding_service_key_type`), and the other services are not affected. Renew the certificate and deliver the new version.
+- The server connects to the TCP port you enter, usually 1433, starts encryption the way a SQL Server client does and reads the certificate. It does not sign in. An instance that forces strict encryption (TDS 8.0) cannot be checked this way.
+- The instance needs an identity of its own, which SQL Server setup gives it. If somebody turned that off, the delivery is refused before any change (`binding_service_identity`). Check it with `sc.exe qsidtype`, set it with `sc.exe sidtype <service> unrestricted` and restart the instance.
+- The restart ends every connection to the databases of the instance. SQL Server Agent and other dependent services restart with it.
+- An instance with Always On availability groups is never restarted, because that would fail the group over. Restart its nodes in turn.
+- Instances of a failover cluster are refused. Use SQL Server Configuration Manager on the cluster.
+- If the agent cannot tell whether an instance belongs to a cluster or an availability group, it does not restart it. With the restart role it then refuses before any change (`binding_sql_topology_unknown`). Remove the role **Restart SQL Server**, deliver again and restart the instance yourself.
+
+#### Report server
+
+The binding names the instance as Report Server Configuration Manager shows it, for example `SSRS` or `PBIRS`. One binding covers the web service and the web portal. A report server is not restarted.
+
+- The report server keeps its bindings in its own configuration and in HTTP.sys. It has no way to change a binding, only to remove and create one. Existing connections stay, new HTTPS connections fail for that moment.
+- Both copies must name one certificate before the change (`binding_service_copies_differ`) and show the new one after it. If a step fails, the agent creates the previous bindings again.
+- VERNIMP creates no first binding (`binding_service_unbound`). Use Report Server Configuration Manager.
+- The port must belong to this report server alone: every HTTP.sys registration there has its application ID, and every URL is reserved for its own account. Otherwise the agent refuses (`binding_service_shared_port`). This also covers a report server that runs as `NETWORK SERVICE` or another account that several programs share. Give it an account of its own, or change its certificate with Report Server Configuration Manager.
+- The new registration has the default settings of the report server. If you changed settings such as client certificates with `netsh`, the agent holds the change with `binding_service_settings_changed`. Set them again, then start the agent service again or deliver again.
+
+#### IIS Management Service
+
+The binding takes no values. There is one management service per host, on port 8172 unless you changed it.
+
+- HTTP.sys holds the certificate that Web Deploy clients and IIS Manager see. It takes the new one at once, for new connections. The service is not restarted.
+- The registry holds the selection that IIS Manager shows. The agent changes both. If they differ before a delivery, it refuses (`binding_service_copies_differ`). Select the certificate once under **Management Service** in IIS Manager.
+- Microsoft documents a restart of the service after a change of its registry settings. If **Check live** still shows the previous certificate, restart the service once.
+- A port with a registration or a URL reservation of another program is refused (`binding_service_shared_port`).
+
+#### Web Application Proxy
+
+The binding takes no values. It changes the certificate for AD FS sign-in on this proxy. VERNIMP does not change AD FS itself.
+
+1. Install the new certificate on every AD FS server and select it with `Set-AdfsSslCertificate` on the primary server. A **Windows Certificate Store** binding on each server can install it.
+2. Add a **Web Application Proxy** binding on every proxy, all for the same certificate. Under **Endpoints to check live**, enter each proxy by its own address with the name of the federation service as SNI.
+3. Deliver to the proxies.
+
+- The certificate must contain every name that the proxy has a binding for now (`binding_certificate_names`).
+- Assign the new certificate to published applications with `Set-WebApplicationProxyApplication`. That setting applies to all proxies, so install the certificate on all of them first.
+- If the certificate of a proxy has already expired, its command can fail. Microsoft then asks for a new setup of the proxy with `Install-WebApplicationProxy`.
 
 ### nginx on Linux
 

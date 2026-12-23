@@ -529,6 +529,8 @@ test('Windows service changes distinguish the last report from a saved policy an
   V.actions.run('review-host-roles', { dataset: { id: 'one' }, closest: () => ({ querySelectorAll: () => [{ value: 'ldaps' }] }) });
   assert.equal(review.question.action, 'enable_worker_delivery');
   assert.equal(review.question.workerHostId, host.id);
+  assert.equal(review.question.windowsRoles, review.request()[1].body.roles);
+  assert.equal(V.windowsRoleName('sql_server_restart'), 'Restart SQL Server');
   assert.equal(review.request()[1].body.roles, 'ldaps');
   assert.equal(review.request()[1].body.report, host.windows_role_report);
   assert.match(review.body.text, /Older agents did not distinguish a local refusal/);

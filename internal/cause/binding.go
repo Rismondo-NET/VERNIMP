@@ -14,6 +14,7 @@ const (
 	ServiceApplyBlocked                  = "service_apply_blocked"
 	BindingEndpointRequired              = "binding_endpoint_required"
 	BindingReadBackOnly                  = "binding_read_back_only"
+	BindingNeedsOwnConsumer              = "binding_needs_own_consumer"
 	BindingWithoutEndpoint               = "binding_has_no_endpoint"
 	BindingNotDelivered                  = "binding_not_delivered"
 	BindingNotBound                      = "binding_not_bound"
@@ -35,6 +36,7 @@ func init() {
 		ServiceApplyNotActivated:             "The certificate change did not take effect. Roll back or preview a new delivery.",
 		ServiceApplyWaitStopped:              "An administrator stopped waiting for certificate activation. Roll back or preview a new delivery.",
 		BindingReadBackOnly:                  "This binding supports API read-back only. Remove its TLS probe endpoints.",
+		BindingNeedsOwnConsumer:              "A SQL Server binding cannot share a consumer with another binding, because a change that SQL Server holds would stop the other deliveries too. Add another consumer for this host and create the binding there.",
 		BindingWithoutEndpoint:               "This binding names no endpoint, so there is nothing to probe; it ends at bound.",
 		BindingNotDelivered:                  "No delivery has reached this binding, so there is no version to compare with what its endpoint serves.",
 		BindingNotBound:                      "What the endpoint serves was recorded, but the delivery to this binding is not settled at bound, so it is not marked verified.",

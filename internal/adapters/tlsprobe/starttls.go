@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"net"
 	"strings"
 )
 
@@ -12,6 +13,7 @@ import (
 type preface struct {
 	name  string
 	start func(io.ReadWriter) error
+	wrap  func(net.Conn) net.Conn // carries the TLS records after start, if set
 	// endsWithoutClient is set for a service that ends the handshake if the
 	// caller has no certificate. Only then does an ended handshake count, and
 	// only after the server has proved its key.
@@ -28,6 +30,8 @@ func prefaceFor(protocol string) (p preface, ok bool) {
 		return preface{name: "the PostgreSQL TLS request", start: postgresqlTLS}, true
 	case "ftp_starttls":
 		return preface{name: "FTP AUTH TLS", start: ftpAuthTLS}, true
+	case "tds":
+		return preface{name: "the SQL Server pre-login", start: tdsTLS, wrap: wrapTDS}, true
 	case "zabbix_tls":
 		return preface{name: "Zabbix TLS", endsWithoutClient: true}, true
 	}

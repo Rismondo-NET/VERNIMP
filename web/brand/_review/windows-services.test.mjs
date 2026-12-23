@@ -29,7 +29,7 @@ test('each service names its place, certificate, expiry and way of renewal, soon
   assert.match(out, /Partly read/);
   assert.match(out, /The selected certificate is not in a certificate store the agent can read/);
   assert.match(out, /Renews with the IIS binding of the same site/);
-  assert.match(out, /SQL Server Configuration Manager/);
+  assert.match(out, /Renews with a binding for this instance/);
   assert.match(out, /Veeam Backup &amp; Replication/);
   assert.match(out, /Installed · certificate not read/);
 });
@@ -57,6 +57,38 @@ test('an HTTP.sys application is offered when the inspection found one, and neve
   assert.equal(presence({ coverage, services: [] }), 'absent');
   assert.equal(presence({ coverage: { http_sys: 'partial' }, services: [] }), 'unknown');
   assert.equal(presence({ coverage }), 'unknown', 'an older agent');
+});
+
+test('SQL Server is offered when the inspection found an instance', () => {
+  const presence = (discovery) => V.model.placePresence('sql_server', V.model.windowsInspection({ observations: { inventory: { result: { discovery } } } }));
+  assert.equal(presence({ coverage: {}, services: [{ service: 'sql_server', state: 'read', uses: [{ place: 'Instance PROD01' }] }] }), 'found');
+  assert.equal(presence({ coverage: {}, services: [] }), 'absent');
+  assert.equal(presence({ coverage: {} }), 'unknown', 'an older agent');
+});
+
+test('a host offers SQL Server only for a consumer that takes it', () => {
+  const host = { id: 'h', state: 'active', connection_profile_id: 'p' };
+  const services = [{ service: 'sql_server', state: 'read', uses: [{ place: 'Instance PROD01', fingerprint: sql }] }];
+  const offer = (...consumers) => V.hostInventory.usageReport({ ...base, services }, host, consumers).text;
+  const add = /#consumers\/new\?connection=p&amp;kind=sql_server&amp;place=sql_server/;
+  const web = { id: 'web', name: 'Web', bindings: [{ id: 'b', kind: 'iis' }] };
+  assert.match(offer(web), add);
+  assert.doesNotMatch(offer(web), /#consumers\/web\/bind/);
+  assert.match(offer(web, { id: 'sql', name: 'Databases', bindings: [] }), /#consumers\/sql\/bind\?kind=sql_server/);
+  assert.match(offer({ id: 'other', name: 'Other', bindings: [{ id: 'b', kind: 'sql_server' }] }), add, 'a second instance needs another one');
+});
+
+test('a restart is chosen separately and says what it does', () => {
+  const page = (version, report) => V.views.host.render({ host: { id: 'h', hostname: 'server.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
+    windows_payload_version: version, windows_role_report: report, windows_roles: report.split(':')[1], observations: { bindings: [] } }, services: [], alerts: [], connectionProfiles: [], consumers: [] }).text;
+  const current = page('1.1.41', 'managed:sql_server');
+  assert.match(current, /value="sql_server" checked/);
+  assert.match(current, /<label class="check dependent"><input type="checkbox" name="service-role" value="sql_server_restart"\s*\/>/);
+  assert.match(current, /Every connection to its databases ends/);
+  assert.match(current, /Only this selection can allow Report server, SQL Server, Web Application Proxy, IIS Management Service\. The local settings of the computer never do/);
+  const older = page('1.1.40', 'managed:iis');
+  assert.doesNotMatch(older, /value="sql_server|Only this selection/);
+  assert.match(older, /These need Windows agent 1\.1\.41 or later: Report server, SQL Server, Web Application Proxy, IIS Management Service/);
 });
 
 test('the role is offered only for an agent that knows it', () => {

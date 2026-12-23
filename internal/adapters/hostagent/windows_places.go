@@ -75,6 +75,10 @@ var windowsPlaces = map[string]func(map[string]string) []string{
 		}
 		return places
 	},
+	workerchan.SQLServerBinding:         func(p map[string]string) []string { return []string{"SQL Server instance " + p["instance"]} },
+	workerchan.ReportingServicesBinding: func(p map[string]string) []string { return []string{"Report server " + p["instance"]} },
+	workerchan.ManagementServiceBinding: func(map[string]string) []string { return []string{"IIS Management Service"} },
+	workerchan.FederationProxyBinding:   func(map[string]string) []string { return []string{"Web Application Proxy TLS certificate"} },
 	workerchan.HTTPSysAppBinding: func(p map[string]string) []string {
 		if _, err := netip.ParseAddr(p["address"]); err != nil {
 			return []string{httpSysName(p["address"], p["port"])}

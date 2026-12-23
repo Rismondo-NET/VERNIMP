@@ -58,6 +58,34 @@ func TestExpiredPollLeaseDoesNotReachOperations(t *testing.T) {
 	}
 }
 
+func TestIdlePollSettlesAChangeThatWaitedForPermission(t *testing.T) {
+	t.Parallel()
+	l, _ := testLoop(t,
+		replyStep{"poll", Reply{Status: 204, Mode: "deliver", Settle: true}, 0},
+		replyStep{"settle", Reply{Held: true}, 0},
+		replyStep{"poll", Reply{Status: 204, Mode: "deliver"}, 0},
+	)
+	for range 2 {
+		if _, err := l.cycle(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := l.Status(); l.held && s.Condition != "local_hold" {
+			t.Fatalf("status = %+v", s)
+		}
+	}
+}
+
+// Without an answer from the server the mode and the roles are not known.
+func TestFailedPollSettlesNothing(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{0, 401, 409, 503} {
+		l, _ := testLoop(t, replyStep{"poll", Reply{Status: status, Settle: true}, 0})
+		if _, err := l.cycle(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestReportFailureDoesNotRepeatOperation(t *testing.T) {
 	t.Parallel()
 	l, _ := testLoop(t,

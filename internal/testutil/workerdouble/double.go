@@ -56,6 +56,8 @@ type Faults struct {
 type Double struct {
 	// ExtraRoles is the second role header of a worker from 1.1.40.
 	ExtraRoles string
+	// ServiceRoles is the role header of a worker from 1.1.41.
+	ServiceRoles string
 
 	URL, Name              string
 	Source                 string
@@ -203,6 +205,9 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 		if d.ExtraRoles != "" {
 			r.Header.Set(workerchan.ExtraWindowsRolesHeader, d.ExtraRoles)
 		}
+		if d.ServiceRoles != "" {
+			r.Header.Set(workerchan.ServiceWindowsRolesHeader, d.ServiceRoles)
+		}
 	}
 	c := &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := c.Do(r)
@@ -338,6 +343,9 @@ func (d *Double) Once(ctx context.Context) error {
 		}
 		if errors.Is(err, errHeld) {
 			reason["reason"], reason["held"] = "binding_iis_write_held", true
+			if b := l.Operation.Binding; b == nil || b.Kind == workerchan.SQLServerBinding {
+				reason = map[string]any{"reason": "binding_service_changed"}
+			}
 		}
 		if errors.Is(err, errRefused) && d.Faults.RefuseReason != "" {
 			reason["reason"] = d.Faults.RefuseReason
@@ -469,6 +477,10 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		}
 		want := map[string]bool{}
 		for _, b := range o.Bindings {
+			// As the agent: it does not read a service whose change it holds, which fails the inventory.
+			if b.Kind == workerchan.SQLServerBinding && d.held[key(b)] {
+				return nil, errHeld
+			}
 			fp := d.bound[key(b)]
 			want[fp] = true
 			result.Bindings = append(result.Bindings, workerchan.Selection{Binding: b, Fingerprint: fp})

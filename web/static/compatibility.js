@@ -18,7 +18,7 @@
     ['nginx', 'Lab tested on Linux for delivery and live checks. Rollback was tested after a failed configuration test, before reload.'],
     ['ldaps', 'Production delivery reported. Setup and recovery were tested with simulations. Check the certificate on port 636 after delivery.'],
   ]);
-  service.set('http_sys_app', simulated);
+  for (const kind of ['http_sys_app', 'reporting_services', 'sql_server', 'wap', 'wmsvc']) service.set(kind, simulated);
   // DNS providers carry their own help and test notes in the server's catalogue (/dns-providers).
   V.evidence = { device, service };
 })();

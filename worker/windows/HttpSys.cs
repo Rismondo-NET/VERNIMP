@@ -49,6 +49,12 @@ namespace Vernimp.Windows {
         }
     }
 
+    // A URL reservation: the prefix, its port, and who may listen on it, as SDDL.
+    public sealed class HttpSysUrl {
+        public string Url, Sddl;
+        public int Port;
+    }
+
     // Reads and changes the exact HTTP.sys SSL registration for an IIS binding or a named application.
     // The agent checks the IIS selector, sharing, RD Gateway ports and neighboring
     // registrations before calling a mutation method.
@@ -58,6 +64,7 @@ namespace Vernimp.Windows {
         private const int ConfigSslCertInfo = 1; // HttpServiceConfigSSLCertInfo
         private const int ConfigSslSniCertInfo = 5; // HttpServiceConfigSslSniCertInfo
         private const int ConfigSslCcsCertInfo = 6; // HttpServiceConfigSslCcsCertInfo
+        private const int ConfigUrlAclInfo = 2; // HttpServiceConfigUrlAclInfo
         private const int QueryExact = 0;        // HttpServiceConfigQueryExact
         private const int QueryNext = 1;
         private static readonly Guid IisAppId = new Guid("4dc3e181-e14b-4a21-b022-59fc669b0914");
@@ -87,6 +94,9 @@ namespace Vernimp.Windows {
             public IntPtr DefaultCtlIdentifier, DefaultCtlStoreName;
             public uint DefaultFlags;
         }
+        // HTTP_SERVICE_CONFIG_URLACL_QUERY and _SET.
+        [StructLayout(LayoutKind.Sequential)] private struct UrlQuery { public int QueryDesc; public IntPtr Prefix; public uint Token; }
+        [StructLayout(LayoutKind.Sequential)] private struct UrlSet { public IntPtr Prefix; public IntPtr Sddl; }
         [StructLayout(LayoutKind.Sequential)] private struct SslSet { public SslKey Key; public SslParam Param; }
         // SOCKADDR_STORAGE as ws2def.h defines it: the family, padding to the 64-bit
         // alignment member, that member, and padding to 128 bytes.
@@ -185,6 +195,45 @@ namespace Vernimp.Windows {
                 if (!complete) throw new InvalidOperationException("http_sys_query_limit");
             }
             return entries.ToArray();
+        }
+
+        // Every URL reservation of one port, HTTPS or not. Read-only.
+        public static HttpSysUrl[] ListUrls(int port) {
+            if (port < 1 || port > 65535) throw new InvalidOperationException("http_sys_address");
+            var urls = new List<HttpSysUrl>();
+            for (uint token = 0; token < 4096; token++) {
+                int size = Marshal.SizeOf(typeof(UrlQuery));
+                IntPtr input = Marshal.AllocHGlobal(size);
+                try {
+                    Marshal.StructureToPtr(new UrlQuery { QueryDesc = QueryNext, Token = token }, input, false);
+                    HttpSysUrl found = null;
+                    if (!Query(ConfigUrlAclInfo, input, size, true, (output, length) => { found = DecodeUrl(output, length); })) return urls.ToArray();
+                    if (found.Port == port) urls.Add(found);
+                } finally { Marshal.FreeHGlobal(input); }
+            }
+            throw new InvalidOperationException("http_sys_query_limit");
+        }
+
+        private static HttpSysUrl DecodeUrl(IntPtr buffer, int length) {
+            if (length < Marshal.SizeOf(typeof(UrlSet))) throw new InvalidOperationException("http_sys_query");
+            var set = (UrlSet)Marshal.PtrToStructure(buffer, typeof(UrlSet));
+            var url = new HttpSysUrl { Url = Text(buffer, length, set.Prefix), Sddl = Text(buffer, length, set.Sddl) };
+            // scheme://host:port/path. The host can be +, *, a name, an IPv4 address or [an IPv6 address].
+            int host = url.Url.IndexOf("://", StringComparison.Ordinal) + 3;
+            int path = host < 3 ? -1 : url.Url.IndexOf('/', host);
+            int colon = path < 0 ? -1 : url.Url.LastIndexOf(':', path - 1);
+            if (colon < host || !Int32.TryParse(url.Url.Substring(colon + 1, path - colon - 1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out url.Port) || url.Port < 1 || url.Port > 65535) throw new InvalidOperationException("http_sys_query");
+            return url;
+        }
+
+        private static string Text(IntPtr buffer, int length, IntPtr start) {
+            var text = new System.Text.StringBuilder();
+            for (int i = 0; ; i++) {
+                char c = (char)Marshal.ReadInt16(CheckedPointer(buffer, length, IntPtr.Add(start, i * 2), 2));
+                if (c == 0) return text.ToString();
+                text.Append(c);
+            }
         }
 
         // HTTP_SERVICE_CONFIG_SSL_SNI_QUERY as native memory; the caller frees it. The key's
@@ -492,6 +541,13 @@ namespace Vernimp.Windows {
         }
 
         private static HttpSysEntry Run(int configId, IntPtr input, int inputSize, bool list = false) {
+            HttpSysEntry entry = null;
+            bool found = Query(configId, input, inputSize, list, (output, size) => { entry = list ? DecodeEndpoint(configId, output, size) : Decode(configId, output, size); });
+            return found ? entry : new HttpSysEntry { Found = false, Hash = new byte[0], Store = "", AppId = "" };
+        }
+
+        // One query. False when there is no such entry, or none after the last one of a list.
+        private static bool Query(int configId, IntPtr input, int inputSize, bool list, Action<IntPtr, int> decode) {
             var version = new Version { Major = 1, Minor = 0 };
             int initialized = HttpInitialize(version, InitializeConfig, IntPtr.Zero);
             if (initialized != 0) throw new InvalidOperationException("http_sys_initialize");
@@ -506,9 +562,10 @@ namespace Vernimp.Windows {
                     if (result == 0) {
                         if (returned < 0 || returned > outputSize) throw new InvalidOperationException("http_sys_query");
                         int size = returned > 0 ? returned : outputSize;
-                        return list ? DecodeEndpoint(configId, output, size) : Decode(configId, output, size);
+                        decode(output, size);
+                        return true;
                     }
-                    if (result == ErrorFileNotFound || result == ErrorNotFound || (list && result == 259)) return new HttpSysEntry { Found = false, Hash = new byte[0], Store = "", AppId = "" };
+                    if (result == ErrorFileNotFound || result == ErrorNotFound || (list && result == 259)) return false;
                     Marshal.FreeHGlobal(output); output = IntPtr.Zero;
                     if (result != ErrorInsufficientBuffer && result != ErrorMoreData) throw new InvalidOperationException("http_sys_query");
                     if (returned <= outputSize || returned > 65536) throw new InvalidOperationException("http_sys_query");

@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.40'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.41'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -66,9 +66,12 @@ function Test-WorkerIpSelector($Value) {
     # An address has a colon, or only digits and dots. Everything else has to be a DNS name.
     return ($Value -is [string] -and $Value -cmatch '\A(?:[0-9.]+|[0-9a-f.]*:[0-9a-f:.]*)\z')
 }
+# Services with their own certificate selection (ServiceTargets.ps1).
+$script:WorkerServiceTargetKinds = @('reporting_services','sql_server','wap','wmsvc')
+function Test-WorkerServiceTarget([string] $Kind) { return ($Kind -cin $script:WorkerServiceTargetKinds) }
 function Assert-WorkerBinding($Binding) {
     Assert-WorkerShape $Binding @('kind','params')
-    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app)\z'
+    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app|reporting_services|sql_server|wap|wmsvc)\z'
     $p = $Binding.params
     switch -CaseSensitive ($Binding.kind) {
         'ldaps' {
@@ -94,6 +97,16 @@ function Assert-WorkerBinding($Binding) {
         'rds_role' {
             Assert-WorkerShape $p @('role')
             Assert-WorkerPattern $p.role '\A(?:RDWebAccess|RDRedirector|RDPublishing)\z'
+            return
+        }
+        'sql_server' {
+            Assert-WorkerShape $p @('instance')
+            Assert-WorkerPattern $p.instance '\A[A-Za-z_#][A-Za-z0-9_#$]{0,15}\z'
+            return
+        }
+        'reporting_services' {
+            Assert-WorkerShape $p @('instance')
+            Assert-WorkerPattern $p.instance '\A[A-Za-z0-9_]{1,64}\z'
             return
         }
         'http_sys_app' {
@@ -366,6 +379,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 $roleReport = Split-WorkerRoleReport (Get-WorkerRoleReport $Context)
                 $request.Headers.Add('Vernimp-Windows-Roles', $roleReport.Roles)
                 if ($roleReport.Extra) { $request.Headers.Add('Vernimp-Windows-Extra-Roles', $roleReport.Extra) }
+                if ($roleReport.Services) { $request.Headers.Add('Vernimp-Windows-Service-Roles', $roleReport.Services) }
             }
             $request.Headers.Add('Vernimp-Agent-Enrollment', '1')
             $request.Headers.Add('Vernimp-Agent-Enrollment-Recovery', '1')
@@ -410,7 +424,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
-        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false
+        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
@@ -425,13 +439,15 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 if ('binding-initialization' -cin $names) { $bindingInitialization = $true }
                 if ('ldaps-served-names' -cin $names) { $ldapsServedNames = $true }
                 if ('ldaps-select-served' -cin $names) { $ldapsSelectServed = $true }
+                # Offered with an import whose certificate a service with a classic key provider also uses.
+                if ('legacy-key' -cin $names) { $legacyKey = $true }
                 if ('failure-reason' -cin $names) { $failureReason = $true }
                 if ('failure-detail' -cin $names) { $failureDetail = $true }
             }
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
-            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; RequestCode = '' }
+            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
                 $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags
