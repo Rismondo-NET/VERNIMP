@@ -28,6 +28,9 @@ func TestSplitKeylessVersions(t *testing.T) {
 		"signed by own CA":        "",
 		"earlier key of a device": "",
 		"device has another key":  "key_missing",
+		"certificate deleted":     "",
+		"deletion refused":        "key_missing",
+		"deleted but still there": "key_missing",
 		"lost":                    "key_missing",
 		"another version erased":  "key_missing",
 		"request for another key": "key_missing",
@@ -98,6 +101,24 @@ func TestSplitKeylessVersions(t *testing.T) {
 						return err
 					}
 				}
+				if slices.Contains([]string{"certificate deleted", "deletion refused", "deleted but still there"}, name) {
+					// As before the record of erased keys existed.
+					event := audit.Event{Actor: "usr_admin", Action: "certificate.deleted", ObjectType: "certificate", ObjectID: cert.ID, Detail: map[string]any{"name": cert.Name}}
+					if name == "deletion refused" {
+						event.Outcome = audit.OutcomeDenied
+					}
+					if err := journal.AppendTx(ctx, tx, event); err != nil {
+						return err
+					}
+					if name != "deleted but still there" {
+						if _, err := tx.ExecContext(ctx, `UPDATE certificates SET archived=1,paused=1 WHERE id=?`, cert.ID); err != nil {
+							return err
+						}
+						if _, err := store.DeleteCertificate(ctx, tx, cert.ID, cert.Name, "certificate_delete"); err != nil {
+							return err
+						}
+					}
+				}
 				return errors.Join(store.ReleaseKey(ctx, tx, v.KeySecretID), store.DeleteSecret(ctx, tx, v.KeySecretID))
 			}))
 			splitCheck(t, db.Close())
@@ -113,7 +134,7 @@ func TestSplitKeylessVersions(t *testing.T) {
 				if want == "" && len(found.codes) != 0 || want != "" && !slices.Equal(found.codes, []string{want}) {
 					t.Fatalf("got %v", found.codes)
 				}
-				if want == "key_missing" && (len(found.objects[want]) != 1 || found.objects[want][0].Label != "Certificate Sample") {
+				if want == "key_missing" && (len(found.objects[want]) != 1 || !strings.HasPrefix(found.objects[want][0].Label, "Certificate Sample")) {
 					t.Fatalf("not named: %v", found.objects)
 				}
 				return nil

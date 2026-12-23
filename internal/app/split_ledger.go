@@ -63,13 +63,24 @@ func splitLedgerVerified(ctx context.Context, tx *sql.Tx, path string, owners ..
 }
 
 // splitKeylessExplained tells why a version has no stored key: a recorded
-// erasure, a requester who kept it and sent only a signing request, a SCEP
+// erasure, the recorded deletion of its certificate, a requester who kept it and sent only a signing request, a SCEP
 // device, or an own CA that signed a request without a job of its own. Anything
 // else is a loss. A SCEP device renews with a new key, and only its latest
 // signing request is kept, so its enrollments prove the earlier keys.
 func splitKeylessExplained(ctx context.Context, tx *sql.Tx, v store.Version, erased map[string]string) (bool, error) {
 	if fingerprint, ok := erased[v.ID]; ok && fingerprint == v.Fingerprint {
 		return true, nil
+	}
+	// A deleted certificate needs no key. It can have been deleted before the
+	// record of erased keys existed, or after its key was lost.
+	if c, err := store.GetCertificate(ctx, tx, v.CertificateID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	} else if err == nil && c.Deleted {
+		var recorded bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.audit_log
+			WHERE object_type='certificate' AND object_id=? AND action='certificate.deleted' AND outcome='ok')`, c.ID).Scan(&recorded); err != nil || recorded {
+			return recorded, err
+		}
 	}
 	der, err := store.CertificatePublicCSR(ctx, tx, v.CertificateID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

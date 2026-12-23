@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
@@ -94,6 +95,7 @@ func seedRichInstallation(t *testing.T, a *App, admin store.User) *richInstallat
 	}
 
 	r.eraseKey(t, a)
+	deleteCertificateBeforeLedger(t, a)
 	r.agent = enrolRichAgent(t, a, acting)
 	_, err := acting.SaveTeam(ctx, lifecycle.TeamConfig{Team: store.Team{Name: "Sample team"}, MemberSources: []store.TeamMemberSource{
 		{Source: "local", Principal: admin.ID, Access: "manage"},
@@ -121,6 +123,37 @@ func seedRichInstallation(t *testing.T, a *App, admin store.User) *richInstallat
 	splitCheck(t, a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "console", ConditionConsoleNames, "One name has no certificate."))
 	fillInstallation(t, ctx, a.DB.SQL(), a.Keys)
 	return r
+}
+
+// deleteCertificateBeforeLedger leaves what the deletion of a certificate left
+// before the record of erased keys existed: the version without its key, and
+// the audit event as the only reason.
+func deleteCertificateBeforeLedger(t *testing.T, a *App) {
+	t.Helper()
+	ctx := t.Context()
+	now := a.Service.Clock.Now().Truncate(time.Second)
+	fingerprint := seedVersion(t, a, newTestCA(t, now), []string{store.NewID("gone") + ".example.test"}, now.Add(-time.Hour), now.AddDate(0, 1, 0))
+	splitCheck(t, a.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var version, certificate, secret string
+		if err := tx.QueryRowContext(ctx, `SELECT id,certificate_id,key_secret_id FROM versions WHERE fingerprint=?`, fingerprint).Scan(&version, &certificate, &secret); err != nil {
+			return err
+		}
+		c, err := store.GetCertificate(ctx, tx, certificate)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE certificates SET archived=1,paused=1 WHERE id=?`, certificate); err != nil {
+			return err
+		}
+		if err := store.ReleaseCertificateKeys(ctx, tx, certificate); err != nil {
+			return err
+		}
+		if _, err := store.DeleteCertificate(ctx, tx, certificate, c.Name, "certificate_delete"); err != nil {
+			return err
+		}
+		return errors.Join(store.DeleteSecret(ctx, tx, secret), a.Audit.AppendTx(ctx, tx, audit.Event{Actor: "usr_admin", Action: "certificate.deleted", ObjectType: "certificate", ObjectID: certificate,
+			Detail: map[string]any{"name": c.Name, "keys_deleted": 1, "versions": []map[string]any{{"version": version, "fingerprint": fingerprint}}}}))
+	}))
 }
 
 // eraseKey destroys the key of a superseded version, as a deletion or the
