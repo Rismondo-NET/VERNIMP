@@ -445,6 +445,12 @@ func TestMixedEnvironments(t *testing.T) {
 			if now := review["now"].(map[string]any)["production"].(map[string]any); now["keys"] != float64(1) || len(review["names"].([]any)) != 1 {
 				t.Fatalf("review: %v", review)
 			}
+			// So shortening lab reaches production certificates as well.
+			shorter := map[string]any{"certificates": map[string]any{"policy": retentionOf(periods(60, nil), periods(1, 1), periods(30, 30))}}
+			w.admin().must(409, "PUT", cleanupPath, shorter)
+			change := shorter["certificates"].(map[string]any)
+			change["review"] = w.admin().must(200, "POST", cleanupPath+"/review", map[string]any{"policy": change["policy"]})["review"]
+			w.admin().must(400, "PUT", cleanupPath, shorter)
 			w.retain(periods(60, nil), periods(1, 1), periods(30, 30))
 			grant := w.retentionGrant(w.admin())["id"]
 			w.passes()

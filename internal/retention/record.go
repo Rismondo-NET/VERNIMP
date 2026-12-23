@@ -57,18 +57,6 @@ func RecordHolds(ctx context.Context, q store.Querier, registry *adapters.Regist
 				AND c.adapter IN (SELECT value FROM json_each(?2))
 				AND EXISTS (SELECT 1 FROM bindings b WHERE b.consumer_id=d.consumer_id AND b.certificate_id=d.certificate_id)
 				AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key='retire_import:'||d.id AND j.state='succeeded')`},
-		{"A delivery of it is not finished.",
-			`SELECT d.version_id FROM deployments d WHERE d.version_id IN (SELECT value FROM json_each(?1)) AND (
-				d.state NOT IN ('succeeded','failed','rolled_back','superseded')
-				OR EXISTS (SELECT 1 FROM jobs j WHERE j.state NOT IN ('succeeded','failed','cancelled') AND (
-					(j.subject_type='deployment' AND j.subject_id=d.id) OR j.id IN (d.job_id,d.rollback_job_id) OR j.idempotency_key='retire_import:'||d.id))
-				OR EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=d.id AND p.state IN ('binding','restoring')))`},
-		{"The result of an agent operation for it was never confirmed.",
-			`SELECT d.version_id FROM deployments d WHERE d.version_id IN (SELECT value FROM json_each(?1)) AND (
-				EXISTS (SELECT 1 FROM worker_operations o WHERE (o.delivery_id=d.id OR o.job_id IN (d.job_id,d.rollback_job_id))
-					AND (o.state NOT IN ('reported','unknown') OR (o.state='unknown' AND o.lease<>'')
-						OR o.artifact_digest IS NOT NULL OR o.password_secret_id IS NOT NULL))
-				OR EXISTS (SELECT 1 FROM service_apply_journal a WHERE a.job_id IN (d.job_id,d.rollback_job_id) AND a.state NOT IN ('confirmed','superseded')))`},
 		{"The latest report of a host agent belongs to a delivery of it.",
 			`SELECT d.version_id FROM deployments d JOIN worker_operations o ON o.delivery_id=d.id OR o.job_id IN (d.job_id,d.rollback_job_id)
 				JOIN worker_observations w ON w.operation_id=o.id WHERE d.version_id IN (SELECT value FROM json_each(?1))

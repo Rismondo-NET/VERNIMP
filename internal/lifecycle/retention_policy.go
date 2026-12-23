@@ -72,6 +72,13 @@ func (p RetentionPolicy) unlimited() bool {
 	return p.Lab.unlimited() && p.Staging.unlimited() && p.Production.unlimited()
 }
 
+// reachesProduction says whether the change can delete production certificates
+// earlier. A certificate that also belongs to another environment stays for the
+// longest period, so a shorter one there counts as well.
+func (p RetentionPolicy) reachesProduction(before RetentionPolicy) bool {
+	return !p.Production.unlimited() && (!p.Production.equal(before.Production) || p.shorter(before))
+}
+
 // shorter says whether anything goes earlier under p than under before.
 func (p RetentionPolicy) shorter(before RetentionPolicy) bool {
 	less := func(a, b *int) bool { return a != nil && (b == nil || *a < *b) }
@@ -248,12 +255,12 @@ func (c cleanup) postpone(ctx context.Context, q store.Querier, now time.Time) e
 	return nil
 }
 
-// cleanupDue plans the next pass and says whether this one runs now. The first
-// pass waits, and so does one that comes much later than planned. on says
-// whether anything has a period. The first wait counts without one as well.
-func (s *Service) cleanupDue(ctx context.Context, c cleanup, on func(context.Context, store.Querier) (bool, error)) (bool, error) {
-	run := false
-	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+// cleanupDue plans the next pass and returns when that is, or the zero time if
+// this one does not run now. The first pass waits, and so does one that comes
+// much later than planned. on says whether anything has a period. The first
+// wait counts without one as well.
+func (s *Service) cleanupDue(ctx context.Context, c cleanup, on func(context.Context, store.Querier) (bool, error)) (planned time.Time, err error) {
+	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		schedule, err := c.read(ctx, tx)
 		if err != nil {
 			return err
@@ -270,24 +277,32 @@ func (s *Service) cleanupDue(ctx context.Context, c cleanup, on func(context.Con
 		if err != nil || !active {
 			return err
 		}
-		run = now.Sub(*schedule.Next) <= cleanupStale
-		return c.plan(ctx, tx, now.Add(cleanupEvery))
+		next := now.Add(cleanupEvery)
+		if now.Sub(*schedule.Next) <= cleanupStale {
+			planned = next
+		}
+		return c.plan(ctx, tx, next)
 	})
-	return run && err == nil, err
+	if err != nil {
+		return time.Time{}, err
+	}
+	return planned, nil
 }
 
-// finish records the pass. A pass that did not get through everything goes on
-// earlier than the next day.
-func (c cleanup) finish(ctx context.Context, q store.Querier, run CleanupRun, again time.Time) error {
+// finish records the pass. If something is left, it goes on after an hour,
+// unless a change of the policy has planned the next pass since.
+func (c cleanup) finish(ctx context.Context, q store.Querier, run CleanupRun, planned time.Time, more bool) error {
 	raw, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
-	if again.IsZero() {
-		_, err = q.ExecContext(ctx, `UPDATE policy SET `+string(c)+`_last=? WHERE id=1`, string(raw))
-		return err
+	again := planned
+	if more {
+		again = run.At.Add(time.Hour)
 	}
-	_, err = q.ExecContext(ctx, `UPDATE policy SET `+string(c)+`_last=?,`+string(c)+`_next_ms=? WHERE id=1`, string(raw), store.Ms(again))
+	next := string(c) + "_next_ms"
+	_, err = q.ExecContext(ctx, `UPDATE policy SET `+string(c)+`_last=?1,`+next+`=CASE WHEN `+next+`=?2 THEN ?3 ELSE `+next+` END WHERE id=1`,
+		string(raw), store.Ms(planned), store.Ms(again))
 	return err
 }
 
@@ -422,13 +437,14 @@ func checkRetentionReview(in RetentionPolicy, got RetentionReview, review string
 }
 
 // RetentionNeedsConfirmation says whether the change gives the standing
-// approval for production. Taking a period away never does.
+// approval for production or lets it delete earlier. Taking a period away never
+// does.
 func (a Acting) RetentionNeedsConfirmation(ctx context.Context, in RetentionPolicy) (bool, error) {
 	if err := a.allowRetention(ctx); err != nil {
 		return false, err
 	}
 	before, err := a.s.retentionPolicy(ctx, a.s.DB.SQL())
-	return !in.Production.unlimited() && !in.Production.equal(before.Production), err
+	return in.reachesProduction(before.RetentionPolicy), err
 }
 
 // SetRetention changes how long expired certificates and their private keys
@@ -461,12 +477,19 @@ func (a Acting) SetRetention(ctx context.Context, in RetentionPolicy, review str
 			if err := s.Approvals.WithdrawRetention(ctx, tx, a.who.ID); err != nil {
 				return err
 			}
-		case !in.Production.equal(before.Production):
+		case in.reachesProduction(before.RetentionPolicy):
 			if err := s.checkRestoreIn(ctx, tx); err != nil {
 				return err
 			}
 			if err := checkRetentionReview(in, got, review); err != nil {
 				return err
+			}
+			if in.Production.equal(before.Production) {
+				// The approval names the same periods and stays.
+				if err := approval.CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+					return err
+				}
+				break
 			}
 			if grant, err = s.Approvals.GrantRetention(ctx, tx, a.who.ID, in.Production.String()); err != nil {
 				return err

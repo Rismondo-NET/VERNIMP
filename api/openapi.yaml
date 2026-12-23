@@ -7952,7 +7952,8 @@ paths:
       description: >-
         Send either certificates or historyDays. null keeps without limit. A new or changed period for production is the
         standing approval expired_retention to delete on schedule. It needs the review of POST /api/v1/cleanup/review and
-        a fresh confirmation: ownPassword, or reauthId from POST /api/v1/cleanup/reauth. null for both production periods
+        a fresh confirmation: ownPassword, or reauthId from POST /api/v1/cleanup/reauth. While production has a period, a
+        shorter one for lab or staging needs both as well, because a certificate can belong to several environments. null for both production periods
         withdraws the approval at once, also for a pass that is running, and needs no confirmation. After a shorter period
         nothing is deleted for at least a day. Audited as retention.policy.changed. Not available to MCP tokens.
       operationId: putCleanup

@@ -89,6 +89,22 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 		{u.fingerprints, "The console uses it.", `SELECT fingerprint,0 FROM console_selections`, nil},
 		{u.versions, "The console uses it.", `SELECT version_id,0 FROM console_selections`, nil},
 		{u.versions, "Its revocation at the CA is not confirmed yet.", `SELECT version_id,0 FROM acme_revocations WHERE state='unknown'`, nil},
+		// The target may still need the key when the outcome is settled.
+		{u.versions, "A delivery of it is not finished.", `SELECT version_id,0 FROM deployments WHERE state NOT IN ('succeeded','failed','rolled_back','superseded')
+			UNION ALL SELECT d.version_id,0 FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE p.state IN ('binding','restoring')
+			UNION ALL SELECT d.version_id,0 FROM jobs j JOIN deployments d ON (j.subject_type='deployment' AND j.subject_id=d.id)
+				OR j.id IN (d.job_id,d.rollback_job_id) OR j.idempotency_key='retire_import:'||d.id WHERE j.state NOT IN ('succeeded','failed','cancelled')`, nil},
+		{u.versions, "The result of an agent operation for it was never confirmed.", `SELECT d.version_id,0 FROM worker_operations o
+				JOIN deployments d ON o.delivery_id=d.id OR o.job_id IN (d.job_id,d.rollback_job_id)
+				WHERE o.state NOT IN ('reported','unknown') OR (o.state='unknown' AND o.lease<>'') OR o.artifact_digest IS NOT NULL OR o.password_secret_id IS NOT NULL
+			UNION ALL SELECT d.version_id,0 FROM service_apply_journal a JOIN deployments d ON a.job_id IN (d.job_id,d.rollback_job_id)
+				WHERE a.state NOT IN ('confirmed','superseded')`, nil},
+		// Nothing repeats an ended job. A later delivery that succeeded says
+		// what the target has, and a removed target has nothing to say.
+		{u.versions, "The result of a delivery step is unknown, and no later delivery to this target succeeded.", `SELECT d.version_id,0 FROM steps st JOIN jobs j ON j.id=st.job_id
+			JOIN deployments d ON (j.subject_type='deployment' AND j.subject_id=d.id) OR j.id IN (d.job_id,d.rollback_job_id)
+			JOIN active_consumers c ON c.id=d.consumer_id WHERE st.state IN ('intended','unknown') AND NOT EXISTS (SELECT 1 FROM deployments later
+				WHERE later.consumer_id=d.consumer_id AND later.certificate_id=d.certificate_id AND later.state='succeeded' AND later.created_ms>d.created_ms)`, nil},
 		{u.versions, "Another version uses the same key.", `SELECT id,0 FROM versions WHERE key_secret_id IN (
 			SELECT key_secret_id FROM versions WHERE key_secret_id<>'' GROUP BY key_secret_id HAVING count(*)>1)`, nil},
 		{u.versions, "An active approval names it.", `SELECT v.id,0 FROM versions v JOIN approvals a ON a.state='active' AND a.action<>?1

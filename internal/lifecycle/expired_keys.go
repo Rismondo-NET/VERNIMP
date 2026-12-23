@@ -218,6 +218,14 @@ func (s *Service) expired(ctx context.Context, q store.Querier, id string, polic
 			if i.State == ExpiredDue || i.Erasable {
 				check = true
 				i.Reason = uses.Of(v.ID, v.Fingerprint)
+				if i.Goes == GoesCertificate {
+					// Every key of the certificate goes with its definition.
+					for _, other := range of[c.ID] {
+						if i.Reason == "" {
+							i.Reason = uses.Of(other.ID, other.Fingerprint)
+						}
+					}
+				}
 				if i.Reason == "" && unknown {
 					i.Reason = "VERNIMP cannot tell to which environment its CA belongs."
 				}
@@ -373,6 +381,14 @@ func (s *Service) holdExpired(ctx context.Context, q store.Querier, c store.Cert
 		reason = "A signing request waits for its certificate."
 	case use.Switches > 0:
 		reason = "A binding was switched to another certificate that is not delivered yet."
+	default:
+		unresolved, err := s.unresolvedIssuance(ctx, q, c.ID)
+		if err != nil {
+			return err
+		}
+		if unresolved > 0 {
+			reason = "The CA may still hold a certificate of an order that ended."
+		}
 	}
 	for n := range items {
 		i := &items[n]
@@ -554,12 +570,12 @@ func (s *Service) CleanupExpired(ctx context.Context) error {
 		return err
 	}
 	var policy retentionInForce
-	run, err := s.cleanupDue(ctx, certificateRetention, func(ctx context.Context, q store.Querier) (bool, error) {
+	planned, err := s.cleanupDue(ctx, certificateRetention, func(ctx context.Context, q store.Querier) (bool, error) {
 		var err error
 		policy, err = s.retentionPolicy(ctx, q)
 		return !policy.unlimited(), err
 	})
-	if err != nil || !run {
+	if err != nil || planned.IsZero() {
 		return err
 	}
 	result := CleanupRun{At: s.Clock.Now()}
@@ -607,14 +623,7 @@ func (s *Service) CleanupExpired(ctx context.Context) error {
 			}
 		}
 	}
-	again := result.At.Add(cleanupEvery)
-	if more {
-		again = result.At.Add(time.Hour)
-	}
-	if stopped {
-		again = time.Time{} // the change planned the next pass
-	}
-	return errors.Join(append(errs, certificateRetention.finish(ctx, s.DB.SQL(), result, again))...)
+	return errors.Join(append(errs, certificateRetention.finish(ctx, s.DB.SQL(), result, planned, more && !stopped))...)
 }
 
 type retentionError string
@@ -648,6 +657,9 @@ func (s *Service) deleteExpired(ctx context.Context, planned ExpiredItem, policy
 		n := slices.IndexFunc(expired.items, func(i ExpiredItem) bool { return i.VersionID == planned.VersionID })
 		if n < 0 || expired.items[n].State != ExpiredDue || expired.items[n].Goes != planned.Goes {
 			return nil
+		}
+		if planned.Goes == GoesCertificate && slices.ContainsFunc(expired.items, func(i ExpiredItem) bool { return i.version.SecretID != "" }) {
+			return nil // each key goes first, by its own rules
 		}
 		item, grant := expired.items[n], ""
 		if item.production {

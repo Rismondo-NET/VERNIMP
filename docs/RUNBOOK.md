@@ -1559,6 +1559,7 @@ The deletion is refused in these cases:
 - The host is not removed or rejected yet. Choose **Remove host…** first.
 - A consumer still uses the connection of the host. Remove the consumer or move it to another host. If the machine is coming back, enroll it again with the same key instead: its consumers then continue.
 - A CA profile still issues through the host. Delete that profile first.
+- An agent update of a production host still holds an update slot. Release the slot under **Updates** once the update has stopped.
 
 Restoring a backup from before the deletion brings the host back in the state of that backup.
 
@@ -1685,7 +1686,7 @@ The latest version of a certificate that is not archived always stays with its k
 
 A certificate belongs to its own environment and to those of its CA, of the CAs that issued older versions, and of every consumer and connection it is or was delivered to. If these are different, the longest period applies, and **Keep without limit** is the longest. If one of them is production, the rules for production apply as well. If VERNIMP cannot tell to which environment the root of a manual certificate belongs, everything of that certificate stays.
 
-**Production.** A period for production is the standing approval to delete without asking again. Before you save it, VERNIMP shows how many keys and certificates it affects now, the names of the certificates and the first run. You confirm with your password or a Microsoft sign-in. The approval appears under **Approvals** as *Delete expired production certificates on schedule*. It has no end date and covers exactly these periods. Each deletion under it is recorded as `approval.used` with the certificate and version.
+**Production.** A period for production is the standing approval to delete without asking again. Before you save it, VERNIMP shows how many keys and certificates it affects now, the names of the certificates and the first run. You confirm with your password or a Microsoft sign-in. The approval appears under **Approvals** as *Delete expired production certificates on schedule*. It has no end date and covers exactly these periods. Each deletion under it is recorded as `approval.used` with the certificate and version. While it is in force, a shorter period for Lab or Staging needs the same review and confirmation, because a certificate can belong to several environments.
 
 To stop it, choose **Keep without limit** for both production values, or revoke the approval. Either works at once, also while a cleanup is running: VERNIMP checks the approval again before each key and each certificate. If the approval or the stored policy is missing or not readable, everything stays. A restore ends the approval with all others. Set the period again after you have acknowledged the restore.
 
@@ -1697,13 +1698,16 @@ While production keys are kept without limit, you can still erase them by hand. 
 - still served where a binding, a monitored endpoint, a discovery scan or a host agent last saw it. The last sighting counts until something else is seen there, however old it is. Certificate Transparency entries do not count.
 - used for the console
 - named by an active approval, or waiting for its revocation to be confirmed
+- part of a delivery, rollback, removal or agent operation that is not finished or was never confirmed. A step with an unknown result counts until a later delivery to the same target succeeds or the target is removed.
+
+An archived certificate also stays while any of its versions is in use.
 
 The record of a certificate is also kept, without its key, while
 
 - it was revoked by a VERNIMP CA, and no revocation list issued after its expiry carries it yet. A CA generation that no longer publishes lists keeps its revoked certificates for good.
 - an ACME client or an external CSR enrollment is recognized by it and has no newer certificate
 - it was revoked and a device enrolled it through SCEP. VERNIMP recognizes the key by it and never certifies that key again.
-- a delivery, rollback, removal or agent operation for it is not finished or was never confirmed, or a later delivery refers to it
+- a later delivery refers to it
 - a copy that VERNIMP imported is still on a target and can be removed under **Consumers → Certificate retention**
 - an open alert is about one of its deliveries
 - the newest version does not last longer. The renewal needs both to notice that the CA gives no longer certificates.

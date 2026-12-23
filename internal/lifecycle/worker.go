@@ -352,7 +352,9 @@ func (a Acting) DeleteWorkerHost(ctx context.Context, id string) error {
 				return conflictf("a consumer still uses the connection of this host. Remove the consumer or move it to another host first")
 			}
 		}
-		if _, err := a.s.Workers.DeleteTx(ctx, tx, a.who.ID, id); err != nil {
+		if _, err := a.s.Workers.DeleteTx(ctx, tx, a.who.ID, id); errors.Is(err, workerchan.ErrUpdateSlotHeld) {
+			return conflictf("an agent update of this host still holds a production update slot. Release the slot under Updates once the update has stopped, then delete the host")
+		} else if err != nil {
 			return workerStateError(err)
 		}
 		if h.ConnectionID == "" {

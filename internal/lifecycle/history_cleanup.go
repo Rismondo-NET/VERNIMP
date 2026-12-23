@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/retention"
@@ -28,16 +27,16 @@ func (s *Service) CleanupHistory(ctx context.Context) error {
 		return err
 	}
 	var days *int
-	run, err := s.cleanupDue(ctx, history, func(ctx context.Context, q store.Querier) (bool, error) {
+	planned, err := s.cleanupDue(ctx, history, func(ctx context.Context, q store.Querier) (bool, error) {
 		var err error
 		days, err = historyDays(ctx, q)
 		return days != nil, err
 	})
-	if err != nil || !run {
+	if err != nil || planned.IsZero() {
 		return err
 	}
 	result := CleanupRun{At: s.Clock.Now()}
-	more, stopped := true, false
+	more := true
 	for n := 0; n < historyBatches && more; n++ {
 		var deleted int
 		if err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -49,7 +48,7 @@ func (s *Service) CleanupHistory(ctx context.Context) error {
 				return err
 			}
 			if current == nil || *current != *days {
-				deleted, more, stopped = 0, false, true // changed since the pass began
+				deleted, more = 0, false // changed since the pass began
 				return nil
 			}
 			deleted, more, err = retention.DeleteHistory(ctx, tx, result.At, *days, historyBatch)
@@ -59,14 +58,7 @@ func (s *Service) CleanupHistory(ctx context.Context) error {
 		}
 		result.Records += deleted
 	}
-	again := result.At.Add(cleanupEvery)
-	if more {
-		again = result.At.Add(time.Hour)
-	}
-	if stopped {
-		again = time.Time{}
-	}
-	return history.finish(ctx, s.DB.SQL(), result, again)
+	return history.finish(ctx, s.DB.SQL(), result, planned, more)
 }
 
 // HistoryReport says how long finished background checks stay.

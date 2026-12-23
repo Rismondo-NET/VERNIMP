@@ -112,11 +112,20 @@ test('there is one control per value, and a certificate never goes before its ke
   assert.deepEqual(plain(V.mounted.get('#history-policy').fields.map((f) => [f.name, f.type, f.value, f.min, f.max])), [['days', 'period', null, 7, 36500]]);
 });
 
-test('a change outside production and a withdrawal are saved without a question', async () => {
+test('a shorter period elsewhere is confirmed while production has one', async () => {
+  const policy = { lab: DAYS(90), staging: DAYS(90), production: DAYS(30, 60) };
+  for (const next of [{ ...policy, lab: DAYS(80) }, { ...policy, staging: DAYS(90, 900) }]) {
+    const V = cleanupConsole({ certificates: expired([], { policy }), history }, { review: { now: nothing(), names: [], moreNames: 0, firstRunAt: '2027-01-20T08:00:00Z', review: 'digest' } });
+    assert.equal(await V.mounted.get('#retention-policy').onSubmit(values(next)), 'cancelled');
+    assert.equal(V.dialogs.length, 1);
+  }
+});
+
+test('a longer period elsewhere and a withdrawal are saved without a question', async () => {
   const policy = { lab: DAYS(90), staging: DAYS(90), production: DAYS(30, 60) };
   const V = cleanupConsole({ certificates: expired([], { policy }), history });
   const form = V.mounted.get('#retention-policy');
-  const lab = { ...policy, lab: DAYS(10, 20) }, none = { ...policy, production: NONE };
+  const lab = { ...policy, lab: DAYS(100) }, none = { ...policy, lab: DAYS(10, 20), production: NONE };
   await form.onSubmit(values(lab));
   await form.onSubmit(values(none));
   await V.mounted.get('#history-policy').onSubmit({ days: null });

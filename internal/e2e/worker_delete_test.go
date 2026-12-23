@@ -31,6 +31,15 @@ func TestDeletingARemovedHost(t *testing.T) {
 	}
 	w.exec(`DROP TRIGGER stop_delete`)
 
+	// An unsettled update keeps its place in the production rollout, and only
+	// the host leads to it.
+	w.exec(`UPDATE worker_hosts SET environment='production' WHERE id=?`, d.ID)
+	w.exec(`INSERT INTO worker_agent_updates(id,host_id,release,version,sha256,previous_version,automatic,state,created_ms,updated_ms) VALUES('update',?,'r','2.0.0','x','1.0.0',0,'unknown',1,1)`, d.ID)
+	c.must(409, "POST", path+"/delete", nil)
+	c.must(200, "GET", path, nil)
+	w.exec(`DELETE FROM worker_agent_updates`)
+	w.exec(`UPDATE worker_hosts SET environment='lab' WHERE id=?`, d.ID)
+
 	w.user("operator").must(403, "POST", path+"/delete", nil)
 	c.must(204, "POST", path+"/delete", nil)
 	c.must(404, "GET", path, nil)

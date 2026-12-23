@@ -648,6 +648,10 @@ func (c *Channel) Disable(ctx context.Context, actor, id string, reject bool) er
 	})
 }
 
+// ErrUpdateSlotHeld means that an update of the host still counts in the
+// production rollout. Without the host nobody could find out why.
+var ErrUpdateSlotHeld = errors.New("the host holds a production update slot")
+
 // DeleteTx removes a host whose identity is already revoked. History that names
 // the host keeps an unlisted row without a connection; nothing can revive it.
 // The caller has checked what still depends on the connection.
@@ -658,6 +662,14 @@ func (c *Channel) DeleteTx(ctx context.Context, tx *sql.Tx, actor, id string) (H
 	}
 	if h.State != "revoked" {
 		return Host{}, ErrConflict
+	}
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_agent_updates u JOIN worker_hosts h ON h.id=u.host_id
+		WHERE h.id=? AND h.environment='production' AND `+productionAgentSlotHeld+`)`, id).Scan(&held); err != nil {
+		return Host{}, err
+	}
+	if held {
+		return Host{}, ErrUpdateSlotHeld
 	}
 	for _, q := range []string{
 		`UPDATE worker_hosts SET connection_id=NULL,destination_group_id=NULL,bulk_code_id=NULL,enrollment_method='' WHERE id=?`,

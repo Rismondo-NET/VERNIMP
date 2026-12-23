@@ -9,6 +9,7 @@
   const nameOf = (id) => ENVIRONMENTS.find(([key]) => key === id)?.[1] || id;
   const unlimited = (periods) => periods.keyDays === null && periods.recordDays === null;
   const same = (a, b) => a.keyDays === b.keyDays && a.recordDays === b.recordDays;
+  const shorter = (a, b) => ENVIRONMENTS.some(([env]) => ['keyDays', 'recordDays'].some((d) => a[env][d] !== null && (b[env][d] === null || a[env][d] < b[env][d])));
 
   const states = {
     due: ['info', 'Due'], scheduled: ['neutral', 'Scheduled'], held: ['success', 'Kept'], unlimited: ['neutral', 'No limit'],
@@ -100,7 +101,8 @@
       async onSubmit(values) {
         const next = read(values);
         const send = (proof, review) => api.call('setCleanup', { body: { certificates: { policy: next, ...(review && { review }) }, ...proof } });
-        if (unlimited(next.production) || same(next.production, policy.production)) return send({});
+        // A certificate can belong to Production and another environment, so a shorter period there reaches it too.
+        if (unlimited(next.production) || (same(next.production, policy.production) && !shorter(next, policy))) return send({});
         const change = { policy: next };
         await V.confirm.dialog({
           heading: 'Delete expired production certificates on schedule', confirm: 'Approve and save', danger: true,

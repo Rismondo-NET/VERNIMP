@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -299,6 +300,11 @@ func TestExpiredKeysInUseAreHeld(t *testing.T) {
 		remove       []string
 	}{
 		{"open job", "A job for this certificate", func() { w.exec(job, w.certID, now, now) }, []string{`DELETE FROM jobs WHERE id='open'`}},
+		{"certificate not collected", "may still hold a certificate", func() {
+			w.exec(job, w.certID, now, now)
+			w.exec(`UPDATE jobs SET state='failed' WHERE id='open'`)
+			w.exec(`INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,finalize_sent_ms,created_ms,updated_ms) VALUES('lost',?,'open',?,'failed','',1,?,?)`, w.certID, w.caID, now, now)
+		}, []string{`DELETE FROM acme_orders WHERE id='lost'`, `DELETE FROM jobs WHERE id='open'`}},
 		{"discovery", "discovery scan", func() { w.exec(source, "network"); w.exec(sighting, fingerprint, now, now) },
 			[]string{`DELETE FROM discovery_sightings`, `DELETE FROM discovery_sources`}},
 		{"served by a binding", "endpoint of a binding", func() {
@@ -425,6 +431,94 @@ func TestExpiredArchivedCertificateIsDeleted(t *testing.T) {
 		t.Fatalf("%d deletion events", n)
 	}
 	w.expect(c.must(200, "GET", "/api/v1/audit/verify", nil), "ok", true)
+}
+
+// An older version of an archived certificate can still be in use. Its key does
+// not go with the definition, even if the newest version has none any more.
+func TestArchivedCertificateStaysWhileAnOlderVersionIsUsed(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	first, _, _ := renewedTwice(t, w)
+	w.longAfter()
+	w.retain(periods(1, 1), periods(nil, nil), periods(nil, nil))
+	w.admin().must(204, "PUT", "/api/v1/certificates/"+w.certID+"/archived", map[string]any{"archived": true, "confirmName": "lab wildcard"})
+	now := store.Ms(w.clk.Now())
+	w.exec(`INSERT INTO discovery_sources(id,kind,name) VALUES('src','network','Test source')`)
+	w.exec(`INSERT INTO discovery_sightings(id,source_id,place,host,port,protocol,fingerprint,spki_fingerprint,facts,chain_pem,first_seen_ms,last_seen_ms)
+		SELECT 'seen','src','app.example.test:443','app.example.test',443,'tls',fingerprint,'','{}','',?,? FROM versions WHERE id=?`, now, now, first)
+	for range 20 {
+		backupOK(t, w.cleanupPass())
+	}
+	if got := w.admin().must(200, "GET", "/api/v1/certificates/"+w.certID, nil); got["deleted"] == true || w.keyOf(first) != 1 || w.certificateKeys() != 1 {
+		t.Fatalf("the key of a version in use is gone, %d keys are left", w.certificateKeys())
+	}
+	newest := w.versions()[0].ID
+	if i := expiredItem(t, w.admin(), newest); i["goes"] != "certificate" || i["state"] != "held" || !strings.Contains(i["reason"].(string), "discovery scan") {
+		t.Fatalf("the newest version: %v", i)
+	}
+	w.exec(`DELETE FROM discovery_sightings`)
+	w.passes()
+	if w.certificateKeys() != 0 || len(w.versions()) != 0 {
+		t.Fatalf("%d keys and %d versions are left", w.certificateKeys(), len(w.versions()))
+	}
+}
+
+// While the outcome of a delivery is unknown the target may need the key.
+func TestKeysOfUnsettledDeliveriesStay(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	first, _, _ := renewedTwice(t, w)
+	w.longAfter()
+	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
+	delivery, job := w.ids(`SELECT id FROM deployments WHERE version_id=?`, first)[0], w.ids(`SELECT job_id FROM deployments WHERE version_id=?`, first)[0]
+	w.exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr) VALUES('host','agent.example.test','192.0.2.1','lab','fp','active',1,X'')`)
+	step := `UPDATE steps SET state='%s' WHERE job_id='` + job + `' AND name=(SELECT max(name) FROM steps WHERE job_id='` + job + `')`
+	for _, hold := range []struct{ reason, add, remove string }{
+		{"A delivery of it is not finished", `UPDATE deployments SET state='pending' WHERE id='` + delivery + `'`, `UPDATE deployments SET state='superseded' WHERE id='` + delivery + `'`},
+		{"never confirmed", `INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms,lease) VALUES('op','call','host','` + job + `','` + delivery + `','unknown','{}',1,'held')`,
+			`DELETE FROM worker_operations`},
+		{"never confirmed", `INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','applied',1)`, `DELETE FROM service_apply_journal`},
+		// A later delivery that succeeded settles what the target has.
+		{"result of a delivery step is unknown", fmt.Sprintf(step, "unknown") + `; UPDATE deployments SET state='failed' WHERE id<>'` + delivery + `'`,
+			`UPDATE deployments SET state='succeeded' WHERE id<>'` + delivery + `'`},
+	} {
+		w.exec(hold.add)
+		if i := expiredItem(t, w.admin(), first); i["goes"] != "key" || i["state"] != "held" || !strings.Contains(i["reason"].(string), hold.reason) {
+			t.Fatalf("%s: %v", hold.reason, i)
+		}
+		backupOK(t, w.cleanupPass())
+		if w.keyOf(first) != 1 {
+			t.Fatalf("%s: the key is gone", hold.reason)
+		}
+		w.exec(hold.remove)
+	}
+	backupOK(t, w.cleanupPass())
+	if w.keyOf(first) != 0 {
+		t.Fatalf("nothing holds it: %v", expiredItem(t, w.admin(), first))
+	}
+}
+
+// A policy change during a pass postpones the next one. The end of the pass
+// does not take that back.
+func TestTheEndOfAPassKeepsALaterPlan(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	w.issue()
+	w.drive()
+	w.longAfter()
+	w.retain(periods(1, 1), periods(nil, nil), periods(nil, nil))
+	w.admin().must(204, "PUT", "/api/v1/certificates/"+w.certID+"/archived", map[string]any{"archived": true, "confirmName": "lab wildcard"})
+	later := store.Ms(w.clk.Now().Add(60 * 24 * time.Hour))
+	w.exec(fmt.Sprintf(`CREATE TRIGGER changed AFTER INSERT ON audit_log WHEN NEW.action='certificate.deleted' BEGIN UPDATE policy SET retention_next_ms=%d; END`, later))
+	for range 15 {
+		backupOK(t, w.cleanupPass())
+		if w.auditActions()["certificate.deleted"] == 1 {
+			break
+		}
+	}
+	if n := w.count(`SELECT retention_next_ms FROM policy`); int64(n) != later || w.auditActions()["certificate.deleted"] != 1 {
+		t.Fatalf("the next pass is planned for %v, want %v", store.T(int64(n)), store.T(later))
+	}
 }
 
 // A backup from before the erasure does not bring the key back.
