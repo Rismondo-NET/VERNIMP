@@ -251,7 +251,7 @@ func (a *Adapter) findSlotARN(ctx context.Context, t adapters.Target, want strin
 }
 
 func (a *Adapter) slotTag(ctx context.Context, t adapters.Target, slot string) (string, error) {
-	instance, err := a.slots.ACMInstanceID(ctx)
+	instance, err := a.slots.ACMInstanceID(ctx, t.ConnectionID, slot)
 	if err != nil || instance == "" || t.ConnectionID == "" {
 		return "", slotStorage()
 	}

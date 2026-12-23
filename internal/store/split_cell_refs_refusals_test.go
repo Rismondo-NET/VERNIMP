@@ -81,7 +81,7 @@ func TestSplitCellReferencesMACRefusals(t *testing.T) {
 		{"non-text-confirmation", `UPDATE approvals SET objects='{"confirmedBy":{}}'`},
 		{"malformed", `UPDATE approvals SET objects='['`},
 		{"missing-principal", `UPDATE team_member_sources SET principal='missing' WHERE access='manage'`},
-		{"unsupported-source", `UPDATE team_member_sources SET source='ldap' WHERE access='manage'`},
+		{"unknown-source", `PRAGMA ignore_check_constraints=ON; UPDATE team_member_sources SET source='' WHERE access='manage'; PRAGMA ignore_check_constraints=OFF`},
 		{"broken-fk", `PRAGMA defer_foreign_keys=ON; UPDATE certificates SET owner_team_id='unknown'`},
 		{"missing-table", `DROP TABLE alert_clearances; CREATE TEMP TABLE alert_clearances(user_id,alert_id,revision)`},
 		{"missing-field", `ALTER TABLE adcs_requests RENAME COLUMN resubmit_approval_id TO future`},

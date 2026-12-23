@@ -43,15 +43,25 @@ func (s *Server) internalMCPRead(w http.ResponseWriter, r *http.Request, rt rout
 }
 
 // Fail closed for non-session protocols and operations whose current atomic
-// check spans both stores. In particular, never use a stale session/proof
-// from a tenant database for a confirmation. Platform health is narrowed
+// check spans both stores and has no reviewed handoff (tenantHandled). Never
+// use a session or proof from a tenant database for a confirmation. Platform health is narrowed
 // separately, and platform sign-in has no directory provider in split mode.
 func splitRoute(rt route) bool {
 	if rt.scope == scopePlatform && rt.via == viaNone {
+		if installationRoute(rt) {
+			return !rt.public
+		}
 		switch rt.method + " " + rt.path {
 		case "GET " + tenantsPath, "POST " + createTenantPath, "POST " + renameTenantPath, "POST " + retentionTenantPath, "POST " + stateTenantPath, "POST " + restoreTenantPath:
 			return !rt.public
-		case "GET /api/v1/health", "GET /api/v1/internal-ca", "GET /api/v1/session", "POST /api/v1/session", "DELETE /api/v1/session", "POST /api/v1/session/switch":
+		case "GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/{id}/reset-password", "POST /api/v1/users/{id}/role",
+			"POST /api/v1/users/{id}/retire", "POST /api/v1/users/{id}/delete", "POST /api/v1/users/{id}/disable", "POST /api/v1/users/{id}/enable", "POST /api/v1/session/password": // accounts with a role in the session's tenant (tenant_accounts.go)
+			return !rt.public
+		case "GET " + agentPackagePath: // the same public release for every tenant; agentPackage binds the tenant
+			return !rt.public
+		case "GET /api/v1/auth/options": // the password form needs it; the directory part has its own check
+			return true
+		case "GET /api/v1/health", "GET /api/v1/internal-ca", "GET /api/v1/session", "POST /api/v1/session", "DELETE /api/v1/session", "POST /api/v1/session/switch", "POST " + recoverPath:
 			return true
 		}
 		return false
@@ -71,6 +81,8 @@ func splitRoute(rt route) bool {
 			"POST /api/v1/hosts/{id}/revoke", "POST /api/v1/hosts/{id}/delete", "POST /api/v1/hosts/{id}/reinstate",
 			"GET /api/v1/hosts/enrollment-codes", "POST /api/v1/hosts/enrollment-codes",
 			"DELETE /api/v1/hosts/enrollment-codes/{id}", "DELETE /api/v1/hosts/enrollment-codes/{id}/record",
+			"POST /api/v1/hosts/{id}/inspect", "POST /api/v1/hosts/{id}/mode", "POST /api/v1/hosts/{id}/windows-roles",
+			"POST /api/v1/hosts/{id}/pkcs12-passwords", "PUT /api/v1/hosts/{id}/display-name",
 			"POST /api/v1/hosts/{id}/agent-update-policy", "POST /api/v1/hosts/{id}/agent-update",
 			"POST /api/v1/hosts/automatic-agent-updates", "GET /api/v1/settings/production-agent-updates",
 			"POST /api/v1/settings/production-agent-updates", "POST /api/v1/settings/production-agent-updates/clear-halt",
@@ -79,20 +91,15 @@ func splitRoute(rt route) bool {
 		}
 		return false
 	}
-	// Installing the ACME listener must not also open CSR signing. Metrics
-	// credentials belong to the provider, never to a tenant session.
-	for _, root := range []string{"/api/v1/csr-requests", "/api/v1/settings/metrics", "/api/v1/settings/metrics-token"} {
+	// Metrics credentials belong to the provider, never to a tenant session.
+	for _, root := range []string{"/api/v1/settings/metrics", "/api/v1/settings/metrics-token"} {
 		if rt.path == root || strings.HasPrefix(rt.path, root+"/") {
 			return false
 		}
 	}
-	// Creating and deleting a SCEP profile only touches the index entry of the
-	// tenant's own profile.
-	if key := rt.method + " " + rt.path; key == "POST "+scepProfilesPath || key == "DELETE "+scepProfilesPath+"/{id}" {
-		return rt.scope == scopeTenant && rt.via == viaSession && !rt.public
-	}
-	_, mixed := crossings[rt.method+" "+rt.path]
-	return rt.scope == scopeTenant && rt.via == viaSession && !rt.public && !mixed
+	key := rt.method + " " + rt.path
+	_, mixed := crossings[key]
+	return rt.scope == scopeTenant && rt.via == viaSession && !rt.public && (!mixed || tenantHandled[key] != "")
 }
 
 func agentAdminPath(path string) bool {

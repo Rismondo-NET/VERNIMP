@@ -29,8 +29,7 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 	}
 	var changes, remaining int64
 	if tx.QueryRowContext(ctx, splitProjectionState).Scan(&changes, &remaining) != nil || remaining != 0 ||
-		source.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.sessions WHERE active_tenant_id IS NOT NULL)
-		AND NOT EXISTS(SELECT 1 FROM main.sign_in_flows WHERE credential_id IS NOT '' AND ((state NOT IN ('used','failed') AND NOT (state='confirmed' AND purpose='test')) OR NOT EXISTS(SELECT 1 FROM main.sign_in_settings WHERE active=1)))`).Scan(&ok) != nil || !ok {
+		source.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.sessions WHERE active_tenant_id IS NOT NULL)`).Scan(&ok) != nil || !ok {
 		return false
 	}
 	for _, view := range []*sql.Tx{tx, source, platform} {

@@ -120,8 +120,8 @@ func TestCheckStagedSplitAccessPolicyNoBootstrap(t *testing.T) {
 	setPolicyFixture(t, f.staged, p)
 	from, to := splitUsersReader(t, f.db), splitUsersReader(t, f.staged)
 	checkPolicyPair(t, from, to, f.installation, nil)
-	f.check(t, from, DatabaseRole{Role: "combined"}, ErrConflict)
-	f.check(t, to, DatabaseRole{Role: "platform", Preparing: true}, ErrConflict)
+	f.check(t, from, DatabaseRole{Role: "combined"}, nil)
+	f.check(t, to, DatabaseRole{Role: "platform", Preparing: true}, nil)
 }
 
 func TestCheckStagedSplitAccessPolicyInputs(t *testing.T) {

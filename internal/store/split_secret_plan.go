@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // SplitSecretClass describes ownership in one combined snapshot. In particular,
@@ -45,7 +46,7 @@ func splitSecretPlanInTx(ctx context.Context, source *sql.Tx) (SplitSecretPlan, 
 	for _, id := range a.pairIDs() {
 		plan[id] = SplitSecretPlatformPair
 	}
-	if !plan.seedDirectory(ctx, source) {
+	if !plan.seedMoved(ctx, source) {
 		return nil, ErrConflict
 	}
 	for _, ref := range splitAuthorityOtherRefs() {
@@ -58,28 +59,125 @@ func splitSecretPlanInTx(ctx context.Context, source *sql.Tx) (SplitSecretPlan, 
 	if err := source.QueryRowContext(ctx, splitLeafConflicts).Scan(&conflict); err != nil || conflict {
 		return nil, ErrConflict
 	}
-	if !plan.checkReferences(ctx, source, splitLinuxSecretRefs) || len(plan) != total || ctx.Err() != nil {
+	if !plan.checkReferences(ctx, source, splitLinuxSecretRefs) || !plan.addUnreferenced(ctx, source) ||
+		len(plan) != total || ctx.Err() != nil {
 		return nil, ErrConflict
 	}
 	return plan, nil
 }
 
-// The active OIDC client key moves unchanged, like the two platform pairs:
-// rewrap leaves it under the installation KEK and the clear removes it from
-// the tenant. It must not alias the probe or a pair. Any reference outside
-// splitDirectoryExempt then collides with this seed and refuses the plan.
-func (plan SplitSecretPlan) seedDirectory(ctx context.Context, tx *sql.Tx) bool {
-	id, ok := splitDirectoryCredentialInTx(ctx, tx)
+// A credential that nothing refers to, such as a PKCS#12 password stored for a
+// binding that was never saved, stays with the tenant that owned it. One that
+// carries an installation binding or an unknown purpose has no safe owner and
+// refuses.
+func (plan SplitSecretPlan) addUnreferenced(ctx context.Context, tx *sql.Tx) bool {
+	rows, err := tx.QueryContext(ctx, `SELECT id,purpose,object_id IN ('internal-ca','console-certificate','`+splitDirectoryObject+`') FROM main.secrets`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, purpose string
+		var installation bool
+		if rows.Scan(&id, &purpose, &installation) != nil {
+			return false
+		}
+		if plan[id] != SplitSecretUnknown {
+			continue
+		}
+		if class, _ := splitSecretPurpose(purpose); installation || class != SplitSecretTenant {
+			return false
+		}
+		plan[id] = SplitSecretTenant
+	}
+	return rows.Err() == nil
+}
+
+// splitSecretPurpose classifies every purpose this release seals.
+// TestEverySecretPurposeHasAnOwner finds the places that store a credential
+// and fails when one uses a purpose that is missing here.
+func splitSecretPurpose(purpose string) (SplitSecretClass, bool) {
+	switch purpose {
+	case "kek-check":
+		return SplitSecretKEKProbe, true
+	case "internal-ca-key", "console-key", splitDirectoryPurpose, splitUpdatePurpose, DeviceClaimKeyPurpose, "ldap-bind":
+		return SplitSecretPlatformPair, true
+	case "acme-account-key", "acme-eab-hmac-key", "acme-server-eab", "certificate-key", "issuing-ca-key", "dns-credential",
+		"device-token", "certificate_assertion", "supplied_secret", "worker-pfx-password", "linux-pkcs12-password",
+		"discovery-cert-spotter-token", "heartbeat-url", "scep-challenge", "scep-ra-key", "scep-intune-key":
+		return SplitSecretTenant, true
+	}
+	if field, ok := strings.CutPrefix(purpose, "notification_"); ok && field != "" {
+		return SplitSecretTenant, true
+	}
+	return SplitSecretUnknown, false
+}
+
+// UnknownSplitSecrets names the purposes of stored credentials that this
+// release cannot assign to the platform or a tenant.
+func UnknownSplitSecrets(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	return unknownNames(ctx, tx, `SELECT DISTINCT purpose FROM main.secrets ORDER BY purpose`, func(name string) bool {
+		_, ok := splitSecretPurpose(name)
+		return ok
+	})
+}
+
+const splitInstallationPurposes = `'internal-ca-key','console-key','` + splitDirectoryPurpose + `','` + splitUpdatePurpose + `','` + DeviceClaimKeyPurpose + `'`
+
+// The Entra client key and the release token move unchanged, like the two
+// platform pairs: rewrap leaves them under the installation KEK and the clear
+// removes them from the tenant. They must not alias the probe or a pair. Any
+// other reference then collides with this seed and refuses the plan.
+func (plan SplitSecretPlan) seedMoved(ctx context.Context, tx *sql.Tx) bool {
+	ids, ok := splitMovedCredentials(ctx, tx)
 	if !ok {
 		return false
 	}
-	if id != "" {
+	for _, id := range ids {
 		if plan[id] != SplitSecretUnknown {
 			return false
 		}
 		plan[id] = SplitSecretPlatformPair
 	}
 	return true
+}
+
+func splitMovedCredentials(ctx context.Context, tx *sql.Tx) ([]string, bool) {
+	var ids []string
+	directory, ok := splitDirectoryCredentialInTx(ctx, tx)
+	if !ok {
+		return nil, false
+	}
+	if directory != "" {
+		ids = append(ids, directory)
+	}
+	var token string
+	if tx.QueryRowContext(ctx, `SELECT coalesce(max(token_id),'') FROM main.platform_updates`).Scan(&token) != nil {
+		return nil, false
+	}
+	if token != "" {
+		var key splitTransferRow
+		defer key.clear()
+		if !splitUpdateToken(ctx, tx, token, &key) {
+			return nil, false
+		}
+		ids = append(ids, token)
+	}
+	return ids, ctx.Err() == nil
+}
+
+// SplitMovedCredentials returns the keys besides the two platform pairs that
+// move to the platform unchanged. The query-only combined snapshot is the only
+// valid source. This is metadata and does not prove that a key opens.
+func SplitMovedCredentials(ctx context.Context, source *sql.Tx) ([]string, error) {
+	if !splitSourceReady(ctx, source, "sign_in_settings", SplitMovePlatform) {
+		return nil, ErrConflict
+	}
+	ids, ok := splitMovedCredentials(ctx, source)
+	if !ok {
+		return nil, ErrConflict
+	}
+	return ids, nil
 }
 
 // Do not overlook a new direct reference even if it aliases a valid ID.
@@ -116,7 +214,7 @@ func splitSecretColumnsKnown(ctx context.Context, source *sql.Tx) bool {
 	return rows.Err() == nil && len(expected) == 0
 }
 
-// Count every row, including orphans and unsupported purposes. The source
+// Count every row, including unreferenced ones. The source
 // probe has no consumer FK; there must be exactly one claim in either column.
 const splitSecretInventory = `SELECT id,(SELECT count(*) FROM main.secrets) FROM main.secrets
 WHERE object_id='kek-check' AND purpose='kek-check'
@@ -152,8 +250,9 @@ func (plan SplitSecretPlan) checkReferences(ctx context.Context, source *sql.Tx,
 
 // Only compiled identifiers from splitAuthorityOtherRefs enter these rules.
 // NULL owner deliberately refuses any populated unsupported slot, even when
-// it points at an otherwise correctly bound tenant key. Do not infer ownership
-// of notification/heartbeat data or silently discard sign-in/update authority.
+// it points at an otherwise correctly bound tenant key. Notification channels
+// and the heartbeat belong to the default tenant, the single sender they had
+// before; never silently discard sign-in or update authority.
 func splitSecretReference(table, column string) (string, bool) {
 	from := ` FROM main.` + table + ` r`
 	sid := `r.` + column
@@ -161,8 +260,14 @@ func splitSecretReference(table, column string) (string, bool) {
 	nonNull := ` WHERE ` + sid + ` IS NOT NULL`
 	var owner, purpose, filter string
 	switch table + "." + column {
-	case "heartbeat_settings.url_secret_id", "notification_secrets.secret_id", "platform_updates.token_id":
-		return `SELECT ` + sid + `,NULL,NULL` + from + nonNull, true
+	case "platform_updates.token_id":
+		// The moved release token is seeded separately and never a tenant key.
+		return `SELECT ` + sid + `,NULL,NULL` + from + nonNull + ` AND NOT EXISTS(SELECT 1 FROM main.secrets t
+			WHERE t.id=r.token_id AND t.purpose='` + splitUpdatePurpose + `')`, true
+	case "heartbeat_settings.url_secret_id":
+		owner, purpose, filter = "'heartbeat'", "'heartbeat-url'", nonNull
+	case "notification_secrets.secret_id":
+		owner, purpose = "r.channel_id", "'notification_'||r.field"
 	case "sign_in_settings.secret_id", "sign_in_settings.tested_secret_id", "sign_in_flows.credential_id":
 		// Except the moved OIDC key (seeded separately) and SAML markers.
 		exempt, _ := splitDirectoryExempt(table + "." + column)
@@ -225,7 +330,8 @@ func splitSecretReference(table, column string) (string, bool) {
 		return "", false
 	}
 	disposition, ok := SplitTablePlan(table)
-	return `SELECT ` + sid + `,` + owner + `,` + purpose + from + filter, ok && disposition == SplitKeepTenant
+	return `SELECT ` + sid + `,` + owner + `,` + purpose + from + filter,
+		ok && (disposition == SplitKeepTenant || disposition == SplitHeartbeat || disposition == SplitNotifications)
 }
 
 // Fixed connection profiles use their own ID as the non-dialled host and

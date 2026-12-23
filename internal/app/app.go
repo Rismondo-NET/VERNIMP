@@ -264,6 +264,7 @@ type App struct {
 	// stop lasts for its lifetime, independent of persistence and release.
 	chainAlert atomic.Bool
 	updateGate *updateGate
+	diskFree   func(directory string) (int64, error) // nil asks the operating system
 }
 
 // Keep the first occurrence in each installed list. Resolver order matters,
@@ -528,6 +529,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, RequestDigest: requestDigest,
 		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
+	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
 	svc.HostSettings = &lifecycle.HostSettings{
 		ConsoleListen: cfg.Listen, AgentListen: cfg.WorkerListen, AllowedHosts: append([]string{}, cfg.AllowedHosts...),
@@ -559,7 +561,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		}
 	}
 	a.wireMonitoring(guard, opt.Version)
-	deployer.Local = consoleHost{a}
+	deployer.Local = consoleHost{a, a}
 	provider := &entraid.Client{Guard: guard, Clock: clk}
 	a.API.SignIn = &authn.Federation{Service: platform.Auth, Keys: platform.Keys, Provider: provider, LDAP: ldap.Client{Guard: *guard, Clock: clk}, RedirectURI: signInRedirect(publicURL, cfg)}
 	if err := a.wireUpdates(opt, guard); err != nil {
@@ -821,10 +823,8 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	// The managed certificates first: until they are loaded, a name they cover
 	// looks uncovered, and console_names would open and close again, with its
 	// notifications, at every start.
-	if a.splitCells == nil {
-		if err := a.reloadManaged(ctx); err != nil {
-			a.Log.Error("the certificates selected for the console could not be read", "error", err.Error())
-		}
+	if err := a.reloadManaged(ctx, a.consoleCell()); err != nil {
+		a.Log.Error("the certificates selected for the console could not be read", "error", err.Error())
 	}
 	if a.Config.TLSCert != "" {
 		cert, err := tls.LoadX509KeyPair(a.Config.TLSCert, a.Config.TLSKey)
@@ -896,6 +896,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	scheduler := processwork.NewScheduler(a.Service.Clock)
 	stopCell := a.registerAll(ctx, scheduler, interval)
 	wg.Go(func() { scheduler.Run(ctx) })
+	wg.Go(func() { a.watchDisk(ctx) })
 	if a.updateGate != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.checkUpdates(ctx) }()

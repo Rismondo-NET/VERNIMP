@@ -121,7 +121,7 @@ func (s *Server) mcpHandler(routes []route) http.Handler {
 			}
 			now := cell.Service.Clock.Now()
 			identity, err := store.CellMCPRead(ctx, cell.Service.DB, digest, now)
-			if err != nil || s.Auth.RestrictMCPRead(ctx, cell.CellID, &identity) != nil || !mcpReadable(identity.User) {
+			if err != nil || s.Auth.RestrictMCPRead(ctx, cell.CellID, cell.Service.DB.SQL(), &identity) != nil || !mcpReadable(identity.User) {
 				s.refuseMCP(w, r, nil)
 				return
 			}

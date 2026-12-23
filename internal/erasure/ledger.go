@@ -30,7 +30,9 @@ const (
 	// than 300,000 deleted keys.
 	MaxSize = 64 << 20
 	header  = "VERNIMP erasures 1\n"
-	maxLine = 512
+	// copyPrefix names the unfinished copy that install renames.
+	copyPrefix = Suffix + "-"
+	maxLine    = 512
 )
 
 // ErrLedger means the ledger cannot be trusted: it is unreadable, does not
@@ -153,32 +155,44 @@ func safeMode(mode os.FileMode, windows bool) bool {
 // read parses the ledger at path. A missing file is normal before the first
 // deletion; the database's own audit rows tell that apart from a lost file.
 func read(path, instance string, v *vault.Vault) (ledger, error) {
-	st, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, info, err := load(path)
+	if err != nil {
+		return ledger{}, err
+	}
+	if info == nil {
 		return empty(), nil
-	}
-	if err != nil || !safeMode(st.Mode(), runtime.GOOS == "windows") || st.Size() > MaxSize {
-		return ledger{}, ErrLedger
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ledger{}, ErrLedger
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return ledger{}, ErrLedger
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
-	if err != nil {
-		return ledger{}, ErrLedger
 	}
 	l, err := parse(raw, instance, v)
 	if err != nil {
 		return ledger{}, err
 	}
-	l.info, l.size = opened, int64(len(raw))
+	l.info, l.size = info, int64(len(raw))
 	return l, nil
+}
+
+// load returns the unverified bytes, and no info when there is no file.
+func load(path string) ([]byte, os.FileInfo, error) {
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil || !safeMode(st.Mode(), runtime.GOOS == "windows") || st.Size() > MaxSize {
+		return nil, nil, ErrLedger
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, ErrLedger
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return nil, nil, ErrLedger
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if err != nil {
+		return nil, nil, ErrLedger
+	}
+	return raw, opened, nil
 }
 
 // flush makes sure what was read is on disk before anything is deleted on
@@ -287,7 +301,7 @@ func (l ledger) writeTail(path string, lines []byte) error {
 // mode of, or hands over a file the destination supplied (restore can run as
 // root); it replaces it by rename.
 func install(path string, raw []byte, own func(*os.File) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".erasures-*")
+	f, err := os.CreateTemp(filepath.Dir(path), copyPrefix+"*")
 	if err != nil {
 		return err
 	}

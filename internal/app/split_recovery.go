@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"path/filepath"
 
@@ -33,7 +32,7 @@ func inspectActivationPair(ctx context.Context, path string, original, platform 
 		if err != nil || !st.Mode().IsRegular() {
 			return splitrecovery.Blocked
 		}
-		if _, err := os.Lstat(file + erasure.Suffix); !errors.Is(err, os.ErrNotExist) {
+		if _, ok := splitLedgerFile(file); !ok {
 			return splitrecovery.Blocked
 		}
 		anchor, err := os.Lstat(file + ".audit-anchor")
@@ -55,11 +54,10 @@ func inspectActivationPair(ctx context.Context, path string, original, platform 
 	if !e.Original.Verified {
 		return splitrecovery.Blocked
 	}
-	for _, tx := range []*sql.Tx{original, platform} {
-		var witnessed bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action IN (?,?,?))`, erasure.ActionErased, erasure.ActionReapplied, erasure.ActionPreserved).Scan(&witnessed); err != nil || witnessed {
-			return splitrecovery.Blocked
-		}
+	installation := erasure.Owner{Instance: proof.installation, Vault: platformKeys.Vault}
+	if !splitLedgerVerified(ctx, original, path, installation, erasure.Owner{Instance: proof.cell, Vault: originalKeys.Vault}) ||
+		!splitLedgerVerified(ctx, platform, p, installation) {
+		return splitrecovery.Blocked
 	}
 	if ctx.Err() != nil {
 		return splitrecovery.Blocked

@@ -102,6 +102,7 @@ type Service struct {
 	UpdateHold    func() (bool, error)
 	UpdateWork    func() (func(), bool)
 	ConsoleBackup *ConsoleBackup
+	Addresses     *store.TenantAddresses // nil in a combined installation
 	Heartbeat     *heartbeat.Service
 	Metrics       *metrics.Service
 	// Agent links use the configured public URL or a separate explicit choice

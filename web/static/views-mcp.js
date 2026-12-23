@@ -215,7 +215,7 @@
         V.api.call('mcpSettings'),
         V.api.call('mcpTokens'),
         may('manage') ? V.api.call('users') : null,
-        may('manage') && !V.api.isSample() ? V.api.call('consoleAddress').catch(error => {
+        may('manage') && !V.api.isSample() && !V.ui.inTenant() ? V.api.call('consoleAddress').catch(error => {
           if (error.status === 401 || error.updateHold) throw error;
           return null; // Optional examples must never block token management.
         }) : null,
@@ -237,7 +237,7 @@
           <p id="mcp-state">${chip(enabled ? 'success' : 'neutral', enabled ? 'On' : 'Off')}</p>
           ${!may('manage') && html`<p class="muted" id="mcp-admin-required">${roleReason('manage')}</p>`}
           <p><strong>Endpoint</strong> <code class="break" id="mcp-endpoint">${endpoint}</code></p>
-          ${may('manage') && !V.api.isSample() && html`<p class="hint">Connect by DNS name to use its HTTPS certificate. <a href="#settings/address">Manage console certificates</a></p>`}
+          ${may('manage') && !V.api.isSample() && html`<p class="hint">Connect by DNS name to use its HTTPS certificate. ${V.ui.settingLink('#settings/address', 'Manage console certificates', '')}</p>`}
           ${examples.length > 0 && html`<div class="field"><label for="mcp-example-url">Address for the example</label>
             <select id="mcp-example-url" aria-describedby="mcp-example-hint">
               ${[endpoint, ...examples].map(url => html`<option value="${url}">${url}</option>`)}

@@ -53,20 +53,22 @@ func (a Acting) createIssuingCA(ctx context.Context, in IssuingCAInput, kind str
 			return "", err
 		}
 	}
-	err := s.created(ctx, a.who.ID, "ca_profile", p.ID,
-		map[string]any{"name": p.Name, "environment": p.Environment, "source": p.Source, "active": active, "kind": kind},
-		func(tx *sql.Tx) error {
-			if kind == store.IssuingSubordinate {
-				return s.IssuingCA.CreateSubordinate(ctx, tx, p, in.Policy, prepared)
-			}
-			if err := s.IssuingCA.CreateRoot(ctx, tx, p, in.Policy); err != nil {
-				return err
-			}
-			if !active {
-				return nil // an approved activation is a separate action on this draft
-			}
-			return s.activateRoot(ctx, tx, a.who.ID, p.ID, prepared)
-		})
+	err := s.Addresses.Create(ctx, store.RouteIssuingCA, store.PublicIDDigest(p.ID), func() error {
+		return s.created(ctx, a.who.ID, "ca_profile", p.ID,
+			map[string]any{"name": p.Name, "environment": p.Environment, "source": p.Source, "active": active, "kind": kind},
+			func(tx *sql.Tx) error {
+				if kind == store.IssuingSubordinate {
+					return s.IssuingCA.CreateSubordinate(ctx, tx, p, in.Policy, prepared)
+				}
+				if err := s.IssuingCA.CreateRoot(ctx, tx, p, in.Policy); err != nil {
+					return err
+				}
+				if !active {
+					return nil // an approved activation is a separate action on this draft
+				}
+				return s.activateRoot(ctx, tx, a.who.ID, p.ID, prepared)
+			})
+	})
 	if errors.Is(err, issuingca.ErrPublicationInUse) {
 		return "", conflictf("%v", err)
 	}

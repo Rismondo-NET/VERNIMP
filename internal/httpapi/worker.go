@@ -42,7 +42,7 @@ func (s *Server) agentCell(ctx context.Context, id string) *Server {
 
 func (s *Server) workerAdminRoutes() []route {
 	return []route{
-		{http.MethodGet, "/api/v1/agent-packages/{platform}", false, authz.Manage, s.agentPackage, scopePlatform, viaNone},
+		{http.MethodGet, agentPackagePath, false, authz.Manage, s.agentPackage, scopePlatform, viaNone},
 		{http.MethodGet, "/api/v1/hosts", false, authz.Read, s.workerHosts, scopeTenant, viaSession},
 		{http.MethodGet, "/api/v1/hosts/{id}", false, authz.Read, s.workerHost, scopeTenant, viaSession},
 		{http.MethodGet, "/api/v1/hosts/{id}/inventory", false, authz.Read, s.workerInventory, scopeTenant, viaSession},

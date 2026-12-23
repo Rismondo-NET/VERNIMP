@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -128,6 +130,21 @@ func copyStoppedTenantSource(ctx context.Context, cfg Config, cold string, login
 	if !ok {
 		return tenancy.ErrUnavailable
 	}
+	ledger, ok := pinSplitLedger(db)
+	if !ok {
+		return tenancy.ErrUnavailable
+	}
+	size := files[0].file.Size() + files[1].file.Size()
+	if ledger.info != nil {
+		size += ledger.info.Size()
+	}
+	if !splitSpaceFor(cold, size) {
+		return tenancy.ErrUnavailable
+	}
+	// The record of erased keys belongs to every copy of the database.
+	if ledger.info != nil && (!current() || coldWriteFile(root, cold, "database"+erasure.Suffix, splitFlipPath{db + erasure.Suffix, ledger.info}) == nil || !syncStopDirectory(root)) {
+		return tenancy.ErrUnavailable
+	}
 	// Publish the anchor first. Keep both new file identities through readback.
 	var created [2]splitFlipPath
 	for _, i := range [...]int{1, 0} {
@@ -145,7 +162,7 @@ func copyStoppedTenantSource(ctx context.Context, cfg Config, cold string, login
 		created[i] = splitFlipPath{filepath.Join(cold, name), out}
 	}
 	paths := splitPreparationPaths{cold: cold}
-	if !current() || !paths.matches(db, source.anchor) || !source.matches(db) {
+	if !current() || !paths.matches(db, source.anchor) || !source.matches(db) || !ledger.same(db) {
 		return tenancy.ErrUnavailable
 	}
 	for i, p := range created {
@@ -219,11 +236,18 @@ func coldSourcePair(db, anchor splitFlipPath) (splitClosedSource, bool) {
 		return zero, false
 	}
 	info, statErr := f.Stat()
-	raw, err := io.ReadAll(io.LimitReader(f, anchor.file.Size()+1))
-	if errors.Join(statErr, err, f.Close()) != nil || !os.SameFile(info, anchor.file) || int64(len(raw)) != anchor.file.Size() || len(raw) == 0 || raw[len(raw)-1] != '\n' {
+	// The lines are verified against the chain before admission. Here only the
+	// bytes count, and that the last line is complete.
+	digest, last := sha256.New(), make([]byte, 1)
+	size, err := io.Copy(digest, io.LimitReader(f, anchor.file.Size()+1))
+	if err == nil && size > 0 {
+		_, err = f.ReadAt(last, size-1)
+	}
+	if errors.Join(statErr, err, f.Close()) != nil || !os.SameFile(info, anchor.file) || size != anchor.file.Size() || last[0] != '\n' {
 		return zero, false
 	}
-	pin := &splitAnchorPin{file: anchor.file, raw: raw}
+	pin := &splitAnchorPin{file: anchor.file, size: size}
+	digest.Sum(pin.digest[:0])
 	pair, err := splitClosedPair(db.path, db.file, pin)
 	return splitClosedSource{main: db.file, anchor: pin, pair: pair}, err == nil
 }

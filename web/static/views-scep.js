@@ -208,7 +208,7 @@
   }
 
   function connection(p, ca) {
-    if (!p.url) return panel('Connection', html`<p>Set the ${may('manage') ? html`<a href="#settings/address">server address</a>` : 'server address'} to get the enrollment address of this profile.</p>`);
+    if (!p.url) return panel('Connection', html`<p>${may('manage') && V.ui.settingOpen('address') ? html`Set the <a href="#settings/address">server address</a>` : `Ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`} to get the enrollment address of this profile.</p>`);
     return panel('Connection', html`<dl class="facts">
         <div><dt>SCEP URL</dt><dd><code class="break">${p.url}</code> ${copyButton('SCEP URL', p.url)}</dd></div>
         ${p.httpUrl && html`<div><dt>Plain HTTP URL</dt><dd><code class="break">${p.httpUrl}</code> ${copyButton('Plain HTTP URL', p.httpUrl)}

@@ -102,6 +102,8 @@ func TestTenantSupervisorDropIn(t *testing.T) {
 			{"BindsTo", "srv-vernimp.mount"},
 			{"After", "srv-vernimp.mount"},
 			{"AssertPathIsMountPoint", "/srv/vernimp"},
+			{"StartLimitIntervalSec", "1h"},
+			{"StartLimitBurst", "5"},
 		},
 		"Service": {
 			{"ExecStart", ""},
@@ -109,14 +111,23 @@ func TestTenantSupervisorDropIn(t *testing.T) {
 			{"ExecStart", binary + "tenant-supervisor" + args},
 			{"ReadWritePaths", ""},
 			{"ReadWritePaths", "/srv/vernimp/authority /srv/vernimp/history /srv/vernimp/first /srv/vernimp/records"},
-			{"Restart", "no"},
+			{"Restart", "on-failure"},
+			{"RestartSec", "15s"},
 			{"KillMode", "mixed"},
-			{"TimeoutStartSec", "150s"},
+			{"TimeoutStartSec", "30min"},
 			{"TimeoutStopSec", "330s"},
 		},
 	}
 	if !reflect.DeepEqual(override, want) {
 		t.Fatal("unexpected supervisor command, storage, shutdown policy or sandbox override")
+	}
+	// Local storage changes only where the authority must exist.
+	want["Unit"] = slices.Concat(want["Unit"][:1], unitFile{"": {
+		{"AssertPathIsDirectory", "/srv/vernimp/authority"},
+		{"AssertPathExists", "/etc/vernimp/tenant-local"},
+	}}[""], want["Unit"][4:])
+	if !reflect.DeepEqual(parseUnitText(t, "local tenant service override", units.TenantLocal), want) {
+		t.Fatal("the overrides of the two layouts differ in more than their storage")
 	}
 }
 

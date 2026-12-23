@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
+// The anchor of an installation in use is far larger than one read of it.
+// Every line stays verified, and room is kept for the appends that follow.
 func TestSplitPreviewAnchorCapacity(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -32,11 +35,9 @@ func TestSplitPreviewAnchorCapacity(t *testing.T) {
 	defer func() { splitCheck(t, db.Close()) }()
 	src := splitPreviewSource{path: db.Path(), keys: &keystore.Keystore{Clock: s.clk}}
 	journal := audit.New(db, s.clk)
-	// A valid long prefix can fit the first append and still strand the
-	// installation after a later commit. Exercise real hashes in one Tx.
 	splitCheck(t, db.Tx(ctx, func(tx *sql.Tx) error {
 		var raw bytes.Buffer
-		for raw.Len() < splitAnchorLimit-160 {
+		for raw.Len() <= 64<<10 {
 			if err := journal.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "test.capacity", ObjectType: "instance", Outcome: "ok"}); err != nil {
 				return err
 			}
@@ -51,30 +52,41 @@ func TestSplitPreviewAnchorCapacity(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		write := func(data []byte) { splitCheck(t, os.WriteFile(src.path+".audit-anchor", data, 0600)) }
+		file := src.path + ".audit-anchor"
+		write := func(data []byte) { splitCheck(t, os.WriteFile(file, data, 0600)) }
 		write(raw.Bytes())
 		pin, err := pinSplitAnchor(ctx, tx, src.path)
-		if err != nil || pin.seq != head.Seq || pin.hash != head.Hash || src.anchorAt(ctx, tx, head) {
-			return errors.New("long verified anchor must fail before admission")
+		if err != nil || pin.seq != head.Seq || pin.hash != head.Hash || pin.size != int64(raw.Len()) || !src.anchorAt(ctx, tx, head) {
+			return errors.New("long verified anchor refused")
 		}
-		// Omit the earliest sampled checkpoints only in this synthetic file.
-		short := raw.Bytes()
-		for len(short) > splitAnchorLimit-splitAnchorReserve {
-			short = short[bytes.IndexByte(short, '\n')+1:]
+		for name, change := range map[string]func([]byte) []byte{
+			"altered line": func(b []byte) []byte {
+				at := len(b)/2 + bytes.IndexByte(b[len(b)/2:], ' ') + 1
+				b[at] = map[bool]byte{true: 'b', false: 'a'}[b[at] == 'a']
+				return b
+			},
+			"exchanged lines": func(b []byte) []byte {
+				first := bytes.IndexByte(b, '\n') + 1
+				second := first + bytes.IndexByte(b[first:], '\n') + 1
+				return slices.Concat(b[first:second], b[:first], b[second:])
+			},
+			"lost last line": func(b []byte) []byte { return b[:bytes.LastIndexByte(b[:len(b)-1], '\n')+1] },
+			"torn last line": func(b []byte) []byte { return b[:len(b)-1] },
+			"empty line":     func(b []byte) []byte { return append(b, '\n') },
+			"endless line":   func(b []byte) []byte { return append(b, bytes.Repeat([]byte("7"), 8<<10)...) },
+		} {
+			write(change(bytes.Clone(raw.Bytes())))
+			if src.anchorAt(ctx, tx, head) {
+				return fmt.Errorf("accepted an anchor with %s", name)
+			}
 		}
-		write(short)
+		write(raw.Bytes())
 		if !src.anchorAt(ctx, tx, head) {
-			return errors.New("anchor with space refused")
+			return errors.New("restored anchor refused")
 		}
-		i := bytes.IndexByte(short, ' ') + 1
-		if short[i] == 'a' {
-			short[i] = 'b'
-		} else {
-			short[i] = 'a'
-		}
-		write(short)
-		if src.anchorAt(ctx, tx, head) {
-			return errors.New("accepted an altered intermediate checkpoint")
+		splitCheck(t, os.Truncate(file, splitAnchorLimit+1))
+		if _, err := pinSplitAnchor(ctx, tx, src.path); err == nil {
+			return errors.New("anchor above the limit accepted")
 		}
 		return nil
 	}))

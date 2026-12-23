@@ -53,8 +53,13 @@ func (s *Server) switchTenant(c *call) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	if s.SessionCell != nil && (!slices.Contains(c.tenant.TenantIDs, in.TenantID) || s.SessionCell(c.r.Context(), in.TenantID) == nil) {
-		return failed(store.ErrNotFound)
+	if s.SessionCell != nil {
+		if !slices.Contains(c.tenant.TenantIDs, in.TenantID) {
+			return failed(store.ErrNotFound)
+		}
+		if s.SessionCell(c.r.Context(), in.TenantID) == nil {
+			return s.tenantUnavailable(c, in.TenantID)
+		}
 	}
 	next, err := s.Auth.SwitchTenant(c.r.Context(), c.token, c.tenant.ActiveTenantID, in.TenantID)
 	if errors.Is(err, authn.ErrSession) {
@@ -64,5 +69,5 @@ func (s *Server) switchTenant(c *call) (int, any, error) {
 		return failed(err)
 	}
 	setSessionCookie(c, next.Token)
-	return ok(s.sessionView(next.User, next.Token, next.TenantSession))
+	return ok(s.sessionView(c.r.Context(), next.User, next.Token, next.TenantSession))
 }

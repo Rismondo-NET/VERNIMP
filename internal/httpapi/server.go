@@ -37,10 +37,12 @@ func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
 
 // Server holds what the handlers need.
 type Server struct {
-	TenantConversion func(context.Context, store.User, string, string, string, vault.Secret) string
+	TenantConversion func(context.Context, store.User, string, string, string, vault.Secret) ConversionCheck
 	// SessionCell is set only on the split platform edge. A cell never has
 	// a resolver and cannot traverse to a peer.
-	SessionCell      func(context.Context, string) *Server
+	SessionCell func(context.Context, string) *Server
+	// PeerCell admits a second tenant to an account change; see admitPeer.
+	PeerCell         func(context.Context, string) (*Server, func(), error)
 	PrepareTenant    authn.TenantPreparer
 	TenantTransition authn.TenantTransition
 	TenantRestore    func(context.Context, string, string, string, string, string) (string, error)
@@ -48,10 +50,14 @@ type Server struct {
 	SplitRequest     func(http.Handler) http.Handler
 	MessageHint      func(string) (string, error) // platform only; never a routing source
 	CellID           string
+	Addresses        *store.TenantAddresses // of the tenant CellID; nil in a combined installation
 	boundOnce        sync.Once
 	bound            map[string]route
 	UpdateDrained    func(context.Context) bool
 	Auth             *authn.Service
+	// Installation answers for the platform database on the split edge: the
+	// alerts about the server and their channels (installation.go).
+	Installation *Server
 	// SignIn is the sign-in with a directory.
 	SignIn    *authn.Federation
 	SplitSAML func(context.Context, authn.Callback) (authn.Arrival, error)
@@ -60,8 +66,10 @@ type Server struct {
 	// wires it to SignIn.SignInConverted with its fence and cell checks.
 	ConvertedSignIn func(context.Context, authn.Callback) (authn.Arrival, error)
 	Service         *lifecycle.Service
-	Audit           *audit.Writer
-	Log             *slog.Logger
+	// RecoverAdmin redeems a one-use recovery code from the server.
+	RecoverAdmin func(ctx context.Context, code vault.Secret, username string, password vault.Secret) error
+	Audit        *audit.Writer
+	Log          *slog.Logger
 	// AllowedHosts are the host names the server answers to (without port).
 	AllowedHosts []string
 	Version      string
@@ -173,6 +181,9 @@ type call struct {
 	tenant authn.TenantSession
 	// refund gives back the sign-in token of this request when it succeeded.
 	refund func()
+	// edge is the server that admitted the request when s is a tenant's: it
+	// owns the session, the sign-in and the registered address.
+	edge *Server
 }
 
 type route struct {
@@ -249,6 +260,7 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/settings/console-address", false, authz.Manage, s.setConsoleAddress, scopePlatform, viaNone},
 		{post, "/api/v1/bootstrap", true, "", s.bootstrap, scopePlatform, viaNone},
 		{post, "/api/v1/session", true, "", s.signIn, scopePlatform, viaNone},
+		{post, recoverPath, true, "", s.recoverAdmin, scopePlatform, viaNone},
 		{get, "/api/v1/session", false, "", s.session, scopePlatform, viaNone},
 		{del, "/api/v1/session", false, "", s.signOut, scopePlatform, viaNone},
 		{post, "/api/v1/session/switch", false, "", s.switchTenant, scopePlatform, viaNone},
@@ -503,7 +515,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install"), scopePlatform, viaNone},
 		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel"), scopePlatform, viaNone},
 		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore, scopeTenant, viaSession},
-	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes(), s.scepRoutes())...)
+	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes(), s.scepRoutes(), s.installationRoutes())...)
 }
 
 var causeBundle, causeBundleModified = web.MustCauseBundle()
@@ -527,7 +539,7 @@ func (s *Server) consoleHandler() http.Handler {
 	// unless this listener is the split platform edge.
 	if !s.splitEdge() {
 		routes = slices.DeleteFunc(routes, func(rt route) bool {
-			return rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == restoreTenantPath
+			return installationRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == restoreTenantPath
 		})
 	}
 	api, console := s.muxes(routes)

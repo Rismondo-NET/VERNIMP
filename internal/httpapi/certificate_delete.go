@@ -61,11 +61,11 @@ func (s *Server) reauthCertificateDeletion(c *call) (int, any, error) {
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, in.proof(c))
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, in.proof(c))
 	return s.leaveToConfirm(c, departure, err)
 }
 

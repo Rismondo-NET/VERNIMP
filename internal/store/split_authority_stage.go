@@ -53,9 +53,9 @@ func (a SplitAuthority) pairIDs() []string {
 
 // The target starts with its own KEK check. After staging the two exact
 // singleton counts and the keyed reads below account for every additional
-// secret, except one staged OIDC client key bound by the settings row, which
-// StageMigrationDirectory and CheckMigrationDirectory verify exactly. Before
-// staging no settings row may exist. Tenant wrapping envelopes live in
+// secret, except the staged sign-in key and release token. Those are bound by
+// their settings rows, and StageMigrationDirectory and StageSplitUpdates verify
+// them exactly. Before staging neither may exist. Tenant wrapping envelopes live in
 // tenant_keys, not secrets.
 func splitAuthorityPairing(ctx context.Context, source, target *sql.Tx, staged bool) (SplitAuthority, error) {
 	if target == nil || source == target {
@@ -107,9 +107,12 @@ WHERE (SELECT count(*) FROM main.instance)=1 AND i.id=1 AND typeof(i.instance_id
 	AND (SELECT count(*) FROM main.internal_ca)=?1
 	AND (SELECT count(*) FROM main.console_certificate)=?2
 	AND (SELECT count(*) FROM main.secrets)=?3+CASE WHEN ?4 THEN (SELECT count(*) FROM main.sign_in_settings g
-		JOIN main.secrets d ON d.id=g.secret_id WHERE g.id=1 AND g.protocol='oidc'
-		AND d.object_id='` + splitDirectoryObject + `' AND d.purpose='` + splitDirectoryPurpose + `') ELSE 0 END
-	AND (?4 OR NOT EXISTS(SELECT 1 FROM main.sign_in_settings))
+		JOIN main.secrets d ON d.id=g.secret_id WHERE g.id=1
+		AND d.object_id='` + splitDirectoryObject + `' AND d.purpose='` + splitDirectoryPurpose + `')
+		+(SELECT count(*) FROM main.platform_updates u JOIN main.secrets d ON d.id=u.token_id
+		WHERE u.one=1 AND d.purpose='` + splitUpdatePurpose + `') ELSE 0 END
+	AND (?4 OR (NOT EXISTS(SELECT 1 FROM main.sign_in_settings)
+		AND NOT EXISTS(SELECT 1 FROM main.platform_updates WHERE token_id IS NOT NULL)))
 	AND s.object_id='kek-check' AND s.purpose='kek-check'
 	AND typeof(s.id)='text' AND length(s.id)=28 AND instr(s.id,char(0))=0
 	AND substr(s.id,1,4)='sec_' AND substr(s.id,5) NOT GLOB '*[^0-9a-f]*'

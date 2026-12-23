@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"database/sql"
 	"errors"
 	"os"
@@ -68,7 +67,7 @@ func (pub splitPublishedTest) complete(t *testing.T, a splitBackupAttempt, w spl
 				return err
 			}
 			pin, err := pinSplitAnchor(ctx, target, pub.path)
-			if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !bytes.Equal(pin.raw, pub.anchor.raw) || pin.seq != active.Seq || pin.hash != active.Hash {
+			if err != nil || !os.SameFile(pin.file, pub.anchor.file) || !pin.same(pub.anchor) || pin.seq != active.Seq || pin.hash != active.Hash {
 				return errAnchorRefused
 			}
 			var ms int64
@@ -124,7 +123,7 @@ func (pub splitPublishedTest) complete(t *testing.T, a splitBackupAttempt, w spl
 						return errors.New("F accepted as completed")
 					}
 					pin, err := pinSplitAnchor(ctx, tx, a.path)
-					if err != nil || !os.SameFile(pin.file, anchor.file) || !bytes.Equal(pin.raw, anchor.raw) {
+					if err != nil || !os.SameFile(pin.file, anchor.file) || !pin.same(*anchor) {
 						return errAnchorRefused
 					}
 					proof := activationProof{installation: i.InstallationID, tenant: i.TenantID, cell: i.CellInstanceID, prepared: true}
@@ -180,7 +179,7 @@ func (pub splitPublishedTest) complete(t *testing.T, a splitBackupAttempt, w spl
 					return anchor.advance(ctx, tx, a, c)
 				}
 				got, err := pinSplitAnchor(ctx, tx, a.path)
-				if err != nil || !os.SameFile(anchor.file, got.file) || !bytes.Equal(anchor.raw, got.raw) || got.seq != c.Seq || got.hash != c.Hash {
+				if err != nil || !os.SameFile(anchor.file, got.file) || !got.same(*anchor) || got.seq != c.Seq || got.hash != c.Hash {
 					return errAnchorRefused
 				}
 				bad := w.Ref

@@ -7,11 +7,12 @@ import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 
 const answer = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data) });
+const obstacle = (code, over = {}) => ({ code, title: `Title of ${code}.`, action: `Action for ${code}.`, ...over });
 const combined = (over = {}) => ({ user: { id: 'owner', role: 'admin', name: 'Example', source: 'local' }, csrfToken: 'fixture', ...over });
 
 function harness(session) {
   const calls = [];
-  const transport = { reply: () => answer({ ready: false, reason: 'busy' }) };
+  const transport = { reply: () => answer({ ready: false, reason: 'busy', blockers: [obstacle('busy')] }) };
   const node = () => ({ innerHTML: '', textContent: '', isConnected: true, open: false, focus() {}, querySelector: () => null, querySelectorAll: () => [] });
   const document = { ...node(), getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], createElement: node };
   const V = { actions: { register() {} } };
@@ -42,7 +43,7 @@ test('combined local and Microsoft Entra administrators can convert', () => {
 });
 
 const blocked = {
-  ready: false, reason: 'other_sessions', revision: 'a'.repeat(64),
+  ready: false, reason: 'other_sessions', blockers: [obstacle('other_sessions')], revision: 'a'.repeat(64),
   otherSessions: [
     { name: '<Example>', source: 'entra', createdAt: '2026-01-02T09:00:00Z', lastSeenAt: '2026-01-02T09:02:00Z', expiresAt: '2026-01-02T21:00:00Z', idle: false },
     { name: 'Owner', source: 'local', createdAt: '2026-01-02T06:00:00Z', lastSeenAt: '2026-01-02T07:02:00Z', expiresAt: '2026-01-02T18:00:00Z', idle: true },
@@ -67,10 +68,29 @@ test('a reason that blocks conversion states the cause and the next step', async
   assert.doesNotMatch(page, /convert-tenants/);
   f.transport.reply = () => answer({ ...blocked, otherSessions: [] });
   await assert.rejects(view.load(), /incomplete/);
-  f.transport.reply = () => answer({ ready: false, reason: 'unheard_of' });
-  await assert.rejects(view.load(), /incomplete answer/);
+  f.transport.reply = () => answer({ ...blocked, blockers: [obstacle('other_sessions'), obstacle('sign_in_again')] });
+  assert.match(f.markup(view.render(await view.load())), /Sign out all other sessions.*Title of sign_in_again/s);
+  for (const blockers of [undefined, [], [obstacle('other')], [obstacle('busy', { title: '' })], [obstacle('busy', { link: 'https://example.test' })],
+    [obstacle('busy', { objects: [{ label: 'x', link: 'javascript:alert(1)' }] })]]) {
+    f.transport.reply = () => answer({ ready: false, reason: 'busy', blockers });
+    await assert.rejects(view.load(), /incomplete answer/);
+  }
   f.transport.reply = () => answer({ ready: true, reason: 'busy' });
   await assert.rejects(view.load(), /incomplete answer/);
+});
+
+test('everything in the way is listed at once, with its records and the page that clears it', async () => {
+  const f = harness(combined());
+  const view = f.V.views['settings-tenants'];
+  f.transport.reply = () => answer({ ready: false, reason: 'work_pending', blockers: [
+    obstacle('work_pending', { link: '#jobs', objects: [{ label: 'Running job: <deploy>', link: '#jobs/job_1' }, { label: 'Notification' }], more: true }),
+    obstacle('update_pending', { link: '#settings/updates' }), obstacle('some_later_code'), obstacle('other_sessions')] });
+  const page = f.markup(view.render(await view.load()));
+  assert.match(page, /4 things have to be cleared/);
+  assert.match(page, /Title of work_pending\..*Action for work_pending\..*href="#jobs\/job_1">Running job: &lt;deploy&gt;<.*Notification.*More of these.*href="#jobs">Open Jobs.*update_pending.*href="#settings\/updates">Open Platform updates.*some_later_code.*other_sessions/s);
+  assert.doesNotMatch(page, /convert-tenants|sign-out-others/);
+  f.transport.reply = () => answer({ ready: false, reason: 'busy', blockers: [obstacle('busy')] });
+  assert.match(f.markup(view.render(await view.load())), /One thing has to be cleared/);
 });
 
 test('sign-out confirms only the reviewed sessions and refuses a stale page', async () => {
@@ -123,8 +143,9 @@ test('the start request needs the acknowledgement and only 202 counts as accepte
   assert.equal(f.calls[0].url, '/api/v1/tenant-conversion');
   f.transport.reply = () => answer({ state: 'accepted' }, 200);
   await assert.rejects(f.V.api.call('startTenantConversion', { body }), { status: 200 });
-  f.transport.reply = () => answer({ error: 'busy' }, 409);
-  await assert.rejects(f.V.api.call('startTenantConversion', { body }), { status: 409 });
+  const blockers = [obstacle('busy')];
+  f.transport.reply = () => answer({ error: 'busy', reason: 'busy', blockers }, 409);
+  await assert.rejects(f.V.api.call('startTenantConversion', { body }), (error) => error.status === 409 && error.conversionBlockers[0].code === 'busy');
   const guest = harness(combined({ activeTenantId: 'north', tenantIds: ['north'], platformAdmin: true }));
   for (const name of ['tenantConversion', 'startTenantConversion', 'signOutOthers']) await assert.rejects(guest.V.api.call(name, { body }), { status: 403 });
   assert.equal(guest.calls.length, 0);

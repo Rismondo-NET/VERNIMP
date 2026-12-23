@@ -213,9 +213,14 @@ func (s *Server) endpoint(rt route) http.Handler {
 				return
 			}
 			if s.SessionCell != nil && rt.scope == scopeTenant {
-				cell := s.SessionCell(r.Context(), c.tenant.ActiveTenantID)
-				if cell == nil || cell.CellID == "" || cell.CellID != c.tenant.ActiveTenantID || cell.Auth != s.Auth || c.token == "" {
-					writeError(w, http.StatusServiceUnavailable, "This tenant is not available.")
+				cell := s.boundCell(c)
+				if cell == nil {
+					status, body, err := s.tenantUnavailable(c, c.tenant.ActiveTenantID)
+					if err != nil {
+						s.fail(c, err)
+						return
+					}
+					writeJSON(w, status, body)
 					return
 				}
 				bound, ok := cell.sessionRoute(rt)
@@ -223,6 +228,7 @@ func (s *Server) endpoint(rt route) http.Handler {
 					writeError(w, http.StatusNotFound, "not found")
 					return
 				}
+				c.edge = s
 				s, rt = cell, bound
 				c.user.TeamGrants = nil
 				if external {
@@ -230,6 +236,10 @@ func (s *Server) endpoint(rt route) http.Handler {
 					// Certificate handlers must see viewer rights in every cell.
 					c.user.Role = string(authz.Viewer)
 				} else {
+					if err := s.projectUser(c); err != nil {
+						s.fail(c, err)
+						return
+					}
 					grants, err := store.TeamGrants(r.Context(), s.db(), c.user)
 					if err != nil {
 						s.fail(c, err)
@@ -322,6 +332,10 @@ func (s *Server) fail(c *call, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, authn.ErrAccountPartly):
+		// The reason can name what belongs to another tenant.
+		s.Log.Error("an account change failed after a tenant had ended access", "route", c.r.Pattern)
+		writeError(c.w, http.StatusInternalServerError, authn.ErrAccountPartly.Error())
 	case errors.Is(err, authn.ErrBreakGlassOnly):
 		writeError(c.w, http.StatusForbidden, err.Error()) // audited by authn
 	case errors.Is(err, authn.ErrSignInInvalid):
@@ -354,7 +368,7 @@ func (s *Server) fail(c *call, err error) {
 		writeError(c.w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, authn.ErrCredentials):
 		writeError(c.w, http.StatusUnauthorized, err.Error()) // audited by authn
-	case errors.Is(err, authn.ErrBootstrap):
+	case errors.Is(err, authn.ErrBootstrap), errors.Is(err, authn.ErrRecovery):
 		s.deny(c.w, c.r, actor, http.StatusForbidden, err.Error())
 	case errors.As(err, &tooLarge):
 		writeError(c.w, http.StatusRequestEntityTooLarge, "the request body is too large")

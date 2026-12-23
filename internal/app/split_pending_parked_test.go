@@ -139,7 +139,9 @@ func TestSplitPendingParked(t *testing.T) {
 			}
 			check := func() {
 				t.Helper()
-				if handoffWorkSafe(ctx, q, true) != (name != "unknown") || handoffWorkSafe(ctx, q, false) {
+				// The job is over. A stop leaves its undecided step as it is; taking
+				// the tenant out of service still asks for a decision first.
+				if !handoffWorkSafe(ctx, q, true) || handoffWorkSafe(ctx, q, false) {
 					t.Fatal("unexpected checkpoint or suspension decision")
 				}
 				refuseState(t, a, string(cell.ID), "active", "suspended")
@@ -158,9 +160,17 @@ func TestSplitPendingParked(t *testing.T) {
 					if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state=? WHERE id=?`, state, job.ID); err != nil {
 						return err
 					}
-					if handoffWorkSafe(ctx, tx, true) != (name != "unknown") {
-						t.Fatal("job status overrode the step outcome")
+					if !handoffWorkSafe(ctx, tx, true) {
+						t.Fatal("ended job blocks a stop")
 					}
+				}
+				// Requeued, the scheduler acts on the step again, so its
+				// outcome decides.
+				if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued' WHERE id=?`, job.ID); err != nil {
+					return err
+				}
+				if handoffWorkSafe(ctx, tx, true) != (name != "unknown") {
+					t.Fatal("queued job status overrode the step outcome")
 				}
 				for _, change := range []string{
 					`UPDATE steps SET state='waiting',outcome='observed' WHERE job_id=?`,

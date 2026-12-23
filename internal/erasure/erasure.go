@@ -37,7 +37,10 @@ const (
 	// ActionPreserved: the ledger's last key was already absent. The row keeps
 	// the database's own record of how long the ledger is.
 	ActionPreserved = "key.erasure_preserved"
-	systemActor     = "system:erasure"
+	// ActionAdopted: the default tenant of a converted installation took the
+	// ledger over. It names no key and witnesses no deletion.
+	ActionAdopted = "key.erasures_adopted"
+	systemActor   = "system:erasure"
 )
 
 const witnessed = `('key.erased','key.erasure_reapplied','key.erasure_preserved')`

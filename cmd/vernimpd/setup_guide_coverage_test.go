@@ -166,6 +166,7 @@ var setupAreas = []string{
 	"adapters", "connection-profiles", "consumers", "hosts", "discovery", "mcp",
 	"policy", "retention", "cleanup", "customer-reports", "approvals", "updates", "backup-status", "backups", "restore", "setup-guide",
 	"notification-channel-kinds", "notification-channels", "notification-outbox", "notification-rules",
+	"installation",
 }
 
 var notSettings = map[string]string{

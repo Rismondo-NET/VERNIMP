@@ -5,7 +5,11 @@ package store
 // The ownership rule separately checks the expected purpose and class.
 func retainedReferenceFields(slot string) (string, bool) {
 	switch slot {
-	case "heartbeat_settings.url_secret_id", "notification_secrets.secret_id", "platform_updates.token_id",
+	case "heartbeat_settings.url_secret_id":
+		return `r.id`, true
+	case "notification_secrets.secret_id":
+		return `r.channel_id,r.field`, true
+	case "platform_updates.token_id",
 		"sign_in_settings.secret_id", "sign_in_settings.pending_secret_id", "sign_in_settings.tested_secret_id",
 		"sign_in_flows.credential_id", "ldap_sign_in.bind_secret_id":
 		return "", true

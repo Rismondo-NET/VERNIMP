@@ -50,7 +50,7 @@ func TestAlertListFiltersByState(t *testing.T) {
 func TestSystemAlertsHaveTitlesAndSummaries(t *testing.T) {
 	w := newWorld(t)
 	conditions := []string{"console_names", "console_certificate", "audit_chain", "update_check_failed",
-		"update_failed", "update_hold_stuck", "update_forward_retrying", "backup_stale"}
+		"update_failed", "update_hold_stuck", "update_forward_retrying", "backup_stale", "disk_space", "tenant_unavailable"}
 	for _, condition := range conditions {
 		backupOK(t, w.app.Audit.RaiseAlert(w.ctx, w.app.DB.SQL(), "system", "test", condition, "The details of "+condition+"."))
 	}

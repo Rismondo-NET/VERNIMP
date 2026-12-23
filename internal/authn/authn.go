@@ -73,6 +73,7 @@ type Service struct {
 	split              bool // platform-only sessions; no combined mutations or grant reader
 	preparedProjection string
 	failures           map[string]*failure
+	recovered          map[string]int64 // see fenceTokens
 	// hashing bounds concurrent Argon2 runs, which each use 64 MiB.
 	hashing chan struct{}
 	dummy   string
@@ -85,7 +86,7 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
 
 // NewForCell binds platform authentication to one cell's team grants.
 func NewForCell(platform, cell *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
-	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, hashing: make(chan struct{}, 4)}
+	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, recovered: map[string]int64{}, hashing: make(chan struct{}, 4)}
 	// A missing password needs the full verification cost at login. There
 	// is no password to derive a key from at startup. Use a fresh salt and
 	// a random comparison value with the same format as a local credential.

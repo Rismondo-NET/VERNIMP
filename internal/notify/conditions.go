@@ -111,6 +111,7 @@ var explanations = map[string]explanation{
 	"backup_set_incomplete":          {"The last backup is incomplete. At least one database is missing from it.", nextBackup},
 	"backup_set_abandoned":           {"A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
 	cause.Restored:                   {"", "Open Settings, Backup. Review the restored inventory and acknowledge the restore."},
+	cause.DiskSpace:                  {"The server is running out of disk space. When the disk is full, nothing can be saved or renewed.", "Free space on the server or enlarge the volume. The alert closes by itself within a minute."},
 	cause.ErasureLedgerInvalid:       {"", "Restore the latest intact copy of the record as described in the runbook under Certificate key erasure."},
 	cause.ErasureWALUnconfirmed:      {"", "VERNIMP tries again at the next start. If the alert stays open, check for other programs reading the database."},
 	cause.ErasuresAfterBackupUnknown: {"", "Check your records for certificates deleted since the backup before you acknowledge the restore."},
@@ -144,7 +145,18 @@ var systemObjects = map[string][2]string{
 	"erasures":         {"Record of deleted keys", "settings/backup"},
 	"platform_updates": {"Platform updates", "settings/updates"},
 	"restore":          {"Restore", "settings/backup"},
+	"storage":          {"Server storage", "alerts"},
 }
+
+// A tenant does not have the pages for the server itself. Its messages link to
+// the alert list instead and name who can act.
+var (
+	serverPages = []string{"settings/address", "settings/backup", "settings/signin"}
+	tenantNext  = map[string]string{
+		cause.ErasureLedgerInvalid:  "Ask the server administrator to restore the latest intact copy of the record. The runbook has the steps under Certificate key erasure.",
+		cause.ErasureWALUnconfirmed: "VERNIMP tries again at the next start. If the alert stays open, ask the server administrator to check for other programs reading the tenant's database.",
+	}
+)
 
 // objectWord is what the text of a message calls a type of object. The plural
 // stands in a subject line.

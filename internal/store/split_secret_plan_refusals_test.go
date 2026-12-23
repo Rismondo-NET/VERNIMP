@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestReadSplitSecretPlanRefusals(t *testing.T) {
 	t.Parallel()
@@ -20,7 +23,10 @@ func TestReadSplitSecretPlanRefusals(t *testing.T) {
 		{"unknown-fk", `ALTER TABLE versions ADD COLUMN future TEXT REFERENCES secrets(id)`},
 		{"missing-reference", `ALTER TABLE versions RENAME COLUMN key_secret_id TO old`},
 		{"unassigned", splitAuthorityOther},
-		{"unreferenced-old-dns", splitAuthorityOther + `UPDATE secrets SET object_id='dns',purpose='dns-credential' WHERE purpose='other-purpose'`},
+		{"unreferenced-ldap", splitAuthorityOther + `UPDATE secrets SET object_id='ldap',purpose='ldap-bind' WHERE purpose='other-purpose'`},
+		{"unreferenced-token", splitAuthorityOther + `UPDATE secrets SET purpose='platform-update-token' WHERE purpose='other-purpose'`},
+		{"unreferenced-pair", splitAuthorityOther + `UPDATE secrets SET object_id='internal-ca',purpose='dns-credential' WHERE purpose='other-purpose'`},
+		{"unnamed-notification", splitAuthorityOther + `UPDATE secrets SET purpose='notification_' WHERE purpose='other-purpose'`},
 		{"bad-key-version", `UPDATE secrets SET key_version=4294967296 WHERE purpose='dns-credential'`},
 		{"zero-version", `UPDATE secrets SET key_version=0 WHERE purpose='kek-check'`},
 		{"invalid-id", `UPDATE secrets SET id='other' WHERE purpose='dns-credential'; UPDATE dns_profiles SET credential_secret_id='other'`},
@@ -59,8 +65,6 @@ func TestReadSplitSecretPlanRefusals(t *testing.T) {
 		{"wrong-ct-provider", `UPDATE discovery_sources SET settings='{}' WHERE id='ct'`},
 		{"wrong-ct-owner", `UPDATE secrets SET object_id='other' WHERE object_id='ct'`},
 		{"operation-not-host", `UPDATE secrets SET object_id='host' WHERE purpose='worker-pfx-password'`},
-		{"unassigned-linux", `UPDATE bindings SET params='{}'; UPDATE deployment_bindings SET params='{}';
-			UPDATE worker_operations SET operation='{}'; UPDATE jobs SET params='{}'`},
 		{"wrong-linux-owner", `UPDATE secrets SET object_id='conn' WHERE purpose='linux-pkcs12-password'`},
 		{"missing-linux-scope", `UPDATE worker_hosts SET linux_scope=''`},
 		{"wrong-place", `UPDATE bindings SET kind='other'`},
@@ -97,5 +101,48 @@ func TestReadSplitSecretPlanRefusals(t *testing.T) {
 				t.Fatal("accepted unsupported binding or returned partial plan")
 			}
 		})
+	}
+}
+
+// A stored credential without any use stays with the tenant. Deleting it here
+// would be a change to the tenant's data that nobody asked for.
+func TestReadSplitSecretPlanUnreferenced(t *testing.T) {
+	copyPlanDB := secretPlanCopies(t)
+	for _, tc := range []struct{ name, change, id string }{
+		{"old-dns", splitAuthorityOther + `UPDATE secrets SET object_id='dns',purpose='dns-credential' WHERE purpose='other-purpose'`, "sec_cccccccccccccccccccccccc"},
+		{"notification", splitAuthorityOther + `UPDATE secrets SET purpose='notification_url' WHERE purpose='other-purpose'`, "sec_cccccccccccccccccccccccc"},
+		{"linux", `UPDATE bindings SET params='{}'; UPDATE deployment_bindings SET params='{}';
+			UPDATE worker_operations SET operation='{}'; UPDATE jobs SET params='{}'`, "sec_000000000000000000000015"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := copyPlanDB(t)
+			migrationFixtures(t, db, tc.change)
+			plan, err := ReadSplitSecretPlan(t.Context(), splitAuthorityReader(t, db))
+			if err != nil || plan[tc.id] != SplitSecretTenant {
+				t.Fatal("unreferenced tenant credential was refused or lost")
+			}
+		})
+	}
+}
+
+func TestUnknownSplitContent(t *testing.T) {
+	db := open(t)
+	migrationFixtures(t, db, splitAuthorityCA+secretPlanProbe)
+	names := func() [2][]string {
+		t.Helper()
+		reader := splitAuthorityReader(t, db)
+		defer reader.Rollback()
+		tables, err := UnknownSplitTables(t.Context(), reader)
+		platformOK(t, err)
+		purposes, err := UnknownSplitSecrets(t.Context(), reader)
+		platformOK(t, err)
+		return [2][]string{tables, purposes}
+	}
+	if got := names(); got[0] != nil || got[1] != nil {
+		t.Fatalf("known content reported: %v", got)
+	}
+	migrationFixtures(t, db, splitAuthorityOther+`CREATE TABLE future(x)`)
+	if got := names(); !slices.Equal(got[0], []string{"future"}) || !slices.Equal(got[1], []string{"other-purpose"}) {
+		t.Fatalf("unknown content: %v", got)
 	}
 }

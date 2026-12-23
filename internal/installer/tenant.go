@@ -172,9 +172,22 @@ func tenantDropText(local bool) string {
 	return tenantUnit
 }
 
-// tenantDropIntact accepts only the one drop-in of the layout, byte for byte
-// as published. A local drop-in on a mounted layout, or the reverse, fails.
+// tenantDropBefore is the drop-in that earlier releases wrote for a layout.
+func tenantDropBefore(local bool) string {
+	if local {
+		return serviceunits.TenantLocalBefore
+	}
+	return serviceunits.TenantBefore
+}
+
+// tenantDropIntact accepts only a drop-in published for the layout, byte for
+// byte: the one of this installer or the one of the earlier releases. A local
+// drop-in on a mounted layout, or the reverse, fails.
 func tenantDropIntact(h tenantHost, local bool) bool {
+	return tenantDropIs(h, tenantDropText(local)) || tenantDropIs(h, tenantDropBefore(local))
+}
+
+func tenantDropIs(h tenantHost, want string) bool {
 	if h.trustedParent(tenantDrop) != nil {
 		return false
 	}
@@ -182,8 +195,7 @@ func tenantDropIntact(h tenantHost, local bool) bool {
 	if err != nil || len(entries) != 1 || entries[0] != path.Base(tenantDrop) {
 		return false
 	}
-	want := tenantDropText(local)
-	got, err := h.readTrusted(tenantDrop, int64(max(len(tenantUnit), len(serviceunits.TenantLocal)))+1, func(st fileState) error {
+	got, err := h.readTrusted(tenantDrop, int64(len(want))+1, func(st fileState) error {
 		if !st.mode.IsRegular() || st.links != 1 || st.owner != rootOwner || chmodBits(st.mode) != 0644 {
 			return errTenantLayout
 		}

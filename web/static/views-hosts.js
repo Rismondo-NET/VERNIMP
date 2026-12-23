@@ -623,6 +623,10 @@
     return '';
   };
   const platforms = { 'windows-amd64': 'Windows x64', 'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64' };
+  // In tenant mode a download names the tenant of the page in a header, which a plain link cannot.
+  const packageLink = (label, platform, { format, workerName, className = '' } = {}) => V.app?.session?.activeTenantId
+    ? V.fileButton(format === 'configured' ? 'agentConfigured' : format === 'exe' ? 'agentInstaller' : 'agentZip', label, { platform, workerName, primary: className.includes('primary') })
+    : html`<a class="${className}" download href="/api/v1/agent-packages/${encodeURIComponent(platform)}${format && `?format=${format}`}${workerName && `&workerName=${encodeURIComponent(workerName)}`}">${label}</a>`;
   // The Windows wizard takes a code but does not require one. Without a code the host arrives as an
   // adoption request; either way it gets nothing until an administrator reviews it here.
   // Codes travel in files, never as arguments: process auditing and deployment tools can record command lines.
@@ -643,8 +647,7 @@
     const choices = available.length ? available : Object.keys(platforms).map((platform) => ({ platform }));
     const configured = named && validPort && available.filter((p) => p.platform !== 'windows-amd64' || p.setup_sha256);
     if (configured?.length) {
-      const downloads = (host) => configured.map((p) => html`<a class="button" download
-        href="/api/v1/agent-packages/${encodeURIComponent(p.platform)}?format=configured&workerName=${encodeURIComponent(host)}">${platforms[p.platform]} · ${p.version} (.zip)</a>`);
+      const downloads = (host) => configured.map((p) => packageLink(`${platforms[p.platform]} · ${p.version} (.zip)`, p.platform, { format: 'configured', workerName: host, className: 'button' }));
       return html`<h3>1. Download a configured installer</h3>
         <p>Ready for <strong class="break">${example}</strong>. Each ZIP includes the worker address and public root certificate. The one-use code stays separate.</p>
         <div class="actions">${downloads(named)}</div>
@@ -672,8 +675,8 @@
         <details class="destination"><summary>Verify downloads or install manually</summary>
           <p>Compare the executable with a trusted release record. SHA256SUMS in the ZIP detects damage only.</p>
           ${available.map((p) => html`<p>${platforms[p.platform]} · SHA-256<br><code class="break">${p.setup_sha256 || p.binary_sha256}</code><br>
-            ${p.setup_sha256 && html`<a download href="/api/v1/agent-packages/windows-amd64?format=exe">Download Windows installer (.exe)</a> · `}
-            <a download href="/api/v1/agent-packages/${p.platform}">${platforms[p.platform]} support ZIP</a></p>`)}
+            ${p.setup_sha256 && html`${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe' })} · `}
+            ${packageLink(`${platforms[p.platform]} support ZIP`, p.platform)}</p>`)}
           <a download="vernimp-internal-ca.pem" href="/api/v1/internal-ca">Download the internal root certificate</a>
         </details>`;
     }
@@ -691,7 +694,7 @@
         const binary = windows ? 'vernimp-agent.exe' : 'vernimp-agent-' + p.platform;
         if (windows && p.setup_sha256) return html`<div class="destination">
           <h4>Windows x64 · ${p.version}</h4>
-          <div class="actions"><a class="button primary" href="/api/v1/agent-packages/windows-amd64?format=exe" download>Download Windows installer (.exe)</a></div>
+          <div class="actions">${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe', className: 'button primary' })}</div>
           <ol class="spaced-list">
             <li>On a new host, verify the installer and run it as an administrator. Enter the worker HTTPS address, choose the root PEM and confirm its SHA-256.</li>
             <li>Check the proposed Windows DNS name. ${windowsCode}</li>
@@ -700,11 +703,11 @@
           <details><summary>Verify the download and review requirements</summary>
             <p>Installer SHA-256<br><code class="break">${p.setup_sha256}</code></p>
             <p>Compare with the release build record. Windows PowerShell 5.1 and .NET Framework 4.8 are required. Script execution policy still applies. Update an enrolled host from its Agent updates panel.</p>
-            <a download href="/api/v1/agent-packages/windows-amd64">Download support ZIP</a>
+            ${packageLink('Download support ZIP', 'windows-amd64')}
           </details></div>`;
         return html`<details class="destination" name="agent-platform">
           <summary>${platforms[p.platform]}${p.version ? ' · ' + p.version : ''} — ${p.version ? 'Download and install' : 'Installation steps'}</summary>
-          ${p.version && html`<div class="actions"><a class="button" download href="/api/v1/agent-packages/${encodeURIComponent(p.platform)}">Download ${platforms[p.platform]} ZIP</a></div>
+          ${p.version && html`<div class="actions">${packageLink(`Download ${platforms[p.platform]} ZIP`, p.platform, { className: 'button' })}</div>
             <p>${binary} · SHA-256<br><code class="break">${p.binary_sha256}</code></p>
             <p>Verify the executable against the matching private release manifest. Check scripts against that release’s source. SHA256SUMS in the ZIP detects damage but cannot prove who published it.</p>`}
           ${windows ? html`<ol class="spaced-list">
@@ -921,10 +924,10 @@
       const environmentWords = (h) => h.unassigned ? 'Unassigned' : ui.ENVIRONMENTS[h.environment] || h.environment;
       return html`${title('Hosts', 'Install the agent, enroll the host and inspect its services. A consumer links a service to its certificate.', html`${may('read') && linkButton('LDAPS overview', '#hosts?show=ldaps')}${downloads}${hosts.length ? add : ''}`)}
         ${may('manage') && !api.isSample() && (!workerPort
-          ? html`<p class="notice">No agent port was reported. <a href="#settings/address">Check the private agent listener</a> before enrolling computers.</p>`
-          : !workerNames?.length ? html`<p class="notice">No eligible DNS name was reported for the agent certificate. <a href="#settings/address">Review the server names and agent listener</a> before using a configured installer.</p>`
-          : html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`)}
-        ${suspended.length > 0 && html`<p class="notice" id="hosts-suspended">${suspended.length === 1 ? 'One host is' : `${suspended.length} hosts are`} paused after a restore. Deliveries to ${suspended.length === 1 ? 'it wait' : 'them wait'} until ${restoring ? 'the restore is acknowledged and ' : ''}an administrator has compared the key fingerprint on ${suspended.length === 1 ? 'the host' : 'each host'} and reinstated ${suspended.length === 1 ? 'it' : 'them'}.${restoring ? html` <a href="#settings/backup">Review the restore</a>` : ''}</p>`}
+          ? html`<p class="notice">No agent port was reported. ${V.ui.settingLink('#settings/address', 'Check the private agent listener', 'Ask the server administrator to check the private agent listener')} before enrolling computers.</p>`
+          : !workerNames?.length ? html`<p class="notice">No eligible DNS name was reported for the agent certificate. ${V.ui.settingLink('#settings/address', 'Review the server names and agent listener', 'Ask the server administrator to review the server names and agent listener')} before using a configured installer.</p>`
+          : V.ui.settingOpen('address') && html`<p class="hint">Windows tray links unavailable? <a href="#settings/address">Choose the console address for agents</a>.</p>`)}
+        ${suspended.length > 0 && html`<p class="notice" id="hosts-suspended">${suspended.length === 1 ? 'One host is' : `${suspended.length} hosts are`} paused after a restore. Deliveries to ${suspended.length === 1 ? 'it wait' : 'them wait'} until ${restoring ? 'the restore is acknowledged and ' : ''}an administrator has compared the key fingerprint on ${suspended.length === 1 ? 'the host' : 'each host'} and reinstated ${suspended.length === 1 ? 'it' : 'them'}.${restoring && html` ${V.ui.settingLink('#settings/backup', 'Review the restore', '')}`}</p>`}
         ${pending.length > 0 && html`<p class="hint" id="hosts-pending">${waiting(pending.length, requests.length)} A pending host gets no work and no keys until an administrator confirms it. It then starts in Inspect only.</p>`}
         ${panel('Enrolled hosts', hosts.length ? V.tables.list('host', hosts, {
           caption: 'Enrolled hosts', noun: 'hosts', placeholder: 'Search host, address, version or connection', sort: 'name',

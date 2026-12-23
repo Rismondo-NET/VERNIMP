@@ -86,8 +86,6 @@ func TestCheckSplitActiveDrift(t *testing.T) {
 		"bootstrap":  projectBootstrap,
 		"approval":   `INSERT INTO main.approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('other','standing','active','fixture',1,9)`,
 		"scheduler":  `UPDATE main.heartbeat_settings SET next_attempt_ms=1`,
-		"updates":    `UPDATE main.platform_updates SET checked_ms=1,next_ms=2,check_repository='fixture/test'`,
-		"policy":     `UPDATE main.access_policy SET revision=2`,
 		"trigger":    `CREATE TRIGGER unexpected BEFORE UPDATE ON database_role BEGIN SELECT 1; END`,
 		"role-fk":    `ALTER TABLE main.tenant_routes ADD COLUMN unexpected INTEGER REFERENCES database_role(singleton)`,
 		"schema":     `ALTER TABLE main.notification_alert_throttle RENAME TO unexpected`,

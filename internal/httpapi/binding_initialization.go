@@ -193,7 +193,7 @@ type initializationDeployment struct {
 // reauthBindingInitialization starts the Microsoft re-sign-in that confirms
 // exactly one first setup. It asks only when the first setup could start.
 func (s *Server) reauthBindingInitialization(c *call) (int, any, error) {
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
@@ -214,7 +214,7 @@ func (s *Server) reauthBindingInitialization(c *call) (int, any, error) {
 	if status, body, err := s.readyForInitialization(c, consumer, binding, in.BindingInitializationInput); status != 0 || err != nil {
 		return status, body, err
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeApproval, c.user, c.token,
+	departure, err := s.startConfirmation(c, f, authn.PurposeApproval,
 		initializationProof(consumer, binding, in.BindingInitializationInput, in.Reason))
 	return s.leaveToConfirm(c, departure, err)
 }

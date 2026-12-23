@@ -55,11 +55,11 @@ func TestPrepareLocalConversion(t *testing.T) {
 			}
 			private := func() string { dir := t.TempDir(); splitCheck(t, os.Chmod(dir, 0700)); return dir }
 			p := splitPreparationPaths{private(), private(), private()}
-			inst, admin, token, err := PrepareTenantSource(ctx, s.cfg, s.clk, p.cold, "admin", used, vault.SecretString(password))
+			inst, admin, token, err := PrepareTenantSource(ctx, s.cfg, s.clk, p.cold, "admin", vault.SecretString(password))
 			defer token.Zero()
 			splitCheck(t, err)
 			r := splitLocalReview{database: s.cfg.Database, keyFile: s.cfg.KEKFile, installation: inst,
-				version: "0.1.37", admin: admin, name: "Default", usedLocal: used, clock: s.clk}
+				version: "0.1.37", admin: admin, name: "Default", clock: s.clk}
 			for _, path := range []string{filepath.Join(p.attempt, "backup"), filepath.Join(p.state, "reserved"), filepath.Join(p.state, "restart")} {
 				splitCheck(t, os.Mkdir(path, 0700))
 			}
@@ -106,7 +106,7 @@ func TestPrepareLocalConversion(t *testing.T) {
 				return in, out, cmd.Wait, nil
 			}
 			attempt := func() error {
-				c := LocalConversion{Admin: r.admin, Name: r.name, Source: splitLoginSource, Cold: p.cold, UsedLocal: used, Deadline: s.clk.Now().Add(time.Minute)}
+				c := LocalConversion{Admin: r.admin, Name: r.name, Source: splitLoginSource, Cold: p.cold, Deadline: s.clk.Now().Add(time.Minute)}
 				return launch.Convert(ctx, s.cfg, opt, c, string(token.Reveal()), confirm, start)
 			}
 			reject := func() {

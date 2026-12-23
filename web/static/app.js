@@ -22,7 +22,7 @@
   // A prerequisite editor may only return to one of the two certificate forms.
   function resumeCertificate(selected) {
     const target = selected.get('for');
-    if (!['console', 'certificate'].includes(target) || !V.ui.may('manage')) return {};
+    if (!['console', 'certificate'].includes(target) || !V.ui.may('manage') || (target === 'console' && !V.ui.settingOpen('address'))) return {};
     const consoleTLS = target === 'console';
     const query = new URLSearchParams();
     for (const key of consoleTLS ? ['name', 'consumer'] : ['consumer', 'host', 'kind', 'place']) {
@@ -58,6 +58,11 @@
     const role = V.app.session?.user?.role;
     if (a === 'settings' && b === 'tenants' && !c && (V.ui.canManageTenants() || V.ui.canConvertTenants()))
       return { name: 'settings-tenants', params: {} };
+    // The alerts of the installation reach a platform administrator whatever the role in this tenant is.
+    if (V.ui.canManageTenants?.()) {
+      if (a === 'settings' && b === 'installation' && !c) return { name: 'settings-installation', params: {} };
+      if (a === 'alerts' && !b) return { name: 'alerts', params: {} };
+    }
     if (role === 'requester' && (a !== 'requests' || b)) {
       return { name: 'requests', params: {}, redirect: '#requests' };
     }
@@ -76,6 +81,7 @@
     const editor = (name, dialog, params = {}) => ({ name, dialog, params: {}, editorParams: params });
     if (a === 'settings') {
       if (!b) return { name: 'settings', params: {} };
+      if (!V.ui.settingOpen(b)) return { name: 'settings', params: {}, redirect: '#settings' };
       if (['address', 'devices'].includes(b) && (!V.ui.may('manage') || api.isSample())) return { name: 'settings', params: {}, redirect: '#settings' };
       if (b === 'address' && c === 'certificate') {
         const params = { name: selected.get('name') || '', certificate: selected.get('certificate') || '', consumer: selected.get('consumer') || '' };
@@ -112,7 +118,7 @@
       const params = selected.has('machine') ? { machine: selected.get('machine') } : {};
       return c ? { name: 'csr-review', params: { id: c, ...params } } : { name: 'csr-new', params };
     }
-    const consoleName = selected.get('for') === 'console' && V.ui.may('manage') ? selected.get('name') || '' : '';
+    const consoleName = selected.get('for') === 'console' && V.ui.may('manage') && V.ui.settingOpen('address') ? selected.get('name') || '' : '';
     if (a === 'certificates' && b === 'manual' && c === 'new' && !d) return { name: 'manual-certificate-new', params: { endpointId: selected.get('endpoint') || '', ...pairing(), consumer: selected.get('consumer') || '', consoleName } };
     const certificate = selected.get('certificate') || '';
     if (a === 'consumers' && !b && certificate && V.ui.may('manage')) return { name: 'consumers', params: { certificate } };
@@ -187,6 +193,7 @@
   // ---- chrome ---------------------------------------------------------------------------------
   const teamSections = new Set(['certificates', 'consumers', 'deployments', 'jobs', 'alerts', 'approvals', 'hosts', 'requests']);
   const sectionVisible = (role, section) => V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
+    : section === 'alerts' && V.ui.canManageTenants?.() ? true
     : role === 'requester' ? section === 'requests'
     : role !== 'scoped' || teamSections.has(section);
 
@@ -237,7 +244,8 @@
   };
   function taskRoutes() {
     const tasks = [];
-    if (V.ui.canManageTenants()) tasks.push(['Tenants', 'Review status and rename tenants', '#settings/tenants']);
+    if (V.ui.canManageTenants()) tasks.push(['Tenants', 'Review status and rename tenants', '#settings/tenants'],
+      ['Installation alerts', 'Channels, messages and backup age for the whole installation', '#settings/installation']);
     if (V.ui.may('manage')) {
       tasks.push(
         ['New certificate', 'Choose names and a certificate authority', '#certificates/new'],
@@ -273,9 +281,10 @@
       ['Notifications', 'Microsoft Teams channels, email, webhooks and alert rules', '#settings/notifications'],
       ['Customer report sender', 'Company name, contact and logo on customer reports', '#settings/reports'],
       ['Backup', 'Backup status and restore quarantine', '#settings/backup'],
-      ['Platform updates', 'Console releases and agent versions', '#settings/updates'],
+      V.ui.inTenant() ? ['Agent updates', 'Update policy for production hosts', '#settings/updates']
+        : ['Platform updates', 'Console releases and agent versions', '#settings/updates'],
     );
-    return tasks;
+    return tasks.filter(([, , href]) => V.ui.hrefOpen(href));
   }
 
   function findTask() {
@@ -390,7 +399,7 @@
     const invoked = editor && main.contains(document.activeElement) && document.activeElement.matches('a[href]');
     const invoker = invoked && focusSelector(document.activeElement);
     const token = ++current.token;
-    const update = route.name === 'settings-updates' && ++updateRequest;
+    const update = route.name === 'settings-updates' && !V.ui.inTenant() && ++updateRequest;
     loadingUpdatePage = !!update;
     if (previous !== location.hash) V.ui.routeChanged();
     Object.assign(current, { name: route.name, params: route.params, hash: location.hash, data: null, json: '' });
@@ -492,11 +501,11 @@
         if (!update) await updateBanner();
         return;
       }
-      chrome(view, error.status === 404 ? 'Not found' : 'Not available');
+      chrome(view, error.tenantClosed ? 'Tenant is closed' : error.status === 404 ? 'Not found' : 'Not available');
       put(
         main,
         title(
-          error.status === 404 ? 'Not found' : error.unreachable ? 'The server did not answer' : 'This page could not be loaded',
+          error.tenantClosed ? 'Tenant is closed' : error.status === 404 ? 'Not found' : error.unreachable ? 'The server did not answer' : 'This page could not be loaded',
           error.status === 404 ? 'It may have been removed, or the address is wrong.' : error.message,
           html`<button type="button" data-action="reload-view">Try again</button>`,
         ),
@@ -573,7 +582,7 @@
     current.pendingRead = read;
     // Manual refreshes and polls share a route token. Order status reads at
     // dispatch, before either success or failure can change any of the three views.
-    const update = current.name === 'settings-updates' && ++updateRequest;
+    const update = current.name === 'settings-updates' && !V.ui.inTenant() && ++updateRequest;
     try {
       const data = await view.load(current.params);
       if (token !== current.token || (update && update !== updateRequest)) return;
@@ -619,7 +628,7 @@
   let loadingUpdatePage = false;
   async function updateBanner() {
     const session = app.session;
-    if (!session || session.tenantDirectoryReadOnly === true || app.expired || !V.ui.may('read')) return;
+    if (!session || session.activeTenantId || app.expired || !V.ui.may('read')) return;
     // On Platform updates, keep the page, banner and open drawer on the same
     // read. If navigation is still loading, it already owns that read.
     if (loadingUpdatePage) return;
@@ -831,13 +840,13 @@
     else if (current.name !== 'settings-updates' && await updateBanner()) return;
     if (stale()) return;
     try {
-      const { alerts } = await api.call('alerts');
+      const { alerts, missing } = await V.readAlerts();
       if (stale()) return;
       // The badge and the drawer count what this account has not cleared; the restore banner reads every alert.
       const open = alerts.filter(V.alertClear.isUnread);
       const cleared = alerts.filter(V.alertClear.isClearedByMe).length;
       if (preview && $('#alerts-panel').open) {
-        put(host, V.alertPreview(open, { cleared }));
+        put(host, V.alertPreview(open, { cleared, missing }));
         showClearAll(V.alertClear.tokens(open));
       }
       const restoreBanner = $('#restore-banner');
@@ -847,7 +856,7 @@
         node.id = 'restore-banner';
         node.className = 'banner';
         node.setAttribute('role', 'alert');
-        put(node, html`<strong>This instance was restored from a backup.</strong> Nothing is issued or delivered until you have reviewed it. <a href="#settings/backup">Review the restore</a>`);
+        put(node, html`<strong>This instance was restored from a backup.</strong> Nothing is issued or delivered until you have reviewed it. ${V.ui.settingLink('#settings/backup', 'Review the restore', '')}`);
         $('#banners').prepend(node);
       }
       badge.hidden = !open.length;
@@ -898,9 +907,9 @@
   });
   V.actions.register('cancel-editor', () => V.ui.requestModalClose());
 
-  V.fileButton = (kind, label, { id, generation, description = label, primary = false } = {}) => html`
+  V.fileButton = (kind, label, { id, generation, platform, workerName, description = label, primary = false } = {}) => html`
     <button type="button" class="${primary ? 'primary' : ''}" data-action="tenant-file" data-kind="${kind}"
-      data-id="${id}" data-generation="${generation}" aria-label="${description}">${label}</button>`;
+      data-id="${id}" data-generation="${generation}"${platform && html` data-platform="${platform}"`}${workerName && html` data-worker-name="${workerName}"`} aria-label="${description}">${label}</button>`;
 
   V.exportFile = async (button, params) => {
     const session = app.session;
@@ -1221,6 +1230,50 @@
     $('#bootstrap-form input')?.focus();
   }
 
+  V.actions.register('show-admin-recovery', () => showAdminRecovery());
+
+  // The code comes from a root command on the server. It opens no session: the person signs in next.
+  function showAdminRecovery() {
+    clearTimeout(retryTimer);
+    clearInterval(signInWait);
+    showGate(html`<div class="gate-panel">
+      <h1>Recover administrator access</h1>
+      <p>Set a new password for a local administrator. You need root access to the server. In a terminal there, run this command with your installation’s configuration file:</p>
+      <p><code class="break">/opt/vernimp/current/vernimpd admin recover -config /etc/vernimp/vernimpd.json</code></p>
+      <p>It shows a code that works once within 15 minutes. The service keeps running.</p>
+      <div id="admin-recovery-host"></div>
+    </div>`);
+    V.forms.mount($('#admin-recovery-host'), {
+      id: 'admin-recovery-form',
+      submit: 'Set the new password',
+      cancel: undefined,
+      redrawOn: [],
+      fields: [
+        { name: 'code', label: 'Recovery code', type: 'secret', required: true, hint: 'Copy it from the terminal.' },
+        { name: 'username', label: 'User name', type: 'text', required: true, hint: 'An enabled local administrator. All sessions of this account end.' },
+        { name: 'password', label: 'New password', type: 'secret', required: true, hint: 'At least 12 characters. It cannot be shown later.', validate: (v) => (v.length >= 12 ? '' : 'Use at least 12 characters.') },
+        { name: 'repeat', label: 'New password again', type: 'secret', required: true, validate: (v, all) => (v === all.password ? '' : 'The two passwords differ.') },
+      ],
+      async onSubmit(v) {
+        await api.call('recoverAdmin', { body: { code: v.code, username: v.username, password: v.password } });
+        return v.username;
+      },
+      onSuccess(username) {
+        showSignIn({ username, source: 'local', message: 'The new password is set. Sign in with it now.' });
+      },
+    });
+    const back = document.createElement('a');
+    back.href = '#';
+    back.className = 'button';
+    back.textContent = 'Back to sign-in';
+    back.onclick = (event) => {
+      event.preventDefault();
+      start();
+    };
+    $('#admin-recovery-form .form-actions').append(back);
+    $('#admin-recovery-form input')?.focus();
+  }
+
   // ---- start ----------------------------------------------------------------------------------
   function setMenu(open) {
     $('.shell > aside').classList.toggle('nav-open', open);
@@ -1300,6 +1353,13 @@
       ? html`${context}<a class="button" href="#settings/tenants">Manage tenants</a>` : context);
   }
 
+  // Only a restart of the service opens a closed tenant, so the state at sign-in or reload is the current one.
+  function closedTenants({ closedTenants: closed }) {
+    if (!V.ui.canManageTenants() || !closed?.length) return '';
+    return html`<div class="banner" role="alert"><strong>${closed.length === 1 ? 'Tenant is closed' : `${closed.length} tenants are closed`}</strong>
+      <span class="break">${closed.length === 1 && html`<bdi>${closed[0]}</bdi> did not open. `}The other tenants keep working. <a href="#settings/tenants">Show the reason</a></span></div>`;
+  }
+
   V.actions.register('choose-tenant', () => chooseTenant());
   function chooseTenant(linked = '') {
     const session = app.session;
@@ -1369,6 +1429,7 @@
     } catch (error) {
       if (error.code === 'tenant_changed') return; // already explained by the shared handler
       if (error.status === 401) return tenantNotice('Your session ended', 'Load the console and sign in again.');
+      if (error.tenantClosed) return tenantNotice('Tenant is closed', `${error.message} You are still in tenant ${session.activeTenantId}.`);
       if (error.outcomeUnknown) return tenantNotice('Switch not confirmed', 'Load the current tenant to check which tenant is active.');
       tenantNotice('Could not switch tenant', 'Load the current tenant to see which tenants you can still access.');
     }
@@ -1411,7 +1472,7 @@
     $('#operator-access').title = access.source ? `${access.roleName}, signed in with ${access.source}` : access.roleName;
     $('#mode-chip').hidden = app.mode !== 'sample';
     $('#sign-out').hidden = app.mode !== 'live';
-    $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local' || !!session.activeTenantId;
+    $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local';
     // The role is said once, next to the name; the footer keeps the version.
     const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
     $('#sidebar-status').textContent = who;
@@ -1419,7 +1480,7 @@
     $('.status-dot').classList.toggle('offline', app.mode === 'sample');
     if (app.mode === 'sample')
       put($('#banners'), html`<div class="banner" role="status"><strong>Sample data.</strong> Nothing shown here is real and nothing you press is sent. <a href="${location.pathname}">Leave sample mode</a></div>`);
-    else if (!resumed) put($('#banners'), '');
+    else if (!resumed) put($('#banners'), closedTenants(session));
     if (resumed) {
       if ($('#modal-body').childElementCount) $('#modal').showModal();
       if (!views[current.name]?.form) await refresh({ force: true });

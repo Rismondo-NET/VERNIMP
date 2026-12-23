@@ -231,11 +231,11 @@ func (s *Server) reauthBundle(c *call) (int, any, error) {
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, bundleProof(c, in.ExportOptions))
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, bundleProof(c, in.ExportOptions))
 	return s.leaveToConfirm(c, departure, err)
 }
 

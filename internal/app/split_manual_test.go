@@ -14,11 +14,9 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
-	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
-	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -101,8 +99,7 @@ func TestSplitManualInstallation(t *testing.T) {
 		s := newSite(t)
 		s.cfg = siteConfig(in.Directory)
 		s.clk = clock.NewFake(time.UnixMilli(in.NowMS))
-		seed := registerSite{initializedSiteSeed: s.closedSeed(), installation: in.Installation, adminID: in.Admin, usedLocal: true,
-			anchors: authz.IssuingCAAnchors{Staging: []string{in.Anchor}}}
+		seed := registerSite{initializedSiteSeed: s.closedSeed(), installation: in.Installation, adminID: in.Admin}
 		password := vault.SecretString(in.Password)
 		defer password.Zero()
 		seed.exercise(t, "exitAfter", "coordinator", password)
@@ -112,7 +109,7 @@ func TestSplitManualInstallation(t *testing.T) {
 	var original manualRows
 	source, input, version := observeManualSite(t, func(a *App) { original = readManualRows(t, a.DB.SQL()) })
 	seed := registerSite{initializedSiteSeed: source.closedSeed(), installation: input.Installation,
-		adminID: input.Admin, usedLocal: true, anchors: source.cfg.IssuingCAAnchors}
+		adminID: input.Admin}
 	password := vault.SecretString(input.Password)
 	defer password.Zero()
 	for _, scenario := range []string{"previewManualDrift", "manualDrift", "snapshotManualDrift"} {
@@ -178,59 +175,4 @@ func TestSplitManualInstallation(t *testing.T) {
 			splitCheck(t, err)
 		}
 	}
-}
-
-func TestSplitManualEvidence(t *testing.T) {
-	t.Parallel()
-	s, in, version := manualSite(t)
-	db, err := store.OpenExisting(t.Context(), s.cfg.Database)
-	splitCheck(t, err)
-	defer db.Close()
-	key, err := vault.Load(s.cfg.KEKFile, 1)
-	splitCheck(t, err)
-	defer key.Zero()
-	src := splitPreviewSource{usedLocal: true, keys: &keystore.Keystore{Vault: key}, anchors: s.cfg.IssuingCAAnchors}
-	ctx := t.Context()
-	splitCheck(t, db.Tx(ctx, func(tx *sql.Tx) error {
-		if !src.manualOK(ctx, tx) {
-			t.Fatal("valid upload rejected")
-		}
-		plain := src
-		plain.anchors = authz.IssuingCAAnchors{}
-		if plain.manualOK(ctx, tx) {
-			t.Fatal("missing anchor accepted")
-		}
-		original, err := splitrecovery.PlanProjectionSHA256(ctx, tx, in.Installation, in.Admin)
-		splitCheck(t, err)
-		for _, change := range []struct {
-			query string
-			valid bool
-		}{
-			{"UPDATE manual_certificate_requests SET csr_der=zeroblob(length(csr_der))", false},
-			{"UPDATE versions SET chain_pem=''", false},
-			{"UPDATE certificates SET name='Replacement'", true},
-			{"UPDATE manual_certificate_profiles SET subject='{}'", true},
-		} {
-			_, err = tx.ExecContext(ctx, "SAVEPOINT drift")
-			splitCheck(t, err)
-			result, err := tx.ExecContext(ctx, change.query)
-			splitCheck(t, err)
-			if n, err := result.RowsAffected(); err != nil || n != 1 || src.manualOK(ctx, tx) != change.valid {
-				t.Fatal("unexpected manual evidence result")
-			}
-			changed, err := splitrecovery.PlanProjectionSHA256(ctx, tx, in.Installation, in.Admin)
-			if err == nil && changed == original {
-				t.Fatal("uncommitted metadata changed without changing the plan")
-			}
-			_, err = tx.ExecContext(ctx, "ROLLBACK TO drift")
-			splitCheck(t, err)
-			_, err = tx.ExecContext(ctx, "RELEASE drift")
-			splitCheck(t, err)
-		}
-		checkManualSignedVariants(t, src, tx, version)
-		if !src.manualOK(ctx, tx) {
-			t.Fatal("original manual upload lost after variants")
-		}
-		return nil
-	}))
 }

@@ -78,6 +78,9 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "jobs", "steps", "journal":
 			// Drained work stays with its original history. No platform replay.
 			return SplitKeepTenant, true
+		case "policy":
+			// The platform starts with the defaults and uses the backup age only.
+			return SplitKeepTenant, true
 		case "idempotent_answers":
 			return SplitDiscard, true
 		case "approvals":
@@ -111,7 +114,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"certificates", "versions", "certificate_revisions", "certificate_requests",
 			"certificate_public_csrs", "certificate_templates", "certificate_template_versions",
 			"certificate_caa_evidence", "csr_enrollments", "csr_request_results", "request_links",
-			"renewal_info", "issuance_settings", "policy", "ca_profiles", "private_acme_profiles",
+			"renewal_info", "issuance_settings", "ca_profiles", "private_acme_profiles",
 			"acme_orders", "acme_revocations", "ca_time_observations", "adcs_profiles", "adcs_requests",
 			"manual_certificate_profiles", "manual_certificate_requests", "issuing_ca_crl_failures",
 			"issuing_ca_crl_restore_margin", "issuing_ca_generations", "issuing_ca_profiles",

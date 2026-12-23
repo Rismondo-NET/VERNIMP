@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -222,6 +223,17 @@ func TestCustomerReportsStayInTheirTenant(t *testing.T) {
 	beta.must(t, 200, "PUT", list+"/provider", map[string]any{"revision": 0, "name": "Beta Services"})
 	if code := beta.request(t, "POST", list, body).Code; code != 400 {
 		t.Fatalf("beta used the channel of alpha: %d", code)
+	}
+	// Every change and download is in the journal of its own tenant.
+	platform := a.Platform.DB.SQL()
+	for action, want := range map[string]int{"customer_report.provider.updated": 1, "customer_report.created": 1, "report.export.requested": 1} {
+		for name, q := range map[string]*sql.DB{"alpha": a.API.SessionCell(w.ctx, "alpha").Service.DB.SQL(), "the installation": platform} {
+			var n int
+			cellOK(t, q.QueryRowContext(w.ctx, `SELECT count(*) FROM audit_log WHERE action=?`, action).Scan(&n))
+			if name == "alpha" && n != want || name != "alpha" && n != 0 {
+				t.Errorf("%s: %d times in the journal of %s", action, n, name)
+			}
+		}
 	}
 	next, err := time.Parse(time.RFC3339, report["nextAt"].(string))
 	cellOK(t, err)

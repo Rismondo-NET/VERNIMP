@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 )
 
 // ProjectSplitUsers removes only local password verifiers from the combined
@@ -81,8 +83,15 @@ func splitUserTriggers(ctx context.Context, tx *sql.Tx) bool {
 	return rows.Err() == nil && len(expected) == 0
 }
 
-// Only called after the exact platform comparison. Check local principals
-// explicitly: unlike requester, reviewer and token owners these are not FKs.
+// A directory group in a team is a rule, not a grant: only a fresh sign-in can
+// match it. Local principals are not FKs, unlike requester, reviewer and token
+// owners, so check them here.
+const splitTeamSourceInvalid = `SELECT 1 FROM main.team_member_sources m
+		WHERE m.access NOT IN ('read','manage') OR typeof(m.principal)<>'text' OR trim(m.principal)=''
+		OR m.source NOT IN ('local','` + identitysource.Directory + `','` + LDAPIdentityTenant + `')
+		OR (m.source='local' AND NOT EXISTS(SELECT 1 FROM main.users u WHERE u.id=m.principal COLLATE BINARY))`
+
+// Only called after the exact platform comparison.
 const splitProjectionState = `SELECT total_changes(),(SELECT count(*) FROM main.users WHERE password_hash<>'' OR directory_verified_ms IS NOT NULL)
 	WHERE NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
 	AND NOT EXISTS(SELECT 1 FROM main.sessions)
@@ -90,8 +99,7 @@ const splitProjectionState = `SELECT total_changes(),(SELECT count(*) FROM main.
 	AND NOT EXISTS(SELECT 1 FROM main.bootstrap)
 	AND NOT EXISTS(SELECT 1 FROM main.idempotent_answers)
 	AND NOT EXISTS(SELECT 1 FROM main.verified_team_groups)
-	AND NOT EXISTS(SELECT 1 FROM main.team_member_sources m WHERE m.source IS NOT 'local'
-		OR m.access NOT IN ('read','manage') OR NOT EXISTS(SELECT 1 FROM main.users u WHERE u.id=m.principal COLLATE BINARY))
+	AND NOT EXISTS(` + splitTeamSourceInvalid + `)
 	AND NOT EXISTS(SELECT 1 FROM main.pragma_foreign_key_check(NULL,'main'))`
 
 func projectSplitUserRows(ctx context.Context, tx, platform *sql.Tx) error {

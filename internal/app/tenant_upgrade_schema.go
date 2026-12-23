@@ -12,6 +12,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/schemaswap"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -78,7 +79,7 @@ func (u *tenantUpgrade) pinSchema(ctx context.Context, members []schemaswap.Memb
 	for i, m := range members {
 		p := schemaswap.StagePath(m.Path, stage)
 		info, e := os.Lstat(p)
-		if e != nil || !noStoppedSidecars(p) || ctx.Err() != nil {
+		if e != nil || !noStoppedSidecars(p) || !erasure.Missing(p) || ctx.Err() != nil {
 			return tenancy.ErrUnavailable
 		}
 		sum, e := boundedClosedHash(p, info, info.Size())

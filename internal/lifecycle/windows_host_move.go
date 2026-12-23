@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"slices"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 )
 
@@ -59,8 +60,7 @@ func (a Acting) moveWindowsHost(ctx context.Context, tx *sql.Tx, m WindowsHostMo
 	if n != 1 {
 		return conflictf("the host membership changed. Refresh the page and review the move again")
 	}
-	return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure",
-		ObjectType: "worker_host", ObjectID: m.HostID, Detail: map[string]any{
-			"feature": "moveWindowsHost", "revision": revision, "fromGroupId": m.FromGroupID, "toGroupId": m.ToGroupID,
-		}})
+	detail := map[string]any{"feature": "moveWindowsHost", "revision": revision, "fromGroupId": m.FromGroupID, "toGroupId": m.ToGroupID}
+	approval.ConfirmationDetail(ctx, detail)
+	return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "access.configure", ObjectType: "worker_host", ObjectID: m.HostID, Detail: detail})
 }

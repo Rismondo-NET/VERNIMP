@@ -15,6 +15,7 @@ const (
 	configureLDAP  = "ldap.configure"
 	activateLDAP   = "ldap.activate"
 	deactivateLDAP = "ldap.deactivate"
+	removeLDAP     = "ldap.remove"
 )
 
 func (s *Server) ldapConfig(c *call) (int, any, error) {
@@ -88,6 +89,28 @@ func (s *Server) setLDAPActive(active bool) func(*call) (int, any, error) {
 		}
 		return s.ldapConfig(c)
 	}
+}
+
+func (s *Server) removeLDAPConfig(c *call) (int, any, error) {
+	f, err := s.federation()
+	if err != nil {
+		return failed(err)
+	}
+	var in struct {
+		confirmation
+		Version int64 `json:"version"`
+	}
+	defer in.OwnPassword.value.Zero()
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.confirmChange(c, in.confirmation, administration{Action: removeLDAP, LDAPVersion: in.Version}); err != nil {
+		return failed(err)
+	}
+	if err := f.RemoveLDAP(c.r.Context(), c.user.ID, in.Version); err != nil {
+		return failed(err)
+	}
+	return s.ldapConfig(c)
 }
 
 var ldapTestMessages = map[ldap.Cause]string{

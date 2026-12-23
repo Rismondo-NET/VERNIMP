@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -44,12 +45,18 @@ func (s *Server) localChange(action string) func(*call) (int, any, error) {
 		if action != authn.ChangeRole && in.Role != "" {
 			return failed(errBadRequest)
 		}
+		if s.splitEdge() && action != authn.ChangePassword {
+			return s.changeTenantUser(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role}, in.Password.value)
+		}
 		if action == authn.ChangePassword {
 			if err := s.confirmPerson(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, nil); err != nil {
 				return failed(err)
 			}
 		} else if err := s.confirmChange(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role}); err != nil {
 			return failed(err)
+		}
+		if s.splitEdge() {
+			return s.changeTenantPassword(c, in.Password.value)
 		}
 		u, err := s.Auth.ChangeLocal(ctx, c.user, c.token, action, id, in.Role, in.Password.value, func(tx *sql.Tx, lost bool) error {
 			_, err := s.as(c).ApproverChanged(ctx, tx, id, lost)
@@ -59,13 +66,17 @@ func (s *Server) localChange(action string) func(*call) (int, any, error) {
 			return failed(err)
 		}
 		if action == authn.ChangePassword {
-			http.SetCookie(c.w, &http.Cookie{Name: CookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+			dropSessionCookie(c)
 		}
 		if action == authn.DeleteAccount {
 			return nothing()
 		}
 		return ok(viewUser(u))
 	}
+}
+
+func dropSessionCookie(c *call) {
+	http.SetCookie(c.w, &http.Cookie{Name: CookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 
 func (s *Server) getAccessPolicy(c *call) (int, any, error) {
@@ -88,11 +99,14 @@ func (s *Server) setAccessPolicy(c *call) (int, any, error) {
 	if c.token == "" {
 		return failed(authz.ErrRole)
 	}
-	if err := s.confirmChange(c, in.confirmation, administration{Action: changeAccess, Policy: &in.AccessChange}); err != nil {
+	ctx, err := s.changeConfirmation(c, in.confirmation, administration{Action: changeAccess, Policy: &in.AccessChange})
+	if err != nil {
 		return failed(err)
 	}
-	ctx := c.r.Context()
 	policy, err := s.as(c).ChangeAccessPolicy(ctx, in.AccessChange, func(q store.Querier) error {
+		if s.CellID != "" { // the session is on the platform: the proof rereads it
+			return approval.CheckFreshConfirmation(ctx, q, s.Clock.Now())
+		}
 		return s.Auth.CheckAccountSession(ctx, q, c.user, c.token)
 	})
 	if err != nil {

@@ -59,80 +59,34 @@ func TestSplitLoginProfileBoundary(t *testing.T) {
 	f.check(t, reader, f.tenant(), ErrConflict)
 }
 
-func TestSplitLoginProfileEvent(t *testing.T) {
+// Events before the approval are history: whatever they say, the profile stays
+// the same. Only the conversion's own events have a fixed place and content.
+func TestSplitLoginProfileHistory(t *testing.T) {
 	t.Parallel()
 	f := inactiveBootstrapFixture(t, open(t), open(t))
 	b := DatabaseRole{Role: "combined"}
-	// Every child starts from exactly the five bootstrap events. Nothing
-	// appended by a child is committed or used in another child's history.
-	check := func(t *testing.T, e splitLoginEvent, nextPrev string, want error) {
-		t.Helper()
-		tx := inventoryTx(t, f.db.SQL())
-		e.appendTo(t, tx)
-		f.appendAdmissionAndBackup(t, tx, nextPrev)
-		f.check(t, tx, b, want)
-	}
 	for name, change := range map[string]func(*splitLoginEvent){
-		"actor":       func(e *splitLoginEvent) { e.actor = splitAdminOther },
-		"object":      func(e *splitLoginEvent) { e.id = splitAdminOther },
-		"other-user":  func(e *splitLoginEvent) { e.actor, e.id = splitAdminOther, splitAdminOther },
-		"kind":        func(e *splitLoginEvent) { e.kind = "instance" },
-		"action":      func(e *splitLoginEvent) { e.action = "session.sign_out" },
-		"denied":      func(e *splitLoginEvent) { e.outcome = "denied" },
-		"early":       func(e *splitLoginEvent) { e.ts = 1 },
-		"late":        func(e *splitLoginEvent) { e.ts = 4 },
-		"fraction":    func(e *splitLoginEvent) { e.ts = 2.5 },
-		"predecessor": func(e *splitLoginEvent) { e.prev = "other" },
-		"empty-hash":  func(e *splitLoginEvent) { e.hash = "" },
-		"same-hash":   func(e *splitLoginEvent) { e.hash = e.prev },
+		"actor":   func(e *splitLoginEvent) { e.actor, e.id = splitAdminOther, splitAdminOther },
+		"unknown": func(e *splitLoginEvent) { e.action, e.kind = "example.unknown", "example" },
+		"denied":  func(e *splitLoginEvent) { e.outcome = "denied" },
+		"clock":   func(e *splitLoginEvent) { e.ts = 9 },
+		"empty":   func(e *splitLoginEvent) { e.detail = "" },
+		"zone":    func(e *splitLoginEvent) { e.detail = `{"source":"fe80::1%lab"}` },
 	} {
 		t.Run(name, func(t *testing.T) {
+			tx := inventoryTx(t, f.db.SQL())
 			e := localSplitLogin()
 			change(&e)
-			check(t, e, e.hash, ErrConflict)
+			e.appendTo(t, tx)
+			f.appendAdmissionAndBackup(t, tx, e.hash)
+			f.check(t, tx, b, nil)
 		})
 	}
-	t.Run("successor", func(t *testing.T) { check(t, localSplitLogin(), "other", ErrConflict) })
-	for name, detail := range map[string]any{
-		"missing": `{}`, "broken": `{`, "not-text": []byte(splitLoginDetail), "null": `{"source":null}`,
-		"duplicate": `{"source":"192.0.2.40","source":"192.0.2.40"}`,
-		"escaped":   `{"source":"192.0.2.\u0034\u0030"}`, "padding": splitLoginDetail + " ",
-		"extra": `{"source":"192.0.2.40","x":1}`, "nul": splitLoginDetail + "\x00",
-		"directory": `{"method":"directory","source":"192.0.2.40"}`,
-		"ldap":      `{"method":"ldap","source":"192.0.2.40"}`,
-		"install":   `{"orderInstallConfirm":true,"source":"192.0.2.40"}`,
-		"renewal":   `{"renewalConfirm":true,"source":"192.0.2.40"}`,
-		"adoption":  `{"hostAdoptionConfirm":true,"source":"192.0.2.40"}`,
-		"hostname":  `{"source":"host.invalid"}`, "empty": `{"source":""}`,
-		"port": `{"source":"192.0.2.40:443"}`, "leading-zero": `{"source":"192.0.2.040"}`,
-		"zone": `{"source":"fe80::1%lab"}`, "brackets": `{"source":"[2001:db8::1]"}`,
-		"upper": `{"source":"2001:DB8::1"}`, "expanded": `{"source":"2001:db8:0:0:0:0:0:1"}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := localSplitLogin()
-			e.detail = detail
-			check(t, e, e.hash, ErrConflict)
-		})
-	}
-	t.Run("twice", func(t *testing.T) {
-		tx := inventoryTx(t, f.db.SQL())
-		e := localSplitLogin()
-		e.appendTo(t, tx)
-		e.prev, e.hash = e.hash, "second"
-		e.appendTo(t, tx)
-		f.appendAdmissionAndBackup(t, tx, e.hash)
-		f.check(t, tx, b, ErrConflict)
-	})
 	t.Run("misplaced", func(t *testing.T) {
 		tx := inventoryTx(t, f.db.SQL())
 		f.appendAdmissionAndBackup(t, tx, "")
 		localSplitLogin().appendTo(t, tx)
 		f.check(t, tx, b, ErrConflict)
-	})
-	t.Run("ipv6", func(t *testing.T) {
-		e := localSplitLogin()
-		e.ts, e.detail = 3, `{"source":"2001:db8::40"}`
-		check(t, e, e.hash, nil)
 	})
 }
 
@@ -178,23 +132,4 @@ func TestSplitLoginProfileDrift(t *testing.T) {
 			checkCompleted(t, reader, c.terminal, c.tag, ErrConflict)
 		})
 	}
-}
-
-func TestSplitLoginProfileInvalidAcrossPhases(t *testing.T) {
-	t.Parallel()
-	e := localSplitLogin()
-	e.detail = `{"source":"2001:db8::40%lab"}`
-	f := loginProfileFixture(t, e)
-	f.check(t, f.source, DatabaseRole{Role: "combined"}, ErrConflict)
-	tx := inventoryTx(t, f.db.SQL())
-	f.flip(t, tx)
-	f.check(t, tx, f.tenant(), ErrConflict)
-	platformOK(t, tx.Commit())
-	c := completionFor(f)
-	tx = c.finish(t)
-	c.appendCompletion(t, tx, map[string]any{"seq": 13, "flip_seq": 12})
-	platformOK(t, tx.Commit())
-	reader := splitUsersReader(t, c.db)
-	checkTerminalRead(t, reader, c.terminal, c.tag, nil)
-	checkCompleted(t, reader, c.terminal, c.tag, ErrConflict)
 }

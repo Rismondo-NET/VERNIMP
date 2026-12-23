@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -343,35 +344,38 @@ func TestSplitPendingBoundaries(t *testing.T) {
 	cell.admission.reopen()
 	for _, tc := range []struct{ name, change string }{
 		{"running", `UPDATE jobs SET state='running' WHERE id='issuing'`},
-		{"cancelled-open-order", `UPDATE jobs SET state='cancelled' WHERE id='issuing'`},
-		{"failed-open-order", `UPDATE jobs SET state='failed' WHERE id='issuing'`},
 		{"wrong-certificate", `UPDATE jobs SET subject_id='other' WHERE id='issuing'`},
 		{"step-intended", `UPDATE steps SET state='intended' WHERE job_id='issuing' AND name='validate'`},
 		{"step-unknown", `UPDATE steps SET state='unknown' WHERE job_id='issuing' AND name='validate'`},
 		{"unknown-outcome", `UPDATE steps SET outcome='unknown' WHERE job_id='issuing' AND name='validate'`},
-		{"retry-drift", `UPDATE steps SET next_run_ms=1 WHERE job_id='issuing' AND name='validate'`},
 		{"creating", `UPDATE acme_orders SET state='creating'`},
 		{"finalizing", `UPDATE acme_orders SET state='finalizing'`},
 		{"finalize-sent", `UPDATE acme_orders SET finalize_sent_ms=1`},
 		{"missing-link", `UPDATE acme_orders SET order_url=''`},
-		{"wrong-job", `UPDATE acme_orders SET job_id='missing'`},
 		{"planned-dns", `UPDATE dns_records SET state='planned'`},
 		{"orphan-dns", `UPDATE acme_orders SET state='abandoned'`},
+		// Nothing picks these up again. A paused host moves only the timer.
+		{"carried/cancelled-open-order", `UPDATE jobs SET state='cancelled' WHERE id='issuing'`},
+		{"carried/failed-open-order", `UPDATE jobs SET state='failed' WHERE id='issuing'`},
+		{"carried/ended-unknown", `UPDATE jobs SET state='needs_attention' WHERE id='issuing' AND 1=(SELECT count(*) FROM steps WHERE job_id='issuing' AND name='validate')`},
+		{"carried/moved-timer", `UPDATE steps SET next_run_ms=1 WHERE job_id='issuing' AND name='validate'`},
+		{"carried/order-without-job", `UPDATE acme_orders SET job_id='missing'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			carried := strings.HasPrefix(tc.name, "carried/")
 			rollback := errors.New("rollback")
 			err := cell.DB.Tx(ctx, func(tx *sql.Tx) error {
 				result, err := tx.ExecContext(ctx, tc.change)
 				if err != nil {
 					return err
 				}
-				if n, err := result.RowsAffected(); err != nil || n != 1 || handoffWorkSafe(ctx, tx, true) {
-					t.Fatal("unsafe or missing test mutation")
+				if n, err := result.RowsAffected(); err != nil || n != 1 || handoffWorkSafe(ctx, tx, true) != carried || handoffWorkSafe(ctx, tx, false) {
+					return errors.New("unsafe or missing test mutation")
 				}
 				return rollback
 			})
 			if !errors.Is(err, rollback) || !handoffWorkSafe(ctx, cell.DB.SQL(), true) {
-				t.Fatal("failed to restore control after mutation")
+				t.Fatalf("mutation or restored control: %v", err)
 			}
 		})
 	}

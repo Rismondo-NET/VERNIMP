@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,8 +20,8 @@ import (
 func TestConversionOtherSessions(t *testing.T) {
 	s := sessionServer(t)
 	s.Log = slog.New(slog.DiscardHandler)
-	s.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) string {
-		return "other_sessions"
+	s.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) ConversionCheck {
+		return ConversionCheck{Reason: ConversionOtherSessions, Blockers: []ConversionBlocker{{Code: "other_sessions"}}}
 	}
 	h := s.Handler()
 	clk := s.Clock.(*clock.Fake)
@@ -97,18 +100,18 @@ func TestConsoleConversion(t *testing.T) {
 	cookie := login.Result().Cookies()[0]
 	csrf := authn.CSRFToken(cookie.Value)
 	calls := 0
-	s.TenantConversion = func(_ context.Context, user store.User, token, source, name string, pw vault.Secret) string {
+	s.TenantConversion = func(_ context.Context, user store.User, token, source, name string, pw vault.Secret) ConversionCheck {
 		if token != cookie.Value || user.Username != "owner" {
 			t.Fatal("unbound approver")
 		}
 		if name == "" {
-			return "ready"
+			return ConversionCheck{Reason: ConversionReady}
 		}
 		calls++
 		if name != "Amber" || string(pw.Reveal()) != "fixture session password" {
 			t.Fatal("wrong confirmation")
 		}
-		return "accepted"
+		return ConversionCheck{Reason: ConversionAccepted}
 	}
 	if w := sessionRequest(h, "GET", conversionPath, "", cookie, ""); w.Code != 200 {
 		t.Fatalf("preflight %d", w.Code)
@@ -125,5 +128,40 @@ func TestConsoleConversion(t *testing.T) {
 	}
 	if w := sessionRequest(h, "POST", conversionPath, body, cookie, csrf); w.Code != 202 || calls != 1 {
 		t.Fatalf("confirmation %d calls %d", w.Code, calls)
+	}
+}
+
+// Everything in the way arrives at once, in the check and in a refused order.
+func TestConversionBlockers(t *testing.T) {
+	s := sessionServer(t)
+	h := s.Handler()
+	login := sessionRequest(h, "POST", "/api/v1/session", sessionLogin, nil, "")
+	cookie := login.Result().Cookies()[0]
+	blockers := []ConversionBlocker{
+		{Code: "work_pending", Title: "Work is still running.", Action: "Wait for it.", Link: "#jobs",
+			Objects: []ConversionObject{{Label: "Running job: deploy", Link: "#jobs/j"}}, More: true},
+		{Code: "other_sessions", Title: "Other sessions are signed in.", Action: "Sign them out."},
+	}
+	s.TenantConversion = func(context.Context, store.User, string, string, string, vault.Secret) ConversionCheck {
+		return ConversionCheck{Blockers: blockers}.Done()
+	}
+	read := func(w *httptest.ResponseRecorder, code int) {
+		t.Helper()
+		var got struct {
+			Ready    bool
+			Reason   string
+			Blockers []ConversionBlocker
+		}
+		sessionOK(t, json.Unmarshal(w.Body.Bytes(), &got))
+		if w.Code != code || got.Ready || got.Reason != "work_pending" || !reflect.DeepEqual(got.Blockers, blockers) {
+			t.Fatalf("status %d, reason %q, blockers %v", w.Code, got.Reason, got.Blockers)
+		}
+	}
+	read(sessionRequest(h, "GET", conversionPath, "", cookie, ""), 200)
+	const body = `{"name":"Amber","password":"fixture session password","acknowledged":true}`
+	read(sessionRequest(h, "POST", conversionPath, body, cookie, authn.CSRFToken(cookie.Value)), 409)
+	s.TenantConversion = nil
+	if w := sessionRequest(h, "GET", conversionPath, "", cookie, ""); w.Code != 200 || !strings.Contains(w.Body.String(), "managed_service_required") {
+		t.Fatalf("server without the service: %d", w.Code)
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-const scepRoute = "scep_profile"
+const scepRoute = store.RouteSCEPProfile
 
 // enableCellSCEP starts SCEP in one tenant cell. The platform index names the
 // tenant of a profile by the digest of its ID and never holds the profile.

@@ -132,6 +132,7 @@ var crossings = map[string]crossing{
 	"HEAD /pki/ca_{id}-g{generation}.crl":   {scopePlatform, issuerLookup},
 	"HEAD /pki/ca_{id}-g{generation}.crt":   {scopePlatform, issuerLookup},
 	// Identities live in the platform file; changing one acts in the cell.
+	"POST /api/v1/session/recover":                   {scopeTenant, "revokes the user's MCP tokens (authn/recover.go)"},
 	"POST /api/v1/session/password":                  {scopeTenant, "revokes the user's MCP tokens (authn/accounts.go:134 via accounts.go:54)"},
 	"POST /api/v1/users":                             {scopeTenant, ldapConfirmation},
 	"POST /api/v1/users/{id}/reset-password":         {scopeTenant, "revokes the user's MCP tokens (authn/accounts.go:134 via accounts.go:54)"},
@@ -151,6 +152,7 @@ var crossings = map[string]crossing{
 	http.MethodPut + " " + ldapSignInRoot + "/config":                 {scopeTenant, ldapRevocation},
 	http.MethodPost + " " + ldapSignInRoot + "/activate":              {scopeTenant, ldapConfirmation},
 	http.MethodPost + " " + ldapSignInRoot + "/deactivate":            {scopeTenant, ldapRevocation},
+	http.MethodPost + " " + ldapSignInRoot + "/remove":                {scopeTenant, ldapRevocation},
 	// The installation's own state, read from customer data.
 	"GET /api/v1/health":                   {scopeTenant, "reads CA profiles for the clock offset, the managed console certificates and the install blocker (handlers.go:81,91,355; lifecycle/updates.go:137-146)"},
 	"GET /api/v1/console/names":            {scopeTenant, consoleNames},
@@ -207,6 +209,48 @@ var crossings = map[string]crossing{
 	"POST /api/v1/mcp/tokens/reauth":                                         {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      {scopePlatform, reauthFlow},
 }
+
+// tenantHandled opens a crossing tenant route in tenant mode and names how it
+// reaches the other side there. A crossing without an entry stays closed, so a
+// new route fails closed until its owner has read the handler with both
+// databases in mind. An entry never replaces the crossing.
+var tenantHandled = map[string]string{
+	"POST /api/v1/approvals":                                                 tenantProof,
+	"POST /api/v1/approvals/{id}/confirm":                                    tenantProof,
+	"POST /api/v1/requests/{id}/approve":                                     tenantProof,
+	"POST /api/v1/approvals/reauth":                                          tenantReauth,
+	"POST /api/v1/approvals/{id}/confirm/reauth":                             tenantReauth,
+	"PUT /api/v1/settings/access-policy":                                     tenantProof,
+	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization":        tenantProof,
+	"POST /api/v1/certificates/{id}/deletion":                                tenantProof,
+	"PUT /api/v1/certificates/{id}/name":                                     tenantProof,
+	"PUT /api/v1/settings/device-addresses":                                  tenantProof,
+	"PUT /api/v1/settings/mcp":                                               tenantProof,
+	"PUT /api/v1/cleanup":                                                    tenantProof,
+	"POST /api/v1/mcp/tokens":                                                tenantProof,
+	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             tenantProof,
+	"POST /api/v1/certificates/{id}/deletion/reauth":                         tenantReauth,
+	"POST /api/v1/certificates/{id}/name/reauth":                             tenantReauth,
+	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": tenantReauth,
+	"POST /api/v1/settings/device-addresses/reauth":                          tenantReauth,
+	"POST /api/v1/settings/mcp/reauth":                                       tenantReauth,
+	"POST /api/v1/cleanup/reauth":                                            tenantReauth,
+	"POST /api/v1/mcp/tokens/reauth":                                         tenantReauth,
+	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      tenantReauth,
+	"POST /api/v1/scep-profiles":                                             tenantIndex,
+	"DELETE /api/v1/scep-profiles/{id}":                                      tenantIndex,
+	"GET /api/v1/setup-guide":                                                tenantGuide,
+	"PUT /api/v1/setup-guide":                                                tenantGuide,
+	"POST /api/v1/setup-guide/finish":                                        tenantGuide,
+	"GET /api/v1/users/{id}/approvals":                                       "only for an account with a role in this tenant, read on the platform (accountHere)",
+}
+
+const (
+	tenantProof  = "the platform spends the proof first; the tenant transaction admits the TenantProof once (spendConfirmation, authn/tenant_actions.go)"
+	tenantGuide  = "one guide per tenant in the tenant's database. The first administrator's event is in the platform's journal, which is not read: the guide of an added tenant never opens by itself"
+	tenantIndex  = "only the index entry of the tenant's own profile is written on the platform; it selects the tenant for a device"
+	tenantReauth = "the edge's federation stores the flow on the platform, bound to session, tenant and generation (startConfirmation, authn/tenant_actions.go)"
+)
 
 // nonAPIRoutes inventories what is served outside the API contract: the API's
 // not-found answer and the console files (Server.muxes), and the plain HTTP

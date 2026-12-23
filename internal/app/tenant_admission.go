@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // Admission belongs to one open generation. Never hold its mutex across I/O:
@@ -104,6 +106,32 @@ func (a *App) splitRequest(next http.Handler) http.Handler {
 		defer finish()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// admitPeer admits another tenant than the request's own, for account changes
+// that end access in every tenant an account can enter. A tenant that is not
+// open is nil: openCell catches up. The caller releases the admission.
+func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func(), error) {
+	for _, child := range a.splitCells {
+		if string(child.ID) != id {
+			continue
+		}
+		if child.admission.enter() {
+			if child.Available() {
+				return child.API, child.admission.leave, nil
+			}
+			child.admission.leave()
+			return nil, nil, nil
+		}
+		t, err := store.GetTenant(ctx, a.Platform.DB.SQL(), id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if t.State == "active" {
+			return nil, nil, authn.ErrTenantBusy
+		}
+	}
+	return nil, nil, nil
 }
 
 // Only the edge resolves a cell. Never choose one using a request parameter

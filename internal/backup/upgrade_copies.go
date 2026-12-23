@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -52,7 +53,9 @@ func sourceSchema(ctx context.Context, path string, minimum int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	file, err := checkCopyFile(path)
+	// This is the stopped original. A tenant can have a ledger of deleted
+	// keys, whose exact bytes the stop record and its verification cover.
+	file, err := checkCopyFile(path, true)
 	if err != nil {
 		return 0, err
 	}
@@ -83,7 +86,7 @@ func upgradeCopies(ctx context.Context, platform string, cells map[string]string
 			return refuse("the same file was named twice", nil)
 		}
 		keys[key] = true
-		f, err := checkCopyFile(path)
+		f, err := checkCopyFile(path, false)
 		if err != nil {
 			return err
 		}
@@ -364,11 +367,12 @@ func auditDigest(ctx context.Context, q store.Querier) ([32]byte, error) {
 // copyFile is a database copy checked while no SQLite handle is open on it:
 // closing another descriptor would drop SQLite's POSIX locks on Linux.
 type copyFile struct {
-	path string
-	info os.FileInfo
+	path   string
+	info   os.FileInfo
+	ledger bool // a ledger of deleted keys can stand next to it
 }
 
-func checkCopyFile(path string) (copyFile, error) {
+func checkCopyFile(path string, ledger bool) (copyFile, error) {
 	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return copyFile{}, refuse("a copy path is not absolute and clean", nil)
 	}
@@ -385,16 +389,19 @@ func checkCopyFile(path string) (copyFile, error) {
 	if f.Close() != nil || !single {
 		return copyFile{}, refuse("a copy is linked, replaced or below a link", nil)
 	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal", ".erasures"} {
+	if !ledger && !erasure.Missing(path) {
+		return copyFile{}, refuse("a copy has a sidecar", nil)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
 			return copyFile{}, refuse("a copy has a sidecar", nil)
 		}
 	}
-	return copyFile{path: path, info: info}, nil
+	return copyFile{path: path, info: info, ledger: ledger}, nil
 }
 
 func (c copyFile) recheck() error {
-	now, err := checkCopyFile(c.path)
+	now, err := checkCopyFile(c.path, c.ledger)
 	if err != nil {
 		return err
 	}

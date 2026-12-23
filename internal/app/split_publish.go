@@ -280,7 +280,7 @@ func splitClosedPair(path string, original os.FileInfo, anchor *splitAnchorPin) 
 		return zero, err
 	}
 	external, err := splitClosedHash(path+".audit-anchor", anchor.file)
-	if err != nil || external != sha256.Sum256(anchor.raw) || splitClosedSidecars(path) != nil {
+	if err != nil || external != anchor.digest || splitClosedSidecars(path) != nil {
 		return zero, errSplitClosed
 	}
 	return [2][32]byte{main, external}, nil
@@ -295,7 +295,10 @@ func copySplitFile(src, dst string, info os.FileInfo, want [32]byte) error {
 		return err
 	}
 	actual, err := in.Stat()
-	if err != nil || !actual.Mode().IsRegular() || !os.SameFile(actual, info) || actual.Size() != info.Size() || actual.Size() <= 0 || actual.Size() > 64<<20 {
+	if err != nil || !actual.Mode().IsRegular() || !os.SameFile(actual, info) || actual.Size() != info.Size() || actual.Size() <= 0 {
+		return errors.Join(errSplitClosed, in.Close())
+	}
+	if !splitSpaceFor(filepath.Dir(dst), actual.Size()) {
 		return errors.Join(errSplitClosed, in.Close())
 	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

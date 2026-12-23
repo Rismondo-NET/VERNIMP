@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -38,6 +37,10 @@ func (a splitBackupAttempt) compactOriginal(ctx context.Context, dir string, w s
 	if err != nil || !staged.Mode().IsRegular() || os.SameFile(staged, original) {
 		return zero, errSplitClosed
 	}
+	ledger, ok := pinSplitLedger(a.path)
+	if !ok {
+		return zero, errSplitClosed
+	}
 	intact := func() bool {
 		for path, want := range map[string]os.FileInfo{a.path: original, stage: staged, a.path + ".audit-anchor": anchor.file} {
 			info, err := os.Lstat(path)
@@ -45,12 +48,10 @@ func (a splitBackupAttempt) compactOriginal(ctx context.Context, dir string, w s
 				return false
 			}
 		}
-		for _, path := range []string{a.path, stage} {
-			if _, err := os.Lstat(path + ".erasures"); !errors.Is(err, os.ErrNotExist) {
-				return false
-			}
+		if platform, ok := splitLedgerFile(stage); !ok || platform != nil {
+			return false
 		}
-		return ctx.Err() == nil && splitCanonicalVacant(base)
+		return ledger.same(a.path) && ctx.Err() == nil && splitCanonicalVacant(base)
 	}
 	if !intact() || a.checkCompactSources(ctx, stage, w, anchor, false) != nil || !intact() {
 		return zero, errSplitClosed
@@ -106,7 +107,7 @@ func (a splitBackupAttempt) checkCompactSources(ctx context.Context, stage strin
 	defer func() { err = errors.Join(err, platform.Close()) }()
 	return db.Tx(ctx, func(tx *sql.Tx) error {
 		pin, err := pinSplitAnchor(ctx, tx, a.path)
-		if err != nil || !os.SameFile(anchor.file, pin.file) || !bytes.Equal(anchor.raw, pin.raw) ||
+		if err != nil || !os.SameFile(anchor.file, pin.file) || !anchor.same(pin) ||
 			pin.seq != w.FlipHead.Seq || pin.hash != w.FlipHead.Hash || backup.VerifyCurrentSchema(ctx, tx) != nil {
 			return errSplitClosed
 		}

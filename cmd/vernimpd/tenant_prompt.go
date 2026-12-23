@@ -56,7 +56,7 @@ func tenantScratchReady(base string) bool {
 
 type tenantSetup struct {
 	config, root, cold string
-	used, installed    bool
+	installed          bool
 }
 
 // Catch an occupied or incomplete layout before creating a session. The
@@ -90,6 +90,8 @@ func (s tenantSetup) vacant() bool {
 	return true
 }
 
+// Both profile names are accepted and mean the same: every installation goes
+// through one check of its present state.
 func parseTenantSetup(args []string) (tenantSetup, error) {
 	installed := len(args) == 9 && args[8] == "-installed"
 	if installed {
@@ -115,7 +117,7 @@ func parseTenantSetup(args []string) (tenantSetup, error) {
 	if inside(args[3], args[5]) || inside(args[5], args[3]) || inside(args[3], args[1]) || inside(args[5], args[1]) {
 		return tenantSetup{}, errTenantChild
 	}
-	return tenantSetup{args[1], args[3], args[5], args[7] == "existing", installed}, nil
+	return tenantSetup{args[1], args[3], args[5], installed}, nil
 }
 
 func (s tenantSetup) attempt() string {
@@ -158,8 +160,7 @@ func (ask tenantPrompt) checkedPassword(ctx context.Context, prompt string) (vau
 
 func (ask tenantPrompt) confirm(ctx context.Context, launch app.TenantLaunch, c app.LocalConversion, plan splitrecovery.Plan) (vault.Secret, error) {
 	if ctx.Err() != nil || plan.InstallationID != launch.Installation || plan.ServerVersion != launch.Version ||
-		plan.AdminID != c.Admin || plan.TenantName != c.Name || plan.DeadlineMS != c.Deadline.UnixMilli() ||
-		!c.UsedLocal && plan.H0.Seq != 6 || c.UsedLocal && plan.H0.Seq < 8 {
+		plan.AdminID != c.Admin || plan.TenantName != c.Name || plan.DeadlineMS != c.Deadline.UnixMilli() {
 		return vault.Secret{}, errTenantChild
 	}
 	canonical, err := plan.Canonical()

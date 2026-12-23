@@ -46,6 +46,21 @@ func PutLDAPSignIn(ctx context.Context, q Querier, s LDAPSignIn) error {
 	return err
 }
 
+// DeleteLDAPSignIn removes the configuration and its bind credential.
+func DeleteLDAPSignIn(ctx context.Context, q Querier) error {
+	s, err := GetLDAPSignIn(ctx, q)
+	if err != nil {
+		return err
+	}
+	if s.BindSecretID != "" {
+		if err := DeleteSecret(ctx, q, s.BindSecretID); err != nil {
+			return err
+		}
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM ldap_sign_in WHERE id=1`)
+	return err
+}
+
 func SetUserDirectoryLogin(ctx context.Context, q Querier, userID, login string) error {
 	_, err := q.ExecContext(ctx, `UPDATE users SET idp_login=? WHERE id=? AND idp_subject<>''`, login, userID)
 	return err

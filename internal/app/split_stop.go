@@ -13,6 +13,7 @@ import (
 	"sort"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -39,6 +40,21 @@ type stoppedDatabase struct {
 	Head         audit.Head
 	Created      audit.Head
 	Main, Anchor [32]byte
+	// The ledger of permanently deleted keys. Omitted when there is none, so
+	// the canonical bytes of every earlier stop stay unchanged.
+	Ledger erasure.State `json:",omitzero"`
+}
+
+// holds compares the pinned closed files with the recorded bytes.
+func (item stoppedDatabase) holds(pin *reloadCell) bool {
+	return pin.mainHash == item.Main && pin.anchorHash == item.Anchor && pin.ledger == item.Ledger
+}
+
+// stoppedLedger verifies the ledger against its database. Only a tenant holds
+// certificate keys, so the platform cannot have a ledger.
+func (item stoppedDatabase) stoppedLedger(ctx context.Context, q store.Querier, path string, keys *keystore.Keystore) (erasure.State, bool) {
+	state, err := erasure.Check(ctx, q, path, keys.Vault)
+	return state, err == nil && (item.Role.Role == "tenant" || state == erasure.State{})
 }
 
 func (s splitStop) digest() [32]byte {
@@ -141,6 +157,11 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 			!stoppedAnchor(ctx, owner.DB.SQL(), path, item.Head) || !checkpointStopped(ctx, owner.DB) {
 			return stop, tenancy.ErrUnavailable
 		}
+		ledger, ok := item.stoppedLedger(ctx, owner.DB.SQL(), path, owner.Keys)
+		if !ok {
+			return stop, tenancy.ErrUnavailable
+		}
+		item.Ledger = ledger
 		stop.Files = append(stop.Files, item)
 	}
 	closed = true
@@ -150,7 +171,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 	for i, owner := range owners {
 		path := owner.DB.Path()
 		var pin reloadCell
-		if !noStoppedSidecars(path) || pin.capture(path) != nil || !pair.matches(path, pin.file) {
+		if !noStoppedSidecars(path) || pin.capture(path) != nil || !pair.matches(path, pin.file) || pin.ledger != stop.Files[i].Ledger {
 			return stop, tenancy.ErrUnavailable
 		}
 		stop.Files[i].Main, stop.Files[i].Anchor = pin.mainHash, pin.anchorHash
@@ -190,7 +211,7 @@ func (a *App) stoppedSuspension(ctx context.Context, path string, pin *reloadCel
 	}
 	instance, _, err := store.GetInstance(ctx, cell.SQL())
 	item := stoppedDatabase{Suspended: true, Role: pin.role, Instance: instance, Head: pin.head, Created: pin.created,
-		Main: pin.mainHash, Anchor: pin.anchorHash}
+		Main: pin.mainHash, Anchor: pin.anchorHash, Ledger: pin.ledger}
 	ok := err == nil && instance != "" && item.inspect(ctx, cell, &keystore.Keystore{Vault: ring, Clock: a.Keys.Clock}, audit.Head{}, nil) &&
 		audit.CheckTenantHead(ctx, platform.SQL(), id, cell.SQL()) == nil &&
 		audit.CheckTenantStateReceipts(ctx, platform.SQL(), cell.SQL(), id, 1) == nil
@@ -199,8 +220,13 @@ func (a *App) stoppedSuspension(ctx context.Context, path string, pin *reloadCel
 
 // Immutable readers ignore sidecars that a later SQLite writer could use.
 // Reject even empty files and links before trusting a standalone main file.
+// The ledger of deleted keys is not one, but must be a regular file: its exact
+// bytes are recorded.
 func noStoppedSidecars(path string) bool {
-	for _, suffix := range []string{"-shm", "-wal", "-journal", ".erasures"} {
+	if _, ok := splitLedgerFile(path); !ok {
+		return false
+	}
+	for _, suffix := range []string{"-shm", "-wal", "-journal"} {
 		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
 			return false
 		}

@@ -68,7 +68,7 @@ func TestCheckSplitLocalAdmissionBoundary(t *testing.T) {
 func TestCheckSplitLocalAdmissionHistory(t *testing.T) {
 	t.Parallel()
 	f := splitBootstrapOnly(t, open(t))
-	for _, name := range []string{"legacy", "legacy-tail", "denied", "actor", "method", "zone", "twice", "misplaced", "wrong-approval", "wrong-attempt", "backups", "control"} {
+	for _, name := range []string{"no-login", "denied", "actor", "method", "zone", "twice", "misplaced", "wrong-approval", "wrong-attempt", "backups"} {
 		t.Run(name, func(t *testing.T) {
 			tx := inventoryTx(t, f.db.SQL())
 			f.registerAdmission(t, tx)
@@ -91,12 +91,9 @@ func TestCheckSplitLocalAdmissionHistory(t *testing.T) {
 				copy.attempt = NewID("split")
 			}
 			switch name {
-			case "legacy", "legacy-tail", "misplaced":
+			case "no-login", "misplaced":
 				f.appendAdmission(t, tx, "")
-				if name == "legacy-tail" {
-					e.action = "other"
-				}
-				if name != "legacy" {
+				if name == "misplaced" {
 					e.appendTo(t, tx)
 				}
 			case "backups":
@@ -106,10 +103,13 @@ func TestCheckSplitLocalAdmissionHistory(t *testing.T) {
 				e.appendTo(t, tx)
 				copy.appendAdmission(t, tx, e.hash)
 			}
-			if name == "control" {
-				f.checkAdmission(t, tx, nil)
-			} else {
+			// What happened before the approval is history. The approval, its
+			// use and the authorization must follow each other at the head.
+			switch name {
+			case "misplaced", "wrong-approval", "wrong-attempt", "backups":
 				f.checkAdmission(t, tx, ErrConflict)
+			default:
+				f.checkAdmission(t, tx, nil)
 			}
 		})
 	}
@@ -130,27 +130,45 @@ func localAdmissionFixture(t *testing.T) (inactiveFixture, *sql.Tx) {
 func TestCheckSplitLocalAdmissionDrift(t *testing.T) {
 	t.Parallel()
 	f, tx := localAdmissionFixture(t)
+	change := func(name, statement string, want error) {
+		t.Run(name, func(t *testing.T) {
+			_, err := tx.ExecContext(t.Context(), `SAVEPOINT admission_drift`)
+			platformOK(t, err)
+			defer func() {
+				_, err := tx.ExecContext(t.Context(), `ROLLBACK TO admission_drift; RELEASE admission_drift`)
+				platformOK(t, err)
+			}()
+			_, err = tx.ExecContext(t.Context(), statement)
+			platformOK(t, err)
+			f.checkAdmission(t, tx, want)
+		})
+	}
+	// Content of an installation in use is carried and never refused here.
 	for name, statement := range map[string]string{
-		"role":           `UPDATE database_role SET role='platform',preparing=1`,
-		"installation":   `UPDATE split_attempts SET installation_id='inst_'||lower(hex(randomblob(12)))`,
 		"bootstrap":      `UPDATE bootstrap SET used_ms=NULL`,
-		"admin":          `UPDATE users SET role='operator'`,
-		"disabled":       `UPDATE users SET disabled=1`,
-		"external":       `UPDATE users SET directory_verified_ms=1`,
 		"other-user":     `INSERT INTO users(id,username,password_hash,role,created_ms) SELECT '` + splitAdminOther + `','other',password_hash,role,1 FROM users`,
-		"verifier":       `UPDATE users SET password_hash=''`,
-		"session":        projectSession,
 		"seed":           `UPDATE heartbeat_settings SET next_attempt_ms=1`,
 		"access":         `UPDATE access_policy SET revision=2`,
 		"device":         `UPDATE device_address_policy SET defaults_digest='',revision=lower(hex(randomblob(16)))`,
-		"authority":      `UPDATE internal_ca SET key_secret_id=(SELECT key_secret_id FROM console_certificate)`,
-		"envelope":       splitAuthorityOther,
 		"work":           `INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('j','test','j','test','j','needs_attention',0,1,1)`,
 		"other-approval": `INSERT INTO approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('other','standing','active','fixture',1,9)`,
-		"state":          `UPDATE approvals SET state='active'`,
-		"spent-by":       `UPDATE approvals SET used_by='other'`,
-		"scope":          `UPDATE approvals SET objects='[]'`,
-		"aborted":        `UPDATE split_attempts SET phase='aborted',revision=1`,
+	} {
+		change(name, statement, nil)
+	}
+	for name, statement := range map[string]string{
+		"role":         `UPDATE database_role SET role='platform',preparing=1`,
+		"installation": `UPDATE split_attempts SET installation_id='inst_'||lower(hex(randomblob(12)))`,
+		"admin":        `UPDATE users SET role='operator'`,
+		"disabled":     `UPDATE users SET disabled=1`,
+		"external":     `UPDATE users SET directory_verified_ms=1`,
+		"verifier":     `UPDATE users SET password_hash=''`,
+		"session":      projectSession,
+		"authority":    `UPDATE internal_ca SET key_secret_id=(SELECT key_secret_id FROM console_certificate)`,
+		"envelope":     splitAuthorityOther,
+		"state":        `UPDATE approvals SET state='active'`,
+		"spent-by":     `UPDATE approvals SET used_by='other'`,
+		"scope":        `UPDATE approvals SET objects='[]'`,
+		"aborted":      `UPDATE split_attempts SET phase='aborted',revision=1`,
 		"other-attempt": `INSERT INTO approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('apv_'||lower(hex(randomblob(12))),'single_use','used','fixture',1,9);
 			INSERT INTO split_attempts SELECT 'split_'||lower(hex(randomblob(12))),installation_id,(SELECT id FROM approvals WHERE created_by='fixture'),order_body,order_tag,'aborted',phase_tag,admitted_ms,changed_ms,1 FROM split_attempts`,
 		"register-form": `PRAGMA ignore_check_constraints=ON; UPDATE split_attempts SET order_tag=zeroblob(31); PRAGMA ignore_check_constraints=OFF`,
@@ -161,17 +179,7 @@ func TestCheckSplitLocalAdmissionDrift(t *testing.T) {
 		"table":         `CREATE TABLE main.unexpected(v)`,
 		"temp":          `CREATE TEMP TABLE sessions(v)`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := tx.ExecContext(t.Context(), `SAVEPOINT admission_drift`)
-			platformOK(t, err)
-			defer func() {
-				_, err := tx.ExecContext(t.Context(), `ROLLBACK TO admission_drift; RELEASE admission_drift`)
-				platformOK(t, err)
-			}()
-			_, err = tx.ExecContext(t.Context(), statement)
-			platformOK(t, err)
-			f.checkAdmission(t, tx, ErrConflict)
-		})
+		change(name, statement, ErrConflict)
 	}
 	f.checkAdmission(t, tx, nil)
 }

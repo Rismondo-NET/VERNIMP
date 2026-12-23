@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -93,83 +94,197 @@ func inspectCombined(ctx context.Context, cfg Config) (blockers []string, err er
 	return blockers, nil
 }
 
+// splitObstacles are the codes of everything in the way, each once, and the
+// records behind them where the reader can act on single ones.
+type splitObstacles struct {
+	codes   []string
+	objects map[string][]httpapi.ConversionObject
+}
+
+func (o *splitObstacles) add(code string, objects ...httpapi.ConversionObject) {
+	if !slices.Contains(o.codes, code) {
+		o.codes = append(o.codes, code)
+	}
+	if len(objects) != 0 {
+		if o.objects == nil {
+			o.objects = map[string][]httpapi.ConversionObject{}
+		}
+		o.objects[code] = append(o.objects[code], objects...)
+	}
+}
+
 func combinedBlockers(ctx context.Context, tx *sql.Tx, path string, keys *keystore.Keystore) ([]string, error) {
-	blockers := splitpreflight.Check(ctx, tx)
-	if err := store.CheckSplitInventory(ctx, tx); err != nil {
-		blockers = append(blockers, "split_inventory_unverified")
+	found, err := combinedObstacles(ctx, tx, path, keys)
+	return found.codes, err
+}
+
+// combinedObstacles runs every check, also after one has failed, unless a
+// failure takes away what a later check reads.
+func combinedObstacles(ctx context.Context, tx *sql.Tx, path string, keys *keystore.Keystore) (splitObstacles, error) {
+	out := splitObstacles{codes: splitpreflight.Check(ctx, tx)}
+	if slices.Contains(out.codes, "db_evidence_unavailable") {
+		return out, ctx.Err()
+	}
+	tables, err := store.UnknownSplitTables(ctx, tx)
+	if err != nil {
+		return out, tenancy.ErrUnavailable
+	}
+	out.name("table_unknown", tables)
+	purposes, err := store.UnknownSplitSecrets(ctx, tx)
+	if err != nil {
+		return out, tenancy.ErrUnavailable
+	}
+	out.name("credential_unknown", purposes)
+	if !slices.Contains(tables, "audit_log") {
+		missing, err := store.MissingCertificates(ctx, tx)
+		if err != nil {
+			return out, tenancy.ErrUnavailable
+		}
+		out.name("record_missing", missing)
+	}
+	inventory := store.CheckSplitInventory(ctx, tx) == nil
+	if !inventory && len(tables) == 0 && !slices.Contains(out.codes, "split_metadata_present") {
+		out.add("split_inventory_unverified")
 	}
 	// An absent console pair can be intentional, but the DB alone cannot
 	// establish that an external TLS configuration will survive the split.
 	authority, err := store.ReadSplitAuthority(ctx, tx)
 	if err != nil {
-		blockers = append(blockers, "platform_authority_unverified")
+		out.add("platform_authority_unverified")
 	} else if authority.ConsoleSecretID == "" {
-		blockers = append(blockers, "external_tls_unverified")
+		out.add("external_tls_unverified")
 	}
 	// Scanning a blob into a string or a real into an integer can mask a
 	// changed storage class. Require the original singleton before staging.
 	if _, err := readSplitAddresses(ctx, tx); err != nil {
-		blockers = append(blockers, "console_address_unverified")
+		out.add("console_address_unverified")
 	}
-	// The generic preflight cannot verify an active issuer. Replace that
-	// blocker only after checking the whole account set and the credential.
-	id, _, err := store.GetInstance(ctx, tx)
-	if err != nil {
-		return nil, tenancy.ErrUnavailable
-	}
-	inventory, err := store.ReadSplitDirectory(ctx, tx, id, authn.SourceDirectory)
-	switch {
-	case err != nil:
-		blockers = append(blockers, "directory_inventory_unverified")
-		if !slices.Contains(blockers, "split_inventory_unverified") && !slices.Contains(blockers, "local_admin_missing") && store.CheckMigrationUsers(ctx, tx) != nil {
-			blockers = append(blockers, "user_transfer_unsupported")
+	if inventory && !slices.Contains(out.codes, "instance_missing") {
+		if err := out.directory(ctx, tx, keys); err != nil {
+			return out, err
 		}
-	case inventory.Unresolved.LDAPSettings || inventory.LDAPTeamSources != 0 || inventory.VerifiedLDAPGroups != 0 ||
-		inventory.Mode == store.SplitDirectoryAbsent && (inventory.MatchingEntraUsers+inventory.OtherEntraUsers+inventory.LDAPUsers+inventory.EntraTeamSources+inventory.VerifiedEntraGroups != 0):
-		blockers = append(blockers, "directory_transfer_unsupported")
-	case inventory.Mode != store.SplitDirectoryAbsent:
-		if store.CheckMigrationUsers(ctx, tx) == nil && validMigrationCredential(ctx, tx, keys) {
-			blockers = slices.DeleteFunc(blockers, func(b string) bool { return b == "directory_login_unsupported" })
-		} else if !slices.Contains(blockers, "directory_login_unsupported") {
-			blockers = append(blockers, "directory_transfer_unsupported")
+	}
+	if !slices.Contains(out.codes, "update_unresolved") && store.CheckSplitUpdates(ctx, tx) != nil {
+		out.add("update_transfer_unsupported")
+	}
+	// The default tenant takes over the record of erased keys at its first start.
+	// Only an intact, complete one can say later which keys were deleted.
+	erased := map[string]string{}
+	if keys != nil {
+		id, _, err := store.GetInstance(ctx, tx)
+		var recorded []erasure.Key
+		if err == nil {
+			recorded, err = erasure.Verify(ctx, tx, path, erasure.Owner{Instance: id, Vault: keys.Vault})
 		}
-	case !slices.Contains(blockers, "split_inventory_unverified") && !slices.Contains(blockers, "local_admin_missing") && store.CheckSplitUsers(ctx, tx) != nil:
-		blockers = append(blockers, "user_transfer_unsupported")
+		if ctx.Err() != nil {
+			return out, tenancy.ErrUnavailable
+		}
+		if err != nil {
+			out.add("erasure_unverified")
+		}
+		for _, k := range recorded {
+			erased[k.VersionID] = k.Fingerprint
+		}
 	}
-	if !slices.Contains(blockers, "update_unresolved") && store.CheckSplitUpdates(ctx, tx) != nil {
-		blockers = append(blockers, "update_transfer_unsupported")
-	}
-	// The ledger cannot be transferred without a verified instance and KEK transition.
-	var witnessed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action IN (?,?,?))`, erasure.ActionErased, erasure.ActionReapplied, erasure.ActionPreserved).Scan(&witnessed); err != nil {
-		return nil, tenancy.ErrUnavailable
-	}
-	_, err = os.Lstat(path + erasure.Suffix)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, tenancy.ErrUnavailable
-	}
-	if witnessed || err == nil {
-		blockers = append(blockers, "erasure_transition_unsupported")
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), "platform.db"+erasure.Suffix)); !errors.Is(err, os.ErrNotExist) {
+		out.add("erasure_unverified")
 	}
 	// A plan is valid only in this snapshot. Do not cache it for the flip or
 	// obscure a more specific reason why this source cannot be transferred.
-	if len(blockers) == 0 {
-		if plan, err := store.ReadSplitSecretPlan(ctx, tx); err != nil {
-			blockers = append(blockers, "secret_ownership_unverified")
-		} else if keys == nil || !checkSplitSourceVersions(ctx, tx, plan, keys.Vault) {
-			blockers = append(blockers, "certificate_versions_unverified")
+	plan, err := store.ReadSplitSecretPlan(ctx, tx)
+	switch {
+	case err != nil:
+		if !slices.ContainsFunc(out.codes, explainsPlan) {
+			out.add("secret_ownership_unverified")
 		}
+	case keys != nil:
+		unreadable, lost, ok := splitUnreadableKeys(ctx, tx, plan, keys.Vault, erased)
+		if !ok {
+			return out, tenancy.ErrUnavailable
+		}
+		if len(unreadable) != 0 {
+			out.add("keys_unreadable", unreadable...)
+		}
+		if len(lost) != 0 && !slices.Contains(out.codes, "erasure_unverified") {
+			out.add("key_missing", lost...)
+		}
+	default:
+		return out, tenancy.ErrUnavailable
 	}
-	return blockers, nil
+	return out, nil
 }
 
+// explainsPlan tells whether a code already says why the owner of every
+// credential could not be established. Any other failure needs its own entry.
+func explainsPlan(code string) bool {
+	switch code {
+	case "table_unknown", "credential_unknown", "split_metadata_present", "split_inventory_unverified",
+		"platform_authority_unverified", "update_transfer_unsupported", "update_unresolved",
+		"directory_inventory_unverified", "directory_login_ldap", "directory_key_pending", "instance_missing":
+		return true
+	}
+	return false
+}
+
+// name lists what the reader has to look up, once per name.
+func (o *splitObstacles) name(code string, names []string) {
+	for _, name := range names {
+		o.add(code, httpapi.ConversionObject{Label: name})
+	}
+}
+
+// directory names what keeps the sign-in configuration or an account back.
+func (o *splitObstacles) directory(ctx context.Context, tx *sql.Tx, keys *keystore.Keystore) error {
+	id, _, err := store.GetInstance(ctx, tx)
+	if err != nil {
+		return tenancy.ErrUnavailable
+	}
+	before := len(o.codes)
+	d, err := store.ReadSplitDirectory(ctx, tx, id, authn.SourceDirectory)
+	if err != nil {
+		o.add("directory_inventory_unverified")
+		return nil
+	}
+	if d.Unresolved.LDAPSettings {
+		o.add("directory_login_ldap")
+	}
+	if d.Unresolved.PendingKeyRefs != 0 || d.Unresolved.PendingOIDCCertificate {
+		o.add("directory_key_pending")
+	}
+	switch d.Mode {
+	case store.SplitDirectoryAbsent:
+	case store.SplitDirectoryOIDCActive, store.SplitDirectorySAMLActive, store.SplitDirectoryOIDCInactive, store.SplitDirectorySAMLInactive:
+		if !validMigrationCredential(ctx, tx, keys) {
+			o.add("directory_certificate")
+		}
+	default:
+		o.add("directory_inventory_unverified")
+	}
+	if len(o.codes) == before && !slices.Contains(o.codes, "local_admin_missing") && store.CheckMigrationUsers(ctx, tx) != nil {
+		o.add("directory_accounts")
+	}
+	return nil
+}
+
+// validMigrationCredential checks the certificate that sign-ins rely on after
+// the conversion, as it is stored now. When it was set up does not matter. A
+// configuration that is switched off has to be tested before anyone uses it, so
+// only its stored key must open.
 func validMigrationCredential(ctx context.Context, tx *sql.Tx, keys *keystore.Keystore) bool {
 	cfg, err := store.GetSignInSettings(ctx, tx)
 	if errors.Is(err, store.ErrNotFound) {
 		return true
 	}
-	if err != nil || !cfg.Active || keys == nil || keys.Clock == nil || !entraid.ValidID(cfg.TenantID) {
+	if err != nil || keys == nil || keys.Clock == nil || !entraid.ValidID(cfg.TenantID) {
 		return false
+	}
+	if !cfg.Active {
+		if cfg.SecretID == "" {
+			return true
+		}
+		key, err := keys.Get(ctx, tx, cfg.SecretID, "sign-in", "sign_in_certificate")
+		key.Zero()
+		return err == nil
 	}
 	cert := cfg.CertificatePEM
 	if cfg.Protocol == store.SignInProtocolSAML {
@@ -181,8 +296,7 @@ func validMigrationCredential(ctx context.Context, tx *sql.Tx, keys *keystore.Ke
 		return false
 	}
 	if cfg.Protocol == store.SignInProtocolSAML {
-		var fingerprint string
-		return tx.QueryRowContext(ctx, `SELECT json_extract(detail,'$.samlSigningSHA256') FROM main.audit_log WHERE action='sign_in.configured' AND outcome='ok' AND object_type='sign_in' AND object_id='sign-in' AND typeof(detail)='text' ORDER BY seq DESC LIMIT 1`).Scan(&fingerprint) == nil && fingerprint == pki.Fingerprint(chain[0])
+		return true
 	}
 	if cfg.Protocol != store.SignInProtocolOIDC || !entraid.ValidID(cfg.ClientID) {
 		return false

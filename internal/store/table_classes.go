@@ -60,6 +60,7 @@ var tableClasses = map[string]tableClass{
 	"setup_guide":                    everyFile,
 	"access_policy":                  everyFile,
 	"production_agent_release_halts": everyFile,
+	"policy":                         everyFile, // the platform uses only the backup age
 
 	"split_attempts":                  tenantOnly, // Historical evidence stays with the original audit chain.
 	"observations":                    tenantOnly,
@@ -84,7 +85,6 @@ var tableClasses = map[string]tableClass{
 	"request_links":                   tenantOnly,
 	"renewal_info":                    tenantOnly,
 	"issuance_settings":               tenantOnly,
-	"policy":                          tenantOnly,
 	"ca_profiles":                     tenantOnly,
 	"private_acme_profiles":           tenantOnly,
 	"acme_orders":                     tenantOnly,

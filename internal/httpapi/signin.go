@@ -51,6 +51,7 @@ func (s *Server) signInRoutes() []route {
 		{post, ldapSignInRoot + "/test", false, authz.Manage, s.testLDAPSignIn, scopePlatform, viaNone},
 		{post, ldapSignInRoot + "/activate", false, authz.Manage, s.setLDAPActive(true), scopePlatform, viaNone},
 		{post, ldapSignInRoot + "/deactivate", false, authz.Manage, s.setLDAPActive(false), scopePlatform, viaNone},
+		{post, ldapSignInRoot + "/remove", false, authz.Manage, s.removeLDAPConfig, scopePlatform, viaNone},
 		{get, authn.SignInStartPath, true, "", s.startSignIn, scopePlatform, viaNone},
 		{post, authn.SignInCallbackPath, true, "", s.signInCallback, scopePlatform, viaNone},
 		{get, "/api/v1/auth/flows/{id}", false, "", s.signInFlow, scopePlatform, viaNone},
@@ -126,7 +127,7 @@ func (s *Server) registeredAddress() (*url.URL, bool) {
 // atRegisteredAddress refuses to start, from a request body, a flow whose
 // cookie the provider's answer would not carry.
 func (s *Server) atRegisteredAddress(c *call) error {
-	u, ok := s.registeredAddress()
+	u, ok := s.console(c).registeredAddress()
 	if ok && authority(c.r.Host) == authority(u.Host) {
 		return nil
 	}
@@ -166,8 +167,12 @@ func (s *Server) signInOptions(c *call) (int, any, error) {
 		CanonicalOrigin string       `json:"canonicalOrigin"`
 		Unreachable     bool         `json:"unreachable"`
 		Problem         *problemView `json:"problem"`
-	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem"))}
-	if s.SignIn == nil {
+		// SessionChoices: the sign-in can replace later confirmations. In
+		// tenant mode every action needs its own proof (spendConfirmation).
+		SessionChoices bool `json:"sessionChoices"`
+	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem")), SessionChoices: !s.splitEdge()}
+	// Without a converted directory only the password form works in tenant mode.
+	if s.SignIn == nil || s.splitEdge() && !s.convertedReady(c.r.Context()) {
 		return ok(out)
 	}
 	settings, err := s.SignIn.Settings(c.r.Context())
@@ -261,7 +266,12 @@ func (s *Server) signInCallback(c *call) (int, any, error) {
 		if in.Cookie == "" || in.State == "" || c.r.URL.RawQuery != "" || s.atRegisteredAddress(c) != nil || (in.SAMLResponse != "" && len(form) != 2) {
 			return problemPage(c, authn.ProblemExpired)
 		}
-		complete = s.ConvertedSignIn
+		complete = func(ctx context.Context, in authn.Callback) (authn.Arrival, error) {
+			if arrival, confirmed, err := s.SignIn.ConfirmConverted(ctx, in); confirmed {
+				return arrival, err
+			}
+			return s.ConvertedSignIn(ctx, in)
+		}
 	} else if s.splitEdge() {
 		if len(form) != 2 || in.Cookie == "" || in.SAMLResponse == "" || in.State == "" || c.r.URL.RawQuery != "" || s.atRegisteredAddress(c) != nil || s.SplitSAML == nil {
 			return problemPage(c, authn.ProblemExpired)
@@ -607,7 +617,7 @@ func (a administration) canonical() (administration, bool) {
 		out.LocalSignIn, out.SessionMinutes, out.RoleSources = a.LocalSignIn, a.SessionMinutes, a.RoleSources
 	case configureLDAP:
 		out.LDAPDirectory, out.SessionMinutes, out.ReplaceBindCredential = a.LDAPDirectory, a.SessionMinutes, a.ReplaceBindCredential
-	case activateLDAP, deactivateLDAP:
+	case activateLDAP, deactivateLDAP, removeLDAP:
 		out.LDAPVersion = a.LDAPVersion
 	case prepareCredential, activateCredential, deactivateSignIn:
 	default:
@@ -622,6 +632,16 @@ func (a administration) canonical() (administration, bool) {
 // checks again when it is made.
 func (s *Server) refused(c *call, change administration) error {
 	ctx := c.r.Context()
+	if account, ok := tenantAccountChange(change); ok && s.CellID != "" {
+		_, _, err := s.Auth.CheckTenantAccount(ctx, s.platformDB(), s.db(), c.user, s.CellID, c.tenant.PlatformAdmin, account)
+		if err != nil || account.Action != authn.DeleteAccount {
+			return err
+		}
+		open, release := s.console(c).accountTenant(c, s, new(approval.Given))
+		defer release()
+		_, err = s.Auth.TenantsWithCopy(ctx, s.platformDB(), account.UserID, s.CellID, c.tenant.PlatformAdmin, open)
+		return err
+	}
 	switch change.Action {
 	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount, authn.DeleteAccount:
 		_, err := authn.CheckLocalChange(ctx, s.platformDB(), c.user, change.Action, change.UserID, change.Role)
@@ -657,6 +677,8 @@ func (s *Server) refused(c *call, change administration) error {
 		return f.CheckConfigureLDAP(ctx, *change.LDAPDirectory, change.SessionMinutes, change.ReplaceBindCredential)
 	case activateLDAP, deactivateLDAP:
 		return f.CheckLDAPActive(ctx, change.LDAPVersion, change.Action == activateLDAP)
+	case removeLDAP:
+		return f.CheckRemoveLDAP(ctx, change.LDAPVersion)
 	case prepareCredential:
 		return f.CheckPrepare(ctx)
 	case activateCredential:
@@ -666,19 +688,39 @@ func (s *Server) refused(c *call, change administration) error {
 }
 
 func (s *Server) confirmChange(c *call, by confirmation, change administration) error {
+	_, err := s.changeConfirmation(c, by, change)
+	return err
+}
+
+// changeConfirmation is confirmChange for a write that checks the confirmation
+// again in its own transaction, as every write in a tenant must.
+func (s *Server) changeConfirmation(c *call, by confirmation, change administration) (context.Context, error) {
+	ctx := c.r.Context()
 	request, known := change.canonical()
 	if !known {
 		by.OwnPassword.value.Zero()
-		return fmt.Errorf("%w: unknown action", errBadRequest)
+		return ctx, fmt.Errorf("%w: unknown action", errBadRequest)
 	}
 	if err := s.refused(c, request); err != nil {
 		by.OwnPassword.value.Zero()
-		return err
+		return ctx, err
 	}
-	return s.confirmPerson(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, request)
+	return s.personConfirmation(c, by, request.Action, request)
+}
+
+// personConfirmation confirms one administrative request. In a tenant the
+// returned context carries the proof, and the write must check it.
+func (s *Server) personConfirmation(c *call, by confirmation, action string, request any) (context.Context, error) {
+	if s.CellID != "" {
+		return s.tenantConfirmation(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, action, request)
+	}
+	return c.r.Context(), s.confirmPerson(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, request)
 }
 
 func (s *Server) reauthAdministration(c *call) (int, any, error) {
+	if s.splitEdge() {
+		return s.reauthTenantAdministration(c)
+	}
 	f, err := s.federation()
 	if err != nil {
 		return failed(err)
@@ -693,7 +735,7 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 		}
 		if in.Action == "sign_out_others" {
 			ctx := c.r.Context()
-			if s.TenantConversion(ctx, c.user, c.token, source(c.r), "", vault.Secret{}) != "other_sessions" {
+			if s.TenantConversion(ctx, c.user, c.token, source(c.r), "", vault.Secret{}).Reason != ConversionOtherSessions {
 				return failed(store.ErrConflict)
 			}
 			list, revision, err := s.Auth.OtherConversionSessions(ctx, c.user, c.token)
@@ -709,8 +751,8 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 		if !in.Acknowledged || !tenantDisplayName.MatchString(in.Name) || strings.TrimSpace(in.Name) != in.Name {
 			return failed(errBadRequest)
 		}
-		if reason := s.TenantConversion(c.r.Context(), c.user, c.token, source(c.r), "", vault.Secret{}); reason != "ready" {
-			return 409, map[string]string{"error": "Conversion unavailable.", "reason": reason}, nil
+		if check := s.TenantConversion(c.r.Context(), c.user, c.token, source(c.r), "", vault.Secret{}); check.Reason != ConversionReady {
+			return conversionRefused(check)
 		}
 		departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, authn.TenantConversionRequest(in.Name))
 		return s.leaveToConfirm(c, departure, err)
@@ -739,6 +781,9 @@ func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
 		if err := decode(c, &in); err != nil {
 			return failed(err)
 		}
+		if s.splitEdge() {
+			return s.changeTenantUser(c, in, administration{Action: action, UserID: c.id()}, vault.Secret{})
+		}
 		if err := s.confirmChange(c, in, administration{Action: action, UserID: c.id()}); err != nil {
 			return failed(err)
 		}
@@ -758,7 +803,7 @@ func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
 		if err != nil {
 			return failed(err)
 		}
-		return ok(disabledUser{userView: viewUser(u), Revoked: s.viewApprovals(given.SingleUse, names), Standing: s.viewApprovals(given.Standing, names)})
+		return ok(s.viewDisabled(u, given, names))
 	}
 }
 
@@ -768,6 +813,10 @@ type disabledUser struct {
 	userView
 	Revoked  []approvalView `json:"revokedApprovals"`
 	Standing []approvalView `json:"standingApprovals"`
+}
+
+func (s *Server) viewDisabled(u store.User, given approval.Given, names map[string]string) disabledUser {
+	return disabledUser{userView: viewUser(u), Revoked: s.viewApprovals(given.SingleUse, names), Standing: s.viewApprovals(given.Standing, names)}
 }
 
 func (s *Server) viewApprovals(all []approval.Approval, names map[string]string) []approvalView {
@@ -781,7 +830,7 @@ func (s *Server) viewApprovals(all []approval.Approval, names map[string]string)
 // userApprovals says what is in force of what a user gave, so that a person sees
 // what disabling the user does before doing it.
 func (s *Server) userApprovals(c *call) (int, any, error) {
-	if _, err := store.GetUser(c.r.Context(), s.platformDB(), c.id()); err != nil {
+	if err := s.accountHere(c.r.Context(), c.id()); err != nil {
 		return failed(err)
 	}
 	given, err := s.as(c).ApprovalsGivenBy(c.r.Context(), c.id())
@@ -897,6 +946,9 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 	if c.token == "" || approval.IsMCP(ctx) {
 		return ctx, errForbidden
 	}
+	if s.CellID != "" {
+		return s.tenantConfirmation(c, password, reauthID, purpose, action, request)
+	}
 	var proof authn.Confirmation
 	var err error
 	window := usesApprovalWindow(c.user, purpose)
@@ -929,6 +981,10 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 }
 
 func (s *Server) verifyConfirmation(c *call, password secretField, reauthID, purpose string, request any) error {
+	if s.CellID != "" {
+		_, err := s.spendConfirmation(c, password, reauthID, purpose, purpose, request)
+		return err
+	}
 	if authn.UserSource(c.user) == authn.SourceLDAP {
 		return s.confirmLDAPPassword(c, password, reauthID, purpose)
 	}
@@ -954,7 +1010,7 @@ func (s *Server) verifyConfirmation(c *call, password secretField, reauthID, pur
 }
 
 func (s *Server) reauthApproval(c *call) (int, any, error) {
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
@@ -971,7 +1027,7 @@ func (s *Server) reauthApproval(c *call) (int, any, error) {
 	if err := s.Service.Approvals.CheckCreate(c.r.Context(), s.db(), c.user.ID, in.input()); err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeApproval, c.user, c.token, in.canonical())
+	departure, err := s.startConfirmation(c, f, authn.PurposeApproval, in.canonical())
 	return s.leaveToConfirm(c, departure, err)
 }
 

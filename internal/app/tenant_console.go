@@ -10,13 +10,14 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -28,60 +29,76 @@ const consoleOrderLifetime = 2 * time.Minute
 
 const conversionPurpose = "tenant console approval v1"
 
-// Bind the interactive confirmation to the inventory seen at submission.
-// The privileged service receives only a sealed packet over a private socket.
-// The stopped daemon reopens the session, checks the plan and authenticates
-// the password or spent Microsoft confirmation again in the regular single-use admission path.
+// Bind the interactive confirmation to the installation, the administrator and
+// the audit history seen at submission. The privileged service receives only a
+// sealed packet over a private socket. The service keeps working until it is
+// stopped, so its history may have grown by then but must still contain the
+// head of the order. The stopped daemon runs every check again, reopens the
+// session and authenticates the password or spent Microsoft confirmation again
+// in the regular single-use admission path.
 type consoleOrder struct {
-	Directory                                              bool
-	Installation, Admin, Version, Name, Source, Projection string
-	Head                                                   audit.Head
-	Issued                                                 int64
-	TokenBytes                                             int
+	Directory                                  bool
+	Installation, Admin, Version, Name, Source string
+	Head                                       audit.Head
+	Issued                                     int64
+	TokenBytes                                 int
 }
 
-func (a *App) consoleConversion(cfg Config, version string) func(context.Context, store.User, string, string, string, vault.Secret) string {
+func (a *App) consoleConversion(cfg Config, version string) func(context.Context, store.User, string, string, string, vault.Secret) httpapi.ConversionCheck {
 	var busy atomic.Bool
 	var until time.Time // protected by busy
-	return func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) string {
+	blocked := func(codes ...string) httpapi.ConversionCheck {
+		var c httpapi.ConversionCheck
+		for _, code := range codes {
+			c.Blockers = append(c.Blockers, conversionBlocker(code))
+		}
+		return c.Done()
+	}
+	return func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) httpapi.ConversionCheck {
 		if cfg.Database != "/var/lib/vernimp/vernimp.db" || cfg.KEKFile != TenantServiceKey || cfg.KEKSourceFile != "/etc/vernimp/kek" ||
 			cfg.KEKVersion > 1 || !updates.ValidVersion(version) {
-			return "managed_service_required"
+			return blocked("managed_service_required")
 		}
 		if !busy.CompareAndSwap(false, true) {
-			return "busy"
+			return blocked("busy")
 		}
 		defer busy.Store(false)
 		if a.Platform.Keys.Clock.Now().Before(until) {
-			return "busy"
+			return blocked("busy")
 		}
-		if reason := conversionHostReady(version); reason != "" {
-			return reason
+		// What the host lacks is reported together with everything the database
+		// shows, so that one check names all that has to be done.
+		var host []string
+		if code := conversionHostReady(version); code != "" {
+			host = append(host, code)
 		}
 		order := consoleOrder{Admin: user.ID, Version: version, Name: name, Source: source}
-		if reason := a.checkConsoleOrder(ctx, cfg, token, &order, password); reason != "ready" || name == "" {
-			return reason
+		check := a.checkConsoleOrder(ctx, cfg, token, &order, password)
+		check.Blockers = append(blocked(host...).Blockers, check.Blockers...)
+		if check = check.Done(); check.Reason != httpapi.ConversionReady || name == "" {
+			return check
 		}
 		if !splitrecovery.ValidPlanTarget(name, version) || !validConversionSource(source) {
-			return "history_unsupported"
+			return blocked("busy")
 		}
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
-			return "busy"
+			return blocked("busy")
 		}
 		id := "update_" + hex.EncodeToString(nonce[:])
 		packet, err := order.seal(a.Platform.Vault, id, token, password)
 		if err != nil {
-			return "busy"
+			return blocked("busy")
 		}
 		defer clear(packet)
 		result := sendConsoleOrder(ctx, a.Platform.Keys.Clock, updates.Request{ID: id, Action: updates.TenantConversion, Version: version}, packet)
-		if result == "accepted" || result == "unknown" {
+		if result == httpapi.ConversionAccepted || result == httpapi.ConversionUnknown {
 			// A refused stop can leave this same process alive. Never allow
 			// another submission while the first approval can still be spent.
 			until = time.UnixMilli(order.Issued).Add(consoleOrderLifetime)
+			return httpapi.ConversionCheck{Reason: result}
 		}
-		return result
+		return blocked(result)
 	}
 }
 
@@ -90,91 +107,78 @@ func validConversionSource(source string) bool {
 	return err == nil && addr.Zone() == "" && addr.String() == source
 }
 
-func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o *consoleOrder, credential vault.Secret) string {
-	if !splitDestinationVacant(filepath.Dir(cfg.Database)) {
-		return "recovery_required"
+// checkConsoleOrder lists everything in the way of a conversion, in the order
+// in which it makes sense to act: first what the installation still has to do,
+// then the other sessions and last the caller's own. With an empty list, the
+// order is bound to the reviewed state.
+func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o *consoleOrder, credential vault.Secret) httpapi.ConversionCheck {
+	var check httpapi.ConversionCheck
+	add := func(codes ...string) {
+		for _, code := range codes {
+			check.Blockers = append(check.Blockers, conversionBlocker(code))
+		}
 	}
-	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, version: o.Version, clock: a.Platform.Keys.Clock, anchors: cfg.IssuingCAAnchors}
-	reason := "busy"
+	dir := filepath.Dir(cfg.Database)
+	if !splitDestinationVacant(dir) {
+		add("recovery_required")
+		return check.Done()
+	}
+	if b, short := conversionSpace(cfg.Database); short {
+		check.Blockers = append(check.Blockers, b)
+	}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, version: o.Version, clock: a.Platform.Keys.Clock}
 	err := r.readSource(ctx, func(s splitPreviewSource, tx *sql.Tx) error {
 		id, _, e := store.GetInstance(ctx, tx)
 		if e != nil || store.CheckNoSplitAttempt(ctx, tx, false) != nil {
-			reason = "recovery_required"
-			return nil
-		}
-		var sessions int
-		now := store.Ms(r.clock.Now())
-		if tx.QueryRowContext(ctx, "SELECT count(*) FROM main.sessions WHERE expires_ms>?", now).Scan(&sessions) != nil {
-			return tenancy.ErrUnavailable
-		}
-		user, e := store.GetUser(ctx, tx, o.Admin)
-		if e != nil || user.Disabled || user.Retired || (authn.UserSource(user) != authn.SourceLocal && authn.UserSource(user) != authn.SourceDirectory) || user.Role != "admin" {
-			reason = "single_admin_required"
-			return nil
-		}
-		if sessions != 1 {
-			reason = "other_sessions"
-			return nil
-		}
-		if store.CheckSplitAdministrator(ctx, tx, id, o.Admin) != nil {
-			reason = "credentials_unsupported"
-			return nil
-		}
-		if a.Platform.Auth.CheckAccountSession(ctx, tx, user, token) != nil {
-			reason = "sign_in_again"
+			add("recovery_required")
 			return nil
 		}
 		h, e := splitSnapshotHead(ctx, tx)
 		if e != nil || audit.CheckSnapshot(ctx, tx, h.Seq, h.Hash) != nil {
-			reason = "recovery_required"
+			add("audit_hold")
 			return nil
 		}
-		s.installation, s.usedLocal = id, h.Seq != 6
-		blockers, e := combinedBlockers(ctx, tx, s.path, s.keys)
+		s.installation = id
+		found, e := combinedObstacles(ctx, tx, s.path, s.keys)
 		if e != nil {
 			return e
 		}
-		for _, b := range blockers {
-			switch {
-			case b == "update_transfer_unsupported":
-				reason = "update_check_required"
-			case strings.Contains(b, "directory") || strings.Contains(b, "secret") || strings.Contains(b, "tls") || strings.Contains(b, "user_transfer"):
-				reason = "credentials_unsupported"
-			case strings.Contains(b, "certificate"):
-				reason = "certificates_unverified"
-			case strings.Contains(b, "unsupported") || strings.Contains(b, "unverified"):
-				reason = "history_unsupported"
-			default:
-				reason = "maintenance_pending"
-			}
+		user, e := store.GetUser(ctx, tx, o.Admin)
+		if e != nil || user.Disabled || user.Retired || (authn.UserSource(user) != authn.SourceLocal && authn.UserSource(user) != authn.SourceDirectory) || user.Role != string(authz.Admin) {
+			add("administrator_required")
 			return nil
 		}
-		if !s.certificatesOK(ctx, tx) {
-			reason = "certificates_unverified"
+		if len(found.codes) == 0 && store.CheckSplitSource(ctx, tx, o.Admin) != nil {
+			found.codes = append(found.codes, "source_profile_unverified")
+		}
+		list, e := describeConversion(ctx, tx, found.codes, found.objects)
+		if e != nil {
+			return e
+		}
+		check.Blockers = append(check.Blockers, list...)
+		others, e := otherSessions(ctx, tx, r.clock)
+		if e != nil {
+			return e
+		}
+		if others > 0 {
+			add("other_sessions")
+		}
+		current, e := a.Platform.Auth.ConfirmationSessionValid(ctx, tx, token, user)
+		if e != nil {
+			return e
+		}
+		if !current || a.Platform.Auth.CheckAccountSession(ctx, tx, user, token) != nil {
+			add("sign_in_again")
+		}
+		if len(check.Blockers) != 0 {
 			return nil
 		}
-		// Revoking other browsers never turns their newer login into proof
-		// for this one. Ask for a fresh login when the retained one is older.
-		var plain bool
-		if tx.QueryRowContext(ctx, `WITH last AS (
-			SELECT seq, action, actor, ts_ms FROM main.audit_log WHERE actor<>'system:update'
-			AND action NOT IN ('update.check_intent','update.check_result','session.others_signed_out')
-			AND NOT (outcome='denied' AND action IN ('session.reauthenticate','session.reauthenticate.repeated','request.denied','request.denied.repeated'))
-			ORDER BY seq DESC LIMIT 1)
-			SELECT last.action='session.sign_in' AND last.actor=s.user_id AND s.created_ms BETWEEN prev.ts_ms AND last.ts_ms
-			AND (prev.action<>'session.sign_in' OR prev.actor<>s.user_id OR s.created_ms>prev.ts_ms)
-			AND s.order_install_confirm=0 AND s.renewal_confirm=0 AND s.host_adoption_confirm=0
-			AND NOT EXISTS(SELECT 1 FROM main.sessions WHERE expires_ms>last.ts_ms AND expires_ms<=?1)
-			FROM main.sessions s JOIN last JOIN main.audit_log prev ON prev.seq=last.seq-1 WHERE s.expires_ms>?1`, now).Scan(&plain) != nil {
-			return tenancy.ErrUnavailable
+		fits, e := s.paceFits(ctx, tx, o.Admin, consoleOrderLifetime)
+		if e != nil {
+			return e
 		}
-		if !plain {
-			reason = "sign_in_again"
-			return nil
-		}
-		projection, e := splitrecovery.PlanProjectionSHA256(ctx, tx, id, o.Admin)
-		if e != nil || store.CheckSplitLocalDefaults(ctx, tx) != nil || s.localHistory(ctx, tx, o.Admin) != nil {
-			reason = "history_unsupported"
+		if !fits {
+			add("conversion_too_slow")
 			return nil
 		}
 		o.Directory = authn.UserSource(user) == authn.SourceDirectory
@@ -182,18 +186,17 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 		if o.Directory && o.Name != "" {
 			deadline := time.UnixMilli(o.Issued).Add(consoleOrderLifetime)
 			if a.Platform.Auth.CheckSpentTenantConversion(ctx, tx, user, token, o.Name, string(credential.Reveal()), deadline) != nil {
-				reason = "sign_in_again"
+				add("sign_in_again")
 				return nil
 			}
 		}
-		o.Installation, o.Head, o.Projection = id, h, projection
-		reason = "ready"
+		o.Installation, o.Head = id, h
 		return nil
 	})
 	if err != nil {
-		return "storage_unavailable"
+		check.Blockers = []httpapi.ConversionBlocker{conversionBlocker("storage_unavailable")}
 	}
-	return reason
+	return check.Done()
 }
 
 func (o consoleOrder) seal(v *vault.Vault, id, token string, pw vault.Secret) ([]byte, error) {
@@ -257,11 +260,11 @@ func WithConsoleOrder(ctx context.Context, cfg Config, clk clock.Clock, version,
 		return false, bad
 	}
 	token := string(raw[4+n : 4+n+o.TokenBytes])
-	c := LocalConversion{directory: o.Directory, Admin: o.Admin, Name: o.Name, Source: o.Source, Cold: cold, UsedLocal: o.Head.Seq != 6, Deadline: deadline}
-	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: o.Installation, version: version, admin: o.Admin, name: o.Name, clock: clk, directory: c.directory, usedLocal: c.UsedLocal, anchors: cfg.IssuingCAAnchors}
+	c := LocalConversion{directory: o.Directory, Admin: o.Admin, Name: o.Name, Source: o.Source, Cold: cold, Deadline: deadline}
+	r := splitLocalReview{database: cfg.Database, keyFile: cfg.KEKFile, installation: o.Installation, version: version, admin: o.Admin, name: o.Name, clock: clk, directory: c.directory, since: o.Head}
 	matches := func(p splitrecovery.Plan) bool {
 		return p.InstallationID == o.Installation && p.AdminID == o.Admin && p.ServerVersion == version && p.TenantName == o.Name &&
-			p.H0 == o.Head && p.ProjectionSHA256 == o.Projection && p.DeadlineMS == deadline.UnixMilli() && clk.Now().Before(deadline)
+			p.H0.Seq >= o.Head.Seq && p.DeadlineMS == deadline.UnixMilli() && clk.Now().Before(deadline)
 	}
 	// Refuse an expired order before the cold copy is written. A copy
 	// left behind by a later refusal is the installer's to inspect.

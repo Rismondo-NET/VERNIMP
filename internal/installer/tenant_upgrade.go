@@ -32,7 +32,8 @@ import (
 // Root never opens the tenant databases or the authority. The root-private
 // journal records each step before it is taken; an interrupted run resumes
 // when the same command runs again. Nothing goes back on its own, and nothing
-// here enables or starts a unit.
+// here enables or starts a unit. Once the target is confirmed, the drop-in of
+// an earlier release is replaced by the current one.
 const (
 	tenantUpgradeJournal = optDir + "/.tenant-upgrade.json"
 	tenantBackupRoot     = "/srv/vernimp-backup"
@@ -382,6 +383,9 @@ func (c *command) tenantUpgrade(ctx context.Context, h tenantUpgradeHost, arch s
 	case j.Target != b.Version || j.Archive != media.identity.Archive || j.Manifest != media.manifest:
 		return errTenantUpgradeOpen
 	}
+	if err = c.loadTenantDrop(ctx, h, j); err != nil {
+		return err
+	}
 	if rollback {
 		return c.rollbackTenantUpgrade(ctx, h, arch, j)
 	}
@@ -493,6 +497,9 @@ func (c *command) commitTenantUpgrade(ctx context.Context, h tenantUpgradeHost, 
 	if c.runUpgradeStep(ctx, h, upgradeCommit, j) != nil {
 		return errors.New("the upgrade commit failed or could not be confirmed; the new release is in place but not confirmed. Keep services stopped, inspect the service journal and rerun the same tenant-upgrade command, or roll back with --rollback")
 	}
+	if err = c.refreshTenantDrop(ctx, h); err != nil {
+		return err
+	}
 	if err = c.finishTenantUpgrade(ctx, h); err != nil {
 		return err
 	}
@@ -541,6 +548,9 @@ func (c *command) rollbackTenantUpgrade(ctx context.Context, h tenantUpgradeHost
 				return err
 			}
 			if c.runUpgradeStep(ctx, h, upgradeConfirm, j) == nil {
+				if err = c.refreshTenantDrop(ctx, h); err != nil {
+					return err
+				}
 				if err = c.finishTenantUpgrade(ctx, h); err != nil {
 					return err
 				}
@@ -588,6 +598,43 @@ func (c *command) rollbackTenantUpgrade(ctx context.Context, h tenantUpgradeHost
 		return err
 	}
 	c.say("Tenant upgrade to %s rolled back; %s is installed again. The service remains disabled and stopped. Verify the effective unit before starting it.\n", j.Target, j.From)
+	return nil
+}
+
+// refreshTenantDrop replaces the drop-in of an earlier release after the new
+// release has confirmed its data. From then on there is no way back, so the
+// old program never runs under the new drop-in.
+func (c *command) refreshTenantDrop(ctx context.Context, h tenantUpgradeHost) error {
+	local, err := c.tenantLocal()
+	if err != nil {
+		return errTenantLayout
+	}
+	if tenantDropIs(h, tenantDropText(local)) {
+		return nil
+	}
+	if !tenantDropIs(h, tenantDropBefore(local)) || !tenantStopped(ctx, h, true) {
+		return errTenantLayout
+	}
+	if h.write(tenantDrop, []byte(tenantDropText(local)), 0o644, rootOwner) != nil || !tenantDropIs(h, tenantDropText(local)) ||
+		h.control(ctx, "daemon-reload", "") != nil || !tenantStopped(ctx, h, true) {
+		return errTenantUpgradeWrite
+	}
+	return nil
+}
+
+// loadTenantDrop completes a replacement that was interrupted before systemd
+// read the new drop-in. Any other difference stays a refusal of the layout.
+func (c *command) loadTenantDrop(ctx context.Context, h tenantUpgradeHost, j *tenantUpgradeState) error {
+	local, err := c.tenantLocal()
+	if err != nil {
+		return errTenantLayout
+	}
+	if j.Phase != upgradeCommit && j.Phase != upgradeRollback || h.tenantManager(ctx, true) || !tenantDropIs(h, tenantDropText(local)) {
+		return nil
+	}
+	if h.control(ctx, "daemon-reload", "") != nil {
+		return errTenantUpgradeWrite
+	}
 	return nil
 }
 

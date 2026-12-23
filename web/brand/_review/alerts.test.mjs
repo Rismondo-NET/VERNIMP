@@ -39,7 +39,7 @@ test('split alerts need no backup read and survive an unavailable host route wit
     assert.match(view.render(await view.load()).text, /example\.invalid/);
     data.alerts = [];
     const empty = view.render(await view.load()).text;
-    assert.match(empty, /No open alerts.*Platform backup status is unavailable/s);
+    assert.match(empty, /No open alerts.*Backups cover the whole installation/s);
     assert.doesNotMatch(empty, /Nothing needs attention/);
     assert.equal(calls.includes('connectionProfiles'), role !== 'scoped');
     assert.ok(!calls.includes('backupStatus'));

@@ -23,8 +23,9 @@ func TestSplitReloadClosedSize(t *testing.T) {
 		if !pin.matches(path) {
 			t.Fatal("closed cell refused at size boundary")
 		}
-		if _, err := splitClosedHash(path, pin.file); (err == nil) != (size == 64<<20) {
-			t.Fatal("bootstrap size limit changed")
+		// Only free space bounds a copy; a hash streams any size.
+		if _, err := splitClosedHash(path, pin.file); err != nil {
+			t.Fatal("closed database above 64 MiB refused")
 		}
 	}
 }

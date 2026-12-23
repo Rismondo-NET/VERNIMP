@@ -150,6 +150,9 @@ func (s *Server) saveTeam(c *call) (int, any, error) {
 		Profiles: store.TeamProfiles{CA: uniqueTeamProfileIDs(in.CAProfileIDs), DNS: uniqueTeamProfileIDs(in.DNSProfileIDs),
 			Connections: uniqueTeamProfileIDs(in.ConnectionProfileIDs)},
 	}
+	if err := s.projectMembers(c, sources); err != nil {
+		return failed(err)
+	}
 	team, err := s.as(c).SaveTeam(c.r.Context(), cfg)
 	if err != nil {
 		return failed(err)

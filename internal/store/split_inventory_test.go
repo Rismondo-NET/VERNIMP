@@ -139,16 +139,15 @@ func TestCheckSplitInventorySequence(t *testing.T) {
 func TestCheckSplitInventoryOccupied(t *testing.T) {
 	db := open(t)
 	for name, values := range map[string]string{
-		"tenants":                  `(id,state,is_default,generation,schema_version,created_ms,state_ms) VALUES('gone','deleted',0,1,1,1,1)`,
-		"tenant_keys":              `VALUES('t',1,1,zeroblob(60),zeroblob(60),'active',1,NULL)`,
-		"tenant_members":           `VALUES('u','platform',NULL,'admin',1)`,
-		"tenant_role_mappings":     `VALUES('platform',NULL,'ldap','group','g','g','admin',1)`,
-		"platform_verified_groups": `VALUES('u','ldap','group','g',1)`,
-		"tenant_routes":            `VALUES('agent_host',zeroblob(32),'t',1)`,
-		"tenant_networks":          `VALUES('t','staging','device','192.0.2.0/24',1)`,
-		"device_claims":            `VALUES(zeroblob(32),'t',1)`,
-		"backup_sets":              `VALUES('s','complete',1,1)`,
-		"backup_set_members":       `VALUES('s','platform',NULL,'pending',NULL,NULL,NULL)`,
+		"tenants":              `(id,state,is_default,generation,schema_version,created_ms,state_ms) VALUES('gone','deleted',0,1,1,1,1)`,
+		"tenant_keys":          `VALUES('t',1,1,zeroblob(60),zeroblob(60),'active',1,NULL)`,
+		"tenant_members":       `VALUES('u','platform',NULL,'admin',1)`,
+		"tenant_role_mappings": `VALUES('platform',NULL,'ldap','group','g','g','admin',1)`,
+		"tenant_routes":        `VALUES('agent_host',zeroblob(32),'t',1)`,
+		"tenant_networks":      `VALUES('t','staging','device','192.0.2.0/24',1)`,
+		"device_claims":        `VALUES(zeroblob(32),'t',1)`,
+		"backup_sets":          `VALUES('s','complete',1,1)`,
+		"backup_set_members":   `VALUES('s','platform',NULL,'pending',NULL,NULL,NULL)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			tx := inventoryTx(t, db.SQL())
@@ -163,6 +162,23 @@ func TestCheckSplitInventoryOccupied(t *testing.T) {
 				t.Fatal("accepted nonempty split table")
 			}
 		})
+	}
+}
+
+// Cached directory groups of a combined installation are discarded, but a new
+// platform or a tenant never starts with any.
+func TestCheckSplitInventoryGroups(t *testing.T) {
+	tx := inventoryTx(t, open(t).SQL())
+	exec := func(query string) {
+		t.Helper()
+		_, err := tx.ExecContext(t.Context(), query)
+		platformOK(t, err)
+	}
+	exec(`PRAGMA defer_foreign_keys=ON; INSERT INTO main.platform_verified_groups VALUES('u','entra','group','g',1)`)
+	platformOK(t, CheckSplitInventory(t.Context(), tx))
+	exec(`UPDATE main.database_role SET role='platform',preparing=1`)
+	if CheckSplitInventory(t.Context(), tx) == nil {
+		t.Fatal("a platform kept cached groups")
 	}
 }
 

@@ -142,7 +142,11 @@ func TestReadSplitDirectoryMarkerDoesNotAdmit(t *testing.T) {
 	checkDirectoryInventory(t, reader, id, SplitDirectoryInventory{Mode: SplitDirectorySAMLInactive,
 		TenantConfigured: true, BreakGlassOnly: true, SAMLEntityPresent: true, SAMLSigningCertPresent: true,
 		LegacyAppRoles: true, AppRoles: true, Unresolved: SplitDirectoryUnresolved{SAMLTestMarkers: 1, TestRecords: 1}}, nil)
-	if plan, err := ReadSplitSecretPlan(ctx, reader); err != ErrConflict || plan != nil {
+	if _, err := ReadSplitSecretPlan(ctx, reader); err != nil {
+		t.Fatal("the marker of an earlier test names no credential")
+	}
+	migrationFixtures(t, source, `UPDATE sign_in_settings SET tested_secret_id='saml:short'`)
+	if plan, err := ReadSplitSecretPlan(ctx, splitUsersReader(t, source)); err != ErrConflict || plan != nil {
 		t.Fatal("inventory must not allow a populated sign-in reference")
 	}
 }

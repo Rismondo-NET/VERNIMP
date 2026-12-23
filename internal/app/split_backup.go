@@ -39,38 +39,31 @@ func (a splitBackupAttempt) create(ctx context.Context, source *store.DB, expect
 		if blockers, err := combinedBlockers(ctx, tx, a.path, a.keys); err != nil || len(blockers) != 0 {
 			return tenancy.ErrUnavailable
 		}
-		if i.ChainHead.Seq-3 >= 8 {
-			// A changed row after reservation must not become the expected
-			// snapshot. Reopen the independent handoff and recover the
-			// commitment from the authenticated, spent approval.
-			ref, err := approval.ReadSplitHandoff(ctx, a.keys.Vault, i.InstallationID, i.AttemptID, a.dir)
-			if err != nil || ref.IntentRef != i.IntentRef || ref.ChainHead != head {
-				return tenancy.ErrUnavailable
-			}
-			s := splitPreviewSource{path: a.path, keys: a.keys, installation: i.InstallationID, version: i.ServerVersion}
-			row, err := s.progress(ctx, tx, ref, "backup_started", head)
-			if err != nil || row.order.Intent != i {
-				return tenancy.ErrUnavailable
-			}
-			projection = row.order.Spent.Plan.ProjectionSHA256
+		// A changed row after reservation must not become the expected
+		// snapshot. Reopen the independent handoff and recover the
+		// commitment from the authenticated, spent approval.
+		ref, err := approval.ReadSplitHandoff(ctx, a.keys.Vault, i.InstallationID, i.AttemptID, a.dir)
+		if err != nil || ref.IntentRef != i.IntentRef || ref.ChainHead != head {
+			return tenancy.ErrUnavailable
 		}
+		s := splitPreviewSource{path: a.path, keys: a.keys, installation: i.InstallationID, version: i.ServerVersion}
+		row, err := s.progress(ctx, tx, ref, "backup_started", head)
+		if err != nil || row.order.Intent != i {
+			return tenancy.ErrUnavailable
+		}
+		projection = row.order.Spent.Plan.ProjectionSHA256
 		return nil
 	}); err != nil {
 		return backup.Record{}, "", tenancy.ErrUnavailable
 	}
 	i := expected
+	if i.AdminID == "" || projection == "" {
+		return backup.Record{}, "", tenancy.ErrUnavailable
+	}
 	opt := backup.CreateCombinedOptions{
 		Source: source, Installation: a.keys.Vault, Clock: a.keys.Clock, Out: filepath.Join(a.dir, "backup"),
 		InstanceID: i.InstallationID, ServerVersion: i.ServerVersion, ChainHead: i.ChainHead,
-	}
-	// The sealed admission suffix has exactly three events. H0 of 5 or
-	// 6 belongs to the original bootstrap profiles.
-	if i.ChainHead.Seq-3 >= 8 {
-		if i.AdminID == "" {
-			return backup.Record{}, "", tenancy.ErrUnavailable
-		}
-		opt.UsedLocalAdmin = i.AdminID
-		opt.UsedLocalProjection = projection
+		Admin: i.AdminID, Projection: projection,
 	}
 	ctx = audit.WithoutActingTeam(ctx)
 	record, digest, err := backup.CreateCombined(ctx, opt)

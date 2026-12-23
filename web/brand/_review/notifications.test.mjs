@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function editor(manage = true) {
+function editor(manage = true, tenant = false) {
   let spec;
   let closed = 0;
   const calls = [];
@@ -14,7 +14,7 @@ function editor(manage = true) {
   };
   const V = {
     views: {}, api: { isSample: () => false, call: (name, args) => { calls.push({ name, args }); return {}; } },
-    ui: { ENVIRONMENTS: { lab: 'Lab', staging: 'Staging', production: 'Production' }, may: () => manage,
+    ui: { ENVIRONMENTS: { lab: 'Lab', staging: 'Staging', production: 'Production' }, may: () => manage, inTenant: () => tenant, settingOpen: (key) => !tenant || !['address', 'backup', 'signin'].includes(key),
       html: (parts, ...values) => String.raw({ raw: parts }, ...values.map((v) => (Array.isArray(v) ? v.join('') : v || v === 0 ? v : ''))),
       panel: (heading, body) => `${heading}${body}`, empty: (heading) => heading, table: (heads, rows) => rows.flat().join(' '), chip: (tone, text) => text,
       button: (label) => label, roleReason: () => '', fit: (text) => text, when: (at) => at, openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
@@ -115,4 +115,17 @@ test('Notifications warns while no rule sends the failures of VERNIMP itself', (
   assert.doesNotMatch(page({ ...rule, environment: 'lab', installation_wide: true }), warning);
   assert.doesNotMatch(page({ ...rule, environment: 'lab' }, rule), warning);
   assert.doesNotMatch(page(), warning);
+});
+
+test('a tenant is told only about alerts it can receive', () => {
+  const view = editor(true, true);
+  const rule = { id: 'r', name: 'Lab', events: ['failure'], channel_ids: ['ch'], certificate_ids: [], delivery: 'immediately', environment: 'lab' };
+  const page = view.page({ ...view.data, messages: [], rules: [rule] });
+  assert.match(page, /No rule sends failures that belong to no certificate, such as a failed discovery scan or notification channel\./);
+  assert.match(page, /turn on “Also send alerts about VERNIMP and shared systems”/);
+  assert.match(page, /ask the server administrator to set the server address/);
+  assert.doesNotMatch(page, /#settings\/address|failed backup/);
+  const option = view.open('edit-notification-rule').fields({ delivery: 'immediately' }).find((f) => f.name === 'installation_wide');
+  assert.match(option.hint, /never sends alerts about notification channels, discovery scans/);
+  assert.doesNotMatch(option.hint, /backups|sign-in|server address/);
 });

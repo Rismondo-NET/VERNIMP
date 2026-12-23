@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
+	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -22,6 +24,7 @@ type reloadCell struct {
 	file, anchor os.FileInfo
 	mainHash     [32]byte
 	anchorHash   [32]byte
+	ledger       erasure.State
 	lock         *instancelock.Lock
 	fresh        bool
 	active       bool
@@ -52,7 +55,7 @@ func (pin *reloadCell) matchesState(ctx context.Context, q store.Querier) bool {
 // Called after initialization or suspension closes the writer under its lock.
 func (pin *reloadCell) capture(path string) error {
 	file, err := os.Lstat(path)
-	if err != nil || splitClosedSidecars(path) != nil {
+	if err != nil || closedWriter(path) != nil {
 		return tenancy.ErrUnavailable
 	}
 	anchor, err := os.Lstat(path + ".audit-anchor")
@@ -67,11 +70,33 @@ func (pin *reloadCell) capture(path string) error {
 		return tenancy.ErrUnavailable
 	}
 	pin.anchorHash, err = boundedClosedHash(path+".audit-anchor", anchor, anchor.Size())
-	if err != nil || splitClosedSidecars(path) != nil {
+	if err != nil {
+		return tenancy.ErrUnavailable
+	}
+	pin.ledger, err = closedLedger(path)
+	if err != nil || closedWriter(path) != nil {
 		return tenancy.ErrUnavailable
 	}
 	pin.fresh = true
 	return nil
+}
+
+// closedLedger pins the exact ledger of deleted keys next to a database. Only
+// the check against that database says whether it is the right one.
+func closedLedger(path string) (erasure.State, error) {
+	name := path + erasure.Suffix
+	info, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return erasure.State{}, nil
+	}
+	if err != nil {
+		return erasure.State{}, tenancy.ErrUnavailable
+	}
+	hash, err := boundedClosedHash(name, info, min(info.Size(), erasure.MaxSize))
+	if err != nil {
+		return erasure.State{}, tenancy.ErrUnavailable
+	}
+	return erasure.State{Size: info.Size(), Hash: hash}, nil
 }
 
 func (pin *reloadCell) matches(path string) bool {
@@ -87,7 +112,10 @@ func (pin *reloadCell) matches(path string) bool {
 			return false
 		}
 		anchor, err := boundedClosedHash(path+".audit-anchor", pin.anchor, pin.anchor.Size())
-		if err != nil || anchor != pin.anchorHash || splitClosedSidecars(path) != nil {
+		if err != nil || anchor != pin.anchorHash || closedWriter(path) != nil {
+			return false
+		}
+		if ledger, err := closedLedger(path); err != nil || ledger != pin.ledger {
 			return false
 		}
 	}
@@ -194,7 +222,7 @@ func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool
 
 func (p *splitStartPair) closedCellsMatch() bool {
 	for path, pin := range p.added {
-		if pin.lock == nil || splitClosedSidecars(path) != nil || !pin.matches(path) {
+		if pin.lock == nil || closedWriter(path) != nil || !pin.matches(path) {
 			return false
 		}
 		// No new writer will check a suspended file. Keep its exact bytes

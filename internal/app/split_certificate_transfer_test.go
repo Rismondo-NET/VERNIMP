@@ -25,6 +25,8 @@ import (
 func TestSplitCertificateTransfer(t *testing.T) {
 	seed := prepareRegisterSite(t, store.NewID("test"))
 	for _, name := range []string{"valid", "wrong key", "fingerprint", "serial", "expiry", "extra leaf", "broken chain", "writer drift", "missing version", "shadow"} {
+		// What a version records beside its key is history. It is carried as it is.
+		carried := name == "valid" || name == "serial" || name == "expiry" || name == "broken chain"
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			s := seed.copySite(t)
@@ -88,12 +90,15 @@ func TestSplitCertificateTransfer(t *testing.T) {
 				if e != nil || plan[last.KeySecretID] != store.SplitSecretTenant {
 					t.Fatal("unclassified source")
 				}
-				sourceValid := name == "valid" || name == "writer drift" || name == "missing version" || name == "shadow"
-				if checkSplitSourceVersions(ctx, left, plan, from) != sourceValid || checkSplitSourceVersions(ctx, left, plan, to) {
-					t.Fatal("source validation mismatch")
+				sourceValid := carried || name == "writer drift" || name == "missing version" || name == "shadow"
+				for _, ring := range []*vault.Vault{from, to} {
+					unreadable, lost, ok := splitUnreadableKeys(ctx, left, plan, ring, nil)
+					if !ok || len(lost) != 0 || (len(unreadable) == 0) != (sourceValid && ring == from) {
+						t.Fatal("source validation mismatch")
+					}
 				}
 				blockers, e := combinedBlockers(ctx, left, s.cfg.Database, &keys)
-				if e != nil || sourceValid && len(blockers) != 0 || !sourceValid && (len(blockers) != 1 || blockers[0] != "certificate_versions_unverified") {
+				if e != nil || sourceValid && len(blockers) != 0 || !sourceValid && (len(blockers) != 1 || blockers[0] != "keys_unreadable") {
 					t.Fatalf("unexpected blocker codes %v", blockers)
 				}
 				return dest.Tx(ctx, func(right *sql.Tx) error {
@@ -110,7 +115,7 @@ func TestSplitCertificateTransfer(t *testing.T) {
 						splitCheck(t, err)
 					}
 					err := transferSplitSecrets(ctx, left, right, instance, from, to)
-					if name != "valid" {
+					if !carried {
 						if err != tenancy.ErrUnavailable {
 							t.Fatal("inconsistent certificate accepted")
 						}

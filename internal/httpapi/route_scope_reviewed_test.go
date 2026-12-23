@@ -25,6 +25,7 @@ DELETE /api/v1/discovery/scan-jobs/{id} tenant session
 DELETE /api/v1/dns-profiles/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id} tenant session
 DELETE /api/v1/hosts/enrollment-codes/{id}/record tenant session
+DELETE /api/v1/installation/notification-channels/{id} platform none
 DELETE /api/v1/mcp/tokens/{id} tenant session
 DELETE /api/v1/notification-channels/{id} tenant session
 DELETE /api/v1/notification-rules/{id} tenant session
@@ -101,6 +102,11 @@ GET /api/v1/hosts tenant session
 GET /api/v1/hosts/enrollment-codes tenant session
 GET /api/v1/hosts/{id} tenant session
 GET /api/v1/hosts/{id}/inventory tenant session
+GET /api/v1/installation/alerts platform none
+GET /api/v1/installation/backup platform none
+GET /api/v1/installation/notification-channel-kinds platform none
+GET /api/v1/installation/notification-channels platform none
+GET /api/v1/installation/notification-outbox platform none
 GET /api/v1/internal-ca platform none
 GET /api/v1/issuing-cas/{id} tenant session
 GET /api/v1/issuing-cas/{id}/change-plan tenant session
@@ -204,6 +210,7 @@ POST /api/v1/auth/entra/credential/test platform none
 POST /api/v1/auth/entra/deactivate platform none +tenant
 POST /api/v1/auth/ldap/activate platform none +tenant
 POST /api/v1/auth/ldap/deactivate platform none +tenant
+POST /api/v1/auth/ldap/remove platform none +tenant
 POST /api/v1/auth/ldap/test platform none
 POST /api/v1/auth/reauth platform none +tenant
 POST /api/v1/backups platform none +tenant
@@ -295,6 +302,9 @@ POST /api/v1/hosts/{id}/reinstate tenant session
 POST /api/v1/hosts/{id}/reject tenant session
 POST /api/v1/hosts/{id}/revoke tenant session
 POST /api/v1/hosts/{id}/windows-roles tenant session
+POST /api/v1/installation/alerts/clear platform none
+POST /api/v1/installation/notification-channels platform none
+POST /api/v1/installation/notification-channels/{id}/test platform none
 POST /api/v1/issuing-cas tenant session
 POST /api/v1/issuing-cas/subordinate tenant session
 POST /api/v1/issuing-cas/{id}/activate tenant session
@@ -325,6 +335,7 @@ POST /api/v1/scep-profiles/{id}/requests/{request}/approve tenant session
 POST /api/v1/scep-profiles/{id}/requests/{request}/deny tenant session
 POST /api/v1/session platform none +tenant
 POST /api/v1/session/password platform none +tenant
+POST /api/v1/session/recover platform none +tenant
 POST /api/v1/session/switch platform none
 POST /api/v1/settings/device-addresses/check tenant session
 POST /api/v1/settings/device-addresses/reauth tenant session +platform
@@ -399,6 +410,8 @@ PUT /api/v1/discovery/scan-jobs/{id} tenant session
 PUT /api/v1/dns-profiles/{id}/credential tenant session
 PUT /api/v1/dns-profiles/{id}/zones tenant session
 PUT /api/v1/hosts/{id}/display-name tenant session
+PUT /api/v1/installation/backup platform none
+PUT /api/v1/installation/notification-channels/{id} platform none
 PUT /api/v1/issuing-cas/{id}/signed-certificate tenant session
 PUT /api/v1/notification-channels/{id} tenant session
 PUT /api/v1/notification-rules/{id} tenant session

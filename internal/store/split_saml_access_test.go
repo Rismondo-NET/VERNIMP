@@ -85,7 +85,7 @@ func preparedSAMLAccess(t *testing.T) samlAccountStage {
 	platformOK(t, f.checkAccess(t, from, to))
 	if transientChanges(t, from) != 0 || transientChanges(t, to) != 0 || f.checkAll(t, from, to) != ErrConflict ||
 		CheckSplitAccess(ctx, from, to, projectTenant, splitAdminOther) != ErrConflict || CheckSplitInventory(ctx, to) == nil ||
-		CheckSplitAdministrator(ctx, from, f.id, splitAdminOther) != ErrConflict || CheckSplitUsers(ctx, from) != ErrConflict {
+		CheckSplitAdministrator(ctx, from, f.id, splitAdminOther) != nil || CheckSplitUsers(ctx, from) != ErrConflict {
 		t.Fatal("reader changed state or opened a different gate")
 	}
 	platformOK(t, from.Rollback())

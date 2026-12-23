@@ -87,19 +87,21 @@ func (s *Server) availablePackages(c *call) []agentPackageInfo {
 	return out
 }
 
+const agentPackagePath = "/api/v1/agent-packages/{platform}"
+
 // The caller can only select a name covered by this instance's current
 // worker certificate. Never derive an origin from Host or proxy headers.
-func (s *Server) agentSetup(name string) ([]byte, error) {
+func (s *Server) agentSetup(name string, ca InternalCA) ([]byte, error) {
 	port, err := strconv.ParseUint(s.WorkerPort, 10, 16)
-	if err != nil || port == 0 || s.WorkerNames == nil || s.InternalCA == nil {
+	if err != nil || port == 0 || s.WorkerNames == nil || ca == nil {
 		return nil, fmt.Errorf("%w: the private worker listener and installation CA must be available", lifecycle.ErrConflict)
 	}
 	if !namepolicy.ValidDNSName(name) || net.ParseIP(name) != nil || !slices.Contains(s.WorkerNames(), name) {
 		return nil, fmt.Errorf("%w: reload Hosts and choose a DNS name from the current worker certificate", errBadRequest)
 	}
-	root := s.InternalCA.CertificatePEM()
+	root := ca.CertificatePEM()
 	certs, err := pki.ParseCertificatesPEM(root)
-	if err != nil || len(certs) != 1 || len(root) > 16<<10 || certs[0].CheckSignatureFrom(certs[0]) != nil || pki.Fingerprint(certs[0]) != s.InternalCA.Fingerprint() {
+	if err != nil || len(certs) != 1 || len(root) > 16<<10 || certs[0].CheckSignatureFrom(certs[0]) != nil || pki.Fingerprint(certs[0]) != ca.Fingerprint() {
 		return nil, fmt.Errorf("%w: could not verify the installation root", lifecycle.ErrConflict)
 	}
 	return json.Marshal(struct {
@@ -113,6 +115,16 @@ func (s *Server) agentSetup(name string) ([]byte, error) {
 // Only the running release, embedded public bootstrap files and optional
 // public installation settings are eligible. Enrollment is always separate.
 func (s *Server) agentPackage(c *call) (int, any, error) {
+	ca := s.InternalCA
+	if s.splitEdge() {
+		// The role is the person's in the active tenant. That tenant's agents
+		// connect to the installation's one worker listener and trust its CA.
+		cell := s.boundCell(c)
+		if cell == nil {
+			return s.tenantUnavailable(c, c.tenant.ActiveTenantID)
+		}
+		s = cell
+	}
 	catalog, err := s.as(c).AgentPackages()
 	if err != nil {
 		return failed(err)
@@ -139,7 +151,7 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 			if len(query["workerName"]) != 1 || len(query["format"]) != 1 {
 				return failed(fmt.Errorf("%w: select one worker DNS name", errBadRequest))
 			}
-			config, err = s.agentSetup(query.Get("workerName"))
+			config, err = s.agentSetup(query.Get("workerName"), ca)
 			if err != nil {
 				return failed(err)
 			}

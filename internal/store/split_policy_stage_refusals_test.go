@@ -75,7 +75,7 @@ func TestStageSplitAccessPolicySourceDrift(t *testing.T) {
 		"other-instance": `UPDATE instance SET instance_id='inst_'||lower(hex(randomblob(12)))`,
 		"revision":       `UPDATE access_policy SET revision=1.5`,
 		"flag":           `PRAGMA ignore_check_constraints=ON; UPDATE access_policy SET unassigned_disabled=2; PRAGMA ignore_check_constraints=OFF`,
-		"pending-update": splitUpdateAudit + `(8,'test','update.check_intent','system','platform_updates','ok','{}','','fixture')`,
+		"updates":        `UPDATE platform_updates SET daily=1-daily`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			source, target, id := splitPolicyPair(t)

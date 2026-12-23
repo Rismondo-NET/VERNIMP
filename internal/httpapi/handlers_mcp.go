@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Server) mcpCredentials() mcp.Credentials {
-	return mcp.Credentials{DB: s.Service.DB, Audit: s.Audit, Clock: s.Service.Clock}
+	return mcp.Credentials{DB: s.Service.DB, Audit: s.Audit, Clock: s.Service.Clock, Addresses: s.Addresses}
 }
 
 func (s *Server) mcpAdminRoutes() []route {
@@ -87,10 +87,11 @@ func (s *Server) setMCPSettings(c *call) (int, any, error) {
 	if err := in.validate(); err != nil {
 		return failed(err)
 	}
-	if err := s.confirmPerson(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, in.confirmationRequest()); err != nil {
+	ctx, err := s.personConfirmation(c, in.confirmation, "mcp.change_settings", in.confirmationRequest())
+	if err != nil {
 		return failed(err)
 	}
-	settings, err := s.mcpCredentials().ChangeSettings(c.r.Context(), c.user, in.MCPSettingsChange)
+	settings, err := s.mcpCredentials().ChangeSettings(ctx, c.user, in.MCPSettingsChange)
 	if err != nil {
 		return failed(err)
 	}
@@ -108,11 +109,11 @@ func (s *Server) reauthMCPSettings(c *call) (int, any, error) {
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(c.r.Context(), authn.PurposeAdministration, c.user, c.token, in.confirmationRequest())
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, in.confirmationRequest())
 	return s.leaveToConfirm(c, departure, err)
 }
 
@@ -160,10 +161,14 @@ func (s *Server) createMCPToken(c *call) (int, any, error) {
 	}
 	ctx := c.r.Context()
 	request := in.TokenRequest.ForUser(c.user.ID)
+	if err := s.tokenOwner(c, request.UserID); err != nil {
+		return failed(err)
+	}
 	if err := s.mcpCredentials().CheckCreate(ctx, c.user, request); err != nil {
 		return failed(mcpCreateError(err))
 	}
-	if err := s.confirmPerson(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, mcpTokenProof(request)); err != nil {
+	ctx, err := s.personConfirmation(c, in.confirmation, mcpTokenCreate, mcpTokenProof(request))
+	if err != nil {
 		return failed(err)
 	}
 	t, secret, err := s.mcpCredentials().Create(ctx, c.user, request)
@@ -178,6 +183,25 @@ func (s *Server) createMCPToken(c *call) (int, any, error) {
 	}{viewMCPToken(t), secret})
 }
 
+// tokenOwner refuses in a tenant what a token could not do there: the MCP
+// address of a tenant accepts tokens of local accounts only, because nothing
+// verifies the groups of a directory account between its sign-ins. It also
+// makes a local account known in the tenant that has not signed in there.
+func (s *Server) tokenOwner(c *call, id string) error {
+	if s.CellID == "" {
+		return nil
+	}
+	ctx := c.r.Context()
+	owner, err := store.GetUser(ctx, s.db(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return sessionRefusal(s.Auth.ProjectTenantMember(ctx, c.token, s.CellID, id, s.Service.DB, s.Audit))
+	}
+	if err == nil && owner.External() {
+		return fmt.Errorf("%w: in a tenant, an MCP token belongs to a local account. An administrator can create one for a local account", errBadRequest)
+	}
+	return err
+}
+
 func mcpCreateError(err error) error {
 	if errors.Is(err, mcp.ErrInvalidCredential) {
 		return fmt.Errorf("%w: %w", errBadRequest, err)
@@ -185,11 +209,13 @@ func mcpCreateError(err error) error {
 	return err
 }
 
+const mcpTokenCreate = "mcp.token_create"
+
 func mcpTokenProof(request mcp.TokenRequest) any {
 	return struct {
 		Action string `json:"action"`
 		mcp.TokenRequest
-	}{"mcp.token_create", request}
+	}{mcpTokenCreate, request}
 }
 
 func (s *Server) reauthMCPToken(c *call) (int, any, error) {
@@ -199,17 +225,20 @@ func (s *Server) reauthMCPToken(c *call) (int, any, error) {
 	}
 	ctx := c.r.Context()
 	request = request.ForUser(c.user.ID)
+	if err := s.tokenOwner(c, request.UserID); err != nil {
+		return failed(err)
+	}
 	if err := s.mcpCredentials().CheckCreate(ctx, c.user, request); err != nil {
 		return failed(mcpCreateError(err))
 	}
 	if err := s.atRegisteredAddress(c); err != nil {
 		return failed(err)
 	}
-	f, err := s.federation()
+	f, err := s.console(c).federation()
 	if err != nil {
 		return failed(err)
 	}
-	departure, err := f.StartConfirmation(ctx, authn.PurposeAdministration, c.user, c.token, mcpTokenProof(request))
+	departure, err := s.startConfirmation(c, f, authn.PurposeAdministration, mcpTokenProof(request))
 	return s.leaveToConfirm(c, departure, err)
 }
 

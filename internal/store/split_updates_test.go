@@ -51,14 +51,13 @@ func TestCheckSplitUpdates(t *testing.T) {
 	}
 	platformOK(t, writable.Rollback())
 	platformOK(t, CheckSplitUpdates(ctx, src))
-	// A later intent makes the new snapshot ineligible even with the same policy.
-	migrationFixtures(t, source, splitUpdateAudit+`(8,'test','update.check_intent','system','platform_updates','ok','{}','','fixture')`)
+	migrationFixtures(t, source, `UPDATE platform_updates SET policy_revision='changed'`)
 	fresh := splitUpdatesReader(t, source)
 	tx := inventoryTx(t, target.SQL())
 	var before, after int64
 	platformOK(t, tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before))
 	if StageSplitUpdates(ctx, fresh, tx) != ErrConflict || CheckSplitUpdates(ctx, fresh) != ErrConflict {
-		t.Fatal("accepted changed snapshot with pending check")
+		t.Fatal("accepted a changed snapshot with an invalid revision")
 	}
 	platformOK(t, tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after))
 	if before != after {
@@ -139,30 +138,6 @@ func TestStageSplitUpdatesRefusals(t *testing.T) {
 		{"token-reference", `INSERT INTO secrets(id,object_id,purpose,key_version,wrapped_dek,ciphertext,created_ms)
 			VALUES('ref','fixture/catalog','platform-update-token',1,zeroblob(1),zeroblob(1),1);
 			UPDATE platform_updates SET token_id='ref'`, ""},
-		{"candidate", splitUpdateCheck + `UPDATE platform_updates SET candidate='{}'`, ""},
-		{"check-failure", splitUpdateCheck + `UPDATE platform_updates SET failure='update_check_failed'`, ""},
-		{"check-in-progress", splitUpdateCheck + intent, ""},
-		{"no-check-evidence", `UPDATE platform_updates SET checked_ms=1,next_ms=2,check_repository='fixture/catalog'`, ""},
-		{"bad-schedule", splitUpdateCheck + `UPDATE platform_updates SET next_ms=0`, ""},
-		{"no-repository", splitUpdateCheck + `UPDATE platform_updates SET check_repository=''`, ""},
-		{"dangling-observation", `UPDATE platform_updates SET observed_request='update_old'`, ""},
-		{"partial-request", `UPDATE platform_updates SET request_action='install'`, ""},
-		{"unknown", `UPDATE platform_updates SET request_resolution='Request unconfirmed'`, ""},
-		{"prepare", installed + `UPDATE platform_updates SET request_action='prepare'`, ""},
-		{"install", splitUpdateInstall + `UPDATE platform_updates SET observed_request=''`, ""},
-		{"cancel", installed + `UPDATE platform_updates SET request_action='cancel'`, ""},
-		{"reconciled", installed + `UPDATE platform_updates SET request_resolution='failure_checked',request_resolved_ms=4`, ""},
-		{"observed-only", splitUpdateInstall + splitUpdateCheck, ""},
-		{"recovery", splitUpdateInstall + badResult + splitUpdateCheck, ""},
-		{"wrong-version", installed + `UPDATE platform_updates SET request_version='1.0.2'`, ""},
-		{"wrong-observation", installed + `UPDATE platform_updates SET observed_request='update_b'`, ""},
-		{"no-later-check", splitUpdateInstall + splitUpdateComplete, ""},
-		{"new-root", installed + badResult, ""},
-		{"new-root-before-recheck", installed + badResult + splitUpdateCheck, ""},
-		{"malformed-result", splitUpdateInstall + splitUpdateAudit + `(4,'system:update','update.root_result','system','platform_updates','ok','not-json','','fixture');` + splitUpdateCheck, ""},
-		{"later-request", installed + splitUpdateAudit + `(8,'test','update.prepare_requested','system','platform_updates','ok','{}','','fixture');`, ""},
-		{"open-hold", `INSERT INTO alerts(id,object_type,object_id,condition,state,message,opened_ms,updated_ms)
-			VALUES('hold','system','platform_updates','update_hold_stuck','open','fixture',1,1)`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, target := splitUpdatesPair(t)
@@ -194,6 +169,65 @@ func TestStageSplitUpdatesRefusals(t *testing.T) {
 	}
 }
 
+// Whatever the last check or request left behind, the platform receives the
+// policy and the marker against repeating the request, and nothing to act on.
+// Whether a request is still open is decided in package splitpreflight.
+func TestStageSplitUpdatesHistory(t *testing.T) {
+	t.Parallel()
+	const installed = splitUpdateInstall + splitUpdateComplete + splitUpdateCheck
+	const badResult = splitUpdateAudit + `(4,'system:update','update.root_result','system','platform_updates','ok',
+		'{"request_id":"update_a","state":"Recovery required","cause":""}','','fixture');`
+	const intent = splitUpdateAudit + `(8,'test','update.check_intent','system','platform_updates','ok','{}','','fixture');`
+	for _, tc := range []struct{ name, source string }{
+		{"candidate", splitUpdateCheck + `UPDATE platform_updates SET candidate='{}'`},
+		{"check-failure", splitUpdateCheck + `UPDATE platform_updates SET failure='update_check_failed'`},
+		{"check-in-progress", splitUpdateCheck + intent},
+		{"no-check-evidence", `UPDATE platform_updates SET checked_ms=1,next_ms=2,check_repository='fixture/catalog'`},
+		{"bad-schedule", splitUpdateCheck + `UPDATE platform_updates SET next_ms=0`},
+		{"no-repository", splitUpdateCheck + `UPDATE platform_updates SET check_repository=''`},
+		{"dangling-observation", `UPDATE platform_updates SET observed_request='update_old'`},
+		{"partial-request", `UPDATE platform_updates SET request_action='install'`},
+		{"unknown", `UPDATE platform_updates SET request_resolution='Request unconfirmed'`},
+		{"prepare", installed + `UPDATE platform_updates SET request_action='prepare'`},
+		{"install", splitUpdateInstall + `UPDATE platform_updates SET observed_request=''`},
+		{"cancel", installed + `UPDATE platform_updates SET request_action='cancel'`},
+		{"reconciled", installed + `UPDATE platform_updates SET request_resolution='failure_checked',request_resolved_ms=4`},
+		{"observed-only", splitUpdateInstall + splitUpdateCheck},
+		{"recovery", splitUpdateInstall + badResult + splitUpdateCheck},
+		{"wrong-version", installed + `UPDATE platform_updates SET request_version='1.0.2'`},
+		{"wrong-observation", installed + `UPDATE platform_updates SET observed_request='update_b'`},
+		{"no-later-check", splitUpdateInstall + splitUpdateComplete},
+		{"new-root", installed + badResult},
+		{"new-root-before-recheck", installed + badResult + splitUpdateCheck},
+		{"malformed-result", splitUpdateInstall + splitUpdateAudit + `(4,'system:update','update.root_result','system','platform_updates','ok','not-json','','fixture');` + splitUpdateCheck},
+		{"later-request", installed + splitUpdateAudit + `(8,'test','update.prepare_requested','system','platform_updates','ok','{}','','fixture');`},
+		{"open-hold", `INSERT INTO alerts(id,object_type,object_id,condition,state,message,opened_ms,updated_ms)
+			VALUES('hold','system','platform_updates','update_hold_stuck','open','fixture',1,1)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			source, target := splitUpdatesPair(t)
+			migrationFixtures(t, source, tc.source)
+			src := splitUpdatesReader(t, source)
+			platformOK(t, CheckSplitUpdates(ctx, src))
+			platformOK(t, target.Tx(ctx, func(tx *sql.Tx) error { return StageSplitUpdates(ctx, src, tx) }))
+			staged := splitUpdatesReader(t, target)
+			platformOK(t, CheckStagedSplitUpdates(ctx, src, staged))
+			if !inactiveCheck(ctx, staged, `SELECT request_id='' AND request_action='' AND request_ms=0 AND request_version=''
+				AND request_resolution='' AND request_installed_version='' AND request_resolved_ms=0 AND candidate='' AND failure=''
+				AND NOT EXISTS(SELECT 1 FROM alerts) AND NOT EXISTS(SELECT 1 FROM audit_log) FROM platform_updates`) {
+				t.Fatal("the platform received a request, a release or a failure")
+			}
+			var request, marker string
+			platformOK(t, src.QueryRowContext(ctx, `SELECT request_id FROM platform_updates`).Scan(&request))
+			platformOK(t, staged.QueryRowContext(ctx, `SELECT observed_request FROM platform_updates`).Scan(&marker))
+			if request != "" && marker != request {
+				t.Fatal("the platform could observe the old request again")
+			}
+		})
+	}
+}
+
 func stagedSplitUpdatesPair(t *testing.T) (*DB, *DB) {
 	t.Helper()
 	ctx := t.Context()
@@ -212,13 +246,12 @@ func TestCheckStagedSplitUpdates(t *testing.T) {
 	source, target := stagedSplitUpdatesPair(t)
 	src, dst := splitUpdatesReader(t, source), splitUpdatesReader(t, target)
 	platformOK(t, CheckStagedSplitUpdates(ctx, src, dst))
-	// The source's six staged fields still match, but its audit proof is now stale.
-	migrationFixtures(t, source, splitUpdateAudit+`(10,'test','update.check_intent','system','platform_updates','ok','{}','','fixture')`)
+	migrationFixtures(t, source, `UPDATE platform_updates SET checked_ms=checked_ms+1`)
 	migrationFixtures(t, target, `UPDATE platform_updates SET request_id=observed_request`)
 	platformOK(t, CheckStagedSplitUpdates(ctx, src, dst))
 	if CheckStagedSplitUpdates(ctx, splitUpdatesReader(t, source), dst) != ErrConflict ||
 		CheckStagedSplitUpdates(ctx, src, splitUpdatesReader(t, target)) != ErrConflict {
-		t.Fatal("accepted changed source evidence or target request")
+		t.Fatal("accepted a changed source or target request")
 	}
 }
 

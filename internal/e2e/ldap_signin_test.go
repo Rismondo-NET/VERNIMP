@@ -66,7 +66,8 @@ func setUpLDAPWith(w *world, admin *client, adjust func(*ldapdouble.Server, map[
 func init() {
 	registerEndpointChecks(beforeSignOut, "LDAP sign-in", func(w *world, c *client) {
 		_, cfg := setUpLDAP(w, c)
-		c.must(200, "POST", ldapPath+"/deactivate", confirmed(map[string]any{"version": cfg["version"]}))
+		cfg = c.must(200, "POST", ldapPath+"/deactivate", confirmed(map[string]any{"version": cfg["version"]}))
+		c.must(200, "POST", ldapPath+"/remove", confirmed(map[string]any{"version": cfg["version"]}))
 	})
 }
 
@@ -118,6 +119,37 @@ func TestLDAPConsoleSignInAndConfirmation(t *testing.T) {
 			t.Fatal("LDAP credentials escaped into an HTTP response or log")
 		}
 	}
+}
+
+func TestLDAPConnectionIsRemovedOnlyWhenSwitchedOff(t *testing.T) {
+	w := newWorld(t)
+	admin := w.admin()
+	_, cfg := setUpLDAP(w, admin)
+	c := w.newClient()
+	ldapLogin(c, 200, ldapdouble.Password)
+	remove := func(status int, version any) map[string]any {
+		return admin.must(status, "POST", ldapPath+"/remove", confirmed(map[string]any{"version": version}))
+	}
+	remove(409, cfg["version"])
+	c.must(200, "GET", "/api/v1/session", nil)
+	before := cfg["version"]
+	cfg = admin.must(200, "POST", ldapPath+"/deactivate", confirmed(map[string]any{"version": before}))
+	remove(409, before)
+	admin.must(403, "POST", ldapPath+"/remove", map[string]any{"version": cfg["version"], "ownPassword": "wrong"})
+	if w.count("SELECT COUNT(*) FROM ldap_sign_in") != 1 || w.count("SELECT COUNT(*) FROM secrets WHERE purpose='ldap-bind'") != 1 {
+		t.Fatal("a refused removal changed the connection")
+	}
+	cfg = remove(200, cfg["version"])
+	if cfg["active"] != false || cfg["bindCredentialSet"] != false || cfg["version"] != float64(0) {
+		t.Fatalf("settings after removal: %v", cfg)
+	}
+	if w.count("SELECT COUNT(*) FROM ldap_sign_in")+w.count("SELECT COUNT(*) FROM secrets WHERE purpose='ldap-bind'") != 0 ||
+		w.count("SELECT COUNT(*) FROM users WHERE idp_tenant='ldap'") != 1 ||
+		w.count("SELECT COUNT(*) FROM audit_log WHERE action='sign_in.removed' AND object_id='ldap'") != 1 {
+		t.Fatal("the removal left the credential, dropped the account or has no audit entry")
+	}
+	ldapLogin(w.newClient(), 401, ldapdouble.Password)
+	remove(404, 0)
 }
 
 func TestLDAPApprovalAlwaysRebindsEvenWithinTenMinutes(t *testing.T) {

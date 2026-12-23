@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -16,24 +17,27 @@ import (
 func exerciseCoreEndpoints(t *testing.T, w *world) *client {
 	// Exercise the real session, confirmation and API contract without
 	// asking the host installer to stop this test server.
-	w.app.API.TenantConversion = func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) string {
+	w.app.API.TenantConversion = func(ctx context.Context, user store.User, token, source, name string, password vault.Secret) httpapi.ConversionCheck {
+		refuse := func(code string) httpapi.ConversionCheck {
+			return httpapi.ConversionCheck{Blockers: []httpapi.ConversionBlocker{{Code: code, Title: "Sample title.", Action: "Sample action."}}}.Done()
+		}
 		if user.Username != "admin" || token == "" || source == "" {
-			return "single_admin_required"
+			return refuse("administrator_required")
 		}
 		if name == "" {
 			others, _, err := w.app.Auth.OtherConversionSessions(ctx, user, token)
 			if err != nil {
-				return "busy"
+				return refuse("busy")
 			}
 			if len(others) > 0 {
-				return "other_sessions"
+				return refuse("other_sessions")
 			}
-			return "ready"
+			return httpapi.ConversionCheck{}.Done()
 		}
 		if name != "Amber" || !bytes.Equal(password.Reveal(), []byte(adminPassword)) {
-			return "credentials_unsupported"
+			return refuse("sign_in_again")
 		}
-		return "accepted"
+		return httpapi.ConversionCheck{Reason: httpapi.ConversionAccepted}
 	}
 	other := w.admin()
 	c := w.admin()

@@ -224,3 +224,37 @@ func TestCombinedEvidenceDriftDuringRehearsal(t *testing.T) {
 		})
 	}
 }
+
+type fixedEntry struct {
+	os.FileInfo
+	mode os.FileMode
+	size int64
+	at   time.Time
+}
+
+func (e fixedEntry) Mode() os.FileMode  { return e.mode }
+func (e fixedEntry) IsDir() bool        { return e.mode.IsDir() }
+func (e fixedEntry) Size() int64        { return e.size }
+func (e fixedEntry) ModTime() time.Time { return e.at }
+
+// Under load, Windows answered 4096 and then 0 for the size of an unchanged
+// directory, and the conversion stopped for an inspection.
+func TestCombinedEntryState(t *testing.T) {
+	at := time.Unix(1800000000, 0)
+	dir, file := fixedEntry{mode: os.ModeDir | 0700, size: 4096, at: at}, fixedEntry{mode: 0600, size: 10, at: at}
+	for name, c := range map[string]struct {
+		before, after fixedEntry
+		same          bool
+	}{
+		"directory size":    {dir, fixedEntry{mode: dir.mode, at: at}, true},
+		"directory changed": {dir, fixedEntry{mode: dir.mode, size: 4096, at: at.Add(1)}, false},
+		"directory mode":    {dir, fixedEntry{mode: os.ModeDir | 0755, size: 4096, at: at}, false},
+		"file":              {file, file, true},
+		"file size":         {file, fixedEntry{mode: 0600, size: 11, at: at}, false},
+		"file changed":      {file, fixedEntry{mode: 0600, size: 10, at: at.Add(1)}, false},
+	} {
+		if sameCombinedState(c.before, c.after) != c.same {
+			t.Errorf("%s: want same=%v", name, c.same)
+		}
+	}
+}

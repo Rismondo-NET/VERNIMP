@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ func TestSplitCopyStopsBeforeDatabase(t *testing.T) {
 	splitCheck(t, err)
 	info, err := os.Lstat(src + ".audit-anchor")
 	splitCheck(t, err)
-	pin := &splitAnchorPin{file: info, raw: raw}
+	pin := &splitAnchorPin{file: info, digest: sha256.Sum256(raw)}
 	pair, err := splitClosedPair(src, main, pin)
 	splitCheck(t, err)
 	stage := splitClosedSource{main, pin, pair}
@@ -84,18 +85,23 @@ func TestSplitClosedEvidence(t *testing.T) {
 			splitCheck(t, err)
 			info, err := os.Lstat(path + ".audit-anchor")
 			splitCheck(t, err)
-			anchor := splitAnchorPin{file: info, raw: raw}
+			anchor := splitAnchorPin{file: info, digest: sha256.Sum256(raw)}
 			_, err = splitClosedPair(path, original, &anchor)
 			splitCheck(t, err)
 			switch suffix {
 			case "-shm":
 				splitCheck(t, os.Mkdir(path+suffix, 0700))
 			case ".audit-anchor":
-				anchor.raw = []byte("different")
+				anchor.digest[0] ^= 1
 			case ".other":
 				original = info
 			case ".erasures":
-				splitCheck(t, os.WriteFile(path+suffix, nil, 0600))
+				// A ledger file is normal here; anything else under its name is not.
+				splitCheck(t, os.WriteFile(path+suffix, raw, 0600))
+				_, err = splitClosedPair(path, original, &anchor)
+				splitCheck(t, err)
+				splitCheck(t, os.Remove(path+suffix))
+				splitCheck(t, os.Mkdir(path+suffix, 0700))
 			default:
 				splitCheck(t, os.WriteFile(path+suffix, raw, 0600))
 			}

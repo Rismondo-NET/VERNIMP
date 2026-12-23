@@ -78,7 +78,6 @@ func TestProjectSplitUsersWriter(t *testing.T) {
 		{"ambiguous-role", `UPDATE users SET team_only=1 WHERE username='requester'`},
 		{"orphan-principal", team + `INSERT INTO team_member_sources VALUES('t','local','absent','read')`},
 		{"username-not-id", team + `INSERT INTO team_member_sources VALUES('t','local','admin','manage')`},
-		{"directory-source", team + `INSERT INTO team_member_sources VALUES('t','ldap','group','manage')`},
 		{"verified-group", `INSERT INTO verified_team_groups SELECT id,'entra','group' FROM users WHERE username='admin'`},
 		{"deferred-fk", `PRAGMA defer_foreign_keys=ON; INSERT INTO team_ca_profiles VALUES('absent','missing')`},
 		{"unknown-trigger", trigger},

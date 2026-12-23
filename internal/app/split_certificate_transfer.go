@@ -1,9 +1,15 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
+	"maps"
+	"slices"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -12,32 +18,100 @@ import (
 
 const splitVersionIDs = "SELECT id FROM main.versions ORDER BY id COLLATE BINARY"
 
-// Reject an unreadable version before admission. This is a read-only
-// preflight, independent of the later two-file transfer checks.
-func checkSplitSourceVersions(ctx context.Context, tx *sql.Tx, plan store.SplitSecretPlan, ring *vault.Vault) bool {
+// splitUnreadableKeys names every stored key that the conversion could not carry:
+// it does not open, does not belong to its certificate or has no owner. One of
+// them would otherwise stop the conversion in the middle. The second result is
+// false when the check itself could not finish. A version whose key is missing
+// without a record of why is listed apart: erased gives the fingerprint of each
+// version whose key was deleted on purpose.
+func splitUnreadableKeys(ctx context.Context, tx *sql.Tx, plan store.SplitSecretPlan, ring *vault.Vault, erased map[string]string) (out, lost []httpapi.ConversionObject, ok bool) {
 	if ctx == nil || ctx.Err() != nil || tx == nil || plan == nil || ring == nil {
-		return false
+		return nil, nil, false
 	}
 	var readOnly bool
 	if tx.QueryRowContext(ctx, "PRAGMA query_only").Scan(&readOnly) != nil || !readOnly || !splitVersionNamesSafe(ctx, tx) {
-		return false
+		return nil, nil, false
 	}
-	rows, err := tx.QueryContext(ctx, splitVersionIDs)
+	named := map[string]bool{} // secrets that an entry already covers
+	versions, ok := splitACMEColumn(ctx, tx, splitVersionIDs)
+	if !ok {
+		return nil, nil, false
+	}
+	for _, id := range versions {
+		v, err := store.GetVersion(ctx, tx, id)
+		if err != nil {
+			return nil, nil, false
+		}
+		list := &out
+		if v.ID == id && v.CertificateID != "" && splitVersionKeyPlanned(plan, v) && checkSplitLeaf(ctx, tx, ring, v) {
+			if v.KeySecretID != "" {
+				continue
+			}
+			explained, err := splitKeylessExplained(ctx, tx, v, erased)
+			if err != nil {
+				return nil, nil, false
+			}
+			if explained {
+				continue
+			}
+			list = &lost
+		}
+		named[v.KeySecretID] = true
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM main.certificates WHERE id=?`, v.CertificateID).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, false
+		}
+		entry := httpapi.ConversionObject{Label: "Certificate " + cmp.Or(name, v.CertificateID), Link: "#certificates/" + v.CertificateID}
+		if !slices.Contains(*list, entry) {
+			*list = append(*list, entry)
+		}
+	}
+	profiles, ok := splitACMEColumn(ctx, tx, splitACMEProfiles)
+	if !ok {
+		return nil, nil, false
+	}
+	for _, id := range profiles {
+		if checkSplitACMEProfile(ctx, tx, ring, id) {
+			continue
+		}
+		if p, err := store.GetCAProfile(ctx, tx, id); err == nil {
+			named[p.AccountKeySecretID], named[p.EABSecretID] = true, true
+		}
+		out = append(out, httpapi.ConversionObject{Label: "Account key of the CA profile " + id, Link: "#settings/ca"})
+	}
+	keys := keystore.Keystore{Vault: ring}
+	// The backup of the conversion refuses these too, but only after admission.
+	unproven, err := issuingca.UnprovenKeys(ctx, tx, &keys)
 	if err != nil {
-		return false
+		return nil, nil, false
+	}
+	for _, id := range slices.Sorted(maps.Keys(unproven)) {
+		named[id] = true
+		out = append(out, httpapi.ConversionObject{Label: "Key of the internal CA " + unproven[id], Link: "#settings/ca"})
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,object_id,purpose FROM main.secrets ORDER BY id COLLATE BINARY")
+	if err != nil {
+		return nil, nil, false
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) != nil || id == "" {
-			return false
+		var id, object, purpose string
+		if rows.Scan(&id, &object, &purpose) != nil {
+			return nil, nil, false
 		}
-		v, err := store.GetVersion(ctx, tx, id)
-		if err != nil || v.ID != id || v.OrderID == "" || v.CertificateID == "" || !splitVersionKeyPlanned(plan, v) || !checkSplitLeaf(ctx, tx, ring, v) {
-			return false
+		secret, err := keys.Get(ctx, tx, id, object, purpose)
+		secret.Zero()
+		if (err != nil || plan[id] == store.SplitSecretUnknown) && !named[id] {
+			out = append(out, httpapi.ConversionObject{Label: purpose + " of " + object})
 		}
 	}
-	return rows.Err() == nil && ctx.Err() == nil
+	return out, lost, rows.Err() == nil && ctx.Err() == nil
+}
+
+// A version without a key belongs to a requester who kept it, or its key was
+// released later. Every other version key must be a tenant secret of the plan.
+func splitVersionKeyPlanned(plan store.SplitSecretPlan, v store.Version) bool {
+	return v.KeySecretID == "" || v.OrderID != "" && plan[v.KeySecretID] == store.SplitSecretTenant
 }
 
 // Store readers use unqualified names. Never compare a TEMP shadow
@@ -74,7 +148,7 @@ func checkSplitVersions(ctx context.Context, source, writer *sql.Tx, plan store.
 			return false
 		}
 		before, err := store.GetVersion(ctx, source, a)
-		if err != nil || before.ID != a || before.OrderID == "" || before.CertificateID == "" || !splitVersionKeyPlanned(plan, before) {
+		if err != nil || before.ID != a || before.CertificateID == "" || !splitVersionKeyPlanned(plan, before) {
 			return false
 		}
 		after, err := store.GetVersion(ctx, writer, b)
@@ -85,25 +159,20 @@ func checkSplitVersions(ctx context.Context, source, writer *sql.Tx, plan store.
 	return !right.Next() && left.Err() == nil && right.Err() == nil && ctx.Err() == nil
 }
 
-// Check the stored binding and encoding, without treating migration as
-// a trust decision or requiring a historical certificate to be current.
+// Check that the certificate is the recorded one and that its key opens and
+// belongs to it. This is no trust decision, and an old certificate may be long
+// expired. The stored text itself is carried unchanged and never re-encoded.
 func checkSplitLeaf(ctx context.Context, tx *sql.Tx, ring *vault.Vault, v store.Version) bool {
 	leaves, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
-	if err != nil || len(leaves) != 1 || string(pki.EncodeCertificatesPEM(leaves...)) != v.LeafPEM {
+	if err != nil || len(leaves) != 1 {
 		return false
 	}
 	leaf := leaves[0]
-	if pki.Fingerprint(leaf) != v.Fingerprint || leaf.SerialNumber.Text(16) != v.Serial || !v.NotBefore.Equal(leaf.NotBefore) || !v.NotAfter.Equal(leaf.NotAfter) {
+	if pki.Fingerprint(leaf) != v.Fingerprint {
 		return false
 	}
-	if v.ChainPEM != "" {
-		chain, err := pki.ParseCertificatesPEM([]byte(v.ChainPEM))
-		if err != nil || string(pki.EncodeCertificatesPEM(chain...)) != v.ChainPEM {
-			return false
-		}
-	}
 	if v.KeySecretID == "" {
-		return checkSplitKeylessLeaf(ctx, tx, leaf, v)
+		return ctx.Err() == nil
 	}
 	keys := keystore.Keystore{Vault: ring}
 	secret, err := keys.Get(ctx, tx, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)

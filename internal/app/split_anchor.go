@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -80,7 +78,7 @@ func (s splitPreviewSource) anchorPrepared(ctx context.Context, ready *splitFres
 			return err
 		}
 		guard.anchor = anchor.file
-		guard.digest = sha256.Sum256(anchor.raw)
+		guard.digest = anchor.digest
 		observation = splitPreparedObservation{row, p, evidence, combined, guard}
 		return nil
 	})
@@ -107,7 +105,7 @@ func (p *splitAnchorPin) advance(ctx context.Context, tx *sql.Tx, a splitBackupA
 		return errAnchorRefused
 	}
 	got, err := pinSplitAnchor(ctx, tx, a.path)
-	if err != nil || p.seq != got.seq || p.hash != got.hash || p.stamp != got.stamp || !os.SameFile(p.file, got.file) || !bytes.Equal(p.raw, got.raw) {
+	if err != nil || !p.same(got) || !os.SameFile(p.file, got.file) {
 		return errAnchorRefused
 	}
 	f, err := os.OpenFile(a.path+".audit-anchor", os.O_WRONLY|os.O_APPEND, 0)
@@ -115,12 +113,12 @@ func (p *splitAnchorPin) advance(ctx context.Context, tx *sql.Tx, a splitBackupA
 		return errAnchorRefused
 	}
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(p.file, info) || info.Size() != int64(len(p.raw)) || ctx.Err() != nil {
+	if err != nil || !os.SameFile(p.file, info) || info.Size() != p.size || ctx.Err() != nil {
 		f.Close()
 		return errAnchorRefused
 	}
 	line := fmt.Sprintf("%d %s %d\n", to.Seq, to.Hash, stamp)
-	if len(got.raw)+len(line) > splitAnchorLimit || audit.CheckSnapshot(ctx, tx, to.Seq, to.Hash) != nil {
+	if got.size+int64(len(line)) > splitAnchorLimit || audit.CheckSnapshot(ctx, tx, to.Seq, to.Hash) != nil {
 		f.Close()
 		return errAnchorRefused
 	}
@@ -131,7 +129,8 @@ func (p *splitAnchorPin) advance(ctx context.Context, tx *sql.Tx, a splitBackupA
 		return errAnchorUnknown
 	}
 	next, err := pinSplitAnchor(ctx, tx, a.path)
-	if err != nil || !os.SameFile(info, next.file) || !bytes.Equal(next.raw, append(got.raw, line...)) {
+	if err != nil || !os.SameFile(info, next.file) || next.prefix != got.digest || next.size != got.size+int64(len(line)) ||
+		next.seq != to.Seq || next.hash != to.Hash || next.stamp != stamp {
 		return errAnchorUnknown
 	}
 	*p = next

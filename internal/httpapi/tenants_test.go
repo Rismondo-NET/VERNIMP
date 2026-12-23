@@ -3,17 +3,19 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 func TestTenantRegistryResponse(t *testing.T) {
-	status, body, err := tenantRegistryResponse(nil)
+	status, body, err := tenantRegistryResponse(nil, nil)
 	sessionOK(t, err)
 	data, err := json.Marshal(body)
 	sessionOK(t, err)
@@ -28,12 +30,24 @@ func TestTenantRegistryResponse(t *testing.T) {
 		{ID: "two", Name: strings.Repeat("a", 129), State: "active"},
 		{ID: "two", Name: "Company", State: "unknown"},
 	} {
-		if _, body, err := tenantRegistryResponse([]store.Tenant{good, bad}); err == nil || body != nil {
+		if _, body, err := tenantRegistryResponse([]store.Tenant{good, bad}, nil); err == nil || body != nil {
 			t.Fatal("invalid registry entry was exposed or produced a partial list")
 		}
 	}
-	_, _, err = tenantRegistryResponse([]store.Tenant{good})
-	sessionOK(t, err)
+	for _, c := range []struct {
+		state string
+		shown bool
+	}{{"active", true}, {"suspended", true}, {"deleted", false}} {
+		row := good
+		row.State = c.state
+		_, body, err = tenantRegistryResponse([]store.Tenant{row, {ID: "two", Name: "Two", State: "active"}}, map[string]string{good.ID: "Example reason."})
+		sessionOK(t, err)
+		data, err = json.Marshal(body)
+		sessionOK(t, err)
+		if strings.Contains(string(data), `"closedReason":"Example reason."`) != c.shown || strings.Count(string(data), "closedReason") > 1 {
+			t.Fatalf("%s tenant: closed reason %s", c.state, data)
+		}
+	}
 }
 
 func TestTenantRegistryCombinedFallback(t *testing.T) {
@@ -93,5 +107,37 @@ func TestTenantRegistrySessionOnly(t *testing.T) {
 	status, body, err := s.listTenants(c)
 	if err != nil || status != 200 || calls != 1 || body.(map[string]any)["recoveryCheckpoint"] != "pending" {
 		t.Fatal("missing supervised checkpoint state")
+	}
+}
+
+func TestTenantClosedReason(t *testing.T) {
+	s := sessionServer(t)
+	s.Auth = authn.NewPlatform(s.Auth.DB, s.Clock, s.Audit)
+	s.SessionCell = func(context.Context, string) *Server { return nil }
+	ctx := t.Context()
+	const reason = "Example: put the files back."
+	sessionOK(t, s.Audit.RaiseAlert(ctx, s.platformDB(), "tenant", "north", cause.TenantUnavailable, reason))
+	sessionOK(t, s.Audit.RaiseAlert(ctx, s.platformDB(), "tenant", "west", cause.TenantUnavailable, reason))
+	sessionOK(t, s.Audit.CloseAlert(ctx, s.platformDB(), "tenant", "west", cause.TenantUnavailable))
+	for _, admin := range []bool{true, false} {
+		tenant := authn.TenantSession{ActiveTenantID: "east", TenantIDs: []string{"east", "north", "west"}, PlatformAdmin: admin}
+		for id, want := range map[string]string{"north": "tenant_closed", "west": "", "south": "404"} {
+			c := &call{r: httptest.NewRequestWithContext(ctx, "POST", "/api/v1/session/switch", strings.NewReader(`{"tenantId":"`+id+`"}`)), token: "fixture", tenant: tenant}
+			status, body, err := s.switchTenant(c)
+			if want == "404" { // no role there: nothing is said about the tenant
+				if !errors.Is(err, store.ErrNotFound) || body != nil {
+					t.Fatalf("tenant without a role: %d %v %v", status, body, err)
+				}
+				continue
+			}
+			sessionOK(t, err)
+			answer := body.(map[string]string)
+			if status != 503 || answer["code"] != want || (answer["error"] == reason) != (admin && id == "north") {
+				t.Fatalf("admin=%t %s: %d %v", admin, id, status, answer)
+			}
+		}
+		if got := s.closedTenantIDs(ctx, tenant); len(got) != 0 != admin || admin && got[0] != "north" {
+			t.Fatalf("admin=%t: closed tenants %v", admin, got)
+		}
 	}
 }

@@ -132,7 +132,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 			if converted {
 				check = store.CheckConvertedCellDirectory
 			}
-			if tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE)", u.Username).Scan(&conflict) != nil || conflict ||
+			if tx.QueryRowContext(request, "SELECT EXISTS(SELECT 1 FROM main.users WHERE CAST(username AS TEXT)=? COLLATE NOCASE AND NOT(? AND CAST(id AS TEXT)=?))", u.Username, converted, u.ID).Scan(&conflict) != nil || conflict ||
 				check(request, tx, b, authn.SourceDirectory) != nil || !pinned(c.DB) || (reached && c.Engine.Running() != 0) {
 				return store.ErrConflict
 			}

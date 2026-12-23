@@ -45,7 +45,7 @@ var (
 // SlotStore records the import intent and the permanent ACM ARN for each
 // first-import slot. It holds no credential or certificate material.
 type SlotStore interface {
-	ACMInstanceID(context.Context) (string, error)
+	ACMInstanceID(context.Context, string, string) (string, error)
 	ACMSlot(context.Context, string, string) (tag, arn, pendingFingerprint string, err error)
 	ACMSlotByARN(context.Context, string, string) (string, error)
 	ACMSlotHasFingerprint(context.Context, string, string, map[string]string, string) (bool, error)

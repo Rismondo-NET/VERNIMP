@@ -13,6 +13,7 @@
   const ENDPOINTS = Object.freeze({
     health: ['GET', '/api/v1/health'],
     bootstrap: ['POST', '/api/v1/bootstrap'],
+    recoverAdmin: ['POST', '/api/v1/session/recover'],
     session: ['GET', '/api/v1/session'],
     signIn: ['POST', '/api/v1/session'],
     switchTenant: ['POST', '/api/v1/session/switch'],
@@ -79,6 +80,7 @@
     testLDAPSignIn: ['POST', '/api/v1/auth/ldap/test'],
     activateLDAPSignIn: ['POST', '/api/v1/auth/ldap/activate'],
     deactivateLDAPSignIn: ['POST', '/api/v1/auth/ldap/deactivate'],
+    removeLDAPSignIn: ['POST', '/api/v1/auth/ldap/remove'],
     saveSignInConfig: ['PUT', '/api/v1/auth/entra/config'],
     prepareSignInCertificate: ['POST', '/api/v1/auth/entra/credential/prepare'],
     discardSignInCertificate: ['DELETE', '/api/v1/auth/entra/credential/prepared'],
@@ -356,11 +358,34 @@
     retryJob: ['POST', '/api/v1/jobs/{id}/retry'],
     alerts: ['GET', '/api/v1/alerts'],
     clearAlerts: ['POST', '/api/v1/alerts/clear'],
+    installationAlerts: ['GET', '/api/v1/installation/alerts'],
+    clearInstallationAlerts: ['POST', '/api/v1/installation/alerts/clear'],
+    installationBackup: ['GET', '/api/v1/installation/backup'],
+    setInstallationBackup: ['PUT', '/api/v1/installation/backup'],
+    installationChannelKinds: ['GET', '/api/v1/installation/notification-channel-kinds'],
+    installationChannels: ['GET', '/api/v1/installation/notification-channels'],
+    createInstallationChannel: ['POST', '/api/v1/installation/notification-channels'],
+    updateInstallationChannel: ['PUT', '/api/v1/installation/notification-channels/{id}'],
+    deleteInstallationChannel: ['DELETE', '/api/v1/installation/notification-channels/{id}'],
+    testInstallationChannel: ['POST', '/api/v1/installation/notification-channels/{id}/test'],
+    installationMessages: ['GET', '/api/v1/installation/notification-outbox'],
     audit: ['GET', '/api/v1/audit'],
     auditVerify: ['GET', '/api/v1/audit/verify'],
   });
   // Calls that are allowed to answer 401 without meaning "your session ended".
-  const ANONYMOUS = new Set(['health', 'bootstrap', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
+  // Calls that act on the whole installation. The server refuses them to every session of a tenant, so they are not
+  // sent there. internal/httpapi/console_tenant_test.go compares this list with the routes the server opens.
+  const PLATFORM_ONLY = new Set(['bootstrap', 'consoleAddress', 'consoleNames', 'setConsoleAddress',
+    'signInConfig', 'saveSignInConfig', 'prepareSignInCertificate', 'discardSignInCertificate', 'testSignIn', 'activateSignIn', 'deactivateSignIn',
+    'ldapConfig', 'saveLDAPConfig', 'testLDAPSignIn', 'activateLDAPSignIn', 'deactivateLDAPSignIn', 'removeLDAPSignIn',
+    'backupStatus', 'createBackup', 'setMetricsSettings', 'rotateMetricsToken', 'revokeMetricsToken',
+    'updates', 'heldExpiryWarnings', 'setUpdatePolicy', 'updatesCheck', 'updatesPrepare', 'updatesCancel', 'updatesInstall', 'reauthInstall',
+    'tenantConversion', 'startTenantConversion', 'signOutOthers']);
+  // Only platform administrators may send these, in whichever tenant they are.
+  const PLATFORM_ADMIN = new Set(['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention',
+    'installationAlerts', 'clearInstallationAlerts', 'installationBackup', 'setInstallationBackup', 'installationChannelKinds', 'installationChannels',
+    'createInstallationChannel', 'updateInstallationChannel', 'deleteInstallationChannel', 'testInstallationChannel', 'installationMessages']);
+  const ANONYMOUS = new Set(['health', 'bootstrap', 'recoverAdmin', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
   // Calls whose success answer is a DER certificate, not JSON.
   const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
 
@@ -380,11 +405,16 @@
     ['customerReportHTML', ['/api/v1/customer-reports/{id}/document?format=html', 'text/html', 'certificate-report.html', true]],
     ['customerReportCSV', ['/api/v1/customer-reports/{id}/document?format=csv', 'text/csv', 'certificate-report.csv', true]],
     ['requestChain', ['/api/v1/requests/{id}/certificate-chain', 'application/x-pem-file', 'certificate-chain.pem']],
+    ['csrPEM', ['/api/v1/csr-requests/{id}/certificate/pem', 'application/x-pem-file', 'certificate.pem']],
+    ['csrDER', ['/api/v1/csr-requests/{id}/certificate/der', 'application/pkix-cert', 'certificate.der']],
     ['caCSR', ['/api/v1/issuing-cas/{id}/csr', 'application/x-pem-file', 'vernimp-ca.csr.pem']],
     ['caCRT', ['/api/v1/issuing-cas/{id}/publications/{generation}.crt', 'application/pkix-cert', 'vernimp-ca.crt']],
     ['caCRL', ['/api/v1/issuing-cas/{id}/publications/{generation}.crl', 'application/pkix-crl', 'vernimp-ca.crl']],
     ['publicCredential', [ENDPOINTS.connectionCertificate[1], 'application/pkix-cert', 'vernimp-connection.cer']],
     ['nextCredential', [ENDPOINTS.preparedConnectionCertificate[1], 'application/pkix-cert', 'vernimp-connection-prepared.cer']],
+    ['agentZip', ['/api/v1/agent-packages/{platform}', 'application/zip', 'vernimp-agent-{platform}.zip']],
+    ['agentInstaller', ['/api/v1/agent-packages/{platform}?format=exe', 'application/octet-stream', 'vernimp-agent-{platform}.exe']],
+    ['agentConfigured', ['/api/v1/agent-packages/{platform}?format=configured&workerName={workerName}', 'application/zip', 'vernimp-agent-{platform}-setup.zip']],
   ]);
 
   async function readFileResponse(response, file, delivered) {
@@ -400,7 +430,8 @@
         const { value, done } = delivered(await reader.read());
         if (done) break;
         size += value.byteLength;
-        if (size > (filename ? 32 : 4) * 1024 * 1024) throw invalid();
+        // An agent package holds the executable, up to 32 MiB, and its scripts.
+        if (size > (/^vernimp-agent-/.test(filename) ? 64 : filename ? 32 : 4) * 1024 * 1024) throw invalid();
         parts.push(value);
       }
     } finally {
@@ -431,11 +462,12 @@
   class ApiError extends Error {
     /**
      * @param {string} message The server's own text, or the console's when no answer came.
-     * @param {{status?: number, unreachable?: boolean, retryAfter?: number, sample?: boolean, cause?: object, updateHold?: boolean}} [detail]
+     * @param {{status?: number, unreachable?: boolean, retryAfter?: number, sample?: boolean, cause?: object, updateHold?: boolean, tenantClosed?: boolean}} [detail]
      *   cause: the structured cause of a refused fixed-host call (FixedConnectionFailure).
      *   updateHold: the server answered 503 "platform update in progress": the whole console API is held.
+     *   tenantClosed: the service did not open this tenant's database and did nothing.
      */
-    constructor(message, { status = 0, unreachable = false, retryAfter = 0, sample: isSample = false, cause = null, updateHold = false } = {}) {
+    constructor(message, { status = 0, unreachable = false, retryAfter = 0, sample: isSample = false, cause = null, updateHold = false, tenantClosed = false } = {}) {
       super(message);
       this.status = status;
       this.unreachable = unreachable;
@@ -443,11 +475,12 @@
       this.sample = isSample;
       this.cause = cause;
       this.updateHold = updateHold;
+      this.tenantClosed = tenantClosed;
     }
 
     // A success status with an unreadable or unexpected reply cannot confirm a write.
     get outcomeUnknown() {
-      return this.unreachable || (this.status >= 200 && this.status < 300) || (this.status >= 500 && !this.updateHold);
+      return this.unreachable || (this.status >= 200 && this.status < 300) || (this.status >= 500 && !this.updateHold && !this.tenantClosed);
     }
   }
 
@@ -501,9 +534,12 @@ ${JSON.stringify(body)}`);
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
   async function call(name, { params = {}, query, body, idempotencyKey, signal } = {}) {
-    const file = name === 'tenantFile' && files.get(params.kind);
-    const customerReport = file && /^customerReport/.test(params.kind);
+    const chosen = name === 'tenantFile' && files.get(params.kind);
+    const customerReport = chosen && /^customerReport/.test(params.kind);
+    const file = chosen && [chosen[0], chosen[1], chosen[2]?.replace('{platform}', params.platform), chosen[3]];
     if (name === 'tenantFile' && (!file || sample || !(V.app?.session?.activeTenantId || (V.app?.session && customerReport)) || V.app.expired || body !== undefined ||
+        (file[0].includes('{platform}') && !/^(windows|linux)-(amd64|arm64)$/.test(params.platform || '')) ||
+        (file[0].includes('{workerName}') && !/^[a-z0-9.-]{1,253}$/i.test(params.workerName || '')) ||
         (file[0].includes('{id}') && !/^[a-z0-9_-]+$/i.test(params.id || '')) ||
         (file[0].includes('{generation}') && !/^[1-9]\d*$/.test(params.generation || ''))))
       throw new ApiError('This download is not available.', { status: 400 });
@@ -513,8 +549,10 @@ ${JSON.stringify(body)}`);
           !(name === 'certificate' && /^[a-z0-9_-]+$/i.test(params.id || '')) &&
           !(name === 'tenants' && V.app.session.platformAdmin === true))
         throw new ApiError('This page is not available.', { status: 403 });
-    } else if (['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention'].includes(name) && !V.ui.canManageTenants())
+    } else if (PLATFORM_ADMIN.has(name) && !V.ui.canManageTenants())
       throw new ApiError('This page is not available.', { status: 403 });
+    if (V.app?.session?.activeTenantId && PLATFORM_ONLY.has(name))
+      throw new ApiError('This applies to the whole installation and is managed on the server.', { status: 403 });
     if (['tenantConversion', 'startTenantConversion', 'signOutOthers'].includes(name) && !V.ui.canConvertTenants())
       throw new ApiError('This page is not available.', { status: 403 });
     if (name === 'startTenantConversion' && (body?.acknowledged !== true || typeof body.name !== 'string' ||
@@ -567,7 +605,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout(name === 'createBackup' || name === 'startTenantConversion' ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(file && params.platform ? 300000 : name === 'createBackup' || name === 'startTenantConversion' ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {
@@ -632,10 +670,11 @@ ${JSON.stringify(body)}`);
       const error = new ApiError(
         (name === 'preview' && typeof data?.cause?.summary === 'string' && data.cause.summary)
           || (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
-        { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null },
+        { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null,
+          tenantClosed: response.status === 503 && data?.code === 'tenant_closed' },
       );
-      if (response.status === 409 && name === 'startTenantConversion' && typeof data?.reason === 'string')
-        error.conversionReason = data.reason;
+      if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
+        error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))
         error.setupGuideCurrent = data?.current;
       if (response.status === 401 && !ANONYMOUS.has(name)) listeners.unauthorized.forEach((f) => f(error));

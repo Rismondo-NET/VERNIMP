@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/identitysource"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -53,17 +52,15 @@ func Check(ctx context.Context, q *sql.Tx) []string {
 		{"audit_hold", `SELECT EXISTS(SELECT 1 FROM alerts WHERE state='open' AND
 			((object_type='system' AND object_id='audit' AND condition='audit_chain') OR condition='tenant_audit_chain'))`, nil},
 		{"update_unresolved", updateUnresolved, nil},
-		{"directory_login_unsupported", `SELECT EXISTS(SELECT 1 FROM sign_in_settings WHERE active<>0)
-			OR EXISTS(SELECT 1 FROM ldap_sign_in WHERE active<>0)`, nil},
-		// RunUntilReload does not load managed console selections in split mode.
-		{"managed_console_unsupported", `SELECT EXISTS(SELECT 1 FROM console_selections)`, nil},
-		// The existing cell gets a new instance ID. A resolved slot uses its ARN
-		// directly, but RejectACMSlot leaves a tag that BeginACMSlot must match.
-		// Imports with an outstanding fingerprint are already work_pending.
-		{"acm_slot_instance_bound", `SELECT EXISTS(SELECT 1 FROM acm_slots
-			WHERE coalesce(arn,'')='' AND pending_fingerprint='')`, nil},
+		// A prepared update waits in the installation's own staging area, which
+		// the tenant service does not use. Install or cancel it first.
+		{"update_prepared", `SELECT EXISTS(SELECT 1 FROM platform_updates WHERE request_action='prepare' AND request_resolution=''
+			AND request_id<>'' AND observed_request=request_id AND
+			(SELECT json_extract(detail,'$.state') FROM audit_log
+			 WHERE object_type='system' AND object_id='platform_updates' AND action='update.root_result'
+			 AND json_extract(detail,'$.request_id')=platform_updates.request_id ORDER BY seq DESC LIMIT 1)='Ready to install')`, nil},
 		{"split_metadata_present", splitMetadata, []any{store.DeviceClaimKeyPurpose}},
-		{"work_pending", pendingWork, nil},
+		{"work_pending", "SELECT EXISTS(" + unfinished + ")", nil},
 	} {
 		var blocked bool
 		if err := q.QueryRowContext(ctx, check.query, check.args...).Scan(&blocked); err != nil {
@@ -124,8 +121,6 @@ const splitMetadata = `SELECT EXISTS(SELECT 1 FROM tenants)
 	OR EXISTS(SELECT 1 FROM tenant_keys)
 	OR EXISTS(SELECT 1 FROM tenant_members)
 	OR EXISTS(SELECT 1 FROM tenant_role_mappings)
-	OR EXISTS(SELECT 1 FROM platform_verified_groups g WHERE g.source<>'` + identitysource.Directory + `' OR NOT EXISTS(
- SELECT 1 FROM users u JOIN sign_in_settings s ON s.active=1 AND s.tenant_id=u.idp_tenant WHERE u.id=g.user_id AND u.idp_subject<>''))
 	OR EXISTS(SELECT 1 FROM tenant_routes)
 	OR EXISTS(SELECT 1 FROM tenant_networks)
 	OR EXISTS(SELECT 1 FROM device_claims)
@@ -133,22 +128,3 @@ const splitMetadata = `SELECT EXISTS(SELECT 1 FROM tenants)
 	OR EXISTS(SELECT 1 FROM backup_set_members)
 	OR EXISTS(SELECT 1 FROM sessions WHERE active_tenant_id IS NOT NULL)
 	OR EXISTS(SELECT 1 FROM secrets WHERE purpose=?)`
-
-// A registered host is not work. Conversely a terminal parent job is not
-// enough to dismiss an outstanding hand-off, intent or unknown outcome.
-const pendingWork = `SELECT EXISTS(SELECT 1 FROM jobs WHERE state NOT IN ('succeeded','failed','cancelled','needs_attention'))
-	OR EXISTS(SELECT 1 FROM steps WHERE state IN ('intended','unknown','waiting','retry'))
-	OR EXISTS(SELECT 1 FROM worker_operations WHERE state<>'reported')
-	OR EXISTS(SELECT 1 FROM worker_agent_updates WHERE state NOT IN ('succeeded','rolled_back','cancelled'))
-	OR EXISTS(SELECT 1 FROM notification_outbox WHERE state NOT IN ('sent','parked','cancelled'))
-	OR EXISTS(SELECT 1 FROM acme_orders WHERE state NOT IN ('valid','abandoned','failed'))
-	OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='unknown')
-	OR EXISTS(SELECT 1 FROM dns_records WHERE state<>'removed')
-	OR EXISTS(SELECT 1 FROM adcs_requests WHERE state IN ('submitting','unknown','pending','parked'))
-	OR EXISTS(SELECT 1 FROM deployments WHERE state NOT IN ('succeeded','failed','needs_attention','rolled_back','superseded'))
-	OR EXISTS(SELECT 1 FROM deployment_bindings WHERE state IN ('binding','restoring'))
-	OR EXISTS(SELECT 1 FROM acm_slots WHERE pending_fingerprint<>'')
-	OR EXISTS(SELECT 1 FROM certificate_requests WHERE state IN ('approved','running'))
-	OR EXISTS(SELECT 1 FROM discovery_scan_attempts WHERE outcome='intended')
-	OR EXISTS(SELECT 1 FROM discovery_ct_calls WHERE outcome='intended')
-	OR EXISTS(SELECT 1 FROM service_apply_journal WHERE state NOT IN ('confirmed','superseded'))`

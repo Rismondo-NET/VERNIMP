@@ -33,7 +33,7 @@
     load: () => api.call('monitoringStatus'),
     render({ heartbeat, metrics }) {
       const result = resultLabels[heartbeat.result];
-      return html`${V.settingsTitle('monitoring', 'Connect an external uptime monitor or Prometheus-compatible scraper.')}
+      return html`${V.settingsTitle('monitoring', ui.inTenant() ? 'Connect an external uptime monitor for this tenant.' : 'Connect an external uptime monitor or Prometheus-compatible scraper.')}
         ${panel('External heartbeat', html`
           ${heartbeat.privateAddressesPending && html`<p class="notice">Heartbeat is on hold. Edit the heartbeat to correct the HTTPS URL or add the allowed private addresses.</p>`}
           <dl class="definition">
@@ -47,7 +47,7 @@
             <div><dt>Interval</dt><dd>${heartbeat.intervalMinutes} min</dd></div>
             <div><dt>Failure signal</dt><dd>${heartbeat.failureSuffix || 'Missed pings only'}</dd></div>
           </dl>`, { actions: manage('Edit heartbeat…', 'edit-heartbeat') })}
-        ${panel('Prometheus metrics', html`
+        ${!ui.inTenant() && panel('Prometheus metrics', html`
           <dl class="definition">
             <div><dt>Status</dt><dd>${displayState(metrics.enabled)}</dd></div>
             <div><dt>Scrape URL</dt><dd><code class="break">${location.origin}/metrics</code></dd></div>

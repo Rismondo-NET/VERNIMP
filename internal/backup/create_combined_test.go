@@ -42,17 +42,18 @@ func rejectCreation(t *testing.T, ctx context.Context, opt CreateCombinedOptions
 	}
 }
 
-func TestCreateCombinedRefusesForeignTeamHistory(t *testing.T) {
+// The archive holds exactly the inventory that was confirmed, or none is made.
+func TestCreateCombinedRefusesOtherInventory(t *testing.T) {
 	limitBackup(t)
 	f := newFixture(t, "")
 	defer f.vault.Zero()
 	opt := migrationOptions(t, f)
-	opt.UsedLocalAdmin = store.NewID("usr")
+	opt.Admin, opt.Projection = store.NewID("usr"), strings.Repeat("0", 64)
 	rejectCreation(t, f.ctx, opt)
 	after, err := f.aud.Head(f.ctx)
 	must(t, err)
 	if after != opt.ChainHead || archiveCount(t, opt.Out) != 0 {
-		t.Fatal("published despite foreign team history")
+		t.Fatal("published despite another inventory")
 	}
 }
 

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 )
@@ -15,16 +14,17 @@ func (s *Server) convertedReady(ctx context.Context) bool {
 		s.SignIn.ConvertedDirectory(ctx)
 }
 
-// Only the sign-in options and the two browser routes open; the federation
-// administration, confirmation and LDAP routes stay closed on the edge.
+// Only the two browser routes and the Microsoft confirmation of a tenant's
+// action open; the federation administration and
+// LDAP routes stay closed on the edge.
 func (s *Server) convertedRoute(ctx context.Context, rt route) bool {
-	if rt.scope != scopePlatform || rt.via != viaNone || !rt.public {
+	if rt.scope != scopePlatform || rt.via != viaNone {
 		return false
 	}
-	if !(rt.method == http.MethodGet && rt.path == "/api/v1/auth/options") && !browserRoutes[rt.method+" "+rt.path] {
-		return false
+	if key := rt.method + " " + rt.path; !rt.public {
+		return (key == "GET /api/v1/auth/flows/{id}" || key == "POST /api/v1/auth/reauth") && s.convertedReady(ctx)
 	}
-	return s.convertedReady(ctx)
+	return browserRoutes[rt.method+" "+rt.path] && s.convertedReady(ctx)
 }
 
 // A converted directory account signs in with a cookie session only, never

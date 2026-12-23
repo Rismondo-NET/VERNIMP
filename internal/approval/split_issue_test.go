@@ -48,7 +48,7 @@ func newSplitIssue(t *testing.T) *splitIssueFixture {
 	}
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		p.ProjectionSHA256, err = store.SplitAccessProjectionSHA256(ctx, tx, p.InstallationID, p.AdminID)
+		p.ProjectionSHA256, err = splitrecovery.PlanProjectionSHA256(ctx, tx, p.InstallationID, p.AdminID)
 		return err
 	}); err != nil {
 		t.Fatal(err)

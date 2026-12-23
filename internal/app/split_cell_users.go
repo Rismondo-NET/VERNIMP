@@ -19,11 +19,12 @@ func splitCellUsersMAC(ctx context.Context, tx *sql.Tx, installation *vault.Vaul
 	if tx == nil || installation == nil || p.Intent.AdminID == "" || ctx.Err() != nil {
 		return zero, tenancy.ErrUnavailable
 	}
-	const query = `SELECT json_array(hex(id),hex(username),hex(display_name),created_ms,hex(role),disabled,retired,team_only,request_only,hex(idp_tenant),hex(idp_subject)),
+	const query = `SELECT json_array(hex(id),hex(username),hex(display_name),created_ms,hex(role),disabled,retired,team_only,request_only,hex(idp_tenant),
+		hex(idp_subject||CASE WHEN idp_login='' THEN '' ELSE char(10)||idp_login END)),
 		id=?1 COLLATE BINARY, typeof(id)='text' AND typeof(username)='text' AND typeof(display_name)='text'
 		AND typeof(created_ms)='integer' AND typeof(role)='text' AND typeof(disabled)='integer'
 		AND typeof(retired)='integer' AND typeof(team_only)='integer' AND typeof(request_only)='integer'
-		AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND idp_login='' AND (?2=0 OR directory_verified_ms IS NULL)
+		AND typeof(idp_tenant)='text' AND typeof(idp_subject)='text' AND typeof(idp_login)='text' AND (idp_login='' OR idp_tenant='ldap') AND (?2=0 OR directory_verified_ms IS NULL)
 		AND typeof(password_hash)='text' AND (?2=0 OR password_hash='' COLLATE BINARY)
 		FROM main.users ORDER BY id COLLATE BINARY`
 	rows, err := tx.QueryContext(ctx, query, p.Intent.AdminID, projected)

@@ -699,8 +699,13 @@
   });
 
   V.views['settings-updates'] = {
-    section: 'settings', title: 'Platform updates',
+    section: 'settings', title: () => ui.inTenant() ? 'Agent updates' : 'Platform updates',
     async load() {
+      // A tenant decides about the agents of its hosts. Console releases are installed on the server.
+      if (ui.inTenant()) return { tenant: true, agentRollout: await api.call('productionAgentUpdates').catch((error) => {
+        if (error.status === 404) return null;
+        throw error;
+      }) };
       const status = await api.call('updates');
       if (status.hold?.active) return { status, alerts: [], agentRollout: null };
       const [{ alerts }, agentRollout] = await Promise.all([
@@ -709,8 +714,10 @@
       ]);
       return { status, alerts, agentRollout };
     },
-    busy: ({ status }) => status.hold?.active || ['Preparing', 'Installing'].includes(status.state),
-    render({ status: s, alerts, agentRollout }) {
+    busy: ({ status }) => status?.hold?.active || ['Preparing', 'Installing'].includes(status?.state),
+    render({ status: s, alerts, agentRollout, tenant }) {
+      if (tenant) return html`${V.settingsTitle('updates', 'Decide when production hosts take a new agent. Console releases are installed on the server.')}
+        ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'Ask the server administrator to enable the private agent listener before enrolling hosts.')}`;
       // The version at page load, not at the first visit here: this page may be opened only after the update.
       if (!loadedVersion) loadedVersion = V.app?.pageVersion || s.installedVersion;
       const open = alerts.filter((a) => a.state === 'open' && /^update_/.test(a.condition));

@@ -148,6 +148,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention", "POST /api/v1/tenants/restore"} {
 		w.exercised[key] = registry.exercised[key]
 	}
+	installation := exerciseInstallationAlerts(t)
+	for _, key := range installationRoutes {
+		w.exercised[key] = installation.exercised[key]
+	}
 
 	for _, r := range httpapi.Routes() {
 		if strings.HasPrefix(r.Path, "/worker/") {

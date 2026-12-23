@@ -31,6 +31,8 @@ type Service struct {
 	publicURL  string
 	linkHint   string
 	kinds      []Kind
+	// installation: this database is the platform of a tenant installation.
+	installation bool
 	// There is one scheduler per database. The token serializes concurrent tick
 	// calls without making their cancellation wait on the network.
 	tickToken  chan struct{}
@@ -248,7 +250,13 @@ func (s *Service) SaveChannel(ctx context.Context, actor, id string, in ChannelI
 		if err := s.auditChannelSettings(ctx, tx, k, previous, p, actor, action); err != nil {
 			return err
 		}
-		if first {
+		if s.installation {
+			if create {
+				if err := s.addToInstallation(ctx, tx, actor, p.ID); err != nil {
+					return err
+				}
+			}
+		} else if first {
 			for _, r := range defaultRules(p.ID) {
 				if _, err := s.saveRuleTx(ctx, tx, actor, "", r); err != nil {
 					return err

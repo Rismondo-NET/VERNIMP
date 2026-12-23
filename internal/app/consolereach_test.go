@@ -542,7 +542,7 @@ func TestTheConsolePresentsAManagedCertificateBySNIAndTheInternalCAOtherwise(t *
 
 	// A managed certificate for console.example.org and a wildcard sibling.
 	fp := seedVersion(t, a, ca, []string{"console.example.org", "*.sub.example.org"}, now.Add(-time.Hour), now.Add(60*24*time.Hour))
-	host := consoleHost{a}
+	host := consoleHost{a, a}
 	if held, err := host.Held(ctx, fp); err != nil || !held {
 		t.Fatalf("held: %v %v", held, err)
 	}
@@ -601,7 +601,7 @@ func TestAManagedCertificateOutsideItsValidityIsNotServed(t *testing.T) {
 	now := s.clk.Now()
 	ca := newTestCA(t, now)
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, now.Add(-time.Hour), now.Add(48*time.Hour))
-	if err := (consoleHost{a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	if got := served(t, r.addr, "console.example.org"); pki.Fingerprint(got) != fp {
@@ -639,7 +639,7 @@ func TestAnEmptySelectionReturnsTheNameToTheInternalCA(t *testing.T) {
 	now := s.clk.Now()
 	ca := newTestCA(t, now)
 	fp := seedVersion(t, a, ca, []string{"sub.console.lab.test"}, now.Add(-time.Hour), now.Add(48*time.Hour))
-	h := consoleHost{a}
+	h := consoleHost{a, a}
 	if err := h.Select(ctx, "sub.console.lab.test", fp); err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing
 	// A managed certificate that covers it ends it all.
 	ca := newTestCA(t, s.clk.Now())
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(48*time.Hour))
-	if err := (consoleHost{a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	for _, al := range openAlerts(t, a) {
@@ -795,7 +795,7 @@ func TestTheWorkerListenerNeverPresentsAManagedCertificate(t *testing.T) {
 	}()
 	ca := newTestCA(t, s.clk.Now())
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(48*time.Hour))
-	if err := (consoleHost{a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	if got := served(t, console.Addr().String(), "console.example.org"); pki.Fingerprint(got) != fp {

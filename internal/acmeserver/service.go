@@ -40,6 +40,7 @@ type Options struct {
 	WorkHeld                func() (bool, error)
 	Log                     *slog.Logger
 	GrantWarningDays        int
+	Addresses               *store.TenantAddresses // nil in a combined installation
 	CurrentGrantWarningDays func() int
 }
 
@@ -148,6 +149,17 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, p Profile) (Pr
 	if err := p.validate(); err != nil {
 		return Profile{}, input(err.Error())
 	}
+	p.ID = store.NewID("acp")
+	var out Profile
+	err := s.opts.Addresses.Create(ctx, store.RouteACMEProfile, store.PublicIDDigest(p.ID), func() error {
+		var err error
+		out, err = s.createProfile(ctx, actor, p)
+		return err
+	})
+	return out, err
+}
+
+func (s *Server) createProfile(ctx context.Context, actor string, p Profile) (Profile, error) {
 	var out Profile
 	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := s.requireWork(ctx, tx); err != nil {
@@ -174,7 +186,7 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, p Profile) (Pr
 		if duplicate {
 			return ErrConflict
 		}
-		p.ID, p.Environment, p.Directory = store.NewID("acp"), ca.Environment, ""
+		p.Environment, p.Directory = ca.Environment, ""
 		p.ActivationPending = ca.Environment == store.EnvProduction
 		if _, err := tx.ExecContext(ctx, "INSERT INTO acmes_profiles(id,name,ca_id,environment,policy,created_by) VALUES(?,?,?,?,?,?)",
 			p.ID, p.Name, p.CAID, p.Environment, store.JSONString(p), actor); err != nil {

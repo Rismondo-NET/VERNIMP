@@ -279,6 +279,18 @@ func RevokeMCPToken(ctx context.Context, q Querier, id, owner string, now time.T
 	return err == nil, err
 }
 
+// MCPTokenDigest is the lookup key of a token, never the token.
+func MCPTokenDigest(ctx context.Context, q Querier, id string) (digest [32]byte, err error) {
+	var stored []byte
+	if err := q.QueryRowContext(ctx, `SELECT token_hash FROM mcp_tokens WHERE id=?`, id).Scan(&stored); err != nil {
+		return digest, notFound(err)
+	}
+	if copy(digest[:], stored) != len(digest) || len(stored) != len(digest) {
+		return digest, ErrConflict
+	}
+	return digest, nil
+}
+
 // ResetRestoredMCP ends token authority inside an ordinary restore transaction.
 // The staged snapshot can predate MCP. Its database is migrated on server start.
 func ResetRestoredMCP(ctx context.Context, tx *sql.Tx, now time.Time) (int64, error) {

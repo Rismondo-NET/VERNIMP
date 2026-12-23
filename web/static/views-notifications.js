@@ -72,8 +72,8 @@
       const recorded = history ? history.messages : messages;
       const names = new Map(channels.map((c) => [c.id, c.name]));
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
-        <p class="notice">For full links in messages, ${may('manage') && !api.isSample() ? html`<a href="#settings/address">set the server address</a>` : 'ask an administrator to set the server address'}. Without it, messages contain relative links.</p>
-        ${rules.length > 0 && !rules.some(sendsInstallation) && html`<p class="notice">No rule sends failures of VERNIMP itself, such as a failed backup, update or audit check. Edit a rule, select “Failures” and turn on “Also send alerts about VERNIMP and shared systems”, or add a rule for failures without filters.</p>`}
+        <p class="notice">For full links in messages, ${may('manage') && !api.isSample() && V.ui.settingOpen('address') ? html`<a href="#settings/address">set the server address</a>` : `ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`}. Without it, messages contain relative links.</p>
+        ${rules.length > 0 && !rules.some(sendsInstallation) && html`<p class="notice">${V.ui.inTenant() ? 'No rule sends failures that belong to no certificate, such as a failed discovery scan or notification channel.' : 'No rule sends failures of VERNIMP itself, such as a failed backup, update or audit check.'} Edit a rule, select “Failures” and turn on “Also send alerts about VERNIMP and shared systems”, or add a rule for failures without filters.</p>`}
         ${panel('Channels', channels.length ? html`<ul class="worklist">${[...channels].sort((a, b) => Number(b.id === id) - Number(a.id === id)).map((c) => {
           const latest = messages.find((m) => m.channel_id === c.id && (embedded ? m.event === 'test' : (m.state === 'sent' || failed(m))));
           const routes = rules.filter((r) => r.channel_ids.includes(c.id));
@@ -105,7 +105,8 @@
     V.forms.mount($('#notification-form-host', root), { ...spec, labelledBy: 'modal-title', onCancel: closeModal });
   }
 
-  function channelForm(kinds, current, { labelledBy, onSaved, id = 'notification-channel-form', selected }) {
+  const tenantCalls = { create: 'createNotificationChannel', update: 'updateNotificationChannel' };
+  function channelForm(kinds, current, { labelledBy, onSaved, id = 'notification-channel-form', selected, calls = tenantCalls }) {
     const initial = current?.kind || kinds.find((k) => k.id === selected)?.id || kinds[0]?.id;
     if (!initial) return;
     const showsPrivateAddresses = (kind) => kind !== 'slack' && kind !== 'teams';
@@ -146,7 +147,7 @@
           if (f.secret && (value || v[`clear_${f.id}`])) body.secrets[f.id] = v[`clear_${f.id}`] ? '' : value;
           else if (!f.secret && value !== '' && value !== null && value !== undefined && (!Array.isArray(value) || value.length)) body.settings[f.id] = value;
         }
-        return api.call(current ? 'updateNotificationChannel' : 'createNotificationChannel', { params: { id: current?.id }, body });
+        return api.call(current ? calls.update : calls.create, { params: { id: current?.id }, body });
       },
       onSuccess: (result, _values, submitter) => onSaved(result, submitter),
     };
@@ -161,18 +162,21 @@
     if (spec) editForm(current ? `Edit ${current.name}` : 'Add a channel', spec);
   });
 
-  V.actions.register('test-notification', (el) => V.approvals.perform({
-    heading: 'Send a test message', body: html`<p>Send one labelled test to ${data(el).channels.find((c) => c.id === el.dataset.id)?.name}. VERNIMP does not retry it.</p>`,
-    confirm: 'Send test', hasKey: false, request: () => ['testNotificationChannel', { params: { id: el.dataset.id } }],
+  const testDialog = (channel, call, after, heading = 'Send a test message') => V.approvals.perform({
+    heading, body: html`<p>Send one labelled test to ${channel?.name}. VERNIMP does not retry it.</p>`,
+    confirm: 'Send test', hasKey: false, request: () => [call, { params: { id: channel.id } }],
     showResult: (r) => html`<p>${state(r.state, r)} ${r.state === 'sent'
       ? r.steps.some((s) => s.name === 'written') ? 'The frame was written to the connection. Check the collector for the test.'
-        : data(el).channels.find((c) => c.id === el.dataset.id)?.kind === 'teams'
+        : channel?.kind === 'teams'
           ? 'Workflows accepted the test. Confirm the card appeared in the Teams channel. If it is missing, check the flow run history.'
           : 'The receiver accepted the test. Check the destination for the message.'
       : r.state === 'unknown' ? 'The receiver may have accepted the test. Check there before sending another.' : 'The test was not accepted.'}</p>
       ${r.cause && V.causes.block(r.cause, { step: false })}${steps(r)}`,
-    after: () => { $('#modal').addEventListener('close', reload(el), { once: true }); },
-  }));
+    after: () => { $('#modal').addEventListener('close', after, { once: true }); },
+  });
+  V.actions.register('test-notification', (el) => testDialog(data(el).channels.find((c) => c.id === el.dataset.id), 'testNotificationChannel', reload(el)));
+  // The page for the channels of the installation offers the same form and test.
+  V.notificationPieces = { channelForm, editForm, testDialog, state, failed };
 
   V.actions.register('edit-notification-rule', (el) => {
     const { channels, rules, certificates, teams = [], event_options: eventOptions } = data(el);
@@ -209,7 +213,7 @@
         { name: 'certificate_ids', label: 'Only these certificates', type: 'choices', value: current?.certificate_ids || [], options: certificateOptions,
           hint: 'Leave all unchecked to use just the filters above. Selecting certificates excludes requests without a certificate, and alerts about agents and CAs.' },
         { name: 'installation_wide', label: 'Also send alerts about VERNIMP and shared systems', type: 'checkbox', value: current?.installation_wide ?? false, showWhen: filtered,
-          hint: 'Without this, the rule never sends alerts about backups, restores, the audit log, updates, sign-in, the server address, notification channels, discovery scans, CT watches and monitored endpoints without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.' },
+          hint: `Without this, the rule never sends alerts about ${V.ui.inTenant() ? '' : 'backups, restores, the audit log, updates, sign-in, the server address, '}notification channels, discovery scans, CT watches and monitored endpoints without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.` },
         { name: 'frequency', label: 'Frequency', type: 'select', required: true, value: !expiry && s?.frequency || 'weekly', options: frequencies, showWhen: (v) => v.delivery === 'summary' },
         { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [{ value: 'daily', label: 'Daily' }, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'expiry_days', label: 'Look ahead (days)', type: 'number', required: true, min: 1, max: 365, value: current?.expiry_days ?? 30,

@@ -254,9 +254,12 @@ func checkTenantStart(ctx context.Context, config, dir string) error {
 	if runtime.GOOS != "linux" || ctx == nil {
 		return errTenantChild
 	}
-	scope, cancel := clock.WithTimeout(ctx, 2*time.Minute)
+	scope, cancel := clock.WithTimeout(ctx, tenantVerifyLimit)
 	defer cancel()
 	return withAuthority(scope, config, dir, func(a serviceAuthority) error {
+		if a.interrupted() {
+			return a.checkInterrupted(scope, config, app.TenantCheckKey)
+		}
 		_, _, err := a.preflight(scope, config, app.TenantCheckKey)
 		return err
 	})
@@ -271,8 +274,13 @@ func (a serviceAuthority) preflight(ctx context.Context, config, key string) (ap
 		return app.TenantLaunch{}, app.Config{}, errTenantChild
 	}
 	cfg, err := loadTenantConfig(config, key)
-	if err != nil || !a.validStorage(config, cfg, l) || l.CheckLaunch(ctx, cfg, clock.Real(), version) != nil ||
-		!a.current(supervisorReady) || !a.matches(supervisorReady, l) || !a.validStorage(config, cfg, l) || ctx.Err() != nil {
+	if err != nil || !a.validStorage(config, cfg, l) {
+		return app.TenantLaunch{}, app.Config{}, errTenantChild
+	}
+	if err := l.CheckLaunch(ctx, cfg, clock.Real(), version); err != nil {
+		return app.TenantLaunch{}, app.Config{}, childFault(err)
+	}
+	if !a.current(supervisorReady) || !a.matches(supervisorReady, l) || !a.validStorage(config, cfg, l) || ctx.Err() != nil {
 		return app.TenantLaunch{}, app.Config{}, errTenantChild
 	}
 	return l, cfg, nil
@@ -280,6 +288,11 @@ func (a serviceAuthority) preflight(ctx context.Context, config, key string) (ap
 
 func (a serviceAuthority) serve(ctx context.Context, config string, run tenantProcess) error {
 	for {
+		if a.interrupted() {
+			if err := a.recoverRun(ctx, config, app.TenantServiceKey, supervisorLog()); err != nil {
+				return err
+			}
+		}
 		l, cfg, err := a.preflight(ctx, config, app.TenantServiceKey)
 		if err != nil {
 			return err

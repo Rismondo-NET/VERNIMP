@@ -12,10 +12,10 @@ info:
     The header never selects a tenant. Combined installations neither require nor use it.
     In the explicit multi-cell test harness only, the authenticated session selects exactly one active cell.
     In that harness, MCP and ACME use indexed credentials or profile IDs instead of session selection.
-    The fixture must provision routes separately; creating a profile or issuer does not publish it.
+    Creating a profile, an issuer or a token publishes its address; each start repairs missing entries.
     Plain HTTP GET and HEAD /pki/ca_{id}-g{generation}.crt and .crl use the issuing CA ID and verify
     generation ownership locally. Missing and misrouted files return 404; there is no directory listing.
-    Unsupported routes (including combined-only confirmations and CSR signing) return 404 before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
+    Routes that act on the whole installation (console address, backups, updates, sign-in provider, metrics token) return 404 before the tab check. Loss of membership or suspension invalidates the session (401). A valid session
     whose selected cell is quarantined receives 503 on tenant operations; it can still switch or sign out.
     An unavailable or unauthorized switch destination returns 404. At sign-in only, if the preferred cell is
     unavailable, the first available permitted cell by ID is selected. A required audit write failure aborts
@@ -2712,7 +2712,7 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       summary: Create an MCP token and return its credential once
-      description: Users may create their own tokens. Administrators may name another enabled user. Confirm creation with your own password or a fresh directory sign-in. The owner gives the token its current role.
+      description: Users may create their own tokens. Administrators may name another enabled user. In tenant mode the owner must be a local account with a role in the active tenant. Confirm creation with your own password or a fresh directory sign-in. The owner gives the token its current role.
       operationId: post_mcp_token
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -2902,6 +2902,66 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/session/recover:
+    post:
+      summary: Set a new password for a local administrator with a one-use code from the server
+      description: >
+        The code is shown by `vernimpd admin recover`, which only root can run. It
+        works once within 15 minutes. All sessions and MCP tokens of the account end. No
+        session is opened. In a tenant installation the account is a platform
+        administrator, and its MCP tokens end in every tenant. A tenant that is not
+        open ends them at its next start.
+      operationId: post_session_recover
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  writeOnly: true
+                username:
+                  type: string
+                password:
+                  type: string
+                  writeOnly: true
+              required:
+              - code
+              - username
+              - password
+      responses:
+        '200':
+          description: The password is set.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  username:
+                    type: string
+                required:
+                - username
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/setup-guide:
     get:
       summary: Read the installation's setup progress as an administrator
@@ -3036,6 +3096,12 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+        '503':
+          description: In tenant mode, the password is right but none of the account's tenants is open.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     get:
       summary: Current session and CSRF token
       operationId: get_session
@@ -3097,18 +3163,21 @@ paths:
     get:
       operationId: get_tenant_conversion
       summary: Check whether this combined installation can convert to local tenant storage
-      description: Requires an active local or Microsoft Entra administrator. When other_sessions blocks conversion, returns the other unexpired sessions and a revision for confirmation. Idle logins can still block conversion. Keep an enabled local administrator for recovery. A check never starts conversion.
+      description: Requires an active local or Microsoft Entra administrator. Lists everything in the way at once, in the order in which it makes sense to act. When only other sessions are left, returns the other unexpired sessions and a revision for confirmation. Idle logins can still block conversion. Keep an enabled local administrator for recovery. A check never starts conversion.
       responses:
         '200':
-          description: Eligibility and the first reason for refusal.
+          description: Eligibility and everything in the way. With ready false, blockers has at least one entry and reason is the code of the first.
           content:
             application/json:
               schema:
                 type: object
-                required: [ready, reason]
+                required: [ready, reason, blockers]
                 properties:
                   ready: {type: boolean}
-                  reason: {type: string, enum: [ready, managed_service_required, single_admin_required, other_sessions, sign_in_again, update_check_required, maintenance_pending, credentials_unsupported, history_unsupported, certificates_unverified, storage_unavailable, recovery_required, busy]}
+                  reason: {type: string, description: ready or the code of the first blocker. New codes can appear in later versions.}
+                  blockers:
+                    type: array
+                    items: {$ref: '#/components/schemas/ConversionBlocker'}
                   revision: {type: string, pattern: '^[a-f0-9]{64}$'}
                   otherSessions:
                     type: array
@@ -3173,7 +3242,7 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
-          description: Conversion unavailable. Check prerequisites again.
+          description: Conversion unavailable. The answer lists everything in the way, as the check does.
           content:
             application/json:
               schema:
@@ -3182,6 +3251,9 @@ paths:
                 properties:
                   error: {type: string}
                   reason: {type: string}
+                  blockers:
+                    type: array
+                    items: {$ref: '#/components/schemas/ConversionBlocker'}
         '415':
           $ref: '#/components/responses/Error'
         '421':
@@ -3229,6 +3301,332 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/installation/alerts:
+    get:
+      summary: List the alerts about the installation for a platform administrator in tenant mode
+      operationId: get_installation_alerts
+      description: These alerts concern the server and the tenant registry. No tenant request returns or counts them. The answer does not depend on the active tenant, which may be closed. Unavailable in combined mode.
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Installation alerts, open first
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [alerts], properties: {alerts: {type: array, items: {$ref: '#/components/schemas/InstallationAlert'}}}}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/alerts/clear:
+    post:
+      summary: Clear installation alerts for the signed-in user only
+      operationId: clear_installation_alerts
+      description: Works like POST /api/v1/alerts/clear for the tokens of installation alerts. Tokens of tenant alerts have no effect here.
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [tokens], properties: {tokens: {type: array, minItems: 1, maxItems: 10000, items: {type: string, pattern: '^[0-9a-f]{64}$'}}}}
+      responses:
+        '204':
+          description: Cleared for this user
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/backup:
+    get:
+      summary: Show when the whole installation was last copied
+      operationId: get_installation_backup
+      description: The time comes from the last completed vernimpd tenant-export-stop. It proves that a checked copy was made, not that the copy still exists. Unavailable in combined mode.
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Last copy and limit
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InstallationBackup'}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      summary: Change after how many days without a copy the backup alert opens
+      operationId: set_installation_backup
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [maxAgeDays], properties: {maxAgeDays: {type: integer, minimum: 0, maximum: 3650, description: Zero turns the alert off.}}}
+      responses:
+        '200':
+          description: Last copy and new limit
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InstallationBackup'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/notification-channel-kinds:
+    get:
+      summary: List channel kinds for installation alerts
+      operationId: list_installation_channel_kinds
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Channel definitions
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [kinds], properties: {kinds: {type: array, items: {$ref: '#/components/schemas/NotificationKind'}}}}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/notification-channels:
+    get:
+      summary: List the channels for installation alerts without secrets
+      operationId: list_installation_channels
+      description: Every channel receives all installation alerts at once, with their end. Tenant channels never receive them.
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Channels
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [channels], properties: {channels: {type: array, items: {$ref: '#/components/schemas/NotificationChannel'}}}}
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      summary: Create a channel for installation alerts
+      operationId: create_installation_channel
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NotificationChannelInput'}
+      responses:
+        '201':
+          description: Channel created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationChannel'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/notification-channels/{id}:
+    parameters: [{$ref: '#/components/parameters/NotificationID'}]
+    put:
+      summary: Replace the settings of an installation channel; omitted secrets are retained
+      operationId: update_installation_channel
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NotificationChannelInput'}
+      responses:
+        '200':
+          description: Updated channel
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationChannel'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Remove an installation channel and stop its queued messages
+      operationId: delete_installation_channel
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '204':
+          description: Channel deleted; history is retained
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/notification-channels/{id}/test:
+    parameters: [{$ref: '#/components/parameters/NotificationID'}]
+    post:
+      summary: Send one marked test message through an installation channel
+      operationId: test_installation_channel
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - $ref: '#/components/parameters/CSRF'
+      responses:
+        '200':
+          description: Test attempted; inspect state and steps for its outcome
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationResult'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/installation/notification-outbox:
+    get:
+      summary: List recent messages about the installation, newest first, without their text
+      operationId: list_installation_messages
+      parameters:
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: The active tenant when the page was loaded.
+        schema: {type: string, minLength: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+      responses:
+        '200':
+          description: Delivery history
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [messages], properties: {messages: {type: array, items: {$ref: '#/components/schemas/NotificationOutboxEntry'}}}}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/TenantChanged'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/tenants:
     get:
       summary: List registered tenants for a platform administrator in tenant mode
@@ -3253,7 +3651,7 @@ paths:
                   recoveryCheckpoint:
                     type: string
                     enum: [pending, published, blocked]
-                    description: Last observed checkpoint state on the supervised service. A commit can invalidate it immediately. Only offline verification can authorize recovery.
+                    description: Last observed checkpoint state on the supervised service. A commit can invalidate it immediately. A start after a crash verifies all databases with or without a published checkpoint.
                   tenants:
                     type: array
                     items:
@@ -3262,6 +3660,7 @@ paths:
                       required: [id, name, state, backupRetentionDays, isDefault]
                       properties:
                         isDefault: {type: boolean, description: The default tenant cannot be suspended or reactivated here.}
+                        closedReason: {type: string, minLength: 1, description: Present when the service did not open the tenant's database. Says why and what to do. Other tenants keep working.}
                         backupRetentionDays: {type: integer, minimum: 0, description: Zero disables automatic pruning.}
                         id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
                         name: {type: string, maxLength: 128, description: Empty for deleted tenants.}
@@ -3280,7 +3679,7 @@ paths:
     post:
       summary: Create a tenant as a local platform administrator in tenant mode
       operationId: post_tenants_create
-      description: Assign an existing enabled local administrator. No private networks are granted. Read the registry after an uncertain result; do not replay the request.
+      description: Assign an existing enabled local administrator. No private networks are granted and none can be assigned yet, so hosts, connections to private addresses and ACME validation work only in the first tenant. Read the registry after an uncertain result; do not replay the request.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       - name: X-VERNIMP-Tenant
@@ -3681,11 +4080,17 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+        '503':
+          description: The selected tenant is closed (code tenant_closed) or not available yet. The active tenant stays the same.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/session/password:
     post:
       summary: Change your local password
       operationId: post_session_password
-      description: Requires the current local password. Ends all your sessions, clears the cookie and revokes your MCP tokens.
+      description: Requires the current local password. Ends all your sessions, clears the cookie and revokes your MCP tokens, in tenant mode in every tenant.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -3806,6 +4211,9 @@ paths:
         and team memberships and frees the user name. Audit events, requests and approvals keep referring to the
         account, whose name then ends in "(deleted)". It no longer appears in the user list. A deleted directory
         account does not block the person: if the directory still assigns a role, the next sign-in creates a new account.
+        In a tenant, an account that never belonged to it answers 404. If another tenant also has a copy of the account,
+        or cannot be asked because it is not open, a tenant administrator gets 409 and only a platform administrator can
+        delete it, in every tenant at once.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -3905,7 +4313,7 @@ paths:
   /api/v1/users:
     get:
       summary: List users
-      description: Includes disabled and retired accounts, not deleted ones.
+      description: Includes disabled and retired accounts, not deleted ones. In tenant mode, only accounts with a role in the active tenant, with that role.
       operationId: get_users
       x-role: admin
       responses:
@@ -3936,6 +4344,10 @@ paths:
     post:
       summary: Create a user
       operationId: post_users
+      description: >-
+        In tenant mode, creates an installation account with this role in the active tenant only. User names are unique
+        in the installation. A tenant administrator changes accounts whose only role is in the active tenant. Accounts
+        with access elsewhere need a platform administrator. Other accounts return 404.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -7972,6 +8384,7 @@ paths:
         shorter one for lab or staging needs both as well, because a certificate can belong to several environments. null for both production periods
         withdraws the approval at once, also for a pass that is running, and needs no confirmation. After a shorter period
         nothing is deleted for at least a day. Audited as retention.policy.changed. Not available to MCP tokens.
+        In a tenant the periods, the approval and the pass belong to the active tenant.
       operationId: putCleanup
       x-role: admin
       x-setup-setting: true
@@ -8779,7 +9192,7 @@ paths:
       summary: Give an approval from the administrator's interactive session
       operationId: post_approvals
       x-role: admin
-      description: Each call creates a separate approval for the specified scope. LDAP requires the password and a new directory role check every time. LDAP confirmWithSession returns 403 even for older sessions. For local or Microsoft accounts, supply a password or a single-use Microsoft reauthId respectively, or omit both while recentConfirmation applies. A Microsoft reauthId is valid for five minutes from authentication for the same session, purpose and request. Local administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. A change to the scope or the prior approver's eligibility invalidates the preview and returns 409. For reissue_deliver, copy the exact named objects from the preview. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access.
+      description: Each call creates a separate approval for the specified scope. LDAP requires the password and a new directory role check every time. LDAP confirmWithSession returns 403 even for older sessions. For local or Microsoft accounts, supply a password or a single-use Microsoft reauthId respectively, or omit both while recentConfirmation applies. A Microsoft reauthId is valid for five minutes from authentication for the same session, purpose and request. Local administrators may opt in at sign-in to confirmWithSession separately for single-use certificate orders, for standing certificate approvals and for single-use host adoption (confirm_worker). Standing approvals require the scopeHash from the preview and fresh authentication unless the renewalConfirm preference applies. A change to the scope or the prior approver's eligibility invalidates the preview and returns 409. For reissue_deliver, copy the exact named objects from the preview. Fresh confirmation is required to remove an existing end date or replace an approval whose approver no longer has global administrator access. In tenant mode every call needs its own password or Microsoft reauthId, and confirmWithSession is refused with 400.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       requestBody:
@@ -9820,7 +10233,7 @@ paths:
   /api/v1/agent-packages/{platform}:
     get:
       summary: Download an agent kit from the running release
-      description: Administrator only. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and public root certificate and fingerprint. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
+      description: Administrator only. In tenant mode, administrator of the active tenant. The packages are the same for every tenant. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and public root certificate and fingerprint. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
       x-role: admin
       parameters:
       - name: platform
@@ -10887,7 +11300,7 @@ paths:
     post:
       summary: 'Enable a disabled user'
       operationId: post_users_id_enable
-      description: Confirmed like an approval.
+      description: Confirmed like an approval. In tenant mode an account that a platform administrator disabled can be enabled only by a platform administrator. Others get 409.
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -11133,6 +11546,21 @@ paths:
     post:
       summary: Switch off LDAP sign-in and end existing LDAP sessions
       operationId: post_auth_ldap_deactivate
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        $ref: '#/components/requestBodies/LDAPActivation'
+      responses:
+        '200':
+          $ref: '#/components/responses/LDAPSignInConfig'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/ldap/remove:
+    post:
+      summary: Remove the switched-off LDAP connection and its bind credential
+      description: Refused with 409 while LDAP sign-in is on. Accounts stay for the history, but nobody can sign in to them.
+      operationId: post_auth_ldap_remove
       x-role: admin
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -12329,6 +12757,25 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/WorkerIdentity'}
   schemas:
+    ConversionBlocker:
+      type: object
+      description: One thing in the way of a conversion to tenants.
+      required: [code, title, action]
+      properties:
+        code: {type: string}
+        title: {type: string, description: What is in the way.}
+        action: {type: string, description: What clears it.}
+        link: {type: string, description: Console address of the page that clears it.}
+        objects:
+          type: array
+          description: The records it is about, at most 20.
+          items:
+            type: object
+            required: [label]
+            properties:
+              label: {type: string}
+              link: {type: string}
+        more: {type: boolean, description: More records than listed are affected.}
     IssuanceSelection:
       type: object
       additionalProperties: false
@@ -13456,7 +13903,7 @@ components:
     SignInOptions:
       type: object
       additionalProperties: false
-      required: [directory, ldap, startUrl, localSignIn, canonicalOrigin, unreachable, problem]
+      required: [directory, ldap, startUrl, localSignIn, canonicalOrigin, unreachable, problem, sessionChoices]
       properties:
         directory: {type: boolean, description: Signing in with Microsoft is active.}
         ldap: {type: boolean, description: LDAP password sign-in is active.}
@@ -13465,6 +13912,7 @@ components:
         canonicalOrigin: {type: string, description: The registered address; the directory sign-in works only there.}
         unreachable: {type: boolean, description: The directory did not answer within the last five minutes.}
         problem: {$ref: '#/components/schemas/SignInProblem'}
+        sessionChoices: {type: boolean, description: "Whether a sign-in can carry orderInstallConfirm, hostAdoptionConfirm or renewalConfirm. False in tenant mode, where every action needs its own confirmation and these fields are refused with 400."}
         protocol: {$ref: '#/components/schemas/EntraProtocol'}
         loginLabel: {$ref: '#/components/schemas/EntraLoginLabel'}
     EntraProtocol:
@@ -13637,7 +14085,7 @@ components:
       description: The change to be confirmed; only the fields of its action count.
       required: [action]
       properties:
-        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, user.delete, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, approve_certificate_request, convert_tenants, sign_out_others]}
+        action: {type: string, enum: [user.create, user.disable, user.enable, user.change_role, user.reset_password, user.retire, user.delete, access.configure, sign_in.configure, sign_in.prepare, sign_in.activate, sign_in.deactivate, ldap.configure, ldap.activate, ldap.deactivate, ldap.remove, approve_certificate_request, convert_tenants, sign_out_others]}
         revision: {type: string, pattern: '^[a-f0-9]{64}$', description: Required for sign_out_others.}
         name: {type: string, minLength: 1, maxLength: 128, description: First tenant name required for convert_tenants.}
         acknowledged: {type: boolean, enum: [true], description: Backup and snapshot risk acknowledgement required for convert_tenants.}
@@ -13683,7 +14131,7 @@ components:
         directorySessionMinutes: {type: integer, description: 'sign_in.configure or ldap.configure'}
         roleSources: {$ref: '#/components/schemas/EntraRoleSources'}
         ldapDirectory: {$ref: '#/components/schemas/LDAPDirectory'}
-        ldapVersion: {type: integer, format: int64, description: 'ldap.activate or ldap.deactivate'}
+        ldapVersion: {type: integer, format: int64, description: 'ldap.activate, ldap.deactivate or ldap.remove'}
         replaceBindCredential: {type: boolean, description: Whether ldap.configure supplies a new search-bind credential.}
     SignInDeparture:
       type: object
@@ -15145,8 +15593,10 @@ components:
       properties:
         code:
           type: string
-          enum: [tenant_changed]
-          description: A failed tenant assertion (409) requires a reload before continuing.
+          enum: [tenant_changed, tenant_closed]
+          description: >-
+            tenant_changed (409): a failed tenant assertion requires a reload before continuing. tenant_closed (503): the service did not
+            open the database of the active or selected tenant and did nothing. Platform administrators get the reason as the error.
         error:
           type: string
         cause:
@@ -15549,6 +15999,15 @@ components:
         retired:
           type: boolean
           description: Retired local accounts remain disabled permanently.
+        shared:
+          type: boolean
+          description: Tenant mode only. The account also has a role in another tenant or on the platform.
+        readOnly:
+          type: boolean
+          description: Tenant mode only. The caller cannot change this account.
+        enableHeld:
+          type: boolean
+          description: Tenant mode only. A platform administrator disabled this account, and the caller is not one. Only a platform administrator can enable it again.
         source:
           type: string
           description: How the user signs in.
@@ -15581,6 +16040,11 @@ components:
         tenantIds:
           type: array
           description: Active tenants the caller may enter, ordered by ID. Omitted in combined mode.
+          items: {type: string}
+        closedTenants:
+          type: array
+          minItems: 1
+          description: For platform administrators in tenant mode, the tenants whose database the service did not open, ordered by ID. Omitted when there is none. GET /api/v1/tenants has the reasons.
           items: {type: string}
         user:
           $ref: '#/components/schemas/User'
@@ -19155,6 +19619,38 @@ components:
       - openedAt
       - updatedAt
       - closedAt
+    InstallationAlert:
+      type: object
+      additionalProperties: false
+      description: An alert about the installation in tenant mode.
+      properties:
+        id: {type: string}
+        severity: {type: string, enum: [error, warning]}
+        objectType: {type: string}
+        objectId: {type: string}
+        objectName: {type: string, description: What the alert is about. Empty when its object no longer exists.}
+        title: {type: string}
+        condition: {type: string}
+        state: {type: string, enum: [open, closed]}
+        message: {type: string}
+        cause: {$ref: '#/components/schemas/Cause'}
+        nextStep: {type: string, minLength: 1, description: What to do in tenant mode.}
+        page: {type: string, enum: [alerts, settings/tenants, settings/installation], description: Console page that helps. Every platform administrator can open it.}
+        occurrences: {type: integer}
+        clearToken: {type: string, pattern: '^[0-9a-f]{64}$', description: Open alerts only. For POST /api/v1/installation/alerts/clear.}
+        cleared: {type: boolean}
+        openedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        closedAt: {type: string, format: date-time, nullable: true}
+      required: [id, severity, objectType, objectId, objectName, title, condition, state, message, cause, nextStep, page, occurrences, openedAt, updatedAt, closedAt]
+    InstallationBackup:
+      type: object
+      additionalProperties: false
+      required: [lastCopyAt, convertedAt, maxAgeDays]
+      properties:
+        lastCopyAt: {type: string, format: date-time, nullable: true, description: Null before the first copy.}
+        convertedAt: {type: string, format: date-time, nullable: true, description: The age counts from here until the first copy.}
+        maxAgeDays: {type: integer, minimum: 0, maximum: 3650, description: Zero turns the alert off.}
     AuditEntry:
       type: object
       additionalProperties: false

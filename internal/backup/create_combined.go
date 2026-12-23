@@ -30,9 +30,9 @@ type CreateCombinedOptions struct {
 	ChainHead                      audit.Head
 	Clock                          clock.Clock
 	Progress                       Step
-	// Match the existing installation's grants, history and confirmed
-	// inventory in the actual archive snapshot before publication.
-	UsedLocalAdmin, UsedLocalProjection string
+	// Match the confirmed inventory in the actual archive snapshot before
+	// publication.
+	Admin, Projection string
 }
 
 // CreateCombined publishes one pre-migration archive. The lowercase SHA-256
@@ -106,13 +106,13 @@ func (p *combinedPublication) checkSnapshot(ctx context.Context, snap *store.DB,
 	if err := VerifyCurrentSchema(ctx, snap.SQL()); err != nil {
 		return err
 	}
-	if p.UsedLocalAdmin != "" || p.UsedLocalProjection != "" {
+	if p.Admin != "" || p.Projection != "" {
 		if err := snap.Tx(ctx, func(tx *sql.Tx) error {
-			got, err := splitrecovery.PlanProjectionSHA256(ctx, tx, p.InstanceID, p.UsedLocalAdmin)
-			if err != nil || got != p.UsedLocalProjection {
+			got, err := splitrecovery.PlanProjectionSHA256(ctx, tx, p.InstanceID, p.Admin)
+			if err != nil || got != p.Projection {
 				return store.ErrConflict
 			}
-			return store.CheckSplitUsedLocalTeams(ctx, tx, p.UsedLocalAdmin, p.ChainHead.Seq-3)
+			return nil
 		}); err != nil {
 			return store.ErrConflict
 		}

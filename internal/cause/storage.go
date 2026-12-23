@@ -1,0 +1,13 @@
+package cause
+
+const (
+	DiskSpace         = "disk_space"
+	TenantUnavailable = "tenant_unavailable"
+)
+
+func init() {
+	registerFixedSentences(map[string]string{
+		DiskSpace:         "The server is running out of disk space. When the disk is full, VERNIMP can no longer save changes, renew certificates or create backups.",
+		TenantUnavailable: "One tenant is closed because its data could not be verified or opened. The other tenants keep working.",
+	})
+}
