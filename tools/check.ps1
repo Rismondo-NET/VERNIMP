@@ -94,6 +94,8 @@ $testGroups = [ordered]@{
         '^TestSplitCoordinatorRestart$'
         '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
         '^TestSplit'
+        # These convert, stop or recover whole installations.
+        '^Test(AdminRecovery|Convert|Conversion|Crash|EveryConversion)'
     )
     splitrecovery = @('^Test\w*(Projection|Flip)')
     authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
@@ -105,7 +107,7 @@ $testGroups = [ordered]@{
 # take the next group whenever one finishes, so large groups of one package
 # spread over both lanes instead of queueing behind each other.
 $groupQueue = @(
-    'store/3', 'authn/1', 'authn/2', 'app/2', 'app/5', 'app/4', 'app/6', 'app/7', 'app/1'
+    'store/3', 'authn/1', 'authn/2', 'app/2', 'app/5', 'app/4', 'app/6', 'app/8', 'app/7', 'app/1'
     'store/1', 'authn/4', 'app/3', 'authn/3', 'splitrecovery/2', 'store/4', 'store/2', 'splitrecovery/1'
 )
 
@@ -603,7 +605,7 @@ $hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
 if ($hosted) {
     $E2EInMatrix = $true
     $partitions = @{
-        app = @(@(2, 3), @(5, 1), @(4, 6), @(7))
+        app = @(@(2, 3, 7), @(5, 1), @(4, 6), @(8))
         store = @(@(3), @(1, 2, 4))
     }
     Assert-GroupQueue
