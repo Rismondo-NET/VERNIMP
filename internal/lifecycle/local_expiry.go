@@ -35,15 +35,19 @@ func (s *Service) localExpiry(ctx context.Context, held bool) error {
 	}
 	s.expiryScan = expiryScan{now, held}
 	ctx = notify.WithLocalAlerts(ctx)
+	policy, err := s.Policy(ctx)
+	if err != nil {
+		return err
+	}
 	var inventoryErr error
 	if held {
 		// During normal scheduling the issuer already evaluates both clocks.
 		inventoryErr = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-			return s.heldCertificateExpiry(ctx, tx, now)
+			return s.heldCertificateExpiry(ctx, tx, policy, now)
 		})
 	}
-	err := errors.Join(inventoryErr, s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		return s.bindingExpiry(ctx, tx, now, held)
+	err = errors.Join(inventoryErr, s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		return s.bindingExpiry(ctx, tx, policy, now, held)
 	}))
 	if err == nil && held {
 		s.heldExpiryAt.Store(store.Ms(now))
@@ -51,8 +55,8 @@ func (s *Service) localExpiry(ctx context.Context, held bool) error {
 	return err
 }
 
-func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.ca_profile_id,ca.source,v.not_after_ms,a.message
+func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.ca_profile_id,ca.source,v.not_before_ms,v.not_after_ms,a.message
 		FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
 		JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id
 			ORDER BY created_ms DESC,rowid DESC LIMIT 1)
@@ -64,13 +68,13 @@ func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, now tim
 	defer rows.Close()
 	type leaf struct {
 		id, ca, source string
-		end            int64
+		start, end     int64
 		open           sql.NullString
 	}
 	var leaves []leaf
 	for rows.Next() {
 		var v leaf
-		if err := rows.Scan(&v.id, &v.ca, &v.source, &v.end, &v.open); err != nil {
+		if err := rows.Scan(&v.id, &v.ca, &v.source, &v.start, &v.end, &v.open); err != nil {
 			return err
 		}
 		leaves = append(leaves, v)
@@ -95,7 +99,11 @@ func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, now tim
 			clocks[v.ca] = at
 		}
 		end := store.T(v.end)
-		if end.Sub(at) < expiringWithin {
+		near, err := nearExpiry(ctx, tx, policy, v.id, v.source == store.CASourceManual, end.Sub(at), end.Sub(store.T(v.start)))
+		if err != nil {
+			return err
+		}
+		if near {
 			message := "the newest version expires " + end.Format(time.RFC3339)
 			if v.open.String == message {
 				continue
@@ -118,6 +126,9 @@ type bindingDates struct {
 	newest, served  time.Time
 	endpoint, stale string
 	checksStopped   bool
+	// The earliest served expiry that is due for a warning, and where.
+	expiring, expiringAt time.Time
+	expiringEndpoint     string
 	// When the served expiry was observed, and what is known about the
 	// endpoint that has no current check.
 	servedAt                time.Time
@@ -134,7 +145,10 @@ const bindingDatesSQL = `SELECT b.consumer_id,b.id,v.not_after_ms,c.paused OR ce
 	json_extract(ep.value,'$.host'),json_extract(ep.value,'$.port'),json_extract(ep.value,'$.sni'),
 	o.checked_ms,o.served_not_after_ms,
 	o.deployment_id=d.id AND o.rowid=latest.rowid AND o.checked_ms>=COALESCE(p.configured_read_ms,0)
-		AND p.superseded_by=''
+		AND p.superseded_by='',
+	(SELECT l.not_after_ms-l.not_before_ms FROM versions l
+		WHERE l.certificate_id=b.certificate_id AND l.fingerprint=o.served_leaf_fp LIMIT 1),
+	EXISTS(SELECT 1 FROM ca_profiles ca WHERE ca.id=cert.ca_profile_id AND ca.source='` + store.CASourceManual + `')
 	FROM bindings b JOIN active_consumers c ON c.id=b.consumer_id
 	JOIN certificates cert ON cert.id=b.certificate_id AND cert.archived=0
 	LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=b.certificate_id
@@ -156,7 +170,7 @@ const bindingDatesSQL = `SELECT b.consumer_id,b.id,v.not_after_ms,c.paused OR ce
 		ORDER BY h.created_ms DESC,h.rowid DESC,x.rowid DESC LIMIT 1) END
 	ORDER BY b.id,ep.key`
 
-func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, now time.Time, held bool) ([]bindingDates, error) {
+func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time, held bool) ([]bindingDates, error) {
 	var readOnly, fromTarget [][2]string
 	if s.Adapters != nil {
 		for _, m := range s.Adapters.Manifests() {
@@ -177,11 +191,11 @@ func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, now time.Time, h
 	var out []bindingDates
 	for rows.Next() {
 		var id, consumer string
-		var newest, port, checked, end sql.NullInt64
+		var newest, port, checked, end, life sql.NullInt64
 		var state, host, sni sql.NullString
-		var paused bool
+		var paused, manual bool
 		var current sql.NullBool
-		if err := rows.Scan(&consumer, &id, &newest, &paused, &state, &host, &port, &sni, &checked, &end, &current); err != nil {
+		if err := rows.Scan(&consumer, &id, &newest, &paused, &state, &host, &port, &sni, &checked, &end, &current, &life, &manual); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].id != id {
@@ -202,6 +216,10 @@ func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, now time.Time, h
 		if end.Valid && (b.served.IsZero() || store.T(end.Int64).Before(b.served)) {
 			b.served, b.endpoint, b.servedAt = store.T(end.Int64), endpoint, at
 		}
+		if end.Valid && store.T(end.Int64).Before(now.Add(policy.ExpiryNotice(time.Duration(life.Int64)*time.Millisecond, !manual))) &&
+			(b.expiring.IsZero() || store.T(end.Int64).Before(b.expiring)) {
+			b.expiring, b.expiringEndpoint, b.expiringAt = store.T(end.Int64), endpoint, at
+		}
 		stopped := state.String == deploy.StateFailed || state.String == deploy.StateNeedsAttention || state.String == deploy.StateRolledBack
 		b.checksStopped = held || paused || stopped
 		if b.stale == "" && (!current.Bool || !end.Valid || at.After(now) || now.Sub(at) >= managedHealthy) {
@@ -216,12 +234,12 @@ func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, now time.Time, h
 	return out, rows.Err()
 }
 
-func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, now time.Time, held bool) error {
+func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time, held bool) error {
 	consumers, err := store.ListConsumers(ctx, tx)
 	if err != nil {
 		return err
 	}
-	dates, err := s.bindingDates(ctx, tx, now, held)
+	dates, err := s.bindingDates(ctx, tx, policy, now, held)
 	if err != nil {
 		return err
 	}
@@ -250,8 +268,8 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, now time.Time, 
 				stillStale[key] = b.stale
 			}
 		}
-		if !b.served.IsZero() && b.served.Before(now.Add(expiringWithin)) {
-			warnings[expiryKey{b.consumer, liveExpiring + b.id}] = servedExpiryMessage(b.endpoint, b.served)
+		if !b.expiring.IsZero() {
+			warnings[expiryKey{b.consumer, liveExpiring + b.id}] = servedExpiryMessage(b.expiringEndpoint, b.expiring)
 		}
 		end, what := b.newest, "The newest certificate"
 		if !b.served.IsZero() && (end.IsZero() || !b.served.After(end)) {

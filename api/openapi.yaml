@@ -6926,7 +6926,7 @@ paths:
       summary: Preview queue admission and certificate expiry for a proposed maintenance window
       description: >-
         Read-only preview for the global administrator editing this consumer. Uses the server clock.
-        Supply two different UTC times, or days off with two empty times. The start counts and the end
+        Supply two different times, or days off with two empty times. The start counts and the end
         does not. A window may cross midnight. The result only describes the time restriction.
         Pauses, approvals and scheduler passes still apply. No job is scheduled or device contacted.
       operationId: previewDeliveryWindow
@@ -6937,8 +6937,9 @@ paths:
           in: query
           required: true
           schema: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
-        - {name: startUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in UTC, empty when off.'}}
-        - {name: endUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in UTC, empty when off.'}}
+        - {name: startUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
+        - {name: endUtc, in: query, required: true, allowEmptyValue: true, schema: {type: string, description: 'HH:MM in timeZone, empty when off.'}}
+        - {name: timeZone, in: query, allowEmptyValue: true, schema: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent or empty.'}}
       responses:
         '200':
           description: The proposed interval and any current versions to review.
@@ -6954,7 +6955,7 @@ paths:
       summary: Set or clear one consumer's maintenance window for automatic delivery
       description: >-
         A global administrator can restrict when the scheduler admits new deliveries for all bindings of this consumer.
-        The window uses UTC, includes its start and excludes its end. An earlier end falls on the next day.
+        The window uses its time zone, UTC when none is given, includes its start and excludes its end. It follows daylight saving time there. An earlier end falls on the next day.
         Existing jobs, manual work, recovery, verification, renewal and approval requirements are unchanged.
         Supply the deliveryWindow revision from the consumer, or off if absent. To clear, send days off and two empty times.
         A stale revision or a console-managed consumer returns 409. Recorded as consumer.delivery_window_changed.
@@ -6975,8 +6976,9 @@ paths:
               properties:
                 current: {type: string, description: 'Observed deliveryWindow.revision, or off when absent.'}
                 days: {type: string, enum: ['off', daily, weekdays, weekends, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]}
-                startUtc: {type: string, description: 'HH:MM in UTC, or empty when off.'}
-                endUtc: {type: string, description: 'HH:MM in UTC distinct from the start, or empty when off.'}
+                startUtc: {type: string, description: 'HH:MM in timeZone, or empty when off.'}
+                endUtc: {type: string, description: 'HH:MM in timeZone distinct from the start, or empty when off.'}
+                timeZone: {type: string, description: 'UTC or an IANA name such as Europe/Vienna. UTC when absent. Empty when off.'}
       responses:
         '204': {description: Saved or unchanged.}
         '400': {$ref: '#/components/responses/Error'}
@@ -12982,7 +12984,7 @@ components:
       additionalProperties: false
       required: [expiringDays]
       properties:
-        expiringDays: {type: integer, minimum: 1, maximum: 365, default: 14}
+        expiringDays: {type: integer, minimum: 1, maximum: 365, default: 14, description: 'Days before expiry when a found certificate is flagged, but never more than a third of its lifetime. The same value as `expiryAlertDays` of the renewal policy: a change applies to managed certificates too.'}
     DeviceAddresses:
       type: object
       required: [revision, environments, limit, entries, other]
@@ -14214,8 +14216,9 @@ components:
         name: {type: string, minLength: 1, maxLength: 64}
         events: {type: array, minItems: 1, maxItems: 8, uniqueItems: true, items: {$ref: '#/components/schemas/NotificationEvent'}, description: Up to seven immediate events or eight summary events. An expiry digest must be the only event.}
         certificate_ids: {type: array, maxItems: 100, uniqueItems: true, items: {type: string}, description: Optional additional filter. All certificates named by the message must be selected.}
-        team_id: {type: string, description: Existing owner team ID. Empty or omitted matches all teams. Team and environment filters intersect and exclude unscoped events.}
-        environment: {type: string, enum: ['', lab, staging, production], description: Empty or omitted matches all environments.}
+        team_id: {type: string, description: Existing owner team ID. Empty or omitted matches all teams. Team and environment filters intersect. Hosts and connections match when this team owns every consumer on them.}
+        environment: {type: string, enum: ['', lab, staging, production], description: 'Empty or omitted matches all environments. Hosts, connections, CA, DNS and ACME profiles match by their own environment.'}
+        installation_wide: {type: boolean, default: false, description: 'Also send alerts about objects that have no owner team or no environment, such as backups, sign-in, updates and shared systems. An alert about a connection that also serves certificates outside the rule omits certificate_ids. With certificate_ids but no team or environment, hosts, connections and CA, DNS and ACME profiles stay excluded. Ignored without a team, environment or certificate filter. Not allowed for an expiry digest.'}
         reminder_hours: {type: integer, minimum: 0, maximum: 168, default: 0, description: Hours after acceptance before reminding about an open error. Zero disables reminders. Positive values require immediate failure notifications.}
         channel_ids: {type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: {type: string}}
         delivery: {type: string, enum: [immediately, summary], description: An expiry digest is the sole event in its own daily or weekly summary rule.}
@@ -14233,6 +14236,7 @@ components:
         certificate_ids: {type: array, items: {type: string}}
         team_id: {type: string}
         environment: {type: string, enum: [lab, staging, production]}
+        installation_wide: {type: boolean}
         reminder_hours: {type: integer, minimum: 1, maximum: 168}
         channel_ids: {type: array, items: {type: string}, description: May be empty when all of the configured channels have been deleted.}
         delivery: {type: string, enum: [immediately, summary]}
@@ -14354,6 +14358,16 @@ components:
         url: {type: string}
         summary: {$ref: '#/components/schemas/NotificationDigest'}
         expiry_window: {$ref: '#/components/schemas/NotificationExpiryWindow'}
+        group: {$ref: '#/components/schemas/NotificationAlertGroup'}
+    NotificationAlertGroup:
+      type: object
+      description: Four or more waiting alerts with the same event, object type and cause. The message then has no object of its own.
+      additionalProperties: false
+      required: [count, alerts, truncated]
+      properties:
+        count: {type: integer, minimum: 4}
+        alerts: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/NotificationDigestItem'}}
+        truncated: {type: boolean, description: More alerts belong to the message than it lists.}
     # M4 backup and restore
     BackupRecord:
       type: object
@@ -16667,14 +16681,26 @@ components:
           type: boolean
         renewalAttempts:
           type: integer
+          minimum: 1
+          maximum: 20
+          description: Failed attempts before the renewal needs attention and its alert opens. VERNIMP then keeps trying at least a day apart, or at the configured spacing if that is longer, and more often near expiry, until the certificate expires.
         renewalSpacingMinutes:
           type: integer
+          minimum: 60
+          maximum: 43200
+          description: Wait between the attempts of one renewal.
         approvalNoticeDays:
           type: integer
           minimum: 1
           maximum: 30
           default: 7
           description: Days before an uncovered renewal when the advance warning opens. Omission on PUT retains the current value.
+        expiryAlertDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 14
+          description: Days before expiry when the warning about a certificate opens. Never more than a sixth of the lifetime of a certificate that VERNIMP renews, so one valid for six days warns in its last day, and never more than a third for one that a person or a client renews. Discovery uses the same value (`expiringDays`). Omission on PUT retains the current value.
         dnsFixedDelaySeconds:
           type: integer
           description: 'How long issuance waits for a DNS record that cannot be looked for (no resolver, or none of the name servers could be asked). Between 10 and 3600, default 60. On a change, absent or zero keeps the current value.'
@@ -17112,7 +17138,7 @@ components:
         renewalOverrideDoesNotFit: {type: boolean}
         renewalProblem:
           type: string
-          description: Stable ARI fallback reason, renewal_bounds_cross when the minimum age wins for a short validity period, renewal_not_extended with source held and no scheduled order when an automatic ACME renewal did not extend validity, renewal_too_soon when another early replacement needs a person, clock_offset when unattended ordering is paused because the order dates show a wrong clock and the CA's time is not known (manual issue and force renewal still work), or an empty string.
+          description: Stable ARI fallback reason, renewal_bounds_cross when the minimum age wins for a short validity period, renewal_not_extended with source held and no scheduled order when the CA repeated a certificate or two automatic ACME renewals in a row did not extend validity, renewal_too_soon when another early replacement needs a person, clock_offset when unattended ordering is paused because the order dates show a wrong clock and the CA's time is not known (manual issue and force renewal still work), or an empty string.
         renewalWindow:
           $ref: '#/components/schemas/RenewalWindow'
         approvalNeededBy:
@@ -17337,7 +17363,7 @@ components:
         renewalOverrideDoesNotFit: {type: boolean}
         renewalProblem:
           type: string
-          description: Stable ARI fallback reason, renewal_bounds_cross when the minimum age wins for a short validity period, renewal_not_extended with source held and no scheduled order when an automatic ACME renewal did not extend validity, renewal_too_soon when another early replacement needs a person, clock_offset when unattended ordering is paused because the order dates show a wrong clock and the CA's time is not known (manual issue and force renewal still work), or an empty string.
+          description: Stable ARI fallback reason, renewal_bounds_cross when the minimum age wins for a short validity period, renewal_not_extended with source held and no scheduled order when the CA repeated a certificate or two automatic ACME renewals in a row did not extend validity, renewal_too_soon when another early replacement needs a person, clock_offset when unattended ordering is paused because the order dates show a wrong clock and the CA's time is not known (manual issue and force renewal still work), or an empty string.
         renewalWindow:
           $ref: '#/components/schemas/RenewalWindow'
         approvalNeededBy:
@@ -17443,14 +17469,15 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Current or next UTC interval for admission of new automatic deliveries. Omitted on the consumer when unrestricted.
+        Current or next interval for admission of new automatic deliveries. Omitted on the consumer when unrestricted.
         A time constraint alone does not establish that work is pending or approved. Invalid stored settings block automatic
         admission and omit both interval timestamps until repaired.
       required: [days, startUtc, endUtc, revision, state, checkedAt]
       properties:
-        days: {type: string, description: UTC opening days.}
-        startUtc: {type: string}
-        endUtc: {type: string}
+        days: {type: string, description: Opening days in timeZone.}
+        startUtc: {type: string, description: HH:MM in timeZone.}
+        endUtc: {type: string, description: HH:MM in timeZone.}
+        timeZone: {type: string, description: IANA name of the zone. Omitted for UTC.}
         revision: {type: string, description: Pass this value unchanged when editing.}
         state: {type: string, enum: [open, outside_window, invalid]}
         checkedAt: {type: string, format: date-time}

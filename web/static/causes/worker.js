@@ -13,6 +13,7 @@
   register({
     host_suspended_after_restore: plain('pause', 'the host is paused after a restore', 'Compare the key fingerprint on the host with the one here, then reinstate it. Deliveries to it wait until you do.', hostHref, 'Open the host'),
     host_identity_expired: plain('expired', 'the host’s identity expired', 'Enroll and confirm the host again. Deliveries to it wait.', hostHref, 'Open the host'),
+    host_identity_expiring: plain('clock', 'the agent has not renewed its identity', 'Check that the agent is running and can reach the worker HTTPS address. It then renews by itself. After the expiry the host has to enroll and be confirmed again.', hostHref, 'Open the host'),
     host_revoked: plain('refused', 'the host was revoked', 'Deliveries to it are parked until an approved host is available. A revoked host must enroll again.', '#hosts', 'Open hosts'),
     host_inspect_only: plain('pause', 'the host is in inspect-only mode', 'An administrator can switch the host to delivery on its page. Until then it only reads.', hostHref, 'Open the host'),
     host_silent: plain('unreachable', 'the host is not asking for work', 'Check that the agent is running and can reach the worker HTTPS address. Deliveries wait for the host to ask.', hostHref, 'Open the host'),

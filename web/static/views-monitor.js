@@ -24,7 +24,7 @@
   };
   const status = (value) => chip(...(states[value] || ['neutral', 'Awaiting first probe']));
   const action = (label, name, data, tone = '') => button(label, { action: name, data, tone });
-  const thresholdHint = 'Enter up to 10 different days before expiry, such as 30, 14, 7.';
+  const thresholdHint = 'Enter up to 10 different days before expiry, such as 30, 14, 7. Short-lived certificates warn when a third of their lifetime is left.';
   const days = (raw) => raw?.split(',').map((item) => item.trim()).filter(Boolean).map(Number) || [];
   function validateDays(raw) {
     if (!raw?.trim()) return '';

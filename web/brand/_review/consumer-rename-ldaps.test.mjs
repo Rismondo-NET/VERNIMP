@@ -255,14 +255,17 @@ test('maintenance window editor validates times and explicitly removes the displ
   assert.match(V.modal, /all bindings on this consumer/);
   assert.equal(form.fields[1].showWhen({ days: 'off' }), false);
   assert.match(form.fields[2].validate('01:00', { startUtc: '01:00' }), /different/);
-  const window = { days: 'daily', startUtc: '23:00', endUtc: '01:00' };
+  const window = { days: 'daily', startUtc: '23:00', endUtc: '01:00', timeZone: 'Europe/Vienna' };
   await form.onSubmit(window);
   assert.deepEqual(sent, { name: 'setDeliveryWindow', request: { params: { id: 'dc' }, body: { current: 'off', ...window } } });
-  V.current.data = detail({ deliveryWindow: { ...window, revision: 'daily 23:00-01:00' } });
+  V.current.data = detail({ deliveryWindow: { ...window, revision: 'daily 23:00-01:00 Europe/Vienna' } });
+  const shown = { ...window, state: 'open', checkedAt: '2027-01-10T22:30:00Z', opensAt: '2027-01-10T22:00:00Z', closesAt: '2027-01-11T00:00:00Z' };
+  assert.match(V.views.consumer.render(detail({ deliveryWindow: shown })).text, /23:00–01:00 Europe\/Vienna/);
   edit();
   assert.equal(form.fields[1].value, '23:00');
+  assert.equal(form.fields[3].value, 'Europe/Vienna');
   await form.onSubmit({ days: 'off' });
-  assert.deepEqual(sent.request.body, { current: 'daily 23:00-01:00', days: 'off', startUtc: '', endUtc: '' });
+  assert.deepEqual(sent.request.body, { current: 'daily 23:00-01:00 Europe/Vienna', days: 'off', startUtc: '', endUtc: '', timeZone: '' });
 });
 
 test('Rename… is offered to administrators on a normal consumer only', () => {

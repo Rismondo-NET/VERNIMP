@@ -177,6 +177,7 @@ func (s *Server) markSilent(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	s.app.Service.Workers.Started = time.Time{} // the fixture was silent before this server started
 	return s.app.Service.Workers.Sweep(ctx)
 }
 

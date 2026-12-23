@@ -95,9 +95,9 @@ Error bodies are `{"error":"<fixed message>"}`; do not depend on the text for br
 | Renewal attempt | At most once per hour until successful |
 | Bootstrap source bucket | 6 requests initially, one token every 10 seconds per direct source IP, shared by `/enrol` and `/claim` |
 | Authenticated-route source bucket | 120 requests initially, one token every 500 milliseconds (IPv6 grouped by /64); successful requests and suspended `409` polls refund the token |
-| Silent alert | 5 minutes after last poll (or host creation before the first poll) |
+| Silent alert | 5 minutes after last poll (or host creation before the first poll), or after the server started if that is later |
 
-Worker buckets do not share any state with the console's rate limits. When the leaf expires, a silent alert tells the operator to enroll and confirm again; affected deliveries park with `host_identity_expired`, not a terminal failure. After confirmation, review and retry parked work, with a fresh matching production approval when required.
+Worker buckets do not share any state with the console's rate limits. An identity with less than 10 days left opens the alert `host_identity_expiring`, because the agent renews from 20 days on. A renewal closes it. When the leaf expires, the alert `host_identity_expired` replaces it and tells the operator to enroll and confirm again; affected deliveries park with `host_identity_expired`, not a terminal failure. After confirmation, review and retry parked work, with a fresh matching production approval when required.
 
 ## Bootstrap, identity and renewal
 

@@ -15,12 +15,14 @@ function editor(manage = true) {
   const V = {
     views: {}, api: { isSample: () => false, call: (name, args) => { calls.push({ name, args }); return {}; } },
     ui: { ENVIRONMENTS: { lab: 'Lab', staging: 'Staging', production: 'Production' }, may: () => manage,
-      html: () => '', openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
+      html: (parts, ...values) => String.raw({ raw: parts }, ...values.map((v) => (Array.isArray(v) ? v.join('') : v || v === 0 ? v : ''))),
+      panel: (heading, body) => `${heading}${body}`, empty: (heading) => heading, table: (heads, rows) => rows.flat().join(' '), chip: (tone, text) => text,
+      button: (label) => label, roleReason: () => '', fit: (text) => text, when: (at) => at, openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
     actions: { register: (name, handler) => handlers.set(name, handler), context: () => ({ data }) },
     forms: { mount: (_, current) => { spec = current; } },
   };
   vm.runInNewContext(readFileSync(new URL('../../static/views-notifications.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
-  return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load,
+  return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values) => V.views['settings-notifications'].render(values, { embedded: true }),
     open(name, id = '') { handlers.get(name)({ dataset: { id } }); return spec; } };
 }
 
@@ -81,4 +83,35 @@ test('viewers do not request the admin team list and missing choices stay select
     assert.ok(f.options.some((option) => option.value === id));
     assert.ok(f.value.includes(id));
   }
+});
+
+test('the option for shared systems belongs to a rule with a filter', () => {
+  const view = editor();
+  const form = view.open('edit-notification-rule');
+  const option = form.fields({ delivery: 'immediately' }).find((f) => f.name === 'installation_wide');
+  const values = { name: 'Lab', delivery: 'immediately', events: ['failure'], channel_ids: ['ch'], certificate_ids: [], installation_wide: true };
+  assert.equal(option.showWhen(values), false);
+  for (const filter of [{ team_id: 'red' }, { environment: 'lab' }, { certificate_ids: ['a'] }]) {
+    assert.equal(option.showWhen({ ...values, ...filter }), true);
+    assert.equal(option.showWhen({ ...values, ...filter, delivery: 'expiry_digest' }), false);
+    form.onSubmit({ ...values, ...filter });
+    assert.equal(view.calls.at(-1).args.body.installation_wide, true);
+  }
+  form.onSubmit(values);
+  assert.equal('installation_wide' in view.calls.at(-1).args.body, false);
+  assert.match(option.hint, /backups.*sign-in.*CAs/s);
+  assert.match(option.hint, /selected certificates needs an owner team or environment/);
+});
+
+test('Notifications warns while no rule sends the failures of VERNIMP itself', () => {
+  const view = editor();
+  const page = (...rules) => view.page({ ...view.data, messages: [], rules });
+  const rule = { id: 'r', name: 'Lab', events: ['failure'], channel_ids: ['ch'], certificate_ids: [], delivery: 'immediately' };
+  const warning = /No rule sends failures of VERNIMP itself/;
+  assert.match(page({ ...rule, environment: 'lab' }), warning);
+  assert.match(page({ ...rule, environment: 'lab' }), /select “Failures” and turn on/);
+  assert.match(page({ ...rule, events: ['warning'] }), warning);
+  assert.doesNotMatch(page({ ...rule, environment: 'lab', installation_wide: true }), warning);
+  assert.doesNotMatch(page({ ...rule, environment: 'lab' }, rule), warning);
+  assert.doesNotMatch(page(), warning);
 });

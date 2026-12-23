@@ -2397,14 +2397,15 @@
         redrawOn: [],
         fields: [
           { name: 'autoRollback', label: 'Roll back by itself when a delivery cannot be verified live', type: 'checkbox', value: policy.autoRollback, hint: 'Recommended. If the new certificate is not served after a delivery, the previous selection is restored and checked again, without waiting for a person.' },
+          { name: 'expiryAlertDays', label: 'Warn this many days before a certificate expires', type: 'number', required: true, min: 1, max: 365, value: policy.expiryAlertDays ?? 14, hint: '1 to 365. Short-lived certificates warn later: when a sixth of their lifetime is left, or a third if VERNIMP does not renew them. Discovery uses the same number of days.' },
           { name: 'approvalNoticeDays', label: 'Days of notice for a renewal that needs approval', type: 'number', required: true, min: 1, max: 30, value: policy.approvalNoticeDays, hint: 'VERNIMP warns this many days before an unattended renewal would stop for approval.' },
           { name: 'backupMaxAgeDays', label: 'Warn when a backup is older than this many days', type: 'number', required: true, min: 0, max: 3650, value: policy.backupMaxAgeDays, hint: 'Set to 0 to turn off the backup warning.' },
-          { name: 'renewalAttempts', label: 'Attempts per renewal', type: 'number', required: true, min: 1, max: 20, value: policy.renewalAttempts, hint: '1 to 20. After the last failed attempt the certificate stops being retried and raises an alert.' },
+          { name: 'renewalAttempts', label: 'Attempts per renewal', type: 'number', required: true, min: 1, max: 20, value: policy.renewalAttempts, hint: '1 to 20. After the last failed attempt an alert opens. VERNIMP then tries once a day, and more often near expiry, while the certificate is valid.' },
           { name: 'renewalSpacingHours', label: 'Hours between attempts', type: 'number', required: true, min: 1, max: 720, value: Math.round(policy.renewalSpacingMinutes / 60), hint: '1 to 720 hours (30 days).' },
           { name: 'dnsFixedDelaySeconds', label: 'Wait time when DNS checks are unavailable (seconds)', type: 'number', required: true, min: 10, max: 3600, value: policy.dnsFixedDelaySeconds ?? 60, hint: '10 to 3600 seconds. Before the CA is asked, VERNIMP looks for the challenge record at the zone’s name servers. When none of them can be asked from this server, it waits this long instead.' },
         ],
         async onSubmit(v) {
-          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, backupMaxAgeDays: v.backupMaxAgeDays } });
+          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, expiryAlertDays: v.expiryAlertDays, backupMaxAgeDays: v.backupMaxAgeDays } });
         },
         onSuccess(result, _values, submitter) {
           toast('Policy saved.');

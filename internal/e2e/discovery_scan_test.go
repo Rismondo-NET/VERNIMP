@@ -135,7 +135,7 @@ func discoveryCertificate(t *testing.T, now time.Time) tls.Certificate {
 		t.Fatal(err)
 	}
 	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Discovery test CA"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour),
+		NotBefore: now.Add(-60 * 24 * time.Hour), NotAfter: now.Add(365 * 24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, rootKey.Public(), rootKey)
 	if err != nil {
@@ -143,7 +143,7 @@ func discoveryCertificate(t *testing.T, now time.Time) tls.Certificate {
 	}
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "scan.example.test"},
 		DNSNames: []string{"scan.example.test"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(7 * 24 * time.Hour)}
+		NotBefore: now.Add(-60 * 24 * time.Hour), NotAfter: now.Add(7 * 24 * time.Hour)}
 	leafDER, err := x509.CreateCertificate(rand.Reader, tpl, root, key.Public(), rootKey)
 	if err != nil {
 		t.Fatal(err)

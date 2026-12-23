@@ -257,7 +257,7 @@ func TestDiscoveryCTMatchesEquivalentPrecertificate(t *testing.T) {
 	leafKey, err := pki.GenerateKey(pki.ECDSAP256)
 	backupOK(t, err)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(42), Subject: pkix.Name{CommonName: "lab.example.test"},
-		DNSNames: []string{"lab.example.test"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour)}
+		DNSNames: []string{"lab.example.test"}, NotBefore: now.Add(-72 * time.Hour), NotAfter: now.Add(24 * time.Hour)}
 	final := signDiscoveryCertificate(t, tpl, issuer, leafKey, issuerKey)
 	poison, err := asn1.Marshal(asn1.RawValue{Tag: asn1.TagNull})
 	backupOK(t, err)

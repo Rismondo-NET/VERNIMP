@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -156,6 +157,31 @@ func TestWorkerExpiredIdentityParksDeliveryAndUpdatesSilentAlert(t *testing.T) {
 	w.worker.Faults.NeverPoll = false
 	_, status, err := w.worker.Poll(w.ctx)
 	wantWorkerStatus(t, 401, status, err)
+}
+
+func TestWorkerIdentityExpiryAlertClosesOnRenewal(t *testing.T) {
+	w := workerSetup(t, false)
+	w.clk.Advance(w.worker.Peer.Leaf.NotAfter.Sub(w.clk.Now()) - workerchan.IdentityNotice + time.Minute)
+	backupOK(t, w.app.Service.Workers.Sweep(w.ctx))
+	c := w.admin()
+	alert := func(state string) map[string]any {
+		for _, a := range objects(c.must(200, "GET", "/api/v1/alerts", nil)["alerts"]) {
+			if a["condition"] == cause.HostIdentityExpiring && a["state"] == state {
+				return a
+			}
+		}
+		return nil
+	}
+	a := alert("open")
+	if a == nil || a["title"] != "Agent identity expires soon" || a["objectId"] != w.worker.ID ||
+		!strings.Contains(fmt.Sprint(a["cause"]), w.worker.Peer.Leaf.NotAfter.UTC().Format("2006-01-02")) {
+		t.Fatalf("the console does not say which identity ends and when: %v", a)
+	}
+	status, err := w.worker.Renew(w.ctx)
+	wantWorkerStatus(t, 200, status, err)
+	if a := alert("open"); a != nil {
+		t.Fatalf("still open after the renewal: %v", a)
+	}
 }
 
 func TestWorkerRevocationEndsOpenLeaseAndClosesAlerts(t *testing.T) {

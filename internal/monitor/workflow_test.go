@@ -111,7 +111,7 @@ func caCert(t *testing.T, now time.Time, serial int64, parent *x509.Certificate,
 func leafCert(t *testing.T, now, expires time.Time, names []string, serial int64, public crypto.PublicKey, parent *x509.Certificate, signer crypto.Signer) *x509.Certificate {
 	t.Helper()
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
-		NotBefore: now.Add(-48 * time.Hour), NotAfter: expires, KeyUsage: x509.KeyUsageDigitalSignature,
+		NotBefore: now.Add(-90 * 24 * time.Hour), NotAfter: expires, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	return makeCert(t, tpl, parent, public, signer)
 }

@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,9 +190,10 @@ func (w *world) setRenewalPolicy(attempts, spacingMinutes int) {
 	w.admin().must(204, "PUT", "/api/v1/policy", map[string]any{"autoRollback": true, "renewalAttempts": attempts, "renewalSpacingMinutes": spacingMinutes})
 }
 
-// A renewal that the CA refuses is tried again, a bounded number of times and
-// spaced by the policy, and then waits for a person with one alert. The old
-// version stays in service the whole time.
+// A renewal that the CA refuses is tried again, spaced by the policy. After the
+// policy's number of attempts one alert asks for a person, and further attempts
+// follow at longer waits until the certificate expires. The old version stays
+// in service the whole time.
 func TestRenewalFailuresAreRetriedBoundedAndSpaced(t *testing.T) {
 	w := newWorld(t)
 	w.configure(options{})
@@ -229,13 +231,40 @@ func TestRenewalFailuresAreRetriedBoundedAndSpaced(t *testing.T) {
 	if attempted() != 3 {
 		t.Errorf("the third attempt: %d", attempted())
 	}
-	// The attempts are used up: nothing more by itself, however long it takes.
-	w.clk.Advance(20 * 24 * time.Hour)
-	w.drive()
-	w.clk.Advance(20 * 24 * time.Hour)
+	// The attempts are used up. A person is asked, and the next attempt waits
+	// for a day and its jitter.
+	alert := renewalAlert(w, "issuance_failed")
+	if alert == nil || objects(w.get("/api/v1/jobs")["jobs"])[0]["state"] != "needs_attention" {
+		t.Fatalf("the operator is not asked after the last attempt: %v\n%s", alert, w.jobs())
+	}
+	if message, _ := alert["message"].(string); !strings.Contains(message, "Attempts so far: 3.") || !strings.Contains(message, "keeps trying") {
+		t.Errorf("message: %q", message)
+	}
+	w.clk.Advance(23 * time.Hour)
 	w.drive()
 	if attempted() != 3 {
-		t.Errorf("attempts after the bound: %d, want 3", attempted())
+		t.Errorf("attempts a day after the bound: %d, want 3", attempted())
+	}
+	w.clk.Advance(8 * time.Hour)
+	w.drive()
+	if attempted() != 4 {
+		t.Errorf("attempts after the longer wait: %d, want 4", attempted())
+	}
+	for now := w.clk.Now(); now.Before(v.NotAfter); now = w.clk.Now() {
+		w.clk.Advance(30 * time.Minute)
+		w.drive()
+	}
+	made := attempted()
+	if made < 12 || made > 30 {
+		t.Errorf("%d attempts until the certificate expired, want one a day and more towards the end", made)
+	}
+	w.clk.Advance(20 * 24 * time.Hour)
+	w.drive()
+	if attempted() != made {
+		t.Errorf("attempts after the certificate expired: %d, want %d", attempted(), made)
+	}
+	if again := renewalAlert(w, "issuance_failed"); again == nil || again["id"] != alert["id"] {
+		t.Errorf("the alert was replaced: %v", again)
 	}
 	jobs := objects(w.get("/api/v1/jobs")["jobs"])
 	if jobs[0]["state"] != "needs_attention" {
@@ -271,5 +300,70 @@ func TestRenewalFailuresAreRetriedBoundedAndSpaced(t *testing.T) {
 	}
 	if got := w.openAlerts(); slices.Contains(got, "issuance_failed") {
 		t.Errorf("open alerts after the recovery: %v", got)
+	}
+}
+
+// A CA that is out of service for longer than the policy's attempts does not
+// cost the certificate: the renewal goes through by itself afterwards, and the
+// alert closes with it.
+func TestRenewalRecoversByItselfAfterTheAttemptLimit(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	w.setRenewalPolicy(1, 60)
+	w.issue()
+	w.drive()
+	v := renewalVersion(w)
+	w.ca.Inject(pebbletest.Fault{Path: pebbletest.PathNewOrder, Mode: pebbletest.RespondRejected, Times: 100})
+	w.clk.Set(v.NotAfter.AddDate(0, 0, -10))
+	w.drive()
+	if renewalAlert(w, "issuance_failed") == nil {
+		t.Fatalf("no alert after the last attempt\n%s", w.jobs())
+	}
+	w.ca.ClearFaults()
+	w.clk.Advance(31 * time.Hour)
+	if err := w.driveUntil(func() bool { return w.versionCount() == 2 }); err != nil {
+		t.Fatal(err)
+	}
+	if alert := renewalAlert(w, "issuance_failed"); alert != nil {
+		t.Fatalf("the alert stayed open after the renewal: %v", alert)
+	}
+}
+
+// A server that was off past the expiry still renews: it makes the policy's
+// attempts at the policy's spacing and then stops.
+func TestRenewalAfterExpiryKeepsThePolicysAttemptsAndSpacing(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{noBinding: true})
+	w.setRenewalPolicy(3, 720)
+	w.issue()
+	w.drive()
+	v := renewalVersion(w)
+	orders := w.ca.Requests(pebbletest.PathNewOrder)
+	attempted := func() int { return w.ca.Requests(pebbletest.PathNewOrder) - orders }
+	w.ca.Inject(pebbletest.Fault{Path: pebbletest.PathNewOrder, Mode: pebbletest.RespondRejected, Times: 100})
+	w.clk.Set(v.NotAfter.Add(time.Hour))
+	w.drive()
+	for want := 1; want <= 3; want++ {
+		if attempted() != want {
+			t.Fatalf("%d attempts, want %d\n%s", attempted(), want, w.jobs())
+		}
+		w.clk.Advance(11 * time.Hour)
+		w.drive()
+		if attempted() != want {
+			t.Fatalf("attempt %d was made inside the spacing", want+1)
+		}
+		w.clk.Advance(5 * time.Hour)
+		w.drive()
+	}
+	for range 10 {
+		w.clk.Advance(31 * time.Hour)
+		w.drive()
+	}
+	if attempted() != 3 {
+		t.Fatalf("%d attempts after the policy's three", attempted())
+	}
+	alert := renewalAlert(w, "issuance_failed")
+	if message, _ := alert["message"].(string); !strings.Contains(message, "has expired. Attempts: 3. Nothing more is tried automatically") {
+		t.Fatalf("alert %v", alert)
 	}
 }

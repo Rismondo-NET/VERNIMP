@@ -25,6 +25,7 @@ setting:PUT /api/v1/consumers/{id}/delivery-window#current
 setting:PUT /api/v1/consumers/{id}/delivery-window#days
 setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
+setting:PUT /api/v1/consumers/{id}/delivery-window#timeZone
 `},
 	{step: "administrator", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
 api:GET /api/v1/users
@@ -512,6 +513,7 @@ setting:PUT /api/v1/policy#approvalNoticeDays
 setting:PUT /api/v1/policy#autoRollback
 setting:PUT /api/v1/policy#backupMaxAgeDays
 setting:PUT /api/v1/policy#dnsFixedDelaySeconds
+setting:PUT /api/v1/policy#expiryAlertDays
 setting:PUT /api/v1/policy#renewalAttempts
 setting:PUT /api/v1/policy#renewalSpacingMinutes
 `},

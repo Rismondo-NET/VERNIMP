@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,11 +17,14 @@ import (
 
 type routingReceiver struct {
 	Kind
+	mu       sync.Mutex // two channels are served at the same time
 	messages []Message
 	result   Result
 }
 
 func (r *routingReceiver) send(_ context.Context, _ transport, _ profile, m Message) Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.messages = append(r.messages, m)
 	return r.result
 }

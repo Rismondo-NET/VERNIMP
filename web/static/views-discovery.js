@@ -803,7 +803,7 @@
           ]), 'Configured CT sources') : empty('No CT sources', manage ? 'Add a crt.sh or Cert Spotter source to create a CT watch.'
             : 'Ask an administrator to add a public log source.')}`,
           { actions: manage && action('New CT source…', 'discovery-edit-source', { tone: 'primary' }) })}
-        ${panel('Expiry warning', html`<p>Discovery flags certificates that expire within ${policy.expiringDays} days.</p>`,
+        ${panel('Expiry warning', html`<p>Discovery flags certificates that expire within ${policy.expiringDays} days. Short-lived certificates are flagged when a third of their lifetime is left. The renewal policy uses the same number of days for managed certificates.</p>`,
           { actions: manage && action('Edit warning window…', 'discovery-edit-policy') })}`;
     },
   };
@@ -1047,7 +1047,7 @@
   });
 
   V.actions.register('discovery-edit-policy', () => editor('Edit expiry warning', 'Save warning window',
-    [numbers('expiringDays', 'Warn before expiry (days)', V.current.data.policy.expiringDays, 1, 365)],
+    [{ ...numbers('expiringDays', 'Warn before expiry (days)', V.current.data.policy.expiringDays, 1, 365), hint: 'Also applies to the expiry alerts of managed certificates.' }],
     (body) => api.call('setDiscoveryPolicy', { body }), 'Expiry warning updated.'));
 
   const keyForRun = api.keyed();

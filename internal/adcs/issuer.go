@@ -588,6 +588,14 @@ func (*Issuer) SubmissionUnresolved(ctx context.Context, q store.Querier, jobID 
 	return live, err
 }
 
+// SubmissionOutcomeOpen reports a request that the CA may have received and
+// whose result is not known. One that no agent has taken yet is not open.
+func (*Issuer) SubmissionOutcomeOpen(ctx context.Context, q store.Querier, jobID string) (bool, error) {
+	var open bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests WHERE job_id=? AND state IN ('unknown','pending','parked'))`, jobID).Scan(&open)
+	return open, err
+}
+
 // StopsAutomaticRetry identifies outcomes that require a CA decision or a person.
 func (*Issuer) StopsAutomaticRetry(job engine.Job) bool {
 	if slices.Contains(confirmedFailureCauses, job.CauseCode) {

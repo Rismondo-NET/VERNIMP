@@ -860,6 +860,25 @@ func LatestVersion(ctx context.Context, q Querier, certificateID string) (Versio
 	return v, notFound(err)
 }
 
+// VersionLifetimes maps the fingerprint of each version to how long it is valid.
+func VersionLifetimes(ctx context.Context, q Querier, certificateID string) (map[string]time.Duration, error) {
+	rows, err := q.QueryContext(ctx, `SELECT fingerprint,not_after_ms-not_before_ms FROM versions WHERE certificate_id=?`, certificateID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Duration{}
+	for rows.Next() {
+		var fingerprint string
+		var life int64
+		if err := rows.Scan(&fingerprint, &life); err != nil {
+			return nil, err
+		}
+		out[fingerprint] = time.Duration(life) * time.Millisecond
+	}
+	return out, rows.Err()
+}
+
 // ---- consumers and bindings ----
 
 // Consumer is a system that serves a certificate.
@@ -1313,6 +1332,26 @@ type Policy struct {
 	// ApprovalNoticeDays is how long before a renewal that needs an approval the
 	// warning opens. Writing zero keeps the stored value.
 	ApprovalNoticeDays int
+	// ExpiryAlertDays is how long before its end a certificate raises the
+	// expiry warning. Discovery uses the same value. Writing zero keeps it.
+	ExpiryAlertDays int
+}
+
+// ExpiryNotice is the warning time of a certificate valid for life: the
+// configured days, but never more than a share of its life. VERNIMP renews its
+// own certificates before the last sixth. One that a person or a client has to
+// renew is due with about a third left. So a healthy short-lived certificate is
+// not warned about. An unknown life is 0.
+func (p Policy) ExpiryNotice(life time.Duration, automatic bool) time.Duration {
+	notice := time.Duration(p.ExpiryAlertDays) * 24 * time.Hour
+	if life > 0 {
+		share := life / 3
+		if automatic {
+			share = life / 6
+		}
+		notice = min(notice, share)
+	}
+	return notice
 }
 
 // GetPolicy reads the policy row.
@@ -1320,7 +1359,8 @@ func GetPolicy(ctx context.Context, q Querier) (Policy, error) {
 	var p Policy
 	var auto int
 	var spacing, delay int64
-	err := q.QueryRowContext(ctx, `SELECT auto_rollback,renewal_attempts,renewal_spacing_ms,dns_fixed_delay_ms,backup_max_age_days,approval_notice_days FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays)
+	err := q.QueryRowContext(ctx, `SELECT auto_rollback,renewal_attempts,renewal_spacing_ms,dns_fixed_delay_ms,backup_max_age_days,approval_notice_days,
+		COALESCE((SELECT expiring_days FROM discovery_policy WHERE id=1),14) FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays)
 	p.AutoRollback, p.RenewalSpacing, p.DNSFixedDelay = auto != 0, time.Duration(spacing)*time.Millisecond, time.Duration(delay)*time.Millisecond
 	return p, notFound(err)
 }
@@ -1329,6 +1369,9 @@ func GetPolicy(ctx context.Context, q Querier) (Policy, error) {
 func SetPolicy(ctx context.Context, q Querier, p Policy) error {
 	_, err := q.ExecContext(ctx, `UPDATE policy SET auto_rollback=?,renewal_attempts=?,renewal_spacing_ms=?,dns_fixed_delay_ms=?,backup_max_age_days=?,approval_notice_days=COALESCE(NULLIF(?,0),approval_notice_days) WHERE id=1`,
 		b2i(p.AutoRollback), p.RenewalAttempts, p.RenewalSpacing.Milliseconds(), p.DNSFixedDelay.Milliseconds(), p.BackupMaxAgeDays, p.ApprovalNoticeDays)
+	if err == nil && p.ExpiryAlertDays != 0 {
+		_, err = q.ExecContext(ctx, `UPDATE discovery_policy SET expiring_days=? WHERE id=1`, p.ExpiryAlertDays)
+	}
 	return err
 }
 

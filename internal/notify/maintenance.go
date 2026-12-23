@@ -3,7 +3,6 @@ package notify
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -29,8 +28,8 @@ func (s *Service) releaseDeferred(ctx context.Context, tx *sql.Tx, now time.Time
 		return err
 	}
 	for _, p := range items {
-		var m Message
-		if err := json.Unmarshal([]byte(p.payload), &m); err != nil {
+		m, err := s.storedAlert(ctx, tx, p.payload, p.condition)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_deferred_alerts WHERE object_type=? AND object_id=? AND condition=?`, p.kind, p.id, p.condition); err != nil {

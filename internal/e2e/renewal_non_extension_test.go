@@ -116,26 +116,62 @@ func TestRenewalFixedExpiryAllowsEarlyARIReplacement(t *testing.T) {
 	}
 }
 
-func TestRenewalShorterExpiryRemainsHeldUntilAccountChange(t *testing.T) {
+// A CA that shortens its lifetimes, or a template with a shorter one, gives a
+// new certificate that ends before the one it replaces. That alone does not
+// stop renewal. The CA has to do it again before automatic orders are held.
+func TestRenewalShorterExpiryContinuesUntilItRepeats(t *testing.T) {
 	w, second := fixedExpiryRenewal(t, renewalDay)
-	w.clk.Set(second.NotAfter.Add(time.Hour))
+	if alert := renewalAlert(w, "renewal_not_extended"); alert != nil {
+		t.Fatalf("one shorter certificate stopped automatic renewal: %v", alert)
+	}
+	due, view := renewalAt(w)
+	source := view["renewalSource"]
+	if source == "held" || !due.Before(second.NotAfter) {
+		t.Fatalf("renewal is planned for %s by %v; the certificate ends at %s", due, source, second.NotAfter)
+	}
+	w.clk.Set(due.Add(time.Minute))
+	w.drive()
+	third := renewalVersion(w)
+	if third.ID == second.ID || w.versionCount() != 3 {
+		t.Fatalf("the shorter certificate was not renewed: %s", w.jobs())
+	}
+	if _, err := w.app.DB.SQL().Exec(`UPDATE versions SET not_before_ms=?, not_after_ms=?, clock_disagreement_ms=NULL WHERE id=?`,
+		orderedAt(w, third).UnixMilli(), second.NotAfter.Add(-renewalDay).UnixMilli(), third.ID); err != nil {
+		t.Fatal(err)
+	}
+	third = renewalVersion(w)
+	jobs := renewalJobs(w)
+	w.clk.Set(third.NotAfter.Add(time.Hour))
 	scheduleRenewal(w)
 	alert := renewalAlert(w, "renewal_not_extended")
-	if renewalJobs(w) != 2 || alert == nil || renewalAlert(w, "expiring") == nil {
+	if renewalJobs(w) != jobs || alert == nil || renewalAlert(w, "expiring") == nil {
 		t.Fatalf("expiry bypassed the hold or suppressed the expiry alert: %s", w.jobs())
 	}
 	cause, _ := alert["cause"].(map[string]any)
 	evidence, _ := cause["evidence"].(map[string]any)
 	w.expect(evidence, "action", "force_renew")
-	w.expect(evidence, "expires_at", second.NotAfter.UTC().Format(time.RFC3339))
-	w.expect(evidence, "previous_expires_at", second.NotAfter.Add(renewalDay).UTC().Format(time.RFC3339))
-	// A replacement account must get its own chance to renew. Simulate both
+	w.expect(evidence, "expires_at", third.NotAfter.UTC().Format(time.RFC3339))
+	w.expect(evidence, "previous_expires_at", second.NotAfter.UTC().Format(time.RFC3339))
+	// A template with a shorter lifetime explains the earlier end.
+	setTemplate := func(version string) {
+		t.Helper()
+		if _, err := w.app.DB.SQL().Exec(`UPDATE jobs SET params=json_set(params,'$.template_version',?) WHERE id=(SELECT job_id FROM acme_orders WHERE id=?)`, version, third.OrderID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setTemplate("tplv_shorter")
+	if view := w.get("/api/v1/certificates/" + w.certID); view["renewalSource"] == "held" {
+		t.Fatal("a certificate from another template version is held")
+	}
+	setTemplate("")
+	w.expect(w.get("/api/v1/certificates/"+w.certID), "renewalSource", "held")
+	// A replacement account must get its own chance to renew. Simulate the
 	// orders from the old account without changing Pebble's active credentials.
 	if _, err := w.app.DB.SQL().Exec(`UPDATE acme_orders SET account_url=account_url||'/old' WHERE certificate_id=?`, w.certID); err != nil {
 		t.Fatal(err)
 	}
 	scheduleRenewal(w)
-	if renewalJobs(w) != 3 || renewalAlert(w, "renewal_not_extended") != nil {
+	if renewalJobs(w) != jobs+1 || renewalAlert(w, "renewal_not_extended") != nil {
 		t.Fatalf("account replacement did not restore scheduling: %s", w.jobs())
 	}
 }

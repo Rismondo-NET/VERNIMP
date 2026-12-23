@@ -32,7 +32,8 @@ type windowPreview struct {
 // the certificate list. The delivery picker may omit an expired current version.
 func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 	q, err := url.ParseQuery(c.r.URL.RawQuery)
-	if err != nil || len(q) != 3 || len(q["days"]) != 1 || len(q["startUtc"]) != 1 || len(q["endUtc"]) != 1 {
+	known := 3 + len(q["timeZone"])
+	if err != nil || known > 4 || len(q) != known || len(q["days"]) != 1 || len(q["startUtc"]) != 1 || len(q["endUtc"]) != 1 {
 		return failed(errBadRequest)
 	}
 	ctx := c.r.Context()
@@ -51,7 +52,7 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 	if adapter.Manifest().Capabilities.InProcess {
 		return failed(fmt.Errorf("%w: the console manages scheduling for this consumer", lifecycle.ErrConflict))
 	}
-	w := lifecycle.DeliveryWindow{Days: q.Get("days"), StartUTC: q.Get("startUtc"), EndUTC: q.Get("endUtc")}
+	w := lifecycle.DeliveryWindow{Days: q.Get("days"), StartUTC: q.Get("startUtc"), EndUTC: q.Get("endUtc"), TimeZone: q.Get("timeZone")}
 	out := windowPreview{CheckedAt: s.Service.Clock.Now().UTC(), Paused: consumer.Paused, Review: []windowReview{}}
 	out.EarliestAt, out.ClosesAt, err = w.AdmissionInterval(out.CheckedAt)
 	if err != nil {

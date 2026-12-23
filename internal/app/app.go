@@ -575,7 +575,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		if ad, err := opt.Adapters.Get(opt.WorkerAdapter); err != nil || !ad.Manifest().Capabilities.AsyncExternalActor {
 			return errors.New("worker listener requires a registered asynchronous adapter")
 		}
-		workers := &workerchan.Channel{DB: db, Clock: clk, Keys: keys, Audit: aud, CA: platform.InternalCA, Approvals: approvals, AgentReleases: agentrelease.Running(),
+		workers := &workerchan.Channel{DB: db, Clock: clk, Started: clk.Now(), Keys: keys, Audit: aud, CA: platform.InternalCA, Approvals: approvals, AgentReleases: agentrelease.Running(),
 			DisableAdoption: cfg.DisableWorkerAdoption, DisableUnassignedAdoption: cfg.DisableUnassignedWorkerAdoption,
 			CheckAddress: func(environment, address string) error {
 				addr, err := netip.ParseAddr(address)

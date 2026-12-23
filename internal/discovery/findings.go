@@ -121,7 +121,9 @@ func (f Facts) findings(now time.Time, days int) []cause.Cause {
 	switch {
 	case left <= 0:
 		add(cause.DiscoveryExpired, map[string]any{"notAfter": f.NotAfter})
-	case left <= time.Duration(days)*24*time.Hour:
+	case left <= min(time.Duration(days)*24*time.Hour, f.NotAfter.Sub(f.NotBefore)/3):
+		// Others renew a leaf with about a third of its life left. A healthy
+		// short-lived one is not flagged from its first day.
 		add(cause.DiscoveryExpiring, map[string]any{"notAfter": f.NotAfter, "expiringDays": days})
 	}
 	if f.weakKey() {

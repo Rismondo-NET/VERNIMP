@@ -173,10 +173,13 @@ func notificationContext(m Message) string {
 }
 
 func notificationExplanation(m Message) string {
-	if m.Cause != nil {
+	if m.Cause == nil {
+		return m.NextAction
+	}
+	if m.NextAction == "" {
 		return m.Cause.Summary
 	}
-	return m.NextAction
+	return m.Cause.Summary + "\n" + m.NextAction
 }
 
 func notificationDetails(m Message) string {
@@ -185,6 +188,9 @@ func notificationDetails(m Message) string {
 	}
 	if m.Summary != nil {
 		return m.summaryText()
+	}
+	if m.Group != nil {
+		return notificationExplanation(m) + "\n" + m.Group.text(m.Cause)
 	}
 	return notificationExplanation(m)
 }

@@ -198,7 +198,7 @@ func newInitFixture(t *testing.T) *initFixture {
 		Params: map[string]string{"dc_fqdn": initDC}, Created: clk.Now()}))
 	for _, v := range []struct{ id, fp string }{{"ver_served", initServed}, {"ver_new", initTarget}} {
 		f.must(store.CreateVersion(ctx, q, store.Version{ID: v.id, CertificateID: "cert", OrderID: "order_" + v.id, LeafPEM: "-", ChainPEM: "-",
-			KeySecretID: "key", Fingerprint: v.fp, NotBefore: clk.Now().Add(-time.Hour), NotAfter: clk.Now().Add(60 * 24 * time.Hour), Serial: "01", Created: clk.Now()}))
+			KeySecretID: "key", Fingerprint: v.fp, NotBefore: clk.Now().Add(-30 * 24 * time.Hour), NotAfter: clk.Now().Add(60 * 24 * time.Hour), Serial: "01", Created: clk.Now()}))
 	}
 	f.host("10.10.0.10", "")
 	return f

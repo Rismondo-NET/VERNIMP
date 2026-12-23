@@ -27,17 +27,20 @@ const (
 )
 
 type RuleInput struct {
-	Name           string    `json:"name"`
-	Events         []string  `json:"events"`
-	CertificateIDs []string  `json:"certificate_ids"`
-	TeamID         string    `json:"team_id,omitempty"`
-	Environment    string    `json:"environment,omitempty"`
-	ReminderHours  int       `json:"reminder_hours,omitempty"`
-	ChannelIDs     []string  `json:"channel_ids"`
-	Delivery       string    `json:"delivery"`
-	Schedule       *Schedule `json:"schedule,omitempty"`
-	ExpiryDays     *int      `json:"expiry_days,omitempty"`
-	SendEmpty      bool      `json:"send_empty,omitempty"`
+	Name           string   `json:"name"`
+	Events         []string `json:"events"`
+	CertificateIDs []string `json:"certificate_ids"`
+	TeamID         string   `json:"team_id,omitempty"`
+	Environment    string   `json:"environment,omitempty"`
+	// InstallationWide adds the alerts that have no owner team or no
+	// environment to a rule that is limited by them or by certificates.
+	InstallationWide bool      `json:"installation_wide,omitempty"`
+	ReminderHours    int       `json:"reminder_hours,omitempty"`
+	ChannelIDs       []string  `json:"channel_ids"`
+	Delivery         string    `json:"delivery"`
+	Schedule         *Schedule `json:"schedule,omitempty"`
+	ExpiryDays       *int      `json:"expiry_days,omitempty"`
+	SendEmpty        bool      `json:"send_empty,omitempty"`
 }
 
 type Rule struct {
@@ -113,7 +116,7 @@ func (s Schedule) next(after time.Time) (time.Time, error) {
 		day = time.Date(y, m, *s.Day, 0, 0, 0, 0, time.UTC)
 	}
 	for {
-		at := wallInstant(day.Add(time.Duration(s.Hour)*time.Hour), loc)
+		at := WallInstant(day.Add(time.Duration(s.Hour)*time.Hour), loc)
 		if at.After(after) {
 			return at, nil
 		}
@@ -128,7 +131,10 @@ func (s Schedule) next(after time.Time) (time.Time, error) {
 	}
 }
 
-func wallInstant(civil time.Time, loc *time.Location) time.Time {
+// WallInstant is the instant at which clocks in loc show the civil time given
+// in UTC fields. A time skipped by a clock change is the moment of the change,
+// a repeated one the first occurrence.
+func WallInstant(civil time.Time, loc *time.Location) time.Time {
 	// Search offsets on both sides of the day. Between transitions the exact
 	// instant is civil minus the offset; a transition itself can fill a gap.
 	start, end := civil.Add(-36*time.Hour), civil.Add(36*time.Hour)
@@ -187,6 +193,9 @@ func (r RuleInput) validate() error {
 	if slices.Contains(r.Events, ExpiryDigest) {
 		if len(r.Events) != 1 || r.Delivery != Collected || r.Schedule == nil || r.Schedule.Frequency == "monthly" {
 			return invalid("expiry digest", "requires its own rule with a daily or weekly summary schedule")
+		}
+		if r.InstallationWide {
+			return invalid("installation_wide", "does not apply to an expiry digest, which only lists certificates")
 		}
 		if r.ExpiryDays != nil && (*r.ExpiryDays < 1 || *r.ExpiryDays > 365) {
 			return invalid("expiry_days", "must be between 1 and 365")
@@ -273,6 +282,9 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 		if !exists {
 			return out, invalid("team_id", "choose an existing team")
 		}
+	}
+	if in.TeamID == "" && in.Environment == "" && len(in.CertificateIDs) == 0 {
+		in.InstallationWide = false // a rule without a filter already receives everything
 	}
 	if slices.Contains(in.Events, ExpiryDigest) && in.ExpiryDays == nil {
 		days := 30

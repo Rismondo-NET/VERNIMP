@@ -23,6 +23,14 @@ type Message struct {
 	URL            string        `json:"url"`
 	Summary        *Digest       `json:"summary,omitempty"`
 	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
+	Group          *AlertGroup   `json:"group,omitempty"`
+}
+
+// AlertGroup lists the alerts of one kind that share a message.
+type AlertGroup struct {
+	Count     int          `json:"count"`
+	Alerts    []DigestItem `json:"alerts"`
+	Truncated bool         `json:"truncated"`
 }
 
 type Object struct {
@@ -72,13 +80,16 @@ const ConditionFailed = "notification_failed"
 func (m Message) plainText() string {
 	var b strings.Builder
 	if m.Object != nil {
-		fmt.Fprintf(&b, "%s: %s\n", m.Object.Type, m.Object.Name)
+		fmt.Fprintf(&b, "%s: %s\n", objectWord(m.Object.Type), m.Object.Name)
 	}
 	if m.Cause != nil {
 		writeCause(&b, m.Cause)
 	}
 	if m.NextAction != "" {
 		fmt.Fprintln(&b, m.NextAction)
+	}
+	if m.Group != nil {
+		b.WriteString("\n" + m.Group.text(m.Cause))
 	}
 	if m.Summary != nil {
 		b.WriteString(m.summaryText())
@@ -87,6 +98,21 @@ func (m Message) plainText() string {
 		b.WriteString(m.ExpiryWindow.text())
 	}
 	fmt.Fprintf(&b, "\nConsole: %s\n", m.URL)
+	return b.String()
+}
+
+func (g AlertGroup) text(shared *MessageCause) string {
+	var b strings.Builder
+	for _, i := range g.Alerts {
+		fmt.Fprintf(&b, "- %s\n", i.Object.Name)
+		if shared == nil || i.Detail != shared.Summary {
+			fmt.Fprintf(&b, "  %s\n", i.Detail)
+		}
+		fmt.Fprintf(&b, "  %s\n", i.URL)
+	}
+	if g.Truncated {
+		fmt.Fprintf(&b, "And %d more. Open the alerts in the console for the full list.\n", g.Count-len(g.Alerts))
+	}
 	return b.String()
 }
 

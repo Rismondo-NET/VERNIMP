@@ -3,7 +3,6 @@ package notify
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +21,12 @@ func trackFailure(ctx context.Context, tx *sql.Tx, m Message, condition, channel
 	_, err := tx.ExecContext(ctx, `INSERT INTO notification_reminders(object_type,object_id,condition,channel_id,message_id)
  VALUES(?,?,?,?,?) ON CONFLICT(object_type,object_id,condition,channel_id)
  DO UPDATE SET message_id=excluded.message_id,due_ms=NULL`, m.Object.Type, m.Object.ID, condition, channel, id)
+	return err
+}
+
+// scheduleReminder starts the interval of an accepted failure.
+func scheduleReminder(ctx context.Context, tx *sql.Tx, message string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE message_id=?`, store.Ms(now.Add(time.Hour)), message)
 	return err
 }
 
@@ -51,17 +56,18 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 		return err
 	}
 	for _, c := range due {
-		var m Message
-		if err := json.Unmarshal([]byte(c.payload), &m); err != nil {
+		m, err := s.storedAlert(ctx, tx, c.payload, c.condition)
+		if err != nil {
 			return err
 		}
 		var selected Rule
+		var allowed Message
 		var next time.Time
 		for _, r := range rs {
 			if !canRemind(m) || !slices.Contains(r.ChannelIDs, c.channel) {
 				continue
 			}
-			ok, err := r.covers(ctx, tx, m)
+			limited, ok, err := r.limit(ctx, tx, m)
 			if err != nil {
 				return err
 			}
@@ -70,7 +76,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 			}
 			at := store.T(c.accepted).Add(time.Duration(r.ReminderHours) * time.Hour)
 			if next.IsZero() || at.Before(next) {
-				next, selected = at, r
+				next, selected, allowed = at, r, limited
 			}
 		}
 		if next.IsZero() || next.After(now) {
@@ -80,6 +86,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
 			}
 			continue
 		}
+		m = allowed
 		m.EventID = "reminder:" + c.id
 		m.Subject = "Still open: " + m.Object.Name
 		m.OccurredAt = now.UTC()

@@ -21,7 +21,7 @@
   // whatever the source of the time is.
   const PLAN_NOTES = {
     clock_offset: html`Unattended renewal of this certificate is paused, because of this server’s clock against the CA’s or because these names were ordered too often. The <a href="#alerts">alert of the CA profile</a> says which. Issuing and forcing a renewal still work.`,
-    renewal_not_extended: 'The last renewal did not extend the expiry date. An administrator needs to check the CA subscription and profile.',
+    renewal_not_extended: 'The CA’s renewals did not extend the expiry date. An administrator needs to check the CA subscription and profile.',
     renewal_too_soon: 'The CA asked for a second early replacement of this certificate. VERNIMP does not do that without a person: only one early replacement is made per certificate lifetime. The time shown is the ordinary one, and an alert asks a person to decide.',
     renewal_bounds_cross: 'This certificate lives too short to keep both limits (no renewal in the first third of its life, none in its last sixth or last three days). The earliest allowed time is used.',
   };
@@ -1603,10 +1603,10 @@
     function update() {
       const request = ++revision;
       clearTimeout(timer);
-      const { days, startUtc, endUtc } = form.values();
+      const { days, startUtc, endUtc, timeZone } = form.values();
       const off = days === 'off';
-      if (!days || (!off && (!startUtc || !endUtc || startUtc === endUtc))) {
-        put(preview, html`<p>Choose opening days and two different UTC times to see the preview.</p>`);
+      if (!days || (!off && (!startUtc || !endUtc || !timeZone || startUtc === endUtc))) {
+        put(preview, html`<p>Choose opening days, two different times and a time zone to see the preview.</p>`);
         return;
       }
       put(preview, html`<p>Checking the window and certificate dates…</p>`);
@@ -1614,10 +1614,11 @@
       timer = setTimeout(async () => {
         if (!currentRequest()) return;
         try {
-          const result = await load('previewDeliveryWindow', { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc });
+          const result = await load('previewDeliveryWindow', { id, days, startUtc: off ? '' : startUtc, endUtc: off ? '' : endUtc, timeZone: off ? '' : timeZone });
           if (currentRequest()) put(preview, windowImpact(result));
-        } catch {
-          if (currentRequest()) put(preview, html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
+        } catch (err) {
+          // The server refuses a window it cannot save and says what is wrong with it.
+          if (currentRequest()) put(preview, err.status === 400 ? html`<p>${err.message}</p>` : html`<p>Preview unavailable. Refresh the preview or check expiry dates in Certificates before saving.</p>`);
         }
       }, 350);
     }
@@ -1642,7 +1643,7 @@
         ${edit && button(w ? 'Edit maintenance window…' : 'Set maintenance window…', { action: 'delivery-window', data: { id: c.id } })}
       </div>
       ${w ? html`<p><strong>${windowState(w)}</strong></p>
-        ${w.state !== 'invalid' && html`<p>${windowDays[w.days]} · ${w.startUtc}–${w.endUtc} UTC${w.endUtc < w.startUtc ? ' (ends the next day)' : ''}</p>`}
+        ${w.state !== 'invalid' && html`<p>${windowDays[w.days]} · ${w.startUtc}–${w.endUtc} ${w.timeZone || 'UTC'}${w.endUtc < w.startUtc ? ' (ends the next day)' : ''}</p>`}
         <p class="hint">Checked ${windowTime(w.checkedAt)}. ${c.paused ? 'Scheduling is paused. ' : ''}The window limits when new jobs can enter the queue for all bindings on this consumer. Approvals still apply. Queued and running jobs may finish outside the window.</p>`
         : html`<p>No time restriction for any binding on this consumer. ${c.paused ? 'Scheduling is paused.' : 'Approvals still apply.'}</p>`}
     </section>`;
@@ -3231,7 +3232,7 @@
     const w = c.deliveryWindow;
     const root = openModal(html`<h2 class="break" id="modal-title">Maintenance window for ${c.name}</h2>
       <p>Limit when automatic deliveries enter the queue for all bindings on this consumer. Existing jobs, retries, recovery, verification, manual actions and certificate renewal continue as usual.</p>
-      <p>Times use UTC all year. Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
+      <p>Removing the restriction can allow pending work into the queue on the next scheduler pass.</p>
       <div id="delivery-window-form"></div>`);
     const limited = ({ days }) => days !== 'off';
     const host = $('#delivery-window-form', root);
@@ -3241,17 +3242,20 @@
         <div id="window-impact" role="status" aria-atomic="true"></div>
         <div class="actions"><button type="button" id="refresh-window-impact">Refresh preview</button></div>`,
       fields: [
-        { name: 'days', label: 'Opening days (UTC)', type: 'select', required: true,
+        { name: 'days', label: 'Opening days', type: 'select', required: true,
           value: w?.days || (w ? '' : 'off'),
           options: [...(w?.state === 'invalid' ? [{ value: '', label: 'Choose a schedule' }] : []),
             ...Object.entries(windowDays).map(([value, label]) => ({ value, label }))] },
-        { name: 'startUtc', label: 'Start (UTC)', inputType: 'time', required: true, showWhen: limited, value: w?.startUtc || '' },
-        { name: 'endUtc', label: 'End (UTC)', inputType: 'time', required: true, showWhen: limited, value: w?.endUtc || '',
+        { name: 'startUtc', label: 'Start', inputType: 'time', required: true, showWhen: limited, value: w?.startUtc || '' },
+        { name: 'endUtc', label: 'End', inputType: 'time', required: true, showWhen: limited, value: w?.endUtc || '',
           hint: 'An earlier end time closes the window the next day. Scheduling stops at the end time.',
           validate: (value, all) => value === all.startUtc ? 'Choose an end time different from the start.' : '' },
+        { name: 'timeZone', label: 'Time zone', type: 'text', required: true, showWhen: limited,
+          value: w ? w.timeZone || 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          hint: 'UTC or an IANA name, for example Europe/Vienna. The window follows daylight saving time there.' },
       ],
-      onSubmit: ({ days, startUtc, endUtc }) => api.call('setDeliveryWindow', { params: { id: c.id },
-        body: { current: w?.revision || 'off', days, startUtc: days === 'off' ? '' : startUtc, endUtc: days === 'off' ? '' : endUtc } }),
+      onSubmit: ({ days, startUtc, endUtc, timeZone }) => api.call('setDeliveryWindow', { params: { id: c.id },
+        body: { current: w?.revision || 'off', days, startUtc: days === 'off' ? '' : startUtc, endUtc: days === 'off' ? '' : endUtc, timeZone: days === 'off' ? '' : timeZone } }),
       onSuccess() {
         closeModal();
         toast('Maintenance window saved.', { tone: 'success' });
