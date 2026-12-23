@@ -127,6 +127,86 @@ func TestWindowsWorkerTargetsHTTPSysApp(t *testing.T) {
 	}
 }
 
+// A SQL Server instance: refused on an older agent, delivered with a key in
+// the classic provider, and verified inside the TDS handshake.
+func TestWindowsWorkerTargetsSQLServer(t *testing.T) {
+	binding := adapters.Binding{Kind: workerchan.SQLServerBinding, Params: map[string]string{"instance": "PROD01"}}
+	w := workerSetup(t, false)
+	c := w.admin()
+	w.worker.Seed(binding, discoveryCertificate(t, w.clk.Now()))
+	bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.consumer, w.certID)
+	backupOK(t, err)
+	body := map[string]any{"certificateId": w.certID, "kind": binding.Kind, "params": binding.Params, "endpoints": bindings[0].Endpoints}
+	path := "/api/v1/consumers/" + w.consumer + "/bindings"
+	poll := func(version, services string) {
+		t.Helper()
+		w.worker.PayloadVersion, w.worker.RoleReport, w.worker.ServiceRoles = version, "local:iis+rdgw+rdp_listener", services
+		_, status, err := w.worker.Poll(w.ctx)
+		wantWorkerStatus(t, 204, status, err)
+	}
+	poll("1.1.40", "")
+	w.expectCause(c.must(409, "POST", path, body)["cause"], "binding_service_payload_required", "warning")
+	// The host's own rules never allow it, whatever they report.
+	poll("1.1.41", "sql_server")
+	const report = "local:iis+rdgw+rdp_listener+sql_server"
+	host := "/api/v1/hosts/" + w.worker.ID
+	if got := c.must(200, "GET", host, nil)["windows_role_report"]; got != report {
+		t.Fatalf("role report %v", got)
+	}
+	if got, _ := c.must(409, "POST", path, body)["error"].(string); !strings.Contains(got, "service role is not allowed") {
+		t.Fatalf("local consent only: %q", got)
+	}
+	// The choice in the console does, together with the roles of the other binding.
+	const roles = "iis+rdgw+rdp_listener"
+	w.singleUse(c, approval.ActionEnableWorkerDelivery, [2]string{"worker_host", w.worker.ID}, [2]string{approval.WindowsRoleType, "iis"},
+		[2]string{approval.WindowsRoleType, "rdgw"}, [2]string{approval.WindowsRoleType, "rdp_listener"}, [2]string{approval.WindowsRoleType, "sql_server"})
+	c.must(200, "POST", host+"/windows-roles", map[string]string{"roles": roles + "+sql_server", "previous": "", "report": report})
+	w.worker.RoleReport, w.worker.ServiceRoles = "managed:"+roles, "sql_server"
+	_, status, err := w.worker.Poll(w.ctx)
+	wantWorkerStatus(t, 204, status, err)
+	// RD Gateway can use an ECDSA certificate, SQL Server cannot. The pairing is refused
+	// before an approval is spent, so the certificate stays deliverable to RD Gateway.
+	w.expectCause(c.must(409, "POST", path, body)["cause"], "binding_service_key_type", "warning")
+	_, err = w.app.DB.SQL().ExecContext(w.ctx, "UPDATE certificates SET key_policy='rsa-3072' WHERE id=?", w.certID)
+	backupOK(t, err)
+	// SQL Server can hold a change, which stops a whole delivery. It never shares a consumer,
+	// whichever binding comes first, and the refusal spends no approval.
+	w.expectCause(c.must(409, "POST", path, body)["cause"], "binding_needs_own_consumer", "warning")
+	other := id(w.world, c.must(201, "POST", "/api/v1/consumers", map[string]string{
+		"name": "sql consumer", "adapter": hostagent.Type, "connectionProfileId": w.connection, "environment": "lab"}))
+	path = "/api/v1/consumers/" + other + "/bindings"
+	p := approval.PairRef(binding.Kind, binding.Params)
+	w.singleUse(c, approval.ActionPair, [2]string{"certificate", w.certID}, [2]string{"consumer", other},
+		[2]string{p.Type, p.ID}, [2]string{"worker_host", w.worker.ID})
+	c.must(201, "POST", path, body)
+	w.expectCause(c.must(409, "POST", path, map[string]any{"certificateId": w.certID, "kind": "rdp_listener", "params": map[string]string{}, "endpoints": body["endpoints"]})["cause"],
+		"binding_needs_own_consumer", "warning")
+	// SQL Server holds an earlier change. RD Gateway gets the certificate all the same.
+	w.worker.Hold(binding)
+	w.issue()
+	job := func(consumer string) engine.Job {
+		all, err := store.ListDeployments(w.ctx, w.app.DB.SQL(), consumer)
+		backupOK(t, err)
+		if len(all) == 0 {
+			return engine.Job{}
+		}
+		j, err := w.app.Engine.Job(w.ctx, all[0].JobID)
+		backupOK(t, err)
+		return j
+	}
+	w.run(func() bool {
+		return job(w.consumer).State == engine.JobSucceeded && job(other).State == engine.JobNeedsAttention
+	})
+	w.worker.ReleaseHolds()
+	c.must(202, "POST", "/api/v1/jobs/"+job(other).ID+"/retry", nil)
+	w.run(func() bool { return w.worker.Writes[workerchan.Bind] == 2 })
+	for _, offer := range w.worker.Offers {
+		if strings.Contains(offer.Features, workerchan.LegacyKeyFeature) != (offer.Kind == workerchan.ImportPFX) {
+			t.Fatalf("%s offered %q", offer.Kind, offer.Features)
+		}
+	}
+}
+
 func TestWindowsWorkerTargetsOverlap(t *testing.T) {
 	type place struct {
 		name string

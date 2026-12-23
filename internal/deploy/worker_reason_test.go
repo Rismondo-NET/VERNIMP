@@ -27,12 +27,20 @@ func TestWorkerWriteFailureUsesCurrentHostReason(t *testing.T) {
 		{"changed extended settings", cause.WorkerBindRefused, "binding_http_sys_extended_changed", "binding_http_sys_extended_changed", "Clear-WorkerHold.ps1", false, true},
 		{"unreadable extended settings", cause.WorkerBindRefused, "binding_http_sys_extended_unreadable", cause.WorkerRefusedByHost, "HTTP/2 limits", false, true},
 		{"unsettled HTTP.sys application", cause.WorkerBindRefused, "binding_http_sys_app_unsettled", "binding_http_sys_app_unsettled", "-HttpSysApp", false, true},
+		{"service restored", cause.WorkerBindRefused, "binding_service_restored", "binding_service_restored", "put the previous selection back", false, true},
+		{"service down", cause.WorkerBindRefused, "binding_service_down", "binding_service_down", "start the service now", false, true},
+		{"service changed, others left stopped", cause.WorkerBindRefused, "binding_service_changed", "binding_service_changed", "did not run when the agent checked: ExampleReport, MSSQL$PROD01. Start them in this order before you release", false, true},
+		{"service unreadable, others left stopped", cause.WorkerBindRefused, "binding_service_unreadable", "binding_service_unreadable", "ExampleReport, MSSQL$PROD01", false, true},
+		{"unconfirmed stop", cause.WorkerBindRefused, "binding_service_stop_uncertain", "binding_service_stop_uncertain", "does not start it", false, true},
 		{"platform exception", cause.WorkerBindRefused, "binding_failed", cause.WorkerBindRefused, "System.UnauthorizedAccessException", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := workerchan.FailureReason{Reason: tc.reason}
 			if tc.reason == "binding_failed" {
 				report.Detail = "System.UnauthorizedAccessException"
+			}
+			if strings.HasSuffix(tc.name, "left stopped") {
+				report.Detail = "ExampleReport+MSSQL$PROD01"
 			}
 			got := workerWriteFailure(tc.fallback, 1, tc.restore, []workerchan.BindOutcome{{
 				Failed: true, Current: tc.current, FailureReason: report,

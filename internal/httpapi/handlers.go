@@ -1776,7 +1776,7 @@ func bindingRefused(err error) (int, any, error) {
 	why := cause.Of(err)
 	switch why.Code {
 	case cause.BindingEndpointRequired, cause.BindingReadBackOnly, cause.EndpointNotAllowed, cause.BindingWithoutEndpoint, cause.BindingNotDelivered,
-		cause.LDAPSHostMismatch, cause.LDAPSHostNameUnknown, cause.LDAPSCertificateName:
+		cause.LDAPSHostMismatch, cause.LDAPSHostNameUnknown, cause.LDAPSCertificateName, cause.BindingNeedsOwnConsumer:
 	default:
 		return failed(err)
 	}

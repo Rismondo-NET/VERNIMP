@@ -51,6 +51,7 @@ type Reply struct {
 	LegacyMode   string        `json:"legacy_mode"`
 	ConsoleURL   string        `json:"console_url"`
 	Held         bool          `json:"held"`
+	Settle       bool          `json:"settle"` // an open service change waited for this mode and these roles
 	HasReport    bool          `json:"has_report"`
 	Failed       bool          `json:"failed"`
 	Failure      string        `json:"failure"`
@@ -341,6 +342,16 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 			return l.softwareLease(ctx, deadline, answer)
 		}
 		return 0, l.lease(ctx, deadline, consoleMode(answer.Mode))
+	}
+	if answer.Settle && ctx.Err() == nil {
+		settled, err := l.call("settle", requestBudget)
+		if err != nil {
+			return 0, err
+		}
+		if settled.Failure == "" {
+			l.held = settled.Held
+			l.condition(l.connectedCondition())
+		}
 	}
 	if l.expiry.Sub(sent) < renewBefore && !sent.Before(l.renewAt) && ctx.Err() == nil {
 		return l.renew()

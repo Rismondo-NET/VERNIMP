@@ -44,6 +44,9 @@ function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal =
         if ($null -ne $intent -and $Binding.kind -ceq 'http_sys_app') {
             Resolve-WorkerHttpSysAppIntent $Journal $intent $Certificates
             $intent = $null
+        } elseif ($null -ne $intent -and (Test-WorkerServiceTarget $Binding.kind)) {
+            Assert-WorkerServiceSettled $Journal $Binding
+            $intent = $null
         }
         $written = $Journal.Written[$key]
     }
@@ -126,8 +129,11 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
             $delivered = $null -ne $existing -and $Journal.Imported.ContainsKey($op.fingerprint) -and
                 (Test-WorkerDeliveryKey $existing $Journal.Imported[$op.fingerprint].Key $true)
             if ($delivered) {
-                try { Assert-WorkerKeyMatch $existing; return @{} }
-                catch { } # a stale provider link does not prove the private key still exists
+                $usable = try { Assert-WorkerKeyMatch $existing; $true }
+                    catch { $false } # a stale provider link does not prove the private key still exists
+                # Another service of this delivery can need the key in an older provider. Its own bind
+                # refuses it then. That must not keep the certificate from the services that can use it.
+                if ($usable) { return @{} }
             }
             # A leaf that is present with a key VERNIMP did not deliver stays as it is, for every
             # consumer: the fetch would link a new key under it, and the service using the old key
@@ -150,7 +156,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         if ($response.Status -ne 200) { throw 'artifact_unavailable' }
         try {
             & $mayWrite
-            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id
+            Install-WorkerPfx $response.Value $op.password $op.fingerprint $mayWrite $Journal $Lease.id -LegacyKey ($Context['LegacyKey'] -eq $true)
             $Effect.Value = @{ kind = 'import_pfx'; fingerprint = $op.fingerprint; at = ConvertTo-WorkerUtc (& $clock.Utc) }
         } finally { [Array]::Clear($response.Value, 0, $response.Value.Length) }
         return @{}
@@ -168,6 +174,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
         switch ($op.kind) {
             'inventory' {
                 $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                Remove-WorkerUnusedRights $Journal $clock
                 $bindings = @(foreach ($binding in $op['bindings']) {
                     Assert-WorkerLeaseTime $clock $Deadline
                     $selection = Read-WorkerBindingResult $Context $binding $certs $Journal
@@ -238,6 +245,11 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                             Resolve-WorkerHttpSysAppIntent $Journal $open $certs
                         }
                     }
+                }
+                $serviceTarget = Test-WorkerServiceTarget $op.binding.kind
+                if ($serviceTarget) {
+                    $mayRestart = Test-WorkerRestartGrant $Context.Directory $op.binding.kind $Context['ConsoleRoles']
+                    Assert-WorkerServiceSettled $Journal $op.binding -Complete -MayStop ($mayRestart -and (& $timeLeft) -ge 75) -Context $Context
                 }
                 $priorOnHost = $Journal.Previous[$bindingKey]
                 $writtenOnHost = $Journal.Written[$bindingKey]
@@ -332,6 +344,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     # Already selected. The RDP listener still needs its key readable by NETWORK SERVICE.
                     if ($op.binding.kind -ceq 'iis') { Assert-WorkerIisSelection $op.binding $certs $op.fingerprint }
                     if ($op.binding.kind -ceq 'rdp_listener' -and $op.fingerprint -cne '' -and !$rollback) { Grant-WorkerRdpKeyRead $desired $mayWrite }
+                    if ($serviceTarget) { Confirm-WorkerServiceSelection $Journal $Lease.id $op.binding $desired $op.fingerprint ($rollback -or $null -eq $desired) $mayWrite }
                     if ($ldaps -and $null -ne $desired -and !$roleRollback) {
                         Assert-WorkerLdapsName $desired $op.binding.params.dc_fqdn
                         if ((Read-WorkerStrictLdapsFingerprint $op.binding.params.dc_fqdn $certs) -cne $op.fingerprint) { throw 'binding_ldaps_selection_uncertain' }
@@ -345,6 +358,12 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         $Journal.Written[$bindingKey] -cne $current -or $Journal.Previous[$bindingKey] -cne '') { throw 'binding_clear_requires_operator' }
                     $createdIisPolicy = Read-WorkerIisCreationPolicy $Journal $bindingKey
                     if ($createdIisPolicy -ceq '') { throw 'binding_clear_requires_operator' }
+                }
+                if ($serviceTarget) {
+                    if ($null -eq $desired) { throw 'binding_clear_requires_operator' }
+                    Invoke-WorkerServiceChange $Journal @{ Id = $Lease.id; Binding = $op.binding; Certificate = $desired; Certificates = $certs
+                        Previous = $current; Written = $op.fingerprint; Rollback = $rollback; MayRestart = $mayRestart } $mayWrite $timeLeft $Context
+                    return @{}
                 }
                 & $mayWrite
                 # The callback reads this state by its own unique name: it runs two calls deeper, where
@@ -430,6 +449,7 @@ function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $E
     elseif ($Cause -cmatch '\A(binding_http_sys_other_(?:changed|unverified)):((?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_ldaps_initialize_return_unproven):(changed|unknown)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_iis_write_held):((?:\*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-f:.]+\]):[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch ('\A(binding_service_[a-z_]+):(' + $script:WorkerServiceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
     if ($Cause -cin $script:WorkerFailureCodes) {
         return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
     }
@@ -650,6 +670,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true
+    $Context.LegacyKey = $lease['LegacyKey'] -eq $true
     $Context.FailureReason = $lease['FailureReason'] -eq $true
     $Context.FailureDetail = $lease['FailureDetail'] -eq $true
     if ($lease.Status -in @(401,403)) { throw 'worker_auth' }

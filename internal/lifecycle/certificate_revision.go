@@ -38,6 +38,7 @@ type RevisionBinding struct {
 	Production  bool     `json:"production"`
 	ReceivesKey bool     `json:"receivesKey"`
 	NameProblem bool     `json:"nameProblem"`
+	KeyProblem  bool     `json:"keyProblem"`
 	Uncovered   []string `json:"uncovered,omitempty"`
 }
 
@@ -182,7 +183,8 @@ func (s *Service) revisionPlan(ctx context.Context, q store.Querier, old, next s
 		impact := RevisionBinding{ID: b.ID, Consumer: consumer.Name, Kind: b.Kind, Environment: consumer.Environment,
 			Production:  next.Environment == store.EnvProduction || len(production) > 0,
 			ReceivesKey: adapter.Manifest().Capabilities.ReceivesPrivateKey,
-			NameProblem: checkPlaceCertificateNames(adapter, place, next) != nil}
+			NameProblem: checkPlaceCertificateNames(adapter, place, next) != nil,
+			KeyProblem:  checkPlaceCertificateKey(adapter, place, next) != nil}
 		for _, endpoint := range b.Endpoints {
 			host := strings.TrimSuffix(endpoint.SNI, ".")
 			if host == "" {

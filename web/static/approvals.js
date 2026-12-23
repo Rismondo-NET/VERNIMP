@@ -71,6 +71,7 @@
     certificate: 'Certificate', consumer: 'System', binding: 'Binding', job: 'Job', connection_profile: 'Target connection',
     dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Destination', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
     adoption_environment: 'Environment on adoption',
+    windows_role: 'New Windows service role',
     binding_initialization: 'First setup',
     revocation_reason: 'Revocation reason',
     version: 'Certificate version',
@@ -1381,7 +1382,7 @@
     if (type === 'ca_certificate') {
       try { return 'Generation ' + JSON.parse(id).generation; } catch { return 'Generation unavailable'; }
     }
-    if (['certificate_template_version', 'adoption_environment', 'binding_initialization', 'binding_place'].includes(type))
+    if (['certificate_template_version', 'adoption_environment', 'windows_role', 'binding_initialization', 'binding_place'].includes(type))
       return nameOf(map, type, id, templates);
     return map.get(type + ':' + id)?.name || 'Name unavailable';
   }
@@ -1408,7 +1409,7 @@
     add('certificate', a.certificateId);
     add('ca_profile', a.caProfileId);
     for (const id of a.bindingIds || []) add('binding', id);
-    for (const o of a.objects) if (!['certificate_template_version', 'adoption_environment'].includes(o.type)) add(o.type, o.id);
+    for (const o of a.objects) if (!['certificate_template_version', 'adoption_environment', 'windows_role'].includes(o.type)) add(o.type, o.id);
     return html`<details class="history-detail" data-detail="approval-${a.id}">
       <summary>References</summary>
       <dl>
@@ -1438,6 +1439,7 @@
   function nameOf(map, type, id, templateVersionLabels) {
     if (type === 'certificate_template_version') return templateVersionLabels?.[id] || 'Unavailable template version';
     if (type === 'adoption_environment') return V.ui.ENVIRONMENTS[id] || (id ? String(id) : 'Unassigned');
+    if (type === 'windows_role') return V.windowsRoleName?.(id) || id;
     if (type === 'binding_initialization') return initializationName(id);
     return map?.get(type + ':' + id)?.name || (type === 'binding_place' ? placeName(id) : type === 'worker_host' ? 'Host (name not available)' : id);
   }

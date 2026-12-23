@@ -366,6 +366,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		// AdoptionEnvironment is the environment chosen for an unassigned
 		// adoption request; ignored for every other question.
 		AdoptionEnvironment string                       `json:"adoptionEnvironment"`
+		WindowsRoles        string                       `json:"windowsRoles"`
 		AgentVersion        string                       `json:"agentVersion"`
 		AgentSHA256         string                       `json:"agentSha256"`
 		MCPPreview          bool                         `json:"mcpPreview"`
@@ -379,7 +380,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 	}
 	question := lifecycle.ApprovalQuestion{Action: in.Action, CertificateID: in.CertificateID, ConsumerID: in.ConsumerID,
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
-		AdoptionEnvironment: in.AdoptionEnvironment, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
+		AdoptionEnvironment: in.AdoptionEnvironment, WindowsRoles: in.WindowsRoles, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
 		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
 		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
 		TemplateAssignment: in.TemplateAssignment}

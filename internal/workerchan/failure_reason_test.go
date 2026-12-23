@@ -36,6 +36,7 @@ func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
 		`{"reason":"binding_iis_write_held","detail":"[fe80::1]:8443"}`,
 		`{"reason":"binding_iis_write_held","detail":"10.0.0.5:443"}`,
 		`{"reason":"binding_iis_tls_flags_unsupported","detail":"disable_http2+disable_legacy_tls"}`,
+		`{"reason":"binding_service_changed","detail":"ExampleReport+MSSQL$PROD01"}`,
 		`{"reason":"unknown"}`,
 	} {
 		got, err := failedReport(bindOperation("iis"), ok)
@@ -79,6 +80,9 @@ func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
 		`{"reason":"pfx_failed","detail":"System.IO.''Exception"}`:                       `{"reason":"pfx_failed"}`,
 		`{"reason":"operation_failed","detail":"System.` + long + `Exception"}`:          `{"reason":"operation_failed"}`,
 		`{"reason":"binding_previous_mismatch","detail":"System.Exception"}`:             `{"reason":"binding_previous_mismatch"}`,
+		`{"reason":"binding_service_unreadable","detail":"MSSQL$PROD01 SECRET"}`:         `{"reason":"binding_service_unreadable"}`,
+		`{"reason":"binding_service_restored","detail":"MSSQL$PROD01"}`:                  `{"reason":"binding_service_restored"}`,
+		`{"reason":"binding_service_down","detail":"` + strings.Repeat(long, 7) + `"}`:   `{"reason":"binding_service_down"}`,
 		`{"reason":"binding_iis_write_held","detail":"*:443 SECRET"}`:                    `{"reason":"binding_iis_write_held"}`,
 		`{"reason":"binding_iis_write_held","detail":"*:443\nSECRET"}`:                   `{"reason":"binding_iis_write_held"}`,
 		`{"reason":"binding_http_sys_absent_sni","detail":"HOST.example:443"}`:           `{"reason":"binding_http_sys_absent_sni"}`,

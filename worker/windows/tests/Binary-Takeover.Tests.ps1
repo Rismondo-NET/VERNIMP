@@ -5,6 +5,7 @@ BeforeAll {
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"
     . "$base/State.ps1"
+    . "$base/Windows.ps1"
     Initialize-WorkerTls
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
     function Invoke-TestBridge([string] $Action, [switch] $BridgeEnvironment, [hashtable[]] $Requests) {
@@ -55,7 +56,7 @@ Describe 'The binary takes over an idle script worker' {
         $state = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
         $code = Join-Path $state 'agent-code'
         $null = [IO.Directory]::CreateDirectory($code)
-        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1',
+        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','ServiceTargets.ps1',
             'Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1','State.ps1','Agent.ps1','HttpSys.cs','WindowsTargets.cs','Secrets.cs','TlsValidation.cs')) {
             [IO.File]::Copy((Join-Path $base $name), (Join-Path $code $name))
         }
@@ -302,6 +303,55 @@ function Invoke-WorkerOperation($Context, $Lease, $Deadline, $Journal, $Effect) 
         [IO.File]::Exists((Join-Path $state 'agent-legacy-mode-sent')) | Should -BeTrue
         $restart = Invoke-TestBridge -Action 'init' -BridgeEnvironment
         $restart.legacy_mode | Should -BeNullOrEmpty
+    }
+
+    It 'writes an open service change back only after the console allowed it' {
+        Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
+        $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json
+        $identity.client = ''
+        Write-WorkerText (Join-Path $state 'identity.json') (ConvertTo-Json -InputObject $identity -Compress)
+        # The registry is a file here: one place of a report server has the new certificate, one the old.
+        $from = [string[]]@(('bound|a=' + ('1' * 40)), ('bound|b=' + ('1' * 40)), ('http|a=' + ('1' * 40)))
+        $to = [string[]]@(('bound|a=' + ('2' * 40)), ('bound|b=' + ('2' * 40)), ('http|a=' + ('2' * 40)))
+        $parts = $from[0], $from[1], $to[2] -join "`n"
+        Write-WorkerText (Join-Path $state 'selection.fixture') $parts
+        [IO.File]::AppendAllText((Join-Path $code 'Agent.ps1'), @'
+
+function Read-WorkerServiceState($Binding, [string[]] $Recorded = @(), [switch] $Local) {
+    return @{ Kind = 'reporting_services'; Facts = [string[]]([IO.File]::ReadAllText((Join-Path $directory 'selection.fixture')).Trim() -split "`n") }
+}
+function Write-WorkerServiceState($State, [string[]] $Goal) { [IO.File]::WriteAllText((Join-Path $directory 'selection.fixture'), ($Goal -join "`n")) }
+function Read-WorkerServiceSettings($State) { return '' }
+'@)
+        [IO.File]::AppendAllText((Join-Path $code 'Wire.ps1'), @'
+
+$script:fixturePoll = 0
+function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
+    if ($Route -ne 'poll') { throw 'unexpected test request' }
+    $script:fixturePoll++
+    if ($script:fixturePoll -eq 1) { return @{ Status = 0; RetryAfter = 0 } }
+    return @{ Status = 204; RetryAfter = 0; Mode = @('inspect','deliver','deliver','deliver')[$script:fixturePoll - 2]; ConsoleRoles = @('reporting_services','wmsvc','reporting_services','reporting_services')[$script:fixturePoll - 2]; ConsoleUrl = 'https://console.lab' }
+}
+'@)
+        $journal = Open-WorkerJournal $state
+        Add-WorkerJournal $journal @{ phase = 'intent'; id = 'op_open' }
+        $journal = Open-WorkerJournal $state
+        Add-WorkerServiceEvent $journal @{ phase = 'service_intent'; id = 'op_open'; binding = [ordered]@{ kind = 'reporting_services'; params = [ordered]@{ instance = 'SSRS' } }
+            previous = ('a' * 64); written = ('b' * 64); from = $from; to = $to; settings = ''; grant = ''; services = @(); stamp = '' }
+        $poll = @{ action = 'poll'; version = 'test'; budget_ms = 10000 }
+        $answers = @(Invoke-TestBridge -Action 'offline fixture' -Requests @(@{ action = 'init' }, $poll) -BridgeEnvironment)
+        $answers[1].status | Should -Be 0
+        [IO.File]::ReadAllText((Join-Path $state 'selection.fixture')).Trim() | Should -BeExactly $parts
+        @((Open-WorkerJournal $state).RoleBindIntents.Values | Where-Object { $_.id -ceq 'op_open' })[0].held | Should -BeExactly 'binding_service_blocked'
+        $settle = @{ action = 'settle'; budget_ms = 10000 }
+        # No answer, inspect mode, another role. Each time the settle step itself refuses too.
+        $answers = @(Invoke-TestBridge -Action 'refused fixture' -Requests @(@{ action = 'init' }, $poll, $settle, $poll, $settle, $poll, $settle) -BridgeEnvironment)
+        @($answers | Where-Object { $_.PSObject.Properties['settle'] -and $_.settle }).Count | Should -Be 0
+        [IO.File]::ReadAllText((Join-Path $state 'selection.fixture')).Trim() | Should -BeExactly $parts
+        $answers = @(Invoke-TestBridge -Action 'allowed fixture' -Requests @(@{ action = 'init' }, $poll, $poll, $poll, $poll, $settle, $poll) -BridgeEnvironment)
+        @($answers[2..4 + 6].settle) | Should -Be @($false, $false, $true, $false)
+        [IO.File]::ReadAllText((Join-Path $state 'selection.fixture')).Trim() | Should -BeExactly ($from -join "`n")
+        @((Open-WorkerJournal $state).RoleBindIntents.Values | Where-Object { $_.id -ceq 'op_open' }).Count | Should -Be 0
     }
 
     It 'sends one fixed request per explicit command and keeps the response private' {

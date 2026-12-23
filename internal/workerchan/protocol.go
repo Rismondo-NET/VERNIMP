@@ -34,6 +34,8 @@ const (
 var hexFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var siteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
 var applicationID = regexp.MustCompile(`^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$`)
+var sqlInstance = regexp.MustCompile(`^[A-Za-z_#][A-Za-z0-9_#$]{0,15}$`)
+var reportServer = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 var versionName = regexp.MustCompile(`^[A-Za-z0-9.+-]{1,32}$`)
 
 const (
@@ -95,12 +97,24 @@ func (b Binding) Validate() error {
 		if len(b.Params) == 0 || (len(b.Params) == 1 && (owner == SSTPOwnerOnly || owner == SSTPOwnerShared)) {
 			return nil
 		}
+	case ManagementServiceBinding, FederationProxyBinding:
+		if len(b.Params) == 0 {
+			return nil
+		}
 	case RDSRoleBinding:
 		if len(b.Params) == 1 {
 			switch b.Params["role"] {
 			case "RDWebAccess", "RDRedirector", "RDPublishing":
 				return nil
 			}
+		}
+	case SQLServerBinding:
+		if len(b.Params) == 1 && sqlInstance.MatchString(b.Params["instance"]) {
+			return nil
+		}
+	case ReportingServicesBinding:
+		if len(b.Params) == 1 && reportServer.MatchString(b.Params["instance"]) {
+			return nil
 		}
 	case HTTPSysAppBinding:
 		address := b.Params["address"]

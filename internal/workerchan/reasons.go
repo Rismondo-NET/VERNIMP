@@ -60,6 +60,33 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_http_sys_app_set_failed":          nil,
 	"binding_http_sys_app_not_applied":         nil,
 	"binding_http_sys_app_unsettled":           nil,
+	"binding_service_set_failed":               nil,
+	"binding_service_blocked":                  serviceNames,
+	"binding_service_changed":                  serviceNames,
+	"binding_service_unreadable":               serviceNames,
+	"binding_service_not_restored":             serviceNames,
+	"binding_service_restart_left":             serviceNames,
+	"binding_service_stop_refused":             nil,
+	"binding_service_unfinished":               nil,
+	"binding_service_too_many":                 nil,
+	"binding_sql_topology_unknown":             nil,
+	"binding_service_restored":                 nil,
+	"binding_service_down":                     serviceNames,
+	"binding_service_dependents":               serviceNames,
+	"binding_service_stop_uncertain":           serviceNames,
+	"binding_service_key":                      nil,
+	"binding_service_identity":                 nil,
+	"binding_service_key_type":                 nil,
+	"binding_sql_instance_missing":             nil,
+	"binding_sql_clustered":                    nil,
+	"binding_service_unbound":                  nil,
+	"binding_service_copies_differ":            nil,
+	"binding_service_shared_port":              nil,
+	"binding_service_settings_changed":         serviceNames,
+	"binding_report_server_missing":            nil,
+	"binding_management_service_missing":       nil,
+	"binding_federation_unavailable":           nil,
+	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
 	"dns_worker_module_missing":                nil,
@@ -161,8 +188,14 @@ var (
 	hostAndPort           = regexp.MustCompile(`^[a-z0-9.-]{1,253}:[0-9]{1,5}$`)
 	wildcardEntries       = regexp.MustCompile(`^(0\.0\.0\.0|\[::\]):[0-9]{1,5}(\+(0\.0\.0\.0|\[::\]):[0-9]{1,5})?$`)
 	addressAndPort        = regexp.MustCompile(`^(\*|\[[0-9a-f:.]{2,45}\]|([0-9]{1,3}\.){3}[0-9]{1,3}):[0-9]{1,5}$`)
-	exceptionType         = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
+	// Windows services that ran before a held change and did not run when the agent held it.
+	serviceNames  = regexp.MustCompile(`^[A-Za-z0-9_.$#-]+(\+[A-Za-z0-9_.$#-]+){0,31}$`)
+	exceptionType = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
 )
+
+// maxReasonDetail bounds what is stored of a detail, whatever its pattern
+// allows. A longer one is left out; the log on the host has it in full.
+const maxReasonDetail = 2048
 
 // KnownReason reports whether the server has a name for the code.
 func KnownReason(code string) bool {
@@ -188,7 +221,7 @@ func (f FailureReason) normalized() FailureReason {
 	if f.Reason == "linux_config_test_failed" {
 		pattern = linuxConfigTestDetail
 	}
-	if pattern == nil || !pattern.MatchString(f.Detail) {
+	if pattern == nil || len(f.Detail) > maxReasonDetail || !pattern.MatchString(f.Detail) {
 		f.Detail = ""
 	}
 	f.Also = slices.Clone(f.Also)

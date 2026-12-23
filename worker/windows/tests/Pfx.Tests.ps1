@@ -321,6 +321,78 @@ try {
             $issuer.Dispose(); $rootPublic.Dispose(); $rootCert.Dispose(); $issuerKey.Dispose(); $rootKey.Dispose()
         }
     }
+    It 'stores the key as a classic exchange key when a service needs one, and undoes it from the journal' {
+        $j = New-ImportJournal 'legacy_key'
+        $store = $null; $leaf = $null; $private = $null
+        try {
+            Install-WorkerPfx $pfx $password $fp {} $j 'legacy_key' $false $personal $intermediate $true
+            $store = Open-WorkerStore $personal $false $false
+            $leaf = Find-WorkerInStore $store $fp
+            $link = [Vernimp.Windows.DeliveryKey]::ReadLink($leaf)
+            $link.Provider | Should -BeExactly 'Microsoft RSA SChannel Cryptographic Provider'
+            $link.KeySpec | Should -Be 1
+            Test-WorkerLegacyKeyLink $link | Should -BeTrue
+            Test-WorkerDeliveryKey $leaf $j.Import.key $false | Should -BeTrue
+            Test-WorkerDeliveryKey $leaf 'VernimpDelivery-other' $false | Should -BeFalse
+            Assert-WorkerKeyMatch $leaf
+            $parameters = [Security.Cryptography.CspParameters]::new(12, $link.Provider, $j.Import.key)
+            $parameters.Flags = 'UseExistingKey'; $parameters.KeyNumber = 1
+            $private = [Security.Cryptography.RSACryptoServiceProvider]::new($parameters)
+            $private.CspKeyContainerInfo.KeyNumber | Should -Be 'Exchange'
+            { $private.ExportParameters($true) } | Should -Throw
+            $private.Dispose(); $private = $null
+            # The journal row has no field for the provider, so an older agent still reads it.
+            $again = Open-WorkerJournal $j.Directory
+            Repair-WorkerJournal $again $false $personal $intermediate
+            [Vernimp.Windows.DeliveryKey]::DeleteLegacy($j.Import.key, $false) | Should -BeFalse
+            $j.Import = $null
+        } finally {
+            foreach ($item in @($private, $leaf, $store)) { if ($null -ne $item) { $item.Dispose() } }
+            if ($j.Import) { Undo-WorkerPfx $j.Import $false $personal $intermediate }
+        }
+    }
+    It 'sets the permissions of a classic key container before the key is in it' {
+        $name = 'VernimpDelivery-' + [Guid]::NewGuid().ToString('N')
+        $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'EphemeralKeySet, Exportable'
+        $ephemeral = Open-WorkerPfx $pfx $password $flags
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $sd = [Security.AccessControl.RawSecurityDescriptor]::new("D:P(A;;GA;;;$me)")
+        $dacl = [byte[]]::new($sd.BinaryLength); $sd.GetBinaryForm($dacl, 0)
+        try {
+            [Vernimp.Windows.DeliveryKey]::PersistLegacy($ephemeral[0], $name, $false, $dacl)
+            { [Vernimp.Windows.DeliveryKey]::PersistLegacy($ephemeral[0], $name, $false, $dacl) } | Should -Throw
+            $parameters = [Security.Cryptography.CspParameters]::new(12, [Vernimp.Windows.DeliveryKey]::LegacyProvider, $name)
+            $parameters.Flags = 'UseExistingKey'
+            $private = [Security.Cryptography.RSACryptoServiceProvider]::new($parameters)
+            $file = Join-Path $env:APPDATA ('Microsoft\Crypto\RSA\' + $me + '\' + $private.CspKeyContainerInfo.UniqueKeyContainerName)
+            $private.Dispose()
+            @((Get-Acl -LiteralPath $file).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }) | Should -Be @($me)
+        } finally {
+            foreach ($item in $ephemeral) { $item.Dispose() }
+            [Vernimp.Windows.DeliveryKey]::DeleteLegacy($name, $false) | Should -BeTrue
+        }
+    }
+    It 'imports a certificate without an RSA key for the other services when one of them needs a classic key' {
+        $ec = [Security.Cryptography.ECDsaCng]::new(256); $ecCert = $null; $ecBytes = $null; $store = $null; $leaf = $null
+        $j = New-ImportJournal 'legacy_ec'
+        try {
+            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=localhost', $ec, [Security.Cryptography.HashAlgorithmName]::SHA256)
+            $ecCert = $request.CreateSelfSigned($utc.AddMinutes(-5), $utc.AddDays(1))
+            $ecBytes = $ecCert.Export('Pfx', $passwordText)
+            Install-WorkerPfx $ecBytes $password (Get-WorkerSha256 $ecCert.RawData) {} $j 'legacy_ec' $false $personal $intermediate $true
+            $store = Open-WorkerStore $personal $false $false
+            $leaf = Find-WorkerInStore $store (Get-WorkerSha256 $ecCert.RawData)
+            [Vernimp.Windows.DeliveryKey]::ReadLink($leaf).Provider | Should -BeExactly 'Microsoft Software Key Storage Provider'
+            Test-WorkerClassicKey $leaf | Should -BeFalse
+            Assert-WorkerKeyMatch $leaf
+        } finally {
+            foreach ($item in @($leaf, $store)) { if ($null -ne $item) { $item.Dispose() } }
+            if ($j.Import) { Undo-WorkerPfx $j.Import $false $personal $intermediate }
+            if ($ecBytes) { [Array]::Clear($ecBytes, 0, $ecBytes.Length) }
+            if ($ecCert) { $ecCert.Dispose() }
+            $ec.Dispose()
+        }
+    }
     It 'stores the matching private key without granting export permission' {
         $j = New-ImportJournal 'installed'
         Install-WorkerPfx $pfx $password $fp {} $j 'installed' $false $personal $intermediate

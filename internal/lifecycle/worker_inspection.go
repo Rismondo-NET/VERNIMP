@@ -67,7 +67,7 @@ func (a Acting) SetWorkerHostMode(ctx context.Context, id, mode string) (workerc
 		if err := a.s.workerAddressAllowed(h); err != nil {
 			return err
 		}
-		sc, err := enableWorkerScope(ctx, tx, h)
+		sc, err := enableWorkerScope(ctx, tx, h, "")
 		if err != nil {
 			return err
 		}
@@ -94,7 +94,7 @@ func (a Acting) SetWorkerHostRoles(ctx context.Context, id, roles, previous, rep
 		if err := a.s.workerAddressAllowed(h); err != nil {
 			return err
 		}
-		sc, err := enableWorkerScope(ctx, tx, h)
+		sc, err := enableWorkerScope(ctx, tx, h, roles)
 		if err != nil {
 			return err
 		}
@@ -107,8 +107,17 @@ func (a Acting) SetWorkerHostRoles(ctx context.Context, id, roles, previous, rep
 	return h, err
 }
 
-func enableWorkerScope(ctx context.Context, q store.Querier, h workerchan.Host) (approval.Scope, error) {
+// enableWorkerScope is the scope of allowing delivery to the host, or with roles
+// of replacing its Windows service roles by them. That names the roles it gains.
+func enableWorkerScope(ctx context.Context, q store.Querier, h workerchan.Host, roles string) (approval.Scope, error) {
 	sc := approval.Scope{Action: approval.ActionEnableWorkerDelivery, WorkerHost: h.ID}
+	if roles != "" {
+		added, err := h.AddedWindowsRoles(roles)
+		if err != nil {
+			return sc, invalid("choose the Windows service roles from the list of the host")
+		}
+		sc.WindowsRoles = added
+	}
 	if h.ConnectionID == "" {
 		return sc, nil
 	}

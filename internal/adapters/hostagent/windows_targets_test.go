@@ -1,9 +1,11 @@
 package hostagent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -107,6 +109,127 @@ func TestWindowsIISModeSelection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSQLServerNeedsAnRSAKeyBeforeItSharesACertificate(t *testing.T) {
+	t.Parallel()
+	a := New()
+	sql := adapters.Binding{Kind: workerchan.SQLServerBinding, Params: map[string]string{"instance": "PROD01"}}
+	for _, key := range []pki.KeyPolicy{"", pki.RSA3072, pki.RSA4096} {
+		if err := a.CheckPlaceKey(sql, key); err != nil {
+			t.Errorf("%q: %v", key, err)
+		}
+	}
+	for _, key := range []pki.KeyPolicy{pki.ECDSAP256, pki.ECDSAP384} {
+		wantParked(t, a.CheckPlaceKey(sql, key), "binding_service_key_type")
+		for _, kind := range []string{"iis", workerchan.ManagementServiceBinding, workerchan.ReportingServicesBinding, workerchan.FederationProxyBinding} {
+			if err := a.CheckPlaceKey(adapters.Binding{Kind: kind}, key); err != nil {
+				t.Errorf("%s with %s: %v", kind, key, err)
+			}
+		}
+	}
+}
+
+func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
+	t.Parallel()
+	a := New()
+	sql := func(instance string) adapters.Binding {
+		return adapters.Binding{Kind: workerchan.SQLServerBinding, Params: map[string]string{"instance": instance}}
+	}
+	if err := a.CheckBinding(sql("PROD01")); err != nil {
+		t.Fatal(err)
+	}
+	if a.BindingOverlap(sql("PROD01"), sql("PROD01")) == "" || a.BindingOverlap(sql("PROD01"), sql("MSSQLSERVER")) != "" {
+		t.Error("instances overlap by name only")
+	}
+	if got := a.PreviousStillServedCause(sql("PROD01")); got != "service_restart_needed" {
+		t.Errorf("previous still served: %q", got)
+	}
+	if got, err := a.ProbeProtocol(sql("PROD01"), 1433); err != nil || got != "tds" {
+		t.Errorf("live check %q, %v", got, err)
+	}
+	host := workerchan.Host{WindowsPayloadVersion: "1.1.41", AgentUpdateSupported: true, WindowsRoles: "sql_server", WindowsRoleReport: "managed:sql_server"}
+	note := func(h workerchan.Host, changes ...string) string {
+		p := adapters.Plan{Changes: changes}
+		nameServiceEffects(&p, h, []adapters.Binding{sql("PROD01")})
+		return strings.Join(p.Changes[len(changes):], "\n")
+	}
+	key := sql("PROD01").Key()
+	if got := note(host, key); !strings.Contains(got, "PROD01 is not restarted") || !strings.Contains(got, `NT SERVICE\MSSQL$PROD01 read access`) {
+		t.Errorf("without the restart grant: %q", got)
+	}
+	host.WindowsRoles += "+sql_server_restart"
+	if got := note(host, key); !strings.Contains(got, "Restart SQL Server instance PROD01") || !strings.Contains(got, "ends every connection") || !strings.Contains(got, "refuses the delivery and changes nothing") {
+		t.Errorf("with the restart grant: %q", got)
+	}
+	if got := note(host); got != "" {
+		t.Errorf("no change, but a note: %q", got)
+	}
+}
+
+func TestReportServerPreview(t *testing.T) {
+	t.Parallel()
+	b := adapters.Binding{Kind: workerchan.ReportingServicesBinding, Params: map[string]string{"instance": "SSRS"}}
+	if err := New().CheckBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	p := adapters.Plan{Changes: []string{b.Key()}}
+	nameServiceEffects(&p, workerchan.Host{}, []adapters.Binding{b})
+	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "New HTTPS connections fail for that moment") {
+		t.Errorf("preview %q", p.Changes)
+	}
+	b.Params["instance"] = "RS SSRS"
+	if New().CheckBinding(b) == nil {
+		t.Error("a name with a space was accepted")
+	}
+}
+
+func TestManagementServiceTakesNoParameters(t *testing.T) {
+	t.Parallel()
+	b := adapters.Binding{Kind: workerchan.ManagementServiceBinding, Params: map[string]string{}}
+	a := New()
+	if err := a.CheckBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	if a.BindingOverlap(b, b) == "" || a.PreviousStillServedCause(b) != "" {
+		t.Error("one selection per host, and no restart")
+	}
+	b.Params["port"] = "8172"
+	if a.CheckBinding(b) == nil {
+		t.Error("a parameter was accepted")
+	}
+}
+
+func TestWebApplicationProxyNamesTheServersThatHaveToFollow(t *testing.T) {
+	t.Parallel()
+	a := New()
+	b := adapters.Binding{Kind: workerchan.FederationProxyBinding, Params: map[string]string{}}
+	if err := a.CheckBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	if a.BindingOverlap(b, b) == "" {
+		t.Error("one selection per host")
+	}
+	if k, _ := a.Manifest().BindingKind(b.Kind); k.EndpointOptional || k.ReadBackOnly {
+		t.Error("a delivery needs a live check")
+	}
+	p := adapters.Plan{Changes: []string{b.Key()}}
+	nameServiceEffects(&p, workerchan.Host{}, []adapters.Binding{b})
+	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "of this Web Application Proxy only") || !strings.Contains(p.Changes[1], "does not change AD FS") {
+		t.Errorf("preview %q", p.Changes)
+	}
+}
+
+// Farms change only with an approval that names their nodes. Until then the
+// server offers no delivery to AD FS: no binding and no role.
+func TestADFSIsOnlyReported(t *testing.T) {
+	t.Parallel()
+	if _, ok := New().Manifest().BindingKind("adfs"); ok || New().CheckBinding(adapters.Binding{Kind: "adfs", Params: map[string]string{}}) == nil {
+		t.Error("an AD FS binding was accepted")
+	}
+	if _, err := (workerchan.Host{}).AddedWindowsRoles("adfs"); err == nil {
+		t.Error("an AD FS role was accepted")
 	}
 }
 

@@ -62,6 +62,9 @@ func (h Host) checkKnownKind(b Binding) error {
 	if b.Kind == HTTPSysAppBinding && !h.supportsHTTPSysApp() {
 		return &engine.Parked{Code: cause.HTTPSysAppPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.HTTPSysAppPayloadRequired}, false)}
 	}
+	if ServiceTarget(b.Kind) && !h.payloadFrom(serviceTargetPayload) {
+		return &engine.Parked{Code: cause.ServiceTargetPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.ServiceTargetPayloadRequired}, false)}
+	}
 	return nil
 }
 

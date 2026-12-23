@@ -247,7 +247,7 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 		return invalid("choose a certificate that supports TLS server authentication")
 	}
 	place := adapters.Binding{Kind: b.Kind, Params: b.Params}
-	if err := checkPlaceCertificateNames(adapter, place, c); err != nil {
+	if err := checkPlaceCertificate(adapter, place, c); err != nil {
 		return err
 	}
 	if checker, ok := adapter.(adapters.PlaceNameCheck); ok {

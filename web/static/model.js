@@ -33,6 +33,10 @@
     sstp: 'SSTP VPN (Routing and Remote Access)',
     rds_role: 'Remote Desktop Services role',
     http_sys_app: 'HTTP.sys application (existing registration)',
+    sql_server: 'SQL Server instance',
+    reporting_services: 'Report server (SSRS or Power BI)',
+    wmsvc: 'IIS Management Service (Web Deploy)',
+    wap: 'Web Application Proxy',
     pem_files: 'PEM certificate and key files',
     pkcs12_file: 'PKCS#12 file',
     pkcs12_unit: 'Service that reads a PKCS#12 file',
@@ -50,6 +54,15 @@
   const isStore = (kind) => !!kind && (kind.certificate_store === true || kind.kind === STORE_KIND);
   /** A Linux service whose certificate no probe can see. The agent reads its files back on the host. */
   const isUnchecked = (kind) => kind?.kind === 'unchecked_unit';
+  // SQL Server can hold a change, which would stop a delivery to its neighbours.
+  const ownConsumer = (kind) => !!kind && (kind.own_consumer === true || kind.kind === 'sql_server');
+  /** Why this consumer cannot take a binding of the kind: reserved | shared | '' */
+  function consumerConflict(consumer, kind) {
+    const beside = consumer?.bindings || [];
+    return beside.some(ownConsumer) ? 'reserved' : ownConsumer(kind) && beside.length ? 'shared' : '';
+  }
+  // Services that the inspection reports in its service catalogue, under the name of their binding kind.
+  const CATALOGUE_KINDS = ['http_sys_app', 'reporting_services', 'sql_server', 'wap', 'wmsvc'];
   // The inspection source that tells whether each Windows service exists on the host.
   const WINDOWS_SOURCES = { iis: 'iis', rdgw: 'rdgw', rdp_listener: 'rdp_listener', ldaps: 'ldaps', winrm_https: 'winrm_https', sstp: 'sstp', rds_role: 'rds_role' };
 
@@ -74,11 +87,11 @@
    * The store and kinds without an inspection source are never hidden.
    */
   function placePresence(kind, inspection) {
-    // Applications on HTTP.sys come from the service catalogue, which names only what it found.
-    if (kind === 'http_sys_app') {
-      const app = inspection?.services?.find((s) => s.service === kind);
-      if (app) return app.uses?.length ? 'found' : 'unknown';
-      return inspection?.services && inspection.coverage.http_sys === 'read' ? 'absent' : 'unknown';
+    // The service catalogue names only what it found.
+    if (CATALOGUE_KINDS.includes(kind)) {
+      const service = inspection?.services?.find((s) => s.service === kind);
+      if (service) return service.uses?.length ? 'found' : 'unknown';
+      return inspection?.services && (kind !== 'http_sys_app' || inspection.coverage.http_sys === 'read') ? 'absent' : 'unknown';
     }
     const source = WINDOWS_SOURCES[kind];
     if (!source || inspection?.state !== 'reported') return 'unknown';
@@ -732,7 +745,7 @@
   // The renewal rule of enrollment profiles (internal/scep checkSuccessors).
   const deviceRevocation = (c) => c.scepProfileId && V.ui.html`<p>A device enrolled this certificate and cannot renew with it any more. Certificates that it already renewed from this one stay valid, but cannot renew again unless you choose “Superseded” or Intune confirms the device. After a theft, revoke those too and also revoke open enrollment secrets of the device.</p>`;
 
-  V.model = { deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, isUnchecked, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { deviceRevocation, versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, CATALOGUE_KINDS, STORE_KIND, isStore, isUnchecked, ownConsumer, consumerConflict, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
   // The VERNIMP CA that issued a version. It stays the same when the certificate moves to another CA.
   V.model.versionIssuer = (c, v) => (v.caProfileId ? c.priorCAs?.find((p) => p.id === v.caProfileId) : c.issuingCa);

@@ -101,6 +101,14 @@ namespace Vernimp.Windows {
         // Framework can import ephemeral keys allowing encrypted export but not
         // plaintext export. Transfer a password-protected PKCS#8 entirely in RAM.
         private static void Persist(CngKey ephemeral, string name, bool machine, byte[] dacl) {
+            Transfer(ephemeral, name, delegate(IntPtr key) {
+                Check(NCryptSetProperty(key, "Export Policy", new byte[4], 4, 0));
+                if (machine) Check(NCryptSetProperty(key, "Security Descr", dacl, dacl.Length, 4)); // DACL_SECURITY_INFORMATION
+                Check(NCryptFinalizeKey(key, Silent));
+            }, machine ? Machine : 0);
+        }
+        // Without a name the copy exists only in memory.
+        private static void Transfer(CngKey ephemeral, string name, Action<IntPtr> finish, uint scope) {
             var random = new byte[32];
             using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(random);
             var password = new char[random.Length * 2 + 1];
@@ -133,13 +141,14 @@ namespace Vernimp.Windows {
                     Check(NCryptExportKey(ephemeralHandle, IntPtr.Zero, "PKCS8_PRIVATEKEY", ref desc, blob, blob.Length, out length, Silent));
                 }
                 Check(NCryptOpenStorageProvider(out provider, Provider, 0));
-                text = Marshal.StringToHGlobalUni(name);
-                Marshal.StructureToPtr(new Buffer { Size = (name.Length + 1) * 2, Type = 45, Data = text }, IntPtr.Add(buffers, size), false);
-                desc.Count = 2;
-                Check(NCryptImportKey(provider, IntPtr.Zero, "PKCS8_PRIVATEKEY", ref desc, out key, blob, length, NoFinalize | Silent | (machine ? Machine : 0)));
-                Check(NCryptSetProperty(key, "Export Policy", new byte[4], 4, 0));
-                if (machine) Check(NCryptSetProperty(key, "Security Descr", dacl, dacl.Length, 4)); // DACL_SECURITY_INFORMATION
-                Check(NCryptFinalizeKey(key, Silent));
+                desc.Count = 1;
+                if (name != null) {
+                    text = Marshal.StringToHGlobalUni(name);
+                    Marshal.StructureToPtr(new Buffer { Size = (name.Length + 1) * 2, Type = 45, Data = text }, IntPtr.Add(buffers, size), false);
+                    desc.Count = 2;
+                }
+                Check(NCryptImportKey(provider, IntPtr.Zero, "PKCS8_PRIVATEKEY", ref desc, out key, blob, length, NoFinalize | Silent | scope));
+                finish(key);
             } finally {
                 if (blob != null) Array.Clear(blob, 0, blob.Length);
                 Array.Clear(password, 0, password.Length);
@@ -151,6 +160,53 @@ namespace Vernimp.Windows {
                 if (buffers != IntPtr.Zero) Marshal.FreeHGlobal(buffers);
                 if (text != IntPtr.Zero) Marshal.FreeHGlobal(text);
             }
+        }
+        // SQL Server does not accept a key in a key storage provider. This stores the RSA key in the classic SChannel provider as
+        // AT_KEYEXCHANGE, without export permission.
+        public const string LegacyProvider = "Microsoft RSA SChannel Cryptographic Provider";
+        public const uint LegacyType = 12, LegacySpec = 1;
+        private const uint NewKeySet = 0x8, DeleteKeySet = 0x10;
+        public static void PersistLegacy(X509Certificate2 ephemeral, string name, bool machine, byte[] dacl) {
+            byte[] blob = null;
+            IntPtr provider = IntPtr.Zero, key = IntPtr.Zero;
+            try {
+                using (RSA rsa = ephemeral.GetRSAPrivateKey()) {
+                    if (rsa == null) throw new InvalidOperationException("pfx_key_provider");
+                    if (!(rsa is RSACng)) throw new InvalidOperationException("pfx_key_provider");
+                    blob = ExportLegacy(((RSACng)rsa).Key);
+                }
+                // BLOBHEADER.aiKeyAlg: CALG_RSA_KEYX makes the import an exchange key.
+                if (blob.Length < 8 || BitConverter.ToUInt32(blob, 4) != 0xa400) throw new InvalidOperationException("pfx_named_key");
+                uint scope = Silent | (machine ? Machine : 0);
+                if (!CryptAcquireContext(out provider, name, LegacyProvider, LegacyType, NewKeySet | scope)) throw new InvalidOperationException("pfx_named_key");
+                // The permissions are in place before the key is.
+                if (dacl != null && !CryptSetProvParam(provider, 8, dacl, 4)) throw new InvalidOperationException("pfx_named_key");
+                if (!CryptImportKey(provider, blob, blob.Length, IntPtr.Zero, 0, out key)) throw new InvalidOperationException("pfx_named_key");
+            } finally {
+                if (blob != null) Array.Clear(blob, 0, blob.Length);
+                if (key != IntPtr.Zero) CryptDestroyKey(key);
+                if (provider != IntPtr.Zero) CryptReleaseContext(provider, 0);
+            }
+        }
+        // False: there was no such container.
+        public static bool DeleteLegacy(string name, bool machine) {
+            IntPtr none;
+            if (CryptAcquireContext(out none, name, LegacyProvider, LegacyType, DeleteKeySet | Silent | (machine ? Machine : 0))) return true;
+            if (Marshal.GetLastWin32Error() == unchecked((int)0x80090016)) return false; // NTE_BAD_KEYSET
+            throw new InvalidOperationException("pfx_named_key");
+        }
+        private static byte[] ExportLegacy(CngKey ephemeral) {
+            byte[] legacy = null;
+            Transfer(ephemeral, null, delegate(IntPtr key) {
+                Check(NCryptSetProperty(key, "Export Policy", new byte[] { 3, 0, 0, 0 }, 4, 0)); // this unnamed copy only
+                Check(NCryptFinalizeKey(key, Silent));
+                int size;
+                Check(NCryptExportBlob(key, IntPtr.Zero, "CAPIPRIVATEBLOB", IntPtr.Zero, null, 0, out size, Silent));
+                if (size <= 0 || size > 65536) throw new InvalidOperationException("pfx_named_key");
+                legacy = new byte[size];
+                Check(NCryptExportBlob(key, IntPtr.Zero, "CAPIPRIVATEBLOB", IntPtr.Zero, legacy, legacy.Length, out size, Silent));
+            }, 0);
+            return legacy;
         }
         [StructLayout(LayoutKind.Sequential)] private struct PbeParams {
             public int Iterations, SaltLength;
@@ -167,6 +223,12 @@ namespace Vernimp.Windows {
         [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)] private static extern int NCryptExportKey(SafeHandle key, IntPtr wrappingKey, string type, ref BufferDesc parameters, [Out] byte[] data, int length, out int result, uint flags);
         [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)] private static extern int NCryptImportKey(IntPtr provider, IntPtr wrappingKey, string type, ref BufferDesc parameters, out IntPtr key, byte[] data, int length, uint flags);
         [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)] private static extern int NCryptSetProperty(IntPtr key, string name, byte[] data, int size, uint flags);
+        [DllImport("ncrypt.dll", EntryPoint = "NCryptExportKey", CharSet = CharSet.Unicode)] private static extern int NCryptExportBlob(IntPtr key, IntPtr wrappingKey, string type, IntPtr parameters, [Out] byte[] data, int length, out int result, uint flags);
+        [DllImport("advapi32.dll", EntryPoint = "CryptAcquireContextW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool CryptAcquireContext(out IntPtr provider, string container, string name, uint type, uint flags);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool CryptSetProvParam(IntPtr provider, uint param, byte[] data, uint flags);
+        [DllImport("advapi32.dll", SetLastError = true)] private static extern bool CryptImportKey(IntPtr provider, byte[] data, int length, IntPtr wrappingKey, uint flags, out IntPtr key);
+        [DllImport("advapi32.dll")] private static extern bool CryptDestroyKey(IntPtr key);
+        [DllImport("advapi32.dll")] private static extern bool CryptReleaseContext(IntPtr provider, uint flags);
         [DllImport("ncrypt.dll")] private static extern int NCryptFinalizeKey(IntPtr key, uint flags);
         [DllImport("ncrypt.dll")] private static extern int NCryptFreeObject(IntPtr handle);
     }
