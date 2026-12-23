@@ -441,9 +441,18 @@ func checkSuspendedReload(t *testing.T, owner **App, opt Options, id, path, pass
 	change := func(from, to string) {
 		t.Helper()
 		root := *owner
-		restart, err := root.Auth.ChangeTenantState(ctx, session.Token, original, id, from, to, root.tenantTransition)
+		if from == "active" {
+			splitCheck(t, root.Auth.BeginTenantSuspension(ctx, session.Token, original, id, root.suspendTenant))
+			root.TenantsPass(ctx) // suspended
+			root.TenantsPass(ctx) // and closed
+			if root.child(withID(id)) != nil {
+				t.Fatal("a suspended tenant kept its database open")
+			}
+			return
+		}
+		restart, err := root.Auth.ReactivateTenant(ctx, session.Token, original, id, root.tenantTransition)
 		splitCheck(t, err)
-		if restart != (to == "active") {
+		if restart {
 			t.Fatal("unexpected restart decision")
 		}
 	}
@@ -722,8 +731,8 @@ func checkMigratedAdmin(t *testing.T, a *App, password, tenant string) string {
 			RestartRequired     bool
 		}
 		if json.Unmarshal(res.Body.Bytes(), &result) != nil || result.ID == "" || result.ID == tenant ||
-			result.BackupRetentionDays != 45 || !result.RestartRequired || a.API.SessionCell(ctx, result.ID) != nil {
-			t.Fatal("new tenant was not prepared for restart")
+			result.BackupRetentionDays != 45 || result.RestartRequired || a.API.SessionCell(ctx, result.ID) != nil {
+			t.Fatal("new tenant was not prepared")
 		}
 		return result.ID
 	}

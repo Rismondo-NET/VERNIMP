@@ -35,7 +35,7 @@ func exerciseTenantCreate(t *testing.T) *world {
 	tab := map[string]string{httpapi.TenantHeader: "alpha"}
 	code, result := admin.do("POST", tenantCreateURL, in, tab)
 	id, _ := result["id"].(string)
-	if code != 201 || id == "" || result["restartRequired"] != true || result["state"] != "active" || result["name"] != "Red" || result["backupRetentionDays"] != float64(14) {
+	if code != 201 || id == "" || result["restartRequired"] != false || result["state"] != "active" || result["name"] != "Red" || result["backupRetentionDays"] != float64(14) {
 		t.Fatalf("creation: %d", code)
 	}
 	if a.API.SessionCell(ctx, id) != nil {
@@ -53,6 +53,10 @@ func exerciseTenantCreate(t *testing.T) *world {
 	cellOK(t, q.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='tenant.created' AND actor=? AND object_id=?`, owner.ID, id).Scan(&events))
 	if events != 1 {
 		t.Fatal("expected exactly one platform creation event")
+	}
+	a.TenantsPass(ctx)
+	if a.API.SessionCell(ctx, id) == nil {
+		t.Fatal("the new tenant did not open while the service runs")
 	}
 	w.close()
 	next, err := app.New(ctx, w.cfg, opt)

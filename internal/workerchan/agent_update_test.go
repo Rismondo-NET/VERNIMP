@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,7 +90,7 @@ func TestAgentDownloadRechecksPolicyAfterReadingArtifact(t *testing.T) {
 	if err != nil || l.Lease == "" {
 		t.Fatalf("download lease missing: %v", err)
 	}
-	_, _, err = c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) ([]byte, error) {
+	_, _, err = c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) (*agentrelease.File, error) {
 		if a.SHA256 != want {
 			t.Fatal("wrong release")
 		}
@@ -99,7 +100,7 @@ func TestAgentDownloadRechecksPolicyAfterReadingArtifact(t *testing.T) {
 		if err := c.SetAgentUpdatePolicy(deadline, "admin", p.id, "off"); err != nil {
 			t.Fatal(err)
 		}
-		return c.AgentReleases.Read(a)
+		return c.AgentReleases.Open(a)
 	})
 	if !errors.Is(err, ErrLease) {
 		t.Fatalf("download ignored policy change: %v", err)
@@ -173,8 +174,12 @@ func TestAgentUpdateInInspectAndConfirmedBySuccessPoll(t *testing.T) {
 	if _, _, err := c.AgentBinary(ctx, p, "1.2.3", "other_lease"); !errors.Is(err, ErrLease) {
 		t.Fatalf("mismatched lease: %v", err)
 	}
-	data, hash, err := c.AgentBinary(ctx, p, "1.2.3", lease.Lease)
-	if err != nil || hash != want || string(data) != "agent bytes with signature" {
+	file, hash, err := c.AgentBinary(ctx, p, "1.2.3", lease.Lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil || file.Close() != nil || hash != want || string(data) != "agent bytes with signature" || file.Size != int64(len(data)) {
 		t.Fatalf("download: %q %q %v", data, hash, err)
 	}
 	if got, err := c.PollBinary(ctx, p, "1.2.3", "", AgentPoll{Supported: true}); err != nil || got.AgentAck != "" {
@@ -190,6 +195,14 @@ func TestAgentUpdateInInspectAndConfirmedBySuccessPoll(t *testing.T) {
 	if err != nil || status.Latest.State != "succeeded" || status.Available != "1.2.3" {
 		t.Fatalf("status: %+v %v", status, err)
 	}
+}
+
+// closed closes a download that only its outcome is asked of.
+func closed(file *agentrelease.File, _ string, err error) error {
+	if file != nil {
+		err = errors.Join(err, file.Close())
+	}
+	return err
 }
 
 func agentUpdateState(t *testing.T, c *Channel, id string) (state string, deadline int64, cause string) {
@@ -219,19 +232,24 @@ func TestAgentDownloadRequiresMatchingLeaseAndDigest(t *testing.T) {
 	if err != nil || l.Lease == "" || l.Seconds != 300 {
 		t.Fatalf("download lease missing or invalid duration %d: %v", l.Seconds, err)
 	}
-	if _, _, err := c.AgentBinary(ctx, p, "1.2.4", l.Lease); err == nil {
+	if err := closed(c.AgentBinary(ctx, p, "1.2.4", l.Lease)); err == nil {
 		t.Fatal("download for a different version accepted")
 	}
 	other := p
 	other.id = "wrk_other"
-	if _, _, err := c.AgentBinary(ctx, other, "1.2.3", l.Lease); err == nil {
+	if err := closed(c.AgentBinary(ctx, other, "1.2.3", l.Lease)); err == nil {
 		t.Fatal("download for another peer accepted")
 	}
-	data, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) ([]byte, error) {
-		return []byte("tampered agent bytes"), nil
-	})
-	if !errors.Is(err, ErrUnavailable) || data != nil {
-		t.Fatalf("tampered bytes: %q %v", data, err)
+	// The same length, so that only the digest tells.
+	installed := filepath.Join(c.AgentReleases.Directory, "1.2.3", agentrelease.Binary)
+	if err := os.WriteFile(installed, []byte("tampered bytes, same length"[:26]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if file, _, err := c.AgentBinary(ctx, p, "1.2.3", l.Lease); !errors.Is(err, ErrUnavailable) || file != nil {
+		t.Fatalf("tampered bytes: %v", err)
+	}
+	if err := os.WriteFile(installed, []byte("agent bytes with signature"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if st, _, code := agentUpdateState(t, c, u.ID); st != "cancelled" || code != updateDownloadRefused {
 		t.Fatalf("tampered read recorded %s %s", st, code)
@@ -247,7 +265,7 @@ func TestAgentDownloadRequiresMatchingLeaseAndDigest(t *testing.T) {
 	if err != nil || l.ID != u.ID {
 		t.Fatalf("fresh lease: %+v %v", l, err)
 	}
-	if _, _, err := c.AgentBinary(ctx, p, "1.2.3", l.Lease); err != nil {
+	if err := closed(c.AgentBinary(ctx, p, "1.2.3", l.Lease)); err != nil {
 		t.Fatal(err)
 	}
 	st, first, _ := agentUpdateState(t, c, u.ID)
@@ -255,7 +273,7 @@ func TestAgentDownloadRequiresMatchingLeaseAndDigest(t *testing.T) {
 		t.Fatalf("state %s", st)
 	}
 	clk.Advance(5 * time.Minute)
-	if _, _, err := c.AgentBinary(ctx, p, "1.2.3", l.Lease); err != nil {
+	if err := closed(c.AgentBinary(ctx, p, "1.2.3", l.Lease)); err != nil {
 		t.Fatal(err)
 	}
 	if _, again, _ := agentUpdateState(t, c, u.ID); again != first {
@@ -372,13 +390,13 @@ func TestProductionAgentUpdateSpendsApprovalOnce(t *testing.T) {
 	if err != nil || l.ID != u.ID {
 		t.Fatalf("approved production update not offered, got %q: %v", l.ID, err)
 	}
-	if _, _, err := c.AgentBinary(ctx, p, "1.2.3", l.Lease); err != nil {
+	if err := closed(c.AgentBinary(ctx, p, "1.2.3", l.Lease)); err != nil {
 		t.Fatalf("approved download: %v", err)
 	}
 	if _, err := c.DB.SQL().ExecContext(ctx, `UPDATE worker_agent_updates SET sha256=? WHERE id=?`, strings.Repeat("f", 64), u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(agentrelease.Artifact) ([]byte, error) {
+	if _, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(agentrelease.Artifact) (*agentrelease.File, error) {
 		t.Fatal("an approval spent on different bytes allowed reading the release")
 		return nil, nil
 	}); !errors.Is(err, ErrLease) {

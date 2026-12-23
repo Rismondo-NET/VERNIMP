@@ -58,6 +58,9 @@ func (h Host) rolesForPayload() string {
 	return strings.Join(known, "+")
 }
 
+// rolesBlocked is the report of a host whose own rules forbid every delivery.
+const rolesBlocked = "blocked"
+
 func validRoleReport(p AgentPoll) bool {
 	if p.WindowsRoleReport == "" {
 		return true
@@ -65,7 +68,7 @@ func validRoleReport(p AgentPoll) bool {
 	if p.Linux != nil || !updates.Newer(p.WindowsPayloadVersion, "1.1.34") {
 		return false
 	}
-	if p.WindowsRoleReport == "blocked" {
+	if p.WindowsRoleReport == rolesBlocked {
 		return true
 	}
 	src, roles, _ := strings.Cut(p.WindowsRoleReport, ":")
@@ -73,14 +76,14 @@ func validRoleReport(p AgentPoll) bool {
 }
 
 func (h Host) roleCapable() bool {
-	return h.Linux == nil && h.WindowsRoleReport != "" && h.WindowsRoleReport != "blocked"
+	return h.Linux == nil && h.WindowsRoleReport != "" && h.WindowsRoleReport != rolesBlocked
 }
 
 func (h Host) allowsWindowsRole(kind string) bool {
 	if h.Linux != nil || !slices.Contains(windowsRoleNames, kind) {
 		return true
 	}
-	if h.WindowsRoleReport == "blocked" {
+	if h.WindowsRoleReport == rolesBlocked {
 		return false
 	}
 	if h.WindowsRoles == "" {

@@ -2,6 +2,7 @@
 *.go text eol=lf
 *.sql text eol=lf
 tools/prepare-nsis.sh text eol=lf
+deploy/get-vernimp.sh text eol=lf
 go.mod text eol=lf
 go.sum text eol=lf
 api/openapi.yaml text eol=lf

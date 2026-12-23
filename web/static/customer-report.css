@@ -1,436 +1,415 @@
-/* The customer report is a paper document in the provider's name: always light,
-   one ink for every chart, and readable on a black and white printer. The same
-   file is embedded in the downloaded document. */
-.customer-report {
-  --r-ink: #1b232c;
-  --r-soft: #55606c;
-  --r-line: #c9d0d8;
-  --r-fill: #f3f5f7;
-  --r-mark: #2c4a68;
-  color-scheme: light;
-  margin: 0;
-  background: #fff;
-  color: var(--r-ink);
-  font: 400 15px/1.5 'Segoe UI Variable', 'Segoe UI', system-ui, Arial, sans-serif;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.customer-report * {
-  box-sizing: border-box;
-}
-.customer-report main {
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 40px 24px 64px;
-}
-.customer-report :is(h1, h2, h3, p, ul, dl, dd, figure) {
-  margin: 0;
-}
-.customer-report h1 {
-  font-size: 30px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-.customer-report h2 {
-  margin: 44px 0 12px;
-  padding-bottom: 6px;
-  border-bottom: 2px solid var(--r-ink);
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.customer-report h3 {
-  margin-bottom: 6px;
-  font-size: 15px;
-  font-weight: 600;
-}
-.customer-report section > p {
-  margin-bottom: 12px;
-  max-width: 78ch;
-}
-.customer-report small {
-  display: block;
-  color: var(--r-soft);
-  font-size: 13px;
+/* The report is a paper document in the sender's name: always light, one
+   typeface, and every mark differs in shape, so it reads the same on a black
+   and white printer. The PDF is made from the same rules. Its writer knows
+   tables, not grids, and skips a rule it does not know without a word. */
+@font-face {
+  font-family: 'Lato';
   font-weight: 400;
+  src: url('fonts/Lato-Regular.ttf');
 }
-
-.customer-report .sender {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  min-height: 48px;
-  margin-bottom: 36px;
-}
-.customer-report .sender p {
-  color: var(--r-soft);
-  text-align: end;
-  margin-inline-start: auto;
-}
-.customer-report .logo {
-  display: block;
-  flex: none;
-  max-width: 220px;
-  max-height: 64px;
-  width: auto;
-  height: auto;
-}
-.customer-report .logo > svg {
-  display: block;
-  width: 220px;
-  max-width: 100%;
-  height: 64px;
-}
-.customer-report .customer {
-  margin-top: 6px;
-  font-size: 22px;
-  line-height: 1.3;
-}
-.customer-report .period {
-  color: var(--r-soft);
-  font-size: 18px;
-}
-.customer-report .facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px 24px;
-  margin-top: 20px;
-}
-.customer-report dt {
-  color: var(--r-soft);
-  font-size: 13px;
-}
-.customer-report .facts span {
-  display: block;
-}
-.customer-report .summary h2 {
-  margin-top: 28px;
-}
-
-.customer-report .overall {
-  display: grid;
-  grid-template-columns: minmax(150px, max-content) 1fr;
-  align-items: baseline;
-  gap: 4px 24px;
-  padding: 12px 16px;
-  border: 1px solid var(--r-ink);
-  border-radius: 6px;
-}
-.customer-report .overall strong {
-  font-size: 18px;
+@font-face {
+  font-family: 'Lato';
   font-weight: 600;
+  src: url('fonts/Lato-Semibold.ttf');
 }
-.customer-report .overall-bad {
-  border-width: 3px;
+@font-face {
+  font-family: 'Lato';
+  font-weight: 700;
+  src: url('fonts/Lato-Bold.ttf');
 }
-.customer-report .figures {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 16px;
-  margin: 20px 0;
+.customer-report {
+  margin: 0;
+  background: #ffffff;
+  color: #17222c;
+  font-family: 'Lato', 'Segoe UI', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
 }
-.customer-report .figures > div {
-  display: flex;
-  flex-direction: column;
+.customer-report p,
+.customer-report h1,
+.customer-report h2 {
+  margin: 0;
 }
-.customer-report .figures dd {
-  font-size: 28px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-.customer-report .figures small {
-  line-height: 1.35;
-}
-.customer-report ul {
-  padding-inline-start: 20px;
-}
-.customer-report li {
-  margin-bottom: 4px;
-}
-.customer-report .charts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px 32px;
-  margin-top: 24px;
-}
-.customer-report figcaption {
-  margin-bottom: 8px;
-  font-weight: 600;
-}
-.customer-report figure p {
-  color: var(--r-soft);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.customer-report figure svg {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.customer-report figure rect {
-  fill: var(--r-mark);
-  print-color-adjust: exact;
-  -webkit-print-color-adjust: exact;
-}
-.customer-report figure line {
-  stroke: var(--r-ink);
-}
-.customer-report figure text {
-  fill: var(--r-soft);
-  font-size: 10px;
-}
-.customer-report figure .value {
-  fill: var(--r-ink);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-/* Shape and text say the result; no colour is needed. */
-.customer-report .mark {
-  display: block;
-  position: relative;
-  padding-inline-start: 1.4em;
-}
-.customer-report .mark::before {
-  position: absolute;
-  inset-inline-start: 0;
-  font-weight: 600;
-  content: '–';
-}
-.customer-report .mark-good::before {
-  content: '✓';
-}
-.customer-report .mark-warn::before {
-  content: '!';
-}
-.customer-report .mark-bad::before {
-  content: '✕';
-}
-.customer-report .block {
-  margin-bottom: 20px;
-}
-.customer-report .block p + p {
-  margin-top: 6px;
-}
-
 .customer-report table {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
 }
-.customer-report :is(th, td) {
-  padding: 8px 12px 8px 0;
-  border-bottom: 1px solid var(--r-line);
-  text-align: start;
+/* The PDF writer reads a padding of nothing as "not set" and adds its own. */
+.customer-report td,
+.customer-report th {
+  padding: 0.01px;
+  text-align: left;
   vertical-align: top;
   font-weight: 400;
 }
-.customer-report tbody th {
+.customer-report strong {
   font-weight: 600;
 }
-.customer-report thead th {
-  border-bottom-color: var(--r-ink);
-  color: var(--r-soft);
-  font-size: 13px;
-  vertical-align: bottom;
+.customer-report .end {
+  text-align: right;
 }
-.customer-report .code {
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 13px;
+
+.customer-report .head td {
+  padding-bottom: 13px;
+  border-bottom: 1px solid #cfd7de;
+  vertical-align: middle;
 }
-.customer-report .issues th:nth-child(1),
-.customer-report .inventory th:nth-child(1) {
-  width: 28%;
+.customer-report .head .logo {
+  padding-right: 11px;
 }
-.customer-report .issues th:nth-child(2) {
-  width: 21%;
-}
-.customer-report .issues th:nth-child(5) {
-  width: 23%;
-}
-.customer-report .deliveries th:nth-child(-n + 2) {
-  width: 25%;
-}
-.customer-report .deliveries th:nth-child(4),
-.customer-report .inventory th:nth-child(5) {
-  width: 22%;
-}
-.customer-report .inventory th:nth-child(3) {
-  width: 14%;
-}
-.customer-report .incidents th:nth-child(1) {
-  width: 42%;
-}
-.customer-report .incidents th:nth-child(4) {
-  width: 24%;
-}
-.customer-report .services th:nth-child(-n + 2) {
-  width: 33%;
+.customer-report .sender {
+  font-size: 15px;
+  font-weight: 700;
 }
 .customer-report .about {
-  color: var(--r-soft);
+  color: #52616e;
   font-size: 13px;
+  text-align: right;
 }
-.customer-report .about h2 {
-  color: var(--r-ink);
-}
-.customer-report footer {
-  margin-top: 24px;
-  color: var(--r-soft);
-  font-size: 13px;
-}
-.customer-report .report-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  padding: 10px 24px;
-  border-bottom: 1px solid var(--r-line);
-  background: var(--r-fill);
-}
-.customer-report .report-toolbar button {
-  min-height: 36px;
-  padding: 6px 16px;
-  border: 1px solid var(--r-ink);
-  border-radius: 6px;
-  background: var(--r-ink);
-  color: #fff;
-  font: inherit;
+.customer-report .customer {
+  color: #17222c;
   font-weight: 600;
-  cursor: pointer;
 }
-.customer-report .report-toolbar button:focus-visible {
-  outline: 3px solid #2563a8;
-  outline-offset: 2px;
+.customer-report h1 {
+  margin-top: 24px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.24;
 }
-
-@media screen and (max-width: 640px) {
-  .customer-report main {
-    padding: 24px 16px 40px;
-  }
-  .customer-report .charts,
-  .customer-report .overall {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .customer-report :is(table, tbody, tr, th, td) {
-    display: block;
-    width: auto !important;
-  }
-  .customer-report thead {
-    display: none;
-  }
-  .customer-report tbody tr {
-    padding: 10px 0;
-    border-bottom: 1px solid var(--r-line);
-  }
-  .customer-report tbody :is(th, td) {
-    padding: 2px 0;
-    border: 0;
-  }
-  .customer-report td[data-label]::before {
-    content: attr(data-label) ': ';
-    color: var(--r-soft);
-  }
+.customer-report h2 {
+  margin-top: 20px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
 }
-@media (pointer: coarse) {
-  .customer-report .report-toolbar button {
-    min-height: 44px;
-  }
+.customer-report .lead {
+  margin-top: 9px;
+  font-size: 14.5px;
+}
+.customer-report .message {
+  margin-top: 18px;
+  padding-left: 14px;
+  border-left: 3px solid #17222c;
 }
 
-/* No fixed sheet size: the same document fits A4 and Letter. */
-@page {
-  margin: 15mm 15mm 16mm;
-  @bottom-right {
-    content: counter(page) ' / ' counter(pages);
-    font: 8pt 'Segoe UI', Arial, sans-serif;
-    color: #55606c;
-  }
-  @bottom-left {
-    font: 8pt 'Segoe UI', Arial, sans-serif;
-    color: #55606c;
-  }
+.customer-report .asks,
+.customer-report .open {
+  margin-top: 8px;
+  border-top: 2px solid #17222c;
 }
+.customer-report .asks td {
+  padding: 8px 0 9px;
+  border-bottom: 1px solid #cfd7de;
+}
+.customer-report .by,
+.customer-report .what {
+  font-size: 15px;
+  font-weight: 700;
+}
+.customer-report .why {
+  color: #52616e;
+}
+.customer-report .open td {
+  padding: 5px 14px 6px 0;
+  border-bottom: 1px solid #cfd7de;
+  font-size: 13px;
+}
+
+/* One line for each certificate that was replaced, one mark for each thing
+   that happened. The lines of the grid run through all rows. */
+.customer-report .days {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.customer-report .days th {
+  padding-bottom: 5px;
+}
+.customer-report th p {
+  color: #52616e;
+  font-size: 12px;
+  font-weight: 400;
+}
+.customer-report .days tbody td {
+  border-top: 1px solid #e8ecf0;
+  vertical-align: middle;
+}
+.customer-report .days .name {
+  padding-right: 14px;
+}
+.customer-report .days .date {
+  padding-left: 20px;
+}
+.customer-report .days thead th {
+  vertical-align: bottom;
+}
+.customer-report .days thead .date {
+  padding-left: 20px;
+}
+.customer-report .days tbody .axis td {
+  border-top: 0;
+}
+.customer-report .days .axis th {
+  padding-bottom: 0.01px;
+}
+.customer-report .days .down .name,
+.customer-report .days .down .end {
+  font-weight: 700;
+}
+.customer-report .days .down td {
+  padding-bottom: 2px;
+  vertical-align: bottom;
+}
+.customer-report .days.roomy .down td {
+  padding-bottom: 5px;
+}
+.customer-report .days.close .down td {
+  padding-bottom: 1px;
+}
+.customer-report .days .down .line,
+.customer-report .days .down .flag td {
+  padding-bottom: 0.01px;
+}
+.customer-report .days tbody .flag td {
+  border-top: 0;
+  color: #b42336;
+  font-size: 12px;
+  font-weight: 700;
+}
+.customer-report .days svg {
+  display: block;
+}
+.customer-report .key {
+  width: auto;
+  margin-top: 8px;
+  color: #52616e;
+  font-size: 12px;
+}
+.customer-report .key td {
+  padding-right: 9px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.customer-report .key .mark {
+  padding-right: 4px;
+}
+
+.customer-report .annex {
+  break-before: page;
+  margin-top: 0;
+  font-size: 18px;
+}
+.customer-report .all {
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+.customer-report .all td,
+.customer-report .all th {
+  padding: 4px 14px 4px 0;
+  border-bottom: 1px solid #e8ecf0;
+}
+.customer-report .all th {
+  border-bottom: 1px solid #17222c;
+}
+
+/* A full month is set closer, so that it stays on one page. */
+.tight-1 h1 {
+  margin-top: 17px;
+  font-size: 24px;
+}
+.tight-1 .lead {
+  margin-top: 7px;
+  font-size: 13.5px;
+  line-height: 1.42;
+}
+.tight-1 h2 {
+  margin-top: 15px;
+}
+.tight-1 .asks td {
+  padding: 6px 0 7px;
+}
+.tight-2 .lead {
+  font-size: 13px;
+}
+.tight-2 h2 {
+  margin-top: 12px;
+  font-size: 15px;
+}
+.tight-2 .by,
+.tight-2 .what {
+  font-size: 14px;
+}
+.tight-2 .why {
+  font-size: 13px;
+}
+.tight-2 .days {
+  font-size: 12.5px;
+}
+
+/* The PDF writer adds half a line of its own above every heading. */
 @media print {
-  .customer-report {
-    font-size: 9.5pt;
-    line-height: 1.4;
+  body.customer-report h1 {
+    margin-top: 6px;
   }
-  .customer-report .report-toolbar {
-    display: none;
+  body.customer-report h2 {
+    margin-top: 5px;
   }
-  .customer-report main {
-    max-width: none;
-    padding: 0;
-  }
-  .customer-report .sender {
-    min-height: 0;
-    margin-bottom: 5mm;
-  }
-  .customer-report h1 {
-    font-size: 21pt;
-  }
-  .customer-report .customer {
-    font-size: 15pt;
-  }
-  .customer-report .period {
-    font-size: 12pt;
-  }
-  .customer-report .facts {
-    grid-template-columns: 1fr 1fr 1.3fr;
-    margin-top: 4mm;
-    gap: 2mm 6mm;
-  }
-  .customer-report h2 {
-    margin: 8mm 0 3mm;
-    font-size: 13pt;
-    break-after: avoid;
-  }
-  .customer-report .summary h2 {
-    margin-top: 5mm;
-  }
-  .customer-report h3 {
-    font-size: 9.5pt;
-    break-after: avoid;
-  }
-  .customer-report section > p {
-    break-after: avoid;
-  }
-  .customer-report :is(small, dt, .about, footer, figure p, .code, thead th) {
-    font-size: 8pt;
-  }
-  .customer-report .figures {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    margin: 4mm 0;
-    gap: 4mm;
-  }
-  .customer-report .figures dd {
-    font-size: 18pt;
-  }
-  .customer-report .charts {
-    gap: 4mm 8mm;
-    margin-top: 3mm;
-  }
-  .customer-report :is(figure, tr, li, .overall, .figures, .block > p) {
-    break-inside: avoid;
-  }
-  .customer-report thead {
-    display: table-header-group;
-  }
-  .customer-report :is(th, td) {
-    padding: 1.6mm 3mm 1.6mm 0;
-  }
-  .customer-report .summary + section {
-    break-before: page;
-  }
-  .customer-report .summary + section h2 {
+  body.tight-1 h1 {
     margin-top: 0;
   }
-  .customer-report .about {
-    break-inside: avoid;
+  body.tight-1 h2 {
+    margin-top: 0;
+  }
+  .customer-report footer {
+    display: none;
+  }
+}
+@media screen {
+  .customer-report main {
+    box-sizing: border-box;
+    max-width: 794px;
+    margin: 0 auto;
+    padding: 44px 64px 32px;
+  }
+  .customer-report table {
+    table-layout: fixed;
+  }
+  .customer-report .head,
+  .customer-report .key {
+    table-layout: auto;
+  }
+  .customer-report td,
+  .customer-report p,
+  .customer-report h1 {
+    overflow-wrap: anywhere;
+  }
+  .customer-report h1 {
+    text-wrap: balance;
+  }
+  .customer-report h1 wbr {
+    display: none;
+  }
+  .customer-report .days svg {
+    width: 100%;
+    height: auto;
+  }
+  .customer-report footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 24px;
+    margin-top: 32px;
+    color: #52616e;
+    font-size: 12px;
+  }
+  .customer-report .annex {
+    margin-top: 40px;
+  }
+}
+/* On a telephone each certificate has its name and dates above its line. */
+@media screen and (max-width: 640px) {
+  .customer-report {
+    font-size: 16px;
+  }
+  .customer-report main {
+    padding: 20px 18px 28px;
+  }
+  .customer-report .head tr,
+  .customer-report .asks tr {
+    display: block;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #cfd7de;
+  }
+  .customer-report .head,
+  .customer-report .head tbody,
+  .customer-report .asks,
+  .customer-report .asks tbody,
+  .customer-report .head td,
+  .customer-report .asks td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  .customer-report .head .about {
+    margin-top: 10px;
+    font-size: 14px;
+  }
+  .customer-report .asks tr {
+    padding-top: 9px;
+  }
+  .customer-report .by {
+    color: #52616e;
+  }
+  .customer-report h1 {
+    font-size: 25px;
+  }
+  .customer-report h1 wbr {
+    display: inline;
+  }
+  .customer-report .lead {
+    font-size: 16px;
+  }
+  .customer-report .open td {
+    font-size: 15px;
+  }
+  .customer-report .days,
+  .customer-report .days > thead,
+  .customer-report .days > tbody {
+    display: block;
+    font-size: 15px;
+  }
+  .customer-report .days > thead > tr,
+  .customer-report .days > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 8px 0 4px;
+    border-top: 1px solid #e8ecf0;
+  }
+  .customer-report .days > thead > tr {
+    padding: 0;
+    border: 0;
+  }
+  .customer-report .days > tbody > tr > td {
+    border: 0;
+  }
+  .customer-report .days .line,
+  .customer-report .days .axis {
+    grid-column: 1 / -1;
+    order: 1;
+  }
+  .customer-report .days > thead > tr > th:not(.axis) {
+    display: none;
+  }
+  .customer-report .days .date {
+    display: none;
+  }
+  .customer-report .days th p,
+  .customer-report .days tbody .flag td {
+    font-size: 14px;
+  }
+  .customer-report .key tr {
+    display: grid;
+    grid-template-columns: 28px auto;
+    row-gap: 4px;
+  }
+  .customer-report .key {
+    font-size: 14px;
+  }
+  .customer-report .all th:last-child,
+  .customer-report .all td:last-child,
+  .customer-report .all th:nth-child(2),
+  .customer-report .all td:nth-child(2) {
+    display: none;
+  }
+  .customer-report .all {
+    table-layout: auto;
+    font-size: 15px;
+  }
+  .customer-report footer {
+    display: block;
+    font-size: 13px;
   }
 }

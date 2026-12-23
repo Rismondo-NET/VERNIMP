@@ -95,7 +95,7 @@ var deterministic = []string{
 }
 
 // binding_ldaps_dc_unavailable is also a stopped NTDS service: it keeps the
-// bounded retry, see settledLDAPSRead.
+// bounded retry, see settledSelection.
 var transient = []string{"binding_ldaps_probe_unavailable", "binding_ldaps_store_unavailable", "binding_ldaps_dc_unavailable"}
 
 // A read the host refuses for a reason only a person can change parks the

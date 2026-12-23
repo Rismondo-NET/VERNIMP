@@ -6,6 +6,7 @@ package dnsplan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -66,9 +67,19 @@ type CNAMEs interface {
 // Error is a refusal in words an operator can act on.
 type Error struct {
 	Msg string
+	// Names are the ones whose domain was refused.
+	Names []string
 	// Delegation is set when the refusal is a CNAME record that has to be created
 	// or changed.
 	Delegation *Delegation
+	// Uncovered are the names that no given profile can answer.
+	Uncovered []string
+	// Delegated is where a CNAME leads the challenge of the Uncovered names.
+	Delegated string
+	// Owners are the profiles that all list Zone, so that nothing says which of
+	// them answers.
+	Owners []Profile
+	Zone   string
 	// Lookup is true when DNS could not be asked, which may pass, rather than
 	// the names being unanswerable.
 	Lookup bool
@@ -117,7 +128,7 @@ func Domains(names []string) (domains []string, byDomain map[string][]string) {
 
 // Resolve answers every domain of the names through one of the profiles, or
 // refuses with the first name it cannot answer. cnames may be nil.
-func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNAMEs) ([]Assignment, error) {
+func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNAMEs) (out []Assignment, err error) {
 	for _, name := range names {
 		if !namepolicy.ASCII(name) {
 			return nil, &Error{Msg: "use ASCII DNS names, with Punycode for internationalized labels"}
@@ -132,8 +143,14 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 			listeners = append(listeners, p)
 		}
 	}
-	var out []Assignment
+	var domain string
+	defer func() {
+		if refusal := (*Error)(nil); errors.As(err, &refusal) {
+			refusal.Names, out = byDomain[domain], nil
+		}
+	}()
 	for _, d := range domains {
+		domain = d
 		if len(listeners) != 0 {
 			a, ok, err := listening(d, byDomain[d], dns, listeners)
 			if err != nil {
@@ -216,7 +233,11 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 		}
 		zone := ZoneOf(a.Record, zones)
 		if zone == "" {
-			return nil, &Error{Msg: noProfile(a, profiles)}
+			refusal := &Error{Msg: noProfile(a, profiles), Uncovered: a.Names}
+			if a.ViaCNAME {
+				refusal.Delegated = strings.TrimSuffix(a.Record, ".")
+			}
+			return nil, refusal
 		}
 		var owners []Profile
 		for _, p := range profilesForZone {
@@ -229,7 +250,7 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 			for _, o := range owners {
 				n = append(n, o.Name)
 			}
-			return nil, &Error{Msg: fmt.Sprintf("the zone %s is listed by more than one of the DNS profiles of this certificate (%s), so %s could be answered through any of them: remove all but one from the certificate", zone, strings.Join(n, ", "), strings.Join(a.Names, ", "))}
+			return nil, &Error{Owners: owners, Zone: zone, Msg: fmt.Sprintf("the zone %s is listed by more than one of the DNS profiles of this certificate (%s), so %s could be answered through any of them: remove all but one from the certificate", zone, strings.Join(n, ", "), strings.Join(a.Names, ", "))}
 		}
 		a.Profile, a.Zone = owners[0], zone
 		if check := a.Profile.CheckRecord; check != nil {
@@ -277,7 +298,7 @@ func listening(domain string, names []string, dns, listeners []Profile) (a Assig
 		for _, o := range owners {
 			n = append(n, o.Name)
 		}
-		return a, false, &Error{Msg: fmt.Sprintf("%s could be validated through more than one of the profiles of this certificate (%s), which all list %s: remove all but one, or use a profile that lists %s itself", domain, strings.Join(n, ", "), zone, domain)}
+		return a, false, &Error{Owners: owners, Zone: zone, Msg: fmt.Sprintf("%s could be validated through more than one of the profiles of this certificate (%s), which all list %s: remove all but one, or use a profile that lists %s itself", domain, strings.Join(n, ", "), zone, domain)}
 	}
 	return Assignment{Domain: domain, Names: []string{domain}, Method: owners[0].Method, Challenge: fqdn(domain), Record: fqdn(domain),
 		Profile: owners[0], Zone: zone}, true, nil

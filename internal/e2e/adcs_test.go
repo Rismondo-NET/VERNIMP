@@ -62,6 +62,10 @@ func adcsFinishFixture(w *world, root testCA) (workerchan.Peer, map[string]any, 
 	t.Helper()
 	d := pendingWorker(t, w, workerServer(t, w), "enroller.lab.test", "lab")
 	activateWorker(t, w, d)
+	// These tests name the next operation of each agent, so no host is inspected in between.
+	if _, err := w.app.DB.SQL().Exec(`UPDATE policy SET inspect_days=0`); err != nil {
+		t.Fatal(err)
+	}
 	_, status, err := d.Poll(w.ctx)
 	wantWorkerStatus(t, 204, status, err)
 	w.admin().must(200, "POST", "/api/v1/hosts/"+d.ID+"/mode", map[string]string{"mode": "deliver"})

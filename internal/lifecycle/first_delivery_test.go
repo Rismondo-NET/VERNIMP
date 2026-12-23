@@ -94,7 +94,7 @@ func TestFirstDeliveryFreezesUnplannedManualJob(t *testing.T) {
 	pass, err := s.beginApprovalPass(ctx)
 	f.must(err)
 	f.must(s.deliverAll(ctx, pass, c, v))
-	added, err := s.Engine.JobByKey(ctx, firstDeliveryKey(v.ID, "cons", []string{"later"}))
+	added, err := s.Engine.JobByKey(ctx, firstDeliveryKey(v.ID, "cons", []string{"later"}, 0))
 	f.must(err)
 	queued, err := s.Engine.Job(ctx, manual.ID)
 	f.must(err)
@@ -127,7 +127,7 @@ func TestFirstDeliverySchedulesOnlyRequestedBindings(t *testing.T) {
 		}
 		key := "deploy:ver_new:cons"
 		if i > 0 {
-			key = firstDeliveryKey(v.ID, "cons", []string{id})
+			key = firstDeliveryKey(v.ID, "cons", []string{id}, 0)
 		}
 		job, err := s.Engine.JobByKey(ctx, key)
 		f.must(err)

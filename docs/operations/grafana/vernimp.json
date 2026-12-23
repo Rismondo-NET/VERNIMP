@@ -300,7 +300,7 @@
     {
       "id": 4,
       "title": "Agent polls",
-      "description": "Seconds since the last poll at scrape time. Check Hosts above 600 seconds. Revoked agents and hosts that have never polled are absent.",
+      "description": "Seconds since the last poll at scrape time. Check Agents above 600 seconds. Revoked agents and hosts that have never polled are absent.",
       "type": "table",
       "gridPos": {
         "x": 12,

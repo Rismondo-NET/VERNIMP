@@ -1,0 +1,1163 @@
+// "Add a certificate": one flow from a system to a certificate that renews by itself. It creates the ordinary
+// objects through their ordinary actions (internal/lifecycle/system_setup.go); nothing here is a second way in.
+//  #secure                       choose a system, or go on with an unfinished one
+//  #secure/new                   add a system
+//  #secure/system/<connection>   what it uses today and which certificate it gets (also #secure/host/<host>)
+//                                ?place=<kind?params>, &name=<dns name> and &certificate=<id> choose in advance;
+//                                #secure and #secure/new keep &certificate=<id> on the way there
+//  #secure/<setup>               review, then progress
+(() => {
+  'use strict';
+  const V = (window.Vernimp = window.Vernimp || {});
+  const { html, put, $, title, panel, chip, environment, when, date, button, linkButton, empty, may, toast, clock } = V.ui;
+  const { api, model } = V;
+  const logic = V.secureModel;
+  const views = (V.views = V.views || {});
+  const NAME = 'Add a certificate';
+  const parent = ['secure', NAME];
+  const load = (name, params) => api.call(name, { params });
+  const words = (error) => V.forms.explain(error, { write: false });
+  const list = (items) => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const mode = (value) => value === 'production' ? '' : environment(value);
+  const kindName = (adapter) => V.connections.kindName(adapter);
+
+  /** Teams this person may run the flow for, or null for an administrator. */
+  const managedTeams = async () => (may('manage') ? null : (await V.teamAccess()).teams.filter((t) => t.access === 'manage'));
+  // An installation without the agent channel has no hosts; the server answers 404 there.
+  const hostList = () => load('hosts').catch((error) => { if (error.status === 404) return { hosts: [] }; throw error; });
+  const mayStart = (teams) => !teams || teams.length > 0;
+  const refusal = () => html`${title(NAME)}${panel('You can’t start this', html`<p>An administrator, or a manager of the team that owns the system, can do it. Ask one of them and name the system.</p>`)}`;
+
+  // ---- 1. which system ------------------------------------------------------------------------
+  const setupHref = (id) => '#secure/' + encodeURIComponent(id);
+  const systemHref = (s, certificate) => s.waiting ? '#hosts/' + encodeURIComponent(s.hostId) : V.secure.href(s.id, { certificate, team: s.teamId });
+  const keeping = (certificate) => certificate ? '?certificate=' + encodeURIComponent(certificate) : '';
+  const setupState = (s) => s.state === 'draft' ? ['neutral', 'Not started'] : s.needs === 'repair' ? ['error', 'Stopped'] : s.needs === 'approval' ? ['warning', 'Waits for approval'] : ['info', 'In progress'];
+
+  views.secure = {
+    section: 'certificates',
+    parent: ['certificates', 'Certificates'],
+    title: NAME,
+    async load({ certificate: chosen, at } = {}) {
+      if (api.isSample()) return { sample: true };
+      const teams = await managedTeams();
+      if (!mayStart(teams)) return { refused: true };
+      const [{ systemSetups }, { adapters }, connections, hosts, certificate] = await Promise.all([load('systemSetups'), load('adapters'),
+        teams ? null : load('connectionProfiles'), teams ? null : hostList(), chosen ? load('certificate', { id: chosen }) : null]);
+      const systems = logic.systems({ adapters, teams, connections: connections?.connectionProfiles, hosts: hosts?.hosts });
+      // Nothing to choose from: the page starts with the form for the first system.
+      if (!systems.length && !systemSetups.length && may('manage')) return { ...await views['secure-new'].load(), first: true };
+      // The system at the address where the certificate was found is the likely one.
+      const found = (s) => !!at && s.address.replace(/:\d+$/, '').toLowerCase() === at.replace(/:\d+$/, '').toLowerCase();
+      if (at) systems.sort((a, b) => found(b) - found(a));
+      const urgency = (s) => ['repair', 'approval'].indexOf(s.needs) + 1 || 3;
+      return { setups: systemSetups.sort((a, b) => urgency(a) - urgency(b)), systems, certificate, at };
+    },
+    holdRefresh: () => !!$('#secure-filter')?.value || !!$('#secure-system-form'),
+    busy: (data) => data.setups?.some((s) => s.state === 'open' && !s.needs),
+    // The setup guide shows this start as its step First delivery, without a title of its own.
+    render(data, { embedded } = {}) {
+      if (data.refused) return refusal();
+      if (data.first) return views['secure-new'].render(data, { embedded });
+      if (data.sample) return html`${title(NAME)}${empty('Not part of the sample', 'Sign in to a VERNIMP server to add a certificate to a system.')}`;
+      const chosen = data.certificate;
+      const add = may('manage') && linkButton('Add a system', '#secure/new' + keeping(chosen?.id), data.systems.length ? '' : 'primary');
+      return html`${!embedded && title(NAME, !data.systems.length ? '' : chosen ? html`Which system gets <strong class="break">${chosen.name}</strong>?${data.at && html` It was found at <code class="break">${data.at}</code>.`}` : 'Which system needs a certificate?', data.systems.length ? add : '')}
+        ${data.setups.length > 0 && !chosen && panel('Not finished', html`<ul class="secure-list">${data.setups.map((s) => html`<li><a class="secure-row" href="${setupHref(s.id)}">
+            <span class="secure-name"><strong>${s.connectionName}</strong><small>${s.certificateName || s.plan.names?.[0] || ''}</small></span>
+            <span class="secure-tail">${chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`)}</ul>`, { flush: true, count: data.setups.length })}
+        ${!data.systems.length ? empty('No system yet', 'Add the firewall, server or service that needs a certificate.', add)
+          : panel('Systems', html`${data.systems.length > 8 && html`<div class="secure-filter"><input type="search" id="secure-filter" aria-label="Filter systems" placeholder="Filter by name, type or address" autocomplete="off" spellcheck="false" /></div>`}
+            <ul class="secure-list" id="secure-systems">${data.systems.map((s) => html`<li><a class="secure-row" href="${systemHref(s, chosen?.id)}">
+              <span class="secure-name"><strong>${s.name}</strong></span>
+              <small class="secure-about">${s.kind}</small><small class="secure-about">${s.address}</small>
+              <span class="secure-tail">${environment(s.environment)}<span class="secure-chevron" aria-hidden="true">›</span></span></a></li>`)}</ul>
+            <p class="secure-none" role="status" hidden>No system matches. Clear the filter or add the system.</p>`, { flush: true, count: data.systems.length })}${embedded && data.systems.length > 0 && html`<div class="actions">${add}</div>`}`;
+    },
+    bind(root, data, _params, { embedded } = {}) {
+      if (data.first) return views['secure-new'].bind(root, data, {}, { embedded });
+      const input = $('#secure-filter', root);
+      if (input) input.oninput = () => {
+        const wanted = input.value.trim().toLowerCase().split(/\s+/);
+        let shown = 0;
+        for (const row of root.querySelectorAll('#secure-systems > li')) {
+          const text = row.textContent.toLowerCase();
+          row.hidden = !wanted.every((w) => text.includes(w));
+          if (!row.hidden) shown++;
+        }
+        $('.secure-none', root).hidden = shown > 0;
+      };
+    },
+  };
+
+  // ---- 1b. a system that is not known yet -----------------------------------------------------
+  views['secure-new'] = {
+    section: 'certificates', parent, title: 'Add a system', form: true,
+    async load() {
+      if (!may('manage') || api.isSample()) return { refused: true };
+      return { adapters: (await load('adapters')).adapters.filter((a) => !a.capabilities.in_process) };
+    },
+    render: (data, { embedded } = {}) => embedded ? html`<div id="form-host"></div>` : data.refused ? html`${title('Add a system')}${panel('You can’t add a system', html`<p>Only an administrator can do this. Ask one to add it and to share it with your team.</p>`)}`
+      : html`${data.first ? title(NAME, 'Start with the system that needs a certificate.') : title('Add a system')}<div class="panel" id="form-host"></div>`,
+    bind(root, data, { certificate } = {}, { embedded } = {}) {
+      const host = $('#form-host', root);
+      if (host) V.connections.form(host, {
+        id: 'secure-system-form', submit: 'Add this system', reuse: true, adapters: data.adapters, cancel: embedded ? undefined : { href: data.first ? '#certificates' : '#secure' + keeping(certificate) },
+        onSuccess(result) {
+          location.hash = result.certificateCredential ? `#consumers/connections/${encodeURIComponent(result.id)}${keeping(certificate)}` : systemHref(result, certificate);
+        },
+      });
+    },
+  };
+
+  // ---- 2. what it uses today, and the certificate it gets ---------------------------------------
+  // What a person chose on a system page, kept while the page is open in this tab: going back finds it again.
+  // It holds no secret.
+  const drafts = new Map();
+
+  async function systemData({ connection, host, team, setup }) {
+    if (api.isSample()) return { refused: true };
+    const teams = await managedTeams();
+    if (!mayStart(teams)) return { refused: true };
+    const saved = setup ? await load('systemSetup', { id: setup }).catch((error) => { if ([404, 403].includes(error.status)) return null; throw error; }) : null;
+    const data = await systemOf({ connection, host, team, teams });
+    return saved?.state === 'draft' ? { ...data, saved: { ...saved.plan, setupId: setup, version: saved.version } } : data;
+  }
+  async function systemOf({ connection, host, team, teams }) {
+    const { adapters } = await load('adapters');
+    if (teams) {
+      const owner = teams.find((t) => t.id === team && t.connections?.some((c) => c.id === connection)) || teams.find((t) => t.connections?.some((c) => c.id === connection));
+      if (!owner) return { missing: true };
+      const { connection: c } = await api.call('checkSystemSetup', { body: { connectionProfileId: connection, ownerTeamId: owner.id, plan: { places: [], unattended: true } } });
+      const adapter = adapters.find((a) => a.type === c.adapter);
+      return { connection: c, adapter, name: c.name, kind: kindName(adapter), ownerTeamId: owner.id, team: owner.name, ...await managedOn(connection, adapter) };
+    }
+    const [{ connectionProfiles }, { hosts }] = await Promise.all([load('connectionProfiles'), hostList()]);
+    const enrolled = host ? hosts.find((h) => h.id === host) : hosts.find((h) => h.connection_profile_id === connection);
+    const c = connectionProfiles.find((p) => p.id === (connection || enrolled?.connection_profile_id));
+    if (!c) return host && enrolled ? { waiting: enrolled } : { missing: true };
+    const adapter = adapters.find((a) => a.type === c.adapter);
+    if (!adapter || adapter.capabilities.in_process) return { missing: true };
+    const { managed, consumers } = await managedOn(c.id, adapter);
+    const agent = adapter.capabilities.async_external_actor ? enrolled : null;
+    return { connection: c, adapter, name: agent?.hostname || c.name, kind: agent ? (agent.linux ? 'Linux server' : 'Windows server') : kindName(adapter), ownerTeamId: '', host: agent, managed, consumers };
+  }
+  async function managedOn(connectionId, adapter) {
+    const [{ consumers }, { systemSetups }] = await Promise.all([load('consumers'), load('systemSetups')]);
+    const own = await Promise.all(consumers.filter((c) => c.connectionProfileId === connectionId && c.adapterType === adapter.type).map((c) => load('consumer', { id: c.id })));
+    return { managed: logic.managedPlaces(own, systemSetups), consumers: own };
+  }
+
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  /** Reads what the system uses today. Nothing is changed on it. */
+  async function readSystem(data, draft, alive, step) {
+    const { connection, adapter, managed } = data;
+    const unread = (more) => ({ places: logic.unreadPlaces({ adapter, connection: data.host ? { host: data.host.hostname } : connection, managed, platform: platformOf(data) }), ...more });
+    if (data.team) return unread({ state: 'team' });
+    if (data.host) {
+      let host = await load('hostCertificateReview', { id: data.host.id });
+      let inventory = host.observations?.inventory;
+      if (draft.again || !inventory?.result) {
+        draft.again = false;
+        step('asking');
+        const { jobId } = await load('inspectHost', { id: data.host.id });
+        const until = clock.now() + 90e3;
+        for (;;) {
+          await wait(1500);
+          if (!alive()) return null;
+          const job = await load('job', { id: jobId });
+          if (job.state === 'succeeded') break;
+          if (['failed', 'needs_attention', 'cancelled'].includes(job.state)) return unread({ state: 'failed', cause: V.causes.of(job), text: job.error });
+          if (clock.now() > until) return unread({ state: 'failed', text: html`${data.name} did not answer within 90 seconds.${data.host.last_seen && html` It last reported ${when(data.host.last_seen)}.`} Check that the VERNIMP agent runs there and reaches this server.` });
+        }
+        host = await load('hostCertificateReview', { id: data.host.id });
+        inventory = host.observations?.inventory;
+      }
+      const places = logic.hostPlaces({ host, adapter, consumers: data.consumers, managed });
+      return { state: 'read', places, at: inventory?.observed_at };
+    }
+    try {
+      const answer = await load('connectionInventory', { id: connection.id });
+      let places = logic.connectionPlaces({ answer, adapter, connection, managed });
+      if (!places.length) places = unread().places;
+      // A place that did not name its certificate still serves one where VERNIMP connects anyway.
+      const own = places.find((p) => !p.certificate?.names.length && p.controlChannel && p.check !== 'readback');
+      if (own && connection.host) {
+        const seen = await api.call('inspectConnectionCertificate', { body: { adapter: connection.adapter, environment: connection.environment, host: connection.host, port: connection.port, allowLoopback: connection.allowLoopback } }).catch(() => null);
+        if (seen) {
+          const facts = { names: seen.dnsNames || [], issuer: seen.issuer, selfSigned: !!seen.selfSigned };
+          const at = own.certificate?.fingerprint;
+          // The same certificate at another place of the system has the same names. Another one is left as reported.
+          if (at && at === seen.fingerprint) for (const p of places) if (p.certificate?.fingerprint === at) Object.assign(p.certificate, facts, { issuer: p.certificate.issuer || seen.issuer });
+          if (!at) Object.assign(own, { read: true, certificate: { fingerprint: seen.fingerprint, title: seen.dnsNames?.[0] || seen.subject, notAfter: seen.notAfter, certificateId: '', certificateName: '', ...facts } });
+        }
+      }
+      const notice = answer.partial ? answer.cause : answer.inventory?.notice?.cause;
+      return { state: 'read', places, at: new Date(clock.now()).toISOString(), partial: notice || null };
+    } catch (error) {
+      if (error.status === 401 || error.updateHold) throw error;
+      return unread({ state: 'failed', cause: error.cause, text: words(error) });
+    }
+  }
+  const platformOf = (data) => (data.host ? (data.host.linux ? 'linux' : 'windows') : undefined);
+
+  const placeName = (p) => html`<strong>${p.label}</strong>${p.detail && !p.label.startsWith(p.detail) && html`<small class="break">${p.detail}</small>`}${p.note && html`<small class="break">${p.note}</small>`}`;
+  const SOON = 30 * 864e5;
+  /** When a certificate ends. Only one that needs attention gets a mark. */
+  function ends(notAfter) {
+    const state = V.ui.expiryState(notAfter);
+    const left = Date.parse(notAfter) - clock.now();
+    return html`<span title="${date(notAfter)}">${left <= 0 ? html`${chip('error', state.label)} ${state.text}` : left < SOON ? html`${chip('warning', 'Expires soon')} ${state.text}` : `Expires ${state.text}`}</span>`;
+  }
+  const certificateToday = (p) => {
+    const c = p.certificate;
+    if (!c) return html`<span class="muted">${p.read ? 'No certificate selected' : 'Not read'}</span>`;
+    return html`<span class="break">${c.certificateName || c.title || 'Certificate without a name'}${c.names.length > 1 && !c.certificateName && html` <span class="muted">+${c.names.length - 1}</span>`}</span>
+      <small class="break">${c.selfSigned ? 'Self-signed' : c.issuer || ''}</small>`;
+  };
+  const CHECKS = {
+    target: 'Checked at the address of the connection.',
+    readback: 'Cannot be seen over the network. VERNIMP reads the setting back.',
+    store: 'Installed only. No service changes.',
+  };
+  const addressText = (e, sni) => html`<code>${model.addressOf(e)}</code>${sni && sni !== e.host && html` as <code class="break">${sni}</code>`}`;
+
+  /** What the person decides about a place, and what the system has to allow there. */
+  function settingsMarkup(p) {
+    const allow = p.snippets.filter((s) => Object.entries(s.when || {}).every(([k, v]) => p.params[k] === v))
+      .map((s) => ({ ...s, text: V.snippets.fill(s.text, p.params) })).filter((s) => s.text !== null);
+    return html`${p.options.map((o) => html`<label class="secure-setting">${o.label}<select data-option="${o.name}" data-key="${p.key}">${o.values.map((v) =>
+        html`<option value="${v}" ${p.params[o.name] === v && html`selected`}>${o.words?.[v] || v}</option>`)}</select></label>`)}
+      ${p.secret && (may('manage') ? html`<label class="secure-setting">Password of the file<input type="password" data-secret data-key="${p.key}" autocomplete="new-password" ${p.params[p.secret] && html`placeholder="Stored"`} /></label>
+        <p class="hint">The service opens the file with it. VERNIMP keeps it encrypted.</p>` : html`<p class="hint">A global administrator has to store the password of this file.</p>`)}
+      ${V.snippets.markup(allow, p.key)}`;
+  }
+
+  function placeRow(draft, p, names) {
+    const on = draft.chosen.has(p.key);
+    const id = 'place-' + draft.places.indexOf(p);
+    const problem = draft.placeErrors[p.key];
+    const editing = on && p.endpoint && (draft.editing === p.key || !p.endpoint.port && !p.optional);
+    return html`<li class="secure-place ${on ? 'is-on' : ''}">
+      <label class="secure-pick"><input type="checkbox" id="${id}" data-place="${p.key}" ${on && html`checked`} />
+        <span class="secure-name">${placeName(p)}</span>
+        <span class="secure-now">${certificateToday(p)}</span>
+        <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
+      ${on && html`<div class="secure-check">${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
+        : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
+            <label>Address clients use<input type="text" data-address="host" data-key="${p.key}" value="${p.endpoint.host}" autocomplete="off" spellcheck="false" /></label>
+            <label class="secure-port">Port<input type="text" inputmode="numeric" data-address="port" data-key="${p.key}" value="${p.endpoint.port || ''}" autocomplete="off" /></label></div>
+            <p class="hint">After the change VERNIMP connects here and looks at the certificate.</p>`
+        : html`<p>${p.endpoint.port ? html`Checked at ${addressText(p.endpoint, logic.serverName(draft, p, names))}` : 'VERNIMP does not know the address, so it cannot check this place.'}
+            <button type="button" class="link" data-edit-address="${p.key}">${p.endpoint.port ? 'Change' : 'Enter it'}<span class="visually-hidden"> the address for ${p.label}</span></button></p>`}
+        ${settingsMarkup(p)}
+        ${problem && html`<p class="error-text" role="alert">${problem.text}</p>${problem.use && html`<div class="actions"><button type="button" data-use-address="${problem.use}" data-key="${p.key}">Use ${problem.use}</button></div>`}
+          ${problem.link && html`<div class="actions">${linkButton(problem.link.label, problem.link.href)}</div>`}
+          ${problem.again && html`<div class="actions">${button('Try again', { type: 'submit' })}</div>`}`}</div>`}
+    </li>`;
+  }
+
+  const asSentence = (text) => String(text).replace(/^./, (c) => c.toUpperCase()).replace(/\.*$/, '.');
+  /** Why a place was refused and, if the server knows a way out, the address that works. */
+  function placeProblem(problem, place, address) {
+    if (problem.code === 'endpoint_not_allowed' && problem.evidence?.reason === 'unresolved')
+      return { text: `VERNIMP does not find ${place.endpoint.host} in DNS, so it could not check the result. Enter an address it can reach.`, use: address && address !== place.endpoint.host ? address : '' };
+    const step = V.causes.CODES[problem.code]?.step?.({ code: problem.code, evidence: problem.evidence }, {});
+    return { text: asSentence(problem.message), link: step?.href && step, again: step?.want === 'retry' };
+  }
+
+  /** The cause with the system under the name the person gave it, and its address said once. */
+  function named(cause, name) {
+    if (!cause?.summary || !/^The system /.test(cause.summary)) return cause;
+    const evidence = { ...cause.evidence };
+    if (cause.summary.includes(evidence.endpoint)) delete evidence.endpoint;
+    return { ...cause, summary: cause.summary.replace('The system', () => name), evidence };
+  }
+
+  const isReading = (draft) => ['none', 'reading', 'asking'].includes(draft.read.state);
+  function placesMarkup(data, draft, names) {
+    const { read } = draft;
+    if (isReading(draft)) return html`<p class="secure-wait" role="status">${read.state === 'asking' ? html`Waiting for ${data.name} to report its services. This can take a minute.${data.host?.last_seen && html` It last reported ${when(data.host.last_seen)}.`}` : html`Reading which certificates ${data.name} uses…`}</p>`;
+    const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
+    const managed = draft.places.filter((p) => p.managed && !p.managed.unfinished);
+    const unfinished = draft.places.filter((p) => p.managed?.unfinished);
+    const blocked = draft.places.filter((p) => !p.managed && (p.reason || !p.kind));
+    const kinds = read.state === 'failed' && read.cause && !draft.manual ? [] : logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
+    const failed = read.state === 'failed';
+    const credential = read.cause?.code === 'credential_rejected';
+    const repair = failed && credential && may('manage') && button('Replace credential…',
+      { action: 'replace-connection', data: { id: data.connection.id, name: data.connection.name, format: data.adapter.connection ? 'json' : 'token' }, tone: 'primary' });
+    return html`
+      ${failed && draft.manual && html`<p class="notice">${data.name} could not be read, so this list may be incomplete. ${button('Read again', { action: 'secure-read', tone: 'link' })}</p>`}
+      ${failed && !draft.manual && html`<div class="secure-cause">${V.causes.block(named(read.cause, data.name), { text: read.text, step: !repair, here: location.hash, retry: '' })}
+        ${repair && html`<p>The system is saved. VERNIMP reads it again with the new credential.</p>`}
+        <div class="actions">${repair}${!repair && button('Read again', { action: 'secure-read', tone: 'primary' })}${!repair && open.length > 0 && button('Choose the place myself', { action: 'secure-manual' })}</div></div>`}
+      ${read.state === 'team' && html`<p class="secure-note">Only a global administrator can read what this system uses, because other teams may use it too. Choose the place yourself.</p>`}
+      ${read.partial && html`<p class="notice">Some places could not be read. ${read.partial.summary || ''}</p>`}
+      ${(!failed || draft.manual) && html`
+        ${unfinished.length > 0 && html`<p class="secure-label">Not finished</p><ul class="secure-list">${unfinished.map((p) => { const s = p.managed.unfinished; return html`<li><a class="secure-row" href="${s.id ? setupHref(s.id) : '#certificates/' + encodeURIComponent(p.managed.certificateId)}">
+          <span class="secure-name">${placeName(p)}<small>${p.managed.certificateName} was not delivered here yet</small></span><span class="secure-tail">${s.id && chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`; })}</ul>`}
+        ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names))}</ul>`
+          : !unfinished.length && (!kinds.length || managed.length) ? html`<p class="secure-note"><strong>${managed.length ? 'VERNIMP already renews every certificate it found here.' : 'No place for a certificate was found.'}</strong></p>` : ''}
+        ${kinds.length > 0 && typedPlaceMarkup(data, draft, kinds, open.length === 0)}
+        ${managed.length > 0 && html`<details class="secure-more" data-detail="secure-managed"><summary>${count(managed.length, 'place')} VERNIMP already renews</summary>
+          <ul class="secure-list">${managed.map((p) => html`<li><a class="secure-row" href="#certificates/${encodeURIComponent(p.managed.certificateId)}"><span class="secure-name">${placeName(p)}</span><span class="secure-tail">${p.managed.certificateName}</span></a></li>`)}</ul></details>`}
+        ${blocked.length > 0 && html`<details class="secure-more" data-detail="secure-blocked"><summary>${count(blocked.length, 'place')} VERNIMP cannot change</summary>
+          <ul class="secure-list">${blocked.map((p) => html`<li class="secure-row"><span class="secure-name">${placeName(p)}<small>${p.reason}</small></span></li>`)}</ul></details>`}`}
+      ${read.at && html`<p class="secure-read">Read ${when(read.at)}. ${button('Read again', { action: 'secure-read', tone: 'link' })}</p>`}`;
+  }
+
+  const fieldOf = (kind, param) => {
+    const { label, hint } = kind.choice ? { label: kind.choice.field, hint: kind.choice.hint } : V.bindingField?.(kind.kind, param) || {};
+    return { label: label || param.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), hint };
+  };
+  const typedKind = (draft, kinds) => kinds.find((k) => k.id === draft.typedKind || k.kind === draft.typedKind) || (kinds.length === 1 || kinds[0]?.choice ? kinds[0] : null);
+  function typedPlaceMarkup(data, draft, kinds, open) {
+    const kind = typedKind(draft, kinds);
+    const units = kind?.params.includes('unit') && data.host?.linux && V.bindingUnits(kind.kind, data.host.linux);
+    const field = (p) => {
+      const { label, hint } = fieldOf(kind, p);
+      return html`<label>${label}${p === 'unit' && units ? html`<select data-typed-param="${p}">${units.length > 1 && html`<option value="">Choose…</option>`}${units.map((u) => html`<option value="${u}">${u}</option>`)}</select>`
+        : html`<input type="text" data-typed-param="${p}" autocomplete="off" spellcheck="false" />${hint && html`<small>${hint}</small>`}`}</label>`;
+    };
+    const place = kind?.params.filter((p) => p !== logic.secretOf(kind)) || [];
+    const optional = place.filter((p) => kind.optional_params?.includes(p));
+    return html`<details class="secure-more" data-detail="secure-typed" ${(open || draft.typedOpen) && html`open`}><summary>${kinds[0].choice?.label || 'The place is not listed'}</summary>
+      <div class="secure-typed">
+        ${kinds.length > 1 && html`<label>What is it?<select data-typed-kind>${!kinds[0].choice && html`<option value="">Choose…</option>`}${kinds.map((k) => html`<option value="${k.id}" ${k === kind && html`selected`}>${k.choice?.label || logic.placeWords(k).label}</option>`)}</select></label>`}
+        ${kind && (units && !units.length ? html`<p class="hint">${data.name} allows no service for this yet. ${linkButton('Open the server', '#hosts/' + encodeURIComponent(data.host.id))}</p>`
+          : html`${place.filter((p) => !optional.includes(p)).map(field)}
+          ${optional.length > 0 && html`<details data-detail="secure-typed-more"><summary>Owner and other settings</summary><div class="secure-typed">${optional.map(field)}</div></details>`}
+          <div class="actions">${button('Add this place', { action: 'secure-add-place' })}</div><p class="error-text" id="typed-error" role="alert"></p>`)}
+      </div></details>`;
+  }
+
+  function existingChoice(draft, c) {
+    return html`<label class="secure-option"><input type="radio" name="secure-certificate" value="${c.id}" ${draft.certificateId === c.id && html`checked`} />
+      <span class="secure-name"><strong>Use “${c.name}”</strong><small class="break">${c.names.slice(0, 3).join(', ')}${c.names.length > 3 && ` +${c.names.length - 3}`}</small>${c.lacks?.length > 0 && html`<small class="secure-bad">Does not cover ${list(c.lacks)}</small>`}</span>
+      <span class="secure-now"><small>${c.signedByHand ? 'Signed by hand' : c.issuer}</small></span><span class="secure-when">${mode(c.issuerEnvironment === 'production' ? c.environment : c.issuerEnvironment)} ${c.notAfter ? ends(c.notAfter) : 'Not ordered yet'}</span></label>`;
+  }
+
+  function nameRow(draft, n) {
+    const status = draft.status?.[n.name];
+    const id = 'name-' + draft.names.indexOf(n);
+    return html`<li><label class="secure-dns"><input type="checkbox" data-name="${n.name}" ${n.on && html`checked`} aria-describedby="${id}" />
+      <span class="break">${n.name}</span></label>
+      <small id="${id}" class="${n.on && status && !status.ok && !status.unchecked ? 'secure-bad' : 'muted'}">${!status ? (draft.checking ? 'Checking…' : '')
+        : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'The CA accepts it') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : `Cannot be validated: ${status.reason}.`}</small></li>`;
+  }
+
+  function certificateMarkup(data, draft) {
+    const check = draft.check;
+    if (!check && !draft.checkError) return html`<p class="secure-wait" role="status">Looking for a certificate that fits…</p>`;
+    if (!check) return html`<p class="error-text" role="alert">${draft.checkError}</p><div class="actions">${button('Try again', { action: 'secure-check' })}</div>`;
+    const existing = check.existing;
+    const fresh = !draft.certificateId;
+    const ca = check.cas.find((c) => c.id === (draft.caProfileId || check.caProfileId));
+    const noDNS = fresh && ca?.needsDns && draft.names.some((n) => n.on) && draft.names.filter((n) => n.on).every((n) => draft.status?.[n.name] && !draft.status[n.name].ok && !draft.status[n.name].unchecked && !draft.status[n.name].choices && !draft.status[n.name].beyondTeam);
+    // Only if VERNIMP cannot tell which of several providers to use, or two of them do not fit together.
+    const providers = [...new Map(draft.names.filter((n) => n.on && draft.status?.[n.name]?.choices).map((n) => [draft.status[n.name].zone, draft.status[n.name]])).values()];
+    const caField = check.cas.length === 0 ? html`<p class="notice">No certificate authority is ready. ${may('manage') ? html`<a href="#settings/ca/new">Add a certificate authority</a> and come back; your choice stays here.` : 'Ask an administrator to give your team one.'}</p>`
+      : check.cas.length === 1 ? html`<p class="secure-ca">Issued by <strong>${ca?.name || check.cas[0].name}</strong> ${mode(check.cas[0].environment)}${draft.unsuitable && may('manage') && html`<br><a href="#settings/ca/new">Add another certificate authority</a>`}</p>`
+      : html`<label class="secure-ca">Issued by<select data-ca>${!ca && html`<option value="">Choose…</option>`}${check.cas.map((c) => html`<option value="${c.id}" ${c === ca && html`selected`}>${c.name}${c.environment !== 'production' && ` (${V.ui.ENVIRONMENTS[c.environment]})`}</option>`)}</select></label>`;
+    const form = html`<div class="secure-new">
+        <p class="secure-label" id="secure-names-label">Names in the certificate</p>
+        ${draft.names.length > 0 ? html`<ul class="secure-names" aria-labelledby="secure-names-label">${draft.names.map((n) => nameRow(draft, n))}</ul>` : html`<p class="muted">The system showed no name. Enter the name people type to reach it.</p>`}
+        <div class="secure-add-name"><input type="text" id="secure-name" aria-label="Another name" placeholder="${draft.names.length ? 'Another name' : 'www.example.com'}" autocomplete="off" autocapitalize="off" spellcheck="false" /><button type="button" data-add-name>Add name</button></div>
+        ${draft.places.some((p) => draft.chosen.has(p.key) && p.certificate?.moreNames) && html`<p class="notice">The certificate in use has more names than ${data.name} reported. Compare them before you go on, and add what is missing.</p>`}
+        <p class="error-text" id="secure-name-error" role="alert"></p>
+        ${noDNS && html`<p class="notice">${may('manage') ? html`Enter another name, or <a href="#settings/dns/new">add a DNS provider</a> for ${draft.names.find((n) => n.on).name} and come back. Your choice stays here.` : `Enter another name, or ask an administrator to give your team the DNS provider for ${draft.names.find((n) => n.on).name}.`}</p>`}
+        ${providers.map((s) => html`<label class="secure-ca">DNS provider for ${s.zone}<select data-dns="${s.zone}">${!s.dnsProfileId && html`<option value="">Choose…</option>`}${s.choices.map((c) => html`<option value="${c.id}" ${c.id === s.dnsProfileId && html`selected`}>${c.name}</option>`)}</select></label>`)}
+        ${caField}
+        ${ca && ca.environment !== 'production' && html`<p class="hint">${ca.environment === 'staging' ? 'A trial certificate: browsers do not trust it. Use it to see that everything works, then change the authority.' : 'For the lab only. Other computers may not trust it.'}</p>`}
+      </div>`;
+    if (!existing.length) return form;
+    const [shown, rest] = [existing.slice(0, 3), existing.slice(3)];
+    return html`<fieldset class="secure-options"><legend class="visually-hidden">Certificate</legend>
+      ${shown.map((c) => existingChoice(draft, c))}
+      ${rest.length > 0 && html`<details class="secure-more" data-detail="secure-existing" ${rest.some((c) => c.id === draft.certificateId) && html`open`}><summary>${rest.length} more that fit</summary>${rest.map((c) => existingChoice(draft, c))}</details>`}
+      <label class="secure-option"><input type="radio" name="secure-certificate" value="" ${fresh && html`checked`} /><span class="secure-name"><strong>New certificate</strong></span></label>
+      </fieldset>${fresh && form}`;
+  }
+
+  const chosenNames = (draft) => draft.certificateId ? draft.check?.existing.find((c) => c.id === draft.certificateId)?.names || [] : draft.names.filter((n) => n.on).map((n) => n.name);
+
+  views['secure-system'] = {
+    section: 'certificates', parent,
+    title: (d) => d.name || NAME,
+    load: systemData,
+    // The page is a form: only the person's own action draws it again.
+    holdRefresh: () => true,
+    render(data) {
+      if (data.refused) return refusal();
+      if (data.missing) return html`${title('System not found', 'It was removed, or your team may not use it.', linkButton('Choose a system', '#secure', 'primary'))}`;
+      if (data.waiting) return html`${title(data.waiting.hostname, 'This server is not confirmed yet.', linkButton('Confirm this server', '#hosts/' + encodeURIComponent(data.waiting.id), 'primary'))}`;
+      const c = data.connection;
+      return html`${title(html`Add a certificate to ${data.name}`, html`<span class="secure-facts"><span>${data.kind}</span>${c.host && !data.adapter.capabilities.async_external_actor && html`<span><code>${model.addressOf(c)}</code></span>`}${data.team && html`<span>${data.team}</span>`}${environment(c.environment)}</span>`)}
+        <form id="secure-form" novalidate aria-label="Add a certificate to ${data.name}">
+          ${panel('Which places get the certificate?', html`<div id="secure-places"></div>`, { id: 'secure-places-title' })}
+          <div id="secure-certificate" hidden>${panel('Which certificate should it use?', html`<div id="secure-certificate-body"></div>`, { id: 'secure-certificate-title' })}</div>
+          <p class="error-text" id="secure-error" role="alert" tabindex="-1"></p>
+          <div class="actions secure-submit" id="secure-submit" hidden><button type="submit" class="primary">Review</button></div>
+        </form>`;
+    },
+    bind(root, data, params) {
+      const form = $('#secure-form', root);
+      if (!form) return;
+      const key = `${data.connection.id} ${data.ownerTeamId}`;
+      const target = data.host ? { host: data.host.hostname } : data.connection;
+      const draft = logic.draftOf(drafts.get(key), data.saved, { adapter: data.adapter, platform: platformOf(data), connection: target, managed: data.managed });
+      drafts.set(key, draft);
+      const alive = () => form.isConnected && drafts.get(key) === draft;
+      const body = (plan) => ({ connectionProfileId: data.connection.id, ...(data.ownerTeamId ? { ownerTeamId: data.ownerTeamId } : {}), plan });
+      const chosen = () => draft.places.filter((p) => draft.chosen.has(p.key));
+      // What the link chooses counts once, also in a page that was open before. After that the person decides.
+      const link = [params.place, params.certificate, params.consumer, params.names].flat().filter(Boolean).join(' ');
+      const arrives = () => link && link !== draft.link;
+
+      const secretField = (key) => `[data-secret][data-key="${CSS.escape(key)}"]`;
+      /** Draws one part again and leaves focus where it was. */
+      function part(selector, markup) {
+        const host = $(selector, root);
+        const active = host.contains(document.activeElement) ? document.activeElement : null;
+        const find = active && ['data-place', 'data-name', 'data-address', 'data-ca', 'data-dns', 'data-typed-kind', 'data-typed-param', 'data-option', 'data-secret', 'id', 'value'].filter((n) => active.hasAttribute(n))
+          .map((n) => `[${n}="${CSS.escape(active.getAttribute(n))}"]` + (active.dataset.key ? `[data-key="${CSS.escape(active.dataset.key)}"]` : ''))[0];
+        const typed = [...host.querySelectorAll('[data-typed-param], [data-secret], #secure-name')].map((i) => [i.id ? '#' + i.id : i.dataset.typedParam ? `[data-typed-param="${i.dataset.typedParam}"]` : secretField(i.dataset.key), i.value]);
+        const open = [...host.querySelectorAll('details[data-detail]')].map((d) => [d.dataset.detail, d.open]);
+        put(host, markup);
+        for (const [at, value] of typed) { const i = host.querySelector(at); if (i && value) i.value = value; }
+        for (const [name, was] of open) { const d = host.querySelector(`details[data-detail="${CSS.escape(name)}"]`); if (d) d.open = was; }
+        if (find) host.querySelector(find)?.focus({ preventScroll: true });
+      }
+      const drawPlaces = () => part('#secure-places', placesMarkup(data, draft, chosenNames(draft)));
+      function draw() {
+        drawPlaces();
+        const any = !isReading(draft) && draft.chosen.size > 0;
+        $('#secure-certificate', root).hidden = !any;
+        // The way on stays in sight: without a place it says what is missing.
+        const unread = draft.read.state === 'failed' && !draft.manual;
+        $('#secure-submit', root).hidden = !any && (isReading(draft) || unread || !draft.places.some((p) => !p.managed && !p.reason && p.kind));
+        const head = $('#secure-places', root).closest('.panel')?.querySelector('h2');
+        if (head) head.textContent = unread ? `${data.name} could not be read` : 'Which places get the certificate?';
+        if (any) part('#secure-certificate-body', certificateMarkup(data, draft));
+        $('#secure-error', root).textContent = draft.error;
+      }
+
+      // The names follow the chosen places until the person changes one of them. A saved plan has its names already.
+      function followNames(on = true) {
+        const wanted = logic.wantedNames(chosen(), target);
+        const kept = draft.names.filter((n) => n.typed || wanted.includes(n.name));
+        for (const name of wanted) if (!kept.some((n) => n.name === name)) kept.push({ name, on, touched: !on });
+        draft.names = kept;
+      }
+      const checkPlan = () => ({ ...logic.planOf({ ...draft, certificateId: '' }, {}), places: [], dnsProfileIds: draft.saved?.dnsProfileIds || [], caProfileId: draft.caProfileId || undefined });
+      async function recheck() {
+        const sequence = ++draft.sequence;
+        draft.checking = true;
+        draft.checkError = '';
+        draw();
+        try {
+          const ask = () => api.call('checkSystemSetup', { body: { ...body(checkPlan()), dnsChoices: draft.dns || {} } });
+          let check = await ask();
+          if (sequence !== draft.sequence || !alive()) return;
+          draft.status = { ...draft.status, ...Object.fromEntries(check.names.map((n) => [n.name, n])) };
+          // A name found on the system that nothing here can validate is left out, and says so. Never all of them.
+          const bad = draft.names.filter((n) => n.on && !n.typed && !n.touched && draft.status[n.name] && !draft.status[n.name].ok && !draft.status[n.name].unchecked && !draft.status[n.name].choices);
+          if (bad.length && draft.names.some((n) => n.on && !bad.includes(n))) {
+            for (const n of bad) n.on = false;
+            check = await ask();
+            if (sequence !== draft.sequence || !alive()) return;
+          }
+          // The person came with this certificate, so it is offered in any case, with what it lacks.
+          if (draft.wantedCertificate && !check.existing.some((c) => c.id === draft.wantedCertificate)) {
+            const c = await load('certificate', { id: draft.wantedCertificate }).catch(() => null);
+            if (sequence !== draft.sequence || !alive()) return;
+            if (c && !c.archived && !c.deleted) check.existing.unshift({ ...c, issuer: c.caProfile, issuerEnvironment: c.environment, signedByHand: c.renewalSource === 'manual', lacks: draft.names.filter((n) => n.on && !c.names.some((have) => logic.covers(have, n.name))).map((n) => n.name) });
+          }
+          draft.check = check;
+          // Something that fits already comes first, until the person decides otherwise.
+          const fits = (id) => check.existing.some((c) => c.id === id);
+          if (draft.wantedCertificate && fits(draft.wantedCertificate)) draft.certificateId = draft.wantedCertificate;
+          else if (draft.certificateId === null || (draft.certificateId && !fits(draft.certificateId)) || (!draft.decided && !draft.names.some((n) => n.typed)))
+            draft.certificateId = draft.decided ? '' : fits(draft.certificateId) ? draft.certificateId : check.certificateId;
+        } catch (error) {
+          if (sequence !== draft.sequence || !alive() || error.status === 401) return;
+          draft.checkError = words(error);
+        }
+        draft.checking = false;
+        draw();
+      }
+      function choose(changed) {
+        draft.error = '';
+        if (changed) followNames();
+        if (draft.chosen.size) recheck();
+        else draw();
+      }
+
+      async function read() {
+        const run = ++draft.sequence;
+        draft.read = { state: 'reading' };
+        draw();
+        let result;
+        try {
+          result = await readSystem(data, draft, () => alive() && run === draft.sequence, (state) => { draft.read = { state }; if (alive()) draw(); });
+        } catch (error) {
+          if (error.status === 401) return;
+          result = { state: 'failed', text: words(error), places: [] };
+        }
+        if (!result || run !== draft.sequence) return;
+        logic.takeRead(draft, logic.withWaiting(logic.order(result.places, clock.now()), data.consumers));
+        draft.read = { state: result.state, at: result.at, cause: result.cause, text: result.text, partial: result.partial };
+        if (draft.saved && !arrives()) followNames(false);
+        else preselect();
+        if (alive()) choose(true);
+      }
+      function preselect() {
+        const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
+        if (params.place && arrives()) {
+          const { kind, params: wanted } = logic.parseKey(params.place);
+          // A link may name only the kind of place. Then the one place of that kind is meant, or the person fills it in.
+          const same = open.filter((p) => p.kind === kind);
+          const at = !Object.keys(wanted).length && same.length === 1 ? same[0].key : logic.placeKey(kind, wanted);
+          const manifest = !draft.places.some((p) => p.key === at) && model.bindingKinds({ agentPlatform: platformOf(data) }, data.adapter).find((k) => k.kind === kind);
+          if (manifest?.params?.some((p) => !wanted[p] && !manifest.optional_params?.includes(p))) Object.assign(draft, { typedKind: kind, typedOpen: !same.length });
+          else if (manifest) { draft.places.push(logic.typedPlace(manifest, wanted, { connection: target, managed: data.managed })); draft.manual = true; }
+          if (draft.places.some((p) => p.key === at && !p.managed && !p.reason)) draft.chosen = new Set([at]);
+          for (const name of params.names || []) if (!draft.names.some((n) => n.name === name)) draft.names.push({ name, on: true, typed: true });
+        } else if (!draft.chosen.size) {
+          const waiting = open.filter((p) => p.waits && (!params.certificate || p.waits === params.certificate));
+          for (const p of waiting.length ? waiting : open.length === 1 && draft.read.state !== 'failed' ? open : []) draft.chosen.add(p.key);
+        }
+        draft.consumerId = params.consumer || draft.consumerId || '';
+        draft.link = link || draft.link;
+        draft.wantedCertificate = params.certificate || chosen().find((p) => p.waits)?.waits || draft.wantedCertificate;
+      }
+
+      function addName() {
+        const input = $('#secure-name', root);
+        const name = input.value.trim().toLowerCase().replace(/\.$/, '');
+        const say = (text) => { $('#secure-name-error', root).textContent = text; input.focus(); };
+        if (!name) return say('Enter a name.');
+        if (/^https?:|[/\s]/.test(name)) return say('Enter only the name, for example www.example.com.');
+        const same = draft.names.find((n) => n.name === name);
+        if (same) same.on = same.touched = true;
+        else draft.names.push({ name, on: true, typed: true });
+        input.value = '';
+        recheck();
+        $('#secure-name', root)?.focus();
+      }
+
+      form.addEventListener('input', ({ target: el }) => {
+        const p = el.dataset.secret !== undefined && draft.places.find((x) => x.key === el.dataset.key);
+        if (!p || !draft.placeErrors[p.key]) return;
+        delete draft.placeErrors[p.key];
+        el.closest('li').querySelector('.error-text')?.remove();
+      });
+      form.addEventListener('change', (event) => {
+        const el = event.target;
+        if (el.dataset.place !== undefined) {
+          draft.chosen[el.checked ? 'add' : 'delete'](el.dataset.place);
+          delete draft.placeErrors[el.dataset.place];
+          choose(true);
+        } else if (el.dataset.name !== undefined) {
+          const n = draft.names.find((x) => x.name === el.dataset.name);
+          n.on = el.checked;
+          n.touched = true;
+          choose(false);
+        } else if (el.dataset.address) {
+          const p = draft.places.find((x) => x.key === el.dataset.key);
+          p.endpoint[el.dataset.address] = el.value.trim();
+          p.endpoint.sni = '';
+        } else if (el.dataset.option) {
+          const p = draft.places.find((x) => x.key === el.dataset.key);
+          p.params = { ...p.params, [el.dataset.option]: el.value };
+          delete draft.placeErrors[p.key];
+          drawPlaces();
+        } else if (el.dataset.ca !== undefined) {
+          draft.caProfileId = el.value;
+          draft.status = {};
+          for (const n of draft.names) if (!n.touched) n.on = true;
+          choose(false);
+        } else if (el.dataset.dns !== undefined) {
+          draft.dns = { ...draft.dns, [el.dataset.dns]: el.value };
+          choose(false);
+        } else if (el.name === 'secure-certificate') {
+          draft.certificateId = el.value;
+          draft.decided = true;
+          draft.wantedCertificate = '';
+          draw();
+        } else if (el.dataset.typedKind !== undefined) {
+          draft.typedKind = el.value;
+          draft.typedOpen = true;
+          drawPlaces();
+        }
+      });
+      form.addEventListener('click', (event) => {
+        const el = event.target.closest('button');
+        if (!el) return;
+        if (el.dataset.editAddress !== undefined) {
+          draft.editing = el.dataset.editAddress;
+          drawPlaces();
+          root.querySelector(`[data-address=host][data-key="${CSS.escape(draft.editing)}"]`)?.focus();
+        } else if (el.dataset.useAddress) {
+          // The server is the same for every place, so its address is as well.
+          const from = draft.places.find((p) => p.key === el.dataset.key).endpoint.host;
+          for (const p of chosen()) if (p.endpoint?.host === from) {
+            p.endpoint = { ...p.endpoint, host: el.dataset.useAddress, sni: '' };
+            delete draft.placeErrors[p.key];
+          }
+          draft.error = '';
+          draw();
+          $('#secure-submit button', root).focus();
+        } else if (el.dataset.addName !== undefined) addName();
+        else if (el.dataset.action === 'secure-add-place') {
+          const kinds = logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
+          const kind = typedKind(draft, kinds);
+          const values = Object.fromEntries([...root.querySelectorAll('[data-typed-param]')].map((i) => [i.dataset.typedParam, i.value.trim()]).filter(([, v]) => v));
+          const [missing] = logic.missingOf(kind, values);
+          if (missing) {
+            $('#typed-error', root).textContent = `${fieldOf(kind, missing).label} is required.`;
+            const field = root.querySelector(`[data-typed-param="${missing}"]`);
+            for (let d = field.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+            return field.focus();
+          }
+          const p = logic.typedPlace(kind, values, { connection: target, managed: data.managed });
+          if (!draft.places.some((x) => x.key === p.key)) draft.places.push(p);
+          draft.chosen.add(p.key);
+          draft.typedOpen = false;
+          for (const i of root.querySelectorAll('[data-typed-param]')) i.value = '';
+          const d = root.querySelector('[data-detail="secure-typed"]');
+          if (d) d.open = false;
+          choose(true);
+          // What is still to decide about the new place stands in its row.
+          (root.querySelector(`:is([data-option], [data-secret])[data-key="${CSS.escape(p.key)}"]`) || root.querySelector(`[data-place="${CSS.escape(p.key)}"]`))?.focus();
+        } else if (el.dataset.action === 'secure-manual') {
+          draft.manual = true;
+          draw();
+          root.querySelector('[data-place]')?.focus();
+        } else if (el.dataset.action === 'secure-read') {
+          draft.again = true;
+          read();
+        } else if (el.dataset.action === 'secure-check') recheck();
+      });
+      form.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        if (event.target.id === 'secure-name') { event.preventDefault(); addName(); }
+        else if (event.target.dataset.typedParam) { event.preventDefault(); root.querySelector('[data-action="secure-add-place"]')?.click(); }
+      });
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const submit = $('#secure-submit button', root);
+        // What is sent is what the page shows: nothing changes while it is on its way.
+        const busy = (on) => {
+          for (const part of ['#secure-places', '#secure-certificate']) $(part, root).inert = on;
+          submit.disabled = on;
+          submit.textContent = on ? 'Preparing the review…' : 'Review';
+        };
+        const stop = (text, focus) => {
+          busy(false);
+          draft.error = text;
+          draw();
+          (focus && root.querySelector(focus) || $('#secure-error', root)).focus();
+        };
+        if ($('#secure-name', root)?.value.trim()) return addName();
+        if (!draft.chosen.size) return stop('Tick at least one place.', '[data-place]');
+        if (draft.checking) await waitForCheck(draft);
+        if (!alive() || !draft.check) return;
+        draft.placeErrors = {};
+        for (const p of chosen()) {
+          const port = Number(p.endpoint?.port);
+          if (!p.endpoint || (!p.endpoint.port && p.optional)) continue;
+          if (!p.endpoint.host || !Number.isInteger(port) || port < 1 || port > 65535) {
+            draft.placeErrors[p.key] = { text: !p.endpoint.host ? 'Enter the address clients use.' : 'Enter a port from 1 to 65535.' };
+            draft.editing = p.key;
+          }
+        }
+        const locked = chosen().find((p) => p.secret && !p.params[p.secret] && !root.querySelector(secretField(p.key))?.value);
+        if (locked) {
+          draft.placeErrors[locked.key] = { text: may('manage') ? 'Enter the password of the file.' : 'The password of this file is not stored yet.' };
+          return stop('', secretField(locked.key));
+        }
+        const wrong = Object.keys(draft.placeErrors)[0];
+        if (wrong) return stop('', `[data-address=${draft.places.find((p) => p.key === wrong).endpoint.host ? 'port' : 'host'}][data-key="${CSS.escape(wrong)}"]`);
+        let plan = logic.planOf(draft, draft.check);
+        if (!plan.certificateId) {
+          if (!plan.names.length) return stop('Enter at least one name for the certificate.', '#secure-name');
+          if (!plan.caProfileId) return stop('Choose who issues the certificate.', '[data-ca]');
+          if (plan.names.some((n) => draft.status?.[n]?.choices && !draft.status[n].ok)) return stop('Choose the DNS provider for the names.', '[data-dns]');
+          const refused = plan.names.find((n) => draft.status?.[n] && !draft.status[n].ok && !draft.status[n].unchecked);
+          if (refused && draft.status[refused].beyondTeam) return stop(`${data.team} may not use ${refused}. Clear it, or ask an administrator to allow it in the settings of the team.`, `[data-name="${CSS.escape(refused)}"]`);
+          if (refused) return stop(`${refused} cannot be validated. Clear it, or add a DNS provider for it.`, `[data-name="${CSS.escape(refused)}"]`);
+        }
+        busy(true);
+        try {
+          // The plan holds only the reference. The password itself is sent once and not kept here.
+          for (const p of chosen().filter((p) => p.secret)) {
+            const field = root.querySelector(secretField(p.key));
+            if (!field?.value) continue;
+            const { [p.secret]: stored } = await api.call('createLinuxPFXPassword', { params: { id: data.host.id }, body: { password: field.value } });
+            root.querySelector(secretField(p.key)).value = ''; // the row may have been drawn again
+            p.params = { ...p.params, [p.secret]: stored };
+          }
+          plan = logic.planOf(draft, draft.check);
+          const check = await api.call('checkSystemSetup', { body: body(plan) });
+          const places = chosen();
+          for (const p of check.problems) if (p.place >= 0) draft.placeErrors[places[p.place].key] = placeProblem(p, places[p.place], data.host?.address);
+          if (check.problems.length) {
+            const general = check.problems.find((p) => p.place < 0);
+            draft.unsuitable = general?.code === 'setup_issuer_unsuitable';
+            const n = Object.keys(draft.placeErrors).length;
+            return stop(general ? asSentence(general.message) : `${count(n, 'place')} ${n === 1 ? 'needs' : 'need'} attention. The reason is marked there.`,
+              draft.unsuitable ? plan.certificateId ? '[name="secure-certificate"]:checked' : '[data-ca]' : n > 0 && `[data-place="${CSS.escape(Object.keys(draft.placeErrors)[0])}"]`);
+          }
+          let id = draft.setupId;
+          if (id) {
+            try {
+              logic.wasSaved(draft, plan, id, (await api.call('updateSystemSetup', { params: { id }, body: { ...body(plan), version: draft.version } })).version);
+            } catch (error) {
+              if (error.status === 409) notice.set(id, words(error)); // the next page shows it as it is now
+              else if (error.status === 404) id = ''; // removed in the meantime: this is a new one
+              else throw error;
+            }
+          }
+          if (!id) {
+            const made = await api.call('createSystemSetup', { body: body(plan), idempotencyKey: draft.keyFor(body(plan), 'setup') });
+            id = made.id;
+            logic.wasSaved(draft, plan, id, made.version);
+          }
+          location.hash = setupHref(id);
+        } catch (error) {
+          if (error.status === 401 || !alive()) return;
+          stop(words(error));
+        }
+      });
+      draft.keyFor ||= api.keyed();
+
+      // A page that comes back shows what was chosen; a failed read is tried again.
+      if (draft.read.state === 'read' || draft.read.state === 'team') {
+        const known = new Map(data.managed.map((m) => [m.key, m]));
+        for (const p of draft.places) if (known.has(p.key)) { p.managed = known.get(p.key); draft.chosen.delete(p.key); }
+        if (arrives()) preselect();
+        choose(true);
+      } else read();
+    },
+  };
+  async function waitForCheck(draft) {
+    while (draft.checking) await wait(100);
+  }
+
+  // ---- 3. review ------------------------------------------------------------------------------
+  // The server writes the review and says how far each step is. This page only draws both.
+  const objectWords = { system: 'the system', ca: 'the certificate authority', dns: 'the DNS provider', certificate: 'the certificate' };
+  const changeHref = (setup) => `#secure/system/${encodeURIComponent(setup.connectionProfileId)}?setup=${encodeURIComponent(setup.id)}${setup.ownerTeamId ? '&team=' + encodeURIComponent(setup.ownerTeamId) : ''}`;
+  const causeOf = (p) => ({ code: p.code, summary: p.message, severity: 'error', evidence: p.evidence || {} });
+  const problemBlock = (p, more) => V.causes.block(p.code ? causeOf(p) : null, { text: p.message, here: location.hash, ...more });
+
+  /** What one approval allows, with the names of what it is about. */
+  function approvalWords(a, { setup, kinds }) {
+    const r = setup.review;
+    const place = r.places[a.place] && logic.placeText(kinds, r.places[a.place]);
+    const certificate = html`<strong>${r.certificate.name}</strong>`;
+    switch (a.action) {
+      case 'enable_worker_delivery': return html`Let VERNIMP change certificates on <strong>${r.system}</strong>`;
+      case 'pair': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}`;
+      case 'first_delivery': return html`Install ${certificate} on <strong>${r.system}</strong> for the first time`;
+      case 'standing': return html`Renew ${certificate} and install each new version ${reached(r) === 1 ? 'there' : `in ${reached(r)} places`} without asking again`;
+      case 'deliver': return html`Install ${certificate} on <strong>${r.system}</strong> once`;
+      case 'first': return html`Put ${certificate} and its private key on <strong>${r.system}</strong>, ${place}, now`;
+      case 'issue': return html`Order ${certificate}${r.certificate.issuer && html` from <strong>${r.certificate.issuer}</strong>`}`;
+      default: return V.approvals.ACTION_WORDS[a.action] || a.action;
+    }
+  }
+  /** Everything the click allows: the approvals, and each place that is filled right away without one of its own. */
+  function allows({ review: r, steps }) {
+    const named = (i) => r.approvals.some((a) => ['pair', 'first_delivery', 'deliver'].includes(a.action) && (a.place === i || a.place < 0));
+    const there = (i) => steps.some((s) => s.key === 'place' && s.place === i && ['done', 'seen'].includes(s.state));
+    return [...r.places.flatMap((_, i) => named(i) || there(i) ? [] : { action: 'first', place: i }), ...r.approvals];
+  }
+  const reached = (r) => r.standing ? r.standing.places.length + r.standing.others : r.places.length;
+
+  /** Gives the approval the setup waits for. The server writes it from the review with this revision. */
+  async function giveApproval(setup, a, password, host) {
+    const request = { setupId: setup.id, revision: setup.review.revision };
+    // Without a password the last confirmation counts, or the one that the approval before this one asked for.
+    const covered = !password && (!V.confirm.microsoft() || !!await V.confirm.covering(a.action));
+    return V.confirm.guarded({ covered, values: { ownPassword: password }, passwordAs: 'password', route: 'reauthApproval', body: request, host, unchanged: '' }, (proof) => {
+      const body = { ...request, ...proof };
+      return api.call('createApproval', { body, idempotencyKey: api.keyed()(body) });
+    });
+  }
+
+  /**
+   * Starts or continues a setup with the review the person has just read. It gives only the approvals named there;
+   * anything else stops the run and is shown on the page.
+   */
+  async function run(setup, announced, password, host) {
+    const key = (a) => `${a.action} ${a.place}`;
+    // The part before the dot stands for the facts. The rest is the list of approvals, which gets shorter.
+    const facts = (s) => s.review.revision.split('.')[0];
+    const open = announced.map(key);
+    for (;;) {
+      const state = await api.call('continueSystemSetup', { params: { id: setup.id }, body: { revision: setup.review.revision } });
+      const next = state.needs === 'approval' && state.review.approvals[0];
+      const at = next && facts(state) === facts(setup) ? open.indexOf(key(next)) : -1;
+      if (at < 0) return state;
+      open.splice(at, 1);
+      if (await giveApproval(state, next, password, host) === V.forms.CANCELLED) return state;
+    }
+  }
+
+  function renewalWords(r, kinds) {
+    if (!r.unattended && r.production.length) return r.certificate.id ? 'Each new version waits for an approval before it is installed here.' : 'Each renewal waits for an approval.';
+    const more = r.standing && reached(r) > r.places.length;
+    const added = r.previous && reached(r) - r.previous.places;
+    const actions = r.previous ? r.standing.actions.filter((a) => !r.previous.actions.includes(a)) : [];
+    return html`${r.certificate.signedByHand ? 'Request each new version and upload it before this one expires. VERNIMP reminds you. It then goes to' : 'By itself, in time before it expires. Each new version goes to'} ${more ? html`these ${reached(r)} places:
+        <ul class="plain">${r.standing.places.map((p) => html`<li>${p.system}, ${logic.placeText(kinds, p)}</li>`)}${r.standing.others > 0 && html`<li>${count(r.standing.others, 'place')} of other teams</li>`}</ul>` : 'the same places.'}
+      ${r.standing && html`<small>${r.standing.expiresAt ? html`The approval ends ${date(r.standing.expiresAt)}.` : 'The approval has no end date.'}</small>`}
+      ${r.previous && html`<small>${added > 0 ? `${added === 1 ? 'This place joins' : `These ${added} places join`} the approval that exists for its renewal.` : 'There is an approval for this already.'}
+        ${actions.length > 0 && ` It then also covers: ${list(actions.map((a) => (V.approvals.ACTION_WORDS[a] || a).toLowerCase()))}.`}${r.previous.approverDisabled && ' Whoever gave it may no longer approve, so yours replaces it.'}
+        ${r.previous.addedAgents.length > 0 && ` It then also covers requests sent by ${list(r.previous.addedAgents.map((a) => a.name))}.`}</small>`}`;
+  }
+
+  /** What is lost for good, named before anyone confirms it. The adapter says why, and what helps. */
+  function lossWords(r, kinds) {
+    const lost = r.places.filter((p) => p.replaces);
+    return lost.length > 0 && html`<div class="notice secure-loss">${lost.map((p) => {
+      const { issuer, notAfter, fingerprint, notice } = p.replaces;
+      const where = r.places.length > 1 ? html` for ${logic.placeText(kinds, p)}` : '';
+      if (!notice) return html`<p><strong>There is no certificate yet${where}.</strong> VERNIMP can replace the new one later, but it does not remove it again.</p>`;
+      return html`<p><strong>${fingerprint ? html`The certificate used now${where} cannot be brought back` : html`This cannot be undone${where}`}.</strong>
+        ${fingerprint && html`It is${issuer && html` from ${issuer} and`} valid until ${date(notAfter)} (fingerprint <code>${fingerprint.slice(0, 16).toUpperCase().match(/../g).join(':')}…</code>). `}${notice}</p>`;
+    })}</div>`;
+  }
+
+  const beyondTeam = (r) => r.beyondTeam.length > 0 && html`<p class="notice">This goes beyond what ${r.ownerTeam} may do: ${list(r.beyondTeam)}. Only a global administrator can go on with it.</p>`;
+
+  /** The facts a person agrees to, all from the review of the server. */
+  function reviewFacts({ setup, kinds }) {
+    const r = setup.review;
+    const c = r.certificate;
+    const text = (p) => logic.placeText(kinds, p);
+    const effectOf = (p) => kinds.get(p.kind)?.effect || 'No restart. The system switches to the new certificate.';
+    const effects = [...new Set(r.places.map(effectOf))];
+    const own = r.port ? html`<code>${model.addressOf(r)}</code>` : r.system;
+    const live = [...new Map(r.places.flatMap((p) => p.check === 'target' ? [['', own]] : p.check === 'wire' ? p.endpoints.map((e) => [model.addressOf(e) + ' ' + (e.sni || ''), addressText(e, e.sni)]) : [])).values()];
+    const quiet = r.places.filter((p) => !['target', 'wire'].includes(p.check));
+    return html`<dl class="definition secure-summary">${[
+      ['Certificate', html`<span class="break">${c.names.join(', ')}</span>
+        <small>${c.id ? html`“${c.name}”, already in VERNIMP` : 'New'}${c.issuer && html`, issued by ${c.issuer}`} ${environment(c.issuerEnvironment || c.environment)}</small>
+        ${r.validatedBy.length > 0 && html`<small>Names validated through ${list(r.validatedBy)}</small>`}
+        ${r.missingNames.length > 0 && html`<p class="notice">It does not cover ${list(r.missingNames)}. People who use ${r.missingNames.length === 1 ? 'this name' : 'these names'} get a warning.</p>`}`],
+      ['Goes to', html`${r.system}${r.port > 0 && html` <small class="secure-inline"><code>${model.addressOf(r)}</code></small>`}
+        <ul class="plain">${r.places.map((p) => html`<li>${text(p)}${Object.entries(p.options).map(([k, v]) => html`<small>${k}: ${v}</small>`)}</li>`)}</ul>`],
+      r.ownerTeam && ['Belongs to', html`${r.ownerTeam}${beyondTeam(r)}`],
+      ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
+      ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}
+        ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}`],
+      ['Renewal', renewalWords(r, kinds)],
+      V.approvals.agentsRow(r.agents),
+      ['Production', r.production.length ? html`${V.ui.label('Production', 'warning')} ${list(r.production.map((o) => `${objectWords[o.type] || ''} ${o.name}`.trim()))}`
+        : `No. Nothing here is marked as production.${c.issuerEnvironment === 'staging' ? ' Browsers do not trust a certificate from a staging authority.' : ''}`],
+    ].filter(Boolean).map((row) => Array.isArray(row) ? html`<div><dt>${row[0]}</dt><dd>${row[1]}</dd></div>` : row)}</dl>`;
+  }
+
+  const cannotApprove = (setup) => setup.state === 'draft' ? html`<p class="secure-ask"><strong>An administrator has to approve this.</strong> Start it, and the next page has the address to send them. After the approval VERNIMP goes on by itself.</p>`
+    : html`<div class="secure-ask"><p><strong>An administrator has to approve this.</strong> Send them the address of this page. After the approval VERNIMP goes on by itself.</p>
+      <div class="actions"><code class="break" id="secure-link">${location.origin + location.pathname + setupHref(setup.id)}</code><button type="button" data-copy-link>Copy the address</button></div></div>`;
+
+  function confirmMarkup(data) {
+    const { setup, session, said } = data;
+    const { approvals } = setup.review;
+    const draft = setup.state === 'draft';
+    const allowed = setup.mayApprove;
+    const covered = allowed && approvals.length > 0 && approvals.every((a) => V.confirm.recent(session, a.action));
+    const lapsed = setup.steps.find((s) => s.problem?.code === 'setup_approval_lapsed')?.problem.evidence;
+    const again = setup.steps.find((s) => s.action === 'confirm')?.problem;
+    return html`<form id="secure-confirm" class="secure-confirm" novalidate>
+      ${lapsed && html`<p class="notice">An approval for this ${{ revoked: 'was revoked', rejected: 'was rejected' }[lapsed.state] || 'expired'} ${when(lapsed.at)}, before it was used.</p>`}
+      ${again && html`<p class="notice"><strong>Read this once more.</strong> ${again.message}</p>`}
+      ${lossWords(setup.review, data.kinds)}
+      ${draft && setup.review.production.length > 0 && (!setup.plan.unattended || approvals.some((a) => a.action === 'standing')) && html`<label class="secure-dns"><input type="checkbox" id="secure-unattended" ${setup.plan.unattended && html`checked`} /><span>Renew and install by itself</span></label>`}
+      ${approvals.length > 0 && html`<h3 class="secure-label">${allowed ? 'With this you approve' : 'This needs approval'}</h3>
+        <ul class="secure-approvals">${allows(setup).map((a) => html`<li>${approvalWords(a, data)}</li>`)}</ul>`}
+      ${approvals.length > 0 && !allowed && cannotApprove(setup)}
+      ${approvals.length > 0 && allowed && (covered ? V.confirm.recentNote(session.recentConfirmation) : V.confirm.microsoft() ? V.confirm.note() : html`<div class="secure-password"><label for="secure-password">${V.confirm.passwordName()}</label>
+          <input type="password" id="secure-password" autocomplete="current-password" aria-describedby="secure-confirm-error" /></div>`)}
+      <p class="error-text" id="secure-confirm-error" role="alert">${said || ''}</p>
+      <div class="actions">${draft && html`${button('Discard', { action: 'secure-discard', data: { id: setup.id }, tone: 'link' })}${linkButton('Change', changeHref(setup))}`}
+        ${(allowed || draft) && html`<button type="submit" class="primary">${!draft ? approvals.length ? 'Approve' : 'Deliver' : allowed || !approvals.length ? setup.review.certificate.id ? 'Deliver' : 'Order and deliver' : 'Start and wait for approval'}</button>`}</div></form>`;
+  }
+
+  /** The same review before the start and while it waits for an approval. */
+  function reviewPanel(data) {
+    const { setup } = data;
+    const { problems } = setup.review;
+    if (setup.state !== 'draft' && setup.needs !== 'approval') return '';
+    return panel('Review', html`${setup.review.places.length > 0 && reviewFacts(data)}
+      ${!setup.mayManage && setup.state === 'draft' ? html`<p>${setup.author} prepared this. An administrator, or a manager of the team that owns it, can start it.</p>`
+        : problems.length ? html`${problems.map((p) => problemBlock(p, { extra: setup.review.places.length > 1 && setup.review.places[p.place] && html`<p>${logic.placeText(data.kinds, setup.review.places[p.place])}</p>` }))}
+          <div class="actions">${button('Discard', { action: 'secure-discard', data: { id: setup.id }, tone: 'link' })}${linkButton('Change', changeHref(setup), 'primary')}</div>`
+        : confirmMarkup(data)}`);
+  }
+
+  function bindConfirm(root, data) {
+    const form = $('#secure-confirm', root);
+    if (!form) return;
+    const { setup } = data;
+    const unattended = $('#secure-unattended', form);
+    if (unattended) unattended.onchange = async () => {
+      unattended.disabled = true;
+      const { id, connectionProfileId, ownerTeamId, plan, version } = setup;
+      try {
+        const saved = await api.call('updateSystemSetup', { params: { id }, body: { connectionProfileId, ...(ownerTeamId ? { ownerTeamId } : {}), plan: { ...plan, unattended: unattended.checked }, version } });
+        for (const d of drafts.values()) if (d.setupId === id && d.version === version) Object.assign(d, { unattended: unattended.checked, version: saved.version });
+      } catch (problem) {
+        if (problem.status === 401) return;
+        notice.set(id, words(problem));
+      }
+      await V.app.reload();
+      $('#secure-unattended')?.focus();
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const field = $('#secure-password', form);
+      const error = $('#secure-confirm-error', form);
+      const submit = $('button[type=submit]', form);
+      error.textContent = '';
+      if (field && !field.value) {
+        error.textContent = 'Enter your password to approve this.';
+        return field.focus();
+      }
+      const password = field?.value || '';
+      if (field) field.value = '';
+      submit.disabled = true;
+      submit.textContent = 'Starting…';
+      try {
+        await run(setup, setup.mayApprove ? setup.review.approvals : [], password, form);
+      } catch (problem) {
+        if (problem.status === 401 || !form.isConnected) return;
+        // What was done stays done. The page shows it, and only the refused part is asked again.
+        notice.set(setup.id, [400, 403, 429].includes(problem.status) ? refused(problem) : words(problem));
+      }
+      if (!form.isConnected) return;
+      await V.app.reload();
+      ($('#secure-password') || $('#secure-confirm button[type=submit]'))?.focus();
+    };
+  }
+  // The certificate may exist by now, so "nothing was done" would be wrong here.
+  const refused = (problem) => /\bpassword is wrong\b/i.test(problem.message || '') ? 'The password is wrong. Nothing was approved. Enter it again.'
+    : V.approvals.approvalFailure(problem).replace(' Nothing was approved and nothing was done.', ' Nothing was approved.');
+  /** The refusal of the last attempt, shown once on the page that the attempt changed. */
+  const notice = new Map();
+
+  // ---- 4. progress ----------------------------------------------------------------------------
+  const MARKS = { done: ['✓', 'Done', 'is-complete'], seen: ['✓', 'Seen on the network', 'is-complete'], working: ['●', 'In progress', 'is-current'], person: ['×', 'Stopped', 'is-failed'], gone: ['×', 'Removed', 'is-failed'], waiting: ['○', 'Not started', 'is-pending'] };
+  const APPROVE = ['!', 'Waits for approval', 'is-stale'];
+
+  const rowOf = (step, { setup, cert }) => cert?.rows?.find((r) => r.binding.id === setup.plan.places[step.place]?.bindingId);
+
+  /** One step in words. The state is the server's; the certificate adds times and names. */
+  function stepText(step, data) {
+    const { setup, cert, kinds } = data;
+    const issuer = setup.review.certificate.issuer || 'The authority';
+    const row = rowOf(step, data);
+    const waits = step.action === 'approve' ? 'Waits for an approval.' : step.action === 'confirm' && 'Waits for you. See the review above.';
+    switch (step.key) {
+      case 'prepare': return ['Preparation', waits || step.state === 'done' && cert && html`<a href="#certificates/${encodeURIComponent(cert.id)}">${cert.name}</a> may be installed on ${setup.connectionName}.`];
+      case 'issue': {
+        const version = cert?.versions?.find((v) => v.number === cert.currentVersion);
+        const job = cert?.issueJob;
+        return ['Certificate', waits || (step.state === 'done' ? version && html`Issued ${when(version.issuedAt)}. Valid until ${date(version.notAfter)}.`
+          : step.state !== 'working' ? '' : job?.cause && job.state === 'queued' ? html`Waiting for ${issuer}. ${V.causes.sentence(job.cause)} VERNIMP tries again ${when(job.nextRunAt)}.`
+          : `${issuer} is checking the names. This usually takes a few minutes.`)];
+      }
+      case 'place': {
+        const p = setup.plan.places[step.place];
+        const { consumer, binding } = row || {};
+        const worker = consumer?.worker;
+        const seen = binding?.endpoints?.find((e) => e.fingerprintMatch);
+        return [logic.placeText(kinds, p), waits || (step.state === 'seen' ? seen ? html`${binding.deployment?.boundAt && html`Installed ${when(binding.deployment.boundAt)}. `}<code>${model.addressOf(seen)}</code> serves the new certificate. Seen ${when(seen.checkedAt)}.` : 'The new certificate is served.'
+          : step.state === 'done' ? setup.review.places[step.place]?.check === 'none' ? 'Installed. Not checked over the network, because VERNIMP has no address for it.' : 'Installed and read back on the system. The network does not show it.'
+          : step.state === 'working' ? worker?.last_seen && clock.now() - Date.parse(worker.last_seen) > 3 * 60e3 ? html`Waiting for ${worker.hostname}. Its agent last reported ${when(worker.last_seen)}.` : 'Installing and checking…'
+          : step.opensAt && html`Waits for the maintenance window${consumer && html` of <a href="#consumers/${encodeURIComponent(consumer.id)}">${consumer.name}</a>`}, which opens ${when(step.opensAt)}.`)];
+      }
+      default: return ['Renewal', waits || step.state === 'done' && cert && (cert.approvalGap ? html`Renewal needs an approval by ${when(cert.approvalNeededBy)}. <a href="#certificates/${encodeURIComponent(cert.id)}">Approve it</a>`
+        : cert.paused ? 'Paused.' : cert.renewalStartsAt && html`By itself, from ${date(cert.renewalStartsAt)}.`)];
+    }
+  }
+
+  /** What brings a stopped place forward: the same actions as on the page of its binding. */
+  function placeAction({ consumer, binding }, tone) {
+    const next = model.nextStep(binding, consumer);
+    const delivery = model.bindingDelivery(binding);
+    const team = binding.teamManaged ?? consumer.teamManaged;
+    const data = { consumer: consumer.id, binding: binding.id, deployment: delivery?.id || '', version: next.version || '' };
+    const again = (t) => button('Retry delivery', { action: 'retry-delivery', data, tone: t, ...V.pieces.deliveryAccess(delivery.mode, team) });
+    return next.kind === 'deliver' ? button(next.label, { action: 'deliver', data, tone, ...V.pieces.deliveryAccess('deploy', team) })
+      : next.kind === 'retry' ? again(tone)
+      : next.kind === 'probe' ? html`${V.bindingCheckButton(consumer, binding, { primary: !!tone })}${again('')}`
+      : next.kind === 'setup' ? V.firstSetup.control(consumer, binding)
+      : next.kind === 'switch' && may('manage') ? button(next.label, { action: 'switch-binding', data, tone })
+      : linkButton('Open the delivery', `#consumers/${encodeURIComponent(consumer.id)}?binding=${encodeURIComponent(binding.id)}`, tone);
+  }
+
+  /** A service that the host holds: which one it is, and "Check again" beside the sentence that says when VERNIMP goes on. */
+  function heldPlace({ consumer, binding }) {
+    const delivery = model.bindingDelivery(binding);
+    return model.nextStep(binding, consumer).again && { ...V.pieces.serviceOf(binding.kind, binding.params, consumer.worker),
+      again: button('Check again', { action: 'retry-delivery', data: { consumer: consumer.id, binding: binding.id, deployment: delivery.id, again: 'yes' },
+        ...V.pieces.deliveryAccess(delivery.mode, binding.teamManaged ?? consumer.teamManaged) }) };
+  }
+
+  /** The cause of a stopped step and the one action the server names for it. */
+  function repair(step, data) {
+    const { setup, cert } = data;
+    const cause = step.problem.code ? named(causeOf(step.problem), setup.connectionName) : null;
+    const tone = V.causes.wants(cause) === 'link' ? '' : 'primary';
+    const row = rowOf(step, data);
+    const next = cert && ['order', 'retry'].includes(step.action) && step.key === 'issue' && V.certificateNext(cert);
+    const action = step.action === 'continue' || step.action === 'restart' ? setup.mayManage && button(step.action === 'restart' ? 'Start again' : 'Continue', { action: 'secure-' + step.action, data: { id: setup.id, revision: setup.review.revision }, tone })
+      : next ? next.markup(tone) || linkButton('Open the certificate', '#certificates/' + encodeURIComponent(cert.id), tone)
+      : row && (step.action === 'check' ? V.bindingCheckButton(row.consumer, row.binding, { primary: !!tone }) : step.action !== 'resume' && placeAction(row, tone));
+    return html`${problemBlock({ ...step.problem, message: cause?.summary || step.problem.message }, { key: step.key + step.place, lead: true, certificateHref: '#certificates/' + encodeURIComponent(cert?.id || ''), consumerHref: row && '#consumers/' + encodeURIComponent(row.consumer.id), ...(row && step.action === 'retry' && heldPlace(row)) })}
+      ${step.action === 'continue' && beyondTeam(setup.review)}${step.action === 'order' && next.note && html`<p>${next.note}</p>`}${action && html`<div class="actions">${action}</div>`}`;
+  }
+
+  const progressMarkup = (data) => html`<ol class="track secure-track" aria-label="Progress">${data.setup.steps.map((step) => {
+    const [mark, word, css] = ['approve', 'confirm'].includes(step.action) ? APPROVE : MARKS[step.state];
+    const [label, text] = stepText(step, data);
+    return html`<li class="${css}" ${['working', 'person'].includes(step.state) && html`aria-current="step"`}><span class="track-icon" aria-hidden="true">${mark}</span>
+      <div class="track-copy"><strong>${label}</strong><span class="visually-hidden"> ${word}.</span>${text && html`<p>${text}</p>`}${step.problem && !['approve', 'confirm'].includes(step.action) && repair(step, data)}</div></li>`;
+  })}</ol>`;
+
+  /** What is true now. That it was finished once is history. */
+  const secured = (setup) => setup.state === 'finished' && setup.steps.every((s) => ['done', 'seen'].includes(s.state));
+
+  function heading({ setup, cert }) {
+    const name = setup.connectionName || setup.review.system || 'a system';
+    if (setup.state === 'draft') return [html`Add a certificate to ${name}`, 'Nothing has changed yet.'];
+    if (setup.state === 'finished' && !secured(setup)) {
+      const gone = setup.steps.find((s) => s.state === 'gone');
+      return [gone ? html`${{ prepare: 'The connection to', issue: 'The certificate for' }[gone.key] || 'A place on'} ${name} is gone` : setup.needs ? html`${name} needs attention` : name, html`Finished on ${date(setup.updatedAt)}.`];
+    }
+    if (setup.state === 'finished') return [setup.steps.some((s) => s.key === 'place' && s.state === 'done') ? html`The certificate is on ${name}` : html`${name} serves the new certificate`, cert && html`${cert.names.slice(0, 3).join(', ')}${cert.names.length > 3 && ` +${cert.names.length - 3}`}`];
+    return [html`Putting the certificate on ${name}`, setup.steps.some((s) => s.state === 'gone') ? 'It cannot go on.' : setup.needs === 'repair' ? 'It stopped. Solve the cause below and it goes on from there.' : setup.needs === 'approval' ? 'It waits for an approval and then goes on by itself.' : 'You can leave this page. VERNIMP goes on without it.'];
+  }
+
+  views['secure-setup'] = {
+    section: 'certificates', parent,
+    title: (d) => d.setup?.connectionName || NAME,
+    async load({ id }) {
+      if (api.isSample()) return { refused: true };
+      const [setup, { adapters }, session] = await Promise.all([load('systemSetup', { id }), load('adapters'), load('session')]);
+      // Its times and its own actions; without it the steps still say everything.
+      const cert = setup.certificateId && setup.state !== 'draft' ? await views.certificate.load({ id: setup.certificateId }).catch((error) => { if (error.status === 404) return null; throw error; }) : null;
+      // The certificate comes first: its actions on this page are the ones of its own page.
+      return { ...cert, setup, cert, session, kinds: new Map(adapters.flatMap((a) => model.bindingKinds(null, a)).map((k) => [k.kind, k])) };
+    },
+    busy: (d) => d.setup?.state === 'open' && (!d.setup.needs || d.setup.needs === 'approval' && !d.setup.mayApprove),
+    render(data) {
+      if (data.refused) return refusal();
+      const { setup, cert } = data;
+      data.said = notice.get(setup.id);
+      const [name, text] = heading(data);
+      const done = secured(setup);
+      const review = reviewPanel(data);
+      // A form that asks again says it at the field; otherwise it stands above the steps.
+      return html`${title(name, text, done && html`${cert && linkButton('Open the certificate', '#certificates/' + encodeURIComponent(cert.id))}${V.setupGuide?.open ? linkButton('Back to the setup guide', '#settings/setup', 'primary') : linkButton('Add another certificate…', '#secure', 'primary')}`)}
+        ${data.said && (!review || setup.review.problems.length > 0) && html`<p class="notice" role="alert">${data.said}</p>`}
+        ${review}${setup.state !== 'draft' && panel('Progress', progressMarkup(data))}
+        ${done && setup.review.certificate.issuerEnvironment === 'staging' && html`<p class="notice">This is a trial certificate, so browsers do not trust it. ${cert?.actions && may('manage') ? html`<a href="#certificates/${encodeURIComponent(cert.id)}">Change its authority</a> to a trusted one when you are ready.` : ''}</p>`}
+        ${setup.state === 'open' && setup.mayManage && html`<p class="secure-end">${button('Stop following this', { action: 'secure-end', data: { id: setup.id }, tone: 'link' })}</p>`}`;
+    },
+    bind(root, data) {
+      const { setup } = data;
+      if (!setup) return;
+      notice.delete(setup.id);
+      // What was read of this system before is no longer true once its certificate is there.
+      if (setup.state !== 'draft') for (const [key, d] of drafts) if (d.setupId === setup.id || key.startsWith(setup.connectionProfileId + ' ')) drafts.delete(key);
+      bindConfirm(root, data);
+      const copy = $('[data-copy-link]', root);
+      if (copy) copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText($('#secure-link', root).textContent);
+          copy.textContent = 'Copied';
+        } catch {
+          getSelection().selectAllChildren($('#secure-link', root));
+          copy.textContent = 'Press Ctrl+C to copy';
+        }
+      };
+    },
+  };
+
+  /** Saves a plan and opens its review: the one page where a person confirms what is delivered. */
+  async function review(connectionProfileId, ownerTeamId, plan) {
+    const body = { connectionProfileId, ...(ownerTeamId ? { ownerTeamId } : {}), plan };
+    const { id } = await api.call('createSystemSetup', { body, idempotencyKey: api.keyed()(body) });
+    location.hash = setupHref(id);
+  }
+  /** The whole rest for places that were saved and still wait for their first delivery. */
+  V.actions.register('secure-place', async (el) => {
+    const said = el.textContent;
+    el.disabled = true;
+    el.textContent = 'Preparing the review…';
+    try {
+      const { consumer: id, certificate: certificateId } = el.dataset;
+      const [consumer, certificate] = await Promise.all([load('consumer', { id }), load('certificate', { id: certificateId })]);
+      const places = consumer.bindings.filter((b) => b.firstDelivery && b.certificateId === certificateId).map((b) => logic.placeOfBinding(consumer, b));
+      if (places.length) return await review(consumer.connectionProfileId, certificate.ownerTeamId, { places, names: certificate.names, certificateId, unattended: true });
+      toast('The first delivery has started already.', { tone: 'success' });
+      await V.app.reload();
+    } catch (error) {
+      if (error.status !== 401) toast(words(error), { tone: 'error' });
+    }
+    if (el.isConnected) { el.disabled = false; el.textContent = said; }
+  });
+  V.actions.register('secure-continue', async (el) => {
+    el.disabled = true;
+    el.textContent = 'Continuing…';
+    try {
+      await api.call('continueSystemSetup', { params: { id: el.dataset.id }, body: { revision: el.dataset.revision } });
+    } catch (error) {
+      if (error.status !== 401) toast(words(error), { tone: 'error' });
+    }
+    await V.app.reload();
+  });
+  /** Forgets a setup and leaves the page. What was created stays. */
+  const leave = (said, to) => async (el) => {
+    el.disabled = true;
+    try {
+      await load('removeSystemSetup', { id: el.dataset.id });
+    } catch (error) {
+      el.disabled = false;
+      if (error.status !== 401) toast(words(error), { tone: 'error' });
+      return;
+    }
+    for (const d of drafts.values()) if (d.setupId === el.dataset.id) d.setupId = '';
+    if (said) toast(said, { carry: true });
+    location.hash = to(V.current.data.setup);
+  };
+  V.actions.register('secure-discard', leave('Discarded. Nothing had been changed.', () => '#secure'));
+  V.actions.register('secure-restart', leave('', (s) => s?.steps.some((x) => x.problem?.evidence?.removed === 'connection') ? '#secure' : systemHref({ id: s.connectionProfileId, teamId: s.ownerTeamId })));
+  V.actions.register('secure-end', (el) => {
+    const { setup, cert } = V.current.data;
+    const kept = [cert && `the certificate ${cert.name}`, setup.plan.places.some((p) => p.bindingId) && `its places on ${setup.connectionName}`].filter(Boolean);
+    return V.pieces.confirmAction({
+      heading: `Stop following ${setup.connectionName}`,
+      body: html`<p>${kept.length ? `VERNIMP keeps ${list(kept)}, and a running order or delivery goes on. ` : 'Nothing has been created. '}Steps that have not started yet are not done.</p>`,
+      confirm: 'Stop following', done: 'Stopped following.',
+      request: () => ['removeSystemSetup', { params: { id: el.dataset.id } }],
+      after: () => { location.hash = '#secure'; }, hasKey: false,
+    });
+  });
+
+  V.secure = { NAME, review, href: (connectionId, { place, names = [], certificate, consumer, team } = {}) => {
+    const query = new URLSearchParams();
+    if (place) query.set('place', place);
+    for (const n of names) query.append('name', n);
+    for (const [key, value] of Object.entries({ certificate, consumer, team })) if (value) query.set(key, value);
+    return `#secure/system/${encodeURIComponent(connectionId)}${String(query) && '?' + query}`;
+  }, drafts, run, approvalWords, reviewFacts, stepText };
+})();

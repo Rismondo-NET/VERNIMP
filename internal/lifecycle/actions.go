@@ -15,6 +15,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -32,7 +33,11 @@ import (
 const ConditionExpiring = "expiring"
 
 func (s *Service) certificate(ctx context.Context, id string) (store.Certificate, error) {
-	c, err := store.GetCertificate(ctx, s.DB.SQL(), id)
+	return s.certificateForJob(ctx, id, "")
+}
+
+func (s *Service) certificateForJob(ctx context.Context, id, job string) (store.Certificate, error) {
+	c, err := store.CertificateForJob(ctx, s.DB.SQL(), id, job)
 	if err != nil {
 		return c, err
 	}
@@ -202,7 +207,9 @@ func (s *Service) doIssue(ctx context.Context, actor, certificateID string) (eng
 
 // doForceRenew orders a new certificate although a valid one exists. It is its
 // own administrator action; retry and redeploy never reach it.
-func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, requestKey string, choice ReissueChoice) (engine.Job, bool, error) {
+//
+// prepare is the one of forceRenewAs.
+func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, requestKey string, choice ReissueChoice, prepare func(tx *sql.Tx, jobID string) error) (engine.Job, bool, error) {
 	var none engine.Job
 	cert, err := s.certificate(ctx, certificateID)
 	if err != nil {
@@ -211,7 +218,7 @@ func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, reques
 	if requestKey == "" {
 		requestKey = store.NewID("req")
 	}
-	return s.forceRenewAs(ctx, actor, cert, requestKey, choice, nil)
+	return s.forceRenewAs(ctx, actor, cert, requestKey, choice, prepare)
 }
 
 // forceRenewAs orders a certificate as cert describes it. prepare stores that
@@ -227,6 +234,9 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 	}
 	if choice.Delivery != "" {
 		spec.Params[approval.ReissueDeliveryParam] = choice.Delivery
+	}
+	if !choice.change.Empty() {
+		spec.Params[store.ChangeParam] = store.JSONString(choice.change)
 	}
 	admit := spec.Admit
 	if choice.Delivery == approval.ReissueAfter {
@@ -264,9 +274,6 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 			}
 			if j.State == engine.JobNeedsAttention {
 				if err := s.abandonIssue(ctx, tx, j); errors.Is(err, acme.ErrFinalised) {
-					type replacementConflict interface {
-						ReplacementConflict(context.Context, store.Querier, string) (string, error)
-					}
 					if h, ok := s.issuers().forJob(j).(replacementConflict); ok {
 						message, err := h.ReplacementConflict(ctx, tx, j.ID)
 						if err != nil {
@@ -274,7 +281,7 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 						}
 						return "", conflictf("%s", message)
 					}
-					return "", conflictf("issue job %s submitted to the CA: retry it to collect that certificate before ordering another", j.ID)
+					return "", errCollectFirst
 				} else if err != nil {
 					return "", err
 				}
@@ -344,6 +351,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 	}
 	scheduled := actor == "system" && action == approval.ActionDeliver
 	if scheduled {
+		params[deploy.ParamScheduled] = "true"
 		if err := checkSwitchDelivery(ctx, s.DB.SQL(), actor, consumerID, v, nil); err != nil {
 			return store.Deployment{}, job, false, err
 		}
@@ -355,10 +363,15 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			}
 		}
 		if !reissue {
+			bindings, err := store.ListBindings(ctx, s.DB.SQL(), consumerID, v.CertificateID)
+			if err != nil {
+				return store.Deployment{}, job, false, err
+			}
 			autoScope, err := s.Approvals.ManualDeliveryScope(ctx, s.DB.SQL(), scope, v.ID)
 			if err != nil {
 				return store.Deployment{}, job, false, err
 			}
+			autoScope.Untouched = untouched(bindings, key)
 			if err := s.require(ctx, autoScope); err != nil {
 				return store.Deployment{}, job, false, err
 			}
@@ -420,9 +433,21 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 		var release []string
 		if action == approval.ActionDeliver {
 			var err error
+			if scheduled && strings.HasPrefix(key, redeliveryPrefix) {
+				if err := s.admitRedelivery(ctx, tx, consumerID, key, v, params); err != nil {
+					return err
+				}
+			}
 			release, err = prepareFirstDelivery(ctx, tx, v, consumerID, key, actor == "system", scope.Bindings, params)
 			if err != nil {
 				return err
+			}
+			targets := strings.Split(params[deploy.ParamDeliveryTargets], ",")
+			scope.Untouched = slices.DeleteFunc(slices.Clone(scope.Bindings), func(id string) bool { return slices.Contains(targets, id) })
+			if mode == "" {
+				if err := s.markRedelivery(ctx, tx, v, consumerID, scheduled, params); err != nil {
+					return err
+				}
 			}
 		}
 		// A manual delivery may have won the race since the scheduler read
@@ -442,7 +467,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 				return errDeliveryChanged
 			}
 		}
-		if reissue || scheduled && !strings.HasPrefix(key, "first:") {
+		if reissue || scheduled && !strings.HasPrefix(key, "first:") && !strings.HasPrefix(key, redeliveryPrefix) {
 			exists, err := operatorDelivered(ctx, tx, v.ID, consumerID)
 			if err != nil {
 				return err
@@ -455,7 +480,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			if err != nil {
 				return err
 			}
-			return conflictf("this certificate version has been revoked or is on hold for ACME revocation")
+			return conflictf("this certificate version has been revoked, is on hold for ACME revocation, or its private key leaked")
 		}
 		if v.ImportRestriction != "" {
 			var bindings []store.Binding
@@ -523,7 +548,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			if err != nil {
 				return err
 			}
-			if window := ConsumerDeliveryWindow(live, s.Clock.Now()); window != nil && window.State != "open" {
+			if _, _, closed := OutsideDeliveryWindow(live, s.Clock.Now()); closed {
 				return errOutsideWindow
 			}
 		}
@@ -577,7 +602,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 			return err
 		}
 		if created {
-			if err := releaseFirstDelivery(ctx, tx, release); err != nil {
+			if err := s.releaseFirstDelivery(ctx, tx, actor, job.ID, release); err != nil {
 				return err
 			}
 		}
@@ -743,9 +768,13 @@ func (s *Service) deploymentRollbackScope(ctx context.Context, q store.Querier, 
 	}
 	sc := approval.Scope{Action: action, Certificate: cert.ID, CAProfile: cert.CAProfileID, Consumer: consumer.ID, Connection: consumer.ConnectionProfileID, Deployment: dep.ID}
 	for _, p := range places {
+		leaked, err := store.CertificateKeyLeaked(ctx, q, p.ReplacesFingerprint)
+		if err != nil {
+			return approval.Scope{}, err
+		}
 		sc.Bindings = append(sc.Bindings, p.BindingID)
 		sc.Places = append(sc.Places, approval.Place{BindingID: p.BindingID, Kind: p.Kind, Params: p.Params, ControlChannel: p.ControlChannel,
-			Current: dep.ObjectName, Restores: p.Replaces})
+			Current: dep.ObjectName, Restores: p.Replaces, LeakedKey: leaked})
 	}
 	return sc, nil
 }
@@ -954,8 +983,36 @@ func (s *Service) Policy(ctx context.Context) (store.Policy, error) {
 	return store.GetPolicy(ctx, s.DB.SQL())
 }
 
-// doSetPolicy replaces the behaviour.
-func (s *Service) doSetPolicy(ctx context.Context, actor string, p store.Policy) error {
+// doSetPolicy changes the behaviour. change gets the values that are stored now,
+// so what it leaves alone keeps what somebody else saved a moment ago.
+func (s *Service) doSetPolicy(ctx context.Context, actor string, change func(*store.Policy) error) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := store.GetPolicy(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := change(&p); err != nil {
+			return err
+		}
+		if err := checkPolicy(p); err != nil {
+			return err
+		}
+		if err := store.SetPolicy(ctx, tx, p); err != nil {
+			return err
+		}
+		current, err := store.GetPolicy(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "policy.changed", ObjectType: "policy", ObjectID: "policy",
+			Detail: map[string]any{"auto_rollback": p.AutoRollback, "renewal_attempts": p.RenewalAttempts, "renewal_spacing_hours": int(p.RenewalSpacing / time.Hour),
+				"dns_fixed_delay_seconds": int(p.DNSFixedDelay / time.Second), "backup_max_age_days": p.BackupMaxAgeDays, "approval_notice_days": p.ApprovalNoticeDays, "expiry_alert_days": current.ExpiryAlertDays,
+				"redelivery": current.Redelivery, "redelivery_attempts": current.RedeliveryAttempts,
+				"continue_held": current.ContinueHeld, "inspect_days": current.InspectDays}})
+	})
+}
+
+func checkPolicy(p store.Policy) error {
 	if p.BackupMaxAgeDays < 0 || p.BackupMaxAgeDays > backup.MaxAgeDays {
 		return invalid("backupMaxAgeDays must be between 0 and %d", backup.MaxAgeDays)
 	}
@@ -968,24 +1025,19 @@ func (s *Service) doSetPolicy(ctx context.Context, actor string, p store.Policy)
 	if p.ApprovalNoticeDays < 0 || p.ApprovalNoticeDays > 30 {
 		return invalid("approvalNoticeDays must be between 1 and 30")
 	}
+	if p.InspectDays < 0 || p.InspectDays > 90 {
+		return invalid("inspectDays must be between 0 and 90")
+	}
 	if p.ExpiryAlertDays < 0 || p.ExpiryAlertDays > 365 {
 		return invalid("expiryAlertDays must be between 1 and 365")
+	}
+	if p.RedeliveryAttempts < 0 || p.RedeliveryAttempts > MaxRedeliveryAttempts {
+		return invalid("redeliveryAttempts must be between 1 and %d", MaxRedeliveryAttempts)
 	}
 	if p.DNSFixedDelay < MinDNSFixedDelay || p.DNSFixedDelay > time.Hour {
 		return invalid("the fixed DNS delay must be between %d seconds and 1 hour", int(MinDNSFixedDelay/time.Second))
 	}
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := store.SetPolicy(ctx, tx, p); err != nil {
-			return err
-		}
-		current, err := store.GetPolicy(ctx, tx)
-		if err != nil {
-			return err
-		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "policy.changed", ObjectType: "policy", ObjectID: "policy",
-			Detail: map[string]any{"auto_rollback": p.AutoRollback, "renewal_attempts": p.RenewalAttempts, "renewal_spacing_hours": int(p.RenewalSpacing / time.Hour),
-				"dns_fixed_delay_seconds": int(p.DNSFixedDelay / time.Second), "backup_max_age_days": p.BackupMaxAgeDays, "approval_notice_days": p.ApprovalNoticeDays, "expiry_alert_days": current.ExpiryAlertDays}})
-	})
+	return nil
 }
 
 // jobScope is what a job involves, read from the objects it is about.
@@ -998,7 +1050,7 @@ func (s *Service) jobScope(ctx context.Context, j engine.Job) (approval.Scope, e
 	case deploy.KindRetire:
 		return deploy.RetirementJobScope(ctx, s.DB.SQL(), j)
 	case acme.Kind:
-		c, err := s.certificate(ctx, j.SubjectID)
+		c, err := s.certificateForJob(ctx, j.SubjectID, j.ID)
 		return issueScope(j.Params["action"], c), err
 	case deploy.Kind, deploy.KindRollback:
 		dep, err := store.GetDeployment(ctx, s.DB.SQL(), j.SubjectID)
@@ -1059,7 +1111,13 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 	if err := checkMode(ctx, s.DB.SQL()); err != nil {
 		return j, err
 	}
-	retried, err := s.Engine.RetryWith(ctx, j.ID, actor, func(ctx context.Context, tx *sql.Tx, job engine.Job) (string, error) {
+	var check func(context.Context, *sql.Tx, engine.Job) error
+	if options.automatic != nil {
+		check = func(ctx context.Context, tx *sql.Tx, job engine.Job) error {
+			return s.checkResume(ctx, tx, job, options.automatic)
+		}
+	}
+	admit := func(ctx context.Context, tx *sql.Tx, job engine.Job) (string, error) {
 		if err := recheckTeamAuthorization(ctx, tx); err != nil {
 			return "", err
 		}
@@ -1084,8 +1142,14 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 				return "", err
 			}
 		} else if job.Kind == acme.Kind {
-			if _, err := s.checkIssueOwner(ctx, tx, job.SubjectID, job.ID); err != nil {
+			jobs, err := s.checkIssueOwner(ctx, tx, job.SubjectID, job.ID)
+			if err != nil {
 				return "", err
+			}
+			for _, later := range jobs[:slices.IndexFunc(jobs, func(other engine.Job) bool { return other.ID == job.ID })] {
+				if later.State == engine.JobSucceeded && later.Params[store.ChangeParam] != "" {
+					return "", conflictf("a later order has changed this certificate. Renew it instead")
+				}
 			}
 		}
 		if err := s.Deployer.ResolveServiceApply(ctx, tx, job, actor, options.Resolution); err != nil {
@@ -1098,12 +1162,31 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 				if err := s.reviewCredentialRetry(ctx, tx, job, actor, options); err != nil {
 					return "", err
 				}
+			} else if options.repair != nil {
+				if err := deploy.PinShownBindings(ctx, tx, job, options.ReviewedBindings); err != nil {
+					return "", err
+				}
 			} else if err := deploy.PinRetryBindings(ctx, tx, job, options.ReviewedBindings); err != nil {
 				return "", err
 			}
 			if err := s.refreshEndpoints(ctx, tx, job.Params[deploy.ParamDeployment]); err != nil {
 				return "", err
 			}
+		}
+		if job.Kind == deploy.Kind {
+			// A person decides about the time of this attempt, not the maintenance window.
+			if err := deploy.SetScheduled(ctx, tx, job.ID, actor == "system"); err != nil {
+				return "", err
+			}
+			// A repair continues many at once, so it keeps to the window.
+			if options.repair != nil && options.repair.closed {
+				if err := deploy.StartInWindow(ctx, tx, job.ID); err != nil {
+					return "", err
+				}
+			}
+		}
+		if options.automatic != nil {
+			return s.admitResume(ctx, tx, job)
 		}
 		grant, err := s.admitRetry(ctx, tx, job, scope, actor)
 		if err == nil && job.Kind == deploy.Kind && actor != "system" && options.RecoveryConnectionID == "" && grant != "" && grant != job.ApprovalID && job.ApprovalID != "" && job.Params[deploy.ParamDeliveryTargets] != "" {
@@ -1115,15 +1198,28 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 			_, err = tx.ExecContext(ctx, `UPDATE jobs SET params=json_set(params,?,?) WHERE id=?`,
 				"$."+renewalHoldsParam, strconv.Itoa(releasedRenewalHolds(job)+1), job.ID)
 		}
-		return grant, err
-	})
-	if errors.Is(err, acme.ErrOrderClosed) {
-		if actor == "system" && scope.Action == approval.ActionRenew {
-			return j, errRenewalChanged
+		if err == nil && job.Kind == acme.Kind && scope.Action == approval.ActionRenew {
+			err = s.withdrawStopped(ctx, tx, job.SubjectID, job.ID)
 		}
-		return j, conflictf("%s. Review the current certificate before ordering again.", err)
+		return grant, err
 	}
-	return retried, err
+	refusal := func(err error) error {
+		if !errors.Is(err, acme.ErrOrderClosed) && !errors.Is(err, adcs.ErrRequestMoved) {
+			return err
+		}
+		if actor == "system" && scope.Action == approval.ActionRenew {
+			return errRenewalChanged
+		}
+		return conflictf("%s. Review the current certificate before ordering again.", err)
+	}
+	if options.repair != nil {
+		options.repair.start = func(tx *sql.Tx) (bool, error) {
+			return true, refusal(s.Engine.RetryIn(ctx, tx, j.ID, actor, check, admit))
+		}
+		return j, nil
+	}
+	retried, err := s.Engine.RetryChecked(ctx, j.ID, actor, check, admit)
+	return retried, refusal(err)
 }
 
 // admitRetry applies the original approval's retry window and spends a fresh
@@ -1244,18 +1340,30 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 		return s.Engine.Job(ctx, j.ID)
 	}
 	out, err := s.retry(ctx, actor, j, &options)
+	if err = retryRefusal(j, options, err); err == nil && options.repair != nil {
+		start := options.repair.start
+		options.repair.start = func(tx *sql.Tx) (bool, error) {
+			started, err := start(tx)
+			return started, retryRefusal(j, options, err)
+		}
+	}
+	return out, err
+}
+
+// retryRefusal is what a person is told when a retry is refused.
+func retryRefusal(j engine.Job, options RetryOptions, err error) error {
 	if (initializationJob(j) || options.RecoveryConnectionID != "") && errors.Is(err, authz.ErrRole) {
 		// The account no longer acts as an administrator: a refusal of the
 		// role, not a conflict.
-		return out, err
+		return err
 	}
 	var req *approval.RequiredError
 	code := causes.Of(err).Code
 	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.As(err, &req) && !errors.Is(err, approval.ErrUnavailable) &&
 		code != causes.HostInspectOnly && code != causes.RollbackOutcomeUnknown {
-		return out, conflictf("%v", err)
+		return conflictf("%v", err)
 	}
-	return out, err
+	return err
 }
 
 // Schedule submits what is due: renewals, delivery of new versions along
@@ -1304,7 +1412,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		s.approvalSchedule.nextCleanup = s.Clock.Now().Add(time.Minute)
 		errs = append(errs, (deploy.Retirement{D: s.Deployer}).Schedule(ctx))
 	}
-	errs = append(errs, s.scheduledNetworkCheck(ctx))
+	errs = append(errs, s.scheduledNetworkCheck(ctx), s.checkRevokedInUse(ctx), s.checkLeakedKeys(ctx))
 	if s.Enrollment != nil {
 		errs = append(errs, s.Enrollment.Sweep(ctx))
 	}
@@ -1346,12 +1454,9 @@ func (s *Service) Schedule(ctx context.Context) error {
 			}
 			profiles[c.CAProfileID] = allowed
 		}
-		if !allowed {
-			continue
-		}
 		var forcePending bool
 		manual := manualProfiles[c.CAProfileID]
-		if !c.Paused && !manual {
+		if allowed && !c.Paused && !manual {
 			forcePending, err = s.resumeParkedForceRenewal(ctx, c)
 			if err != nil {
 				errs = append(errs, err)
@@ -1367,6 +1472,12 @@ func (s *Service) Schedule(ctx context.Context) error {
 			deliveryScanOK = false
 			continue
 		}
+		if !allowed {
+			// Nothing renews this one, so its end must not come unannounced.
+			errs = append(errs, s.checkExpiry(ctx, open, policy, v, v.NotAfter.Sub(now), manual))
+			continue
+		}
+		errs = append(errs, s.Approvals.KeepStanding(ctx, v))
 		if manual {
 			if s.Monitor != nil {
 				errs = append(errs, s.checkExpiry(ctx, open, policy, v, v.NotAfter.Sub(s.Clock.Now()), true))
@@ -1464,8 +1575,11 @@ func (s *Service) Schedule(ctx context.Context) error {
 		}
 	}
 	s.approvalSchedule.waits = pass.waits
+	errs = append(errs, s.continueHeld(ctx))
+	errs = append(errs, s.watchHostCertificates(ctx, policy))
 	errs = append(errs, s.runCAReissues(ctx))
 	errs = append(errs, s.scheduleRequestPortal(ctx))
+	errs = append(errs, s.scheduleSystemSetups(ctx))
 	errs = append(errs, s.clockAlerts(ctx, clocks))
 	errs = append(errs, s.Issuer.SweepWithEngine(ctx, s.Engine))
 	errs = append(errs, s.scheduleManagedProbes(ctx))
@@ -1473,18 +1587,17 @@ func (s *Service) Schedule(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// scheduledCA says whether this environment still allows the CA. If a changed
+// setting took that away, its certificates stop, and somebody has to know.
 func (s *Service) scheduledCA(ctx context.Context, ca store.CAProfile) (bool, error) {
 	q := s.DB.SQL()
 	err := s.Environments.CheckCAProfile(ctx, q, ca)
 	if errors.Is(err, authz.ErrEnvironment) {
-		if ca.Source != store.CASourceVernimp {
-			return false, nil
-		}
 		return false, s.Audit.RaiseAlert(ctx, q, "ca_profile", ca.ID, causes.IssuingCATrustChanged,
-			fmt.Sprintf("Issuance and delivery are held for %s. %v", ca.Name, err))
+			fmt.Sprintf("Certificates from %s are neither renewed nor delivered. %v", ca.Name, err))
 	}
-	if err != nil || ca.Source != store.CASourceVernimp {
-		return err == nil, err
+	if err != nil {
+		return false, err
 	}
 	return true, s.Audit.CloseAlert(ctx, q, "ca_profile", ca.ID, causes.IssuingCATrustChanged)
 }
@@ -1767,10 +1880,13 @@ func (s *Service) submitRenewal(ctx context.Context, pass *approvalPass, c store
 				return "", &engine.Parked{Code: causes.ApprovalMissing, Reason: req.Error(),
 					Evidence: map[string]any{"action": sc.Action, "objects": req.Need.ProductionObjects, "why": "no approval covers it"}}
 			}
+			if err == nil {
+				err = s.withdrawStopped(ctx, tx, c.ID, id)
+			}
 			return grant, err
 		},
 	})
-	if errors.Is(err, errRenewalChanged) {
+	if errors.Is(err, errRenewalChanged) || errors.Is(err, adcs.ErrRequestMoved) {
 		return nil
 	}
 	if err == nil && job.State == engine.JobNeedsAttention && job.CauseCode == causes.ApprovalMissing {
@@ -1828,10 +1944,13 @@ func (s *Service) resumeParkedForceRenewal(ctx context.Context, c store.Certific
 	if err != nil || job.Params["action"] != approval.ActionForceRenew || job.State != engine.JobNeedsAttention {
 		return false, err
 	}
-	if h, ok := s.issuers().forJob(job).(issuerSubmission); ok {
-		return h.SubmissionUnresolved(ctx, s.DB.SQL(), job.ID)
+	// What AD CS may have received holds the renewal back.
+	request, err := adcs.ManagedRequest(ctx, s.DB.SQL(), job)
+	if err != nil || request.Open || request.Answered {
+		return true, err
 	}
-	if job.CauseCode != causes.IssuingCAExpiring {
+	// A person decides about a stopped change, and the certificate renews as it is.
+	if job.Params[store.ChangeParam] != "" || job.CauseCode != causes.IssuingCAExpiring {
 		return false, nil
 	}
 	return true, s.resumeAfterCAGenerationChange(ctx, c, job)
@@ -1863,105 +1982,172 @@ func (s *Service) deliverAll(ctx context.Context, pass *approvalPass, c store.Ce
 		return err
 	}
 	reissue, err := s.Approvals.DeliveryAfterReissue(ctx, s.DB.SQL(), v)
-	if err != nil || reissue.Choice == approval.ReissueLater || reissue.Changed {
+	if err != nil {
 		return err
 	}
+	// Then a person starts the first delivery. A failed one is still followed.
+	byPerson := reissue.Choice == approval.ReissueLater || reissue.Changed
 	consumers, err := store.ListCertificateConsumers(ctx, s.DB.SQL(), c.ID)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, consumer := range consumers {
-		if consumer.Paused {
-			continue
+		if !consumer.Paused {
+			errs = append(errs, s.deliverTo(ctx, pass, c, v, consumer, reissue.Choice == approval.ReissueAfter, byPerson))
 		}
-		bindings, err := store.ListBindings(ctx, s.DB.SQL(), consumer.ID, c.ID)
+	}
+	return errors.Join(errs...)
+}
+
+// deliverTo starts what is due for one consumer. An error stays with that
+// consumer: the others of the certificate are still served.
+func (s *Service) deliverTo(ctx context.Context, pass *approvalPass, c store.Certificate, v store.Version, consumer store.Consumer, afterReissue, byPerson bool) error {
+	bindings, err := store.ListBindings(ctx, s.DB.SQL(), consumer.ID, c.ID)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(bindings, func(b store.Binding) bool { return b.FirstDelivery != store.FirstDeliveryHold }) {
+		return nil
+	}
+	if afterReissue || byPerson {
+		awaits, err := store.AwaitsNewDevice(ctx, s.DB.SQL(), consumer.ID, c.ID)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(bindings, func(b store.Binding) bool { return b.FirstDelivery != store.FirstDeliveryHold }) {
-			continue
+		if awaits {
+			// Connecting the replacement asked for this delivery, however the
+			// version was issued.
+			afterReissue, byPerson = false, false
 		}
-		key := "deploy:" + v.ID + ":" + consumer.ID
-		pending := requestedBindings(bindings)
-		if _, err := s.Engine.JobByKey(ctx, key); err == nil && len(pending) == 0 {
-			continue
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+	}
+	key, first, err := s.firstKey(ctx, v, consumer, bindings, afterReissue)
+	if err != nil {
+		return err
+	}
+	if first && !byPerson {
+		if err := s.deliverNow(ctx, pass, c, v, consumer, afterReissue, key, nil); err != nil {
 			return err
 		}
-		// A delivery of this version an operator started counts as this one: the
-		// scheduler neither repeats it on the device nor keeps asking for an
-		// approval it no longer needs.
-		if done, err := operatorDelivered(ctx, s.DB.SQL(), v.ID, consumer.ID); err != nil {
-			return err
-		} else if done {
-			if len(pending) == 0 || reissue.Choice == approval.ReissueAfter {
-				continue
-			}
-			key = firstDeliveryKey(v.ID, consumer.ID, pending)
-		}
-		work := approvalWork{certificate: c.ID, consumer: consumer.ID, action: approval.ActionDeliver}
-		if pass.waiting(work, v.ID) {
-			continue
-		}
-		_, _, _, err = s.deliverVersion(ctx, "system", key, v, consumer.ID, "", approval.ActionDeliver, nil, reissue.Choice == approval.ReissueAfter, nil)
-		if errors.Is(err, errAlreadyDelivered) || errors.Is(err, errOutsideWindow) || errors.Is(err, errDeliveryChanged) {
-			continue
-		}
-		why := causes.Of(err)
-		if why.Code == causes.ServiceApplyBlocked || why.Code == causes.DiscoveryImportRestricted {
-			continue
-		}
-		if why.Code == causes.PriorAtomicUploadUnresolved {
-			// A scheduled read-back opens its own job alert only if it stops
-			// without settling the outcome. Keep the existing consumer alert
-			// for holds that this recovery cannot read (for example restores).
-			if _, scheduled := why.Evidence["recoveryChecking"]; scheduled {
-				err = s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, why.Code)
-			} else {
-				message := err.Error()
-				err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-					if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "consumer", consumer.ID, why.Code, message, why.Evidence); err != nil {
-						return err
-					}
-					return store.SetAlertEvidence(ctx, tx, "consumer", consumer.ID, why.Code, why.Evidence)
-				})
-			}
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if err == nil {
-			if err := s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.PriorAtomicUploadUnresolved); err != nil {
-				return err
-			}
-		}
-		if why.Code == causes.HostInspectOnly {
-			if err := s.Audit.RaiseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.HostInspectOnly, err.Error()); err != nil {
-				return err
-			}
-			continue
-		}
-		if closeErr := s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.HostInspectOnly); closeErr != nil {
-			return closeErr
-		}
-		var req *approval.RequiredError
-		if errors.As(err, &req) {
-			pass.remember(work, v.ID, []approval.Scope{req.Scope}, approvalAlert{
-				message: req.Error(),
-				stored:  store.JSONString(map[string]any{"certificateId": c.ID, "certificateName": c.Name}),
-				evidence: map[string]any{
-					"action": req.Scope.Action, "certificate": req.Scope.Certificate, "approval_kind": req.Need.Required,
-				},
-				refusal: req,
-			})
-			continue
-		}
-		if err != nil {
+	}
+	due, err := s.dueRedeliveries(ctx, consumer, c, v)
+	if err != nil {
+		return err
+	}
+	for _, r := range due {
+		if err := s.deliverNow(ctx, pass, c, v, consumer, false, redeliveryPrefix+r.DeploymentID, r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// firstKey names the delivery of the version that comes first for the pair.
+// first is false if the pair was served before, and only a failed delivery is
+// followed.
+func (s *Service) firstKey(ctx context.Context, v store.Version, consumer store.Consumer, bindings []store.Binding, afterReissue bool) (key string, first bool, err error) {
+	key = "deploy:" + v.ID + ":" + consumer.ID
+	pending := requestedBindings(bindings)
+	first = true
+	if _, err := s.Engine.JobByKey(ctx, key); err == nil && len(pending) == 0 {
+		first = false
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return key, false, err
+	}
+	// A delivery of this version an operator started counts as this one: the
+	// scheduler neither repeats it on the device nor keeps asking for an
+	// approval it no longer needs.
+	done, err := operatorDelivered(ctx, s.DB.SQL(), v.ID, consumer.ID)
+	if err != nil || !done || !first {
+		return key, first, err
+	}
+	if len(pending) == 0 || afterReissue {
+		return key, false, nil
+	}
+	ended, err := store.DeliveriesOfReplacedDevice(ctx, s.DB.SQL(), consumer.ID)
+	return firstDeliveryKey(v.ID, consumer.ID, pending, ended), first, err
+}
+
+// deliverNow starts one delivery of the pair: its first, with the given key, or
+// the one that follows r. What holds it back is recorded and is no error.
+func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Certificate, v store.Version, consumer store.Consumer, reissue bool, key string, r *Redelivery) error {
+	work := approvalWork{certificate: c.ID, consumer: consumer.ID, action: approval.ActionDeliver}
+	if pass.waiting(work, v.ID) {
+		return nil
+	}
+	var err error
+	switch refused := r.refusal(s.Clock.Now()); {
+	case refused != nil:
+		err = refused
+	case r != nil && r.resume != "":
+		err = s.resumeDelivery(ctx, r)
+	default:
+		// The approval of a reissue covers its first delivery. A repeated one
+		// needs an approval that covers deliveries.
+		_, _, _, err = s.deliverVersion(ctx, "system", key, v, consumer.ID, "", approval.ActionDeliver, nil, reissue, nil)
+	}
+	if errors.Is(err, errAlreadyDelivered) || errors.Is(err, errOutsideWindow) || errors.Is(err, errDeliveryChanged) {
+		return nil
+	}
+	why := causes.Of(err)
+	if why.Code == causes.ServiceApplyBlocked || why.Code == causes.DiscoveryImportRestricted {
+		return nil
+	}
+	if why.Code == causes.PriorAtomicUploadUnresolved {
+		// A scheduled read-back opens its own job alert only if it stops
+		// without settling the outcome. Keep the existing consumer alert
+		// for holds that this recovery cannot read (for example restores).
+		if _, scheduled := why.Evidence["recoveryChecking"]; scheduled {
+			err = s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, why.Code)
+		} else {
+			message := err.Error()
+			err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+				if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "consumer", consumer.ID, why.Code, message, why.Evidence); err != nil {
+					return err
+				}
+				return store.SetAlertEvidence(ctx, tx, "consumer", consumer.ID, why.Code, why.Evidence)
+			})
+		}
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+	if err == nil {
+		if err := s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.PriorAtomicUploadUnresolved); err != nil {
+			return err
+		}
+	}
+	if why.Code == causes.HostInspectOnly {
+		if err := s.Audit.RaiseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.HostInspectOnly, err.Error()); err != nil {
+			return err
+		}
+		return nil
+	}
+	if closeErr := s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.HostInspectOnly); closeErr != nil {
+		return closeErr
+	}
+	var req *approval.RequiredError
+	if errors.As(err, &req) {
+		bindings, err := store.ListBindings(ctx, s.DB.SQL(), consumer.ID, c.ID)
+		if err != nil {
+			return err
+		}
+		first, err := s.Approvals.FirstDeliveryHelps(ctx, s.DB.SQL(), req.Scope, requestedBindings(bindings))
+		if err != nil {
+			return err
+		}
+		evidence := map[string]any{"action": req.Scope.Action, "certificate": c.ID, "certificateName": c.Name, "consumer": consumer.ID, "consumerName": consumer.Name,
+			"approval_kind": req.Need.Required, "first": first}
+		pass.remember(work, v.ID, []approval.Scope{req.Scope}, approvalAlert{
+			message:  causes.Sentence(causes.Cause{Code: causes.ApprovalMissing, Evidence: evidence}, false),
+			stored:   store.JSONString(map[string]any{"certificateId": c.ID, "certificateName": c.Name, "consumerId": consumer.ID, "action": req.Scope.Action, "first": first}),
+			evidence: evidence,
+			refusal:  req,
+		})
+		return nil
+	}
+	return err
 }
 
 // operatorDelivered reports whether a delivery (not an import-only one) of the
@@ -2010,9 +2196,11 @@ func (s *Service) SchedulerPass(interval time.Duration) func(context.Context) {
 		} else if held, err := s.UpdatePending(); err == nil && held {
 			// A refused admission must never fall through to Schedule, even
 			// if the hold disappears while we are checking local dates.
-			s.approvalSchedule.mu.Lock()
-			err = s.localExpiry(ctx, true)
-			s.approvalSchedule.mu.Unlock()
+			func() {
+				s.approvalSchedule.mu.Lock()
+				defer s.approvalSchedule.mu.Unlock()
+				err = s.localExpiry(ctx, true)
+			}()
 			if err != nil && ctx.Err() == nil {
 				s.Log.Error("local expiry check failed")
 			}

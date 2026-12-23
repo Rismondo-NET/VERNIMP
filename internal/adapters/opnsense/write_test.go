@@ -137,3 +137,20 @@ func TestWriteRefusesUnrelatedPathAndFields(t *testing.T) {
 		t.Fatalf("write allowlist let %d requests reach the transport", calls)
 	}
 }
+
+func TestOPNsenseSaysThatAPlaceIsMissing(t *testing.T) {
+	target := adapters.Target{
+		BaseURL: "https://127.0.0.1", Token: vault.SecretString("test-key:test-secret"),
+		HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]\n"))}, nil
+		})},
+	}
+	kind, uuid, err := resolve(adapters.Binding{Kind: KindCaddy, Params: map[string]string{ParamUUID: "11b10dbe-4c0a-45e0-8a4c-118cf54165ab"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = kind.selection(t.Context(), target, uuid)
+	if e, ok := remote.As(err); !ok || !e.Missing {
+		t.Fatalf("a place the device does not have: %v", err)
+	}
+}

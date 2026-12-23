@@ -86,6 +86,16 @@ var reasonDetails = map[string]*regexp.Regexp{
 	"binding_report_server_missing":            nil,
 	"binding_management_service_missing":       nil,
 	"binding_federation_unavailable":           nil,
+	"binding_adfs_not_primary":                 nil,
+	"binding_adfs_farm_unreadable":             nil,
+	"binding_adfs_farm_differs":                serviceNames,
+	"binding_adfs_node_not_ready":              serviceNames,
+	"binding_adfs_node_differs":                serviceNames,
+	"binding_adfs_key_access":                  serviceNames,
+	"binding_adfs_mode_unclear":                federationPlaces,
+	"binding_adfs_node_unchanged":              serviceNames,
+	"binding_adfs_out_of_time":                 nil,
+	"binding_adfs_record_missing":              nil,
 	"binding_certificate_names":                nil,
 	"binding_http_sys_extended_unreadable":     nil,
 	"binding_http_sys_extended_changed":        nil,
@@ -189,9 +199,14 @@ var (
 	hostAndPort           = regexp.MustCompile(`^[a-z0-9.-]{1,253}:[0-9]{1,5}$`)
 	wildcardEntries       = regexp.MustCompile(`^(0\.0\.0\.0|\[::\]):[0-9]{1,5}(\+(0\.0\.0\.0|\[::\]):[0-9]{1,5})?$`)
 	addressAndPort        = regexp.MustCompile(`^(\*|\[[0-9a-f:.]{2,45}\]|([0-9]{1,3}\.){3}[0-9]{1,3}):[0-9]{1,5}$`)
-	// Windows services that ran before a held change and did not run when the agent held it.
-	serviceNames  = regexp.MustCompile(`^[A-Za-z0-9_.$#-]+(\+[A-Za-z0-9_.$#-]+){0,31}$`)
-	exceptionType = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
+	// Windows services that ran before a held change and did not run when the
+	// agent held it, or servers of an AD FS farm.
+	serviceNames = regexp.MustCompile(`^[A-Za-z0-9_.$#-]+(\+[A-Za-z0-9_.$#-]+){0,31}$`)
+	// Host names and ports where AD FS has a certificate, each with its SHA-1
+	// thumbprint and the day it expires where the agent could read them, and the
+	// port that AD FS is set to for user sign-in.
+	federationPlaces = regexp.MustCompile(`^[a-z0-9._-]+:[0-9]{1,5}(=[0-9a-f]{40}(=[0-9]{8})?)?(\+[a-z0-9._-]+:[0-9]{1,5}(=[0-9a-f]{40}(=[0-9]{8})?)?){0,7}(\+clientport=[0-9]{1,5})?$`)
+	exceptionType    = regexp.MustCompile(`^(System|Microsoft)\.[A-Za-z0-9_.+]{0,170}Exception$`)
 )
 
 // maxReasonDetail bounds what is stored of a detail, whatever its pattern

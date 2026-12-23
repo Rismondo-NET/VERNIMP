@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -70,4 +71,29 @@ func (s *Server) switchTenant(c *call) (int, any, error) {
 	}
 	setSessionCookie(c, next.Token)
 	return ok(s.sessionView(c.r.Context(), next.User, next.Token, next.TenantSession))
+}
+
+type sessionTenant struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// sessionTenants reads the current names, so that a renamed tenant shows
+// without a new sign-in. It never names a tenant the person may not enter.
+func (s *Server) sessionTenants(ctx context.Context, tenant authn.TenantSession) []sessionTenant {
+	if tenant.ActiveTenantID == "" || s.Auth == nil {
+		return nil
+	}
+	rows, err := store.ListTenants(ctx, s.platformDB())
+	if err != nil {
+		s.Log.Error("cannot read the names of the tenants") // a sign-in must not fail on it
+		return nil
+	}
+	out := make([]sessionTenant, 0, len(tenant.TenantIDs))
+	for _, row := range rows {
+		if row.Name != "" && slices.Contains(tenant.TenantIDs, row.ID) {
+			out = append(out, sessionTenant{row.ID, row.Name})
+		}
+	}
+	return out
 }

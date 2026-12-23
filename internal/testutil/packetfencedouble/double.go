@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log"
 	"math/big"
@@ -32,6 +33,12 @@ type Faults struct {
 	Cluster        bool
 	ClusterServers bool
 	LoseUpload     bool
+	RefuseUpload   bool // answers uploads with 422 and changes nothing
+	DropChain      bool // keeps only the leaf of an upload
+	HideChain      bool // does not report the intermediates it holds
+	HideChainAfter bool // stops reporting them with the next upload
+	ResetUploads   int  // uploads that end with a closed connection and change nothing
+	FailReads      int  // requests answered with 503 after an upload that took effect
 	RestartDrops   bool
 	RestartDelay   int // number of status responses that keep the old PID
 	StalePortal    bool
@@ -208,6 +215,9 @@ func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == base:
 			resp := map[string]any{"certificate": string(pki.EncodeCertificatesPEM(d.configured[kind].Leaf)), "lets_encrypt": false}
+			if !d.faults.HideChain {
+				resp["intermediate_cas"] = intermediates(d.configured[kind])
+			}
 			if kind == "radius" {
 				resp["ca"] = d.radiusCA
 			}
@@ -257,6 +267,36 @@ func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
 }
 
+func intermediates(cert tls.Certificate) []string {
+	out := []string{}
+	for _, der := range cert.Certificate[1:] {
+		out = append(out, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	}
+	return out
+}
+
+// ForgetChain leaves only the leaf in one certificate file, as an edit by hand
+// would, and loads it into the services.
+func (d *Double) ForgetChain(kind string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cert := d.configured[kind]
+	cert.Certificate = cert.Certificate[:1]
+	d.configured[kind] = cert
+	for service := range d.serving {
+		if (service == "radiusd-auth") == (kind == "radius") {
+			d.serving[service] = cert
+		}
+	}
+}
+
+// ChainLength counts the certificates in one certificate file.
+func (d *Double) ChainLength(kind string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.configured[kind].Certificate)
+}
+
 func (d *Double) upload(w http.ResponseWriter, r *http.Request, kind string) {
 	var input struct {
 		Cert           string   `json:"certificate"`
@@ -274,7 +314,20 @@ func (d *Double) upload(w http.ResponseWriter, r *http.Request, kind string) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	if d.faults.RefuseUpload {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	if d.faults.ResetUploads > 0 {
+		d.faults.ResetUploads--
+		panic(http.ErrAbortHandler)
+	}
+	if d.faults.DropChain {
+		cert.Certificate = cert.Certificate[:1]
+	}
 	d.configured[kind] = cert
+	d.outage, d.faults.FailReads = d.faults.FailReads, 0
+	d.faults.HideChain = d.faults.HideChain || d.faults.HideChainAfter
 	if d.faults.LoseUpload {
 		w.WriteHeader(http.StatusBadGateway)
 		return

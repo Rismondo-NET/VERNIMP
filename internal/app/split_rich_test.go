@@ -63,7 +63,7 @@ var undecidedWork = []string{
 			('ended-inspect',0,'read_binding_1','unknown','c','unknown',1),('ended-deploy',0,'bind','unknown','d','unknown',1),
 			('ended-plan',0,'plan','waiting','e','waiting',NULL)`,
 	`INSERT INTO worker_operations(id,call_key,host_id,job_id,state,operation,offered_ms) SELECT 'undecided','undecided',id,'ended-inspect','unknown','{}',1 FROM worker_hosts LIMIT 1`,
-	`INSERT INTO service_apply_journal(seq,intent_id,job_id,binding_id,selection,state,intended_ms) VALUES(1,'undecided','ended-deploy','undecided','{}','applied',1)`,
+	`INSERT INTO service_apply_journal(seq,intent_id,job_id,binding_id,selection,state,intended_ms) VALUES(1,'undecided','ended-deploy','undecided','{}','intended',1)`,
 }
 
 func seedRichInstallation(t *testing.T, a *App, admin store.User) *richInstallation {
@@ -73,7 +73,7 @@ func seedRichInstallation(t *testing.T, a *App, admin store.User) *richInstallat
 	now := clk.Now().Truncate(time.Second)
 	r := &richInstallation{device: "10.41.0.7", undecided: map[string]string{}}
 	r.console = seedVersion(t, a, newTestCA(t, now), []string{richConsole}, now.Add(-time.Hour), now.AddDate(0, 2, 0))
-	splitCheck(t, consoleHost{a, a}.Select(ctx, richConsole, r.console))
+	splitCheck(t, consoleHost{a: a, cell: a}.Select(ctx, richConsole, r.console))
 	r.order = syntheticACMEInventory(t, ctx, a.DB, a.Keys, now, false, false, false)
 
 	acting := a.Service.As(lifecycle.Actor{ID: admin.ID, Role: authz.Admin})
@@ -411,7 +411,7 @@ func (r *richInstallation) checkRunning(t *testing.T, live *App) {
 	}
 	var kept bool
 	splitCheck(t, cell.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE id='undecided' AND state='unknown')
-		AND EXISTS(SELECT 1 FROM service_apply_journal WHERE intent_id='undecided' AND state='applied')`).Scan(&kept))
+		AND EXISTS(SELECT 1 FROM service_apply_journal WHERE intent_id='undecided' AND state='intended')`).Scan(&kept))
 	if !kept {
 		t.Error("an undecided record was settled")
 	}

@@ -8,6 +8,9 @@ import (
 
 var errBusy = errors.New("busy")
 
+// openPlain follows no link and does not wait at a pipe.
+const openPlain = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
 func lockFile(f *os.File) error {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)

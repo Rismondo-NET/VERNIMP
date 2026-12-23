@@ -340,11 +340,10 @@ func (x *Index) TLSConfig() *tls.Config {
 
 // off says how to open a listener that is not configured.
 func (x *Index) off(method string) string {
-	address, key := x.listen(method)
-	if address != "" {
+	if address, _ := x.listen(method); address != "" {
 		return ""
 	}
-	return "the " + strings.ToUpper(method) + " listener of this server is off: set " + key + " in the server configuration and restart the service"
+	return "the " + strings.ToUpper(method) + " listener of this server is off. A server administrator turns it on under Settings > Server settings > Listeners"
 }
 
 // Definitions are the validation providers of one tenant.

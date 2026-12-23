@@ -83,6 +83,12 @@ func (d *Deployer) hostBind(ctx context.Context, s subject, job engine.Job, step
 	}
 	sel := selection(p)
 	out, err := d.Workers.LastBind(ctx, s.conn.ID, workerchan.Binding{Kind: sel.Kind, Params: sel.Params}, object, job.ID, job.Attempt, step)
+	if err == nil && !out.Current && out.Job != "" && job.Attempt == 0 && step == stepBind {
+		// The last write came from the delivery this place was separated from.
+		var root string
+		root, err = d.rootJob(ctx, s)
+		out.Current = err == nil && root == out.Job
+	}
 	if err != nil {
 		return out, remote.New(remote.Retryable, "read worker report history", err)
 	}
@@ -126,7 +132,7 @@ func (d *Deployer) parkWorkerWrite(ctx context.Context, s subject, job engine.Jo
 	if err != nil {
 		return remote.New(remote.Retryable, "read worker report history", err)
 	}
-	if count < limit {
+	if count += refusedHere(said, s.dep.SeparatedFrom != "" && count == 0); count < limit {
 		return nil
 	}
 	// A bind names what the host said per place; an import has only the report.

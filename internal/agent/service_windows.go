@@ -125,7 +125,7 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	if err != nil || initial.Failure != "" || initial.Hostname == "" || initial.Server == "" {
 		return errors.New("VERNIMP could not open worker identity or journal")
 	}
-	loop := NewLoop(s.clock, worker.exchange, s.version, initial)
+	loop := newServiceLoop(s.clock, worker.exchange, s.version, initial)
 	allowTray := allowRequestClient(paths.trayExecutable())
 	submissions := make(traySubmissions)
 	loop.idle = submissions.idleWait(loop)
@@ -159,6 +159,14 @@ func (s windowsService) run(ctx context.Context, ready chan<- struct{}) error {
 	return withStatusPublisher(ctx, s.clock, startStatusPipe, status, func(statusCtx context.Context) error {
 		return withRequestPublisher(statusCtx, s.clock, startRequestPipe, allowCode, loop.RequestCode, work)
 	})
+}
+
+// newServiceLoop is the loop of a backend that can change to the root of the
+// host's tenant.
+func newServiceLoop(c clock.Clock, exchange Exchange, version string, initial Reply) *Loop {
+	loop := NewLoop(c, exchange, version, initial)
+	loop.root = "ready"
+	return loop
 }
 
 func waitForActivation(ctx context.Context, c clock.Clock, path string) error {

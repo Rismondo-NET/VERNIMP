@@ -31,10 +31,11 @@ var _ adapters.BindingApplyAdapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Use a dedicated NITRO account in username:password format. Limit access to certificate inventory, import and the SSL bindings you intend to manage.",
+			"Create a user for VERNIMP under System → User Administration that may use NITRO to read, upload and update SSL certificates and their bindings.",
 		},
-		Type: Type, DisplayName: "Citrix NetScaler ADC",
-		BindingKinds: []adapters.BindingKind{{Kind: KindCertKey, Description: "Existing SSL certkey, including all its virtual servers and services", Params: []string{ParamName}}},
+		SignIn: &adapters.SignIn{Port: 443, Credential: "User name and password", Format: "username:password"},
+		Type:   Type, DisplayName: "Citrix NetScaler ADC",
+		BindingKinds: []adapters.BindingKind{{Kind: KindCertKey, Description: "SSL certkey (with all its virtual servers and services)", Params: []string{ParamName}}},
 		ConfigSchema: []adapters.Field{},
 		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
 	}
@@ -316,7 +317,7 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 		key := b.Key()
 		refs := refsByBinding[key]
 		if len(st.Bindings[key]) != 1 {
-			return adapters.Plan{}, remote.Errorf(remote.Conflict, "the planned NetScaler certkey disappeared")
+			return adapters.Plan{}, remote.Missing(remote.Conflict, "the planned NetScaler certkey disappeared")
 		}
 		if err := refs.checkForward(); err != nil {
 			return adapters.Plan{}, err

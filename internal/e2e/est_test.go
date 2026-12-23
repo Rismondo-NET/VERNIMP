@@ -152,7 +152,7 @@ func exerciseEST(t *testing.T) *world {
 	if out := admin.must(200, "GET", scepProfiles, nil); out["estAvailable"] != false {
 		t.Fatalf("without a listener: %v", out)
 	}
-	if out := admin.must(400, "POST", scepProfiles, estBody(ca, "Switches")); !strings.Contains(out["error"].(string), "est_listen") {
+	if out := admin.must(400, "POST", scepProfiles, estBody(ca, "Switches")); !strings.Contains(out["error"].(string), "Settings > Server settings > Listeners") {
 		t.Fatalf("a profile without a listener: %v", out)
 	}
 	srv := enableEST(w)

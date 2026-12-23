@@ -2,65 +2,83 @@
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, put, chip, when, ago, title, empty, panel, table, fit, facts, environment, date, may, roleReason, button, linkButton, utcText, $ } = V.ui;
+  const { html, put, chip, when, title, empty, panel, table, fit, facts, may, roleReason, button, linkButton, $ } = V.ui;
   const { model, api, pieces } = V;
   const views = (V.views = V.views || {});
   const load = (name, params) => api.call(name, { params });
 
   // ---- deliveries -----------------------------------------------------------------------------
-  const MODE_WORDS = { deploy: 'Deliver and select', import: 'Import only' };
+  const MODE_WORDS = { deploy: 'Put into use', import: 'Copy only' };
   // A certificate store is installed and read back, never selected. A delivery to stores and services keeps both.
   const storeCount = (d) => (d.bindings || []).filter(pieces.storePlace).length;
   function modeWords(d) {
     const stores = d.mode === 'deploy' ? storeCount(d) : 0;
     if (!stores) return MODE_WORDS[d.mode] || d.mode;
-    return stores === d.bindings.length ? 'Install in the certificate store' : 'Deliver and select (certificate store: install only)';
+    return stores === d.bindings.length ? 'Install in the certificate store' : 'Put into use (certificate store: install only)';
   }
-  function noCheckYet(d) {
-    const stores = storeCount(d);
-    if (stores && stores === d.bindings.length) return empty('No live check', 'A certificate store has no live check. The agent reads the store back on the host instead.');
-    if (d.bindings?.length && d.bindings.every(p => model.isUnchecked(p)))
-      return empty('No live check', 'VERNIMP cannot see over the network which certificate this service uses. Connect a client to check it.');
-    if (d.bindings?.length && d.bindings.every(p => p.readBackOnly))
-      return empty('Read-back only', 'A TLS check cannot confirm this selection. Review the target’s configuration above.');
-    return empty('No check yet', stores
-      ? 'Endpoints are checked live after the certificate is selected. A certificate store has no live check.'
-      : 'Endpoints are checked live after the certificate is selected.');
-  }
-
-  function consumerLink(d) {
+  function systemLink(d) {
     return d.consumerRemoved
       ? html`${d.consumerName} <span class="muted">(removed)</span>`
       : html`<a href="#consumers/${d.consumerId}">${d.consumerName}</a>`;
   }
 
-  const deliveryPlace = (d) => (d.bindings?.length === 1 ? d.bindings[0] : null);
+  const deliveryPlace = (d) => (d.bindings?.length === 1 && !model.openParts(d).length ? d.bindings[0] : null);
+  const partName = (p) => V.causes.serviceName(p.kind, p.params) || model.placeLabel({ kind: p.kind, description: p.label });
+  /** The other side of a delivery that a held service left, or that such a service has. */
+  function partNote(d) {
+    if (d.separatedFrom) return html`<div class="notice" role="note"><p>The host held <strong>${partName(d.separatedService)}</strong>, so it continues here on its own.
+      <a href="#deployments/${d.separatedFrom}">Open the delivery to the other services</a></p></div>`;
+    const parts = (d.separated || []).filter((p) => !p.supersededBy);
+    if (!parts.length) return '';
+    return html`<div class="notice" role="note">${parts.map((p) => html`<p><strong>${partName(p)}</strong> was held on the host and continues in a delivery of its own: ${V.parts.toned(model.deliveryLabel(p, p.state === 'succeeded' ? { state: 'verified' } : null))}
+      <a href="#deployments/${p.deliveryId}">Open delivery<span class="visually-hidden"> to ${partName(p)}</span></a></p>`)}</div>`;
+  }
+  const labelOf = (d) => model.deliveryLabel(d, deliveryPlace(d));
+  // Where on the system: the one place, or how many. What a held service left stands on the page of the delivery.
+  const placesOf = (d) => d.separatedService ? `${partName(d.separatedService)} only` : d.bindings?.length > 1 ? `${d.bindings.length} places` : d.bindings?.length ? V.parts.placeName({ label: partName(d.bindings[0]) }) : '';
+  const causeOf = (d) => (model.isParked(d) || d.state === 'rolled_back') && (V.causes.CODES[d.failure?.code]?.short?.replace(/^./, (c) => c.toUpperCase()) || V.causes.sentence(d.failure, d.error || d.cause));
+  const DELIVERED = [['open', V.parts.NEEDS_YOU], ['running', 'In progress'], ['live', 'Seen live'], ['done', 'Not seen live'], ['back', 'Rolled back'], ['replaced', 'Replaced']];
+  function groupOf(d) {
+    const [tone, words] = labelOf(d);
+    return words === 'Replaced' ? 'replaced' : ['error', 'warning'].includes(tone) ? 'open' : d.state === 'rolled_back' ? 'back' : tone === 'info' ? 'running' : tone === 'success' ? 'live' : 'done';
+  }
+  /** What a person does next, in the words of the system's page. The link leads there, to the place that is the reason. It starts nothing. */
+  function nextOf(d) {
+    if (d.retired || d.consumerRemoved) return {};
+    const group = groupOf(d), words = labelOf(d)[1];
+    if (group === 'running') return { words: V.parts.planned({ kind: 'running' }) };
+    if (group !== 'open') return {};
+    if (!may('deploy') && V.ui.role() !== 'scoped') return { words: 'Waits for an administrator' };
+    const place = d.bindings?.length === 1 ? `?binding=${encodeURIComponent(d.bindings[0].bindingId)}` : '';
+    return { words: V.repair?.step(d.failure)?.label || (model.isParked(d) && words === 'Failed' ? 'See why it failed' : ['Not seen yet', 'Live check failed'].includes(words) ? 'Check live' : 'See what to do'),
+      href: `#consumers/${d.consumerId}${place}` };
+  }
   const deliverySpec = (retired) => ({
-    caption: retired ? 'Retired deliveries' : 'Deliveries', noun: 'deliveries', placeholder: 'Search certificate, consumer, state or cause', sort: '-changed',
+    caption: retired ? 'Retired deliveries' : 'Deliveries', noun: 'deliveries', placeholder: 'Certificate, system, state or cause', sort: '-changed',
     prefix: retired && 'retired',
-    search: (d) => [d.certificateName, d.consumerName, `Version ${d.versionNumber}`, modeWords(d), model.deliveryLabel(d, deliveryPlace(d))[1], d.objectName, d.error, d.cause,
+    search: (d) => [d.certificateName, d.consumerName, `Version ${d.versionNumber}`, modeWords(d), labelOf(d)[1], placesOf(d), d.objectName, d.error, d.cause,
       d.failure?.summary, d.bindings?.map((b) => b.binding)],
     ids: (d) => [d.id, d.jobId, d.certificateId, d.consumerId],
     filters: [
-      { id: 'state', label: 'Filter by state', all: 'All states', value: (d) => model.deliveryLabel(d, deliveryPlace(d))[1] },
-      { id: 'mode', label: 'Filter by mode', all: 'All modes', value: modeWords },
+      ...(retired ? [] : [{ id: 'state', label: 'Show', all: 'All', value: groupOf, options: DELIVERED, scope: true }]),
+      { id: 'mode', label: 'Filter by kind', all: 'All kinds', value: modeWords },
+      { id: 'version', label: 'Filter by version', all: 'All versions', value: model.versionWords },
     ],
     period: { label: 'Filter by last change', value: (d) => d.updatedAt },
     columns: [
-      { id: 'certificate', label: 'Certificate', locked: true, value: (d) => d.certificateName, cell: (d) => html`<a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a>` },
-      { id: 'consumer', label: 'Consumer', value: (d) => d.consumerName, cell: consumerLink },
-      { id: 'version', label: 'Version', fit: true, type: 'number', value: (d) => d.versionNumber, cell: (d) => `Version ${d.versionNumber}` },
-      { id: 'mode', label: 'Mode', fit: true, value: modeWords, cell: modeWords },
-      { id: 'state', label: 'State', type: 'severity', value: (d) => V.tables.urgency(model.deliveryLabel(d, deliveryPlace(d))[0]),
-        cell: (d) => html`${pieces.deliveryChip(d, deliveryPlace(d))}${(model.isParked(d) || d.state === 'rolled_back') && html`<small>${V.causes.sentence(d.failure, d.error || d.cause)}</small>`}
-          ${may('manage') && !d.consumerRemoved && !d.retired && (model.isParked(d) || d.state === 'pending') &&
-            html`<small><a href="#deployments/${d.id}">Review stop options<span class="visually-hidden"> for ${d.certificateName} on ${d.consumerName}, version ${d.versionNumber}</span></a></small>`}` },
-      { id: 'changed', label: 'Last change', fit: true, type: 'date', value: (d) => d.updatedAt, cell: (d) => when(d.updatedAt) },
-      { id: 'bindings', label: 'Bindings', optional: true, value: (d) => d.bindings?.map((b) => b.binding).join(', '),
+      { id: 'certificate', label: 'Certificate', locked: true, value: (d) => d.certificateName,
+        cell: (d) => html`<div class="two-lines"><div><a href="#deployments/${d.id}"><strong>${d.certificateName}</strong></a></div><div class="muted">Version ${d.versionNumber}</div></div>` },
+      { id: 'consumer', label: 'System', value: (d) => d.consumerName, cell: (d) => html`<div class="two-lines"><div>${systemLink(d)}</div>${placesOf(d) && html`<div class="muted">${placesOf(d)}</div>`}</div>` },
+      { id: 'state', label: 'State', type: 'severity', value: (d) => V.tables.urgency(labelOf(d)[0]),
+        cell: (d) => html`<div class="two-lines">${V.parts.toned(labelOf(d))}${causeOf(d) && html`<div class="muted">${causeOf(d)}</div>`}</div>` },
+      { id: 'changed', label: 'When', fit: true, type: 'date', value: (d) => d.updatedAt, cell: (d) => V.parts.moment(d.updatedAt) },
+      ...(retired ? [] : [{ id: 'next', label: 'Next', cell: (d) => V.parts.next(nextOf(d)) }]),
+      { id: 'mode', label: 'Kind', optional: true, fit: true, value: modeWords, cell: modeWords },
+      { id: 'bindings', label: 'Setting on the system', optional: true, value: (d) => d.bindings?.map((b) => b.binding).join(', '),
         cell: (d) => html`${(d.bindings || []).map((b) => html`<small>${b.binding}</small>`)}` },
-      V.tables.plain('object', 'Name on the target', (d) => d.objectName),
-      V.tables.time('selected', 'Selected', (d) => d.boundAt, 'Not yet'),
-      V.tables.time('verified', 'Verified', (d) => d.verifiedAt, 'Not yet'),
+      V.tables.plain('object', 'Name on the system', (d) => d.objectName),
+      V.tables.time('selected', 'Put into use', (d) => d.boundAt, 'Not yet'),
+      V.tables.time('verified', 'Seen live', (d) => d.verifiedAt, 'Not yet'),
     ],
   });
 
@@ -74,15 +92,21 @@
       const retired = deployments.filter((d) => d.retired);
       const past = deliverySpec(true);
       const asked = retired.length > 0 && Object.keys(V.tables.params('retired-delivery', past)).some((name) => name !== 'sort');
-      return html`${title('Deliveries', 'Open a delivery to see what happened at each stage.')}
-        ${panel('Deliveries', current.length ? V.tables.list('delivery', current, deliverySpec(false))
-          : retired.length ? empty('No current deliveries', 'Retired attempts are in the history below.')
-          : empty('Nothing has been delivered yet', 'A delivery starts from a consumer, once a certificate is issued and bound.', linkButton('Open consumers', '#consumers')), { count: current.length })}
-        ${retired.length > 0 && html`<details class="destination" data-detail="retired-deliveries" ${asked && html`open`}>
-          <summary>Retired deliveries (${retired.length})</summary>${V.tables.list('retired-delivery', retired, past)}</details>`}`;
+      return html`${title('Deliveries')}
+        ${current.length ? html`<section class="panel compact-list" aria-label="Deliveries">${V.tables.list('delivery', current, deliverySpec(false))}</section>`
+          : panel('', retired.length ? empty('No current deliveries', 'The retired ones are below.')
+          : empty('Nothing has been delivered yet', 'Choose a system and add a certificate. Its deliveries are then listed here.', linkButton('Open Systems', '#consumers', 'primary')))}
+        ${retired.length > 0 && html`<section class="panel panel-flush folds compact-list">${V.parts.fold('retired-deliveries', 'Retired deliveries', String(retired.length), V.tables.list('retired-delivery', retired, past), asked)}</section>`}`;
     },
   };
 
+  /** "IIS website: Default Web Site, port 9443". Two places of one kind differ in what follows. */
+  const placeTitle = (p) => {
+    const { site, hostname, port } = p.params || pieces.placeParams(p);
+    // A stored key like "iis?port=9443&site=…" is no name. Its parts are.
+    const name = V.parts.placeName({ label: p.label || (p.binding?.includes('?') ? '' : p.binding) }, p.label ? p.kind : '') || model.placeLabel({ kind: p.kind });
+    return [name, [site, hostname, port && `port ${port}`].filter(Boolean).join(', ')].filter(Boolean).join(': ');
+  };
   views.deployment = {
     section: 'deployments',
     parent: ['deployments', 'Deliveries'],
@@ -99,7 +123,7 @@
       const propagation = manifest?.capabilities.verification_propagation_delay_ns;
       const hasWorker = manifest?.capabilities.async_external_actor;
       const showWorker = hasWorker && V.ui.role() !== 'scoped';
-      const successorIds = [...new Set([d.supersededBy, ...d.bindings.map((p) => p.supersededBy)].filter(Boolean))];
+      const successorIds = [...new Set([d.supersededBy, ...d.bindings.map((p) => p.supersededBy)].filter((x) => x && x !== model.DEVICE_REPLACED))];
       // A broken job record must not hide the delivery's own observations.
       // Keep session, permission and maintenance errors on the normal error path.
       const needsJob = (propagation || hasWorker) && d.jobId;
@@ -125,12 +149,12 @@
     render(d) {
       if (d.retired) {
         return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}`,
-          !d.consumerRemoved && may('manage') && linkButton('Review consumer', `#consumers/${d.consumerId}`))}
+          !d.consumerRemoved && may('manage') && linkButton('Open system', `#consumers/${d.consumerId}`))}
           <p class="next-step" role="status"><strong>Delivery retired.</strong> The job was cancelled before it changed the target. It will not run again.</p>
           ${facts([
-            ['State', pieces.deliveryChip(d)],
+            ['State', V.parts.toned(labelOf(d))],
             ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`],
-            ['Consumer', consumerLink(d)],
+            ['System', systemLink(d)],
             ['Job', html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`],
             ['Last change', when(d.updatedAt, { utc: true })],
           ])}
@@ -143,7 +167,9 @@
       // console adds no role check of its own and infers nothing from the delivery's state.
       const readOnly = d.consumerRemoved || d.jobUnavailable;
       const retirable = !readOnly && d.actions?.retire?.allowed === true;
-      const retireButton = retirable ? button('Retire delivery…', { action: 'retire-delivery', data: { deployment: d.id }, tone: 'primary' }) : '';
+      // A delivery that already ended can only have left its job open: closing ends that job.
+      const closable = retirable && !model.isParked(d);
+      const retireButton = retirable ? button(closable ? 'Close delivery…' : 'Retire delivery…', { action: 'retire-delivery', data: { deployment: d.id }, tone: 'primary' }) : '';
       const stop = !readOnly && !retirable && (model.isActive(d) || model.isParked(d)) && d.actions?.stop;
       const stopButton = stop?.allowed === true ? button('Stop delivery…', { action: 'stop-delivery', data: { deployment: d.id } }) : '';
       const waiting = !readOnly && !retirable && model.isParked(d) && !model.superseded(d) && V.firstSetup?.waitingCause(d.failure?.code);
@@ -154,41 +180,54 @@
       const replace = !retirable && restriction === 'replace';
       const affected = replace && d.setupConsumer?.bindings?.filter((b) => model.nameBlockedBinding(d, b));
       const pairing = affected?.length === 1 && affected[0];
-      const retry = !readOnly && model.isParked(d) && d.mode && !restriction && !retirable && !waiting;
+      // After the repair, the same dialog continues it. Who may not repair keeps the retry.
+      const continues = !readOnly && model.isParked(d) && !!d.failure?.evidence?.credentialReplaced && !!V.repair?.step(d.failure);
+      const retry = !readOnly && !continues && model.isParked(d) && d.mode && !restriction && !retirable && !waiting && !V.causes.waitsForCredential(d.failure);
       const retryButton = retry ? button('Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
       const rollbackButton = !readOnly && may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
         ? button('Roll back delivery', { action: 'rollback-delivery' }) : '';
+      // The person repairs the cause first. The block of the cause then offers the retry beside the repair.
+      const goesOn = !readOnly && model.isParked(d) && d.mode && restriction === 'recover' && !retirable && !waiting && V.causes.repairFirst(d.failure)?.again;
+      const againButton = goesOn ? button('Check again', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id, again: 'yes' }, tone: V.causes.repairedOutside(d.failure) ? 'primary' : '', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
       const withCause = V.causes.wants(d.failure) === 'retry';
+      const needsRepair = model.isParked(d) && (continues || V.causes.waitsForCredential(d.failure) || d.failure?.code === 'device_identity_changed');
       const primary = readOnly ? '' : replace
         ? pairing ? linkButton('Review LDAPS binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(pairing.id)}`, 'primary')
           : linkButton('Review bindings', `#consumers/${d.consumerId}`, 'primary')
+        : needsRepair ? '' // the cause below has the repair as its button
         : waiting
-        ? (setup && V.firstSetup.control(d.setupConsumer, setup)) || linkButton('Open consumer', `#consumers/${d.consumerId}`, 'primary')
+        ? (setup && V.firstSetup.control(d.setupConsumer, setup)) || linkButton('Open system', `#consumers/${d.consumerId}`, 'primary')
         : withCause ? '' : retryButton;
       const places = d.bindings.length ? d.bindings : [null];
-      const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open superseding delivery'}</a>`;
-      return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${modeWords(d)}`,
+      // Before the plan is saved, the delivery names no place. One binding of this certificate is that place.
+      const planned = d.setupConsumer?.bindings?.filter((b) => b.certificateId === d.certificateId) || [];
+      const onlyBinding = d.separatedService ? planned.find((b) => b.id === d.separatedService.bindingId) : planned.length === 1 ? planned[0] : null;
+      const ended = d.supersededBy === model.DEVICE_REPLACED ? 'The device was replaced.' : d.state === 'superseded' ? 'A later delivery replaced this one.' : 'This delivery was rolled back.';
+      const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open the later delivery'}</a>`;
+      return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${modeWords(d)}${d.separatedService ? `, ${partName(d.separatedService)} only` : ''}`,
         (primary || rollbackButton || retireButton || stopButton) && html`${primary}${rollbackButton}${retireButton}${stopButton}`)}
         ${facts([
-          ['State', pieces.deliveryChip(d, d.bindings.length === 1 ? d.bindings[0] : null)],
-          ...(stop ? [['Stop delivery', stop.allowed
-            ? 'No write has started. Stopping ends this attempt and keeps all bindings.'
-            : stop.reason]] : []),
-          ...(d.supersededBy ? [['Superseded by', successorLink(d.supersededBy)]] : []),
-          ['Certificate object on the system', html`<code>${d.objectName}</code>`],
+          ['State', V.parts.toned(labelOf(d))],
+          ...(d.supersededBy ? [d.supersededBy === model.DEVICE_REPLACED ? ['Ended', 'The device was replaced'] : ['Replaced by', successorLink(d.supersededBy)]] : []),
+          ...(d.objectName ? [['Certificate object on the system', html`<code>${d.objectName}</code>`]] : []),
           ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`, `Version ${d.versionNumber}`],
-          ['Consumer', consumerLink(d)],
+          ['System', systemLink(d)],
           ...(d.worker ? [['Host', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
           ['Job', d.jobUnavailable ? 'Details unavailable' : html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
+        ${partNote(d)}
         ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
+        ${closable && html`<p class="next-step" role="status" id="delivery-next-step"><strong>${ended}</strong>
+          Its job is still open and keeps older versions of the certificate from being cleaned up. Close the delivery to end the job.</p>`}
+        ${!closable && !readOnly && model.closing(d)?.reason && html`<p class="next-step" role="status" id="delivery-next-step"><strong>${ended}</strong>
+          Its job is still open. ${d.actions.retire.reason}</p>`}
         ${d.jobUnavailable && html`<div class="next-step" role="status"><strong>Job details are unavailable.</strong>
           You can still review the recorded delivery and its checks. Reload to check whether actions are available again.
           ${button('Reload delivery', { action: 'reload-view' })}</div>`}
-        ${!d.jobUnavailable && model.isParked(d) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
+        ${!d.jobUnavailable && model.isParked(d) && (retirable || waiting || replace || d.failure?.code === 'service_apply_unknown' || !d.failure) && html`<p class="next-step" role="status" id="delivery-next-step">${retirable
           ? html`<strong>Nothing is left to deliver.</strong> Retire this attempt to close the job. No approval or retry is needed. The history stays and nothing is sent to the target.`
-          : waiting ? setup ? V.firstSetup.stoppedFor(d.setupConsumer, setup).note : 'Open the consumer to check the LDAPS binding before delivery.'
+          : waiting ? setup ? V.firstSetup.stoppedFor(d.setupConsumer, setup).note : 'Open the system to check LDAPS before the delivery.'
           : replace ? pairing && (may('manage') || d.teamManaged)
             ? html`To stop delivering this certificate, choose <strong>Remove binding…</strong> on the LDAPS binding. The service keeps its installed certificate.`
             : 'Review the LDAPS binding with its owner. Retrying this version cannot add the missing DNS name.'
@@ -198,14 +237,14 @@
             : 'Review the job and the affected bindings before starting another delivery.'}
           ${!may('manage') && !waiting && !replace && ' An administrator must grant any missing production approval.'}</p>`}
         ${places.map((p, i) =>
-          panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : p.binding) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>Superseded by ${successorLink(p.supersededBy)}.</p>`}
-            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', cause: !d.jobUnavailable && i === 0 && !retirable && !waiting, waiting, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
+          panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : pieces.serviceOf(p.kind, p.params || pieces.placeParams(p)).service || placeTitle(p)) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>${p.supersededBy === model.DEVICE_REPLACED ? 'The device was replaced.' : html`Replaced by ${successorLink(p.supersededBy)}.`}</p>`}
+            ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', again: againButton, binding: p ? null : onlyBinding, cause: !d.jobUnavailable && i === 0 && (closable || !retirable) && !waiting, repair: closable, waiting, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
             ${!readOnly && d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
               button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
             { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !d.consumerRemoved && !retirable && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
         )}
-        ${panel('Every check made', d.observations.length
-          ? table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
+        ${d.observations.length > 0 && panel('Every check made',
+            table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
               d.observations.map((o) => [
                 when(o.checkedAt, { utc: true }),
                 html`<code>${o.host}:${o.port}</code>`,
@@ -214,8 +253,8 @@
                   : pieces.leafCheck(o, o.fingerprintMatch, 'Matches', 'Differs'),
                 pieces.CHAIN[o.chainResult] ? chip(...pieces.CHAIN[o.chainResult]) : chip('neutral', o.chainResult || 'Not checked'),
                 pieces.nameCheck(o),
-              ]), 'All endpoint checks of this delivery')
-          : noCheckYet(d), { count: d.observations.length })}`;
+              ]), 'All endpoint checks of this delivery'), { count: d.observations.length })}
+        ${stop && !stop.allowed && model.isParked(d) && html`<p class="muted" id="stop-reason">${stop.reason}</p>`}`;
     },
   };
 
@@ -226,7 +265,7 @@
   const retireKey = api.keyed();
   /** The server's reason, without the delivery's internal ID it starts with. */
   const retireRefusal = (failure) => {
-    const reason = V.forms.plain(String(failure?.message || '').replace(/^(conflict:\s*)?delivery \S+ was not retired:\s*/i, ''));
+    const reason = V.forms.plain(String(failure?.message || '').replace(/^(conflict:\s*)?delivery \S+ was not (?:retired|closed):\s*/i, ''));
     return reason || 'The server refused without a reason.';
   };
   V.actions.register('retire-delivery', (el) => confirmClosure(el, 'retire'));
@@ -235,16 +274,20 @@
     const d = V.current?.data;
     if (!d || d.retired || d.id !== el.dataset.deployment || d.actions?.[action]?.allowed !== true) return;
     const stop = action === 'stop';
-    const label = stop ? 'Stop delivery' : 'Retire delivery';
+    const close = !stop && !model.isParked(d);
+    const done = stop ? 'stopped' : close ? 'closed' : 'retired';
+    const label = stop ? 'Stop delivery' : close ? 'Close delivery' : 'Retire delivery';
+    const unconfirmed = close && d.bindings.some((p) => p.state === 'binding' || p.state === 'restoring');
     const { openModal, closeModal, toast } = V.ui;
-    const root = openModal(html`<h2 id="modal-title">${stop ? 'Stop this delivery?' : 'Retire this delivery?'}</h2>
-      <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. ${stop ? 'No write has started.' : 'It stopped, and every place it planned was removed before it changed anything.'}</p>
+    const root = openModal(html`<h2 id="modal-title">${stop ? 'Stop this delivery?' : close ? 'Close this delivery?' : 'Retire this delivery?'}</h2>
+      <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. ${stop ? 'No write has started.' : close ? d.state === 'superseded' ? 'It stopped, and a later delivery replaced it.' : 'It stopped and was rolled back.' : 'It stopped, and every place it planned was removed before it changed anything.'}</p>
       <ul class="spaced-list" id="retire-effects">
         ${stop && html`<li>This stops the entire attempt${d.bindings.length > 1 && ` across ${d.bindings.length} bindings`}. All bindings stay in place for future deliveries.</li>`}
         <li>Its record, plan and history stay in Deliveries and History.</li>
+        ${unconfirmed && html`<li>The result of its last change was never confirmed. The history keeps saying so.</li>`}
         <li>${stop ? 'The job is cancelled. You can’t retry it.' : 'It is not retried. Its job is cancelled.'}</li>
         <li>Nothing is sent to ${d.consumerName} and nothing on it changes.</li>
-        <li>The delivery alert for this certificate on ${d.consumerName} closes if no other unresolved failure stands behind it.</li>
+        ${!close && html`<li>The delivery alert for this certificate on ${d.consumerName} closes if no other unresolved failure stands behind it.</li>`}
       </ul>
       <div id="retire-outcome" role="alert" tabindex="-1"></div>
       <div class="dialog-footer" id="retire-footer">
@@ -266,13 +309,13 @@
       outcome.focus();
     };
     const unknown = (reason) => settleWith(html`<div class="notice"><p><strong>The outcome is unknown.</strong> ${reason}</p>
-      <p>The delivery may or may not have been ${stop ? 'stopped' : 'retired'}. Reload it to see its state before trying again.</p></div>`, 'Reload delivery');
+      <p>The delivery may or may not have been ${done}. Reload it to see its state before trying again.</p></div>`, 'Reload delivery');
     let sent = false;
     submit.onclick = async () => {
       if (sent) return;
       sent = true;
       submit.disabled = true;
-      submit.textContent = stop ? 'Stopping…' : 'Retiring…';
+      submit.textContent = stop ? 'Stopping…' : close ? 'Closing…' : 'Retiring…';
       const params = { id: d.id };
       $('#retire-cancel', root).disabled = true;
       let result;
@@ -290,18 +333,18 @@
         }
         if (failure?.outcomeUnknown)
           return unknown(failure.unreachable ? 'No answer came from the server.' : V.forms.plain(failure.message));
-        return settleWith(html`<div class="notice"><p><strong>The delivery was not ${stop ? 'stopped' : 'retired'}.</strong> ${retireRefusal(failure)}</p>
+        return settleWith(html`<div class="notice"><p><strong>The delivery was not ${done}.</strong> ${retireRefusal(failure)}</p>
           <p>Nothing was changed. Reload the delivery to see what the server offers now.</p></div>`, 'Reload delivery');
       }
       if (!d.jobId || result?.deploymentId !== d.id || result.jobId !== d.jobId ||
-          result.state !== 'failed' || typeof result.alertClosed !== 'boolean') {
+          result.state !== (close ? d.state : 'failed') || typeof result.alertClosed !== 'boolean') {
         if (submit.isConnected) unknown('The reply did not confirm this delivery and job.');
         return;
       }
       retireKey.forget(params, action);
       if (!submit.isConnected) return;
       closeModal();
-      toast(`${stop ? 'Delivery stopped. All bindings stay in place.' : 'Delivery retired.'} Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
+      toast(`${stop ? 'Delivery stopped. All bindings stay in place.' : `Delivery ${done}.`} Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
       V.app.refreshAlerts?.();
       V.app.reload();
     };
@@ -309,16 +352,18 @@
   }
 
   // ---- jobs -----------------------------------------------------------------------------------
-  const KIND_WORDS = { discovery_ct_poll: 'Check public certificate logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a superseded certificate import', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a binding for the first time', preflight_binding: 'Check a binding before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a host', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
+  const KIND_WORDS = { discovery_ct_poll: 'Read public logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a replaced certificate', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a place for the first time', preflight_binding: 'Check a place before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a computer', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
   const JOB_STATE = {
-    queued: ['neutral', 'Queued'],
-    running: ['info', 'Running'],
-    succeeded: ['success', 'Succeeded'],
-    failed: ['error', 'Failed'],
-    needs_attention: ['error', 'Needs attention'],
+    queued: ['neutral', 'Waiting'],
+    running: ['info', 'In progress'],
+    succeeded: ['success', 'Done'],
+    failed: ['error', 'Failed for good'],
+    needs_attention: ['error', 'Failed'],
     cancelled: ['neutral', 'Cancelled'],
   };
-  const jobChip = (state) => chip(...(JOB_STATE[state] || ['neutral', state]));
+  const jobState = (state) => JOB_STATE[state] || ['neutral', String(state || '').replaceAll('_', ' ')];
+  const toApprove = (j) => model.isParked(j) && (!!j.approvalQuestion || j.cause?.code === 'approval_missing');
+  const jobLabel = (j) => V.parts.toned(toApprove(j) ? ['warning', 'Waits for approval'] : jobState(j.state));
   const selection = (job) => job.kind === 'initialize_binding' && job.subjectType === 'binding';
   const jobTitle = (job) => selection(job) ? 'Select the current LDAPS certificate' : KIND_WORDS[job.kind] || job.kind;
 
@@ -350,6 +395,10 @@
     succeeded: ['success', 'Done'],
     failed_terminal: ['error', 'Failed'],
   };
+  const STEP_NAMES = { account: 'Sign in at the CA', order: 'Place the order', authorize: 'Prepare the proof of the names', validate: 'Prove the names', finalize: 'Request the certificate', download: 'Fetch the certificate', cleanup: 'Remove the proof',
+    plan: 'Plan', stage: 'Prepare the certificate', import: 'Copy it to the system', chain: 'Complete its chain', bind: 'Put it into use', apply: 'Load it into the service', verify: 'Check it live', bind_control: 'Put it into use for the management access', apply_control: 'Load it for the management access', verify_control: 'Check the management access live',
+    check: 'Check', initialize: 'Set up', restore: 'Restore the previous certificate', probe: 'Check it live', read_back: 'Read what is in use', prepare_csr: 'Prepare the request', enroll_csr: 'Request the certificate', retire_import: 'Remove the replaced certificate', confirm_retirement: 'Check that it is gone', scan: 'Scan', poll: 'Read the public logs' };
+  const stepWords = (name) => STEP_NAMES[name] || String(name).replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase());
 
   async function jobSubjects() {
     const [c, k, d, w] = await Promise.all([load('certificates'), load('consumers'), load('deployments'),
@@ -368,16 +417,17 @@
   }
   /**
    * A delivery job can finish while the live check of what it delivered still found a problem. The job
-   * row says so next to "Succeeded", in the words of the Deliveries page, so the two never disagree.
+   * row says so next to "Done", in the words of the Deliveries page, so the two never disagree.
    */
   function liveCheckAfter(names, j) {
     if (j.kind !== 'deploy' || j.state !== 'succeeded' || j.subjectType !== 'deployment') return '';
     const subject = names.get('deployment' + j.subjectId);
     const d = subject?.deployment;
     if (!d || d.state !== 'succeeded') return '';
+    if (model.openParts(d).length) return html`<a href="${subject.href}">Partly delivered</a>`;
     const [tone, label] = model.deliveryLabel(d);
     if (tone !== 'warning' && tone !== 'error') return '';
-    return html`<small><a href="${subject.href}">Delivered · Live check: ${label}</a></small>`;
+    return html`<a href="${subject.href}">Delivered. ${label}</a>`;
   }
   const ctWaiting = (job) => job.kind === 'discovery_ct_poll' && job.state === 'queued' && job.nextRunAt &&
     job.cause?.code === 'discovery_ct_poll_failed';
@@ -395,11 +445,6 @@
       return `This step reached its limit of ${limit} ${limit === 1 ? 'attempt' : 'attempts'}.`;
     if (job.state !== 'queued' || !job.nextRunAt || attempts >= limit || !['quick', 'slow'].includes(phase)) return '';
     return `Automatic attempt ${attempts + 1} of ${limit} for this step.${phase === 'slow' ? ' VERNIMP is waiting longer between attempts.' : ''}`;
-  }
-
-  function retryLine(job) {
-    const text = stepRetryStatus(job);
-    return text && html`<small>${text}</small>`;
   }
 
   // Reuse labels for this visit, never across navigation or a change of session.
@@ -430,35 +475,52 @@
     if (!ct && job.kind !== 'discovery_scan') return '';
     return html`<div class="actions">
       ${!ct && linkButton('Scan results', `#discovery/scan-runs/${encodeURIComponent(job.id)}`)}
-      ${linkButton(ct ? 'Manage watches' : 'Scan jobs', ct ? '#discovery/ct-watches' : '#discovery/scan-jobs')}
+      ${linkButton(ct ? 'Manage watches' : 'Scans', ct ? '#discovery/ct-watches' : '#discovery/scan-jobs')}
     </div>`;
   }
 
   const subject = (names, job) => {
     const s = names.get(job.subjectType + job.subjectId);
-    return s ? html`<a href="${s.href}">${s.name}</a>` : job.subjectName || html`<code>${job.subjectId}</code>`;
+    // The server names no object that is gone or withheld. Its ID stands in the column "Job ID" and in the history.
+    return s ? html`<a href="${s.href}">${s.name}</a>` : job.subjectName || html`<span class="muted">Name not available</span>`;
   };
 
-  V.jobWords = Object.assign((kind) => KIND_WORDS[kind] || kind, { KIND_WORDS, jobSubjects, subject });
+  V.jobWords = Object.assign((kind) => KIND_WORDS[kind] || kind, { KIND_WORDS, state: (state) => jobState(state)[1], jobSubjects, subject });
+
+  /** Why a job stopped or waits, in one line. Its page has the whole cause, the steps and what the console advises. */
+  function jobNote(names, j) {
+    if (['running', 'succeeded', 'cancelled'].includes(j.state)) return liveCheckAfter(names, j);
+    // What an outside log answered is in the sentence. The short words of a cause do not say it.
+    return ctScheduled(j) ? '' : !discoveryRun(j) && V.causes.CODES[j.cause?.code]?.short?.replace(/^./, (c) => c.toUpperCase()) || V.causes.sentence(j.cause, j.error);
+  }
+  /** What comes next: a time when VERNIMP goes on by itself, a link when a person has to. The link starts nothing. */
+  function jobNext(names, j) {
+    if (j.state === 'queued') return { words: j.cause ? V.parts.planned({ kind: 'attempt', at: j.nextRunAt }) : Date.parse(j.nextRunAt) > V.ui.clock.now() ? html`Starts ${V.parts.moment(j.nextRunAt)}` : 'Starts by itself' };
+    if (j.state === 'running') return { words: V.parts.planned({ kind: 'running' }) };
+    if (j.state === 'failed') return { words: 'See why it failed', href: `#jobs/${j.id}` };
+    if (j.state !== 'needs_attention') return {};
+    if (!may('deploy') && V.ui.role() !== 'scoped') return { words: 'Waits for an administrator' };
+    const d = names.get(j.subjectType + j.subjectId)?.deployment;
+    const step = d && j.kind === 'deploy' && !d.retired && !model.superseded(d) && nextOf(d);
+    if (step?.words) return step;
+    const fix = j.kind === 'issue' && !j.issueRecovery && V.repair?.order(j, `#certificates/${j.subjectId}`);
+    return { words: j.approvalQuestion?.action === 'standing' ? 'Approve renewal…' : fix?.label || 'See why it failed', href: j.kind === 'issue' && j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : `#jobs/${j.id}` };
+  }
 
   // The server searches, filters and sorts: the list keeps growing and the page holds only a part of it.
   const jobSpec = (names, data = {}) => ({
-    caption: 'Jobs', noun: 'jobs', placeholder: 'Search job, subject or cause', sort: '-created',
+    caption: 'Jobs', noun: 'jobs', placeholder: 'Job, name or cause', sort: '-created',
     filters: [
-      { id: 'state', label: 'Filter by state', all: 'All states', options: Object.entries(JOB_STATE).map(([state, [, label]]) => [state, label]) },
-      { id: 'kind', label: 'Filter by type', all: 'All types', options: Object.entries(KIND_WORDS).sort(([, a], [, b]) => a.localeCompare(b)) },
+      { id: 'state', label: 'Show', all: 'All', options: ['needs_attention', 'running', 'queued', 'succeeded', 'failed', 'cancelled'].map((state) => [state, state === 'needs_attention' ? V.parts.NEEDS_YOU : JOB_STATE[state][1]]), scope: true },
+      { id: 'kind', label: 'Filter by kind', all: 'All kinds', options: Object.entries(KIND_WORDS).sort(([, a], [, b]) => a.localeCompare(b)) },
     ],
     period: { label: 'Filter by start' },
     columns: [
       { id: 'kind', label: 'Job', sort: true, locked: true, cell: (j) => html`<a href="#jobs/${j.id}"><strong>${jobTitle(j)}</strong></a>` },
-      { id: 'subject', label: 'Subject', sort: true, cell: (j) => subject(names, j) },
-      { id: 'state', label: 'State', sort: true, type: 'severity', cell: (j) => html`${jobChip(j.state)}${ctWaiting(j) ? html`<small>Waiting for the next attempt</small>` : !ctScheduled(j) && (j.cause || j.error) && !(discoveryRun(j) && j.state === 'cancelled') && html`<small>${V.causes.sentence(j.cause, j.error)}</small>`}
-        ${retryLine(j)}
-        ${j.issueRecovery && html`<small>${model.issueGuidance[model.issueRecovery(j)]}</small>`}
-        ${liveCheckAfter(names, j)}` },
-      { id: 'created', label: 'Started', sort: true, fit: true, type: 'date', cell: (j) => when(j.createdAt) },
-      { id: 'next', label: 'Next attempt', sort: true, fit: true, type: 'date', first: 'asc',
-        cell: (j) => (j.state === 'queued' && j.nextRunAt ? when(j.nextRunAt) : html`<span class="muted" aria-label="None scheduled">—</span>`) },
+      { id: 'subject', label: 'For', sort: true, cell: (j) => subject(names, j) },
+      { id: 'state', label: 'State', sort: true, type: 'severity', cell: (j) => { const why = jobNote(names, j); return html`<div class="two-lines">${jobLabel(j)}${why && html`<div class="muted">${why}</div>`}</div>`; } },
+      { id: 'created', label: 'Started', sort: true, fit: true, type: 'date', cell: (j) => V.parts.moment(j.createdAt) },
+      { id: 'next', label: 'Next', sort: true, type: 'date', first: 'asc', cell: (j) => V.parts.next(jobNext(names, j)) },
       { id: 'updated', label: 'Last change', sort: true, fit: true, type: 'date', optional: true, cell: (j) => when(j.updatedAt) },
       { id: 'approval', label: 'Runs under approval', optional: true, cell: (j) => (j.approvalId ? html`<code class="break">${j.approvalId}</code>` : html`<span class="muted">—</span>`) },
       { id: 'id', label: 'Job ID', optional: true, cell: (j) => html`<code class="break">${j.id}</code>` },
@@ -487,10 +549,10 @@
     },
     busy: ({ jobs }) => jobs.some((j) => ['queued', 'running'].includes(j.state)),
     render(data) {
-      return html`${title('Jobs', 'The work VERNIMP does in the background: ordering, delivering, rolling back. A job that fails retries with growing waits and then stops here with its cause.')}
-        ${panel('All jobs', data.all ?? data.jobs.length
+      return html`${title('Jobs')}
+        <section class="panel compact-list" aria-label="Jobs">${data.all ?? data.jobs.length
           ? V.tables.list('job', data.jobs, jobSpec(data.names, data))
-          : empty('No jobs yet', 'Jobs appear when a certificate is ordered or delivered.'))}`;
+          : empty('No jobs yet', 'Every order and every delivery is listed here while VERNIMP works on it, and afterwards.')}</section>`;
     },
   };
 
@@ -517,7 +579,13 @@
       // The order check includes every destination and connection. Team membership alone cannot prove it.
       const certificate = job.kind === 'issue' && job.subjectType === 'certificate' && model.isParked(job)
         ? await load(job.approvalQuestion?.action === 'standing' ? 'certificateWithDestinations' : 'certificate', { id: job.subjectId }) : null;
-      return { ...job, names, delivery, renewalCertificate: certificate?.latestIssueJob?.id === job.id ? certificate : null, orderPermission: certificate?.actions?.forceRenew, adcsRequest: certificate?.adcsRequest,
+      // Only the delivery itself knows whether its open job can be closed.
+      const finished = model.isParked(job) && model.finishedDelivery(delivery?.deployment)
+        ? await load('deployment', { id: job.subjectId }).catch((error) => {
+          if (error instanceof api.ApiError && [404, 500].includes(error.status)) return null;
+          throw error;
+        }) : null;
+      return { ...job, names, delivery, closing: model.closing(finished), renewalCertificate: certificate?.latestIssueJob?.id === job.id ? certificate : null, orderPermission: certificate?.actions?.retryOrder, adcsRequest: certificate?.adcsRequest,
         teamManaged: !!delivery?.team && delivery.team === delivery.consumer?.ownerTeamId && V.teamCanManageConsumer(teams, delivery.consumer) };
     },
     busy: (j) => ['queued', 'running'].includes(j.state),
@@ -536,43 +604,58 @@
       const canStopWaiting = observeOnly && (resolve || j.state === 'queued');
       const waiting = V.model.PARKED.includes(j.state) && (!!j.approvalQuestion || /^needs approval/i.test(j.error || ''));
       const expired = selection(j) && model.isParked(j) && V.ui.clock.now() >= j.retryUntil;
-      const showRetry = !expired && !V.firstSetup?.waitingCause(j.cause?.code) && model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
+      // The repair of the cause comes first. A retry stays beside it only where it can help without the repair.
+      const fix = !recovery.endsWith('closed') && j.kind === 'issue' && V.repair?.order(j, `#certificates/${j.subjectId}`);
+      const showRetry = (!fix || fix.ready || !!fix.retry) && !expired && !V.firstSetup?.waitingCause(j.cause?.code) && model.canRetryJob(j, j.delivery?.deployment, j.adcsRequest);
       const retryLabel = firstSetup ? 'Resume first setup' : j.approvalQuestion?.action === 'standing' ? 'Approve unattended renewal…'
         : waiting && may('manage') ? 'Approve and retry…' : recovery === 'collect' ? 'Retry original order' : j.delivery?.mode === 'import' ? 'Retry import' : 'Retry job';
-      const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${jobTitle(j)}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: 'primary', allowed: retryAllowed, reason: retryReason }) : '';
-      const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
-      const act = once ? html`${once}${retryButton}` : retryButton;
-      // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
       const pendingPoll = ctWaiting(j);
       const stopped = (discoveryRun(j) || j.delivery?.deployment?.retired) && j.state === 'cancelled';
-      const joined = !!j.cause && !pendingPoll && !stopped;
+      // Closed after a later delivery or a rollback: the old cause asks for nothing any more, the steps keep their results.
+      const closed = !stopped && !!j.delivery?.deployment && j.state === 'cancelled';
+      const joined = !!j.cause && !pendingPoll && !stopped && !closed;
       const stepRetry = stepRetryStatus(j);
-      const showNext = !(stepRetry && j.state === 'queued') && (!recovery || !!V.causes.profileStep(j.cause)) && !expired && !(firstSetup && j.cause?.code === 'approval_missing');
+      const showNext = (!(stepRetry && j.state === 'queued') || !!V.causes.CODES[j.cause?.code]?.waits) && (!recovery || !!V.causes.profileStep(j.cause)) && !expired && !(firstSetup && j.cause?.code === 'approval_missing');
+      const one = j.delivery?.deployment?.bindings?.length === 1 ? j.delivery.deployment.bindings[0] : null;
+      const again = V.model.PARKED.includes(j.state) && j.kind === 'deploy' && j.delivery?.deployment && !model.superseded(j.delivery.deployment) && !j.delivery.deployment.retired && V.causes.repairFirst(j.cause)?.again
+        ? button('Check again', { action: 'retry-job', tone: V.causes.repairedOutside(j.cause) ? 'primary' : '', data: { again: 'yes', job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${jobTitle(j)}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, allowed: retryAllowed, reason: retryReason }) : '';
+      const causeContext = { certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : j.delivery?.deployment?.certificateId ? `#certificates/${j.delivery.deployment.certificateId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '', setupHref: setupHref(j) };
+      const repairFirst = !fix && joined && showNext && V.causes.repairFirst(j.cause, causeContext);
+      const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${jobTitle(j)}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: repairFirst || (fix && !fix.ready) ? '' : 'primary', allowed: retryAllowed, reason: retryReason }) : '';
+      // A waiting job can go ahead now. A pause that the other side asked for is kept.
+      const waits = j.state === 'queued' && !ctScheduled(j) && Date.parse(j.nextRunAt) > V.ui.clock.now();
+      const limited = j.cause?.code === 'device_rate_limited';
+      const runNow = waits && button('Try now', { action: 'run-job-now', data: { job: j.id }, tone: repairFirst || fix ? '' : 'primary', allowed: retryAllowed && !limited,
+        reason: retryAllowed ? 'The other side asked for a pause. The job continues by itself.' : retryReason });
+      const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
+      const act = once ? html`${once}${retryButton}` : fix && !fix.ready ? html`${V.repair.control(fix)}${retryButton}` : retryButton;
+      // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
       const inBlock = showNext && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
       return html`${title(jobTitle(j),
           j.kind === 'discovery_ct_poll' ? 'Check public logs for certificates issued for this domain and its subdomains. A log entry can’t tell you which certificate a server is using.' : '',
-          discoveryRun(j) ? html`${discoveryJobLinks(j)}${inBlock ? '' : act}` : inBlock ? '' : act)}
+          html`${discoveryRun(j) && discoveryJobLinks(j)}${V.orderClose?.control(j, { allowed: retryAllowed, reason: retryReason })}${runNow}${inBlock ? '' : act}`)}
         ${facts([
-          ['State', jobChip(j.state)],
-          ['Subject', subject(j.names, j)],
+          ['State', jobLabel(j)],
+          ['For', subject(j.names, j)],
           ['Started', when(j.createdAt, { utc: true })],
           ['Last change', when(j.updatedAt, { utc: true })],
           j.state === 'queued' && j.nextRunAt ? ['Next attempt', when(j.nextRunAt, { utc: true })] : null,
           stepRetry ? ['Automatic retries', stepRetry] : null,
-          j.approvalId ? ['Runs under approval', html`<a href="#approvals" title="${j.approvalId}">${j.approvalId.slice(0, 12)}…</a>`, 'Production work runs only under an approval that names it.'] : null,
+          j.approvalId ? ['Runs under approval', html`<a href="#approvals?q=${encodeURIComponent(j.approvalId)}">Open the approval</a>`, 'Production work runs only under an approval that names it.'] : null,
         ].filter(Boolean))}
         ${selection(j) && html`<p class="notice" role="status">This job only selects the current certificate.
           ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open binding</a>`}`
             : expired ? 'The 24-hour retry period has ended. Ask the host administrator to check the agent journal and LDAPS selection before a new review.'
               : showRetry ? 'You can resume this job for 24 hours after approval. Delivery needs a separate review.' : 'Delivery needs a separate review.'}</p>`}
         ${j.kind === 'discovery_ct_poll' && j.cause?.code === 'discovery_ct_poll_stopped' && html`<p class="notice">This attempt cannot resume.
-          <a href="#discovery/ct-watches">Open CT watches</a>, check that the watch is active and start a new check with the current settings.</p>`}
+          <a href="#discovery/ct-watches">Open domain watches</a>, check that the watch is active and start a new check with the current settings.</p>`}
         ${pendingPoll && html`<p class="notice" role="status">${j.cause?.evidence?.host || 'The log provider'} didn’t complete the last check.
           ${j.cause?.evidence?.status === 429 ? 'The provider asked us to slow down.' : j.cause?.evidence?.status >= 500 ? `The provider returned HTTP ${j.cause.evidence.status}.` : ''}
           VERNIMP will try again automatically at ${when(j.nextRunAt)}. Earlier results remain available.</p>`}
         ${stopped && html`<p>${j.error || 'The check was cancelled.'}</p>`}
+        ${closed && html`<p>${j.error || 'The job was cancelled.'}</p>`}
         ${recovery && html`<p class="notice" role="status">${model.issueGuidance[recovery]} <a href="#certificates/${j.subjectId}">Open certificate</a></p>`}
-        ${joined && V.causes.block(j.cause, { text: j.error, step: showNext, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', retry: act, approve: act, key: j.id, certificateHref: j.subjectType === 'certificate' ? `#certificates/${j.subjectId}` : '', consumerHref: j.subjectType === 'consumer' ? `#consumers/${j.subjectId}` : '', setupHref: setupHref(j) })}
+        ${joined && V.causes.block(j.cause, { text: j.error, repair: fix?.note, step: showNext, queued: j.state === 'queued', tone: waiting ? 'warning' : 'error', again, ...pieces.serviceOf(one?.kind, pieces.placeParams(one), null), retry: act, approve: act, key: j.id, lead: repairFirst, wide: true, ...causeContext })}
         ${canStopWaiting && html`<div class="actions" role="group" aria-label="Certificate activation">
           ${resolve && button('Check again', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'check_again', note: j.cause.evidence.observeNote || '' }, allowed: retryAllowed, reason: retryReason })}
           ${button('Stop waiting for activation…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'stop_waiting' }, allowed: may('manage'), reason: roleReason('manage') })}
@@ -582,14 +665,16 @@
           ${button('Restart again…', { action: 'resolve-service-apply', data: { job: j.id, intent: applyIntent, decision: 'restart_again' }, allowed: retryAllowed, reason: retryReason })}
         </div>`}
         ${!joined && waiting && showRetry && html`<p class="notice" id="job-waiting-approval" role="status"><strong>Waiting for an approval.</strong> An administrator must approve the named production action. Review the recorded steps before continuing.</p>`}
-        ${!joined && !pendingPoll && !ctScheduled(j) && !stopped && j.error && html`<p class="delivery-error"><strong>Cause.</strong> ${j.error}</p>`}
+        ${!joined && !pendingPoll && !ctScheduled(j) && !stopped && !closed && j.error && (j.kind === 'issue' && j.state === 'cancelled' ? html`<p class="notice" role="status">${j.error}</p>` : html`<p class="delivery-error"><strong>Cause.</strong> ${j.error}</p>`)}
         ${model.superseded(j.delivery?.deployment) && html`<p class="notice">Another delivery has replaced one or more bindings. Review the replacement on the delivery page.</p>`}
+        ${j.closing && html`<p class="next-step" role="status" id="job-closing"><strong>Next step.</strong> ${j.closing.allowed
+          ? html`<a href="#deployments/${j.subjectId}">Open the delivery</a> and choose <strong>Close delivery…</strong> to end this job.` : j.closing.reason}</p>`}
         ${!joined && !recovery && showRetry && html`<p class="next-step" role="status"><strong>Next step.</strong> ${waiting
           ? may('manage') ? 'Approve it, then it runs.' : 'Ask an administrator to review this job and its approval.'
           : retryAllowed ? 'Fix the cause, then retry.' : 'Share this job with someone who can resolve the cause and retry.'}
           ${j.kind === 'deploy' && 'Retrying resumes the same delivery without ordering a new certificate.'}</p>`}
         ${panel('Steps', j.steps.length
-          ? table(['Step', 'State', fit('Attempts'), fit('Started'), fit('Finished')],
+          ? table([fit('Step'), 'State', fit('Attempts'), fit('Started'), fit('Finished')],
               j.steps.map((s) => {
                 const [tone, text] = stopped && ['unknown', 'retry', 'waiting', 'pending'].includes(s.state)
                   ? ['neutral', 'Cancelled'] : j.kind === 'discovery_ct_poll' && ['unknown', 'retry'].includes(s.state)
@@ -597,13 +682,24 @@
                   : s.state === 'retry' && j.state === 'queued' && j.nextRunAt
                   ? ['warning', 'Retry scheduled']
                   : s.outcome === 'observed' && ['waiting', 'failed_terminal'].includes(s.state)
-                  ? ['info', 'Selection read back']
+                  ? ['info', 'Read back from the system']
                   : STEP_STATE[s.state] || ['neutral', s.state];
-                return [j.kind === 'discovery_ct_poll' && s.name === 'poll' ? 'Check log provider' : html`<code>${s.name}</code>`, html`${chip(tone, text)}${s.error && (!stopped || j.delivery?.deployment?.retired) && !pendingPoll && !ctScheduled(j) && html`<small>${s.error}</small>`}`, s.attempts, when(s.intentAt, { none: 'Not yet' }), when(s.finishedAt, { none: 'Not yet' })];
+                return [stepWords(s.name), html`${V.parts.toned([tone, text])}${s.error && (!stopped || j.delivery?.deployment?.retired) && !pendingPoll && !ctScheduled(j) && html`<small>${s.error}</small>`}`, s.attempts, when(s.intentAt, { none: 'Not yet' }), when(s.finishedAt, { none: 'Not yet' })];
               }), 'Steps of this job')
           : empty('No step has started', 'The job has not run yet.'), { count: j.steps.length })}`;
     },
   };
+
+  V.actions.register('run-job-now', async (element) => {
+    element.disabled = true;
+    try {
+      await V.api.call('runJobNow', { params: { id: element.dataset.job } });
+      V.ui.toast('The next attempt starts now.');
+    } catch (error) {
+      V.ui.toast(V.forms.explain(error, { write: true }), { tone: 'error' });
+    }
+    await V.app.reload();
+  });
 
   V.actions.register('resolve-service-apply', (element) => {
     const { job, intent, decision, note } = element.dataset;
@@ -651,14 +747,35 @@
   });
 
   // ---- history --------------------------------------------------------------------------------
+  // The record of an action has a code, such as "connection_profile.credential_replaced". The page says it in words; the
+  // code itself is one disclosure away, and the search finds it too. First what it is about, then what happened to it.
+  const ABOUT = { certificate: 'Certificate', version: 'Certificate version', deployment: 'Delivery', delivery: 'Delivery', consumer: 'System', connection_profile: 'Connection', connection: 'Connection', 'connection.pins': 'Pinned keys', worker: 'Agent', agent: 'Agent', binding: 'Place', ca_profile: 'Certificate authority', issuing_ca: 'VERNIMP CA', ca_reissue: 'Replacement of certificates',
+    dns_profile: 'DNS provider', 'dns.record': 'DNS record', acme: 'ACME', 'acme.order': 'Order at the CA', adcs: 'AD CS', scep: 'SCEP', csr: 'CSR', 'manual.csr': 'CSR', mcp: 'MCP', ldap: 'LDAP', approval: 'Approval', job: 'Job', key: 'Private key', policy: 'Renewal policy', probe: 'Live check', user: 'User', account: 'Account', session: 'Session', sign_in: 'Sign-in', directory: 'Directory', tenant: 'Tenant', team: 'Team',
+    'notification.channel': 'Notification channel', 'notification.rule': 'Notification rule', 'monitor.endpoint': 'Watched service', 'monitor.fingerprint': 'Certificate of a watched service', 'monitor.policy': 'Monitoring', discovery: 'Discovery', 'discovery.scan_job': 'Scan', 'discovery.ct_watch': 'Watch of public logs', 'discovery.ct_source': 'Source of public logs', 'discovery.ct_issuance': 'Certificate in a public log',
+    backup: 'Backup', update: 'Update', console_certificate: 'Console certificate', customer_report: 'Report', certificate_template: 'Certificate template' };
+  const DONE = { create: 'created', delete: 'deleted', update: 'updated', disable: 'disabled', enable: 'enabled', retire: 'retired', recover: 'recovered', configure: 'configured', activate: 'activated', deactivate: 'deactivated', prepare: 'prepared', remove: 'removed', change: 'changed', start: 'started', submit: 'submitted' };
+  const EVENTS = { 'deployment.verified': 'Delivery seen live', 'deployment.superseded': 'Delivery replaced by a later one', 'deployment.needs_attention': 'Delivery stopped', 'deployment.state': 'Delivery went on', 'deployment.compensating_rollback_queued': 'Delivery is rolled back by itself', 'approval.superseded': 'Approval replaced by a later one', 'job.parked': 'Job stopped', 'job.brought_forward': 'Job started early',
+    'binding.probed': 'Place checked live', 'worker.mode_changed': 'What the agent may do changed', 'worker.confirmed': 'Agent confirmed', 'notification.send': 'Notification', 'acme.order': 'Order at the CA', 'acme.finalize': 'Certificate request at the CA', 'session.sign_in': 'Sign-in', 'session.sign_out': 'Sign-out', 'account.login': 'Sign-in', 'account.logout': 'Sign-out', 'user.login': 'Sign-in',
+    'user.change_password': 'Change of a password', 'user.reset_password': 'Reset of a password', 'user.change_role': 'Change of a role', 'policy.changed': 'Renewal policy changed' };
+  function eventWords(action, done = true) {
+    // The result beside it says whether it only started.
+    const code = String(action || '').replace(/\.(intended|intent|outcome)$/, '');
+    if (EVENTS[code]) return EVENTS[code];
+    const parts = code.split('.'), two = parts.slice(0, 2).join('.');
+    const [about, rest] = parts.length > 2 && ABOUT[two] ? [ABOUT[two], parts.slice(2)] : ABOUT[parts[0]] ? [ABOUT[parts[0]], parts.slice(1)] : ['', parts];
+    // What was refused or failed did not happen: "Delete certificate", not "Certificate deleted".
+    if (!done && about && rest.length === 1 && DONE[rest[0]]) return `${rest[0]} ${/^[A-Z][a-z]/.test(about) ? about[0].toLowerCase() + about.slice(1) : about}`.replace(/^./, (c) => c.toUpperCase());
+    const words = rest.map((word) => DONE[word] || word.replaceAll('_', ' ')).join(' ');
+    return `${about} ${words}`.trim().replace(/^./, (c) => c.toUpperCase());
+  }
   // The audit log records an intent as `ok` before the side effect happens (for example
   // notification.send.intended). That entry says the action started, not that it succeeded; the
   // outcome follows in a later entry. The recorded value stays visible under Details.
   const RESULTS = [
     ['started', 'info', 'Started'],
-    ['succeeded', 'success', 'Succeeded'],
+    ['succeeded', 'success', 'Done'],
     ['failed', 'error', 'Failed'],
-    ['denied', 'warning', 'Denied'],
+    ['denied', 'warning', 'Refused'],
     ['unknown', 'warning', 'Outcome unknown'],
   ];
   const RESULT_OF = Object.fromEntries(RESULTS.map(([key, tone, label]) => [key, [tone, label]]));
@@ -672,34 +789,44 @@
     if (o === 'unknown' || o.endsWith('_unknown')) return 'unknown';
     return 'raw:' + o;
   }
-  const resultLabel = (key) => (RESULT_OF[key] ? RESULT_OF[key][1] : key.startsWith('raw:') ? key.slice(4) : 'Not recorded');
-  const resultChip = (key) => chip(...(RESULT_OF[key] || ['neutral', resultLabel(key)]));
+  const resultLabel = (key) => (RESULT_OF[key] ? RESULT_OF[key][1] : key.startsWith('raw:') ? key.slice(4).replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase()) : 'Not recorded');
+  const resultState = (key) => V.parts.toned(RESULT_OF[key] || ['neutral', resultLabel(key)]);
   const detailText = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v));
   function auditDetail(e) {
     const entries = Object.entries(e.detail || {});
     return html`<details class="history-detail"><summary>Details</summary>
       <dl>
+        <div><dt>Recorded as</dt><dd><code>${e.action}</code></dd></div>
         <div><dt>Recorded result</dt><dd><code>${e.outcome || 'none'}</code></dd></div>
         ${e.objectId && html`<div><dt>Object ID</dt><dd><code class="break">${e.objectId}</code></dd></div>`}
         ${entries.map(([k, v]) => html`<div><dt>${k}</dt><dd><code class="break">${detailText(v)}</code></dd></div>`)}
       </dl></details>`;
   }
 
+  /** What an entry is about. The server records no name for some objects; then the page of the object says it. */
+  function eventObject(e) {
+    const named = e.objectName && e.objectName !== e.objectId, page = { deployment: 'deployments', job: 'jobs' }[e.objectType];
+    const word = model.objectWord(e.objectType);
+    return named ? html`<div class="two-lines"><div class="break">${e.objectName}</div>${e.objectType && html`<div class="muted">${word.replace(/^./, (c) => c.toUpperCase())}</div>`}</div>`
+      : page && e.objectId ? html`<a href="#${page}/${encodeURIComponent(e.objectId)}">Open the ${word}</a>` : e.objectType ? word.replace(/^./, (c) => c.toUpperCase()) : V.parts.none;
+  }
+
   // The server searches who, action, object, result and every recorded detail of the whole log.
   const auditSpec = (data = {}) => ({
-    caption: 'History entries', noun: 'entries', placeholder: 'Search who, action, object or details', sort: '-time',
-    filters: [{ id: 'result', label: 'Filter by result', all: 'Any result', words: resultLabel,
+    caption: 'History entries', noun: 'entries', placeholder: 'Who, name or detail', sort: '-time',
+    filters: [{ id: 'result', label: 'Show', all: 'All', scope: true, words: resultLabel,
       options: (entries) => [...RESULTS.map(([key]) => key), ...[...new Set(entries.map(resultKey))].filter((key) => key.startsWith('raw:')).sort()].map((key) => [key, resultLabel(key)]) }],
     period: { label: 'Filter by time' },
     columns: [
-      { id: 'time', label: 'Time', sort: true, locked: true, fit: true, type: 'date', cell: (e) => when(e.at, { utc: true }) },
-      { id: 'actor', label: 'Who', sort: true, fit: true, cell: (e) => e.actor || 'System' },
-      { id: 'action', label: 'Action', sort: true, locked: true, cell: (e) => html`<code>${e.action}</code>${auditDetail(e)}` },
-      { id: 'object', label: 'Object', sort: true, cell: (e) => html`${e.objectType && html`<small>${e.objectType}</small>`}${e.objectName}` },
+      { id: 'action', label: 'What happened', sort: true, locked: true, cell: (e) => html`<strong>${eventWords(e.action, resultKey(e) === 'succeeded')}</strong>${auditDetail(e)}` },
+      { id: 'object', label: 'For', sort: true, cell: eventObject },
       { id: 'result', label: 'Result', sort: true, fit: true, type: 'severity', cell: (e) => {
         const key = resultKey(e);
-        return html`${resultChip(key)}${key === 'started' && html`<small>Check later entries for the outcome.</small>`}`;
+        return html`<div class="two-lines">${resultState(key)}${key === 'started' && html`<div class="muted">A later entry has the result</div>`}</div>`;
       } },
+      { id: 'time', label: 'When', sort: true, locked: true, fit: true, type: 'date', cell: (e) => V.parts.moment(e.at) },
+      { id: 'actor', label: 'Who', sort: true, fit: true, cell: (e) => html`<div class="two-lines"><div>${!e.actor || e.actor === 'system' ? 'VERNIMP' : e.actor}</div>${e.detail?.byScheduler && html`<div class="muted">By itself</div>`}</div>` },
+      { id: 'code', label: 'Recorded as', optional: true, cell: (e) => html`<code class="break">${e.action}</code>` },
       { id: 'recorded', label: 'Recorded result', optional: true, cell: (e) => html`<code>${e.outcome || 'none'}</code>` },
       { id: 'objectid', label: 'Object ID', optional: true, cell: (e) => (e.objectId ? html`<code class="break">${e.objectId}</code>` : html`<span class="muted">—</span>`) },
       { id: 'entry', label: 'Entry', optional: true, fit: true, cell: (e) => e.seq },
@@ -723,14 +850,12 @@
     title: 'History',
     load: readAudit,
     render(data) {
-      return html`${title('History', 'Changes, who made them and what happened. An administrator can verify the chain to locate altered or missing entries.')}
-        <section class="panel" aria-labelledby="verify-heading">
-          <div class="panel-title"><h2 id="verify-heading">Is the history intact?</h2>${button('Verify the chain', { action: 'verify-audit', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') })}</div>
-          <p class="muted">Chain head: <code id="chain-head">${headWords(data.chainHead)}</code></p>
-          <div id="verify-result" role="status" aria-live="polite"></div>
-        </section>
-        ${panel('Entries', data.all ?? data.entries.length ? V.tables.list('audit', data.entries, auditSpec(data))
-          : empty('No entries yet', 'Every change and its outcome is recorded here.'))}`;
+      return html`${title('History', '', button('Check the history', { action: 'verify-audit', allowed: may('manage'), reason: roleReason('manage') }))}
+        <div id="verify-result" role="status" aria-live="polite"></div>
+        <section class="panel compact-list" aria-label="History">${data.all ?? data.entries.length ? V.tables.list('audit', data.entries, auditSpec(data))
+          : empty('No entries yet', 'Every change is recorded here, with who made it and how it ended.')}</section>
+        <section class="panel panel-flush folds">${V.parts.fold('history-proof', 'How a changed or missing entry is found', '', html`<p>Every entry contains the fingerprint of the entry before it. <strong>Check the history</strong> calculates all of them again and names the first one that does not fit.</p>
+          <p>Fingerprint of the newest entry: <code id="chain-head">${headWords(data.chainHead)}</code></p>`)}</section>`;
     },
   };
   V.history = { resultKey, resultLabel };
@@ -743,8 +868,8 @@
     try {
       const r = await api.call('auditVerify');
       put(target, r.ok
-        ? html`<p class="verify-ok">${chip('success', 'Intact')} All ${r.rows} entries chain correctly up to entry ${r.headSeq}. Head <code>${String(r.head).slice(0, 16)}…</code></p>`
-        : html`<p class="verify-bad">${chip('error', 'Broken')} The chain breaks at entry ${r.brokenAt}. Entries after it cannot be trusted. Do not edit anything: keep a copy of the database and tell the owner.</p>`);
+        ? html`<p class="verify-ok">${V.parts.state('green', 'The history is intact.')} All ${r.rows} entries up to entry ${r.headSeq} are unchanged. Fingerprint of the newest one: <code>${String(r.head).slice(0, 16)}…</code></p>`
+        : html`<p class="verify-bad">${V.parts.state('red', `The history was changed at entry ${r.brokenAt}.`)} The entries after it cannot be trusted. Change nothing. Keep a copy of the database, and find out who could write to it.</p>`);
     } catch (error) {
       put(target, html`<p class="error-text">${V.forms.explain(error, { write: false })}</p>`);
     } finally {
@@ -752,5 +877,4 @@
     }
   });
 
-  void ago; void environment; void date; void utcText;
 })();

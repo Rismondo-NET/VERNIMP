@@ -45,7 +45,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 	case platformOnly:
 		switch name {
 		case "sign_in_settings", "ldap_sign_in", "internal_ca", "console_certificate",
-			"agent_console_address", "platform_updates":
+			"agent_console_address", "platform_updates", "server_settings":
 			return SplitMovePlatform, true
 		case "sessions", "sign_in_flows", "bootstrap", "platform_verified_groups":
 			// Require an existing recovery admin; never re-enable first-admin enrollment.
@@ -56,7 +56,9 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "tenant_role_mappings":
 			// PrepareMigrationAccess can derive default-tenant mappings from inactive profiles.
 			return SplitNewPlatform, true
-		case "tenant_networks", "tenant_ldap_sign_in", "backup_sets", "backup_set_members":
+		case "tenant_networks", "tenant_ldap_sign_in", "backup_sets", "backup_set_members",
+			"tenant_transitions", "tenant_deletion_policy",
+			"console_permits", "console_keys", "listener_names", "shared_console_adoption":
 			return SplitRequireEmpty, true
 		}
 	case everyFile:
@@ -79,7 +81,8 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			// Drained work stays with its original history. No platform replay.
 			return SplitKeepTenant, true
 		case "policy":
-			// The platform starts with the defaults and uses the backup age only.
+			// The platform starts with the defaults. StageConfirmAgain carries
+			// over how often people confirm.
 			return SplitKeepTenant, true
 		case "idempotent_answers":
 			return SplitDiscard, true
@@ -115,14 +118,14 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"certificate_public_csrs", "certificate_templates", "certificate_template_versions",
 			"certificate_caa_evidence", "csr_enrollments", "csr_request_results", "request_links",
 			"renewal_info", "issuance_settings", "ca_profiles", "private_acme_profiles",
-			"acme_orders", "acme_revocations", "ca_time_observations", "adcs_profiles", "adcs_profile_agents", "adcs_requests",
+			"acme_orders", "acme_revocations", "leaked_keys", "ca_time_observations", "adcs_profiles", "adcs_profile_agents", "adcs_requests",
 			"manual_certificate_profiles", "manual_certificate_requests", "issuing_ca_crl_failures",
 			"issuing_ca_crl_restore_margin", "issuing_ca_generations", "issuing_ca_profiles",
 			"issuing_ca_requests", "issuing_ca_revocations", "issuing_ca_root_drafts", "issuing_ca_versions",
 			"dns_profiles", "dns_records", "connection_profiles", "pending_connection_certificates",
 			"consumers", "archived_consumer_holds", "bindings", "binding_switches", "deployments",
 			"deployment_bindings", "deployment_binding_evidence", "acm_slots", "service_apply_journal",
-			"host_pauses", "device_addresses", "device_address_policy", "worker_hosts", "worker_enrolments",
+			"host_certificate_choices", "host_pauses", "device_addresses", "device_address_policy", "worker_hosts", "worker_enrolments",
 			"worker_bulk_codes", "worker_operations", "worker_observations", "worker_agent_updates",
 			"worker_agent_update_policy", "windows_destination_groups", "device_requests", "device_request_proposals",
 			"acmes_profiles", "acmes_accounts", "acmes_eab", "acmes_orders", "acmes_authorizations",
@@ -132,7 +135,8 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"discovery_imports", "discovery_network_policy", "discovery_policy",
 			"discovery_ct_calls", "discovery_ct_cursors", "discovery_ct_entries", "discovery_ct_fallback_cursors",
 			"discovery_ct_pacing", "discovery_ct_polls", "discovery_ct_watch_issuances", "discovery_ct_watches",
-			"report_provider", "customer_reports",
+			"report_provider", "customer_reports", "customer_report_notes", "customer_report_sends",
+			"customer_report_files", "customer_report_policy", "customer_report_labels", "system_setups",
 			"monitor_policy", "monitored_endpoints", "monitor_observations", "mcp_settings", "mcp_tokens",
 			"console_selections":
 			return SplitKeepTenant, true

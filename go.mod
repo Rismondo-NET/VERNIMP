@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/beevik/etree v1.8.1
+	github.com/carlos7ags/folio v0.11.1
 	github.com/coder/websocket v1.8.16
 	github.com/crewjam/saml v0.6.3
 	github.com/getkin/kin-openapi v0.154.0
@@ -19,6 +20,7 @@ require (
 	github.com/smallstep/scep v0.1.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.60.0
+	golang.org/x/image v0.47.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0

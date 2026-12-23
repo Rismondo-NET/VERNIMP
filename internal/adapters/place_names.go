@@ -25,6 +25,13 @@ type PlaceKeyCheck interface {
 	CheckPlaceKey(b Binding, key pki.KeyPolicy) error
 }
 
+// PlaceIssuerCheck is implemented by an adapter whose places do not take the
+// certificates of every authority. issuers are certificates of the authority as
+// far as they are known. It reads and writes nothing.
+type PlaceIssuerCheck interface {
+	CheckPlaceIssuers(b Binding, issuers []*x509.Certificate) error
+}
+
 // LeafNames are the DNS names a TLS client matches the leaf against: its DNS
 // subject alternative names, or its common name when it has none.
 func LeafNames(leaf *x509.Certificate) []string {

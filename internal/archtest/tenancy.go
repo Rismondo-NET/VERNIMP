@@ -13,6 +13,13 @@ const (
 	RuleSplitActivation = "split-activation"
 )
 
+// The server that the Windows worker tests start as a process of its own needs a
+// tenant. It is a program: nothing can import it, unlike a helper, and
+// RuleShipped keeps internal/testutil out of the shipped commands.
+func testServerActivation(path string, file *ast.File) bool {
+	return path == "internal/testutil/windowsworkerfixture/tenants.go" && file.Name.Name == "main"
+}
+
 // Only the direct, constant assignment in TenantLaunch.Serve immediately
 // before l.open may select a supervised generation. No helper, closure,
 // configuration value or other write in the same file gets this exception.
@@ -127,7 +134,10 @@ var storeOwners = map[storeOwner]string{
 	{"internal/app/cells.go", "openLinked", "OpenExisting"}:                                "own an existing split platform or tenant under its instance lock, without creating or migrating it",
 	{"internal/store/store.go", "openSQLite", "sql.Open"}:                                  "open the configured SQLite connection",
 	{"internal/store/store.go", "OpenMigrationReference", "sql.Open"}:                      "construct the reference schema",
-	{"internal/app/app.go", "(*App).buildPlatform", "Open"}:                                "own the combined database under the instance lock",
+	{"internal/app/app.go", "openCombined", "Open"}:                                        "create the combined database for init, under the instance lock",
+	{"internal/app/app.go", "openCombined", "OpenUpgrading"}:                               "own the existing combined database under the instance lock, without ever creating it",
+	{"internal/app/settings_show.go", "savedSettings", "OpenReadOnly"}:                     "show the saved server settings beside the running service without changing them",
+	{"internal/app/settings_show.go", "savedSettings", "OpenSnapshot"}:                     "show the saved server settings of a stopped service without leaving files beside its database",
 	{"internal/app/app.go", "proveExistingKey", "OpenReadOnly"}:                            "prove the KEK before any database changes",
 	{"internal/app/split_inspect.go", "inspectCombined", "OpenReadOnly"}:                   "inspect an existing combined source under its offline lock without migrations or repair",
 	{"internal/app/split_local_review.go", "splitLocalReview.readSource", "OpenReadOnly"}:  "inspect the stopped source before login and recheck the session and preview under its offline lock",
@@ -135,6 +145,8 @@ var storeOwners = map[storeOwner]string{
 	{"internal/app/split_backup.go", "splitBackupAttempt.withSource", "OpenReadOnly"}:      "verify the combined source and named administrator in fresh offline snapshots before and after backup",
 	{"internal/app/split_restart.go", "splitRestartPaths.checkProposal", "OpenReadOnly"}:   "compare the precommit activation and predecessor on independently pinned paths under the offline supervisor",
 	{"internal/app/split_resume.go", "splitStop.verifyStopped", "OpenSnapshot"}:            "verify independently retained, checkpointed files under all installation locks before consuming the supervisor record",
+	{"internal/app/tenant_runtime.go", "(*App).followPin", "OpenSnapshot"}:                 "read the head of a tenant whose opening failed after its first write, from closed files under the lock it still holds",
+	{"internal/app/tenant_state.go", "(*App).readClosedTenant", "OpenSnapshot"}:            "count certificates and work of a tenant that is not open, read-only and only from closed files",
 	{"internal/app/split_stop.go", "(*App).stoppedSuspension", "OpenSnapshot"}:             "verify a suspended cell under its existing offline lock against its retained closed-file hashes before clean stop",
 	{"internal/app/split_completed.go", "splitBackupAttempt.readPair", "OpenReadOnly"}:     "reopen only the pinned original and canonical platform under caller-held offline locks for terminal verification",
 
@@ -154,15 +166,20 @@ var storeOwners = map[storeOwner]string{
 	{"internal/app/tenant_directory_guest.go", "openGuestReader", "OpenReadOnly"}:             "fresh guest checks under admission and publication fences on pinned platform or cell files",
 
 	{"cmd/vernimpd/backup.go", "checkExternalBackup", "OpenReadOnly"}:                    "offline backup preflight",
-	{"internal/backup/upgrade_copies.go", "migrateCopy", "Open"}:                         "migrate an authenticated offline copy under the supervisor lock",
+	{"internal/backup/upgrade_copies.go", "migrateCopy", "OpenUpgrading"}:                "migrate an authenticated offline copy under the supervisor lock",
 	{"internal/backup/upgrade_copies.go", "inspectCopy", "OpenSnapshot"}:                 "verify a closed offline copy before and after the schema step",
 	{"internal/backup/backup.go", "Create", "OpenExisting"}:                              "back up an existing live installation without migrations",
 	{"internal/backup/backup.go", "describe", "OpenSnapshot"}:                            "read the backup manifest from the copy",
 	{"internal/backup/issuingca.go", "proveIssuingCAKeys", "OpenSnapshot"}:               "verify issuing keys against the snapshot",
 	{"internal/backup/restore.go", "proveKey", "OpenSnapshot"}:                           "check the restore key before installation",
+	{"internal/app/installation_backup.go", "(*App).backupInstallation", "OpenSnapshot"}: "back up the closed file of a suspended tenant without changing it, under the tenant's lifecycle lock",
+	{"internal/app/tenant_restored.go", "InstallationRestore.start", "OpenReadOnly"}:     "read the restore entry of databases just built in the private folder of an offline restore",
+	{"internal/backup/installation_set.go", "(*publication).snapshot", "OpenExisting"}:   "copy a bound database of the running service through a connection that may use VACUUM INTO",
+	{"internal/backup/restore_set.go", "RestoreSet", "OpenExisting"}:                     "hold the restored platform while its tenants are checked against it, in the private folder of an offline restore",
+	{"internal/backup/restore_set.go", "restoreMember", "OpenExisting"}:                  "check the restored tenant's secrets in the private folder of an offline restore",
 	{"internal/backup/restore.go", "markRestore", "OpenExisting"}:                        "mark the restored database",
 	{"internal/backup/update.go", "markUpdateRollback", "OpenExisting"}:                  "mark the rolled back database",
-	{"internal/installer/native_linux.go", "linuxHost.databaseInstance", "OpenSnapshot"}: "check the copied installation identity",
+	{"internal/installer/restore.go", "readInstance", "OpenSnapshot"}:                    "check the copied installation identity",
 	{"internal/updater/helper.go", "classifyLive", "OpenReadOnly"}:                       "compare the live head during update recovery",
 	{"internal/updater/helper_set.go", "readFile", "OpenReadOnly"}:                       "read roles, instances and the registry of a set before the update",
 	{"internal/rehearsal/source.go", "seed", "Open"}:                                     "build an isolated rehearsal source",
@@ -203,7 +220,7 @@ func storeOpener(path, name string) string {
 	switch path {
 	case module + "internal/store":
 		switch name {
-		case "Open", "OpenExisting", "OpenGuardedExisting", "OpenReadOnly", "OpenSnapshot":
+		case "Open", "OpenUpgrading", "OpenExisting", "OpenGuardedExisting", "OpenReadOnly", "OpenSnapshot":
 			return name
 		}
 	case "database/sql":

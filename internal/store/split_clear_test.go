@@ -14,7 +14,8 @@ type clearFixture struct {
 
 const clearConsoleID = "sec_bbbbbbbbbbbbbbbbbbbbbbbb"
 const clearAddressFixture = `UPDATE agent_console_address SET selected_url='https://one.invalid',
-	server_url='https://two.invalid',saved_default='https://three.invalid',version=7;`
+	server_url='https://two.invalid',saved_default='https://three.invalid',version=7;
+	UPDATE server_settings SET revision=3,saved='{"tick_seconds":{"value":3,"start":0,"by":"","at_ms":1}}',reverted='{}';`
 
 func newClearFixture(t *testing.T, mixed bool) clearFixture {
 	t.Helper()
@@ -105,8 +106,8 @@ func TestClearSplitPlatformDefaultSeeds(t *testing.T) {
 	platformOK(t, ClearSplitPlatform(ctx, tx, f.source, platform, f.installation))
 	var empty bool
 	platformOK(t, tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM main.platform_updates)
-		AND NOT EXISTS(SELECT 1 FROM main.agent_console_address)`).Scan(&empty))
-	if !empty || transientChanges(t, tx)-before != 6 {
+		AND NOT EXISTS(SELECT 1 FROM main.agent_console_address) AND NOT EXISTS(SELECT 1 FROM main.server_settings)`).Scan(&empty))
+	if !empty || transientChanges(t, tx)-before != 7 {
 		t.Fatal("untouched defaults must also be removed")
 	}
 	platformOK(t, tx.Rollback())
@@ -136,7 +137,7 @@ func TestClearSplitPlatformRollback(t *testing.T) {
 				f.prepare(t, tx, platform)
 				before := transientChanges(t, tx)
 				platformOK(t, ClearSplitPlatform(ctx, tx, f.source, platform, f.installation))
-				if transientChanges(t, tx)-before != 6 || ClearSplitPlatform(ctx, tx, f.source, platform, f.installation) != ErrConflict {
+				if transientChanges(t, tx)-before != 7 || ClearSplitPlatform(ctx, tx, f.source, platform, f.installation) != ErrConflict {
 					t.Fatal("wrong number of changes or replay accepted")
 				}
 				for table, class := range tableClasses {

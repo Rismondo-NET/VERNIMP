@@ -1,13 +1,15 @@
-// Hosts: adoption requests without a code and reusable bulk enrollment codes. No browser, no network.
+// Computers with an agent: requests to join without a code, codes for many computers, and what is wrong with an agent.
+// No browser, no network.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemAnswer } from './system-answer.mjs';
 
 const FP = 'ab'.repeat(32);
 const NOW = Date.parse('2026-12-13T10:00:00Z');
 
-/** A console with the Hosts views, a recording API and a tiny stand-in for the dialog DOM. */
+/** A console with the views of agents and systems, a recording API and a tiny stand-in for the dialog DOM. */
 function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   const handlers = new Map();
   const calls = [];
@@ -43,13 +45,18 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   V.ui.openModal = (markup) => { root.markup = markup.text; return root; };
   V.ui.toast = (text) => V.toasts.push(text);
   V.forms = { mount: (_, spec) => { V.form = spec; } };
-  vm.runInContext(readFileSync(new URL('../../static/views-hosts.js', import.meta.url), 'utf8'), ctx);
+  vm.runInContext(readFileSync(new URL('../../static/causes.js', import.meta.url), 'utf8'), ctx);
+  for (const file of ['model.js', 'parts.js', 'views-hosts.js', 'views-systems.js']) vm.runInContext(readFileSync(new URL('../../static/' + file, import.meta.url), 'utf8'), ctx);
   return V;
 }
 
 const pendingHost = (fields = {}) => ({ id: 'h1', hostname: 'app01.example.test', address: '192.0.2.10', state: 'pending',
   environment: 'staging', fingerprint: FP, created: '2026-12-13T09:00:00Z', ...fields });
 const listData = (hosts, extra = {}) => ({ hosts, updates: null, alerts: [], connectionProfiles: [], ...extra });
+const listOf = (V, hosts, extra) => V.views.agents.render(listData(hosts, extra)).text;
+const pageOf = (V, host, alerts = []) => V.views.system.render({ host, hosts: [host], parts: { agent: { host, alerts, connectionProfiles: [], consumers: [], services: [] } },
+  system: { ...systemAnswer(host), ...(host.state === 'pending' && { status: { level: 'amber', code: 'act' }, reason: { text: 'New computer', decision: true } }) } }).text;
+const codesOf = (V, codes) => V.hostInspection.codes(codes).text;
 const codes = [
   { id: 'c1', name: 'Vienna rollout', environment: 'production', createdAt: '2026-12-01T08:00:00Z', uses: 3 },
   { id: 'c2', name: 'Lab batch', environment: 'lab', createdAt: '2026-12-02T08:00:00Z', expiresAt: '2026-12-20T08:00:00Z', uses: 0 },
@@ -57,33 +64,35 @@ const codes = [
   { id: 'c4', name: 'Withdrawn', environment: 'staging', createdAt: '2026-11-02T08:00:00Z', uses: 1, revokedAt: '2026-11-03T08:00:00Z' },
 ];
 
-test('an adoption request is adopted, a code-enrolled host is reviewed, and pending hosts are explained', () => {
+test('every new computer is compared and confirmed, each with its own check, and the page says what waits', () => {
   const V = hostsConsole('admin');
-  const page = V.views.hosts.render(listData([
-    pendingHost(), pendingHost({ id: 'h2', enrollmentMethod: 'adoption' }), pendingHost({ id: 'h3', enrollmentMethod: 'bulk', bulkCodeName: 'Vienna rollout' }),
-  ])).text;
-  assert.match(page, /data-action="adopt-host" data-id="h2">Adopt…/);
-  assert.match(page, /data-action="review-host" data-id="h1">Review…/);
-  assert.match(page, /data-action="review-host" data-id="h3">Review…/);
-  assert.match(page, /Adoption request without a code/);
-  assert.match(page, /Bulk code Vienna rollout/);
-  assert.match(page, /3 hosts wait for review, one of them an adoption request without a code\./);
-  assert.match(page, /gets no work and no keys until an administrator confirms it\. It then starts in Inspect only\./);
-  const single = V.views.hosts.render(listData([pendingHost({ enrollmentMethod: 'adoption' })])).text;
-  assert.match(single, /One adoption request waits for review\./);
-  assert.doesNotMatch(V.views.hosts.render(listData([pendingHost({ state: 'active' })])).text, /id="hosts-pending"/);
+  const hosts = [pendingHost(), pendingHost({ id: 'h2', enrollmentMethod: 'adoption' }), pendingHost({ id: 'h3', enrollmentMethod: 'bulk', bulkCodeName: 'Vienna rollout' })];
+  const list = listOf(V, hosts);
+  // The row leads to the page, which has the check. The link starts nothing.
+  for (const id of ['h1', 'h2', 'h3']) assert.match(list, new RegExp(`<a class="next" href="#systems/${id}">Compare and confirm…`));
+  assert.doesNotMatch(list, /data-action="(?:adopt|review)-host"/);
+  assert.match(list, /data-table-scope="you"[^>]*>Needs you <span>3</);
+  assert.equal(list.match(/<span class="state is-amber">[^]*?New computer/g).length >= 3, true);
+  for (const [i, check] of [[0, /key fingerprint with the one its own screen shows/], [1, /name and match code with what its own screen shows/]]) {
+    const page = pageOf(V, hosts[i]);
+    assert.match(page, check);
+    assert.match(page, /New computer/);
+    assert.match(page, /gets no certificate and no key/);
+  }
+  assert.doesNotMatch(listOf(V, [pendingHost({ state: 'active' })]), /Compare and confirm|New computer/);
 });
 
-test('viewers and operators see adoption requests without a usable Adopt action', () => {
+test('viewers and operators see the request without an action', () => {
   for (const role of ['viewer', 'operator']) {
     const V = hostsConsole(role);
     const host = pendingHost({ enrollmentMethod: 'adoption' });
-    const page = V.views.hosts.render(listData([host])).text;
-    assert.match(page, /disabled[^>]*>Adopt…/);
-    assert.match(page, /disabled aria-describedby="[^"]+" data-action="adopt-host"/);
+    for (const page of [listOf(V, [host]), pageOf(V, host)]) {
+      assert.match(page, /New computer/);
+      assert.doesNotMatch(page, /adopt-host|reject-host/);
+    }
     V.current.data = { hosts: [host] };
     V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
-    assert.equal(V.root.markup, '', role + ' must not open the adoption dialog');
+    assert.equal(V.root.markup, '', role + ' must not open the dialog');
   }
 });
 
@@ -91,10 +100,10 @@ test('adopting compares the match code without typing and submits the exact obse
   const V = hostsConsole('admin', { answers: { approvals: { approvals: [] } } });
   V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: 'production', matchCode: 'ABAB ABAB ABAB ABAB' })] };
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
-  assert.match(V.root.markup, /<h2 id="modal-title">Adopt app01\.example\.test/);
+  assert.match(V.root.markup, /<h2 id="modal-title">Compare and confirm app01\.example\.test/);
   assert.doesNotMatch(V.root.markup, /<select id="adopt-environment"/);
   assert.doesNotMatch(V.root.markup, /review-fingerprint/, 'no fingerprint is typed for adoption');
-  assert.match(V.root.markup, /Determined by the host’s source address/);
+  assert.match(V.root.markup, /Determined by the computer’s source address/);
   assert.match(V.root.markup, /192\.0\.2\.10/);
   assert.match(V.root.markup, /class="match-code"[^>]*>ABAB ABAB ABAB ABAB</);
   assert.match(V.root.markup, new RegExp('<summary>Full key fingerprint</summary><code class="break">' + FP), 'the full key stays available in a disclosure');
@@ -110,7 +119,7 @@ test('adopting compares the match code without typing and submits the exact obse
   assert.equal(adopt.disabled, false);
   submit();
   const spec = V.performed.at(-1);
-  assert.equal(spec.confirm, 'Adopt host');
+  assert.equal(spec.confirm, 'Confirm computer');
   assert.deepEqual(JSON.parse(JSON.stringify(spec.question)), { action: 'confirm_worker', workerHostId: 'h1' });
   assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['confirmHost', { params: { id: 'h1' }, body: { fingerprint: FP, environment: 'production' } }]);
   assert.equal(spec.subjects.length, 1);
@@ -124,9 +133,8 @@ test('adopting compares the match code without typing and submits the exact obse
 test('an unassigned request is adopted only into a chosen environment, named in the approval', () => {
   const V = hostsConsole('admin');
   V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: '', unassigned: true })] };
-  const row = V.views.hosts.render(listData(V.current.data.hosts)).text;
-  assert.match(row, />Unassigned</);
-  assert.match(row, /Adoption request from an unassigned network/);
+  assert.match(listOf(V, V.current.data.hosts), />Unknown network</);
+  assert.match(pageOf(V, V.current.data.hosts[0]), /Asked without a code, from an unknown network/);
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
   assert.match(V.root.markup, /<select id="adopt-environment" required/);
   assert.match(V.root.markup, /<option value="" selected>Choose an environment/, 'no environment is preselected');
@@ -155,7 +163,7 @@ test('a request without a recognized environment that is not unassigned cannot b
   V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: '' })] };
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
   assert.equal(V.root.markup, '');
-  assert.match(V.toasts.at(-1), /Refresh Hosts/);
+  assert.match(V.toasts.at(-1), /Refresh Agents/);
   assert.equal(V.performed.length, 0);
 });
 
@@ -163,9 +171,11 @@ test('with unassigned adoption switched off, an unassigned request can only be r
   const V = hostsConsole('admin');
   const host = pendingHost({ enrollmentMethod: 'adoption', environment: '', unassigned: true, unassignedAdoptionDisabled: true });
   V.current.data = { hosts: [host] };
-  const page = V.views.hosts.render(listData([host])).text;
-  assert.match(page, /Adoption from unassigned networks is disabled/);
-  assert.doesNotMatch(page, /data-action="adopt-host"/);
+  for (const page of [listOf(V, [host]), pageOf(V, host)]) {
+    assert.doesNotMatch(page, /data-action="adopt-host"|Compare and confirm/);
+  }
+  assert.match(pageOf(V, host), /Needs a code: requests without one are off/);
+  assert.match(pageOf(V, host), /data-action="reject-host"/);
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
   assert.equal(V.root.markup, '');
 });
@@ -178,12 +188,12 @@ test('normal and bulk confirmation send only the fingerprint and keep the stored
     assert.equal(V.root.markup, '', 'Adopt is only for adoption requests');
     V.handlers.get('review-host')({ dataset: { id: 'h1' } });
     assert.doesNotMatch(V.root.markup, /adopt-environment/);
-    if (fields.bulkCodeName) assert.match(V.root.markup, /Bulk code Vienna rollout/);
+    if (fields.bulkCodeName) assert.match(V.root.markup, /Code Vienna rollout/);
     V.element('#review-fingerprint').value = FP;
     V.element('#review-fingerprint').oninput();
     V.element('#host-review').onsubmit({ preventDefault() {} });
     const spec = V.performed.at(-1);
-    assert.equal(spec.confirm, 'Confirm host');
+    assert.equal(spec.confirm, 'Confirm computer');
     assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['confirmHost', { params: { id: 'h1' }, body: { fingerprint: FP } }]);
     assert.equal(spec.subjects[0].environment, 'staging');
   }
@@ -193,52 +203,167 @@ test('normal and bulk confirmation send only the fingerprint and keep the stored
   assert.equal(V.root.markup, '', 'an adoption request is never confirmed without choosing its environment');
 });
 
-test('the host page offers Adopt for an adoption request and names how a host enrolled', () => {
-  const V = hostsConsole('admin');
-  const data = { host: pendingHost({ enrollmentMethod: 'adoption' }), alerts: [], connectionProfiles: [], consumers: [], services: [] };
-  const page = V.views.host.render(data).text;
-  assert.match(page, /data-action="adopt-host" data-id="h1"/);
-  assert.match(page, /Adoption request without a code/);
-  assert.match(page, /Determined by the host’s source address/);
-  assert.match(page, /no work and no keys/);
-  const active = V.views.host.render({ ...data, host: pendingHost({ state: 'active', mode: 'inspect', enrollmentMethod: 'adoption' }) }).text;
-  assert.doesNotMatch(active, /adopt-host|Adoption request/);
+test('a compared computer is confirmed from its own dialog, and a refusal stays in it', async () => {
+  for (const [method, open, form, confirm, line, ready] of [
+    ['adoption', 'adopt-host', '#host-adopt', '#adopt-confirm', '#adopt-error', (V) => { V.element('#adopt-matched').checked = true; }],
+    ['', 'review-host', '#host-review', '#host-confirm', '#host-match', (V) => { V.element('#review-fingerprint').value = FP; }]]) {
+    const V = hostsConsole('admin');
+    V.forms.plain = (text) => text;
+    let result = Promise.resolve();
+    V.approvals.perform = (spec) => { V.performed.push(spec); return result; };
+    V.current.data = { hosts: [pendingHost({ enrollmentMethod: method })] };
+    V.handlers.get(open)({ dataset: { id: 'h1' } });
+    assert.match(V.root.markup, />Confirm computer<\/button>/);
+    ready(V);
+    V.element(confirm).textContent = 'Confirm computer';
+    const send = async () => { V.element(form).onsubmit({ preventDefault() {} }); await new Promise(setImmediate); };
+    await send();
+    assert.equal(V.performed.length, 1);
+    assert.equal(V.performed[0].silentWhenFree && V.performed[0].fromDialog, true, 'nothing is asked twice');
+    assert.equal(V.element(confirm).disabled, true, 'it is sent once');
+    V.element(confirm).textContent = 'Confirm computer';
+    result = Promise.reject(Object.assign(new Error('The request was replaced.'), { status: 409 }));
+    await send();
+    assert.match(V.element(line).textContent, /^app01\.example\.test was not confirmed\. The request was replaced\. Close this dialog and refresh Agents/);
+    assert.equal(V.element(confirm).disabled, false);
+    assert.equal(V.element(confirm).textContent, 'Confirm computer');
+    result = Promise.reject(Object.assign(new Error('Failed to fetch'), { unreachable: true }));
+    await send();
+    assert.match(V.element(line).textContent, /^No answer came, so it may have worked\./);
+  }
 });
 
-test('Windows setup describes the enrollment code as optional', () => {
+test('the page of a computer says how it asked to join', () => {
+  const V = hostsConsole('admin');
+  const page = pageOf(V, pendingHost({ enrollmentMethod: 'adoption' }));
+  assert.match(page, /data-action="adopt-host" data-id="h1"/);
+  assert.match(page, /Asked without a code/);
+  assert.match(page, /Determined by the computer’s source address/);
+  const active = pageOf(V, pendingHost({ state: 'active', mode: 'inspect', enrollmentMethod: 'adoption' }));
+  assert.match(active, /Confirmed without a code/);
+  assert.doesNotMatch(active, /adopt-host|Asked without a code/);
+});
+
+test('Windows setup says that a code is optional', () => {
   const V = hostsConsole('admin');
   V.current.data = { workerPort: '9443', workerNames: ['worker.lab.test'], packages: [
     { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' }] };
   V.handlers.get('agent-downloads')();
-  assert.match(V.root.markup, /enrollment code is optional in the wizard/);
-  assert.match(V.root.markup, /adoption request/);
-  assert.doesNotMatch(V.root.markup, /Use <strong>Add a host<\/strong> to create the code and enter it in the wizard/);
+  assert.match(V.root.markup, /A code is optional in the wizard/);
+  assert.match(V.root.markup, /asks to join and waits here for you/);
+  assert.doesNotMatch(V.root.markup, /Use <strong>Code for one computer<\/strong> to create the code and enter it in the wizard/);
+  // An installation made with an address alone offers the same ready download.
+  for (const [name, origin] of [['192.0.2.10', 'https://192.0.2.10:9443'], ['2001:db8::10', 'https://[2001:db8::10]:9443']]) {
+    V.current.data.workerNames = [name];
+    V.handlers.get('agent-downloads')();
+    assert.ok(V.root.markup.includes(`Ready for <strong class="break">${origin}</strong>`));
+    assert.match(V.root.markup, /format=configured/);
+  }
   V.current.data.workerNames = [];
   V.handlers.get('agent-downloads')();
-  assert.match(V.root.markup, /enrollment code is optional in the wizard/);
+  assert.match(V.root.markup, /A code is optional in the wizard/);
+});
+
+test('only an agent that works is green: list, filter and page say what is wrong and what to do', () => {
+  const V = hostsConsole('admin');
+  const active = pendingHost({ state: 'active', mode: 'deliver', agent_version: '1.1.43', not_after: '2026-11-01T08:00:00Z', last_seen: '2026-10-20T08:00:00Z' });
+  const returned = { id: 'a1', state: 'open', condition: 'host_identity_returned', objectId: 'h1', cause: { summary: 'app01.example.test came back.' } };
+  const list = (host, alerts = []) => listOf(V, [host], { alerts });
+  const mains = (markup) => [...markup.matchAll(/<button[^>]*class="[^"]*primary[^>]*>/g)].map(([b]) => /data-action="([^"]*)"/.exec(b)[1]);
+  const answer = (page) => page.slice(page.indexOf('class="answer'), page.indexOf('system-folds'));
+  assert.doesNotMatch(pageOf(V, active) + list(active), /reinstate-host/);
+  assert.doesNotMatch(list(active), /id="agent-state"/, 'one state is no choice');
+  assert.doesNotMatch(list(active), /is-(?:red|amber)/);
+  const cases = [
+    [{ trouble: 'returns', identity_ended: true }, 'red', 'Cannot connect', /gets a new identity by itself/, []],
+    [{ trouble: 'reinstate', identity_ended: true }, 'red', 'Cannot connect', /compare it and resume it/, ['reinstate-host']],
+    [{ trouble: 'setup', identity_ended: true }, 'red', 'Cannot connect', /Run the current setup on the computer\. It updates the agent and keeps its key/, ['agent-downloads']],
+    [{ trouble: 'clock', clock_offset_seconds: -7200 }, 'amber', 'Its clock is wrong', /2 hours behind the clock of this server.*Correct the time on the computer/s, []],
+    [{ trouble: 'returns', clock_offset_seconds: 259200, identity_ended: true }, 'red', 'Cannot connect', /3 days ahead of the clock of this server.*Correct the time/s, []],
+    [{ trouble: 'copied' }, 'amber', 'Its key is used twice', /Two computers use the key.*cannot tell which one is the right one/s, []],
+    [{ trouble: 'copied', identity_ended: true }, 'amber', 'Its key is used twice', /Two computers use the key.*cannot tell which one is the right one/s, []],
+    [{ agent_version: '', last_seen: '' }, 'grey', 'No contact yet', null, []],
+    [{ trouble: 'restore', state: 'suspended' }, 'amber', 'Paused after a restore', /Compare the computer before it gets certificates again/, ['reinstate-host']],
+    [{ trouble: 'restore', state: 'suspended', identity_ended: true }, 'amber', 'Paused after a restore', /Compare the computer before it gets certificates again/, ['reinstate-host']],
+    [{ trouble: 'silent' }, 'amber', 'Silent', /run and reach the agent address/, []],
+  ];
+  for (const [fields, level, words, next, main] of cases) {
+    const host = { ...active, ...fields };
+    const [rows, detail] = [list(host), pageOf(V, host)];
+    for (const page of [rows, detail]) assert.match(page, new RegExp(`is-${level}\\b[^]*?${words}`), words);
+    assert.match(listOf(V, [host, { ...active, id: 'h9' }]), new RegExp(`<option[^>]*>${words}`), 'the filter knows it');
+    assert.doesNotMatch(rows + detail, />Connected</);
+    if (!next) continue;
+    // The first thing on the page is what is wrong, once, with the one main button.
+    assert.match(answer(detail), next);
+    assert.deepEqual(mains(answer(detail)), main);
+    if (host.identity_ended || host.state === 'suspended') {
+      assert.doesNotMatch(rows + detail, /inspect-host|data-mode="deliver"|is-green/);
+      for (const page of [rows, detail]) assert.match(page, /data-action="host-mode"[^>]*data-mode="inspect"/, 'taking the permission back needs no agent');
+    }
+  }
+  // An agent that cannot get an identity by itself is not helped by comparing it.
+  assert.doesNotMatch(pageOf(V, { ...active, trouble: 'setup', identity_ended: true }) + list({ ...active, trouble: 'setup', identity_ended: true }), /reinstate-host/);
+  // Somebody has to look at a computer that came back, although it works again.
+  assert.match(answer(pageOf(V, active, [returned])), /app01\.example\.test came back\..*switched this computer on again, hide this notice/s);
+  assert.doesNotMatch(pageOf(V, active, [{ ...returned, state: 'closed' }]), /came back/);
+  for (const [trouble, dialog] of [['reinstate', /ended more than 30 days ago/], ['copied', /Switch the wrong one off first/]]) {
+    V.current.data = listData([{ ...active, trouble }]);
+    V.handlers.get('reinstate-host')({ dataset: { id: 'h1' } });
+    assert.match(V.root.markup, dialog);
+  }
+});
+
+test('the state filter finds the agents that still trust the old root', () => {
+  const V = hostsConsole('admin');
+  const host = (fields) => pendingHost({ state: 'active', agent_version: '1.1.43', ...fields });
+  const option = /<option[^>]*>Not on the root of this tenant yet/;
+  assert.match(listOf(V, [host({ agent_root_left: 'version' }), host({ id: 'h2' })]), option);
+  assert.match(listOf(V, [host({}), host({ id: 'h2', agent_root_left: 'unknown', agent_version: '' })]), option, 'the line of the tenant counts it too');
+  assert.doesNotMatch(listOf(V, [host({}), host({ id: 'h2' })]), option);
+});
+
+test('the page says who starts the update that changes the root', () => {
+  const V = hostsConsole('admin');
+  const page = (fields) => V.views.host.render({ host: pendingHost({ state: 'active', mode: 'deliver', agent_root_left: 'version', agent_update_supported: true, ...fields }),
+    alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
+  assert.match(page({ agent_update_policy: 'manual' }), /Agent trusts.*The root of the server.*Manual: an administrator starts it/s);
+  assert.match(page({ agent_update_policy: 'off' }), /has to change the update policy first/);
+  assert.match(page({ agent_update_policy: 'automatic' }), /policy is Automatic/);
+  assert.match(page({ agent_update_supported: false }), /Run the current setup on the computer/);
+  assert.match(page({ agent_root_left: 'unknown', agent_version: '' }), /Agent trusts.*Not known yet.*has not asked for work yet/s);
+  assert.doesNotMatch(page({ agent_root_left: undefined }), /Agent trusts/);
+});
+
+test('the agent download opens from the page of a host as well', async () => {
+  const V = hostsConsole('admin', { answers: { hosts: { hosts: [], worker_port: '9443', worker_names: [], agent_root_sha256: 'c'.repeat(64),
+    agent_packages: [{ platform: 'linux-amd64', binary_sha256: 'a'.repeat(64), version: '1.2.3' }] } } });
+  V.current.data = { host: pendingHost({ state: 'active', trouble: 'setup', identity_ended: true }) };
+  await V.handlers.get('agent-downloads')();
+  assert.match(V.root.markup, /c{64}/);
+  assert.match(V.root.markup, /compare the SHA-256 of vernimp-agent-linux-amd64 with the value above: <code>sha256sum/);
+  assert.doesNotMatch(V.root.markup, /private release manifest/);
 });
 
 test('a removed host can be deleted for good, a host in use cannot', () => {
   const removed = pendingHost({ state: 'revoked' });
-  const page = (V, hosts) => V.views.hosts.render(listData(hosts)).text;
   const V = hostsConsole('admin');
-  assert.match(page(V, [removed]), /Removed and rejected hosts \(1\).*data-action="delete-host" data-id="h1">Delete permanently…<span class="visually-hidden"> app01\.example\.test/s);
-  assert.doesNotMatch(page(V, [pendingHost({ state: 'active' }), pendingHost({ id: 'h2', state: 'suspended' })]), /delete-host/);
-  const detail = (host) => V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
-  assert.match(detail(removed), /data-action="delete-host"/);
-  assert.doesNotMatch(detail(removed), /revoke-host/);
-  assert.doesNotMatch(detail(pendingHost({ state: 'active', mode: 'inspect' })), /delete-host/);
-  assert.doesNotMatch(page(hostsConsole('operator'), [removed]), /delete-host/);
-  assert.doesNotMatch(page(hostsConsole('admin', { sample: true }), [removed]), /delete-host/);
+  assert.match(listOf(V, [removed]), /Removed computers[^]*aria-label="More actions for app01\.example\.test"[^]*data-action="delete-host" data-id="h1">Delete permanently…/);
+  assert.doesNotMatch(listOf(V, [pendingHost({ state: 'active' }), pendingHost({ id: 'h2', state: 'suspended' })]), /delete-host/);
+  assert.match(pageOf(V, removed), /data-action="delete-host"/);
+  assert.doesNotMatch(pageOf(V, removed), /revoke-host/);
+  assert.doesNotMatch(pageOf(V, pendingHost({ state: 'active', mode: 'inspect' })), /delete-host/);
+  assert.doesNotMatch(listOf(hostsConsole('operator'), [removed]), /delete-host/);
+  assert.doesNotMatch(listOf(hostsConsole('admin', { sample: true }), [removed]), /delete-host/);
 
   V.current.data = listData([removed, pendingHost({ id: 'h2', state: 'active' })]);
   V.handlers.get('delete-host')({ dataset: { id: 'h2' } });
-  assert.equal(V.performed.length, 0, 'an active host has to be removed first');
+  assert.equal(V.performed.length, 0, 'an active computer has to be removed first');
   V.handlers.get('delete-host')({ dataset: { id: 'h1' } });
   const [spec] = V.performed;
   assert.match(spec.heading, /Delete app01\.example\.test permanently/);
   assert.match(spec.body.text, /cannot be undone/);
-  assert.match(spec.body.text, /can enroll again as a new host/);
+  assert.match(spec.body.text, /can ask to join again as a new computer/);
   assert.equal(spec.noDefault, true);
   assert.deepEqual(JSON.parse(JSON.stringify(spec.request())), ['deleteHost', { params: { id: 'h1' } }]);
 });
@@ -249,8 +374,11 @@ test('only administrators outside sample mode read and see bulk codes', async ()
     const V = hostsConsole(role, { sample, answers: base });
     const data = await V.views.hosts.load();
     assert.ok(!V.calls.some(([name]) => name === 'hostEnrollmentCodes'), `${role}${sample ? ' sample' : ''} must not read bulk codes`);
-    assert.doesNotMatch(V.views.hosts.render(data).text, /Bulk enrollment codes|new-enrollment-code/);
-    assert.doesNotMatch(V.views.hosts.render({ ...data, enrollmentCodes: { items: codes } }).text, /Vienna rollout/, 'stale data never leaks to another role');
+    assert.doesNotMatch(V.views.agents.render(data).text, /Codes for many computers|agent-codes/);
+    V.current.data = { ...data, enrollmentCodes: { items: codes } };
+    assert.doesNotMatch(V.views.agents.render(V.current.data).text, /Codes for many computers|agent-codes/);
+    V.handlers.get('agent-codes')();
+    assert.equal(V.root.markup, '', 'stale data never leaks to another role');
   }
   const V = hostsConsole('admin', { answers: { ...base, hostEnrollmentCodes: { items: codes } } });
   const data = await V.views.hosts.load();
@@ -260,8 +388,9 @@ test('only administrators outside sample mode read and see bulk codes', async ()
 
 test('the bulk code list shows expiry, no expiry, uses, expired and revoked codes', () => {
   const V = hostsConsole('admin');
-  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: codes } })).text;
-  assert.match(page, /Bulk enrollment codes/);
+  const page = codesOf(V, { items: codes });
+  assert.match(listOf(V, [], { enrollmentCodes: { items: codes } }), /2 codes are valid\.[^]*data-action="agent-codes"/);
+  assert.match(page, /Codes for many computers/);
   assert.match(page, /No expiry/);
   assert.match(page, /data-action="revoke-enrollment-code" data-id="c1">Revoke…/);
   assert.match(page, /data-action="revoke-enrollment-code" data-id="c2">Revoke…/);
@@ -270,16 +399,16 @@ test('the bulk code list shows expiry, no expiry, uses, expired and revoked code
   assert.match(page, /Revoked/);
   assert.match(page, /<td[^>]*>3<\/td>/);
   assert.match(page, /data-action="new-enrollment-code"/);
-  assert.match(page, /still waits here as pending/);
+  assert.match(page, /still waits until you confirm its key fingerprint/);
   assert.ok(page.indexOf('Withdrawn') > page.indexOf('Old batch'), 'revoked codes come last');
-  const none = V.views.hosts.render(listData([], { enrollmentCodes: { items: [] } })).text;
-  assert.match(none, /No bulk codes/);
+  const none = codesOf(V, { items: [] });
+  assert.match(none, /No codes for many computers/);
   assert.match(none, /data-action="new-enrollment-code"/);
-  const failed = V.views.hosts.render(listData([], { enrollmentCodes: { error: 'The server answered 500.' } })).text;
-  assert.match(failed, /Bulk codes could not be read\. The server answered 500\./);
+  const failed = codesOf(V, { error: 'The server answered 500.' });
+  assert.match(failed, /These codes could not be read\. The server answered 500\./);
 });
 
-test('a failed bulk code read does not block the Hosts page, but a session end still does', async () => {
+test('a failed bulk code read does not block the page Agents, but a session end still does', async () => {
   const base = { hosts: { hosts: [] }, alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] } };
   const failure = Object.assign(new Error('The server answered 500.'), { status: 500 });
   const V = hostsConsole('admin', { answers: { ...base, hostEnrollmentCodes: failure } });
@@ -295,7 +424,7 @@ test('a new bulk code is created with or without an expiry and shown once', asyn
   const V = hostsConsole('admin', { answers: { createHostEnrollmentCode: (options) => { sent = options; return { ...created, code: 'SECRET-CODE-1' }; } } });
   V.handlers.get('new-enrollment-code')();
   const spec = V.form;
-  assert.equal(spec.submit, 'Create bulk code');
+  assert.equal(spec.submit, 'Create code');
   const field = (name) => spec.fields.find((f) => f.name === name);
   assert.equal(field('name').validate('x'.repeat(64)), '');
   assert.match(field('name').validate('x'.repeat(65)), /at most 64/);
@@ -347,20 +476,19 @@ test('if the unused code cannot be revoked the administrator is told how to find
   await V.form.onSuccess(result);
   assert.equal(result.code, '');
   assert.notEqual(V.element('#bulk-code').textContent, 'SECRET-CODE-2');
-  assert.match(V.toasts.at(-1), /Check Bulk enrollment codes and revoke/);
+  assert.match(V.toasts.at(-1), /Check Codes for many computers and revoke/);
 });
 
-test('disabled adoption leaves rejection available and offers only code-based installation', async () => {
+test('with requests without a code switched off, rejection stays and offers only code-based installation', async () => {
   const V = hostsConsole('admin', { answers: {
     hosts: { adoptionDisabled: true, hosts: [pendingHost({ enrollmentMethod: 'adoption' })] },
     alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] }, hostEnrollmentCodes: { items: [] },
   } });
   const data = await V.views.hosts.load();
   V.current.data = data;
-  const page = V.views.hosts.render(data).text;
-  assert.match(page, /Adoption is disabled/);
-  assert.match(page, /data-action="reject-host"/);
-  assert.doesNotMatch(page, /data-action="adopt-host"/);
+  const page = V.views.agents.render(data).text;
+  assert.match(page, /<a class="next" href="#systems\/h1"/);
+  assert.doesNotMatch(page, /data-action="adopt-host"|Compare and confirm/);
   V.handlers.get('agent-downloads')();
   assert.doesNotMatch(V.root.markup, /enroll --adopt|code is optional/);
 });
@@ -415,13 +543,13 @@ const withDevices = [
 
 test('each bulk code lists its devices by host ID with state, links and confirmed or submitted stage', () => {
   const V = hostsConsole('admin');
-  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  const page = codesOf(V, { items: withDevices });
   assert.match(page, /<details class="code-devices"><summary>4 devices<small>1 active, 1 paused, 1 waiting for review<\/small><\/summary>/);
   assert.match(page, /aria-label="Devices that used Vienna rollout"/);
   for (const id of ['h-a', 'h-b', 'h-c', 'h-d']) assert.match(page, new RegExp(`href="#hosts/${id}"`), id + ' links by its ID');
-  assert.match(page, /Host ID h-a/, 'same-named hosts are told apart by ID');
-  assert.match(page, /Host ID h-b/);
-  assert.doesNotMatch(page, /Host ID h-c/, 'a unique name needs no ID');
+  assert.match(page, /Computer ID h-a/, 'same-named hosts are told apart by ID');
+  assert.match(page, /Computer ID h-b/);
+  assert.doesNotMatch(page, /Computer ID h-c/, 'a unique name needs no ID');
   assert.match(page, /Submitted · waiting for review/);
   assert.match(page, />Confirmed</);
   assert.match(page, /Confirmed · paused after restore/);
@@ -437,7 +565,7 @@ test('expired identities and requests are neither active nor waiting for review'
     { id: 'expired', hostname: 'old.example.test', state: 'expired' },
     { id: 'timed-out', hostname: 'late.example.test', state: 'request_expired' },
   ] };
-  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: [code] } })).text;
+  const page = codesOf(V, { items: [code] });
   assert.match(page, /2 devices<\/summary>/);
   assert.match(page, /Identity expired/);
   assert.match(page, /Request expired/);
@@ -446,14 +574,14 @@ test('expired identities and requests are neither active nor waiting for review'
 
 test('the page keeps no list of deleted codes, and a host names the code it used', () => {
   const V = hostsConsole('admin');
-  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  const page = codesOf(V, { items: withDevices });
   assert.match(page, /panel-count">4</);
   assert.doesNotMatch(page, /Deleted bulk codes/);
 });
 
 test('Revoke stays for usable codes and Delete is offered for every code', () => {
   const V = hostsConsole('admin');
-  const page = V.views.hosts.render(listData([], { enrollmentCodes: { items: withDevices } })).text;
+  const page = codesOf(V, { items: withDevices });
   for (const id of ['c1', 'c2']) assert.match(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}">Revoke…`));
   for (const id of ['c3', 'c4']) assert.doesNotMatch(page, new RegExp(`data-action="revoke-enrollment-code" data-id="${id}"`));
   for (const id of ['c1', 'c2', 'c3', 'c4']) assert.match(page, new RegExp(`data-action="delete-enrollment-code" data-id="${id}">Delete…`));
@@ -473,8 +601,8 @@ test('deleting explains its effects and sends the record DELETE for that code on
   assert.match(active.body.text, /Created/);
   assert.match(active.body.text, /rejects all pending requests/);
   assert.match(active.body.text, /1 device is waiting for review/);
-  assert.match(active.body.text, /Confirmed hosts keep their access/);
-  assert.match(active.body.text, /Each host that used this code still shows its name\./);
+  assert.match(active.body.text, /Confirmed computers keep their access/);
+  assert.match(active.body.text, /Each computer that used this code still shows its name\./);
   assert.match(active.body.text, /cannot be undone/);
   assert.deepEqual(JSON.parse(JSON.stringify(active.request())), ['deleteHostEnrollmentCode', { params: { id: 'c1' } }]);
   for (const id of ['c3', 'c4']) {
@@ -496,7 +624,7 @@ test('deleting is for administrators outside sample mode only', () => {
   }
 });
 
-test('the Hosts page reads bulk codes', async () => {
+test('the page Agents reads the codes for many computers', async () => {
   const V = hostsConsole('admin', { answers: { hosts: { hosts: [] }, alerts: { alerts: [] }, connectionProfiles: { connectionProfiles: [] },
     hostEnrollmentCodes: { items: withDevices } } });
   const data = await V.views.hosts.load();
@@ -543,13 +671,13 @@ test('silent installation explains code files, omitting them for adoption, and t
     assert.match(m, /\/CODEFILE/);
     assert.match(m, /--code-file PATH/);
     if (adoptionDisabled) {
-      assert.doesNotMatch(m, /To request adoption, omit/);
+      assert.doesNotMatch(m, /To ask without a code, omit/);
       assert.doesNotMatch(m, /prompt is optional|a code is optional/);
     } else {
-      assert.match(m, /To request adoption, omit <code>\/CODEFILE<\/code>/);
-      assert.match(m, /To request adoption, omit <code>--code-file<\/code>/);
+      assert.match(m, /To ask without a code, omit <code>\/CODEFILE<\/code>/);
+      assert.match(m, /To ask without a code, omit <code>--code-file<\/code>/);
       assert.match(m, /In the interactive wizard, the code prompt is optional\./);
-      assert.match(m, /Enrolling by hand, a code is optional\./);
+      assert.match(m, /By hand, a code is optional\./);
     }
   }
 });

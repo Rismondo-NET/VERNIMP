@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -29,8 +30,15 @@ type RestoreOptions struct {
 	Clock                   clock.Clock
 	Progress                Step
 	Own                     func(*os.File) error
+	// Inspect reads the verified snapshot. Its error ends the restore before
+	// anything exists at the destination.
+	Inspect func(context.Context, *store.DB) error
 	// RestoreUpdate only: its staging directory is not the live data directory.
 	RollbackDatabase string
+	// Set only by RestoreSet: the open key of this database, and that it is
+	// one part of a set that may hold a finished conversion.
+	vault *vault.Vault
+	set   bool
 	// Set only by RestoreTenant. Standalone extraction has no trusted platform.
 	platform *store.DB
 	tenant   string
@@ -72,7 +80,7 @@ func RestoreUpdate(ctx context.Context, opt RestoreOptions, instance, version st
 
 func restore(ctx context.Context, opt RestoreOptions, instance, version string) (Manifest, error) {
 	var m Manifest
-	if opt.Database == "" || opt.From == "" || opt.KEKFile == "" || opt.Clock == nil {
+	if opt.Database == "" || opt.From == "" || opt.KEKFile == "" && opt.vault == nil || opt.Clock == nil {
 		return m, errors.New("restore requires a database, archive, key-encryption key file and clock")
 	}
 	if err := destinationEmpty(opt.Database); err != nil {
@@ -84,9 +92,11 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	}
 	defer os.RemoveAll(work)
 	snapshot := filepath.Join(work, databaseName)
-	v, err := loadKey(opt.KEKFile, opt.KEKVersion)
-	if err != nil {
-		return m, wrap("restore_key_unavailable", "the configured key-encryption key file could not be loaded", err)
+	v := opt.vault
+	if v == nil {
+		if v, err = loadKey(opt.KEKFile, opt.KEKVersion); err != nil {
+			return m, wrap("restore_key_unavailable", "the configured key-encryption key file could not be loaded", err)
+		}
 	}
 	m, files, err := verify(ctx, opt.Clock, opt.From, snapshot, v, opt.AllowUnauthenticated)
 	if err != nil {
@@ -104,7 +114,14 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	// Reject recorded conversions on the verified snapshot before touching
 	// the destination. An isolated conversion rehearsal never publishes it.
 	if err := proveKey(ctx, snapshot, v, func(db *store.DB) error {
-		return checkRestoreRegister(ctx, db)
+		register := checkRestoreRegister
+		if opt.set {
+			register = checkSetRegister
+		}
+		if err := register(ctx, db); err != nil || opt.Inspect == nil {
+			return err
+		}
+		return opt.Inspect(ctx, db)
 	}); err != nil {
 		return m, err
 	}
@@ -139,7 +156,19 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	if err := destinationEmpty(opt.Database); err != nil {
 		return m, err
 	}
-	stage, err := os.MkdirTemp(dir, ".vernimp-restore-")
+	if left, err := leftStages(opt.Database); err != nil {
+		return m, fileError(err)
+	} else if len(left) != 0 {
+		if err := os.Remove(opt.Database + ".audit-anchor"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return m, fileError(err)
+		}
+		// The folders say what the anchor was, so they go last.
+		if err := errors.Join(syncDir(dir), removeStages(left)); err != nil {
+			return m, fileError(err)
+		}
+		opt.Progress.say("What an interrupted restore left was removed.")
+	}
+	stage, err := os.MkdirTemp(dir, stagePrefix(opt.Database)+"*")
 	if err != nil {
 		return m, fileError(err)
 	}
@@ -167,7 +196,13 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	if err := noSidecars(stageDB); err != nil {
 		return m, err
 	}
-	if err := os.WriteFile(stageAnchor, files.anchor, 0o600); err != nil {
+	f, err := instancelock.OpenPlain(stageAnchor, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return m, fileError(err)
+	}
+	_, err = f.Write(files.anchor)
+	anchorInfo, statErr := f.Stat()
+	if err := errors.Join(err, statErr, f.Close()); err != nil {
 		return m, fileError(err)
 	}
 	for _, p := range []string{stageDB, stageAnchor} {
@@ -176,11 +211,7 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 		}
 	}
 	anchorPath := opt.Database + ".audit-anchor"
-	anchorInfo, err := os.Stat(stageAnchor)
-	if err != nil {
-		return m, fileError(err)
-	}
-	if err := os.Link(stageAnchor, anchorPath); err != nil {
+	if err := publish(stageAnchor, anchorPath); err != nil {
 		return m, fileError(err)
 	}
 	installed := false
@@ -198,7 +229,7 @@ func restore(ctx context.Context, opt RestoreOptions, instance, version string) 
 	if err := ctx.Err(); err != nil {
 		return m, err
 	}
-	if err := os.Link(stageDB, opt.Database); err != nil {
+	if err := publish(stageDB, opt.Database); err != nil {
 		return m, fileError(err)
 	}
 	installed = true
@@ -269,39 +300,49 @@ func ResumeUpdateErasures(ctx context.Context, opt RestoreOptions) error {
 }
 
 func checkRestoreRegister(ctx context.Context, db *store.DB) error {
-	return db.Tx(ctx, func(tx *sql.Tx) error {
+	err := db.Tx(ctx, func(tx *sql.Tx) error {
 		return store.CheckNoSplitAttempt(ctx, tx, true)
 	})
-}
-
-func destinationEmpty(db string) error {
-	if err := absent(db); err != nil {
-		return err
-	}
-	if err := absent(db + ".audit-anchor"); err != nil {
-		return err
-	}
-	return noSidecars(db)
-}
-
-func noSidecars(db string) error {
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if err := absent(db + suffix); err != nil {
-			return err
-		}
+	if err != nil {
+		return wrap("restore_converted", "this backup was made during or after a conversion to separate tenants and cannot be restored this way. See “Restore an archive” in the runbook", err)
 	}
 	return nil
 }
 
-func absent(path string) error {
-	_, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+func destinationEmpty(db string) error {
+	left, err := leftStages(db)
 	if err != nil {
 		return fileError(err)
 	}
-	return wrap("restore_destination_exists", "the destination database, audit anchor or a SQLite sidecar already exists; restore never overwrites", nil)
+	if len(left) != 0 {
+		if err := absent(db); cause.Of(err).Code == "restore_destination_exists" {
+			return wrap("restore_already_finished", "the database is already in place. If the interrupted restore put it there, that restore is complete. Start the service. To restore another backup, first move the database and the files beside it to another directory", err)
+		} else if err != nil {
+			return err
+		}
+		return noSidecars(db) // the audit anchor is that of the interrupted restore
+	}
+	return absent(db, db+".audit-anchor", db+"-wal", db+"-shm", db+"-journal")
+}
+
+func noSidecars(db string) error { return absent(db+"-wal", db+"-shm", db+"-journal") }
+
+// absent names every file that is in the way, and the command that puts an
+// existing installation aside by itself.
+func absent(paths ...string) error {
+	var found []string
+	for _, path := range paths {
+		if _, err := os.Lstat(path); err == nil {
+			found = append(found, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fileError(err)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return wrap("restore_destination_exists", "a restore never overwrites, and these files already exist: "+strings.Join(found, ", ")+".\nOn a server that was set up with the installer, this command keeps them and restores: sudo "+RestoreCommand+
+		"\nOtherwise stop the service, move these files to another directory and run this command again", nil)
 }
 
 func loadKey(path string, version uint32) (*vault.Vault, error) {
@@ -349,7 +390,7 @@ func ownDirectory(path string, own func(*os.File) error) error {
 }
 
 func finishFile(path string, own func(*os.File) error) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := instancelock.OpenPlain(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
@@ -404,7 +445,7 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 				return err
 			}
 		}
-		const actor = "system:restore"
+		const actor = restoreActor
 		// Active permissions end; job references are also detached so that a
 		// historical, spent single-use approval cannot authorize a resumed job.
 		res, err := tx.ExecContext(ctx, `UPDATE approvals SET state='revoked',revoked_ms=?,revoked_by=? WHERE state='active'`, store.Ms(clk.Now()), actor)
@@ -431,6 +472,12 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		if err != nil {
 			return err
 		}
+		// What administrators allowed in the console was allowed on the host of
+		// the backup, at the time of the backup.
+		settingsHeld, err := store.HoldRestoredServerSettings(ctx, tx, clk.Now(), "A backup was restored before anyone confirmed the change.")
+		if err != nil {
+			return err
+		}
 		if err := resetRestoredMonitoring(ctx, tx, aud, actor, clk.Now(), true); err != nil {
 			return err
 		}
@@ -451,7 +498,7 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "backup.restored", ObjectType: "instance", ObjectID: m.InstanceID,
 			Detail: map[string]any{"fork_head_seq": m.ChainHead.Seq, "fork_head_hash": m.ChainHead.Hash, "approvals_ended": ended,
 				"authenticated": m.FormatVersion != legacyFormat, "backup_created_at": m.CreatedAt.UTC().Format(time.RFC3339Nano),
-				"device_addresses_held": addressesHeld, "mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
+				"device_addresses_held": addressesHeld, "server_settings_restored": settingsHeld, "mcp_disabled": true, "mcp_tokens_revoked": mcpRevoked, "mcp_approval_modes_reset": true}}); err != nil {
 			return err
 		}
 		if err := aud.RaiseAlert(ctx, tx, "system", restoreID, ConditionRestored, cause.Sentence(cause.Cause{Code: ConditionRestored}, false)); err != nil {
@@ -522,6 +569,8 @@ func fileFailureKind(err error) string {
 		return "file already exists"
 	case errors.Is(err, os.ErrNotExist):
 		return "file or directory not found"
+	case errors.Is(err, instancelock.ErrNotPlain):
+		return "it is a link, has a second name or is not a regular file"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, io.ErrUnexpectedEOF):

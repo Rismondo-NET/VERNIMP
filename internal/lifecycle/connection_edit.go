@@ -3,7 +3,6 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -122,7 +121,7 @@ func (a Acting) DeleteConnectionProfile(ctx context.Context, id, confirmName str
 
 // deleteConnection removes a connection that the caller found unused.
 func (a Acting) deleteConnection(ctx context.Context, tx *sql.Tx, p store.ConnectionProfile) error {
-	if err := a.s.closeConnectionAlerts(ctx, tx, p.ID); err != nil {
+	if _, err := a.s.Audit.CloseRemovedObject(ctx, tx, "connection_profile", p.ID, p.Name); err != nil {
 		return err
 	}
 	if err := store.DeleteConnectionProfile(ctx, tx, p.ID); err != nil {
@@ -130,29 +129,4 @@ func (a Acting) deleteConnection(ctx context.Context, tx *sql.Tx, p store.Connec
 	}
 	return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "connection_profile.deleted", ObjectType: "connection_profile", ObjectID: p.ID,
 		Detail: map[string]any{"name": p.Name, "environment": p.Environment}})
-}
-
-func (s *Service) closeConnectionAlerts(ctx context.Context, tx *sql.Tx, id string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT condition FROM alerts
-		WHERE object_type='connection_profile' AND object_id=? AND state='open' ORDER BY condition`, id)
-	if err != nil {
-		return err
-	}
-	var conditions []string
-	for rows.Next() {
-		var condition string
-		if err := rows.Scan(&condition); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		conditions = append(conditions, condition)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	for _, condition := range conditions {
-		if err := s.Audit.CloseAlertWithReason(ctx, tx, "connection_profile", id, condition, "connection deleted"); err != nil {
-			return err
-		}
-	}
-	return nil
 }

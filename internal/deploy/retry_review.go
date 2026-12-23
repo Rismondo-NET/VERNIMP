@@ -98,6 +98,15 @@ func PinCredentialRetry(ctx context.Context, tx *sql.Tx, job engine.Job, reviewe
 	return err
 }
 
+// PinShownBindings keeps a continued delivery to the destinations that a person
+// was shown, whatever stopped it. reviewed is empty when it already has a plan.
+func PinShownBindings(ctx context.Context, tx *sql.Tx, job engine.Job, reviewed []string) error {
+	if job.CauseCode == "binding_ldaps_store_empty" || job.CauseCode == cause.BindingReviewChanged {
+		return PinRetryBindings(ctx, tx, job, reviewed)
+	}
+	return PinCredentialRetry(ctx, tx, job, reviewed)
+}
+
 // PinRetryBindings runs in the retry transaction, including for generic job
 // retries. Before a plan exists, the worker would otherwise select whatever
 // bindings happen to exist when it runs. The review conveys no authorization.

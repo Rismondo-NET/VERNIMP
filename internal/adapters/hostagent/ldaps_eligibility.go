@@ -13,13 +13,13 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
-// settledLDAPSRead says whether a refused read of the LDAPS selection is one
+// settledSelection says whether a refused read of the LDAPS selection is one
 // the same read gives again until a person changes the domain controller (the
 // NTDS Personal store is empty or holds more than one certificate, it
 // disagrees with what port 636 serves, or an unfinished first setup is
 // recorded): workerchan.SettledReadReason decides that, for every caller
 // alike. The work parks on the first such answer instead of spending its
-// retries.
+// retries. The same holds for an AD FS farm that the agent cannot change as it is.
 //
 // binding_ldaps_dc_unavailable is the one exception: the agent gives it for a
 // stopped NTDS service as well as for a name that is not this controller. The
@@ -29,7 +29,7 @@ import (
 // is spent. A failed probe of port 636 or a store that could not be opened
 // can pass on their own too. An empty store is not taken to mean that LDAPS is
 // off: the agent probes port 636 before it looks at the store.
-func settledLDAPSRead(code string) bool {
+func settledSelection(code string) bool {
 	return code != ldapsDCUnavailable && workerchan.SettledReadReason(code)
 }
 
@@ -54,7 +54,7 @@ func hostReadReport(err error) (cause.Cause, bool) {
 // change. Every other error is returned as it is.
 func settledRead(err error, bindings []adapters.Binding) error {
 	why, ok := hostReadReport(err)
-	if !ok || !settledLDAPSRead(why.Code) {
+	if !ok || !settledSelection(why.Code) {
 		return err
 	}
 	evidence := maps.Clone(why.Evidence)
@@ -103,7 +103,7 @@ func (*Adapter) CheckLiveSelections(ctx context.Context, t adapters.Target, req 
 		if !reported {
 			return err
 		}
-		if settledLDAPSRead(why.Code) {
+		if settledSelection(why.Code) {
 			return settledRead(err, wanted)
 		}
 		// The host answered a read: nothing was written, so the import step

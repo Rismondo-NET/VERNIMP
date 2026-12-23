@@ -109,7 +109,7 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 		{u.versions, "Its revocation at the CA is not confirmed yet.", `SELECT version_id,0 FROM acme_revocations WHERE state='unknown'`, nil},
 		// The target may still need the key when the outcome is settled.
 		{u.versions, "A delivery of it is not finished.", `SELECT version_id,0 FROM deployments WHERE state NOT IN ('succeeded','failed','rolled_back','superseded')
-			UNION ALL SELECT d.version_id,0 FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE p.state IN ('binding','restoring')
+			UNION ALL SELECT d.version_id,0 FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE p.state IN ('binding','restoring') AND p.superseded_by=''
 			UNION ALL SELECT d.version_id,0 FROM jobs j JOIN deployments d ON (j.subject_type='deployment' AND j.subject_id=d.id)
 				OR j.id IN (d.job_id,d.rollback_job_id) OR j.idempotency_key='retire_import:'||d.id WHERE j.state NOT IN ('succeeded','failed','cancelled')`, nil},
 		{u.versions, "The result of an agent operation for it was never confirmed.", deliveryJobs + `, open AS MATERIALIZED (SELECT delivery_id,job_id,state NOT IN ('reported','unknown') OR artifact_digest IS NOT NULL OR password_secret_id IS NOT NULL waits
@@ -117,7 +117,7 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 			found AS (SELECT delivery_id,max(waits) waits FROM (SELECT delivery_id,waits FROM open UNION ALL SELECT own.delivery_id,open.waits FROM open JOIN own ON own.job_id=open.job_id) GROUP BY delivery_id)
 			SELECT d.version_id,0 FROM found CROSS JOIN deployments d ON d.id=found.delivery_id WHERE found.waits OR (d.state<>'succeeded' AND NOT ` + settled + `)
 			UNION ALL SELECT d.version_id,0 FROM service_apply_journal a JOIN own ON own.job_id=a.job_id JOIN deployments d ON d.id=own.delivery_id
-				WHERE a.state NOT IN ('confirmed','superseded')`, nil},
+				WHERE ` + store.OpenServiceApply, nil},
 		// The named steps only read.
 		{u.versions, "The result of a delivery step is unknown, and no later delivery to this target succeeded.", deliveryJobs + `, open AS MATERIALIZED (SELECT DISTINCT job_id FROM steps
 				WHERE state IN ('intended','unknown') AND name NOT IN ('plan','verify','verify_control')),

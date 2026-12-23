@@ -24,11 +24,14 @@ import (
 type ConsoleBackup struct {
 	options    backup.CreateOptions
 	auditAlert func() bool
-	mu         sync.Mutex
-	revision   string
-	next       time.Time
-	loaded     bool
-	last       *backup.ManualResult
+	// create replaces the archive of one database on a server with separate
+	// tenants, where the running service makes the set.
+	create   func(context.Context, string) (backup.Record, error)
+	mu       sync.Mutex
+	revision string
+	next     time.Time
+	loaded   bool
+	last     *backup.ManualResult
 }
 
 func NewConsoleBackup(database, key string, keyVersion uint32, version string, auditAlert func() bool) *ConsoleBackup {
@@ -39,6 +42,11 @@ func NewConsoleBackup(database, key string, keyVersion uint32, version string, a
 		Database: database, KEKFile: key, KEKVersion: keyVersion, ServerVersion: version,
 		Out: filepath.Join(filepath.Dir(database), "backups"),
 	}}
+}
+
+// NewInstallationBackup is the same button for a server with separate tenants.
+func NewInstallationBackup(folder string, auditAlert func() bool, create func(context.Context, string) (backup.Record, error)) *ConsoleBackup {
+	return &ConsoleBackup{revision: store.NewID("backup"), auditAlert: auditAlert, create: create, options: backup.CreateOptions{Out: folder}}
 }
 
 // ConsoleBackupStatus keeps admission separate from the last console result.
@@ -166,8 +174,12 @@ func (a Acting) CreateBackup(ctx context.Context, revision string) (backup.Recor
 	}
 	event := audit.Event{Actor: a.who.ID, Action: "backup.requested", ObjectType: "instance", ObjectID: id}
 	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
-			return err
+		// Only a platform administrator reaches the button of an installation,
+		// and the platform database holds no role for them.
+		if b.create == nil {
+			if err := requireGlobalAdministrator(ctx, tx, a.who.ID); err != nil {
+				return err
+			}
 		}
 		return s.Audit.AppendTx(ctx, tx, event)
 	})
@@ -181,15 +193,25 @@ func (a Acting) CreateBackup(ctx context.Context, revision string) (backup.Recor
 	opt.Actor, opt.Clock = a.who.ID, s.Clock
 	// Complete even if the browser disconnects. Still bound the I/O, and
 	// never hand off work to a goroutine outside the update drain.
-	run, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	create, limit := func(run context.Context, _ string) (backup.Record, error) { return backup.Create(run, opt) }, 5*time.Minute
+	if b.create != nil {
+		create, limit = b.create, 30*time.Minute
+	}
+	run, cancel := clock.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
-	record, err = backup.Create(run, opt)
+	record, err = create(run, a.who.ID)
+	if cause.Of(err).Code == "backup_retention_failed" {
+		err = nil // the backup itself is complete
+		record.Warning = "Older backups could not be removed. Check free disk space and the backups folder on the server."
+	}
 	if err == nil {
 		return record, nil
 	}
 	event.Action, event.Outcome = "backup.failed", audit.OutcomeFailed
 	message := "the backup could not be verified. Check free space and the service account’s access to the backup folder"
 	switch cause.Of(err).Code {
+	case "backup_set_incomplete", "backup_set_running":
+		message = err.Error()
 	case "backup_key_unavailable", "backup_key_unverified":
 		message = "the server could not verify its installation key. Ask the host administrator to check the service credential"
 	case "backup_anchor_invalid", "backup_audit_invalid":

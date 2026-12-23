@@ -91,6 +91,9 @@ func resourceOwners(ctx context.Context, q store.Querier, resource OwnedResource
 			return nil, "", err
 		}
 		return pairedOwners(ctx, q, b.CertificateID, b.ConsumerID)
+	case "system_setup":
+		s, err := store.GetSystemSetup(ctx, q, resource.ID)
+		return []string{s.OwnerTeamID}, s.ConnectionProfileID, err
 	case "deployment":
 		d, err := store.GetDeployment(ctx, q, resource.ID)
 		if err != nil {

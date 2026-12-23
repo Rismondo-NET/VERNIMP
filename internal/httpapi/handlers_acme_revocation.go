@@ -31,3 +31,17 @@ func (s *Server) revokeACMEVersion(c *call) (int, any, error) {
 	}
 	return ok(r)
 }
+
+func (s *Server) reportLeakedKey(c *call) (int, any, error) {
+	if err := s.as(c).ReportLeakedKey(c.r.Context(), c.id(), c.r.PathValue("versionId")); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}
+
+func (s *Server) withdrawLeakedKey(c *call) (int, any, error) {
+	if err := s.as(c).WithdrawLeakedKey(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -14,7 +14,7 @@ import (
 )
 
 func (a *App) child(match func(*App) bool) *App {
-	for _, b := range a.splitCells {
+	for _, b := range a.cells() {
 		if match(b) {
 			return b
 		}
@@ -44,7 +44,7 @@ func openService(b *App) (svc *lifecycle.Service, release func()) {
 // tenant that is about to be created. base is the saved assignment that the
 // entries started from.
 func (a *App) reviewTenantNetworks(ctx context.Context, id, base string, next store.TenantAssignment) (lifecycle.TenantNetworkReview, error) {
-	if a.splitCells == nil || a.chainAlert.Load() {
+	if a.cells() == nil || a.chainAlert.Load() {
 		return lifecycle.TenantNetworkReview{}, tenancy.ErrUnavailable
 	}
 	target, release := openService(a.child(withID(id)))
@@ -58,23 +58,27 @@ func (a *App) reviewTenantNetworks(ctx context.Context, id, base string, next st
 // once. commit owns the only platform write transaction and checks the session
 // in it. restart says that a running tenant could not take the change.
 func (a *App) changeTenantNetworks(ctx context.Context, id, revision string, next store.TenantAssignment, commit func() error) (restart bool, err error) {
-	if a.splitCells == nil || commit == nil {
+	if a.cells() == nil || commit == nil {
 		return false, tenancy.ErrUnavailable
 	}
 	a.networkChange.Lock()
 	defer a.networkChange.Unlock()
-	// A suspension, a restore or an update closes a tenant for a moment and
-	// would open it again with the networks it had.
+	// An opening, a suspension or a restore would go on with the networks that
+	// it has read. The tenant need not be open yet.
+	ids := []string{id}
+	if first := a.child(isDefault); first != nil && string(first.ID) != id {
+		ids = append(ids, string(first.ID))
+	}
+	unlock, err := a.lockTenants(ctx, ids...)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	var running []*App
-	for _, b := range a.splitCells {
-		if !b.Default && string(b.ID) != id {
-			continue
+	for _, b := range a.cells() {
+		if slices.Contains(ids, string(b.ID)) {
+			running = append(running, b)
 		}
-		if !b.stateChange.TryLock() {
-			return false, authn.ErrTenantBusy
-		}
-		defer b.stateChange.Unlock()
-		running = append(running, b)
 	}
 	review, err := a.reviewTenantNetworks(ctx, id, "", next)
 	if err != nil {
@@ -146,7 +150,7 @@ func (a *App) refuseDamagedNetworks(ctx context.Context) {
 		return
 	}
 	defer a.networkChange.Unlock()
-	for _, b := range a.splitCells {
+	for _, b := range a.cells() {
 		if b.Default || b.Service.Environments.TenantNetworks.Networks().Empty() {
 			continue
 		}

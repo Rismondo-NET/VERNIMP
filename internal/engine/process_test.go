@@ -69,10 +69,11 @@ func TestAbnormalPassCleanup(t *testing.T) {
 					t.Error("leaked inflight entry")
 				}
 				for range processwork.Capacity {
-					if !e.share.Try() {
+					place := e.share.Try(e.Clock, processwork.Work)
+					if place == nil {
 						t.Fatal("leaked budget slot")
 					}
-					defer e.share.Release()
+					defer place.Leave()
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -245,5 +246,141 @@ func TestCellMinimumAndDrain(t *testing.T) {
 	tick(c, 3)
 	if c.e.Running() != 4 {
 		t.Fatal("sole cell did not recover four slots")
+	}
+}
+
+// A step that hangs ends by its context. Its outcome is unknown, so the next
+// pass reads back before it does anything again.
+func TestOverlongStepIsReadBack(t *testing.T) {
+	var did, read int
+	h := &script{steps: []Step{{Name: "write",
+		Do:        func(ctx context.Context, _ Job) error { did++; <-ctx.Done(); return ctx.Err() },
+		Reconcile: func(ctx context.Context, _ Job) (bool, error) { read++; return true, nil },
+	}}}
+	e, clk := setup(t, h)
+	e.passLimit = 300 * time.Millisecond
+	j := submit(t, e, "overlong")
+	run(t, e)
+	steps, err := e.Steps(t.Context(), j.ID)
+	if err != nil || len(steps) != 1 || steps[0].State != StepUnknown || steps[0].Attempts != 1 {
+		t.Fatalf("the outcome of a step that hung is not unknown: %+v %v", steps, err)
+	}
+	if got := state(t, e, j.ID); got.State != JobQueued || !got.NextRun.After(clk.Now()) {
+		t.Fatalf("no spaced retry: %+v", got)
+	}
+	e.passLimit = processwork.PassLimit
+	clk.Advance(time.Hour)
+	run(t, e)
+	if got := state(t, e, j.ID); got.State != JobSucceeded || did != 1 || read != 1 {
+		t.Fatalf("state %s, %d writes, %d reads", got.State, did, read)
+	}
+}
+
+// The pass that starts a job ends long before the job.
+func TestJobOutlivesThePassThatStartedIt(t *testing.T) {
+	passed := make(chan struct{})
+	h := &script{steps: []Step{{Name: "read", Do: func(ctx context.Context, _ Job) error {
+		<-passed
+		select {
+		case <-ctx.Done():
+		case <-clock.Real().After(50 * time.Millisecond):
+		}
+		return ctx.Err()
+	}}}}
+	e, clk := setup(t, h)
+	e.Concurrency = 2
+	j := submit(t, e, "outlives")
+	s := processwork.NewScheduler(clk)
+	g := s.Group(t.Context())
+	g.Add("schedule", 0, func(ctx context.Context) time.Duration {
+		if n, err := e.Tick(ctx); n != 1 || err != nil {
+			t.Errorf("started %d, %v", n, err)
+		}
+		return 0
+	})
+	g.Worked = func(context.Context, string) { close(passed) }
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.Run(ctx) }()
+	<-passed
+	e.Wait()
+	cancel()
+	<-ended
+	g.Stop()
+	if got := state(t, e, j.ID); got.State != JobSucceeded {
+		t.Fatalf("the job ended with the pass that started it: %s", got.State)
+	}
+}
+
+// fourth is the engine of one of four tenants, so it has one place in each
+// lane. drive ticks every two seconds until ran, and a pass lasts longer than
+// the tick that starts it.
+func fourth(t *testing.T) (e *Engine, passes chan struct{}, drive func(ticks int, ran func() bool) bool) {
+	e, clk := setup(t, &script{})
+	b := &processwork.Budget{}
+	for range 3 {
+		b.Register()
+	}
+	e.share, e.Concurrency = b.Register(), processwork.Capacity
+	passes = make(chan struct{})
+	return e, passes, func(ticks int, ran func() bool) bool {
+		for range ticks {
+			n, err := e.Tick(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range n {
+				passes <- struct{}{}
+			}
+			e.Wait()
+			if ran() {
+				return true
+			}
+			clk.Advance(2 * time.Second)
+		}
+		return false
+	}
+}
+
+func TestWaitingJobsLeaveRoomForARenewal(t *testing.T) {
+	e, passes, drive := fourth(t)
+	waits, renewed := 0, false
+	e.Register("waits", &script{steps: []Step{{Name: "order", Do: func(context.Context, Job) error {
+		<-passes
+		waits++
+		return &Wait{After: time.Minute, Free: true, Reason: "a name"}
+	}}}})
+	e.Register("renew", &script{steps: []Step{{Name: "order", Do: func(context.Context, Job) error { <-passes; renewed = true; return nil }}}})
+	const waiting = 40 // one place and a tick every two seconds: 30 fit into a minute
+	for i := range waiting + 1 {
+		spec := JobSpec{Kind: "waits", IdempotencyKey: strconv.Itoa(i)}
+		if i == waiting {
+			spec.Kind = "renew"
+		}
+		if _, _, err := e.Submit(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !drive(3*waiting, func() bool { return renewed }) {
+		t.Fatalf("the renewal did not start beside %d passes of %d waiting jobs", waits, waiting)
+	}
+}
+
+func TestScanGivesWayToTheChecksOfItsTenant(t *testing.T) {
+	e, passes, drive := fourth(t)
+	scans, checked := 0, false
+	e.RegisterObserver("scan", &script{steps: []Step{{Name: "scan", Do: func(context.Context, Job) error {
+		<-passes
+		scans++
+		return &Wait{After: time.Second, Free: true, Reason: "gives way"}
+	}}}})
+	e.RegisterObserver("check", &script{steps: []Step{{Name: "check", Do: func(context.Context, Job) error { <-passes; checked = true; return nil }}}})
+	for _, kind := range []string{"scan", "check"} {
+		if _, _, err := e.Submit(t.Context(), JobSpec{Kind: kind, IdempotencyKey: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !drive(10, func() bool { return checked }) {
+		t.Fatalf("no check beside %d passes of the scan", scans)
 	}
 }

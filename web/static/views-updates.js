@@ -79,7 +79,7 @@
   const STATE = {
     'Ready to check': ['neutral', 'Ready to check'],
     'Up to date': ['success', 'Up to date'],
-    'Update available': ['info', 'Update available'],
+    'Update available': ['neutral', 'Update available'],
     Preparing: ['info', 'Preparing update'],
     'Ready to install': ['success', 'Ready to install'],
     Installing: ['info', 'Installing update'],
@@ -167,7 +167,7 @@
   /** Why there is no step to take, where one would be expected. */
   const whyNot = (s) => {
     if (s.hold?.active || s.state === 'Recovery required' || UNDER_WAY[s.state]) return '';
-    if (!s.repository) return 'No release source is configured. Ask the server administrator to set one in the installer, then refresh status.';
+    if (!s.repository) return 'No release source is configured. An administrator chooses one under Settings → Server settings → Updates.';
     return may('manage') ? '' : roleReason('manage');
   };
 
@@ -326,7 +326,7 @@
     <summary>${s.repository ? 'Change the release source' : 'Set a release source'}</summary>
     ${s.hold?.active || UNDER_WAY[s.state] || s.state === 'Recovery required' || s.state === 'Ready to install'
       ? html`<p>Finish recovery or complete the current update first. You can cancel a prepared release before installation.</p>`
-      : html`<p>On a managed server, ask the host administrator to run <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root. Enter the approved GitHub repository as <code>owner/repository</code>. Keep unrelated settings and review the changes before the service restarts.</p>
+      : html`<p>Choose the public VERNIMP releases under <a href="#settings/server/updates">Server settings</a>. A repository of your own can only be entered on the server, because updates run with full rights there: the host administrator runs <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root and enters it as <code>owner/repository</code>.</p>
         <p>Leave publisher trust in place. Refresh status here and check the repository name. For a private source, review the release token in the update policy before checking for updates.</p>`}
   </details>`;
 
@@ -361,7 +361,7 @@
     const cancelling = s.state === 'Preparing' && s.cancellationPending === true;
     let [tone, words] = cancelling ? ['info', 'Cancelling'] : STATE[s.state] || ['neutral', s.state];
     if (!cancelling && s.state === 'Ready to install' && SIGNATURE_CAUSES[s.causeCode]) [tone, words] = ['warning', 'Prepared release blocked'];
-    if (!cancelling && s.state === 'Ready to install' && s.causeCode === DEVELOPMENT_TRUST) [tone, words] = ['info', 'Prepared release blocked'];
+    if (!cancelling && s.state === 'Ready to install' && s.causeCode === DEVELOPMENT_TRUST) [tone, words] = ['warning', 'Prepared release blocked'];
     if (!cancelling && s.state === 'Ready to install' && s.installBlocked) [tone, words] = ['warning', 'Waiting to install'];
     const recovery = s.state === 'Recovery required';
     const unconfirmed = s.state === 'Request unconfirmed';
@@ -406,7 +406,7 @@
         [tone, words] = STATE['Up to date'];
         if (real(s.changedAt)) checked = [checked, html`Updated to ${s.installedVersion} ${when(s.changedAt)}`];
       }
-      if (s.checkCauseCode === DEVELOPMENT_TRUST) [tone, words] = ['info', 'Managed updates unavailable'];
+      if (s.checkCauseCode === DEVELOPMENT_TRUST) [tone, words] = ['neutral', 'Managed updates unavailable'];
       else if (checkCause) [tone, words] = ['warning', 'Could not check for updates'];
       const why = whyNot(s);
       return html`<section class="panel panel-flush update-panel" aria-labelledby="platform-update-heading">
@@ -471,15 +471,15 @@
     await V.confirm.dialog({
       heading: `Install version ${change.version}`,
       body: html`<p id="install-effects">The updater stops the server, backs up its database and starts version ${change.version}. The console, renewals and deliveries pause during the restart.</p>
-        <p>If the new release does not become ready, the updater restores the one that runs now. The updater checks the archive and verifies the signature if signing keys are configured.</p>
-        ${!V.app.session?.orderInstallConfirm && V.app.session?.user?.source === 'local' && html`<p>Restarting VERNIMP needs fresh confirmation. To use your sign-in next time, select the certificate orders and updates option when signing in.</p>`}`,
+        <p>If the new release does not become ready, the updater restores the one that runs now. The updater checks the archive and verifies the signature if signing keys are configured.</p>`,
       confirm: `Install ${change.version}`,
       passwordLabel: V.app.session?.user?.source === 'ldap' ? 'Your LDAP password' : 'Your VERNIMP password',
       confirmSignIn: true,
-      allowOrderInstall: true,
+      action: 'update.install',
+      passwordAs: 'password',
       route: 'reauthInstall',
       change,
-      send: ({ ownPassword, reauthId, confirmWithSession }) => api.call('updatesInstall', { body: { ...change, ...(confirmWithSession ? { confirmWithSession } : reauthId ? { reauthId } : { password: ownPassword }) } }),
+      send: (proof) => api.call('updatesInstall', { body: { ...change, ...proof } }),
       done: () => {
         toast(`The updater was asked to install ${change.version}.`);
         V.app.reload();
@@ -717,7 +717,7 @@
     busy: ({ status }) => status?.hold?.active || ['Preparing', 'Installing'].includes(status?.state),
     render({ status: s, alerts, agentRollout, tenant }) {
       if (tenant) return html`${V.settingsTitle('updates', 'Decide when production hosts take a new agent. Console releases are installed on the server.')}
-        ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'Ask the server administrator to enable the private agent listener before enrolling hosts.')}`;
+        ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'A platform administrator turns it on under Server settings before hosts can enroll.')}`;
       // The version at page load, not at the first visit here: this page may be opened only after the update.
       if (!loadedVersion) loadedVersion = V.app?.pageVersion || s.installedVersion;
       const open = alerts.filter((a) => a.state === 'open' && /^update_/.test(a.condition));

@@ -49,6 +49,7 @@ func TestTrayStatusUsesDistinctShapesAndWords(t *testing.T) {
 		{Status{Condition: "connected", Mode: "inspect", LastContact: now}, trayInspect, "Inspect only"},
 		{Status{Condition: "connected", LastContact: now}, trayInspect, "Mode unavailable"},
 		{Status{Condition: "connected", Mode: "deliver", LastContact: now.Add(-16 * time.Minute)}, trayOffline, "Contact is overdue"},
+		{Status{Condition: "clock_wrong", ClockOffset: -7200, LastContact: now.Add(-16 * time.Minute)}, trayAttention, "The clock of this computer is 2 hours behind the server’s."},
 		{Status{Condition: "local_hold", LastContact: now}, trayAttention, "A binding is on hold"},
 		{Status{Condition: "operation_refused", LastContact: now}, trayAttention, "The agent refused an operation"},
 		{Status{Condition: "identity_expiring", LastContact: now}, trayAttention, "The host identity expires soon"},

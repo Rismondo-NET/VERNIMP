@@ -58,7 +58,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
   check('Team dialog saves the member grant and target connection', team?.memberSources[0]?.access === 'manage' && team.connectionProfileIds.includes(connection.id));
   await hash(page, 'certificates');
   check('Global administrator certificate actions include both CSR flows', await page.eval(`document.querySelector('#main a[href="#certificates/sign-csr"]') &&
-    document.querySelector('#main').textContent.includes('Create manual CSR')`));
+    document.querySelector('#main').textContent.includes('Create a CSR by hand')`));
   await capture(page, 'certificate-actions-admin');
 
   const context = await browser.newContext();
@@ -68,7 +68,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     await signIn(scoped, member);
     await hash(scoped, 'certificates');
     check('Team manager certificate actions use team creation only', await scoped.eval(`!!document.querySelector('[data-action=team-certificate-new]') &&
-      !document.querySelector('#main a[href="#certificates/sign-csr"]') && !document.querySelector('#main').textContent.includes('Create manual CSR')`));
+      !document.querySelector('#main a[href="#certificates/sign-csr"]') && !document.querySelector('#main').textContent.includes('Create a CSR by hand')`));
     await capture(scoped, 'certificate-actions-team-manager');
     await scoped.click('[data-action=team-certificate-new]');
     const allowedCertificates = ['Review scoped certificate'];
@@ -80,45 +80,62 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     const createError = await scoped.text('#team-certificate-error');
     if (createError) throw new Error(`Scoped certificate creation failed: ${createError}`);
     await scoped.wait(`location.hash.startsWith('#certificates/') && document.querySelector('#main h1')?.textContent === ${JSON.stringify(allowedCertificates[0])}`, 'the new scoped certificate');
-    await scoped.click('.facts [data-action=show-renewal]');
+    await scoped.click('#certificate-more [data-action=show-renewal]');
     await scoped.wait(`document.querySelector('#modal').open && document.querySelector('#modal [data-action=pause-certificate]')`, 'the renewal options');
     check('Team manager can pause renewal on an owned certificate', await scoped.eval(`document.querySelector('#modal [data-action=pause-certificate]').disabled === false && !document.querySelector('#modal').textContent.includes('Admin only')`));
     await scoped.key('Escape', 27);
     await dialogGone(scoped, 'the renewal options');
-    check('Team manager can rename an owned certificate', await scoped.exists('.page-title [data-action=rename-certificate]'));
+    check('Team manager can rename an owned certificate', await scoped.exists('#certificate-more [data-action=rename-certificate]'));
     check('Scoped certificate uses its team and derives the environment from the allowed profiles', (await get('/api/v1/certificates')).certificates.some((item) => item.name === allowedCertificates[0] && item.ownerTeamId === team.id && item.environment === 'lab'));
-    await hash(scoped, 'consumers');
-    check('Scoped consumers omit the global connections tab', !await scoped.exists('#main a[href="#consumers/connections"]'));
-    await scoped.click('#main a[href="#consumers/new"]');
-    await scoped.wait(`document.querySelector('#modal').open && document.querySelector('#team-consumer-connectionProfileId')`, 'the scoped consumer editor');
-    check('Scoped consumer dialog offers only the allowed existing connection', await scoped.eval(`(() => {
-      const dialog = document.querySelector('#modal');
-      const options = [...dialog.querySelector('#team-consumer-connectionProfileId').options];
-      return dialog.open && options.length === 1 && options[0].value === ${JSON.stringify(connection.id)} && !dialog.textContent.includes('New connection');
+    await hash(scoped, 'systems');
+    check('Team systems offer no way to add or open a connection of the installation', !await scoped.exists('#main a[href^="#consumers/connections"], #main a[href="#secure/new"]'));
+    const ownCertificate = (await get('/api/v1/certificates')).certificates.find((item) => item.name === allowedCertificates[0]);
+    await hash(scoped, `certificates/${ownCertificate.id}`);
+    await scoped.click('#main a[href^="#secure?certificate="]');
+    await scoped.wait(`document.querySelector('#secure-systems a')`, 'the systems of the team');
+    check('A team manager can choose only the systems its team may use', await scoped.eval(`(() => {
+      const main = document.querySelector('#main'), rows = [...document.querySelectorAll('#secure-systems a')];
+      return rows.length === 1 && rows[0].textContent.includes(${JSON.stringify(connection.name)}) && !main.textContent.includes('Other team firewall') && !main.querySelector('a[href="#secure/new"]');
     })()`));
-    await scoped.fill('#team-consumer-name', 'Review scoped consumer');
-    await capture(scoped, 'scoped-consumer-dialog');
-    await scoped.click('#team-consumer-submit');
-    await dialogGone(scoped, 'scoped consumer creation');
-    await scoped.wait(`location.hash.startsWith('#consumers/') && document.querySelector('#main h1')?.textContent === 'Review scoped consumer'`, 'the new scoped consumer');
-    check('Scoped consumer uses its team and allowed target', (await get('/api/v1/consumers')).consumers.some((item) => item.name === 'Review scoped consumer' && item.ownerTeamId === team.id));
-    check('Scoped consumer shows the shared connection by name without configuration links', await scoped.eval(`(() => {
+    await capture(scoped, 'scoped-secure-systems');
+    await scoped.click('#secure-systems a');
+    await scoped.wait(`document.querySelector('[data-place]')`, 'the places a team can choose');
+    check('A team manager is told why the system is not read, and can name the place', /Only a global administrator can read what this system uses/.test(await scoped.text('#secure-places')));
+    await scoped.click('[data-place]');
+    await scoped.wait(`document.querySelector('input[name=secure-certificate]:not([value=""])')`, 'the certificate of the team');
+    check('Only a certificate of the team is offered for its system', await scoped.eval(`(() => {
+      const offered = [...document.querySelectorAll('input[name=secure-certificate]:not([value=""])')].map((input) => input.closest('label').textContent);
+      return offered.length === 1 && offered[0].includes(${JSON.stringify(allowedCertificates[0])});
+    })()`));
+    check('The certificate the team manager came with is chosen', await scoped.eval(`document.querySelector('input[name=secure-certificate]:checked').value`) === ownCertificate.id);
+    await capture(scoped, 'scoped-secure-places');
+    await scoped.clickText('Review', '#main');
+    await scoped.wait(`document.querySelector('#secure-confirm')`, 'the review of the team manager');
+    check('The review names the team and says that an administrator approves', /Belongs to\s*Review team/.test(await scoped.text('#main')) && /An administrator has to approve this/.test(await scoped.text('#main')) && !await scoped.exists('#secure-password'), await scoped.text('#main'));
+    await scoped.click('#secure-confirm button[type=submit]');
+    await scoped.wait(`/Waits for approval/.test(document.querySelector('#main').textContent) && document.querySelector('[data-copy-link]')`, 'the wait for the approval');
+    // The address on the page is what the administrator gets.
+    await hash(page, (await scoped.eval('location.hash')).slice(1));
+    await page.wait(`document.querySelector('#secure-confirm button[type=submit]')`, 'the approval of the administrator');
+    if (await page.exists('#secure-password')) await page.fill('#secure-password', ADMIN.password);
+    await page.click('#secure-confirm button[type=submit]');
+    await scoped.wait(`/serves the new certificate/.test(document.querySelector('#main h1')?.textContent)`, 'the end on the page of the team manager', 60000);
+    const own = (await get('/api/v1/consumers')).consumers.find((item) => item.ownerTeamId === team.id);
+    check('What the team set up belongs to the team and is seen live', !!own && own.connectionProfileId === connection.id && /serves the new certificate/.test(await scoped.text('#main')), JSON.stringify(own));
+    await hash(scoped, `systems/${own.id}`);
+    check('A team sees the shared connection by name and nothing that changes it', await scoped.eval(`(() => {
       const main = document.querySelector('#main');
       return main.textContent.includes(${JSON.stringify(connection.name)}) && !main.textContent.includes('Other team firewall') &&
-        !main.querySelector('a[href^="#consumers/connections"], [data-action=replace-connection]');
+        !main.querySelector('a[href^="#consumers/connections"], [data-action=replace-connection], [data-action=change-management-address], [data-action=remove-system]');
     })()`));
-    await scoped.click('[data-action=team-binding-new]');
-    await scoped.wait(`document.querySelector('#modal').open && document.querySelector('#binding-form-certificateId')`, 'the scoped binding dialog');
-    check('Scoped binding dialog lists certificates from the consumer’s team', await scoped.eval(`(() => {
-      const options = [...document.querySelector('#binding-form-certificateId').options];
-      return options.length === 1 && options[0].text.includes(${JSON.stringify(allowedCertificates[0])});
-    })()`));
-    await scoped.key('Escape', 27);
+    await scoped.clickText('Add another place…', '#main');
+    await scoped.wait(`location.hash.startsWith('#secure/system/${connection.id}') && document.querySelector('[data-place]')`, 'the way from the system to another place');
+    check('A team manager gets from the system to its next place', !/could not|not found/i.test(await scoped.text('#main h1')), await scoped.text('#main h1'));
     for (const route of ['consumers/connections', 'consumers/connections/new', `consumers/connections/${hidden.body.id}/edit`, `settings/connections/${hidden.body.id}/pins`]) {
       const before = await scoped.eval('Vernimp.current.token');
       await scoped.eval(`location.hash = ${JSON.stringify('#' + route)}`);
-      await scoped.wait(`Vernimp.current.token > ${before} && document.querySelector('#main h1')`, 'the redirected consumer list');
-      check(`Scoped console keeps the global connection route ${route.split('/').at(-1)} closed`, await scoped.eval(`location.hash === '#consumers' && !document.querySelector('#modal').open`));
+      await scoped.wait(`Vernimp.current.token > ${before} && document.querySelector('#main h1')`, 'the redirected system list');
+      check(`Scoped console keeps the global connection route ${route.split('/').at(-1)} closed`, await scoped.eval(`location.hash === '#systems' && !document.querySelector('#modal').open`));
     }
     check('Scoped console does not request global profiles', !scoped.requests.some(({ url }) => /\/api\/v1\/(ca-profiles|connection-profiles)(\/|\?|$)/.test(url)) && !scoped.problems.some((problem) => problem.includes('403')), scoped.problems.join(' | '));
     check('Scoped console keeps all requests local', scoped.external().length === 0, scoped.external().join(', '));
@@ -139,7 +156,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     await hash(viewer, `certificates/${certificate.id}`);
     check('Global viewers see the renewal schedule and no action that changes the certificate', await viewer.eval(`(() => {
       const main = document.querySelector('#main');
-      return main.querySelector('.facts').textContent.includes('Renewal starts') &&
+      return !!main.querySelector('.answer') && main.querySelector('[data-detail=details]').textContent.includes('Renewal') &&
         !main.querySelector('[data-action=show-renewal], [data-action=force-renew], [data-action=pause-certificate], [data-action=rename-certificate]');
     })()`));
   } finally {

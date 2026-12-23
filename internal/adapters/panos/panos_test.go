@@ -209,3 +209,12 @@ func TestPANOSCandidateWriteIsIdempotentAndApplyPolls(t *testing.T) {
 		t.Fatal("another administrator's commit job confirmed the apply")
 	}
 }
+
+func TestPANOSSaysThatARuleIsMissing(t *testing.T) {
+	_, target, r := testFirewall(t)
+	b := binding(KindInboundInspection, map[string]string{"name": "gone", "vsys": "vsys1"})
+	_, err := New().Plan(t.Context(), target, r, []adapters.Binding{b})
+	if e, ok := remote.As(err); !ok || !e.Missing {
+		t.Fatalf("a place the device does not have: %v", err)
+	}
+}

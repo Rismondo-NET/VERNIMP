@@ -104,8 +104,8 @@ func Definition(base string) dnsprovider.Definition {
 		Help:        "Checks propagation at the zone’s name servers when available and removes only the TXT record it wrote.",
 		Tested:      "Tested with the Cloudflare API for DNS-01 issuance.",
 		Fields: []dnsprovider.Field{
-			{Name: "api_token", Description: "An API token limited to Zone:DNS:Edit on the zone, and Zone:Zone:Read unless a zone id is given.", Secret: true, Required: true},
-			{Name: "zone_id", Description: "The id of the zone. Optional; valid only for a profile with one zone."},
+			{Name: "api_token", Description: "API token", Hint: "Limit it to Zone:DNS:Edit on the zone, and Zone:Zone:Read unless you enter a zone ID.", Secret: true, Required: true},
+			{Name: "zone_id", Description: "Zone ID", Hint: "Only for a profile with one zone."},
 		},
 		New: func(credential vault.Secret, env dnsprovider.Env) (dnsprovider.Provider, error) {
 			return newProvider(base, credential, env)

@@ -30,6 +30,7 @@ func preparingTables() []projectionTable {
 		// checkPlatformBindings fixes the count: three plus the moved credentials.
 		{"secrets", "id:t object_id:t purpose:t key_version:i wrapped_dek:b ciphertext:b created_ms:i", "id COLLATE BINARY", -1},
 		{"agent_console_address", "singleton:i selected_url:t server_url:t saved_default:t version:i", "singleton", 1},
+		{"server_settings", "singleton:i revision:i saved:t trial:t reverted:t", "singleton", 1},
 		{"platform_updates", "one:i daily:i token_id:t? candidate:t checked_ms:i next_ms:i failure:t request_id:t request_action:t request_ms:i observed_request:t request_version:t request_resolution:t request_installed_version:t request_resolved_ms:i policy_revision:t check_repository:t", "one", 1},
 
 		// Local migration seeds in the common schema are not empty tables.
@@ -37,7 +38,7 @@ func preparingTables() []projectionTable {
 		{"heartbeat_settings", "id:i enabled:i url_secret_id:t? interval_minutes:i failure_suffix:t generation:i next_attempt_ms:i last_attempt_ms:i? last_success_ms:i? result:t cause:t http_status:i private_addresses:t private_addresses_pending:i", "id", 1},
 		{"metrics_access", "id:i token_hash:b? include_certificate_names:i changed_ms:i?", "id", 1},
 		{"setup_guide", "id:i fresh:i shown:i step:t steps_json:t version:i finished:i updated_by:t? updated_ms:i?", "id", 1},
-		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i retention_lab_key_days:i? retention_lab_record_days:i? retention_staging_key_days:i? retention_staging_record_days:i? retention_production_key_days:i? retention_production_record_days:i? retention_next_ms:i? retention_last:t history_days:i? history_next_ms:i? history_last:t renewal_share:i?", "id", 1},
+		{"policy", "id:i auto_rollback:i renewal_attempts:i renewal_spacing_ms:i dns_fixed_delay_ms:i approval_notice_days:i backup_max_age_days:i retention_grace_days:i cleanup_enabled:i retention_lab_key_days:i? retention_lab_record_days:i? retention_staging_key_days:i? retention_staging_record_days:i? retention_production_key_days:i? retention_production_record_days:i? retention_next_ms:i? retention_last:t history_days:i? history_next_ms:i? history_last:t renewal_share:i? redelivery:i redelivery_attempts:i continue_held:i inspect_days:i confirm_again:t", "id", 1},
 		{"discovery_sources", "id:t kind:t name:t settings:t revision:i ct_token_secret_id:t? ct_endpoint_revision:i", "id COLLATE BINARY", 2},
 		{"discovery_policy", "id:i expiring_days:i", "id", 1},
 		{"mcp_settings", "singleton:i mcp_enabled:i lab_approval_required:i production_approval_required:i directory_verification_days:i", "singleton", 1},
@@ -55,6 +56,8 @@ func preparingTables() []projectionTable {
 const preparingEmpty = `
 	sessions sign_in_settings sign_in_flows ldap_sign_in tenant_ldap_sign_in bootstrap tenant_role_mappings platform_verified_groups
 	tenant_routes tenant_networks device_claims backup_sets backup_set_members
+	tenant_transitions tenant_deletion_policy
+	console_permits console_keys listener_names shared_console_adoption
 	jobs steps journal idempotent_answers approvals alerts alert_clearances notification_alert_state
 	notification_alert_throttle notification_channels notification_collected notification_deferred_alerts
 	notification_outbox notification_reminders notification_rule_channels notification_rules notification_secrets
@@ -62,18 +65,19 @@ const preparingEmpty = `
 	verified_team_groups teams team_member_sources team_ca_profiles team_dns_profiles team_connection_profiles
 	certificates versions ca_reissues ca_reissue_items certificate_revisions certificate_requests certificate_public_csrs certificate_templates
 	certificate_template_versions certificate_caa_evidence csr_enrollments csr_request_results request_links
-	renewal_info ca_profiles private_acme_profiles acme_orders acme_revocations ca_time_observations adcs_profiles adcs_profile_agents
+	renewal_info ca_profiles private_acme_profiles acme_orders acme_revocations leaked_keys ca_time_observations adcs_profiles adcs_profile_agents
 	adcs_requests manual_certificate_profiles manual_certificate_requests issuing_ca_crl_failures
 	issuing_ca_crl_restore_margin issuing_ca_generations issuing_ca_profiles issuing_ca_requests issuing_ca_revocations
 	issuing_ca_root_drafts issuing_ca_versions dns_profiles dns_records connection_profiles pending_connection_certificates
 	consumers archived_consumer_holds bindings binding_switches deployments deployment_bindings deployment_binding_evidence
-	acm_slots service_apply_journal host_pauses device_addresses worker_hosts worker_enrolments worker_bulk_codes
+	acm_slots service_apply_journal host_certificate_choices host_pauses device_addresses worker_hosts worker_enrolments worker_bulk_codes
 	worker_operations worker_observations worker_agent_updates windows_destination_groups device_requests
 	device_request_proposals acmes_profiles acmes_accounts acmes_eab acmes_orders acmes_authorizations acmes_challenges
 	acmes_enrollment_grants acmes_validation_failures scep_profiles scep_credentials scep_challenges scep_requests discovery_claims discovery_ct_calls discovery_ct_cursors
 	discovery_ct_entries discovery_ct_fallback_cursors discovery_ct_pacing discovery_ct_polls discovery_ct_watch_issuances
 	discovery_ct_watches discovery_imports discovery_scan_attempts discovery_scan_jobs discovery_sightings
-	monitored_endpoints monitor_observations mcp_tokens console_selections report_provider customer_reports`
+	monitored_endpoints monitor_observations mcp_tokens console_selections report_provider customer_reports customer_report_notes
+	customer_report_sends customer_report_files customer_report_policy customer_report_labels system_setups`
 
 // PrepareMigrationAccess writes exactly this detail at seq 2 when it converts
 // the sign-in settings; a local-only preparation writes the empty object.

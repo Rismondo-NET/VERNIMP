@@ -11,7 +11,7 @@ func TestLocalExpiryWarningPresentation(t *testing.T) {
 	for _, tc := range []struct{ condition, title string }{
 		{"delivery_window_invalid", "Invalid maintenance window"},
 		{"delivery_window_expiry:binding", "Maintenance window opens too late"},
-		{"live_stale:binding", "Endpoint check out of date"},
+		{"live_stale:binding", "Live check out of date"},
 		{"live_expiring:binding", "Served certificate near expiry"},
 	} {
 		a := store.Alert{ObjectType: "consumer", ObjectID: "consumer", Condition: tc.condition, Message: "Local observation"}

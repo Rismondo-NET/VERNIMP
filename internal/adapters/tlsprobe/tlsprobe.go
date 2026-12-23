@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
@@ -97,6 +98,9 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 	}
 	// Observation only: whatever is served is recorded and judged below.
 	config := &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, Time: p.Now}
+	if strings.HasPrefix(name, "*.") {
+		config.ServerName = "" // no server is asked for a wildcard, its certificate is compared with it
+	}
 	var server identity
 	if preface.endsWithoutClient {
 		server.watch(config)

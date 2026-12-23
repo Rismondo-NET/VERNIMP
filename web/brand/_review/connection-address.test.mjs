@@ -10,7 +10,7 @@ function consoleWithCauses() {
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
     actions: { register: () => {} }, app: { session: { user: { role: 'admin' } } },
-    settingsTitle: () => '', consumerTabs: () => '', confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
+    settingsTitle: () => '', confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
   for (const script of ['ui', 'causes', 'causes/connection_address', 'model', 'views-settings', 'views-devices'])
@@ -110,14 +110,12 @@ test('a refused save puts the short words at the field and the sentence with its
   assert.equal(V.connections.addressRefusal(new Error('no cause')), null);
 });
 
-test('each next step ends with the control that repeats the check: read, check the address, or save', () => {
+test('each next step ends with the control that repeats the check: read or save', () => {
   const V = consoleWithCauses();
   for (const code of serverCodes()) {
     const read = V.connections.addressRefusal({ cause: cause(code) }).step;
-    const check = V.connections.addressRefusal({ cause: cause(code) }, 'check').step;
     assert.match(read, /Then read the certificate again\.$/, code);
-    assert.match(check, /Then check the address again\.$/, code);
-    assert.doesNotMatch(read + check, /Then try again/, code);
+    assert.doesNotMatch(read, /Then try again/, code);
     const saved = V.connections.explainAddressRefusal(Object.assign(new Error('x'), { cause: cause(code) }));
     assert.match(saved.message, /Then save again\.$/, code);
     // A refused save was sent to the server: nothing may claim that the server got nothing.
@@ -129,10 +127,10 @@ test('a lab loopback address needs the switch and the lab network, and only the 
   const V = consoleWithCauses();
   const lab = V.connections.addressRefusal({ cause: cause('device_address_loopback', 'lab') }).step;
   assert.match(lab, /turn on Allow a loopback address/);
-  assert.match(lab, /must also be in lab_networks/);
+  assert.match(lab, /must also be in the lab networks under Settings → Server settings/);
   for (const environment of ['staging', 'production']) {
     const step = V.connections.addressRefusal({ cause: cause('device_address_loopback', environment) }).step;
     assert.match(step, /Only a lab connection may use a loopback address/);
-    assert.doesNotMatch(step, /Allow a loopback address|lab_networks/);
+    assert.doesNotMatch(step, /Allow a loopback address|the lab networks/);
   }
 });

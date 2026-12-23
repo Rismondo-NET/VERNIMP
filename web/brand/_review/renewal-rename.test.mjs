@@ -13,7 +13,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
     deployment: { id: 'd1', versionNumber: 1, state: 'succeeded', stage: 'bound', bindings: [{ bindingId: 'b1' }] } };
   const certificate = { id: 'cert', name: 'Corp wildcard', names: ['*.example.test'], environment: 'lab', state: 'valid',
     versions: [{ id: 'v1', number: 1, issuedAt: at, notAfter: expires, fingerprint: 'a'.repeat(64) }], currentVersion: 1, notAfter: expires,
-    actions: { forceRenew: { allowed: true } }, dnsProfiles: [], caProfile: 'CA', caProfileId: 'ca', keyPolicy: 'ecdsa-p256', totalBindings: 1,
+    actions: { forceRenew: { allowed: true }, retryOrder: { allowed: true } }, dnsProfiles: [], caProfile: 'CA', caProfileId: 'ca', keyPolicy: 'ecdsa-p256', totalBindings: 1,
     renewalSource: 'ari', renewalStartsAt: '2027-01-21T09:00:00Z', renewalTimingRange: { min: 15, max: 81, automaticOnly: false },
     destinations: [{ id: 'gw', name: 'Gateway', adapterType: 'test', adapter: 'Test server', environment: 'lab', bindings: [binding] }] };
   const session = { user: { id: 'u', name: 'Administrator', role: 'admin', source: 'local' }, version: 'test', serverTime: at };
@@ -44,9 +44,15 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
       await page.cdp('Input.dispatchMouseEvent', { type, ...point, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
     }
   };
+  // Both are in the More menu of the page.
+  const fromMenu = async (action) => {
+    await press('[popovertarget=certificate-more]');
+    await page.wait(`document.querySelector('#certificate-more').matches(':popover-open')`, 'the menu', 3000);
+    await press(`#certificate-more [data-action=${action}]`);
+  };
   const opened = (title) => page.wait(`document.querySelector('#modal').open && document.querySelector('#modal-title')?.textContent === ${JSON.stringify(title)}`, title, 5000);
   const closed = () => page.wait(`!document.querySelector('#modal').open`, 'the dialog to close', 5000);
-  const focused = () => page.eval(`(() => { const e = document.activeElement; return e.id || [e.closest('.panel') ? 'panel' : e.closest('.facts') ? 'facts' : e.closest('.page-title') ? 'title' : '', e.dataset.action].join(' '); })()`);
+  const focused = () => page.eval(`(() => { const e = document.activeElement; return e.matches('[popovertarget=certificate-more]') ? 'More' : e.id || [e.closest('.panel') ? 'panel' : e.closest('.facts') ? 'facts' : e.closest('.page-title') ? 'title' : '', e.dataset.action].join(' '); })()`);
   const fits = () => page.eval(`(() => { const d = document.querySelector('#modal'); return document.documentElement.scrollWidth <= innerWidth && d.scrollWidth <= d.clientWidth + 1; })()`);
   const looks = async (name) => {
     for (const width of [1280, 390]) {
@@ -74,40 +80,42 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await page.size(1280, 900);
   await show(certificate);
   if (capture) await page.shot('certificate-page', { viewport: true });
-  for (const [selector, where] of [['.facts [data-action=show-renewal]', 'facts'], ['.panel [data-action=show-renewal]', 'panel']]) {
+  assert.equal(await page.eval(`document.querySelectorAll('#main [data-action=show-renewal]').length`), 1, 'one way to the renewal options');
+  {
     const before = page.requests.length;
-    await press(selector);
+    await fromMenu('show-renewal');
     await opened('Renewal options');
-    assert.equal(await focused(), 'modal-title', where);
+    assert.equal(await focused(), 'modal-title');
     assert.equal(page.requests.length, before, 'opening the dialog asks and changes nothing');
-    assert.match(await page.text('#modal'), /Corp wildcard[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*Reissue creates a new certificate version[\s\S]*Reissue…[\s\S]*Pause renewal/);
+    assert.match(await page.text('#modal'), /Corp wildcard[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*Renew now creates a new certificate version[\s\S]*Renew now…[\s\S]*Pause renewal/);
     await page.key('Escape', 27);
     await closed();
-    assert.equal(await focused(), where + ' show-renewal', 'closing returns to the button that opened it');
+    assert.equal(await focused(), 'More', 'closing returns to the menu that opened it');
   }
   assert.equal(await page.exists('#main .admin-zone, #main [data-action=force-renew], #main [data-action=pause-certificate]'), false);
   await page.key('Enter', 13, '\r');
+  await page.click('#certificate-more:popover-open [data-action=show-renewal]');
   await opened('Renewal options');
   await looks('renewal-options');
   phase('renewal options');
 
-  // Reissue hands over to its own confirmation: one dialog at a time, and Cancel ends at the opener.
+  // Renew now hands over to its own confirmation: one dialog at a time, and Cancel ends at the opener.
   await serve(certificate, [api('POST', 'approvals/preview', { body: { required: 'none', production: false } })]);
   await press('#modal [data-action=force-renew]');
-  await opened('Reissue Corp wildcard');
+  await opened('Renew Corp wildcard now');
   assert.equal(await page.exists('#modal [data-action=pause-certificate]'), false);
   await page.wait(`document.querySelector('#action-cancel')`, 'the confirmation', 5000);
   if (capture) await page.shot('reissue-confirmation', { viewport: true });
   await page.click('#action-cancel');
   await closed();
-  assert.equal(await focused(), 'panel show-renewal');
+  assert.equal(await focused(), 'More');
   assert.equal(sent('POST', 'certificates/cert/force-renew').length, 0, 'nothing is ordered before the confirmation');
   phase('reissue');
 
   // What fails is said in the dialog, which covers the page and its messages.
   await serve(certificate, [api('POST', 'approvals/preview', { code: 409, body: { error: 'The restored server is on hold.' } }),
     api('PUT', 'certificates/cert/paused', { code: 409, body: { error: 'Another change is in progress.' } })]);
-  await press('.facts [data-action=show-renewal]');
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   for (const [action, message] of [['force-renew', /restored server is on hold/], ['pause-certificate', /Another change is in progress/]]) {
     await press(`#modal [data-action=${action}]`);
@@ -119,9 +127,9 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await serve({ ...certificate, paused: true }, [api('PUT', 'certificates/cert/paused', { code: 204, text: '' })]);
   await press('#modal [data-action=pause-certificate]');
   await closed();
-  await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal paused.') && /Paused/.test(document.querySelector('.facts').textContent)`, 'the paused page', 5000);
+  await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal paused.') && /Renewal is paused/.test(document.querySelector('#main').textContent)`, 'the paused page', 5000);
   assert.deepEqual(JSON.parse(sent('PUT', 'certificates/cert/paused').at(-1).body), { paused: true });
-  await press('.facts [data-action=show-renewal]');
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   assert.match(await page.text('#modal'), /Paused[\s\S]*Automatic renewal and delivery are paused[\s\S]*Resume renewal/);
   assert.equal(await page.exists('#modal [data-paused=true]'), false);
@@ -130,8 +138,8 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await closed();
   phase('pause');
 
-  await show({ ...certificate, actions: { forceRenew: { allowed: false, reason: 'The order limit of the CA is reached. Try again after 12 December.' } } });
-  await press('.facts [data-action=show-renewal]');
+  await show({ ...certificate, actions: { forceRenew: { allowed: false, reason: 'The order limit of the CA is reached. Try again after 12 December.' }, retryOrder: { allowed: false, reason: 'The order limit of the CA is reached. Try again after 12 December.' } } });
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   assert.ok(await page.eval(`(() => {
     const b = document.querySelector('#modal [data-action=force-renew]'), reason = document.getElementById(b.getAttribute('aria-describedby'));
@@ -144,7 +152,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   // The days before expiry: what is set now, the server's range when it refuses, then the schedule on the page.
   const timing = 'certificates/cert/renewal-timing';
   await show(certificate, [api('PUT', timing, { code: 400, body: { error: 'choose 15 to 80 days before expiry. This certificate is valid for 90 days' } })]);
-  await press('.facts [data-action=show-renewal]');
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
@@ -173,7 +181,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await closed();
   await page.wait(`document.querySelector('#toast')?.textContent.includes('Renewal timing saved.')`, 'the saved timing', 5000);
   assert.deepEqual(JSON.parse(sent('PUT', timing).at(-1).body), { renewBeforeDays: 75, currentRenewBeforeDays: 0 });
-  await press('.facts [data-action=show-renewal]');
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   assert.match(await page.text('#modal'), /Set to 75 days before expiry\./);
   await press('#modal [data-action=renewal-timing]');
@@ -188,11 +196,11 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   const fallback = { ...certificate, renewBeforeDays: 365, renewalOverrideDoesNotFit: true, renewalSource: 'fraction',
     renewalTimingRange: { min: 0, max: 0, automaticOnly: true, reason: 'The renewal window is too short for a whole number of days. Use automatic timing.' } };
   await show({ ...fallback, paused: true });
-  assert.match(await page.text('.facts'), /does not fit this certificate/);
+  assert.match(await page.text('#main'), /chosen renewal time does not fit/);
   await show(fallback, [api('PUT', timing, { code: 204, text: '' })]);
-  assert.match(await page.text('.facts'), /does not fit this certificate/);
+  assert.match(await page.text('#main'), /chosen renewal time does not fit/);
   if (capture) await page.shot('renewal-fallback', { viewport: true });
-  await press('.facts [data-action=show-renewal]');
+  await fromMenu('show-renewal');
   await opened('Renewal options');
   await press('#modal [data-action=renewal-timing]');
   await opened('Change renewal timing');
@@ -206,7 +214,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   phase('timing');
 
   const open = async (title = 'Rename Corp wildcard') => {
-    await press('.page-title [data-action=rename-certificate]');
+    await fromMenu('rename-certificate');
     await opened(title);
     await page.wait(`!/Checking for a standing approval/.test(document.querySelector('#modal').textContent)`, 'the approval check', 5000);
   };
@@ -233,12 +241,12 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await page.wait(`document.querySelector('#main h1').textContent === 'Shop 2027'`, 'the new name', 5000);
   assert.deepEqual(JSON.parse(sent('PUT', rename).at(-1).body), { name: 'Shop 2027', currentName: 'Corp wildcard' });
   assert.match(await page.eval('document.title'), /Shop 2027/);
-  assert.equal(await page.eval(`[...document.querySelectorAll('header, nav')].some((e) => e.textContent.includes('Corp wildcard'))`), false, 'the breadcrumb follows');
+  assert.equal(await page.eval(`[...document.querySelectorAll('header, nav')].some((e) => e.textContent.includes('Corp wildcard'))`), false, 'no old name is left in the frame');
   assert.match(await page.text('#toast'), /Renamed to Shop 2027\./);
   await open('Rename Shop 2027');
   await page.key('Escape', 27);
   await closed();
-  assert.equal(await focused(), 'title rename-certificate');
+  assert.equal(await focused(), 'More');
   phase('rename');
 
   // A standing approval names the certificate. An administrator sees what is given again and confirms it here.
@@ -272,15 +280,15 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await page.wait(`document.querySelector('#main h1').textContent === 'Shop 2027'`, 'the new name', 5000);
   assert.match(await page.text('#toast'), /standing approval covers the new name/);
 
-  // The choice made at sign-in confirms it, so no password is asked for. The button still says what it does.
-  await show(certificate, [api('GET', 'session', { body: { ...session, renewalConfirm: true } }), ...standing, api('PUT', rename, { code: 204, text: '' })]);
+  // The sign-in confirms it, so no password is asked for. The button still says what it does.
+  await show(certificate, [api('GET', 'session', { body: { ...session, recentConfirmation: { method: 'password', signIn: true, confirmedAt: '2026-12-11T08:50:00Z', expiresAt: '2026-12-11T09:50:00Z' } } }), ...standing, api('PUT', rename, { code: 204, text: '' })]);
   await open();
-  assert.match(await page.text('#modal'), /You chose to confirm with this sign-in/);
+  assert.match(await page.text('#modal'), /Confirmed [^.]*when you signed in\./);
   assert.equal(await page.exists('#rename-certificate-ownPassword'), false);
   await page.fill('#rename-certificate-name', 'Shop 2027');
   await page.click('#rename-certificate-submit');
   await closed();
-  assert.deepEqual(JSON.parse(sent('PUT', rename).at(-1).body), { name: 'Shop 2027', currentName: 'Corp wildcard', approvalScopeHash: 'reviewed', confirmWithSession: true });
+  assert.deepEqual(JSON.parse(sent('PUT', rename).at(-1).body), { name: 'Shop 2027', currentName: 'Corp wildcard', approvalScopeHash: 'reviewed' });
 
   // An approval that covers nothing any more is not given again.
   await show(certificate, [api('GET', 'approvals', { body: { approvals: [{ ...grant, state: 'scope_changed' }], objectLabels: {} } })]);
@@ -302,7 +310,7 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await looks('rename-approval-not-allowed');
   await page.click('#action-cancel');
   await closed();
-  assert.equal(await focused(), 'title rename-certificate');
+  assert.equal(await focused(), 'More');
 
   await show(certificate);
   await serve(certificate, [api('GET', 'approvals', { code: 500, body: { error: 'internal error' } })]);

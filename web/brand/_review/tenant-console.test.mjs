@@ -5,9 +5,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+const nameOf = (id) => `${id[0].toUpperCase()}${id.slice(1)} & Co`;
 const session = (id = 'north', ids = ['north', 'south']) => ({
   user: { id: 'reader', role: 'viewer', name: 'Example', source: 'local' }, csrfToken: `fixture-${id}`,
-  ...(id && { activeTenantId: id, tenantIds: ids }),
+  ...(id && { activeTenantId: id, tenantIds: ids, tenants: ids.map((id) => ({ id, name: nameOf(id) })) }),
 });
 const answer = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data) });
 
@@ -15,7 +16,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const calls = [], nodes = new Map(), actions = new Map(), loaded = [];
   const node = (selector) => {
     if (!nodes.has(selector)) nodes.set(selector, {
-      id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '',
+      id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '', value: '',
       classList: { toggle() {}, remove() {} }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
       showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false, closest: () => null,
       append(text) { this.textContent += text; }, querySelectorAll: () => [], querySelector: lookup,
@@ -32,7 +33,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const history = { replaceState(_state, _title, value) { location.hash = value; } };
   const view = (name) => ({ title: name, section: name, load: async () => { loaded.push(name); return { name }; }, render: () => 'Example page' });
   const V = { actions: { register: (name, f) => actions.set(name, f) }, views: { overview: view('overview'), certificate: view('certificate'), requests: view('requests') },
-    tables: { bind() {}, asked: () => 0, menuOpen: () => false }, setupGuide: { shouldOpen: async () => false }, alertClear: { isUnread: () => false, isClearedByMe: () => false },
+    tables: { bind() {}, asked: () => 0, menuOpen: () => false }, setupGuide: { shouldOpen: async () => false },
     backup: { restoreIsOpen: () => false } };
   const window = { Vernimp: V, matchMedia: () => ({}), scrollTo() {} };
   const transport = { reply: () => answer({}) };
@@ -49,19 +50,17 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const ctx = vm.createContext({ window, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
   const scripts = ['api', 'ui', 'model', 'app'];
   if (certificate) {
-    scripts.push('tables', 'views-certs');
+    scripts.push('tables', 'parts', 'pieces', 'causes', 'views-monitor', 'views-templates', 'views-certs', 'views-certificates');
     transport.reply = () => answer({ certificates: [certificate] });
   }
   for (const name of scripts) {
     const js = readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8');
     vm.runInContext(js.replace('async function enter(session)', 'V.enter = enter; async function enter(session)'), ctx);
   }
+  if (certificate) V.tables.bind = () => {}; // These nodes hold text only, without the rows and buttons it looks for.
   await V.enter(await V.api.call('session'));
   await new Promise(setImmediate); // Let the shell finish its initial alert and update reads.
-  const submit = (value) => {
-    node('select').value = value;
-    return node('form').onsubmit({ preventDefault() {} });
-  };
+  const submit = (value) => node('#tenant-options').onclick({ target: { closest: () => ({ dataset: { tenant: value } }) } });
   return { V, node, actions, calls, location, loaded, transport, submit, window, document, files, revoked, ctx };
 }
 
@@ -74,7 +73,7 @@ const directorySession = (admin, tenant = 'north') => ({
 });
 const guestCertificate = {
   id: 'crt_example', name: 'Example certificate', names: ['site.example.test'], caProfile: 'Example authority',
-  environment: 'staging', totalBindings: 0, state: 'issued', source: 'csr',
+  environment: 'staging', totalBindings: 0, state: 'issued', source: 'csr', currentVersion: 1,
   versions: [{ number: 1, fingerprint: '12'.repeat(32), issuedAt: '2026-03-01T00:00:00Z', notAfter: '2026-06-01T00:00:00Z' }],
 };
 
@@ -93,10 +92,10 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   f.transport.reply = () => answer(guestCertificate);
   f.location.hash = '#certificates/crt_example';
   await f.V.app.redraw();
-  assert.match(main(), /Certificate details/);
+  assert.match(main(), /Technical details/);
   assert.match(main(), /SHA-256 fingerprint/);
   assert.match(main(), /Example authority/);
-  assert.doesNotMatch(main(), /data-action|href=|<button/);
+  assert.doesNotMatch(main(), /data-action="(?!copy-value)|href=/);
   assert.equal(f.calls[2].url, '/api/v1/certificates/crt_example');
   assert.equal(f.calls[2].headers[assertion], 'north');
   await f.V.app.reload();
@@ -143,7 +142,6 @@ test('a session can neither acquire nor lose directory restrictions inside an ex
     assert.equal(f.V.app.session, null);
   }
 });
-const supervisorReload = /supervisor must .*reload the runtime in the same process/i;
 
 test('every local session offers its password change and a tenant offers no way to disable the own account', async () => {
   for (const initial of [session('north', ['north']), { ...session(), platformAdmin: true }, session('')]) {
@@ -158,647 +156,74 @@ test('every local session offers its password change and a tenant offers no way 
   }
 });
 
-const registry = Array.from({ length: 100 }, (_, index) => ({
-  id: `example-${index}`, name: index === 3 ? '' : `Example & ${index}`,
-  isDefault: index === 6 ? undefined : index === 5,
-  state: ['active', 'suspended', 'deleting', 'deleted'][index] || 'active', backupRetentionDays: index,
-}));
-async function registryFixture(initial = { ...session(), platformAdmin: true }) {
-  const f = await consoleFor(initial);
-  for (const name of ['forms', 'views-settings'])
-    vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), f.ctx);
-  f.transport.reply = () => answer({ tenants: registry });
-  f.location.hash = '#settings/tenants';
-  await f.V.app.redraw();
-  return f;
-}
-const registryCalls = (f) => f.calls.filter(({ url }) => url.startsWith('/api/v1/tenants'));
-function renameForm(f, id = 'example-1') {
-  f.node('#registry-results').onclick({ target: { closest: () => ({ dataset: { renameTenant: id } }) } });
-  const submit = f.node('#rename-tenant').onsubmit;
-  return (name) => {
-    f.node('input').value = name;
-    return submit({ preventDefault() {} });
-  };
-}
-
+// The page itself is driven in a real browser by tenant-registry.test.mjs. This is who may reach it at all.
 test('only split platform grants reveal the settings link or dispatch registry requests', async () => {
+  const pageFor = async (initial) => {
+    const f = await consoleFor(initial);
+    for (const name of ['tables', 'forms', 'views-settings', 'views-tenants'])
+      vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), f.ctx);
+    f.transport.reply = () => answer({ tenants: [{ id: 'north', name: 'North & Co', state: 'active', open: true, isDefault: true, backupRetentionDays: 1 }] });
+    f.location.hash = '#settings/tenants';
+    await f.V.app.redraw();
+    return { ...f, registry: () => f.calls.filter(({ url }) => url.startsWith('/api/v1/tenants')) };
+  };
   for (const initial of [{ ...session(), user: { role: 'admin' } }, { ...session(''), platformAdmin: true }, { ...session(), platformAdmin: 'true' }]) {
-    const f = await registryFixture(initial);
+    const f = await pageFor(initial);
     assert.doesNotMatch(f.V.views.settings.render().text, /#settings\/tenants/);
-    await assert.rejects(f.V.api.call('renameTenant', { body: {} }), { status: 403 });
-    await assert.rejects(f.V.api.call('createTenant', { body: {} }), { status: 403 });
-    await assert.rejects(f.V.api.call('setTenantState', { body: {} }), { status: 403 });
-    await assert.rejects(f.V.api.call('setTenantRetention', { body: {} }), { status: 403 });
+    for (const name of ['renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention', 'deleteTenant', 'setTenantDeletionWait'])
+      await assert.rejects(f.V.api.call(name, { body: {} }), { status: 403 }, name);
     assert.doesNotMatch(f.node('#main').innerHTML, /Create tenant/);
-    assert.equal(registryCalls(f).length, 0);
+    assert.equal(f.registry().length, 0);
   }
-  const f = await registryFixture();
+  const f = await pageFor({ ...session(), platformAdmin: true });
   assert.match(f.V.views.settings.render().text, /#settings\/tenants/);
-  assert.equal(registryCalls(f)[0].headers[assertion], 'north');
-  const html = f.node('#main').innerHTML;
-  assert.match(html, supervisorReload);
-  assert.doesNotMatch(html, /service restart|restart the .*service/i);
-  assert.match(html, /Example &amp; 99/);
-  assert.match(html, /No automatic cleanup/);
-  assert.match(html, /1 day</);
-  assert.match(html, /Suspended/);
-  assert.match(html, /Deleting/);
-  assert.match(html, /Deleted tenant/);
-  assert.equal(html.match(/data-rename-tenant=/g).length, 98);
-  assert.doesNotMatch(html, /data-rename-tenant="example-[23]"/);
-  for (const [query, count] of [['SUSPENDED example', 1], ['example-99', 1], ['missing', 0], ['', 100]]) {
-    f.node('#registry-search').value = query;
-    f.node('#registry-search').oninput();
-    assert.equal(f.node('#registry-count').textContent, `${count} of 100 registered`);
-  }
-  assert.equal(registryCalls(f).length, 1);
-  const restricted = await registryFixture({ ...session(), platformAdmin: true, user: { role: 'requester' } });
+  assert.equal(f.registry()[0].headers[assertion], 'north');
+  assert.match(f.node('#main').innerHTML, /North &amp; Co[^]*You are here/);
+  // A change of state that the console never offers is not sent either.
+  for (const [previousState, state] of [['deleting', 'active'], ['deleted', 'suspended'], ['active', 'deleting'], ['active', 'active']])
+    await assert.rejects(f.V.api.call('setTenantState', { body: { id: 'south', previousState, state } }), { status: 400 });
+  assert.equal(f.registry().length, 1);
+  const restricted = await pageFor({ ...session(), platformAdmin: true, user: { role: 'requester' } });
   assert.match(restricted.node('#tenant-context').innerHTML, /Manage tenants/);
-  assert.match(restricted.node('#main').innerHTML, /100 registered/);
+  assert.match(restricted.node('#main').innerHTML, /1 active tenant/);
 });
 
-function retentionForm(f, id) {
-  f.node('#registry-results').onclick({ target: { closest: () => ({ dataset: { retentionTenant: id } }) } });
-  const submit = f.node('#tenant-retention').onsubmit;
-  return submit && (() => submit({ preventDefault() {} }));
-}
-
-test('retention requires a changed integer and fresh confirmation for zero, including on suspended tenants', async () => {
-  const f = await registryFixture();
-  assert.doesNotMatch(f.node('#main').innerHTML, /data-retention-tenant="example-[23]"/);
-  for (const index of [2, 3]) assert.equal(retentionForm(f, registry[index].id), undefined);
-  const { id } = registry[1];
-  const submit = retentionForm(f, id);
-  assert.match(f.node('#modal-body').innerHTML, /Example &amp; 1.*example-1.*Current retention: 1 day/s);
-  const input = f.node('#retention-days');
-  for (const value of ['', '1', '-1', '1.5', '1e3', '9007199254740992', '0', '00']) {
-    input.value = value;
-    input.oninput();
-    await submit();
-    assert.equal(registryCalls(f).length, 1);
-    f.node('#confirm-zero').checked = true;
-  }
-  assert.equal(f.node('#retention-zero').hidden, false);
-  f.transport.reply = () => registryCalls(f).length === 2 ? answer({ id, backupRetentionDays: 0 }) : answer({ tenants: [{ ...registry[1], backupRetentionDays: 0 }] });
-  await Promise.all([submit(), submit()]);
-  const calls = registryCalls(f);
-  assert.deepEqual(calls.map((c) => c.method), ['GET', 'POST', 'GET']);
-  assert.equal(calls[1].url, '/api/v1/tenants/retention');
-  assert.deepEqual(JSON.parse(calls[1].body), { id, previousDays: 1, days: 0 });
-  assert.equal(calls[1].headers[assertion], 'north');
-  assert.equal(calls[1].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
-  assert.match(f.node('#registry-message').textContent, /Saved.*No automatic cleanup/);
-});
-
-test('retention pins previous zero and reloads without replay after success, conflict or unknown outcome', async () => {
-  const id = registry[0].id;
-  const result = { id, backupRetentionDays: 30 };
-  for (const [reply, expected] of [[() => answer(result), /Saved.*30 days/], [() => answer({}, 409), /registry changed/],
-    [() => answer({}, 400), /not accepted/], [() => { throw new Error(); }, /not confirmed/],
-    [() => answer(result, 202), /not confirmed/], [() => answer({ ...result, id: 'other' }), /not confirmed/],
-    [() => answer({ ...result, backupRetentionDays: 31 }), /not confirmed/]]) {
-    const f = await registryFixture();
-    const submit = retentionForm(f, id);
-    f.node('#retention-days').value = '30';
-    f.transport.reply = () => registryCalls(f).length === 2 ? reply() : answer({ tenants: [{ ...registry[0], backupRetentionDays: 42 }] });
-    await submit();
-    const calls = registryCalls(f);
-    assert.deepEqual(calls.map((c) => c.method), ['GET', 'POST', 'GET']);
-    assert.deepEqual(JSON.parse(calls[1].body), { id, previousDays: 0, days: 30 });
-    assert.match(f.node('#registry-message').textContent, expected);
-    assert.match(f.node('#main').innerHTML, /42 days/);
-  }
-});
-
-test('stale retention dialogs cannot write and tenant_changed stops readback', async () => {
-  for (const change of [{ platformAdmin: false }, { activeTenantId: 'south' }, {}]) {
-    const f = await registryFixture();
-    const submit = retentionForm(f, registry[0].id);
-    f.node('#retention-days').value = '7';
-    Object.assign(f.V.app.session, change);
-    f.transport.reply = () => answer({ code: 'tenant_changed' }, 409);
-    await submit();
-    assert.equal(registryCalls(f).length, Object.keys(change).length ? 1 : 2);
-  }
-});
-
-function stateForm(f, id) {
-  f.node('#registry-results').onclick({ target: { closest: () => ({ dataset: { stateTenant: id } }) } });
-  const submit = f.node('#tenant-state').onsubmit;
-  return submit && (() => submit({ preventDefault() {} }));
-}
-
-test('state actions exclude the current tenant and deletion rows, including filtered and stale events', async () => {
-  const f = await registryFixture({ ...session('example-0', ['example-0']), platformAdmin: true });
-  assert.doesNotMatch(f.node('#main').innerHTML, /data-state-tenant="example-[02356]"/);
-  for (const index of [5, 6]) assert.equal(stateForm(f, registry[index].id), undefined);
-  assert.match(f.node('#main').innerHTML, /data-state-tenant="example-1"[^>]*>Reactivate</);
-  assert.match(f.node('#main').innerHTML, /data-state-tenant="example-4"[^>]*>Suspend</);
-  f.node('#registry-search').value = 'example-0';
-  f.node('#registry-search').oninput();
-  assert.doesNotMatch(f.node('#registry-results').innerHTML, /data-state-tenant/);
-  for (const index of [0, 2, 3]) {
-    const { id, state: previousState } = registry[index];
-    assert.equal(stateForm(f, id), undefined);
-    await assert.rejects(f.V.api.call('setTenantState', { body: { id, previousState, state: 'suspended' } }), { status: 400 });
-  }
-  assert.equal(registryCalls(f).length, 1);
-  f.transport.reply = () => answer({ tenants: [registry[1], registry[1]] });
-  await f.V.app.redraw();
-  assert.match(f.node('#main').innerHTML, /incomplete information/);
-});
-
-test('state changes confirm the named row and explain the supervisor reload for reactivation only', async () => {
-  for (const [index, action, state, restartRequired] of [[0, 'Suspend', 'suspended', false], [1, 'Reactivate', 'active', true]]) {
-    const f = await registryFixture();
-    const { id, state: previousState } = registry[index];
-    const submit = stateForm(f, id);
-    const dialog = f.node('#modal-body').innerHTML;
-    assert.ok(dialog.includes(`${action} <bdi>Example &amp; ${index}</bdi>`));
-    assert.match(dialog, /cancel-editor" autofocus>Cancel/);
-    assert.match(dialog, index ? supervisorReload : /stops automatic certificate renewals/);
-    assert.doesNotMatch(dialog, /service restart|restart the .*service/i);
-    assert.equal(registryCalls(f).length, 1);
-    f.transport.reply = () => registryCalls(f).length === 2 ? answer({ id, state, restartRequired }) : answer({ tenants: [{ ...registry[index], state }] });
-    await Promise.all([submit(), submit()]);
-    const calls = registryCalls(f);
-    assert.deepEqual(calls.map((c) => c.method), ['GET', 'POST', 'GET']);
-    assert.equal(calls[1].url, '/api/v1/tenants/state');
-    assert.deepEqual(JSON.parse(calls[1].body), { id, previousState, state });
-    assert.equal(calls[1].headers[assertion], 'north');
-    assert.equal(calls[1].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
-    const notice = f.node('#registry-message').textContent;
-    assert.ok(notice.includes(`recorded ${id} as ${state}`));
-    assert.equal(supervisorReload.test(notice), restartRequired);
-    assert.doesNotMatch(notice, /service restart|restart the .*service/i);
-    assert.equal(f.V.app.session.activeTenantId, 'north');
-    assert.ok(!f.calls.some((c) => c.url.endsWith('/session/switch')));
-  }
-});
-
-test('lost, conflicting or malformed state replies read back once without inferring success or reload', async () => {
-  const result = { id: 'example-1', state: 'active', restartRequired: true };
-  for (const reply of [() => { throw new Error(); }, () => answer({}, 409), () => answer(result, 202),
-    () => answer({ ...result, id: 'other' }), () => answer({ ...result, state: 'suspended' }), () => answer({ ...result, restartRequired: false }),
-    () => answer({ ...result, restartRequired: 1 })]) {
-    const f = await registryFixture();
-    f.transport.reply = () => registryCalls(f).length === 2 ? reply() : answer({ tenants: [{ ...registry[1], state: 'active' }] });
-    await stateForm(f, result.id)();
-    assert.deepEqual(registryCalls(f).map((c) => c.method), ['GET', 'POST', 'GET']);
-    assert.match(f.node('#main').innerHTML, /data-state-tenant="example-1"[^>]*>Suspend</);
-    assert.match(f.node('#registry-message').textContent, /not confirmed/);
-    assert.match(f.node('#registry-message').textContent, /Do not repeat/);
-    assert.doesNotMatch(f.node('#registry-message').textContent, /recorded|supervisor|restart/i);
-  }
-});
-
-test('a suspension reply requiring a reload contradicts the expected transition', async () => {
-  const f = await registryFixture();
-  const id = registry[0].id;
-  f.transport.reply = () => registryCalls(f).length === 2
-    ? answer({ id, state: 'suspended', restartRequired: true })
-    : answer({ tenants: [{ ...registry[0], state: 'suspended' }] });
-  await stateForm(f, id)();
-  assert.deepEqual(registryCalls(f).map((c) => c.method), ['GET', 'POST', 'GET']);
-  const notice = f.node('#registry-message').textContent;
-  assert.match(notice, /not confirmed.*Do not repeat/);
-  assert.doesNotMatch(notice, /recorded|supervisor|restart/i);
-});
-
-test('state confirmation rechecks the displayed tenant and grant; late answers leave other pages alone', async () => {
-  for (const change of [{ platformAdmin: false }, { activeTenantId: 'south' }]) {
-    const f = await registryFixture();
-    const submit = stateForm(f, 'example-0');
-    Object.assign(f.V.app.session, change);
-    await submit();
-    assert.equal(registryCalls(f).length, 1);
-  }
-  const f = await registryFixture();
-  let finish;
-  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
-  const pending = stateForm(f, 'example-1')();
-  f.location.hash = '#overview';
-  await f.V.app.redraw();
-  finish(answer({ id: 'example-1', state: 'active', restartRequired: true }));
-  await pending;
-  assert.equal(f.node('#main').innerHTML, 'Example page');
-  assert.equal(registryCalls(f).length, 2);
-});
-
-test('closed or superseded state confirmations cannot write and tenant_changed stops readback', async () => {
-  const f = await registryFixture();
-  const closed = stateForm(f, 'example-0');
-  f.node('#modal').close();
-  await closed();
-  const stale = stateForm(f, 'example-0');
-  await f.V.app.redraw();
-  const current = stateForm(f, 'example-1');
-  await stale();
-  assert.equal(registryCalls(f).length, 2);
-  f.transport.reply = () => answer({ code: 'tenant_changed' }, 409);
-  await current();
-  assert.equal(f.V.app.tenantClosed, true);
-  assert.equal(registryCalls(f).length, 3);
-});
-
-const created = { id: 'new-1', name: 'New & Co', state: 'active', backupRetentionDays: 0, restartRequired: true };
-function createDialog(f) {
-  assert.match(f.node('#main').innerHTML, /id="new-tenant"/);
-  f.node('#new-tenant').onclick();
-  return (name = ' New & Co ', login = ' example-user ', days = '0') => {
-    f.node('#create-name').value = name;
-    f.node('#create-admin').value = login;
-    f.node('#create-days').value = days;
-    f.node('#create-tenant').onsubmit({ preventDefault() {} });
-    const confirm = f.node('#confirm-tenant').onsubmit;
-    return confirm && (() => confirm({ preventDefault() {} }));
+test('a tenant shows in one line how many of its agents trust its own root, and the details say why not all', async () => {
+  const open = async (tenant) => {
+    const f = await consoleFor({ ...session(tenant), platformAdmin: true });
+    for (const name of ['tables', 'forms', 'views-settings', 'views-tenants'])
+      vm.runInContext(readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8'), f.ctx);
+    return f;
   };
-}
-
-test('create validates all three fields before review and keeps the exact reviewed assignment on Back', async () => {
-  const f = await registryFixture();
-  const review = createDialog(f);
-  assert.match(f.node('#modal-body').innerHTML, /Private networks.*You can assign networks later/s);
-  assert.doesNotMatch(f.node('#modal-body').innerHTML, /only in the first tenant/);
-  for (const args of [['-bad'], ['x'.repeat(129)], ['New', '  '], ...['', '-1', '1.5', '1e2', '36501'].map((n) => ['New', 'account', n])]) {
-    assert.equal(review(...args), undefined);
-    assert.ok(f.node('[role=alert]').textContent);
-  }
-  review('New & Co', '<example>', '36500');
-  assert.match(f.node('#modal-body').innerHTML, /administrator access.*New tenant:.*New &amp; Co.*Administrator login:.*&lt;example&gt;/s);
-  assert.match(f.node('#modal-body').innerHTML, /36500 days/);
-  assert.match(f.node('#modal-body').innerHTML, supervisorReload);
-  assert.doesNotMatch(f.node('#modal-body').innerHTML, /service restart|restart the .*service/i);
-  f.node('#edit-tenant').onclick();
-  assert.match(f.node('#modal-body').innerHTML, /value="New &amp; Co".*value="&lt;example&gt;".*value="36500"/s);
-  assert.equal(registryCalls(f).length, 1);
-});
-
-const assigned = [{ network: '10.20.0.0/24', environment: 'production', connections: true }, { network: '10.21.0.0/24', environment: 'lab', connections: false }];
-const effect = { revision: 'r1', stops: '', narrows: '', unresolved: 0, unchecked: false, othersNarrow: '', othersUnresolved: 0, installation: 0, removed: { networks: [], dnsServers: [] } };
-const enter = (f, id) => ({
-  add: () => f.node(id).onclick({ target: { dataset: { addNetwork: '' } } }),
-  remove: (index) => f.node(id).onclick({ target: { dataset: { removeNetwork: String(index) } } }),
-  set: (index, networkField, value) => f.node(id).oninput({ target: { dataset: { networkField, index: String(index) }, value } }),
-  dns: (value) => f.node(id).oninput({ target: { dataset: { networkDns: '' }, value } }),
-});
-async function networksDialog(row = {}) {
-  const f = await registryFixture();
-  const south = { ...registry[0], isDefault: false, name: 'South <1>', networks: assigned, dnsServers: ['10.20.0.53'], assignmentRevision: 'a1', ...row };
-  const rows = [{ ...registry[5], name: 'North' }, south, { ...registry[7], networks: [], dnsServers: [], assignmentRevision: 'a7' }];
-  f.transport.reply = () => answer({ tenants: rows });
-  await f.V.app.redraw();
-  const open = (id = south.id) => f.node('#registry-results').onclick({ target: { closest: () => ({ dataset: { networksTenant: id } }) } });
-  const submit = (id) => f.node(id).onsubmit({ preventDefault() {} });
-  return { f, south, rows, open, edit: enter(f, '#edit-networks'), review: () => submit('#tenant-networks'), save: () => submit('#confirm-networks') };
-}
-
-test('the registry lists the networks of added tenants and edits only those', async () => {
-  const { f, open } = await networksDialog();
-  const html = f.node('#main').innerHTML;
-  assert.match(html, /10\.20\.0\.0\/24<\/code>\s*<small>Production<\/small>.*10\.21\.0\.0\/24<\/code>\s*<small>Lab · Agents only<\/small>/s);
-  assert.match(html, /Installation settings/);
-  assert.match(html, />None</);
-  assert.deepEqual([...html.matchAll(/data-networks-tenant="([^"]+)"/g)].map((m) => m[1]), ['example-0', 'example-7']);
-  open('example-5'); // The first tenant uses the addresses of the installation.
-  assert.equal(f.node('#tenant-networks').onsubmit, undefined);
-  for (const row of [{ networks: [{ network: 1 }], dnsServers: [], assignmentRevision: 'a1' }, { networks: [], dnsServers: [] }]) {
-    f.transport.reply = () => answer({ tenants: [{ ...registry[0], ...row }] });
+  let f = await open('north');
+  const row = { id: 'south', name: 'South & Co', state: 'active', open: true, isDefault: false, backupRetentionDays: 1, administrators: ['ida'], networks: [], dnsServers: [], assignmentRevision: 'r1', databaseBytes: 0 };
+  const show = async (values, more = {}) => {
+    f.transport.reply = () => answer({ tenants: [{ ...row, ...values }], ...more });
+    f.location.hash = '#settings/tenants';
     await f.V.app.redraw();
-    assert.match(f.node('#main').innerHTML, /incomplete information/);
-  }
-});
-
-test('networks are reviewed with their effect, saved once with that revision and kept on Back', async () => {
-  const { f, south, rows, open, edit, review, save } = await networksDialog();
-  open();
-  assert.match(f.node('#modal-body').innerHTML, /Private networks of <bdi>South &lt;1&gt;<\/bdi>/);
-  assert.match(f.node('#edit-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="production" selected.*value="10\.20\.0\.53"/s);
-  await review();
-  assert.match(f.node('[role=alert]').textContent, /Nothing changed/);
-  edit.add();
-  await review();
-  assert.match(f.node('[role=alert]').textContent, /Enter an address/);
-  edit.set(2, 'network', ' 10.22.0.0/16 ');
-  await review();
-  assert.match(f.node('[role=alert]').textContent, /Choose an environment/);
-  assert.equal(registryCalls(f).length, 2);
-  edit.set(2, 'environment', 'staging');
-  edit.set(2, 'connections', 'no');
-  edit.remove(0);
-  edit.dns(' 10.22.0.53;10.22.0.54 ');
-  f.transport.reply = () => answer({ ...effect, stops: '2 hosts, 1 target connection', unresolved: 1, othersNarrow: '1 network scan', removed: { networks: [assigned[0]], dnsServers: ['10.20.0.53'] } });
-  await review();
-  const next = { networks: [assigned[1], { network: '10.22.0.0/16', environment: 'staging', connections: false }], dnsServers: ['10.22.0.53', '10.22.0.54'] };
-  assert.equal(registryCalls(f)[2].url, '/api/v1/tenants/networks/review');
-  assert.deepEqual(JSON.parse(registryCalls(f)[2].body), { id: south.id, assignmentRevision: 'a1', ...next });
-  const shown = f.node('#modal-body').innerHTML;
-  assert.match(shown, /Stops working in this tenant: 2 hosts, 1 target connection.*1 saved name in this tenant gave no DNS answer.*in other tenants: 1 network scan/s);
-  assert.match(shown, /Assigned after saving.*10\.22\.0\.0\/16.*Removed or changed.*10\.20\.0\.0\/24.*10\.20\.0\.53.*stay reserved for it/s);
-  f.node('#back-networks').onclick();
-  assert.match(f.node('#edit-networks').innerHTML, /value="10\.22\.0\.0\/16".*value="10\.22\.0\.53, 10\.22\.0\.54"/s);
-  await review();
-  f.transport.reply = () => registryCalls(f).at(-1).url.endsWith('/networks') ? answer({ id: south.id, ...next, restartRequired: false }) : answer({ tenants: rows });
-  await Promise.all([save(), save()]);
-  const sent = registryCalls(f).filter((c) => c.url === '/api/v1/tenants/networks');
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].headers[assertion], 'north');
-  assert.equal(sent[0].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
-  assert.deepEqual(JSON.parse(sent[0].body), { id: south.id, revision: 'r1', ...next });
-  assert.equal(f.node('#registry-message').textContent, 'Saved the networks of South <1>.');
-});
-
-test('a refused review keeps the form, a refused or lost save never claims success', async () => {
-  const words = 'Another tenant already connects to addresses in 10.30.0.0/16.';
-  for (const [reply, expected] of [[() => answer({ error: words }, 409), words], [() => answer({ error: 'conflict: example refusal' }, 409), /^Example refusal\.$/], [() => answer({ error: 'Example refusal.' }, 400), 'Example refusal.'],
-    [() => answer({}, 500), /could not be checked/], [() => answer({ ...effect, revision: '' }), /could not be checked/], [() => answer({ ...effect, removed: undefined }), /could not be checked/], [() => { throw new Error(); }, /could not be checked/]]) {
-    const { f, open, edit, review } = await networksDialog();
-    open();
-    edit.set(0, 'network', '10.30.0.0/16');
-    f.transport.reply = reply;
-    f.node('#confirm-networks').onsubmit = null;
-    await review();
-    const alert = f.node('[role=alert]').textContent;
-    assert.ok(typeof expected === 'string' ? alert.includes(expected) : expected.test(alert), alert);
-    assert.equal(f.node('#confirm-networks').onsubmit, null);
-    assert.equal(f.node('[type=submit]').disabled, false);
-  }
-  for (const [reply, expected] of [[() => answer({ error: 'The effect changed.' }, 409), /not saved\. The effect changed/], [() => { throw new Error(); }, /not confirmed/],
-    [() => answer({ id: 'other', networks: [], restartRequired: false }), /not confirmed/], [() => answer({ id: 'example-0', networks: [], restartRequired: false }, 202), /not confirmed/],
-    [() => answer({ id: 'example-0', networks: [], dnsServers: [], restartRequired: true }), /Saved.*Restart the service/]]) {
-    const { f, rows, open, edit, review, save } = await networksDialog();
-    open();
-    edit.remove(0);
-    edit.remove(0);
-    f.transport.reply = () => answer(effect);
-    await review();
-    assert.match(f.node('#modal-body').innerHTML, /None\. The tenant reaches public addresses only/);
-    f.transport.reply = () => registryCalls(f).at(-1).url.endsWith('/networks') ? reply() : answer({ tenants: rows });
-    await save();
-    assert.match(f.node('#registry-message').textContent, expected);
-  }
-});
-
-test('create sends the reviewed networks with their revision', async () => {
-  const f = await registryFixture();
-  const review = createDialog(f);
-  const edit = enter(f, '#create-networks');
-  edit.add();
-  edit.set(0, 'network', '10.20.0.0/24');
-  edit.set(0, 'environment', 'production');
-  f.transport.reply = () => answer({ ...effect, othersUnresolved: 2 });
-  review();
-  await new Promise(setImmediate);
-  await new Promise(setImmediate);
-  const networks = { networks: [assigned[0]], dnsServers: [] };
-  assert.deepEqual(JSON.parse(registryCalls(f)[1].body), networks);
-  assert.match(f.node('#modal-body').innerHTML, /10\.20\.0\.0\/24.*Production.*Agents and connections.*2 saved names in other tenants/s);
-  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ error: 'The effect changed.' }, 409) : answer({ tenants: [] });
-  await f.node('#confirm-tenant').onsubmit({ preventDefault() {} });
-  assert.deepEqual(JSON.parse(registryCalls(f)[2].body), { name: 'New & Co', adminUsername: 'example-user', backupRetentionDays: 0, ...networks, networksRevision: 'r1' });
-  assert.match(f.node('#registry-message').textContent, /not created\. The effect changed\./);
-  // The form is open again with everything typed. Creating needs a new review and nothing was sent again.
-  assert.equal(f.node('#modal').open, true);
-  assert.match(f.node('#modal-body').innerHTML, /id="create-tenant".*value="New &amp; Co".*value="example-user".*value="0"/s);
-  assert.match(f.node('#create-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="production" selected/s);
-  assert.match(f.node('[role=alert]').textContent, /not created\. The effect changed\./);
-  assert.deepEqual(registryCalls(f).slice(1).map((c) => `${c.method} ${c.url}`),
-    ['POST /api/v1/tenants/networks/review', 'POST /api/v1/tenants/create', 'GET /api/v1/tenants']);
-  await f.V.app.redraw(); // Kept once: a later list does not open it again.
-  f.node('#modal').close();
-  await f.V.app.redraw();
-  assert.equal(f.node('#modal').open, false);
-});
-
-test('a second administrator’s older view is refused at the review and reopens next to the networks assigned now', async () => {
-  const { f, south, rows, open, edit, review, save } = await networksDialog();
-  open();
-  edit.add();
-  edit.set(2, 'network', '10.23.0.0/16');
-  edit.set(2, 'environment', 'lab');
-  // Another administrator saved 10.22.0.0/16 meanwhile.
-  const added = { network: '10.22.0.0/16', environment: 'staging', connections: false };
-  const latest = [rows[0], { ...south, networks: [...assigned, added], assignmentRevision: 'a2' }, rows[2]];
-  const words = 'The networks of this tenant changed after you opened them.';
-  f.node('#confirm-networks').onsubmit = null;
-  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ error: words, code: 'networks_changed' }, 409) : answer({ tenants: latest });
-  await review();
-  assert.equal(JSON.parse(registryCalls(f)[2].body).assignmentRevision, 'a1');
-  assert.equal(f.node('#confirm-networks').onsubmit, null);
-  assert.equal(f.node('#modal').open, true);
-  assert.match(f.node('#modal-body').innerHTML, /Assigned now.*10\.20\.0\.0\/24.*10\.21\.0\.0\/24.*10\.22\.0\.0\/16.*10\.20\.0\.53.*Your entries/s);
-  assert.match(f.node('#edit-networks').innerHTML, /value="10\.20\.0\.0\/24".*value="10\.21\.0\.0\/24".*value="10\.23\.0\.0\/16"/s);
-  assert.doesNotMatch(f.node('#edit-networks').innerHTML, /10\.22\.0\.0/);
-  assert.equal(f.node('[role=alert]').textContent, words);
-  assert.equal(registryCalls(f).length, 4); // Review and list. Nothing was reviewed or saved by itself.
-  // The new review starts from the networks assigned now and names what the entries would remove.
-  f.transport.reply = () => answer({ ...effect, removed: { networks: [added], dnsServers: [] } });
-  await review();
-  assert.equal(JSON.parse(registryCalls(f)[4].body).assignmentRevision, 'a2');
-  assert.match(f.node('#modal-body').innerHTML, /Assigned after saving.*10\.23\.0\.0\/16.*Removed or changed.*10\.22\.0\.0\/16/s);
-  f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? answer({ id: south.id, networks: [...assigned, assigned[0]], restartRequired: false }) : answer({ tenants: latest });
-  await save();
-  assert.match(f.node('#registry-message').textContent, /^Saved the networks/);
-  assert.equal(f.node('#modal').open, false);
-});
-
-test('a save that is refused or not confirmed keeps the entries and never repeats itself', async () => {
-  for (const [reply, words] of [[() => answer({ error: 'The effect changed.' }, 409), /not saved\. The effect changed/], [() => { throw new Error(); }, /not confirmed/]]) {
-    const { f, south, rows, open, edit, review, save } = await networksDialog();
-    open();
-    edit.set(0, 'network', '10.24.0.0/16');
-    f.transport.reply = () => answer(effect);
-    await review();
-    let list = () => { throw new Error(); };
-    f.transport.reply = () => registryCalls(f).at(-1).method === 'POST' ? reply() : list();
-    await save();
-    assert.equal(f.node('#modal').open, false); // The list failed too. The entries wait for the next one.
-    const latest = { ...south, networks: [assigned[1]], assignmentRevision: 'a2' };
-    list = () => answer({ tenants: [rows[0], latest, rows[2]] });
-    await f.V.app.redraw();
-    assert.equal(f.node('#modal').open, true);
-    assert.match(f.node('#edit-networks').innerHTML, /value="10\.24\.0\.0\/16"/);
-    assert.match(f.node('[role=alert]').textContent, words);
-    assert.equal(registryCalls(f).filter((c) => c.url === '/api/v1/tenants/networks').length, 1);
-    assert.equal(registryCalls(f).filter((c) => c.url.endsWith('/review')).length, 1);
-    f.transport.reply = () => answer(effect);
-    await review();
-    assert.equal(JSON.parse(registryCalls(f).at(-1).body).assignmentRevision, 'a2');
-  }
-  // A lost answer after a completed save leaves nothing to enter again.
-  const { f, south, rows, open, edit, review, save } = await networksDialog();
-  open();
-  edit.remove(0);
-  edit.dns('');
-  f.transport.reply = () => answer(effect);
-  await review();
-  f.transport.reply = () => {
-    if (registryCalls(f).at(-1).method === 'POST') throw new Error();
-    return answer({ tenants: [rows[0], { ...south, networks: [assigned[1]], dnsServers: [], assignmentRevision: 'a2' }] });
+    const page = f.node('#main').innerHTML;
+    f.transport.reply = () => answer({});
+    await f.actions.get('tenant-details')({ dataset: { id: 'south' } });
+    assert.match(page, /tenant-registry/);
+    return { page, line: /<small>(\d+ of \d+ agents? trusts? its own root)</.exec(page)?.[1], details: /<dt>Agents<\/dt><dd>([^<]*)</.exec(f.node('#modal-body').innerHTML)?.[1] };
   };
-  await save();
-  assert.equal(f.node('#modal').open, false);
-  assert.match(f.node('#registry-message').textContent, /not confirmed/);
-});
-
-test('damaged networks are shown with their fault and can be replaced, also with none', async () => {
-  const fault = 'The saved networks of this tenant are damaged.';
-  const { f, south, open, edit, review } = await networksDialog({ networks: [], dnsServers: [], networksFault: fault });
-  assert.match(f.node('#main').innerHTML, /Damaged<\/strong><p class="break">The saved networks of this tenant are damaged\./);
-  open();
-  assert.match(f.node('#modal-body').innerHTML, /class="notice">The saved networks of this tenant are damaged\./);
-  f.transport.reply = () => answer({ ...effect, installation: 2 });
-  await review();
-  assert.deepEqual(JSON.parse(registryCalls(f).at(-1).body), { id: south.id, assignmentRevision: 'a1', networks: [], dnsServers: [] });
-  assert.match(f.node('#modal-body').innerHTML, /2 channels for installation alerts may lead into these networks/);
-  f.node('#back-networks').onclick();
-  edit.add();
-  assert.match(f.node('#edit-networks').innerHTML, /data-index="0"/);
-});
-
-test('fields are locked while the networks are checked', async () => {
-  const { f, open, edit, review } = await networksDialog();
-  open();
-  edit.remove(0);
-  const fields = [{ disabled: false }, { disabled: false }];
-  let asked;
-  f.node('#tenant-networks').querySelectorAll = (selector) => { asked = selector; return fields; };
-  let finish;
-  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
-  const running = review();
-  await new Promise(setImmediate);
-  assert.equal(asked, 'input, select, [data-add-network], [data-remove-network]');
-  assert.deepEqual([...fields, f.node('[type=submit]')].map((c) => c.disabled), [true, true, true]);
-  finish(answer({ error: 'Example refusal.' }, 409));
-  await running;
-  assert.deepEqual([...fields, f.node('[type=submit]')].map((c) => c.disabled), [false, false, false]);
-  assert.equal(f.node('[role=alert]').textContent, 'Example refusal.');
-});
-
-test('create accepts only the 201 contract, never retries or assumes a matching registry name proves access', async () => {
-  for (const [reply, words, confirmed = false] of [
-    [() => answer(created, 201), /Created New & Co/, true],
-    [() => answer(created), /not confirmed/],
-    [() => answer({ ...created, restartRequired: undefined }, 201), /not confirmed/],
-    [() => answer({ ...created, restartRequired: false }, 201), /not confirmed/],
-    [() => answer({ ...created, backupRetentionDays: 1 }, 201), /not confirmed/],
-    [() => answer({}, 400), /rejected/], [() => answer({}, 409), /conflicting name/],
-    [() => { throw new Error(); }, /does not confirm administrator access/],
+  for (const [agents, line, details] of [
+    [undefined, undefined, undefined],
+    [{ own: 0, left: {} }, undefined, undefined],
+    [{ own: 1, left: {} }, undefined, 'Its agent trusts its own root'],
+    [{ own: 12, left: {} }, undefined, 'All 12 agents trust its own root'],
+    [{ own: 0, left: { version: 1 } }, '0 of 1 agent trusts its own root', '0 of 1 agent trusts its own root: 1 needs an agent update'],
+    [{ own: 9, left: { version: 2, connection: 1 } }, '9 of 12 agents trust its own root', '9 of 12 agents trust its own root: 2 need an agent update, 1 cannot connect with it'],
+    [{ own: 9, left: { clock: 1, unknown: 2 } }, '9 of 12 agents trust its own root', '9 of 12 agents trust its own root: 1 has a wrong clock, 2 are not known yet'],
   ]) {
-    const f = await registryFixture();
-    const confirm = createDialog(f)();
-    assert.match(f.node('#modal-body').innerHTML, /No automatic cleanup/);
-    f.transport.reply = () => registryCalls(f).length === 2 ? reply() : answer({ tenants: [created] });
-    await Promise.all([confirm(), confirm()]);
-    const calls = registryCalls(f);
-    assert.deepEqual(calls.map((c) => c.method), ['GET', 'POST', 'GET']);
-    assert.equal(calls[1].url, '/api/v1/tenants/create');
-    assert.equal(calls[1].headers[assertion], 'north');
-    assert.equal(calls[1].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
-    assert.deepEqual(JSON.parse(calls[1].body), { name: created.name, adminUsername: 'example-user', backupRetentionDays: 0 });
-    const notice = f.node('#registry-message').textContent;
-    assert.match(notice, words);
-    assert.equal(supervisorReload.test(notice), confirmed);
-    assert.doesNotMatch(notice, /service restart|restart the .*service/i);
-    if (!confirmed) assert.doesNotMatch(notice, /Created New & Co|supervisor/i);
-    if (notice.includes('not confirmed')) assert.match(notice, /Do not repeat/);
-    assert.equal(f.V.app.session.activeTenantId, 'north');
-    assert.ok(!f.calls.some(({ url }) => url.includes('/switch')));
+    const shown = await show({ agents });
+    assert.deepEqual([shown.line, shown.details], [line, details], JSON.stringify(agents));
+    assert.doesNotMatch(shown.page, /console-own-ca/);
   }
-});
-
-test('create from an empty list guards stale review and stops on tenant change', async () => {
-  const f = await registryFixture();
-  const stale = createDialog(f)();
-  f.transport.reply = () => answer({ tenants: [] });
-  await f.V.app.redraw();
-  await stale();
-  assert.equal(registryCalls(f).length, 2);
-  f.transport.reply = () => answer({ code: 'tenant_changed' }, 409);
-  await createDialog(f)()();
-  assert.equal(f.V.app.tenantClosed, true);
-  assert.equal(registryCalls(f).length, 3);
-});
-
-test('rename pins previous spelling and page tenant, reads back success, conflict and uncertain outcomes once', async () => {
-  for (const [reply, words] of [
-    [() => answer({ id: 'example-1', name: 'New' }), /Renamed/],
-    [() => answer({}, 409), /registry changed/],
-    [() => { throw new Error('offline'); }, /not confirmed/],
-    [() => answer({ id: 'other', name: 'New' }), /not confirmed/],
-  ]) {
-    const f = await registryFixture();
-    const submit = renameForm(f);
-    for (const value of ['', 'Example & 1', '<name>', 'A'.repeat(129)]) await submit(value);
-    assert.equal(registryCalls(f).length, 1);
-    f.transport.reply = () => registryCalls(f).length === 2 ? reply() : answer({ tenants: registry });
-    await Promise.all([submit(' New '), submit('New')]);
-    const calls = registryCalls(f);
-    assert.deepEqual(calls.map((c) => c.method), ['GET', 'POST', 'GET']);
-    assert.equal(calls[1].url, '/api/v1/tenants/rename');
-    assert.equal(calls[1].headers[assertion], 'north');
-    assert.equal(calls[1].headers['X-CSRF-Token'], f.V.app.session.csrfToken);
-    assert.deepEqual(JSON.parse(calls[1].body), { id: 'example-1', previousName: 'Example & 1', name: 'New' });
-    assert.match(f.node('#registry-message').textContent, words);
-  }
-});
-
-test('retired dialogs cannot submit, late rename cannot replace another page, grant loss retires the document', async () => {
-  const f = await registryFixture();
-  const stale = renameForm(f);
-  await f.V.app.redraw();
-  await stale('Ignored');
-  assert.equal(registryCalls(f).length, 2);
-  let finish;
-  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
-  const pending = renameForm(f)('New');
-  f.location.hash = '#overview';
-  await f.V.app.redraw();
-  finish(answer({ id: 'example-1', name: 'New' }));
-  await pending;
-  assert.equal(f.node('#main').innerHTML, 'Example page');
-  assert.equal(registryCalls(f).length, 3);
-  await f.V.enter(session());
-  assert.equal(f.V.app.tenantClosed, true);
-});
-
-test('registry reload ignores a superseded read, handles empty data and removes stale rows on denial', async () => {
-  const f = await registryFixture();
-  let finish;
-  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
-  const pending = f.V.app.redraw();
-  f.transport.reply = () => answer({ tenants: [] });
-  await f.V.app.redraw();
-  finish(answer({ tenants: registry }));
-  await pending;
-  assert.match(f.node('#main').innerHTML, /No registered tenants/);
-  f.transport.reply = () => answer({ tenants: [{ ...registry[0], backupRetentionDays: -1 }] });
-  await f.V.app.redraw();
-  assert.match(f.node('#main').innerHTML, /incomplete information/);
-  f.transport.reply = () => answer({}, 403);
-  await f.V.app.redraw();
-  assert.doesNotMatch(f.node('#main').innerHTML, /example-0|data-rename-tenant/);
-  assert.match(f.node('#main').innerHTML, /Try again/);
-});
-
-test('reopening during rename waits for the POST and reads once; tenant change stops readback', async () => {
-  const f = await registryFixture();
-  let finish;
-  f.transport.reply = () => new Promise((resolve) => { finish = resolve; });
-  const pending = renameForm(f)('New');
-  f.transport.reply = () => answer({ tenants: [] });
-  const reopened = f.V.app.redraw();
-  assert.equal(registryCalls(f).length, 2);
-  finish(answer({ id: 'example-1', name: 'New' }));
-  await Promise.all([pending, reopened]);
-  assert.deepEqual(registryCalls(f).map((call) => call.method), ['GET', 'POST', 'GET']);
-  assert.match(f.node('#main').innerHTML, /No registered tenants/);
-  const other = await registryFixture();
-  other.transport.reply = () => answer({ code: 'tenant_changed' }, 409);
-  await renameForm(other)('New');
-  assert.equal(other.V.app.tenantClosed, true);
-  assert.equal(registryCalls(other).length, 2);
+  const consoleOwnCA = 'console.example.test';
+  assert.match((await show({ isDefault: true }, { consoleOwnCA })).page, /Use a publicly trusted certificate for console\.example\.test\.[^]*Switch to South &amp; Co, order/);
+  f = await open('south');
+  assert.match((await show({ isDefault: true }, { consoleOwnCA })).page, /href="#certificates\/new">Order the certificate here/);
 });
 
 function withReports({ V, ctx }) {
@@ -850,7 +275,8 @@ test('split exports use only typed GETs, no native report routes, fixed filename
     assert.equal(call.headers['X-CSRF-Token'], 'fixture-north');
     assert.equal(call.redirect, 'error');
     assert.equal(call.cache, 'no-store');
-    assert.equal(saved.at(-1), filename);
+    // A provider saves files of many tenants. The name of an agent package stays, because the setup guides name it.
+    assert.equal(saved.at(-1), filename.replace(/^vernimp-(?!agent-)/, 'vernimp-north-co-'));
     assert.equal(await files.at(-1).text(), 'example');
     assert.equal(revoked.length, saved.length);
   }
@@ -899,7 +325,7 @@ test('split range submissions preserve validation, select only explicit formats 
   const form = { elements: { from, to }, classList: { contains: () => true }, querySelector: () => node('error'),
     addEventListener(name, fn) { handlers[name] = fn; } };
   page.querySelectorAll = (selector) => selector === '.report-range' ? [form] : [];
-  V.views.reports.bind(node('main'), {}, {});
+  V.views['reports-inventory'].bind(node('main'), {}, {});
   let chosen, prevented = 0;
   V.exportFile = (_, params) => { chosen = params; };
   const send = (value) => handlers.submit({ preventDefault() { prevented++; }, submitter: { value } });
@@ -946,7 +372,7 @@ test('print tabs rebuild inert content, require the footer, and print the origin
     const count = calls.length;
     await V.exportFile({}, { kind });
     assert.equal(tab.opener, null);
-    assert.match(tab.document.title, /Tenant: north/);
+    assert.match(tab.document.title, /Tenant: North & Co/);
     assert.equal(rendered.childNodes[2].text, '<img>');
     const button = rendered.querySelector('button');
     assert.equal(button.onclick, undefined);
@@ -982,7 +408,7 @@ test('combined mode has neither a selector nor an assertion; one assignment is a
   assert.ok(combined.calls.every((c) => !(assertion in c.headers)));
   const one = await consoleFor(session('north', ['north']));
   assert.equal(one.node('#tenant-context').hidden, false);
-  assert.match(one.node('#tenant-context').innerHTML, /north/);
+  assert.match(one.node('#tenant-context').innerHTML, /North &amp; Co/);
   assert.doesNotMatch(one.node('#tenant-context').innerHTML, /button/);
   await one.V.api.call('signOut');
   assert.equal(one.calls[0].headers[assertion], undefined);
@@ -1002,11 +428,13 @@ test('cancelling the switch keeps the current page and does not write', async ()
 test('only an explicit choice posts once, using the displayed tenant and original CSRF; new document starts at overview', async () => {
   const { V, node, actions, calls, location, transport, submit } = await consoleFor(session('north', ['north', 'south', '<example>']), '#certificates/demo');
   assert.match(node('#tenant-context').innerHTML, /choose-tenant/);
-  assert.match(node('document').title, /north/);
+  assert.match(node('document').title, /North & Co/);
+  transport.reply = () => answer(session('north', ['north', 'south', '<example>'])); // the list is read again when it opens
   actions.get('choose-tenant')();
-  assert.match(node('#modal-title').textContent, /Tenant: north/);
-  assert.match(node('#modal-body').innerHTML, /&lt;example&gt;/);
-  assert.doesNotMatch(node('#modal-body').innerHTML, /value="north"/);
+  assert.match(node('#modal-title').textContent, /Tenant: North & Co/);
+  const options = node('#tenant-options').innerHTML;
+  assert.match(options, /&lt;example&gt;|&lt;/);
+  assert.match(options, /data-tenant="north" aria-current="true" disabled/);
   const posts = () => calls.filter((c) => c.method === 'POST');
   for (const invalid of ['', 'north', 'elsewhere']) await submit(invalid);
   assert.equal(posts().length, 0);
@@ -1014,6 +442,7 @@ test('only an explicit choice posts once, using the displayed tenant and origina
   transport.reply = () => new Promise((resolve) => { finish = resolve; });
   const changing = submit('south');
   await submit('south');
+  await new Promise(setImmediate);
   assert.equal(posts().length, 1);
   const [post] = posts();
   assert.equal(post.url, '/api/v1/session/switch');
@@ -1044,14 +473,14 @@ test('a dialog names the tenant unless it concerns the installation, and a name 
     put(node('#modal-body'), html`<h2 id="modal-title">${heading}</h2>`);
     return node('#modal-title').textContent;
   };
-  assert.equal(title('Edit'), ' · Tenant: north');
+  assert.equal(title('Edit'), ' · Tenant: North & Co');
   assert.equal(title(html`Edit <span data-installation>· Installation</span>`), '');
-  assert.equal(title('Edit <span data-installation>'), ' · Tenant: north');
+  assert.equal(title('Edit <span data-installation>'), ' · Tenant: North & Co');
 });
 
 test('unknown, denied, malformed and stale switch outcomes require a read, never another submission', async () => {
   for (const [reply, message] of [
-    [() => { throw new Error(); }, /not confirmed/], [() => answer({}, 403), /Could not switch/],
+    [() => { throw new Error(); }, /not confirmed/], [() => answer({}, 403), /Could not open South &amp; Co/],
     [() => answer(session()), /not confirmed/], [() => answer({}, 401), /session ended/],
     [() => answer({ code: 'tenant_changed' }, 409), /active tenant changed/],
   ]) {
@@ -1072,7 +501,7 @@ test('a closed tenant is named with its reason on its pages, on a switch, in the
   const reason = 'The tenant is closed: example <reason>.';
   const closed = () => answer({ code: 'tenant_closed', error: reason }, 503);
   const f = await consoleFor({ ...session(), platformAdmin: true, closedTenants: ['south'] });
-  assert.match(f.node('#banners').innerHTML, /role="alert"><strong>Tenant is closed<\/strong>[^]*<bdi>south<\/bdi>[^]*#settings\/tenants/);
+  assert.match(f.node('#banners').innerHTML, /role="alert"><strong[^>]*>South &amp; Co is closed<\/strong>[^]*#settings\/tenants/);
   f.V.views.overview.load = () => f.V.api.call('health');
   f.transport.reply = closed;
   await f.V.app.redraw();
@@ -1081,7 +510,7 @@ test('a closed tenant is named with its reason on its pages, on a switch, in the
   await assert.rejects(f.V.api.call('renameTenant', { body: {} }), { tenantClosed: true, outcomeUnknown: false });
   f.actions.get('choose-tenant')();
   await f.submit('south');
-  assert.match(f.node('#gate-body').innerHTML, /<h1>Tenant is closed<\/h1><p>The tenant is closed: example &lt;reason&gt;\. You are still in tenant north\./);
+  assert.match(f.node('#gate-body').innerHTML, /<h1[^>]*>South &amp; Co is closed<\/h1><p[^>]*>The tenant is closed: example &lt;reason&gt;\. You are still in North &amp; Co\./);
   // Other 503 answers stay unknown outcomes.
   const busy = await consoleFor(session());
   assert.doesNotMatch(busy.node('#banners').innerHTML, /closed/);
@@ -1091,23 +520,6 @@ test('a closed tenant is named with its reason on its pages, on a switch, in the
   assert.match(busy.node('#gate-body').innerHTML, /not confirmed/);
   const member = await consoleFor({ ...session(), closedTenants: ['south'] });
   assert.doesNotMatch(member.node('#banners').innerHTML, /closed/, 'only platform administrators can open the list');
-});
-
-test('the tenant list shows closed tenants with their reason and finds them by status', async () => {
-  const f = await registryFixture();
-  const rows = [{ id: 'north', name: 'North', state: 'active', backupRetentionDays: 1, isDefault: true },
-    { id: 'south', name: 'South', state: 'suspended', backupRetentionDays: 1, isDefault: false, closedReason: 'Example <reason>.' }];
-  f.transport.reply = () => answer({ tenants: rows });
-  await f.V.app.redraw();
-  const html = f.node('#main').innerHTML;
-  assert.equal(html.match(/<strong>Closed<\/strong>/g).length, 1);
-  assert.match(html, /south[^]*Example &lt;reason&gt;\.[^]*<strong>Closed<\/strong><small>Suspended<\/small>/);
-  f.node('#registry-search').value = 'closed';
-  f.node('#registry-search').oninput();
-  assert.equal(f.node('#registry-count').textContent, '1 of 2 registered');
-  rows[1].closedReason = 5;
-  await f.V.app.redraw();
-  assert.match(f.node('#main').innerHTML, /incomplete information/);
 });
 
 test('tenant_changed on an ordinary write invalidates late reads and dialogs; other conflicts stay local', async () => {
@@ -1172,7 +584,7 @@ test('a message hint must resolve before any detail read; another tenant needs e
   assert.deepEqual(other.loaded, ['overview']);
   assert.equal(other.calls.find((c) => c.url.endsWith(hint)).headers[assertion], 'north');
   assert.ok(other.calls.every((c) => c.method === 'GET'));
-  assert.match(other.node('#modal-body').innerHTML, /value="south" selected/);
+  assert.match(other.node('#modal-body').innerHTML, /This link belongs to South &amp; Co[^]*You are in North &amp; Co[^]*Switch and open/);
   const same = await consoleFor(session(), link, resolved('north'));
   assert.deepEqual(same.loaded, ['certificate']);
   for (const reply of [() => answer({}, 404), resolved('other')]) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -33,7 +34,8 @@ type backupSet struct {
 	installation       *vault.Vault
 	instance, id, plan string
 	record             Record
-	update             *UpdateSetOptions // nil for ordinary backups
+	update             *UpdateSetOptions    // nil for ordinary backups
+	service            *InstallationOptions // only for a set of the running service
 	alreadyComplete    bool
 }
 
@@ -242,7 +244,7 @@ func (s *backupSet) run(ctx context.Context) error {
 		if err := store.AbandonBackupSet(ctx, tx, s.id, reason.Error(), s.opt.Clock.Now()); err != nil {
 			return err
 		}
-		aud := audit.New(s.platform, s.opt.Clock)
+		aud := s.writer(s.platform)
 		if err := aud.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "backup.set_abandoned", ObjectType: "system", ObjectID: backupID,
 			Detail: map[string]any{"setId": s.id, "reason": reason.Error()}}); err != nil {
 			return err
@@ -318,12 +320,16 @@ func verifyPlatformChain(ctx context.Context, db *store.DB, clk clock.Clock) err
 }
 
 func (s *backupSet) execute(ctx context.Context) error {
-	if err := checkRestoreRegister(ctx, s.platform); err != nil {
-		return err
-	}
-	for _, cell := range s.opt.cells {
-		if cell.db == nil || checkRestoreRegister(ctx, cell.db) != nil {
-			return store.ErrConflict
+	// Nothing converts a running tenant service. Its set checks the register in
+	// every snapshot, where a finished conversion can be told from an open one.
+	if s.service == nil {
+		if err := checkRestoreRegister(ctx, s.platform); err != nil {
+			return err
+		}
+		for _, cell := range s.opt.cells {
+			if cell.db == nil || checkRestoreRegister(ctx, cell.db) != nil {
+				return store.ErrConflict
+			}
 		}
 	}
 	if err := verifyPlatformChain(ctx, s.platform, s.opt.Clock); err != nil {
@@ -342,6 +348,9 @@ func (s *backupSet) execute(ctx context.Context) error {
 		return err
 	}
 	if err = os.MkdirAll(s.opt.Out, 0700); err != nil {
+		return err
+	}
+	if err = s.writeStart(ctx); err != nil {
 		return err
 	}
 	members, err := store.ListBackupSetMembers(ctx, s.platform.SQL(), s.id)
@@ -428,7 +437,7 @@ func (s *backupSet) execute(ctx context.Context) error {
 	}
 	var alerts error
 	for _, m := range members {
-		if m.Target == platformTarget {
+		if m.Target == platformTarget || s.closed(m.Target) {
 			continue
 		}
 		c, err := s.cell(ctx, m.Target)
@@ -451,18 +460,24 @@ func (s *backupSet) execute(ctx context.Context) error {
 			return c.aud.RaiseAlert(ctx, tx, "system", backupID, incompleteCondition, "This database was not backed up. Check its backup files and available space, then run a complete backup.")
 		}))
 	}
+	incomplete := "The backup set is incomplete. Check the failed databases and run another backup."
+	if missing, err := s.failed(ctx); err != nil {
+		return err
+	} else if s.service != nil {
+		incomplete = notBackedUp(missing)
+	}
 	err = s.platform.Tx(ctx, func(tx *sql.Tx) error {
 		if err := store.FinishBackupSet(ctx, tx, s.id, s.opt.Clock.Now()); err != nil {
 			return err
 		}
-		aud := audit.New(s.platform, s.opt.Clock)
+		aud := s.writer(s.platform)
 		if manifest.Complete {
 			if err := aud.CloseAlert(ctx, tx, "system", backupID, abandonedCondition); err != nil {
 				return err
 			}
 			return aud.CloseAlert(ctx, tx, "system", backupID, incompleteCondition)
 		}
-		return aud.RaiseAlert(ctx, tx, "system", backupID, incompleteCondition, "The backup set is incomplete. Check the failed databases and run another backup.")
+		return aud.RaiseAlert(ctx, tx, "system", backupID, incompleteCondition, incomplete)
 	})
 	if err != nil {
 		return errors.Join(err, alerts)
@@ -481,7 +496,7 @@ func (s *backupSet) execute(ctx context.Context) error {
 
 func (s *backupSet) cell(ctx context.Context, target string) (setCell, error) {
 	c := s.opt.cells[target]
-	if c.db == nil || c.aud == nil || c.db == s.platform {
+	if c.db == nil || c.aud == nil && s.service == nil || c.db == s.platform {
 		return setCell{}, store.ErrConflict
 	}
 	tenant, err := store.GetTenant(ctx, s.platform.SQL(), target)
@@ -545,6 +560,11 @@ func (p *publication) checkSnapshot(ctx context.Context, db *store.DB, m Manifes
 }
 
 func (s *backupSet) backup(ctx context.Context, target string) error {
+	if s.service != nil && slices.Contains(s.service.Omitted, target) {
+		return s.platform.Tx(ctx, func(tx *sql.Tx) error {
+			return store.OmitBackupMember(ctx, tx, s.id, target, s.opt.Clock.Now())
+		})
+	}
 	m := store.BackupSetMember{SetID: s.id, Target: target, State: "failed"}
 	db, v, err := s.source(ctx, target)
 	if err == nil {

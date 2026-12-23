@@ -54,7 +54,7 @@ func call(ctx context.Context, target adapters.Target, method, path string, body
 	}
 	defer resp.Body.Close()
 	if method == http.MethodGet && resp.StatusCode == http.StatusNotFound {
-		return remote.New(remote.Terminal, "OPNsense read", errMissingEndpoint)
+		return &remote.Error{Kind: remote.Terminal, Msg: "OPNsense read", Err: errMissingEndpoint, Missing: true}
 	}
 	if resp.StatusCode != http.StatusOK {
 		if kind == remote.Unknown && 200 <= resp.StatusCode && resp.StatusCode < 400 {

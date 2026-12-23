@@ -25,7 +25,7 @@ func (a *App) signInConverted(parent context.Context, in authn.Callback) (authn.
 
 func (a *App) signInDirectory(parent context.Context, in authn.Callback, converted bool) (authn.Arrival, error) {
 	var none authn.Arrival
-	if a.initialPair == nil || a.Platform == nil || a.chainAlert.Load() || len(a.splitCells) == 0 || a.API.SignIn == nil || a.API.SignIn.Service != a.Platform.Auth {
+	if a.initialPair == nil || a.Platform == nil || a.chainAlert.Load() || len(a.cells()) == 0 || a.API.SignIn == nil || a.API.SignIn.Service != a.Platform.Auth {
 		return none, store.ErrConflict
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -37,7 +37,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 	if !pinned(a.Platform.DB) {
 		return none, store.ErrConflict
 	}
-	cells := make(map[string]*App, len(a.splitCells))
+	cells := make(map[string]*App, len(a.cells()))
 	var held []*App
 	defer func() {
 		for i := len(held) - 1; i >= 0; i-- {
@@ -56,7 +56,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 		held = append(held, c)
 		return true
 	}
-	for _, c := range a.splitCells {
+	for _, c := range a.cells() {
 		// Converted sign-in holds only reached cells after the provider
 		// exchange. Guest sign-in still checks every cell for absence.
 		if c == nil || c.Cell == nil || c.Platform != a.Platform || cells[string(c.ID)] != nil || (!converted && !hold(c)) {
@@ -85,7 +85,9 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 			!splitPlatformReady(request, pt, a.initialPair.activationHash) {
 			return store.ErrConflict
 		}
-		expected, err := c.Audit.Head(request)
+		// The platform's write lock is held here. Tail keeps the time short,
+		// however long the history of the tenant is.
+		expected, err := c.Audit.Tail(request, c.DB.SQL())
 		if err != nil {
 			return store.ErrConflict
 		}
@@ -106,7 +108,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 				return store.ErrConflict
 			}
 			b := store.SplitCellDirectoryBinding{CellInstanceID: instance, PlatformInstanceID: target.PlatformInstanceID, TenantID: target.TenantID, UserID: u.ID, Source: authn.SourceDirectory, IDPTenant: u.IDPTenant, IDPSubject: u.IDPSubject}
-			actual, err = splitSnapshotHead(request, tx)
+			actual, err = c.Audit.Tail(request, tx)
 			// A viewer never takes ownership of a scheduled job. Check the
 			// journal of each reached cell in the same snapshot as the identity
 			// and audit head: running work and unresolved effects prevent entry.
@@ -143,7 +145,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 		}
 		// An unreached cell keeps working and may have appended since. Its live
 		// chain must still contain the snapshot that proved absence.
-		if !reached && (c.Audit.CheckAnchor(request, actual.Seq, actual.Hash) != nil || !pinned(c.DB) || c.chainAlert.Load()) {
+		if !reached && (!liveChainContains(request, c, actual) || !pinned(c.DB) || c.chainAlert.Load()) {
 			return store.ErrConflict
 		}
 		if reached {
@@ -155,14 +157,15 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 	if converted {
 		check := func(request context.Context, pt *sql.Tx, u store.User, g authn.ConvertedAccess) error {
 			instance, _, err := store.GetInstance(request, pt)
-			if err != nil || audit.CheckSnapshot(request, pt, head.Seq, head.Hash) != nil {
+			if err != nil {
 				return store.ErrConflict
 			}
+			anchored := head
 			// Other platform events can commit during OIDC redemption. The
 			// verified chain must extend the anchor, and the session must
 			// follow the actual head of this writer.
-			head, err = splitSnapshotHead(request, pt)
-			if err != nil || a.chainAlert.Load() || !pinned(a.Platform.DB) {
+			head, err = a.Platform.Audit.Tail(request, pt)
+			if err != nil || !audit.Contains(request, pt, anchored) || a.chainAlert.Load() || !pinned(a.Platform.DB) {
 				return store.ErrConflict
 			}
 			for id, role := range g.Tenants {
@@ -176,7 +179,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 					// LoginTenant cannot select it and dispatch cannot reach it.
 					path, err := cellpath.CellPath(a.splitBase, t)
 					blocked, readErr := tenantChainHeld(request, pt, id)
-					if err == nil && readErr == nil && !blocked && a.initialPair.added[path] == nil {
+					if err == nil && readErr == nil && !blocked && a.initialPair.pins()[path] == nil {
 						continue
 					}
 				}
@@ -203,17 +206,17 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 	if out.Session == nil {
 		return out, nil
 	}
-	// Withhold the cookie on any ambiguous commit. Check the exact matching
-	// intent on the live generation independently of the platform writer.
+	// Withhold the cookie on any ambiguous commit. The platform's own row is
+	// the proof. The tenant copies it when its file can be written.
 	session := out.Session
 	id := session.ActiveTenantID
 	child := cells[id]
-	before, ok := observed[id]
+	_, ok := observed[id]
 	if child == nil || !ok || !pinned(a.Platform.DB) || !pinned(child.DB) || a.chainAlert.Load() || child.chainAlert.Load() {
 		return none, store.ErrConflict
 	}
 	const event = "SELECT json_extract(detail,'$.correlationId') FROM main.audit_log WHERE action='session.tenant_entered' AND actor=? AND object_id=? AND object_type='tenant' AND seq"
-	var pair, intent string
+	var pair string
 	receipt := event + " IN (?+1,?+2) AND outcome='ok' AND seq=(SELECT max(seq)-1 FROM main.audit_log)"
 	if converted {
 		// The platform may advance again after commit. Verify this exact
@@ -222,8 +225,7 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 			WHERE seq=?+2 AND action='session.sign_in' AND actor=?1 AND object_id=?1 AND object_type='user' AND outcome='ok')`
 	}
 	if a.Platform.DB.SQL().QueryRowContext(ctx, receipt, session.User.ID, id, head.Seq, head.Seq).Scan(&pair) != nil ||
-		pair == "" || child.DB.SQL().QueryRowContext(ctx, event+"=?+1 AND outcome='intended' AND json_extract(detail,'$.direction')='enter'", session.User.ID, id, before.Seq).Scan(&intent) != nil || intent != pair ||
-		child.writeAnchor(ctx) != nil || a.writeAnchor(ctx) != nil || ctx.Err() != nil {
+		pair == "" || a.writeAnchor(ctx) != nil || ctx.Err() != nil {
 		return none, store.ErrConflict
 	}
 	return out, nil
@@ -232,10 +234,15 @@ func (a *App) signInDirectory(parent context.Context, in authn.Callback, convert
 // A reached cell must not have moved since the live head was read: the session
 // intent follows it directly. An unreached cell may have appended meanwhile;
 // its snapshot must still extend the live head read before it. Either way the
-// complete snapshot chain, up to actual read in this transaction, verifies.
+// snapshot chain up to actual has been verified in this transaction.
 func cellSnapshotHead(ctx context.Context, tx *sql.Tx, expected, actual audit.Head, reached bool) bool {
 	if expected.Seq < 1 || actual.Seq < expected.Seq || (reached && actual != expected) {
 		return false
 	}
-	return audit.CheckSnapshot(ctx, tx, expected.Seq, expected.Hash) == nil
+	return audit.Contains(ctx, tx, expected)
+}
+
+func liveChainContains(ctx context.Context, c *App, h audit.Head) bool {
+	live, err := c.Audit.Tail(ctx, c.DB.SQL())
+	return err == nil && live.Seq >= h.Seq && audit.Contains(ctx, c.DB.SQL(), h)
 }

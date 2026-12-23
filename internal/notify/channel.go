@@ -292,6 +292,7 @@ type Result struct {
 	State   string        `json:"state"`
 	Steps   []Step        `json:"steps"`
 	Cause   *MessageCause `json:"cause,omitempty"`
+	Refused string        `json:"refused,omitempty"` // The recipient that a mail server refused.
 	retryAt time.Time
 }
 

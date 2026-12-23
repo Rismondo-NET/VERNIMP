@@ -98,7 +98,7 @@ func TestRemovedInstallDoesNotAdoptQueuedUpdateRequest(t *testing.T) {
 	h := fresh(t)
 	installHost(t, h, d)
 	request := path.Join(updates.Directory, updates.Inbox, updates.RequestFile)
-	require(t, h.write(request, []byte("untrusted stale request fixture"), 0o600, serviceOwner))
+	h.files[request] = fakeEntry{fileState: fileState{mode: 0o600, owner: serviceOwner, links: 1}, data: []byte("untrusted stale request fixture")}
 	_, err := runHost(h, "", "uninstall")
 	require(t, err)
 	before := len(h.writes)

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
@@ -126,11 +126,11 @@ func (pin *reloadCell) matches(path string) bool {
 // order, while holding the platform lock and all earlier generations. An
 // orphan left by a failed create has no registry entry and is never adopted.
 func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool) {
-	if held, err := backup.Quarantined(ctx, a.Platform.DB.SQL()); err != nil || held || a.chainAlert.Load() {
+	if held, err := pair.restored.blocks(ctx, a.Platform.DB.SQL(), platformHold); err != nil || held || a.chainAlert.Load() {
 		return false
 	}
 	loaded := make(map[string]*App)
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		path := child.DB.Path()
 		if loaded[path] != nil || child.Generation != 1 || child.Platform != a.Platform {
 			return false
@@ -165,9 +165,9 @@ func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool
 		}
 	}()
 	hasDefault, known := false, 0
-	for _, row := range rows {
+	for _, row := range liveTenants(rows) {
 		path, err := cellpath.CellPath(a.splitBase, row)
-		if err != nil || row.Generation != 1 || row.SchemaVersion != latest || (row.State != "active" && row.State != "suspended") {
+		if err != nil || row.Generation != 1 || row.SchemaVersion != latest || (row.State != "active" && !closedState(row.State)) {
 			return false
 		}
 		if held, err := tenantChainHeld(ctx, a.Platform.DB.SQL(), row.ID); err != nil || held {
@@ -188,7 +188,7 @@ func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool
 		pin := pair.added[path]
 		if pin == nil {
 			raw, found := pair.pending.Load(path)
-			if !found || child != nil || row.State != "active" {
+			if !found || child != nil {
 				return false
 			}
 			copyPin := *raw.(*reloadCell)
@@ -220,6 +220,16 @@ func (a *App) pinReloadCells(ctx context.Context, pair *splitStartPair) (ok bool
 	return true
 }
 
+// closedState is a tenant whose database nobody opens. One that waits for its
+// deletion is suspended with a date.
+func closedState(state string) bool { return state == "suspended" || state == "deleting" }
+
+// liveTenants leaves out the deleted tenants. The registry keeps their IDs, and
+// nothing else of them exists.
+func liveTenants(rows []store.Tenant) []store.Tenant {
+	return slices.DeleteFunc(slices.Clone(rows), func(t store.Tenant) bool { return t.State == "deleted" })
+}
+
 func (p *splitStartPair) closedCellsMatch() bool {
 	for path, pin := range p.added {
 		if pin.lock == nil || closedWriter(path) != nil || !pin.matches(path) {
@@ -235,7 +245,9 @@ func (p *splitStartPair) closedCellsMatch() bool {
 }
 
 func (p *splitStartPair) matchesRegistry(base string, rows []store.Tenant) bool {
-	if len(rows) != len(p.added)+1 {
+	pins := p.pins()
+	rows = liveTenants(rows)
+	if len(rows) != len(pins)+1 {
 		return false
 	}
 	for _, row := range rows {
@@ -243,9 +255,9 @@ func (p *splitStartPair) matchesRegistry(base string, rows []store.Tenant) bool 
 			continue
 		}
 		path, err := cellpath.CellPath(base, row)
-		pin := p.added[path]
+		pin := pins[path]
 		if err != nil || pin == nil || pin.role.TenantID != row.ID || row.Generation != 1 ||
-			(row.State != "active" && row.State != "suspended") || pin.active != (row.State == "active") {
+			(row.State != "active" && !closedState(row.State)) || pin.active != (row.State == "active") {
 			return false
 		}
 	}

@@ -38,11 +38,12 @@ const credentialRecoveryFrom = ` FROM jobs j
 	AND d.version_id=(SELECT id FROM versions WHERE certificate_id=cert.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 	AND d.id=(SELECT id FROM deployments WHERE consumer_id=c.id AND certificate_id=cert.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)`
 
-// StoppedDeliveries groups the recovery links on the administrator's connection list.
+// StoppedDeliveries groups the recovery links on the administrator's connection list,
+// oldest first: a delivery is not resumed while a newer one to the same system runs.
 func StoppedDeliveries(ctx context.Context, q store.Querier) (map[string][]StoppedDelivery, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.id,d.id,j.id,c.id,c.name,cert.name,d.version_id,
 		(SELECT count(*)+max(deleted_before) FROM versions WHERE certificate_id=cert.id)`+credentialRecoveryFrom+
-		` AND d.state IN ('failed','needs_attention') ORDER BY c.name,cert.name`)
+		` AND d.state IN ('failed','needs_attention') ORDER BY d.created_ms,d.rowid`)
 	if err != nil {
 		return nil, err
 	}

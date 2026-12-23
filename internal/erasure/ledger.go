@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -179,7 +180,7 @@ func load(path string) ([]byte, os.FileInfo, error) {
 	if err != nil || !safeMode(st.Mode(), runtime.GOOS == "windows") || st.Size() > MaxSize {
 		return nil, nil, ErrLedger
 	}
-	f, err := os.Open(path)
+	f, err := instancelock.OpenPlain(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, nil, ErrLedger
 	}
@@ -202,7 +203,7 @@ func (l ledger) flush(path string) error {
 	if l.info == nil {
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := instancelock.OpenPlain(path, os.O_RDWR, 0)
 	if err != nil {
 		return ErrLedger
 	}
@@ -269,7 +270,7 @@ func (l ledger) writeTail(path string, lines []byte) error {
 	if l.info == nil {
 		flags |= os.O_CREATE | os.O_EXCL
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := instancelock.OpenPlain(path, flags, 0o600)
 	if err != nil {
 		return ErrLedger
 	}

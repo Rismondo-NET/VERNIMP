@@ -14,9 +14,9 @@ import (
 )
 
 // Only standing approvals for certificate renewal and for the retention of
-// expired certificates interpret zero milliseconds as no end date. Dated grants keep the existing NOT NULL column and end dates.
+// expired certificates, approvals of a first delivery and approvals within a CA reissue, interpret zero milliseconds as no end date. Dated grants keep the existing NOT NULL column and end dates.
 const noStandingEnd = 0
-const liveExpiry = `(expires_ms>? OR (kind='standing' AND action IN ('','` + ActionRetention + `') AND expires_ms=0))`
+const liveExpiry = store.LiveApprovalExpiry
 
 // StateScopeChanged is the visible state of a standing grant that no longer
 // matches the certificate and pairings it was given for.
@@ -54,7 +54,7 @@ func (r standingRecord) legacy() bool { return r.Scope == "" && r.PairingCheck =
 func (a Approval) renewalStanding() bool { return a.Kind == Standing && a.Action == "" }
 
 func (a Approval) canHaveNoEnd() bool {
-	return a.renewalStanding() || a.Kind == Standing && a.Action == ActionRetention
+	return a.renewalStanding() || a.Kind == Standing && a.Action == ActionRetention || a.Action == ActionFirstDelivery || a.reissueItem() != ""
 }
 
 func (a Approval) hasNoEnd() bool { return a.canHaveNoEnd() && a.Expires.IsZero() }
@@ -83,6 +83,11 @@ func (a Approval) auditExpiry() any {
 	}
 	return a.expiryMS()
 }
+
+// RecordsScope reports whether a change of the CA, the DNS profiles, the names
+// or the pairings ends a standing renewal grant. Grants from before scopes were
+// recorded lack it until they are confirmed again.
+func (a Approval) RecordsScope() bool { return !a.standing.legacy() }
 
 func (a Approval) ConfirmedBy() string { return a.standing.ConfirmedBy }
 
@@ -158,71 +163,152 @@ func standingScope(ctx context.Context, q store.Querier, c store.Certificate) (s
 // Compute both digests from the same rows. The pre-insert set excludes only
 // the just-inserted ID and must serialize an empty set as null, as before.
 func standingScopes(ctx context.Context, q store.Querier, c store.Certificate, added string) (current, before string, err error) {
-	type pairing struct{ Binding, Consumer, Environment, Connection, ConnectionEnvironment string }
-	snapshot := struct {
-		Name, Environment, CA, CAEnvironment string
-		Names                                []string
-		DNS                                  map[string]string
-		Pairings                             []pairing
-		TemplateVersion                      string `json:",omitempty"`
-	}{Name: c.Name, Environment: c.Environment, CA: c.CAProfileID, Names: slices.Clone(c.Names),
-		DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID}
-	slices.Sort(snapshot.Names)
-	if snapshot.CAEnvironment, err = environment(ctx, q, "ca_profiles", c.CAProfileID); err != nil {
-		return "", "", err
-	}
-	for _, id := range c.DNSProfileIDs {
-		if snapshot.DNS[id], err = environment(ctx, q, "dns_profiles", id); err != nil {
-			return "", "", err
-		}
-	}
-	rows, err := q.QueryContext(ctx, `SELECT b.id,b.consumer_id,c.environment,c.connection_profile_id,COALESCE(p.environment,'')
-		FROM bindings b JOIN consumers c ON c.id=b.consumer_id LEFT JOIN connection_profiles p ON p.id=c.connection_profile_id
-		WHERE b.certificate_id=? ORDER BY b.id`, c.ID)
+	all, err := readStandingScopes(ctx, q, []store.Certificate{c})
 	if err != nil {
 		return "", "", err
 	}
-	defer rows.Close()
-	var previous []pairing
-	for rows.Next() {
-		var b pairing
-		if err := rows.Scan(&b.Binding, &b.Consumer, &b.Environment, &b.Connection, &b.ConnectionEnvironment); err != nil {
-			return "", "", err
-		}
-		snapshot.Pairings = append(snapshot.Pairings, b)
-		if added != "" && b.Binding != added {
-			previous = append(previous, b)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", "", err
-	}
-	digest := func() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(store.JSONString(snapshot)))) }
-	current = digest()
+	snapshot := all[c.ID]
+	current = snapshot.digest()
 	if added != "" {
-		if len(previous)+1 != len(snapshot.Pairings) {
+		pairings := snapshot.Pairings
+		snapshot.Pairings = nil
+		for _, b := range pairings {
+			if b.Binding != added {
+				snapshot.Pairings = append(snapshot.Pairings, b)
+			}
+		}
+		if len(snapshot.Pairings)+1 != len(pairings) {
 			return "", "", errors.New("new binding missing from standing approval snapshot")
 		}
-		snapshot.Pairings = previous
-		before = digest()
+		before = snapshot.digest()
 	}
 	return current, before, nil
 }
 
+// standingPairing and standingSnapshot are hashed as JSON: their fields and the
+// order of those are part of every approval that was given.
+type standingPairing struct{ Binding, Consumer, Environment, Connection, ConnectionEnvironment string }
+
+type standingSnapshot struct {
+	Name, Environment, CA, CAEnvironment string
+	Names                                []string
+	DNS                                  map[string]string
+	Pairings                             []standingPairing
+	TemplateVersion                      string `json:",omitempty"`
+}
+
+func (s standingSnapshot) digest() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(store.JSONString(s))))
+}
+
+// readStandingScopes reads what the standing approvals of several certificates
+// are bound to.
+func readStandingScopes(ctx context.Context, q store.Querier, certs []store.Certificate) (map[string]standingSnapshot, error) {
+	environments, err := readEnvironments(ctx, q, certs, false)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(certs))
+	out := make(map[string]standingSnapshot, len(certs))
+	for i, c := range certs {
+		ids[i] = c.ID
+		v := standingSnapshot{Name: c.Name, Environment: c.Environment, CA: c.CAProfileID, Names: slices.Clone(c.Names),
+			DNS: map[string]string{}, TemplateVersion: c.TemplateVersionID}
+		slices.Sort(v.Names)
+		if v.CAEnvironment, err = environments.of("ca_profiles", c.CAProfileID); err != nil {
+			return nil, err
+		}
+		for _, id := range c.DNSProfileIDs {
+			if v.DNS[id], err = environments.of("dns_profiles", id); err != nil {
+				return nil, err
+			}
+		}
+		out[c.ID] = v
+	}
+	rows, err := q.QueryContext(ctx, `SELECT b.certificate_id,b.id,b.consumer_id,c.environment,c.connection_profile_id,COALESCE(p.environment,'')
+		FROM bindings b JOIN consumers c ON c.id=b.consumer_id LEFT JOIN connection_profiles p ON p.id=c.connection_profile_id
+		WHERE b.certificate_id IN (SELECT value FROM json_each(?)) ORDER BY b.id`, store.JSONString(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var b standingPairing
+		if err := rows.Scan(&id, &b.Binding, &b.Consumer, &b.Environment, &b.Connection, &b.ConnectionEnvironment); err != nil {
+			return nil, err
+		}
+		v := out[id]
+		v.Pairings = append(v.Pairings, b)
+		out[id] = v
+	}
+	return out, rows.Err()
+}
+
 func (a Approval) scopeMatches(ctx context.Context, q store.Querier) (bool, error) {
+	matches, err := scopesMatch(ctx, q, []Approval{a})
+	return err == nil && matches[0], err
+}
+
+// scopeMatchesOf is scopeMatches for the certificate as c describes it.
+func (a Approval) scopeMatchesOf(ctx context.Context, q store.Querier, c store.Certificate) (bool, error) {
 	if !a.renewalStanding() {
 		return true, nil
 	}
-	c, err := store.GetCertificate(ctx, q, a.CertificateID)
-	if err != nil {
-		return false, err
-	}
 	if a.standing.legacy() {
-		// Legacy grants cover CA defaults, or the version recorded as an object.
 		return c.TemplateVersionID == a.templateVersion(), nil
 	}
 	digest, err := standingScope(ctx, q, c)
-	return a.standing.matches(digest), err
+	return err == nil && a.standing.matches(digest), err
+}
+
+// scopesMatch says of each approval whether its certificate and pairings are
+// still those it was given for.
+func scopesMatch(ctx context.Context, q store.Querier, list []Approval) ([]bool, error) {
+	out := make([]bool, len(list))
+	var ids []string
+	for i, a := range list {
+		if out[i] = !a.renewalStanding(); !out[i] {
+			ids = append(ids, a.CertificateID)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	certs, err := store.CertificatesByID(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	var bound []store.Certificate
+	seen := map[string]bool{}
+	for i, a := range list {
+		if out[i] {
+			continue
+		}
+		c, known := certs[a.CertificateID]
+		if !known {
+			return nil, store.ErrNotFound
+		}
+		if a.standing.legacy() {
+			// Legacy grants cover CA defaults, or the version recorded as an object.
+			out[i] = c.TemplateVersionID == a.templateVersion()
+		} else if !seen[c.ID] {
+			seen[c.ID], bound = true, append(bound, c)
+		}
+	}
+	if len(bound) == 0 {
+		return out, nil
+	}
+	scopes, err := readStandingScopes(ctx, q, bound)
+	if err != nil {
+		return nil, err
+	}
+	for i, a := range list {
+		if a.renewalStanding() && !a.standing.legacy() {
+			out[i] = a.standing.matches(scopes[a.CertificateID].digest())
+		}
+	}
+	return out, nil
 }
 
 func (a Approval) coversCurrent(ctx context.Context, q store.Querier, sc Scope) (bool, error) {
@@ -250,9 +336,10 @@ func (a Approval) approverDisabled(ctx context.Context, q store.Querier) (bool, 
 	return !active, err
 }
 
-func (s *Service) standingCandidates(ctx context.Context, q store.Querier, certificateID string) ([]Approval, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE kind='standing' AND action='' AND certificate_id=? AND state='active' AND superseded_by='' AND `+liveExpiry+` ORDER BY created_ms DESC, rowid DESC`,
-		certificateID, store.Ms(s.Clock.Now()))
+func (s *Service) standingCandidates(ctx context.Context, q store.Querier, certificateIDs ...string) ([]Approval, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE kind='standing' AND action='' AND certificate_id IN (SELECT value FROM json_each(?))
+		AND state='active' AND superseded_by='' AND `+liveExpiry+` ORDER BY created_ms DESC, rowid DESC`,
+		store.JSONString(certificateIDs), store.Ms(s.Clock.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -295,21 +382,39 @@ func (s *Service) BindingAdded(ctx context.Context, tx *sql.Tx, actor string, b 
 // StandingFor returns the present, unsuperseded standing grants for one
 // certificate. Forecasts use these instead of counting single-use approvals.
 func (s *Service) StandingFor(ctx context.Context, q store.Querier, certificateID string) ([]Approval, error) {
-	list, err := s.standingCandidates(ctx, q, certificateID)
+	all, err := s.StandingForAll(ctx, q, []string{certificateID})
+	return all[certificateID], err
+}
+
+// StandingForAll is StandingFor for several certificates.
+func (s *Service) StandingForAll(ctx context.Context, q store.Querier, certificateIDs []string) (map[string][]Approval, error) {
+	list, err := s.standingCandidates(ctx, q, certificateIDs...)
 	if err != nil {
 		return nil, err
 	}
-	var grants []Approval
-	for _, a := range list {
-		matches, err := a.scopeMatches(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		if matches {
-			grants = append(grants, a)
+	matches, err := scopesMatch(ctx, q, list)
+	if err != nil {
+		return nil, err
+	}
+	grants := map[string][]Approval{}
+	for i, a := range list {
+		if matches[i] {
+			grants[a.CertificateID] = append(grants[a.CertificateID], a)
 		}
 	}
 	return grants, nil
+}
+
+// EndStanding ends every standing grant for renewal of a certificate, also one
+// that does not match at present and could match again.
+func (s *Service) EndStanding(ctx context.Context, tx *sql.Tx, actor, certificateID string) error {
+	list, err := s.standingCandidates(ctx, tx, certificateID)
+	for _, a := range list {
+		if err = s.revoke(ctx, tx, actor, a.ID, false); err != nil {
+			break
+		}
+	}
+	return err
 }
 
 // CoversAt uses the same matching rules as admission, at the predicted time of

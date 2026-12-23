@@ -1,6 +1,7 @@
 (() => {
   'use strict';
-  const { register } = window.Vernimp.causes;
+  const V = window.Vernimp;
+  const { register } = V.causes;
 
   register({
     manual_csr_ready: {
@@ -12,6 +13,13 @@
         href: context.certificateHref || '#certificates',
         label: 'Open certificates',
       }),
+    },
+    monitor_address_refused: {
+      icon: 'refused',
+      short: 'the address is outside the networks VERNIMP may check',
+      step: () => (V.ui.may('manage')
+        ? { text: 'Add the address to the scan allowlist, or enter another one.', want: 'link', href: '#discovery/sources', label: 'Open sources' }
+        : { text: 'Ask an administrator to add the address to the scan allowlist.' }),
     },
     monitor_fingerprint_alternating: {
       icon: 'certificate',

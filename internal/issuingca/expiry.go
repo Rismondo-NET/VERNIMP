@@ -26,6 +26,21 @@ func chainExpiry(chain []*x509.Certificate) time.Time {
 	return expiry
 }
 
+// ChainEnd is when a CA certificate or one of those above it expires.
+func ChainEnd(end time.Time, chainPEM string) (time.Time, error) {
+	if chainPEM == "" {
+		return end, nil
+	}
+	chain, err := pki.ParseCertificatesPEM([]byte(chainPEM))
+	if err != nil {
+		return end, fmt.Errorf("the stored CA chain could not be read: %w", err)
+	}
+	if above := chainExpiry(chain); above.Before(end) {
+		end = above
+	}
+	return end, nil
+}
+
 func (a *Authority) expiryStop(ctx context.Context, q store.Querier, g store.IssuingCAGeneration, end time.Time, why string) error {
 	profile, err := store.GetCAProfile(ctx, q, g.CAProfileID)
 	if err != nil {
@@ -124,15 +139,6 @@ func expiryWindow(candidate store.IssuingCAExpiry) (time.Time, time.Duration, er
 		days = 30
 	}
 	notice := max(time.Duration(days)*day, renewalwindow.Headroom(time.Duration(policy.LeafValidityDays)*day, 0), time.Duration(candidate.RenewBeforeDays)*day)
-	end := candidate.NotAfter
-	if candidate.ChainPEM != "" {
-		chain, err := pki.ParseCertificatesPEM([]byte(candidate.ChainPEM))
-		if err != nil {
-			return time.Time{}, 0, fmt.Errorf("the stored CA chain could not be read: %w", err)
-		}
-		if parentEnd := chainExpiry(chain); parentEnd.Before(end) {
-			end = parentEnd
-		}
-	}
-	return end, notice, nil
+	end, err := ChainEnd(candidate.NotAfter, candidate.ChainPEM)
+	return end, notice, err
 }

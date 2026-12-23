@@ -57,12 +57,12 @@ func signInRole(ctx context.Context, q store.Querier, target string, facts []sto
 		return "", err
 	}
 	access := directory.MatchTargets(mappings, facts)
-	tenants, err := store.ListTenants(ctx, q)
+	tenants, err := store.EnterableTenants(ctx, q)
 	if err != nil {
 		return "", err
 	}
 	for _, tenant := range tenants {
-		if tenant.State == "active" && access.RoleFor(tenant.ID) != "" {
+		if access.RoleFor(tenant.ID) != "" {
 			if role := access.RoleFor(target); role != "" {
 				return role, nil
 			}
@@ -95,12 +95,12 @@ func enter(ctx context.Context, q store.Querier, u *store.User, projection, requ
 	if err != nil {
 		return out, err
 	}
-	tenants, err := store.ListTenants(ctx, q)
+	tenants, err := store.EnterableTenants(ctx, q)
 	if err != nil {
 		return out, err
 	}
 	for _, tenant := range tenants {
-		if tenant.State == "active" && authz.ValidAccountRole(access.RoleFor(tenant.ID)) {
+		if authz.ValidAccountRole(access.RoleFor(tenant.ID)) {
 			out.TenantIDs = append(out.TenantIDs, tenant.ID)
 		}
 	}
@@ -108,7 +108,7 @@ func enter(ctx context.Context, q store.Querier, u *store.User, projection, requ
 		if len(out.TenantIDs) == 0 {
 			return TenantSession{}, ErrCredentials
 		}
-		requested = out.TenantIDs[0] // ListTenants is ordered by immutable ID.
+		requested = out.TenantIDs[0] // EnterableTenants is ordered by immutable ID.
 		if len(out.TenantIDs) > 1 {
 			var last string
 			err := q.QueryRowContext(ctx, `SELECT object_id FROM audit_log WHERE actor=? AND object_type='tenant' AND action IN ('session.tenant_entered','session.tenant_switched') AND outcome='ok' ORDER BY seq DESC LIMIT 1`, u.ID).Scan(&last)
@@ -191,14 +191,11 @@ func (s *Service) bindLogin(ctx context.Context, tx *sql.Tx, out *Session) error
 		out.Projected = false
 		out.User.TeamGrants = nil
 	}
-	if out.User.Role != string(authz.Admin) || !out.Projected {
-		out.choices = LoginChoices{}
-	}
 	if err := bindTenant(ctx, tx, digest(out.Token), out.ActiveTenantID); err != nil {
 		return err
 	}
 	if s.split {
-		return s.Audit.SessionEntry(ctx, tx, out.User.ID, "", out.ActiveTenantID)
+		return s.Audit.SessionEntry(audit.ByPlatformAdministrator(ctx, out.PlatformAdmin), tx, out.User.ID, "", out.ActiveTenantID)
 	}
 	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: out.User.ID, Action: "session.tenant_entered", ObjectType: "tenant", ObjectID: out.ActiveTenantID})
 }
@@ -288,8 +285,13 @@ func (s *Service) tenantIdentity(ctx context.Context, q store.Querier, hash stri
 	return id, err
 }
 
-// AuthenticateSession reads the binding and its current grants together. The
-// combined path keeps its existing lookup, idle touch and team reader.
+// touchEvery is how often a session that is in use records it.
+const touchEvery = time.Minute
+
+// AuthenticateSession reads the binding and its current grants together, on
+// one snapshot. Only a session that ends here needs the write lock: a request
+// that reads never waits for another person's change. The combined path keeps
+// its existing lookup, idle touch and team reader.
 func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.User, TenantSession, error) {
 	if (s.cellDB == nil && !s.split) || token == "" || len(token) > 128 {
 		return store.User{}, TenantSession{}, ErrSession
@@ -304,9 +306,46 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.
 	}
 	hash := digest(token)
 	var id tenantIdentity
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.DB.Read(ctx, func(tx *sql.Tx) error {
 		var err error
-		id, err = s.tenantIdentity(ctx, tx, hash)
+		if id, err = s.tenantIdentity(ctx, tx, hash); err != nil {
+			return err
+		}
+		if s.split {
+			id.Projected = false
+			id.user.TeamGrants = nil
+		}
+		if id.Projected {
+			id.user.TeamGrants, err = store.TeamGrants(ctx, tx, id.user)
+		}
+		return err
+	})
+	if errors.Is(err, ErrSession) && id.row.UserID != "" {
+		if err := s.endLostSession(ctx, hash); err != nil {
+			return store.User{}, TenantSession{}, err
+		}
+		return store.User{}, TenantSession{}, ErrSession
+	}
+	if err != nil {
+		return store.User{}, TenantSession{}, err
+	}
+	if id.ActiveTenantID == "" {
+		return store.User{}, TenantSession{}, ErrSession
+	}
+	if now := s.Clock.Now(); dueTouch(id.row.LastSeen, now) {
+		// The next request writes it if this one finds the database in use.
+		if err := s.DB.TxSoon(ctx, func(tx *sql.Tx) error { return touch(ctx, tx, hash, id.row.LastSeen, now) }); err != nil && !errors.Is(err, store.ErrBusy) {
+			return store.User{}, TenantSession{}, err
+		}
+	}
+	return id.user, id.TenantSession, nil
+}
+
+// endLostSession ends a session that a snapshot found invalid, unless it is
+// valid after all.
+func (s *Service) endLostSession(ctx context.Context, hash string) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		id, err := s.tenantIdentity(ctx, tx, hash)
 		if errors.Is(err, ErrSession) && id.row.UserID != "" {
 			// Commit the invalidation before reporting refusal. A later regrant
 			// must not revive an observed-invalid session or its confirmations.
@@ -318,31 +357,11 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (store.
 			}
 			return nil
 		}
-		if err != nil {
-			return err
+		if errors.Is(err, ErrSession) {
+			return nil // another request has ended it
 		}
-		if s.split {
-			id.Projected = false
-			id.user.TeamGrants = nil
-		}
-		if id.Projected {
-			id.user.TeamGrants, err = store.TeamGrants(ctx, tx, id.user)
-			if err != nil {
-				return err
-			}
-		}
-		if now := s.Clock.Now(); now.Sub(id.row.LastSeen) > time.Minute {
-			return store.TouchSession(ctx, tx, hash, now)
-		}
-		return nil
+		return err
 	})
-	if err != nil {
-		return store.User{}, TenantSession{}, err
-	}
-	if id.ActiveTenantID == "" {
-		return store.User{}, TenantSession{}, ErrSession
-	}
-	return id.user, id.TenantSession, nil
 }
 
 func endTenantSession(ctx context.Context, tx *sql.Tx, hash string) error {
@@ -390,6 +409,13 @@ func (s *Service) SwitchTenant(ctx context.Context, token, from, to string) (Ses
 			next.User.TeamGrants = nil
 		}
 		next.Expires = id.row.Expires
+		var proof struct {
+			at           sql.NullInt64
+			role, method sql.NullString
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT confirmed_ms,confirmed_role,confirmed_method FROM sessions WHERE id_hash=?`, old).Scan(&proof.at, &proof.role, &proof.method); err != nil {
+			return err
+		}
 		if err := endTenantSession(ctx, tx, old); err != nil {
 			return err
 		}
@@ -400,8 +426,15 @@ func (s *Service) SwitchTenant(ctx context.Context, token, from, to string) (Ses
 		if err := bindTenant(ctx, tx, hash, to); err != nil {
 			return err
 		}
+		// The person stays the same, so what they proved stays too. It counts
+		// only where they have the role they proved it with.
+		if proof.at.Valid && !s.Clock.Now().Before(id.row.LastSeen) {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET confirmed_ms=?,confirmed_role=?,confirmed_method=? WHERE id_hash=?`, proof.at, proof.role, proof.method, hash); err != nil {
+				return err
+			}
+		}
 		if s.split {
-			return s.Audit.SessionEntry(ctx, tx, next.User.ID, from, to)
+			return s.Audit.SessionEntry(audit.ByPlatformAdministrator(ctx, next.PlatformAdmin), tx, next.User.ID, from, to)
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: next.User.ID, Action: "session.tenant_switched", ObjectType: "tenant", ObjectID: to, Detail: map[string]any{"from": from}})
 	})
@@ -445,5 +478,30 @@ func (s *Service) registryChange(ctx context.Context, token, active string, chan
 			return authz.ErrRole
 		}
 		return change(tx, id.user.ID)
+	})
+}
+
+// InstallationChange runs a change of the installation's own settings and
+// checks the administrator again in the same transaction: in tenant mode a
+// platform administrator, otherwise an administrator of the server.
+func (s *Service) InstallationChange(ctx context.Context, token, active string, user store.User, change func(*sql.Tx, string) error) error {
+	if s.split {
+		return s.registryChange(ctx, token, active, change)
+	}
+	if token == "" {
+		return ErrSession
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		valid, err := s.ConfirmationSessionValid(ctx, tx, token, user)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return ErrSession
+		}
+		if authz.Role(user.Role) != authz.Admin {
+			return authz.ErrRole
+		}
+		return change(tx, user.ID)
 	})
 }

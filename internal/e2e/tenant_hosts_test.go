@@ -166,6 +166,7 @@ func TestTenantHostRoutesBoundary(t *testing.T) {
 		{"POST", "/windows-roles", map[string]string{"roles": "ldaps", "previous": "", "report": ""}, 403, 403},
 		{"POST", "/pkcs12-passwords", map[string]string{"password": "invented"}, 403, 403},
 		{"PUT", "/display-name", map[string]string{"name": "Other", "currentName": ""}, 403, 403},
+		{"PUT", "/certificates-elsewhere", map[string]any{"elsewhere": true}, 403, 403},
 	} {
 		noCSRF.must(t, 403, tc.method, path+tc.route, tc.body)
 		viewer.must(t, tc.viewer, tc.method, path+tc.route, tc.body)

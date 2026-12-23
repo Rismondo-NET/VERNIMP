@@ -10,6 +10,7 @@ function Get-WorkerTestShardWeights {
         'LdapsRecovery.Tests.ps1'        = 13.5
         'InventoryCapacity.Tests.ps1'    = 13.2
         'LdapsInitialization.Tests.ps1'  = 12.0
+        'AgentRoot.Tests.ps1'            = 13.0
         'SetupWizard.Tests.ps1'          = 10.6
         'Safety.Tests.ps1'               = 9.4
         'Pfx.Tests.ps1'                  = 8.2
@@ -21,6 +22,7 @@ function Get-WorkerTestShardWeights {
         'Roles.Tests.ps1'                = 3.6
         'ClockWait.Tests.ps1'            = 3.2
         'Services.Tests.ps1'             = 2.9
+        'HeldBindings.Tests.ps1'         = 1.2
         'Operations.Tests.ps1'           = 2.4
         'IisWrites.Tests.ps1'            = 2.2
         'Adcs.Tests.ps1'                 = 1.9
@@ -41,7 +43,7 @@ function Get-WorkerTestShardWeights {
 function Get-WorkerHostStateTestNames {
     # Tests that create/remove per-run HKCU registry keys, CurrentUser certificate stores,
     # or start the loopback Go fixture are conservatively kept in one serial shard per shell.
-    return @('Transport.Tests.ps1', 'Pfx.Tests.ps1', 'Safety.Tests.ps1')
+    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Safety.Tests.ps1')
 }
 
 function Split-WorkerTestShards {

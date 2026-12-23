@@ -159,7 +159,7 @@ function Invoke-Stage($phase) {
             $text = $steps.Extent.Text
             $body = $text.Substring($text.IndexOf("if (`$Phase -eq 'Define') { return }"))
             $body | Should -Match ([regex]::Escape("if ([string]`$_.Exception.Message -cne 'service_identity_active') { throw }"))
-            $body | Should -Match ([regex]::Escape("if (`$Phase -cnotin @('Check', 'Enrol', 'Install')) { throw 'unexpected_phase' }"))
+            $body | Should -Match ([regex]::Escape("if (`$Phase -cnotin @('Check', 'Enrol', 'Install', 'Return')) { throw 'unexpected_phase' }"))
             $service = $body.Substring(0, $body.IndexOf("throw 'existing_service'"))
             $service | Should -Match "Phase -cin @\('AllowLdaps', 'RevokeLdaps'\)"
             # Unattended setup asks nothing and never touches this consent.
@@ -224,7 +224,7 @@ try {
     Invoke-Stage 'Check'
     if ($controls.LdapsState.Text -notlike 'Not available: delivery to LDAPS is not allowed on this computer*') { throw 'state' }
     if ($controls.LdapsDelivery.Visibility -ne 'Visible' -or $controls.LdapsDeliveryCommand.Text -cne '.\Install-Worker.ps1 -EnableDelivery' -or !$controls.LdapsDeliveryCommand.IsReadOnly) { throw 'command' }
-    if ($controls.LdapsDeliveryNote.Text -notmatch 'Windows agent ZIP from Hosts' -or $controls.LdapsDeliveryNote.Text -notmatch 'type ENABLE') { throw 'note' }
+    if ($controls.LdapsDeliveryNote.Text -notmatch 'Windows agent ZIP from Agents' -or $controls.LdapsDeliveryNote.Text -notmatch 'type ENABLE') { throw 'note' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'no action' }
     if ($state.ExitCode -ne 0) { throw 'exit' }
     'success'
@@ -255,12 +255,12 @@ try {
             $exercises = @'
 try {
     Set-SetupResult @{ Step = 'Done'; DomainController = $true }
-    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.DcNoteText.Text -notmatch 'run this setup again as an administrator' -or $controls.DcNoteText.Text -notmatch 'adopted') { throw 'done note' }
+    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.DcNoteText.Text -notmatch 'run this setup again as an administrator' -or $controls.DcNoteText.Text -notmatch 'already in use') { throw 'done note' }
     if ($controls.Action.Visibility -ne 'Collapsed') { throw 'no action on done' }
     Set-SetupResult @{ Step = 'Done'; DomainController = $false }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note on member server' }
     Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; DomainController = $true }
-    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Waiting for approval in Hosts') { throw 'waiting note' }
+    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Waiting for approval in Agents') { throw 'waiting note' }
     Set-SetupResult @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note without flag' }
     'success'

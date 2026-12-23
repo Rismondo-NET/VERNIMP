@@ -68,9 +68,7 @@ func (l *Limiter) refill(b *bucket, now time.Time) {
 	if l.Every > 0 && now.After(b.at) {
 		b.tokens = min(float64(l.Burst), b.tokens+float64(now.Sub(b.at))/float64(l.Every))
 	}
-	if now.After(b.at) {
-		b.at = now
-	}
+	b.at = now // also when the clock was set back: the wait counts from now
 }
 
 // find returns the bucket of key, making room for it when the table is full:
@@ -122,6 +120,14 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	}
 	wait := time.Duration((1 - b.tokens) * float64(l.Every))
 	return false, max(wait, time.Second)
+}
+
+// Known reports whether key had a Refund: it proved itself before.
+func (l *Limiter) Known(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.trusted[key]
+	return ok
 }
 
 // Refund gives back a token that Allow spent for something that turned out to

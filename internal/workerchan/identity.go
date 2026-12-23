@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
@@ -38,7 +39,7 @@ const (
 var (
 	ErrInvalid   = errors.New("invalid worker request")
 	ErrAuth      = errors.New("worker authentication required")
-	ErrSuspended = errors.New("the worker is suspended after a restore")
+	ErrSuspended = errors.New("the worker waits for an administrator")
 	ErrSource    = errors.New("worker source address is not approved")
 	ErrConflict  = errors.New("worker state does not allow this action")
 	// ErrAdoption: the network of the host no longer leads to this tenant alone.
@@ -56,7 +57,10 @@ type Channel struct {
 	DisableUnassignedAdoption bool
 	// Started is when this server began to listen for agents. Nothing before
 	// it counts as silence of an agent.
-	Started       time.Time
+	Started time.Time
+	// Hold is how long PollHeld lets an agent wait. Zero, as in tests with a
+	// clock that stands still, answers at once.
+	Hold          time.Duration
 	DB            *store.DB
 	Clock         clock.Clock
 	Audit         *audit.Writer
@@ -74,6 +78,9 @@ type Channel struct {
 	CheckSource    func(environment, address, reviewed string) error
 	CheckDNSHost   func(provider string, credential vault.Secret, hostID string) bool
 	CheckDNSPolicy func(store.DNSProfile) error
+	// BindWindow says why a job has to wait before the host may change a binding,
+	// nil if it need not. It is asked for the offer and again for the lease.
+	BindWindow func(ctx context.Context, tx *sql.Tx, jobID string, b Binding) (wait, err error)
 }
 
 type Host struct {
@@ -112,6 +119,13 @@ type Host struct {
 	StateReason           string                  `json:"state_reason,omitempty"`
 	LastRenewed           time.Time               `json:"last_renewed,omitzero"`
 	Linux                 *linuxbinding.HostScope `json:"linux,omitempty"`
+	// AgentRoot is what the agent said about its tenant's root (see
+	// ValidAgentRoot), or AgentRootOwn.
+	AgentRoot string `json:"-"`
+	// ClockOff is how far the host's clock is from this server's, when it is
+	// more than identities allow for. A host behind has a negative one.
+	ClockOff                     time.Duration `json:"-"`
+	identityOpen, identityCopied time.Time
 }
 
 // BindingPlatform returns only the OS established by an authenticated poll.
@@ -165,15 +179,15 @@ type identity struct {
 const hostCols = `id,hostname,address,environment,fingerprint,state,created_ms,last_seen_ms,agent_version,expires_ms,COALESCE(connection_id,''),csr,certificate,serial,previous_serial,suspension_reason,last_renewed_ms,mode,legacy_local_mode,
 	` + store.WorkerAgentUpdatePolicySQL + `,
 	CASE WHEN environment<>'production' THEN '' WHEN production_agent_update_override='' THEN 'default' ELSE 'override' END,agent_update_supported,linux_scope,windows_payload_version,
-	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name,adcs_permission`
+	enrollment_method,COALESCE((SELECT name FROM worker_bulk_codes WHERE id=worker_hosts.bulk_code_id),''),environment_unassigned,reviewed_address,windows_roles,windows_role_report,display_name,adcs_permission,agent_root,identity_open_ms,identity_copied_ms,clock_off_ms`
 
 func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	var h identity
-	var created, seen, expires, renewed int64
+	var created, seen, expires, renewed, open, copied, off int64
 	var linux string
 	err := row.Scan(&h.ID, &h.Hostname, &h.Address, &h.Environment, &h.Fingerprint, &h.State, &created, &seen,
 		&h.AgentVersion, &expires, &h.ConnectionID, &h.csr, &h.certificate, &h.serial, &h.previousSerial, &h.StateReason, &renewed, &h.Mode, &h.LegacyLocalMode,
-		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName, &h.ADCSPermission)
+		&h.AgentUpdatePolicy, &h.UpdatePolicySource, &h.AgentUpdateSupported, &linux, &h.WindowsPayloadVersion, &h.EnrollmentMethod, &h.BulkCodeName, &h.Unassigned, &h.ReviewedAddress, &h.WindowsRoles, &h.WindowsRoleReport, &h.DisplayName, &h.ADCSPermission, &h.AgentRoot, &open, &copied, &off)
 	if errors.Is(err, sql.ErrNoRows) {
 		return h, store.ErrNotFound
 	}
@@ -198,6 +212,15 @@ func scanIdentity(row interface{ Scan(...any) error }) (identity, error) {
 	}
 	if renewed != 0 {
 		h.LastRenewed = store.T(renewed)
+	}
+	if open != 0 {
+		h.identityOpen = store.T(open)
+	}
+	if copied != 0 {
+		h.identityCopied = store.T(copied)
+	}
+	if off := time.Duration(off) * time.Millisecond; off.Abs() > internalca.WorkerBackdate {
+		h.ClockOff = off
 	}
 	if h.State == "active" && h.StateReason != "" {
 		h.State = "suspended"
@@ -234,17 +257,20 @@ func (h identity) deliveryStatus(now time.Time) error {
 	default:
 		return nil
 	}
-	evidence := map[string]any{"workerHost": h.ID}
+	evidence := map[string]any{}
 	if code == cause.HostIdentityExpired {
-		evidence["notAfter"] = h.NotAfter.UTC().Format(time.RFC3339)
+		evidence = h.identityEvidence(now)
 	}
-	return &engine.Parked{Code: code, Evidence: evidence, Reason: cause.Sentence(cause.Cause{Code: code}, false)}
+	evidence["workerHost"] = h.ID
+	return &engine.Parked{Code: code, Evidence: evidence, Reason: cause.Sentence(cause.Cause{Code: code, Evidence: evidence}, false)}
 }
 
 func (h identity) active(now time.Time) bool { return h.State == "active" && now.Before(h.NotAfter) }
 
-func (c *Channel) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE deleted_ms IS NULL ORDER BY hostname,created_ms,id`)
+func (c *Channel) Hosts(ctx context.Context) ([]Host, error) { return listHosts(ctx, c.DB.SQL()) }
+
+func listHosts(ctx context.Context, q store.Querier) ([]Host, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE deleted_ms IS NULL ORDER BY hostname,created_ms,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +447,9 @@ func (c *Channel) pending(ctx context.Context, hostname, address, d string, rece
 	return Certificate{ID: id, State: "pending"}, err
 }
 
-func (c *Channel) Claim(ctx context.Context, address string, receipt vault.Secret) (Certificate, error) {
+// Claim answers over the root the agent asked for: own says that it opened the
+// connection with the name of its tenant's.
+func (c *Channel) Claim(ctx context.Context, address string, own bool, receipt vault.Secret) (Certificate, error) {
 	d, ok := digest(receipt)
 	if !ok {
 		return Certificate{}, ErrAuth
@@ -449,7 +477,19 @@ func (c *Channel) Claim(ctx context.Context, address string, receipt vault.Secre
 	if !c.addressAllowed(h.Host) {
 		return Certificate{}, ErrSource
 	}
-	return h.answer(), nil
+	ca, err := c.issuer(ctx, own)
+	if err != nil {
+		return Certificate{}, err
+	}
+	err = c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if h, err = scanIdentity(tx.QueryRowContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE receipt_digest=? AND state='active' AND suspension_reason=''`, d)); errors.Is(err, store.ErrNotFound) {
+			return ErrAuth
+		} else if err != nil {
+			return err
+		}
+		return c.issue(ctx, tx, ca, &h, Peer{serial: h.serial, expires: h.NotAfter})
+	})
+	return h.answer(), err
 }
 
 func (h identity) answer() Certificate {
@@ -585,8 +625,9 @@ func (c *Channel) Confirm(ctx context.Context, actor, id, fingerprint, adapter, 
 	return out, err
 }
 
-// Reinstate restores authorization for the same enrolled key and profile;
-// it does not issue a certificate or clear instance quarantine.
+// Reinstate restores authorization for the same enrolled key and profile, and
+// lets a computer with that key fetch a new identity if its own is outdated.
+// It does not clear instance quarantine.
 func (c *Channel) Reinstate(ctx context.Context, actor, id, fp string, admit func(*sql.Tx, Host) error) (Host, error) {
 	var out Host
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -597,29 +638,35 @@ func (c *Channel) Reinstate(ctx context.Context, actor, id, fp string, admit fun
 		if err != nil {
 			return err
 		}
-		if h.State != "suspended" || h.Fingerprint != fp || !c.Clock.Now().Before(h.NotAfter) {
+		reason, until := c.Trouble(h.Host), c.Clock.Now().Add(IdentityGrace)
+		if !slices.Contains([]string{"copied", "restore", "reinstate"}, reason) || h.Fingerprint != fp {
 			return ErrConflict
 		}
 		if err := admit(tx, h.Host); err != nil {
 			return err
 		}
-		// Reinstatement restores authorization for the key, not delivery. Only
-		// a restore suspends a host, and what the restored record says about
-		// delivery is the backup's, not the operators' of the time since; the
-		// approval that confirms this host does not name delivery. Delivery is
+		// Reinstatement restores authorization for the key, not delivery. What a
+		// restored record says about delivery is the backup's, not the
+		// operators' of the time since, and an outdated identity can come from
+		// another computer; the approval that confirms this host does not name
+		// delivery. Delivery is
 		// switched on again by an administrator (with the approval production
 		// needs), never by reinstating.
-		if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET suspension_reason='',mode=? WHERE id=?`, ModeInspect, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET suspension_reason='',mode=?,identity_open_ms=?,identity_copied_ms=0 WHERE id=?`,
+			ModeInspect, store.Ms(until), id); err != nil {
 			return err
 		}
-		if err := c.Audit.CloseAlert(ctx, tx, "worker_host", id, cause.HostSuspended); err != nil {
-			return err
+		for _, condition := range []string{cause.HostSuspended, cause.HostIdentityCopied} {
+			if err := c.Audit.CloseAlert(ctx, tx, "worker_host", id, condition); err != nil {
+				return err
+			}
 		}
 		previous := h.Mode
 		h.State, h.StateReason, h.Mode = "active", "", ModeInspect
 		out = h.Host
 		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "worker.reinstated", ObjectType: "worker_host", ObjectID: id,
-			Detail: map[string]any{"fingerprint": fp, "connection_profile_id": h.ConnectionID, "mode": ModeInspect, "restored_mode": previous}})
+			Detail: map[string]any{"fingerprint": fp, "connection_profile_id": h.ConnectionID, "mode": ModeInspect, "restored_mode": previous,
+				"reason": reason, "serial": h.serial, "identity_until": until.UTC().Format(time.RFC3339)}})
 	})
 	return out, err
 }
@@ -644,7 +691,7 @@ func (c *Channel) Disable(ctx context.Context, actor, id string, reject bool) er
 			return err
 		}
 		var closed []string
-		for _, condition := range []string{SilentCondition, LeaseCondition, cause.HostSuspended, cause.HostIdentityExpiring, cause.HostIdentityExpired} {
+		for _, condition := range []string{SilentCondition, LeaseCondition, cause.HostSuspended, cause.HostIdentityExpiring, cause.HostIdentityExpired, cause.HostIdentityCopied, cause.HostIdentityReturned} {
 			didClose, err := store.CloseAlert(ctx, tx, "worker_host", id, condition, c.Clock.Now())
 			if err != nil {
 				return err
@@ -683,8 +730,11 @@ func (c *Channel) DeleteTx(ctx context.Context, tx *sql.Tx, actor, id string) (H
 	if held {
 		return Host{}, ErrUpdateSlotHeld
 	}
+	if _, err := c.Audit.CloseRemovedObject(ctx, tx, "worker_host", id, h.Hostname); err != nil {
+		return Host{}, err
+	}
 	for _, q := range []string{
-		`UPDATE worker_hosts SET connection_id=NULL,destination_group_id=NULL,bulk_code_id=NULL,enrollment_method='' WHERE id=?`,
+		`UPDATE worker_hosts SET connection_id=NULL,destination_group_id=NULL,bulk_code_id=NULL,enrollment_method='',certificates_in_use='' WHERE id=?`,
 		// Read results of a machine that is no longer known here. A request
 		// keeps the one its proposal was made from.
 		`DELETE FROM worker_observations WHERE host_id=? AND operation_id NOT IN (SELECT operation_id FROM device_request_proposals)`,
@@ -723,40 +773,48 @@ func (c *Channel) DeleteTx(ctx context.Context, tx *sql.Tx, actor, id string) (H
 type Peer struct {
 	id, serial, fingerprint, address string
 	expires                          time.Time
+	own                              bool // over the tenant's agent root
+	outdated                         bool // only the key is proven, for Renew
 }
 
+// Authenticate admits an ordinary request over the installation's root.
 func (c *Channel) Authenticate(ctx context.Context, cert *x509.Certificate, address string) (Peer, error) {
+	return c.authenticate(ctx, cert, address, false, false)
+}
+
+// AuthenticateAgent admits a request of an agent. own says that it opened the
+// connection with the name of its tenant's root. For renewal the identity may
+// be outdated: Renew decides what such a host gets.
+func (c *Channel) AuthenticateAgent(ctx context.Context, cert *x509.Certificate, address string, own, renewal bool) (Peer, error) {
+	return c.authenticate(ctx, cert, address, own, renewal)
+}
+
+func (c *Channel) authenticate(ctx context.Context, cert *x509.Certificate, address string, own, renewal bool) (Peer, error) {
 	if cert == nil || c.CA == nil || c.CA.DB == nil {
 		return Peer{}, ErrAuth
 	}
-	if err := verifyWorker(ctx, c.CA, cert, c.Clock.Now()); err != nil {
+	var root *internalca.AgentRoot
+	if own {
+		if root = c.agentRoot(); root == nil {
+			return Peer{}, ErrAuth
+		}
+	}
+	if err := verifyWorker(ctx, c.CA, root, cert, c.Clock.Now(), renewal); err != nil {
 		return Peer{}, err
 	}
-	p := Peer{cert.Subject.CommonName, cert.SerialNumber.Text(16), spki(cert.RawSubjectPublicKeyInfo), address, cert.NotAfter}
-	_, err := c.peer(ctx, c.DB.SQL(), p)
+	p := Peer{id: cert.Subject.CommonName, serial: cert.SerialNumber.Text(16), fingerprint: spki(cert.RawSubjectPublicKeyInfo), address: address,
+		expires: cert.NotAfter, own: own, outdated: renewal}
+	check := c.peer
+	if renewal {
+		check = c.holder
+	}
+	_, err := check(ctx, c.DB.SQL(), p)
 	return p, err
 }
 
-func verifyWorker(ctx context.Context, ca *internalca.Authority, cert *x509.Certificate, now time.Time) error {
-	if cert == nil || !cert.BasicConstraintsValid || cert.IsCA || len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
-		return ErrAuth
-	}
-	// Issuer identity is public; no CA private key need be loaded on poll.
-	row, err := store.GetInternalCA(ctx, ca.DB.SQL())
-	if err != nil {
-		return ErrUnavailable
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(row.CertPEM)) {
-		return ErrUnavailable
-	}
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return ErrAuth
-	}
-	return nil
-}
-
-func (c *Channel) peer(ctx context.Context, q store.Querier, p Peer) (identity, error) {
+// holder is the host whose key the peer has proven, whatever the state of the
+// identity it showed.
+func (c *Channel) holder(ctx context.Context, q store.Querier, p Peer) (identity, error) {
 	if c.routes != nil && !c.routes.owns(ctx, key("agent_host", p.id)) {
 		return identity{}, ErrAuth
 	}
@@ -767,12 +825,26 @@ func (c *Channel) peer(ctx context.Context, q store.Querier, p Peer) (identity, 
 	if err != nil {
 		return h, err
 	}
-	now := c.Clock.Now()
-	if (h.State != "active" && h.State != "suspended") || !now.Before(h.NotAfter) || !now.Before(p.expires) || (h.serial != p.serial && h.previousSerial != p.serial) || h.Fingerprint != p.fingerprint {
+	if (h.State != "active" && h.State != "suspended") || h.Fingerprint != p.fingerprint {
 		return h, ErrAuth
 	}
 	if h.Address != p.address || !c.addressAllowed(h.Host) {
 		return h, ErrSource
+	}
+	return h, nil
+}
+
+func (c *Channel) peer(ctx context.Context, q store.Querier, p Peer) (identity, error) {
+	h, err := c.holder(ctx, q, p)
+	if err != nil && !errors.Is(err, ErrSource) {
+		return h, err
+	}
+	now := c.Clock.Now()
+	if p.outdated || !now.Before(h.NotAfter) || !now.Before(p.expires) || (h.serial != p.serial && h.previousSerial != p.serial) {
+		return h, ErrAuth
+	}
+	if err != nil {
+		return h, err
 	}
 	if h.State == "suspended" {
 		return h, ErrSuspended
@@ -816,38 +888,53 @@ func (c *Channel) knownEnvironment(address string) (string, error) {
 	return found, nil
 }
 
-func (c *Channel) Renew(ctx context.Context, p Peer) (Certificate, error) {
-	ca, err := c.CA.Load(ctx)
+// Renew gives the host whose key the peer has proven an identity under the root
+// of the connection. An identity that ended up to IdentityGrace ago is enough,
+// and so is the one before the last if the last was never used. Anything else
+// waits for Reinstate; the computer that shows an identity from before one that
+// was already used can be a copy, and is reported. at is the time on the host.
+func (c *Channel) Renew(ctx context.Context, p Peer, at time.Time) (Certificate, error) {
+	ca, err := c.issuer(ctx, p.own)
 	if err != nil {
-		return Certificate{}, ErrUnavailable
+		return Certificate{}, err
 	}
 	var out Certificate
+	waits := false // what is noted about the host stays noted
 	err = c.DB.Tx(ctx, func(tx *sql.Tx) error {
-		h, err := c.peer(ctx, tx, p)
+		h, err := c.holder(ctx, tx, p)
 		if err != nil {
 			return err
 		}
 		now := c.Clock.Now()
-		if p.serial != h.serial || h.NotAfter.Sub(now) >= RenewWindow || !ca.Certificate().NotAfter.After(h.NotAfter) {
-			out = h.answer()
-			return nil
-		}
-		leaf, err := ca.IssueWorker(h.ID, h.csr, now)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET certificate=?,previous_serial=serial,serial=?,expires_ms=?,last_renewed_ms=?,receipt_digest=NULL WHERE id=?`,
-			leaf.Raw, leaf.SerialNumber.Text(16), store.Ms(leaf.NotAfter), store.Ms(now), h.ID); err != nil {
-			return err
-		}
-		for _, condition := range []string{cause.HostIdentityExpiring, cause.HostIdentityExpired} {
-			if err := c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, condition); err != nil {
+		known := p.serial == h.serial || p.serial == h.previousSerial
+		if !at.IsZero() { // only an agent that also asks with an ended identity says it
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET clock_off_ms=CASE WHEN ? THEN ? ELSE clock_off_ms END,agent_root=CASE agent_root WHEN '' THEN ? ELSE agent_root END WHERE id=?`,
+				known, clockOffMS(at, now), AgentRootReady, h.ID); err != nil {
 				return err
 			}
 		}
-		h.certificate, h.NotAfter = leaf.Raw, leaf.NotAfter
+		if h.State == "suspended" {
+			waits = true
+			return nil
+		}
+		if !now.Before(h.identityOpen) {
+			if !known {
+				waits = true
+				return c.copied(ctx, tx, h.Host)
+			}
+			if !now.Before(h.NotAfter.Add(IdentityGrace)) {
+				waits = true
+				return nil
+			}
+		}
+		if err := c.issue(ctx, tx, ca, &h, p); err != nil {
+			return err
+		}
 		out = h.answer()
-		return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: h.ID, Action: "worker.renewed", ObjectType: "worker_host", ObjectID: h.ID})
+		return nil
 	})
+	if err == nil && waits {
+		err = ErrSuspended
+	}
 	return out, err
 }

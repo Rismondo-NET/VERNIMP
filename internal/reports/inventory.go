@@ -161,7 +161,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 				d.State = StateRevoked
 			case notAfter.Valid && !now.Before(e.version.NotAfter):
 				d.State = "expired"
-			case e.cert.Paused:
+			case e.cert.Paused && d.Source == "": // one that its client renews is stored as paused
 				d.State = "paused"
 			case attention:
 				d.State = "needs_attention"

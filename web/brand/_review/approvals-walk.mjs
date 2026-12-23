@@ -10,10 +10,11 @@
 // Operator actions use the console's own pages. The control port seeds historical fixture state.
 import { sleep } from './browser.mjs';
 import { openReissue } from './renewal-dialog.mjs';
+import { accessAction, placeAction, servedRight } from './system-page.mjs';
 
 /** @param {object} c everything check.mjs hands over (see walkContext there) */
 export async function productionWalk(c) {
-  const { browser, page, server, dev, get, check, info, hash, enter, signIn, freshAdminSession, submitForm, selectLabel, confirmDialog, submitDialog, approve, dialogGone, approvalsNow, chips, ADMIN, OVERFLOW, CONTRAST, control, wait } = c;
+  const { browser, page, server, dev, get, askAgain, check, info, hash, enter, signIn, freshAdminSession, submitForm, selectLabel, confirmDialog, submitDialog, approve, dialogGone, approvalsNow, chips, ADMIN, OVERFLOW, CONTRAST, control, wait } = c;
   const prodDevice = server.production.device;
   // The pin the server holds now: delivering the management certificate changes the key the system presents,
   // and the server follows it, so the factory pin is no longer the one in use (read where it is needed).
@@ -184,16 +185,18 @@ export async function productionWalk(c) {
   // ===========================================================================================
   console.log('\n-- production: certificate, system and binding --');
   await hash(page, 'consumers/connections/new');
-  await page.fill('#connection-form-name', 'Production firewall lab double');
   await selectLabel(page, '#connection-form-adapter', 'FortiGate');
+  await page.fill('#connection-form-name', 'Production firewall lab double');
   await page.fill('#connection-form-host', prodDevice.host);
   await page.fill('#connection-form-port', String(prodDevice.port));
-  await page.fill('#connection-form-environment', 'lab');
+  await page.check('#connection-form-allowLoopback');
+  await page.check('#connection-form [name=environment][value=lab]');
+  await page.wait(`document.querySelector('#connection-form [data-manual-trust]')`, 'the read of the certificate', 7000);
   await page.click('#connection-form [data-manual-trust]');
   await page.fill('#connection-form-pins', prodDevice.pin);
   await page.fill('#connection-form-token', prodDevice.token);
-  await page.check('#connection-form-allowLoopback');
-  await submitForm(page, 'connection-form', 'consumers/connections');
+  await submitForm(page, 'connection-form');
+  await page.wait(`/^#secure\\/system\\//.test(location.hash)`, 'the system after adding its connection');
   const connections = (await get('/api/v1/connection-profiles')).connectionProfiles;
   const prodConn = connections.find((p) => p.name === 'Production firewall lab double');
   ids.prodConnId = prodConn.id;
@@ -214,34 +217,37 @@ export async function productionWalk(c) {
   await page.wait(`/^#certificates\\/\\w+/.test(location.hash) && !/new/.test(location.hash)`, 'the production certificate page');
   const prodCert = (await get('/api/v1/certificates')).certificates.find((x) => x.name === 'Production shop');
   ids.prodCertId = prodCert.id;
-  check('production certificate: its page identifies production and explains order and delivery approvals', /Production/.test(await text('#main')) && /needs a named approval/.test(await text('#main')), await text('#main'));
+  // The approval, the proof of the names and the details are folded.
+  await page.eval(`document.querySelectorAll('#main details').forEach((d) => { d.open = true; })`);
+  check('production certificate: its page identifies production and explains order and delivery approvals', /, production\b/.test(await text('#main')) && /Each order or delivery needs an approval/.test(await text('#main')), await text('#main'));
   check('production certificate: it says unattended renewal is not approved and what that means', /No standing approval\. Unattended renewals and deliveries may wait for approval/.test(await text('#standing-state')), await text('#standing-state'));
   check('production certificate: the DNS plan is shown, with the honest note that CNAMEs were not checked', /CNAMEs were not checked/.test(await text('#dns-plan-unchecked')) && /shop\./.test(await text('#main')), await text('#dns-plan-unchecked'));
   await shots('certificate-production-unapproved', { narrow: true });
   await contrastHere('production certificate page');
 
-  await hash(page, 'consumers/new');
-  await selectLabel(page, '#consumer-form-adapter', 'FortiGate');
-  await page.fill('#consumer-form-name', 'Production firewall');
-  await selectLabel(page, '#consumer-form-connectionProfileId', 'Production firewall lab double');
-  await submitForm(page, 'consumer-form');
-  await page.wait(`/^#consumers\\/\\w+\\/bind$/.test(location.hash)`, 'the binding form');
+  // The guided steps create what a system needs together with its first place. This one existed before: the API adds it.
+  const fixtureApi = dev.client();
+  await fixtureApi.call('POST', '/api/v1/session', ADMIN);
+  const added = await fixtureApi.call('POST', '/api/v1/consumers', { name: 'Production firewall', adapter: server.adapterType, connectionProfileId: prodConn.id });
+  if (added.status !== 201) throw new Error('Could not add the system of the production system: ' + JSON.stringify(added));
   const prodConsumer = (await get('/api/v1/consumers')).consumers.find((x) => x.name === 'Production firewall');
   ids.prodConsumerId = prodConsumer.id;
-  check('a new consumer inherits its loopback connection’s lab environment', prodConsumer.environment === 'lab');
+  check('a new system inherits its loopback connection’s lab environment', prodConsumer.environment === 'lab');
   const legacy = await dev.control('POST', '/fixture/legacy-production-consumer?' + new URLSearchParams({ consumer: prodConsumer.id }));
-  if (!legacy?.ok) throw new Error('Could not seed the legacy production consumer on the second loopback double.');
-  await hash(page, `consumers/${prodConsumer.id}`);
-  await hash(page, `consumers/${prodConsumer.id}/bind`);
+  if (!legacy?.ok) throw new Error('Could not seed the legacy production system on the second loopback double.');
+  // The form that a certificate request and a found certificate lead to.
+  await hash(page, `consumers/${prodConsumer.id}/bind?requested=web_ui`);
   await selectLabel(page, '#binding-form-certificateId', 'Production shop');
   await selectLabel(page, '#binding-form-kind', 'administrative HTTPS');
   await page.fill('#binding-form-endpoints-0-host', prodDevice.host);
   await page.fill('#binding-form-endpoints-0-port', String(prodDevice.port));
   await page.fill('#binding-form-endpoints-0-sni', `shop.${server.zone}`);
+  // "Save only" pairs without a delivery. The other choice leads to the review with one confirmation (P11b).
+  await page.check('#binding-form [name=firstDelivery][value=hold]');
   await page.click('#binding-form-submit');
   await confirmDialog(page, 'Approve: Pair Production shop');
   const pair = await text('#modal');
-  check('pairing (production): the dialog says it is a production action and names both objects with Production', /This changes something in production/.test(pair) && (await page.eval(`[...document.querySelectorAll('#modal .approval-objects .status-chip')].filter(c=>c.textContent.trim()==='Production').length`)) >= 2, pair.slice(0, 400));
+  check('pairing (production): the dialog says it is a production action and names both objects with Production', /This changes something in production/.test(pair) && (await page.eval(`[...document.querySelectorAll('#modal .approval-objects .tag')].filter(c=>c.textContent.trim()==='Production').length`)) >= 2, pair.slice(0, 400));
   check('pairing (production): approves the named objects without requiring a typed name', !(await page.exists('#approval-confirm')));
   await approve(page);
   await dialogGone(page);
@@ -274,15 +280,6 @@ export async function productionWalk(c) {
   await waitVersions(ids.prodCertId, 1, 'the production certificate to be issued');
   check('issue (production): issued under a single-use approval that is now used', (await approvalsNow()).some((a) => a.action === 'issue' && a.state === 'used'));
 
-  // The delivery that follows has nobody to approve it: it waits, and says so everywhere.
-  await wait(async () => (await get('/api/v1/alerts')).alerts.some((a) => a.condition === 'approval_missing' && a.state === 'open'), 'the "approval missing" alert', 90000);
-  await hash(page, 'overview');
-  const workText = await text('#main .worklist');
-  const hasApproveButton = await page.exists('#main [data-action=standing-approval]');
-  check('overview: a production certificate with an uncovered renewal offers standing approval', hasApproveButton && /The next renewal is not covered/i.test(workText), JSON.stringify({ workText, hasApproveButton, buttons: await page.eval(`[...document.querySelectorAll('#main button')].map(b=>b.textContent.trim()+'|'+(b.dataset.action||''))`) }));
-  await shots('overview-approval-missing', { narrow: true });
-  await hash(page, 'alerts');
-  check('alerts: the waiting delivery is one alert with its cause and the approval to give', /approval/i.test(await text('#main')) && (await page.exists('#main [data-action=standing-approval]')), (await page.eval(`JSON.stringify({cert: (window.Vernimp.current||{}).data && ((window.Vernimp.current.data.certificates||[]).map(c=>[c.id,c.environment])), buttons:[...document.querySelectorAll('#main .worklist-buttons')].map(e=>e.innerHTML)})`)));
   // ===========================================================================================
   // P5. Delivery to a production system: refused without an approval, done with one.
   // ===========================================================================================
@@ -291,10 +288,10 @@ export async function productionWalk(c) {
   check('production delivery without an approval is refused by the server', refusedDeploy.status >= 400 && refusedDeploy.status < 500 && /approval/i.test(JSON.stringify(refusedDeploy.body)), JSON.stringify(refusedDeploy));
   check('and nothing was delivered', (await get('/api/v1/deployments')).deployments.filter((d) => d.consumerId === ids.prodConsumerId).length === 0);
   await hash(page, `consumers/${ids.prodConsumerId}`);
-  // The binding asked for its first delivery when it was saved. Without an approval no job starts, and delivering by hand stays possible.
+  // The place was saved without its first delivery: nothing starts, and a person delivers by hand.
   const requested = (await get(`/api/v1/consumers/${ids.prodConsumerId}`)).bindings[0];
-  check('deliver (production): the first delivery is requested and waits, and the page offers to deliver by hand', requested.firstDelivery === 'automatic' && requested.deployment === null && /Delivery requested/.test(await page.eval(`document.querySelector('#binding-${bindingId}').closest('section').textContent`)), JSON.stringify(requested));
-  await page.clickText('Deliver manually', '#main');
+  check('deliver (production): a place that was only saved gets nothing by itself, and the page offers to deliver by hand', requested.firstDelivery === 'hold' && requested.deployment === null && await page.exists('#main .answer-next [data-action=deliver]'), JSON.stringify(requested) + (await text('#main .answer')));
+  await placeAction(page, 'deliver');
   await confirmDialog(page, 'Approve: Deliver version 1');
   await page.wait(`document.querySelector('.approval-details h4')`, 'what the delivery would change');
   const deliverText = await text('#modal');
@@ -304,25 +301,23 @@ export async function productionWalk(c) {
   await contrastHere('delivery approval dialog');
   await page.click('#action-cancel');
   check('deliver (production): backing out sent nothing to the device', (await get('/api/v1/deployments')).deployments.filter((d) => d.consumerId === ids.prodConsumerId).length === 0);
-  await page.clickText('Deliver manually', '#main');
+  await placeAction(page, 'deliver');
   await confirmDialog(page, 'Approve: Deliver version 1');
   await approve(page);
   await dialogGone(page);
-  await page.wait(`[...document.querySelectorAll('#main .status-chip')].some(c=>c.textContent.trim()==='Verified')`, 'the production delivery to be verified', 120000);
+  await servedRight(page, 'the production delivery to be verified');
   const delivered = await newestDeployment(ids.prodConsumerId);
   check('deliver (production): verified live on the wire after the approval', delivered.stage === 'verified' && delivered.state === 'succeeded', JSON.stringify([delivered.stage, delivered.state]));
   await hash(page, `certificates/${ids.prodCertId}`);
-  await page.wait("document.querySelector('.destination [data-action=probe-binding]')", 'the live check for a completed delivery');
-  await page.click('.destination [data-action=probe-binding]');
-  await page.wait("document.querySelector('#modal[open] .endpoint-results')", 'the separate endpoint results');
-  const observed = await text('#modal');
-  check('certificate: check live shows fingerprint, trust and name together', /Serves version 1/.test(observed) && /Trusted/.test(observed) && /Covers the name/.test(observed), observed);
-  await page.click('#close-modal');
-  await dialogGone(page);
-  await page.click('.destination a[href*="?binding="]');
-  await page.wait(`location.hash==='#consumers/${ids.prodConsumerId}?binding=${bindingId}' && document.querySelector('#binding-${bindingId}')`, 'the selected binding on the correct consumer');
+  await page.wait("document.querySelector('#main [data-action=check-certificate]')", 'the live check for a completed delivery');
+  await page.click('#main [data-action=check-certificate]');
+  await page.wait("/The check passed/.test(document.body.textContent)", 'the answer of the live check');
+  const observed = await text('#main');
+  check('certificate: after the live check the page says what is served', /serves? the right (certificate|one)/i.test(observed), observed);
+  await page.click('#main .answer a[href*="?binding="]');
+  await page.wait(`location.hash==='#consumers/${ids.prodConsumerId}?binding=${bindingId}' && document.querySelector('#place-more-${bindingId}')`, 'the place on the page of its system');
   check('live check leaves issuance and delivery alone', (await newestDeployment(ids.prodConsumerId)).id === delivered.id && (await get(`/api/v1/certificates/${ids.prodCertId}`)).versions.length === 1);
-  const used = (await approvalsNow()).find((a) => a.action === 'deliver' && a.state === 'used');
+  const used = (await approvalsNow()).find((a) => ['deliver', 'first_delivery', 'first'].includes(a.action) && a.state === 'used');
   check('deliver (production): the approval is used and says which job used it', !!used && /^job_/.test(used.usedBy), JSON.stringify(used));
 
   // ===========================================================================================
@@ -341,7 +336,7 @@ export async function productionWalk(c) {
   await page.wait(`!document.querySelector('#sign-in-submit').disabled`, 'the sign-in button', 30000);
   await signIn(page, { username: 'operator', password: 'an-operator-password-1' });
   await hash(page, `consumers/${ids.prodConsumerId}`);
-  await page.clickText('Redeploy a version…', '#main');
+  await placeAction(page, 'redeploy');
   await confirmDialog(page, 'Approve: Redeploy');
   const operatorText = await text('#modal');
   check('operator: told an administrator has to give the approval, with no password box and no approve button', /An administrator has to give this approval/.test(operatorText) && !(await page.exists('#approval-password')) && !(await page.exists('#action-submit')), operatorText.slice(0, 500));
@@ -363,7 +358,7 @@ export async function productionWalk(c) {
   await page.click('[data-action=standing-approval]');
   await page.wait(`document.querySelector('#standing-form')`, 'the standing-approval form');
   const bindingBoxes = await page.eval(`[...document.querySelectorAll('#standing-form [name=bindingIds]')].map(b=>({checked:b.checked, label:b.closest('label').textContent.replace(/\\s+/g,' ').trim()}))`);
-  check('standing approval: each binding is listed by name and environment, and none is preselected', bindingBoxes.length === 1 && !bindingBoxes[0].checked && /Production firewall/.test(bindingBoxes[0].label) && /Production/.test(bindingBoxes[0].label), JSON.stringify(bindingBoxes));
+  check('standing approval: each binding is listed by name and environment, and a first approval starts with all of them', bindingBoxes.length === 1 && bindingBoxes[0].checked && /Production firewall/.test(bindingBoxes[0].label) && /Production/.test(bindingBoxes[0].label), JSON.stringify(bindingBoxes));
   const actionBoxes = await page.eval(`[...document.querySelectorAll('#standing-form [name=actions]')].map(b=>({v:b.value, checked:b.checked}))`);
   check('standing approval: the unattended actions are named in words and offered one by one', actionBoxes.length >= 3 && actionBoxes.some((a) => a.v === 'renew') && actionBoxes.some((a) => a.v === 'deliver'), JSON.stringify(actionBoxes));
   check('standing approval: it names the CA and defaults to no end date', /Certificate authority/.test(await text('#modal'))
@@ -372,8 +367,7 @@ export async function productionWalk(c) {
   await contrastHere('standing approval dialog');
   await page.click('#standing-form-submit');
   check('standing approval: sent empty it is refused in words next to the fields and sends nothing', /attention/.test(await text('#standing-form-error')) && !approvalWritesOf(page).some((r) => /standing/.test(r.body || '')), await text('#standing-form-error'));
-  await page.fill('#standing-form-password', 'not-the-password-123');
-  await page.eval(`document.querySelector('#standing-form [name=bindingIds]').click()`);
+  await page.fill('#standing-form-ownPassword', 'not-the-password-123');
   const endDate = await page.eval(`new Date(Date.now() + 5 * 864e5 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)`);
   await page.fill('#standing-form-endDate', endDate);
   check('standing approval: an early end warns before confirmation', /This approval ends on .+, before the renewal on .+\. This approval will not cover work at that time\./.test(await text('#standing-uncovered')), await text('#standing-uncovered'));
@@ -381,10 +375,10 @@ export async function productionWalk(c) {
   await contrastHere('standing approval expiry warning');
   await page.fill('#standing-form-reason', 'Check: unattended renewal of the production shop');
   await page.click('#standing-form-submit');
-  await page.wait(`/refused/i.test(document.querySelector('[data-field=password] .field-error')?.textContent||'')`, 'the refusal of the standing approval at the password field');
-  check('standing approval: a wrong password is refused at the cleared, focused password field, the form keeps what was typed', /Nothing was approved/.test(await text('[data-field=password] .field-error')) && (await text('#standing-form-error')) === '' && (await page.eval(`document.activeElement?.id`)) === 'standing-form-password' && (await page.eval(`document.querySelector('#standing-form-password').value`)) === '' && (await page.eval(`document.querySelector('#standing-form-reason').value`)).startsWith('Check:') && (await page.eval(`document.querySelector('#standing-form [name=bindingIds]').checked`)), await text('[data-field=password] .field-error'));
+  await page.wait(`/refused/i.test(document.querySelector('[data-field=ownPassword] .field-error')?.textContent||'')`, 'the refusal of the standing approval at the password field');
+  check('standing approval: a wrong password is refused at the cleared, focused password field, the form keeps what was typed', /Nothing was approved/.test(await text('[data-field=ownPassword] .field-error')) && (await text('#standing-form-error')) === '' && (await page.eval(`document.activeElement?.id`)) === 'standing-form-ownPassword' && (await page.eval(`document.querySelector('#standing-form-ownPassword').value`)) === '' && (await page.eval(`document.querySelector('#standing-form-reason').value`)).startsWith('Check:') && (await page.eval(`document.querySelector('#standing-form [name=bindingIds]').checked`)), await text('[data-field=ownPassword] .field-error'));
   await sleep(7000);
-  await page.fill('#standing-form-password', ADMIN.password);
+  await page.fill('#standing-form-ownPassword', ADMIN.password);
   await page.click('#standing-form-submit');
   await dialogGone(page);
   await page.wait(`/A standing approval is active until/.test(document.querySelector('#standing-state')?.textContent||'')`, 'the certificate page to show the standing approval');
@@ -409,24 +403,19 @@ export async function productionWalk(c) {
   check('remove end date: updates the same approval and clears the warning', (await approvalsNow()).find((a) => a.id === standing.id)?.expiresAt === null && !(await page.exists('#standing-renewal-warning')));
   await hash(page, 'approvals');
   const rowText = await text('#main table');
-  check('approvals screen: the standing approval is listed active, with its scope, approver, and No end date', /Active/.test(rowText) && /Unattended renewal of Production shop/.test(rowText) && /admin/.test(rowText) && /Production firewall/.test(rowText) && /No end date/.test(rowText), rowText.slice(0, 600));
+  check('approvals screen: the standing approval is listed active, with its scope, approver, and No end date', /Valid/.test(rowText) && /VERNIMP may renew Production shop by itself/.test(rowText) && /admin/.test(rowText) && /Production firewall/.test(rowText) && /No end date/.test(rowText), rowText.slice(0, 600));
   check('approvals screen: the used single-use approvals say what they were used for', /Used/.test(rowText) && /job_/.test(await text('#main')), rowText.slice(0, 600));
   await shots('approvals', { narrow: true });
   await contrastHere('approvals screen');
-  await page.fill('#approval-state', 'used');
-  await page.wait(`document.querySelector('#approval-state')?.value==='used' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
+  await page.click('#approval-scope-used');
+  await page.wait(`document.querySelector('#approval-scope-used')?.getAttribute('aria-pressed')==='true' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
   check('approvals screen: the filter narrows the list by state', (await page.eval(`[...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`)) && (await page.eval(`document.querySelectorAll('#main tbody tr').length`)) >= 2);
-  await page.fill('#approval-state', '');
+  await page.click('#approval-scope-all');
 
   // The same approval seen five days before it expires, through a rewritten answer.
   const soonPage = await browser.newPage();
   await soonPage.rules([{ match: (u) => /\/api\/v1\/approvals$/.test(u), rewrite: (j) => ({ approvals: j.approvals.map((a) => (a.kind === 'standing' ? { ...a, expiresAt: new Date(Date.now() + 5 * 864e5).toISOString() } : a)) }) }]);
-  await soonPage.goto(server.url + '/#overview');
-  await soonPage.wait(`!document.querySelector('#shell').hidden && /standing approval expires on/.test(document.querySelector('#main .worklist')?.textContent||'')`, 'the approval expiry on the overview');
-  const approvalItems = await soonPage.eval(`[...document.querySelectorAll('#main .worklist-row')].filter(row => row.textContent.includes('Production shop')).map(row => row.textContent)`);
-  check('overview: one work item names the certificate and the expiring standing approval', approvalItems.length === 1 && /standing approval expires on/.test(approvalItems[0]) && /Replace it before expiry/.test(approvalItems[0]), approvalItems.join(' | '));
-  await soonPage.shot('overview-standing-ends-soon-dark-1280');
-  await soonPage.eval(`location.hash='#certificates/${ids.prodCertId}'`);
+  await soonPage.goto(server.url + `/#certificates/${ids.prodCertId}`);
   await soonPage.wait(`/Ends too early/.test(document.querySelector('#standing-heading')?.closest('section')?.textContent||'')`, 'the certificate to say it ends too early');
   await soonPage.shot('certificate-production-ends-soon-dark-1280');
   check('certificate: the panel says it ends soon and that a new approval is needed before then', /Ends in/.test(await soonPage.text('#standing-state')) && /extend or remove its end date/.test(await soonPage.text('#main')), await soonPage.text('#standing-state'));
@@ -437,11 +426,13 @@ export async function productionWalk(c) {
   // ===========================================================================================
   console.log('\n-- production: unattended delivery under the standing approval --');
   await hash(page, `certificates/${ids.prodCertId}`);
+  await askAgain('1h');
   await openReissue(page);
-  await confirmDialog(page, 'Reissue and deliver to Production firewall');
-  check('reissue: standing approval covers delivery and the recent password covers this confirmation', /Standing approval covers delivery/.test(await text('#modal')) && /Confirmed with your password/.test(await text('#modal')) && !(await page.exists('#approval-password')) && !(await page.exists('#approval-confirm')));
+  await confirmDialog(page, 'Renew Production shop now');
+  check('reissue: standing approval covers delivery and the recent password covers this confirmation', /Standing approval covers delivery/.test(await text('#modal')) && /Confirmed \d\d:\d\d with your password/.test(await text('#modal')) && !(await page.exists('#approval-password')) && !(await page.exists('#approval-confirm')));
   await approve(page);
   await dialogGone(page);
+  await askAgain('always');
   await waitVersions(ids.prodCertId, 2, 'the forced renewal to be issued');
   await waitDiag(async () => {
     const d = await newestDeployment(ids.prodConsumerId);
@@ -453,7 +444,7 @@ export async function productionWalk(c) {
   await hash(page, 'approvals');
   check('approvals screen: the standing approval lists the job that ran under it', await page.eval(`(() => {
     const row = [...document.querySelectorAll('#main tbody tr')].find((r) => r.textContent.includes(${JSON.stringify(standing.id)}));
-    return !!row?.querySelector('[data-label="Used for"] a[href="#jobs/${second.jobId}"]');
+    return !!row?.querySelector('a[href="#jobs/${second.jobId}"]');
   })()`), await text('#main table'));
 
   // ===========================================================================================
@@ -463,7 +454,7 @@ export async function productionWalk(c) {
   await control('credential-rejected', 'production');
   await hash(page, `certificates/${ids.prodCertId}`);
   await openReissue(page);
-  await confirmDialog(page, 'Reissue and deliver to Production firewall');
+  await confirmDialog(page, 'Renew Production shop now');
   await approve(page);
   await dialogGone(page);
   await waitVersions(ids.prodCertId, 3, 'the second forced renewal to be issued');
@@ -472,7 +463,8 @@ export async function productionWalk(c) {
     return d && d.versionNumber === 3 && ['failed', 'needs_attention', 'rolled_back'].includes(d.state);
   }, 'the delivery of version 3 to park', 120000);
   await hash(page, `consumers/${ids.prodConsumerId}`);
-  await page.wait(`[...document.querySelectorAll('#main button')].some(b=>b.textContent.trim()==='Retry delivery')`, 'Retry delivery to be offered');
+  await page.wait(`/Replace credential/.test(document.querySelector('#main .answer-next [data-action=open-repair]')?.textContent || '')`, 'the page to lead to the rejected credential');
+  check('parked (production): the page names the rejected credential and offers its replacement, not a bare retry', /rejected the stored credential/.test(await text('#main .answer')) && !(await page.exists('#main .answer-next [data-action=retry-delivery]')), await text('#main .answer'));
   await shots('consumer-production-parked');
 
   // Revoke the standing approval, from the certificate page, with a confirmation.
@@ -497,14 +489,12 @@ export async function productionWalk(c) {
   // The device has answered 401, so the connection is set aside until an operator acts: the operator
   // replaces the credential in Settings (the console's own page), and only then can a retry run.
   await control('healthy', 'production');
-  await freshAdminSession(page, 'consumers/connections');
+  await freshAdminSession(page, `consumers/connections/${ids.prodConnId}`);
   const credentialWrites = () => page.requests.filter((r) => r.method === 'PUT' && r.url.endsWith(`/connection-profiles/${ids.prodConnId}/credential`));
   const beforeCredential = credentialWrites().length;
   const beforeApproval = (await approvalsNow()).length;
   const beginCredential = async () => {
-    const replace = `[data-action=replace-connection][data-id="${ids.prodConnId}"]`;
-    if (!(await page.visible(replace))) await page.click(`[popovertarget="connection-actions-${ids.prodConnId}"]`);
-    await page.click(replace);
+    await accessAction(page, '[data-action=replace-connection]:not([data-port])');
     await page.wait(`document.querySelector('#secret-form-secret')`, 'the credential form');
   };
   const continueCredential = async () => {
@@ -513,7 +503,7 @@ export async function productionWalk(c) {
     await page.wait(`document.querySelector('#approval-password')`, 'the credential approval password');
   };
   await beginCredential();
-  check('replace credential: production consumer named before token entry', /single-use approval/.test(await text('#modal')) && /Production uses this connection: Production firewall/.test(await text('#modal')));
+  check('replace credential: production system named before token entry', /single-use approval/.test(await text('#modal')) && /Production uses this connection: Production firewall/.test(await text('#modal')));
   await continueCredential();
   check('replace credential: no token field or credential request during approval', !(await page.exists('#secret-form-secret')) && credentialWrites().length === beforeCredential);
   await page.click('#action-cancel');
@@ -539,13 +529,14 @@ export async function productionWalk(c) {
     await c.reviewParkedDelivery(job.id);
   }
   await hash(page, `consumers/${ids.prodConsumerId}`);
-  await page.clickText('Retry delivery', '#main');
+  await placeAction(page, 'retry-delivery');
   await confirmDialog(page, 'Approve: Retry the delivery');
   check('retry (production): asks for a single-use approval of the retry, naming the job and the objects', /Retry a job that stopped/.test(await text('#modal')) && /Production firewall/.test(await text('#modal')), (await text('#modal')).slice(0, 500));
   await shots('dialog-approval-retry');
   await approve(page);
   await dialogGone(page);
-  await page.wait(`[...document.querySelectorAll('#main .status-chip')].some(c=>c.textContent.trim()==='Verified')`, 'the retried production delivery to be verified', 120000);
+  await waitDiag(async () => (await newestDeployment(ids.prodConsumerId)).state === 'succeeded', 'the retried production delivery to be verified', 120000);
+  await servedRight(page, 'the page to show the retried delivery');
   const retried = await newestDeployment(ids.prodConsumerId);
   check('retry (production): the same version 3 was delivered, nothing was reissued', retried.versionNumber === 3 && (await get(`/api/v1/certificates/${ids.prodCertId}`)).versions.length === 3, JSON.stringify([retried.versionNumber, retried.state]));
 
@@ -555,12 +546,12 @@ export async function productionWalk(c) {
   console.log('\n-- production: reissue and deliver in one confirmation --');
   await hash(page, `certificates/${ids.prodCertId}`);
   await openReissue(page);
-  await confirmDialog(page, 'Reissue and deliver to Production firewall');
+  await confirmDialog(page, 'Renew Production shop now');
   await page.click('#action-alternative');
-  await confirmDialog(page, 'Reissue Production shop');
+  await confirmDialog(page, 'Renew Production shop now');
   check('reissue: delivery later is a choice within the same dialog', /Deliver the new version when you are ready/.test(await text('#modal')));
   await page.click('#action-alternative');
-  await confirmDialog(page, 'Reissue and deliver to Production firewall');
+  await confirmDialog(page, 'Renew Production shop now');
   await shots('dialog-reissue-and-deliver', { narrow: true });
   await contrastHere('reissue and deliver dialog');
   const beforeReissue = (await approvalsNow()).length;
@@ -596,9 +587,9 @@ export async function productionWalk(c) {
   // ===========================================================================================
   console.log('\n-- production: connection pins --');
   prodPin = (await get(`/api/v1/connection-profiles/${ids.prodConnId}/pins`)).pins[0];
-  await hash(page, 'consumers/connections');
-  await shots('settings-connections', { narrow: true });
-  await page.eval(`document.querySelector('a[href="#consumers/connections/${ids.prodConnId}/pins"]').click()`);
+  await hash(page, `consumers/connections/${ids.prodConnId}`);
+  await shots('system-connection', { narrow: true });
+  await accessAction(page, `a[href="#consumers/connections/${ids.prodConnId}/pins"]`);
   await page.wait(`/#consumers\\/connections\\/.+\\/pins/.test(location.hash) && document.querySelector('#pins-how')`, 'the pins page');
   check('pins: shows the pinned key and how the connection is verified', /Only a pinned key/.test(await text('#pins-how')) && (await page.text('#pins-current')).includes(prodPin), JSON.stringify({ prodPin, devicePin: prodDevice.pin, shown: await page.text('#pins-current') }));
   check('pins: says that replacing them on a system a production system uses needs an approval', /needs a single-use approval/.test(await text('#pins-approval')), await text('#pins-approval'));
@@ -655,6 +646,71 @@ export async function productionWalk(c) {
   check('pins (lab): replaced, and no approval was involved', (await get(`/api/v1/connection-profiles/${labConn.id}/pins`)).pins.length === 2 && (await approvalsNow()).filter((a) => a.action === 'pin_change').length === 2);
 
   // ===========================================================================================
+  // P11b. A first delivery that VERNIMP does by itself waits until somebody approves it.
+  // ===========================================================================================
+  console.log('\n-- production: a first delivery that waits --');
+  const waitingApi = dev.client();
+  await waitingApi.call('POST', '/api/v1/session', ADMIN);
+  const waitingMust = async (method, path, body) => {
+    const r = await waitingApi.call(method, path, body);
+    if (r.status >= 300) throw new Error(`${method} ${path} answered ${r.status}: ${JSON.stringify(r.body)}`);
+    return r.body;
+  };
+  const waitingApprove = async (question) => {
+    const { named } = await waitingMust('POST', '/api/v1/approvals/preview', question);
+    await waitingMust('POST', '/api/v1/approvals', { kind: 'single_use', action: question.action, objects: named, password: ADMIN.password });
+  };
+  const shopCert = await get(`/api/v1/certificates/${ids.prodCertId}`);
+  const waitingCert = await waitingMust('POST', '/api/v1/certificates', { name: 'Waiting shop', names: [`waiting.${server.zone}`], environment: 'production',
+    keyPolicy: 'ecdsa-p256', caProfileId: shopCert.caProfileId, dnsProfileId: (await get('/api/v1/dns-profiles')).dnsProfiles.find((p) => p.name === shopCert.dnsProfiles[0].name).id });
+  const waitingPlace = { bindingKind: 'user.saml/cert', bindingParams: { entry: 'ipsec-azure-saml' } };
+  await waitingApprove({ action: 'pair', certificateId: waitingCert.id, consumerId: ids.prodConsumerId, ...waitingPlace, firstDelivery: true });
+  await waitingMust('POST', `/api/v1/consumers/${ids.prodConsumerId}/bindings`, { certificateId: waitingCert.id, kind: waitingPlace.bindingKind, params: waitingPlace.bindingParams, endpoints: [], firstDelivery: 'automatic' });
+  // The approval to pair also covers the first delivery. Here somebody takes it back before the certificate exists.
+  const paid = (await approvalsNow()).find((x) => x.action === 'first_delivery' && x.state === 'active' && x.certificateId === waitingCert.id);
+  check('pairing (production): the approval of a pairing that delivers by itself also covers that first delivery', !!paid, JSON.stringify((await approvalsNow()).map((x) => [x.action, x.state])));
+  await waitingMust('POST', `/api/v1/approvals/${paid.id}/revoke`, { typedName: 'Waiting shop' });
+  await waitingApprove({ action: 'issue', certificateId: waitingCert.id });
+  await waitingMust('POST', `/api/v1/certificates/${waitingCert.id}/issue`);
+  await waitVersions(waitingCert.id, 1, 'the certificate whose delivery waits to be issued');
+  // The delivery that follows has nobody to approve it: it waits, and says so everywhere.
+  await wait(async () => (await get('/api/v1/alerts')).alerts.some((a) => a.condition === 'approval_missing' && a.state === 'open' && JSON.stringify(a).includes('Waiting shop')), 'the "approval missing" alert', 90000);
+  await hash(page, 'overview');
+  const workText = await text('.work-rows');
+  const leads = await page.exists(`.work-row [data-action=secure-place][data-certificate="${waitingCert.id}"]`);
+  check('overview: a production delivery that waits for an approval is one row that leads to it', leads && workText.split('Waiting shop waits for an approval').length === 2, workText);
+  await shots('overview-approval-missing', { narrow: true });
+  await hash(page, 'alerts');
+  check('alerts: the waiting delivery is one alert with its cause and the approval to give', /approval/i.test(await text('#main')) && (await page.exists(`#main [data-action=secure-place][data-certificate="${waitingCert.id}"]`)), (await page.eval(`JSON.stringify({cert: (window.Vernimp.current||{}).data && ((window.Vernimp.current.data.certificates||[]).map(c=>[c.id,c.environment])), buttons:[...document.querySelectorAll('#main .worklist-buttons')].map(e=>e.innerHTML)})`)));
+  await hash(page, `consumers/${ids.prodConsumerId}`);
+  const first = `#main .answer-next .primary`;
+  const openReview = async () => {
+    await page.click(first);
+    await page.wait(`document.querySelector('#secure-confirm')`, 'the review of the first delivery');
+  };
+  await openReview();
+  const reviewText = await text('#main');
+  check('first delivery (production): the review names the certificate, the system, the change and how it is checked afterwards, and says what is production', /Nothing has changed yet/.test(reviewText) && /Waiting shop/.test(reviewText) && /Production firewall/.test(reviewText) && /During the change/.test(reviewText) && /Afterwards VERNIMP reads the setting back/.test(reviewText) && await page.eval(`[...document.querySelectorAll('.secure-summary .tag')].some((tag) => tag.textContent.trim() === 'Production')`), reviewText.slice(0, 900));
+  // Renewal without asking again is a choice of its own. The standing approval is given further down.
+  check('first delivery (production): the review offers renewal without a further approval as a choice', await page.exists('#secure-unattended'));
+  if (await page.eval(`document.querySelector('#secure-unattended').checked`)) await page.click('#secure-unattended');
+  await page.wait(`document.querySelector('#secure-unattended')?.checked === false && !document.querySelector('#secure-unattended').disabled && /Each new version waits for an approval/.test(document.querySelector('#main').textContent)`, 'the review without unattended renewal');
+  await shots('secure-review-production', { narrow: true });
+  await contrastHere('review of a production delivery');
+  await page.clickText('Discard', '#main');
+  await page.wait(`!document.querySelector('#secure-confirm') || document.querySelector('#modal').open`, 'the review to be discarded');
+  if (await page.eval(`document.querySelector('#modal').open`)) await submitDialog(page);
+  check('first delivery (production): backing out sent nothing to the device', (await get('/api/v1/deployments')).deployments.filter((d) => d.certificateId === waitingCert.id).length === 0);
+  await hash(page, `consumers/${ids.prodConsumerId}`);
+  await openReview();
+  if (await page.eval(`document.querySelector('#secure-unattended').checked`)) await page.click('#secure-unattended');
+  await page.wait(`/Each new version waits for an approval/.test(document.querySelector('#main').textContent) && document.querySelector('#secure-confirm button[type=submit]')`, 'the review without unattended renewal');
+  if (await page.exists('#secure-password')) await page.fill('#secure-password', ADMIN.password);
+  await page.click('#secure-confirm button[type=submit]');
+  await page.wait(`/serves the new certificate|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the production system to be secured', 120000);
+  check('first delivery (production): no standing approval was given with it', !(await approvalsNow()).some((a) => a.kind === 'standing' && a.certificateId === waitingCert.id));
+
+  // ===========================================================================================
   // P12. What the console does with answers it cannot produce itself: delegation and unproven rollbacks.
   // ===========================================================================================
   console.log('\n-- production: a CNAME delegation, an unproven rollback --');
@@ -685,8 +741,8 @@ export async function productionWalk(c) {
   const depId = (await newestDeployment(ids.prodConsumerId)).id;
   await restored.rules([{ match: (u) => new RegExp(`/api/v1/deployments/${depId}$`).test(u), rewrite: (j) => ({ ...j, state: 'rolled_back', cause: 'A check failed.', bindings: j.bindings.map((b) => ({ ...b, restoredUnverified: true })) }) }]);
   await restored.goto(server.url + `/#deployments/${depId}`);
-  await restored.wait(`!document.querySelector('#shell').hidden && /Restored, not verified|restored, not verified/i.test(document.querySelector('#main')?.textContent||'')`, 'a place restored but not verified');
-  check('rollback without proof: shown as "Restored, not verified", not as a plain success or failure', /Restored, not verified/.test(await restored.text('#main')) && /nothing proves what it serves now/.test(await restored.text('#main')), await restored.text('#main'));
+  await restored.wait(`!document.querySelector('#shell').hidden && /Rolled back, not seen live/.test(document.querySelector('#main')?.textContent||'')`, 'a place restored but not verified');
+  check('rollback without proof: shown as "Rolled back, not seen live", not as a plain success or failure', /Rolled back, not seen live/.test(await restored.text('#main')) && /nothing proves what it serves now/.test(await restored.text('#main')), await restored.text('#main'));
   await restored.shot('deployment-restored-unverified-dark-1280');
   await restored.close();
 
@@ -718,23 +774,24 @@ export async function productionWalk(c) {
   await pairingFixture.call('POST', '/api/v1/session', ADMIN);
   const pairingPreview = await pairingFixture.call('POST', '/api/v1/approvals/preview', { action: 'standing', certificateId: pairingCert.id });
   const oldScope = pairingPreview.body.scopeHash;
+  // It has no place yet, so its approval covers renewal alone: one that also delivers must name a place.
   const pairingGrant = await pairingFixture.call('POST', '/api/v1/approvals', {
-    kind: 'standing', certificateId: pairingCert.id, scopeHash: oldScope, actions: ['renew', 'deliver', 'retry'], password: ADMIN.password,
+    kind: 'standing', certificateId: pairingCert.id, scopeHash: oldScope, actions: ['renew'], password: ADMIN.password,
   });
-  if (pairingGrant.status !== 201) throw new Error('Could not create the standing approval for the pairing check.');
+  if (pairingGrant.status !== 201) throw new Error(`Could not create the standing approval for the pairing check: ${pairingGrant.status} ${pairingGrant.body?.error?.message || ''}`);
   const beforePairing = (await approvalsNow()).find((a) => a.certificateId === pairingCert.id && a.kind === 'standing');
-  await hash(page, `consumers/${ids.prodConsumerId}/bind`);
+  await hash(page, `consumers/${ids.prodConsumerId}/bind?requested=captive_portal`);
   await selectLabel(page, '#binding-form-certificateId', 'Pairing scope check');
   await selectLabel(page, '#binding-form-kind', 'authentication portal');
+  await page.check('#binding-form [name=firstDelivery][value=hold]');
   await page.click('#binding-form-submit');
   await confirmDialog(page, 'Approve: Pair Pairing scope check');
-  check('pairing: keeping the existing grant is the default', pairingCert.environment === 'lab' && /Existing renewal permissions stay in place/.test(await text('#modal')) && await page.eval("document.querySelector('#review-automatic-delivery').checked === false"));
-  await page.click('#review-automatic-delivery');
+  check('pairing: the dialog says that later renewals of this place need the standing approval too, and offers to add it', pairingCert.environment === 'lab' && /Also for later renewals\. The next dialog adds this place to the standing approval/.test(await text('#modal')) && await page.eval("document.querySelector('#review-automatic-delivery').checked"));
   await page.eval(`window.pairingModalClosed = false; document.querySelector('#modal').addEventListener('close', () => { window.pairingModalClosed = true; }, {once: true})`);
   await approve(page);
   await page.wait(`document.querySelector('#standing-form-submit')`, 'the renewal confirmation inside the pairing dialog');
   check('pairing: the same open dialog offers both confirming and finishing', await page.eval(`!window.pairingModalClosed && document.querySelector('#standing-form input[name="bindingIds"]:checked') && document.querySelector('#standing-form').textContent.includes('Finish without confirming')`));
-  check('pairing: standing re-confirmation asks for a fresh password', await page.visible('#standing-form-password'));
+  check('pairing: standing re-confirmation asks for a fresh password', await page.visible('#standing-form-ownPassword'));
   // Submit the real pre-pairing scope once to exercise the conflict recovery.
   await page.eval(`(() => {
     const fetchCurrent = window.fetch;
@@ -748,11 +805,11 @@ export async function productionWalk(c) {
     };
   })()`);
   await page.fill('#standing-form-reason', 'Reviewed binding change');
-  await page.fill('#standing-form-password', ADMIN.password);
+  await page.fill('#standing-form-ownPassword', ADMIN.password);
   await page.click('#standing-form-submit');
   await page.wait(`document.querySelector('#standing-form-submit') && document.querySelector('#modal-body').textContent.includes('The approval scope changed')`, 'the refreshed review after a stale scope');
-  check('pairing: the refreshed preview keeps choices and asks for fresh authentication again', await page.eval(`!window.pairingModalClosed && !document.querySelector('#standing-form-password').value && document.querySelector('#standing-form-reason').value === 'Reviewed binding change' && !!document.querySelector('#standing-form input[name="bindingIds"]:checked')`));
-  await page.fill('#standing-form-password', ADMIN.password);
+  check('pairing: the refreshed preview keeps choices and asks for fresh authentication again', await page.eval(`!window.pairingModalClosed && !document.querySelector('#standing-form-ownPassword').value && document.querySelector('#standing-form-reason').value === 'Reviewed binding change' && !!document.querySelector('#standing-form input[name="bindingIds"]:checked')`));
+  await page.fill('#standing-form-ownPassword', ADMIN.password);
   await page.click('#standing-form-submit');
   await dialogGone(page);
   const pairingApproval = (await approvalsNow()).find((a) => a.certificateId === pairingCert.id && a.kind === 'standing' && a.state === 'active');

@@ -71,12 +71,15 @@ func TestTenantRegistry(t *testing.T) {
 	platformOK(t, ChangeTenantState(ctx, q, "a", "suspended", "active", T(3)))
 	platformOK(t, ChangeTenantState(ctx, q, "b", "suspended", "deleting", T(3)))
 	platformOK(t, ChangeTenantState(ctx, q, "b", "deleting", "suspended", T(4)))
-	platformOK(t, ChangeTenantState(ctx, q, "b", "suspended", "deleting", T(5)))
+	// A clock that went back refuses nothing, and the recorded time only grows.
+	platformOK(t, ChangeTenantState(ctx, q, "b", "suspended", "deleting", T(1)))
+	if got, err := GetTenant(ctx, q, "b"); err != nil || !got.StateSince.Equal(T(4)) {
+		t.Fatalf("state time: %+v %v", got, err)
+	}
 	tombstone := func(at time.Time) error {
 		return db.Tx(ctx, func(tx *sql.Tx) error { return TombstoneTenant(ctx, tx, "b", at) })
 	}
 	end := T(5).Add(30 * 24 * time.Hour)
-	platformRefused(t, tombstone(end.Add(-time.Millisecond)))
 	platformOK(t, tombstone(end))
 	got, err := GetTenant(ctx, q, "b")
 	if err != nil || got.Name != "" || got.State != "deleted" || got.BackupRetentionDays != 45 || got.Generation != 2 || got.SchemaVersion != 96 || !got.StateSince.Equal(end) {

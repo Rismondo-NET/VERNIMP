@@ -2,7 +2,7 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Check', 'Enrol', 'Install', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'Define')][string] $Phase)
+param([ValidateSet('Check', 'Enrol', 'Install', 'Update', 'Move', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -15,14 +15,14 @@ function Get-SetupInput($Fields) {
     catch { throw 'Enter the worker HTTPS address, including its port. Omit paths and query strings.' }
     $name = $Fields.Name.Trim().ToLowerInvariant()
     try { Assert-WorkerDNS $name }
-    catch { throw 'Enter the DNS name used in Hosts, including the suffix. Use letters, digits, hyphens and dots.' }
+    catch { throw 'Enter the DNS name shown under Agents in the console, including the suffix. Use letters, digits, hyphens and dots.' }
     $fingerprint = ($Fields.Fingerprint -replace '[ :\-]', '').ToLowerInvariant()
     try {
         if ($Fields.File -cnotmatch '\A[A-Za-z]:\\') { throw 'local_file_required' }
         $root = Read-WorkerRoot $Fields.File $fingerprint
         $root.Dispose()
     } catch {
-        if ($Fields['Configured']) { throw 'The packaged root could not be verified. Download a new setup ZIP from Hosts and extract it again.' }
+        if ($Fields['Configured']) { throw 'The packaged root could not be verified. Download a new setup ZIP from Agents and extract it again.' }
         throw 'Choose the local internal root certificate and enter its SHA-256 fingerprint from a trusted source. They must match.'
     }
     return @{ ServerUrl = $origin.AbsoluteUri; HostName = $name; RootFile = $Fields.File; RootFingerprint = $fingerprint }
@@ -77,7 +77,7 @@ function Read-SetupConfiguration([string] $Path, [string] $Folder) {
 
 # Only locally defined outcomes and numeric statuses may reach the wizard.
 function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
-    $request = if ($Adoption) { 'adoption request' } else { 'enrollment request' }
+    $request = if ($Adoption) { 'request to join' } else { 'code' }
     $retry = if ($Result['Cleaned'] -eq $true) { 'Then run setup again.' }
              else { 'Check local agent state before retrying. Cleanup did not finish.' }
     switch -CaseSensitive ($Result['Outcome']) {
@@ -87,34 +87,35 @@ function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
             return $hint
         }
         'connection' { return "No request was sent. Check the worker HTTPS address, port and network connection. $retry" }
-        'tls' { return "No request was sent. Check the server name, certificate validity and root fingerprint against the package from Hosts. $retry" }
-        'accepted' { return "The server accepted the $request, but local setup did not finish. Check Hosts and follow Windows agent recovery. Do not enroll again." }
+        'clock' { return "No request was sent. The clock of this computer is behind the server's. Correct the time. $retry" }
+        'tls' { return "No request was sent. Check the server name, certificate validity and root fingerprint against the package from Agents. $retry" }
+        'accepted' { return "The server accepted the $request, but local setup did not finish. Check Agents and follow Windows agent recovery. Do not enroll again." }
         'refused' {
             $status = [int]$Result['Status']
             $hint = switch ($status) {
                 400 { 'Check the DNS name and use the setup package from this server.' }
                 401 {
-                    if ($Adoption) { 'Ask an administrator to check whether adoption is enabled on this server.' }
-                    else { 'Check the code, its expiration and the computer name in Hosts.' }
+                    if ($Adoption) { 'Ask an administrator to check whether computers may ask to join this server.' }
+                    else { 'Check the code, its expiration and the computer name under Agents in the console.' }
                 }
                 403 {
                     if ($Adoption) { 'Ask an administrator to check that the source IP seen by the server belongs to exactly one configured device network.' }
                     else { 'Check that the source IP seen by the server matches the address or environment assigned to this code.' }
                 }
-                409 { 'Check Hosts for existing or pending requests for this computer.' }
-                421 { 'Check the worker address against the package from Hosts.' }
+                409 { 'Check Agents for existing or pending requests for this computer.' }
+                421 { 'Check the worker address against the package from Agents.' }
                 429 { 'Wait a few minutes before trying again.' }
                 503 { 'Check that the worker service is available.' }
                 default { 'Check the worker connection and server history.' }
             }
             if ($status -ge 500) {
-                return "The server returned HTTP $status for the $request. $hint Check Hosts before trying again. Do not send a duplicate request."
+                return "The server returned HTTP $status for the $request. $hint Check Agents before trying again. Do not send a duplicate request."
             }
             return "The server refused the $request (HTTP $status). $hint $retry"
         }
         default {
-            if ($Adoption) { return 'Setup could not confirm the adoption request. Check Hosts before trying again. Do not send a second request if this computer is already pending.' }
-            return 'Setup could not confirm enrollment. Check Hosts and the worker connection before trying again. Do not reuse the code if the request may have been sent.'
+            if ($Adoption) { return 'Setup could not confirm the request to join. Check Agents before trying again. Do not send a second request if this computer is already pending.' }
+            return 'Setup could not confirm enrollment. Check Agents and the worker connection before trying again. Do not reuse the code if the request may have been sent.'
         }
     }
 }
@@ -158,7 +159,7 @@ function Test-SetupTransition($Identity, [string] $PendingKey, [string] $Reviewe
     return $Identity.Ready
 }
 
-# A service installed by unattended setup that still waits for Confirm or Adopt in Hosts. Shows
+# A service installed by unattended setup that still waits for Confirm or Adopt in Agents. Shows
 # only public facts so the fingerprint can be compared on this computer. Never changes anything.
 function Get-SetupServiceIdentity([string] $Directory) {
     Assert-WorkerStateTree $Directory -ServiceInstalled
@@ -195,7 +196,7 @@ function Get-SetupLdapsConsent([string] $Directory) {
     $result.Until = if ($null -ne $until) { ConvertTo-WorkerUtc $until } else { '' }
     $result.Warning = Get-WorkerInitializeWarning
     # Without local LDAPS delivery the consent could not take effect. That separate consent is given
-    # with the installer from the Windows agent ZIP in Hosts; these are the values it must repeat.
+    # with the installer from the Windows agent ZIP in Agents; these are the values it must repeat.
     $quote = { param([string] $Value) "'" + $Value.Replace("'", "''") + "'" }
     $result.DeliveryCommand = '.\Install-Worker.ps1 -ServerUrl ' + (& $quote $result.Address) + ' -HostName ' + (& $quote $result.Name) +
         ' -RootFile ' + (& $quote (Join-Path $Directory 'root.cer')) + ' -RootFingerprint ' + (& $quote $root) + ' -EnableDelivery'
@@ -276,7 +277,7 @@ function Clear-SetupMarker {
     try { $store.DeleteValue('PendingKey', $false); $store.DeleteValue('PendingRequest', $false) } finally { $store.Dispose() }
 }
 # Replaces the enrollment task with the Windows service. The service keeps claiming with the
-# saved receipt until the host is confirmed or adopted in Hosts.
+# saved receipt until the host is confirmed or adopted in Agents.
 function Install-SetupService {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'vernimp-agent.exe'), 'install')
     $start.UseShellExecute = $false
@@ -286,6 +287,78 @@ function Install-SetupService {
         $process.WaitForExit()
         if ($process.ExitCode -ne 0) { throw 'service_setup_failed' }
     } finally { $process.Dispose() }
+}
+
+# What uninstalling the service keeps, or an installed service uses. Returns $null without a readable
+# identity. Roots: every root that the agent's server can be known by. Reads only.
+function Get-SetupKept([string] $Directory) {
+    if (![IO.File]::Exists((Join-Path $Directory 'identity.json'))) { return $null }
+    Initialize-WorkerTls
+    try { $identity = Read-WorkerIdentityState $Directory } catch { return $null }
+    try { return @{ Name = $identity.hostname; Address = $identity.origin; Roots = @(Get-WorkerRootFingerprints $identity) } }
+    finally { $identity.receipt.Dispose() }
+}
+
+# A package of another server than the one this agent belongs to. The address alone can change and the
+# root alone too, so both must differ.
+function Test-SetupOtherServer($Kept, $Configured) {
+    return $null -ne $Kept -and $null -ne $Configured -and $Configured.Fingerprint -cnotin $Kept.Roots -and
+        ([Uri]$Configured.ServerUrl).Authority -cne ([Uri]$Kept.Address).Authority
+}
+
+# Asks the server of this agent once whether it still accepts the key. $true only for its clear no: the
+# computer was removed, its request rejected or expired, or its tenant is suspended.
+function Test-SetupKeyRefused([string] $Directory) {
+    $identity = $null; $context = $null
+    try {
+        Initialize-WorkerTls
+        $identity = Read-WorkerIdentityState $Directory
+        $context = @{ Origin = ConvertTo-WorkerOrigin $identity.origin; Root = Read-WorkerPinnedRoot $Directory $identity; Clock = New-WorkerClock; Client = $null; ClockOff = 0 }
+        if ($identity.client -cne '') {
+            $certs = Get-WorkerCertificates
+            $context.Client = Find-WorkerCertificate $certs $identity.client
+            foreach ($cert in $certs) { if (![Object]::ReferenceEquals($context.Client, $cert)) { $cert.Dispose() } }
+            # The server checks the key before it reads this body, which it then refuses. So nothing is renewed.
+            $answer = Invoke-WorkerRequest $context 'renew' @{ check = 'setup' }
+        } else {
+            $answer = Invoke-WorkerRequest $context 'claim' @{ receipt = $identity.receipt }
+        }
+        Clear-WorkerSecrets $answer.Value
+        return $answer.Status -eq 401
+    } catch { return $false }
+    finally {
+        if ($null -ne $context) { foreach ($part in @($context.Client, $context.Root)) { if ($null -ne $part) { $part.Dispose() } } }
+        if ($null -ne $identity) { $identity.receipt.Dispose() }
+    }
+}
+
+# Ends this computer's part in its former server: the service, the identity, its key and every local
+# consent. Certificates in use stay. Returns what the agent had not settled.
+function Remove-SetupWorker {
+    if (Get-WorkerLocalService 'VERNIMPAgent') {
+        $installed = [IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe')
+        $start = [Diagnostics.ProcessStartInfo]::new($installed, 'uninstall')
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $process = [Diagnostics.Process]::Start($start)
+        try { $process.WaitForExit(); if ($process.ExitCode -ne 0) { throw 'service_removal_failed' } } finally { $process.Dispose() }
+    }
+    $global:LASTEXITCODE = 0
+    $said = @(& "$PSScriptRoot/Uninstall-Worker.ps1" -Force 6>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0) { throw 'worker_removal_failed' }
+    Clear-SetupMarker
+    return (@($said | Where-Object { $_ -clike '*was not settled.*' }) -join ' ')
+}
+
+# Both versions when this setup has a newer agent than the installed one. Reads only.
+function Get-SetupUpdate([string] $Packaged, [string] $Installed) {
+    if (![IO.File]::Exists($Packaged) -or ![IO.File]::Exists($Installed)) { return $null }
+    $found = foreach ($file in @($Packaged, $Installed)) {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+        @{ Number = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart); Text = [string]$info.ProductVersion }
+    }
+    if ($found[0].Number -le $found[1].Number) { return $null }
+    return @{ Step = 'Update'; From = $found[1].Text; To = $found[0].Text }
 }
 
 # First tray start after interactive setup installed the service. Setup runs elevated, so it never
@@ -550,12 +623,42 @@ try {
     Assert-WorkerRuntime
     Assert-WorkerInstallationPolicy
     $directory = Get-WorkerDirectory
-    $failure = 'An installation already exists or could not be verified. Use Hosts to check the agent or review recovery in the Windows agent guide.'
-    $recovery = 'Check Windows Services and the identity in Hosts. If service or tray setup was interrupted, use the matching support ZIP and follow Windows agent recovery. Do not enroll again.'
+    $failure = 'An installation already exists or could not be verified. Use Agents to check the agent or review recovery in the Windows agent guide.'
+    $recovery = 'Check Windows Services and the identity in Agents. If service or tray setup was interrupted, use the matching support ZIP and follow Windows agent recovery. Do not enroll again.'
+    if ($Phase -cin @('Check', 'Move') -and ($kept = Get-SetupKept $directory)) {
+        # The package can name another server, for example after the former one was replaced.
+        $configured = $WizardData['Configured']
+        if ($Phase -ceq 'Check' -and $WizardData['SetupFile']) {
+            # Without a usable package file, setup shows this computer's own agent.
+            try { $configured = Read-SetupConfiguration $WizardData.SetupFile $PSScriptRoot } catch { $configured = $null }
+        }
+        $other = Test-SetupOtherServer $kept $configured
+        if ($Phase -ceq 'Move') {
+            if (!$other -and !(Test-SetupKeyRefused $directory)) { throw 'identity_changed' }
+            $failure = 'The former agent could not be removed completely, so this computer was not connected. Run setup again to continue. Certificates in use were not changed.'
+            $open = Remove-SetupWorker
+            return @{ Step = 'Connect'; Name = $kept.Name; Configured = $configured; Message = $open }
+        }
+        if ($other) { return @{ Step = 'Move'; Name = $kept.Name; From = $kept.Address; Configured = $configured } }
+        if ($Phase -ceq 'Check' -and (Test-SetupKeyRefused $directory)) { return @{ Step = 'Again'; Name = $kept.Name; Address = $kept.Address; Configured = $configured } }
+    }
     if (Get-WorkerLocalService 'VERNIMPAgent') {
         $failure = "The service already exists. $recovery"
+        $updated = ''
+        if ($Phase -cin @('Check', 'Update')) {
+            $update = Get-SetupUpdate (Join-Path $PSScriptRoot 'vernimp-agent.exe') ([IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe'))
+            if ($null -ne $update) {
+                if ($Phase -ceq 'Check') { return $update }
+                # The service, the identity and the local consents stay.
+                $failure = 'The update did not finish. Check in Windows Services that VERNIMP Agent is running, then run setup again. This computer keeps its identity.'
+                Install-SetupService
+                $updated = $update.To
+                $failure = "The agent was updated to version $updated. Setup could not show its state. Check the agent in Agents."
+            }
+            $Phase = 'Check'
+        }
         if ($Phase -eq 'Check') {
-            # After unattended setup: show the fingerprint while the host waits in Hosts.
+            # After unattended setup: show the fingerprint while the host waits in Agents.
             Initialize-WorkerTls
             try { $waiting = Get-SetupServiceIdentity $directory }
             catch {
@@ -564,24 +667,26 @@ try {
                 # Every other service state keeps the failure above.
                 if ([string]$_.Exception.Message -cne 'service_identity_active') { throw }
                 $ldaps = Get-SetupLdapsConsent $directory
-                if ($null -ne $ldaps) { return $ldaps }
+                if ($null -ne $ldaps) { $ldaps.Updated = $updated; return $ldaps }
                 $adcs = Get-SetupAdcsConsent $directory
                 if ($null -eq $adcs) { throw }
+                $adcs.Updated = $updated
                 return $adcs
             }
             $waiting.Step = 'Waiting'
+            $waiting.Updated = $updated
             $waiting.DomainController = Test-SetupDomainController
             return $waiting
         }
         if ($Phase -cin @('AllowLdaps', 'RevokeLdaps')) {
-            $failure = 'Setup could not change the local consent to the first LDAPS setup. Check the agent in Hosts and Windows Services, then run setup again.'
+            $failure = 'Setup could not change the local consent to the first LDAPS setup. Check the agent in Agents and Windows Services, then run setup again.'
             Initialize-WorkerTls
             $ldaps = Set-SetupLdapsConsent $directory ($Phase -ceq 'AllowLdaps') $WizardData
             if ($null -eq $ldaps) { throw 'ldaps_consent_not_applicable' }
             return $ldaps
         }
         if ($Phase -cin @('AllowAdcs', 'RevokeAdcs')) {
-            $failure = 'Setup could not change whether this computer may request certificates. Check the agent in Hosts and Windows Services, then run setup again.'
+            $failure = 'Setup could not change whether this computer may request certificates. Check the agent in Agents and Windows Services, then run setup again.'
             Initialize-WorkerTls
             $adcs = Set-SetupAdcsConsent $directory ($Phase -ceq 'AllowAdcs')
             if ($null -eq $adcs) { throw 'adcs_consent_not_applicable' }
@@ -589,14 +694,22 @@ try {
         }
         throw 'existing_service'
     }
-    if ($Phase -cnotin @('Check', 'Enrol', 'Install')) { throw 'unexpected_phase' }
+    if ($Phase -cnotin @('Check', 'Enrol', 'Install', 'Return')) { throw 'unexpected_phase' }
     $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
+    # Uninstalling keeps the identity. Without an enrollment task, only the service is missing.
+    if ($existing -and $Phase -cin @('Check', 'Return') -and !(Get-OwnedWorkerTask $directory) -and ($kept = Get-SetupKept $directory)) {
+        if ($Phase -ceq 'Check') { return @{ Step = 'Return'; Name = $kept.Name; Address = $kept.Address } }
+        $failure = 'The Windows service could not be installed. This computer keeps its identity. Run setup again.'
+        Install-SetupService
+        return (Add-SetupTrayResult @{ Step = 'Done' })
+    }
+    if ($Phase -ceq 'Return') { throw 'identity_changed' }
     if (!$existing -and $Phase -eq 'Check') {
         if (Get-OwnedWorkerTask $directory) { throw 'existing_task' }
         $result = @{ Step = 'Connect'; Name = Get-WorkerLocalFqdn }
         if ($WizardData['SetupFile']) {
             # A package file was found. Never fall back to manual entry when it is unusable.
-            $failure = 'The setup file next to the installer could not be used. Download the package from Hosts again, or remove vernimp-setup.json and enter the worker details manually.'
+            $failure = 'The setup file next to the installer could not be used. Download the package from Agents again, or remove vernimp-setup.json and enter the worker details manually.'
             $result.Configured = Read-SetupConfiguration $WizardData.SetupFile $PSScriptRoot
         }
         return $result
@@ -615,7 +728,7 @@ try {
         $adoption = $WizardData.Code.Length -eq 0
         if (!$adoption) {
             try { $validated = [Vernimp.Windows.Secret]::FromSecureString($WizardData.Code); $validated.Dispose() }
-            catch { return @{ Step = 'Correct'; Message = 'Enter the complete code from Hosts, or clear the field to request adoption. No request was sent.' } }
+            catch { return @{ Step = 'Correct'; Message = 'Enter the complete code from Agents, or clear the field to ask without a code. No request was sent.' } }
         }
         $progress = @{}
         try { Submit-SetupEnrolment $WizardData $options $progress }
@@ -645,7 +758,7 @@ try {
         $pending = $saved.Key
         $identity.Adoption = $saved.Adoption
         $reviewed = if ($Phase -eq 'Install') { $WizardData.Key } else { $identity.Key }
-        $failure = 'This worker is not linked to this setup. Check its fingerprint in Hosts. For an interrupted setup, follow Windows agent recovery with the matching support ZIP. Do not enroll again.'
+        $failure = 'This worker is not linked to this setup. Check its fingerprint in Agents. For an interrupted setup, follow Windows agent recovery with the matching support ZIP. Do not enroll again.'
         $ready = Test-SetupTransition $identity $pending $reviewed
         if ($Phase -eq 'Install') {
             # A code enrollment installs the service after confirmation. An adoption request

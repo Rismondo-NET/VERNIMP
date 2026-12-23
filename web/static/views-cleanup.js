@@ -12,7 +12,7 @@
   const shorter = (a, b) => ENVIRONMENTS.some(([env]) => ['keyDays', 'recordDays'].some((d) => a[env][d] !== null && (b[env][d] === null || a[env][d] < b[env][d])));
 
   const states = {
-    due: ['info', 'Due'], scheduled: ['neutral', 'Scheduled'], held: ['success', 'Kept'], unlimited: ['neutral', 'No limit'],
+    due: ['neutral', 'Due'], scheduled: ['neutral', 'Scheduled'], held: ['success', 'Kept'], unlimited: ['neutral', 'No limit'],
   };
 
   /** "2 private keys and 1 expired certificate", without what is zero. */
@@ -106,7 +106,7 @@
         const change = { policy: next };
         await V.confirm.dialog({
           heading: 'Delete expired production certificates on schedule', confirm: 'Approve and save', danger: true,
-          change, route: 'reauthCleanup',
+          change, action: 'retention.change', route: 'reauthCleanup',
           body: api.call('reviewCleanup', { body: { policy: next } }).then((review) => {
             change.review = review.review;
             return reviewMarkup(next, review);

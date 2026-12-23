@@ -255,6 +255,7 @@ func TestAccountDemotionRevokesApprovals(t *testing.T) {
 	admin := w.admin()
 	before := w.approvals(admin)[grant]
 	path := approvals + "/" + grant + "/confirm"
+	w.askAgain("always")
 	admin.must(400, "POST", path, map[string]any{"password": adminPassword})
 	admin.must(200, "POST", users+"/"+w.userID("admin-user")+"/role", confirmed(map[string]any{"role": "scoped"}))
 	if w.count("SELECT count(*) FROM approvals WHERE id=? AND state='revoked'", once) != 1 || w.approverAlerts()[grant] == nil {
@@ -289,6 +290,7 @@ func TestAccountPolicyLimits(t *testing.T) {
 	changeOption(admin, "adoption", true, 409)
 	changeOption(admin, "preauthorization", true, 409)
 	draft := map[string]any{"revision": 1, "feature": "requests", "enabled": false}
+	w.askAgain("always")
 	admin.must(400, "PUT", accountPolicy, draft)
 	admin.must(403, "PUT", accountPolicy, with(draft, "ownPassword", "incorrect"))
 	changeOption(admin, "requests", false, 200)

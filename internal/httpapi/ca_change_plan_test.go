@@ -181,6 +181,11 @@ func TestCAChangePlanScopeEvidenceAndAudit(t *testing.T) {
 	if svc := read().Services[2]; svc.Problem != "failed" || svc.Fingerprint != "" {
 		t.Fatal("linked monitor fell back to old result")
 	}
+	// An address that VERNIMP refuses was not asked, so its check did not fail.
+	exec(`UPDATE monitor_observations SET cause_code='monitor_address_refused' WHERE endpoint_id='e' AND status<>'observed'`)
+	if svc := read().Services[2]; svc.Problem != "not_checked" || svc.CheckedAt != nil {
+		t.Errorf("a refused address counts as a failed check: %+v", svc)
+	}
 	exec(`UPDATE monitored_endpoints SET revision=2 WHERE id='e'`)
 	if svc := read().Services[2]; svc.CheckedAt != nil || svc.Problem != "" {
 		t.Fatal("monitor evidence survived revision change")

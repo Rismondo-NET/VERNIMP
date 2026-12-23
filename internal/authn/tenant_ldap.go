@@ -11,6 +11,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/directory"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -182,7 +183,7 @@ func (f *Federation) changeLDAP(ctx context.Context, by LDAPAdmin, change func(*
 	var own *TenantDatabase
 	if by.Own {
 		// The tenant's own journal shows who changes its sign-in, so the change
-		// needs the tenant itself. It needs no other one.
+		// needs the tenant to be open. It needs no other one.
 		if f.Tenant == nil {
 			return ErrTenantBusy
 		}
@@ -221,14 +222,12 @@ func (f *Federation) changeLDAP(ctx context.Context, by LDAPAdmin, change func(*
 		if err := s.Audit.AppendTx(ctx, tx, e); err != nil || own == nil {
 			return err
 		}
-		// The final entry follows from the platform's one in settleTenant.
-		// Without it the change was not made.
-		s.owe(own.ID)
+		// The entry in the tenant's log follows from this one in settleTenant.
+		s.owe(own.ID, false)
 		if !slices.Contains(tenants, own.ID) {
 			tenants = append(tenants, own.ID)
 		}
-		e.Outcome = "intended"
-		return own.DB.Tx(ctx, func(ct *sql.Tx) error { return own.Audit.AppendTx(ctx, ct, e) })
+		return nil
 	})
 	if err != nil {
 		return err
@@ -239,7 +238,7 @@ func (f *Federation) changeLDAP(ctx context.Context, by LDAPAdmin, change func(*
 
 // spentFor admits the one platform transaction that acts on the proof.
 func (p *TenantProof) spentFor(tx *sql.Tx, by LDAPAdmin) error {
-	if p == nil || p.service == nil || p.personal || p.hash != digest(by.Token) || p.userID != by.Actor || p.tenant != by.Active || !p.used.CompareAndSwap(nil, tx) {
+	if p == nil || p.service == nil || p.personal || p.hash != digest(by.Token) || p.user.ID != by.Actor || p.tenant != by.Active || !p.used.CompareAndSwap(nil, tx) {
 		return ErrSession
 	}
 	return nil
@@ -313,7 +312,11 @@ func (f *Federation) ldapAt(ctx context.Context, q store.Querier, realm string) 
 		if err != nil {
 			return LDAPSettings{}, err
 		}
-		if t.State != "active" {
+		held, err := store.TenantSuspendingNow(ctx, q, row.TenantID)
+		if err != nil {
+			return LDAPSettings{}, err
+		}
+		if held || t.State != "active" {
 			return LDAPSettings{}, ErrCredentials
 		}
 	}
@@ -366,11 +369,11 @@ func (f *Federation) LoginTenantLDAP(ctx context.Context, code, login string, pa
 	s, err := f.ldapAt(ctx, f.db(), directoryRealm(code))
 	if err == ErrCredentials {
 		// Not counted by code: a made-up code must not fill the table.
-		key := "source:ldap:?:" + source
-		if err := f.Service.slow(ctx, key); err != nil {
+		counted := attempt{tight: "ldap:?\x00" + ratelimit.SourceKey(source)}
+		if err := f.Service.slow(ctx, counted); err != nil {
 			return Session{}, err
 		}
-		f.Service.count(false, key)
+		f.Service.count(false, counted)
 		if err := f.ldapDenied(ctx, "anonymous", "session.sign_in", "", source, ldap.Config{}.CanonicalLogin(login), ldap.InvalidCredentials); err != ldap.InvalidCredentials {
 			return Session{}, err
 		}
@@ -380,8 +383,8 @@ func (f *Federation) LoginTenantLDAP(ctx context.Context, code, login string, pa
 		return Session{}, err
 	}
 	name := s.Directory.CanonicalLogin(login)
-	keys := f.ldapAttemptKeys(s.Realm(), name, source)
-	if err := f.Service.slow(ctx, keys...); err != nil {
+	counted := f.ldapAttempt(s.Realm(), name, source)
+	if err := f.Service.slow(ctx, counted); err != nil {
 		return Session{}, err
 	}
 	who, err := f.checkLDAP(ctx, s, login, password, false)
@@ -389,7 +392,7 @@ func (f *Federation) LoginTenantLDAP(ctx context.Context, code, login string, pa
 	if err == nil || err == ldap.NoRole {
 		session, err = f.openTenantLDAPSession(ctx, s, who, source)
 	}
-	f.Service.count(err == nil, keys...)
+	f.Service.count(err == nil, counted)
 	var reason ldap.Cause
 	if errors.As(err, &reason) {
 		if err := f.ldapDenied(ctx, "anonymous", "session.sign_in", s.TenantID, source, name, reason); err != reason {
@@ -478,6 +481,7 @@ func (f *Federation) openTenantLDAPSession(ctx context.Context, s LDAPSettings, 
 		}
 		session.User = u
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
+		session.proof = Confirmation{Method: SourceLDAP, At: f.Service.Clock.Now()}
 		detail := map[string]any{"method": SourceLDAP, "source": source}
 		if s.TenantID != "" {
 			detail["directoryTenant"] = s.TenantID
@@ -599,8 +603,8 @@ func (f *Federation) SpendLDAP(ctx context.Context, token string, user store.Use
 	if err != nil {
 		return nil, err
 	}
-	keys := f.ldapAttemptKeys(settings.Realm(), user.IDPLogin, source)
-	if err := s.slow(ctx, keys...); err != nil {
+	counted := confirmAttempt(user.ID)
+	if err := s.slow(ctx, counted); err != nil {
 		return nil, err
 	}
 	who, err := f.checkLDAP(ctx, settings, user.IDPLogin, password, false)
@@ -612,17 +616,17 @@ func (f *Federation) SpendLDAP(ctx context.Context, token string, user store.Use
 	}
 	var p *TenantProof
 	if err == nil {
-		p, err = s.spend(ctx, token, user, a, SourceLDAP, source, func(tx *sql.Tx, _ store.Tenant, _ string) (bool, error) {
+		p, err = s.spend(ctx, token, user, a, SourceLDAP, source, func(_ *TenantProof, tx *sql.Tx, _ string) (bool, error) {
 			return true, f.ldapStill(ctx, tx, settings)
 		})
 	}
-	s.count(err == nil, keys...)
+	s.count(err == nil, counted)
 	var reason ldap.Cause
 	if errors.As(err, &reason) {
 		if err := f.ldapDenied(ctx, user.ID, "session.reauthenticate", a.TenantID, source, settings.Directory.CanonicalLogin(user.IDPLogin), reason); err != reason {
 			return nil, err
 		}
-		return nil, ErrCredentials
+		return nil, refusedLDAP(reason)
 	}
 	return p, err
 }

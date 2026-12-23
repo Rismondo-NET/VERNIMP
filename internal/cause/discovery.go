@@ -1,6 +1,9 @@
 package cause
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Discovery findings and scan outcomes are shared by API and console.
 const (
@@ -19,6 +22,7 @@ const (
 	DiscoveryScanNoAnswer    = "discovery_scan_no_answer"
 	DiscoveryScanProtocol    = "discovery_scan_protocol"
 	DiscoveryScanUnknown     = "discovery_scan_unknown"
+	DiscoveryScanInternal    = "discovery_scan_internal_error"
 	DiscoveryScanStopped     = "discovery_scan_stopped"
 	DiscoveryScanFailed      = "discovery_scan_failed"
 	DiscoveryLDAPEncoding    = "discovery_ldap_encoding"
@@ -41,6 +45,7 @@ const (
 	DiscoveryImportLeaf        = "discovery_import_leaf"
 	DiscoveryImportRestricted  = "discovery_import_restricted"
 	DiscoveryClaimNames        = "discovery_claim_names"
+	DiscoveryClaimDNS          = "discovery_claim_dns"
 )
 
 var discoverySentences = map[string]string{
@@ -59,6 +64,7 @@ var discoverySentences = map[string]string{
 	DiscoveryScanNoAnswer:    "The endpoint did not answer before the scan deadline.",
 	DiscoveryScanProtocol:    "The endpoint did not complete the configured TLS negotiation.",
 	DiscoveryScanUnknown:     "The scan ended without a confirmed result for the endpoint.",
+	DiscoveryScanInternal:    "Not checked. VERNIMP had an internal error.",
 	DiscoveryScanStopped:     "The scan job was paused or its settings changed after this run was queued.",
 	DiscoveryScanFailed:      "The discovery scan did not finish and needs attention.",
 	DiscoveryLDAPEncoding:    "The server's LDAP reply uses an encoding VERNIMP does not read.",
@@ -79,11 +85,19 @@ var discoverySentences = map[string]string{
 	DiscoveryImportInvalid:     "The upload could not be read as a certificate and private key.",
 	DiscoveryImportLeaf:        "The uploaded leaf does not match the sighting and certificate definition.",
 	DiscoveryImportRestricted:  "This imported version can only be delivered to the original observed binding.",
-	DiscoveryClaimNames:        "The sighting has names the selected certificate workflow cannot renew.",
 }
 
 func init() {
 	registerFixedSentences(discoverySentences)
+	registerSentence(DiscoveryClaimNames, func(c Cause, _ bool) string {
+		if names := nameList(c.Evidence); names != "" {
+			return "VERNIMP cannot renew " + names + ", because only DNS names can be used here. Untick " + itOrThem(c.Evidence) + " or add a DNS name instead."
+		}
+		return "Choose at least one DNS name for this certificate, at most 100."
+	})
+	registerSentence(DiscoveryClaimDNS, func(c Cause, _ bool) string {
+		return "No DNS provider covers " + nameList(c.Evidence) + ". Untick " + itOrThem(c.Evidence) + " or choose another provider."
+	})
 	registerSentence(DiscoveryCTHTTP, func(c Cause, _ bool) string {
 		// A stored job decodes JSON numbers as float64.
 		var status int
@@ -100,4 +114,31 @@ func init() {
 		}
 		return "The CT source returned an unexpected HTTP status. Check the provider and its HTTPS address."
 	})
+}
+
+// evidenceNames reads the names of a refusal, fresh or from a stored job.
+func evidenceNames(evidence map[string]any) []string {
+	names, _ := evidence["names"].([]string)
+	if stored, ok := evidence["names"].([]any); ok {
+		for _, v := range stored {
+			names = append(names, fmt.Sprint(v))
+		}
+	}
+	return names
+}
+
+func itOrThem(evidence map[string]any) string {
+	if len(evidenceNames(evidence)) > 1 {
+		return "them"
+	}
+	return "it"
+}
+
+// nameList joins the names of a refusal: up to five, then how many more.
+func nameList(evidence map[string]any) string {
+	names := evidenceNames(evidence)
+	if len(names) > 5 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:5], ", "), len(names)-5)
+	}
+	return strings.Join(names, ", ")
 }

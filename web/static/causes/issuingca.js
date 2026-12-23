@@ -5,11 +5,17 @@
 
   register({
     ca_environment_required: plain('certificate', 'the CA belongs to another environment', 'Choose the environment of its root certificate or Production.'),
+    ca_reissue_waits: {
+      icon: 'approval',
+      short: 'a CA reissue waits for an administrator',
+      step: (c) => ({ text: 'Open the reissue. It says what it needs and then goes on by itself.', want: 'link',
+        href: '#settings/ca/reissue/' + encodeURIComponent(c.evidence.caProfileId), label: 'Open the reissue' }),
+    },
     issuing_ca_trust_changed: {
       icon: 'certificate',
-      short: 'the issuing CA trust anchors changed',
-      step: (c) => ({ text: 'Review the configured trust anchors. You can still revoke a leaf with a single-use production approval.', want: 'link',
-        href: '#settings/ca/vernimp/' + encodeURIComponent(c.evidence.caProfileId), label: 'Open CA' }),
+      short: 'the CA is no longer allowed in its environment',
+      step: (c) => ({ text: 'Allow the CA for this environment again under Settings → Server settings → Certificate authorities, or move its certificates to another CA. Until then they are neither renewed nor delivered.', want: 'link',
+        href: '#settings/ca?profile=' + encodeURIComponent(c.evidence.caProfileId), label: 'Open CA' }),
     },
     issuing_ca_expiring: {
       icon: 'expired',

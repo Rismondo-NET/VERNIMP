@@ -302,7 +302,9 @@ func (h *UpdateHost) CheckReady(ctx context.Context, version string, pending boo
 	if err != nil {
 		return false, err
 	}
-	return checkUpdateHealth(ctx, h.cmd.clk, h.state.Answers, ca, version, h.state.Instance, pending)
+	return askConsole(h.cmd.host, h.state.Answers, func(a Answers) (bool, error) {
+		return checkUpdateHealth(ctx, h.cmd.clk, a, ca, version, h.state.Instance, pending)
+	})
 }
 
 func (h *UpdateHost) Switch(version, manifest string) error {

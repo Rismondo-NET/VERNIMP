@@ -39,6 +39,9 @@ func (s *Server) createTenant(c *call) (int, any, error) {
 	if len(networks.Networks) > 0 && in.Revision == "" {
 		return failed(errBadRequest)
 	}
+	if err := s.restoreReviewed(c); err != nil {
+		return failed(err)
+	}
 	var row store.Tenant
 	created := false
 	err = s.createAssigned(c.r.Context(), in.Revision, networks, func() error {
@@ -62,5 +65,5 @@ func (s *Server) createTenant(c *call) (int, any, error) {
 	case err != nil:
 		return failed(err)
 	}
-	return 201, map[string]any{"id": row.ID, "name": row.Name, "state": row.State, "backupRetentionDays": row.BackupRetentionDays, "restartRequired": true}, nil
+	return 201, map[string]any{"id": row.ID, "name": row.Name, "state": row.State, "backupRetentionDays": row.BackupRetentionDays, "restartRequired": false}, nil
 }

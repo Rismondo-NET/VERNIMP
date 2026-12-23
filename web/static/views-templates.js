@@ -19,6 +19,7 @@
     { value: 'ecdsa-p384', label: 'ECDSA P-384' },
     { value: 'rsa-4096', label: 'RSA 4096' },
   ];
+  const rsa2048 = { value: 'rsa-2048', label: 'RSA 2048' };
   const options = (entries) => entries.map(([value, label]) => ({ value, label }));
   const sanOptions = options([['dns', 'DNS'], ['ip', 'IP address']]);
   const ekuOptions = options([
@@ -94,7 +95,7 @@
           templates.map((t) => [
             html`<strong>${t.name}</strong>${t.version && html`<small>Version ${t.version} · ${usageCount(t.assignedCount)}</small>`}`,
             useLabel(t), t.sanTypes.map((type) => sanOptions.find((o) => o.value === type)?.label || type).join(', '),
-            t.id === 'default' ? chip('neutral', 'Built in') : t.disabled ? chip('neutral', 'Disabled') : chip('success', 'Enabled'),
+            t.id === 'default' ? V.ui.label('Built in') : t.disabled ? chip('neutral', 'Disabled') : chip('success', 'Enabled'),
             editable && t.id !== 'default' && html`<div class="actions">
               <button type="button" data-edit-template="${t.id}" aria-label="Edit ${t.name}">Edit…</button>
               ${canDelete(t) && html`<button type="button" data-delete-template="${t.id}" aria-label="Delete ${t.name}">Delete…</button>`}
@@ -377,9 +378,11 @@
           })),
         ];
       },
-      key(v) {
+      // current is the key a certificate has. RSA 2048 is only kept, never offered.
+      key(v, current) {
         const acme = choices.some((ca) => ca.id === caId(v) && ca.source === 'acme');
-        const options = (acme ? acmeKeys : keyOptions).filter((option) => selected(v).keyPolicies.includes(option.value));
+        const keys = acme && current === rsa2048.value ? [...acmeKeys, rsa2048] : acme ? acmeKeys : keyOptions;
+        const options = keys.filter((option) => selected(v).keyPolicies.includes(option.value));
         return { name: 'keyPolicy', label: 'Key', type: 'select', required: true, noPlaceholder: true,
           options, value: options[0]?.value || '',
           hint: acme ? 'Check support on the CA and every receiving service. Some services require the same key type and size on renewal.' : '' };

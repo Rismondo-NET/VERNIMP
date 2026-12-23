@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -48,7 +51,7 @@ func (d *Deployer) retainedFingerprint(ctx context.Context, a adapters.Adapter, 
 		if fingerprint != "" && fingerprint != v.Fingerprint {
 			return ""
 		}
-		secret, err := d.Keys.Get(ctx, d.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
+		secret, err := d.Keys.Get(keyuse.Here(ctx), d.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
 		if err != nil {
 			continue
 		}
@@ -133,9 +136,9 @@ func bindingIDs(bindings []store.Binding) map[string]string {
 	return ids
 }
 
-func acknowledgementRequired(bindingID string) error {
+func acknowledgementRequired(bindingID string) *engine.Parked {
 	return &engine.Parked{
-		Reason:   "Preview the delivery again and acknowledge what rollback can recover for this binding.",
+		Reason:   "The certificate used there now cannot be brought back, and nobody agreed to replace it.",
 		Code:     cause.LossyRollbackAcknowledgementRequired,
 		Evidence: map[string]any{"binding": bindingID},
 	}
@@ -156,11 +159,16 @@ func AtomicRollbackNote(p store.DeploymentBinding, intended string) string {
 	return "VERNIMP retained the previous certificate and private key when it planned this change."
 }
 
-func atomicEndpoint(p store.DeploymentBinding) *adapters.Endpoint {
+// atomicEndpoint is the endpoint as the adapter names it. The name asked for at
+// an IP address is VERNIMP's own, the device knows only the address.
+func atomicEndpoint(manifest adapters.Manifest, p store.DeploymentBinding) *adapters.Endpoint {
 	if len(p.Endpoints) != 1 {
 		return nil
 	}
 	e := p.Endpoints[0]
+	if kind, _ := manifest.BindingKind(p.Kind); kind.EndpointFromTarget && net.ParseIP(e.Host) != nil {
+		e.SNI = e.Host
+	}
 	return &adapters.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI}
 }
 
@@ -170,7 +178,7 @@ func checkAtomicEndpoints(manifest adapters.Manifest, places []store.DeploymentB
 		if !kind.EndpointFromTarget {
 			continue
 		}
-		ep := atomicEndpoint(p)
+		ep := atomicEndpoint(manifest, p)
 		if ep == nil || st.Endpoints[p.Key] != *ep {
 			return cause.With(remote.Errorf(remote.Conflict, "the binding's external endpoint changed since planning"), "binding_endpoint_changed", map[string]any{"binding": p.Key})
 		}
@@ -185,6 +193,10 @@ func (d *Deployer) recordAtomicPlace(ctx context.Context, s subject, t adapters.
 		fp = s.ver.Fingerprint
 	}
 	if err := d.recordConfigured(ctx, s.dep.ID, []store.DeploymentBinding{p}, adapters.State{Fingerprints: map[string]string{p.Key: fp}}); err != nil {
+		return err
+	}
+	// VERNIMP holds the key of what is there now. What a person agreed to lose is gone.
+	if err := store.SetReplaced(ctx, d.DB.SQL(), p.BindingID, nil); err != nil {
 		return err
 	}
 	if p.State == store.BindWriting {
@@ -225,8 +237,17 @@ func (d *Deployer) reconcileAtomicBind(ctx context.Context, job engine.Job) (boo
 	if err := checkAtomicEndpoints(s.adapter.Manifest(), s.places, st); err != nil {
 		return false, err
 	}
-	unconfirmed := false
+	unconfirmed, incomplete := false, false
 	for _, p := range s.places {
+		repair, err := d.chainRepairDue(ctx, s, job, p, req.Bundle, st)
+		if err != nil {
+			return false, err
+		}
+		if repair {
+			// The write is still to come, or did not take effect.
+			incomplete = true
+			continue
+		}
 		if err := d.settleUpload(ctx, s, job, p, outcomes, st.Selects(p.Key, s.dep.ObjectName), store.BindPlanned,
 			newManagementPin(p, pki.SPKIFingerprint(req.Bundle.Leaf), s.dep.ManagementPinBefore)); err != nil {
 			return false, err
@@ -238,6 +259,9 @@ func (d *Deployer) reconcileAtomicBind(ctx context.Context, job engine.Job) (boo
 		} else if s.adapter.Manifest().Capabilities.EventuallyConsistentReadBack && p.State == store.BindWriting {
 			unconfirmed = true
 		}
+	}
+	if incomplete {
+		return false, nil
 	}
 	if unconfirmed {
 		return false, atomicUploadPending(s.adapter.Manifest().Capabilities.CanConfirmUploadNotApplied)
@@ -315,13 +339,17 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 		if err != nil {
 			return err
 		}
-		if st.Selects(p.Key, s.dep.ObjectName) {
+		repair, err := d.chainRepairDue(ctx, s, job, p, req.Bundle, st)
+		if err != nil {
+			return err
+		}
+		if st.Selects(p.Key, s.dep.ObjectName) && !repair {
 			if err := d.recordAtomicPlace(ctx, s, t, req, p, st); err != nil {
 				return err
 			}
 			continue
 		}
-		if a.Manifest().Capabilities.EventuallyConsistentReadBack && p.State == store.BindWriting {
+		if a.Manifest().Capabilities.EventuallyConsistentReadBack && p.State == store.BindWriting && !repair {
 			// A temporary failure of the post-write read may have scheduled
 			// Do directly. The persisted intent still bars another upload.
 			return atomicUploadPending(a.Manifest().Capabilities.CanConfirmUploadNotApplied)
@@ -332,6 +360,9 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			if err := checkLossyBaseline(p, s.dep.ObjectName, st); err != nil {
 				return err
 			}
+		}
+		if repair {
+			c.From, c.FromFingerprint, c.RepairChain = s.dep.ObjectName, "", true
 		}
 		if observer, ok := s.adapter.(adapters.BindingEvidence); ok {
 			claimed, err := store.ClaimBindingEvidence(ctx, d.DB.SQL(), s.dep.ID)
@@ -358,10 +389,19 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 				}
 			}
 		}
-		req.Endpoint = atomicEndpoint(p)
-		req.Key, err = d.Keys.Get(ctx, d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
+		req.Endpoint = atomicEndpoint(a.Manifest(), p)
+		req.Key, err = d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
+		if errors.Is(err, keystore.ErrHeld) {
+			return remote.New(remote.Terminal, "open certificate key", err)
+		}
 		if err != nil {
 			return cause.With(remote.Errorf(remote.Terminal, "the version key could not be opened from the vault"), "version_key_unavailable", nil)
+		}
+		if repair {
+			// Before the intent: a place that is still planned starts over.
+			if err := d.sendChainRepair(ctx, job, p); err != nil {
+				return err
+			}
 		}
 		_, keepsOutcome := s.adapter.(adapters.UploadOutcomeAdapter)
 		if keepsOutcome {
@@ -372,7 +412,16 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 		if err != nil {
 			return err
 		}
-		write := func(target adapters.Target) error { return a.Upload(ctx, target, selection, c, req) }
+		write := func(target adapters.Target) error {
+			err := a.Upload(ctx, target, selection, c, req)
+			if err != nil || !repair {
+				return err
+			}
+			// The answer says that the target took the upload. The read-back can
+			// fail or show an older chain, and a control channel reports every
+			// write as unknown, so this is kept here.
+			return d.acknowledgeChainRepair(ctx, job, p)
+		}
 		if p.ControlChannel {
 			err = d.controlWrite(ctx, s.conn.ID, pki.SPKIFingerprint(req.Bundle.Leaf), write)
 		} else {
@@ -383,6 +432,11 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			// compensation. Preserve the intent if the outcome is not definitive.
 			if remote.KindOf(err) != remote.Unknown && p.State == store.BindPlanned {
 				if updateErr := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); updateErr != nil {
+					return updateErr
+				}
+			}
+			if repair && remote.KindOf(err) != remote.Unknown && p.State == store.BindWriting {
+				if updateErr := d.takeBackChainRepair(ctx, job, p); updateErr != nil {
 					return updateErr
 				}
 			}
@@ -405,6 +459,13 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			return unobservedUpload()
 		}
 		p.State = store.BindWriting
+		if repair {
+			if again, err := d.chainRepairDue(ctx, s, job, p, req.Bundle, st); err != nil {
+				return err
+			} else if again {
+				return chainUnconfirmed() // not after an acknowledgement
+			}
+		}
 		if err := d.recordAtomicPlace(ctx, s, t, req, p, st); err != nil {
 			return err
 		}
@@ -422,6 +483,15 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 func checkChange(ctx context.Context, a adapters.Adapter, t adapters.Target, p store.DeploymentBinding, c adapters.Change) error {
 	if checker, ok := a.(adapters.ChangeCheck); ok {
 		return checker.CheckChange(ctx, t, selection(p), c)
+	}
+	return nil
+}
+
+// checkWrite asks a target that can refuse or postpone a change before the
+// place is recorded as being written.
+func checkWrite(ctx context.Context, a adapters.Adapter, t adapters.Target, p store.DeploymentBinding, c adapters.Change) error {
+	if checker, ok := a.(adapters.WriteCheck); ok {
+		return checker.CheckWrite(ctx, t, selection(p), c)
 	}
 	return nil
 }
@@ -547,8 +617,8 @@ func (d *Deployer) restoreAtomic(ctx context.Context, s subject, t adapters.Targ
 		if name, err := a.Stage(ctx, t, req); err != nil || name != c.To {
 			return unavailable()
 		}
-		req.Endpoint, req.Roots = atomicEndpoint(p), issuerRoots(s.ca)
-		req.Key, err = d.Keys.Get(ctx, d.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
+		req.Endpoint, req.Roots = atomicEndpoint(a.Manifest(), p), issuerRoots(s.ca)
+		req.Key, err = d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
 		if err != nil {
 			return unavailable()
 		}

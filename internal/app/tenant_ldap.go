@@ -18,7 +18,7 @@ import (
 func (a *App) tenantLDAPClient(ctx context.Context, guard netguard.Guard, tenant string) (ldap.Client, error) {
 	c := ldap.Client{Guard: guard, Clock: a.Platform.Auth.Clock}
 	if tenant != "" {
-		for _, child := range a.splitCells {
+		for _, child := range a.cells() {
 			if string(child.ID) == tenant && child.Available() {
 				c.Policy = child.Service.Environments.DevicePolicy(store.EnvProduction, false)
 				return c, nil
@@ -51,7 +51,7 @@ func (a *App) signInTenant(ctx context.Context, id string) (authn.TenantDatabase
 	if err != nil || peer == nil {
 		return authn.TenantDatabase{}, nil, false, err
 	}
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if child.API == peer {
 			return child.accountDatabase(), release, true, nil
 		}

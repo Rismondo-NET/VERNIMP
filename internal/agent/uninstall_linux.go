@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
@@ -27,6 +28,11 @@ func (h linuxHost) inFlight() error {
 		}
 	}
 	return nil
+}
+
+// registered reports units of the agent, which systemd then knows.
+func (h linuxHost) registered() bool {
+	return slices.ContainsFunc(h.paths.units(), func(unit string) bool { return !linuxMissing(unit) })
 }
 
 // uninstall detaches the agent from systemd and removes the executables
@@ -65,12 +71,7 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 	if err := h.inFlight(); err != nil {
 		return err
 	}
-	registered := false
-	for _, unit := range p.units() {
-		if _, err := os.Lstat(unit); !errors.Is(err, os.ErrNotExist) {
-			registered = true
-		}
-	}
+	registered := h.registered()
 	restart := func(cause error) error {
 		if !registered {
 			return cause
@@ -143,6 +144,6 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this host: revoke its identity in Hosts unless you reinstall. Before a fresh installation, move both directories to protected root-only storage.\n", p.state, p.configDir)
+	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this host: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
 	return err
 }

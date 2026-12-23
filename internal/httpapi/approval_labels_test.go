@@ -79,3 +79,25 @@ func TestApprovalLabelsRecheckBothOwners(t *testing.T) {
 		t.Fatalf("labels after team change = %v, error = %v", labels, err)
 	}
 }
+
+// Whoever approves a farm reads which of its servers have no agent here. It is
+// not said where else such a server may be known.
+func TestApprovalLabelsNameUnenrolledFarmServers(t *testing.T) {
+	t.Parallel()
+	s := certificateListServer(t, 2)
+	for _, q := range []string{
+		`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,mode,created_ms,receipt_digest,csr,connection_id)
+			SELECT 'wrk_1','fs1.example.test','192.0.2.9','lab','k1','active','deliver',1,'r1',x'00',connection_profile_id FROM bindings WHERE id='0'`,
+		`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,mode,created_ms,receipt_digest,csr)
+			VALUES('wrk_2','fs2.example.test','192.0.2.10','lab','k2','active','deliver',1,'r2',x'00')`,
+		`UPDATE bindings SET kind='adfs',params='{"nodes":"fs1.example.test,fs2.example.test,fs3.example.test"}' WHERE id='0'`,
+	} {
+		if _, err := s.db().ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels, err := s.approvalLabels(t.Context(), []approvalView{{BindingIDs: []string{"0"}}}, nil)
+	if want := "0: adfs. Also changes fs3.example.test, where no agent is enrolled here"; err != nil || labels["binding:0"] != want {
+		t.Fatalf("label %q, want %q (%v)", labels["binding:0"], want, err)
+	}
+}

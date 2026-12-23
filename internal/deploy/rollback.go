@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,13 +214,14 @@ func (r rollback) reconcileRestore(ctx context.Context, job engine.Job) (bool, e
 	if err != nil {
 		return false, err
 	}
-	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	st, held, err := r.readRestores(ctx, s, t, job, places)
 	if err != nil {
 		return false, err
 	}
 	if err := r.recordConfigured(ctx, s, places, st); err != nil {
 		return false, err
 	}
+	places, stuck := withoutHeld(places, held)
 	for _, p := range places {
 		// The delivered certificate is still selected there if the target
 		// undid the restore, so the place is bound to it as before.
@@ -257,7 +259,67 @@ func (r rollback) reconcileRestore(ctx context.Context, job engine.Job) (bool, e
 	if job.Params[ParamAtomicApply] == "true" {
 		return true, nil
 	}
-	return true, r.markRestored(ctx, s, places)
+	if err := r.markRestored(ctx, s, places); err != nil {
+		return false, err
+	}
+	return stuck == nil, stuck
+}
+
+// readRestores reads the places of a rollback. A service that cannot be read, or
+// whose host refused this restore already, is in held with its cause: the others
+// are put back all the same, and it is not written again by itself.
+func (r rollback) readRestores(ctx context.Context, s subject, t adapters.Target, job engine.Job, places []store.DeploymentBinding) (adapters.State, map[string]error, error) {
+	st, held, err := r.d.readPlaces(ctx, s, t, places)
+	if err != nil || len(places) < 2 {
+		return st, held, err
+	}
+	for _, p := range places {
+		if held[p.Key] != nil || !s.separable(p) {
+			continue
+		}
+		out, err := r.d.hostBind(ctx, s, job, stepRestore, p, p.Replaces)
+		if err != nil {
+			return st, nil, err
+		}
+		if !out.Failed || !out.Current || out.Reason == causes.AgentLeaseExpired {
+			continue
+		}
+		why := parkWritten(p, out, true)
+		if !restored(p, st, s.dep.ObjectName) {
+			why = r.d.parkWorkerWrite(ctx, s, job, stepRestore, workerchan.Bind, causes.WorkerBindRefused, 1, out)
+			var parked *engine.Parked
+			if why != nil && !errors.As(why, &parked) {
+				return st, nil, why
+			}
+		}
+		if held = keepHeld(held, p, why); why == nil {
+			delete(held, p.Key)
+		}
+	}
+	return st, held, nil
+}
+
+func keepHeld(held map[string]error, p store.DeploymentBinding, why error) map[string]error {
+	if held == nil {
+		held = map[string]error{}
+	}
+	held[p.Key] = why
+	return held
+}
+
+// withoutHeld returns the places that can be put back now, and why the first of
+// the others cannot.
+func withoutHeld(places []store.DeploymentBinding, held map[string]error) ([]store.DeploymentBinding, error) {
+	var free []store.DeploymentBinding
+	var stuck error
+	for _, p := range places {
+		if why := held[p.Key]; why == nil {
+			free = append(free, p)
+		} else if stuck == nil {
+			stuck = why
+		}
+	}
+	return free, stuck
 }
 
 func (r rollback) restore(ctx context.Context, job engine.Job) error {
@@ -267,13 +329,15 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	places := pending(s)
-	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	st, held, err := r.readRestores(ctx, s, t, job, places)
 	if err != nil {
 		return err
 	}
 	if err := r.recordConfigured(ctx, s, places, st); err != nil {
 		return err
 	}
+	several := len(places) > 1
+	places, stuck := withoutHeld(places, held)
 	for _, p := range places {
 		// A place that is already back, but whose bind the host did not report done,
 		// is asked about again: that writes nothing. The expiry rule below holds for
@@ -339,6 +403,15 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 			}
 			return s.adapter.Rollback(ctx, t, []adapters.Binding{selection(p)}, change)
 		}
+		if err := checkWrite(ctx, s.adapter, t, p, change[p.Key]); err != nil {
+			var alone *adapters.PlaceError
+			own := several && s.separable(p) && errors.As(err, &alone)
+			if err = notRestored(err); own {
+				held = keepHeld(held, p, err)
+				continue
+			}
+			return fmt.Errorf("%s: %w", p.Key, err)
+		}
 		pin := ""
 		if p.ControlChannel {
 			// The key the listener had before has to be accepted before it is
@@ -380,12 +453,25 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 		}
 		return err
 	}
-	st, err = s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	if len(held) != 0 {
+		var refused error
+		if places, refused = withoutHeld(places, held); stuck == nil {
+			stuck = refused
+		}
+		if len(places) == 0 {
+			return stuck
+		}
+	}
+	st, late, err := r.d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return err
 	}
 	if err := r.recordConfigured(ctx, s, places, st); err != nil {
 		return err
+	}
+	places, unread := withoutHeld(places, late)
+	if stuck == nil {
+		stuck = unread
 	}
 	for _, p := range places {
 		if !restored(p, st, s.dep.ObjectName) {
@@ -398,8 +484,31 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 	if job.Params[ParamAtomicApply] == "true" {
 		return nil
 	}
-	return r.markRestored(ctx, s, places)
+	if err := r.markRestored(ctx, s, places); err != nil {
+		return err
+	}
+	return stuck
 }
+
+// notRestored says of a refusal that it stopped a rollback, so that the job, the
+// delivery and the alert name what is in place now.
+func notRestored(err error) error {
+	var parked *engine.Parked
+	if !errors.As(err, &parked) || parked.Code == "" {
+		return err
+	}
+	evidence := maps.Clone(parked.Evidence)
+	if evidence == nil {
+		evidence = map[string]any{}
+	}
+	evidence["restore"] = true
+	why := causes.Cause{Code: parked.Code, Evidence: evidence}
+	return &restoreRefused{&engine.Parked{Reason: causes.Sentence(why, false), Code: why.Code, Evidence: why.Evidence}}
+}
+
+type restoreRefused struct{ *engine.Parked }
+
+func (p *restoreRefused) Unwrap() error { return p.Parked }
 
 func unobservedRestore() error {
 	return causes.With(remote.Errorf(remote.Unknown, "the target has not shown the restored selection; only read-back will be retried"), "binding_upload_read_back_pending", nil)
@@ -547,8 +656,10 @@ func (r rollback) Finished(ctx context.Context, job engine.Job, step string, cau
 			x.FailureCode = causes.RollbackFailed
 			// The previous certificate is back, and the host reported a problem with
 			// writing it: say that, not that putting it back failed.
-			if why := causes.Of(cause); why.Code == causes.WorkerBindSideEffect {
-				x.FailureCode, x.FailureEvidence = why.Code, why.Evidence
+			// The same for a refusal before the write: its cause names the way on.
+			var refused *restoreRefused
+			if why := causes.Of(cause); why.Code == causes.WorkerBindSideEffect || errors.As(cause, &refused) {
+				x.FailureCode, x.FailureEvidence = why.Code, maps.Clone(why.Evidence)
 				x.FailureEvidence["deliveryCode"] = dep.FailureCode
 			}
 		}); err != nil {
@@ -616,7 +727,7 @@ func (r rollback) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]s
 	if dep.State == StateSuperseded {
 		return nil, supersededError(dep.SupersededBy)
 	}
-	openApply, err := hasOpenServiceApply(ctx, tx, job.ID)
+	openApply, err := HasOpenServiceApply(ctx, tx, job.ID)
 	if err != nil || openApply || job.CauseCode == causes.ServiceApplyUnknown {
 		return nil, err
 	}

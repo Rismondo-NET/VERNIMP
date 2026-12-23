@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -16,8 +17,9 @@ function consoleFor(role, document) {
     confirm: { note: () => '' }, handlers, toasts: [],
   };
   const location = { origin: 'https://console.example.test', hash: '' };
+  V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V, CSS: document?.css }, document, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings']) {
+  for (const script of ['ui', 'tables', 'causes', 'causes/binding', 'model', 'pieces', 'views-certs', 'views-teams', 'views-hosts', 'views-settings', ...SYSTEM_SCRIPTS]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; };
@@ -41,7 +43,7 @@ test('automatic redraw preserves an open row menu or host destination review and
     querySelector: (selector) => selector === open ? {} : null,
   };
   const { V } = consoleFor('admin', document);
-  for (const list of [V.views.consumers, V.views.connections, V.views.hosts]) {
+  for (const list of [V.views.systems, V.views.system, V.views.agents]) {
     open = '#main .connection-more:popover-open';
     assert.equal(list.holdRefresh(), true);
     open = '';
@@ -53,29 +55,7 @@ test('automatic redraw preserves an open row menu or host destination review and
   assert.equal(V.views.host.holdRefresh(), false);
   document.css.supports = () => false;
   open = '#main .connection-more:popover-open';
-  assert.equal(V.views.consumers.holdRefresh(), false);
-});
-
-test('consumer shortcuts follow the owner and connection grants, leaving removal to a fresh detail review', () => {
-  const rows = { consumers: [site], hosts: [dcHost] };
-  const { V } = consoleFor('admin');
-  const list = V.views.consumers.render(rows).text;
-  assert.match(list, /href="#consumers\/site\?review=removal"/);
-  assert.match(list, /Pause scheduling/);
-  assert.match(list, /data-action="inspect-host"/);
-  assert.doesNotMatch(list, /data-action="remove-consumer"/);
-  const adminOnly = /review=removal|rename-consumer/;
-  const readonly = /review=removal|rename-consumer|pause-consumer|inspect-host/;
-  const team = { id: 'team', access: 'manage', connections: [] };
-  const scoped = consoleFor('scoped').V.views.consumers;
-  assert.match(scoped.render({ ...rows, teams: [team] }).text, /Pause scheduling/);
-  assert.doesNotMatch(scoped.render({ ...rows, teams: [team] }).text, adminOnly);
-  assert.doesNotMatch(scoped.render({ ...rows, teams: [{ ...team, access: 'read' }] }).text, readonly);
-  assert.doesNotMatch(consoleFor('viewer').V.views.consumers.render({ ...rows, teams: [team] }).text, readonly);
-  assert.doesNotMatch(V.views.consumers.render({ ...rows, selected: { id: 'cert', environment: 'lab' } }).text, readonly);
-  assert.doesNotMatch(V.views.consumers.render({ consumers: [{ ...site, systemManaged: true }] }).text, readonly);
-  V.api.isSample = () => true;
-  assert.doesNotMatch(V.views.consumers.render(rows).text, readonly);
+  assert.equal(V.views.systems.holdRefresh(), false);
 });
 
 test('scheduling uses the chosen row once, ignores stale state and recovers after failure', async () => {
@@ -90,7 +70,6 @@ test('scheduling uses the chosen row once, ignores stale state and recovers afte
   V.current.data.consumers[1].paused = true;
   await pause(button);
   assert.equal(calls.length, 1);
-  assert.match(V.views.consumers.render(V.current.data).text, /Resume scheduling/);
   button.dataset.paused = 'false';
   V.forms = { explain: () => 'Try again' };
   V.api.call = async () => { throw new Error(); };
@@ -102,20 +81,17 @@ test('scheduling uses the chosen row once, ignores stale state and recovers afte
   assert.deepEqual(calls[1], ['pauseConsumer', { params: { id: 'site' }, body: { paused: false } }]);
 });
 
-test('row inspection follows only an active matching host and opens its report after queueing', async () => {
+test('an inspection is queued once, for an active computer only, and opens its report', async () => {
   const { V, location } = consoleFor('operator');
-  const rows = { consumers: [site], connectionProfiles: [{ id: 'p', name: 'Web', adapter: 'hostagent', environment: 'lab', pins: [] }], adapters: [manifest] };
   const inspect = el => V.actions.run('inspect-host', el);
   const button = { dataset: { id: dcHost.id, report: 'host' }, closest: () => null };
   const calls = [];
   V.api.call = async (...args) => { calls.push(plain(args)); return { jobId: 'job' }; };
-  for (const host of [{ ...dcHost, state: 'suspended' }, { ...dcHost, state: 'revoked' }, { ...dcHost, connection_profile_id: 'elsewhere' }]) {
-    V.current.data = { ...rows, hosts: [host] };
-    for (const view of [V.views.consumers, V.views.connections]) assert.doesNotMatch(view.render(V.current.data).text, /inspect-host/);
-    if (host.state !== 'active') await inspect(button);
+  for (const host of [{ ...dcHost, state: 'suspended' }, { ...dcHost, state: 'revoked' }]) {
+    V.current.data = { hosts: [host] };
+    await inspect(button);
   }
-  V.current.data = { ...rows, hosts: [dcHost] };
-  for (const view of [V.views.consumers, V.views.connections]) assert.match(view.render(V.current.data).text, /inspect-host/);
+  V.current.data = { hosts: [dcHost] };
   await Promise.all([inspect(button), inspect(button)]);
   assert.deepEqual(calls, [['inspectHost', { params: { id: dcHost.id } }]]);
   assert.equal(location.hash, '#hosts/h1');
@@ -215,31 +191,18 @@ const detail = (extra = {}) => ({
   capabilities: [], verificationNote: '', connection: 'agent', bindings: [], manifest, jobs: [], ...extra,
 });
 
-test('renewal scope comes from the manifest and empty services never count as delivered', () => {
-  const { V } = consoleFor('admin');
-  const kinds = [{ kind: 'first', description: 'Administration' }, { kind: 'other', description: 'Portal' },
-    { kind: 'linuxOnly', description: 'Other platform', agent_platform: 'linux' }];
-  const page = V.views.consumer.render(detail({ agentPlatform: 'windows', manifest: { ...manifest, binding_kinds: kinds } })).text;
-  assert.match(page, /Which services can receive a renewal/);
-  assert.match(page, /Administration · <strong>No bindings/);
-  assert.match(page, /Portal · <strong>No bindings/);
-  assert.doesNotMatch(page, /Other platform/);
-});
-
-test('maintenance window explains the constraint and uses the server clock in list and detail', () => {
+test('the page of the system explains the maintenance window with the clock of the server', () => {
   const deliveryWindow = { days: 'Friday', startUtc: '23:30', endUtc: '01:00', revision: 'Friday 23:30-01:00',
     checkedAt: '2026-12-18T21:40:00Z', state: 'outside_window', opensAt: '2026-12-18T23:30:00Z', closesAt: '2026-12-19T01:00:00Z' };
   const c = detail({ deliveryWindow });
   const { V } = consoleFor('viewer');
-  for (const page of [V.views.consumers.render({ consumers: [c] }), V.views.consumer.render(c)]) {
-    assert.match(page.text, /Outside maintenance window. Next opening 2026-12-18 23:30 UTC/);
-    assert.doesNotMatch(page.text, /data-action="delivery-window"/);
-  }
-  assert.match(V.views.consumer.render(c).text, /ends the next day/);
+  const page = () => systemPage(V, c);
+  assert.match(page(), /23:30 to 01:00 UTC, ends the next day\. Outside maintenance window\. Next opening 2026-12-18 23:30 UTC/);
+  assert.doesNotMatch(page(), /data-action="delivery-window"/);
   deliveryWindow.state = 'open';
-  assert.match(V.views.consumer.render(c).text, /Window open until 2026-12-19 01:00 UTC/);
+  assert.match(page(), /Window open until 2026-12-19 01:00 UTC/);
   deliveryWindow.state = 'invalid';
-  assert.match(V.views.consumer.render(c).text, /Automatic delivery blocked/);
+  assert.match(page(), /Automatic delivery blocked/);
 });
 
 test('maintenance window editor validates times and explicitly removes the displayed rule', async () => {
@@ -247,20 +210,23 @@ test('maintenance window editor validates times and explicitly removes the displ
   let form, sent;
   V.forms = { mount: (_, spec) => { form = spec; } };
   V.api.call = (name, request) => { sent = plain({ name, request }); };
-  assert.match(V.views.consumer.render(detail()).text, /Set maintenance window/);
-  assert.doesNotMatch(V.views.consumer.render(detail({ systemManaged: true })).text, /data-action="delivery-window"/);
+  assert.match(systemPage(V, detail()), /data-action="delivery-window" data-id="dc">Set…/);
+  assert.doesNotMatch(systemPage(V, detail({ systemManaged: true })), /data-action="delivery-window"/);
   V.current.data = detail();
   const edit = () => V.actions.run('delivery-window', { dataset: { id: 'dc' } });
   edit();
-  assert.match(V.modal, /all bindings on this consumer/);
+  assert.match(V.modal, /all bindings on this system/);
   assert.equal(form.fields[1].showWhen({ days: 'off' }), false);
-  assert.match(form.fields[2].validate('01:00', { startUtc: '01:00' }), /different/);
+  for (const [startUtc, endUtc, fits] of [['01:00', '01:00', false], ['01:00', '01:14', false], ['01:00', '01:15', true], ['23:50', '00:04', false], ['23:50', '00:05', true]]) {
+    assert.equal(form.fields[2].validate(endUtc, { startUtc }), fits ? '' : 'Choose an end time at least 15 minutes after the start.', `${startUtc} to ${endUtc}`);
+  }
   const window = { days: 'daily', startUtc: '23:00', endUtc: '01:00', timeZone: 'Europe/Vienna' };
   await form.onSubmit(window);
   assert.deepEqual(sent, { name: 'setDeliveryWindow', request: { params: { id: 'dc' }, body: { current: 'off', ...window } } });
   V.current.data = detail({ deliveryWindow: { ...window, revision: 'daily 23:00-01:00 Europe/Vienna' } });
   const shown = { ...window, state: 'open', checkedAt: '2027-01-10T22:30:00Z', opensAt: '2027-01-10T22:00:00Z', closesAt: '2027-01-11T00:00:00Z' };
-  assert.match(V.views.consumer.render(detail({ deliveryWindow: shown })).text, /23:00–01:00 Europe\/Vienna/);
+  assert.match(systemPage(V, detail({ deliveryWindow: shown })), /23:00 to 01:00 Europe\/Vienna/);
+  V.current.data = detail({ deliveryWindow: { ...window, revision: 'daily 23:00-01:00 Europe/Vienna' } });
   edit();
   assert.equal(form.fields[1].value, '23:00');
   assert.equal(form.fields[3].value, 'Europe/Vienna');
@@ -268,14 +234,11 @@ test('maintenance window editor validates times and explicitly removes the displ
   assert.deepEqual(sent.request.body, { current: 'daily 23:00-01:00 Europe/Vienna', days: 'off', startUtc: '', endUtc: '', timeZone: '' });
 });
 
-test('Rename… is offered to administrators on a normal consumer only', () => {
-  const admin = consoleFor('admin').V;
-  assert.match(admin.views.consumer.render(detail()).text, /data-action="rename-consumer" data-id="dc"/);
-  const system = detail({ manifest: { type: 'console', capabilities: { in_process: true }, binding_kinds: [] } });
-  assert.doesNotMatch(admin.views.consumer.render(system).text, /rename-consumer/);
-  for (const role of ['operator', 'viewer']) {
-    assert.doesNotMatch(consoleFor(role).V.views.consumer.render(detail()).text, /rename-consumer/, role);
-  }
+test('a group with a name of its own can be renamed by administrators only, and never the one of the console', () => {
+  const page = (role, extra) => systemPage(consoleFor(role).V, detail(extra), { system: { name: 'dc01.corp.example.test' } });
+  assert.match(page('admin'), /Name of the group[^]*data-action="rename-consumer" data-id="dc"/);
+  assert.doesNotMatch(page('admin', { systemManaged: true }), /rename-consumer/);
+  for (const role of ['operator', 'viewer']) assert.doesNotMatch(page(role), /rename-consumer/, role);
 });
 
 test('the rename dialog says only the label changes and sends the name that was shown', async () => {
@@ -308,33 +271,31 @@ test('a stored LDAPS binding the server refuses shows why and how to correct it,
   const { V } = consoleFor('admin');
   const placeProblem = {
     code: 'binding_ldaps_host_mismatch', severity: 'error',
-    summary: 'This LDAPS binding names the domain controller dc02.corp.example.test, but its consumer delivers to the enrolled host dc01.corp.example.test.',
+    summary: 'This LDAPS binding names the domain controller dc02.corp.example.test, but its system delivers to the enrolled host dc01.corp.example.test.',
     evidence: { dcFqdn: 'dc02.corp.example.test', enrolledHost: 'dc01.corp.example.test' },
   };
   const binding = { id: 'b1', kind: 'ldaps', label: ldapsKind.description, params: { dc_fqdn: 'dc02.corp.example.test' }, certificateId: 'other',
     certificateName: 'DC02', endpoints: [], verification: 'probe', deployment: null, versions: [], forceRenew: { allowed: true }, rollback: { allowed: false }, placeProblem };
-  const page = V.views.consumer.render(detail({ bindings: [binding] })).text;
+  const page = systemPage(V, detail({ bindings: [binding] }));
   assert.match(page, /data-cause="binding_ldaps_host_mismatch"/);
   assert.match(page, /names the domain controller dc02\.corp\.example\.test/);
-  assert.match(page, /Remove this binding, then add LDAPS on the consumer of the intended domain controller/);
+  assert.match(page, /Remove this place, then add LDAPS on the intended domain controller/);
   assert.match(page, /Enrolled host/);
   assert.match(page, /data-action="remove-binding"/, 'the way to correct it is on the binding; nothing is removed for the operator');
 });
 
-test('the consumer table offers Open and renames the selected row only', async () => {
+test('a rename from a list changes the selected row only', async () => {
   const { V } = consoleFor('admin');
   let form, sent;
-  V.consumerTabs = () => '';
   V.current.data = { consumers: [detail(), { ...detail(), id: 'local', name: 'Local', systemManaged: true }] };
-  const page = V.views.consumers.render(V.current.data).text;
-  assert.match(page, /Open<span/);
-  assert.match(page, /data-action="rename-consumer" data-id="dc"/);
-  assert.doesNotMatch(page, /data-action="rename-consumer" data-id="local"/);
   V.forms = { mount: (_, f) => { form = f; } };
   V.api.call = (key, request) => { sent = plain({ key, request }); };
+  V.actions.run('rename-consumer', { dataset: { id: 'local' } });
+  assert.equal(form, undefined, 'the entry of the console keeps its name');
   V.actions.run('rename-consumer', { dataset: { id: 'dc' } });
   await form.onSubmit({ name: 'South' });
   assert.equal(sent.key, 'renameConsumer');
   assert.equal(sent.request.params.id, 'dc');
   assert.equal(sent.request.body.currentName, detail().name);
 });
+

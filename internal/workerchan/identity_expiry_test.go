@@ -47,8 +47,8 @@ func TestIdentityExpiryIsReportedBeforeAndAfterTheLoss(t *testing.T) {
 	check(0, 1)
 	set("active", 30*24*time.Hour)
 	check(0, 0)
-	set("suspended", time.Hour)
-	check(1, 0)
+	set("suspended", time.Hour) // its own alert says to reinstate it first
+	check(0, 0)
 	set("revoked", time.Hour)
 	check(0, 0)
 	set("pending", 0)

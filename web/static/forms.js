@@ -64,7 +64,7 @@
       case 'textarea':
       case 'secretText':
       case 'list':
-        control = html`<textarea ${common} rows="${f.rows || 3}" class="${f.mono || f.type !== 'textarea' ? 'mono' : ''} ${f.type === 'secretText' ? 'secret-text' : ''}"
+        control = html`<textarea ${common} rows="${f.rows || 3}" ${f.rows && f.rows <= 2 && html`data-lines`} class="${f.mono || f.type !== 'textarea' ? 'mono' : ''} ${f.type === 'secretText' ? 'secret-text' : ''}"
           spellcheck="false" autocomplete="off" autocapitalize="off" ${f.placeholder && html`placeholder="${f.placeholder}"`}>${f.type === 'secretText' ? '' : Array.isArray(value) ? value.join('\n') : (value ?? '')}</textarea>`;
         break;
       case 'select':
@@ -152,10 +152,10 @@
     const body = html`${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
       ${control}
       ${f.state && html`<p class="secret-state" id="${stateId}">${chip(f.state.stored ? 'success' : 'neutral', f.state.stored ? 'Stored' : 'Not stored')} <span>${f.state.text}</span></p>`}
-      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}`;
-    // A folded field starts open when it has a value. Its error stays outside, so closing never hides it.
+      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}${f.help}`;
+    // A folded field starts open when it has a value, unless folded says that the value is the usual one. Its error stays outside, so closing never hides it.
     return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
-      ${f.fold ? html`<details class="field-fold" ${String(value ?? '').trim() && html`open`}><summary>${f.fold}</summary>${body}</details>` : body}
+      ${f.fold ? html`<details class="field-fold" ${!f.folded && String(value ?? '').trim() && html`open`}><summary>${f.fold}</summary>${body}</details>` : body}
       <p class="field-error" id="${errorId}" role="alert"></p>
     </div>`;
   }
@@ -292,11 +292,28 @@
    * @param {object} spec
    *   id, fields (array, or a function of the current values), submit (label), intro, cancel {href, label},
    *   onSubmit(values, {keyFor}) -> Promise, onSuccess(result, values, submitter), onChange(values, name, form)
+   *   brief: names of the fields to show. Required fields without a default join them, everything else is folded.
+   *   start: values that the form opens with
+   *   propose: {field: (values) => text}: fills a field from the answers so far, until the person writes something else there
+   *   taken: names in use. A proposed name avoids them.
    */
   function mount(root, spec) {
     const formId = spec.id;
-    let values = {};
-    for (const f of typeof spec.fields === 'function' ? spec.fields({}) : spec.fields) if (f.value !== undefined) values[f.name] = f.value;
+    let values = { ...spec.start };
+    for (const f of typeof spec.fields === 'function' ? spec.fields(values) : spec.fields) if (f.value !== undefined) values[f.name] = f.value;
+    const proposed = Object.fromEntries(Object.keys(spec.propose || {}).map((name) => [name, values[name] || '']));
+    const propose = (changed) => {
+      for (const [name, from] of Object.entries(spec.propose || {})) {
+        if (name === changed || (values[name] || '') !== proposed[name]) continue;
+        const base = from(values) || '';
+        let text = name === 'name' ? base.slice(0, 60).trim() : base;
+        for (let i = 2; name === 'name' && base && spec.taken?.includes(text); i++) text = `${base} ${i}`;
+        values[name] = proposed[name] = text;
+        const shown = root.querySelector(`#${formId}-${name}`);
+        if (shown) shown.value = text;
+      }
+    };
+    propose();
     const keyFor = api.keyed();
     let busy = false;
     let drawing = false;
@@ -305,7 +322,13 @@
       ? 'The preview could not be displayed. Close the dialog and try again.'
       : 'Saved. The view could not refresh. Reload the page before editing again.';
 
-    const fieldsNow = () => (typeof spec.fields === 'function' ? spec.fields(values) : spec.fields);
+    const fieldsNow = () => {
+      const fields = typeof spec.fields === 'function' ? spec.fields(values) : spec.fields;
+      if (!spec.brief) return fields;
+      const open = (f) => spec.brief.includes(f.name) || (f.required && (f.value === undefined || f.value === '' || f.value?.length === 0));
+      // A secret that was never stored and the rules of a plain name need no word until something is wrong.
+      return fields.map((f) => open(f) ? { ...f, section: '', state: f.state?.stored && f.state, hint: f.name === 'name' ? '' : f.hint } : { ...f, advanced: true });
+    };
     // Field enhancements live only as long as this rendering of the form.
     // In particular a certificate confirmed for one device must not survive
     // switching the editor to another device type.
@@ -316,7 +339,7 @@
       const renderField = (f) => {
         const value = f.derivedValue || values[f.name] === undefined ? f.value : values[f.name];
         return html`${f.section && html`<h3 class="form-section-title">${f.section}</h3>`}
-          ${fieldMarkup(formId, { ...f, hidden: f.showWhen ? !f.showWhen(values) : false }, value)}`;
+          ${fieldMarkup(formId, { ...f, hidden: f.showWhen ? !f.showWhen(values) : f.hidden }, value)}`;
       };
       const inputs = (items, column) => {
         const advanced = items.filter((f) => f.advanced);
@@ -330,12 +353,13 @@
           return html`<fieldset class="editor-field-group" ${f.groupHint && html`aria-describedby="${hintId}"`}><legend>${f.group}</legend>
             ${f.groupHint && html`<p class="hint" id="${hintId}">${f.groupHint}</p>`}${members.map(renderField)}</fieldset>`;
         })}
-          ${advanced.length > 0 && html`<details class="form-advanced" data-form-advanced="${column}" ${advancedOpen && html`open`}><summary>Advanced</summary>${advanced.map(renderField)}</details>`}`;
+          ${advanced.length > 0 && html`<details class="form-advanced" data-form-advanced="${column}" ${advancedOpen && html`open`}><summary>${spec.brief ? 'Optional details' : 'Advanced'}</summary>${advanced.map(renderField)}</details>`}`;
       };
       const useColumns = typeof spec.columns === 'function' ? spec.columns(values) : spec.columns;
       const summaryContent = typeof spec.summary === 'function' ? spec.summary(values) : spec.summary;
       const summaryBelow = spec.summaryAt === 'left' && !!summaryContent;
       const summary = summaryContent && html`<section class="editor-summary" aria-label="Summary" ${summaryBelow && html`data-editor-column="left"`}>${summaryContent}</section>`;
+      const guidance = spec.brief && summaryContent ? html`<details class="form-advanced"><summary>Before you save</summary>${summaryContent}</details>` : summary;
       const layout = useColumns ? html`<div class="editor-columns ${summaryBelow && 'editor-columns-with-summary'}">
         <div class="editor-column" data-editor-column="left">
           ${inputs(fields.filter((f) => f.column !== 'right'), 'left')}
@@ -344,14 +368,14 @@
           ${!summaryBelow && summary}${inputs(fields.filter((f) => f.column === 'right'), 'right')}
         </div>
         ${summaryBelow && summary}
-      </div>` : html`${inputs(fields, 'single')}${summary}`;
+      </div>` : html`${spec.brief && guidance}${inputs(fields, 'single')}${!spec.brief && summary}`;
       const body = html`${spec.intro}
-        ${layout}
+        ${layout}${spec.outro}
         <p class="form-error" id="${formId}-error" role="alert" tabindex="-1">${savedButStale ? refreshError : ''}</p>`;
       // Replacing a focused control fires focusout against the previous fields.
       drawing = true;
       try {
-        put(root, html`<form id="${formId}" class="form" novalidate aria-labelledby="${spec.labelledBy || formId + '-title'}">
+        put(root, html`<form id="${formId}" class="form ${spec.brief && 'form-brief'}" novalidate aria-labelledby="${spec.labelledBy || formId + '-title'}">
           ${spec.onCancel && root.closest('.editor') ? html`<div class="editor-fields">${body}</div>` : body}
           <div class="form-actions">
             ${spec.onCancel && html`<button type="button" id="${formId}-cancel">Cancel</button>`}
@@ -444,6 +468,7 @@
         const c = control(f.name);
         if (f.type === 'custom') out[f.name] = enhanced.get(f.name).read();
         else if (f.type === 'checkbox') out[f.name] = c.checked;
+        else if (f.type === 'radio') out[f.name] = wrap.querySelector('input:checked')?.value;
         else if (f.type === 'period') out[f.name] = periodValue(wrap);
         else if (f.type === 'choices') out[f.name] = [...wrap.querySelectorAll('input[type=checkbox]')].filter((x) => x.checked).map((x) => x.value);
         else if (f.type === 'groupRoles') out[f.name] = groupRoleValues(wrap);
@@ -505,6 +530,7 @@
       if (issue?.input) c.setAttribute('aria-describedby', error.id);
       wrap.classList.toggle('has-error', !!message);
       if (message && foldOf(name)) foldOf(name).open = true;
+      if (message && wrap.closest('.form-advanced')) wrap.closest('.form-advanced').open = true;
       if (c) {
         if (message) c.setAttribute('aria-invalid', 'true');
         else c.removeAttribute('aria-invalid');
@@ -552,7 +578,7 @@
         if (!wrap || wrap.hidden || event.target.matches('.field-fold > summary')) return;
         const f = fieldsNow().find((x) => x.name === wrap.dataset.field);
         if (!f || ['endpoints', 'choices', 'custom'].includes(f.type)) return;
-        if (f.type === 'accountRows' && wrap.contains(event.relatedTarget)) return;
+        if ((f.type === 'accountRows' || f.enhance) && wrap.contains(event.relatedTarget)) return;
         const all = read();
         // Only judge a field once it has been left, and only when it has a value or is required.
         show(f.name, problem(f, all[f.name], all));
@@ -594,6 +620,7 @@
         }
         const keep = snapshot();
         values = { ...values, ...keep };
+        propose(name);
         const dependsOn = fieldsNow().some((f) => f.showWhen);
         // Fields that appear, disappear or change with another field are drawn again.
         if (spec.redrawOn?.includes(name)) {
@@ -765,9 +792,12 @@
               return;
             }
             reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${sentPasswords ? ' The registration passwords were cleared. Type them again.' : attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
-            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
             for (const field of enhanced.values()) field?.onFailure?.(failure, all);
-            if (reported.isConnected) (foldOf(failure.field) ? control(failure.field) : reported).focus();
+            const fold = foldOf(failure.field);
+            if (fold) fold.open = true;
+            if (reported.isConnected) (fold ? control(failure.field) : reported).focus();
+            // After the focus: leaving a field checks it again, which would clear what the server said about it.
+            if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
             return;
           } finally {
             clearPasswords();

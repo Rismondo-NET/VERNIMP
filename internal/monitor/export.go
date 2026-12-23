@@ -113,7 +113,7 @@ func (s *Service) Export(ctx context.Context, actor, certificateID, versionID st
 			if blocked, err := store.VersionDeliveryBlocked(ctx, tx, v.ID); err != nil {
 				return err
 			} else if blocked {
-				return invalid("private delivery is blocked for versions withdrawn for revocation")
+				return invalid("private delivery is blocked for versions withdrawn for revocation or with a leaked key")
 			}
 			if err := approval.CheckConfirmation(ctx, tx); err != nil {
 				return err

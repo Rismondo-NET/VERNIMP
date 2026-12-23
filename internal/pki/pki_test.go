@@ -180,6 +180,10 @@ func TestMismatchedKeyIsRejectedBeforeAnythingIsSent(t *testing.T) {
 func TestFingerprintsDiffer(t *testing.T) {
 	k, _ := GenerateKey(ECDSAP256)
 	b := issueLeaf(t, k, []string{"a.test"})
+	// A key has the same fingerprint before and after it is certified.
+	if key, err := PublicKeyFingerprint(b.Leaf.PublicKey); err != nil || key != SPKIFingerprint(b.Leaf) {
+		t.Errorf("key fingerprint %s, %v, want %s", key, err, SPKIFingerprint(b.Leaf))
+	}
 	if Fingerprint(b.Leaf) == SPKIFingerprint(b.Leaf) || len(Fingerprint(b.Leaf)) != 64 {
 		t.Fatal("unexpected fingerprints")
 	}

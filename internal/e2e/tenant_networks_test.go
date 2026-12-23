@@ -409,6 +409,8 @@ func TestTenantsWithEqualRanges(t *testing.T) {
 	// Suspending one leaves the other alone, and its range stays taken.
 	admin := s.enter("alpha")
 	admin.must(t, 200, "POST", tenantStateURL, map[string]string{"id": "beta", "previousState": "active", "state": "suspended"})
+	s.a.TenantsPass(s.ctx) // ends the suspension
+	s.a.TenantsPass(s.ctx) // closes the database
 	s.poll(one, 401)
 	s.poll(two, 204)
 	s.refused(gammaID, 409, "another tenant already connects", network(lan, "lab", true))

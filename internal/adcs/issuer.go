@@ -23,6 +23,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -73,10 +74,13 @@ type subject struct {
 func (s *Issuer) subject(ctx context.Context, q store.Querier, job engine.Job) (subject, error) {
 	var sub subject
 	var err error
-	if sub.certificate, err = store.GetCertificate(ctx, q, job.SubjectID); err != nil {
+	if sub.certificate, err = store.CertificateForJob(ctx, q, job.SubjectID, job.ID); err != nil {
 		return sub, err
 	}
-	if sub.ca, err = store.GetCAProfile(ctx, q, sub.certificate.CAProfileID); err != nil {
+	var retired *store.RetiredError
+	if sub.ca, err = store.CAForWork(ctx, q, sub.certificate.CAProfileID); errors.As(err, &retired) {
+		return sub, remote.New(remote.Terminal, "refused", retired)
+	} else if err != nil {
 		return sub, err
 	}
 	sub.profile, err = store.GetADCSProfile(ctx, q, sub.ca.ID)
@@ -617,7 +621,7 @@ func (s *Issuer) verify(ctx context.Context, job engine.Job, sub subject, r requ
 	}) {
 		return bad("AD CS returned identities different from the CSR")
 	}
-	sealed, err := s.Keys.Get(ctx, s.DB.SQL(), r.keyID, job.ID, keystore.PurposeCertificateKey)
+	sealed, err := s.Keys.Get(keyuse.Here(ctx), s.DB.SQL(), r.keyID, job.ID, keystore.PurposeCertificateKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -735,15 +739,16 @@ func (*Issuer) RenewalFailureCondition(job engine.Job) string {
 
 // BlocksAutomaticReplacement stops new scheduled requests if the CA already
 // issued an unusable certificate with the current profile settings. A later
-// issued version or enrollment revision clears the stop.
+// issued version or enrollment revision clears the stop. The certificate of a
+// change that failed says nothing about the unchanged one.
 func (s *Issuer) BlocksAutomaticReplacement(ctx context.Context, certificateID string) (bool, error) {
 	var blocked bool
 	err := s.DB.SQL().QueryRowContext(ctx, `SELECT r.state='failed' AND r.enrollment_revision=p.enrollment_revision
 		FROM adcs_requests r JOIN jobs j ON j.id=r.job_id
 		JOIN certificates c ON c.id=j.subject_id AND c.ca_profile_id=r.ca_profile_id
 		JOIN adcs_profiles p ON p.ca_profile_id=r.ca_profile_id
-		WHERE c.id=? AND (r.state='issued' OR (r.state='failed' AND r.disposition IN (?,?)))
-		ORDER BY r.rowid DESC LIMIT 1`, certificateID, cause.ADCSInvalidCertificate, cause.ADCSIssuedOutOfBand).Scan(&blocked)
+		WHERE c.id=? AND (r.state='issued' OR (r.state='failed' AND r.disposition IN (?,?) AND json_extract(j.params,?) IS NULL))
+		ORDER BY r.rowid DESC LIMIT 1`, certificateID, cause.ADCSInvalidCertificate, cause.ADCSIssuedOutOfBand, "$."+store.ChangeParam).Scan(&blocked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

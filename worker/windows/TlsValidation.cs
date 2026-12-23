@@ -240,6 +240,9 @@ namespace Vernimp.Windows {
         private readonly DateTime utc;
         private volatile string refusal;
         public string Refusal { get { return refusal; } }
+        // Below zero when the certificate of the server lacks nothing but the time: the clock of this host
+        // is behind by at least this much. One that has ended is more likely just that.
+        public TimeSpan ClockOff { get; private set; }
         public TlsValidation(X509Certificate2 root, DateTime utc) { this.root = root; this.utc = utc; }
         public Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> Callback {
             get { return ValidateServer; }
@@ -249,12 +252,29 @@ namespace Vernimp.Windows {
                 if (leaf == null || (errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) refusal = "tls_certificate_missing";
                 else if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0 || leaf.Extensions["2.5.29.17"] == null) refusal = "tls_certificate_name";
                 else refusal = CheckLeaf(leaf, root, utc, "1.3.6.1.5.5.7.3.1", false, offered);
+                if (refusal == "tls_certificate_validity") {
+                    var off = CheckClock(leaf, root, utc, "1.3.6.1.5.5.7.3.1", false, offered);
+                    if (off < TimeSpan.Zero) ClockOff = off;
+                }
             } catch { refusal = "tls_certificate_root"; }
             return refusal == null;
         }
 
         public static bool ValidateLeaf(X509Certificate2 leaf, X509Certificate2 root, DateTime utc, string usage, bool onlyUsage) {
             return CheckLeaf(leaf, root, utc, usage, onlyUsage, null) == null;
+        }
+        // How far the clock of this host is off at least when a certificate of this root is right in everything
+        // but the time, below zero when it is behind. Zero for a valid certificate and for any other fault.
+        public static TimeSpan LeafClockOff(X509Certificate2 leaf, X509Certificate2 root, DateTime utc, string usage, bool onlyUsage) {
+            return CheckClock(leaf, root, utc, usage, onlyUsage, null);
+        }
+        private static TimeSpan CheckClock(X509Certificate2 leaf, X509Certificate2 root, DateTime utc, string usage, bool onlyUsage, X509Chain offered) {
+            DateTime from = leaf.NotBefore.ToUniversalTime(), until = leaf.NotAfter.ToUniversalTime();
+            if (root.NotBefore.ToUniversalTime() > from) from = root.NotBefore.ToUniversalTime();
+            if (root.NotAfter.ToUniversalTime() < until) until = root.NotAfter.ToUniversalTime();
+            if (utc >= from && utc < until) return TimeSpan.Zero;
+            DateTime valid = utc < from ? from : until.AddSeconds(-1);
+            return CheckLeaf(leaf, root, valid, usage, onlyUsage, offered) == null ? utc - valid : TimeSpan.Zero;
         }
         private static string CheckLeaf(X509Certificate2 leaf, X509Certificate2 root, DateTime utc, string usage, bool onlyUsage, X509Chain offered) {
             if (utc < leaf.NotBefore.ToUniversalTime() || utc >= leaf.NotAfter.ToUniversalTime() ||

@@ -29,7 +29,7 @@ type diskNeed struct {
 // threshold grows with them.
 func (a *App) diskNeeds() []diskNeed {
 	database := a.Config.Database
-	if a.splitCells != nil {
+	if a.cells() != nil {
 		database = a.splitBase
 	}
 	needs := []diskNeed{{filepath.Dir(database), max(diskReserve, 2*a.liveBytes())}}
@@ -67,7 +67,7 @@ func (w *diskWatch) check(ctx context.Context, a *App) error {
 		free = freeSpace
 	}
 	var low, lines []string
-	for _, need := range a.diskNeeds() {
+	for i, need := range a.diskNeeds() {
 		have, err := free(need.directory)
 		if err != nil {
 			return err
@@ -79,6 +79,11 @@ func (w *diskWatch) check(ctx context.Context, a *App) error {
 		if have < limit {
 			low = append(low, need.directory)
 			lines = append(lines, fmt.Sprintf("%s has %s free. The alert threshold is %s.", need.directory, mebibytes(have), mebibytes(need.bytes)))
+			if i == 0 { // the volume of the databases
+				if names := a.largestTenants(ctx); names != "" {
+					lines = append(lines, names)
+				}
+			}
 		}
 	}
 	if w.known && slices.Equal(low, w.low) {

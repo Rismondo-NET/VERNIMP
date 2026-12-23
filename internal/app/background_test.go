@@ -66,13 +66,14 @@ func TestListenerStopKeepsCellAdmission(t *testing.T) {
 	checkShare := func() {
 		t.Helper()
 		for range processwork.Capacity - 1 {
-			if !probe.Try() {
+			place := probe.Try(a.Service.Clock, processwork.Work)
+			if place == nil {
 				t.Fatal("extra budget registration")
 			}
-			defer probe.Release()
+			defer place.Leave()
 		}
-		if probe.Try() {
-			probe.Release()
+		if place := probe.Try(a.Service.Clock, processwork.Work); place != nil {
+			place.Leave()
 			t.Fatal("missing budget registration")
 		}
 	}

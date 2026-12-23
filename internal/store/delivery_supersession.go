@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -80,36 +81,89 @@ func TakeOverPlace(ctx context.Context, q Querier, took PlaceTakeover, at time.T
 }
 
 // newerFinishedDelivery compares delivery order, including same-clock inserts.
+// Parts of one delivery have different places, so none of them replaces another.
 // Its enclosing query must name the candidate failure d.
 const newerFinishedDelivery = `SELECT 1 FROM deployments later
 	WHERE later.consumer_id=d.consumer_id AND later.certificate_id=d.certificate_id
 		AND (later.created_ms,later.rowid)>(d.created_ms,d.rowid)
+		AND NOT (later.separated_from<>'' AND later.separated_from IN (d.id,d.separated_from))
 		AND later.state IN ('succeeded','rolled_back')`
 
-// Only the latest completed outcome can still represent a rollback alert.
-// Match rollback.Finished: a compensating rollback still reports the failure,
-// while a requested rollback only needs attention for an unproved restore.
-func unresolvedRollbackID(ctx context.Context, q Querier, consumerID, certificateID string) (string, error) {
-	var id, code string
-	err := q.QueryRowContext(ctx, `SELECT d.id,d.failure_code FROM deployments d
+// newestOfBinding holds for a failure d that is the latest attempt of a binding.
+// What later deliveries did at other bindings does not settle it. It takes the
+// mode of imports as a parameter.
+const newestOfBinding = `SELECT 1 FROM bindings b WHERE b.consumer_id=d.consumer_id AND b.certificate_id=d.certificate_id
+	AND d.mode<>'import' AND d.id=(` + LatestBindingAttemptSQL + `)`
+
+// Only the latest completed outcome of a binding can still represent a rollback
+// alert. Match rollback.Finished: a compensating rollback still reports the
+// failure, while a requested rollback only needs attention for an unproved restore.
+func unresolvedRollbacks(ctx context.Context, q Querier, consumerID, certificateID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT d.id,d.failure_code FROM deployments d
 		WHERE d.consumer_id=? AND d.certificate_id=? AND d.state='rolled_back'
-			AND d.superseded_by='' AND NOT EXISTS (`+newerFinishedDelivery+`)`, consumerID, certificateID).Scan(&id, &code)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
+			AND d.superseded_by='' AND (NOT EXISTS (`+newerFinishedDelivery+`) OR EXISTS (`+newestOfBinding+`))`, consumerID, certificateID, "import")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if code == cause.RolledBackByAdmin {
+	defer rows.Close()
+	ids, requested := []string{}, []string{}
+	for rows.Next() {
+		var id, code string
+		if err := rows.Scan(&id, &code); err != nil {
+			return nil, err
+		}
+		if code == cause.RolledBackByAdmin {
+			requested = append(requested, id)
+		} else {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range requested {
 		places, err := ListDeploymentBindings(ctx, q, id)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		if !slices.ContainsFunc(places, DeploymentBinding.RestoredUnverified) {
-			return "", nil
+		if slices.ContainsFunc(places, DeploymentBinding.RestoredUnverified) {
+			ids = append(ids, id)
 		}
 	}
-	return id, nil
+	return ids, nil
+}
+
+// SeparateDelivery is the delivery of one service that a host held, taken out of
+// the delivery Root.
+type SeparateDelivery struct {
+	ID, Root, State, SupersededBy string
+	BindingID, Kind               string
+	Params                        map[string]string
+}
+
+// SeparateDeliveries lists them all, oldest first. There are few: one arises only
+// when a service of a shared consumer is held.
+func SeparateDeliveries(ctx context.Context, q Querier) ([]SeparateDelivery, error) {
+	rows, err := q.QueryContext(ctx, `SELECT d.id,d.separated_from,d.state,d.superseded_by,COALESCE(p.binding_id,b.id,''),COALESCE(p.kind,b.kind,''),COALESCE(p.params,b.params,'{}')
+		FROM deployments d LEFT JOIN deployment_bindings p ON p.deployment_id=d.id LEFT JOIN jobs j ON j.id=d.job_id
+		LEFT JOIN bindings b ON b.id=json_extract(j.params,'$.delivery_targets') WHERE d.separated_from<>'' ORDER BY d.rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SeparateDelivery
+	for rows.Next() {
+		var d SeparateDelivery
+		var params string
+		if err := rows.Scan(&d.ID, &d.Root, &d.State, &d.SupersededBy, &d.BindingID, &d.Kind, &params); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(params), &d.Params); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // LatestUnresolvedDeliveryFailure returns the message for the shared alert.
@@ -122,7 +176,7 @@ func LatestUnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID,
 // represented by the alert. Earlier failures can hold a changed place or be
 // the latest attempt for a binding omitted from a later successful plan.
 func UnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certificateID string) (string, string, error) {
-	rollbackID, err := unresolvedRollbackID(ctx, q, consumerID, certificateID)
+	rollbacks, err := unresolvedRollbacks(ctx, q, consumerID, certificateID)
 	if err != nil {
 		return "", "", err
 	}
@@ -136,19 +190,16 @@ func UnresolvedDeliveryFailure(ctx context.Context, q Querier, consumerID, certi
 		ORDER BY a.seq DESC LIMIT 1
 	), d.last_error) FROM deployments d
 		WHERE d.consumer_id=? AND d.certificate_id=? AND (
-			(d.state='rolled_back' AND d.id=NULLIF(?, ''))
+			(d.state='rolled_back' AND d.id IN (SELECT value FROM json_each(?)))
 			OR (d.state IN ('needs_attention','failed') AND (
 				EXISTS (SELECT 1 FROM deployment_bindings p
 					WHERE p.deployment_id=d.id AND p.state<>'planned' AND p.superseded_by=''
 						AND NOT EXISTS (SELECT 1 FROM json_each(p.previous) WHERE value=d.object_name))
-				OR ((NOT EXISTS (`+newerFinishedDelivery+`) OR EXISTS (
-					SELECT 1 FROM bindings b WHERE b.consumer_id=d.consumer_id AND b.certificate_id=d.certificate_id
-						AND d.mode<>'import' AND d.id=(`+LatestBindingAttemptSQL+`)
-				))
+				OR ((NOT EXISTS (`+newerFinishedDelivery+`) OR EXISTS (`+newestOfBinding+`))
 					AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=d.job_id AND state='cancelled'))
 			))
 		)
-		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID, rollbackID, "import").Scan(&id, &message)
+		ORDER BY d.updated_ms DESC, d.rowid DESC LIMIT 1`, consumerID, certificateID, JSONString(rollbacks), "import").Scan(&id, &message)
 	if err == sql.ErrNoRows {
 		return "", "", nil
 	}
@@ -184,14 +235,16 @@ func DeliveryFailureAlertsAfterCompletion(ctx context.Context, q Querier, prefix
 }
 
 // NewerDeliveryInProgress covers a newer job that may be between reading and
-// writing a place. A retry queued now could otherwise run after that write.
+// writing a place. A retry queued now could otherwise run after that write. Two
+// parts of one delivery never have a place in common, so neither stops the other.
 func NewerDeliveryInProgress(ctx context.Context, q Querier, id string) (bool, error) {
 	var active bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM deployments older JOIN deployments later ON later.consumer_id=older.consumer_id
 		JOIN jobs j ON j.id IN (later.job_id, later.rollback_job_id)
 		WHERE older.id=? AND (later.created_ms, later.rowid)>(older.created_ms, older.rowid)
-			AND later.mode='deploy' AND j.state IN ('queued','running'))`, id).Scan(&active)
+			AND later.mode='deploy' AND j.state IN ('queued','running')
+			AND NOT (later.separated_from<>'' AND later.separated_from IN (older.id, older.separated_from)))`, id).Scan(&active)
 	return active, err
 }
 
@@ -213,4 +266,30 @@ func NewerPlaceConflict(ctx context.Context, q Querier, deploymentID, bindingKey
 		ORDER BY later.created_ms DESC, later.rowid DESC LIMIT 1
 	), '')`, bindingKey, deploymentID).Scan(&id)
 	return id, err
+}
+
+// SupersedeSeparated ends the older separate deliveries for one binding that
+// stopped before they had a plan. A delivery with a plan is taken over place by
+// place instead, see DeliveryTakeovers.
+func SupersedeSeparated(ctx context.Context, q Querier, laterID, bindingID string, at time.Time) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `UPDATE deployments SET state='superseded',superseded_by=?1,updated_ms=?3 WHERE id IN (
+		SELECT older.id FROM deployments older JOIN jobs j ON j.id=older.job_id JOIN deployments later ON later.id=?1
+		WHERE older.separated_from<>'' AND older.consumer_id=later.consumer_id AND older.certificate_id=later.certificate_id AND older.id<>later.id
+			AND (later.created_ms, later.rowid)>(older.created_ms, older.rowid)
+			AND older.state IN ('needs_attention','failed') AND j.state NOT IN ('queued','running')
+			AND json_extract(j.params,'$.delivery_targets')=?2
+			AND NOT EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=older.id)) RETURNING id`, laterID, bindingID, Ms(at))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

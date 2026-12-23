@@ -56,7 +56,7 @@ func TestRetentionInspectionHolds(t *testing.T) {
 		{"windows", "active", "review", "unknown", "matching service"},
 		{"windows", "past", "review", "review", "incomplete inspection"},
 		{"windows", "store", "review", "review", "incomplete inspection"},
-		{"empty", "site", "review", "review", "Inspect host"},
+		{"empty", "site", "review", "review", "Inspect now"},
 		{"other", "site", "review", "review", "keep"},
 		{"windows", "active", "rollback", "rollback", "keep"},
 		{"windows", "active", "current", "current", "keep"},

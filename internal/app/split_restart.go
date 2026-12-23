@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -191,10 +192,36 @@ type splitStartPair struct {
 	activationHash string
 	version        string
 	upgrades       []splitUpgrade // carried into every later stop
+	restored       *restoredSet   // the holds that may start, nil without a restore
 	tenant         string
 	files          map[string]os.FileInfo
 	pending        sync.Map // path -> *reloadCell, not proof of registry commit
-	added          map[string]*reloadCell
+	// added is replaced as a whole while the service runs, see pins. A pin in a
+	// published map is never written.
+	addedMu sync.RWMutex
+	added   map[string]*reloadCell
+}
+
+// pins are the added tenants as they are now. Everything that can run beside
+// an opening or closing tenant reads them here.
+func (p *splitStartPair) pins() map[string]*reloadCell {
+	p.addedMu.RLock()
+	defer p.addedMu.RUnlock()
+	return p.added
+}
+
+// setPin publishes the changed pin of one tenant, or drops it.
+func (p *splitStartPair) setPin(path string, pin *reloadCell) {
+	p.addedMu.Lock()
+	defer p.addedMu.Unlock()
+	next := maps.Clone(p.added)
+	if next == nil {
+		next = make(map[string]*reloadCell)
+	}
+	if next[path] = pin; pin == nil {
+		delete(next, path)
+	}
+	p.added = next
 }
 
 func (p *splitStartPair) release() error {
@@ -252,7 +279,7 @@ func (r *splitStartRequest) verifyFirst(ctx context.Context, cfg Config, keys *k
 }
 
 func (p *splitStartPair) matches(path string, info os.FileInfo) bool {
-	if pin := p.added[path]; pin != nil {
+	if pin := p.pins()[path]; pin != nil {
 		return pin.lock != nil && os.SameFile(pin.file, info)
 	}
 	file := p.files[path]
@@ -296,7 +323,7 @@ func drainForHandoff(ctx context.Context, cells []*App, checkpoint bool, ready f
 		} else if child.Default {
 			return nil
 		}
-		if !child.drainedForHandoff(ctx, checkpoint && active) {
+		if !child.drainedForHandoff(ctx, checkpoint) {
 			return nil
 		}
 	}
@@ -324,7 +351,7 @@ func (a *App) handoffMigrated(ctx context.Context, opt Options, checkpoint bool)
 	if pair == nil || ctx == nil || ctx.Err() != nil || !opt.Split || opt.Version != pair.version {
 		return nil, tenancy.ErrUnavailable
 	}
-	unlock := drainForHandoff(ctx, a.splitCells, checkpoint, func() bool { return a.pinReloadCells(ctx, pair) })
+	unlock := drainForHandoff(ctx, a.cells(), checkpoint, func() bool { return a.pinReloadCells(ctx, pair) })
 	if unlock == nil {
 		return nil, tenancy.ErrUnavailable
 	}
@@ -337,8 +364,7 @@ func (a *App) handoffMigrated(ctx context.Context, opt Options, checkpoint bool)
 			_ = pair.release()
 		}
 	}()
-	cfg := a.Config
-	cfg.Database = a.splitBase
+	cfg := a.fileConfig
 	pins, err := a.migratedHeads(ctx, pair, checkpoint)
 	if err != nil || ctx.Err() != nil {
 		// Close flushes and advances anchors. Never bless a rejected chain.
@@ -349,7 +375,7 @@ func (a *App) handoffMigrated(ctx context.Context, opt Options, checkpoint bool)
 		return nil, tenancy.ErrUnavailable
 	}
 	pair.expected = pins
-	opt.initial = nil
+	opt.initial, opt.Offline = nil, checkpoint
 	next := &App{Config: cfg, Log: opt.Log, initialPair: pair}
 	if err := next.start(ctx, opt); err != nil {
 		return nil, tenancy.ErrUnavailable
@@ -368,13 +394,12 @@ func (a *App) migratedHeads(ctx context.Context, pair *splitStartPair, checkpoin
 		return zero, tenancy.ErrUnavailable
 	}
 	var original *App
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		// drainForHandoff rejects a pre-fenced original and pinReloadCells
 		// requires it to remain active. Only added cells can be suspended.
 		pin := pair.added[child.DB.Path()]
-		active := child.Default || (pin != nil && pin.active)
 		held, err := tenantChainHeld(ctx, a.Platform.DB.SQL(), string(child.ID))
-		if err != nil || held || child.admission.open() || !child.drainedForHandoff(ctx, checkpoint && active) {
+		if err != nil || held || child.admission.open() || !child.drainedForHandoff(ctx, checkpoint) {
 			return zero, tenancy.ErrUnavailable
 		}
 		if child.Default {

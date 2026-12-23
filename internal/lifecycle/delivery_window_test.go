@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,29 @@ func TestDeliveryWindowPolicy(t *testing.T) {
 	f.must(f.db.SQL().QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='consumer.delivery_window_changed' AND object_id='cons'`).Scan(&count))
 	if count != 2 {
 		t.Fatalf("audited %d changes", count)
+	}
+}
+
+// A window needs 15 minutes, across midnight too. The preview says the same.
+func TestDeliveryWindowMinimum(t *testing.T) {
+	f := newInitFixture(t)
+	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
+	current := "off"
+	for _, tc := range []struct {
+		start, end string
+		ok         bool
+	}{{"10:00", "10:01", false}, {"10:00", "10:14", false}, {"10:00", "10:15", true}, {"23:50", "00:04", false}, {"23:50", "00:05", true}, {"10:00", "09:59", true}} {
+		w := DeliveryWindow{"daily", tc.start, tc.end, "Europe/Vienna"}
+		_, _, preview := w.AdmissionInterval(f.clk.Now())
+		err := admin.SetDeliveryWindow(t.Context(), "cons", current, w)
+		if tc.ok != (err == nil) || tc.ok != (preview == nil) {
+			t.Fatalf("%s to %s: %v, preview %v", tc.start, tc.end, err, preview)
+		}
+		if err == nil {
+			current = w.status(f.clk.Now()).Revision
+		} else if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "at least 15 minutes") {
+			t.Fatalf("%s to %s: %v", tc.start, tc.end, err)
+		}
 	}
 }
 

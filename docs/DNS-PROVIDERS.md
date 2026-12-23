@@ -1,6 +1,6 @@
 # DNS providers for DNS-01
 
-VERNIMP proves domain names to a CA with a temporary TXT record. This page lists the DNS services it can write that record to, the access each one needs and how far each one has been tested. To set one up, open **Settings → DNS providers → Add a DNS provider** or **Settings → Setup guide → DNS validation**. The provider field is a searchable list with the most used services first.
+VERNIMP proves domain names to a CA with a temporary TXT record. This page lists the DNS services it can write that record to, the access each one needs and how far each one has been tested. To set one up, open **Settings → DNS providers → Add a DNS provider** or **Settings → Setup guide → Domain proof**. The provider field is a searchable list with the most used services first.
 
 If your service is not listed, use one of these:
 

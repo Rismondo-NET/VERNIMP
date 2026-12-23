@@ -266,12 +266,12 @@ func (f *Federation) convertedSignIn(ctx context.Context, flow store.SignInFlow,
 			return nil
 		}
 		grant := ConvertedAccess{DefaultTenant: target, Tenants: map[string]authz.Role{}, PlatformAdmin: access[store.PlatformTarget] == authz.Admin}
-		tenants, err := store.ListTenants(ctx, tx)
+		tenants, err := store.EnterableTenants(ctx, tx)
 		if err != nil {
 			return err
 		}
 		for _, t := range tenants {
-			if r := access.RoleFor(t.ID); t.State == "active" && authz.ValidAccountRole(r) {
+			if r := access.RoleFor(t.ID); authz.ValidAccountRole(r) {
 				grant.Tenants[t.ID] = r
 			}
 		}
@@ -291,6 +291,7 @@ func (f *Federation) convertedSignIn(ctx context.Context, flow store.SignInFlow,
 		}
 		session.User = u
 		session.Expires = now.Add(directorySession(current.SessionMinutes))
+		session.proof = f.Service.directoryProof(who.AuthTime)
 		if err := f.Service.storeSession(audit.WithoutActingTeam(ctx), tx, &session, map[string]any{"method": SourceDirectory, "source": in.Source}); err != nil {
 			return err
 		}

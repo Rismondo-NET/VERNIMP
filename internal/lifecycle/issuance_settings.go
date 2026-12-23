@@ -265,7 +265,7 @@ func (a Acting) IssuanceSettings(ctx context.Context) (IssuanceSettings, error) 
 		if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
 			v.StagingDirectories = append(v.StagingDirectories, raw)
 		} else {
-			v.StagingDirectories = append(v.StagingDirectories, "Address hidden. Review staging_directories on the server.")
+			v.StagingDirectories = append(v.StagingDirectories, "Address hidden. Review it under Server settings.")
 		}
 	}
 	v.PrivateDirectories = map[string]string{}

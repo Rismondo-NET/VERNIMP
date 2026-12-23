@@ -36,7 +36,7 @@ const (
 
 var updateCauseSentences = map[string]string{
 	updateLeaseExpired:                "The agent did not request the executable before its download lease expired.",
-	updateDownloadRefused:             "The server refused the download or could not provide the expected executable before the lease ended.",
+	updateDownloadRefused:             "The server refused the download, could not provide the expected executable before the lease ended, or the connection ended before the whole file was sent.",
 	updateRetryWaiting:                "The server is waiting before retrying the software update.",
 	updateSlotWaiting:                 "Waiting for a production update slot.",
 	updateSlotReleased:                "An administrator released the production slot. The trial outcome remains unresolved.",
@@ -47,10 +47,10 @@ var updateCauseSentences = map[string]string{
 	updatePermissionChanged:           "The host or its approval no longer allows this update.",
 	updateRunningVersionChanged:       "The host reported a different running version before download.",
 	updateProductionAutomatic:         "The production update policy in effect at the time refused this automatic update.",
-	updateReleaseHalted:               "A production host rolled back this agent release. An administrator can clear the halt in Settings after reviewing the rollback.",
+	updateReleaseHalted:               "A production host rolled back this agent release. An administrator can clear the halt under Settings, Agent updates, after reviewing the rollback.",
 	updateRolledBack:                  "The agent reported restoring its previous executable after the trial.",
 	updateOutcomeUnknown:              "The server has not received a trial outcome from the agent. Check the host before requesting another update.",
-	updateReleaseChanged:              "The server's installed agent release has a different version or SHA-256 from the one reviewed for this update. Refresh the host page and give a new approval for the installed release.",
+	updateReleaseChanged:              "The server's installed agent release has a different version or SHA-256 from the one reviewed for this update. Reload the page of the computer and give a new approval for the installed release.",
 	updatePublisherProofMissing:       "The agent requires a publisher signature, but the server's installed release has none. Install a signed release on the server, then request the update again.",
 	"agent_update_cancelled_legacy":   "The update was cancelled before this server recorded cancellation reasons.",
 	"agent_update_cancelled_restore":  "Restoring the server ended this queued update.",

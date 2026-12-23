@@ -16,7 +16,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
-	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
@@ -114,15 +113,23 @@ func (a *App) verifySplitAudit(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environments, scan netguard.AddressList, defaultURL string) error {
+func checkWorkers(cfg Config, opt Options) error {
+	if cfg.WorkerListen == "" {
+		return nil
+	}
+	if err := CheckListenAddress(cfg.WorkerListen, false); err != nil {
+		return err
+	}
+	if ad, err := opt.Adapters.Get(opt.WorkerAdapter); err != nil || !ad.Manifest().Capabilities.AsyncExternalActor {
+		return tenancy.ErrUnavailable
+	}
+	return nil
+}
+
+func (a *App) startSplit(ctx context.Context, opt Options, d derived) error {
 	cfg := a.Config
-	if cfg.WorkerListen != "" {
-		if err := CheckListenAddress(cfg.WorkerListen, false); err != nil {
-			return err
-		}
-		if ad, err := opt.Adapters.Get(opt.WorkerAdapter); err != nil || !ad.Manifest().Capabilities.AsyncExternalActor {
-			return tenancy.ErrUnavailable
-		}
+	if err := checkWorkers(cfg, opt); err != nil {
+		return err
 	}
 	if opt.ManagedUpdates {
 		return tenancy.ErrUnavailable
@@ -165,8 +172,8 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	p := &tenancy.Platform{DB: db, Keys: keys, Vault: v, Audit: audit.New(db, opt.Clock)}
 	// Mark the writer as platform-only before any startup events. Populate
 	// the bindings once after admission, before serving requests.
-	journals := make(map[string]audit.TenantJournal)
-	p.Audit.BindTenantJournals(journals)
+	p.Audit.BindTenantJournals(make(map[string]audit.TenantJournal))
+	db.Serve(true)
 	a.Platform, a.lock = p, lock
 	a.splitBase = cfg.Database
 	a.Config.Database = platformPath
@@ -190,6 +197,14 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	if err := a.verifySplitAudit(ctx); err != nil {
 		return err
 	}
+	if d, err = a.applySettings(ctx, opt, d); err != nil {
+		return err
+	}
+	cfg = a.Config
+	cfg.Database = a.splitBase
+	if err := checkWorkers(cfg, opt); err != nil {
+		return err
+	}
 	instance := a.InstanceID(ctx)
 	if instance == "" {
 		return tenancy.ErrUnavailable
@@ -211,12 +226,13 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	p.Auth = authn.NewPlatform(db, opt.Clock, p.Audit)
 	a.Auth = p.Auth
 	p.InternalCA = &internalca.Authority{DB: db, Keys: keys, Clock: opt.Clock, Audit: p.Audit, Hosts: cfg.AllowedHosts}
-	selected, saved, err := store.GetServerConsoleAddress(ctx, db.SQL())
+	publicURL, err := a.consoleURL(ctx, d.defaultURL)
 	if err != nil {
 		return err
 	}
-	publicURL := effectiveConsoleURL(cfg, defaultURL, selected, saved)
 	a.API = &httpapi.Server{Service: a.Service, Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PublicURL: publicURL, MigratedConsole: a.initialPair != nil}
+	a.acceptReloads()
+	a.wireSettings(opt, publicURL)
 	if err := a.wireInstallation(opt, publicURL); err != nil {
 		return err
 	}
@@ -242,8 +258,15 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 			return err
 		}
 		a.API.AgentIndex.AdoptionTenant = a.adoptionTenant
+		if a.CA != nil {
+			a.API.AgentRoots = &workerchan.AgentRoots{DB: db, CA: p.InternalCA, Clock: opt.Clock}
+			a.API.AgentIndex.Roots = a.API.AgentRoots
+			a.refreshAgentRoots(ctx)
+		}
 	}
-	var cells []*tenancy.Cell
+	a.tenants.open = func(ctx context.Context, row store.Tenant) (*App, error) {
+		return a.openCell(ctx, opt, cfg, instance, row, d, publicURL)
+	}
 	for _, row := range rows {
 		if reason := a.tenantRefusal(row.ID); reason != "" {
 			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, reason); err != nil {
@@ -254,7 +277,14 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		if row.State != "active" {
 			continue
 		}
-		child, err := a.openCell(ctx, opt, cfg, instance, row, envs, scan, defaultURL, publicURL)
+		// Nothing of a tenant that was being suspended runs any more. The
+		// first pass ends its suspension without opening it again.
+		if held, err := store.TenantSuspendingNow(ctx, db.SQL(), row.ID); err != nil {
+			return err
+		} else if held {
+			continue
+		}
+		child, err := a.tenants.open(ctx, row)
 		if err != nil {
 			reason := tenantStartFailed
 			if errors.Is(err, faultNetwork) {
@@ -272,22 +302,22 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		if a.initialPair != nil && !row.Default {
 			a.initialPair.added[child.DB.Path()].fresh = false
 		}
-		cells = append(cells, child.Cell)
 		if err := p.Audit.CloseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable); err != nil {
 			return err
 		}
 	}
-	a.registry, err = tenancy.NewSplitRegistry(p, cells...)
+	a.registry, err = tenancy.NewSplitRegistry(p)
 	if err != nil {
 		return err
 	}
-	for _, child := range a.splitCells {
-		journals[string(child.ID)] = audit.TenantJournal{Writer: child.Audit, Generation: child.Generation, Default: child.Default,
-			Ready: func() bool { return !a.chainAlert.Load() && !child.chainAlert.Load() && child.admission.open() }}
+	if err := a.publishTenants(a.splitCells); err != nil {
+		return err
 	}
 	a.API.PrepareTenant = a.prepareTenant
 	a.API.SplitRequest = a.splitRequest
 	a.API.TenantTransition = a.tenantTransition
+	a.API.TenantControl = &httpapi.TenantControl{Suspend: a.suspendTenant, Resume: a.resumeTenant,
+		Overview: a.tenantOverview, Contents: a.tenantContents}
 	a.API.ReviewTenantNetworks, a.API.ChangeTenantNetworks = a.reviewTenantNetworks, a.changeTenantNetworks
 	if a.initialPair != nil && a.initialPair.live != nil {
 		a.API.TenantRestore = a.restoreTenant
@@ -309,6 +339,9 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	if err := a.settleInstallation(ctx); err != nil {
 		return err
 	}
+	if err := a.settleSettings(ctx, opt); err != nil {
+		return err
+	}
 	return a.writeAnchor(ctx)
 }
 
@@ -323,7 +356,7 @@ func splitPlatformReady(ctx context.Context, q store.Querier, allowedActivation 
 	return err == nil && !blocked
 }
 
-func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance string, row store.Tenant, envs authz.Environments, scan netguard.AddressList, defaultURL, publicURL string) (*App, error) {
+func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance string, row store.Tenant, d derived, publicURL string) (*App, error) {
 	p := a.Platform
 	if held, err := tenantChainHeld(ctx, p.DB.SQL(), row.ID); err != nil || held {
 		return nil, tenancy.ErrUnavailable
@@ -343,7 +376,8 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err != nil || networks.Unrestricted() != row.Default {
 		return nil, tenancy.ErrUnavailable
 	}
-	envs = envs.ForTenant(row.Default, netguard.NewTenantScope(networks))
+	scope := netguard.NewTenantScope(networks)
+	d.envs = d.envs.ForTenant(row.Default, scope)
 	v, err := p.Keys.LoadTenantVault(ctx, p.DB, row.ID)
 	if err != nil {
 		return nil, err
@@ -365,7 +399,11 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		opt.HostResolvers = func() []string { return nil }
 	}
 	c := &tenancy.Cell{ID: tenancy.TenantID(row.ID), Default: row.Default, Generation: row.Generation, DB: db, Keys: keys, Audit: audit.New(db, opt.Clock)}
-	b := &App{Config: cfg, Platform: p, Cell: c, Auth: p.Auth, Log: logging.ForTenant(opt.Log, row.ID), lock: lock, sharedBudget: &a.budget, validation: a.validation}
+	b := &App{Config: cfg, Platform: p, Cell: c, Auth: p.Auth, Log: logging.ForTenant(opt.Log, row.ID), lock: lock, sharedBudget: &a.budget, validation: a.validation,
+		stateChange: a.lifecycle(row.ID)}
+	if a.initialPair != nil {
+		b.restored = a.initialPair.restored
+	}
 	ok := false
 	defer func() {
 		if !ok {
@@ -391,8 +429,12 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 			return nil, tenancy.ErrUnavailable
 		}
 	}
-	if err := b.wireCell(ctx, opt, envs, scan, defaultURL, publicURL); err != nil {
+	if err := b.wireCell(ctx, opt, d.envs, d.scan, d.defaultURL, publicURL); err != nil {
 		return nil, err
+	}
+	if a.previousEnvs != nil {
+		before := a.previousEnvs.ForTenant(row.Default, scope)
+		b.Service.DevicesBefore = &before
 	}
 	if a.API.AgentIndex != nil {
 		if err := a.bindCellAgents(ctx, b, opt); err != nil {
@@ -412,7 +454,11 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		return nil, err
 	}
 	if row.Default {
-		b.Deployer.Local, b.API.ConsoleNames = consoleHost{a, b}, a.ConsoleNames
+		shared := a.shareConsole(b)
+		if err := shared.adopt(ctx); err != nil {
+			return nil, err
+		}
+		b.Deployer.Local, b.API.ConsoleNames = consoleHost{a, b, shared}, a.ConsoleNames
 	}
 	// Only wiring stands above. A live restore opens the same runtime again
 	// and runs nothing but this.
@@ -434,7 +480,7 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 	// A host without a code reaches a tenant only by its address, so one in
 	// no assigned network cannot ask at all.
 	b.API.WorkerAdoptionDisabled, b.API.WorkerUnassignedAdoptionDisabled = b.Config.DisableWorkerAdoption, true
-	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Started: opt.Clock.Now(), Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: b.Config.DisableWorkerAdoption, DisableUnassignedAdoption: true}
+	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Started: opt.Clock.Now(), Hold: opt.WorkerHold, Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: b.Config.DisableWorkerAdoption, DisableUnassignedAdoption: true}
 	ch.CheckAddress = func(environment, address string) error {
 		addr, err := netip.ParseAddr(address)
 		if err != nil || (!b.Default && !remoteAgent(addr)) {
@@ -516,20 +562,16 @@ func (a *App) releaseChild(flush bool) error {
 }
 
 func (a *App) registerAll(ctx context.Context, s *processwork.Scheduler, interval time.Duration) func() {
-	if a.splitCells == nil {
+	if a.cells() == nil {
 		return a.registerBackground(ctx, s, interval)
 	}
-	g := s.Group(ctx)
+	g := a.group(ctx, s)
 	g.Every("anchor", anchorEvery, anchorEvery, a.anchorPass)
 	g.Every("installation", 0, interval, a.installationPass)
-	var stops []func()
-	for _, b := range a.splitCells {
-		stops = append(stops, b.registerBackground(ctx, s, interval))
-	}
+	a.tenants.serve(func(b *App) func() { return b.runBackground(ctx, s, interval) }, a.cells())
+	g.Every("tenants", tenantsEvery, tenantsEvery, a.TenantsPass)
 	return func() {
 		g.Stop()
-		for _, stop := range stops {
-			stop()
-		}
+		a.tenants.stopServing()
 	}
 }

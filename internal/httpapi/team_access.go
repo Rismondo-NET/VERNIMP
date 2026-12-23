@@ -22,6 +22,9 @@ func allowTeamRoute(c *call, rt route) bool {
 	}
 	switch rt.method + " " + rt.path {
 	case "POST /api/v1/certificates", "POST /api/v1/consumers",
+		"GET /api/v1/system-setups", "POST /api/v1/system-setups", "POST /api/v1/system-setups/check",
+		"GET /api/v1/system-setups/{id}", "PUT /api/v1/system-setups/{id}", "DELETE /api/v1/system-setups/{id}",
+		"POST /api/v1/system-setups/{id}/continue",
 		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth",
 		"DELETE /api/v1/mcp/tokens/{id}", "POST /api/v1/mcp/tokens/{id}/delete":
 		return true
@@ -35,7 +38,8 @@ func allowTeamRoute(c *call, rt route) bool {
 		"POST /api/v1/consumers/{id}/preview", "POST /api/v1/consumers/{id}/import",
 		"POST /api/v1/consumers/{id}/deploy", "POST /api/v1/consumers/{id}/redeploy",
 		"POST /api/v1/consumers/{id}/rollback", "POST /api/v1/deployments/{id}/rollback",
-		"POST /api/v1/deployments/{id}/retry", "POST /api/v1/jobs/{id}/retry":
+		"POST /api/v1/deployments/{id}/retry", "POST /api/v1/jobs/{id}/retry", "POST /api/v1/jobs/{id}/run-now", "POST /api/v1/repairs",
+		"POST /api/v1/jobs/{id}/close", "POST /api/v1/jobs/{id}/close/review":
 		c.r = c.r.WithContext(authz.WithReadScope(c.r.Context(), scope))
 		return true
 	case "GET /api/v1/certificates", "GET /api/v1/certificates/{id}",
@@ -43,6 +47,7 @@ func allowTeamRoute(c *call, rt route) bool {
 		"GET /api/v1/deployments", "GET /api/v1/deployments/{id}",
 		"GET /api/v1/certificates/{id}/dns-plan", "GET /api/v1/adapters", "POST /api/v1/approvals/preview",
 		"GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "GET /api/v1/alerts", "POST /api/v1/alerts/clear", "GET /api/v1/approvals",
+		"GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
 		"GET /api/v1/reports/certificates", "GET /api/v1/reports/expiry.ics", "GET /api/v1/hosts":
 		c.r = c.r.WithContext(authz.WithReadScope(c.r.Context(), scope))
 		return true
@@ -60,7 +65,7 @@ func (s *Server) checkTeamApprovalQuestion(c *call, q lifecycle.ApprovalQuestion
 	switch q.Action {
 	case approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew:
 		refs = append(refs, authz.OwnedResource{Type: "certificate", ID: q.CertificateID})
-	case approval.ActionDeliver, approval.ActionImportOnly, approval.ActionPair:
+	case approval.ActionDeliver, approval.ActionFirstDelivery, approval.ActionImportOnly, approval.ActionPair:
 		if q.Action == approval.ActionPair && q.BindingID != "" {
 			return authz.ErrRole
 		}

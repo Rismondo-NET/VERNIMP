@@ -6,6 +6,7 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"regexp"
 	"strings"
@@ -98,22 +99,23 @@ var _ adapters.ChangeCheck = (*Adapter)(nil)
 
 // Manifest implements adapters.Adapter.
 func (*Adapter) Manifest() adapters.Manifest {
-	const roleTitle = "Role for this secret"
+	const roleTitle = "Let VERNIMP change this secret"
 	return adapters.Manifest{
 		Setup: []string{
-			"Requires Kubernetes 1.28 or later. VERNIMP must reach the API server directly, usually on port 6443.",
-			"Create a service account for VERNIMP in the cluster. It has no access to any secret until you allow one when you add a binding.",
-			"Enter the CA certificate of the cluster and the token of the service account here.",
+			"In a Kubernetes 1.28 or later cluster, create the service account below. It can change nothing until you allow a secret.",
+			"Read the CA certificate of the cluster and the token of the account with the commands below.",
 		},
+		SignIn: &adapters.SignIn{Port: 6443, Credential: "Service account token"},
 		Snippets: []adapters.Snippet{
 			{Title: "Service account", Hint: "Save this as vernimp.yaml and run: kubectl apply -f vernimp.yaml", Text: accountSnippet},
 			{Title: "CA certificate and token", Hint: "These commands print the two values to enter here. The token does not expire. Keep it out of files and tickets.", Text: readSnippet},
 		},
 		Type: Type, DisplayName: "Kubernetes",
 		BindingKinds: []adapters.BindingKind{{
-			Kind: KindTLSSecret, Description: "TLS secret in a namespace", Params: []string{ParamNamespace, ParamSecret},
-			Options: []adapters.BindingOption{{Name: OptionMissing, Label: "If the secret does not exist", Default: missingStop,
-				Values: []string{missingStop, missingCreate}}},
+			Kind: KindTLSSecret, Description: "TLS secret", Params: []string{ParamNamespace, ParamSecret},
+			Options: []adapters.BindingOption{{Name: OptionMissing, Label: "If missing", Default: missingStop,
+				Values: []string{missingStop, missingCreate}, Unlisted: true,
+				Words: map[string]string{missingStop: "Stop", missingCreate: "Create the secret"}}},
 			EndpointOptional: true, Listed: "TLS secret",
 			Snippets: []adapters.Snippet{
 				{Title: roleTitle, Hint: "This role may read and update this one secret. Change the subject if you use another service account.",
@@ -228,7 +230,7 @@ func (*Adapter) Stage(_ context.Context, _ adapters.Target, req adapters.Request
 }
 
 func missingSecret(p place) error {
-	return cause.With(remote.Errorf(remote.Terminal, "the secret does not exist"), cause.KubernetesSecretMissing, p.evidence())
+	return cause.With(remote.Missing(remote.Terminal, "the secret does not exist"), cause.KubernetesSecretMissing, p.evidence())
 }
 
 // Plan implements adapters.Adapter.
@@ -309,7 +311,7 @@ func (a *Adapter) planOne(ctx context.Context, t adapters.Target, b adapters.Bin
 // the current state of the cluster, so a negative answer is conclusive.
 func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bindings []adapters.Binding) (adapters.State, error) {
 	out := adapters.State{ObjectExists: name != "" && len(bindings) > 0,
-		Bindings: map[string][]string{}, Fingerprints: map[string]string{}, EmptySelections: map[string]bool{}}
+		Bindings: map[string][]string{}, Fingerprints: map[string]string{}, Leaves: map[string]*x509.Certificate{}, EmptySelections: map[string]bool{}, Refused: map[string]error{}}
 	for _, b := range bindings {
 		c, p, err := a.open(t, b)
 		if err != nil {
@@ -320,10 +322,13 @@ func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, 
 			return adapters.State{}, err
 		}
 		if s.exists {
-			out.Bindings[b.Key()] = s.selections()
+			out.Bindings[b.Key()], out.Refused[b.Key()] = s.selections(), s.writable()
+		} else if b.Params[OptionMissing] != missingCreate {
+			out.Refused[b.Key()] = missingSecret(p)
 		}
 		if s.fingerprint != "" {
 			out.Fingerprints[b.Key()] = s.fingerprint
+			out.Leaves[b.Key()] = s.leaf
 		}
 		s.zero()
 		out.EmptySelections[b.Key()] = !s.exists

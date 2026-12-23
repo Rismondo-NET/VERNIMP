@@ -28,6 +28,7 @@ type approvalWait struct {
 type approvalSchedule struct {
 	nextCleanup      time.Time
 	nextManagedProbe time.Time
+	probed           map[string]time.Time // when a binding that is still due was last taken up
 	nextNetworkCheck time.Time
 	mu               sync.Mutex // serializes scheduler passes, including their event cursor
 	seq              int64
@@ -152,7 +153,7 @@ func (c approvalChanges) affects(scope approval.Scope) bool {
 		}
 	}
 	for _, grant := range c.singles {
-		if grant.Action == scope.Action && slices.Contains(grant.Objects, approval.Ref{Type: "certificate", ID: scope.Certificate}) &&
+		if (grant.Action == scope.Action || grant.Action == approval.ActionFirstDelivery && scope.Action == approval.ActionDeliver) && slices.Contains(grant.Objects, approval.Ref{Type: "certificate", ID: scope.Certificate}) &&
 			(scope.Consumer == "" || slices.Contains(grant.Objects, approval.Ref{Type: "consumer", ID: scope.Consumer})) {
 			return true
 		}

@@ -215,6 +215,7 @@ func TestLocalExpirySeparateDeliveryAttempts(t *testing.T) {
 	f.exec("UPDATE deployments SET stage='bound' WHERE id='old'")
 	expiryPlan(f, "old", []store.Endpoint{ep})
 	expirySeen(f, "old", "fresh", ep, f.clk.Now().Add(40*24*time.Hour))
+	state := deploy.StateSucceeded
 	check := func(wantStale bool) {
 		t.Helper()
 		f.clk.Advance(time.Minute)
@@ -222,7 +223,13 @@ func TestLocalExpirySeparateDeliveryAttempts(t *testing.T) {
 		expiryAlert(f, liveStale+"bind", wantStale)
 		due, err := f.s.dueManagedChecks(ctx)
 		f.must(err)
-		if wantStale && len(due) != 0 || !wantStale && (len(due) != 1 || due[0].deployment != "old") {
+		// The attempt that stopped is checked some minutes later. Until it has a
+		// plan of its own, the check belongs to the plan before it.
+		want := "old"
+		if state == deploy.StateRolledBack {
+			want = "next"
+		}
+		if waiting := wantStale && state == deploy.StateFailed; waiting && len(due) != 0 || !waiting && (len(due) != 1 || due[0].deployment != want) {
 			t.Fatalf("unexpected managed checks for stale=%v: %+v", wantStale, due)
 		}
 		b, err := store.GetBinding(ctx, q, "bind")
@@ -237,7 +244,8 @@ func TestLocalExpirySeparateDeliveryAttempts(t *testing.T) {
 	// its expiry is still current for the six-hour local freshness window.
 	f.clk.Advance(managedRetry)
 	check(false)
-	expiryDeployment(f, "next", "ver_new", deploy.StateFailed)
+	state = deploy.StateFailed
+	expiryDeployment(f, "next", "ver_new", state)
 	f.exec("UPDATE deployments SET job_id='newjob' WHERE id='next'")
 	f.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,params,next_run_ms,created_ms,updated_ms)
 		VALUES('newjob','deploy','newjob','deployment','next','failed',json_object('delivery_targets','bind2'),0,0,0)`)
@@ -250,7 +258,9 @@ func TestLocalExpirySeparateDeliveryAttempts(t *testing.T) {
 	f.must(store.CreateDeploymentBinding(ctx, q, store.DeploymentBinding{DeploymentID: "next", Key: "other", BindingID: "bind2", Kind: "other", State: store.BindPlanned}))
 	check(false)
 	expiryPlan(f, "next", []store.Endpoint{ep})
-	f.exec("UPDATE deployments SET state='rolled_back' WHERE id='next'")
+	state = deploy.StateRolledBack
+	f.exec("UPDATE deployments SET state=? WHERE id='next'", state)
+	f.clk.Advance(managedFirst)
 	check(true)
 	f.must(store.CreateDeployment(ctx, q, store.Deployment{ID: "upload", Mode: deploy.ModeImport,
 		VersionID: "ver_new", ConsumerID: "cons", CertificateID: "cert", Created: f.clk.Now()}))
@@ -314,6 +324,37 @@ func TestLocalExpiryFailedDelivery(t *testing.T) {
 	if d.State != deploy.StateFailed || d.Stage != "issued" {
 		t.Fatal("local evaluation changed delivery")
 	}
+}
+
+// A check that failed after an answer leaves no current reading, also when no
+// delivery has a plan yet. The expiry of the last answer is kept.
+func TestLocalExpiryFailedCheckAfterAnAnswerWithoutAPlan(t *testing.T) {
+	f := newInitFixture(t)
+	ctx, ep := t.Context(), f.init.endpoints[0]
+	f.must(store.SetBindingEndpoints(ctx, f.db.SQL(), "bind", []store.Endpoint{ep}))
+	f.s.Adapters = adapters.NewRegistry(expiryAdapter{})
+	expiryDeployment(f, "failed", "ver_new", deploy.StateFailed)
+	pass := func(stale bool) {
+		t.Helper()
+		f.must(f.s.localExpiry(ctx, false))
+		expiryAlert(f, liveStale+"bind", stale)
+		f.clk.Advance(time.Minute)
+	}
+	pass(true)
+	expirySeen(f, "failed", "answer", ep, f.clk.Now().Add(40*24*time.Hour))
+	expirySeen(f, "failed", "timeout", ep, time.Time{})
+	pass(true)
+	expirySeen(f, "failed", "again", ep, f.clk.Now().Add(40*24*time.Hour))
+	pass(false)
+	// The next attempt has only failed checks. The answer belongs to the one before.
+	expiryDeployment(f, "next", "ver_new", deploy.StateFailed)
+	pass(true)
+	expirySeen(f, "next", "nothing", ep, time.Time{})
+	pass(true)
+	expirySeen(f, "next", "served", ep, f.clk.Now().Add(expiringWithin-time.Hour))
+	expirySeen(f, "next", "gone", ep, time.Time{})
+	pass(true)
+	expiryAlert(f, liveExpiring+"bind", true)
 }
 
 type expiryAdapter struct {

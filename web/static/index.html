@@ -18,14 +18,20 @@
     <link rel="stylesheet" href="brand.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="parts.css" />
     <link rel="stylesheet" href="signin.css" />
     <link rel="stylesheet" href="approvals.css" />
     <link rel="stylesheet" href="causes.css" />
     <link rel="stylesheet" href="reports.css" />
     <link rel="stylesheet" href="setup.css" />
     <link rel="stylesheet" href="templates.css" />
+    <link rel="stylesheet" href="secure.css" />
+    <link rel="stylesheet" href="overview.css" />
+    <link rel="stylesheet" href="systems.css" />
+    <link rel="stylesheet" href="certificates.css" />
     <script src="api.js" defer></script>
     <script src="ui.js" defer></script>
+    <script src="parts.js" defer></script>
     <script src="compatibility.js" defer></script>
     <script src="tables.js" defer></script>
     <script src="inventory.js" defer></script>
@@ -39,15 +45,22 @@
     <script src="confirm.js" defer></script>
     <script src="first-setup.js" defer></script>
     <script src="approvals.js" defer></script>
+    <script src="order-close.js" defer></script>
+    <script src="profile-retire.js" defer></script>
     <script src="views-overview.js" defer></script>
     <script src="views-templates.js" defer></script>
     <script src="views-certs.js" defer></script>
+    <script src="views-replace.js" defer></script>
+    <script src="repair.js" defer></script>
     <script src="views-incident.js" defer></script>
     <script src="views-ops.js" defer></script>
     <script src="views-settings.js" defer></script>
+    <script src="views-tenants.js" defer></script>
     <script src="views-adcs.js" defer></script>
     <script src="views-devices.js" defer></script>
   <script src="views-replacements.js" defer></script>
+    <script src="views-resume.js" defer></script>
+    <script src="repair-dialog.js" defer></script>
     <script src="views-console-tls.js" defer></script>
     <script src="views-address.js" defer></script>
     <script src="views-cleanup.js" defer></script>
@@ -70,11 +83,17 @@
     <script src="views-notifications.js" defer></script>
     <script src="views-customer-reports.js" defer></script>
     <script src="views-installation.js" defer></script>
+    <script src="views-server.js" defer></script>
     <script src="views-reports.js" defer></script>
     <script src="views-updates.js" defer></script>
+    <script src="discovery-takeover.js" defer></script>
     <script src="views-discovery.js" defer></script>
     <script src="views-monitor.js" defer></script>
+    <script src="secure-model.js" defer></script>
+    <script src="views-secure.js" defer></script>
+    <script src="views-systems.js" defer></script>
     <script src="views-setup.js" defer></script>
+    <script src="views-certificates.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -147,156 +166,128 @@
             ><span>Overview</span></a
           >
           <div class="nav-group" role="group" aria-label="Inventory">
-          <span class="nav-heading" aria-hidden="true">Inventory</span>
-          <a href="#certificates" data-section="certificates"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 3h8l5 5v13H6ZM14 3v5h5M9 13h7M9 17h5" /></svg
-            ><span>Certificates</span></a
-          >
-          <a href="#consumers" data-section="consumers"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 4h16v7H4ZM4 13h16v7H4ZM8 7.5h.01M8 16.5h.01" /></svg
-            ><span>Consumers</span></a
-          >
-          <a href="#consumers/connections" data-section="connections"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M10 14l4-4M7.5 10.5l-3 3a4.25 4.25 0 0 0 6 6l3-3m-3-9 3-3a4.25 4.25 0 0 1 6 6l-3 3" /></svg
-            ><span>Connections</span></a
-          >
-          <a href="#hosts" data-section="hosts"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3ZM8 20h8m-4-4v4" /></svg><span>Hosts</span></a>
-          <a href="#discovery" data-section="discovery"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" /></svg><span>Discovery</span></a>
+            <span class="nav-heading" aria-hidden="true">Inventory</span>
+            <a href="#certificates" data-section="certificates"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H6ZM14 3v5h5M9 13h7M9 17h5" /></svg><span>Certificates</span></a
+            >
+            <a href="#systems" data-section="systems"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v7H4ZM4 13h16v7H4ZM8 7.5h.01M8 16.5h.01" /></svg><span>Systems</span></a
+            >
+            <a href="#discovery" data-section="discovery"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" /></svg><span>Discovery</span></a
+            >
           </div>
-          <div class="nav-group" role="group" aria-label="Activity">
-          <span class="nav-heading" aria-hidden="true">Activity</span>
-          <a href="#deployments" data-section="deployments"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 12h12m-4-5 5 5-5 5M20 4v16" /></svg
-            ><span>Deliveries</span></a
-          >
-          <a href="#jobs" data-section="jobs"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M5 4h14v4H5ZM5 10h14v4H5ZM5 16h14v4H5ZM8 6h.01M8 12h.01M8 18h.01" /></svg
-            ><span>Jobs</span></a
-          >
-          <a href="#approvals" data-section="approvals"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3 4 6v5c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6Zm-3.5 9 2.5 2.5 4.5-5" /></svg
-            ><span>Approvals</span></a
-          >
-          <a href="#requests" data-section="requests"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6m-6 4h6m-6 4h4" /></svg
-            ><span>Requests</span></a
-          >
+          <div class="nav-group" role="group" aria-label="Operations">
+            <span class="nav-heading" aria-hidden="true">Operations</span>
+            <a href="#activity" data-section="activity"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg><span>Activity</span></a
+            >
+            <a href="#approvals" data-section="approvals"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6Zm-3.5 9 2.5 2.5 4.5-5" /></svg><span>Approvals</span></a
+            >
           </div>
           <div class="nav-group" role="group" aria-label="Administration">
-          <span class="nav-heading" aria-hidden="true">Administration</span>
-          <a href="#history" data-section="history"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9Zm0 4v5l4 2" /></svg
-            ><span>History</span></a
-          >
-          <a href="#reports" data-section="reports"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 5h16v15H4zM4 9h16M8 3v4m8-4v4M8 13h2m4 0h2m-8 3h2" /></svg
-            ><span>Reports</span></a
-          >
-          <a href="#settings" data-section="settings"
-            ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2M16 4v4M8 10v4M16 16v4" /></svg
-            ><span>Settings</span></a
-          >
+            <span class="nav-heading" aria-hidden="true">Administration</span>
+            <a href="#reports" data-section="reports"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v15H4zM4 9h16M8 3v4m8-4v4M8 13h2m4 0h2m-8 3h2" /></svg><span>Reports</span></a
+            >
+            <a href="#settings" data-section="settings"
+              ><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2M16 4v4M8 10v4M16 16v4" /></svg><span>Settings</span></a
+            >
           </div>
         </nav>
         <footer class="sidebar-footer">
-          <!-- Below 700px the console moves the appearance switch and the signed-in account here (app.js, placeHeaderParts). -->
+          <!-- Below 700px the console moves the account from the header here (app.js, placeHeaderParts). -->
           <section class="menu-account" id="menu-account" aria-label="Account and appearance" hidden></section>
           <span class="status-dot" aria-hidden="true"></span><span id="sidebar-status"></span>
-          <button id="change-password" type="button" data-action="change-password" hidden>Change password…</button>
-          <button id="sign-out" type="button" hidden>Sign out</button>
           <a class="sidebar-legal" href="../legal/" target="_blank" rel="noopener">License and source</a>
         </footer>
       </aside>
       <div class="workspace">
         <header>
-          <div class="workspace-breadcrumb">
-            <span id="breadcrumb-parent" hidden></span>
-            <strong id="breadcrumb-page" aria-current="page"></strong>
-          </div>
+          <button type="button" id="find-task" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" hidden>
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+            <span class="header-label" id="find-label">Search</span> <kbd>Ctrl K</kbd>
+          </button>
           <div class="header-actions">
-            <button type="button" id="find-task" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" hidden>
-              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-              <span class="header-label">Search</span> <kbd>Ctrl K</kbd>
-            </button>
             <button type="button" id="open-alerts" aria-haspopup="dialog" aria-controls="alerts-panel" aria-expanded="false" hidden>
               <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3Zm5 10a2.5 2.5 0 0 0 4 0M12 2v1" />
               </svg>
               <span class="header-label">Alerts</span><span id="alert-count" hidden></span>
             </button>
-            <span id="mode-chip" class="status-chip warning" hidden>Sample data</span>
-            <fieldset class="appearance-control">
-              <legend class="visually-hidden">Appearance</legend>
-              <label class="appearance-option" title="Light"
-                ><input
-                  type="radio"
-                  name="appearance"
-                  value="light"
-                  data-theme-option
-                  aria-label="Light"
-                /><span class="appearance-icon"
-                  ><svg viewBox="0 0 24 24" aria-hidden="true">
-                    <circle cx="12" cy="12" r="4" />
-                    <path
-                      d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
-                    /></svg></span
-              ></label>
-              <label class="appearance-option" title="Dark"
-                ><input
-                  type="radio"
-                  name="appearance"
-                  value="dark"
-                  data-theme-option
-                  aria-label="Dark"
-                /><span class="appearance-icon"
-                  ><svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M20.5 13.1A8.5 8.5 0 0 1 10.9 3.5 8.5 8.5 0 1 0 20.5 13.1Z" /></svg></span
-              ></label>
-              <label class="appearance-option" title="System"
-                ><input
-                  type="radio"
-                  name="appearance"
-                  value="system"
-                  data-theme-option
-                  aria-label="System"
-                /><span class="appearance-icon"
-                  ><svg viewBox="0 0 24 24" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="13" rx="2" />
-                    <path d="M8 21h8m-4-4v4" /></svg></span
-              ></label>
-            </fieldset>
-            <p class="operator-identity" id="operator-identity">
-              <span class="operator" id="operator"></span>
-              <span class="operator-access" id="operator-access"></span>
-            </p>
+            <span id="mode-chip" class="tag warning" hidden>Sample data</span>
+            <button type="button" id="account" popovertarget="account-menu" aria-label="Account">
+              <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" /></svg>
+            </button>
+            <div id="account-menu" popover>
+              <div id="account-parts">
+                <p class="operator-identity" id="operator-identity">
+                  <span class="operator" id="operator"></span>
+                  <span class="operator-access" id="operator-access"></span>
+                </p>
+                <fieldset class="appearance-control">
+                  <legend class="visually-hidden">Appearance</legend>
+                  <label class="appearance-option" title="Light"
+                    ><input
+                      type="radio"
+                      name="appearance"
+                      value="light"
+                      data-theme-option
+                      aria-label="Light"
+                    /><span class="appearance-icon"
+                      ><svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4" />
+                        <path
+                          d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
+                        /></svg></span
+                  ></label>
+                  <label class="appearance-option" title="Dark"
+                    ><input
+                      type="radio"
+                      name="appearance"
+                      value="dark"
+                      data-theme-option
+                      aria-label="Dark"
+                    /><span class="appearance-icon"
+                      ><svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M20.5 13.1A8.5 8.5 0 0 1 10.9 3.5 8.5 8.5 0 1 0 20.5 13.1Z" /></svg></span
+                  ></label>
+                  <label class="appearance-option" title="System"
+                    ><input
+                      type="radio"
+                      name="appearance"
+                      value="system"
+                      data-theme-option
+                      aria-label="System"
+                    /><span class="appearance-icon"
+                      ><svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="13" rx="2" />
+                        <path d="M8 21h8m-4-4v4" /></svg></span
+                  ></label>
+                </fieldset>
+                <button id="change-password" type="button" data-action="change-password" hidden>Change password…</button>
+                <button id="sign-out" type="button" hidden>Sign out</button>
+              </div>
+            </div>
           </div>
         </header>
         <div id="banners"></div>
         <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+        <p class="page-back" id="page-back" hidden></p>
         <main id="main" tabindex="-1"></main>
       </div>
     </div>
 
     <dialog id="alerts-panel" aria-labelledby="alerts-heading">
       <div class="alerts-heading">
-        <h2 id="alerts-heading" tabindex="-1">Open alerts</h2>
-        <button id="clear-alerts" type="button" data-clear-alerts hidden>Clear all</button>
+        <h2 id="alerts-heading" tabindex="-1">What needs you</h2>
         <button id="refresh-alerts" type="button" aria-label="Refresh alerts" title="Refresh alerts">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6" /></svg>
         </button>
         <button id="close-alerts" type="button" aria-label="Close alerts" autofocus>
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
-        <p class="error-text" id="clear-alerts-error" role="alert"></p>
       </div>
       <div id="alerts-preview"></div>
       <div class="alerts-links">

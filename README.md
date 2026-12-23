@@ -24,11 +24,17 @@ VERNIMP is a self-hosted TLS certificate manager. It orders certificates, delive
 
 ## Your first certificate
 
-Start with a test domain you control and a service that can safely serve an untrusted staging certificate.
+On a fresh Debian, Ubuntu or RHEL-family server, one command installs VERNIMP. It asks at most three questions and prints the link to the console:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/get-vernimp.sh | sudo sh
+```
+
+[The installation guide](docs/installation/README.md) says what the command checks and how to install without it. Then start with a test domain you control and a service that can safely serve an untrusted staging certificate.
 
 | Step | What you do | What to check |
 | --- | --- | --- |
-| 1 · [Install the server](docs/installation/README.md) | Verify the Linux release, sign in and configure a test network. | The console is reachable over trusted HTTPS and you have a recoverable backup. |
+| 1 · [Install the server](docs/installation/README.md) | Run the command above, open the link it prints and follow the setup guide. | You are signed in and have a recoverable backup. |
 | 2 · [Choose an issuer](docs/issuers/README.md) | Connect a staging CA and a DNS provider, then request a certificate. | The certificate covers the requested names and temporary DNS records are gone. |
 | 3 · [Connect a consumer](docs/consumers/README.md) | Choose a system, bind a certificate to a listener and review the plan. | The plan names the intended service, the endpoints to check and any restart. |
 | 4 · [Verify and renew](docs/operations/README.md) | Deliver once, compare the live fingerprint and review approval coverage. | The endpoint serves the expected certificate. Check name and chain trust separately. |
@@ -37,7 +43,7 @@ Start with a test domain you control and a service that can safely serve an untr
 
 - **Issuance** · Use ACME with DNS-01, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) walks through Let's Encrypt staging with Cloudflare and explains which sources renew automatically.
 - **Appliances and cloud services** · Connect directly to systems such as FortiGate, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
-- **Windows and Linux** · Download a configured [host agent](docs/agents/README.md). Request adoption, use a one-time code or enroll a fleet. Confirmed hosts start in inspection mode. Grant delivery separately.
+- **Windows and Linux** · Download a configured [host agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed hosts start in inspection mode. Grant delivery separately.
 - **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
 
 ## Requirements

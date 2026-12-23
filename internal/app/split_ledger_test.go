@@ -29,9 +29,13 @@ func TestSplitKeylessVersions(t *testing.T) {
 		"earlier key of a device": "",
 		"device has another key":  "key_missing",
 		"certificate deleted":     "",
-		"deletion refused":        "key_missing",
+		"deletion refused":        "", // no record explains it, but nothing uses it either
 		"deleted but still there": "key_missing",
 		"lost":                    "key_missing",
+		"lost and replaced":       "",
+		"lost but archived":       "",
+		"lost but served":         "key_missing",
+		"lost rollback copy":      "key_missing",
 		"another version erased":  "key_missing",
 		"request for another key": "key_missing",
 		"own CA lost the key":     "key_missing",
@@ -51,6 +55,34 @@ func TestSplitKeylessVersions(t *testing.T) {
 			splitCheck(t, store.CreateCertificate(ctx, db.SQL(), cert))
 			v := syntheticTransferVersion(t, ctx, db, keys, cert, s.clk.Now().Truncate(time.Second), false)
 			splitCheck(t, store.CreateVersion(ctx, db.SQL(), v))
+			switch name {
+			case "lost and replaced", "lost but served", "lost rollback copy":
+				next := syntheticTransferVersion(t, ctx, db, keys, cert, s.clk.Now().Truncate(time.Second).Add(time.Minute), false)
+				splitCheck(t, store.CreateVersion(ctx, db.SQL(), next))
+				if name != "lost and replaced" {
+					splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "connection_profiles"))
+					splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "consumers", "id", "con_a"))
+					splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "bindings", "id", "bnd_a", "consumer_id", "con_a", "certificate_id", cert.ID))
+				}
+				if name != "lost and replaced" {
+					for i, id := range []string{v.ID, next.ID} {
+						if i == 0 && name == "lost but served" {
+							continue // only the live check still sees it
+						}
+						dep := "dep_" + string(rune('a'+i))
+						splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "deployments", "id", dep, "consumer_id", "con_a", "certificate_id", cert.ID, "version_id", id,
+							"state", "succeeded", "mode", "deploy", "created_ms", i+1))
+						splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "deployment_bindings", "deployment_id", dep, "binding_id", "bnd_a", "state", "verified",
+							"replaces", "", "replaces_fp", "", "previous", "[]"))
+					}
+				}
+				if name == "lost but served" {
+					splitCheck(t, fillTable(t, ctx, db.SQL(), keys, "observations", "deployment_id", "dep_b", "binding_id", "bnd_a", "served_leaf_fp", v.Fingerprint))
+				}
+			case "lost but archived":
+				_, err := db.SQL().ExecContext(ctx, `UPDATE certificates SET archived=1,paused=1 WHERE id=?`, cert.ID)
+				splitCheck(t, err)
+			}
 			record := erasure.Key{SecretID: v.KeySecretID, VersionID: v.ID, Fingerprint: v.Fingerprint}
 			switch name {
 			case "requester kept the key", "request for another key":
@@ -136,6 +168,10 @@ func TestSplitKeylessVersions(t *testing.T) {
 				}
 				if want == "key_missing" && (len(found.objects[want]) != 1 || !strings.HasPrefix(found.objects[want][0].Label, "Certificate Sample")) {
 					t.Fatalf("not named: %v", found.objects)
+				}
+				if why := map[string]string{"lost": "It is the current version.", "lost but served": "A verified endpoint of a binding still serves it.",
+					"lost rollback copy": "It is the rollback copy of a binding."}[name]; why != "" && found.objects[want][0].Label != "Certificate Sample, version 1: "+why {
+					t.Fatalf("reason missing: %v", found.objects)
 				}
 				return nil
 			}))

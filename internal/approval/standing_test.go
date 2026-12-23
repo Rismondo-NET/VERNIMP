@@ -47,6 +47,27 @@ func TestNoEndDateIsOnlyForCertificateRenewal(t *testing.T) {
 	}
 }
 
+// The query and the code agree on what has no end date.
+func TestLiveApprovalsAreTheSameInTheDatabase(t *testing.T) {
+	f := newInitFixture(t)
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	for _, kind := range []string{Standing, SingleUse} {
+		for _, action := range append([]string{"", ActionRetention, ActionACMEEnroll}, allActions...) {
+			a := Approval{Kind: kind, State: StateActive, Action: action}
+			if action == ActionReissueDeliver { // stored without an end date only within a CA reissue
+				a.Objects = []Ref{{Type: reissueItemType, ID: "item"}}
+			}
+			var live bool
+			if err := f.db.SQL().QueryRowContext(f.ctx, `SELECT `+liveExpiry+` FROM (SELECT ? AS kind,? AS action,0 AS expires_ms)`, store.Ms(now), kind, action).Scan(&live); err != nil {
+				t.Fatal(err)
+			}
+			if live != a.liveAt(now) {
+				t.Errorf("%s %q without an end date: the database says %v", kind, action, live)
+			}
+		}
+	}
+}
+
 func TestReissueCertificateBindsTemplateVersion(t *testing.T) {
 	t.Parallel()
 	cert := store.Certificate{ID: "crt", TemplateVersionID: "first"}

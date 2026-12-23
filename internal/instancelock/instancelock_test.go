@@ -3,7 +3,9 @@ package instancelock
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,5 +64,46 @@ func TestReleaseOfNothingIsHarmless(t *testing.T) {
 	}
 	if err := (&Lock{}).Release(); err != nil {
 		t.Error(err)
+	}
+}
+
+// The service user can put any name into the directory, and init or audit
+// accept-head take the lock as root. Nothing outside may be opened, emptied or
+// written.
+func TestTheLockIsOnlyTakenOnAPlainFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "passwd")
+	kinds := map[string]func(string) error{
+		"a second name": func(path string) error { return os.Link(outside, path) },
+		"a directory":   func(path string) error { return os.Mkdir(path, 0o700) },
+	}
+	if runtime.GOOS != "windows" { // an ordinary account cannot make these there
+		kinds["a link"] = func(path string) error { return os.Symlink(outside, path) }
+		kinds["a link to nothing"] = func(path string) error { return os.Symlink(outside+".new", path) }
+		kinds["a pipe"] = func(path string) error { return exec.CommandContext(t.Context(), "mkfifo", path).Run() }
+	}
+	for kind, make := range kinds {
+		if err := os.WriteFile(outside, []byte("root's own file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "vernimp.db.lock")
+		if err := make(path); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := Acquire(path); err == nil {
+			l.Release()
+			t.Errorf("%s was taken as the lock", kind)
+		}
+		for _, flag := range []int{os.O_RDONLY, os.O_RDWR, os.O_APPEND | os.O_CREATE | os.O_WRONLY} {
+			if f, err := OpenPlain(path, flag, 0o600); err == nil {
+				f.Close()
+				t.Errorf("%s was opened with %#x", kind, flag)
+			}
+		}
+		if data, err := os.ReadFile(outside); err != nil || string(data) != "root's own file" {
+			t.Errorf("%s: the file elsewhere holds %q, %v", kind, data, err)
+		}
+		if _, err := os.Lstat(outside + ".new"); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: a file was created elsewhere: %v", kind, err)
+		}
 	}
 }

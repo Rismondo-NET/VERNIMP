@@ -184,7 +184,7 @@ test('sent notifications are not called deliveries, and the list points to certi
   const out = f.V.views['settings-notifications'].render({ kinds: [], channels: [], rules: [], messages: [] }).text;
   assert.match(out, /Recent messages/);
   assert.match(out, /No messages sent yet/);
-  assert.match(out, /Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries<\/a>/);
+  assert.match(out, /Certificate deliveries to systems are listed under <a href="#deployments">Deliveries<\/a>/);
   assert.doesNotMatch(out, /Recent deliveries|No deliveries yet/);
 });
 

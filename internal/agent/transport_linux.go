@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/agentproof"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -37,6 +39,10 @@ type linuxIdentity struct {
 	Receipt     string    `json:"receipt,omitempty"`
 	Certificate []byte    `json:"certificate,omitempty"`
 	Expiry      time.Time `json:"expiry,omitzero"`
+	// Root is the root of the host's tenant, once the agent changed to it. It
+	// replaces the pinned one, and is one file with the identity so that both
+	// change together.
+	Root []byte `json:"root,omitempty"`
 }
 
 func (id linuxIdentity) pending() bool {
@@ -50,12 +56,15 @@ type linuxTransport struct {
 	state            string
 	key              crypto.Signer
 	root             *x509.Certificate
+	host             string // of a tenant's root, instead of the server's name
 	identity         linuxIdentity
 	client           *http.Client
 	lease            linuxLease
 	report           *workerchan.Report
 	delivery         linuxDelivery
-	afterClaim       func(Reply) error
+	afterIdentity    func(action string, reply Reply) error
+	clockOff         time.Duration // of this host's clock, 0 while it does not matter
+	foreign          bool          // the server's certificate is of another root, not just at another time
 	afterPoll        func(Reply) error
 	withheld         func() // the server does not know units that the host allows
 	receiptCursor    string
@@ -67,6 +76,11 @@ func openLinuxTransport(ctx context.Context, c clock.Clock, config linuxConfig, 
 	if err != nil || len(roots) != 1 || roots[0].CheckSignatureFrom(roots[0]) != nil {
 		return nil, errors.New("invalid pinned installation root")
 	}
+	if len(id.Root) != 0 {
+		if roots[0], err = linuxAgentRoot(id.Root); err != nil {
+			return nil, err
+		}
+	}
 	t := &linuxTransport{ctx: ctx, clock: c, config: config, state: state, key: key, root: roots[0], identity: id}
 	if err := t.setClient(); err != nil {
 		return nil, err
@@ -74,10 +88,21 @@ func openLinuxTransport(ctx context.Context, c clock.Clock, config linuxConfig, 
 	return t, nil
 }
 
+func linuxAgentRoot(der []byte) (*x509.Certificate, error) {
+	root, err := x509.ParseCertificate(der)
+	if err != nil || root.CheckSignatureFrom(root) != nil || internalca.AgentRootName(root) == "" {
+		return nil, errors.New("invalid agent root of the tenant")
+	}
+	return root, nil
+}
+
+// setClient trusts the pinned root alone. When it is a tenant's, its name asks
+// the server for it.
 func (t *linuxTransport) setClient() error {
+	t.host = internalca.AgentRootName(t.root)
 	pool := x509.NewCertPool()
 	pool.AddCert(t.root)
-	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, Time: t.clock.Now}
+	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: t.host, Time: t.clock.Now}
 	if len(t.identity.Certificate) != 0 {
 		leaf, err := x509.ParseCertificate(t.identity.Certificate)
 		if err != nil || pki.KeyMatchesCertificate(t.key, leaf) != nil || !leaf.NotAfter.Equal(t.identity.Expiry) {
@@ -90,6 +115,51 @@ func (t *linuxTransport) setClient() error {
 	}
 	t.client = &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return nil
+}
+
+var errLinuxServerCertificate = errors.New("worker request failed: the server certificate does not belong to the pinned root")
+
+// linuxClockError: what the server sent is right, but not valid at the time of
+// this host, whose clock is off by this much.
+type linuxClockError time.Duration
+
+func (e linuxClockError) Error() string {
+	return "the clock of this host is " + clock.Off(time.Duration(e)) + " the server's. Correct the time and try again"
+}
+
+// linuxClockOff reports a certificate of root that lacks nothing but the time,
+// and the least by which the clock of this host is off then.
+func linuxClockOff(leaf, root *x509.Certificate, now time.Time, options x509.VerifyOptions) (time.Duration, bool) {
+	from, until := leaf.NotBefore, leaf.NotAfter
+	if root.NotBefore.After(from) {
+		from = root.NotBefore
+	}
+	if root.NotAfter.Before(until) {
+		until = root.NotAfter
+	}
+	options.CurrentTime = until
+	if now.Before(from) {
+		options.CurrentTime = from
+	} else if !now.After(until) {
+		return 0, false
+	}
+	options.Roots = x509.NewCertPool()
+	options.Roots.AddCert(root)
+	if _, err := leaf.Verify(options); err != nil {
+		return 0, false
+	}
+	return now.Sub(options.CurrentTime), true
+}
+
+// observeClock compares the clocks with the time that every answer of the server
+// carries. Identities allow for a small difference.
+func (t *linuxTransport) observeClock(header http.Header) {
+	t.clockOff = 0
+	if at, err := http.ParseTime(header.Get("Date")); err == nil {
+		if off := t.clock.Now().Sub(at); off.Abs() > internalca.WorkerBackdate {
+			t.clockOff = off.Round(time.Second)
+		}
+	}
 }
 
 type linuxResponse struct {
@@ -116,15 +186,33 @@ func (t *linuxTransport) request(ctx context.Context, method, action string, val
 	for k, v := range headers {
 		r.Header[k] = v
 	}
+	r.Host = t.host // "" stands for that of the address
 	r.Header.Set("Vernimp-Worker-Version", workerchan.Version)
+	r.Header.Set("Vernimp-Agent-Time", t.clock.Now().UTC().Format(time.RFC3339))
 	if value != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
 	response, err := t.client.Do(r)
 	if err != nil {
+		var untrusted *tls.CertificateVerificationError
+		if errors.As(err, &untrusted) {
+			name := t.host
+			if name == "" {
+				name = r.URL.Hostname()
+			}
+			// A server certificate that has ended is more likely just that.
+			off, ok := linuxClockOff(untrusted.UnverifiedCertificates[0], t.root, t.clock.Now(), x509.VerifyOptions{DNSName: name})
+			t.foreign = !ok
+			if ok && off < 0 {
+				t.clockOff = off
+				return result, linuxClockError(off)
+			}
+			return result, errLinuxServerCertificate
+		}
 		return result, errors.New("worker request failed")
 	}
 	defer response.Body.Close()
+	t.observeClock(response.Header)
 	result.status, result.header = response.StatusCode, response.Header
 	if limit == 0 || result.status != http.StatusOK && result.status != http.StatusAccepted {
 		return result, nil
@@ -145,10 +233,12 @@ func (t *linuxTransport) exchange(req Request, timeout time.Duration) (Reply, er
 		return t.poll(ctx, req)
 	case "claim", "renew":
 		reply, err := t.receiveIdentity(ctx, req.Action)
-		if req.Action == "claim" && err == nil && t.afterClaim != nil {
-			err = t.afterClaim(reply)
+		if err == nil && t.afterIdentity != nil {
+			err = t.afterIdentity(req.Action, reply)
 		}
 		return reply, err
+	case "root":
+		return t.changeRoot(ctx, req.AgentRoot)
 	case "execute":
 		report := t.delivery.execute(ctx, req.Mode, t.lease)
 		t.report = &report
@@ -171,6 +261,10 @@ func (t *linuxTransport) exchange(req Request, timeout time.Duration) (Reply, er
 }
 
 func linuxReply(r linuxResponse, err error) Reply {
+	var wrong linuxClockError
+	if errors.As(err, &wrong) {
+		return Reply{Failure: "clock", RootFailure: "clock"}
+	}
 	if err != nil {
 		return Reply{Failure: "transport"}
 	}
@@ -222,6 +316,9 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 		body.ReceiptKeys = keys[index:min(index+workerchan.LinuxReceiptBatch, len(keys))]
 	}
 	headers := make(http.Header)
+	if req.AgentRoot != "" {
+		headers.Set("Vernimp-Agent-Root", req.AgentRoot)
+	}
 	if req.AgentUpdates {
 		headers.Set("Vernimp-Agent-Update", "1")
 	}
@@ -241,12 +338,14 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 	defer clear(r.data)
 	t.observeFeatures(r.header)
 	answer := linuxReply(r, err)
+	answer.ClockOffset = int64(t.clockOff / time.Second)
 	if r.status == http.StatusOK || r.status == http.StatusNoContent {
 		if modes := r.header.Values("Vernimp-Worker-Mode"); len(modes) == 1 {
 			answer.Mode = consoleMode(modes[0])
 		}
 		answer.ConsoleURL = r.header.Get("Vernimp-Console-URL")
 		answer.UpdatePolicy = updatePolicy(r.header.Get("Vernimp-Agent-Update-Policy"))
+		answer.AgentRoot = r.header.Get("Vernimp-Agent-Root")
 		answer.UpdateAck = r.header.Get("Vernimp-Agent-Update-Ack")
 		answer.RequestCode = requestCodeValue(r.header.Values(requestCodeHeader))
 		if r.status == http.StatusOK {
@@ -346,38 +445,92 @@ func linuxWireID(s string) bool {
 }
 
 func (t *linuxTransport) receiveIdentity(ctx context.Context, action string) (Reply, error) {
+	next, answer, err := t.fetchIdentity(ctx, action)
+	if err != nil || answer.Status != http.StatusOK {
+		return answer, err
+	}
+	next.Root = t.identity.Root
+	return answer, t.useIdentity(next, t.root)
+}
+
+// fetchIdentity changes nothing on this host.
+func (t *linuxTransport) fetchIdentity(ctx context.Context, action string) (linuxIdentity, Reply, error) {
+	var next linuxIdentity
 	body := map[string]string{}
 	if action == "claim" {
 		body["receipt"] = t.identity.Receipt
 	}
 	r, err := t.request(ctx, http.MethodPost, action, body, nil, 24<<10)
 	answer := linuxReply(r, err)
+	answer.ClockOffset = int64(t.clockOff / time.Second)
+	if errors.Is(err, errLinuxServerCertificate) {
+		answer.RootFailure = "certificate"
+	}
 	if answer.Status != http.StatusOK {
-		return answer, nil
+		return next, answer, nil
 	}
 	var received workerchan.Certificate
 	if json.Unmarshal(r.data, &received) != nil || !linuxWireID(received.ID) || (t.identity.ID != "" && received.ID != t.identity.ID) || received.State != "active" {
-		return Reply{}, errors.New("worker returned invalid identity")
+		return next, Reply{}, errors.New("worker returned invalid identity")
 	}
 	leaf, err := x509.ParseCertificate(received.DER)
 	if err != nil || len(received.DER) == 0 || !leaf.NotAfter.Equal(received.NotAfter) || pki.KeyMatchesCertificate(t.key, leaf) != nil || leaf.Subject.CommonName != received.ID {
-		return Reply{}, errors.New("worker certificate did not match agent identity")
+		return next, Reply{}, errors.New("worker certificate did not match agent identity")
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(t.root)
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: t.clock.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return Reply{}, errors.New("worker certificate is outside the pinned installation")
+	options := x509.VerifyOptions{Roots: roots, CurrentTime: t.clock.Now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	if off, ok := linuxClockOff(leaf, t.root, t.clock.Now(), options); ok {
+		// It would not work here. The host keeps what it has and asks again.
+		if t.clockOff == 0 {
+			t.clockOff = off
+		}
+		return next, Reply{Failure: "clock", RootFailure: "clock", ClockOffset: int64(t.clockOff / time.Second)}, nil
 	}
-	next := linuxIdentity{ID: received.ID, Certificate: received.DER, Expiry: received.NotAfter}
+	if _, err := leaf.Verify(options); err != nil {
+		return next, Reply{}, errors.New("worker certificate is outside the pinned installation")
+	}
+	answer.Expiry = received.NotAfter
+	return linuxIdentity{ID: received.ID, Certificate: received.DER, Expiry: received.NotAfter}, answer, nil
+}
+
+// useIdentity commits the identity, and the root it belongs to, with one file.
+func (t *linuxTransport) useIdentity(next linuxIdentity, root *x509.Certificate) error {
 	if err := linuxWriteJSON(filepath.Join(t.state, "identity.json"), next); err != nil {
+		return err
+	}
+	t.identity, t.root = next, root
+	return t.setClient()
+}
+
+// changeRoot fetches an identity over a connection that trusts only the offered
+// root of the host's tenant. Everything short of storing both leaves the agent
+// on the root it has.
+func (t *linuxTransport) changeRoot(ctx context.Context, offer string) (Reply, error) {
+	refused := Reply{Failure: "transport", RootFailure: "certificate"}
+	der, err := base64.StdEncoding.DecodeString(offer)
+	if err != nil {
+		return refused, nil
+	}
+	root, err := linuxAgentRoot(der)
+	if err != nil {
+		return refused, nil
+	}
+	trial := linuxTransport{clock: t.clock, config: t.config, key: t.key, root: root, identity: t.identity}
+	if err := trial.setClient(); err != nil {
 		return Reply{}, err
 	}
-	t.identity = next
-	if err := t.setClient(); err != nil {
-		return Reply{}, err
+	defer trial.client.CloseIdleConnections()
+	next, answer, err := trial.fetchIdentity(ctx, "renew")
+	t.clockOff, answer.ClockOffset = trial.clockOff, int64(trial.clockOff/time.Second)
+	if err != nil {
+		return refused, nil
 	}
-	answer.Expiry = next.Expiry
-	return answer, nil
+	if answer.Status != http.StatusOK {
+		return answer, nil
+	}
+	next.Root = der
+	return answer, t.useIdentity(next, root)
 }
 
 func linuxLoadIdentity(state string) (crypto.Signer, linuxIdentity, error) {

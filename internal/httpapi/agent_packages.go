@@ -17,7 +17,6 @@ import (
 	vernimp "github.com/Rismondo-NET/VERNIMP"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
-	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	worker "github.com/Rismondo-NET/VERNIMP/worker/windows"
@@ -104,15 +103,15 @@ const agentPackagePath = "/api/v1/agent-packages/{platform}"
 func (s *Server) agentSetup(name string, ca InternalCA) ([]byte, error) {
 	port, err := strconv.ParseUint(s.WorkerPort, 10, 16)
 	if err != nil || port == 0 || s.WorkerNames == nil || ca == nil {
-		return nil, fmt.Errorf("%w: the private worker listener and installation CA must be available", lifecycle.ErrConflict)
+		return nil, fmt.Errorf("%w: the private worker listener and the root for agents must be available", lifecycle.ErrConflict)
 	}
-	if !namepolicy.ValidDNSName(name) || net.ParseIP(name) != nil || !slices.Contains(s.WorkerNames(), name) {
-		return nil, fmt.Errorf("%w: reload Hosts and choose a DNS name from the current worker certificate", errBadRequest)
+	if !slices.Contains(s.WorkerNames(), name) {
+		return nil, fmt.Errorf("%w: reload Agents and choose an address of the current certificate for agents", errBadRequest)
 	}
 	root := ca.CertificatePEM()
 	certs, err := pki.ParseCertificatesPEM(root)
 	if err != nil || len(certs) != 1 || len(root) > 16<<10 || certs[0].CheckSignatureFrom(certs[0]) != nil || pki.Fingerprint(certs[0]) != ca.Fingerprint() {
-		return nil, fmt.Errorf("%w: could not verify the installation root", lifecycle.ErrConflict)
+		return nil, fmt.Errorf("%w: could not verify the root for agents", lifecycle.ErrConflict)
 	}
 	return json.Marshal(struct {
 		Version    int    `json:"version"`
@@ -125,15 +124,23 @@ func (s *Server) agentSetup(name string, ca InternalCA) ([]byte, error) {
 // Only the running release, embedded public bootstrap files and optional
 // public installation settings are eligible. Enrollment is always separate.
 func (s *Server) agentPackage(c *call) (int, any, error) {
-	ca := s.InternalCA
 	if s.splitEdge() {
 		// The role is the person's in the active tenant. That tenant's agents
-		// connect to the installation's one worker listener and trust its CA.
+		// connect to the installation's one worker listener and trust the
+		// tenant's root.
 		cell := s.boundCell(c)
 		if cell == nil {
 			return s.tenantUnavailable(c, c.tenant.ActiveTenantID)
 		}
 		s = cell
+	}
+	ca := s.agentCA()
+	if c.r.URL.Query().Get("format") == "root" {
+		if ca == nil {
+			return failed(store.ErrNotFound)
+		}
+		c.w.Header().Set("Content-Disposition", `attachment; filename="vernimp-agent-root.pem"`)
+		return http.StatusOK, rawBody{contentType: "application/x-pem-file", data: ca.CertificatePEM()}, nil
 	}
 	catalog, err := s.as(c).AgentPackages()
 	if err != nil {
@@ -159,7 +166,7 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 				return failed(store.ErrNotFound)
 			}
 			if len(query["workerName"]) != 1 || len(query["format"]) != 1 {
-				return failed(fmt.Errorf("%w: select one worker DNS name", errBadRequest))
+				return failed(fmt.Errorf("%w: select one address for agents", errBadRequest))
 			}
 			config, err = s.agentSetup(query.Get("workerName"), ca)
 			if err != nil {
@@ -174,7 +181,7 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 			return http.StatusOK, rawBody{contentType: "application/octet-stream", data: setupKit.program}, nil
 		case "", "zip":
 		default:
-			return failed(fmt.Errorf("%w: choose zip or exe", errBadRequest))
+			return failed(fmt.Errorf("%w: choose zip, exe or root", errBadRequest))
 		}
 		var buf, sums bytes.Buffer
 		z := zip.NewWriter(&buf)

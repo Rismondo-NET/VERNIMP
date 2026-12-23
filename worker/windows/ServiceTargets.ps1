@@ -1,6 +1,7 @@
 # Services that keep their own certificate selection, and that can need a restart to use a new one.
 #
-# All of them share one sequence. The record of a change (service-changes.jsonl) holds the exact state
+# All of them share one sequence. The record of a change (service-changes.jsonl, for AD FS
+# service-changes-2.jsonl) holds the exact state
 # of the service before and after it, as facts of the form "place=value":
 #
 #   service_intent    the change is recorded: both states, settings of its HTTP.sys registrations that
@@ -26,6 +27,10 @@
 
 $script:WorkerServiceName = '[A-Za-z0-9_.$#-]{1,256}'
 $script:WorkerServiceNames = $script:WorkerServiceName + '(?:\+' + $script:WorkerServiceName + '){0,31}'
+# Places of AD FS, as host name and port, each with the thumbprint of its certificate and the day that
+# one expires (yyyyMMdd) where both are known. Last, the port that AD FS is set to for user sign-in.
+$script:WorkerPlaceName = '[a-z0-9._-]{1,253}:[0-9]{1,5}(?:=[0-9a-f]{40}(?:=[0-9]{8})?)?'
+$script:WorkerPlaceNames = $script:WorkerPlaceName + '(?:\+' + $script:WorkerPlaceName + '){0,7}(?:\+clientport=[0-9]{1,5})?'
 function Get-WorkerServiceRun([string] $Name) {
     # Process and account of one service. $null: not installed.
     if ($Name -cnotmatch ('\A' + $script:WorkerServiceName + '\z')) { throw 'operation_failed' }
@@ -176,7 +181,7 @@ function Restart-WorkerServices($Journal, $Intent, $Clock, [bool] $MayStop, $Ask
 }
 
 # Facts. The places in this pattern hold a certificate hash. All others have to stay as they are.
-$script:WorkerCertificatePlace = '\A(?:certificate|registry|(?:bound|http|tls)\|.+)\z'
+$script:WorkerCertificatePlace = '\A(?:certificate|registry|comm|(?:bound|http|tls)\|.+)\z'
 function Split-WorkerServiceFact([string] $Fact) {
     $at = $Fact.LastIndexOf('=')
     return @($Fact.Substring(0, $at), $Fact.Substring($at + 1))
@@ -428,25 +433,189 @@ function Write-WorkerReportServerRows($State, [string[]] $Goal) {
     }
 }
 
-# Web Application Proxy. Only the certificate for AD FS sign-in: published applications have their own.
-$script:WorkerProxyRows = 72
-function Get-WorkerProxyBindings {
-    & (Get-WorkerSystemCommand 'WebApplicationProxy' 'Get-WebApplicationProxySslCertificate') -ErrorAction Stop | Select-Object -First ($script:WorkerProxyRows + 1)
+# AD FS and Web Application Proxy. On a proxy only the certificate for AD FS sign-in: published
+# applications have their own. In AD FS the TLS certificate of every farm node, and with it the service
+# communications certificate if that is the same one. The token signing and decryption certificates are
+# the identity of the federation service. Nothing here reads or changes them.
+$script:WorkerFederationRows = 72
+function Get-WorkerFederationBindings([string] $Kind) {
+    $module, $name = if ($Kind -ceq 'adfs') { 'ADFS','Get-AdfsSslCertificate' } else { 'WebApplicationProxy','Get-WebApplicationProxySslCertificate' }
+    & (Get-WorkerSystemCommand $module $name) -ErrorAction Stop | Select-Object -First ($script:WorkerFederationRows + 1)
 }
-function Read-WorkerProxyState {
+function Test-WorkerAdfsPrimary {
+    # In a farm on SQL Server every server is a primary one.
+    $role = [string](& (Get-WorkerSystemCommand 'ADFS' 'Get-AdfsSyncProperties') -ErrorAction Stop).Role
+    if ($role -cnotin @('PrimaryComputer','SecondaryComputer')) { throw 'operation_failed' }
+    return ($role -ceq 'PrimaryComputer')
+}
+function Get-WorkerAdfsFarmNodes {
+    foreach ($node in @((& (Get-WorkerSystemCommand 'ADFS' 'Get-AdfsFarmInformation') -ErrorAction Stop).FarmNodes)) {
+        ([string]$(if ($node.PSObject.Properties['FQDN']) { $node.FQDN } else { $node })).ToLowerInvariant()
+    }
+}
+function Get-WorkerAdfsCommunications {
+    (& (Get-WorkerSystemCommand 'ADFS' 'Get-AdfsCertificate') -CertificateType 'Service-Communications' -ErrorAction Stop | Select-Object -First 2).Thumbprint
+}
+$script:WorkerAdfsProbe = {
+    # Runs on each node, in Windows PowerShell, and only reads. Key: the certificate is there with its
+    # key. Classic: a key that the service communications certificate can use. Read: the service itself or
+    # its logon account may read that key.
+    param([string] $Thumbprint, [int] $Limit, [string] $Store)
+    $ErrorActionPreference = 'Stop'
+    $answer = @{ Key = $false; Classic = $false; Read = $false; Rows = @() }
+    if ($Limit) { $answer.Rows = @(Get-AdfsSslCertificate | Select-Object -First $Limit | ForEach-Object { [string]$_.HostName + '|' + [int]$_.PortNumber + '=' + [string]$_.CertificateHash }) }
+    if ($Thumbprint) {
+        $leaf = @(Get-ChildItem -LiteralPath $Store | Where-Object { $_.Thumbprint -eq $Thumbprint -and $_.HasPrivateKey })
+        $answer.Key = $leaf.Count -eq 1
+        $info = $null
+        if ($answer.Key) { try { $info = $leaf[0].PrivateKey.CspKeyContainerInfo } catch { } }
+        if ($null -ne $info) {
+            $answer.Classic = [string]$info.KeyNumber -eq 'Exchange'
+            try {
+                $service = [Security.Principal.NTAccount]::new('NT SERVICE\adfssrv').Translate([Security.Principal.SecurityIdentifier]).Value
+                $readers = @($service)
+                try {
+                    $account = [string](Get-CimInstance -ClassName Win32_Service -Filter "Name='adfssrv'").StartName
+                    $readers += [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier]).Value
+                } catch { }
+                $file = [IO.Path]::Combine($env:ProgramData, 'Microsoft\Crypto\RSA\MachineKeys', $info.UniqueKeyContainerName)
+                $rules = @((Get-Acl -LiteralPath $file).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -in $readers })
+                $read = [Security.AccessControl.FileSystemRights]::ReadData
+                $answer.Read = @($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $read) }).Count -gt 0 -and
+                    @($rules | Where-Object { $_.AccessControlType -eq 'Deny' }).Count -eq 0
+            } catch { }
+        }
+    }
+    [pscustomobject]$answer
+}
+function Invoke-WorkerAdfsLocal([string] $Thumbprint) { & $script:WorkerAdfsProbe $Thumbprint 0 'Cert:\LocalMachine\My' }
+function Invoke-WorkerAdfsNodes([string[]] $Nodes, [string] $Thumbprint) {
+    # All nodes at once, over the connection that the AD FS command itself uses to change them.
+    $option = New-PSSessionOption -OpenTimeout 10000 -OperationTimeout 20000 -CancelTimeout 5000 -MaxConnectionRetryCount 0
+    Invoke-Command -ComputerName $Nodes -Authentication Kerberos -SessionOption $option -ArgumentList $Thumbprint, ($script:WorkerFederationRows + 1), 'Cert:\LocalMachine\My' -ErrorAction Stop -ScriptBlock $script:WorkerAdfsProbe
+}
+function Read-WorkerAdfsNodes([string[]] $Nodes, [string] $Thumbprint) {
+    # One answer from every node, or none at all.
+    if (@($Nodes).Count -eq 0) { return }
+    $answers = @(Invoke-WorkerAdfsNodes $Nodes $Thumbprint)
+    if ($answers.Count -ne @($Nodes).Count) { throw 'operation_failed' }
+    foreach ($node in $Nodes) {
+        $own = @($answers | Where-Object { [string]$_.PSComputerName -ieq $node })
+        if ($own.Count -ne 1) { throw 'operation_failed' }
+        @{ Node = $node; Key = $own[0].Key -eq $true; Classic = $own[0].Classic -eq $true; Read = $own[0].Read -eq $true; Rows = @($own[0].Rows) }
+    }
+}
+function Read-WorkerFederationState([string] $Kind, $Params, [string[]] $Recorded) {
     try {
-        if ($null -eq (Get-WorkerLocalService 'appproxysvc')) { throw 'operation_failed' }
-        $rows = @(Get-WorkerProxyBindings | ForEach-Object { [string]$_.HostName + '|' + [int]$_.PortNumber + '=' + [string]$_.CertificateHash })
+        if ($null -eq (Get-WorkerLocalService $(if ($Kind -ceq 'adfs') { 'adfssrv' } else { 'appproxysvc' }))) { throw 'operation_failed' }
+        $rows = @(Get-WorkerFederationBindings $Kind | ForEach-Object { [string]$_.HostName + '|' + [int]$_.PortNumber + '=' + [string]$_.CertificateHash })
     } catch { throw 'binding_federation_unavailable' }
-    if ($rows.Count -gt $script:WorkerProxyRows) { throw 'binding_service_too_many' }
-    $state = @{}
+    if ($rows.Count -gt $script:WorkerFederationRows) { throw 'binding_service_too_many' }
+    $state = @{ Facts = @() }
     $hashes = @($rows | ForEach-Object { (Split-WorkerServiceFact $_)[1].ToLowerInvariant() } | Select-Object -Unique)
     if ($rows.Count -eq 0) { $state.Problem = 'binding_service_unbound' }
     elseif ($hashes.Count -ne 1 -or !$hashes[0]) { $state.Problem = 'binding_service_copies_differ' }
     else { $state.Hash = ConvertFrom-WorkerThumbprint $hashes[0] }
-    $state.Facts = @($rows | ForEach-Object { ('tls|' + $_).ToLowerInvariant() })
+    $prefix = 'tls|'
+    if ($Kind -ceq 'adfs') { $prefix += Add-WorkerAdfsState $state $Params.nodes.Split(',') $rows $hashes $Recorded }
+    $state.Facts = @(@($state.Facts) + @($rows | ForEach-Object { $prefix + $_ }) | ForEach-Object { $_.ToLowerInvariant() })
     $state.Places = @($rows | ForEach-Object { (Split-WorkerServiceFact $_)[0].ToLowerInvariant() } | Select-Object -Unique)
     return $state
+}
+function Add-WorkerAdfsState($State, [string[]] $Nodes, [string[]] $Rows, [string[]] $Hashes, [string[]] $Recorded) {
+    # The primary server changes the whole farm, so the state is the one of every node, and the farm has
+    # to be the one that the administrator approved. A plain read looks at every node too: this server
+    # alone can have the new certificate already. Returns what the places of this server start with.
+    try {
+        $primary = Test-WorkerAdfsPrimary
+        $name = Get-WorkerLocalFqdn
+        $farm = [string[]]@(Get-WorkerAdfsFarmNodes | Select-Object -Unique)
+        foreach ($node in $farm) { Assert-WorkerDNS $node }
+        if (!$name -or $name -cnotin $farm) { throw 'operation_failed' }
+    } catch { throw 'binding_adfs_farm_unreadable' }
+    if (!$primary) { throw 'binding_adfs_not_primary' }
+    [Array]::Sort($farm, [StringComparer]::Ordinal)
+    if (($farm -join ',') -cne ($Nodes -join ',')) { throw $(if ($farm.Count -le 32) { 'binding_adfs_farm_differs:' + ($farm -join '+') } else { 'binding_service_too_many' }) }
+    $State.Nodes = @($farm | Where-Object { $_ -cne $name })
+    try {
+        $answers = @(Read-WorkerAdfsNodes $State.Nodes '')
+        $communications = @(Get-WorkerAdfsCommunications)
+        if ($communications.Count -ne 1 -or $communications[0] -cnotmatch '\A[0-9A-Fa-f]{40}\z') { throw 'operation_failed' }
+    } catch { throw 'binding_adfs_farm_unreadable' }
+    # A service communications certificate of its own stays. In the middle of a change the record says
+    # which of the two it was.
+    $own = if (@($Recorded).Count) { @($Recorded | Where-Object { $_ -clike 'comm-own=*' }).Count -gt 0 } else { $communications[0] -ine $Hashes[0] }
+    $State.Communications = if ($own) { '' } else { $communications[0].ToLowerInvariant() }
+    $State.Facts = @(('comm' + $(if ($own) { '-own' }) + '=' + $communications[0])) + @($farm | ForEach-Object { 'node|' + $_ + '=member' })
+    $differ = @()
+    foreach ($answer in $answers) {
+        if ($answer.Rows.Count -gt $script:WorkerFederationRows) { throw 'binding_service_too_many' }
+        $State.Facts += @($answer.Rows | ForEach-Object { 'tls|' + $answer.Node + '|' + $_ })
+        if ($answer.Rows.Count -eq 0 -or @($answer.Rows | Where-Object { (Split-WorkerServiceFact $_)[1] -ine $Hashes[0] }).Count) { $differ += $answer.Node }
+    }
+    if (!$State['Problem'] -and $differ.Count) { $State.Problem = 'binding_adfs_node_differs:' + ($differ -join '+') }
+    if ($Rows.Count) {
+        $all = @(@($Rows) + @($answers | ForEach-Object { $_.Rows }) | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
+        $State.Command, $places = Select-WorkerAdfsCommand @($all | ForEach-Object { (Split-WorkerServiceFact $_)[0] } | Select-Object -Unique)
+        # Before every other problem: the command of the present mode never updates a place of the other one.
+        if (!$State.Command) { $State.Problem = 'binding_adfs_mode_unclear:' + ((Get-WorkerAdfsPlaceFacts $places $all) -join '+') }
+    }
+    return ($name + '|')
+}
+function Select-WorkerAdfsCommand([string[]] $Places) {
+    # The command that keeps the way users sign in with a certificate: on certauth.<service>:443, or on
+    # another port of <service>. The wrong one does not fail. It switches the whole farm to the other
+    # way, restarts AD FS and leaves the old place behind. So without exactly one of the two there is no
+    # command, only the places to look at. The port is 49443 unless somebody chose another one.
+    $alternate = @($Places | Where-Object { $_ -cmatch '\Acertauth\.(.+)\|443\z' -and ($Matches[1] + '|443') -cin $Places })
+    $standard = @($Places | Where-Object { $_ -cnotlike '*|443' -and ($_.Split('|')[0] + '|443') -cin $Places })
+    if ($alternate.Count -and !$standard.Count) { return 'Set-AdfsAlternateTlsClientBinding' }
+    if ($standard.Count -and !$alternate.Count) { return 'Set-AdfsSslCertificate' }
+    $found = if ($alternate.Count) { $alternate + $standard } else { $Places }
+    return @('', @($found | Select-Object -First 8 | ForEach-Object { $_.Replace('|', ':') }))
+}
+function Get-WorkerAdfsClientPort { [int](& (Get-WorkerSystemCommand 'ADFS' 'Get-AdfsProperties') -ErrorAction Stop).TlsClientPort }
+function Get-WorkerAdfsPlaceFacts([string[]] $Places, [string[]] $Rows) {
+    # For the person who has to find the place that is left over. It only helps to decide: what cannot be
+    # read is left out, and nothing here chooses a command.
+    $days = @{}
+    try {
+        $certs = Get-WorkerCertificates
+        try { foreach ($cert in $certs) { $days[$cert.Thumbprint.ToLowerInvariant()] = $cert.NotAfter.ToUniversalTime().ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture) } }
+        finally { foreach ($cert in $certs) { $cert.Dispose() } }
+    } catch { $days = @{} }
+    foreach ($place in $Places) {
+        $hashes = @($Rows | ForEach-Object { , (Split-WorkerServiceFact $_) } | Where-Object { $_[0].Replace('|', ':') -ceq $place } | ForEach-Object { $_[1] } | Select-Object -Unique)
+        # Not the same certificate on every server: then there is not one to name.
+        if ($hashes.Count -ne 1 -or $hashes[0] -cnotmatch '\A[0-9a-f]{40}\z') { $place; continue }
+        $place + '=' + $hashes[0] + $(if ($days.ContainsKey($hashes[0])) { '=' + $days[$hashes[0]] })
+    }
+    try {
+        $port = Get-WorkerAdfsClientPort
+        if ($port -ge 1 -and $port -le 65535) { 'clientport=' + $port }
+    } catch { }
+}
+function Assert-WorkerAdfsReady([string[]] $Nodes, [string] $Thumbprint) {
+    # The command changes every node, so each one needs the certificate with its key first.
+    try { $answers = @(Read-WorkerAdfsNodes $Nodes $Thumbprint) } catch { throw 'binding_adfs_farm_unreadable' }
+    $missing = @($answers | Where-Object { !$_.Key } | ForEach-Object { $_.Node })
+    if ($missing.Count) { throw ('binding_adfs_node_not_ready:' + ($missing -join '+')) }
+    return $answers
+}
+function Confirm-WorkerFarmReady($Binding, [string] $Thumbprint) {
+    # The server asks this before it orders the change, and waits while another node has no certificate yet.
+    $name = Get-WorkerLocalFqdn
+    $null = Assert-WorkerAdfsReady @($Binding.params.nodes.Split(',') | Where-Object { $_ -cne $name }) $Thumbprint
+}
+function Assert-WorkerAdfsCommunications($State, [string] $Thumbprint, [switch] $Read) {
+    # The service communications certificate needs a classic key on every node, and with -Read one that
+    # the AD FS service can read. The TLS commands give it that right on each node.
+    $answers = @(Assert-WorkerAdfsReady $State.Nodes $Thumbprint)
+    try { $local = Invoke-WorkerAdfsLocal $Thumbprint; $name = Get-WorkerLocalFqdn } catch { throw 'binding_adfs_farm_unreadable' }
+    $answers += @{ Node = $name; Classic = $local.Classic -eq $true; Read = $local.Read -eq $true }
+    if (@($answers | Where-Object { !$_.Classic }).Count) { throw 'binding_service_key_type' }
+    $closed = @($answers | Where-Object { !$_.Read } | ForEach-Object { $_.Node })
+    if ($Read -and $closed.Count) { throw ('binding_adfs_key_access:' + ($closed -join '+')) }
 }
 function Test-WorkerNameCovered([string[]] $Names, [string] $HostName) {
     $dot = $HostName.IndexOf('.')
@@ -455,7 +624,7 @@ function Test-WorkerNameCovered([string[]] $Names, [string] $HostName) {
     }
     return $false
 }
-function Assert-WorkerProxyNames($State, $Certificate, $Certificates) {
+function Assert-WorkerFederationNames($State, $Certificate, $Certificates) {
     $names = @(Get-WorkerSanDnsNames $Certificate)
     $before = @(try { Get-WorkerSanDnsNames (Find-WorkerThumbprint $Certificates $State.Hash) } catch { })
     foreach ($place in $State.Places) {
@@ -465,22 +634,63 @@ function Assert-WorkerProxyNames($State, $Certificate, $Certificates) {
         if (!$name.StartsWith('enterpriseregistration.') -or (Test-WorkerNameCovered $before $name)) { throw 'binding_certificate_names' }
     }
 }
-function Set-WorkerProxyCertificate([string] $Hash) {
+function Get-WorkerServiceWriteTime($State) {
+    # The seconds that a lease must still have for the first write, so that it does not start a command
+    # that ends long after it. The AD FS command took 2 seconds on one server, and 14 when it restarted
+    # AD FS. It changes one server after the other. More than 60 cannot be asked of a lease of 120, so a
+    # larger farm can still end later. The server then reads the result back.
+    switch -CaseSensitive ($State.Kind) {
+        'adfs' { return [Math]::Min(60, 15 * (1 + @($State.Nodes).Count) + $(if ($State.Communications) { 10 })) }
+        'reporting_services' { return 30 }
+        'wap' { return 15 }
+        default { return 5 }
+    }
+}
+function Assert-WorkerServiceTime([scriptblock] $TimeLeft, [int] $Seconds) {
+    # Directly before a write that a lease asked for. Without $TimeLeft the agent settles a change that
+    # was interrupted, and no lease ends that.
+    if ($null -ne $TimeLeft -and (& $TimeLeft) -lt $Seconds) { throw 'lease_expired' }
+}
+function Set-WorkerFederationCertificate($State, [string] $Hash, [scriptblock] $TimeLeft) {
+    if ($State.Kind -ceq 'adfs' -and !$State['Command']) { throw 'binding_adfs_mode_unclear' }
+    $module, $name = if ($State.Kind -ceq 'wap') { 'WebApplicationProxy','Set-WebApplicationProxySslCertificate' } else { 'ADFS',$State.Command }
     $options = @{ Thumbprint = $Hash.ToUpperInvariant(); Confirm = $false; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
-    $null = & (Get-WorkerSystemCommand 'WebApplicationProxy' 'Set-WebApplicationProxySslCertificate') @options
+    if ($module -ceq 'ADFS') { $options.Force = $true }
+    $command = Get-WorkerSystemCommand $module $name # the first use loads the module
+    Assert-WorkerServiceTime $TimeLeft (Get-WorkerServiceWriteTime $State)
+    $null = & $command @options
+}
+function Assert-WorkerAdfsConverged($State, [string[]] $Goal) {
+    # The TLS command can return without an error while a server still has another certificate. Nothing
+    # further changes before every place of every server shows the goal.
+    $now = Read-WorkerServiceState $State.Binding $State.Facts
+    $table = Get-WorkerFactTable $now.Facts
+    $rows = @($Goal | Where-Object { $_ -clike 'tls|*' })
+    $left = @(foreach ($row in $rows) { $place, $hash = Split-WorkerServiceFact $row; if ($table[$place] -ine $hash) { $place.Split('|')[1] } }) | Select-Object -Unique
+    if ($left) { throw ('binding_adfs_node_unchanged:' + (@($left) -join '+')) }
+    if ($now.Facts.Count -ne $Goal.Count) { throw 'binding_service_changed' }
+}
+function Set-WorkerAdfsCommunications([string] $Hash, [scriptblock] $TimeLeft) {
+    $command = Get-WorkerSystemCommand 'ADFS' 'Set-AdfsCertificate' # takes time when it reads the module
+    # Not lease_expired: the farm was changed and changes back, and a repeat would do that again.
+    try { Assert-WorkerServiceTime $TimeLeft 5 } catch { throw 'binding_adfs_out_of_time' }
+    # AD FS warns here that it needs a restart on every server (PS0038). The agent does not restart it.
+    # It writes adfs_communications_changed to its log, and the preview and the guide say what is known.
+    $null = & $command -CertificateType 'Service-Communications' -Thumbprint $Hash.ToUpperInvariant() -Confirm:$false -ErrorAction Stop -WarningAction SilentlyContinue
 }
 
 function Read-WorkerServiceState($Binding, [string[]] $Recorded = @(), [switch] $Local) {
     # The complete state as facts, the certificate, and in Problem what keeps it from being one.
-    # -Local: enough for a plain read, without the URL reservations.
+    # -Local: enough for a plain read, without URL reservations.
     $state = switch -CaseSensitive ($Binding.kind) {
         'reporting_services' { Read-WorkerReportServerState $Binding.params $Recorded -Local:$Local }
         'wmsvc' { Read-WorkerManagementServiceState -Local:$Local }
         'sql_server' { Read-WorkerSqlState $Binding.params }
-        'wap' { Read-WorkerProxyState }
+        { $_ -cin @('adfs','wap') } { Read-WorkerFederationState $_ $Binding.params $Recorded }
         default { throw 'binding_unknown' }
     }
     $state.Kind = $Binding.kind
+    $state.Binding = $Binding
     $state.Facts = ConvertTo-WorkerServiceFacts ([string[]]$state.Facts)
     return $state
 }
@@ -495,8 +705,9 @@ function Read-WorkerExpectedState($Binding, [string[]] $Expected, [string[]] $Re
     if (($state.Facts -join "`n") -ine ($Expected -join "`n")) { throw 'binding_service_changed' }
     return $state
 }
-function Write-WorkerServiceState($State, [string[]] $Goal) {
-    # Brings every certificate place to the goal. $State was read directly before.
+function Write-WorkerServiceState($State, [string[]] $Goal, [switch] $Return, [scriptblock] $TimeLeft) {
+    # Brings every certificate place to the goal. $State was read directly before. -Return: the goal is
+    # the state from before the change, which was in use. $TimeLeft: of the lease that asked for it.
     $table = Get-WorkerFactTable $Goal
     switch -CaseSensitive ($State.Kind) {
         'sql_server' { Set-WorkerRegistryValue $State.Path 'Certificate' $(if ($table.certificate -ceq 'none') { $null } else { $table.certificate }) 'String' }
@@ -510,7 +721,17 @@ function Write-WorkerServiceState($State, [string[]] $Goal) {
             Write-WorkerReportServerRows $State $Goal
             Write-WorkerHttpSysEntries @(foreach ($port in $State.Ports) { Get-WorkerHttpSysPortEntries $port }) $table
         }
-        'wap' { Set-WorkerProxyCertificate @($Goal | Where-Object { $_ -clike 'tls|*' } | ForEach-Object { (Split-WorkerServiceFact $_)[1] })[0] }
+        { $_ -cin @('adfs','wap') } {
+            $hash = @($Goal | Where-Object { $_ -clike 'tls|*' } | ForEach-Object { (Split-WorkerServiceFact $_)[1] })[0]
+            Set-WorkerFederationCertificate $State $hash $TimeLeft
+            if ($_ -ceq 'wap') { return }
+            Assert-WorkerAdfsConverged $State $Goal
+            if ($State['Communications'] -and $State.Communications -ine $table.comm) {
+                # Windows does not check whether AD FS can read this key.
+                if (!$Return) { Assert-WorkerAdfsCommunications $State $hash -Read }
+                Set-WorkerAdfsCommunications $table.comm $TimeLeft
+            }
+        }
         default { throw 'binding_unknown' }
     }
 }
@@ -524,6 +745,58 @@ function Read-WorkerServiceSettings($State) {
     })
     if ($rows.Count -eq 0) { return '' }
     return Get-WorkerSha256 ($script:WorkerUtf8.GetBytes((($rows | Sort-Object -CaseSensitive) -join "`n")))
+}
+function Get-WorkerServiceSettingsPath($Journal, $Binding) {
+    return Join-Path $Journal.Directory ('service-settings-' + (Get-WorkerSha256 ($script:WorkerUtf8.GetBytes((Get-WorkerBindingKey $Binding)))) + '.json')
+}
+function Save-WorkerServiceSettings($Journal, [string] $Id, $Binding, $State) {
+    # A report server cannot replace a certificate. It creates its registration again, without the
+    # settings that somebody gave the old one. They are kept beside the journal, because an older agent
+    # refuses a journal row it does not know. The operation ID links them to the change.
+    if ($State.Kind -cne 'reporting_services') { return }
+    $settings = @($State.Entries | ForEach-Object { @{ place = Get-WorkerHttpSysPlace $_; value = $_.Settings } })
+    try { Write-WorkerText (Get-WorkerServiceSettingsPath $Journal $Binding) (ConvertTo-Json -Compress -Depth 4 -InputObject @{ operation = $Id; settings = $settings }) }
+    catch { throw 'journal_fault' }
+}
+function Read-WorkerSavedSettings($Journal, $Intent) {
+    # The settings from before this change by registration, or $null.
+    try {
+        $path = Get-WorkerServiceSettingsPath $Journal $Intent.binding
+        $file = [IO.FileInfo]::new($path)
+        if (!$file.Exists -or $file.Length -gt 262144) { return $null }
+        $saved = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $saved @('operation','settings')
+        if ($saved.operation -cne $Intent.id) { return $null }
+        $table = @{}
+        foreach ($row in $saved.settings) {
+            Assert-WorkerShape $row @('place','value')
+            Assert-WorkerPattern $row.value '\A[A-Za-z0-9+/=]{1,65536}\z'
+            $table[$row.place] = $row.value
+        }
+        return $table
+    } catch { return $null }
+}
+function Set-WorkerServiceHttpSysSettings($Entry, [string] $Settings) {
+    [Vernimp.Windows.HttpSys]::RestoreAppSettings($Entry.AppId, $Entry.Name, $Entry.Port, $Entry, $Settings)
+}
+function Restore-WorkerServiceSettings($Journal, $Intent, $State, [bool] $Wrote, $Context) {
+    # Puts the recorded settings back on the registrations that the report server created again. $true:
+    # the agent is not allowed to write now. $Wrote: they were created in this run. After an
+    # interruption only a registration without any setting is taken for one of those. Settings that
+    # somebody made since then stay, and the change is held.
+    try {
+        if ($State.Kind -cne 'reporting_services' -or (Read-WorkerServiceSettings $State) -ceq $Intent.settings) { return $false }
+        $saved = Read-WorkerSavedSettings $Journal $Intent
+        if ($null -eq $saved) { return $false }
+        foreach ($entry in @($State.Entries)) {
+            $place = Get-WorkerHttpSysPlace $entry
+            if (!$saved.ContainsKey($place) -or $saved[$place] -ceq $entry.Settings -or (!$Wrote -and !$entry.Plain)) { continue }
+            if (!(Test-WorkerServiceWrite $Context $Intent.binding)) { return $true }
+            # The setter compares the owner, the certificate and the settings with this entry again.
+            Set-WorkerServiceHttpSysSettings $entry $saved[$place]
+        }
+    } catch { } # Get-WorkerServiceVerdict reads them back and holds the change if they differ.
+    return $false
 }
 
 function Get-WorkerServiceIdentity([string] $Name) {
@@ -647,7 +920,7 @@ function Get-WorkerServiceVerdict($Intent, $Seen, $Clock, [scriptblock] $Look, [
     # and nobody has written to the place of the selection since that was recorded,
     # and in both cases every other recorded service runs. Anything else is a hold. Down has each
     # recorded service that ran before and does not run now, in the order to start them. Blocked says
-    # that the previous selection had to come back and the agent is not allowed to write it.
+    # that the previous selection or the settings had to come back and the agent is not allowed to write.
     $services = @($Intent.services)
     $verdict = @{ Is = $Seen.Is; Down = @(); Reason = ''; Idle = $false }
     $state = $Seen['State']; $unknown = $false; $mainDown = $false; $left = $false
@@ -687,13 +960,14 @@ function Get-WorkerServiceVerdict($Intent, $Seen, $Clock, [scriptblock] $Look, [
             if (!$kept) { 'binding_service_settings_changed' }
         })
     $verdict.Reason = [string]$verdict.Reason
-    if ($Blocked -and $verdict.Reason -and $verdict.Is -cin @('new','parts')) { $verdict.Reason = 'binding_service_blocked' }
+    if ($Blocked -and $verdict.Reason -and ($verdict.Is -cin @('new','parts') -or $verdict.Reason -ceq 'binding_service_settings_changed')) { $verdict.Reason = 'binding_service_blocked' }
     return $verdict
 }
-function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop, $Context) {
+function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop, $Context, [bool] $Wrote = $false) {
     # Takes a recorded change as far as it can. '' when it is applied, else why not. Whether it is over
     # is decided in one place at the end. Without $MayStop no running service is stopped. A selection is
     # written only if $Context allows it at that moment. Starting what the agent stopped needs no permission.
+    # $Wrote: the new selection was written in this run.
     $services = @($Intent.services)
     $asked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $look = { try { $now = Read-WorkerServiceState $Intent.binding $Intent.from; @{ Is = Compare-WorkerServiceState $Intent $now.Facts; State = $now } } catch { @{ Is = 'unreadable' } } }
@@ -720,7 +994,8 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
         if ($seen.Is -cne 'old') {
             $blocked = !(Test-WorkerServiceWrite $Context $Intent.binding)
             if (!$blocked) {
-                try { Write-WorkerServiceState (Read-WorkerExpectedState $Intent.binding $seen.State.Facts $Intent.from) $Intent.from } catch { }
+                $Wrote = $true
+                try { Write-WorkerServiceState (Read-WorkerExpectedState $Intent.binding $seen.State.Facts $Intent.from) $Intent.from -Return } catch { }
                 $seen = & $look
             }
         }
@@ -739,6 +1014,9 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
     }
     # Whatever is selected, what the agent stopped itself does not stay down.
     if (!$started) { Start-WorkerStoppedServices $Journal $Intent $Clock $asked }
+    if ($seen.Is -cin @('old','new') -and (Restore-WorkerServiceSettings $Journal $Intent $seen.State $Wrote $Context)) { $blocked = $true }
+    # A registration has its settings only since then, so the state is read again.
+    if ($Intent.binding.kind -ceq 'reporting_services') { $seen = & $look }
     $verdict = Get-WorkerServiceVerdict $Intent $seen $Clock $look $blocked
     if ($verdict.Reason) {
         Set-WorkerServiceHold $Journal $Intent $Clock $verdict.Reason $verdict.Down
@@ -746,16 +1024,18 @@ function Complete-WorkerServiceChange($Journal, $Intent, $Clock, [bool] $MayStop
     }
     $applied = $verdict.Is -ceq 'new'
     Add-WorkerServiceEvent $Journal @{ phase = 'service_closed'; id = $Intent.id; binding = $Intent.binding; outcome = $(if ($applied) { 'applied' } else { 'unapplied' }) }
+    try { [IO.File]::Delete((Get-WorkerServiceSettingsPath $Journal $Intent.binding)) } catch { } # The operation ID makes it useless.
     Remove-WorkerUnusedRights $Journal $Clock
     if ($applied) {
         if ($verdict.Idle) { Write-WorkerLog @{ Directory = $Journal.Directory; Clock = $Clock } 'service_next_start' $services[-1].name }
+        if (@($Intent.to | Where-Object { $_ -clike 'comm=*' -and $_ -cnotin $Intent.from }).Count) { Write-WorkerLog @{ Directory = $Journal.Directory; Clock = $Clock } 'adfs_communications_changed' }
         return ''
     }
     return $(if ($verdict.Idle) { 'binding_service_set_failed' } else { $reason })
 }
 function Repair-WorkerServiceChanges($Journal, $Clock) {
     # The start of the agent, before it has spoken to the console. It can start what the agent had
-    # stopped. It never stops a service, and never writes a selection: Resume-WorkerServiceChanges does.
+    # stopped. It never stops a service, and never writes a selection or a setting: Resume-WorkerServiceChanges does.
     foreach ($intent in @(Get-WorkerServiceIntents $Journal -Kind service)) { [void](Complete-WorkerServiceChange $Journal $intent $Clock $false $null) }
     Remove-WorkerUnusedRights $Journal $Clock
 }
@@ -770,6 +1050,7 @@ function Resume-WorkerServiceChanges($Journal, $Context) {
 }
 function Assert-WorkerServiceSettled($Journal, $Binding, [switch] $Complete, [bool] $MayStop = $false, $Context = $null) {
     # An open change of this service blocks it with its reason. Only a delivery (-Complete) tries again.
+    Assert-WorkerServiceRecord $Journal $Binding
     Sync-WorkerServiceIntents $Journal
     $key = Get-WorkerBindingKey $Binding
     if (!$Journal.RoleBindIntents.ContainsKey($key)) { return }
@@ -818,7 +1099,13 @@ function Assert-WorkerServiceChange($State, $Change, [scriptblock] $TimeLeft) {
             if (!$Change.Rollback) { Assert-WorkerSqlCertificate $Change.Certificate }
         }
         { $_ -cin @('reporting_services','wmsvc') } { Assert-WorkerHttpSysOwnership $State $Change.Binding $TimeLeft }
-        'wap' { if (!$Change.Rollback) { Assert-WorkerProxyNames $State $Change.Certificate $Change.Certificates } }
+        { $_ -cin @('adfs','wap') } {
+            if (!$Change.Rollback) { Assert-WorkerFederationNames $State $Change.Certificate $Change.Certificates }
+            if ($_ -ceq 'wap') { return }
+            $thumbprint = ConvertTo-WorkerHex $Change.Certificate.GetCertHash()
+            if ($State.Communications -and !$Change.Rollback) { Assert-WorkerAdfsCommunications $State $thumbprint }
+            else { $null = Assert-WorkerAdfsReady $State.Nodes $thumbprint }
+        }
     }
 }
 function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, [scriptblock] $TimeLeft, $Context) {
@@ -834,6 +1121,7 @@ function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, 
     $grant = if ($Change.Rollback) { '' } else { Get-WorkerMissingReader $state $certificate }
     $goal = [string[]]@(Get-WorkerServiceGoal $state.Facts (ConvertTo-WorkerHex $certificate.GetCertHash()))
     & $MayWrite
+    Save-WorkerServiceSettings $Journal $Change.Id $binding $state
     Add-WorkerServiceEvent $Journal @{ phase = 'service_intent'; id = $Change.Id; binding = $binding; previous = $Change.Previous; written = $Change.Written
         from = $state.Facts; to = $goal; settings = $settings; grant = $grant; services = $services; stamp = [string]$state['Stamp'] }
     $intent = $Journal.RoleBindIntents[(Get-WorkerBindingKey $binding)]
@@ -845,6 +1133,8 @@ function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, 
         $state = Read-WorkerExpectedState $binding $state.Facts $state.Facts
         # The local block can arrive at any time.
         if (!(Test-WorkerServiceWrite $Context $binding)) { throw 'worker_role_consent_required' }
+        # Reading every server of a farm takes time of the lease too.
+        Assert-WorkerServiceTime $TimeLeft (Get-WorkerServiceWriteTime $state)
     } catch {
         # Nothing was written to the service, so whatever it shows now is not this change.
         $failure = if ($_.TargetObject -is [string]) { $_.TargetObject } else { 'binding_service_key' }
@@ -853,8 +1143,11 @@ function Invoke-WorkerServiceChange($Journal, $Change, [scriptblock] $MayWrite, 
         Remove-WorkerUnusedRights $Journal $clock
     }
     if ($failure) { throw $failure }
-    # Only what the service shows afterwards counts, not how the call ended.
-    try { Write-WorkerServiceState $state $goal } catch { }
-    $reason = Complete-WorkerServiceChange $Journal $intent $clock $true $Context
+    # Only what the service shows afterwards counts, not how the call ended. A cause that the agent
+    # found itself replaces the general one when nothing is left of the change.
+    $cause = ''
+    try { Write-WorkerServiceState $state $goal -Return:$Change.Rollback -TimeLeft $TimeLeft } catch { if ($_.TargetObject -is [string] -and $_.TargetObject -cmatch '\A(?:binding_adfs_.+|binding_service_key_type|lease_expired)\z') { $cause = $_.TargetObject } }
+    $reason = Complete-WorkerServiceChange $Journal $intent $clock $true $Context $true
+    if ($reason -ceq 'binding_service_set_failed' -and $cause) { throw $cause }
     if ($reason) { throw $reason }
 }

@@ -541,6 +541,32 @@ func TestSlowJobDoesNotHoldUpOthers(t *testing.T) {
 	}
 }
 
+// Scans take only the places of scans, however many wait: a renewal starts
+// beside them at once.
+func TestScansLeaveRoomForWork(t *testing.T) {
+	t.Parallel()
+	g := newGated(false)
+	e, _ := setup(t, g)
+	e.RegisterObserver("look", g)
+	e.Concurrency = 2
+	ctx := t.Context()
+	for i := range 5 {
+		if _, _, err := e.Submit(ctx, JobSpec{Kind: "look", IdempotencyKey: "scan" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := e.Tick(ctx); err != nil || n != 2 {
+		t.Fatalf("scans: %d %v", n, err)
+	}
+	g.wait(t, 2)
+	submit(t, e, "renewal")
+	if n, err := e.Tick(ctx); err != nil || n != 1 || !slices.Equal(g.wait(t, 1), []string{"renewal"}) {
+		t.Fatalf("the renewal did not start beside the scans: %d %v", n, err)
+	}
+	close(g.release)
+	e.Wait()
+}
+
 // The number of jobs in flight never exceeds the concurrency, and jobs that
 // share a lock key never run together.
 func TestConcurrencyAndLockKeysBoundTheJobsInFlight(t *testing.T) {
@@ -619,8 +645,8 @@ func TestFailingPassDoesNotStopTheRestOfTheTick(t *testing.T) {
 	}
 }
 
-// A panic in a step is the job's failure, with the panic as its cause; the
-// process and the other jobs carry on.
+// A panic in a step is the job's failure; the process and the other jobs carry
+// on. The value of the panic can quote anything, so it is written nowhere.
 func TestPanicInAStepParksTheJob(t *testing.T) {
 	t.Parallel()
 	g := newGated(true)
@@ -633,7 +659,7 @@ func TestPanicInAStepParksTheJob(t *testing.T) {
 	}
 	e.Wait()
 	got := state(t, e, bad.ID)
-	if got.State != JobNeedsAttention || !strings.Contains(got.LastError, "panicked") || !strings.Contains(got.LastError, "boom bad") {
+	if got.State != JobNeedsAttention || !strings.Contains(got.LastError, "panicked") || strings.Contains(got.LastError, "boom") {
 		t.Fatalf("job: %s %q", got.State, got.LastError)
 	}
 	if e.Running() != 0 {
@@ -648,6 +674,47 @@ func TestPanicInAStepParksTheJob(t *testing.T) {
 	}
 	if got := state(t, e2, bad2.ID); got.State != JobNeedsAttention {
 		t.Errorf("inline: %s", got.State)
+	}
+}
+
+// What a step did before it panicked is unknown. It stays unknown until it is
+// read back, is never repeated blindly, and one alert names the job meanwhile.
+func TestPanicLeavesTheOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	done, read := 0, 0
+	h := &script{steps: []Step{{Name: "write",
+		Do:        func(context.Context, Job) error { done++; panic("after the write") },
+		Reconcile: func(context.Context, Job) (bool, error) { read++; return true, nil }}}}
+	e, _ := setup(t, h)
+	j := submit(t, e, "x")
+	ctx := context.Background()
+	look := func(jobState, stepState string, alerts int) {
+		t.Helper()
+		var step string
+		var open int
+		if err := e.DB.SQL().QueryRowContext(ctx, `SELECT state FROM steps WHERE job_id=?`, j.ID).Scan(&step); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM alerts WHERE object_type='job' AND object_id=? AND condition=? AND state='open'`, j.ID, ConditionPassPanicked).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		if got := state(t, e, j.ID); got.State != jobState || step != stepState || open != alerts {
+			t.Fatalf("job %s, step %s, %d alerts; want %s, %s, %d", got.State, step, open, jobState, stepState, alerts)
+		}
+	}
+	if err := e.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	look(JobNeedsAttention, StepIntended, 1)
+	if _, err := e.Retry(ctx, j.ID, "usr_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	look(JobSucceeded, StepDone, 0)
+	if done != 1 || read != 1 {
+		t.Errorf("written %d times and read back %d times", done, read)
 	}
 }
 
@@ -700,7 +767,7 @@ func TestPanicInFinishedDoesNotCrashTheProcess(t *testing.T) {
 		t.Fatalf("tick: %v", err)
 	}
 	got := state(t, e, j.ID)
-	if got.State != JobNeedsAttention || !strings.Contains(got.LastError, "finished boom") {
+	if got.State != JobNeedsAttention || !strings.Contains(got.LastError, "finishing it panicked too") || strings.Contains(got.LastError, "boom") {
 		t.Fatalf("job: %s %q", got.State, got.LastError)
 	}
 	if e.Running() != 0 {

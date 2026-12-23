@@ -398,17 +398,30 @@ type cleanupDNS struct {
 	err             error
 	calls           int
 	present, remove func(name, value string) error
+	asked           chan struct{} // set: it is told of a call and never answers, only ends with its context
+}
+
+func (p *cleanupDNS) hang(ctx context.Context) error {
+	p.asked <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (p *cleanupDNS) Hosts() []string                 { return []string{"127.0.0.1:8443"} }
 func (p *cleanupDNS) PropagationDelay() time.Duration { return 0 }
-func (p *cleanupDNS) Present(_ context.Context, name, value string) error {
+func (p *cleanupDNS) Present(ctx context.Context, name, value string) error {
+	if p.asked != nil {
+		return p.hang(ctx)
+	}
 	if p.present == nil {
 		panic("unexpected write")
 	}
 	return p.present(name, value)
 }
-func (p *cleanupDNS) CleanUp(_ context.Context, name, value string) error {
+func (p *cleanupDNS) CleanUp(ctx context.Context, name, value string) error {
+	if p.asked != nil {
+		return p.hang(ctx)
+	}
 	if p.remove != nil {
 		return p.remove(name, value)
 	}
@@ -452,6 +465,50 @@ func TestDNSCredentialChangedBeforeJournalDefersPublication(t *testing.T) {
 	}
 	if err := s.presentRecord(ctx, "current", target, "token-value", load(), p); err != nil || calls != 1 {
 		t.Fatalf("retry with current credential: calls=%d err=%v", calls, err)
+	}
+}
+
+// One order at a time tries a credential that was not accepted yet. A provider
+// that never answers it does not keep the others waiting for ever.
+func TestDNSCallThatNeverReturnsFreesTheCredential(t *testing.T) {
+	p := &cleanupDNS{id: "example", asked: make(chan struct{}, 1)}
+	s, job := recoveryIssuer(t, store.CAProfile{}, p)
+	q := s.DB.SQL()
+	if _, err := q.ExecContext(t.Context(), `INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms)
+		VALUES('current','cert',?,'ca','open','key',1,1)`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := store.GetDNSProfile(t.Context(), q, p.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := func(ctx context.Context, name string) error {
+		return s.presentRecord(ctx, "current", dnsplan.Assignment{Record: "_acme-challenge." + name + ".example.test.", Domain: name + ".example.test"}, "value-"+name, profile, p)
+	}
+	// Without a limit it would only end with the test.
+	ctx, cancel := clock.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	s.dnsLimit = 500 * time.Millisecond
+	first := make(chan error, 1)
+	go func() { first <- present(ctx, "a") }()
+	<-p.asked
+	var wait *engine.Wait
+	if err := present(ctx, "b"); !errors.As(err, &wait) || !wait.Free {
+		t.Fatalf("a second order used the same credential meanwhile: %v", err)
+	}
+	if err := <-first; ctx.Err() != nil || remote.KindOf(err) != remote.Unknown || cause.Of(err).Code != cause.DNSProviderUnreachable {
+		t.Fatalf("the call that never returned: %v", err)
+	}
+	s.dnsLimit = time.Millisecond
+	if err := present(ctx, "b"); errors.As(err, &wait) || len(p.asked) != 1 {
+		t.Fatalf("the credential is still busy: %v", err)
+	}
+	<-p.asked
+	if _, err := q.ExecContext(ctx, `UPDATE acme_orders SET state='failed' WHERE id='current'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.removeRecords(ctx, "current", ""); ctx.Err() != nil || remote.KindOf(err) != remote.Unknown || len(p.asked) != 1 {
+		t.Fatalf("the clean-up that never returned: %v", err)
 	}
 }
 

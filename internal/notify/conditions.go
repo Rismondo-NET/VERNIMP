@@ -11,136 +11,204 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// explanation is what a notification says about an alert condition: what is
-// wrong and what to do. An empty summary leaves it to the cause's sentence.
-// The alert's own message is never sent, since it can quote a device or a CA.
-type explanation struct{ summary, next string }
+// explanation is what the console, a message and the webhook say about an alert
+// condition: its title, what is wrong and what to do. An empty summary leaves
+// it to the cause's sentence. The alert's own message is never sent, since it
+// can quote a device or a CA.
+//
+// The next step names a page as [settings/backup] and a button as {Back up now}.
+// catalogue.go puts in the names, and the tests compare them with the console.
+type explanation struct{ title, summary, next string }
 
 const (
-	nextDelivery = "Open the consumer, read the cause of the latest delivery and correct it. Then retry the delivery."
-	nextEndpoint = "Open the consumer and run the endpoint check again. Then check the listener and its certificate chain."
-	nextBackup   = "Open Settings, Backup. Check free disk space and the last result, then run a backup."
-	nextUpdate   = "Open Settings, Updates and read the result. Inspect the updater unit on the server if it does not continue."
-	nextCA       = "Open the certificate authority in Settings and review its state."
+	nextDelivery = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
+	nextEndpoint = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
+	nextBackup   = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
+	nextUpdate   = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
+	nextCA       = "Open the certificate authority and review its state."
 	nextMonitor  = "Open the monitored endpoint and review the certificate it serves."
 	nextADCS     = "Open the certificate and review the request in the history of the AD CS CA before requesting again."
-	nextTenant   = "Open Settings, Tenants. Check the tenant's database, key and backup, then restart the service."
+	nextTenant   = "Open [settings/tenants]. Check the tenant's database, key and backup, then restart the service."
+	nextListener = "Check that no other service uses the port, or choose another one in [settings/server]. VERNIMP tries again every 30 seconds."
+	nextRelease  = "Do not install this release. "
 )
 
 // explanations is keyed by the condition without its suffix (the certificate
-// or binding after the colon). TestEveryRaisedAlertIsExplained fails when a
-// condition that the source raises is missing here.
+// or binding after the colon). A key that also names an object type applies to
+// that type only. TestEveryRaisedAlertIsExplained fails when a condition that
+// the source raises is missing here.
 var explanations = map[string]explanation{
 	// Certificates.
-	"issuance_failed": {"The certificate could not be issued.", "Open the certificate, read the cause of the failed order and correct it. An automatic renewal is tried again while the certificate is valid. Retry the order if you do not want to wait."},
-	"expiring":        {"The newest certificate version is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
-	"approval_due":    {"The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},
-	"approval_missing": {"",
-		"Open the console and give an approval covering the named work."},
-	"renewal_not_extended":       {"The last automatic renewal did not extend the certificate’s expiry date.", "Check the CA subscription. Reissue after repairing this account. If a new account is required, create a CA profile and certificate and review the bindings."},
-	"renewal_too_soon":           {"The CA asks to replace another certificate after an early replacement already occurred.", "Use force renewal if this replacement is wanted."},
-	"clock_skew":                 {"This server's clock and the dates the CA put in a certificate disagree.", "Check the time synchronisation of the server."},
-	cause.NameUnreachable:        {"A CA cannot check a name of this certificate through this server any more. The next renewal would fail.", "Open Settings, DNS providers and test the name. The result says what to correct."},
-	cause.ManualCSRReady:         {"A fresh CSR is ready to download and send to the signing CA.", "Open the certificate, download its CSR, and upload the signed certificate and chain."},
-	cause.IssuingCARetired:       {"The CA that issued this certificate was retired without a successor.", "Create a replacement certificate with an active CA and move its bindings."},
-	cause.ADCSCAError:            {"", nextADCS},
-	cause.ADCSIssuedOutOfBand:    {"", nextADCS},
-	cause.ADCSRevoked:            {"", nextADCS},
-	cause.ADCSInvalidCertificate: {"", nextADCS},
+	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate, read the cause of the failed order and correct it. An automatic renewal is tried again while the certificate is valid. Retry the order if you do not want to wait."},
+	"expiring":         {"Certificate expires soon", "The newest certificate version is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
+	cause.RevokedInUse: {"Revoked certificate still in use", "A revoked certificate is still in use.", "Open the certificate and choose {Renew now}. The alert closes when a check shows the new version."},
+	cause.LeakedKey:    {"Leaked key still valid", "A leaked private key is still valid.", "Open the certificate and follow the steps under Replace the leaked key. The alert closes when every version with this key is revoked or expired."},
+	"approval_due":     {"Renewal needs approval soon", "The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},
+	"approval_due deliver": {"Automatic delivery needs approval", "Renewal can proceed. Automatic delivery to some of the places needs an approval.",
+		"Open the certificate and approve the automatic delivery to its places before the renewal is due."},
+	"approval_missing":   {"Waiting for an approval", "", "An administrator gives the approval. The work then carries on where it stopped and nothing is done twice."},
+	cause.CAReissueWaits: {"CA reissue waits for an administrator", "", "Open the reissue. If it is paused, resume it. Otherwise approve the certificates whose approval ended, or correct what the page says about a certificate. It then goes on by itself."},
+	cause.SetupWaits:     {"Setup waits for an approval", "", "Open the setup, read what it does and choose {Approve}. It then goes on by itself."},
+	"renewal_not_extended": {"Renewal did not extend certificate validity", "The last automatic renewal did not extend the certificate’s expiry date.",
+		"Check the CA subscription. Reissue after repairing this account. If a new account is required, create a CA profile and certificate and review where it is used."},
+	"renewal_too_soon": {"CA asks for another early replacement", "The CA asks to replace another certificate after an early replacement already occurred.",
+		"Open the certificate and choose {Renew now} if you want this replacement now. Otherwise it is renewed at the ordinary time."},
+	"clock_skew": {"Server clock and CA dates disagree", "This server's clock and the dates the CA put in a certificate disagree.", "Check the time synchronisation of the server."},
+	cause.NameUnreachable: {"A CA cannot check a name through this server", "A CA cannot check a name of this certificate through this server any more. The next renewal would fail.",
+		"Open [settings/dns] and choose {Test} for this name. The result says what to correct."},
+	cause.ManualCSRReady: {"Manual renewal CSR ready", "A fresh CSR is ready to download and send to the signing CA.",
+		"Open the certificate and choose {Download CSR}. Send it to the signing CA, then choose {Upload signed certificate}."},
+	cause.IssuingCARetired:       {"Certificate's issuing CA retired", "The CA that issued this certificate was retired without a successor.", "Create a replacement certificate with an active CA and move its places."},
+	cause.ADCSCAError:            {"AD CS rejected the request", "", nextADCS},
+	cause.ADCSIssuedOutOfBand:    {"AD CS issued the certificate by hand", "", nextADCS},
+	cause.ADCSRevoked:            {"AD CS revoked the request", "", nextADCS},
+	cause.ADCSInvalidCertificate: {"AD CS certificate not accepted", "", nextADCS},
 
-	// Deliveries and the endpoints of a consumer.
-	"deploy_failed":                   {"The certificate delivery failed.", nextDelivery},
-	"not_serving":                     {"", nextEndpoint},
-	"chain_problem":                   {"The endpoint serves the intended certificate, but its chain could not be verified.", nextEndpoint},
-	"name_mismatch":                   {"The endpoint serves the intended certificate, but the certificate does not cover its name.", "Open the consumer. Correct the endpoint's name or issue a certificate that covers it."},
-	"live_stale":                      {"The last endpoint check is missing or out of date.", "Open the consumer and check that the endpoint can be reached. Then run the check again."},
-	"live_expiring":                   {"The last observed certificate is close to expiry or has expired.", "Open the consumer and check why it still serves this certificate. Deliver the newest version."},
-	"delivery_window_expiry":          {"A certificate expires before the next maintenance window can admit delivery.", "Open the consumer and move its maintenance window, or deliver the certificate now."},
-	"delivery_window_invalid":         {"The maintenance window is invalid.", "Open the consumer and correct its maintenance window. Automatic delivery waits until then."},
-	cause.HostInspectOnly:             {"The host of this consumer only inspects, so automatic delivery to it is off.", "Open the host and switch it to delivery, or pause the consumer."},
-	cause.PriorAtomicUploadUnresolved: {"An earlier upload to this device ended without a confirmed result. New deliveries wait.", "Open the job, check the certificate on the device and record what you found."},
+	// Deliveries and the endpoints of a consumer, which the console calls a system.
+	"deploy_failed": {"Delivery failed", "The certificate delivery failed.", nextDelivery},
+	"not_serving":   {"Endpoint does not serve the certificate", "", nextEndpoint},
+	"chain_problem": {"Chain problem", "The address serves the intended certificate, but its chain could not be verified.", nextEndpoint},
+	"name_mismatch": {"Certificate does not cover the name", "The address serves the intended certificate, but the certificate does not cover its name.",
+		"Open the system. Correct the name of the address or issue a certificate that covers it."},
+	cause.UnmanagedExpiring: {"Certificate outside VERNIMP expires soon", "A service on this computer uses a certificate that VERNIMP does not manage, and it expires soon.",
+		"Open the computer. Let VERNIMP manage the certificate, or replace it on the computer."},
+	"live_stale":    {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
+	"live_expiring": {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	"delivery_window_expiry": {"Maintenance window opens too late", "A certificate expires before the next maintenance window can admit delivery.",
+		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
+	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
+	cause.HostInspectOnly:     {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
+	cause.PriorAtomicUploadUnresolved: {"Certificate upload unconfirmed", "An earlier upload to this device ended without a confirmed result. New deliveries wait.",
+		"Open the job, check the certificate on the device and record what you found."},
 
 	// Connections and credentials.
-	"device_identity":                        {"", "Check which device answers at this address before you accept the change or correct the connection."},
-	store.StatusCredentialRejected:           {"The system rejected the stored credential. VERNIMP does not use it again.", "Open this entry in the console and replace its credential. Work that needs it waits until then."},
-	"connection_certificate_expiry":          {"The certificate this connection signs in with has expired, expires within 30 days or cannot be read.", "Open the connection, prepare a replacement certificate, register it at the target and activate it."},
-	cause.CertificateRegistrationUnconfirmed: {"", "Open the connection and check its certificate registration at the target. Then run the connection check again."},
-	cause.NotContactedSinceRestore:           {"", "Review the restored inventory in Settings, Backup. Then test the connection."},
+	"device_identity": {"A device answers as another device", "",
+		"Nothing was written. Check which device answers at this address. If the address is wrong, correct it. If the device was replaced, open the system and choose {This is the replacement}."},
+	store.StatusCredentialRejected: {"Credential rejected", "The system rejected the stored credential. VERNIMP does not use it again.",
+		"Open this entry in the console and replace its credential. Work that needs it waits until then."},
+	store.StatusCredentialRejected + " connection_profile": {"Credential rejected", "The system rejected the stored credential. VERNIMP does not use it again.",
+		"Open the connection and choose {Replace credential}. If the system refused it only for a while, choose {Test the stored credential again}. Then resume the deliveries that wait."},
+	store.StatusCredentialRejected + " dns_profile": {"Credential rejected", "The system rejected the stored credential. VERNIMP does not use it again.",
+		"Open [settings/dns] and choose {Replace credential}. Orders that need this provider wait until then."},
+	"connection_certificate_expiry": {"Connection certificate needs renewal", "The certificate this connection signs in with has expired, expires within 30 days or cannot be read.",
+		"Open the connection and choose {Prepare a replacement}. Register the new certificate at the target, then activate it."},
+	cause.CertificateRegistrationUnconfirmed: {"Connection certificate registration not confirmed", "", "Open the connection and check its certificate registration at the target. Then choose {Test connection}."},
+	cause.NotContactedSinceRestore:           {"Device not contacted since restore", "", "Finish the review of the restore. Then open the connection and choose {Test connection}."},
 
 	// Certificate authorities, DNS and the ACME server.
-	cause.ClockOffset:                {"This server's clock and the CA's time disagree, or certificates were ordered too often. Unattended renewal may be on hold.", "Check the time synchronisation of the server. The alert names the certificates that wait."},
-	cause.IssuingCAExpiring:          {"The certificate chain of this issuing CA is close to expiry.", "Open the certificate authority and renew it before it signs more certificates."},
-	cause.IssuingCAExpiryCheckFailed: {"The expiry of this issuing CA could not be checked.", nextCA},
-	cause.IssuingCATrustChanged:      {"The trust anchors of this issuing CA no longer match its environment. Issuance and delivery are on hold.", nextCA},
-	cause.CRLPublicationFailed:       {"The revocation list of this issuing CA could not be published.", nextCA},
-	cause.CRLRestoreHold:             {"The revocation list of this issuing CA is not refreshed while the restore is under review.", "Review the restored inventory in Settings, Backup and acknowledge the restore."},
-	"windows_dns_cleanup_failed":     {"A temporary DNS record for certificate validation could not be removed.", "Open the job and check the Windows DNS server. Remove the record by hand if it remains."},
-	"acme_grant_expiring":            {"The approval for certificate enrollment by this ACME client expires soon or has expired.", "Open the ACME profile and approve a new enrollment grant."},
-	"acme_validation_failed":         {"The ACME server could not validate a name requested by a client.", "Open the ACME profile. Check the client's DNS name, address and challenge response."},
-	"scep_grant_expiring":            {"The approval for certificate enrollment through this SCEP or EST profile expires soon or has expired. Devices get no certificates without it.", "Open the profile and approve a new enrollment grant."},
-	"scep_intune_certificate":        {"The certificate with which this SCEP profile signs in to Entra ID expires soon or has expired. Intune devices get no certificates without it.", "Open the SCEP profile and choose Create new certificate. Then upload the certificate to the app registration in Entra ID."},
-	"scep_registration_certificate":  {"This SCEP profile cannot use its registration certificate, or the CA has a new CA certificate since. Devices get no certificates, or Windows devices refuse them.", "Open the profile. It names the cause. Renew the registration certificate or choose another one."},
-
-	"scep_certificate_withheld": {"AD CS issued a certificate that this SCEP or EST profile does not allow. The device did not receive it, and the profile sends no more requests to the CA.", "Open the profile. Revoke the certificate it names at the CA, correct the template or the profile, and let it go on."},
+	cause.ClockOffset: {"Server clock differs from the CA's", "This server's clock and the CA's time disagree, or certificates were ordered too often. Unattended renewal may be on hold.",
+		"Check the time synchronisation of the server. The page of each certificate says whether its renewal waits."},
+	cause.ClockOffset + " orders": {"Renewal paused after recent orders", "Certificates were ordered too often in a short time. Their unattended renewal is on hold.",
+		"Renewal continues by itself, as described. If a certificate is needed before then, open it and choose {Renew now}."},
+	cause.IssuingCAExpiring:          {"Issuing CA expiry", "The certificate chain of this issuing CA is close to expiry.", "Open the certificate authority and choose {Renew CA certificate} before it signs more certificates."},
+	cause.IssuingCAExpiryCheckFailed: {"Issuing CA expiry check failed", "The expiry of this issuing CA could not be checked.", nextCA},
+	cause.IssuingCATrustChanged:      {"Certificate authority no longer allowed", "The settings of this server no longer allow this CA in its environment. Its certificates are neither renewed nor delivered.", nextCA},
+	cause.CRLPublicationFailed: {"CRL publication failed", "The revocation list of this issuing CA could not be published.",
+		"Open the certificate authority and correct the cause it names. Then choose {Retry CRL publication}."},
+	cause.CRLRestoreHold: {"CRL refresh held by restore", "The revocation list of this issuing CA is not refreshed while the restore is under review.",
+		"Open [settings/backup], review the restored inventory and choose {Review acknowledgement}."},
+	"windows_dns_cleanup_failed": {"DNS record was not removed", "A temporary DNS record for certificate validation could not be removed.", "Open the job and check the Windows DNS server. Remove the record by hand if it remains."},
+	"acme_grant_expiring":        {"ACME enrollment grant needs renewal", "The approval for certificate enrollment by this ACME client expires soon or has expired.", "Open the ACME profile and choose {Renew enrollment grant}."},
+	"acme_validation_failed":     {"ACME client validation failed", "The ACME server could not validate a name requested by a client.", "Open the ACME profile. Check the client's DNS name, address and challenge response."},
+	"scep_grant_expiring": {"SCEP or EST enrollment grant needs renewal", "The approval for certificate enrollment through this SCEP or EST profile expires soon or has expired. Devices get no certificates without it.",
+		"Open the profile and approve a new enrollment grant."},
+	"scep_intune_certificate": {"Intune app certificate needs replacement", "The certificate with which this SCEP profile signs in to Entra ID expires soon or has expired. Intune devices get no certificates without it.",
+		"Open the SCEP profile and choose {Create new certificate}. Then upload the certificate to the app registration in Entra ID."},
+	"scep_registration_certificate": {"SCEP registration certificate needs attention", "This SCEP profile cannot use its registration certificate, or the CA has a new CA certificate since. Devices get no certificates, or Windows devices refuse them.",
+		"Open the profile. It names the cause. Renew the registration certificate or choose {Choose another certificate}."},
+	"scep_certificate_withheld": {"SCEP or EST profile stopped after a wrong certificate", "AD CS issued a certificate that this SCEP or EST profile does not allow. The device did not receive it, and the profile sends no more requests to the CA.",
+		"Open the profile. Revoke the certificate it names at the CA and correct the template or the profile. Then choose {Go on}."},
 
 	// Agents.
-	"host_silent":                     {"The agent on this host is not contacting VERNIMP. Deliveries to it wait.", "Check that the host is running, its agent service is started and it can reach the agent address of this server."},
-	"worker_lease_unknown":            {"The host took a step and did not report the outcome. VERNIMP reads the result back before it repeats a change.", "Open the host and check its connection and last report. Then check the certificate it serves."},
-	cause.HostSuspended:               {"", "Open the host. Compare its key fingerprint with the one shown on the host, then reinstate it."},
-	cause.HostIdentityExpiring:        {"", "Check that the host is running and that its agent service can reach the agent address of this server. The agent then renews by itself. Reinstate the host if it is paused."},
-	cause.HostIdentityExpired:         {"The identity of the agent on this host has expired. Deliveries to the host wait.", "Enroll the host again and confirm it. Then switch it back to delivery if it delivered certificates before."},
-	"linux_receipt_quarantined":       {"The Linux agent found a rollback receipt it cannot read and set it aside.", "Review the quarantined receipt on the host before you roll back a delivery there."},
-	cause.AgentUpdateRetriesExhausted: {"The automatic agent update failed repeatedly and has stopped on this host.", "Open the host, read the last update result and start the update again after correcting it."},
-	cause.AgentUpdateSlotStalled:      {"An agent update on this production host ended without a known result and blocks further updates.", "Check the agent on the host, then release its update slot on the host page."},
-	cause.AgentUpdateReleaseHalted:    {"This agent release was stopped for production hosts after a host rolled it back.", "Open Settings, Updates. Review the failed update before you clear the halt."},
+	"host_silent":          {"Agent does not contact VERNIMP", "The agent on this computer is not contacting VERNIMP. Deliveries to it wait.", "Check that the computer is running, its agent service is started and it can reach the agent address of this server."},
+	"worker_lease_unknown": {"Outcome of a step on the computer unknown", "The computer took a step and did not report the outcome. VERNIMP reads the result back before it repeats a change.", "Open the computer and check its connection and last report. Then check the certificate it serves."},
+	cause.HostSuspended:    {"Computer paused after a restore", "", "Open the computer. Compare its key fingerprint with the one shown on the computer, then choose {Compare and resume}."},
+	cause.HostIdentityExpiring: {"Agent identity expires soon", "",
+		"Check that the computer is running and that its agent service can reach the agent address of this server. The agent then renews by itself."},
+	cause.HostIdentityExpired: {"Agent identity expired", "The identity of the agent on this computer has expired. Deliveries to the computer wait.",
+		"Open the computer. Its page says what to do: start it again, resume it, or run the current setup on it."},
+	cause.HostIdentityCopied: {"Two computers use one key", "Two computers use one key. One goes on, the other showed an older identity and gets nothing.",
+		"Open the computer. Find the right computer and switch the other off, for example a cloned or restored virtual machine. If the right one is refused, choose {Compare and resume} afterwards. If you do not know the other computer, remove this one and set it up again with a new key."},
+	cause.HostIdentityReturned: {"Computer came back after its identity had ended", "This computer got a new identity although its last one had ended. Work goes on.",
+		"Check that somebody switched this computer on again. If nobody did, open the computer and remove it."},
+	"linux_receipt_quarantined": {"Rollback receipt set aside on the computer", "The Linux agent found a rollback receipt it cannot read and set it aside.", "Review the quarantined receipt on the computer before you roll back a delivery there."},
+	cause.AgentUpdateRetriesExhausted: {"Automatic agent update stopped", "The automatic agent update failed repeatedly and has stopped on this computer.",
+		"Open the computer and read the last update result. Correct the cause, then choose {Update agent}."},
+	cause.AgentUpdateSlotStalled: {"Agent update without a known result", "An agent update on this production computer ended without a known result and blocks further updates.",
+		"Check the agent on the computer. Then open [settings/updates] and choose {Release slot}."},
+	cause.AgentUpdateReleaseHalted: {"Production agent rollout halted", "This agent release was stopped for production computers after one of them rolled it back.",
+		"Open [settings/updates]. Review the failed update before you choose {Clear halt}."},
 
 	// Discovery and monitoring.
-	cause.DiscoveryExpiring:             {"The served certificate is close to expiry.", "Open the monitored endpoint and renew or replace the certificate it serves."},
-	cause.DiscoveryExpired:              {"", "Open the monitored endpoint and replace the certificate it serves."},
-	cause.DiscoveryWeakKey:              {"", nextMonitor},
-	cause.DiscoveryWeakSignature:        {"", nextMonitor},
-	cause.DiscoveryNameMismatch:         {"", nextMonitor},
-	cause.DiscoveryChainIncomplete:      {"", nextMonitor},
-	cause.DiscoveryChainUntrusted:       {"", nextMonitor},
-	cause.DiscoverySelfSigned:           {"", nextMonitor},
-	cause.DeviceUnreachable:             {"", "Check the endpoint's address, its network path and that its TLS service is running."},
-	cause.EndpointNotObservable:         {"The endpoint answered without a certificate that could be read.", "Check the endpoint's protocol setting and that its TLS service is running."},
-	cause.MonitorFingerprintAlternating: {"", "Check whether several servers answer at this address with different certificates."},
-	cause.DiscoveryCTExternal:           {"", "Open the CT watch and review the issuances. Acknowledge a certificate once you have accounted for it."},
-	cause.DiscoveryCTPollFailed:         {"", "Open the CT watch and check its source. Then poll again."},
-	cause.DiscoveryScanFailed:           {"", "Open the scan jobs in Discovery and read the last result. Then run the scan again."},
+	cause.DiscoveryExpiring:        {"Served certificate expires soon", "The served certificate is close to expiry.", "Open the monitored endpoint and renew or replace the certificate it serves."},
+	cause.DiscoveryExpired:         {"Served certificate has expired", "", "Open the monitored endpoint and replace the certificate it serves."},
+	cause.DiscoveryWeakKey:         {"Served certificate has a weak key", "", nextMonitor},
+	cause.DiscoveryWeakSignature:   {"Served certificate has a weak signature", "", nextMonitor},
+	cause.DiscoveryNameMismatch:    {"Served certificate does not cover the name", "", nextMonitor},
+	cause.DiscoveryChainIncomplete: {"Endpoint sends an incomplete chain", "", nextMonitor},
+	cause.DiscoveryChainUntrusted:  {"Endpoint sends an untrusted chain", "", nextMonitor},
+	cause.DiscoverySelfSigned:      {"Endpoint serves a self-signed certificate", "", nextMonitor},
+	cause.DeviceUnreachable:        {"Endpoint could not be reached", "The endpoint did not answer the last check.", "Check the endpoint's address, its network path and that its TLS service is running. Then choose {Probe now}."},
+	cause.MonitorAddressRefused: {"Endpoint not checked", "VERNIMP did not contact the endpoint because its address is outside the networks it may check.",
+		"Open the endpoint and choose {Allow this address}, or enter another one. For a host name, add its address to the scan allowlist."},
+	cause.DiscoveryScanRefused: {"Endpoint checks are stopped", "The scan allowlist stops all endpoint checks, also those of public addresses.",
+		"Open [discovery/sources] and review the scan allowlist. The checks continue at their next scheduled time."},
+	cause.EndpointNotObservable:         {"No certificate could be read", "The endpoint answered without a certificate that could be read.", "Check the endpoint's protocol setting and that its TLS service is running."},
+	cause.MonitorFingerprintAlternating: {"Endpoint alternates between two certificates", "", "Check whether several servers answer at this address with different certificates."},
+	cause.DiscoveryCTExternal:           {"Unknown certificate issuances", "", "Open the CT watch and review the issuances. Acknowledge a certificate once you have accounted for it."},
+	cause.DiscoveryCTPollFailed:         {"Certificate Transparency check failed", "", "Open the CT watch and check its source. Then choose {Poll now}."},
+	cause.DiscoveryScanFailed:           {"Discovery scan failed", "", "Open [discovery/scan-jobs] and read the last result. Then choose {Run now}."},
 
 	// The installation.
-	cause.BackupStale:                {"There is no recent verified backup.", nextBackup},
-	"backup_set_incomplete":          {"The last backup is incomplete. At least one database is missing from it.", nextBackup},
-	"backup_set_abandoned":           {"A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
-	cause.Restored:                   {"", "Open Settings, Backup. Review the restored inventory and acknowledge the restore."},
-	cause.DiskSpace:                  {"The server is running out of disk space. When the disk is full, nothing can be saved or renewed.", "Free space on the server or enlarge the volume. The alert closes by itself within a minute."},
-	cause.ErasureLedgerInvalid:       {"", "Restore the latest intact copy of the record as described in the runbook under Certificate key erasure."},
-	cause.ErasureWALUnconfirmed:      {"", "VERNIMP tries again at the next start. If the alert stays open, check for other programs reading the database."},
-	cause.ErasuresAfterBackupUnknown: {"", "Check your records for certificates deleted since the backup before you acknowledge the restore."},
-	"audit_chain":                    {"The audit chain could not be verified against its stored history.", "Stop making changes and compare the audit log with a verified backup. Follow the runbook."},
-	cause.TenantNetworkMissing:       {"", "Ask the platform administrator to assign the network to this tenant, or change the address. The alert closes by itself."},
-	"tenant_audit_chain":             {"The audit chain of this tenant could not be verified.", "Restore a verified copy of the tenant and restart the service. Follow the runbook."},
-	"tenant_unavailable":             {"This tenant is closed: it failed its startup checks or could not save a change.", nextTenant},
-	"device_claimed_by_other_tenant": {"This tenant tried to use a device that already belongs to another tenant. The request was refused.", "Check which tenant manages the device before you change its connection."},
-	"console_certificate":            {"The server could not renew its console certificate.", "Open Settings, Server address and check the console certificate."},
-	"console_names":                  {"The console is opened under a name that its certificate does not cover.", "Open Settings, Server address and assign a certificate that covers every name."},
-	"validation_listener_closed":     {"The server could not open its validation listener. Certificates that a CA validates through it are not renewed.", "Check that no other service uses the port and that VERNIMP may open it. VERNIMP tries again every 30 seconds."},
-	"est_listener_closed":            {"The server could not open its EST listener. Devices cannot enroll or renew through EST.", "Check that no other service uses the port and that VERNIMP may open it. VERNIMP tries again every 30 seconds."},
-	"listener_full":                  {"A listener of the server closed new connections, because too many were open in total or from one private address.", "Look in the firewall log for a client that opens many connections to this port, and block it. The alert closes after 10 minutes without a closed connection."},
-	"sign_in_certificate_expiry":     {"The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.", "Open Settings, Sign-in. Prepare a new certificate, register it in Entra, test it and activate it."},
-	cause.DestinationAddressesPending: {"Notifications are on hold for a channel because its destination address is not allowed yet.",
-		"Open Settings, Notifications and add the channel's private addresses."},
-	cause.NotificationChannelUnusable: {"Notifications are on hold for a channel because its destination cannot be used.", "Open Settings, Notifications. Edit the channel and save a usable destination."},
-	ConditionFailed:                   {"The notification channel could not confirm delivery.", "Check the channel settings and send a test message before relying on it again."},
-	"approver_disabled":               {"The approver no longer has global administrator access. The standing approval stays in force.", "Ask a global administrator to replace or revoke the grant."},
-	cause.UpdateCheckFailed:           {"The daily check for a new version failed.", "Open Settings, Updates and check again. Check the server's access to GitHub if it fails again."},
-	cause.UpdateFailed:                {"", nextUpdate},
-	cause.UpdateForwardRetrying:       {"", nextUpdate},
-	cause.UpdateHoldStuck:             {"", nextUpdate},
-	cause.UpdateSignatureInvalid:      {"", "Do not install this release. Compare it with the publisher's announcement and report the finding."},
-	cause.UpdateTrustUnavailable:      {"", "Do not install this release. Check the release trust keys on the server."},
+	cause.BackupStale:       {"Backup needed", "There is no recent verified backup.", nextBackup},
+	"backup_set_incomplete": {"Backup is incomplete", "The last backup is incomplete. At least one database is missing from it.", nextBackup},
+	"backup_set_abandoned":  {"Backup was interrupted", "A backup was interrupted and discarded. The next backup starts from the beginning.", nextBackup},
+	cause.Restored:          {"Restore quarantine", "", "Open [settings/backup], review the restored inventory and choose {Review acknowledgement}."},
+	cause.DiskSpace: {"Server disk space is low", "The server is running out of disk space. When the disk is full, nothing can be saved or renewed.",
+		"Free space on the server or enlarge the volume. The alert closes by itself once enough space is free."},
+	cause.ErasureLedgerInvalid:       {"Record of deleted keys needs repair", "", "Restore the latest intact copy of the record as described in the runbook under Certificate key erasure."},
+	cause.ErasureWALUnconfirmed:      {"Deleted key may remain on disk", "", "VERNIMP tries again at the next start. If the alert stays open, check for other programs reading the database."},
+	cause.ErasuresAfterBackupUnknown: {"Deleted keys may be back after restore", "", "Check your records for certificates deleted since the backup before you acknowledge the restore."},
+	"pass_panicked": {"Background task failed", "A background task ended with an internal error, or was stopped after 15 minutes. VERNIMP tries again with growing waits. Everything else goes on.",
+		"Open the alert. It names the task. Report an internal error from the log of the service. The alert closes when the task has run again without an error."},
+	"audit_chain": {"Audit log does not verify", "The audit chain could not be verified against its stored history.",
+		"Stop making changes and compare the audit log with a verified backup. Follow the runbook."},
+	cause.TenantNetworkMissing: {"Network not assigned to this tenant", "", "Ask the platform administrator to assign the network to this tenant, or change the address. The alert closes by itself."},
+	"tenant_audit_chain":       {"Tenant audit log does not verify", "The audit chain of this tenant could not be verified.", "Restore a verified copy of the tenant and restart the service. Follow the runbook."},
+	cause.TenantUnavailable:    {"Tenant is closed", "This tenant is closed: it failed its startup checks or could not save a change.", nextTenant},
+	cause.TenantFilesRemain:    {"Files of a deleted tenant remain", "The files of this deleted tenant could not be removed from the server.", nextTenant},
+	store.ConditionDeviceClaimed: {"Device belongs to another tenant", "This tenant tried to use a device that already belongs to another tenant. The request was refused.",
+		"Check which tenant manages the device before you change its connection."},
+	"console_certificate":        {"Console certificate needs attention", "The server could not renew its console certificate.", "Open [settings/address] and check the console certificate."},
+	"console_names":              {"Console names without a certificate", "The console is opened under a name that its certificate does not cover.", "Open [settings/address] and assign a certificate that covers every name."},
+	"validation_listener_closed": {"Validation listener is closed", "The server could not open its validation listener. Certificates that a CA validates through it are not renewed.", nextListener},
+	"listener_names_waiting": {"Names wait for permission", "A tenant needs permission for names that a CA checks through this server. The certificates wait until then.",
+		"Open [settings/installation] and allow or refuse each name, or allow a domain with all names below it. The certificates continue by themselves."},
+	"console_certificate_places": {"Console certificate is also used elsewhere", "Other systems receive the certificate of the console and each of its new keys since before the update.",
+		"Open [settings/installation]. Under Console certificates, keep or remove the permit of each system."},
+	"est_listener_closed": {"EST listener is closed", "The server could not open its EST listener. Devices cannot enroll or renew through EST.", nextListener},
+	"server_settings_not_applied": {"Saved server settings are not used", "The server uses values of its configuration file in place of values that were saved in the console.",
+		"Open [settings/server]. Each setting that is not used says why. Save it again, or go back to the start value. After a restore, choose {Decide}."},
+	"listener_full": {"Listener is full", "A listener of the server closed new connections, because too many were open in total or from one private address.",
+		"Look in the firewall log for a client that opens many connections to this port, and block it. The alert closes after 10 minutes without a closed connection."},
+	"sign_in_certificate_expiry": {"Sign-in certificate needs renewal", "The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.",
+		"Open [settings/signin] and choose {Prepare a replacement}. Register the new certificate in Entra, test it and activate it."},
+	cause.DestinationAddressesPending: {"Delivery is on hold", "Notifications are on hold for a channel because its destination address is not allowed yet.",
+		"Open [settings/notifications] and add the channel's private addresses."},
+	cause.NotificationChannelUnusable: {"Notification channel needs an edit", "Notifications are on hold for a channel because its destination cannot be used.", "Open [settings/notifications]. Edit the channel and save a usable destination."},
+	ConditionFailed: {"Notification delivery failed", "The notification channel could not confirm delivery.",
+		"Open [settings/notifications]. Check the channel and send a test message before relying on it again."},
+	"report_held": {"Report waits for an explanation", "The report names an interruption, but not its cause. It is sent as soon as somebody enters the cause.",
+		"Open the report and choose {Explain the cause}."},
+	"report_not_sent": {"Report was not sent", "VERNIMP could not send this report, or does not know whether the mail server took it.", "Open the report. It says what went wrong. Correct that, then choose {Send again}."},
+	"approver_disabled": {"The approver no longer has global administrator access", "The approver no longer has global administrator access. The standing approval stays in force.",
+		"Open [approvals]. Ask a global administrator to replace or revoke the grant."},
+	cause.UpdateCheckFailed:      {"Update check failed", "The daily check for a new version failed.", "Open [settings/updates] and choose {Check again}. Check the server's access to GitHub if it fails again."},
+	cause.UpdateFailed:           {"Platform update failed", "", nextUpdate},
+	cause.UpdateForwardRetrying:  {"Update is stuck after switching versions", "", nextUpdate},
+	cause.UpdateHoldStuck:        {"Update hold has not ended", "", nextUpdate},
+	cause.UpdateSignatureInvalid: {"Release signature is not valid", "", nextRelease + "Compare it with the publisher's announcement and report the finding."},
+	cause.UpdateTrustUnavailable: {"Release trust keys could not be read", "", nextRelease + "Check the release trust keys on the server."},
 }
 
 // systemObjects names the parts of the installation that alerts are about and
@@ -148,27 +216,20 @@ var explanations = map[string]explanation{
 var systemObjects = map[string][2]string{
 	"audit":            {"Audit log", "history"},
 	"backup":           {"Backup", "settings/backup"},
-	"console":          {"Server address", "settings/address"},
+	"console":          {"Console address", "settings/address"},
 	"destinations":     {"Notification channels", "settings/notifications"},
-	"http_validation":  {"HTTP-01 listener", "settings/dns"},
-	"est":              {"EST listener", "settings/scep"},
+	"http_validation":  {"HTTP-01 listener", "settings/server/listeners"},
+	"est":              {"EST listener", "settings/server/listeners"},
+	"server_settings":  {"Server settings", "settings/server"},
+	"listener_names":   {"Validation listener", "settings/installation"},
+	"console_places":   {"Console certificate", "settings/installation"},
 	"erasures":         {"Record of deleted keys", "settings/backup"},
 	"platform_updates": {"Platform updates", "settings/updates"},
 	"restore":          {"Restore", "settings/backup"},
 	"storage":          {"Server storage", "alerts"},
 	"tenant_networks":  {"Networks of this tenant", "alerts"},
-	"tls_validation":   {"TLS-ALPN-01 listener", "settings/dns"},
+	"tls_validation":   {"TLS-ALPN-01 listener", "settings/server/listeners"},
 }
-
-// A tenant does not have the pages for the server itself. Its messages link to
-// the alert list instead and name who can act.
-var (
-	serverPages = []string{"settings/address", "settings/backup"}
-	tenantNext  = map[string]string{
-		cause.ErasureLedgerInvalid:  "Ask the server administrator to restore the latest intact copy of the record. The runbook has the steps under Certificate key erasure.",
-		cause.ErasureWALUnconfirmed: "VERNIMP tries again at the next start. If the alert stays open, ask the server administrator to check for other programs reading the tenant's database.",
-	}
-)
 
 // objectWord is what the text of a message calls a type of object. The plural
 // stands in a subject line.
@@ -181,7 +242,8 @@ var objectWords = map[string]words{
 	"ca_profile":           {"Certificate authority", "certificate authorities"},
 	"certificate":          {"Certificate", "certificates"},
 	"connection_profile":   {"Connection", "connections"},
-	"consumer":             {"Consumer", "consumers"},
+	"consumer":             {"System", "systems"},
+	"customer_report":      {"Report", "reports"},
 	"deployment":           {"Delivery", "deliveries"},
 	"discovery_ct_watch":   {"CT watch", "CT watches"},
 	"discovery_scan_job":   {"Scan job", "scan jobs"},
@@ -195,8 +257,9 @@ var objectWords = map[string]words{
 	"scep_profile":         {"Enrollment profile", "enrollment profiles"},
 	"sign_in":              {"Sign-in", "sign-in alerts"},
 	"system":               {"VERNIMP", "alerts"},
+	"system_setup":         {"Setup", "setups"},
 	"tenant":               {"Tenant", "tenants"},
-	"worker_host":          {"Host", "hosts"},
+	"worker_host":          {"Computer", "computers"},
 }
 
 func objectWord(kind string) string {
@@ -213,93 +276,122 @@ func (w words) many() string {
 	return w.plural
 }
 
+// thing is what is known about an alert's object: its name, the page that shows
+// it, and whether it was removed. An object that is gone keeps its ID as name.
+type thing struct {
+	name, route string
+	removed     bool
+}
+
+// objectQueries reads the name of an object and whether it was removed. They
+// name the columns that already say so; other objects are gone with their row.
+var objectQueries = map[string]string{
+	"certificate":          `SELECT name||CASE archived WHEN 1 THEN ' (archived)' ELSE '' END,'',0 FROM certificates WHERE id=?`,
+	"consumer":             `SELECT COALESCE(removed_name,name),'',removed_name IS NOT NULL FROM consumers WHERE id=?`,
+	"deployment":           `SELECT c.name||' on '||COALESCE(u.removed_name,u.name),'',0 FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id WHERE d.id=?`,
+	"connection_profile":   `SELECT name,'',0 FROM connection_profiles WHERE id=?`,
+	"notification_channel": `SELECT name,'',deleted FROM notification_channels WHERE id=?`,
+	"customer_report":      `SELECT customer,'',0 FROM customer_reports WHERE id=?`,
+	"discovery_ct_watch":   `SELECT domain,'',0 FROM discovery_ct_watches WHERE id=?`,
+	"monitored_endpoint":   `SELECT name,'',0 FROM monitored_endpoints WHERE id=?`,
+	"worker_host":          `SELECT COALESCE(NULLIF(display_name,''),hostname),'',deleted_ms IS NOT NULL FROM worker_hosts WHERE id=?`,
+	"ca_profile":           `SELECT name,source,0 FROM ca_profiles WHERE id=?`,
+	"dns_profile":          `SELECT name,'',0 FROM dns_profiles WHERE id=?`,
+	"dns_record":           `SELECT name,dns_profile_id,0 FROM dns_records WHERE id=?`,
+	"acme_profile_account": `SELECT name,'',0 FROM acmes_profiles WHERE id=?`,
+	"scep_profile":         `SELECT name,'',0 FROM scep_profiles WHERE id=?`,
+	"discovery_scan_job":   `SELECT name,'',0 FROM discovery_scan_jobs WHERE id=?`,
+	"system_setup":         `SELECT p.name,'',0 FROM system_setups s JOIN connection_profiles p ON p.id=s.connection_profile_id WHERE s.id=?`,
+	"tenant":               `SELECT ` + store.TenantTitle + `,'',0 FROM tenants WHERE id=?`,
+	"job": `SELECT c.name,'',0 FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
+		JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id=?`,
+	"approval": `SELECT COALESCE(c.name,(SELECT p.name FROM json_each(a.objects) o JOIN (SELECT 'acme_profile' AS kind,id,name FROM acmes_profiles UNION ALL SELECT 'scep_profile',id,name FROM scep_profiles) p
+		ON p.id=json_extract(o.value,'$.id') AND p.kind=json_extract(o.value,'$.type') LIMIT 1),'Approval'),'',0 FROM approvals a LEFT JOIN certificates c ON c.id=a.certificate_id WHERE a.id=?`,
+}
+
 // describeObject finds the name of an alert's object and the page that shows
-// it. An object that is gone keeps its ID, and its link still names its page.
-func describeObject(ctx context.Context, q store.Querier, o Object, detail map[string]any) (name, route string, err error) {
-	read := func(query string, args ...any) (a, b string, err error) {
-		err = q.QueryRowContext(ctx, query, args...).Scan(&a, &b)
+// it. The page of an object that is gone is still named, for a message that is
+// on its way when the object goes.
+func describeObject(ctx context.Context, q store.Querier, o Object, detail map[string]any) (thing, error) {
+	id, extra := o.ID, ""
+	if o.Type == "acme_profile_account" {
+		id, _, _ = strings.Cut(o.ID, "/")
+	}
+	t := thing{name: o.ID}
+	if query := objectQueries[o.Type]; query != "" {
+		var name string
+		err := q.QueryRowContext(ctx, query, id).Scan(&name, &extra, &t.removed)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
+			t.removed, err = true, nil
 		}
-		return a, b, err
-	}
-	name = o.ID
-	named := func(query string, args ...any) (string, error) {
-		found, extra, err := read(query, args...)
-		if found != "" {
-			name = found
+		if err != nil {
+			return t, err
 		}
-		return extra, err
+		if name != "" {
+			t.name = name
+		}
 	}
+	path, query := url.PathEscape(id), url.QueryEscape(id)
 	switch o.Type {
 	case "certificate":
-		_, err = named(`SELECT name,'' FROM certificates WHERE id=?`, o.ID)
+		t.route = "certificates/" + path
 	case "consumer":
-		_, err = named(`SELECT COALESCE(removed_name,name),'' FROM consumers WHERE id=?`, o.ID)
+		t.route = "consumers/" + path
 	case "deployment":
-		_, err = named(`SELECT c.name||' on '||COALESCE(u.removed_name,u.name),'' FROM deployments d JOIN certificates c ON c.id=d.certificate_id JOIN consumers u ON u.id=d.consumer_id WHERE d.id=?`, o.ID)
+		t.route = "deployments/" + path
 	case "connection_profile":
-		_, err = named(`SELECT name,'' FROM connection_profiles WHERE id=?`, o.ID)
+		t.route = "consumers/connections/" + path
+	case CustomerReport:
+		t.route = "reports/" + path
 	case "approval":
-		_, err = named(`SELECT COALESCE(c.name,(SELECT p.name FROM json_each(a.objects) o JOIN (SELECT 'acme_profile' AS kind,id,name FROM acmes_profiles UNION ALL SELECT 'scep_profile',id,name FROM scep_profiles) p
-			ON p.id=json_extract(o.value,'$.id') AND p.kind=json_extract(o.value,'$.type') LIMIT 1),'Approval'),'' FROM approvals a LEFT JOIN certificates c ON c.id=a.certificate_id WHERE a.id=?`, o.ID)
+		t.route = "approvals"
 	case "notification_channel":
-		_, err = named(`SELECT name,'' FROM notification_channels WHERE id=?`, o.ID)
+		t.route = "settings/notifications/" + path
 	case "discovery_ct_watch":
-		_, err = named(`SELECT domain,'' FROM discovery_ct_watches WHERE id=?`, o.ID)
+		t.route = "discovery/ct-watches/" + path
 	case "monitored_endpoint":
-		_, err = named(`SELECT name,'' FROM monitored_endpoints WHERE id=?`, o.ID)
+		t.route = "discovery/monitored-endpoints/" + path
 	case "worker_host":
-		_, err = named(`SELECT COALESCE(NULLIF(display_name,''),hostname),'' FROM worker_hosts WHERE id=?`, o.ID)
-		route = "hosts/" + url.PathEscape(o.ID)
+		t.route = "hosts/" + path
 	case "job":
-		_, err = named(`SELECT c.name,'' FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
-			JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id=?`, o.ID)
-		route = "jobs/" + url.PathEscape(o.ID)
+		t.route = "jobs/" + path
 	case "ca_profile":
-		var source string
-		source, err = named(`SELECT name,source FROM ca_profiles WHERE id=?`, o.ID)
-		switch source {
-		case store.CASourceVernimp:
-			route = "settings/ca/vernimp/" + url.PathEscape(o.ID)
-		default:
-			route = "settings/ca?profile=" + url.QueryEscape(o.ID)
+		t.route = "settings/ca?profile=" + query
+		if extra == store.CASourceVernimp {
+			t.route = "settings/ca/vernimp/" + path
 		}
 	case "dns_profile":
-		_, err = named(`SELECT name,'' FROM dns_profiles WHERE id=?`, o.ID)
-		route = "settings/dns?profile=" + url.QueryEscape(o.ID)
+		t.route = "settings/dns?profile=" + query
 	case "dns_record":
-		var profile string
-		profile, err = named(`SELECT name,dns_profile_id FROM dns_records WHERE id=?`, o.ID)
-		route = "settings/dns?profile=" + url.QueryEscape(profile)
+		t.route = "settings/dns?profile=" + url.QueryEscape(extra)
 		if job := stringField(detail, "job"); idPattern.MatchString(job) {
-			route = "jobs/" + url.PathEscape(job)
+			t.route = "jobs/" + url.PathEscape(job)
 		}
 	case "acme_profile_account":
-		profile, _, _ := strings.Cut(o.ID, "/")
-		_, err = named(`SELECT name,'' FROM acmes_profiles WHERE id=?`, profile)
-		route = "settings/acme/" + url.PathEscape(profile)
+		t.route = "settings/acme/" + path
 	case "scep_profile":
-		_, err = named(`SELECT name,'' FROM scep_profiles WHERE id=?`, o.ID)
-		route = "settings/scep/" + url.PathEscape(o.ID)
+		t.route = "settings/scep/" + path
 	case "discovery_scan_job":
-		_, err = named(`SELECT name,'' FROM discovery_scan_jobs WHERE id=?`, o.ID)
-		route = "discovery/scan-jobs"
+		t.route = "discovery/scan-jobs"
+	case "system_setup":
+		t.route = "secure/" + path
 	case "tenant":
-		_, err = named(`SELECT COALESCE(name,''),'' FROM tenants WHERE id=?`, o.ID)
-		route = "settings/tenants"
+		t.route = "settings/tenants"
 	case "sign_in":
-		name, route = "Sign-in with Microsoft", "settings/signin"
+		t.name, t.route = "Sign-in with Microsoft", "settings/signin"
 	case "release":
 		// The ID is the repository and GitHub's number of the release.
-		name, route = "VERNIMP release", "settings/updates"
+		t.name, t.route = "VERNIMP release", "settings/updates"
 	case "agent_release":
 		version, _, _ := strings.Cut(o.ID, " ")
-		name, route = "Agent "+version, "settings/updates"
-	case "system":
-		if known, ok := systemObjects[o.ID]; ok {
-			name, route = known[0], known[1]
+		t.name, t.route = "Agent "+version, "settings/updates"
+	default:
+		t.route = "alerts"
+		if known, ok := systemObjects[o.ID]; ok && o.Type == "system" {
+			t.name, t.route = known[0], known[1]
+		} else if task, ok := strings.CutPrefix(o.ID, "task:"); ok && o.Type == "system" {
+			t.name = "Task: " + task
 		}
 	}
-	return name, route, err
+	return t, nil
 }

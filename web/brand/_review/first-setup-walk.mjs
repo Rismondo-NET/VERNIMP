@@ -5,6 +5,7 @@
 // between review and start, the job's progress, closing mid-way, and the same at phone width.
 // What it proves is the console's side of ui-contract.md; the server's side is proven by its own tests.
 import assert from 'node:assert/strict';
+import { systemAnswer } from './system-answer.mjs';
 
 const SERVER_TIME = '2026-12-14T09:00:00Z';
 const fp = (c) => c.repeat(64);
@@ -12,7 +13,7 @@ const IDS = /\b(?:wrk|bnd|ver|cns|crt|job|op|dep|apr)_[A-Za-z0-9]{6,}\b/;
 
 export async function firstSetupWalk(page, url, capture, phase) {
   const session = { user: { id: 'one', name: 'Lab administrator', role: 'admin', source: 'local' }, version: 'test', csrfToken: 'fixture-only', serverTime: SERVER_TIME,
-    confirmationRules: { initialize_binding: { fresh: true } }, recentConfirmation: { method: 'password', confirmedAt: '2026-12-14T08:59:00Z', expiresAt: '2026-12-14T09:09:00Z' } };
+    confirmationRules: { initialize_binding: {} } };
   const host = { id: 'wrk_0123456789abcdef', hostname: 'dc01.lab.example.test', state: 'active', mode: 'deliver', environment: 'lab', connection_profile_id: 'cp_dc0000000001', agent_version: '1.1.31' };
   const versions = [{ id: 'ver_newest000001', number: 3, fingerprint: fp('c'), notAfter: '2027-06-01T00:00:00Z' },
     { id: 'ver_served000001', number: 2, fingerprint: fp('b'), notAfter: '2027-03-01T00:00:00Z' }];
@@ -45,7 +46,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
   let current = null;
   const rules = () => [
     fixed('GET', 'health', { status: 'ok', bootstrapRequired: false }), fixed('GET', 'session', session), fixed('GET', 'auth/options', {}),
-    fixed('GET', 'console/names', { names: [] }), fixed('GET', 'setup-guide', { finished: true }), fixed('GET', 'alerts', { alerts: [] }),
+    fixed('GET', 'console/names', { names: [] }), fixed('GET', 'setup-guide', { finished: true }), fixed('GET', 'alerts', { alerts: [] }), fixed('GET', 'incidents', { incidents: [], count: 0 }),
     fixed('GET', 'backup-status', { lastBackup: null }), fixed('GET', 'notification-channels', { channels: [] }), fixed('GET', 'discovery/summary', { total: 0, byFinding: {} }),
     fixed('GET', 'updates', { hold: { active: false }, installedVersion: 'test' }), fixed('GET', 'team-access', { teams: [] }), fixed('GET', 'approvals', { approvals: [] }),
     json('GET', 'hosts', () => ({ code: 200, body: { hosts: [live.host], worker_names: [], worker_port: '9443', agent_packages: [] } })), fixed('GET', 'jobs', { jobs: [] }),
@@ -60,7 +61,8 @@ export async function firstSetupWalk(page, url, capture, phase) {
     fixed('GET', 'ca-profiles', { caProfiles: [] }), fixed('GET', 'dns-profiles', { dnsProfiles: [] }),
     fixed('POST', 'approvals/preview', { required: 'none', named: [], covered: false }),
     fixed('GET', 'connection-profiles', { connectionProfiles: [{ id: 'cp_dc0000000001', adapter: 'hostagent', name: 'dc01', host: host.hostname, port: 0, environment: 'lab' }] }),
-    fixed('GET', 'adapters', { adapters: [manifest] }), json('GET', `consumers/${consumer.id}`, () => ({ code: 200, body: live.consumer })), fixed('GET', 'deployments', { deployments: [] }),
+    fixed('GET', 'adapters', { adapters: [manifest] }), json('GET', `consumers/${consumer.id}`, () => ({ code: 200, body: live.consumer })),
+    json('GET', `systems/${consumer.id}`, () => ({ code: 200, body: systemAnswer(live.host, live.consumer) })), fixed('GET', 'deployments', { deployments: [] }),
     { match: (target, verb) => {
       const path = new URL(target).pathname;
       if (verb === 'GET' && path === `/api/v1/${base}/preflights/job_preflight01`) { preflightGets++; current = { code: 200, body: pop(live.preflight) }; return true; }
@@ -148,10 +150,10 @@ export async function firstSetupWalk(page, url, capture, phase) {
   assert.match(await modalText(), /Nothing stands in the way\./);
   phase('review');
 
-  // 3. Start: reason and password, always asked, even right after another confirmation.
+  // 3. Start: reason and password, because this session has no confirmation that still counts.
   await page.click('#modal [data-role=start]');
   await wait("document.querySelector('#first-setup-start-form-ownPassword')", 'the start form with a password field');
-  assert.match(await modalText(), /Confirm with your password, even if you confirmed something a moment ago\. It is sent once and never stored\./);
+  assert.match(await modalText(), /Your password, to confirm[^]*It is sent once, never stored, and never shown\./);
   assert.equal(await page.eval("document.querySelector('#first-setup-start-form-ownPassword').type"), 'password');
   // Back and the start sit in the same footer as every earlier step: Back first, the start last.
   assert.deepEqual(await page.eval("[...document.querySelectorAll('#first-setup-start-form .dialog-footer button')].map((b) => b.textContent.trim())"), ['Back', 'Adopt certificate']);
@@ -180,7 +182,6 @@ export async function firstSetupWalk(page, url, capture, phase) {
   const refused = body(`${base}/initialization`);
   assert.equal(typeof refused.password, 'string');
   assert.equal(refused.password.length > 0, true);
-  assert.equal('confirmWithSession' in refused, false, 'never the session confirmation');
   assert.equal(refused.reason, 'Adopt the served LDAPS certificate on DC01 for renewal.');
   assert.deepEqual([refused.preflight, refused.versionId, refused.mode, refused.baseline], ['op_preflight0001', 'ver_served000001', 'adopt_served', fp('b')]);
   assert.ok(refused.requestKey);
@@ -349,7 +350,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
 
   live.host = { ...host, mode: 'inspect' };
   await page.goto(`${url}/?fixture=first-setup-inspect#consumers/${consumer.id}`);
-  await wait("document.querySelector('[data-action=host-mode][data-mode=deliver]')", 'Allow delivery on the consumer page');
+  await wait("document.querySelector('[data-action=host-mode][data-mode=deliver]')", 'Allow delivery on the page of the system');
   await page.click('[data-action=host-mode][data-mode=deliver]');
   await wait("document.querySelector('#action-submit') && !document.querySelector('#action-submit').disabled", 'the Allow delivery dialog, ready');
   assert.equal(await focusId(), 'modal-title', 'the focus starts on the heading, not on Allow delivery');
@@ -395,7 +396,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
   assert.match(await modalText(), /without retrying/);
   assert.equal(page.requests.slice(beforeRemoval).some(r => r.method === 'DELETE'), false);
   await page.clickText('Remove binding', '#modal');
-  await wait("!document.querySelector('#modal').open && /No bindings/.test(document.body.textContent)", 'removed legacy pairing');
+  await wait("!document.querySelector('#modal').open && /manages no certificate here/.test(document.body.textContent)", 'removed legacy pairing');
   assert.deepEqual(page.requests.slice(beforeRemoval).filter(r => ['DELETE', 'PUT', 'POST'].includes(r.method)).map(r => [r.method, new URL(r.url).pathname]),
     [['DELETE', '/api/v1/' + base]], 'remove just this binding without a retry, approval or new order');
   live.consumer = dc;
@@ -417,7 +418,9 @@ export async function firstSetupWalk(page, url, capture, phase) {
     deployment: { ...stopped, failure: null, stage: 'verified', state: 'succeeded', bindings: verifiedBinding.deployment.bindings.map(p => ({ ...p, binding: 'LDAPS' })),
       endpoints: [{ ...observed, servedFingerprint: fp('c'), configuredFingerprint: fp('c') }] } };
   await page.rules([json('GET', `certificates/${certificate.id}`, () => ({ code: 200, body: resumed
-    ? { ...certificate, destinations: [{ ...dc, bindings: [verified] }] } : certificate })),
+    ? { ...certificate, destinations: [{ ...dc, bindings: [verified] }], status: { level: 'green', code: 'ok' }, next: { kind: 'none', at: null },
+      places: [{ bindingId: binding.id, label: 'LDAPS', endpoint: host.hostname + ':636', certificate: { id: certificate.id, name: certificate.name }, system: { id: consumer.id, name: consumer.name }, consumerId: consumer.id,
+        seen: 'right', currentVersion: 3, servedVersion: 3, servedNotAfter: certificate.notAfter, checkedAt: observed.checkedAt, attemptedAt: observed.checkedAt, chainResult: 'trusted', nameMatch: true, installed: 'version', installedVersion: 3, installedAt: observed.checkedAt }] } : certificate })),
     json('POST', `deployments/${stopped.id}/retry`, () => { resumed = true; return { code: 202, body: { id: stopped.jobId } }; }),
     fixed('GET', `deployments/${stopped.id}`, stopped),
     fixed('GET', `jobs/${stopped.jobId}`, { id: stopped.jobId, kind: 'deploy', state: 'needs_attention', steps: [] }),
@@ -470,15 +473,16 @@ export async function firstSetupWalk(page, url, capture, phase) {
   assert.deepEqual(page.requests.slice(before).filter((r) => r.method === 'POST').map((r) => new URL(r.url).pathname),
     [`/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, `/api/v1/${base}/preflights`, '/api/v1/approvals/preview'], 'three reads and a review, no write or new approval');
   await page.clickText('Resume delivery', '#modal');
-  await wait("!document.querySelector('#modal').open && /1 of 1 verified/.test(document.body.textContent)", 'server verified the resumed version');
+  await wait("!document.querySelector('#modal').open && /DC01 serves the right certificate/.test(document.body.textContent)", 'server verified the resumed version');
   assert.equal(posts(`deployments/${stopped.id}/retry`).length, 1, 'only the existing delivery resumes');
   assert.deepEqual(body(`deployments/${stopped.id}/retry`), { reviewedBindings: [fp('d')] });
   assert.equal(await page.exists(checkButton), false, 'no setup loop after live verification');
 
   live.consumer = { ...dc, bindings: [verified] };
-  await page.goto(`${url}/?fixture=setup-proof#consumers/${consumer.id}`);
-  await wait("document.querySelector('.endpoint-facts')", 'three sources on the resumed binding');
-  const columns = await page.eval("[...document.querySelectorAll('.endpoint-facts > div')].map(e => e.innerText)");
+  await page.goto(`${url}/?fixture=setup-proof#consumers/${consumer.id}?binding=${binding.id}`);
+  await wait("document.querySelector('.place-rows .leaf-identity')", 'three sources on the resumed binding');
+  await page.eval("document.querySelector('.place-rows .leaf-identity').closest('details').open = true");
+  const columns = await page.eval("[...document.querySelectorAll('.place-rows dl > div')].filter(e => e.querySelector('.leaf-identity')).map(e => e.innerText)");
   assert.equal(columns.length, 3);
   for (const column of columns) {
     for (const word of ['Directory listener', 'CN', host.hostname, 'DNS SAN']) assert.ok(column.includes(word), column);

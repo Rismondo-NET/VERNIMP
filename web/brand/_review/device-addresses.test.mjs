@@ -34,7 +34,7 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   const reviewed = () => seen(`document.querySelector('#modal [data-device-confirm]')`, 'the review');
   const closed = () => seen(`!document.querySelector('#modal').open`, 'the dialog to close');
   const confirm = async () => {
-    await page.fill('#modal [data-address-password]', admin.password);
+    assert.match(await text('#modal [data-confirmed]'), /when you signed in|with your password/);
     await page.click('#modal [data-save-address]');
     await closed();
   };
@@ -90,8 +90,7 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   assert.equal(await entered(), '10.30.0.0/16\n10.31.0.10-17\n10.32.0.4', 'Back keeps the entries');
   await page.click(`${form}-submit`);
   await reviewed();
-  await page.click('#modal [data-save-address]');
-  assert.match(await text('#modal [data-address-error]'), /Enter your sign-in password/);
+  assert.equal(await page.exists('#modal input[type=password]'), false);
   await confirm();
   await listed('10.30.0.0/16', 'production');
   phase('add');
@@ -133,6 +132,9 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   await page.click('[data-selected-all]');
   assert.match(await text('[data-selected-count]'), /2 selected in Staging/);
   await looks('devices-list');
+  // With "Every time" the dialog has its password field.
+  const askAgain = async (body) => assert.equal((await client.call('PUT', '/api/v1/settings/confirm-again', body)).status, 200);
+  await askAgain({ value: 'always' });
   await page.click('[data-selected-change=move]');
   await page.fill('#device-move-form-environment', 'lab');
   await page.click('#device-move-form-submit');
@@ -179,6 +181,7 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
     release();
   }
   await closed();
+  await askAgain({ value: '1h', ownPassword: admin.password });
   await page.rules([]);
   await listed('10.33.0.0/16', 'lab');
   await listed('10.34.0.0/16', 'lab');
@@ -220,7 +223,6 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
 
   // A lost reply never invites a second submit.
   await page.rules([{ match: (url, method) => method === 'PUT' && url.endsWith('/settings/device-addresses'), fulfill: { code: 502, body: { error: 'No confirmed answer' } } }]);
-  await page.fill('#modal [data-address-password]', admin.password);
   await page.click('#modal [data-save-address]');
   await seen(`document.querySelector('#modal [data-address-error]').textContent.includes('History')`, 'the unconfirmed change');
   assert.ok(await page.eval(`document.querySelector('#modal [data-save-address]').disabled && !document.querySelector('#modal [data-back-address]')`));
@@ -245,7 +247,6 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   // The list is current even if the console took the dialog away meanwhile.
   release = await hold();
   try {
-    await page.fill('#modal [data-address-password]', admin.password);
     await page.click('#modal [data-save-address]');
     await seen(`document.querySelector('#modal [data-device-confirm][aria-busy]')`, 'the pending release');
     await page.eval('Vernimp.ui.closeModal()');

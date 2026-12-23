@@ -22,7 +22,7 @@ func TestTenantSessionRotationAndRollback(t *testing.T) {
 	accessOK(t, store.CreateTenant(ctx, q, store.Tenant{ID: "second", Name: "Second", Created: clk.Now(), SchemaVersion: 98}))
 	login := func() Session {
 		t.Helper()
-		v, err := s.LoginWithChoices(ctx, root.Username, pass, "fixture", LoginChoices{OrderInstall: true, Renewal: true, HostAdoption: true})
+		v, err := s.Login(ctx, root.Username, pass, "fixture")
 		accessOK(t, err)
 		return v
 	}
@@ -59,14 +59,10 @@ func TestTenantSessionRotationAndRollback(t *testing.T) {
 	}
 	checkProofs := func(v Session, want bool) {
 		t.Helper()
-		choices, err := s.SessionConfirmations(ctx, q, v.Token, root)
+		proof, err := s.StandingConfirmation(ctx, q, v.Token, root, "")
 		accessOK(t, err)
-		proof, err := s.RecentConfirmation(ctx, q, v.Token, root)
-		accessOK(t, err)
-		for _, p := range []Confirmation{choices.OrderInstall, choices.Renewal, choices.HostAdoption, proof} {
-			if p.At.IsZero() == want {
-				t.Fatalf("confirmation state mismatch; want available=%t", want)
-			}
+		if proof.At.IsZero() == want {
+			t.Fatalf("confirmation state mismatch; want available=%t", want)
 		}
 	}
 	clk.Advance(10 * time.Second)
@@ -89,7 +85,9 @@ func TestTenantSessionRotationAndRollback(t *testing.T) {
 	}
 	checkFlows(old, 0)
 	checkFlows(other, 3)
-	checkProofs(next, false)
+	// The same person in the same role: what they confirmed stays with them.
+	checkProofs(old, false)
+	checkProofs(next, true)
 	_, err = s.Authenticate(ctx, other.Token)
 	accessOK(t, err)
 	after, err := store.GetSession(ctx, q, digest(next.Token))

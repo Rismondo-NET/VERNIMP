@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -81,6 +82,8 @@ func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, err
 		query = `SELECT 1 FROM certificate_requests WHERE id=? AND (?='' OR team_id=?) AND (?='' OR environment=?)`
 	case "consumer":
 		query = `SELECT 1 FROM consumers WHERE id=? AND (?='' OR owner_team_id=?) AND (?='' OR environment=?)`
+	case "system_setup":
+		query = `SELECT 1 FROM system_setups s JOIN connection_profiles p ON p.id=s.connection_profile_id WHERE s.id=? AND (?='' OR s.owner_team_id=?) AND (?='' OR p.environment=?)`
 	case "deployment":
 		var ok bool
 		err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deployments d JOIN consumers u ON u.id=d.consumer_id
@@ -133,7 +136,7 @@ func (r Rule) limit(ctx context.Context, q store.Querier, m Message) (Message, b
 
 // sharedObjects are the types of object without an owner team of their own.
 var sharedObjects = map[string]bool{
-	"acme_profile_account": true, "agent_release": true, "ca_profile": true, "connection_profile": true, "discovery_ct_watch": true,
+	"acme_profile_account": true, "agent_release": true, "ca_profile": true, "connection_profile": true, "customer_report": true, "discovery_ct_watch": true,
 	"discovery_scan_job": true, "dns_profile": true, "dns_record": true, "job": true, "monitored_endpoint": true, "notification_channel": true,
 	"release": true, "scep_profile": true, "sign_in": true, "system": true, "tenant": true, "worker_host": true,
 }
@@ -258,9 +261,9 @@ func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel str
 
 func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var rule, stamp, raw, eventID, channel string
-	err := tx.QueryRowContext(ctx, `SELECT channel_id,coalesce(json_extract(payload,'$.customer_report.id'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&channel, &raw)
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(payload,'$.customer_report.send'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&raw)
 	if err == nil {
-		return s.reportStillSends(ctx, tx, raw, channel)
+		return customer.StillSends(ctx, tx, raw)
 	} else if err != sql.ErrNoRows {
 		return false, err
 	}

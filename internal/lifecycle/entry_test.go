@@ -23,18 +23,18 @@ func registerActionRoles(rows map[string]authz.Action) {
 	}
 }
 
-// retried is the one action whose role depends on the object: a retry is the
-// action that started the job. It is checked against the job, see
-// TestOperatorCannotRetryWhatOnlyAnAdministratorCouldStart in the e2e tests and
-// authz.RetryAction.
-const retried = "Retry"
+// The role of these depends on the object: a retry, or an earlier next attempt,
+// is the action that started the job. It is checked against the job, see
+// TestOperatorCannotRetryWhatOnlyAnAdministratorCouldStart and
+// TestWaitingJobIsBroughtForward and TestRepairContinuesWhatWasShown in the e2e tests and authz.RetryAction.
+var retried = map[string]bool{"Retry": true, "RunJobNow": true, "ContinueRepair": true, "ReviewOrderClosure": true, "CloseOrder": true}
 
 func TestEveryActionChecksTheRoleItNames(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeOf(Acting{})
 	for i := range typ.NumMethod() {
 		m := typ.Method(i)
-		if m.Name == retried {
+		if retried[m.Name] {
 			continue
 		}
 		action, ok := actingRequires[m.Name]
@@ -68,7 +68,9 @@ func TestEveryActionChecksTheRoleItNames(t *testing.T) {
 			t.Errorf("actingRequires names %s, which Acting does not have", name)
 		}
 	}
-	if _, ok := typ.MethodByName(retried); !ok {
-		t.Errorf("Acting has no %s", retried)
+	for name := range retried {
+		if _, ok := typ.MethodByName(name); !ok {
+			t.Errorf("Acting has no %s", name)
+		}
 	}
 }

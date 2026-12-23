@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -15,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -178,9 +180,16 @@ func (c *Channel) Sweep(ctx context.Context) error {
 				evidence["address"] = h.Address
 			}
 			if !c.Clock.Now().Before(h.NotAfter) {
-				message = cause.Sentence(cause.Cause{Code: cause.HostIdentityExpired}, false) + " Last seen: " + last + "."
-				evidence["cause"] = cause.HostIdentityExpired
-				evidence["notAfter"] = h.NotAfter.UTC().Format(time.RFC3339)
+				why := cause.Cause{Code: cause.HostIdentityExpired, Evidence: h.identityEvidence(c.Clock.Now())}
+				if c.Trouble(h.Host) == "copied" {
+					why = copiedCause(h.Host)
+				}
+				message = cause.Sentence(why, false) + " Last seen: " + last + "."
+				maps.Copy(evidence, why.Evidence)
+				evidence["cause"] = why.Code
+			}
+			if h.ClockOff != 0 {
+				message += " " + h.ClockWords()
 			}
 			var unchanged bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type='worker_host' AND object_id=? AND condition=? AND state='open' AND message=?)`, h.ID, SilentCondition, message).Scan(&unchanged); err != nil {
@@ -198,52 +207,62 @@ func (c *Channel) Sweep(ctx context.Context) error {
 }
 
 // identityAlerts reports an agent identity that was not renewed while it still
-// works, and once more after it is lost. At most one of the two is open.
+// works, and once more after it is lost. At most one of the two is open, and
+// neither while something else comes first.
 func (c *Channel) identityAlerts(ctx context.Context, tx *sql.Tx, hosts []Host) error {
-	rows, err := tx.QueryContext(ctx, `SELECT object_id,condition FROM alerts WHERE object_type='worker_host' AND state='open' AND condition IN (?,?)`,
-		cause.HostIdentityExpiring, cause.HostIdentityExpired)
+	rows, err := tx.QueryContext(ctx, `SELECT object_id,condition,message FROM alerts WHERE object_type='worker_host' AND state='open' AND condition IN (?,?,?)`,
+		cause.HostIdentityExpiring, cause.HostIdentityExpired, cause.HostIdentityCopied)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	open := map[[2]string]bool{}
+	open := map[[2]string]string{}
 	for rows.Next() {
 		var key [2]string
-		if err := rows.Scan(&key[0], &key[1]); err != nil {
+		var message string
+		if err := rows.Scan(&key[0], &key[1], &message); err != nil {
 			return err
 		}
-		open[key] = true
+		open[key] = message
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	due := func(h Host) string {
-		switch left := h.NotAfter.Sub(c.Clock.Now()); {
-		case h.State != "active" && h.State != "suspended":
+		switch c.Trouble(h) {
+		case "copied", "restore": // their own alert says what to do first
 			return ""
-		case left <= 0:
+		case "setup", "reinstate", "returns":
 			return cause.HostIdentityExpired
-		case left < IdentityNotice:
+		}
+		if h.State == "active" && h.NotAfter.Sub(c.Clock.Now()) < IdentityNotice {
 			return cause.HostIdentityExpiring
 		}
 		return ""
 	}
+	says := func(h Host, code string) (string, map[string]any) {
+		why := cause.Cause{Code: code, Evidence: h.identityEvidence(c.Clock.Now())}
+		return cause.Sentence(why, false), why.Evidence
+	}
 	for _, old := range hosts {
 		h, want := old, due(old)
-		if want != "" && !open[[2]string{old.ID, want}] {
+		if message, _ := says(old, want); want != "" && open[[2]string{old.ID, want}] != message {
 			current, err := get(ctx, tx, old.ID) // it may have renewed since the list was read
 			if err != nil {
 				return err
 			}
 			if h, want = current.Host, due(current.Host); want != "" {
-				why := cause.Cause{Code: want, Evidence: map[string]any{"notAfter": h.NotAfter.UTC().Format(time.RFC3339)}}
-				if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", h.ID, want, cause.Sentence(why, false), why.Evidence); err != nil {
+				message, evidence := says(h, want)
+				if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", h.ID, want, message, evidence); err != nil {
 					return err
 				}
 			}
 		}
-		for _, condition := range []string{cause.HostIdentityExpiring, cause.HostIdentityExpired} {
-			if condition != want && open[[2]string{h.ID, condition}] {
+		for _, condition := range []string{cause.HostIdentityExpiring, cause.HostIdentityExpired, cause.HostIdentityCopied} {
+			if condition == cause.HostIdentityCopied && h.copiedLately(c.Clock.Now()) {
+				continue
+			}
+			if condition != want && open[[2]string{h.ID, condition}] != "" {
 				if err := c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, condition); err != nil {
 					return err
 				}
@@ -278,6 +297,7 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 	var r record
 	var h identity
 	var ahead bool
+	var later error
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		h, err = scanIdentity(tx.QueryRowContext(ctx, `SELECT `+hostCols+` FROM worker_hosts WHERE connection_id=?`, connectionID))
@@ -308,6 +328,12 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 		if o.Kind == Bind && r.lease == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 			if err := h.CheckBindingPayload(*o.Binding); err != nil {
 				return err
+			}
+			if r.state == "" || r.state == "offered" {
+				var failed error
+				if later, failed = c.bindWaits(ctx, tx, r, call.JobID, o); failed != nil || later != nil {
+					return failed
+				}
 			}
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -402,6 +428,8 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 	})
 	var parked *engine.Parked
 	switch {
+	case err == nil && later != nil:
+		return nil, later
 	case errors.As(err, &parked):
 		return nil, parked
 	case errors.Is(err, ErrAuth), errors.Is(err, store.ErrNotFound):
@@ -441,6 +469,18 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 	return nil, &engine.Wait{After: after, Reason: reason, Free: o.Kind != DNSChallenge}
 }
 
+// bindWaits asks whether a bind has to wait that no agent has taken. An offer r
+// that has to is withdrawn, so the job asks again and gets the wait.
+func (c *Channel) bindWaits(ctx context.Context, tx *sql.Tx, r record, jobID string, o Operation) (wait, err error) {
+	if o.Kind != Bind || c.BindWindow == nil {
+		return nil, nil
+	}
+	if wait, err = c.BindWindow(ctx, tx, jobID, *o.Binding); err != nil || wait == nil || r.id == "" {
+		return wait, err
+	}
+	return wait, c.withdraw(ctx, tx, r, o.Kind, "maintenance_window")
+}
+
 type Lease struct {
 	WindowsRoles          string
 	Mode                  string
@@ -461,6 +501,8 @@ type Lease struct {
 	CertificateDetails bool
 	// LinuxServices is offered only to a Linux host, for the same inspection.
 	LinuxServices bool
+	// HeldBindings is offered with an inventory of bindings (see HeldBindingsFeature).
+	HeldBindings bool
 	// LegacyKey is offered only with an import (see LegacyKeyFeature).
 	LegacyKey bool
 	// LDAPSServedNames is offered only for a standalone preflight.
@@ -469,6 +511,9 @@ type Lease struct {
 	// initialize_binding, so the response advertises
 	// BindingInitializationFeature (see Lease.Features).
 	BindingInitialization bool
+	// AgentRoot is the root of the host's tenant, for an agent that can change
+	// to it.
+	AgentRoot []byte
 }
 
 func ready(ctx context.Context, tx *sql.Tx) error {
@@ -500,6 +545,9 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 	}
 	if initializationKind(o.Kind) && !h.Host.SupportsBindingInitialization() {
 		return ErrConflict
+	}
+	if err := authorizeFarm(ctx, tx, h.Host, o); err != nil {
+		return err
 	}
 	j, err := engine.JobIn(ctx, tx, r.job)
 	if err != nil {
@@ -583,7 +631,8 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 	}
 	if o.Kind == ImportPFX || o.Kind == Bind || o.Kind == InitializeBinding {
 		// Revocation can commit between offer, lease and artifact fetch.
-		// A rollback selects the old fingerprint, not the deployment's version.
+		// Putting the previous certificate back selects its fingerprint, not the
+		// deployment's version. A leaked key does not stop that.
 		if o.Fingerprint != "" {
 			if blocked, err := store.FingerprintDeliveryBlocked(ctx, tx, o.Fingerprint); err != nil {
 				return err
@@ -598,6 +647,13 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 			}
 			if !c.Clock.Now().Before(v.NotAfter) {
 				return ErrConflict
+			}
+			if o.Fingerprint == "" || o.Fingerprint == v.Fingerprint {
+				if blocked, err := store.VersionDeliveryBlocked(ctx, tx, v.ID); err != nil {
+					return err
+				} else if blocked {
+					return ErrConflict
+				}
 			}
 		}
 		places, err := store.ListDeploymentBindings(ctx, tx, d.ID)
@@ -663,7 +719,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
 		return Lease{}, ErrInvalid
 	}
-	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
+	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || !ValidAgentRoot(agentPoll.Root) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
 		return Lease{}, ErrInvalid
 	}
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
@@ -679,6 +735,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		(agentPoll.RolledBack && agentPoll.Committed) || (agentPoll.RollbackRefused && (agentPoll.RolledBack || agentPoll.Committed)) {
 		return Lease{}, ErrInvalid
 	}
+	if p.own {
+		agentPoll.Root = AgentRootOwn
+	}
 	var out Lease
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
 		h, err := c.peer(ctx, tx, p)
@@ -692,14 +751,21 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		out.AgentPolicy = h.AgentUpdatePolicy
 		// A downgraded agent cannot confirm that a local veto was lifted.
 		// Keep the last explicit veto until a capable agent reports again.
-		if h.WindowsRoleReport == "blocked" && agentPoll.WindowsRoleReport == "" {
-			agentPoll.WindowsRoleReport = "blocked"
+		if h.WindowsRoleReport == rolesBlocked && agentPoll.WindowsRoleReport == "" {
+			agentPoll.WindowsRoleReport = rolesBlocked
 		}
 		now := c.Clock.Now()
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=? WHERE id=?`,
-			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, h.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, agentPoll.Root, clockOffMS(agentPoll.Time, now), h.ID); err != nil {
 			return err
 		}
+		// From its first use the current identity is the only one.
+		if p.serial == h.serial && (h.previousSerial != "" || !h.identityOpen.IsZero()) {
+			if _, err := tx.ExecContext(ctx, `UPDATE worker_hosts SET previous_serial='',identity_open_ms=0 WHERE id=?`, h.ID); err != nil {
+				return err
+			}
+		}
+		out.AgentRoot = c.offerRoot(p, agentPoll.Root)
 		h.WindowsRoleReport = agentPoll.WindowsRoleReport
 		if h.WindowsRoles != "" && h.roleCapable() {
 			if !validWindowsRoles(h.WindowsRoles) {
@@ -820,10 +886,13 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 				return err
 			}
 			if err := c.checkImport(ctx, tx, imp, now); errors.Is(err, errImportCheck) {
-				return c.withdrawImport(ctx, tx, r)
+				return c.withdraw(ctx, tx, r, o.Kind, "import_check")
 			} else if err != nil {
 				return err
 			}
+		}
+		if wait, err := c.bindWaits(ctx, tx, r, r.job, o); err != nil || wait != nil {
+			return err
 		}
 		if readOnly(o.Kind) {
 			o = currentHost.compatibleRead(o)
@@ -843,6 +912,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 		out.ID, out.Lease, out.Seconds, out.Operation = r.id, lease, int(LeaseDuration/time.Second), o
 		out.CertificateDetails = certificateDetails(r, o)
 		out.LinuxServices = out.CertificateDetails && h.Linux != nil
+		out.HeldBindings = heldBindings(h, o)
 		out.LDAPSServedNames = ldapsServedNames(ctx, tx, r, o)
 		out.BindingInitialization = initializationKind(o.Kind)
 		out.BindingPasswords = c.linuxBindingPasswords(ctx, tx, h, o)
@@ -1058,7 +1128,15 @@ func (c *Channel) Artifact(ctx context.Context, p Peer, id, lease string, token 
 				return ErrUnavailable
 			}
 		}
-		keyPEM, err := c.Keys.Get(ctx, tx, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
+		places, err := store.ListDeploymentBindings(ctx, tx, dep.ID)
+		if err != nil {
+			return err
+		}
+		var bindings []string
+		for _, p := range places {
+			bindings = append(bindings, p.BindingID)
+		}
+		keyPEM, err := c.Keys.Get(keyuse.To(ctx, bindings...), tx, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
 		if err != nil {
 			return err
 		}

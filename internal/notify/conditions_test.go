@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"database/sql"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -34,15 +35,25 @@ var raisedAlerts = map[string][]alertCase{
 	`adcs/issuer.go | "certificate" | conditionIssuance`:                                       {{"certificate", "a", "issuance_failed"}},
 	`app/anchor.go | "system" | ConditionAuditChain`:                                           {{"system", "audit", "audit_chain"}},
 	`app/anchor.go | "tenant" | ConditionTenantAuditChain`:                                     {{"tenant", "tenant-1", "tenant_audit_chain"}},
+	`app/contain.go | "system" | engine.ConditionPassPanicked`:                                 {{"system", "task:cleanup", "pass_panicked"}},
+	`engine/engine.go | "job" | ConditionPassPanicked`:                                         {{"job", "issue-a", "pass_panicked"}},
 	`app/disk_space.go | "system" | cause.DiskSpace`:                                           {{"system", "storage", cause.DiskSpace}},
 	`app/cells.go | "tenant" | cellUnavailable`:                                                {{"tenant", "tenant-1", "tenant_unavailable"}},
+	`app/tenant_delete.go | "tenant" | cause.TenantFilesRemain`:                                {{"tenant", "tenant-1", cause.TenantFilesRemain}},
+	`app/tenant_runtime.go | "tenant" | cellUnavailable`:                                       {{"tenant", "tenant-1", "tenant_unavailable"}},
 	`app/tenant_admission.go | "tenant" | cellUnavailable`:                                     {{"tenant", "tenant-1", "tenant_unavailable"}},
 	`app/cells.go | kind | condition`:                                                          {{"tenant", "tenant-1", "device_claimed_by_other_tenant"}},
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
 	`app/consolehost.go | "system" | ConditionConsoleNames`:                                    {{"system", "console", "console_names"}},
 	`app/monitoring.go | "system" | condition`:                                                 {{"system", "destinations", cause.DestinationAddressesPending}, {"system", "destinations", cause.NotificationChannelUnusable}},
+	`lifecycle/revoked_in_use.go | "certificate" | cause.RevokedInUse`:                         {{"certificate", "a", cause.RevokedInUse}},
+	`lifecycle/leaked_key.go | "certificate" | cause.LeakedKey`:                                {{"certificate", "a", cause.LeakedKey}},
+	`lifecycle/redelivery.go | "consumer" | condition`:                                         {{"consumer", "target", "deploy_failed:b"}},
 	`lifecycle/namecheck.go | "certificate" | cause.NameUnreachable`:                           {{"certificate", "a", cause.NameUnreachable}},
+	`app/listener_names.go | "system" | ConditionListenerNames`:                                {{"system", "listener_names", "listener_names_waiting"}},
+	`app/shared_console.go | "system" | ConditionConsolePlaces`:                                {{"system", "console_places", "console_certificate_places"}},
 	`app/validation_listener.go | "system" | ConditionValidationListener`:                      {{"system", "http_validation", "validation_listener_closed"}, {"system", "tls_validation", "validation_listener_closed"}},
+	`serversettings/service.go | "system" | ConditionNotApplied`:                               {{"system", "server_settings", "server_settings_not_applied"}},
 	`app/est_listener.go | "system" | ConditionESTListener`:                                    {{"system", "est", "est_listener_closed"}},
 	`app/validation_listener.go | "system" | ConditionListenerFull`:                            {{"system", "est", "listener_full"}, {"system", "http_validation", "listener_full"}, {"system", "tls_validation", "listener_full"}},
 	`app/tenant_restore.go | "tenant" | ConditionTenantAuditChain`:                             {{"tenant", "tenant-1", "tenant_audit_chain"}},
@@ -70,23 +81,28 @@ var raisedAlerts = map[string][]alertCase{
 	`discovery/scan.go | scanObject | cause.DiscoveryScanFailed`:                               {{"discovery_scan_job", "scan", cause.DiscoveryScanFailed}},
 	`erasure/erasure.go | AlertObjectType | ConditionInvalid`:                                  {{"system", "erasures", cause.ErasureLedgerInvalid}},
 	`erasure/erasure.go | AlertObjectType | ConditionWALUnconfirmed`:                           {{"system", "erasures", cause.ErasureWALUnconfirmed}},
-	`issuingca/crl.go | "ca_profile" | cause.CRLPublicationFailed`:                             {{"ca_profile", "ca", cause.CRLPublicationFailed}},
-	`issuingca/crl_quarantine.go | "ca_profile" | cause.CRLRestoreHold`:                        {{"ca_profile", "ca", cause.CRLRestoreHold}},
-	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiring`:                             {{"ca_profile", "ca", cause.IssuingCAExpiring}},
-	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiryCheckFailed`:                    {{"ca_profile", "ca", cause.IssuingCAExpiryCheckFailed}},
+	`issuingca/crl.go | "ca_profile" | cause.CRLPublicationFailed`:                             {{"ca_profile", "issuing", cause.CRLPublicationFailed}},
+	`issuingca/crl_quarantine.go | "ca_profile" | cause.CRLRestoreHold`:                        {{"ca_profile", "issuing", cause.CRLRestoreHold}},
+	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiring`:                             {{"ca_profile", "issuing", cause.IssuingCAExpiring}},
+	`issuingca/expiry.go | "ca_profile" | cause.IssuingCAExpiryCheckFailed`:                    {{"ca_profile", "issuing", cause.IssuingCAExpiryCheckFailed}},
 	`issuingca/expiry.go | "certificate" | cause.IssuingCARetired`:                             {{"certificate", "a", cause.IssuingCARetired}},
 	`issuingca/issuer.go | "certificate" | conditionIssuance`:                                  {{"certificate", "a", "issuance_failed"}},
-	`lifecycle/actions.go | "ca_profile" | causes.IssuingCATrustChanged`:                       {{"ca_profile", "ca", cause.IssuingCATrustChanged}},
+	`lifecycle/actions.go | "ca_profile" | causes.IssuingCATrustChanged`:                       {{"ca_profile", "issuing", cause.IssuingCATrustChanged}},
 	`lifecycle/actions.go | "certificate" | condition`:                                         {{"certificate", "a", cause.ADCSCAError}, {"certificate", "a", "issuance_failed"}},
 	`lifecycle/actions.go | "consumer" | causes.HostInspectOnly`:                               {{"consumer", "target", cause.HostInspectOnly}},
 	`lifecycle/actions.go | "consumer" | why.Code`:                                             {{"consumer", "target", cause.PriorAtomicUploadUnresolved}},
 	`lifecycle/approval_parking.go | kind | condition`:                                         {{"certificate", "a", ApprovalDue}, {"certificate", "a", cause.ApprovalMissing}, {"consumer", "target", cause.ApprovalMissing}},
+	`lifecycle/customer_reports.go | notify.CustomerReport | condition + x.Period`:             {{"customer_report", "report", "report_held:2026-11"}, {"customer_report", "report", "report_not_sent:2026-11"}},
+	`notify/report.go | CustomerReport | ConditionReportNotSent + ref.Period`:                  {{"customer_report", "report", "report_not_sent:2026-11"}},
+	`lifecycle/ca_reissue.go | "ca_profile" | cause.CAReissueWaits`:                            {{"ca_profile", "ca", cause.CAReissueWaits}},
+	`lifecycle/system_setup_alerts.go | "system_setup" | causes.SetupWaits`:                    {{"system_setup", "setup", cause.SetupWaits}},
 	`lifecycle/clock.go | "ca_profile" | ConditionClockOffset`:                                 {{"ca_profile", "ca", cause.ClockOffset}},
 	`lifecycle/connection_certificate.go | "connection_profile" | connectionCertificateExpiry`: {{"connection_profile", "p", "connection_certificate_expiry"}},
 	`lifecycle/delivery_retire.go | "consumer" | condition`:                                    {{"consumer", "target", "deploy_failed:b"}},
 	`lifecycle/local_expiry.go | "certificate" | ConditionExpiring`:                            {{"certificate", "a", "expiring"}},
 	`lifecycle/local_expiry.go | "consumer" | key.condition`: {{"consumer", "target", "live_stale:bind"}, {"consumer", "target", "live_expiring:bind"},
 		{"consumer", "target", "delivery_window_expiry:bind"}, {"consumer", "target", "delivery_window_invalid"}},
+	`lifecycle/host_certificates.go | "worker_host" | k.condition`:         {{"worker_host", "host-1", "unmanaged_expiring:" + strings.Repeat("a", 64)}},
 	`lifecycle/managed_probe.go | "consumer" | condition`:                  {{"consumer", "target", "live_expiring:bind"}},
 	`lifecycle/renewal.go | "certificate" | conditionClockSkew`:            {{"certificate", "a", "clock_skew"}},
 	`lifecycle/renewal.go | "certificate" | conditionRenewalNotExtended`:   {{"certificate", "a", "renewal_not_extended"}},
@@ -94,11 +110,11 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/tenant_networks.go | "system" | cause.TenantNetworkMissing`: {{"system", "tenant_networks", cause.TenantNetworkMissing}},
 	`lifecycle/scheduler_alerts.go | "certificate" | ConditionExpiring`:    {{"certificate", "a", "expiring"}},
 	`monitor/manual.go | "certificate" | cause.ManualCSRReady`:             {{"certificate", "a", cause.ManualCSRReady}},
-	`monitor/probe.go | ObjectType | cause.DeviceUnreachable`:              {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}},
+	`monitor/probe.go | ObjectType | condition`:                            {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.DiscoveryScanRefused}},
 	`monitor/probe.go | ObjectType | code`: {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}, {"monitored_endpoint", "endpoint", cause.DiscoveryExpiring},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryWeakKey}, {"monitored_endpoint", "endpoint", cause.DiscoveryWeakSignature}, {"monitored_endpoint", "endpoint", cause.DiscoveryNameMismatch},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryChainIncomplete}, {"monitored_endpoint", "endpoint", cause.DiscoveryChainUntrusted}, {"monitored_endpoint", "endpoint", cause.DiscoverySelfSigned},
-		{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.EndpointNotObservable}, {"monitored_endpoint", "endpoint", cause.MonitorFingerprintAlternating}},
+		{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.EndpointNotObservable}, {"monitored_endpoint", "endpoint", cause.MonitorFingerprintAlternating}},
 	`notify/outbox.go | "notification_channel" | ConditionFailed`:                          {{"notification_channel", "relay", ConditionFailed}},
 	`scep/intune.go | "scep_profile" | intuneCondition`:                                    {{"scep_profile", "scep", "scep_intune_certificate"}},
 	`scep/maintenance.go | "scep_profile" | grantCondition`:                                {{"scep_profile", "scep", "scep_grant_expiring"}},
@@ -113,6 +129,7 @@ var raisedAlerts = map[string][]alertCase{
 	`workerchan/linux.go | "worker_host" | LinuxReceiptQuarantined`:                        {{"worker_host", "host-1", "linux_receipt_quarantined"}},
 	`workerchan/operations.go | "worker_host" | LeaseCondition`:                            {{"worker_host", "host-1", "worker_lease_unknown"}},
 	`workerchan/operations.go | "worker_host" | want`:                                      {{"worker_host", "host-1", cause.HostIdentityExpiring}, {"worker_host", "host-1", cause.HostIdentityExpired}},
+	`workerchan/outdated.go | "worker_host" | why.Code`:                                    {{"worker_host", "host-1", cause.HostIdentityCopied}, {"worker_host", "host-1", cause.HostIdentityReturned}},
 	`workerchan/operations.go | "worker_host" | SilentCondition`:                           {{"worker_host", "host-1", "host_silent"}},
 	`workerchan/production_rollout.go | key.Type | cause.AgentUpdateReleaseHalted`:         {{"agent_release", "1.4.0 sha256:0123456789abcdef", cause.AgentUpdateReleaseHalted}},
 	`workerchan/production_slots.go | "worker_host" | cause.AgentUpdateSlotStalled`:        {{"worker_host", "host-1", cause.AgentUpdateSlotStalled}},
@@ -121,10 +138,10 @@ var raisedAlerts = map[string][]alertCase{
 // alertLinks is the page of each object type. An object needs its own page,
 // or the page on which its state is shown.
 var alertLinks = map[string]string{
-	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca",
-	"certificate": "certificates/a", "connection_profile": "consumers/connections/p", "consumer": "consumers/target", "discovery_ct_watch": "discovery/ct-watches/watch",
+	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca", "ca_profile issuing": "settings/ca/vernimp/issuing",
+	"certificate": "certificates/a", "connection_profile": "consumers/connections/p", "consumer": "consumers/target", "customer_report": "reports/report/2026-11", "discovery_ct_watch": "discovery/ct-watches/watch",
 	"discovery_scan_job": "discovery/scan-jobs", "dns_profile": "settings/dns?profile=dns", "dns_record": "settings/dns?profile=dns", "job": "jobs/issue-a",
-	"monitored_endpoint": "discovery/monitored-endpoints/endpoint", "notification_channel": "settings/notifications", "release": "settings/updates", "scep_profile": "settings/scep/scep", "sign_in": "settings/signin",
+	"monitored_endpoint": "discovery/monitored-endpoints/endpoint", "notification_channel": "settings/notifications", "release": "settings/updates", "scep_profile": "settings/scep/scep", "sign_in": "settings/signin", "system_setup": "secure/setup",
 	"tenant": "settings/tenants", "worker_host": "hosts/host-1",
 }
 
@@ -179,6 +196,34 @@ func raisingCalls(t *testing.T) []string {
 	return slices.Sorted(maps.Keys(found))
 }
 
+// alertFixture has one object of each kind that an alert can be about.
+func alertFixture(t *testing.T) *Service {
+	t.Helper()
+	s, _, _ := routingFixture(t)
+	s.publicURL = "https://console.example.test"
+	_, err := s.db.SQL().ExecContext(t.Context(), `
+ INSERT INTO system_setups(id,author_id,connection_profile_id,plan,state,created_ms,updated_ms) VALUES('setup','requester','p','{}','open',0,0);
+ INSERT INTO worker_hosts(id,hostname,display_name,address,environment,fingerprint,state,created_ms,csr) VALUES('host-1','web-01.example.test','Web 01','192.0.2.10','lab','f1','active',0,'');
+ INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns','Example zone','test','','lab',0);
+ INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue_certificate','issue-a','certificate','a','needs_attention',0,0,0);
+ INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms) VALUES('order','a','issue-a','ca','failed','',0,0);
+ INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES('record','order','dns','_acme-challenge.example.test','v','created',0,0);
+ INSERT INTO approvals(id,kind,certificate_id,state,created_by,created_ms,expires_ms) VALUES('grant','standing','a','active','requester',0,1);
+ INSERT INTO bindings(id,certificate_id,consumer_id,connection_profile_id,kind,created_ms) VALUES('bind','b','target','p','test',0);
+ INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms) VALUES('tenant-1','Example tenant',0,'active',1,1,0,0);
+ INSERT INTO ca_profiles(id,name,directory_url,environment,source,created_ms) VALUES('issuing','Lab issuing CA','','lab','vernimp',0);
+ INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES('ca','root','{}');
+ INSERT INTO acmes_profiles(id,name,ca_id,environment,policy,created_by) VALUES('enroll','Lab enrollment','ca','lab','{}','requester');
+ INSERT INTO scep_profiles(id,name,ca_id,environment,policy,created_by,created_ms,updated_ms) VALUES('scep','Printer enrollment','ca','lab','{}','requester',0,0);
+ INSERT INTO discovery_sources(id,kind,name) VALUES('ct','ct','CT');
+ INSERT INTO discovery_ct_watches(id,source_id,domain,interval_seconds,expected_issuers,paused,revision) VALUES('watch','ct','example.test',3600,'[]',0,1);
+ INSERT INTO discovery_scan_jobs(id,name,settings,paused,revision) VALUES('scan','Server room','{}',0,1);
+ INSERT INTO customer_reports(id,revision,customer,spec,created_ms) VALUES('report',1,'Example Customer','{}',0);
+ INSERT INTO monitored_endpoints(id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,next_probe_ms) VALUES('endpoint','Intranet','web.example.test',443,'tls','web.example.test',3600,'[]',0,0);`)
+	checkRouting(t, err)
+	return s
+}
+
 func TestEveryRaisedAlertIsExplained(t *testing.T) {
 	found := raisingCalls(t)
 	for _, call := range found {
@@ -192,26 +237,8 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 		}
 	}
 
-	s, _, _ := routingFixture(t)
+	s := alertFixture(t)
 	ctx := t.Context()
-	s.publicURL = "https://console.example.test"
-	_, err := s.db.SQL().ExecContext(ctx, `
- INSERT INTO worker_hosts(id,hostname,display_name,address,environment,fingerprint,state,created_ms,csr) VALUES('host-1','web-01.example.test','Web 01','192.0.2.10','lab','f1','active',0,'');
- INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns','Example zone','test','','lab',0);
- INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('issue-a','issue_certificate','issue-a','certificate','a','needs_attention',0,0,0);
- INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,created_ms,updated_ms) VALUES('order','a','issue-a','ca','failed','',0,0);
- INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES('record','order','dns','_acme-challenge.example.test','v','created',0,0);
- INSERT INTO approvals(id,kind,certificate_id,state,created_by,created_ms,expires_ms) VALUES('grant','standing','a','active','requester',0,1);
- INSERT INTO bindings(id,certificate_id,consumer_id,connection_profile_id,kind,created_ms) VALUES('bind','b','target','p','test',0);
- INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms) VALUES('tenant-1','Example tenant',0,'active',1,1,0,0);
- INSERT INTO issuing_ca_profiles(ca_profile_id,kind,policy) VALUES('ca','root','{}');
- INSERT INTO acmes_profiles(id,name,ca_id,environment,policy,created_by) VALUES('enroll','Lab enrollment','ca','lab','{}','requester');
- INSERT INTO scep_profiles(id,name,ca_id,environment,policy,created_by,created_ms,updated_ms) VALUES('scep','Printer enrollment','ca','lab','{}','requester',0,0);
- INSERT INTO discovery_sources(id,kind,name) VALUES('ct','ct','CT');
- INSERT INTO discovery_ct_watches(id,source_id,domain,interval_seconds,expected_issuers,paused,revision) VALUES('watch','ct','example.test',3600,'[]',0,1);
- INSERT INTO discovery_scan_jobs(id,name,settings,paused,revision) VALUES('scan','Server room','{}',0,1);
- INSERT INTO monitored_endpoints(id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,next_probe_ms) VALUES('endpoint','Intranet','web.example.test',443,'tls','web.example.test',3600,'[]',0,0);`)
-	checkRouting(t, err)
 	generic := cause.Sentence(cause.Cause{Code: cause.Failed}, false)
 	covered := map[string]bool{}
 	for _, call := range slices.Sorted(maps.Keys(raisedAlerts)) {
@@ -221,14 +248,18 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 			m, err := s.alert(ctx, s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
 			checkRouting(t, err)
 			at := c.kind + "/" + c.condition
-			if _, ok := explanations[code]; !ok {
+			entry, ok := explain(code, c.kind, nil)
+			if !ok {
 				t.Errorf("%s has no entry in explanations", at)
 			}
 			if m.Cause.Summary == "" || m.Cause.Summary == generic || strings.HasPrefix(m.Cause.Summary, "VERNIMP reports: ") {
 				t.Errorf("%s does not say what is wrong: %q", at, m.Cause.Summary)
 			}
-			if explanations[code].next == "" || m.NextAction == "" {
+			if entry.next == "" || m.NextAction == "" {
 				t.Errorf("%s does not say what to do", at)
+			}
+			if entry.title == "" || m.Title != entry.title {
+				t.Errorf("%s has no title", at)
 			}
 			if m.Object.Name == "" || m.Object.Name == c.id || !strings.HasSuffix(m.Subject, ": "+m.Object.Name) {
 				t.Errorf("%s does not name its object: %q", at, m.Subject)
@@ -236,6 +267,15 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 			want := alertLinks[c.kind]
 			if c.kind == "system" {
 				want = systemObjects[c.id][1]
+				if strings.HasPrefix(c.id, "task:") {
+					want = "alerts"
+				}
+			}
+			if own := alertLinks[c.kind+" "+c.id]; own != "" {
+				want = own
+			}
+			if elsewhere := conditionPages[code]; elsewhere != "" {
+				want = elsewhere
 			}
 			if want == "" || !strings.HasPrefix(m.URL, "https://console.example.test/#"+want) {
 				t.Errorf("%s links to %q, want %q", at, m.URL, want)
@@ -245,9 +285,45 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 			}
 		}
 	}
-	for code := range explanations {
-		if !covered[code] {
-			t.Errorf("explanations holds %s, which nothing raises", code)
+	for key := range explanations {
+		if code, _, _ := strings.Cut(key, " "); !covered[code] {
+			t.Errorf("explanations holds %s, which nothing raises", key)
+		}
+	}
+}
+
+// Whatever closes because its object was removed leads to the alerts. The page
+// of the object is gone.
+func TestClosingMessageOfARemovedObjectLeadsToTheAlerts(t *testing.T) {
+	s := alertFixture(t)
+	ctx := t.Context()
+	in := routingInput()
+	in.Events, in.TeamID, in.Environment = []string{Resolved}, "", ""
+	_, err := s.SaveRule(ctx, "admin", "", in)
+	checkRouting(t, err)
+	seen := map[alertCase]bool{}
+	for _, cases := range raisedAlerts {
+		for _, c := range cases {
+			if seen[c] {
+				continue
+			}
+			seen[c] = true
+			checkRouting(t, s.aud.RaiseAlert(ctx, s.db.SQL(), c.kind, c.id, c.condition, "excluded"))
+			checkRouting(t, s.db.Tx(ctx, func(tx *sql.Tx) error {
+				_, err := s.aud.CloseRemovedObject(ctx, tx, c.kind, c.id, "Old name")
+				return err
+			}))
+			var url string
+			checkRouting(t, s.db.SQL().QueryRowContext(ctx, `SELECT COALESCE(MAX(json_extract(payload,'$.url')),'no message') FROM notification_outbox`).Scan(&url))
+			want := "https://console.example.test/#alerts"
+			if c.kind == "notification_channel" {
+				want = "no message" // a channel does not report itself
+			}
+			if url != want {
+				t.Errorf("%s/%s leads to %q", c.kind, c.condition, url)
+			}
+			_, err := s.db.SQL().ExecContext(ctx, `DELETE FROM notification_outbox`)
+			checkRouting(t, err)
 		}
 	}
 }
@@ -289,23 +365,29 @@ func TestTenantAlertLinksOpenInTheTenant(t *testing.T) {
 	checkRouting(t, err)
 	var console []string
 	for _, page := range serverPages {
+		if page == "settings/server" {
+			continue // a platform administrator opens it from a tenant
+		}
 		console = append(console, "'"+strings.TrimPrefix(page, "settings/")+"'")
 	}
 	if want := "SERVER_SETTINGS = [" + strings.Join(console, ", ") + "]"; !bytes.Contains(source, []byte(want)) {
 		t.Errorf("the console does not close the same pages: %s", want)
 	}
-	for id, object := range systemObjects {
-		m, err := s.alert(t.Context(), s.db.SQL(), "system", id, cause.ErasureLedgerInvalid, map[string]any{})
-		checkRouting(t, err)
-		want := object[1]
-		if slices.Contains(serverPages, want) {
-			want = "alerts"
-		}
-		if !strings.HasSuffix(m.URL, "/#"+want+"?linkHint=tenant-one") {
-			t.Errorf("%s links to %q", id, m.URL)
-		}
-		if !strings.Contains(m.NextAction, "server administrator") {
-			t.Errorf("%s does not name who can act: %q", id, m.NextAction)
+	for _, cases := range raisedAlerts {
+		for _, c := range cases {
+			m, err := s.alert(t.Context(), s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
+			checkRouting(t, err)
+			for _, page := range serverPages {
+				if strings.Contains(m.URL, "#"+page) || strings.Contains(m.NextAction, pageNames[page]) {
+					t.Errorf("%s %s sends a tenant to a page it does not have: %s %s", c.kind, c.condition, m.URL, m.NextAction)
+				}
+			}
+			if !strings.HasSuffix(m.URL, "linkHint=tenant-one") {
+				t.Errorf("%s %s links to %q", c.kind, c.condition, m.URL)
+			}
+			if strings.HasSuffix(m.URL, "/#alerts?linkHint=tenant-one") && tenantNext[c.condition] == "" && c.kind != "system" {
+				t.Errorf("%s %s does not name who can act: %q", c.kind, c.condition, m.NextAction)
+			}
 		}
 	}
 }

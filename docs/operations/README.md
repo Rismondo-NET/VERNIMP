@@ -6,21 +6,21 @@ Use one low-risk service to prove the entire path before you add more destinatio
 
 ## Plan the boundaries
 
-The server configuration on a managed installation is `/etc/vernimp/vernimpd.json`. Read the [installation guide](../installation/README.md) before changing network access. Use the installer for the settings it manages. Keep a working session and an independent way back into the host while changing addresses.
+Change these settings under **Settings → Server settings** in the console. The configuration file on the server, `/etc/vernimp/vernimpd.json`, holds only the start values. Read [Server settings](../RUNBOOK.md#change-server-settings) before changing network access. Keep a working session and an independent way back into the host while changing addresses.
 
 | Setting | What to decide |
 | --- | --- |
-| `lab_networks`, `staging_device_networks`, `device_allow_cidrs` | Separate lab, staging and production devices into disjoint address ranges. An empty list grants no access. Verify which source address the server sees for agents. |
-| `scan_allow_cidrs` | Set a separate boundary for read-only inventory. A discovery result does not authorize delivery. |
-| `staging_zones` | Reserve DNS zones solely for tests. With no staging zones, treat DNS profiles as production. |
-| `dns_resolvers` | Configure trusted resolvers as `host:port` that see public DNS. Public endpoint checks require them and reject disallowed answers. Verify split DNS before your first order. |
-| `issuing_ca_trust_anchors` | Identify the issuing roots that qualify for lab or staging. Check the actual issuer chain before trusting an internal CA. |
-| `worker_listen` | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
-| `est_listen` | Let devices enroll and renew through EST on this address. Empty is off. Devices must reach it without a proxy that ends TLS. See the [runbook](../RUNBOOK.md#enroll-devices-through-est). |
-| `http_validation_listen`, `tls_validation_listen` | Let this server answer a CA for HTTP-01 (port 80) or TLS-ALPN-01 (port 443). Empty is off. These addresses are public and serve validation answers only. See the [runbook](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). |
-| `disable_worker_adoption` | Set to `true` if every new host must present an enrollment code. |
-| `disable_unassigned_worker_adoption` | Set to `true` to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |
-| `request_policy.disabled` | Set to `true` to stop certificate requests from people and from enrolled computers. Agents then receive no request codes. Requests already waiting can still be reviewed and declined. |
+| **Device networks** | Separate lab, staging and production devices into disjoint address ranges. An empty list grants no access. Verify which source address the server sees for agents. |
+| **Discovery → Allowed scan networks** | Set a separate boundary for read-only inventory. A discovery result does not authorize delivery. |
+| **DNS → Staging zones** | Reserve DNS zones solely for tests. With no staging zones, treat DNS profiles as production. |
+| **DNS → DNS servers** | Configure trusted resolvers as `host:port` that see public DNS. Public endpoint checks require them and reject disallowed answers. Verify split DNS before your first order. |
+| **Certificate authorities → Roots of internal CAs** | Identify the issuing roots that qualify for lab or staging. Check the actual issuer chain before trusting an internal CA. |
+| **Listeners → Agents** | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
+| **Listeners → EST** | Let devices enroll and renew through EST on this address. Empty is off. Devices must reach it without a proxy that ends TLS. See the [runbook](../RUNBOOK.md#enroll-devices-through-est). |
+| **Listeners → HTTP-01 checks**, **TLS-ALPN-01 checks** | Let this server answer a CA for HTTP-01 (port 80) or TLS-ALPN-01 (port 443). Empty is off. These addresses are public and serve validation answers only. See the [runbook](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). |
+| **Host enrollment → Enrollment without a code** | Turn it off if every new host must present an enrollment code. |
+| **Host enrollment → Hosts outside known networks** | Turn it off to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |
+| **Certificate requests** | Turn it off to stop certificate requests from people and from enrolled computers. Agents then receive no request codes. Requests already waiting can still be reviewed and declined. |
 
 Keep production outside the test ranges. An operation involving a production object needs a production approval, even when other objects belong to a test environment.
 
@@ -80,7 +80,7 @@ The tests feed synthetic data through the HTTP handler and Checkmk parser and co
 
 ## Platform updates
 
-Fresh installations use the public [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases). An explicit empty `update_repository` disables discovery. Upgrades keep the recorded selection. Use `vernimp-installer reconfigure` to change it.
+Fresh installations use the public [VERNIMP releases](https://github.com/Rismondo-NET/VERNIMP/releases). Upgrades keep the selected source. Change it, or turn update checks off, under **Settings → Server settings → Updates**.
 
 1. Open **Settings → Platform updates**. Under **Technical details**, check the exact repository and installed version. For `Rismondo-NET/VERNIMP` the server and download helper use anonymous requests. If a credential remains from an earlier setup, choose **Edit update policy** and remove it. Older binaries and restored backups can still have the old behavior.
 2. Choose **Check for updates**. Daily checks discover versions. An administrator starts installation. On a rate limit, wait until the displayed retry time.

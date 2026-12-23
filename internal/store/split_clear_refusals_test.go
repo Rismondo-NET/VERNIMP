@@ -106,6 +106,7 @@ func TestClearSplitPlatformTargetDrift(t *testing.T) {
 		{"claim", `INSERT INTO device_claims VALUES(randomblob(32),'` + projectTenant + `',1)`},
 		{"ldap", clearLDAPFixture},
 		{"address", `UPDATE agent_console_address SET selected_url=server_url`},
+		{"settings", `UPDATE server_settings SET revision=4`},
 		{"update-marker", `UPDATE platform_updates SET observed_request=''`},
 		{"request", `UPDATE platform_updates SET request_action='install',request_id='update_a',request_version='1.0.1',request_ms=2`},
 		{"ca", `UPDATE internal_ca SET cert_pem='new'`},
@@ -136,14 +137,15 @@ func TestClearSplitPlatformPartialRollback(t *testing.T) {
 		changes      int64
 	}{
 		{"address", `UPDATE agent_console_address SET version=8`, 0},
-		{"request", `UPDATE platform_updates SET request_ms=1`, 1},
-		{"ca", `UPDATE internal_ca SET cert_pem='new'`, 2},
-		{"hosts", `UPDATE console_certificate SET hosts='["fixture.invalid"]'`, 3},
-		{"ca-box", `UPDATE secrets SET created_ms=created_ms+1 WHERE purpose='internal-ca-key'`, 4},
-		{"console-box", `UPDATE secrets SET wrapped_dek=randomblob(60) WHERE purpose='console-key'`, 5},
-		{"ignore", `CREATE TRIGGER fixture BEFORE DELETE ON internal_ca BEGIN SELECT RAISE(IGNORE); END`, 2},
-		{"abort", `CREATE TRIGGER fixture BEFORE DELETE ON console_certificate BEGIN SELECT RAISE(ABORT,'fixture'); END`, 3},
-		{"side-effect", `CREATE TRIGGER fixture AFTER DELETE ON internal_ca BEGIN UPDATE users SET display_name='changed' WHERE username='admin'; END`, 7},
+		{"settings", `UPDATE server_settings SET revision=4`, 1},
+		{"request", `UPDATE platform_updates SET request_ms=1`, 2},
+		{"ca", `UPDATE internal_ca SET cert_pem='new'`, 3},
+		{"hosts", `UPDATE console_certificate SET hosts='["fixture.invalid"]'`, 4},
+		{"ca-box", `UPDATE secrets SET created_ms=created_ms+1 WHERE purpose='internal-ca-key'`, 5},
+		{"console-box", `UPDATE secrets SET wrapped_dek=randomblob(60) WHERE purpose='console-key'`, 6},
+		{"ignore", `CREATE TRIGGER fixture BEFORE DELETE ON internal_ca BEGIN SELECT RAISE(IGNORE); END`, 3},
+		{"abort", `CREATE TRIGGER fixture BEFORE DELETE ON console_certificate BEGIN SELECT RAISE(ABORT,'fixture'); END`, 4},
+		{"side-effect", `CREATE TRIGGER fixture AFTER DELETE ON internal_ca BEGIN UPDATE users SET display_name='changed' WHERE username='admin'; END`, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -229,6 +231,8 @@ func TestClearSplitPlatformWriterDrift(t *testing.T) {
 		{"backup-member", `INSERT INTO backup_set_members VALUES('s','platform',NULL,'pending',NULL,NULL,NULL)`},
 		{"projected-user", `UPDATE users SET disabled=1 WHERE username='admin'`},
 		{"user-reference", `INSERT INTO teams(id,name) VALUES('t','Fixture')`},
+		{"settings-missing", `DELETE FROM server_settings`},
+		{"settings-storage", `UPDATE server_settings SET saved=CAST(saved AS BLOB)`},
 		{"address-missing", `DELETE FROM agent_console_address`},
 		{"address-default", `UPDATE agent_console_address SET saved_default=''`},
 		{"address-version", `UPDATE agent_console_address SET version=version+1`},

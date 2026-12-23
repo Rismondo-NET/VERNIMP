@@ -31,24 +31,25 @@ var _ adapters.Adapter = (*Adapter)(nil)
 
 func (*Adapter) Manifest() adapters.Manifest {
 	kinds := []adapters.BindingKind{
-		{Kind: "rdgw", Description: "RD Gateway listener (Windows Server 2019, build 17763, or later)"},
+		{Kind: "rdgw", DefaultPort: 443, Description: "RD Gateway listener (Windows Server 2019, build 17763, or later)"},
 		{Kind: "iis", Description: "IIS HTTPS site binding (Windows Server 2019, build 17763, or later)", Params: []string{"site", "ip", "port", "hostname"}, Options: []adapters.BindingOption{{
 			Name: workerchan.IISSSLModeOption, Label: "IIS HTTPS binding mode", Default: workerchan.IISSSLModeAuto,
-			Values: []string{workerchan.IISSSLModeAuto, workerchan.IISSSLModeIP, workerchan.IISSSLModeSNI},
+			Values: []string{workerchan.IISSSLModeAuto, workerchan.IISSSLModeIP, workerchan.IISSSLModeSNI}, Unlisted: true,
 		}}},
-		{Kind: "rdp_listener", Description: "RDP-TCP listener (Windows Server 2019, build 17763, or later)"},
+		{Kind: "rdp_listener", DefaultPort: 3389, Description: "RDP-TCP listener (Windows Server 2019, build 17763, or later)"},
 		{Kind: workerchan.LDAPSBinding, Description: "Active Directory LDAPS on TCP 636 (Windows Server 2019, build 17763, or later)", Params: []string{"dc_fqdn"}, EndpointFromTarget: true, Initialization: true},
-		{Kind: workerchan.WinRMHTTPSBinding, Description: "WinRM HTTPS listener (Windows Server 2019, build 17763, or later)", Params: []string{"address"}},
-		{Kind: workerchan.SSTPBinding, Description: "RRAS SSTP VPN on TCP 443 (Windows Server 2019, build 17763, or later)", Options: []adapters.BindingOption{{
+		{Kind: workerchan.WinRMHTTPSBinding, DefaultPort: 5986, Description: "WinRM HTTPS listener (Windows Server 2019, build 17763, or later)", Params: []string{"address"}},
+		{Kind: workerchan.SSTPBinding, DefaultPort: 443, Description: "RRAS SSTP VPN on TCP 443 (Windows Server 2019, build 17763, or later)", Options: []adapters.BindingOption{{
 			Name: workerchan.SSTPOwnerOption, Label: "HTTP.sys registration owner", Default: workerchan.SSTPOwnerOnly,
 			Values: []string{workerchan.SSTPOwnerOnly, workerchan.SSTPOwnerShared},
 		}}},
 		{Kind: workerchan.RDSRoleBinding, Description: "Remote Desktop deployment role: RDWebAccess, RDRedirector, or RDPublishing (Windows Server 2019, build 17763, or later)", Params: []string{"role"}, EndpointOptional: true},
 		{Kind: workerchan.HTTPSysAppBinding, Description: "Existing HTTP.sys certificate registration of another application (Windows Server 2019, build 17763, or later)", Params: []string{"address", "port", "app_id"}},
-		{Kind: workerchan.SQLServerBinding, Description: "SQL Server instance (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
-		{Kind: workerchan.ManagementServiceBinding, Description: "IIS Management Service for Web Deploy and remote administration (Windows Server 2019, build 17763, or later)", Params: []string{}},
-		{Kind: workerchan.FederationProxyBinding, Description: "Web Application Proxy: TLS certificate for AD FS sign-in (Windows Server 2019, build 17763, or later)", Params: []string{}},
-		{Kind: workerchan.ReportingServicesBinding, Description: "SQL Server Reporting Services or Power BI Report Server (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}},
+		{Kind: workerchan.SQLServerBinding, DefaultPort: 1433, Description: "SQL Server instance (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
+		{Kind: workerchan.ManagementServiceBinding, DefaultPort: 8172, Description: "IIS Management Service for Web Deploy and remote administration (Windows Server 2019, build 17763, or later)", Params: []string{}, OwnConsumer: true},
+		{Kind: workerchan.FederationBinding, DefaultPort: 443, Description: "AD FS farm: TLS certificate of every server, given to the primary one (Windows Server 2019, build 17763, or later)", Params: []string{workerchan.FederationNodesParam}, OwnConsumer: true},
+		{Kind: workerchan.FederationProxyBinding, DefaultPort: 443, Description: "Web Application Proxy: TLS certificate for AD FS sign-in (Windows Server 2019, build 17763, or later)", Params: []string{}, OwnConsumer: true},
+		{Kind: workerchan.ReportingServicesBinding, DefaultPort: 443, Description: "SQL Server Reporting Services or Power BI Report Server (Windows Server 2019, build 17763, or later)", Params: []string{"instance"}, OwnConsumer: true},
 		storeKind(),
 	}
 	for _, profile := range []struct{ kind, description string }{
@@ -76,6 +77,13 @@ func (*Adapter) Manifest() adapters.Manifest {
 	}
 	for i := range kinds {
 		kinds[i].AgentPlatform = bindingPlatform(kinds[i].Kind)
+		switch kinds[i].Kind {
+		case linuxbinding.Nginx, linuxbinding.Apache, linuxbinding.HAProxy:
+			kinds[i].DefaultPort = 443
+		case linuxbinding.OpenClaw:
+			kinds[i].DefaultPort = 18789
+		}
+		kinds[i].Effect = effect(kinds[i].Kind)
 		if kinds[i].Kind == linuxbinding.Generic {
 			kinds[i].Options = []adapters.BindingOption{{
 				Name: linuxbinding.ProbeOption, Label: "Live check protocol", Default: "tls",
@@ -96,6 +104,25 @@ func (*Adapter) Manifest() adapters.Manifest {
 		}
 	}
 	return adapters.Manifest{Type: Type, DisplayName: "Host agent", BindingKinds: kinds, Capabilities: adapters.Capabilities{AsyncExternalActor: true, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true}}
+}
+
+// effect says what a delivery does to the users of the service.
+func effect(kind string) string {
+	switch kind {
+	case linuxbinding.Nginx, linuxbinding.Apache, linuxbinding.HAProxy:
+		return "The host tests the configuration first, then the service reloads."
+	case linuxbinding.Generic, linuxbinding.PFXUnit, linuxbinding.Unchecked:
+		return "The host tests the configuration first. The service then reloads or restarts, as set on the host."
+	case linuxbinding.PEM, linuxbinding.PFX:
+		return "The files are replaced. No service is reloaded: the program that reads them has to notice the change."
+	case workerchan.SQLServerBinding:
+		return "SQL Server uses the new certificate after its next restart. The agent restarts it only if the host allows that."
+	case workerchan.ReportingServicesBinding:
+		return "The report server does not restart. New connections fail for a moment while its addresses are set again."
+	case "rdgw":
+		return "Usually nothing is interrupted. If the gateway keeps the previous certificate, it needs a restart, which VERNIMP does not do."
+	}
+	return ""
 }
 
 // PreviousStillServedCause applies only when read-back confirmed the new
@@ -210,6 +237,9 @@ func (*Adapter) CheckTargetBinding(ctx context.Context, t adapters.Target, b ada
 		// Every Windows agent imports into LocalMachine\My and reads it back.
 		return checkStorePlace(b)
 	}
+	if err := checkFarm(ctx, c, h, b); err != nil {
+		return err
+	}
 	return h.CheckBindingPayload(requested)
 }
 
@@ -302,6 +332,13 @@ func inventory(r workerchan.InventoryResult) (adapters.Inventory, error) {
 		if b.Shared {
 			return adapters.Inventory{}, sharedBinding(k)
 		}
+		if err := b.HeldError(); err != nil {
+			if out.Held == nil {
+				out.Held = map[string]error{}
+			}
+			out.Held[k] = err
+			continue
+		}
 		out.Bindings[k] = []string{b.Fingerprint}
 	}
 	return out, nil
@@ -328,7 +365,10 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 	}
 	inv, err := readInventory(ctx, t, r.Fingerprint, b)
 	if err != nil {
-		return adapters.Plan{}, settledRead(err, b)
+		return adapters.Plan{}, farmRead(settledRead(err, b))
+	}
+	if b, err = readable(b, inv); err != nil {
+		return adapters.Plan{}, err
 	}
 	// A service selector also returns the leaf it uses, even for an
 	// unmanaged key. In that case only a separate, selector-free inventory
@@ -350,6 +390,26 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 	return a.withServiceEffects(ctx, t, p, b, err)
 }
 
+// readable leaves out the bindings that the host holds. For one binding the
+// reason is the answer, as it is when the host refuses the whole inventory.
+func readable(bindings []adapters.Binding, inv adapters.Inventory) ([]adapters.Binding, error) {
+	if len(inv.Held) == 0 {
+		return bindings, nil
+	}
+	var rest []adapters.Binding
+	for _, b := range bindings {
+		if err := inv.Held[b.Key()]; err == nil {
+			rest = append(rest, b)
+		} else {
+			inv.Held[b.Key()] = farmRead(settledRead(err, nil))
+			if len(bindings) == 1 {
+				return nil, placeError(b, inv.Held[b.Key()])
+			}
+		}
+	}
+	return rest, nil
+}
+
 func planSelections(r adapters.Request, bindings []adapters.Binding, inv adapters.Inventory) (adapters.Plan, error) {
 	return planPlaces(r, bindings, inv, true)
 }
@@ -358,7 +418,7 @@ func planSelections(r adapters.Request, bindings []adapters.Binding, inv adapter
 // leaf, so a reported leaf is the agent's own import with its key; only then
 // does a store place count as already delivered.
 func planPlaces(r adapters.Request, bindings []adapters.Binding, inv adapters.Inventory, managed bool) (adapters.Plan, error) {
-	p := adapters.Plan{ObjectName: r.Fingerprint}
+	p := adapters.Plan{ObjectName: r.Fingerprint, Held: inv.Held}
 	byFP := map[string]adapters.Object{}
 	for _, obj := range inv.Objects {
 		byFP[obj.Fingerprint] = obj
@@ -421,6 +481,9 @@ func (*Adapter) Bind(ctx context.Context, t adapters.Target, b adapters.Binding,
 	if storePlace(b) {
 		return confirmStored(ctx, t, c.To)
 	}
+	if err := checkFarmNow(ctx, t, b); err != nil {
+		return err
+	}
 	p := selection(b)
 	return call(ctx, t, workerchan.Operation{Kind: workerchan.Bind, Binding: &p, Fingerprint: c.To, Previous: &c.From}, nil)
 }
@@ -453,7 +516,7 @@ func (*Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bi
 		var r workerchan.ReadResult
 		p := selection(b)
 		if err := call(ctx, t, workerchan.Operation{Kind: workerchan.ReadBinding, Binding: &p}, &r); err != nil {
-			return st, err
+			return st, placeError(b, farmRead(err))
 		}
 		if r.Fingerprint == nil {
 			return st, remote.Errorf(remote.Terminal, "the worker did not report a binding fingerprint")

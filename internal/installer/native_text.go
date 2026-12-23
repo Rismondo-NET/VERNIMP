@@ -19,6 +19,14 @@ func hostCommandEnvironment(program string, args []string) ([]string, error) {
 			return nil, errors.New("unapproved transient service command")
 		}
 	case "/usr/bin/systemctl", "/usr/bin/timedatectl", "/usr/bin/systemd-detect-virt", "/usr/bin/getent", "/usr/sbin/useradd":
+	case "/usr/bin/journalctl":
+		if !slices.Equal(args, []string{"--unit=" + units[0], "--lines=10", "--output=cat", "--no-pager", "--quiet"}) {
+			return nil, errors.New("unapproved journal command")
+		}
+	case "/usr/sbin/ufw", "/usr/bin/firewall-cmd":
+		if !approvedFirewall(program, args) {
+			return nil, errors.New("unapproved firewall command")
+		}
 	default:
 		return nil, errors.New("unapproved installer host command")
 	}

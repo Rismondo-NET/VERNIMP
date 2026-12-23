@@ -486,7 +486,7 @@ func (a Acting) SetRetention(ctx context.Context, in RetentionPolicy, review str
 			}
 			if in.Production.equal(before.Production) {
 				// The approval names the same periods and stays.
-				if err := approval.CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+				if err := approval.RequireConfirmation(ctx, tx, s.Clock.Now(), approval.RetentionChange); err != nil {
 					return err
 				}
 				break

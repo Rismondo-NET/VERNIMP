@@ -30,6 +30,7 @@ func TestCombinedProjectionMACDrift(t *testing.T) {
 		{"temporary authority", `UPDATE sessions SET confirmed_ms=0`},
 		{"transient removal", `DELETE FROM sessions`},
 		{"answer", `UPDATE idempotent_answers SET response='x'||char(0)||'y' WHERE key='two'`},
+		{"settings", `UPDATE server_settings SET revision=revision+1`},
 		{"address", `UPDATE agent_console_address SET version=version+1`},
 		{"policy", `UPDATE platform_updates SET observed_request='fixture'`},
 		{"tenant blob", `UPDATE discovery_ct_entries SET certificate=randomblob(length(certificate))`},

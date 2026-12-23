@@ -97,6 +97,10 @@ func (b Binding) Validate() error {
 		if len(b.Params) == 0 || (len(b.Params) == 1 && (owner == SSTPOwnerOnly || owner == SSTPOwnerShared)) {
 			return nil
 		}
+	case FederationBinding:
+		if FederationNodes(b.Params) != nil {
+			return nil
+		}
 	case ManagementServiceBinding, FederationProxyBinding:
 		if len(b.Params) == 0 {
 			return nil
@@ -215,8 +219,8 @@ func (o Operation) Validate() error {
 			return ErrInvalid
 		}
 		k := bindingKey(b)
-		if b.Kind == SSTPBinding || b.Kind == LDAPSBinding {
-			k = b.Kind // There is one local service, regardless of the ownership choice or DNS name.
+		if b.Kind == SSTPBinding || b.Kind == LDAPSBinding || b.Kind == FederationBinding {
+			k = b.Kind // There is one local service, regardless of the ownership choice, DNS name or farm.
 		}
 		if seen[k] {
 			return ErrInvalid
@@ -241,7 +245,9 @@ func (o Operation) Validate() error {
 			return nil
 		}
 	case ReadBinding:
-		if o.Binding != nil && len(o.Bindings) == 0 && o.Fingerprint == "" && o.Previous == nil && o.Current == "" {
+		// For an AD FS farm, a fingerprint also asks whether every other server
+		// has that certificate.
+		if o.Binding != nil && len(o.Bindings) == 0 && (o.Fingerprint == "" || o.Binding.Kind == FederationBinding) && o.Previous == nil && o.Current == "" {
 			return nil
 		}
 	case PreflightBinding:
@@ -284,6 +290,8 @@ type Selection struct {
 	Binding     Binding `json:"binding"`
 	Fingerprint string  `json:"fingerprint"`
 	Shared      bool    `json:"shared,omitempty"`
+	// Held is why the agent could not read this place, see HeldBindingsFeature.
+	Held *FailureReason `json:"held,omitempty"`
 }
 
 type InventoryResult struct {
@@ -464,8 +472,11 @@ func resultForLease(o Operation, r Report, details bool) (string, error) {
 		selected := map[string]bool{}
 		for _, b := range v.Bindings {
 			k := bindingKey(b.Binding)
-			if !want[k] || !optionalFingerprint(b.Fingerprint) || (b.Shared && b.Binding.Kind != "iis") {
+			if !want[k] || !optionalFingerprint(b.Fingerprint) || (b.Shared && b.Binding.Kind != "iis") || !b.validHeld() {
 				return "", ErrInvalid
+			}
+			if b.Held != nil {
+				*b.Held = b.Held.normalized()
 			}
 			delete(want, k)
 			selected[b.Fingerprint] = true

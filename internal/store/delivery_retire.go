@@ -21,7 +21,8 @@ type DeliveryRetireFacts struct {
 	// delivery started to write them, wrote them, or restored them.
 	ChangedPlaces int
 	// Pairings are the bindings that pair the certificate with the consumer
-	// now. Without a saved plan a retry would plan them.
+	// now. Without a saved plan a retry would plan them, or only those of them
+	// that the delivery was started for.
 	Pairings int
 	// WorkerOperations are the delivery's worker operations that hold it:
 	// offered, leased, a write in any state, of unknown outcome after a lease,
@@ -99,7 +100,8 @@ func GetDeliveryRetireFacts(ctx context.Context, q Querier, d Deployment, reads 
 		(SELECT count(*) FROM deployment_bindings p WHERE p.deployment_id=?1
 			AND EXISTS (SELECT 1 FROM bindings b WHERE b.id=p.binding_id AND b.consumer_id=?2 AND b.certificate_id=?3)),
 		(SELECT count(*) FROM deployment_bindings WHERE deployment_id=?1 AND state<>'planned'),
-		(SELECT count(*) FROM bindings WHERE consumer_id=?2 AND certificate_id=?3),
+		(SELECT count(*) FROM bindings b WHERE b.consumer_id=?2 AND b.certificate_id=?3 AND NOT EXISTS (SELECT 1 FROM jobs j
+			WHERE j.id=?4 AND json_extract(j.params,'$.delivery_targets')<>'' AND instr(','||json_extract(j.params,'$.delivery_targets')||',',','||b.id||',')=0)),
 		(SELECT count(*) FROM service_apply_journal WHERE ?4<>'' AND job_id=?4)`, d.ID, d.ConsumerID, d.CertificateID, d.JobID).
 		Scan(&f.Places, &f.PairedPlaces, &f.ChangedPlaces, &f.Pairings, &f.ServiceApplies)
 	if err != nil {
@@ -171,9 +173,12 @@ func RetirableDeliveries(ctx context.Context, q Querier, consumerID, certificate
 	return out, rows.Err()
 }
 
-// DeliveriesPlanning lists the deliveries whose plan holds the binding.
+// DeliveriesPlanning lists the deliveries whose plan holds the binding, and the
+// separate ones that wait for it before they have a plan.
 func DeliveriesPlanning(ctx context.Context, q Querier, bindingID string) (map[string]bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT DISTINCT deployment_id FROM deployment_bindings WHERE binding_id=?`, bindingID)
+	rows, err := q.QueryContext(ctx, `SELECT deployment_id FROM deployment_bindings WHERE binding_id=?1
+		UNION SELECT d.id FROM deployments d JOIN jobs j ON j.id=d.job_id
+			WHERE d.separated_from<>'' AND json_extract(j.params,'$.delivery_targets')=?1`, bindingID)
 	if err != nil {
 		return nil, err
 	}

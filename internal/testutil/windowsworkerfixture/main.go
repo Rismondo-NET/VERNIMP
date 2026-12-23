@@ -71,7 +71,7 @@ func (a *fixtureAdapter) InitializationEndpoint(b adapters.Binding) (adapters.En
 	return ep, true
 }
 
-func newApp(ctx context.Context, dir string, clk clock.Clock, probePort int) *app.App {
+func newApp(ctx context.Context, dir, database string, clk clock.Clock, probePort int) *app.App {
 	check(os.Mkdir(dir, 0o700))
 	kek := make([]byte, 32)
 	_, err := rand.Read(kek)
@@ -79,8 +79,12 @@ func newApp(ctx context.Context, dir string, clk clock.Clock, probePort int) *ap
 	kekFile := filepath.Join(dir, "kek")
 	check(os.WriteFile(kekFile, kek, 0o600))
 	clear(kek)
+	// A server does not make its own database.
+	empty, err := store.Open(ctx, filepath.Join(dir, database))
+	check(err)
+	check(empty.Close())
 	a, err := app.New(ctx, app.Config{
-		Database: filepath.Join(dir, "state.db"), KEKFile: kekFile,
+		Database: filepath.Join(dir, database), KEKFile: kekFile,
 		BootstrapTokenFile: filepath.Join(dir, "bootstrap"), WorkerListen: "127.0.0.1:0",
 		// The enrolled host's name lets the internal CA sign the lab version
 		// of its LDAPS place, which must name the controller exactly.
@@ -305,6 +309,10 @@ func withoutFeature(list, name string) string {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[2] == "tenants" {
+		serveTenants(os.Args[1])
+		return
+	}
 	if len(os.Args) != 2 {
 		panic("pass a disposable test directory")
 	}
@@ -326,9 +334,9 @@ func main() {
 		}
 	}()
 	probePort := probe.Addr().(*net.TCPAddr).Port
-	a := newApp(ctx, filepath.Join(os.Args[1], "real"), clk, probePort)
+	a := newApp(ctx, filepath.Join(os.Args[1], "real"), "state.db", clk, probePort)
 	defer a.Close()
-	other := newApp(ctx, filepath.Join(os.Args[1], "alternate"), clk, probePort)
+	other := newApp(ctx, filepath.Join(os.Args[1], "alternate"), "state.db", clk, probePort)
 	defer other.Close()
 	var fault atomic.Int32
 	enc := json.NewEncoder(os.Stdout)

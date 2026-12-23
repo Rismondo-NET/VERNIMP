@@ -34,7 +34,7 @@ func (p RequestPolicy) Validate() error {
 	for _, g := range p.Preauthorized {
 		names, err := certificateNames([]string{g.DNSName})
 		if err != nil || len(names) != 1 || names[0] != g.DNSName || strings.Contains(g.DNSName, "*") || g.TeamID == "" || g.ConsumerID == "" || g.CAProfileID == "" || g.TemplateVersionID == "" || g.RequesterID == "" || g.ReviewerID == "" || g.RequesterID == g.ReviewerID {
-			return errors.New("request_policy requires an exact DNS name, team, consumer, CA, template version and distinct requester and reviewer")
+			return errors.New("a rule requires an exact DNS name, team, consumer, CA, template version and distinct requester and reviewer")
 		}
 	}
 	return nil

@@ -38,7 +38,7 @@ func TestStandingAdditionPreservesRenewalWithoutExtendingDelivery(t *testing.T) 
 	w.clk.Set(at.Add(-time.Hour))
 	scheduleRenewal(w)
 	a := renewalAlert(w, "approval_due")
-	if a == nil || !strings.Contains(a["message"].(string), added) || strings.Contains(a["message"].(string), w.bindingID) {
+	if a == nil || !strings.Contains(a["message"].(string), "authentication portal") || strings.Count(a["message"].(string), "delivery to") != 1 {
 		t.Fatalf("the forecast should name only the new binding: %v", a)
 	}
 	w.clk.Set(at)

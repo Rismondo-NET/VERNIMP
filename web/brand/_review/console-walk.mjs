@@ -30,7 +30,7 @@ export async function runConsoleWalk(name, walk) {
     try {
       const page = await browser.newPage();
       phase('browser');
-      await walk({ page, dev, capture, phase });
+      await walk({ page, browser, dev, capture, phase });
       assert.deepEqual(page.problems.filter((p) => !/404|not found/i.test(p)), [], 'no script errors');
       assert.deepEqual(await page.external(), []);
     } finally {

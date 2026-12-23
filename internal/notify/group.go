@@ -98,7 +98,7 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 	first = members[0].m // the oldest message may no longer qualify
 	c := MessageCause{Code: first.Cause.Code, Severity: first.Cause.Severity, Summary: first.Cause.Summary}
 	g := AlertGroup{Count: len(members), Truncated: len(members) > groupShown}
-	m := Message{Version: 1, Event: event, EventID: groupPrefix + store.NewID("nevent"), OccurredAt: first.OccurredAt, NextAction: first.NextAction,
+	m := Message{Version: 1, Event: event, EventID: groupPrefix + store.NewID("nevent"), OccurredAt: first.OccurredAt, Title: first.Title, NextAction: first.NextAction,
 		URL: s.consoleLink("alerts"), Cause: &c, Group: &g}
 	verb, _, _ := strings.Cut(first.Subject, ": ")
 	m.Subject = fmt.Sprintf("%s: %d %s", verb, len(members), objectWords[first.Object.Type].many())
@@ -109,7 +109,9 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 			// The details differ. They follow for each object.
 			if event == Resolved {
 				c.Summary = "These alerts are no longer open."
-			} else if c.Summary = explanations[c.Code].summary; c.Summary == "" {
+			} else if entry, _ := explain(c.Code, first.Object.Type, nil); entry.summary != "" {
+				m.Title, c.Summary, m.NextAction = entry.title, entry.summary, s.nextStep(c.Code, first.Object.Type, nil)
+			} else {
 				c.Summary = "Several alerts of the same kind are open."
 			}
 		}

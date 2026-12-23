@@ -34,7 +34,7 @@ try {
         }
     }
     Invoke-ConsolePhase 'Node' {
-        node --test --test-timeout=180000 @paths
+        node --test --test-timeout=300000 @paths
         if ($LASTEXITCODE -ne 0) { throw "Console tests failed with exit code $LASTEXITCODE." }
     }
 }

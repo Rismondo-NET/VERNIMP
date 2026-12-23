@@ -1,8 +1,9 @@
-// 0.1.27 operator contracts in the console's real scripts, without a browser: the separate host
-// adoption sign-in choice, the host's reported certificate names, retiring an orphaned delivery.
+// 0.1.27 operator contracts in the console's real scripts, without a browser: a sign-in
+// without extra choices, the computer's reported certificate names, retiring an orphaned delivery.
 // The same paths run end to end in Edge in operator-027-walk.mjs (through console-ux.test.mjs).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { systemAnswer } from './system-answer.mjs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -12,34 +13,19 @@ function consoleFor(role, scripts) {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => Object.assign(() => 'key', { forget() {} }) },
     actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', confirm: { note: () => '' }, handlers,
+    secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash: '' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', 'parts', 'tables', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }
 
-test('sign-in offers host adoption as its own unchecked choice, and orders no longer mention hosts', () => {
+test('the sign-in page has no choices about approvals', () => {
   const V = consoleFor('viewer', []);
   V.ui.$ = (selector) => (selector === '#gate' ? { dataset: { taglineFirst: 'A', taglineSecond: 'B' } } : null);
   vm.runInContext(readFileSync(new URL('../../static/views-signin.js', import.meta.url), 'utf8'), vm.createContext({ window: { Vernimp: V }, URL, location: { origin: 'https://console.example.test' } }));
   const page = V.signInPage({ options: {}, username: '', message: '' }).text;
-  const inputs = [...page.matchAll(/<input type="checkbox" name="(\w+)"[^>]*>/g)];
-  assert.deepEqual(inputs.map((m) => m[1]), ['orderInstallConfirm', 'hostAdoptionConfirm', 'renewalConfirm']);
-  for (const [input] of inputs) assert.doesNotMatch(input, /\bchecked\b/);
-  assert.match(page, /<span>Certificate orders and platform updates<small>Includes force renewal, reissue with delivery/);
-  assert.match(page, /Removing an end date or replacing an ineligible approver still requires your password/);
-  assert.doesNotMatch(page, /orders, platform updates and host adoption/);
-  assert.match(page, /Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time\. Never allows delivery or pairing\.<\/small>/);
-});
-
-test('each session choice confirms only its own approvals; nothing confirms delivery, pairing or binding initialization', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'approvals']);
-  const flag = (action) => V.approvals.sessionChoiceFor(action)?.flag || null;
-  assert.equal(flag('confirm_worker'), 'hostAdoptionConfirm');
-  for (const action of ['issue', 'renew', 'force_renew', 'reissue_deliver']) assert.equal(flag(action), 'orderInstallConfirm', action);
-  for (const action of ['enable_worker_delivery', 'initialize_binding', 'pair', 'deliver', 'retry', 'rollback', 'retire_import', 'standing', undefined])
-    assert.equal(flag(action), null, String(action));
-  assert.equal(V.approvals.sessionChoiceFor('confirm_worker').label, 'Host adoption and confirmation');
+  assert.doesNotMatch(page, /type="checkbox"|approval/i);
 });
 
 test('reported certificate details: missing, empty and malformed are told apart and never trusted as markup', () => {
@@ -228,7 +214,7 @@ test('host review is read only for operators and viewers and offers no lookup to
   f.replies.consumers.consumers = [];
   const html = await f.page();
   assert.match(html, /No active certificate record/);
-  assert.match(html, /#consumers\/new\?connection=p&amp;kind=iis/);
+  assert.match(html, /#secure\/system\/p\?place=iis/);
   assert.doesNotMatch(html, /#certificates\/new/);
   assert.ok(!f.calls.some(([op]) => op === 'certificateWithDestinations'));
 });
@@ -265,7 +251,7 @@ test('Linux review requires the same inspection, public path and fingerprint, an
   }));
   const html = await page();
   assert.match(html, /valid\.service/);
-  assert.match(html, /Excluded binding reads[^<]*2/);
+  assert.match(html, /Excluded readings[^<]*2/);
   assert.doesNotMatch(html, /wrong\.service|older\.service|private-path|private-reference|kind=pkcs12_unit/);
   host.linux.pkcs12_units.push('allowed.service');
   assert.match(await page(), /kind=pkcs12_unit/);
@@ -284,8 +270,8 @@ test('the installed-certificate filter matches words, and fingerprints typed wit
 });
 
 test('tray diagnostics resolves exactly one active host, reports partial discovery and never starts a scan', async () => {
-  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'views-hosts']);
-  const host = { id: 'one', hostname: 'gateway.example.test', state: 'active', mode: 'inspect', agent_version: '1.2.3',
+  const V = consoleFor('operator', ['model', 'pieces', 'causes', 'parts', 'views-hosts', 'views-systems']);
+  const host = { id: 'one', hostname: 'gateway.example.test', environment: 'lab', state: 'active', mode: 'inspect', agent_version: '1.2.3',
     observations: { bindings: [], inventory: { observed_at: '2026-12-13T08:00:00Z', result: {
       certificates: [{ fingerprint: 'a'.repeat(64), details: { friendly_name: 'Local HTTPS', common_name: 'gw.example.test', dns_names: ['gateway.example.test'] } }],
       discovery: { coverage: { rdgw: 'read', iis: 'partial', ldaps: 'unavailable' },
@@ -295,17 +281,17 @@ test('tray diagnostics resolves exactly one active host, reports partial discove
   V.api.call = async (op, opts) => {
     calls.push(op);
     if (op === 'host') assert.equal(opts.params.id, host.id);
-    return { hosts: { hosts }, host, alerts: { alerts: [] }, consumers: { consumers: [] }, connectionProfiles: { connectionProfiles: [] } }[op];
+    return { hosts: { hosts }, host, system: systemAnswer(host), alerts: { alerts: [] }, consumers: { consumers: [] }, connectionProfiles: { connectionProfiles: [] } }[op];
   };
   const route = { diagnostics: host.hostname.toUpperCase() };
-  const page = V.views.host.render(await V.views.host.load(route), route).text;
+  const page = V.views.system.render(await V.views.system.load(route), route).text;
   assert.match(page, /Agent diagnostics[\s\S]*RD Gateway[\s\S]*Local HTTPS[\s\S]*gw\.example\.test/);
   assert.match(page, /Could not read/);
-  assert.ok(page.indexOf('Installed certificates') < page.indexOf('This host'));
+  assert.ok(page.indexOf('Installed certificates') < page.indexOf('This computer'));
   assert.ok(!calls.includes('inspectHost'));
   calls.length = 0;
   hosts.push({ ...host, id: 'two' });
-  assert.equal((await V.views.host.load(route)).unresolved, route.diagnostics);
+  assert.equal((await V.views.system.load(route)).unresolved, route.diagnostics);
   assert.deepEqual(calls, ['hosts']);
 });
 
@@ -327,7 +313,7 @@ test('a host renders reported names as text, separate from the VERNIMP record, a
   assert.match(page, /Issuer: CA &quot;one&quot;/);
   assert.match(page, /DNS: a\.example, b\.example, c\.example, d\.example <span title="[^"]+">\+ more<\/span>/);
   assert.match(page, /VERNIMP certificate: <a href="#certificates\/cert">Intranet<\/a>, version 2/);
-  assert.match(page, /VERNIMP binding: <a href="#consumers\/site\?binding=bind">Site<\/a>/);
+  assert.match(page, /Place in VERNIMP: <a href="#consumers\/site\?binding=bind">Site<\/a>/);
   assert.ok(page.indexOf(fp('a').slice(0, 8)) < page.indexOf(fp('b').slice(0, 8)), 'the expired certificate comes first');
   assert.match(page, /Name not reported/);
   assert.match(page, /No name to show/);
@@ -357,11 +343,11 @@ test('Linux diagnostics distinguish scoped observations, downloads and live chec
   assert.doesNotMatch(page, /private\.key|sec_hidden|password secret|Windows agent version/);
   assert.match(page, /Files only[\s\S]*keystore\.p12/);
   const rows = page.split('id="installed-certificates"')[1].split('</table>')[0];
-  for (const text of ['public.example.test', 'Lab CA', 'one.example.test, *.example.test', path, 'SHA-256', fingerprint, 'web.service', 'Binding read', '2027-07-01']) {
+  for (const text of ['public.example.test', 'Lab CA', 'one.example.test, *.example.test', path, 'SHA-256', fingerprint, 'web.service', 'Read ', '2027-07-01']) {
     assert.ok(rows.includes(text), text);
   }
   assert.doesNotMatch(rows, /old\.service|copy\.service|last-month\.service|Verified|Used by/);
-  assert.match(page, /Last successful binding reads[\s\S]*last-month\.service/);
+  assert.match(page, /Last successful readings[\s\S]*last-month\.service/);
   assert.match(page, /Linux agent 0\.1\.29 or later/);
   assert.match(page, /Tomcat snapshot is unavailable/);
   assert.doesNotMatch(page, /No service references reported|<dt>Service references<\/dt><dd>0/);
@@ -371,15 +357,17 @@ const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateNam
   versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],
   observations: [], updatedAt: '2026-12-14T00:00:00Z', failure: null, actions: { rollback: { allowed: false }, checkUpload: { allowed: false }, retire } });
 
-test('reviewing stop options links to the current decision without offering a write from the list', () => {
+test('a stopped delivery leads to the place that is the reason, without offering a write from the list', () => {
   const list = (role, extra) => consoleFor(role, ['model', 'pieces', 'causes', 'views-ops']).views.deployments
     .render({ deployments: [{ ...delivery(), ...extra }] }).text;
   const page = list('admin');
-  assert.match(page, /href="#deployments\/dep">Review stop options/);
+  assert.match(page, /href="#consumers\/site"[^>]*>See why it failed/);
+  assert.match(page, /href="#deployments\/dep"/, 'its own page, where it can be stopped');
   assert.doesNotMatch(page, /data-action="(stop|retire)-delivery"/);
-  for (const extra of [{ retired: true }, { consumerRemoved: true }, { state: 'succeeded' }, { state: 'rolling_back' }])
-    assert.doesNotMatch(list('admin', extra), /Review stop options/);
-  assert.doesNotMatch(list('viewer'), /Review stop options/);
+  for (const extra of [{ retired: true }, { consumerRemoved: true }, { state: 'rolling_back' }])
+    assert.doesNotMatch(list('admin', extra), /class="next"|See why it failed/);
+  assert.match(list('viewer'), /Waits for an administrator/);
+  assert.doesNotMatch(list('viewer'), /See why it failed/);
 });
 
 test('a stopped wildcard delivery links only to its own LDAPS binding and never retries the wrong leaf', () => {
@@ -418,7 +406,82 @@ test('Retire is offered exactly where the server says this person may, and repla
   }
 });
 
-test('retirement supersedes approval guidance and preserves the original delivery after consumer removal', async () => {
+test('a delivery that ended with an open job is closed, not retired, and an unconfirmed result is named', async () => {
+  const place = { bindingId: 'b', binding: 'IIS', kind: 'iis', params: {}, state: 'binding', previous: [], replaces: '', supersededBy: 'later' };
+  for (const [state, words] of [['superseded', 'A later delivery replaced this one.'], ['rolled_back', 'This delivery was rolled back.']]) {
+    const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
+    const ended = { ...delivery({ allowed: true }), state, supersededBy: state === 'superseded' ? 'later' : '' };
+    const page = V.views.deployment.render(ended).text;
+    assert.match(page, /Close delivery…/);
+    assert.ok(page.includes(words));
+    assert.doesNotMatch(page, /Retire delivery…|Nothing is left to deliver|data-action="retry-delivery"/);
+    assert.doesNotMatch(V.views.deployment.render({ ...ended, actions: { ...ended.actions, retire: { allowed: false } } }).text, /Close delivery…|Its job is still open/);
+
+    const why = 'This delivery cannot be closed yet: wait.';
+    const blocked = V.views.deployment.render({ ...ended, actions: { ...ended.actions, retire: { allowed: false, reason: why } } }).text;
+    assert.ok(blocked.includes(words) && blocked.includes('Its job is still open. ' + why));
+    assert.doesNotMatch(blocked, /Close delivery|Close the delivery/);
+
+    const nodes = {};
+    const node = (id) => (nodes[id] ||= { isConnected: true, disabled: false, focus() {}, textContent: '', innerHTML: '' });
+    let dialog = '', calls = 0, toast = '';
+    const root = { querySelector: node };
+    V.ui.openModal = (markup) => { dialog = markup.text; return root; };
+    V.ui.closeModal = () => {};
+    V.ui.toast = (text) => { toast = text; };
+    V.ui.$ = (selector) => node(selector);
+    V.app = { reload() {}, refreshAlerts() {} };
+    V.current = { data: { ...ended, bindings: [place] } };
+    V.api.call = async (endpoint) => { calls++; assert.equal(endpoint, 'retireDeployment'); return { deploymentId: 'dep', jobId: 'job', state, alertClosed: false }; };
+    V.actions.run('retire-delivery', { dataset: { deployment: 'dep' } });
+    assert.match(dialog, /Close this delivery\?/);
+    assert.match(dialog, /never confirmed/);
+    assert.doesNotMatch(dialog, /removed before it changed anything|The delivery alert/);
+    await node('#retire-submit').onclick();
+    assert.equal(calls, 1);
+    assert.match(toast, /^Delivery closed\./);
+  }
+});
+
+test('the job of a finished delivery mentions closing only where the server allows it, and otherwise what to do', async () => {
+  const view = async (retire, { jobState = 'needs_attention', deliveryState = 'superseded', failWith } = {}) => {
+    const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
+    const listed = { ...delivery(undefined), state: deliveryState, supersededBy: deliveryState === 'superseded' ? 'later' : '' };
+    const calls = [];
+    V.api.ApiError = class extends Error { constructor(message, extra) { super(message); Object.assign(this, extra); } };
+    V.teamAccess = async () => ({ teams: [] });
+    V.teamCanManageConsumer = () => false;
+    V.api.call = async (name) => {
+      calls.push(name);
+      if (name === 'deployment') {
+        if (failWith) throw new V.api.ApiError('gone', { status: failWith });
+        return { ...listed, actions: { retire } };
+      }
+      return { certificates: { certificates: [] }, consumers: { consumers: [] }, deployments: { deployments: [listed] }, hosts: { hosts: [] },
+        job: { id: 'job', kind: 'deploy', state: jobState, subjectType: 'deployment', subjectId: listed.id, steps: [], journal: [], error: 'stopped' } }[name];
+    };
+    const page = V.views.job.render(await V.views.job.load({ id: 'job' })).text;
+    return { page, calls };
+  };
+  for (const deliveryState of ['superseded', 'rolled_back']) {
+    const { page } = await view({ allowed: true }, { deliveryState });
+    assert.match(page, /id="job-closing"[\s\S]*Open the delivery<\/a> and choose <strong>Close delivery…/);
+  }
+  const why = 'This delivery cannot be closed yet: wait.';
+  const blocked = (await view({ allowed: false, reason: why })).page;
+  assert.ok(blocked.includes(why));
+  assert.doesNotMatch(blocked, /Close delivery…|can close this job/);
+  assert.doesNotMatch((await view({ allowed: false })).page, /job-closing/);
+  assert.doesNotMatch((await view(undefined, { failWith: 404 })).page, /job-closing/);
+  // Nothing to close: the delivery itself is not even asked.
+  for (const options of [{ jobState: 'cancelled' }, { deliveryState: 'needs_attention' }]) {
+    const { page, calls } = await view({ allowed: true }, options);
+    assert.ok(!calls.includes('deployment'));
+    assert.doesNotMatch(page, /job-closing/);
+  }
+});
+
+test('retirement supersedes approval guidance and preserves the original delivery after system removal', async () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
   const attempt = { ...delivery({ allowed: true }), failure: { code: 'approval_required', summary: 'Stopped before staging.' } };
   V.causes.block = () => { throw new Error('an orphan must never ask for approval or retry'); };
@@ -426,11 +489,11 @@ test('retirement supersedes approval guidance and preserves the original deliver
   const closed = { ...attempt, state: 'failed', retired: true, actions: { retire: { allowed: false } } };
   const history = V.views.deployment.render(closed).text;
   assert.match(history, /Delivery retired/);
-  assert.match(history, /Review consumer/);
+  assert.match(history, /Open system/);
   assert.doesNotMatch(history, /Retry delivery|Retire delivery…|Open binding|Needs attention/);
   assert.equal(V.model.latestDeliveries([closed]).length, 0);
   V.api.call = async (endpoint) => {
-    assert.equal(endpoint, 'deployment', 'history does not require the deleted consumer');
+    assert.equal(endpoint, 'deployment', 'history does not require the deleted system');
     return { ...closed, consumerRemoved: true };
   };
   const removed = await V.views.deployment.load({ id: closed.id });
@@ -439,12 +502,12 @@ test('retirement supersedes approval guidance and preserves the original deliver
   assert.match(page, /#jobs\/job/);
   assert.doesNotMatch(page, /#consumers\/site/);
   const list = V.views.deployments.render({ deployments: [removed] }).text;
-  assert.match(list, /<summary>Retired deliveries \(1\)<\/summary>/);
+  assert.match(list, /Retired deliveries[^]{0,60}>1</);
   assert.equal((list.match(/#deployments\/dep/g) || []).length, 1);
   assert.doesNotMatch(list, /#consumers\/site/);
 });
 
-test('successful deliveries remain readable after the consumer leaves inventory', async () => {
+test('successful deliveries remain readable after the system leaves inventory', async () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-ops']);
   V.api.call = async (endpoint) => {
     assert.equal(endpoint, 'deployment');
@@ -468,9 +531,9 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   const code = 'binding_ldaps_initialize_return_unproven';
   const cause = (hostDetail) => ({ code, evidence: hostDetail ? { hostDetail } : {}, summary: 'Server sentence.' });
   assert.ok(V.causes.known(code));
-  // Never sent again on its own: the person reads the host first.
+  // Never sent again on its own: the person reads the computer first.
   assert.equal(retryRestriction(cause('changed')), 'review');
-  assert.equal(retryRestriction({ code: 'delivery_failed', evidence: { hostReason: code } }), 'review', 'also as the host reason of a delivery');
+  assert.equal(retryRestriction({ code: 'delivery_failed', evidence: { hostReason: code } }), 'review', 'also as the computer reason of a delivery');
   assert.notEqual(wants(cause('changed'), { retry: '<button>' }), 'retry');
   const changed = CODES[code].step(cause('changed'), { setupHref: '#consumers/c?binding=b&setup=1' });
   assert.match(changed.text, /removed its own entry from NTDS Personal, but port 636 or NTDS Personal does not show the state from before/);
@@ -561,22 +624,22 @@ test('a discovered Windows service opens the binding editor without submitting a
     connection_profile_id: 'p', observations: { inventory: { result: { certificates: [],
       discovery: { coverage: { rdgw: 'read' }, uses: [{ provider: 'rdgw', place: 'Listener', fingerprint: 'a'.repeat(64) }] } } } } };
   const data = { host, alerts: [], connectionProfiles: [], consumers: [], services: [] };
-  assert.match(V.views.host.render(data).text, /#consumers.new\?connection=p&amp;kind=rdgw&amp;place=rdgw/);
+  assert.match(V.views.host.render(data).text, /#secure\/system\/p\?place=rdgw/);
   data.services = [{ id: 'gateway', name: 'Gateway', bindings: [] }];
   assert.match(V.views.host.render(data).text, /#consumers.gateway.bind\?kind=rdgw&amp;place=rdgw/);
   data.services[0].bindings.push({ id: 'existing', kind: 'rdgw', label: 'Listener', versions: [{ fingerprint: 'A'.repeat(64) }] });
   const html = V.views.host.render(data).text;
   assert.match(html, /Review Gateway · Listener/);
-  assert.match(html, /Set up another binding/);
+  assert.match(html, /Set up another place/);
 });
 
-test('a host label keeps the enrolled name visible and only admins can edit it', () => {
+test('a name of its own keeps the name of the computer visible and only admins can edit it', () => {
   const host = { id: 'one', hostname: 'gateway.example.test', display_name: 'Branch gateway', state: 'active', mode: 'inspect', agent_version: '0.1.32' };
   const data = { host, alerts: [], connectionProfiles: [], consumers: [], services: [] };
   for (const role of ['admin', 'viewer']) {
-    const V = consoleFor(role, ['model', 'pieces', 'views-hosts']);
-    const page = V.views.host.render(data).text;
-    assert.match(page, /Branch gateway .gateway.example.test./);
+    const V = consoleFor(role, ['model', 'pieces', 'parts', 'views-hosts', 'views-systems']);
+    const page = V.views.agents.render({ hosts: [host], alerts: [], connectionProfiles: [] }).text;
+    assert.match(page, /Branch gateway[^]*gateway\.example\.test, Windows/);
     assert.equal(page.includes('rename-host'), role === 'admin');
   }
 });

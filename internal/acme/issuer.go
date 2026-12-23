@@ -32,6 +32,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
@@ -77,7 +78,9 @@ const (
 // intent: it owns at most one live order and sends at most one finalise that
 // the CA accepts.
 type Issuer struct {
-	changingTXT  sync.Map // transient reservations belong to this cell
+	changingTXT  sync.Map      // transient reservations belong to this cell
+	credentials  sync.Map      // DNS credential secret id to whether its provider has accepted it, see tryCredential
+	dnsLimit     time.Duration // dnsCallLimit, unless a test is shorter
 	DB           *store.DB
 	Clock        clock.Clock
 	Keys         *keystore.Keystore
@@ -116,10 +119,11 @@ type subject struct {
 	profiles map[string]store.DNSProfile // the DNS profiles the certificate may use
 }
 
-func (s *Issuer) load(ctx context.Context, certificateID string) (subject, error) {
+// load reads the certificate as job orders it, or as it is without a job.
+func (s *Issuer) load(ctx context.Context, certificateID, job string) (subject, error) {
 	var out subject
 	var err error
-	if out.cert, err = store.GetCertificate(ctx, s.DB.SQL(), certificateID); err != nil {
+	if out.cert, err = store.CertificateForJob(ctx, s.DB.SQL(), certificateID, job); err != nil {
 		return out, remote.New(remote.Retryable, "load certificate", err)
 	}
 	if out.ca, err = store.GetCAProfile(ctx, s.DB.SQL(), out.cert.CAProfileID); err != nil {
@@ -186,20 +190,48 @@ func (s *Issuer) providerFailure(ctx context.Context, profile store.DNSProfile, 
 		if c.Kind == remote.Unauthorized || got.Code == cause.DNSProviderAuth || got.Code == cause.DNSKeyRejected {
 			evidence := map[string]any{}
 			maps.Copy(evidence, got.Evidence)
-			evidence["dnsProfileId"] = profile.ID
+			evidence["dnsProfileId"], evidence["dnsProfile"] = profile.ID, profile.Name
 			return cause.With(&c, got.Code, evidence)
 		}
 		var causer cause.Causer
-		if got.Code != "" && errors.As(err, &causer) {
+		code, coded := got.Code, errors.As(err, &causer)
+		if !coded && (c.Kind == remote.Retryable || c.Kind == remote.Unknown) {
+			// The call ended without an answer of the provider that says more.
+			code = cause.DNSProviderUnreachable
+		}
+		if code == cause.DNSProviderUnreachable || code == cause.DNSProviderUnavailable {
+			evidence := map[string]any{}
+			maps.Copy(evidence, got.Evidence)
+			evidence["dnsProfileId"], evidence["dnsProfile"] = profile.ID, profile.Name
+			return cause.With(&c, code, evidence)
+		}
+		if got.Code != "" && coded {
 			return cause.With(&c, got.Code, got.Evidence)
 		}
-		return &c
+		// Not every provider reports an address, and the CA answers in the same
+		// step: the order has to say whose call this was.
+		evidence := map[string]any{}
+		maps.Copy(evidence, got.Evidence)
+		evidence["dnsProfileId"], evidence["dnsProfile"] = profile.ID, profile.Name
+		return cause.With(&c, got.Code, evidence)
 	}
 	return err
 }
 
+// job is load for the steps of an order. A retired CA or DNS profile ends it.
 func (s *Issuer) job(ctx context.Context, job engine.Job) (subject, error) {
-	return s.load(ctx, job.Params[ParamCertificate])
+	sub, err := s.load(ctx, job.Params[ParamCertificate], job.ID)
+	if err != nil {
+		return sub, err
+	}
+	err = sub.ca.ForWork()
+	for _, p := range sub.profiles {
+		err = cmp.Or(err, p.ForWork())
+	}
+	if err != nil {
+		return sub, remote.New(remote.Terminal, "refused", err)
+	}
+	return sub, nil
 }
 
 // allowed refuses mislabelled objects.
@@ -273,7 +305,7 @@ func rejectedCA(ca store.CAProfile) error {
 	if EABRejected(ca) {
 		return cause.With(err, cause.CAEABRejected, eabEvidence(ca))
 	}
-	return cause.With(err, cause.CredentialRejected, map[string]any{"caProfileId": ca.ID})
+	return cause.With(err, cause.CredentialRejected, map[string]any{"caProfileId": ca.ID, "caProfile": ca.Name})
 }
 
 // usable refuses a profile whose credential was rejected: it is not called
@@ -281,7 +313,7 @@ func rejectedCA(ca store.CAProfile) error {
 func usable(p store.DNSProfile) error {
 	if p.Status == store.StatusCredentialRejected {
 		return cause.With(remote.Errorf(remote.Terminal, "DNS profile %s: credential was rejected and needs operator attention", p.Name),
-			cause.CredentialRejected, map[string]any{"dnsProfileId": p.ID})
+			cause.CredentialRejected, map[string]any{"dnsProfileId": p.ID, "dnsProfile": p.Name})
 	}
 	return nil
 }
@@ -718,6 +750,9 @@ func (s *Issuer) order(ctx context.Context, job engine.Job) error {
 	if err != nil {
 		return err
 	}
+	if err := s.readyNames(ctx, sub); err != nil {
+		return err
+	}
 	if err := s.preflightCAA(ctx, job, sub, true); err != nil {
 		return err
 	}
@@ -738,7 +773,7 @@ func (s *Issuer) order(ctx context.Context, job engine.Job) error {
 			return err
 		}
 		if err == nil {
-			replaces, err = s.replacementID(ctx, sub.ca, previous)
+			replaces, err = s.replacementID(ctx, sub.ca, sub.cert.Names, previous)
 			if err != nil {
 				return err
 			}
@@ -1044,6 +1079,53 @@ func (s *Issuer) reserveTXT(profile, name, value string) (func(), error) {
 	return func() { s.changingTXT.Delete(key) }, nil
 }
 
+// tryCredential makes a call with the DNS credential of p. A credential that its
+// provider has not accepted since this process started is used by one order at a
+// time: many can wait for the same new one, and when it is wrong, the first
+// refusal marks the profile and the others stop at that mark. So call has to
+// read the profile again before it contacts the provider, and to contact it
+// through callDNS, which ends.
+func (s *Issuer) tryCredential(p store.DNSProfile, call func() error) error {
+	id, accepted := p.CredentialSecretID, false
+	if id == "" {
+		return call()
+	}
+	before, known := s.credentials.LoadOrStore(id, false)
+	if known && before == false {
+		return &engine.Wait{After: s.spread(), Reason: "another order is trying the DNS credential first", Free: true}
+	}
+	defer func() {
+		if accepted {
+			s.credentials.Store(id, true)
+		} else if !known {
+			s.credentials.Delete(id)
+		}
+	}()
+	err := call()
+	if known && remote.KindOf(err) == remote.Unauthorized {
+		s.credentials.Delete(id)
+	}
+	accepted = err == nil
+	return err
+}
+
+// dnsCallLimit is how long one change of a record may take, whatever the
+// provider does. One request to it is limited to less, but a change can take
+// several. Without an end a call that hangs would keep the credential busy.
+const dnsCallLimit = 2 * time.Minute
+
+// callDNS runs one change of a record within the limit. What the call did when
+// the time ran out is not known.
+func (s *Issuer) callDNS(ctx context.Context, change func(ctx context.Context, name, value string) error, name, value string) error {
+	limited, cancel := clock.WithTimeout(ctx, cmp.Or(s.dnsLimit, dnsCallLimit))
+	defer cancel()
+	err := change(limited, name, value)
+	if _, classed := remote.As(err); err != nil && !classed && limited.Err() != nil && ctx.Err() == nil {
+		return remote.New(remote.Unknown, "the DNS provider did not finish in time", err)
+	}
+	return err
+}
+
 func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnsplan.Assignment, value string, profile store.DNSProfile, prov dnsprovider.Provider) error {
 	fqdn := target.Record
 	release, err := s.reserveTXT(profile.ID, fqdn, value)
@@ -1054,29 +1136,35 @@ func (s *Issuer) presentRecord(ctx context.Context, orderID string, target dnspl
 	// Credential changes and DNS intent both take the same writer lock. If
 	// the profile changed since planning, let authorize rebuild its provider.
 	// In particular, never journal a challenge against a replaced DNS agent.
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		current, err := store.GetDNSProfile(ctx, tx, profile.ID)
+	err = s.tryCredential(profile, func() error {
+		err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			current, err := store.GetDNSProfile(ctx, tx, profile.ID)
+			if err != nil {
+				return remote.New(remote.Retryable, "read DNS profile before publication", err)
+			}
+			if current.CredentialSecretID != profile.CredentialSecretID {
+				return &engine.Wait{After: s.spread(), Reason: "DNS settings changed before publication"}
+			}
+			if err := usable(current); err != nil {
+				return err
+			}
+			now := store.Ms(s.Clock.Now())
+			if _, err := tx.ExecContext(ctx, `INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES(?,?,?,?,?,'planned',?,?)
+				ON CONFLICT(order_id,name,value) DO NOTHING`, store.NewID("rec"), orderID, profile.ID, fqdn, value, now, now); err != nil {
+				return remote.New(remote.Retryable, "journal DNS record", err)
+			}
+			return nil
+		})
 		if err != nil {
-			return remote.New(remote.Retryable, "read DNS profile before publication", err)
-		}
-		if current.CredentialSecretID != profile.CredentialSecretID {
-			return &engine.Wait{After: s.spread(), Reason: "DNS settings changed before publication"}
-		}
-		if err := usable(current); err != nil {
 			return err
 		}
-		now := store.Ms(s.Clock.Now())
-		if _, err := tx.ExecContext(ctx, `INSERT INTO dns_records(id,order_id,dns_profile_id,name,value,state,created_ms,updated_ms) VALUES(?,?,?,?,?,'planned',?,?)
-			ON CONFLICT(order_id,name,value) DO NOTHING`, store.NewID("rec"), orderID, profile.ID, fqdn, value, now, now); err != nil {
-			return remote.New(remote.Retryable, "journal DNS record", err)
+		if err := s.callDNS(ctx, prov.Present, fqdn, value); err != nil {
+			return s.providerFailure(ctx, profile, err)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
-	}
-	if err := prov.Present(ctx, fqdn, value); err != nil {
-		return s.providerFailure(ctx, profile, err)
 	}
 	// A slow provider call cannot count towards the propagation delay.
 	published := store.Ms(s.Clock.Now())
@@ -1216,6 +1304,15 @@ func (s *Issuer) finalize(ctx context.Context, job engine.Job) error {
 		if err := checkOtherSubmissions(ctx, tx, sub.cert.ID, o.ID, job.ID); err != nil {
 			return err
 		}
+		// Until here the CA has the names but not the key, so an order that
+		// waited while the key was reported ends without a certificate.
+		if o.KeySecretID == "" {
+			if leaked, err := store.LeakedRequest(ctx, tx, sub.cert.ID); err != nil {
+				return err
+			} else if leaked {
+				return cause.With(remote.Errorf(remote.Terminal, "%s", cause.KeyLeakedReason()), cause.KeyLeaked, nil)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE acme_orders SET state=?,finalize_sent_ms=?,updated_ms=? WHERE id=?`, orderFinalizing, now, now, o.ID); err != nil {
 			return err
 		}
@@ -1309,7 +1406,7 @@ func (s *Issuer) reconcileFinalize(ctx context.Context, job engine.Job) (bool, e
 }
 
 func (s *Issuer) orderKey(ctx context.Context, o orderRow) (crypto.Signer, error) {
-	sec, err := s.Keys.Get(ctx, s.DB.SQL(), o.KeySecretID, o.ID, keystore.PurposeCertificateKey)
+	sec, err := s.Keys.Get(keyuse.Here(ctx), s.DB.SQL(), o.KeySecretID, o.ID, keystore.PurposeCertificateKey)
 	if err != nil {
 		return nil, remote.New(remote.Terminal, "open certificate key", err)
 	}
@@ -1511,11 +1608,24 @@ func (s *Issuer) removeRecord(ctx context.Context, r record, orderID string, pro
 	if marked, ok := prov.(dnsprovider.MarkedTest); ok && needsWitness {
 		remove = marked.CleanUpUnconfirmed
 	}
-	if err := remove(ctx, r.name, r.value); err != nil {
-		if _, pauseErr := s.PauseDNS(ctx, err); pauseErr != nil {
-			return pauseErr
+	err = s.tryCredential(profile, func() error {
+		current, err := store.GetDNSProfile(ctx, s.DB.SQL(), profile.ID)
+		if err != nil {
+			return remote.New(remote.Retryable, "load DNS profile", err)
 		}
-		return s.providerFailure(ctx, profile, err)
+		if err := usable(current); err != nil {
+			return err
+		}
+		if err := s.callDNS(ctx, remove, r.name, r.value); err != nil {
+			if _, pauseErr := s.PauseDNS(ctx, err); pauseErr != nil {
+				return pauseErr
+			}
+			return s.providerFailure(ctx, profile, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE dns_records SET state='removed',updated_ms=? WHERE id=?`, store.Ms(s.Clock.Now()), r.id); err != nil {
@@ -1551,10 +1661,15 @@ func (s *Issuer) Sweep(ctx context.Context) error {
 // SweepWithEngine reserves the issue job's lock before rechecking its state.
 // Dispatch may otherwise start a retry while cleanup is talking to DNS.
 func (s *Issuer) SweepWithEngine(ctx context.Context, eng *engine.Engine) error {
+	return s.SweepJob(ctx, eng, "")
+}
+
+// SweepJob is SweepWithEngine for the orders of one job, or of all for "".
+func (s *Issuer) SweepJob(ctx context.Context, eng *engine.Engine, jobID string) error {
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT DISTINCT r.order_id,o.job_id,o.certificate_id,o.ca_profile_id,j.lock_key FROM dns_records r
 		JOIN acme_orders o ON o.id=r.order_id JOIN jobs j ON j.id=o.job_id
 		WHERE r.state<>'removed' AND o.state IN ('failed','abandoned','valid') AND j.state NOT IN ('queued','running')
-		AND j.kind='issue' AND j.subject_type='certificate' AND j.subject_id=o.certificate_id`)
+		AND j.kind='issue' AND j.subject_type='certificate' AND j.subject_id=o.certificate_id AND (?1='' OR j.id=?1)`, jobID)
 	if err != nil {
 		return err
 	}
@@ -1587,7 +1702,7 @@ func (s *Issuer) SweepWithEngine(ctx context.Context, eng *engine.Engine) error 
 		if job.State == engine.JobQueued || job.State == engine.JobRunning {
 			return nil
 		}
-		cert, err := store.GetCertificate(ctx, s.DB.SQL(), l.certificate)
+		cert, err := store.CertificateForJob(ctx, s.DB.SQL(), l.certificate, l.job)
 		if err != nil {
 			return err
 		}

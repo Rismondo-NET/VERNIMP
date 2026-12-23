@@ -305,16 +305,22 @@ func (s *Server) startDNS(t testing.TB) {
 	t.Helper()
 	udp, tcp := listenDNS(t)
 	s.DNSAddress = tcp.Addr().String()
-	// New installs challtestsrv's DNS handler on the default mux. Run would
-	// reopen both addresses asynchronously and only log bind failures; serve
-	// that same handler on the sockets we already own instead.
+	// Run would reopen both addresses asynchronously and only log bind failures;
+	// serve the same handler on the sockets we already own instead. New installs
+	// it on the default mux of the process, where the handler of the server
+	// started last would answer for every other one. Each gets a mux of its own.
+	defaultMux.Lock()
+	shared, own := dns.DefaultServeMux, dns.NewServeMux()
+	dns.DefaultServeMux = own
 	srv, err := challtestsrv.New(challtestsrv.Config{Log: log.New(io.Discard, "", 0), DNSAddrs: []string{s.DNSAddress}})
+	dns.DefaultServeMux = shared
+	defaultMux.Unlock()
 	if err != nil {
 		t.Fatalf("pebbletest: challtestsrv: %v", err)
 	}
 	s.dnsSrv = srv
-	activateDNS(t, &dns.Server{Net: "udp", PacketConn: udp})
-	activateDNS(t, &dns.Server{Net: "tcp", Listener: tcp})
+	activateDNS(t, &dns.Server{Net: "udp", PacketConn: udp, Handler: own})
+	activateDNS(t, &dns.Server{Net: "tcp", Listener: tcp, Handler: own})
 
 	// The same routes and bodies as the management API of pebble-challtestsrv,
 	// whose handlers live in a main package and cannot be imported.
@@ -346,11 +352,12 @@ func (s *Server) startDNS(t testing.TB) {
 	s.ManagementURL = mgmt.URL
 }
 
+var defaultMux sync.Mutex // held while a server installs its DNS handler
+
 func activateDNS(t testing.TB, srv *dns.Server) {
 	t.Helper()
 	started := make(chan struct{})
 	done := make(chan error, 1)
-	srv.Handler = dns.DefaultServeMux
 	srv.ReadTimeout, srv.WriteTimeout = time.Second, time.Second // match challtestsrv
 	srv.NotifyStartedFunc = func() { close(started) }
 	go func() { done <- srv.ActivateAndServe() }()
@@ -381,6 +388,9 @@ func (s *Server) ClearTXT(fqdn string) { s.dnsSrv.DeleteDNSTXTRecord(fqdn) }
 
 // AddCNAME makes the lab DNS server answer host with an alias to target.
 func (s *Server) AddCNAME(host, target string) { s.dnsSrv.AddDNSCNAMERecord(host, target) }
+
+// RemoveCNAME takes back AddCNAME.
+func (s *Server) RemoveCNAME(host string) { s.dnsSrv.DeleteDNSCNAMERecord(host) }
 
 // TXTLog returns the management operations in order.
 func (s *Server) TXTLog() []string {

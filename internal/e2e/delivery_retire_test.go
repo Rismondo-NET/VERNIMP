@@ -397,7 +397,7 @@ func TestAnOrphanedDeliveryWithOnlyPlanReadsIsRetired(t *testing.T) {
 			if _, offered := detail["retireDeliveryId"]; offered {
 				t.Fatal("consumer suggests retiring a possible write")
 			}
-			w.consumerRemovalRefused(w.admin(), "a delivery to it is recorded")
+			w.consumerRemovalRefused(w.admin(), "a delivery to it is not settled")
 			if w.auditActions()["deployment.retired"] != 0 {
 				t.Fatal("a delivery that may have written was retired")
 			}

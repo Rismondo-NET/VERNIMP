@@ -75,7 +75,7 @@ try {
     # The Linux agent embeds this systemd template. Only the build snapshot
     # needs its exact @-qualified name.
     $agentConfigTestUnit = 'deploy/vernimp-config-test@.service'
-    $sourceOnlyDeploy = @('deploy/agent_linux.go', $agentConfigTestUnit)
+    $sourceOnlyDeploy = @('deploy/agent_linux.go', $agentConfigTestUnit, 'deploy/get-vernimp.sh')
     $bridgeOmissions = @('deploy/backup-hook.sh','deploy/vernimp-agent.service',
         'deploy/vernimp-agent-watchdog.service','deploy/vernimp-agent-watchdog.path')
     $assetRoots = @('web/static','web/brand','deploy') + $legalFiles
@@ -146,7 +146,7 @@ try {
             $dirtyLines.Add("$state`t$file`t" + $(if ($present) { Get-Sha256 $bytes } else { '-' }))
         }
         if (-not $present) { continue }
-        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|tools/winres/[^/]+\.go$|web/[^/]+\.go$|web/static/(causes/[^/]+\.js|index\.html|[^/]+\.(css|js))$|web/brand/(brand\.json|icon-(192|512)\.png|favicon\.svg|favicon-32\.png|apple-touch-icon\.png|sign-in-art\.jpg|site\.webmanifest)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|legal\.go$|go\.(mod|sum)$)' -or $legalFiles -ccontains $file) {
+        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|tools/winres/[^/]+\.go$|web/[^/]+\.go$|web/static/(causes/[^/]+\.js|fonts/[^/]+\.ttf|index\.html|[^/]+\.(css|js))$|web/brand/(brand\.json|icon-(192|512)\.png|favicon\.svg|favicon-32\.png|apple-touch-icon\.png|sign-in-art\.jpg|site\.webmanifest)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|legal\.go$|go\.(mod|sum)$)' -or $legalFiles -ccontains $file) {
             # Prebuilt objects are linked unseen; the build writes its own.
             if ($file -cmatch '\.syso$') { throw "Refusing to build with a prebuilt object in the source tree: $file" }
             $sources[$file] = $bytes

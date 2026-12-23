@@ -8,6 +8,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) archiveConsumer(c *call) (int, any, error) {
 // and only for a global administrator: nobody else may remove a consumer, so
 // nobody else is told what holds it. It shows counts and kinds; DELETE still
 // decides, and its refusal names each dependency and how to resolve it.
-func (s *Server) consumerRemoval(c *call, consumer store.Consumer, actions map[string]allowedView) (allowedView, string, error) {
+func (s *Server) consumerRemoval(c *call, consumer store.Consumer, out *consumerDetail) (allowedView, string, error) {
 	ctx := c.r.Context()
 	const adminOnly = "Only an administrator can remove a consumer."
 	// Removal takes a global administrator; a team grant does not cover it.
@@ -64,11 +65,12 @@ func (s *Server) consumerRemoval(c *call, consumer store.Consumer, actions map[s
 	case check.Managed:
 		return allowed(false, "The console manages this consumer and it cannot be removed."), "", nil
 	case !check.Removable:
+		out.DiscoveryDrafts = check.Drafts
 		if check.Archivable {
 			if held, err := s.workHeld(c, "Remove the consumer from inventory"); err != nil || held != "" {
 				return allowed(false, held), "", err
 			}
-			actions["archive"] = allowed(true, "")
+			out.Actions["archive"] = allowed(true, "")
 		}
 		if check.RetireDeliveryID != "" {
 			if held, err := s.workHeld(c, "Retire the delivery"); err != nil || held != "" {
@@ -76,7 +78,7 @@ func (s *Server) consumerRemoval(c *call, consumer store.Consumer, actions map[s
 			}
 			return allowed(false, "A stopped delivery has no destinations left. Retire it, then check removal again."), check.RetireDeliveryID, nil
 		}
-		return allowed(false, removalHeldBy(check.Use, check.RequestRules)), "", nil
+		return allowed(false, removalHeldBy(check)), "", nil
 	}
 	// Nothing holds it, but DELETE also waits while outbound work is held.
 	if reason, err := s.workHeld(c, "Remove the consumer"); err != nil || reason != "" {
@@ -112,7 +114,18 @@ func (s *Server) workHeld(c *call, what string) (string, error) {
 
 // removalHeldBy is the short reason of the detail: what holds the consumer,
 // counted, and where history decides, what to do instead.
-func removalHeldBy(use store.ConsumerUse, requestRules int) string {
+func removalHeldBy(check lifecycle.ConsumerRemoval) string {
+	use, requestRules := check.Use, check.RequestRules
+	history := ""
+	if check.HistoryClosed {
+		history = " Its delivery history is kept."
+	}
+	if use == (store.ConsumerUse{Bindings: use.Bindings, Deliveries: use.Deliveries}) && use.Bindings > 0 && requestRules == 0 && (check.HistoryClosed || use.Deliveries == 0) {
+		if use.Bindings == 1 {
+			return "Remove its binding first." + history
+		}
+		return fmt.Sprintf("Remove its %d bindings first.", use.Bindings) + history
+	}
 	var held []string
 	count := func(n int, one, many string) {
 		switch {
@@ -123,24 +136,26 @@ func removalHeldBy(use store.ConsumerUse, requestRules int) string {
 		}
 	}
 	count(use.Bindings, "1 binding", "%d bindings")
-	count(use.Deliveries, "1 recorded delivery", "%d recorded deliveries")
+	if !check.HistoryClosed {
+		count(use.Deliveries, "1 delivery that is not settled", "%d deliveries, not all of them settled")
+	}
 	count(use.OpenJobs, "1 open job", "%d open jobs")
 	count(use.OpenRequests, "1 open certificate request", "%d open certificate requests")
 	count(use.LiveApprovals-use.UnreadableApprovals, "1 active approval", "%d active approvals")
 	count(use.UnreadableApprovals, "1 active approval in a form this server cannot read", "%d active approvals in a form this server cannot read")
-	count(use.DiscoveryDrafts, "1 discovery claim", "%d discovery claims")
-	count(requestRules, "1 preauthorized request rule in request_policy", "%d preauthorized request rules in request_policy")
+	count(use.DiscoveryDrafts, "1 discovery draft", "%d discovery drafts")
+	count(requestRules, "1 rule for automatic review", "%d rules for automatic review")
+	if len(held) == 0 && check.HistoryClosed {
+		return "All deliveries are closed. Remove it from inventory; its delivery history is kept."
+	}
 	if len(held) == 0 {
 		// Removable is false but nothing was counted: say so rather than
 		// claim an empty list.
 		return "Still in use. Removing it says what holds it."
 	}
-	reason := "Still in use: " + strings.Join(held, ", ") + "."
-	if use.Deliveries > 0 {
-		reason += " Delivery history keeps the consumer; pause it instead."
-	}
+	reason := "Still in use: " + strings.Join(held, ", ") + "." + history
 	if requestRules > 0 {
-		reason += " A server administrator removes the rule from the server configuration."
+		reason += " A server administrator removes the rule under Settings > Server settings > Certificate requests."
 	}
 	return reason
 }

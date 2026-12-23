@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -131,11 +132,12 @@ func (s *Service) resolveUses(ctx context.Context, uses []NetworkUse) error {
 			continue
 		}
 		wait.Go(func() {
+			u.Unresolved = true
+			defer processwork.Contain(ctx, nil)
 			select {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
 			case <-bounded.Done():
-				u.Unresolved = true
 				return
 			}
 			answers, err := s.Guard.Resolve(bounded, u.host)

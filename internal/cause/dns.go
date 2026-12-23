@@ -10,6 +10,9 @@ const (
 	DNSProviderAuth        = "dns_provider_authentication_failed"
 	DNSProviderThrottled   = "dns_provider_throttled"
 	DNSProviderUnavailable = "dns_provider_unavailable"
+	// DNSProviderUnreachable: a call to the provider ended without an answer.
+	// Evidence: dnsProfileId and dnsProfile, its name.
+	DNSProviderUnreachable = "dns_provider_unreachable"
 	DNSResponseInvalid     = "dns_provider_response_invalid"
 	DNSWriteUnknown        = "dns_provider_write_unknown"
 	DNSETagConflict        = "dns_record_set_changed"
@@ -27,16 +30,18 @@ const (
 func nameUnreachable(c Cause) string {
 	ev := c.Evidence
 	name, port, found := text(ev, "name"), "80", text(ev, "found")
-	method, setting := "HTTP-01", "http_validation_listen"
+	method := "HTTP-01"
 	tls := text(ev, "method") == "tls-alpn-01"
 	if tls {
-		port, method, setting = "443", "TLS-ALPN-01", "tls_validation_listen"
+		port, method = "443", "TLS-ALPN-01"
 	}
 	switch text(ev, "reason") {
 	case "listener_off":
-		return "The " + method + " listener of this server is off, so a CA cannot check " + name + ". Set " + setting + " in the server configuration and restart the service"
-	case "other_tenant":
-		return "The validation listeners of this server do not answer for " + name + " in this tenant. Use a DNS provider for it"
+		return "The " + method + " listener of this server is off, so a CA cannot check " + name + ". A server administrator turns it on under Settings > Server settings > Listeners"
+	case "permission_waiting":
+		return "A platform administrator has to allow " + name + " for the validation listeners of this server. The request is in Settings > Installation alerts. The certificate continues by itself after that. A DNS provider needs no permission"
+	case "permission_refused":
+		return "A platform administrator refused " + name + " for the validation listeners of this server. Use a DNS provider for this name"
 	case "unresolved":
 		return name + " has no address in DNS. Create an A or AAAA record that leads to this server"
 	case "address_refused":
@@ -70,7 +75,16 @@ func init() {
 		DNSProviderThrottled: func(_ Cause, rolledBack bool) string {
 			return finishSentence("The DNS provider asked VERNIMP to wait before trying again", rolledBack)
 		},
-		DNSProviderUnavailable: func(_ Cause, rolledBack bool) string {
+		DNSProviderUnreachable: func(c Cause, rolledBack bool) string {
+			if name := text(c.Evidence, "dnsProfile"); name != "" {
+				return finishSentence("DNS provider "+name+" did not answer", rolledBack)
+			}
+			return finishSentence("The DNS provider did not answer", rolledBack)
+		},
+		DNSProviderUnavailable: func(c Cause, rolledBack bool) string {
+			if name := text(c.Evidence, "dnsProfile"); name != "" {
+				return finishSentence("DNS provider "+name+" is unavailable", rolledBack)
+			}
 			return finishSentence("The DNS provider is unavailable. Check its service and the server's network access", rolledBack)
 		},
 		DNSResponseInvalid: func(_ Cause, rolledBack bool) string {

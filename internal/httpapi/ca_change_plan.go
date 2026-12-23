@@ -233,12 +233,16 @@ func (s *Server) caChangePlan(c *call) (int, any, error) {
 		if visible[m.CertificateID] {
 			svc.CertificateID = m.CertificateID
 		}
-		if m.Status == "observed" {
+		switch m.Status {
+		case "observed":
 			svc.Fingerprint, svc.ChainResult, svc.NotAfter = m.Fingerprint, m.ChainResult, m.Expiry
 			if m.NameMatch.Valid {
 				svc.NameMatch = &m.NameMatch.Bool
 			}
-		} else if m.Status != "" {
+		case store.MonitorNotChecked:
+			svc.Problem, svc.CheckedAt = "not_checked", nil
+		case "":
+		default:
 			svc.Problem = "failed"
 		}
 		out.Services = append(out.Services, svc)

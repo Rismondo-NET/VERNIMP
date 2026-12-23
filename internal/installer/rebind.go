@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -144,7 +145,7 @@ func (c *command) rebind(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	found2, err := c.host.databaseInstance(ctx, dir, st)
+	found2, _, err := c.host.databaseInstance(ctx, dir, st, path.Join(path.Dir(dir), databaseScratch))
 	if err != nil {
 		return fmt.Errorf("the database in %s could not be read: %w. Nothing was changed", dir, err)
 	}

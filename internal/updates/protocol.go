@@ -47,11 +47,14 @@ const (
 var idRE = regexp.MustCompile(`^update_[a-z0-9]{1,64}$`)
 
 type Request struct {
-	ID        string       `json:"id"`
-	Action    string       `json:"action"`
-	Version   string       `json:"version"`
-	ReleaseID int64        `json:"releaseId"`
-	Token     vault.Secret `json:"-"`
+	ID        string `json:"id"`
+	Action    string `json:"action"`
+	Version   string `json:"version"`
+	ReleaseID int64  `json:"releaseId"`
+	// PublicSource asks for PublicRepository in place of the repository of the
+	// root-owned configuration. It is the only other source root accepts.
+	PublicSource bool         `json:"publicSource,omitempty"`
+	Token        vault.Secret `json:"-"`
 	// HasToken says that the sender also placed the read token in the runtime
 	// directory. The request file itself never contains it.
 	HasToken bool `json:"-"`
@@ -70,7 +73,7 @@ func ValidConversionID(id string) bool { return conversionID.MatchString(id) }
 
 func (r Request) valid() bool {
 	if r.Action == TenantConversion {
-		return ValidConversionID(r.ID) && ValidVersion(r.Version) && r.ReleaseID == 0 && !r.HasToken && r.Token.IsZero()
+		return ValidConversionID(r.ID) && ValidVersion(r.Version) && r.ReleaseID == 0 && !r.PublicSource && !r.HasToken && r.Token.IsZero()
 	}
 	return idRE.MatchString(r.ID) && ValidVersion(r.Version) && r.ReleaseID > 0 &&
 		(r.Action == "prepare" || r.Action == "install" || r.Action == "cancel") &&
@@ -182,9 +185,17 @@ type Status struct {
 }
 
 // CanConvert admits only idle maintenance. After installation the updater
-// keeps the installed candidate as evidence of the completed request.
+// keeps the installed candidate as evidence of the completed request. A failed
+// update is idle too: the updater reports it only after the previous release
+// runs again, and the report stays until the next request.
 func (s Status) CanConvert(version string) bool {
-	if s.Installed != version || s.Cause != "" {
+	if s.Installed != version {
+		return false
+	}
+	if s.State == Failed {
+		return true
+	}
+	if s.Cause != "" {
 		return false
 	}
 	switch s.State {

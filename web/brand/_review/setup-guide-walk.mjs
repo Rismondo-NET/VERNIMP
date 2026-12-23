@@ -26,6 +26,28 @@ async function checkFormRefreshFailure(page, check) {
   await page.eval(`document.querySelector('#setup-form-test').remove()`);
 }
 
+async function checkProposedName(page, check) {
+  const names = await page.eval(`(() => {
+    const host = document.createElement('div');
+    document.querySelector('#main').append(host);
+    Vernimp.forms.mount(host, {
+      id: 'setup-name-test', submit: 'Save', brief: ['kind'], redrawOn: ['kind'], start: { kind: 'Mail' },
+      propose: { name: (v) => v.kind }, taken: ['Mail', 'Mail 2'],
+      fields: (v) => [{ name: 'name', label: 'Name', type: 'text', required: true, value: v.kind },
+        { name: 'kind', label: 'Kind', type: 'select', options: ['Mail', 'Chat', 'Log'].map((x) => ({ value: x, label: x })) }],
+      onSubmit() {},
+    });
+    const name = () => host.querySelector('#setup-name-test-name');
+    const set = (el, value) => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); return name().value; };
+    const kind = (value) => set(host.querySelector('#setup-name-test-kind'), value);
+    const seen = [name().value, kind('Chat'), kind('Mail'), set(name(), 'My own name'), kind('Log'), host.querySelectorAll('details #setup-name-test-name').length];
+    host.remove();
+    return seen;
+  })()`);
+  check('forms: a proposed name is free, follows the answers and never replaces what a person typed',
+    JSON.stringify(names) === JSON.stringify(['Mail 3', 'Chat', 'Mail 3', 'My own name', 'My own name', 1]), JSON.stringify(names));
+}
+
 export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OVERFLOW }) {
   const step = (name) => page.wait(`document.querySelector('[data-setup-step="${name}"]')`, `setup step ${name}`);
   const action = (name) => page.click(`[data-setup-action="${name}"]`);
@@ -38,7 +60,7 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
   const shots = async (name) => {
     for (const [width, height] of SIZES) {
       await page.size(width, height);
-      if (name === 'welcome') {
+      if (name === 'platform') {
         check(`setup: every Settings tab fits at ${width}px`, await page.eval(`(() => {
           const nav = document.querySelector('.section-tabs');
           return nav && [...nav.querySelectorAll('a')].every((link) => {
@@ -70,55 +92,54 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
     await page.size(1280, 900);
   };
 
-  await step('welcome');
+  await step('platform');
   check('setup automatically opens for the bootstrap administrator and records the offer', (await current()).autoOpen === false);
   await page.goto(await page.eval(`location.origin + '/'`));
-  await page.wait(`document.querySelector('a[data-continue-setup]')`, 'the setup guide on Overview after reloading');
+  await page.wait(`document.querySelector('.ways a[href="#settings/setup"]')`, 'the setup guide on Overview after reloading');
   check('setup: a fresh console load offers the setup guide instead of opening the guide again', await page.eval(`Vernimp.current.name === 'overview'`));
-  await page.click('[data-continue-setup]');
-  await step('welcome');
+  await page.click('.ways a[href="#settings/setup"]');
+  await step('platform');
   await checkFormRefreshFailure(page, check);
+  await checkProposedName(page, check);
   const { nodes } = await page.cdp('Accessibility.getFullAXTree');
   check('setup: the accessibility tree exposes progress and named actions',
     nodes.some((node) => node.role?.value === 'progressbar' && node.name?.value === 'Current setup step' && node.value?.value === 1) &&
     nodes.some((node) => node.role?.value === 'button' && node.name?.value === 'Finish later'));
-  await shots('welcome');
+  await shots('platform');
   await page.eval(`document.querySelector('[data-setup-action="pause"]').focus()`);
   await page.key('Tab', 9);
-  check('setup: Tab reaches Continue from Finish later', await page.eval(`document.activeElement.dataset.setupAction === 'continue' && document.activeElement.textContent.trim() === 'Continue'`));
+  check('setup: Tab reaches Skip this step from Finish later', await page.eval(`document.activeElement.dataset.setupAction === 'defer' && document.activeElement.textContent.trim() === 'Skip this step'`));
   await page.key('Enter', 13, '\r');
-  await step('administrator');
+  await step('sources');
   check('setup: advancing focuses the new heading', await page.eval(`document.activeElement.id === 'setup-heading'`));
   check('setup: programmatic heading focus has no outline',
     await page.eval(`getComputedStyle(document.activeElement).outlineStyle === 'none'`));
   await page.key('Tab', 9);
-  check('setup: keyboard focus on an action has a visible outline',
-    await page.eval(`document.activeElement.matches('a,button') && getComputedStyle(document.activeElement).outlineStyle === 'solid'`));
-  await shots('administrator');
-  await action('save');
-  await page.wait(`document.querySelector('#setup-status')?.textContent.includes('saved')`, 'save stays on the administrator step');
-  check('setup: Save persists the current step without advancing', (await current()).steps.administrator === 'saved');
+  check('setup: keyboard focus on the first answer has a visible outline',
+    await page.eval(`document.activeElement.matches('[data-setup-pick=sources]') && [document.activeElement, document.activeElement.closest('label')].some((el) => getComputedStyle(el).outlineStyle === 'solid')`));
+  await page.key(' ', 32, ' ');
+  check('setup: an answer opens its form without another click', await page.eval(`document.querySelector('#ca-form').checkVisibility()`));
+  check('setup: no step offers a button that cannot be used', await page.eval(`![...document.querySelectorAll('.setup-panel button:disabled')].some((button) => button.checkVisibility())`));
+  await shots('sources');
 
   // Change progress from another session while the browser is on the older version.
-  await change((await current()).version, 'continue');
-  await action('continue');
-  await step('platform');
+  await change((await current()).version, 'defer');
+  await action('defer');
+  await step('dns');
   check('setup: stale writes show the conflict and focus its message',
     await page.eval(`document.activeElement.id === 'setup-error' && /another administrator/i.test(document.activeElement.textContent)`));
-  await shots('platform');
+  await shots('dns');
   await action('pause');
   await page.wait(`Vernimp.current.name === 'overview' && document.querySelector('#main h1')`, 'the overview after Finish later');
   await hash(page, 'settings/ca');
-  await page.click('#main a[href="#settings"]');
+  await page.click('#page-back a[href="#settings"]');
   await page.wait(`document.querySelector('.settings-index a[href="#settings/setup"]')`, 'setup link in Settings');
   await page.click('.settings-index a[href="#settings/setup"]');
-  await step('platform');
-  check('setup: the Settings link resumes the current step', (await current()).step === 'platform');
+  await step('dns');
+  check('setup: the Settings link resumes the current step', (await current()).step === 'dns');
   await action('back');
-  await step('administrator');
-  await action('continue');
-  await step('platform');
-  await action('continue');
+  await step('sources');
+  await action('defer');
 
   const before = await get(POLICY);
   const changed = { ...before, autoRollback: !before.autoRollback };
@@ -128,7 +149,8 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
   };
   await savePolicy(changed);
   try {
-    for (const name of ['signin', 'sources', 'dns', 'targets', 'notifications', 'policies']) {
+    // Without a CA that asks for proof, the guide passes over the DNS step.
+    for (const name of ['targets', 'notifications', 'signin']) {
       await step(name);
       if (name === 'targets') check('setup: fresh Targets has no stray zero in its text', await page.eval(`(() => {
         const nodes = document.createTreeWalker(document.querySelector('.setup-panel'), NodeFilter.SHOW_TEXT);
@@ -136,18 +158,29 @@ export async function setupGuideWalk({ page, check, hash, get, api, CONTRAST, OV
         return true;
       })()`));
       await shots(name);
-      if (name === 'policies') check('setup: saved and deferred steps are visible in the rail',
-        (await page.text('.setup-steps')).includes('Reviewed') && (await page.text('.setup-steps')).includes('Deferred'));
-      await action('defer');
+      if (name === 'signin') {
+        await page.click('[data-setup-pick=signin][value=ldap]');
+        await page.fill('#ldap-form-servers', 'dc1.corp.example.test');
+        const proposed = () => page.eval(`['baseDn', 'upnSuffix'].map((field) => document.querySelector('#ldap-form-' + field).value).join(' ')`);
+        const first = await proposed();
+        await page.fill('#ldap-form-upnSuffix', 'example.test');
+        await page.fill('#ldap-form-servers', 'dc1.other.example.test');
+        check('setup: the directory server proposes the base DN and UPN suffix, and a typed value stays',
+          first === 'DC=corp,DC=example,DC=test corp.example.test' && await proposed() === 'DC=other,DC=example,DC=test example.test', first);
+        await page.click('[data-setup-pick=signin][value=local]');
+      }
+      await action(name === 'signin' ? 'continue' : 'defer');
     }
-    await step('review');
-    await shots('review');
-    check('setup: deferring Policies retains saved settings', (await get(POLICY)).autoRollback === changed.autoRollback);
-    check('setup: review identifies deferred steps', /sign-in.*certificate sources.*DNS validation/i.test(await page.text('#setup-deferred')));
+    await step('policies');
+    await shots('policies');
+    check('setup: saved and skipped steps are visible in the rail',
+      (await page.text('.setup-steps')).includes('Reviewed') && (await page.text('.setup-steps')).includes('Skipped'));
+    check('setup: the last step keeps saved settings', (await get(POLICY)).autoRollback === changed.autoRollback);
+    check('setup: the last step names what was skipped', /Backup.*Certificate source.*First delivery.*Alerts/.test(await page.text('#setup-deferred')));
     await action('finish');
     await page.wait(`Vernimp.current.name === 'overview' && document.querySelector('#main h1')`, 'the overview after Finish');
     check('setup: completion only records progress', (await current()).finished === true && (await get(POLICY)).autoRollback === changed.autoRollback);
-    check('setup: Overview removes the setup guide after completion', await page.eval(`!document.querySelector('[data-continue-setup]')`));
+    check('setup: Overview removes the setup guide after completion', await page.eval(`!document.querySelector('.ways a[href="#settings/setup"]')`));
   } finally {
     await savePolicy(before);
   }
@@ -157,6 +190,22 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   const action = (name) => page.click(`[data-setup-action="${name}"]`);
   const step = (name) => page.wait(`document.querySelector('[data-setup-step="${name}"]')`, `setup step ${name}`);
   const onStep = (name) => page.eval(`location.hash === '#settings/setup' && document.querySelector('.setup-layout').dataset.setupStep === '${name}'`);
+  // Opens what is folded around an element, the way a person does.
+  const reveal = async (selector) => {
+    while (await page.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      const folds = [];
+      for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) folds.unshift(d);
+      document.querySelectorAll('[data-walk]').forEach((e) => e.removeAttribute('data-walk'));
+      const fold = folds.find((d) => !d.open);
+      fold?.querySelector('summary').setAttribute('data-walk', '');
+      return !!fold;
+    })()`)) await page.click('[data-walk]');
+  };
+  const pick = async (id, value) => {
+    await reveal(`[data-setup-pick="${id}"]`);
+    await page.click(`[data-setup-pick="${id}"][value="${value}"]`);
+  };
   let state = await get(PATH);
   while (state.step !== 'sources') {
     const result = await api.call('PUT', PATH, { version: state.version, action: 'back' });
@@ -172,17 +221,20 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await step('sources');
   check('setup: certificate sources mount the ACME and VERNIMP CA editors',
     await page.eval(`!!document.querySelector('#ca-form') && !!document.querySelector('#issuing-ca-form')`));
-  await page.click('#setup-issuing-ca-title');
+  await pick('sources', 'own');
+  check('setup: a CA of your own asks only for a name', await page.eval(`[...document.querySelectorAll('#issuing-ca-form .field')].filter((f) => f.checkVisibility()).length === 1`));
   check('setup: the embedded root editor defaults to staging',
     await page.eval(`document.querySelector('#issuing-ca-form-environment').value === 'staging'`));
   await page.fill('#issuing-ca-form-name', 'Setup guide lab CA');
+  await variants('sources-own');
+  await reveal('#issuing-ca-form-environment');
   await page.fill('#issuing-ca-form-environment', 'lab');
   await variants('sources-editor');
   await page.click('#issuing-ca-form-submit');
   await page.wait(`document.querySelector('[data-setup-list="sources"]')?.textContent.includes('Setup guide lab CA')`, 'saved VERNIMP CA in the guide');
   const ca = (await get('/api/v1/ca-profiles')).caProfiles.find((p) => p.name === 'Setup guide lab CA');
-  check('setup: the embedded CA uses the existing API and stays on Certificate sources', !!ca && await onStep('sources'));
-  await page.click('#setup-test-certificate-title');
+  check('setup: the embedded CA uses the existing API and stays on Certificate sources', !!ca && await onStep('sources') && (await get(PATH)).steps.sources === 'saved');
+  await reveal('#certificate-form-caProfileId');
   await page.fill('#certificate-form-caProfileId', ca.id);
   await page.fill('#certificate-form-name', 'Setup guide lab leaf');
   await page.fill('#certificate-form-names', 'setup-guide.example.test');
@@ -199,7 +251,7 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   check('setup: explicit test issuance stays on Certificate sources', await onStep('sources'));
 
   // Exercise the real certificate form and server together, without placing an ACME order.
-  await page.click('#setup-test-certificate-title');
+  await reveal('#certificate-form-caProfileId');
   await page.fill('#certificate-form-caProfileId', proofCA.body.id);
   await page.fill('#certificate-form-name', 'Setup guide existing validation');
   await page.fill('#certificate-form-names', 'proof.example.test');
@@ -216,9 +268,15 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
     detail.caProfileId === proofCA.body.id && !detail.currentVersion && await onStep('sources'));
   await action('continue');
   await step('dns');
-  await page.click('#setup-dns-title');
-  check('setup: Save & continue submits the open DNS editor',
-    await page.eval(`document.querySelector('[data-setup-action=continue]').form?.id === 'dns-form' && document.querySelector('[data-setup-action=continue]').textContent.trim() === 'Save & continue'`));
+  await reveal('#dns-form-provider');
+  // The complete walk already has a DNS provider at this point, the setup walk alone has none.
+  if ((await get('/api/v1/dns-profiles')).dnsProfiles.length) {
+    check('setup: a step that is done offers to continue, not to skip it',
+      await page.exists('[data-setup-action=continue]') && !await page.exists('[data-setup-action=defer]'));
+  } else {
+    check('setup: a step that is not done offers to skip it, not to continue',
+      !await page.exists('[data-setup-action=continue]') && await page.text('[data-setup-action=defer]') === 'Skip this step');
+  }
   await page.fill('#dns-form-name', 'Setup guide lab DNS');
   await page.fill('#dns-form-provider', server.dnsProviderId);
   await page.wait(`document.querySelector('#dns-form-credential_management_url')`, 'embedded DNS credential fields');
@@ -241,7 +299,7 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await page.click('#dns-form-submit');
   await page.wait(`typeof window.finishSetupTestSave === 'function'`, 'embedded DNS save to start');
   const nav = `[...document.querySelectorAll('.setup-footer button[data-setup-action]')]`;
-  check('setup: an embedded save disables all step navigation', await page.eval(`${nav}.length === 4 && ${nav}.every(button => button.disabled)`));
+  check('setup: an embedded save disables all step navigation', await page.eval(`${nav}.length === 3 && ${nav}.every(button => button.disabled)`));
   await page.eval(`window.finishSetupTestSave(); delete window.finishSetupTestSave`);
   await page.wait(`document.querySelector('#dns-form-error')?.textContent.includes('Simulated DNS save failure')`, 'embedded DNS save failure');
   check('setup: step navigation returns after a save fails', await page.eval(`${nav}.every(button => !button.disabled)`));
@@ -257,9 +315,13 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await page.wait(`document.querySelector('[data-setup-list="dns"]')?.textContent.includes('Test passed')`, 'DNS result in the step');
   check('setup: the existing DNS test keeps the guide on DNS validation', await onStep('dns'));
   await variants('dns');
+  await reveal('#dns-form-provider');
+  check('setup: Save & continue submits an editor that was opened again',
+    await page.eval(`document.querySelector('[data-setup-action=continue]').form?.id === 'dns-form' && document.querySelector('[data-setup-action=continue]').textContent.trim() === 'Save & continue'`));
+  await page.click('#setup-dns-title');
   await action('continue');
   await step('targets');
-  await page.click('#setup-services summary');
+  await reveal('#setup-service-search');
   await page.fill('#setup-service-search', 'tomcat PKCS12');
   check('setup: service search includes a matching Linux service and its verification requirements',
     await page.eval(`(() => {
@@ -269,48 +331,50 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await variants('service-search');
   await page.fill('#setup-service-search', 'absent-system-test');
   check('setup: missing service offers monitoring without opening another page',
-    /No match.*Monitor endpoints/.test(await page.text('#setup-service-status')) && await onStep('targets'));
+    /No match.*Only watch a system/.test(await page.text('#setup-service-status')) && await onStep('targets'));
   await page.fill('#setup-service-search', '');
   check('setup: clearing the filter restores all adapters', !await page.exists('#setup-services li[hidden]'));
   await page.click('#setup-services summary');
-  await page.click('#setup-connection-title');
-  await page.fill('#connection-form-name', 'Setup guide lab firewall');
-  await page.fill('#connection-form-adapter', 'fortios');
-  await page.wait(`document.querySelector('#connection-form-token')`, 'embedded FortiGate connection fields');
-  await variants('targets-editor');
-  await page.fill('#connection-form-host', server.device.host);
-  await page.fill('#connection-form-port', '1');
-  await page.fill('#connection-form-environment', 'lab');
-  await page.click('#connection-form [data-manual-trust]');
-  await page.fill('#connection-form-pins', server.device.pin);
-  check('setup: the CA certificates are folded in the embedded connection', await page.eval(`document.querySelector('#connection-form .field-fold > summary').checkVisibility() && !document.querySelector('#connection-form-trustedRootsPem').checkVisibility()`));
-  await variants('targets-manual');
-  await page.click('#connection-form .field-fold > summary');
-  await variants('targets-manual-ca');
-  for (const [width, height] of [[1280, 900], [390, 844]]) {
-    await page.size(width, height);
-    await page.eval(`document.documentElement.style.fontSize = '175%'`); // twice the console's 87.5 %
-    const layout = await page.eval(OVERFLOW);
-    check(`setup: the embedded connection with a CA has no overflow at ${width} with 200 % text`, layout.scroll <= 1 && !layout.over.length, JSON.stringify(layout));
+  // The first system is added with the form of "Add a certificate", and the guide is where a person comes back to.
+  const system = '#secure-system-form';
+  // The complete walk already has systems at this point, the setup walk alone has none.
+  if (await page.exists(system + '-adapter')) {
+    await page.fill(system + '-adapter', 'fortios');
+    await page.wait(`document.querySelector('${system}-token')`, 'embedded FortiGate connection fields');
+    check('setup: the first system needs no way out of its own', !await page.exists(system + '-cancel'));
+    await variants('targets-editor');
+    await page.fill(system + '-host', server.device.host);
+    await page.fill(system + '-port', '1');
+    await page.check(system + '-allowLoopback');
+    await page.check(system + ' [name=environment][value=lab]');
+    await page.wait(`document.querySelector('${system} [data-manual-trust]')`, 'the read that fails at this port', 15000);
+    await page.click(system + ' [data-manual-trust]');
+    await page.fill(system + '-pins', server.device.pin);
+    check('setup: the CA certificates are folded in the embedded connection', await page.eval(`document.querySelector('${system} [data-field=trustedRootsPem] summary').checkVisibility() && !document.querySelector('${system}-trustedRootsPem').checkVisibility()`));
+    await variants('targets-manual');
+    await page.click(system + ' [data-field=trustedRootsPem] summary');
+    await variants('targets-manual-ca');
+    for (const [width, height] of [[1280, 900], [390, 844]]) {
+      await page.size(width, height);
+      await page.eval(`document.documentElement.style.fontSize = '175%'`); // twice the console's 87.5 %
+      const layout = await page.eval(OVERFLOW);
+      check(`setup: the embedded connection with a CA has no overflow at ${width} with 200 % text`, layout.scroll <= 1 && !layout.over.length, JSON.stringify(layout));
+    }
+    await page.eval(`document.documentElement.style.removeProperty('font-size')`);
+    await page.size(1280, 900);
+    await page.click(system + ' [data-field=trustedRootsPem] summary');
+    await page.fill(system + '-token', server.device.token);
+    await page.click(system + '-submit');
+    await page.wait(`location.hash.startsWith('#secure/system/')`, 'the system that was added', 15000);
+    await hash(page, 'settings/setup');
+    await step('targets');
   }
-  await page.eval(`document.documentElement.style.removeProperty('font-size')`);
-  await page.size(1280, 900);
-  await page.click('#connection-form .field-fold > summary');
-  await page.fill('#connection-form-token', server.device.token);
-  await page.check('#connection-form-allowLoopback');
-  await page.click('#connection-form-submit');
-  await page.wait(`document.querySelector('[data-setup-list="connections"]')?.textContent.includes('Setup guide lab firewall')`, 'saved target connection in the guide');
-  const connection = (await get('/api/v1/connection-profiles')).connectionProfiles.find((p) => p.name === 'Setup guide lab firewall');
-  check('setup: the embedded connection uses the existing API and stays on Targets', !!connection && await onStep('targets'));
-  await page.click('#setup-consumer-title');
-  await page.fill('#consumer-form-adapter', 'fortios');
-  await page.fill('#consumer-form-name', 'Setup guide lab consumer');
-  await page.fill('#consumer-form-connectionProfileId', connection.id);
-  await action('continue');
+  const systems = (await get('/api/v1/connection-profiles')).connectionProfiles;
+  check('setup: the step lists the systems of "Add a certificate" and leads there', systems.length > 0 && await page.eval(`document.querySelector('#secure-systems a')?.getAttribute('href').startsWith('#secure/')`));
+  await variants('targets-systems');
+  await action('defer');
   await step('notifications');
-  check('setup: Save & continue creates a consumer through the existing API before advancing',
-    (await get('/api/v1/consumers')).consumers.some((p) => p.name === 'Setup guide lab consumer') && await onStep('notifications'));
-  await page.click('#setup-channel-title');
+  await reveal('#notification-channel-form-kind');
   await page.fill('#notification-channel-form-name', 'Setup guide webhook');
   await page.fill('#notification-channel-form-kind', 'webhook');
   await page.wait(`document.querySelector('#notification-channel-form-webhook_url')`, 'embedded webhook fields');

@@ -152,7 +152,7 @@ await runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase })
   await serve({ ...archived, deleted: true, name: 'Old portal (deleted)', versions: archived.versions.map((v) => ({ ...v, ownedAcme: false })) });
   await open('#certificates/cert', 'Old portal (deleted)');
   assert.match(await page.text('#main'), /Deleted permanently[\s\S]*the name is free again/);
-  assert.equal(await page.exists('#main button[data-action]'), false);
+  assert.equal(await page.exists('#main button[data-action]:not([data-action=copy-value])'), false);
   if (capture) await page.shot('deleted-page', { viewport: true });
   phase('deleted');
 });

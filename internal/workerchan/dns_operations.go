@@ -61,7 +61,7 @@ func (c *Channel) authorizeDNS(ctx context.Context, q store.Querier, job engine.
 	if err := c.checkDNSProfile(ctx, q, d.profile, h.Host, record.Zone); err != nil {
 		return err
 	}
-	crt, err := store.GetCertificate(ctx, q, d.certificate)
+	crt, err := store.CertificateForJob(ctx, q, d.certificate, d.job)
 	if err != nil {
 		return err
 	}

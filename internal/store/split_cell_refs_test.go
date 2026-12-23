@@ -117,7 +117,7 @@ func cellReferenceGraph(t *testing.T) (*DB, string) {
 	return db, attempt
 }
 
-const cellReferenceProjection = `UPDATE users SET password_hash=''; DELETE FROM agent_console_address;
+const cellReferenceProjection = `UPDATE users SET password_hash=''; DELETE FROM agent_console_address; DELETE FROM server_settings;
 	DELETE FROM platform_updates; ` + retainedLink
 
 func TestSplitCellReferencesMACSnapshots(t *testing.T) {

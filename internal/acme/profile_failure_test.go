@@ -100,4 +100,48 @@ func TestIssuanceAddressReasonsAndRemoteRefusals(t *testing.T) {
 	if remote.KindOf(got) != remote.Retryable || cause.Of(got).Evidence["dnsProfileId"] != "dns" {
 		t.Fatal("a transient authentication failure should name its provider and stay retryable")
 	}
+	// A provider that did not answer, or refused, is named as well: the CA is called in the same step.
+	for kind, code := range map[remote.Kind]string{remote.Retryable: cause.DNSProviderUnreachable, remote.Terminal: cause.DeviceRefused} {
+		got := s.providerFailure(t.Context(), store.DNSProfile{ID: "dns", Name: "Zone edge"}, remote.Errorf(kind, "no answer"))
+		if why := cause.Of(got); remote.KindOf(got) != kind || why.Code != code || why.Evidence["dnsProfileId"] != "dns" || !strings.Contains(cause.Sentence(why, false), "Zone edge") {
+			t.Errorf("%v: %v", kind, why)
+		}
+	}
+}
+
+// A provider that does not answer is the cause of the failed order, by name.
+func TestSilentDNSProviderIsNamedInJobAndAlert(t *testing.T) {
+	ctx := t.Context()
+	s, job := recoveryIssuer(t, store.CAProfile{})
+	profile := store.DNSProfile{ID: "dns-2", Name: "Example DNS"}
+	for _, kind := range []remote.Kind{remote.Retryable, remote.Unknown} {
+		got := s.providerFailure(ctx, profile, remote.Errorf(kind, "connection timed out"))
+		why := cause.Of(got)
+		if remote.KindOf(got) != kind || why.Code != cause.DNSProviderUnreachable || why.Evidence["dnsProfileId"] != "dns-2" || why.Evidence["dnsProfile"] != "Example DNS" {
+			t.Fatalf("%v: %v %v", kind, got, why)
+		}
+	}
+	// What the provider answered stays the cause.
+	if why := cause.Of(s.providerFailure(ctx, profile, remote.Errorf(remote.Terminal, "no such zone"))); why.Code == cause.DNSProviderUnreachable {
+		t.Fatal("an answer counts as silence")
+	}
+	throttled := cause.With(remote.Errorf(remote.Retryable, "slow down"), cause.DNSProviderThrottled, nil)
+	if why := cause.Of(s.providerFailure(ctx, profile, throttled)); why.Code != cause.DNSProviderThrottled {
+		t.Fatalf("a throttled call became %s", why.Code)
+	}
+
+	why := cause.Of(s.providerFailure(ctx, profile, remote.Errorf(remote.Retryable, "connection timed out")))
+	job.CauseCode, job.CauseEvidence = why.Code, why.Evidence
+	if err := s.Finished(ctx, job, stepAuthorize, errors.New("connection timed out")); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := store.ListAlerts(ctx, s.DB.SQL())
+	if err != nil || len(alerts) != 1 {
+		t.Fatalf("alerts = %v, %v", alerts, err)
+	}
+	ev, _ := alerts[0].RenewalEvidence["profileEvidence"].(map[string]any)
+	if alerts[0].RenewalEvidence["profileCause"] != cause.DNSProviderUnreachable || ev["dnsProfileId"] != "dns-2" ||
+		!strings.Contains(alerts[0].Message, "DNS provider Example DNS did not answer") {
+		t.Fatalf("the alert does not name the provider: %+v", alerts[0])
+	}
 }

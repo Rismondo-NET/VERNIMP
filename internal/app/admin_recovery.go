@@ -99,7 +99,7 @@ func IssueAdminRecovery(cfg Config, clk clock.Clock, actor string, out io.Writer
 	if err != nil {
 		return err
 	}
-	if err := writeRecovery(cfg, append(body, '\n')); err != nil {
+	if err := writeOrder(cfg, recoveryPath(cfg), append(body, '\n')); err != nil {
 		return fmt.Errorf("the recovery order could not be written: %w", err)
 	}
 	var shown []string
@@ -117,10 +117,9 @@ The service must be running. It does not need a restart.
 	return err
 }
 
-// writeRecovery replaces the order in the service's own directory without
+// writeOrder replaces an order at path in the service's own directory without
 // following a link there, and gives the file to the service user.
-func writeRecovery(cfg Config, data []byte) (err error) {
-	path := recoveryPath(cfg)
+func writeOrder(cfg Config, path string, data []byte) (err error) {
 	stage := path + ".new"
 	if err := os.Remove(stage); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

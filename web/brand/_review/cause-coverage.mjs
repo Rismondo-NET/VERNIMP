@@ -76,7 +76,7 @@ export async function causeCoverage(c) {
       const row = document.createElement('div');
       const unreachable = cause('device_unreachable');
       const d = { ...deployment(unreachable), state: state === 'queued' ? 'pending' : state };
-      V.ui.put(row, V.pieces.deliveryBody(d, { job: { ...job(unreachable), state } }));
+      V.ui.put(row, V.pieces.deliveryBody(d, { job: { ...job(unreachable), error: unreachable.summary, state } }));
       return row.textContent.includes('It is tried again by itself.');
     };
     const rollbackHolder = document.createElement('div');
@@ -116,7 +116,7 @@ export async function causeCoverage(c) {
       queuedRetryWords: queuedWords('queued'),
       parkedRetryWords: queuedWords('needs_attention'),
       unknownText: holder.textContent,
-      observedStep: jobHolder.textContent.includes('Selection read back'),
+      observedStep: jobHolder.textContent.includes('Read back from the system'),
       clearJob: has('job', job(clear), 'retry-job'),
       wrappedJob: has('job', job(wrapped), 'retry-job'),
       wrappedDeployment: has('deployment', deployment(failedRollback), 'retry-delivery'),

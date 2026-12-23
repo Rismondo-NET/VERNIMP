@@ -37,6 +37,7 @@ type matchIndex struct {
 	fingerprints map[string][]MatchCandidate
 	ctVersions   map[ctVersionIdentity][]MatchCandidate
 	names        map[string][]MatchCandidate
+	claims       map[string]MatchCandidate
 	keys         keyIndex
 }
 
@@ -72,6 +73,9 @@ func loadMatches(ctx context.Context, q store.Querier) (matchIndex, error) {
 		}
 		key := dnsNameKey(c.Names)
 		m.names[key] = append(m.names[key], MatchCandidate{CertificateID: c.ID, Name: c.Name})
+	}
+	if m.claims, err = claimedBy(ctx, q); err != nil {
+		return m, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT v.id,v.certificate_id,c.name,v.fingerprint,v.leaf_pem,i.version_id IS NOT NULL
 		FROM versions v JOIN certificates c ON c.id=v.certificate_id LEFT JOIN discovery_imports i ON i.version_id=v.id
@@ -112,6 +116,10 @@ func (m matchIndex) match(x Sighting) Match {
 		if candidates := m.names[dnsNameKey(x.Names)]; len(candidates) > 0 {
 			return Match{"candidate", "names", candidates}
 		}
+	}
+	// The administrator chose other names when this certificate was taken over.
+	if c, ok := m.claims[x.ID]; ok {
+		return Match{"candidate", "claim", []MatchCandidate{c}}
 	}
 	return Match{Status: "unmanaged", Certificates: []MatchCandidate{}}
 }
@@ -211,7 +219,7 @@ func (x *Sighting) assessDelivery(delivered map[endpointKey][]deliveredPlace) {
 	if x.Host == "" || x.Port == 0 || !x.latestAtPlace {
 		return
 	}
-	for _, p := range delivered[placeKey(x.Host, x.Port, "")] {
+	for _, p := range delivered[placeKey(x.Host, x.Port, x.SNI)] {
 		if !x.LastSeen.Before(p.boundAt) && x.Fingerprint != p.fingerprint {
 			x.Findings = append(x.Findings, cause.Cause{Code: cause.DiscoveryDeliveredMismatch, Evidence: map[string]any{
 				"bindingId": p.binding, "expectedFingerprint": p.fingerprint, "servedFingerprint": x.Fingerprint, "endpoint": x.Place,

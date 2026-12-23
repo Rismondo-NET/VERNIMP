@@ -50,7 +50,7 @@
     wide: true,
     load: (_route, { publicationOrigin }) => ({ publicationOrigin }),
     destination: (result, route) => href(result.id) + (route?.continuation || ''),
-    bind(_root, { publicationOrigin } = {}, _route, { host, labelledBy, onSaved, onCancel, defaultEnvironment = 'production' } = {}) {
+    bind(_root, { publicationOrigin } = {}, _route, { host, labelledBy, onSaved, onCancel, brief, defaultEnvironment = 'production' } = {}) {
       if (!host) return;
       const base = `${publicationOrigin}/pki/<generation>`;
       const urls = { issuerUrl: `${base}.crt`, crlUrl: `${base}.crl` };
@@ -76,18 +76,19 @@
       };
       V.forms.mount(host, {
         id: 'issuing-ca-form',
+        brief: brief && ['name'],
         labelledBy,
         submit: 'Create VERNIMP CA',
         onCancel,
         columns: !!onCancel,
-        intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/address', 'server address') : 'server address'} (<code>public_url</code>) or enter both publication URLs here.</p>`,
+        intro: !publicationOrigin && html`<p class="notice" data-publication-notice>No publication origin is available. Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/server/console?setting=public_url', 'server address') : 'server address'} or enter both publication URLs here.</p>`,
         redrawOn: ['kind', 'useCustomUrls'],
         fields: (v) => [
           { name: 'kind', section: 'CA identity', label: 'CA type', type: 'select', required: true, half: v.kind !== 'subordinate', noPlaceholder: true, value: 'root',
             options: [option('root', 'Self-signed root'), option('subordinate', 'Subordinate CA')] },
           { ...V.settingsFields.environment(defaultEnvironment), half: true, showWhen: (v) => v.kind === 'root',
             hint: 'Production activation requires approval.' },
-          { name: 'name', label: 'Profile name', required: true, half: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores.' },
+          { name: 'name', label: brief ? 'Name of the CA' : 'Profile name', required: true, half: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores.' },
           { name: 'subject', label: 'Subject common name', half: true, hint: 'Defaults to the profile name.' },
           { name: 'keyPolicy', label: 'CA signing key', type: 'select', required: true, half: true, noPlaceholder: true, value: 'ecdsa-p256',
             options: [option('ecdsa-p256', 'ECDSA P-256'), option('ecdsa-p384', 'ECDSA P-384'), option('rsa-3072', 'RSA 3072'), option('rsa-4096', 'RSA 4096')] },
@@ -276,7 +277,7 @@
         ].filter(Boolean))}
         ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
           ? linkButton('Continue to certificate', resume, 'primary')
-          : html`<p>Activate this CA to use it for the first certificate.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
+          : html`<p>Activate this CA to use it.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
         ${ca.pendingGeneration && panel('Certificate signing request', html`<p>Download the CSR for generation ${ca.pendingGeneration}. Have your signing CA issue the requested certificate, then return with the signed certificate and its chain to the root.</p>
           <div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('caCSR', 'Download CSR', { id: ca.id }) : linkButton('Download CSR', apiPath(ca.id) + '/csr')}</div>`)}
         ${V.templates.renderTemplatePanel({ ...ca, source: 'vernimp' })}
@@ -285,7 +286,7 @@
         ${revocationPanel(revocations)}
         ${panel('Issuance policy', html`<dl class="definition">
           <div><dt>Subject</dt><dd>${ca.policy.subject}</dd></div>
-          <div><dt>CA signing key</dt><dd>${ca.policy.keyPolicy}</dd></div>
+          <div><dt>CA signing key</dt><dd>${V.ui.keyName(ca.policy.keyPolicy)}</dd></div>
           <div><dt>Maximum subordinate CA depth</dt><dd>${ca.policy.pathLength}</dd></div>
           <div><dt>Issued certificate validity</dt><dd>${ca.policy.leafValidityDays} days</dd></div>
           <div><dt>CRL validity</dt><dd>${ca.policy.crlValidityDays} days</dd></div>
@@ -533,14 +534,14 @@
 
   V.actions.register('revoke-issuing-version', (el) => revokeVersion(V.current.data, V.current.data.versions.find((v) => v.id === el.dataset.id)));
 
-  function revokeVersion(c, version) {
+  function revokeVersion(c, version, reason = 0) {
     const ca = version && V.model.versionIssuer(c, version);
     if (!ca) return;
     return V.approvals.perform({
       heading: (c.restoreRevocation ? 'Record missing revocation for version ' : 'Revoke version ') + version.number + ' of ' + c.name,
       body: html`${c.restoreRevocation && html`<p class="notice">Use only for an existing revocation missing from this backup. Check the original serial, version and reason. Publication stays on hold until restore acknowledgement.</p>`}<p>Revocation is permanent. Clients that check this CA’s CRL can reject the certificate after publication. Replace the version on systems that still serve it.</p>${V.model.deviceRevocation(c)}
         <div class="field"><label for="ca-revocation-reason">Reason</label><select id="ca-revocation-reason">
-          ${Object.entries(reasons).map(([code, label]) => html`<option value="${code}">${label}</option>`)}
+          ${Object.entries(reasons).map(([code, label]) => html`<option value="${code}" ${Number(code) === reason && html`selected`}>${label}</option>`)}
         </select></div>`,
       question: { action: 'ca_revoke', caProfileId: ca.id, versionId: version.id },
       subjects: [{ type: 'certificate', id: c.id, name: c.name, environment: c.environment }, caSubject(ca), { type: 'version', id: version.id, name: c.name + ' · Version ' + version.number }],

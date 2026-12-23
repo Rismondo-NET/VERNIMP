@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -48,7 +50,9 @@ func setupPaths() (agentPaths, func(), error) {
 	return p, release, nil
 }
 
-func copyAgentBinary(p agentPaths) error {
+// replace puts this program in place of a different installed one. Without it,
+// a different one is refused.
+func copyAgentBinary(p agentPaths, replace func(previous, next []byte) error) error {
 	if err := checkAncestors(p.program); err != nil {
 		return err
 	}
@@ -73,7 +77,10 @@ func copyAgentBinary(p agentPaths) error {
 			return err
 		}
 		if !bytes.Equal(sourceBytes, targetBytes) {
-			return errors.New("a different agent executable is already installed")
+			if replace == nil {
+				return errors.New("a different agent executable is already installed")
+			}
+			return replace(targetBytes, sourceBytes)
 		}
 		return protectServiceImage(target)
 	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
@@ -83,6 +90,90 @@ func copyAgentBinary(p agentPaths) error {
 		return err
 	}
 	return protectServiceImage(target)
+}
+
+// agentReplacement updates an installed agent in place. The service, its
+// identity and its journal stay. The rename leaves the previous program or the
+// next one, never a part, so an interrupted setup is repeated by running it again.
+type agentReplacement struct {
+	stop, start func() error
+	write       func([]byte) error
+	root        func() string // of the tenant, as the stored identity has it
+}
+
+func (r agentReplacement) run(previous, next []byte) error {
+	before := r.root()
+	err := r.stop()
+	if err != nil {
+		return errors.Join(err, r.start())
+	}
+	if err = r.write(next); err != nil {
+		return errors.Join(err, r.start())
+	}
+	if err = r.start(); err == nil {
+		return nil
+	}
+	err = fmt.Errorf("the new agent did not start: %w", err)
+	if stopped := r.stop(); stopped != nil {
+		return errors.Join(err, stopped, r.start())
+	}
+	if r.root() != before {
+		// It did start, only too late for setup, and the previous version may
+		// not know what it has stored since.
+		return errors.Join(fmt.Errorf("%w. It has already changed the identity of this host, so it stays installed. Run setup again", err), r.start())
+	}
+	return errors.Join(err, r.write(previous), r.start())
+}
+
+// storedAgentRoot is what identity.json says about the root of the tenant.
+func storedAgentRoot(p agentPaths) string {
+	raw, err := os.ReadFile(filepath.Join(p.state, "identity.json"))
+	defer clear(raw)
+	var identity struct {
+		Root string `json:"agent_root"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &identity)
+	}
+	if err != nil {
+		return "unreadable"
+	}
+	return identity.Root
+}
+
+func installedAgentReplacement(c clock.Clock, p agentPaths, s *mgr.Service) agentReplacement {
+	return agentReplacement{
+		stop:  func() error { return stopServiceForUpdate(context.Background(), c, p, s) },
+		start: func() error { return startInstalledService(c, s) },
+		root:  func() string { return storedAgentRoot(p) },
+		write: func(image []byte) error {
+			ctx, cancel := clock.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			for {
+				// Windows can hold the image of a process a moment longer.
+				err := writeUpdateFileFrom(p.updateDir(), p.executable(), image)
+				if err == nil {
+					return protectServiceImage(p.executable())
+				}
+				if !fileInUse(err) || c.Sleep(ctx, 250*time.Millisecond) != nil {
+					return err
+				}
+			}
+		},
+	}
+}
+
+// refuseOlderAgent: a setup from before the installed version may not know the
+// state that the installed agent keeps.
+func refuseOlderAgent(r programRegistry, p agentPaths, version string) error {
+	installed, err := programVersion(r, p)
+	if err != nil {
+		return err
+	}
+	if updates.Newer(installed, version) {
+		return fmt.Errorf("version %s of the VERNIMP Agent is installed. This setup has the older version %s", installed, version)
+	}
+	return nil
 }
 
 func serviceConfig(p agentPaths) mgr.Config {
@@ -279,14 +370,15 @@ func automaticService(s *mgr.Service, config mgr.Config) error {
 }
 
 // Install takes over from the legacy task, then registers the tray and the
-// Installed apps entry. Rerunning it refreshes both.
+// Installed apps entry. Rerunning it refreshes both, and a newer version
+// replaces the installed agent.
 func Install(c clock.Clock, version string) error {
 	p, release, err := setupPaths()
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := installService(c, p); err != nil {
+	if err := installService(c, p, version); err != nil {
 		return err
 	}
 	if err := refreshTrayImage(p); err != nil {
@@ -301,7 +393,7 @@ func Install(c clock.Clock, version string) error {
 	return nil
 }
 
-func installService(c clock.Clock, p agentPaths) error {
+func installService(c clock.Clock, p agentPaths, version string) error {
 	manager, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -319,7 +411,16 @@ func installService(c clock.Clock, p agentPaths) error {
 	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return err
 	}
-	if err := copyAgentBinary(p); err != nil {
+	var replace func(previous, next []byte) error
+	if _, err := os.Stat(p.active()); err == nil && s != nil {
+		replace = func(previous, next []byte) error {
+			if err := refuseOlderAgent(machinePrograms(), p, version); err != nil {
+				return err
+			}
+			return installedAgentReplacement(c, p, s).run(previous, next)
+		}
+	}
+	if err := copyAgentBinary(p, replace); err != nil {
 		return err
 	}
 	if _, err := os.Stat(p.active()); err == nil {

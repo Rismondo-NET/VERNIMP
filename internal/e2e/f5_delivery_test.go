@@ -28,7 +28,7 @@ func TestF5DeliveryResumesAndRestoresProfile(t *testing.T) {
 	body := map[string]any{"bindingId": binding, "versionNumber": 1}
 	c.must(200, "POST", path+"/preview", body)
 	c.must(200, "GET", path, nil)
-	if !strings.Contains(w.answers.String(), "uploads stay on the BIG-IP device") || !strings.Contains(w.answers.String(), "uploads stay on the device") ||
+	if !strings.Contains(w.answers.String(), "uploads stay on the BIG-IP device") || !strings.Contains(w.answers.String(), "Client SSL profile") ||
 		!strings.Contains(w.answers.String(), "/Tenant/vip-east") || !strings.Contains(w.answers.String(), "/Tenant/apps/vip-west") {
 		t.Fatalf("preview or binding panel payload omitted BIG-IP evidence")
 	}

@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -20,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -53,35 +56,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan/linuxbinding"
 	"golang.org/x/sys/unix"
 )
-
-func TestLinuxFreshInstallRejectsRetainedState(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(t.TempDir(), "10-local-scope.conf")
-	files := []string{path}
-	if err := linuxCheckFreshInstall(dir, files); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"identity.json", "identity.pem", "update-ready", "files-pending.json", "vernimp-agent"} {
-		state := t.TempDir()
-		file := filepath.Join(state, name)
-		if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := linuxCheckFreshInstall(state, files); err == nil {
-			t.Errorf("fresh install accepted retained %s", name)
-		}
-		if data, err := os.ReadFile(file); err != nil || string(data) != "previous" {
-			t.Errorf("changed retained %s: %v", name, err)
-		}
-	}
-	if err := os.Symlink("missing", path); err != nil {
-		t.Fatal(err)
-	}
-	if err := linuxCheckFreshInstall(dir, files); err == nil {
-		t.Fatal("fresh install accepted an existing scope symlink")
-	}
-}
 
 func TestLinuxConfigMustFitOnRestart(t *testing.T) {
 	t.Parallel()
@@ -875,6 +849,62 @@ type linuxLockTestClock struct{ *clock.Fake }
 func (c linuxLockTestClock) Sleep(ctx context.Context, delay time.Duration) error {
 	c.Advance(delay)
 	return ctx.Err()
+}
+
+// A program that is being started has a copy of every descriptor until its exec.
+func TestLinuxLocksEndWithTheirOwner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(parent)
+	for name, lock := range map[string]func() (func(), error){
+		"admin.lock": func() (func(), error) { return linuxTryLock(filepath.Join(dir, "admin.lock")) },
+		"temp.lock":  func() (func(), error) { return linuxLockStateTemps(parent) },
+	} {
+		unlock, err := lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		copied := -1
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range fds {
+			if to, err := os.Readlink("/proc/self/fd/" + entry.Name()); err != nil || to != path {
+				continue
+			}
+			fd, err := strconv.Atoi(entry.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if copied, err = unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if copied < 0 {
+			t.Fatalf("%s: no descriptor to copy", name)
+		}
+		if again, err := linuxTryLock(path); err == nil {
+			again()
+			t.Errorf("%s: not locked", name)
+		}
+		unlock()
+		if again, err := linuxTryLock(path); err != nil {
+			t.Errorf("%s: a copy still holds the lock: %v", name, err)
+		} else {
+			again()
+		}
+		_ = unix.Close(copied)
+	}
 }
 
 func TestLinuxAdminWaitsForUpdateLock(t *testing.T) {
@@ -1709,7 +1739,7 @@ func testLinuxWorkerListener(t *testing.T) (*app.App, *clock.Fake, string, []byt
 	check(os.WriteFile(keyPath, key[:], 0600))
 	clear(key[:])
 	a, err := app.New(ctx, app.Config{Database: filepath.Join(root, "test.sqlite"), KEKFile: keyPath, WorkerListen: "127.0.0.1:0",
-		AllowedHosts: []string{"127.0.0.1"}, LabNetworks: []string{"127.0.0.0/8"}}, app.Options{Clock: c,
+		AllowedHosts: []string{"127.0.0.1"}, LabNetworks: []string{"127.0.0.0/8"}}, app.Options{Create: true, Clock: c,
 		Adapters: adapters.NewRegistry(hostagent.New()), WorkerAdapter: hostagent.Type, DNS: dnsprovider.NewRegistry(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	check(err)
 	t.Cleanup(func() { _ = a.Close() })
@@ -1758,8 +1788,8 @@ func TestLinuxRefusedClaimStatus(t *testing.T) {
 	status := Status{Condition: "connecting"}
 	var messages []string
 	wire := linuxTransport{ctx: ctx, clock: c, config: linuxConfig{Server: server.URL}, client: server.Client(),
-		identity: linuxIdentity{Receipt: "test-receipt"}, afterClaim: func(reply Reply) error {
-			return linuxPublishClaim(path, &status, reply, func(s string) { messages = append(messages, s) })
+		identity: linuxIdentity{Receipt: "test-receipt"}, afterIdentity: func(_ string, reply Reply) error {
+			return linuxPublishIdentity(path, &status, reply, func(s string) { messages = append(messages, s) })
 		}}
 	loop := NewLoop(c, wire.exchange, "1.2.3", Reply{})
 	for range 4 {
@@ -3133,7 +3163,9 @@ func TestLinuxSilentAdoptionWithWorkerListener(t *testing.T) {
 	testLinuxSilentEnrollment(t, true)
 }
 
-func testLinuxSilentEnrollment(t *testing.T, adopt bool) {
+// testLinuxSilentEnrollment returns the enrolled host, and the arguments of its
+// setup.
+func testLinuxSilentEnrollment(t *testing.T, adopt bool) (*app.App, *clock.Fake, linuxHost, *systemdLog, linuxInstallOptions) {
 	t.Helper()
 	ctx := t.Context()
 	check := func(err error) {
@@ -3218,8 +3250,328 @@ func testLinuxSilentEnrollment(t *testing.T, adopt bool) {
 	if r, err := wire.receiveIdentity(ctx, "claim"); err != nil || r.Status != http.StatusOK {
 		t.Fatalf("claim after confirmation: %d %v", r.Status, err)
 	}
-	if err := h.install(ctx, c, "1.2.3", o, refuseRead{t}, io.Discard); err == nil {
-		t.Fatal("a second installation replaced the enrolled identity")
+	return a, c, h, &systemd, o
+}
+
+// The one instruction for a host with an agent: run the current setup. It keeps
+// the key, the identity and the local grants, and the usual way goes on.
+func TestLinuxSetupKeepsTheAgentOfAHost(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	a, c, h, systemd, o := testLinuxSilentEnrollment(t, true)
+	ch := a.Service.Workers
+	identity := func() (string, linuxIdentity) {
+		t.Helper()
+		key, id, err := linuxLoadIdentity(h.paths.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(key.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return linuxDigest(der), id
+	}
+	fp, first := identity()
+	config, err := h.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Paths, config.ServicesOff = []string{"/etc/web-tls"}, true
+	config.Units = map[string]linuxUnit{"web.service": {Profile: linuxbinding.Nginx, Action: "reload"}}
+	if err := linuxWriteJSON(h.paths.config, config); err != nil {
+		t.Fatal(err)
+	}
+	host := func() workerchan.Host {
+		t.Helper()
+		hosts, err := ch.Hosts(ctx)
+		if err != nil || len(hosts) != 1 {
+			t.Fatalf("%d hosts: %v", len(hosts), err)
+		}
+		return hosts[0]
+	}
+	image := "agent image"
+	setup := func(version, answers, want string) error {
+		t.Helper()
+		image = "agent " + version
+		h.image = func() ([]byte, error) { return []byte(image), nil }
+		// The name of the system changed meanwhile, which is no question here.
+		h.hostname = func() (string, error) { return "renamed", nil }
+		o, in, out := o, io.Reader(refuseRead{t}), bytes.Buffer{}
+		if answers != "" {
+			o.silent, in = false, strings.NewReader(answers)
+		}
+		systemd.calls = nil
+		err := h.install(ctx, c, version, o, in, &out)
+		if said := out.String() + fmt.Sprint(err); !strings.Contains(said, want) {
+			t.Fatalf("setup %s: %s", version, said)
+		}
+		return err
+	}
+	serverRenews := func() { // and moves to another address
+		leaf, err := a.CA.IssueServer([]string{"127.0.0.1"}, c.Now(), 90*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer leaf.Key.Zero()
+		cert, err := tls.X509KeyPair(leaf.CertPEM, leaf.Key.Reveal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener := httptest.NewUnstartedServer(a.API.WorkerHandler())
+		listener.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequestClientCert, Time: c.Now}
+		listener.StartTLS()
+		t.Cleanup(listener.Close)
+		config.Server = listener.URL
+		o.setup = writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": listener.URL, "rootPem": string(a.CA.CertificatePEM()), "rootSha256": o.rootSHA256}))
+	}
+	updated := func(version string) {
+		t.Helper()
+		got, err := h.config()
+		if err != nil || got.InstalledVersion != version || got.InstalledDigest != linuxDigest([]byte(image)) || len(got.UpdateDigests) != 0 ||
+			!reflect.DeepEqual(got.Paths, config.Paths) || !reflect.DeepEqual(got.Units, config.Units) || !got.ServicesOff || got.Hostname != config.Hostname || got.Server != config.Server {
+			t.Fatalf("configuration %+v: %v", got, err)
+		}
+		for _, path := range []string{h.paths.serviceImage, h.paths.launcher, h.paths.adminImage} {
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != image {
+				t.Fatalf("%s: %q %v", path, raw, err)
+			}
+		}
+		if raw, err := os.ReadFile(h.paths.scopeDropIn); err != nil || !strings.Contains(string(raw), "ReadWritePaths=/var/lib/vernimp-agent /etc/web-tls\n") {
+			t.Fatalf("local scope: %q %v", raw, err)
+		}
+		if last := systemd.calls[len(systemd.calls)-1]; !slices.Equal(last, []string{"start", linuxServiceName}) {
+			t.Fatalf("systemd calls %v", systemd.calls)
+		}
+		if got, _ := identity(); got != fp {
+			t.Fatal("another key")
+		}
+		if left, _ := filepath.Glob(h.paths.state + ".before-*"); len(left) != 0 {
+			t.Fatal("moved the state")
+		}
+	}
+
+	// Its identity ended a day ago, and an update before that never reported.
+	c.Set(first.Expiry.Add(24 * time.Hour))
+	plan := updatePlan{ID: "wau_0123456789abcdef01234567", PreviousVersion: "1.2.2", NextVersion: "1.2.3", OldSHA256: linuxDigest([]byte("old")),
+		NewSHA256: config.InstalledDigest, Phase: updateCommitted, PreparedUntil: c.Now(), Deadline: c.Now()}
+	if err := (linuxUpdater{state: h.paths.state}).save(plan); err != nil {
+		t.Fatal(err)
+	}
+	// The certificate of the server ended as well. That is no reason to start
+	// again: it renews its own.
+	if err := setup("1.2.4", "", "did not give a usable answer"); err != nil {
+		t.Fatal(err)
+	}
+	updated("1.2.4")
+	serverRenews()
+	if err := setup("1.3.0", "", "has an identity until"); err != nil {
+		t.Fatal(err)
+	}
+	updated("1.3.0")
+	if poll, err := (linuxUpdater{state: h.paths.state, version: "1.3.0"}).poll(); err != nil || poll.Paused {
+		t.Fatalf("the agent waits for the previous update: %+v %v", poll, err)
+	}
+	if _, id := identity(); !id.Expiry.After(c.Now()) || host().NotAfter.Compare(id.Expiry) != 0 {
+		t.Fatal("no new identity")
+	}
+
+	// After more than 30 days, an administrator reinstates it first.
+	_, id := identity()
+	c.Set(id.Expiry.Add(workerchan.IdentityGrace))
+	if err := setup("1.4.0", "yes\n", "has to compare and resume this computer"); err != nil {
+		t.Fatal(err)
+	}
+	updated("1.4.0")
+	if trouble := ch.Trouble(host()); trouble != "reinstate" {
+		t.Fatalf("the console shows %q", trouble)
+	}
+	if _, err := ch.Reinstate(ctx, "admin", host().ID, fp, func(*sql.Tx, workerchan.Host) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup("1.4.0", "", "has an identity until"); err != nil { // again, as a repair
+		t.Fatal(err)
+	}
+	updated("1.4.0")
+
+	// What does not fit changes nothing.
+	if err := setup("1.3.9", "", "Download the current one"); err == nil || len(systemd.calls) != 0 {
+		t.Fatalf("an older agent replaced a newer one: %v", systemd.calls)
+	}
+	ready := filepath.Join(h.paths.state, "update-ready")
+	if err := linuxAtomic(ready, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup("1.5.0", "", "an update of this agent is running"); err == nil || !slices.Equal(systemd.verbs(), []string{"stop", "start"}) {
+		t.Fatalf("disturbed an update: %v", systemd.calls)
+	}
+	if err := linuxRemove(ready); err != nil {
+		t.Fatal(err)
+	}
+
+	// It stops at any file: the agent that is there then runs, and the next
+	// attempt completes it.
+	for _, blocked := range []string{h.paths.launcher, h.paths.adminImage, h.paths.units()[1], h.paths.scopeDropIn} {
+		if err := os.Rename(blocked, blocked+".test"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(blocked, "in the way"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := setup("1.5.0", "", ""); err == nil {
+			t.Fatalf("wrote over %s", blocked)
+		}
+		trust, err := h.config()
+		if err != nil || trust.InstalledVersion != "1.4.0" {
+			t.Fatalf("configuration %+v: %v", trust, err)
+		}
+		if err := linuxVerifyImage(h.paths.serviceImage, trust); err != nil {
+			t.Fatalf("stopped at %s, and the agent does not start: %v", blocked, err)
+		}
+		if err := errors.Join(os.RemoveAll(blocked), os.Rename(blocked+".test", blocked)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setup("1.5.0", "", "has an identity until"); err != nil {
+		t.Fatal(err)
+	}
+	updated("1.5.0")
+
+	// The setup brings an uninstalled agent back.
+	if err := h.uninstall(ctx, c, []string{"--silent"}, refuseRead{t}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup("1.5.0", "", "has an identity until"); err != nil {
+		t.Fatal(err)
+	}
+	updated("1.5.0")
+	if n := len(host().ID); n == 0 || host().State != "active" {
+		t.Fatal("the host is not the same one")
+	}
+}
+
+// Only an identity that is of no more use makes a new key, and only after a yes.
+func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	a, c, h, systemd, o := testLinuxSilentEnrollment(t, true)
+	ch := a.Service.Workers
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := func() map[string]string {
+		t.Helper()
+		files := map[string]string{}
+		check(filepath.WalkDir(filepath.Dir(filepath.Dir(filepath.Dir(h.paths.state))), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(path, ".lock") || !d.Type().IsRegular() {
+				return err
+			}
+			raw, err := os.ReadFile(path)
+			files[path] = string(raw)
+			return err
+		}))
+		return files
+	}
+	setup := func(answers string) (string, error) {
+		o, in, out := o, io.Reader(refuseRead{t}), bytes.Buffer{}
+		if answers != "" {
+			o.silent, in = false, strings.NewReader(answers)
+		}
+		systemd.calls = nil
+		err := h.install(ctx, c, "1.3.0", o, in, &out)
+		return out.String() + fmt.Sprint(err), err
+	}
+	hosts, err := ch.Hosts(ctx)
+	check(err)
+	check(ch.Disable(ctx, "admin", hosts[0].ID, false)) // removed there
+	for name, damage := range map[string]func(){
+		"this host was removed there. If only its tenant is suspended, stop here": func() {},
+		"its name is linux.lab.test, not other.lab.test":                          func() { o.hostname = "other.lab.test" },
+		"cannot be read":               func() { check(os.Remove(filepath.Join(h.paths.state, "identity.pem"))) },
+		"its configuration is missing": func() { check(os.WriteFile(h.paths.config, []byte("{"), 0600)) },
+	} {
+		config, err := h.config()
+		check(err)
+		config.Paths = []string{"/etc/web-tls"}
+		check(linuxWriteJSON(h.paths.config, config))
+		hostname := o.hostname
+		damage()
+		before := snapshot()
+		for _, answers := range []string{"", "yes\nno\n", "yes\n"} {
+			said, err := setup(answers)
+			if err == nil || !strings.Contains(said, name) || !strings.Contains(said, "Nothing was changed") || !slices.Equal(systemd.verbs(), []string{"stop", "start"}) {
+				t.Fatalf("%q: %s %v", answers, said, systemd.calls)
+			}
+			if after := snapshot(); !maps.Equal(before, after) {
+				t.Fatalf("%q changed something", answers)
+			}
+		}
+		c.Advance(time.Minute)
+		said, err := setup("yes\nyes\n")
+		check(err)
+		aside := h.paths.state + ".before-" + c.Now().UTC().Format("20060102T150405Z")
+		if !strings.Contains(said, name) || !strings.Contains(said, aside) {
+			t.Fatalf("said %s", said)
+		}
+		moved := 0
+		for path, was := range before {
+			if rest, in := strings.CutPrefix(path, h.paths.state+"/"); in {
+				moved++
+				if raw, err := os.ReadFile(filepath.Join(aside, rest)); err != nil || string(raw) != was {
+					t.Fatalf("lost %s: %v", rest, err)
+				}
+			}
+		}
+		if moved == 0 {
+			t.Fatal("nothing was there to keep")
+		}
+		got, err := h.config()
+		check(err)
+		if keeps := name != "its configuration is missing"; keeps != slices.Equal(got.Paths, config.Paths) || got.InstalledVersion != "1.3.0" {
+			t.Fatalf("configuration %+v", got)
+		}
+		if info, err := os.Stat(h.paths.state); err != nil || info.Mode().Perm() != 0700 {
+			t.Fatal("unprotected state")
+		}
+		// It enrolls like a new host from here.
+		e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: systemd.manage}
+		check(e.run(ctx, c, got, nil, io.Discard, "--adopt"))
+		_, id, err := linuxLoadIdentity(h.paths.state)
+		check(err)
+		if !id.pending() {
+			t.Fatal("did not enroll")
+		}
+		// A pending receipt stays as well.
+		if said, err := setup("yes\n"); err != nil || !strings.Contains(said, "vernimp-agent enroll") {
+			t.Fatalf("pending: %s", said)
+		}
+		if _, again, err := linuxLoadIdentity(h.paths.state); err != nil || again.Receipt != id.Receipt {
+			t.Fatal("lost the receipt")
+		}
+		o.hostname = hostname
+		hosts, err := ch.Hosts(ctx)
+		check(err)
+		for _, host := range hosts {
+			if host.State != "pending" {
+				continue
+			}
+			_, err := a.Service.As(lifecycle.Actor{ID: "admin", Role: authz.Admin}).AdoptWorkerHost(ctx, host.ID, host.Fingerprint, "lab")
+			check(err)
+			key, pending, err := linuxLoadIdentity(h.paths.state)
+			check(err)
+			root, err := os.ReadFile(h.paths.root)
+			check(err)
+			wire, err := openLinuxTransport(ctx, c, got, h.paths.state, root, key, pending)
+			check(err)
+			if r, err := wire.receiveIdentity(ctx, "claim"); err != nil || r.Status != http.StatusOK {
+				t.Fatalf("claim: %d %v", r.Status, err)
+			}
+			wire.client.CloseIdleConnections()
+			check(ch.Disable(ctx, "admin", host.ID, false))
+		}
 	}
 }
 
@@ -3366,7 +3718,13 @@ func installedHost(t *testing.T, systemd *systemdLog) (linuxHost, map[string][]b
 	_, rootPEM := setupTestRoot(t)
 	config := linuxConfig{Server: "https://worker.lab.test:9443", Hostname: "web01.lab.test", Paths: []string{"/etc/web-tls"}, Units: map[string]linuxUnit{},
 		InstalledDigest: linuxDigest([]byte("agent image")), InstalledVersion: "1.2.3"}
-	if err := h.write(t.Context(), config, []byte(rootPEM), []byte("agent image")); err != nil {
+	unlock, err := h.lock(t.Context(), clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = h.write(t.Context(), config, []byte(rootPEM), []byte("agent image"))
+	unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(h.paths.scopeDropIn), 0755); err != nil {
@@ -5163,6 +5521,7 @@ func TestLinuxAgentWorksWithAServerThatDoesNotKnowUncheckedUnits(t *testing.T) {
 		if r.URL.Path != "/worker/v1/poll" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
+		w.Header().Set("Date", c.Now().Format(http.TimeFormat))
 		polled = body.Linux.Units
 		switch {
 		case proxy:
@@ -6233,5 +6592,443 @@ func TestLinuxContainerBlockers(t *testing.T) {
 	i := slices.IndexFunc(report.Services, func(s workerchan.LinuxService) bool { return s.ID == "containers" })
 	if i < 0 || !report.Valid() || report.Services[i].Uses[0].Unit != unit || report.Services[i].Uses[0].Container != "web" {
 		t.Fatalf("report: %+v", report.Services)
+	}
+}
+
+type testRoot struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func newTestRoot(t *testing.T, name string, now time.Time) testRoot {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testRoot{testCertificate(t, &x509.Certificate{Subject: pkix.Name{CommonName: name}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, testRoot{key: key}, key), key}
+}
+
+// testCertificate signs template with the root, or with itself for a new root.
+func testCertificate(t *testing.T, template *x509.Certificate, root testRoot, key *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.SerialNumber = serial
+	parent := root.cert
+	if parent == nil {
+		parent = template
+	}
+	raw, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), root.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// wrongClock is the clock of a host beside that of the server.
+type wrongClock struct {
+	*clock.Fake
+	off time.Duration
+}
+
+func (c *wrongClock) Now() time.Time { return c.Fake.Now().Add(c.off) }
+
+// The clock of the host is wrong. What the server issues is then not valid at the
+// host's time, and nothing of that ends the service: it keeps what it has, says
+// how far off the clock is, and goes on by itself once the time is right.
+func TestLinuxAgentWithAWrongClock(t *testing.T) {
+	server := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+	host := &wrongClock{Fake: server}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "a0123456789abcdef0123456789abcdef.agents.vernimp.invalid"
+	shared, tenant := newTestRoot(t, "installation", server.Now()), newTestRoot(t, name, server.Now().Add(-24*time.Hour))
+	stranger := newTestRoot(t, "another", server.Now().Add(-24*time.Hour))
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	issue := func(root testRoot) *x509.Certificate {
+		return testCertificate(t, &x509.Certificate{Subject: pkix.Name{CommonName: "wrk_test"}, NotBefore: server.Now().Add(-5 * time.Minute), NotAfter: server.Now().Add(30 * 24 * time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, root, key)
+	}
+	serve := func(root testRoot, name string, from time.Time) *tls.Certificate {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		check(err)
+		x := &x509.Certificate{NotBefore: from, NotAfter: from.AddDate(2, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		if name == "" {
+			x.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}
+		} else {
+			x.DNSNames = []string{name}
+		}
+		return &tls.Certificate{Certificate: [][]byte{testCertificate(t, x, root, k).Raw}, PrivateKey: k}
+	}
+	var ordinary, own *tls.Certificate
+	var issuer testRoot
+	var said []string // time and root of each poll
+	listener := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", server.Now().Format(http.TimeFormat))
+		switch strings.TrimPrefix(r.URL.Path, "/worker/v1/") {
+		case "poll":
+			if !server.Now().Before(r.TLS.PeerCertificates[0].NotAfter) {
+				w.WriteHeader(401)
+				return
+			}
+			at, err := time.Parse(time.RFC3339, r.Header.Get("Vernimp-Agent-Time"))
+			if err != nil {
+				t.Error(err)
+			}
+			said = append(said, fmt.Sprintf("%s %v", r.Header.Get("Vernimp-Agent-Root"), at.Sub(server.Now())))
+			w.Header().Set("Vernimp-Agent-Root", base64.StdEncoding.EncodeToString(tenant.cert.Raw))
+			w.WriteHeader(204)
+		case "renew":
+			if r.Header.Get("Vernimp-Agent-Time") == "" {
+				t.Error("a renewal without the time of the host")
+			}
+			leaf := issue(issuer)
+			_ = json.NewEncoder(w).Encode(workerchan.Certificate{ID: "wrk_test", State: "active", DER: leaf.Raw, NotAfter: leaf.NotAfter})
+		}
+	}))
+	listener.TLS = &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		cert := ordinary
+		if h.ServerName == name {
+			cert = own
+		}
+		return &tls.Config{ClientAuth: tls.RequestClientCert, Time: server.Now, Certificates: []tls.Certificate{*cert}}, nil
+	}}
+	listener.StartTLS()
+	t.Cleanup(listener.Close)
+
+	var state string
+	var first *x509.Certificate
+	var loop *Loop
+	start := func(ended bool, off time.Duration) {
+		t.Helper()
+		ordinary, own, issuer, said, state = serve(shared, "", server.Now().Add(-24*time.Hour)), serve(tenant, name, server.Now().Add(-24*time.Hour)), shared, nil, t.TempDir()
+		first = issue(shared)
+		if ended {
+			server.Advance(30 * 24 * time.Hour)
+		}
+		host.off = off
+		id := linuxIdentity{ID: "wrk_test", Certificate: first.Raw, Expiry: first.NotAfter}
+		check(linuxWriteJSON(filepath.Join(state, "identity.json"), id))
+		wire, err := openLinuxTransport(t.Context(), host, linuxConfig{Server: listener.URL}, state, pki.EncodeCertificatesPEM(shared.cert), key, id)
+		check(err)
+		t.Cleanup(func() { wire.client.CloseIdleConnections() })
+		loop = NewLoop(host, wire.exchange, "1.2.3", Reply{Expiry: id.Expiry})
+		loop.root = "ready"
+	}
+	cycle := func() {
+		t.Helper()
+		delay, err := loop.cycle(t.Context())
+		if err != nil || delay > authInterval {
+			t.Fatalf("the service ends or waits too long: %v %v", delay, err)
+		}
+	}
+	keeps := func() {
+		t.Helper()
+		var id linuxIdentity
+		check(linuxLoadJSON(filepath.Join(state, "identity.json"), &id))
+		if len(id.Root) != 0 || !slices.Equal(id.Certificate, first.Raw) {
+			t.Fatal("the old identity was not kept")
+		}
+	}
+	wrong := func(off time.Duration) {
+		t.Helper()
+		if got := loop.Status(); got.Condition != "clock_wrong" || got.ClockOff() != off {
+			t.Fatalf("%s, off by %v, want %v", got.Condition, got.ClockOff(), off)
+		}
+	}
+	right := func() {
+		t.Helper()
+		var id linuxIdentity
+		check(linuxLoadJSON(filepath.Join(state, "identity.json"), &id))
+		if got := loop.Status(); got.Condition != "connected" || got.ClockOff() != 0 || slices.Equal(id.Certificate, first.Raw) {
+			t.Fatalf("not back: %s %v", got.Condition, got.ClockOff())
+		}
+	}
+
+	for _, off := range []time.Duration{-2 * time.Hour, 40 * 24 * time.Hour} { // behind, and far enough ahead that the new one has ended
+		start(true, off)
+		for range 3 {
+			cycle()
+			keeps()
+			wrong(off)
+		}
+		host.off = 0
+		cycle()
+		cycle()
+		right()
+	}
+
+	// The time is so wrong that the server's own certificate is not valid: the
+	// answer never comes, and what is known is the least it can be.
+	start(true, -40*24*time.Hour)
+	cycle()
+	keeps()
+	wrong(ordinaryStart(t, ordinary).Sub(host.Now()) * -1)
+
+	// The trial of the tenant's root says what it is, and the work goes on.
+	start(false, -2*time.Hour)
+	issuer = tenant
+	own = serve(tenant, name, server.Now())
+	cycle()
+	keeps()
+	host.off += 2 * time.Minute // set right in small steps
+	cycle()
+	wrong(-2*time.Hour + 2*time.Minute)
+	if !slices.Equal(said, []string{"ready -2h0m0s", "clock -1h58m0s"}) {
+		t.Fatalf("said %q", said)
+	}
+	own = serve(tenant, name, server.Now().Add(-24*time.Hour)) // now only the new identity is not valid
+	server.Advance(2 * time.Minute)
+	host.off += 2 * time.Minute
+	cycle()
+	cycle()
+	if said[len(said)-1] != "clock -1h56m0s" {
+		t.Fatalf("said %q", said)
+	}
+
+	// Another issuer is no question of time.
+	start(true, -2*time.Hour)
+	issuer = stranger
+	cycle() // refused, the next one asks for a new identity
+	if _, err := loop.cycle(t.Context()); err == nil {
+		t.Fatal("took an identity of another root")
+	}
+	start(false, -2*time.Hour)
+	own = serve(stranger, name, server.Now())
+	cycle()
+	cycle()
+	if said[len(said)-1] != "certificate -2h0m0s" {
+		t.Fatalf("said %q", said)
+	}
+}
+
+func ordinaryStart(t *testing.T, cert *tls.Certificate) time.Time {
+	t.Helper()
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf.NotBefore
+}
+
+// A person at the host finds out from the command what the service waits for.
+func TestLinuxStatusOfAnOutdatedIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	for _, x := range []struct {
+		reply           Reply
+		condition, text string
+	}{
+		{Reply{Status: 409}, "server_hold", "Compare and resume"},
+		{Reply{Status: 401}, "authentication_refused", "refused"},
+		{Reply{Failure: "clock", ClockOffset: -7200}, "clock_wrong", "2 hours behind"},
+		{Reply{Failure: "clock", ClockOffset: 90000}, "clock_wrong", "25 hours ahead"},
+		{Reply{Failure: "transport"}, "disconnected", "lost connection"},
+		{Reply{Status: 200}, "connecting", ""},
+	} {
+		status := Status{Condition: "connected"}
+		if err := linuxPublishIdentity(path, &status, x.reply, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		linuxDiagnosticStatus(&out, filepath.Dir(path))
+		if status.Condition != x.condition || !strings.Contains(out.String(), x.text) {
+			t.Errorf("%+v: %s %q", x.reply, status.Condition, out.String())
+		}
+	}
+}
+
+// The same after a poll: the next request can be five minutes away.
+func TestLinuxStatusAfterARefusedPoll(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "status.json")
+	for _, x := range []struct {
+		reply           Reply
+		condition, text string
+	}{
+		{Reply{Status: 401, ClockOffset: -7200}, "clock_wrong", "2 hours behind"},
+		{Reply{Status: 401, ClockOffset: -600}, "authentication_refused", "refused"},
+		{Reply{Status: 401}, "authentication_refused", "refused"},
+		{Reply{Status: 403}, "authentication_refused", "refused"},
+		{Reply{Status: 409}, "server_hold", "Compare and resume"},
+		{Reply{Status: 503}, "disconnected", "lost connection"},
+		{Reply{Failure: "clock", ClockOffset: -7200}, "clock_wrong", "2 hours behind"},
+	} {
+		status := Status{Condition: linuxPollCondition(x.reply, now.Add(time.Hour), now), ClockOffset: x.reply.ClockOffset}
+		if err := linuxWriteJSON(path, status); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		linuxDiagnosticStatus(&out, filepath.Dir(path))
+		if status.Condition != x.condition || !strings.Contains(out.String(), x.text) {
+			t.Errorf("%+v: %s %q", x.reply, status.Condition, out.String())
+		}
+	}
+}
+
+// The agent against a server with two roots, through every way in which the
+// change can be interrupted. After each it is started again from its disk.
+func TestLinuxAgentChangesItsRoot(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+	const host = "a0123456789abcdef0123456789abcdef.agents.vernimp.invalid"
+	shared, tenant := newTestRoot(t, "installation", c.Now()), newTestRoot(t, host, c.Now())
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	issue := func(root testRoot) *x509.Certificate {
+		return testCertificate(t, &x509.Certificate{Subject: pkix.Name{CommonName: "wrk_test"}, NotBefore: c.Now().Add(-time.Minute), NotAfter: c.Now().Add(90 * 24 * time.Hour).Truncate(time.Second),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, root, key)
+	}
+	serve := func(root testRoot, name string) *tls.Certificate {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		check(err)
+		x := &x509.Certificate{NotBefore: c.Now().Add(-time.Minute), NotAfter: c.Now().AddDate(2, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		if name == "" {
+			x.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}
+		} else {
+			x.DNSNames = []string{name}
+		}
+		return &tls.Certificate{Certificate: [][]byte{testCertificate(t, x, root, k).Raw}, PrivateKey: k}
+	}
+	ordinary, own := serve(shared, ""), serve(tenant, host)
+	var says []string // what the agent said in its polls, with the root it used
+	var mode string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		root, where := shared, "shared"
+		if r.TLS.ServerName == host {
+			if root, where = tenant, "own"; r.Host != host {
+				w.WriteHeader(421)
+				return
+			}
+		}
+		signed := len(r.TLS.PeerCertificates) == 1 && r.TLS.PeerCertificates[0].CheckSignatureFrom(root.cert) == nil
+		switch strings.TrimPrefix(r.URL.Path, "/worker/v1/") {
+		case "poll":
+			if !signed {
+				w.WriteHeader(401)
+				return
+			}
+			says = append(says, where+":"+r.Header.Get("Vernimp-Agent-Root"))
+			if where == "shared" {
+				w.Header().Set("Vernimp-Agent-Root", base64.StdEncoding.EncodeToString(tenant.cert.Raw))
+			}
+			w.WriteHeader(204)
+		case "renew":
+			switch mode {
+			case "refused":
+				w.WriteHeader(401)
+				return
+			case "lost":
+				panic(http.ErrAbortHandler)
+			case "wrong root":
+				root = shared
+			}
+			leaf := issue(root)
+			_ = json.NewEncoder(w).Encode(workerchan.Certificate{ID: "wrk_test", State: "active", DER: leaf.Raw, NotAfter: leaf.NotAfter})
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{*ordinary}, ClientAuth: tls.RequestClientCert, Time: c.Now, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if h.ServerName == host && mode != "intercepted" {
+			return own, nil
+		}
+		return ordinary, nil
+	}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	state := t.TempDir()
+	first := issue(shared)
+	check(linuxWriteJSON(filepath.Join(state, "identity.json"), linuxIdentity{ID: "wrk_test", Certificate: first.Raw, Expiry: first.NotAfter}))
+	pinned := pki.EncodeCertificatesPEM(shared.cert)
+	load := func() linuxIdentity {
+		t.Helper()
+		var id linuxIdentity
+		check(linuxLoadJSON(filepath.Join(state, "identity.json"), &id))
+		return id
+	}
+	start := func() (*linuxTransport, *Loop) {
+		t.Helper()
+		id := load()
+		wire, err := openLinuxTransport(t.Context(), c, linuxConfig{Server: server.URL}, state, pinned, key, id)
+		check(err)
+		t.Cleanup(func() { wire.client.CloseIdleConnections() })
+		loop := NewLoop(c, wire.exchange, "1.2.3", Reply{Expiry: id.Expiry})
+		loop.root = "ready"
+		return wire, loop
+	}
+	for _, x := range []struct{ mode, says string }{{"intercepted", "certificate"}, {"lost", "connection"}, {"refused", "refused"}, {"wrong root", "certificate"}} {
+		mode, says = x.mode, nil
+		_, loop := start()
+		for range 2 {
+			_, err := loop.cycle(t.Context())
+			check(err)
+		}
+		if !slices.Equal(says, []string{"shared:ready", "shared:" + x.says}) {
+			t.Fatalf("%s: said %q", x.mode, says)
+		}
+		if id := load(); len(id.Root) != 0 || !slices.Equal(id.Certificate, first.Raw) {
+			t.Fatalf("%s: the stored identity changed", x.mode)
+		}
+	}
+	// The answer came and could not be stored: the service ends and starts again
+	// with what the disk has.
+	mode, says = "", nil
+	wire, loop := start()
+	wire.state = filepath.Join(state, "missing")
+	if _, err := loop.cycle(t.Context()); err == nil {
+		t.Fatal("an identity that is not stored was taken over")
+	}
+	_, loop = start()
+	_, err = loop.cycle(t.Context())
+	check(err)
+	if id := load(); !slices.Equal(id.Root, tenant.cert.Raw) {
+		t.Fatal("the root was not stored with the identity")
+	}
+	_, err = loop.cycle(t.Context())
+	check(err)
+	_, loop = start()
+	_, err = loop.cycle(t.Context())
+	check(err)
+	if !slices.Equal(says, []string{"shared:ready", "shared:ready", "own:ready", "own:ready"}) {
+		t.Fatalf("said %q", says)
+	}
+	// Off until after the end of its identity: it stays with its tenant's root.
+	c.Set(loop.expiry.Add(24 * time.Hour))
+	_, loop = start()
+	for range 2 {
+		_, err = loop.cycle(t.Context())
+		check(err)
+	}
+	if id := load(); says[len(says)-1] != "own:ready" || !slices.Equal(id.Root, tenant.cert.Raw) || !id.Expiry.After(c.Now()) {
+		t.Fatal("did not come back over the tenant's root")
+	}
+	// A setup package that holds only the tenant's root.
+	check(linuxWriteJSON(filepath.Join(state, "identity.json"), linuxIdentity{ID: "wrk_test", Certificate: load().Certificate, Expiry: load().Expiry}))
+	pinned = pki.EncodeCertificatesPEM(tenant.cert)
+	if wire, loop = start(); wire.host != host {
+		t.Fatalf("asks for %q", wire.host)
+	}
+	_, err = loop.cycle(t.Context())
+	check(err)
+	check(os.WriteFile(filepath.Join(state, "identity.json"), []byte(`{"id":"wrk_test","root":"AAAA"}`), 0600))
+	if _, err := openLinuxTransport(t.Context(), c, linuxConfig{Server: server.URL}, state, pinned, key, load()); err == nil {
+		t.Fatal("a damaged root was replaced by the pinned one")
 	}
 }

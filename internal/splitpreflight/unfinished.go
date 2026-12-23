@@ -2,13 +2,18 @@ package splitpreflight
 
 import (
 	"context"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // Unfinished is one piece of work that must end before the installation can be
 // stopped for good. Job is empty when no job owns it.
-type Unfinished struct{ Kind, ID, Job, Name string }
+// Next is when a waiting job tries again.
+type Unfinished struct {
+	Kind, ID, Job, Name string
+	Next                time.Time
+}
 
 const (
 	WorkRunning      = "running"      // a job runs, or an earlier process left it running
@@ -27,7 +32,7 @@ const (
 // before. A job that waits for its next turn is equally safe, unless it has an
 // intent or an unknown outcome that its next pass has to read back first.
 func ListUnfinished(ctx context.Context, q store.Querier, limit int) ([]Unfinished, error) {
-	rows, err := q.QueryContext(ctx, "SELECT kind,id,job,name FROM ("+unfinished+") ORDER BY position,id LIMIT ?", limit)
+	rows, err := q.QueryContext(ctx, "SELECT kind,id,job,name,next FROM ("+unfinished+") ORDER BY position,id LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +40,12 @@ func ListUnfinished(ctx context.Context, q store.Querier, limit int) ([]Unfinish
 	var out []Unfinished
 	for rows.Next() {
 		var w Unfinished
-		if err := rows.Scan(&w.Kind, &w.ID, &w.Job, &w.Name); err != nil {
+		var next int64
+		if err := rows.Scan(&w.Kind, &w.ID, &w.Job, &w.Name, &next); err != nil {
 			return nil, err
+		}
+		if next > 0 {
+			w.Next = store.T(next)
 		}
 		out = append(out, w)
 	}
@@ -46,9 +55,9 @@ func ListUnfinished(ctx context.Context, q store.Querier, limit int) ([]Unfinish
 // A paused host moves the turn of a waiting job without touching its step, so
 // their timers may differ. An order left open has a safe checkpoint only with its links and before its
 // finalization was sent.
-const unfinished = `SELECT 'running' AS kind,j.id AS id,j.id AS job,j.kind AS name,j.created_ms AS position
+const unfinished = `SELECT 'running' AS kind,j.id AS id,j.id AS job,j.kind AS name,j.created_ms AS position,0 AS next
 		FROM main.jobs j WHERE j.state NOT IN ('queued','succeeded','failed','cancelled','needs_attention')
-	UNION ALL SELECT 'unconfirmed',j.id,j.id,j.kind,j.created_ms FROM main.jobs j WHERE j.state='queued' AND (
+	UNION ALL SELECT 'unconfirmed',j.id,j.id,j.kind,j.created_ms,j.next_run_ms FROM main.jobs j WHERE j.state='queued' AND (
 		EXISTS(SELECT 1 FROM main.steps s WHERE s.job_id=j.id AND (s.state IN ('intended','unknown')
 			OR (s.state='retry' AND s.outcome<>'failed_retryable') OR (s.state='waiting' AND s.outcome<>'waiting')))
 		OR EXISTS(SELECT 1 FROM main.worker_operations o WHERE o.job_id=j.id AND o.state<>'reported')
@@ -60,7 +69,7 @@ const unfinished = `SELECT 'running' AS kind,j.id AS id,j.id AS job,j.kind AS na
 		OR EXISTS(SELECT 1 FROM main.adcs_requests r WHERE r.job_id=j.id AND r.state IN ('submitting','unknown'))
 		OR EXISTS(SELECT 1 FROM main.deployment_bindings b JOIN main.deployments d ON d.id=b.deployment_id
 			WHERE j.id IN (d.job_id,d.rollback_job_id) AND b.state IN ('binding','restoring'))
-		OR EXISTS(SELECT 1 FROM main.service_apply_journal a WHERE a.job_id=j.id AND a.state IN ('intended','applied','restart')))
-	UNION ALL SELECT 'agent_update',u.id,'',coalesce(h.hostname,''),u.created_ms FROM main.worker_agent_updates u
+		OR EXISTS(SELECT 1 FROM main.service_apply_journal a WHERE a.job_id=j.id AND ` + store.OpenServiceApply + `))
+	UNION ALL SELECT 'agent_update',u.id,'',coalesce(h.hostname,''),u.created_ms,0 FROM main.worker_agent_updates u
 		LEFT JOIN main.worker_hosts h ON h.id=u.host_id WHERE u.state IN ('leased','downloaded')
-	UNION ALL SELECT 'notification',n.id,'',n.channel_name,n.created_ms FROM main.notification_outbox n WHERE n.state='sending'`
+	UNION ALL SELECT 'notification',n.id,'',n.channel_name,n.created_ms,0 FROM main.notification_outbox n WHERE n.state='sending'`

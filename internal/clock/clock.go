@@ -13,6 +13,9 @@ import (
 // Clock is the single source of time.
 type Clock interface {
 	Now() time.Time
+	// Elapsed grows with the time that passes. Unlike Now it does not jump when
+	// the time of day is corrected, so it measures how long something takes.
+	Elapsed() time.Duration
 	// Sleep blocks for d or until ctx is done.
 	Sleep(ctx context.Context, d time.Duration) error
 	// After returns a channel that receives once after d.
@@ -25,6 +28,11 @@ func Real() Clock { return realClock{} }
 type realClock struct{}
 
 func (realClock) Now() time.Time { return time.Now() }
+
+// begun carries the monotonic reading that time.Since compares with.
+var begun = time.Now()
+
+func (realClock) Elapsed() time.Duration { return time.Since(begun) }
 
 func (realClock) Sleep(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
@@ -53,6 +61,7 @@ func WithTimeout(parent context.Context, d time.Duration) (context.Context, cont
 type Fake struct {
 	mu      sync.Mutex
 	now     time.Time
+	elapsed time.Duration
 	waiters []*waiter
 }
 
@@ -71,10 +80,18 @@ func (f *Fake) Now() time.Time {
 	return f.now
 }
 
+// Elapsed implements Clock.
+func (f *Fake) Elapsed() time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.elapsed
+}
+
 // Advance moves the clock forward and wakes everything that became due.
 func (f *Fake) Advance(d time.Duration) {
 	f.mu.Lock()
 	f.now = f.now.Add(d)
+	f.elapsed += d
 	now := f.now
 	var due []*waiter
 	keep := f.waiters[:0]
@@ -101,6 +118,16 @@ func (f *Fake) StepBack(d time.Duration) {
 	}
 	f.mu.Lock()
 	f.now = f.now.Add(-d)
+	f.mu.Unlock()
+}
+
+// StepAhead moves the clock forwards by d without letting time pass.
+func (f *Fake) StepAhead(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	f.mu.Lock()
+	f.now = f.now.Add(d)
 	f.mu.Unlock()
 }
 

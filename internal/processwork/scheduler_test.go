@@ -43,7 +43,7 @@ func TestSharedDeadlineAndGroupStop(t *testing.T) {
 	c.Every("work", 2*time.Second, time.Second, func(ctx context.Context) { events <- 3 })
 	go func() { defer close(joined); s.Run(ctx) }()
 	if receive(t, events) != 1 || clk.Waiters() > 1 {
-		t.Fatal("not one initial deadline")
+		t.Fatal("more than one deadline")
 	}
 	done := make(chan int, 1)
 	go func() { a.Stop(); done <- 5 }()
@@ -69,7 +69,7 @@ func TestSharedDeadlineAndGroupStop(t *testing.T) {
 	c.Stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.pending) != 0 || s.running["work"] != 0 {
+	if len(s.pending) != 0 || len(s.running) != 0 {
 		t.Fatal("registrations survived stop")
 	}
 }
@@ -81,21 +81,24 @@ func TestBoundedLaneAndIndependentWatchdog(t *testing.T) {
 	unblock := make(chan struct{})
 	g := s.Group(t.Context())
 	for range 100 {
-		g.Every("work", 0, time.Second, func(context.Context) { events <- 1; <-unblock })
+		cell := s.Group(t.Context())
+		defer cell.Stop()
+		cell.Every("work", 0, time.Second, func(context.Context) { events <- 1; <-unblock })
 	}
 	g.Every("watchdog", 0, time.Second, func(context.Context) { events <- 2 })
 	s.dispatch()
-	close(unblock)
 	g.Stop()
 	var work, watch int
-	for len(events) > 0 {
-		switch <-events {
+	for range Capacity + 1 {
+		switch receive(t, events) {
 		case 1:
 			work++
 		case 2:
 			watch++
 		}
 	}
+	s.dispatch()
+	close(unblock)
 	if work != Capacity || watch != 1 {
 		t.Fatalf("work=%d watchdog=%d", work, watch)
 	}
@@ -103,33 +106,39 @@ func TestBoundedLaneAndIndependentWatchdog(t *testing.T) {
 
 func TestTurnsOutnumberCapacity(t *testing.T) {
 	var b Budget
+	clk := clock.NewFake(time.Unix(100, 0))
 	var cells []*Share
 	for range 9 {
 		cells = append(cells, b.Register())
 	}
+	var first *Place
 	for i, c := range cells {
-		if c.Try() != (i < Capacity) {
+		p := c.Try(clk, Work)
+		if (p != nil) != (i < Capacity) {
 			t.Fatal(i)
+		}
+		if i == 0 {
+			first = p
 		}
 	}
 	// One slot keeps turning over; three blocked jobs cannot starve later cells.
-	current := cells[0]
+	current, place := cells[0], first
 	for _, next := range cells[Capacity:] {
-		current.Release()
+		place.Leave()
 		for range 20 {
-			if current.Try() {
+			if current.Try(clk, Work) != nil {
 				t.Fatal("hot cell stole a reserved turn")
 			}
 		}
-		if !next.Try() {
+		if place = next.Try(clk, Work); place == nil {
 			t.Fatal("missed turn")
 		}
 		current = next
 	}
-	current.Release()
-	cells[0].Withdraw()
+	place.Leave()
+	cells[0].Withdraw(Work)
 	cells[4].Close()
-	if !cells[5].Try() {
+	if cells[5].Try(clk, Work) == nil {
 		t.Fatal("stale turn after withdrawal or close")
 	}
 }

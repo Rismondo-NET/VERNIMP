@@ -38,8 +38,8 @@ type Credential struct {
 // Definition registers the provider.
 func Definition() dnsprovider.Definition {
 	return dnsprovider.Definition{ID: ID, DisplayName: "Lab DNS server (challtestsrv)", LabOnly: true, New: New, Fields: []dnsprovider.Field{
-		{Name: "management_url", Description: "The management API of the lab DNS server.", Required: true},
-		{Name: "dns_address", Description: "host:port the lab DNS server answers on.", Required: true},
+		{Name: "management_url", Description: "Management API", Hint: "The address of the management API of the lab DNS server.", Placeholder: "http://127.0.0.1:8055", Required: true},
+		{Name: "dns_address", Description: "Server address", Hint: "Host and port on which the lab DNS server answers.", Placeholder: "127.0.0.1:8053", Required: true},
 	}}
 }
 

@@ -49,7 +49,7 @@ function panel(V, data) {
   return section[1].replace(/\s+/g, ' ');
 }
 
-test('compares consumers and endpoints, counting each binding once and separating fingerprint, chain and name', () => {
+test('compares systems and endpoints, counting each binding once and separating fingerprint, chain and name', () => {
   const a = row('one', [
     endpoint({ configuredFingerprint: old.toUpperCase() }),
     endpoint({ host: 'other.example.test', sni: 'mail.example.test', servedFingerprint: old, fingerprintMatch: false }),
@@ -58,7 +58,7 @@ test('compares consumers and endpoints, counting each binding once and separatin
   b.consumer.id = 'east';
   b.consumer.name = 'East <proxy>';
   const page = panel(consoleView(), certificate([a, b]));
-  assert.match(page, /Compare 2 bindings across 2 consumers · 1 with older versions/);
+  assert.match(page, /Compare 2 bindings across 2 systems · 1 with older versions/);
   assert.equal((page.match(/data-label="Intended">Version 2/g) || []).length, 3);
   assert.match(page, /data-label="Configured">Version 1 <strong>· Older version/);
   assert.match(page, /data-label="Live check">Version 1 <strong>· Older version<\/strong><small>Fingerprint differs/);
@@ -159,11 +159,9 @@ test('uses only scoped destinations for this certificate and offers renewal navi
     const page = panel(V, data);
     assert.match(page, /href="#consumers\/web\?binding=site%2Fone"/);
     assert.doesNotMatch(page, /Unrelated|binding=hidden|force-renew|probe-binding|data-action="deliver"/);
-    assert.equal(page.includes('data-action="show-renewal"'), access === 'manage');
   }
-  const c = certificate([row('one')]);
-  assert.match(panel(consoleView('admin'), c), /data-action="show-renewal" data-id="cert">Review renewal options/);
-  assert.doesNotMatch(panel(consoleView('operator'), c), /Review renewal options/);
+  // The schedule has one button, beside its date. The comparison does not repeat it.
+  assert.doesNotMatch(panel(consoleView('admin'), certificate([row('one')])), /show-renewal/);
 });
 
 test('empty scope and incomplete destinations stay distinct, with no management view for external sources', () => {

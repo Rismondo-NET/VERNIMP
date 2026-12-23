@@ -31,6 +31,9 @@ func (a *App) wireInstallation(opt Options, publicURL string) error {
 	p.Audit.Observe(n.Observe)
 	a.API.Installation = &httpapi.Server{Auth: p.Auth, Audit: p.Audit, Clock: opt.Clock, Log: opt.Log,
 		Service: &lifecycle.Service{DB: p.DB, Audit: p.Audit, Clock: opt.Clock, Keys: p.Keys, Notifications: n}}
+	if opt.live != nil {
+		a.API.Installation.Service.ConsoleBackup = lifecycle.NewInstallationBackup(a.backupFolder(), a.chainAlert.Load, a.backupInstallation)
+	}
 	return nil
 }
 
@@ -38,7 +41,7 @@ func (a *App) wireInstallation(opt Options, publicURL string) error {
 // the first request.
 func (a *App) settleInstallation(ctx context.Context) error {
 	p := a.Platform
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if !child.Default {
 			continue
 		}
@@ -95,11 +98,19 @@ func (a *App) installationPass(ctx context.Context) {
 	p, svc := a.Platform, a.API.Installation.Service
 	ctx = p.DB.MaintenanceContext(ctx)
 	if a.initialPair != nil && a.initialPair.live != nil && !a.chainAlert.Load() {
+		a.dailyBackup(ctx)
 		if err := backup.CheckInstallation(ctx, p.DB, p.Audit, svc.Clock); err != nil && ctx.Err() == nil {
 			a.Log.Error("the age of the installation backup could not be checked")
 		}
 	}
 	a.refuseDamagedNetworks(ctx)
+	for _, c := range a.cells() {
+		if c.shared != nil && !a.chainAlert.Load() && c.admission.enter() {
+			c.shared.follow(ctx)
+			c.admission.leave()
+		}
+	}
+	a.refreshAgentRoots(ctx)
 	if err := a.closeQuietClaims(ctx); err != nil && ctx.Err() == nil {
 		a.Log.Error("the alerts about refused devices could not be checked")
 	}

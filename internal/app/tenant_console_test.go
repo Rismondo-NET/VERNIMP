@@ -387,6 +387,7 @@ func convertInstallation(t *testing.T, shape conversionShape) {
 				t.Fatal("lost access to the second tenant after activity")
 			}
 			splitCheck(t, live.Auth.Logout(ctx, again.Token, again.User.ID))
+			checkSignInOnHold(t, live, after, added)
 			admin, e := live.Auth.Login(ctx, "alternate", pw, splitLoginSource)
 			splitCheck(t, e)
 			if admin.ActiveTenantID == added {
@@ -394,8 +395,7 @@ func convertInstallation(t *testing.T, shape conversionShape) {
 				splitCheck(t, e)
 			}
 			site.clk.Advance(time.Second)
-			_, e = live.Auth.ChangeTenantState(ctx, admin.Token, first.ActiveTenantID, added, "active", "suspended", live.tenantTransition)
-			splitCheck(t, e)
+			splitCheck(t, live.Auth.BeginTenantSuspension(ctx, admin.Token, first.ActiveTenantID, added, live.suspendTenant))
 			if active := after(live); active.ActiveTenantID != first.ActiveTenantID || len(active.TenantIDs) != 1 {
 				t.Fatal("suspended tenant affected active tenant access")
 			}

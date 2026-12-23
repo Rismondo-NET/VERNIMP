@@ -44,15 +44,14 @@ var _ adapters.ConnectionValidator = (*Adapter)(nil)
 func (a *Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Use a separate single-tenant app registration for each directory. Copy Directory (tenant) ID and Application (client) ID from its Overview. Keep console sign-in separate.",
-			"Grant Microsoft Graph application permission Application.ReadWrite.OwnedBy with admin consent. It allows creating apps and managing owned apps, including their credentials.",
-			"Make the registration’s service principal an owner of each published application you intend to manage.",
-			"Save here, download the public certificate and upload it under Certificates & secrets in that registration. No client secret is needed. Test sign-in, then read published applications to check access.",
+			"In Microsoft Entra, create an app registration for VERNIMP only. Its Overview shows the tenant ID and the client ID.",
+			"Give it the Microsoft Graph application permission Application.ReadWrite.OwnedBy with admin consent, and make its service principal an owner of each published application you want to manage.",
+			"Save here, download the public certificate and upload it under Certificates & secrets. No client secret is needed.",
 		},
 		Type: "entra-appproxy", DisplayName: "Microsoft Entra Application Proxy",
 		Connection:   &adapters.Connection{CredentialKind: adapters.CertificateAssertion, Environment: "production", OutboundHosts: []string{loginHost, graphHost}},
 		ConfigSchema: []adapters.Field{{Name: tenantField, Type: "uuid", Required: true, Description: "Directory (tenant) ID"}, {Name: clientField, Type: "uuid", Required: true, Description: "Application (client) ID"}},
-		BindingKinds: []adapters.BindingKind{{Kind: Kind, Params: []string{ParamApplication}, EndpointFromTarget: true, PublicEndpoint: true, Description: "Custom-domain certificate of one published application"}},
+		BindingKinds: []adapters.BindingKind{{Kind: Kind, Params: []string{ParamApplication}, EndpointFromTarget: true, PublicEndpoint: true, Description: "Published application"}},
 		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, EventuallyConsistentReadBack: true, CanConfirmUploadNotApplied: true, VerificationPropagationDelay: 15 * time.Minute},
 	}
 }

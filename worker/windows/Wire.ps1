@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.42'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.43'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -67,11 +67,11 @@ function Test-WorkerIpSelector($Value) {
     return ($Value -is [string] -and $Value -cmatch '\A(?:[0-9.]+|[0-9a-f.]*:[0-9a-f:.]*)\z')
 }
 # Services with their own certificate selection (ServiceTargets.ps1).
-$script:WorkerServiceTargetKinds = @('reporting_services','sql_server','wap','wmsvc')
+$script:WorkerServiceTargetKinds = @('adfs','reporting_services','sql_server','wap','wmsvc')
 function Test-WorkerServiceTarget([string] $Kind) { return ($Kind -cin $script:WorkerServiceTargetKinds) }
 function Assert-WorkerBinding($Binding) {
     Assert-WorkerShape $Binding @('kind','params')
-    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app|reporting_services|sql_server|wap|wmsvc)\z'
+    Assert-WorkerPattern $Binding.kind '\A(?:rdgw|rdp_listener|iis|ldaps|winrm_https|sstp|rds_role|http_sys_app|adfs|reporting_services|sql_server|wap|wmsvc)\z'
     $p = $Binding.params
     switch -CaseSensitive ($Binding.kind) {
         'ldaps' {
@@ -107,6 +107,18 @@ function Assert-WorkerBinding($Binding) {
         'reporting_services' {
             Assert-WorkerShape $p @('instance')
             Assert-WorkerPattern $p.instance '\A[A-Za-z0-9_]{1,64}\z'
+            return
+        }
+        'adfs' {
+            # Every server of the farm, sorted: the change reaches all of them.
+            Assert-WorkerShape $p @('nodes')
+            Assert-WorkerPattern $p.nodes '\A[a-z0-9.,-]{3,2048}\z'
+            $nodes = $p.nodes.Split(',')
+            if ($nodes.Count -gt 32) { throw 'protocol_value' }
+            for ($i = 0; $i -lt $nodes.Count; $i++) {
+                Assert-WorkerDNS $nodes[$i]
+                if (!$nodes[$i].Contains('.') -or ($i -gt 0 -and [string]::CompareOrdinal($nodes[$i - 1], $nodes[$i]) -ge 0)) { throw 'protocol_value' }
+            }
             return
         }
         'http_sys_app' {
@@ -172,8 +184,13 @@ function Assert-WorkerLease($Lease) {
         'retrieve_request' { Assert-WorkerEnrollmentOperation $op }
         'adcs_directory' { Assert-WorkerShape $op @('kind') }
         'read_binding' {
-            Assert-WorkerShape $op @('kind','binding')
+            Assert-WorkerShape $op @('kind','binding') @('fingerprint')
             Assert-WorkerBinding $op.binding
+            # Asks whether the other servers of the farm have this certificate.
+            if ($op.Contains('fingerprint')) {
+                if ($op.binding.kind -cne 'adfs') { throw 'protocol_value' }
+                Assert-WorkerFingerprint $op.fingerprint
+            }
         }
         'preflight_binding' {
             # The first setup of a binding exists for LDAPS only.
@@ -235,6 +252,29 @@ function Read-WorkerRoot([string] $Path, [string] $Fingerprint) {
     $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
     if ((Get-WorkerSha256 $cert.RawData) -cne $Fingerprint -or $cert.Subject -cne $cert.Issuer) { $cert.Dispose(); throw 'root_certificate' }
     return $cert
+}
+# The server name of a tenant's root. An agent that trusts that root has to ask the server for it.
+function Get-WorkerAgentRootName($Root) {
+    if ($Root.Subject -cmatch '\ACN=(a[0-9a-f]{32}\.agents\.vernimp\.invalid)\z') { return $Matches[1] }
+    return ''
+}
+# The root of the host's tenant, as the server offers it and identity.json keeps it.
+function ConvertTo-WorkerAgentRoot($Value) {
+    Assert-WorkerAgentRoot $Value
+    $raw = [Convert]::FromBase64String($Value)
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { throw 'agent_root' }
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+    if ([Convert]::ToBase64String($cert.RawData) -cne $Value -or $cert.Subject -cne $cert.Issuer -or !(Get-WorkerAgentRootName $cert)) { $cert.Dispose(); throw 'agent_root' }
+    return $cert
+}
+function Assert-WorkerAgentRoot($Value) {
+    if ($Value -isnot [string] -or $Value.Length -gt 2730 -or $Value -cnotmatch '\A(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\z' -or !$Value) { throw 'agent_root' }
+}
+# Why a request got no answer, for the console and the tray: clock, certificate or connection.
+function Get-WorkerRequestFailure($Context, [string] $Message) {
+    if ($Message -cnotlike 'tls_certificate_*') { return 'connection' }
+    if ($Message -ceq 'tls_certificate_validity' -and $Context['ClockOff'] -lt 0) { return 'clock' }
+    return 'certificate'
 }
 function Test-WorkerVersionHeader([string[]] $Values) {
     # The server lists the versions it speaks: "1" or "2, 1". Each header line may
@@ -316,7 +356,7 @@ function New-WorkerCertificateRequest($Context, $Body, $RequestTags, $Proposal) 
 }
 
 function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $ReportBody, [int] $BudgetMs = 10000,
-        [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal) {
+        [switch] $BinaryAgent, [string] $UpdateId, [switch] $RolledBack, [switch] $Committed, [switch] $RollbackRefused, [string] $RequestTags, $Proposal, [string] $AgentRoot) {
     if ($null -ne $Proposal -and $Route -cne 'certificate-requests') { throw 'protocol_field' }
     $limit = 16384
     $success = switch -CaseSensitive ($Route) {
@@ -369,7 +409,11 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $request.Content = [Net.Http.ByteArrayContent]::new($bytes)
             $request.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
         }
+        # The name goes into the TLS handshake as well and is the one the certificate has to carry.
+        $rootName = Get-WorkerAgentRootName $Context.Root
+        if ($rootName) { $request.Headers.Host = $rootName }
         $request.Headers.Add('Vernimp-Worker-Version', $script:WorkerV1.Version)
+        $request.Headers.Add('Vernimp-Agent-Time', (& $Context.Clock.Utc).ToString("yyyy-MM-ddTHH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture))
         if ($RequestTags) {
             Assert-WorkerRequestTags $RequestTags $Route
             $request.Headers.Add('Vernimp-Request-Tags', $RequestTags)
@@ -392,6 +436,10 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             }
         }
         if ($Route -ceq 'poll' -and $BinaryAgent) {
+            if ($AgentRoot) {
+                Assert-WorkerPattern $AgentRoot '\A(?:ready|connection|certificate|clock|refused)\z'
+                $request.Headers.Add('Vernimp-Agent-Root', $AgentRoot)
+            }
             $request.Headers.Add('Vernimp-Agent-Update', '1')
             if ($UpdateId) {
                 Assert-WorkerPattern $UpdateId '\Awau_[a-z0-9]{1,60}\z'
@@ -404,7 +452,10 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         $watch = [Diagnostics.Stopwatch]::StartNew() # I/O timeout, not the operation lease clock
         try { $response = Wait-WorkerHttp ($client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)) $watch $BudgetMs }
         catch {
-            if ($pin.Refusal) { throw $pin.Refusal }
+            if ($pin.Refusal) {
+                if ($pin.Refusal -ceq 'tls_certificate_validity') { $Context.ClockOff = [long]$pin.ClockOff.TotalSeconds }
+                throw $pin.Refusal
+            }
             $failure = $_.Exception
             while ($null -ne $failure) {
                 if ($failure -is [Net.Sockets.SocketException] -and $failure.SocketErrorCode -in @('ConnectionRefused','HostNotFound','NoData','NetworkUnreachable','HostUnreachable')) {
@@ -415,6 +466,12 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             throw
         }
         $status = [int]$response.StatusCode
+        # Every answer carries the time of the server. Identities allow for a small difference.
+        $Context.ClockOff = 0
+        if ($null -ne $response.Headers.Date) {
+            $off = (& $Context.Clock.Utc) - $response.Headers.Date.UtcDateTime
+            if ([Math]::Abs($off.TotalSeconds) -gt 300) { $Context.ClockOff = [long]$off.TotalSeconds }
+        }
         if ($Route -ceq 'poll' -and $status -eq 200 -and $response.Headers.Contains('Vernimp-Agent-Enrollment')) {
             $enrollment = @($response.Headers.GetValues('Vernimp-Agent-Enrollment'))
             if ($enrollment.Count -eq 1 -and $enrollment[0] -ceq '1') { $limit = 81920 } # a request of 32 KiB with its allowed names
@@ -428,7 +485,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
-        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false
+        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
@@ -445,13 +502,15 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 if ('ldaps-select-served' -cin $names) { $ldapsSelectServed = $true }
                 # Offered with an import whose certificate a service with a classic key provider also uses.
                 if ('legacy-key' -cin $names) { $legacyKey = $true }
+                # Offered with an inventory of bindings: a service that is held does not fail the others.
+                if ('held-bindings' -cin $names) { $heldBindings = $true }
                 if ('failure-reason' -cin $names) { $failureReason = $true }
                 if ('failure-detail' -cin $names) { $failureDetail = $true }
             }
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
-            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; RequestCode = '' }
+            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
                 $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags
@@ -481,6 +540,10 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                         if ($scope.Count -eq 1 -and $scope[0] -cmatch '\A[0-9a-f]{64}\z') { $answer.RequestScope = $scope[0] }
                     }
                 }
+            }
+            if ($BinaryAgent -and $AgentRoot -and $response.Headers.Contains('Vernimp-Agent-Root')) {
+                $roots = @($response.Headers.GetValues('Vernimp-Agent-Root'))
+                if ($roots.Count -eq 1 -and $roots[0].Length -le 4096) { $answer.AgentRoot = $roots[0] }
             }
             if ($BinaryAgent -and $response.Headers.Contains('Vernimp-Agent-Update-Policy')) {
                 $policies = @($response.Headers.GetValues('Vernimp-Agent-Update-Policy'))

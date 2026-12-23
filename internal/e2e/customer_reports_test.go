@@ -42,12 +42,12 @@ func TestCustomerReportsSelectOneCustomerAndAreAudited(t *testing.T) {
 	} {
 		admin.must(400, "POST", list, wrong)
 	}
-	body["revision"], body["remarks"] = 1, "Zeile 1\nZeile 2"
+	body["revision"], body["annex"] = 1, true
 	admin.must(200, "PUT", path, body)
 	admin.must(409, "PUT", path, body)
 	viewer.must(403, "POST", list, body)
 	viewer.must(403, "PUT", path, body)
-	viewer.must(403, "DELETE", path, nil)
+	viewer.must(403, "DELETE", path, map[string]any{"revision": 2})
 	viewer.must(403, "PUT", list+"/provider", map[string]any{"revision": 1, "name": "Viewer"})
 
 	got := viewer.must(200, "GET", list, nil)
@@ -70,11 +70,28 @@ func TestCustomerReportsSelectOneCustomerAndAreAudited(t *testing.T) {
 			}
 		}
 	}
+	if pdf := m14Download(t, viewer, document+"&format=pdf", "application/pdf"); !strings.HasPrefix(string(pdf), "%PDF-") {
+		t.Fatal("no PDF file")
+	}
+	// The console reads the same report without an export.
+	page := viewer.must(200, "GET", path+"/report?period="+month, nil)
+	if text := page["html"].(string); page["partial"] != true || page["send"] != nil || !strings.Contains(text, "shop.customer.example.test") || strings.Contains(text, "neighbour") {
+		t.Fatalf("report %v", page)
+	}
+	viewer.must(400, "GET", path+"/report?period=2026-13", nil)
+	viewer.must(200, "GET", list+"/own/report?timeZone=Europe%2FVienna&period="+month, nil)
+	for _, r := range [][2]string{{"POST", path + "/note"}, {"POST", path + "/send"}, {"PUT", list + "/retention"}} {
+		viewer.must(403, r[0], r[1], map[string]any{})
+	}
+	// One report on the own certificates, not two.
+	own1 := admin.must(201, "POST", list, map[string]any{"scope": "all", "own": true, "language": "en", "timeZone": "UTC"})
+	admin.must(409, "POST", list, map[string]any{"scope": "all", "own": true, "language": "en", "timeZone": "UTC"})
+	admin.must(204, "DELETE", list+"/"+own1["id"].(string), map[string]any{"revision": 1})
 	before := w.auditActions()["report.export.requested"]
-	if before != 2 {
+	if before != 3 {
 		t.Fatalf("%d audited exports", before)
 	}
-	for _, query := range []string{"?format=pdf&period=" + month, "?period=" + month, "?format=html", "?format=html&period=2026-13", "?format=html&period=2026-Q5",
+	for _, query := range []string{"?format=docx&period=" + month, "?period=" + month, "?format=html", "?format=html&period=2026-13", "?format=html&period=2026-Q5",
 		"?format=html&from=2026-01-02&to=2026-01-01", "?format=html&period=" + now.AddDate(0, 3, 0).Format("2006-01")} {
 		viewer.must(400, "GET", path+"/document"+query, nil)
 	}
@@ -85,6 +102,8 @@ func TestCustomerReportsSelectOneCustomerAndAreAudited(t *testing.T) {
 	scoped := w.user("scoped")
 	scoped.must(403, "GET", list, nil)
 	scoped.must(403, "GET", document+"&format=html", nil)
+	scoped.must(403, "GET", path+"/report?period="+month, nil)
+	scoped.must(403, "GET", list+"/own/report?period="+month, nil)
 
 	// Deleting the team must stop the report, never widen it.
 	team := id(w, admin.must(201, "POST", "/api/v1/teams", map[string]any{"name": "Customer team"}))
@@ -101,9 +120,9 @@ func TestCustomerReportsSelectOneCustomerAndAreAudited(t *testing.T) {
 	if w.auditActions()["report.export.requested"] != before {
 		t.Fatal("a refused report was audited as an export")
 	}
-	admin.must(204, "DELETE", path, nil)
-	admin.must(404, "DELETE", path, nil)
-	for action, want := range map[string]int{"customer_report.provider.updated": 1, "customer_report.created": 1, "customer_report.updated": 2, "customer_report.deleted": 1} {
+	admin.must(204, "DELETE", path, map[string]any{"revision": 3})
+	admin.must(404, "DELETE", path, map[string]any{"revision": 3})
+	for action, want := range map[string]int{"customer_report.provider.updated": 1, "customer_report.created": 2, "customer_report.updated": 2, "customer_report.deleted": 2} {
 		if n := w.auditActions()[action]; n != want {
 			t.Errorf("%s audited %d times, want %d", action, n, want)
 		}

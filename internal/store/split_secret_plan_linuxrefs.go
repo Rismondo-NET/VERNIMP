@@ -2,20 +2,19 @@ package store
 
 // Linux PKCS#12 passwords are bound to the worker host, not the connection,
 // deployment, job or operation ID. Inspect binding metadata inside SQLite and
-// return only the reference and owner, never the JSON documents. A historical
-// consumer without a resolvable connection cannot establish ownership.
+// return only the reference and owner, never the JSON documents. A delivery is
+// history: its consumer may be removed or moved to another connection since, and
+// its host deleted. The password itself then names the host it was stored for.
 const splitLinuxSecretRefs = `WITH docs(host,layout,kind,doc) AS (
 	SELECT h.id,'params',b.kind,b.params FROM main.bindings b
 	LEFT JOIN main.consumers c ON c.id=b.consumer_id AND c.connection_profile_id=b.connection_profile_id
 	LEFT JOIN main.worker_hosts h ON h.connection_id=c.connection_profile_id
-	UNION ALL SELECT h.id,'params',b.kind,b.params FROM main.deployment_bindings b
-	LEFT JOIN main.deployments d ON d.id=b.deployment_id
-	LEFT JOIN main.consumers c ON c.id=d.consumer_id
-	LEFT JOIN main.worker_hosts h ON h.connection_id=c.connection_profile_id
+	UNION ALL SELECT s.object_id,'params',b.kind,b.params FROM main.deployment_bindings b
+	LEFT JOIN main.secrets s ON s.id=json_extract(b.params,'$.password_secret_id')
 	UNION ALL SELECT host_id,'operation',NULL,operation FROM main.worker_operations
 	UNION ALL SELECT h.id,t.kind,NULL,j.value FROM main.jobs t JOIN json_each(t.params) j
 	LEFT JOIN main.worker_hosts h ON t.subject_type='worker_host' AND h.id=t.subject_id
-		AND h.connection_id=json_extract(t.params,'$.connection') AND j.type='text'
+		AND (h.connection_id=json_extract(t.params,'$.connection') OR h.deleted_ms IS NOT NULL) AND j.type='text'
 		AND json_type(t.params,'$.connection')='text'
 		AND ((t.kind='preflight_binding' AND j.key='binding') OR (t.kind='inspect_host' AND j.key='bindings'))
 		AND NOT EXISTS(SELECT 1 FROM json_each(t.params) GROUP BY key HAVING count(*)>1)

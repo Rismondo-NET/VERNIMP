@@ -224,12 +224,36 @@ func TestVCenterPartialApplyParksWithoutRepeating(t *testing.T) {
 	}
 }
 
+// A certificate with another kind of key is refused when the place is added.
+func TestVCenterRefusesAnotherKeyWhenThePlaceIsAdded(t *testing.T) {
+	w := newWorldWith(t, worldOptions{caRSA: true})
+	issueVCenterCert(w, "ecdsa-p256", vcenterdouble.PNID)
+	d := vcenterdouble.Start(t, w.clk)
+	a := vcenter.New()
+	installM21Adapter(w, a, vcenterdouble.PNID)
+	kind := a.Manifest().Type
+	c := w.admin()
+	conn := id(w, c.must(201, "POST", "/api/v1/connection-profiles", map[string]any{
+		"name": "vCenter", "adapter": kind, "environment": "lab", "host": vcenterdouble.PNID, "port": d.Port,
+		"pins": []string{d.FactoryPin()}, "token": d.Credential, "allowLoopback": true,
+	}))
+	consumer := id(w, c.must(201, "POST", "/api/v1/consumers", map[string]any{
+		"name": "vCenter", "adapter": kind, "connectionProfileId": conn, "environment": "lab",
+	}))
+	refusal := c.must(400, "POST", "/api/v1/consumers/"+consumer+"/bindings", map[string]any{"certificateId": w.certID, "kind": vcenter.KindMachineSSL})
+	if message, _ := refusal["error"].(string); !strings.Contains(message, "need RSA keys of 2048 to 8192 bits") || strings.Contains(message, "terminal") {
+		t.Fatalf("the refusal does not say what helps: %v", refusal)
+	}
+	if _, writes, _ := d.Counts(); writes != 0 {
+		t.Fatalf("the refusal wrote the device: %d writes", writes)
+	}
+}
+
 func TestVCenterInvalidCertificateRefusedAtPreview(t *testing.T) {
 	for _, tc := range []struct {
 		name, keyPolicy, dnsName, message string
 		rsaCA                             bool
 	}{
-		{"ECDSA leaf", "ecdsa-p256", vcenterdouble.PNID, "must use RSA keys from 2048 to 8192 bits", true},
 		{"ECDSA issuer", "rsa-3072", vcenterdouble.PNID, "must use RSA keys from 2048 to 8192 bits", false},
 		{"wildcard without the explicit PNID SAN", "rsa-3072", "*.lab.example.test", "omits a DNS SAN from the served Machine SSL certificate", true},
 	} {

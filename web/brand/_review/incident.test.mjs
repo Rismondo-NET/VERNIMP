@@ -157,7 +157,7 @@ test('a missing, ambiguous or inactive host cannot pass as a direct target', asy
   for (const entries of [[], [h, { ...h, id: 'other' }], [{ ...h, state: 'suspended' }], [{ ...h, mode: '' }]]) {
     hosts.splice(0, hosts.length, ...entries);
     await reload();
-    assert.match(page(), /Check Hosts/);
+    assert.match(page(), /Check Agents/);
     assert.doesNotMatch(page(), /Review reissue/);
     await run();
     assert.equal(calls.length, 0);
@@ -179,7 +179,7 @@ test('a failed host or adapter read clears readiness until the next successful c
     await run();
     assert.equal(calls.length, 0);
     assert.doesNotMatch(page(), /Review reissue/);
-    assert.match(page(), route === 'hosts' ? /Check Hosts/ : /Adapter unavailable/);
+    assert.match(page(), route === 'hosts' ? /Check Agents/ : /Adapter unavailable/);
     V.api.call = read;
     await reload();
     assert.match(page(), /Review reissue/);

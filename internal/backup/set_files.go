@@ -198,7 +198,9 @@ func (s *backupSet) recover(ctx context.Context, m store.BackupSetMember) (bool,
 		return false, err
 	}
 	db := s.platform
-	if m.Target != platformTarget {
+	if s.closed(m.Target) {
+		db = nil
+	} else if m.Target != platformTarget {
 		cell, err := s.cell(ctx, m.Target)
 		if err != nil {
 			return false, err
@@ -209,9 +211,30 @@ func (s *backupSet) recover(ctx context.Context, m store.BackupSetMember) (bool,
 	}
 	// Finish a missing success audit exactly once even after a crash between
 	// link, the source audit commit and the platform result commit.
-	err = db.Tx(ctx, func(tx *sql.Tx) error {
+	err = s.confirm(ctx, db, a, m.Archive)
+	if err != nil {
+		return false, err
+	}
+	m.State, m.Finished = "success", s.opt.Clock.Now()
+	return true, s.platform.Tx(ctx, func(tx *sql.Tx) error {
+		if m.Target != platformTarget {
+			if err := s.writer(s.platform).RecordTenantHead(ctx, tx, m.Target, s.id, a.Record.ChainHead); err != nil {
+				return err
+			}
+		}
+		return store.FinishBackupMember(ctx, tx, m)
+	})
+}
+
+// confirm records the archive in the journal of its source, unless the source
+// is the closed file of a suspended tenant. The platform keeps the result.
+func (s *backupSet) confirm(ctx context.Context, db *store.DB, a preparedArchive, name string) error {
+	if db == nil {
+		return nil
+	}
+	return db.Tx(ctx, func(tx *sql.Tx) error {
 		id, _, err := store.GetInstance(ctx, tx)
-		if err != nil || ArchiveBasename(m.Archive, id) == "" {
+		if err != nil || ArchiveBasename(name, id) == "" {
 			return store.ErrConflict
 		}
 		event := a.Record.event(a.Actor, id)
@@ -219,23 +242,11 @@ func (s *backupSet) recover(ctx context.Context, m store.BackupSetMember) (bool,
 			event.Action = updateArchiveAction
 		}
 		var exists bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action=? AND object_type='instance' AND object_id=? AND json_extract(detail,'$.name')=?)`, event.Action, id, m.Archive).Scan(&exists)
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE action=? AND object_type='instance' AND object_id=? AND json_extract(detail,'$.name')=?)`, event.Action, id, name).Scan(&exists)
 		if err != nil || exists {
 			return err
 		}
-		return audit.New(db, s.opt.Clock).AppendTx(ctx, tx, event)
-	})
-	if err != nil {
-		return false, err
-	}
-	m.State, m.Finished = "success", s.opt.Clock.Now()
-	return true, s.platform.Tx(ctx, func(tx *sql.Tx) error {
-		if m.Target != platformTarget {
-			if err := audit.New(s.platform, s.opt.Clock).RecordTenantHead(ctx, tx, m.Target, s.id, a.Record.ChainHead); err != nil {
-				return err
-			}
-		}
-		return store.FinishBackupMember(ctx, tx, m)
+		return s.writer(db).AppendTx(ctx, tx, event)
 	})
 }
 
@@ -275,6 +286,7 @@ func makeManifest(id, instance string, members []store.BackupSetMember) (setMani
 			item.Archive, item.SHA256 = m.Archive, hex.EncodeToString(m.SHA256[:])
 		case "failed":
 			manifest.Complete = false
+		case "omitted": // for good, so nothing is missing that could be there
 		default:
 			return setManifest{}, errArchive
 		}
@@ -368,6 +380,9 @@ func (s *backupSet) verifySet(ctx context.Context, members []store.BackupSetMemb
 	if err = m.check(root, s); err != nil {
 		return err
 	}
+	if err = s.checkStart(ctx, s.platform.SQL()); err != nil {
+		return err
+	}
 	reader := *s
 	reader.plan, err = store.LastBackupIntent(ctx, s.platform.SQL(), s.id, "plan", s.instance)
 	if err != nil {
@@ -408,19 +423,7 @@ func (s *backupSet) publishManifest(ctx context.Context, members []store.BackupS
 		if err != nil {
 			return m, err
 		}
-		f, err := os.CreateTemp(s.opt.Out, ".manifest-*")
-		if err != nil {
-			return m, err
-		}
-		defer os.Remove(f.Name())
-		_, err = f.Write(raw)
-		if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-			return m, err
-		}
-		if err = ctx.Err(); err != nil {
-			return m, err
-		}
-		linkErr = os.Link(f.Name(), filepath.Join(s.opt.Out, s.id+".vset"))
+		linkErr = publishFile(filepath.Join(s.opt.Out, s.id+".vset"), raw, ctx.Err)
 	} else if err != nil {
 		return m, err
 	}
@@ -439,22 +442,35 @@ func (s *backupSet) prune(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	if s.service != nil {
+		errs = append(errs, s.pruneSets(ctx))
+	}
+	newest, err := s.newestComplete(ctx)
+	if err != nil {
+		return err
+	}
 	for _, t := range tenants {
 		if t.BackupRetentionDays == 0 {
 			continue
 		}
-		errs = append(errs, s.pruneTenant(ctx, t))
+		errs = append(errs, s.pruneTenant(ctx, t, newest))
 	}
 	return errors.Join(errs...)
 }
 
-func (s *backupSet) pruneTenant(ctx context.Context, t store.Tenant) error {
+// pruneTenant removes archives that are older than the tenant's retention. The
+// newest good one stays whatever its age, except that of a deleted tenant:
+// nobody continues it, and its data must not stay longer than agreed. An
+// archive of an abandoned set has no manifest, so it is never the one that stays.
+// The archives of the newest complete set stay too: a restore needs all of them.
+func (s *backupSet) pruneTenant(ctx context.Context, t store.Tenant, newest string) error {
 	history, err := store.SuccessfulBackups(ctx, s.platform.SQL(), t.ID)
 	if err != nil {
 		return err
 	}
 	now := s.opt.Clock.Now()
 	dir := memberDir(s.opt.Out, t.ID)
+	deleted := t.State == "deleted"
 	var survivor os.FileInfo
 	var survivorPath string
 	var errs []error
@@ -464,52 +480,69 @@ func (s *backupSet) pruneTenant(ctx context.Context, t store.Tenant) error {
 		if strings.HasPrefix(item.SetID, updateSetPrefix) {
 			continue
 		}
-		if survivor != nil && int64(now.Sub(item.Finished)/(24*time.Hour)) < int64(t.BackupRetentionDays) {
+		if item.Abandoned && survivor == nil && !deleted {
+			continue
+		}
+		if item.SetID == newest && survivor != nil && !deleted {
+			continue
+		}
+		if (survivor != nil || deleted) && int64(now.Sub(item.Finished)/(24*time.Hour)) < int64(t.BackupRetentionDays) {
 			continue
 		}
 		st, err := memberFile(ctx, s.opt.Out, item)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		if errors.Is(err, os.ErrNotExist) || item.Abandoned && errors.Is(err, errArchive) {
+			continue // gone, or no longer the file that the abandoned set wrote
 		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		members, err := store.ListBackupSetMembers(ctx, s.platform.SQL(), item.SetID)
-		if err != nil {
-			return err
+		if !item.Abandoned {
+			members, err := store.ListBackupSetMembers(ctx, s.platform.SQL(), item.SetID)
+			if err != nil {
+				return err
+			}
+			m, err := makeManifest(item.SetID, s.instance, members)
+			if err != nil {
+				return err
+			}
+			if err = m.check(s.opt.Out, s); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		m, err := makeManifest(item.SetID, s.instance, members)
-		if err != nil {
-			return err
-		}
-		if err = m.check(s.opt.Out, s); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if survivor == nil {
+		if survivor == nil && !deleted {
 			survivorPath = filepath.Join(dir, item.Archive)
 			survivor = st
 			continue
 		}
-		if os.SameFile(survivor, st) {
+		if survivor != nil && os.SameFile(survivor, st) {
 			continue
 		}
 		if err = s.platform.Tx(ctx, func(tx *sql.Tx) error {
 			current, err := store.GetTenant(ctx, tx, t.ID)
-			if err != nil || current.BackupRetentionDays != t.BackupRetentionDays {
+			if err != nil || current.BackupRetentionDays != t.BackupRetentionDays || current.State != t.State {
 				return store.ErrConflict
 			}
-			if err = store.BackupIntent(ctx, tx, item.SetID, "prune", t.ID, item.Archive, now); err != nil {
-				return err
+			if item.Abandoned {
+				// Once, also if an earlier pass stopped before the removal.
+				if _, err = store.LastBackupIntent(ctx, tx, item.SetID, "prune", t.ID); errors.Is(err, store.ErrNotFound) {
+					err = s.writer(s.platform).AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "backup.abandoned_archive_expired", ObjectType: "system", ObjectID: backupID,
+						Detail: map[string]any{"setId": item.SetID, "tenantId": t.ID, "name": item.Archive}})
+				}
+				if err != nil {
+					return err
+				}
 			}
-			return nil
+			return store.BackupIntent(ctx, tx, item.SetID, "prune", t.ID, item.Archive, now)
 		}); err != nil {
 			return err
 		}
-		kept, err := os.Lstat(survivorPath)
-		if err != nil || !os.SameFile(survivor, kept) || kept.Size() != survivor.Size() || !kept.ModTime().Equal(survivor.ModTime()) {
-			return errArchive
+		if survivor != nil {
+			kept, err := os.Lstat(survivorPath)
+			if err != nil || !os.SameFile(survivor, kept) || kept.Size() != survivor.Size() || !kept.ModTime().Equal(survivor.ModTime()) {
+				return errArchive
+			}
 		}
 		path := filepath.Join(dir, item.Archive)
 		current, err := os.Lstat(path)

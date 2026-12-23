@@ -4,6 +4,7 @@ package awsacm
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -70,16 +71,23 @@ func New(slots SlotStore) *Adapter {
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Choose the account and region. CloudFront uses us-east-1. Supply access_key_id and secret_access_key as JSON, plus session_token for temporary credentials.",
-			"Inventory needs acm:ListCertificates. Scope DescribeCertificate, GetCertificate, ListTagsForCertificate and ImportCertificate to the intended ACM resources. New slots need tagged creation. Role assumption needs sts:AssumeRole.",
+			"In IAM, allow acm:ListCertificates, and DescribeCertificate, GetCertificate, ListTagsForCertificate and ImportCertificate for the certificates you want to renew.",
+			"For a first import also allow acm:AddTagsToCertificate, and for a role in another account sts:AssumeRole.",
+			"Create an access key. CloudFront takes its certificates from the region us-east-1.",
 		},
-		Type: Type, DisplayName: "AWS Certificate Manager",
-		BindingKinds: []adapters.BindingKind{{Kind: Kind, Description: "Existing imported ACM ARN or a named first-import slot", Params: []string{ParamARN, ParamSlot}, EndpointOptional: true, PublicEndpoint: true}},
+		SignIn: &adapters.SignIn{Credential: "Access key", Format: `{"access_key_id": "…", "secret_access_key": "…"}`},
+		Type:   Type, DisplayName: "AWS Certificate Manager",
+		BindingKinds: []adapters.BindingKind{{Kind: Kind, Description: "ACM certificate", Params: []string{ParamARN, ParamSlot}, EndpointOptional: true, PublicEndpoint: true,
+			KeepsKey: "ACM replaces a certificate only with one that has the same type and size of key. Under “Import a new certificate” it takes any.",
+			OneOf: []adapters.ParamChoice{
+				{Param: ParamSlot, Label: "Import a new certificate", Field: "Name for it", Hint: "Lower-case letters, digits and hyphens. VERNIMP finds the certificate again by this name. Choose it in your load balancer or distribution after the import."},
+				{Param: ParamARN, Label: "Replace an imported certificate", Field: "ARN"},
+			}}},
 		ConfigSchema: []adapters.Field{
-			{Name: regionField, Type: "string", Required: true, Description: "Commercial AWS region"},
+			{Name: regionField, Type: "string", Required: true, Description: "AWS region", Hint: "Commercial regions only.", Placeholder: "eu-central-1"},
 			{Name: accountField, Type: "string", Required: true, Description: "AWS account ID"},
-			{Name: serviceField, Type: "string", Description: "regional (default) or cloudfront"},
-			{Name: roleField, Type: "string", Description: "Optional regional STS AssumeRole target"},
+			{Name: serviceField, Type: "string", Description: "Service", Hint: "Enter regional or cloudfront. Regional is used if you enter none.", Placeholder: "regional"},
+			{Name: roleField, Type: "string", Description: "Role ARN", Hint: "A role to assume through the STS endpoint of the region."},
 		},
 		Capabilities: adapters.Capabilities{
 			ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true,
@@ -172,7 +180,7 @@ func (*Adapter) CheckBinding(b adapters.Binding) error {
 	if b.Kind == Kind && len(b.Params) == 1 && (slotPattern.MatchString(b.Params[ParamSlot]) || arnPattern.MatchString(b.Params[ParamARN])) {
 		return nil
 	}
-	return errors.New("ACM certificate binding requires one certificate_arn or one lowercase slot")
+	return errors.New("enter the ARN of an ACM certificate in this region, or a name of lower-case letters, digits and hyphens")
 }
 
 func scopedARN(t adapters.Target, arn string) bool {
@@ -213,6 +221,8 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 				}
 				out.Changes = append(out.Changes, "Re-import the certificate at "+c.arn+".")
 			}
+		} else if missing := adapters.MissingIntermediates(r.Bundle, c.chain); len(missing) != 0 {
+			out.Changes = append(out.Changes, adapters.ChainRepairNote(missing))
 		}
 		out.Places = append(out.Places, p)
 	}
@@ -220,7 +230,8 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 }
 
 func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, object string, bindings []adapters.Binding) (adapters.State, error) {
-	out := adapters.State{ObjectExists: object != "" && len(bindings) > 0, Bindings: map[string][]string{}, Fingerprints: map[string]string{}}
+	out := adapters.State{ObjectExists: object != "" && len(bindings) > 0, Bindings: map[string][]string{}, Fingerprints: map[string]string{},
+		StoredChains: map[string][]*x509.Certificate{}, Leaves: map[string]*x509.Certificate{}}
 	for _, b := range bindings {
 		c, err := a.selected(ctx, t, b, true)
 		if err != nil {
@@ -229,6 +240,8 @@ func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, object string
 		if c.fingerprint != "" {
 			out.Bindings[b.Key()] = []string{c.fingerprint}
 			out.Fingerprints[b.Key()] = c.fingerprint
+			out.StoredChains[b.Key()] = c.chain
+			out.Leaves[b.Key()] = c.leaf
 		}
 		out.ObjectExists = out.ObjectExists && c.fingerprint == object
 	}

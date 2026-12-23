@@ -21,7 +21,7 @@
     device_address_not_private: entry('refused', 'the management host has a public address', 'Lab devices must use private addresses. Choose another environment, or use the device’s private address.'),
     device_address_loopback: entry('refused', 'the management host is this server itself',
       (c) => c?.evidence?.environment === 'lab'
-        ? 'For a system on this same computer, turn on Allow a loopback address. The loopback network must also be in lab_networks in the server configuration. Otherwise enter the device’s own address.'
+        ? 'For a system on this same computer, turn on Allow a loopback address. The loopback network must also be in the lab networks under Settings → Server settings → Device networks. Otherwise enter the device’s own address.'
         : 'Enter the device’s own address. Only a lab connection may use a loopback address.'),
     device_address_blocked: entry('refused', 'the management host points to an address VERNIMP never contacts',
       'Enter the device’s routable address. A device address list cannot allow link-local, multicast, shared or platform addresses.'),

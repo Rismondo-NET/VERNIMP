@@ -71,6 +71,7 @@ func TestRebindAfterInodeChange(t *testing.T) {
 	if f := h.files[rebindPath]; f.owner != rootOwner || f.mode != 0o600 {
 		t.Fatal("record is not private")
 	}
+	require(t, h.control(t.Context(), "start", units[0])) // as the rebind asks
 	for _, args := range [][]string{{"repair"}, {"install", "--release", d}, {"status"}} {
 		out, err := runHost(h, "", args...)
 		require(t, err)

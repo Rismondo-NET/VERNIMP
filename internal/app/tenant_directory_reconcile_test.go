@@ -124,7 +124,7 @@ func migratedSignedDenial(t *testing.T, mode string) {
 	splitCheck(t, err)
 	cp, err := os.Lstat(c.DB.Path())
 	splitCheck(t, err)
-	if !c.admission.closeIdle() || !c.idleForSuspension(ctx) {
+	if !c.admission.closeIdle() || !c.drainedForHandoff(ctx, false) {
 		t.Fatal("cannot fence generation")
 	}
 	scope, revoke := context.WithCancel(ctx)

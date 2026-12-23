@@ -42,14 +42,55 @@ func profileZones(input []string) ([]string, error) {
 // These checks and the mutation share one immediate transaction. In particular,
 // an ON DELETE CASCADE must never silently remove a team's access restriction.
 func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string) error {
-	if err := s.checkRestoreIn(ctx, tx); err != nil {
+	if err := s.profileBusy(ctx, tx, typ, id); err != nil {
 		return err
 	}
-	type check struct{ query, reason string }
-	checks := []check{
-		{`SELECT 1 FROM jobs WHERE state IN ('queued','running','needs_attention') AND (subject_id=?1 OR instr(params,?1)>0)`, "review the unfinished job for this profile in Activity"},
-		{`SELECT 1 FROM certificate_requests WHERE state IN ('submitted','approved','running') AND
-			(json_extract(input,'$.caProfileId')=?1 OR EXISTS(SELECT 1 FROM json_each(input,'$.dnsProfileIds') WHERE value=?1))`, "finish or decline the pending certificate request first"},
+	var checks []profileCheck
+	if typ == "dns_profile" {
+		checks = []profileCheck{
+			{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=? AND c.archived=0`, "a certificate still uses this DNS profile. Keep it for renewal and create a separate profile for other zones"},
+			{`SELECT 1 FROM team_dns_profiles WHERE dns_profile_id=?`, "review this DNS profile in Settings → Teams and remove its assignment first"},
+			{`SELECT 1 FROM scep_profiles p,json_each(p.policy,'$.dnsProfileIds') d WHERE d.value=?`, "a SCEP or EST profile uses this DNS profile. Change it in Settings → SCEP and EST first"},
+			{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=?1 UNION ALL SELECT 1 FROM dns_records WHERE dns_profile_id=?1`,
+				"the history of past certificates needs this DNS profile as it is. Create a separate profile for other zones. To stop using this one, choose Retire profile…"},
+		}
+	} else {
+		checks = []profileCheck{
+			{`SELECT 1 FROM certificates WHERE ca_profile_id=? AND archived=0`, "a certificate still uses this CA. Move it to another CA or remove it from inventory, then choose Retire profile…"},
+			{`SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?`, "review this CA in Settings → Teams and remove its assignment first"},
+			{`SELECT 1 FROM scep_profiles WHERE ca_id=?`, "a SCEP or EST profile issues from this CA. Delete it in Settings → SCEP and EST first"},
+			{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "the history of past certificates needs this CA. Choose Retire profile… instead"},
+			{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "this CA has certificate templates. Remove the unused ones first, or choose Retire profile… instead"},
+			{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "the history of past orders needs this CA. Choose Retire profile… instead"},
+			{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1`, "certificates were reissued from or to this CA, and their history needs it. Choose Retire profile… instead"},
+			{`SELECT 1 FROM secrets WHERE object_id=? AND purpose='acme-account-key'`, "this CA has an account key. Choose Retire profile… instead"},
+		}
+	}
+	if err := checkProfile(ctx, tx, id, checks); err != nil {
+		return err
+	}
+	return s.profileApproved(ctx, tx, typ, id)
+}
+
+type profileCheck struct{ query, reason string }
+
+func checkProfile(ctx context.Context, tx *sql.Tx, id string, checks []profileCheck) error {
+	for _, c := range checks {
+		var found bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+c.query+")", id).Scan(&found); err != nil {
+			return err
+		}
+		if found {
+			return conflictf("%s", c.reason)
+		}
+	}
+	return nil
+}
+
+// profileBusy refuses while work with the profile is not finished.
+func (s *Service) profileBusy(ctx context.Context, tx *sql.Tx, typ, id string) error {
+	if err := s.checkRestoreIn(ctx, tx); err != nil {
+		return err
 	}
 	if typ == "dns_profile" {
 		pending, unfinished, err := store.DNSProfileTestHold(ctx, tx, id)
@@ -62,38 +103,26 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 		if pending != nil {
 			return conflictf("a DNS test needs a cleanup check. Open Settings → DNS providers → Review cleanup and check all listed TXT values")
 		}
-		checks = append(checks,
-			check{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=?`, "a certificate still uses this DNS profile. Keep it for renewal and create a separate profile for other zones"},
-			check{`SELECT 1 FROM team_dns_profiles WHERE dns_profile_id=?`, "review this DNS profile in Settings → Teams and remove its assignment first"},
-			check{`SELECT 1 FROM scep_profiles p,json_each(p.policy,'$.dnsProfileIds') d WHERE d.value=?`, "a SCEP or EST profile uses this DNS profile. Change it in Settings → SCEP and EST first"},
-			check{`SELECT 1 FROM dns_records WHERE dns_profile_id=?`, "DNS challenge history needs this profile. Keep it and create a separate profile"},
-		)
 	} else {
+		if found, err := store.ACMERevocationUnderWay(ctx, tx, id, s.Clock.Now().Add(-2*acmeRevocationLimit)); err != nil {
+			return err
+		} else if found {
+			return conflictf("a revocation with the account of this CA is under way. Try again in a few minutes")
+		}
 		for _, grant := range s.RequestPolicy.Preauthorized {
 			if grant.CAProfileID == id {
 				return conflictf("a server request rule names this CA. Review the rule before removing the profile")
 			}
 		}
-		checks = append(checks,
-			check{`SELECT 1 FROM certificates c WHERE c.ca_profile_id=? AND NOT (c.archived=1 AND c.name LIKE '% (deleted '||c.id||')')`, "a certificate still uses this CA. Keep its profile for renewal and history"},
-			check{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "the history of a deleted certificate needs this CA. Keep its profile"},
-			check{`SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?`, "review this CA in Settings → Teams and remove its assignment first"},
-			check{`SELECT 1 FROM scep_profiles WHERE ca_id=?`, "a SCEP or EST profile issues from this CA. Delete it in Settings → SCEP and EST first"},
-			check{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "review the templates on this CA and remove unused templates first"},
-			check{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "order history needs this CA. Keep its profile"},
-			check{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1`, "certificates were reissued from or to this CA. Keep its profile for their history"},
-			check{`SELECT 1 FROM secrets WHERE object_id=? AND purpose='acme-account-key'`, "this CA has an account key. Keep the profile to retain access to its account"},
-		)
 	}
-	for _, c := range checks {
-		var found bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+c.query+")", id).Scan(&found); err != nil {
-			return err
-		}
-		if found {
-			return conflictf("%s", c.reason)
-		}
-	}
+	return checkProfile(ctx, tx, id, []profileCheck{
+		{`SELECT 1 FROM jobs WHERE state IN ('queued','running','needs_attention') AND (subject_id=?1 OR instr(params,?1)>0)`, "review the unfinished job for this profile in Activity"},
+		{`SELECT 1 FROM certificate_requests WHERE state IN ('submitted','approved','running') AND
+			(json_extract(input,'$.caProfileId')=?1 OR EXISTS(SELECT 1 FROM json_each(input,'$.dnsProfileIds') WHERE value=?1))`, "finish or decline the pending certificate request first"},
+	})
+}
+
+func (s *Service) profileApproved(ctx context.Context, tx *sql.Tx, typ, id string) error {
 	held, err := store.ProfileApproval(ctx, tx, typ, id, s.Clock.Now())
 	if err != nil {
 		return err
@@ -163,6 +192,9 @@ func (a Acting) SetDNSZones(ctx context.Context, id string, expected, requested 
 		}
 		p, err := store.GetDNSProfile(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := refuseRetired(p.Name, p.Retired); err != nil {
 			return err
 		}
 		if !slices.Equal(p.Zones, expected) {
@@ -235,7 +267,7 @@ func (a Acting) deleteProfile(ctx context.Context, typ, id, confirmName string) 
 				return conflictf("keep this CA for signing and history. Manage VERNIMP CAs on the CA details page")
 			}
 			if p.AccountURL != "" || p.AccountKeySecretID != "" || p.AbandonedOrders != 0 {
-				return conflictf("an ACME account or order needs this profile. Keep it to retain account access and history")
+				return conflictf("this profile has an ACME account or order history. Choose Retire profile… instead")
 			}
 			name, environment = p.Name, p.Environment
 		}
@@ -245,7 +277,7 @@ func (a Acting) deleteProfile(ctx context.Context, typ, id, confirmName string) 
 		if err := s.unusedProfile(ctx, tx, typ, id); err != nil {
 			return err
 		}
-		if err := s.Audit.CloseAlertWithReason(ctx, tx, typ, id, store.StatusCredentialRejected, "profile deleted"); err != nil {
+		if _, err := s.Audit.CloseRemovedObject(ctx, tx, typ, id, name); err != nil {
 			return err
 		}
 		var err error
@@ -267,7 +299,7 @@ func (a Acting) deleteProfile(ctx context.Context, typ, id, confirmName string) 
 func checkPlannedZones(ctx context.Context, tx *sql.Tx, original map[string][]string) error {
 	for id, zones := range original {
 		p, err := store.GetDNSProfile(ctx, tx, id)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && !slices.Equal(p.Zones, zones)) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (!p.Retired.IsZero() || !slices.Equal(p.Zones, zones))) {
 			return conflictf("a DNS profile changed during planning. Review the zones and check the DNS plan again")
 		}
 		if err != nil {

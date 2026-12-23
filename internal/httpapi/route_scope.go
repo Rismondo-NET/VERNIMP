@@ -72,7 +72,7 @@ const (
 	reauthFlow = "starts a directory confirmation in sign_in_flows (Federation.StartConfirmation, authn/federation.go:647)"
 	// confirmationUse: a tenant route that acts on a confirmation reads the
 	// confirming session and user and consumes the directory flow.
-	confirmationUse = "consumes a confirmation from sessions, users and sign_in_flows (confirmPerson, actionConfirmation, loginConfirmationContext, signin.go:810-897; authn/federation.go:734-742)"
+	confirmationUse = "consumes a confirmation from sessions, users and sign_in_flows (actionConfirmation, verifyConfirmation, signin.go; authn/federation.go:734-742)"
 	// ldapConfirmation: a platform route confirmed by an LDAP user's password
 	// can end that user's access, which revokes the user's MCP tokens.
 	ldapConfirmation = "an LDAP user's confirmation can revoke the user's MCP tokens (verifyConfirmation signin.go:875-876, confirmLDAPPassword ldap_signin.go:159, authn/ldap_signin.go:493-512,430)"
@@ -110,6 +110,9 @@ const (
 // internal_ca, agent_console_address and platform_updates. A crossing that
 // reaches another platform table through those handlers is not excluded.
 var crossings = map[string]crossing{
+	"GET /api/v1/tenants":                            {scopeTenant, "counts the waiting work of a tenant while it is being suspended (tenantWork, app/tenant_state.go)"},
+	"GET /api/v1/tenants/{id}/contents":              {scopeTenant, "counts what a tenant holds in its own database (tenantContents, app/tenant_overview.go)"},
+	"POST /api/v1/tenants/state":                     {scopeTenant, "closes a tenant for new work and ends its requests and jobs (app/tenant_state.go)"},
 	"POST /api/v1/tenants/restore":                   {scopeTenant, "the platform administrator fences and restores one linked cell (app/tenant_restore.go)"},
 	"GET /acme/{profile}/directory":                  {scopePlatform, profileLookup},
 	"GET /acme/{profile}/new-nonce":                  {scopePlatform, profileLookup},
@@ -180,6 +183,8 @@ var crossings = map[string]crossing{
 	"GET /api/v1/setup-guide":             {scopePlatform, "reads the platform event bootstrap.used of the actor (setupguide/progress.go:52-60)"},
 	"PUT /api/v1/setup-guide":             {scopePlatform, "reads the platform event bootstrap.used of the actor (setupguide/progress.go:58,85)"},
 	"POST /api/v1/setup-guide/finish":     {scopePlatform, "reads the platform event bootstrap.used of the actor (setupguide/progress.go:58,85)"},
+	"GET " + confirmAgainPath:             {scopePlatform, "reads the installation's value (confirm_again.go)"},
+	"PUT " + confirmAgainPath:             {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/access-policy":  {scopePlatform, "checks the account's session and user in the same transaction (accounts.go:93, authn/accounts.go:67-71)"},
 	"GET /api/v1/updates/expiry-warnings": {scopePlatform, "reads the platform update hold (lifecycle/held_expiry.go:60)"},
 	"GET /api/v1/users/{id}/approvals":    {scopePlatform, "reads the user from the platform's users (signin.go:727)"},
@@ -201,6 +206,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/approvals/{id}/confirm":                                    {scopePlatform, confirmationUse},
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization":        {scopePlatform, confirmationUse},
 	"POST /api/v1/certificates/{id}/deletion":                                {scopePlatform, confirmationUse},
+	"POST /api/v1/certificates/{id}/change":                                  {scopePlatform, confirmationUse},
 	"PUT /api/v1/certificates/{id}/name":                                     {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/device-addresses":                                  {scopePlatform, confirmationUse},
 	"PUT /api/v1/settings/mcp":                                               {scopePlatform, confirmationUse},
@@ -211,6 +217,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/approvals/reauth":                                          {scopePlatform, reauthFlow},
 	"POST /api/v1/approvals/{id}/confirm/reauth":                             {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/deletion/reauth":                         {scopePlatform, reauthFlow},
+	"POST /api/v1/certificates/{id}/change/reauth":                           {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/name/reauth":                             {scopePlatform, reauthFlow},
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": {scopePlatform, reauthFlow},
 	"POST /api/v1/settings/device-addresses/reauth":                          {scopePlatform, reauthFlow},
@@ -231,8 +238,11 @@ var tenantHandled = map[string]string{
 	"POST /api/v1/approvals/reauth":                                          tenantReauth,
 	"POST /api/v1/approvals/{id}/confirm/reauth":                             tenantReauth,
 	"PUT /api/v1/settings/access-policy":                                     tenantProof,
+	"GET " + confirmAgainPath:                                                "the installation's value is read on the platform; it limits the tenant's",
+	"PUT " + confirmAgainPath:                                                tenantProof,
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization":        tenantProof,
 	"POST /api/v1/certificates/{id}/deletion":                                tenantProof,
+	"POST /api/v1/certificates/{id}/change":                                  tenantProof,
 	"PUT /api/v1/certificates/{id}/name":                                     tenantProof,
 	"PUT /api/v1/settings/device-addresses":                                  tenantProof,
 	"PUT /api/v1/settings/mcp":                                               tenantProof,
@@ -240,6 +250,7 @@ var tenantHandled = map[string]string{
 	"POST /api/v1/mcp/tokens":                                                tenantProof,
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             tenantProof,
 	"POST /api/v1/certificates/{id}/deletion/reauth":                         tenantReauth,
+	"POST /api/v1/certificates/{id}/change/reauth":                           tenantReauth,
 	"POST /api/v1/certificates/{id}/name/reauth":                             tenantReauth,
 	"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": tenantReauth,
 	"POST /api/v1/settings/device-addresses/reauth":                          tenantReauth,
@@ -252,6 +263,7 @@ var tenantHandled = map[string]string{
 	"GET /api/v1/setup-guide":                                                tenantGuide,
 	"PUT /api/v1/setup-guide":                                                tenantGuide,
 	"POST /api/v1/setup-guide/finish":                                        tenantGuide,
+	"GET /api/v1/backup-status":                                              "in a tenant it leaves out the button and the update state (backupStatus)",
 	"GET /api/v1/users/{id}/approvals":                                       "only for an account with a role in this tenant, read on the platform (accountHere)",
 }
 

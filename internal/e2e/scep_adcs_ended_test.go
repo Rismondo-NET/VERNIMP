@@ -15,6 +15,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
@@ -532,6 +534,10 @@ func TestSCEPADCSReadsAnAnswerAfterTheDeadline(t *testing.T) {
 				t.Fatalf("a request with a waiting answer can be closed: %v", view)
 			}
 			d.admin().must(409, "POST", "/api/v1/jobs/"+job.ID+"/adcs-recovery", map[string]any{"decision": "close"})
+			// A report about the key does not leave the issued certificate behind.
+			key, err := pki.PublicKeyFingerprint(device.key.Public())
+			backupOK(t, err)
+			backupOK(t, store.MarkLeaked(d.ctx, d.app.DB.SQL(), job.SubjectID, key, "admin", d.clk.Now()))
 			d.admin().must(202, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
 		}
 		d.drive()

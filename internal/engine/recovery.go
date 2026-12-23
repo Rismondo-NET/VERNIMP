@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -32,6 +33,19 @@ func (p Policy) recoveryDelay(attempts int, random float64) time.Duration {
 	return low + time.Duration(random*float64(high-low))
 }
 
+// lastAttempt is about when the step gives up, if every further attempt fails
+// like this one. The waits before it have some jitter.
+func (p Policy) lastAttempt(rec StepRecord, failure error) time.Time {
+	at, after := rec.NextRun, time.Duration(0)
+	if re, ok := remote.As(failure); ok {
+		after = re.RetryAfter
+	}
+	for n := rec.Attempts + 1; n < p.MaxAttempts; n++ {
+		at = at.Add(max(p.recoveryDelay(n, 0.5), after))
+	}
+	return at
+}
+
 // Store the deadline and cause together with the failed step. At the limit
 // the handler still has to finish before the job can leave running. Save
 // the cause with the outcome so an interruption can resume that work.
@@ -49,7 +63,11 @@ func (e *Engine) recordRecovery(ctx context.Context, h Handler, job Job, rec Ste
 	if evidence == nil {
 		evidence = map[string]any{}
 	}
-	evidence["stepRetry"] = map[string]any{"attempts": rec.Attempts, "limit": e.Policy.MaxAttempts, "phase": phase}
+	retry := map[string]any{"attempts": rec.Attempts, "limit": e.Policy.MaxAttempts, "phase": phase}
+	if !exhausted {
+		retry["until"] = e.Policy.lastAttempt(rec, failure).UTC().Format(time.RFC3339)
+	}
+	evidence["stepRetry"] = retry
 	err := e.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := e.recordIn(ctx, tx, job, rec, "outcome", rec.Outcome, rec.Error); err != nil {
 			return err

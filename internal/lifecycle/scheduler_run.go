@@ -3,6 +3,8 @@ package lifecycle
 import (
 	"context"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 )
 
 // Keep a single schedule in progress under the update admission held by Run.
@@ -13,14 +15,16 @@ func (s *Service) runSchedulerPass(ctx context.Context, interval time.Duration) 
 	next := s.Clock.After(interval)
 	done := make(chan error, 1)
 	go func() {
-		err := s.Schedule(ctx)
+		var err error
+		defer func() { done <- err }()
+		defer processwork.Contain(ctx, &err)
+		err = s.Schedule(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.Log.Error("schedule failed", "error", err.Error())
 		}
 		if err := s.Audit.Flush(ctx, false); err != nil && ctx.Err() == nil {
 			s.Log.Error("audit summary failed", "error", err.Error())
 		}
-		done <- err
 	}()
 
 	healthy := true

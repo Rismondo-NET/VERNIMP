@@ -21,9 +21,10 @@ function views(file, capabilities = [], overrides = {}) {
   const handlers = new Map();
   const app = {
     api: { isSample: () => false, keyed: () => ({}) },
-    ui, actions: { handlers, register: (name, handler) => handlers.set(name, handler) }, views: {}, model: { versionIssuer: (c) => c.issuingCa }, pieces: {},
+    ui, actions: { handlers, register: (name, handler) => handlers.set(name, handler) }, views: {}, model: { versionIssuer: (c) => c.issuingCa, objectWord: String }, pieces: {},
+    parts: new Proxy({}, { get: () => (...values) => values.flatMap((v) => v && typeof v === 'object' ? Object.values(v) : v).join(' ') }),
     app: { session: { user: { role: 'admin' } } },
-    causes: { block: (_, opts) => `<a href="${opts.href}">${opts.hrefLabel}</a>` },
+    causes: { block: (_, opts) => `<a href="${opts.href}">${opts.hrefLabel}</a>`, nextOf: () => null, profileStep: () => null },
     approvals: { certificatePanel: () => '' },
   };
   const context = { window: { Vernimp: app } };
@@ -45,18 +46,13 @@ test('consumer retention keeps the global policy separate from filtered evidence
   const page = view.render(await view.load({ consumer: 'one', state: 'current' }));
   assert.match(page, /leaf-current/);
   assert.doesNotMatch(page, /leaf-safe|leaf-second/);
-  assert.match(page, /Retention policy for all consumers/);
+  assert.match(page, /Retention policy for all systems/);
   assert.match(page, /Second/);
   assert.match(view.render(await view.load({ consumer: 'missing' })), /No versions match/);
 });
 
 test('CSR entry points follow sign_csr permission', () => {
-  const certs = { certificates: [] };
   const caProfiles = [{ id: 'ca_1', name: 'Lab CA', source: 'vernimp', environment: 'lab' }];
-  assert.match(views('views-certs.js', ['sign_csr']).views.certificates.render(certs), /Sign a CSR/);
-  const manage = views('views-certs.js', ['manage']).views.certificates.render(certs);
-  assert.match(manage, /href="#certificates\/manual\/new">Create manual CSR/);
-  assert.doesNotMatch(manage, /Sign a CSR/);
   assert.match(views('views-acmes.js', ['sign_csr']).views['csr-new'].render({ caProfiles }), /id="csr-/);
   assert.match(views('views-acmes.js', ['manage']).views['csr-new'].render({ caProfiles }), /Administrator access required/);
   const draft = { certificateId: 'draft', caId: 'ca_1', names: ['node.example.test'], validityDays: 30, keyType: 'ecdsa-p256' };
@@ -64,7 +60,7 @@ test('CSR entry points follow sign_csr permission', () => {
   assert.match(views('views-acmes.js', ['manage']).views['csr-review'].render({ request: draft, requestId: 'draft' }), /Disabled/);
 });
 
-test('certificate consumer panel is absent for keyless sources', () => {
+test('certificate system panel is absent for keyless sources', () => {
   const app = views('views-certs.js', ['manage']);
   const item = {
     id: 'cert', name: 'Certificate', names: ['node.example.test'], caProfile: 'Lab CA', dnsProfiles: [],
@@ -92,28 +88,29 @@ test('an ACME validation alert opens its enrollment profile', () => {
   const alert = {
     id: 'alt_1', objectType: 'acme_profile_account', objectId: 'acp_1/aca_1',
     state: 'open', condition: 'acme_validation_failed', cause: { code: 'acme_validation_failed' },
+    page: 'settings/acme/acp_1', pageName: 'ACME profile',
   };
   const output = app.views.alerts.render({ alerts: [alert], certificates: [], connectionProfiles: [], deployments: [], hosts: [], jobs: [] });
   assert.match(output, /href="#settings\/acme\/acp_1">Open ACME profile/);
 });
 
 test('an ACME enrollment grant names the profile and can be revoked', () => {
-  const app = views('approvals.js', ['manage']);
+  const app = views('approvals.js', ['manage'], { role: () => 'admin' });
   const grant = { id: 'apv_1', state: 'active', kind: 'standing', action: 'acme_enroll', objects: [{ type: 'acme_profile', id: 'acp_1' }],
     bindingIds: [], actions: ['acme_enroll'], expiresAt: '2027-01-01T00:00:00Z' };
   const map = new Map([['acme_profile:acp_1', { name: 'Private production enrollment' }]]);
-  const output = app.views.approvals.render({ approvals: [grant], jobs: [], map });
-  assert.match(output, /ACME enrollment grant/);
+  const output = app.views.approvals.render({ approvals: [grant], waiting: [], jobs: [], map });
+  assert.match(output, /Clients may fetch and renew certificates by ACME/);
   assert.match(output, /href="#settings\/acme\/acp_1">Private production enrollment/);
   assert.match(output, /revoke-approval apv_1/);
 });
 
 test('a device enrollment grant for AD CS names the template and the host', () => {
-  const app = views('approvals.js', ['manage']);
+  const app = views('approvals.js', ['manage'], { role: () => 'admin' });
   const grant = { id: 'apv_2', state: 'active', kind: 'standing', action: 'scep_enroll', bindingIds: [], actions: ['scep_enroll'], expiresAt: '2027-01-01T00:00:00Z',
     objects: [{ type: 'scep_profile', id: 'scp_1' }, { type: 'adcs_template', id: 'ca01.example.test\\Office CA\\DeviceAuth' }, { type: 'worker_host', id: 'h_1' }, { type: 'scep_settings', id: 'ab12cd34'.repeat(8) }] };
   const map = new Map([['scep_profile:scp_1', { name: 'Notebooks' }], ['worker_host:h_1', { name: 'agent01.example.test' }]]);
-  const output = app.views.approvals.render({ approvals: [grant], jobs: [], map });
+  const output = app.views.approvals.render({ approvals: [grant], waiting: [], jobs: [], map });
   assert.match(output, /href="#settings\/scep\/scp_1">Notebooks/);
   assert.ok(output.includes('AD CS template: DeviceAuth at ca01.example.test\\Office CA'), output);
   assert.match(output, /agent01\.example\.test/);

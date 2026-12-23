@@ -124,7 +124,8 @@ func TestReportVerificationRequiresLatestEvidenceForEachEndpoint(t *testing.T) {
 			Expected: places[0].ConfiguredFP, ServedLeafFP: served, NameMatch: true,
 		}))
 	}
-	probe("deploy", true)
+	// Only the check by the server makes the changed place verified again.
+	w.admin().must(200, "POST", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID+"/probe", nil)
 	check(1, 0, 0)
 	probe("deploy", false)
 	check(0, 1, 0)

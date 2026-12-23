@@ -579,7 +579,7 @@ func (a Acting) DecideDeviceRequest(ctx context.Context, id, decision string) er
 				return conflictf("Certificate requests are paused. You can still decline this request.")
 			}
 			if state != "active" {
-				return conflictf("This host is inactive. Check its status in Hosts before approving, or decline the request.")
+				return conflictf("This host is inactive. Check its status under Agents before approving, or decline the request.")
 			}
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE device_requests SET decision=?,decided_ms=?,decided_by=? WHERE id=?", decision, store.Ms(a.s.Clock.Now()), a.who.ID, id); err != nil {

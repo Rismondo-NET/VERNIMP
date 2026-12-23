@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -164,6 +165,9 @@ func TestUninstallRemovesTheUpdateStagingTreeAndAJournalAtRest(t *testing.T) {
 	installHost(t, h, d)
 	require(t, h.write(UpdaterJournal, []byte(`{"phase":"","installed":"1.2.3"}`), 0o600, rootOwner))
 	require(t, h.mkdir(UpdateStaging, 0o700, rootOwner))
+	for _, dir := range []string{"attempt-1", "attempt-1/tree", "attempt-2"} {
+		require(t, h.mkdir(path.Join(UpdateStaging, dir), 0o700, rootOwner))
+	}
 	for _, f := range []string{"attempt-1/release.tar.gz", "attempt-1/tree/vernimpd", "attempt-2/release.tar.gz"} {
 		require(t, h.write(path.Join(UpdateStaging, f), []byte("x"), 0o600, rootOwner))
 	}
@@ -198,8 +202,8 @@ func TestUninstallWithoutAStagingTreeFinishesAndAllowsANewerRelease(t *testing.T
 	if recordedState(t, h).Phase != removed {
 		t.Fatal("uninstall did not record removed:", recordedState(t, h).Phase)
 	}
-	if _, ok := h.files[optDir]; ok {
-		t.Fatal("an empty /opt/vernimp was kept")
+	if names, _ := h.entries(optDir); !slices.Equal(slices.Sorted(slices.Values(names)), []string{path.Base(removalRecord), path.Base(removalTool)}) {
+		t.Fatal("more than the tool that removes the kept data stayed in /opt/vernimp", names)
 	}
 	d2, _ := testRelease(t, "amd64")
 	installHost(t, h, d2)
@@ -211,6 +215,8 @@ func TestUninstallRefusesWhileAnUpdateIsInFlightAndKeepsItsFiles(t *testing.T) {
 	h := fresh(t)
 	installHost(t, h, d)
 	require(t, h.write(UpdaterJournal, []byte(`{"phase":"stop"}`), 0o600, rootOwner))
+	require(t, h.mkdir(UpdateStaging, 0o700, rootOwner))
+	require(t, h.mkdir(path.Join(UpdateStaging, "attempt-1"), 0o700, rootOwner))
 	require(t, h.write(path.Join(UpdateStaging, "attempt-1/release.tar.gz"), []byte("x"), 0o600, rootOwner))
 	if _, err := runHost(h, "", "uninstall"); err == nil {
 		t.Fatal("uninstalled under an unfinished update")

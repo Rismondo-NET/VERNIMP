@@ -39,6 +39,8 @@ type Options struct {
 	LoseAnswer      bool
 	VisibilityDelay time.Duration
 	NeverVisible    bool
+	DropChain       bool // keeps only the leaf of an import
+	FailReads       int  // reads that fail after an import that took effect
 	DuplicateTag    bool
 	ForeignTag      bool
 	Throttled       bool
@@ -49,6 +51,8 @@ type Options struct {
 type tag struct{ Key, Value string }
 type stored struct {
 	leaf, previous *x509.Certificate
+	chain          []byte
+	oldChain       []byte // shown until the import is visible
 	tags           []tag
 	visible        time.Time
 	hidden         bool
@@ -61,6 +65,7 @@ type Double struct {
 	mu                                                 sync.Mutex
 	options                                            Options
 	certificates                                       map[string]stored
+	failing                                            int
 	sequence, imports, attempts, invalid, assumedCalls int
 }
 
@@ -190,11 +195,34 @@ func (d *Double) sts(w http.ResponseWriter, body []byte, isAssumed bool) {
 	}
 }
 
+// ForgetChain removes the chain stored with one certificate.
+func (d *Double) ForgetChain(arn string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cert := d.certificates[arn]
+	cert.chain = nil
+	d.certificates[arn] = cert
+}
+
+// Reveal shows every import that was hidden so far.
+func (d *Double) Reveal() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for arn, cert := range d.certificates {
+		cert.hidden, cert.visible = false, time.Time{}
+		d.certificates[arn] = cert
+	}
+}
+
 func (d *Double) visible(cert stored) *x509.Certificate {
-	if cert.hidden || d.clock.Now().Before(cert.visible) {
+	if d.pending(cert) {
 		return cert.previous
 	}
 	return cert.leaf
+}
+
+func (d *Double) pending(cert stored) bool {
+	return cert.hidden || d.clock.Now().Before(cert.visible)
 }
 
 func (d *Double) acm(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -205,11 +233,16 @@ func (d *Double) acm(w http.ResponseWriter, r *http.Request, body []byte) {
 		list := make([]map[string]any, 0)
 		for arn, item := range d.certificates {
 			if leaf := d.visible(item); leaf != nil {
-				list = append(list, map[string]any{"CertificateArn": arn, "Type": "IMPORTED", "DomainName": leaf.Subject.CommonName, "NotAfter": leaf.NotAfter.Unix()})
+				list = append(list, map[string]any{"CertificateArn": arn, "Type": "IMPORTED", "DomainName": leaf.Subject.CommonName, "SubjectAlternativeNameSummaries": leaf.DNSNames, "NotAfter": leaf.NotAfter.Unix()})
 			}
 		}
 		send(w, 200, map[string]any{"CertificateSummaryList": list})
 	default:
+		if d.failing > 0 {
+			d.failing--
+			errorResponse(w, 500, "InternalFailure")
+			return
+		}
 		var in struct {
 			ARN string `json:"CertificateArn"`
 		}
@@ -227,7 +260,15 @@ func (d *Double) acm(w http.ResponseWriter, r *http.Request, body []byte) {
 		case "CertificateManager.DescribeCertificate":
 			send(w, 200, map[string]any{"Certificate": map[string]any{"CertificateArn": in.ARN, "Type": "IMPORTED", "Serial": leaf.SerialNumber.Text(16), "NotAfter": leaf.NotAfter.Unix()}})
 		case "CertificateManager.GetCertificate":
-			send(w, 200, map[string]any{"Certificate": string(pki.EncodeCertificatesPEM(leaf))})
+			answer := map[string]any{"Certificate": string(pki.EncodeCertificatesPEM(leaf))}
+			chain := item.chain
+			if d.pending(item) {
+				chain = item.oldChain
+			}
+			if len(chain) != 0 {
+				answer["CertificateChain"] = string(chain)
+			}
+			send(w, 200, answer)
 		case "CertificateManager.ListTagsForCertificate":
 			send(w, 200, map[string]any{"Tags": append([]tag{}, item.tags...)})
 		default:
@@ -260,7 +301,7 @@ func (d *Double) importCert(w http.ResponseWriter, body []byte) {
 		errorResponse(w, 400, "InvalidParameterException")
 		return
 	}
-	cert := stored{leaf: leaf[0], visible: d.clock.Now().Add(d.options.VisibilityDelay), hidden: d.options.NeverVisible}
+	cert := stored{leaf: leaf[0], chain: in.CertificateChain, visible: d.clock.Now().Add(d.options.VisibilityDelay), hidden: d.options.NeverVisible}
 	if in.ARN == "" {
 		if len(in.Tags) != 1 || in.Tags[0].Key != slotKey || in.Tags[0].Value == "" {
 			errorResponse(w, 400, "InvalidTagException")
@@ -280,9 +321,16 @@ func (d *Double) importCert(w http.ResponseWriter, body []byte) {
 			errorResponse(w, 400, "ResourceNotFoundException")
 			return
 		}
-		cert.previous, cert.tags = before.leaf, before.tags
+		cert.previous, cert.oldChain, cert.tags = before.leaf, before.chain, before.tags
+		if d.pending(before) {
+			cert.oldChain = before.oldChain // what is shown stays the same
+		}
+	}
+	if d.options.DropChain {
+		cert.chain = nil
 	}
 	d.certificates[in.ARN] = cert
+	d.failing = d.options.FailReads
 	d.imports++
 	if d.options.LoseAnswer {
 		if hijacker, ok := w.(http.Hijacker); ok {

@@ -10,7 +10,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
-	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -140,13 +139,16 @@ func (s *Server) listApprovals(c *call) (int, any, error) {
 // token of any other kind) with a current confirmation.
 func (s *Server) createApproval(c *call) (int, any, error) {
 	var in struct {
-		Password           secretField `json:"password"`
-		ReauthID           string      `json:"reauthId"`
-		ConfirmWithSession bool        `json:"confirmWithSession"`
+		Password secretField `json:"password"`
+		ReauthID string      `json:"reauthId"`
+		oldConfirmation
 		approvalRequest
 	}
 	defer in.Password.value.Zero()
 	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.fromSetup(c, &in.approvalRequest); err != nil {
 		return failed(err)
 	}
 	if err := in.check(); err != nil {
@@ -160,27 +162,7 @@ func (s *Server) createApproval(c *call) (int, any, error) {
 	if in.Kind == approval.Standing {
 		action = approval.Standing
 	}
-	ctx := c.r.Context()
-	var err error
-	if in.ConfirmWithSession {
-		switch {
-		case in.Kind == approval.SingleUse && orderAction(in.Action):
-			ctx, err = s.orderInstallContext(c, in.Password, in.ReauthID)
-		case in.Kind == approval.SingleUse && in.Action == approval.ActionConfirmWorker:
-			// Adopting or confirming one named pending host into Inspect only,
-			// under its own sign-in choice: the order choice never stands in
-			// for it. It names the host (and, for an unassigned request, the
-			// chosen environment) and never allows delivery, which has its own
-			// action.
-			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.HostAdoptionConfirmation)
-		case in.Kind == approval.Standing && in.Action == "" && in.CertificateID != "":
-			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.RenewalConfirmation)
-		default:
-			return failed(errForbidden)
-		}
-	} else {
-		ctx, err = s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, action, in.canonical())
-	}
+	ctx, err := s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, action, in.canonical())
 	if err != nil {
 		return failed(err)
 	}
@@ -221,6 +203,12 @@ func (s *Server) revokeApproval(c *call) (int, any, error) {
 		return failed(err)
 	}
 	return ok(s.viewApproval(a, names))
+}
+
+// oldConfirmation is accepted and ignored: an older client asked with it to use
+// its sign-in, which now counts without asking.
+type oldConfirmation struct {
+	ConfirmWithSession bool `json:"confirmWithSession"`
 }
 
 type typedConfirmation struct {
@@ -380,6 +368,12 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		// BindingKind and BindingParams are the place a pairing would create.
 		BindingKind   string            `json:"bindingKind"`
 		BindingParams map[string]string `json:"bindingParams"`
+		// FirstDelivery says that the pairing also asks for the first delivery.
+		FirstDelivery bool `json:"firstDelivery"`
+		// The new device of a replacement, as its check showed it.
+		Device      string   `json:"device"`
+		DeviceKey   string   `json:"deviceKey"`
+		DeviceRoots []string `json:"deviceRoots"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
@@ -388,8 +382,8 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
 		AdoptionEnvironment: in.AdoptionEnvironment, WindowsRoles: in.WindowsRoles, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
 		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
-		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
-		TemplateAssignment: in.TemplateAssignment}
+		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, FirstDelivery: in.FirstDelivery, MCPPreview: in.MCPPreview,
+		TemplateAssignment: in.TemplateAssignment, Device: in.Device, DeviceKey: in.DeviceKey, DeviceRoots: in.DeviceRoots}
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {
 		return failed(err)
 	}
@@ -466,13 +460,11 @@ func (s *Server) reauthenticate(c *call, password secretField) error {
 		return errForbidden
 	}
 	if password.value.IsZero() {
-		return fmt.Errorf("%w: password is required: type your own password again", errBadRequest)
+		return confirmationNeeded{"password is required: type your own password again"}
 	}
-	signIns, _ := s.console(c).limiters()
-	key := ratelimit.SourceKey(source(c.r))
-	if ok, wait := signIns.Allow(key); !ok {
-		c.w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-		return errTooManyRequests
+	refund, err := s.console(c).admitConfirmation(c)
+	if err != nil {
+		return err
 	}
 	if err := s.Auth.Reauthenticate(c.r.Context(), c.user, password.value, source(c.r)); err != nil {
 		if errors.Is(err, authn.ErrCredentials) {
@@ -480,7 +472,7 @@ func (s *Server) reauthenticate(c *call, password secretField) error {
 		}
 		return err
 	}
-	signIns.Refund(key)
+	refund()
 	return nil
 }
 

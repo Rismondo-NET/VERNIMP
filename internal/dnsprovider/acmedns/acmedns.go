@@ -117,10 +117,10 @@ func Definition() dnsprovider.Definition {
 		Tested:      "Lab tested with acme-dns 2.0.2 for issuance and renewal.",
 		Delegated:   true,
 		Fields: []dnsprovider.Field{
-			{Name: "server", Description: "API address", Hint: "Enter the base URL, for example https://auth.example.net.", Required: true},
+			{Name: "server", Description: "API address", Hint: "The base URL of the acme-dns API.", Placeholder: "https://auth.example.net", Required: true},
 			{Name: "roots_pem", Description: "HTTPS CA certificates (PEM)", Hint: "Leave blank to use system trust. Pasted CA certificates replace system trust for this API only.", Multiline: true},
-			{Name: "dns_address", Description: "DNS server and port", Hint: "VERNIMP checks existing TXT values here. Leave blank to use the API host on port 53, or enter a host and port such as ns.example.net:53."},
-			{Name: "accounts", Description: `One JSON object for all names: each key is a name a certificate asks for (example.org covers example.org and *.example.org) and its value is what acme-dns's register call answered for it ({"username": ..., "password": ..., "subdomain": ..., "fulldomain": ...}). Paste the answers as they are.`, Secret: true, Required: true},
+			{Name: "dns_address", Description: "DNS server and port", Hint: "VERNIMP checks existing TXT values here. Leave blank to use the API host on port 53.", Placeholder: "ns.example.net:53"},
+			{Name: "accounts", Description: "acme-dns registrations", Hint: `One JSON object for all names: each key is a name a certificate asks for (example.org covers example.org and *.example.org) and its value is what acme-dns's register call answered for it ({"username": ..., "password": ..., "subdomain": ..., "fulldomain": ...}). Paste the answers as they are.`, Secret: true, Required: true},
 		},
 		New: New,
 	}

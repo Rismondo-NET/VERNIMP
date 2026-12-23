@@ -34,12 +34,15 @@ var _ adapters.ApplyEvidenceAdapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Use a PacketFence webservices account in username:password format. The API usually listens on port 9999. Choose the HTTP or RADIUS slot. RADIUS requires a non-wildcard certificate.",
+			"In PacketFence, open Configuration → Integration → Web Services and set the user name and password of the web service.",
 		},
-		Type: Type, DisplayName: "PacketFence",
+		SignIn: &adapters.SignIn{Port: 9999, Credential: "User name and password", Format: "username:password"},
+		Type:   Type, DisplayName: "PacketFence",
 		BindingKinds: []adapters.BindingKind{
-			{Kind: KindHTTP, Description: "Shared portal, admin and API HTTPS certificate", AffectsControlChannel: true},
-			{Kind: KindRADIUS, Description: "RADIUS EAP server certificate (read-back only)", ReadBackOnly: true},
+			{Kind: KindHTTP, Description: "Shared portal, admin and API HTTPS certificate", AffectsControlChannel: true,
+				Effect: "The PacketFence web services restart. The portal is unavailable for that moment."},
+			{Kind: KindRADIUS, Description: "RADIUS EAP server certificate (read-back only)", ReadBackOnly: true,
+				Effect: "The PacketFence RADIUS service restarts. Sign-ins wait for that moment."},
 		},
 		Capabilities: adapters.Capabilities{
 			// Identity reports what the device is: claimable for one tenant.
@@ -83,6 +86,10 @@ const certificatePath = "/api/v1/config/certificate/"
 type configured struct {
 	leaf *x509.Certificate
 	ca   string
+	// chain holds the intermediates of the certificate file. chainKnown is
+	// false when the answer does not name them.
+	chain      []*x509.Certificate
+	chainKnown bool
 }
 
 func (s *session) certificate(ctx context.Context, kind string) (configured, error) {
@@ -90,6 +97,8 @@ func (s *session) certificate(ctx context.Context, kind string) (configured, err
 		Certificate string `json:"certificate"`
 		CA          string `json:"ca"`
 		LetsEncrypt *bool  `json:"lets_encrypt"`
+		// PacketFence reads the certificate file and returns what follows the leaf.
+		Intermediates *[]string `json:"intermediate_cas"`
 	}
 	if err := s.call(ctx, http.MethodGet, certificatePath+kind, nil, &result); err != nil {
 		return configured{}, err
@@ -107,7 +116,36 @@ func (s *session) certificate(ctx context.Context, kind string) (configured, err
 			return configured{}, remote.Errorf(remote.Terminal, "PacketFence RADIUS client trust CA bundle could not be read")
 		}
 	}
-	return configured{leaf: certs[0], ca: result.CA}, nil
+	out := configured{leaf: certs[0], ca: result.CA}
+	if result.Intermediates != nil {
+		out.chain, out.chainKnown = parseChain(*result.Intermediates)
+	}
+	return out, nil
+}
+
+// parseChain reads the reported intermediates. An entry that cannot be read
+// makes the whole report unusable: a guess could start a needless delivery.
+func parseChain(entries []string) ([]*x509.Certificate, bool) {
+	chain := []*x509.Certificate{}
+	for _, entry := range entries {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		certs, err := pki.ParseCertificatesPEM([]byte(entry))
+		if err != nil {
+			return nil, false
+		}
+		chain = append(chain, certs...)
+	}
+	return chain, true
+}
+
+// missing lists the delivered intermediates that PacketFence reports not to hold.
+func (c configured) missing(delivered pki.Bundle) []*x509.Certificate {
+	if !c.chainKnown {
+		return nil
+	}
+	return adapters.MissingIntermediates(delivered, c.chain)
 }
 
 func (s *session) confirmKey(ctx context.Context, kind string) error {
@@ -211,6 +249,8 @@ func (a *Adapter) Plan(ctx context.Context, target adapters.Target, request adap
 			place.Replaces, place.ReplacesFingerprint, place.ReplacesNotAfter = fp, fp, item.leaf.NotAfter
 			plan.ObjectExists = false
 			plan.Changes = append(plan.Changes, "Replace the "+b.Kind+" certificate and restart its services")
+		} else if missing := item.missing(request.Bundle); len(missing) != 0 {
+			plan.Changes = append(plan.Changes, adapters.ChainRepairNote(missing)+" It restarts the "+b.Kind+" services.")
 		} else {
 			plan.Changes = append(plan.Changes, "Check whether the "+b.Kind+" services loaded the selected certificate and restart them if needed")
 		}
@@ -225,7 +265,7 @@ func (a *Adapter) ReadBack(ctx context.Context, target adapters.Target, name str
 		return adapters.State{}, err
 	}
 	defer s.close()
-	state := adapters.State{Bindings: make(map[string][]string), Fingerprints: make(map[string]string)}
+	state := adapters.State{Bindings: make(map[string][]string), Fingerprints: make(map[string]string), StoredChains: make(map[string][]*x509.Certificate), Leaves: make(map[string]*x509.Certificate)}
 	for _, b := range bindings {
 		if err := a.CheckBinding(b); err != nil {
 			return adapters.State{}, err
@@ -237,6 +277,10 @@ func (a *Adapter) ReadBack(ctx context.Context, target adapters.Target, name str
 		fp := pki.Fingerprint(item.leaf)
 		state.Bindings[b.Key()] = []string{fp}
 		state.Fingerprints[b.Key()] = fp
+		state.Leaves[b.Key()] = item.leaf
+		if item.chainKnown {
+			state.StoredChains[b.Key()] = item.chain
+		}
 		if fp == name {
 			if err := s.confirmKey(ctx, b.Kind); err != nil {
 				return adapters.State{}, err
@@ -261,7 +305,7 @@ func (*Adapter) Inventory(ctx context.Context, target adapters.Target) (adapters
 		}
 		fp := pki.Fingerprint(item.leaf)
 		if !slices.ContainsFunc(inv.Objects, func(object adapters.Object) bool { return object.Name == fp }) {
-			inv.Objects = append(inv.Objects, adapters.Object{Name: fp, Fingerprint: fp, NotAfter: item.leaf.NotAfter})
+			inv.Objects = append(inv.Objects, adapters.Object{Name: fp, Fingerprint: fp, DNSNames: item.leaf.DNSNames, NotAfter: item.leaf.NotAfter})
 		}
 		inv.Bindings[kind] = []string{fp}
 	}

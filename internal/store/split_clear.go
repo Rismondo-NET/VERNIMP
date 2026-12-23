@@ -6,7 +6,7 @@ import (
 	"maps"
 )
 
-// ClearSplitPlatform removes four singletons and the two installation envelopes
+// ClearSplitPlatform removes five singletons and the two installation envelopes
 // from the immediate combined writer after rewrap, discard and user projection,
 // the release token, and the directory configuration moved by
 // StageMigrationDirectory with its client key, each exactly as staged.
@@ -42,6 +42,7 @@ type splitClearRows struct {
 	SplitAuthority
 	ca, console splitAuthorityPair
 	address     splitClearAddress
+	settings    splitServerSettings
 	updates     splitUpdateHistory
 	token       splitTransferRow
 	directory   splitMigrationDirectory
@@ -74,6 +75,14 @@ func (r *splitClearRows) prepare(ctx context.Context, tx, source, platform *sql.
 	}
 	for _, other := range []*sql.Tx{tx, platform} {
 		if a, ok := readClearAddress(ctx, other); !ok || a != r.address {
+			return false
+		}
+	}
+	if r.settings, ok = readSplitServerSettings(ctx, source); !ok {
+		return false
+	}
+	for _, other := range []*sql.Tx{tx, platform} {
+		if s, ok := readSplitServerSettings(ctx, other); !ok || s != r.settings {
 			return false
 		}
 	}
@@ -134,12 +143,12 @@ func (r *splitClearRows) prepare(ctx context.Context, tx, source, platform *sql.
 	return r.retained(ctx, tx, source) && ctx.Err() == nil
 }
 
-// Count indirect writes as well as the six direct hits, the release token and
+// Count indirect writes as well as the seven direct hits, the release token and
 // the one or two directory hits. Both reads also require the original installation and a
 // clean FK check.
 func (r *splitClearRows) remove(ctx context.Context, tx *sql.Tx) bool {
 	var before, after int64
-	want := 6 + r.directory.changes()
+	want := 7 + r.directory.changes()
 	if r.updates.token != "" {
 		want++
 	}
@@ -148,12 +157,14 @@ func (r *splitClearRows) remove(ctx context.Context, tx *sql.Tx) bool {
 		after-before == want
 }
 
-// All six predicates use the pinned predecessor, never just an ID or purpose.
+// All seven predicates use the pinned predecessor, never just an ID or purpose.
 // References go first, then the two envelopes. Each call requires one hit.
 func (r *splitClearRows) deleteRows(ctx context.Context, tx *sql.Tx) bool {
-	a, h := r.address, r.updates
+	a, s, h := r.address, r.settings, r.updates
 	if platformChange(tx.ExecContext(ctx, `DELETE FROM main.agent_console_address WHERE singleton=1
 		AND selected_url=? AND server_url=? AND saved_default=? AND version=?`, a.selected, a.server, a.saved, a.version)) != nil ||
+		platformChange(tx.ExecContext(ctx, `DELETE FROM main.server_settings WHERE singleton=1
+		AND revision=? AND saved=? AND trial=? AND reverted=?`, s.revision, s.saved, s.trial, s.reverted)) != nil ||
 		platformChange(tx.ExecContext(ctx, `DELETE FROM main.platform_updates WHERE one=1 AND daily=? AND policy_revision=?
 		AND token_id IS nullif(?,'') AND checked_ms=? AND next_ms=? AND check_repository=?
 		AND request_id=? AND request_action=? AND request_version=? AND request_ms=? AND observed_request=?

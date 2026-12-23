@@ -13,7 +13,7 @@ func (d *Deployer) checkVersionRevoked(ctx context.Context, versionID string) er
 		return remote.New(remote.Retryable, "read the certificate version's revocation state", err)
 	}
 	if revoked {
-		return remote.Errorf(remote.Terminal, "this certificate version has been revoked or is on hold for ACME revocation")
+		return remote.Errorf(remote.Terminal, "this certificate version has been revoked, is on hold for ACME revocation, or its private key leaked")
 	}
 	return nil
 }

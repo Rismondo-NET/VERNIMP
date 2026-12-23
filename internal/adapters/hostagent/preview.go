@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -59,6 +60,12 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 			continue // planned from the inventory below
 		}
 		o, ok := observed[b.Key()]
+		if i := slices.IndexFunc(view.Held, func(s workerchan.Selection) bool {
+			return adapters.Binding{Kind: s.Binding.Kind, Params: s.Binding.Params}.Key() == b.Key()
+		}); i >= 0 {
+			result.Bindings = append(result.Bindings, workerchan.Selection{Binding: selection(b), Held: view.Held[i].Held})
+			continue
+		}
 		if !ok {
 			return plan, inv, at, adapters.ErrPreviewNeedsInspection
 		}
@@ -72,9 +79,15 @@ func (*Adapter) PreviewFromInspection(ctx context.Context, t adapters.Target, re
 	if err != nil {
 		return plan, inv, at, err
 	}
+	shown, err := readable(bindings, inv)
+	if err != nil {
+		return plan, inv, at, err
+	}
 	// The inspection inventory lists every leaf with a key, not only the
 	// agent's imports, so a store place is planned as a change.
-	plan, err = planPlaces(req, bindings, inv, false)
-	nameServiceEffects(&plan, h, bindings)
+	plan, err = planPlaces(req, shown, inv, false)
+	if err == nil {
+		err = nameServiceEffects(ctx, c, &plan, h, bindings)
+	}
 	return plan, inv, view.Inventory.ObservedAt, err
 }

@@ -44,6 +44,15 @@ func (s *Server) accountHere(ctx context.Context, id string) error {
 	return err
 }
 
+// shownPlatformEntries is how many entries of platform administrators the
+// people of a tenant see at once. The platform history has all of them.
+const shownPlatformEntries = 10
+
+type platformEntryView struct {
+	Name string  `json:"name"`
+	At   *string `json:"at"`
+}
+
 func (s *Server) listTenantUsers(c *call) (int, any, error) {
 	cell := s.boundCell(c)
 	if cell == nil {
@@ -60,7 +69,15 @@ func (s *Server) listTenantUsers(c *call) (int, any, error) {
 		view.ReadOnly = !a.Managed && !a.Retired && a.ID != c.user.ID
 		out = append(out, view)
 	}
-	return ok(map[string]any{"users": out})
+	entries, err := store.PlatformEntries(c.r.Context(), s.platformDB(), cell.CellID, shownPlatformEntries)
+	if err != nil {
+		return failed(err)
+	}
+	entered := make([]platformEntryView, 0, len(entries))
+	for _, e := range entries {
+		entered = append(entered, platformEntryView{Name: e.Name, At: stamp(e.At)})
+	}
+	return ok(map[string]any{"users": out, "platformEntries": entered})
 }
 
 // accountTenant opens the tenants of one account change. The tenant of the
@@ -118,7 +135,7 @@ func (s *Server) changeTenantUser(c *call, by confirmation, change administratio
 	defer release()
 	u, unfinished, err := s.Auth.ChangeTenantAccount(ctx, c.token, cell.CellID, c.user, account, authn.TenantAccountWrite{Tenant: open,
 		Confirmed: func(ctx context.Context, q store.Querier) error {
-			return approval.CheckFreshConfirmation(ctx, q, s.Clock.Now())
+			return approval.RequireConfirmation(ctx, q, s.Clock.Now(), change.Action)
 		},
 		Detail: func(detail map[string]any) { approval.ConfirmationDetail(ctx, detail) }})
 	if err != nil {
@@ -149,9 +166,12 @@ func (s *Server) changeTenantPassword(c *call, password vault.Secret) (int, any,
 	}
 	open, release := s.accountTenant(c, cell, new(approval.Given))
 	defer release()
-	u, err := s.Auth.ChangeTenantPassword(c.r.Context(), c.token, cell.CellID, c.user, password, open)
+	u, unfinished, err := s.Auth.ChangeTenantPassword(c.r.Context(), c.token, cell.CellID, c.user, password, open)
 	if err != nil {
 		return failed(sessionRefusal(err))
+	}
+	if unfinished != nil {
+		s.logAuditFailure("a tenant did not end the tokens of an account with a new password", unfinished)
 	}
 	dropSessionCookie(c)
 	return ok(viewUser(u))

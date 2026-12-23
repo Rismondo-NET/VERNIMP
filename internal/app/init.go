@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/user"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
@@ -33,6 +35,10 @@ import (
 // prints is accepted.
 const InitTokenLifetime = 2 * time.Hour
 
+// ErrAdministratorExists is why no token can be issued for the first
+// administrator any more.
+var ErrAdministratorExists = errors.New("an administrator already exists, so there is no first-administrator token to issue")
+
 // credentialsDir is where systemd puts the credentials of a service, which
 // exist only while it runs: init never creates a key there.
 const credentialsDir = "/run/credentials/"
@@ -42,8 +48,12 @@ type InitOptions struct {
 	// Stdout is the terminal: the only place the internal CA's fingerprint and
 	// the first-administrator token are written to.
 	Stdout io.Writer
-	Log    *slog.Logger
-	Clock  clock.Clock
+	// Token receives a newly issued first-administrator token instead of
+	// Stdout, for a caller that hands it over itself. It stays empty when no
+	// token was issued.
+	Token *vault.Secret
+	Log   *slog.Logger
+	Clock clock.Clock
 	// AllowPublicListen accepts a listen address that is not private or
 	// loopback.
 	AllowPublicListen bool
@@ -53,9 +63,9 @@ type InitOptions struct {
 	Version  string
 	// Identity receives only the public identity established by a successful init.
 	Identity *InitIdentity
-	// Chown changes the owner of a path; nil means os.Chown. Tests replace it,
-	// because they do not run as root.
-	Chown func(path string, uid, gid int) error
+	// Chown changes the owner of an open file; nil means its own Chown. Tests
+	// replace it, because they do not run as root.
+	Chown func(f *os.File, uid, gid int) error
 	// Euid is the effective user id; nil means os.Geteuid.
 	Euid func() int
 	// LookupUser finds the numeric ids of the service user; nil means the
@@ -82,15 +92,17 @@ func Init(ctx context.Context, cfg Config, opt InitOptions) (err error) {
 	if opt.Stdout == nil || opt.Clock == nil || opt.Log == nil {
 		return errors.New("init: output, clock and log are required")
 	}
-	if err := CheckInitTerminal(opt.Stdout); err != nil {
-		return err
+	if opt.Token == nil {
+		if err := CheckInitTerminal(opt.Stdout); err != nil {
+			return err
+		}
 	}
 	if err := CheckListenAddress(cfg.Listen, opt.AllowPublicListen); err != nil {
 		return err
 	}
 	chown, euid := opt.Chown, opt.Euid
 	if chown == nil {
-		chown = os.Chown
+		chown = (*os.File).Chown
 	}
 	if euid == nil {
 		euid = os.Geteuid
@@ -116,11 +128,16 @@ func Init(ctx context.Context, cfg Config, opt InitOptions) (err error) {
 		keyPath = cfg.KEKFile
 	}
 	dbExists, keyExists := exists(cfg.Database), exists(keyPath)
+	if !dbExists {
+		if err := backup.AfterInterruptedRestore(cfg.Database); errors.Is(err, backup.ErrUnfinished) {
+			return fmt.Errorf("init: %w", err)
+		}
+	}
 	switch {
 	case dbExists && !keyExists:
 		return fmt.Errorf("init: the database %s exists but the key-encryption key %s does not. Creating a new key would make every secret in the database unreadable, so nothing was changed. Restore the key file that belongs to this database", cfg.Database, keyPath)
 	case !dbExists && keyExists:
-		return fmt.Errorf("init: the key-encryption key %s exists but the database %s does not exist. Nothing was changed: a key that was made for a database that is gone is not reused, and a database is not made for a key whose history is unknown. If the key was made by an init that stopped before the database existed, and nothing was ever sealed with it, remove the key file and run init again", keyPath, cfg.Database)
+		return fmt.Errorf("init: the key-encryption key %s exists but the database %s does not exist. Nothing was changed: a key that was made for a database that is gone is not reused, and a database is not made for a key whose history is unknown. If the key was made by an init that stopped before the database existed, and nothing was ever sealed with it, remove the key file and run init again. To restore a backup made with this key: sudo %s", keyPath, cfg.Database, backup.RestoreCommand)
 	}
 	out := &report{w: opt.Stdout}
 	if !keyExists {
@@ -154,7 +171,7 @@ func Init(ctx context.Context, cfg Config, opt InitOptions) (err error) {
 	run := cfg
 	run.KEKFile = keyPath
 	run.BootstrapTokenFile = ""
-	a, err := New(ctx, run, Options{Clock: opt.Clock, Adapters: adapters.NewRegistry(), DNS: dnsprovider.NewRegistry(), Log: opt.Log, Version: opt.Version})
+	a, err := New(ctx, run, Options{Create: true, Clock: opt.Clock, Adapters: adapters.NewRegistry(), DNS: dnsprovider.NewRegistry(), Log: opt.Log, Version: opt.Version})
 	if errors.Is(err, instancelock.ErrHeld) {
 		return fmt.Errorf("init: the server is running on this database; stop it before running init (nothing was changed): %w", err)
 	}
@@ -200,14 +217,45 @@ func Init(ctx context.Context, cfg Config, opt InitOptions) (err error) {
 
 	out.blank()
 	out.printf("Internal CA SHA-256 fingerprint (check it in the browser or with openssl before you trust the CA):\n  %s\n", colonFingerprint(ca.Fingerprint()))
-	if token != "" {
+	if token != "" && opt.Token != nil {
+		*opt.Token = vault.SecretString(token)
+	} else if token != "" {
 		out.blank()
 		out.printf("First-administrator token (valid for %s, single use). It is shown only here and is not stored anywhere:\n  %s\n", InitTokenLifetime, token)
+		if link := SetupLink(consoleOrigin(cfg), token); link != "" {
+			out.blank()
+			out.printf("Once the server runs, this link opens the page for the first administrator with the token filled in:\n  %s\n", link)
+		}
 	}
 	if out.err == nil && opt.Identity != nil {
 		*opt.Identity = InitIdentity{InstanceID: instanceID, CAPEM: ca.CertificatePEM()}
 	}
 	return out.err
+}
+
+// SetupLink is the address that opens the first-administrator page with the
+// token filled in. The token stands in the fragment, which a browser keeps to
+// itself: it is in no request, no referrer and no server or proxy log. The
+// page removes it from the address bar as soon as it has read it.
+func SetupLink(origin, token string) string {
+	if origin == "" || token == "" {
+		return ""
+	}
+	return strings.TrimSuffix(origin, "/") + "/#setup=" + token
+}
+
+// consoleOrigin is where a browser reaches the console: the public URL when one
+// is set, else the first console name with the listen port. It is empty when
+// the configuration does not say, for example with a port chosen at start.
+func consoleOrigin(cfg Config) string {
+	if cfg.PublicURL != "" {
+		return cfg.PublicURL
+	}
+	_, port, err := splitHostPort(cfg.Listen)
+	if err != nil || port == "0" || len(cfg.AllowedHosts) == 0 {
+		return ""
+	}
+	return "https://" + net.JoinHostPort(cfg.AllowedHosts[0], port)
 }
 
 // state of the first administrator, for the report.
@@ -223,7 +271,7 @@ func (a *App) ensureFirstAdminToken(ctx context.Context, newToken bool) (string,
 	}
 	if admins > 0 {
 		if newToken {
-			return "", adminState{}, errors.New("init: an administrator already exists, so there is no first-administrator token to issue")
+			return "", adminState{}, fmt.Errorf("init: %w", ErrAdministratorExists)
 		}
 		return "", adminState{"exists", "an administrator account has been made; no token is issued"}, nil
 	}
@@ -422,7 +470,7 @@ func HandOverToService(cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("service_user %q: %w", cfg.ServiceUser, err)
 	}
-	return handOver(cfg.Database, &ownerIDs{uid, gid}, os.Chown)
+	return handOver(cfg.Database, &ownerIDs{uid, gid}, (*os.File).Chown)
 }
 
 // tighten makes the database and the files beside it readable by their owner
@@ -430,53 +478,84 @@ func HandOverToService(cfg Config) error {
 // readable by every account on the host (seen on the first lab installation);
 // the directory alone should not be what keeps them private.
 func tighten(database string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, base := filepath.Split(database)
-	if dir == "" {
-		dir = "."
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if runtime.GOOS == "windows" || !exists(filepath.Dir(database)) {
 		return nil // nothing was created
 	}
-	var errs []error
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), base) && e.Type().IsRegular() {
-			if err := os.Chmod(filepath.Join(dir, e.Name()), 0o600); err != nil {
-				errs = append(errs, fmt.Errorf("init: %w", err))
-			}
-		}
-	}
-	return errors.Join(errs...)
+	return databaseFiles(database, func(f *os.File) error { return f.Chmod(0o600) })
 }
 
 // handOver gives the database directory and the files beside the database (the
 // database, its journal, the lock file and the audit anchor) to the service
 // user. The key file stays with root.
-func handOver(database string, o *ownerIDs, chown func(string, int, int) error) error {
-	dir, base := filepath.Split(database)
-	if dir == "" {
-		dir = "."
+func handOver(database string, o *ownerIDs, chown func(*os.File, int, int) error) error {
+	give := func(f *os.File) error { return chown(f, o.uid, o.gid) }
+	dir, err := os.Open(filepath.Dir(database))
+	if err != nil {
+		return fmt.Errorf("init: %w", err)
 	}
+	return errors.Join(give(dir), dir.Close(), databaseFiles(database, give))
+}
+
+// databaseFiles hands every file whose name starts with that of the database to
+// change. The service user can replace names in this directory at any time, and
+// root must not change anything outside of it. So change gets the open file, and
+// OpenPlain opens no link and nothing that has a second name elsewhere.
+func databaseFiles(database string, change func(*os.File) error) error {
+	dir, base := filepath.Dir(database), filepath.Base(database)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("init: %w", err)
 	}
-	paths := []string{filepath.Clean(dir)}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), base) && e.Type().IsRegular() {
-			paths = append(paths, filepath.Join(dir, e.Name()))
-		}
-	}
 	var errs []error
-	for _, p := range paths {
-		if err := chown(p, o.uid, o.gid); err != nil {
-			errs = append(errs, fmt.Errorf("init: give %s to the service user: %w", p, err))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), base) || !e.Type().IsRegular() {
+			continue
+		}
+		f, err := instancelock.OpenPlain(filepath.Join(dir, e.Name()), os.O_RDONLY, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // SQLite removed it
+		}
+		if err == nil {
+			err = errors.Join(change(f), f.Close())
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("init: %s: %w", e.Name(), err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkDatabaseNames refuses a database whose name, or that of a file SQLite
+// keeps beside it, leads to a file elsewhere. SQLite opens them by name and
+// would write there.
+func checkDatabaseNames(database string) error {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		f, err := instancelock.OpenPlain(database+suffix, os.O_RDONLY, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = f.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", database+suffix, err)
+		}
+	}
+	return nil
+}
+
+// readOwnFile reads a file of the service's directory of at most limit bytes.
+func readOwnFile(path string, limit int64) ([]byte, error) {
+	f, err := instancelock.OpenPlain(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		return nil, errors.New("it is too large")
+	}
+	return raw, err
 }
 
 // colonFingerprint writes a lower-case hex digest the way openssl and browsers

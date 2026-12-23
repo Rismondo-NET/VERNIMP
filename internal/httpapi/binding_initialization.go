@@ -15,7 +15,7 @@ import (
 // The first setup of one service binding (today: LDAPS on a domain
 // controller), as the console runs it: a read-only preflight on the host, its
 // result, a read-only preview of every check of the start, and the start under
-// a single-use approval that a fresh confirmation gives just now. The service
+// a single-use approval that is given just now. The service
 // decides everything; these handlers only carry the request, the
 // confirmation and the refusal with its cause.
 
@@ -128,9 +128,7 @@ type initializationStartBody struct {
 	lifecycle.BindingInitializationStart
 	Password secretField `json:"password"`
 	ReauthID string      `json:"reauthId"`
-	// ConfirmWithSession is named only to be refused: the first setup of a
-	// binding never stands on the session's earlier confirmation.
-	ConfirmWithSession bool `json:"confirmWithSession"`
+	oldConfirmation
 }
 
 func (s *Server) startBindingInitialization(c *call) (int, any, error) {
@@ -138,9 +136,6 @@ func (s *Server) startBindingInitialization(c *call) (int, any, error) {
 	defer in.Password.value.Zero()
 	if err := decode(c, &in); err != nil {
 		return failed(err)
-	}
-	if in.ConfirmWithSession {
-		return failed(fmt.Errorf("%w: the first setup of a binding is confirmed with a fresh sign-in; the session's earlier confirmation is not used", errBadRequest))
 	}
 	if strings.TrimSpace(in.Reason) == "" {
 		return failed(fmt.Errorf("%w: say why this first setup is made", errBadRequest))

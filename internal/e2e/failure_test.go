@@ -533,7 +533,7 @@ func TestOneFailingConsumerDoesNotHoldBackAnother(t *testing.T) {
 	states := map[string]string{}
 	for _, d := range objects(w.get("/api/v1/deployments")["deployments"]) {
 		states[d["consumerId"].(string)] = d["stage"].(string) + "/" + d["state"].(string)
-		if d["consumerId"] == w.consumerID && !strings.Contains(d["error"].(string), "still selects the previous certificate") {
+		if d["consumerId"] == w.consumerID && !strings.Contains(d["error"].(string), "still uses the previous certificate") {
 			t.Errorf("want the final observed selection, got %v", d["error"])
 		}
 	}

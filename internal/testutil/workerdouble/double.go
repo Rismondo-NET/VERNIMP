@@ -30,6 +30,8 @@ import (
 )
 
 type Faults struct {
+	// Only limits the faults of a bind to one kind of binding.
+	Only           string
 	NeverPoll      bool
 	DropLease      string
 	DropReport     string
@@ -58,11 +60,27 @@ type Double struct {
 	ExtraRoles string
 	// ServiceRoles is the role header of a worker from 1.1.41.
 	ServiceRoles string
+	// FarmWaits names the other servers of an AD FS farm that do not have the
+	// new certificate yet, joined with a plus sign.
+	FarmWaits string
+	// SlowBinds is how many changes of a service the agent gives up before the
+	// write, because the time of the lease is over. FarmUnreadable: a server of
+	// the farm does not answer. FarmStale names servers with another certificate.
+	SlowBinds      int
+	FarmUnreadable bool
+	FarmStale      string
 
-	URL, Name              string
-	Source                 string
-	Clock                  func() time.Time
-	Roots                  *x509.CertPool
+	URL, Name string
+	Source    string
+	Clock     func() time.Time
+	Roots     *x509.CertPool
+	// RootName is the server name of its tenant's agent root, once the agent
+	// uses it. RootReport is what it says about that root in a poll, and
+	// RootOffer what the last answer brought.
+	RootName, RootReport string
+	RootOffer            []byte
+	// ClockOff is how far its clock is from the right time, as it says it.
+	ClockOff               time.Duration
 	Key                    *ecdsa.PrivateKey
 	Receipt                string
 	ID                     string
@@ -80,6 +98,9 @@ type Double struct {
 	// response offered the certificate-details feature. False is an older
 	// agent that ignores the feature.
 	CertificateDetails bool
+	// HeldBindings makes the double an agent that can say of one service in an
+	// inventory that it holds a change. False is an older one, which refuses all.
+	HeldBindings bool
 	// LinuxServices is what a Linux agent found in service configurations. It
 	// is reported only when the lease's response offered the feature.
 	LinuxServices *workerchan.LinuxServices
@@ -180,7 +201,7 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 			return 0, nil, nil, err
 		}
 	}
-	t := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.Roots, Time: d.Clock}, DisableKeepAlives: true}
+	t := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.Roots, ServerName: d.RootName, Time: d.Clock}, DisableKeepAlives: true}
 	defer t.CloseIdleConnections()
 	if d.Source != "" {
 		t.DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(d.Source)}}).DialContext
@@ -194,6 +215,15 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Vernimp-Worker-Version", workerchan.Version)
+	if d.RootName != "" {
+		r.Host = d.RootName
+	}
+	if path == prefix+"poll" && d.RootReport != "" {
+		r.Header.Set("Vernimp-Agent-Root", d.RootReport)
+	}
+	if d.RootReport != "" || d.RootName != "" { // an agent that knows both roots also says its time
+		r.Header.Set("Vernimp-Agent-Time", d.Clock().Add(d.ClockOff).UTC().Format(time.RFC3339))
+	}
 	if path == prefix+"poll" && d.DNSChallenge {
 		r.Header.Set("Vernimp-Worker-DNS", "1")
 	}
@@ -259,6 +289,23 @@ func (d *Double) Renew(ctx context.Context) (int, error) {
 	return status, d.accept(raw)
 }
 
+// UseRoot changes to the agent root that the server offered: it renews its
+// identity over a connection that trusts only that root.
+func (d *Double) UseRoot(ctx context.Context, der []byte) (int, error) {
+	root, err := x509.ParseCertificate(der)
+	if err != nil {
+		return 0, err
+	}
+	pool, name := d.Roots, d.RootName
+	d.Roots, d.RootName = x509.NewCertPool(), root.Subject.CommonName
+	d.Roots.AddCert(root)
+	status, err := d.Renew(ctx)
+	if err != nil || status != 200 {
+		d.Roots, d.RootName = pool, name
+	}
+	return status, err
+}
+
 func (d *Double) accept(raw []byte) error {
 	var ans workerchan.Certificate
 	if err := json.Unmarshal(raw, &ans); err != nil {
@@ -289,6 +336,7 @@ func (d *Double) Poll(ctx context.Context) (Lease, int, error) {
 	status, raw, header, err := d.request(ctx, prefix+"poll", body, &d.Peer)
 	d.Features = header.Get("Vernimp-Worker-Features")
 	d.RolePolicy = header.Get("Vernimp-Windows-Roles")
+	d.RootOffer, _ = base64.StdEncoding.DecodeString(header.Get("Vernimp-Agent-Root"))
 	var l Lease
 	if err == nil && status == 200 {
 		err = json.Unmarshal(raw, &l)
@@ -323,6 +371,11 @@ func (d *Double) Once(ctx context.Context) error {
 	if status != 200 {
 		return fmt.Errorf("poll status %d", status)
 	}
+	if d.Faults.Only != "" && (l.Operation.Binding == nil || l.Operation.Binding.Kind != d.Faults.Only) {
+		all := d.Faults
+		d.Faults = Faults{}
+		defer func() { d.Faults = all }()
+	}
 	if d.Faults.DropLease == l.Operation.Kind {
 		return nil
 	}
@@ -343,7 +396,7 @@ func (d *Double) Once(ctx context.Context) error {
 		}
 		if errors.Is(err, errHeld) {
 			reason["reason"], reason["held"] = "binding_iis_write_held", true
-			if b := l.Operation.Binding; b == nil || b.Kind == workerchan.SQLServerBinding {
+			if b := l.Operation.Binding; b == nil || workerchan.ServiceTarget(b.Kind) {
 				reason = map[string]any{"reason": "binding_service_changed"}
 			}
 		}
@@ -477,8 +530,15 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		}
 		want := map[string]bool{}
 		for _, b := range o.Bindings {
+			if err := d.farm(b); err != nil {
+				return nil, err
+			}
 			// As the agent: it does not read a service whose change it holds, which fails the inventory.
-			if b.Kind == workerchan.SQLServerBinding && d.held[key(b)] {
+			if workerchan.ServiceTarget(b.Kind) && d.held[key(b)] {
+				if d.HeldBindings && offers(l.Features, workerchan.HeldBindingsFeature) {
+					result.Bindings = append(result.Bindings, workerchan.Selection{Binding: b, Held: &workerchan.FailureReason{Reason: "binding_service_changed"}})
+					continue
+				}
 				return nil, errHeld
 			}
 			fp := d.bound[key(b)]
@@ -503,6 +563,15 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		}
 		return result, nil
 	case workerchan.ReadBinding:
+		if o.Fingerprint != "" && d.FarmWaits != "" {
+			return nil, refusal{reason: "binding_adfs_node_not_ready", detail: d.FarmWaits}
+		}
+		if err := d.farm(*o.Binding); err != nil {
+			return nil, err
+		}
+		if workerchan.ServiceTarget(o.Binding.Kind) && d.held[key(*o.Binding)] {
+			return nil, errHeld
+		}
 		fp := d.bound[key(*o.Binding)]
 		return workerchan.ReadResult{Fingerprint: &fp}, nil
 	case workerchan.ImportPFX:
@@ -516,6 +585,10 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 		k := key(*o.Binding)
 		if d.held[k] {
 			return nil, errHeld
+		}
+		if workerchan.ServiceTarget(o.Binding.Kind) && d.SlowBinds > 0 {
+			d.SlowBinds--
+			return nil, refusal{reason: "lease_expired"}
 		}
 		old, recorded := d.previous[k]
 		// As the agent: what it last wrote and is still selected is answered ok.

@@ -104,7 +104,7 @@ func platformSAMLAssignment(ctx context.Context, q store.Querier, cfg store.Sign
 	}
 	if match.Target != store.PlatformTarget {
 		tenant, err := store.GetTenant(ctx, q, match.Target)
-		if err != nil || tenant.Generation < 1 || (tenant.State != "active" && tenant.State != "suspended") {
+		if err != nil || tenant.Generation < 1 || (tenant.State != "active" && tenant.State != "suspended" && tenant.State != "deleting") {
 			return none, store.ErrConflict
 		}
 		generation = tenant.Generation

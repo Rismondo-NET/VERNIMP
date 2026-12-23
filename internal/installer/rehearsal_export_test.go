@@ -72,7 +72,7 @@ func NewRehearsalHost(t *testing.T) *RehearsalHost { return &RehearsalHost{t: t,
 // archive made from dir), answering the three setup questions with listen and
 // the defaults.
 func (r *RehearsalHost) Install(dir, listen string) (string, error) {
-	return runHost(r.h, listen+"\n\n\n", "install", "--release", dir)
+	return runHost(r.h, listen+"\n\n\n\n", "install", "--release", dir)
 }
 
 // Command runs another installer command (status, repair) on this host.

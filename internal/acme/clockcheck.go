@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -141,20 +144,7 @@ func (c ClockCheck) Parked(caProfileID string) *engine.Parked {
 }
 
 // About is a duration in the words of an operator, without its sign.
-func About(d time.Duration) string {
-	d = d.Abs()
-	n, unit := int(d.Round(time.Minute)/time.Minute), "minute"
-	switch {
-	case d >= 48*time.Hour:
-		n, unit = int(d.Round(24*time.Hour)/(24*time.Hour)), "day"
-	case d >= 2*time.Hour:
-		n, unit = int(d.Round(time.Hour)/time.Hour), "hour"
-	}
-	if n != 1 {
-		unit += "s"
-	}
-	return fmt.Sprintf("%d %s", n, unit)
-}
+func About(d time.Duration) string { return clock.About(d) }
 
 // orderedVersion is a version beside the order that produced it.
 type orderedVersion struct {
@@ -176,22 +166,25 @@ func (v orderedVersion) late(previous orderedVersion) bool {
 	return v.ahead() && v.ordered.Sub(previous.notBefore) > v.lifetime()*3/4
 }
 
-// recentVersions returns the newest versions of a certificate, newest first.
-func (s *Issuer) recentVersions(ctx context.Context, certificateID string, limit int) ([]orderedVersion, error) {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.not_before_ms,v.not_after_ms,v.early_replacement,v.clock_setback_ms,o.finalize_sent_ms,j.params
-		FROM versions v LEFT JOIN acme_orders o ON o.id=v.order_id LEFT JOIN jobs j ON j.id=o.job_id
-		WHERE v.certificate_id=? ORDER BY v.created_ms DESC, v.rowid DESC LIMIT ?`, certificateID, limit)
+// recentVersions returns the newest versions of each certificate, newest first.
+func (s *Issuer) recentVersions(ctx context.Context, certificateIDs []string, limit int) (map[string][]orderedVersion, error) {
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.certificate_id,v.not_before_ms,v.not_after_ms,v.early_replacement,v.clock_setback_ms,o.finalize_sent_ms,j.params
+		FROM json_each(?) wanted JOIN versions v ON v.rowid IN (
+			SELECT rowid FROM versions WHERE certificate_id=wanted.value ORDER BY created_ms DESC,rowid DESC LIMIT ?)
+		LEFT JOIN acme_orders o ON o.id=v.order_id LEFT JOIN jobs j ON j.id=o.job_id
+		ORDER BY v.created_ms DESC,v.rowid DESC`, store.JSONString(certificateIDs), limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []orderedVersion
+	out := map[string][]orderedVersion{}
 	for rows.Next() {
+		var id string
 		var nb, na int64
 		var early bool
 		var setback, ordered sql.NullInt64
 		var params sql.NullString
-		if err := rows.Scan(&nb, &na, &early, &setback, &ordered, &params); err != nil {
+		if err := rows.Scan(&id, &nb, &na, &early, &setback, &ordered, &params); err != nil {
 			return nil, err
 		}
 		v := orderedVersion{notBefore: store.T(nb), notAfter: store.T(na), ordered: store.FromNullMs(ordered), early: early, setback: setback.Valid}
@@ -199,53 +192,145 @@ func (s *Issuer) recentVersions(ctx context.Context, certificateID string, limit
 		if params.Valid && json.Unmarshal([]byte(params.String), &p) == nil {
 			v.unattended = p["action"] == approval.ActionRenew
 		}
-		out = append(out, v)
+		out[id] = append(out[id], v)
 	}
 	return out, rows.Err()
 }
 
-// ordersForNames counts the orders sent, between two times on this server's
-// clock, to the ACME server of a CA profile for any certificate with exactly
-// these names.
-func (s *Issuer) ordersForNames(ctx context.Context, caProfileID string, names []string, after, before time.Time) (int, error) {
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT c.names FROM acme_orders o JOIN certificates c ON c.id=o.certificate_id
-		JOIN ca_profiles p ON p.id=o.ca_profile_id
-		WHERE o.finalize_sent_ms>? AND o.finalize_sent_ms<? AND p.directory_url=(SELECT directory_url FROM ca_profiles WHERE id=?)`,
-		store.Ms(after), store.Ms(before), caProfileID)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var text string
-		if err := rows.Scan(&text); err != nil {
-			return 0, err
-		}
-		var other []string
-		if err := json.Unmarshal([]byte(text), &other); err != nil {
-			return 0, err
-		}
-		if sameNames(names, other) {
-			n++
-		}
-	}
-	return n, rows.Err()
+// sentOrder is when an order was sent, on this server's clock, for one set of
+// names at the ACME server of a CA profile.
+type sentOrder struct {
+	caProfileID, names string
+	at                 time.Time
 }
 
-// CheckClock decides, from what the CA last said about time and from the dates
-// of the versions, whether this clock is wrong and whether an unattended order
-// may be placed for a certificate. It reads only what is stored. A certificate
-// without a version has nothing to renew and is not checked.
-func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockCheck, error) {
-	out := ClockCheck{now: s.Clock.Now()}
-	versions, err := s.recentVersions(ctx, c.ID, 4*orderLimit)
-	if err != nil || len(versions) == 0 {
-		return out, err
+// nameSet is equal for the lists that a CA counts as the same names.
+func nameSet(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = strings.ToLower(n)
 	}
-	reading, measured, err := ReadClock(ctx, s.DB.SQL(), c.CAProfileID, out.now)
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), "\n")
+}
+
+// ordersForNames lists the orders sent within namesWindow before now, to the
+// ACME servers of these CA profiles. until says for each profile, in
+// milliseconds, before when. Profiles that share a server share its orders. An
+// order that changes a certificate was for its new names. Those before the
+// change were for the names in the certificate they brought.
+func (s *Issuer) ordersForNames(ctx context.Context, until map[string]int64, now time.Time) ([]sentOrder, error) {
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT asked.id,COALESCE(j.params->>?1->>'$.names',CASE WHEN EXISTS(SELECT 1 FROM jobs l WHERE l.kind='issue' AND l.subject_id=c.id
+			AND l.state='succeeded' AND l.rowid>j.rowid AND l.params->>?1->>'$.names' IS NOT NULL) THEN '[]' ELSE c.names END),COALESCE(v.leaf_pem,''),o.finalize_sent_ms
+		FROM acme_orders o JOIN certificates c ON c.id=o.certificate_id
+		JOIN ca_profiles p ON p.id=o.ca_profile_id JOIN ca_profiles asked ON asked.directory_url=p.directory_url
+		JOIN json_each(?2) until ON until.key=asked.id LEFT JOIN jobs j ON j.id=o.job_id LEFT JOIN versions v ON v.order_id=o.id
+		WHERE o.finalize_sent_ms>?3 AND o.finalize_sent_ms<until.value`,
+		"$."+store.ChangeParam, store.JSONString(until), store.Ms(now.Add(-namesWindow)))
 	if err != nil {
-		return out, err
+		return nil, err
+	}
+	defer rows.Close()
+	var out []sentOrder
+	for rows.Next() {
+		var o sentOrder
+		var text, leaf string
+		var at int64
+		if err := rows.Scan(&o.caProfileID, &text, &leaf, &at); err != nil {
+			return nil, err
+		}
+		var names []string
+		if err := json.Unmarshal([]byte(text), &names); err != nil {
+			return nil, err
+		}
+		if len(names) == 0 && leaf != "" {
+			chain, err := pki.ParseCertificatesPEM([]byte(leaf))
+			if err != nil {
+				return nil, err
+			}
+			names = slices.Clone(chain[0].DNSNames)
+			for _, ip := range chain[0].IPAddresses {
+				names = append(names, ip.String())
+			}
+		}
+		o.names, o.at = nameSet(names), store.T(at)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// CheckClock is CheckClocks for one certificate.
+func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockCheck, error) {
+	all, err := s.CheckClocks(ctx, []store.Certificate{c})
+	return all[c.ID], err
+}
+
+// CheckClocks decides, from what the CA last said about time and from the dates
+// of the versions, whether this clock is wrong and whether an unattended order
+// may be placed for each certificate. It reads only what is stored. A
+// certificate without a version has nothing to renew and is not checked.
+func (s *Issuer) CheckClocks(ctx context.Context, certs []store.Certificate) (map[string]ClockCheck, error) {
+	now := s.Clock.Now()
+	ids := make([]string, len(certs))
+	for i, c := range certs {
+		ids[i] = c.ID
+	}
+	recent, err := s.recentVersions(ctx, ids, 4*orderLimit)
+	if err != nil {
+		return nil, err
+	}
+	type caClock struct {
+		reading  ClockReading
+		measured bool
+	}
+	clocks, until := map[string]caClock{}, map[string]int64{}
+	for _, c := range certs {
+		versions := recent[c.ID]
+		if len(versions) == 0 {
+			continue
+		}
+		if _, read := clocks[c.CAProfileID]; !read {
+			reading, measured, err := ReadClock(ctx, s.DB.SQL(), c.CAProfileID, now)
+			if err != nil {
+				return nil, err
+			}
+			clocks[c.CAProfileID] = caClock{reading, measured}
+		}
+		if lifetime := versions[0].lifetime(); lifetime >= namesBudgetFrom {
+			until[c.CAProfileID] = max(until[c.CAProfileID], store.Ms(namesUntil(now, lifetime)))
+		}
+	}
+	sent := map[[2]string][]time.Time{}
+	if len(until) > 0 {
+		orders, err := s.ordersForNames(ctx, until, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range orders {
+			key := [2]string{o.caProfileID, o.names}
+			sent[key] = append(sent[key], o.at)
+		}
+	}
+	out := make(map[string]ClockCheck, len(certs))
+	for _, c := range certs {
+		clock := clocks[c.CAProfileID]
+		out[c.ID] = checkClock(now, recent[c.ID], clock.reading, clock.measured, sent[[2]string{c.CAProfileID, nameSet(c.Names)}])
+	}
+	return out, nil
+}
+
+// namesUntil is the end of the orders for the same names that count against a
+// certificate, whole milliseconds as they are stored.
+func namesUntil(now time.Time, lifetime time.Duration) time.Time {
+	return now.Add(min(lifetime/2, namesWindow)).Truncate(time.Millisecond)
+}
+
+// checkClock judges one certificate. versions are its newest, newest first, and
+// sent the orders for its names that ordersForNames found.
+func checkClock(now time.Time, versions []orderedVersion, reading ClockReading, measured bool, sent []time.Time) ClockCheck {
+	out := ClockCheck{now: now}
+	if len(versions) == 0 {
+		return out
 	}
 	out.Estimate, out.Measured, out.Distrust = reading.ClockEstimate, measured, reading.Distrust
 	latest := versions[0]
@@ -284,8 +369,10 @@ func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockChec
 	}
 	sameName := 0
 	if lifetime >= namesBudgetFrom {
-		if sameName, err = s.ordersForNames(ctx, c.CAProfileID, c.Names, out.now.Add(-namesWindow), out.now.Add(min(within, namesWindow))); err != nil {
-			return out, err
+		for _, at := range sent {
+			if at.Before(namesUntil(out.now, lifetime)) {
+				sameName++
+			}
 		}
 	}
 	switch {
@@ -305,5 +392,5 @@ func (s *Issuer) CheckClock(ctx context.Context, c store.Certificate) (ClockChec
 	case sameName >= namesBudget:
 		out.Stop, out.ByNames = ClockStopLimit, true
 	}
-	return out, nil
+	return out
 }

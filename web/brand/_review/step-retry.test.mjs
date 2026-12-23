@@ -6,9 +6,10 @@ import vm from 'node:vm';
 function jobPages(state, phase, attempts, kind = 'issue') {
   const V = { app: { session: { user: { role: 'admin' } } }, actions: { register() {} }, api: { isSample: () => false, keyed() {} } };
   const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams });
-  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'views-ops']) {
+  for (const script of ['ui', 'parts', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'views-ops']) {
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), ctx);
   }
+  V.ui.clock.now = () => Date.parse('2026-01-02T00:00:00Z');
   const job = {
     id: 'job', kind, state, names: new Map(), subjectType: kind === 'issue' ? 'certificate' : 'deployment', subjectId: 'item',
     createdAt: '2026-01-02T00:00:00Z', nextRunAt: state === 'queued' ? '2026-01-02T00:05:00Z' : null,
@@ -20,10 +21,13 @@ function jobPages(state, phase, attempts, kind = 'issue') {
 
 test('Jobs shows both the step budget and the scheduled retry without asking for manual action', () => {
   for (const kind of ['issue', 'deploy']) {
-    for (const page of jobPages('queued', 'slow', 4, kind)) {
-      assert.match(page, /Automatic attempt 5 of 8 for this step.*waiting longer/);
+    const pages = jobPages('queued', 'slow', 4, kind);
+    // The list says when VERNIMP goes on. How often it tried is on the page of the job.
+    assert.match(pages[0], /Tries again <time datetime="2026-01-02T00:05:00Z"/);
+    assert.match(pages[1], /Automatic attempt 5 of 8 for this step.*waiting longer/);
+    assert.match(pages[1], /The service asked us to wait/);
+    for (const page of pages) {
       assert.match(page, /datetime="2026-01-02T00:05:00Z"/);
-      assert.match(page, /The service asked us to wait/);
       assert.doesNotMatch(page, /retry-job|before retrying|Next step|reached its limit/);
     }
   }
@@ -34,9 +38,10 @@ test('Jobs shows both the step budget and the scheduled retry without asking for
 
 test('step exhaustion preserves the cause and never promises another step attempt', () => {
   const pages = jobPages('needs_attention', 'exhausted', 8);
+  assert.match(pages[0], /href="#certificates\/item"[^>]*>See why it failed/);
+  assert.match(pages[1], /This step reached its limit of 8 attempts/);
+  assert.match(pages[1], /The service asked us to wait/);
   for (const page of pages) {
-    assert.match(page, /This step reached its limit of 8 attempts/);
-    assert.match(page, /The service asked us to wait/);
     assert.doesNotMatch(page, /will be retried|Retry scheduled|Automatic attempt|waiting longer/);
   }
   assert.match(pages[1], /Attempt failed/);

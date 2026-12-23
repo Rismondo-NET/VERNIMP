@@ -367,9 +367,9 @@ func TestRenameCertificateWithAStandingApprovalIsAllOrNothing(t *testing.T) {
 	r.must(admin.RenameCertificate(r.confirmedPerson(false), confirmed))
 }
 
-// A reused confirmation is enough for the same grant, but not to take over the
-// grant of an administrator who lost access, as when giving one.
-func TestRenameCertificateTakesOverAnApprovalOnlyWithAFreshConfirmation(t *testing.T) {
+// The new name does not give an approval again by itself. An administrator
+// confirms it, also when it takes over the grant of one who lost access.
+func TestRenameCertificateTakesOverAnApprovalOnlyWhenConfirmed(t *testing.T) {
 	t.Parallel()
 	r := certificateRename(t)
 	ctx, q := t.Context(), r.db.SQL()
@@ -381,10 +381,10 @@ func TestRenameCertificateTakesOverAnApprovalOnlyWithAFreshConfirmation(t *testi
 	in := renameTo("cert", "Mistake", "Gateway")
 	in.ApprovalScopeHash = r.reviewed()
 	before := r.stored()
-	if err := r.as(authz.Admin).RenameCertificate(r.confirmedPerson(true), in); !errors.Is(err, approval.ErrInvalid) || r.stored() != before {
-		t.Fatalf("a reused confirmation took over the approval: %v", err)
+	if err := r.as(authz.Admin).RenameCertificate(t.Context(), in); err == nil || r.stored() != before {
+		t.Fatalf("the approval was taken over without a confirmation: %v", err)
 	}
-	r.must(r.as(authz.Admin).RenameCertificate(r.confirmedPerson(false), in))
+	r.must(r.as(authz.Admin).RenameCertificate(r.confirmedPerson(true), in))
 	in = renameTo("cert", "Gateway", "Gateway 2")
 	in.ApprovalScopeHash = r.reviewed()
 	r.must(r.as(authz.Admin).RenameCertificate(r.confirmedPerson(true), in))
@@ -431,19 +431,6 @@ func TestRenameCertificateLeavesALegacyStandingApproval(t *testing.T) {
 	r.must(r.as(authz.Scoped, store.TeamGrant{TeamID: "team", Access: authz.TeamManage}).RenameCertificate(ctx, renameTo("cert", "Mistake", "Gateway")))
 	if grants := r.covering(); len(grants) != 1 || grants[0].ID != id {
 		t.Fatalf("legacy approval: %+v", grants)
-	}
-}
-
-// A revision that differs only in its name is not a revision. The refusal
-// names the action that changes the name.
-func TestRevisingOnlyTheNamePointsToRename(t *testing.T) {
-	t.Parallel()
-	r, _ := revisionFixture(t)
-	in := CertificateInput{Name: "Better name", Environment: "staging", CAProfileID: "staging", DNSProfileIDs: []string{"dns-staging"},
-		Names: []string{"old.example.test"}, KeyPolicy: "rsa-3072"}
-	_, id, err := r.as(authz.Admin).ReviseCertificate(t.Context(), "original", in, "")
-	if err == nil || id != "" || !strings.Contains(err.Error(), "use Rename") {
-		t.Fatalf("%q %v", id, err)
 	}
 }
 

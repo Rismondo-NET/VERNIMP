@@ -246,10 +246,10 @@ func (p Environments) ClassifyDNS(labOnly bool, zones []string) (environment, re
 	for _, z := range zones {
 		z = strings.ToLower(strings.TrimSuffix(z, "."))
 		if !slices.ContainsFunc(p.StagingZones, func(s string) bool { return z == s || strings.HasSuffix(z, "."+s) }) {
-			return store.EnvProduction, fmt.Sprintf("the zone %s is not inside a zone of staging_zones", z)
+			return store.EnvProduction, fmt.Sprintf("the zone %s is not inside a staging zone of this server", z)
 		}
 	}
-	return store.EnvStaging, "every one of its zones is inside a zone of staging_zones"
+	return store.EnvStaging, "every one of its zones is inside a staging zone of this server"
 }
 
 // CheckDNS refuses a DNS profile whose environment is not the one it derives to.
@@ -421,7 +421,7 @@ func (p Environments) classifyCA(ctx context.Context, g *netguard.Guard, directo
 			if p.Restricted() {
 				return "", tenantDirectoryRefusal()
 			}
-			return "", fmt.Errorf("%w: a private CA requires an exact directory URL and IP in private_acme_directories", ErrEnvironment)
+			return "", fmt.Errorf("%w: a private CA needs an entry with its directory and IP address under Settings > Server settings > Certificate authorities", ErrEnvironment)
 		}
 	}
 	return store.EnvProduction, nil

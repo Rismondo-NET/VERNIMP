@@ -9,6 +9,7 @@ import (
 
 func TestWindowsHostMove(t *testing.T) {
 	w, s := deviceWorld(t)
+	w.askAgain("always")
 	admin := w.admin()
 	a := activeDevice(t, w, s, "one.lab.test")
 	b := activeDevice(t, w, s, "two.lab.test")

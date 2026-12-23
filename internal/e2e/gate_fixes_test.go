@@ -430,7 +430,7 @@ func TestAHostNameInADeviceListIsRefusedAtStart(t *testing.T) {
 			default:
 				cfg.DeviceAllowCIDRs = entries
 			}
-			a, err := app.New(w.ctx, cfg, app.Options{Clock: w.clk, Adapters: adapters.NewRegistry(fortios.New()), DNS: dnsprovider.NewRegistry(),
+			a, err := app.New(w.ctx, cfg, app.Options{Create: true, Clock: w.clk, Adapters: adapters.NewRegistry(fortios.New()), DNS: dnsprovider.NewRegistry(),
 				Log: logging.New(w.logs, slog.LevelDebug), Version: "test"})
 			if err == nil {
 				_ = a.Close()

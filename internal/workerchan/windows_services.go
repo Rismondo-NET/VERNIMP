@@ -1,10 +1,16 @@
 package workerchan
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 const (
@@ -14,6 +20,12 @@ const (
 	ReportingServicesBinding = "reporting_services"
 	// ManagementServiceBinding is the IIS Management Service (Web Deploy).
 	ManagementServiceBinding = "wmsvc"
+	// FederationBinding is the TLS certificate of a whole AD FS farm, and the
+	// service communications certificate where it is the same one. The agent on
+	// the primary server changes every server that the binding names.
+	FederationBinding = "adfs"
+	// FederationNodesParam lists every server of the farm.
+	FederationNodesParam = "nodes"
 	// FederationProxyBinding is the TLS certificate of one Web Application Proxy.
 	FederationProxyBinding = "wap"
 
@@ -27,18 +39,25 @@ const (
 	LegacyKeyFeature = "legacy-key"
 
 	serviceTargetPayload = "1.1.41"
+	federationPayload    = "1.1.43"
+	maxFederationNodes   = 32
+	maxFederationParam   = 2048
 	restartRole          = "_restart"
 )
 
 // serviceTarget is a Windows service that keeps its own certificate selection.
 type serviceTarget struct {
-	restarts  bool // reads a new selection only when it starts; restartRole allows that
-	legacyKey bool // needs an RSA key in a classic provider, not in a newer (CNG) one
+	restarts  bool   // reads a new selection only when it starts; restartRole allows that
+	legacyKey bool   // needs an RSA key in a classic provider, not in a newer (CNG) one
+	payload   string // the first agent that knows it, if later than serviceTargetPayload
 }
 
-// The kinds are $script:WorkerServiceTargetKinds in worker/windows/State.ps1.
+func (t serviceTarget) firstPayload() string { return cmp.Or(t.payload, serviceTargetPayload) }
+
+// The kinds are $script:WorkerServiceTargetKinds in worker/windows/Wire.ps1.
 func serviceTargets() map[string]serviceTarget {
 	return map[string]serviceTarget{
+		FederationBinding:        {legacyKey: true, payload: federationPayload},
 		SQLServerBinding:         {restarts: true, legacyKey: true},
 		ReportingServicesBinding: {},
 		ManagementServiceBinding: {},
@@ -85,7 +104,7 @@ func rolePayload(role string) string {
 	case role == HTTPSysAppBinding:
 		return httpSysAppPayload
 	case consoleRole(role):
-		return serviceTargetPayload
+		return serviceTargets()[strings.TrimSuffix(role, restartRole)].firstPayload()
 	}
 	return ""
 }
@@ -122,6 +141,8 @@ func AddServiceWindowsRoles(report, services string) (string, error) {
 // needsLegacyKey reports whether a service that this import's certificate is
 // paired with on the same host cannot use a newer key. The key is stored once
 // for all of them, and every other Windows service can use a classic one too.
+// An AD FS farm uses the certificate on servers that have no binding for it, so
+// there the certificate decides and not the host.
 // It only chooses where a new key goes: an import never fails because of it.
 func needsLegacyKey(ctx context.Context, tx *sql.Tx, delivery string) (bool, error) {
 	var kinds []any
@@ -134,10 +155,131 @@ func needsLegacyKey(ctx context.Context, tx *sql.Tx, delivery string) (bool, err
 	args := append([]any{delivery}, kinds...)
 	args = append(args, delivery)
 	args = append(args, kinds...)
+	args = append(args, delivery, FederationBinding)
 	var needed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deployment_bindings WHERE deployment_id=? AND kind IN (`+marks+`))
 		OR EXISTS(SELECT 1 FROM deployments d JOIN consumers c ON c.id=d.consumer_id
 			JOIN bindings b ON b.connection_profile_id=c.connection_profile_id AND b.certificate_id=d.certificate_id
-			WHERE d.id=? AND b.kind IN (`+marks+`))`, args...).Scan(&needed)
+			WHERE d.id=? AND b.kind IN (`+marks+`))
+		OR EXISTS(SELECT 1 FROM deployments d JOIN bindings b ON b.certificate_id=d.certificate_id WHERE d.id=? AND b.kind=?)`, args...).Scan(&needed)
 	return needed, err
+}
+
+// FederationNodes is the farm that an AD FS binding names: complete DNS names in
+// lower case, sorted, each once. One farm has one spelling, so an approval of it
+// cannot be read in two ways. Nil means the list is not valid.
+func FederationNodes(params map[string]string) []string {
+	list := params[FederationNodesParam]
+	nodes := strings.Split(list, ",")
+	if len(params) != 1 || len(list) > maxFederationParam || len(nodes) > maxFederationNodes {
+		return nil
+	}
+	for i, node := range nodes {
+		if !strings.Contains(node, ".") || !internalca.ValidDNSName(node) || node != strings.ToLower(node) || i > 0 && nodes[i-1] >= node {
+			return nil
+		}
+	}
+	return nodes
+}
+
+// FarmServers is what the records here say about the servers that an AD FS
+// binding names. The agent on the primary server changes them all, whatever
+// their own settings say.
+type FarmServers struct {
+	// Restricted may not be changed through this host: one that only inspects, is
+	// suspended or blocks deliveries itself, and a production server behind a host
+	// of another environment.
+	Restricted []string
+	// ShortNamed is enrolled under a name without its domain. It can be the server
+	// or another machine, so its settings cannot be applied to the farm.
+	ShortNamed []string
+	// Unenrolled has no agent here, so nothing is known about its settings.
+	Unenrolled []string
+}
+
+// Refuses reports whether the farm must not be changed.
+func (f FarmServers) Refuses() bool { return len(f.Restricted)+len(f.ShortNamed) != 0 }
+
+// FarmServers looks up every server of the farm behind h. A revoked host is
+// passed over: its record says nothing about the server any more.
+func (c *Channel) FarmServers(ctx context.Context, h Host, nodes []string) (FarmServers, error) {
+	return farmServers(ctx, c.DB.SQL(), h, nodes)
+}
+
+func farmServers(ctx context.Context, q store.Querier, h Host, nodes []string) (FarmServers, error) {
+	hosts, err := listHosts(ctx, q)
+	if err != nil {
+		return FarmServers{}, err
+	}
+	var out FarmServers
+	known := []string{strings.ToLower(strings.TrimSuffix(h.Hostname, "."))}
+	for _, other := range hosts {
+		if other.ID == h.ID || other.State != "active" && other.State != "suspended" {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSuffix(other.Hostname, "."))
+		if !strings.Contains(name, ".") {
+			for _, node := range nodes {
+				if first, _, _ := strings.Cut(node, "."); first == name {
+					out.ShortNamed = append(out.ShortNamed, name)
+				}
+			}
+			continue
+		}
+		if !slices.Contains(nodes, name) {
+			continue
+		}
+		known = append(known, name)
+		if other.State == "suspended" || other.Mode != ModeDeliver || other.WindowsRoleReport == rolesBlocked ||
+			other.Environment == "production" && h.Environment != "production" {
+			out.Restricted = append(out.Restricted, name)
+		}
+	}
+	for _, node := range nodes {
+		if !slices.Contains(known, node) {
+			out.Unenrolled = append(out.Unenrolled, node)
+		}
+	}
+	slices.Sort(out.Restricted)
+	slices.Sort(out.ShortNamed)
+	out.Restricted, out.ShortNamed = slices.Compact(out.Restricted), slices.Compact(out.ShortNamed)
+	return out, nil
+}
+
+// authorizeFarm refuses the change of a farm at the lease when one of its
+// servers became protected after the delivery was planned or began to wait.
+func authorizeFarm(ctx context.Context, q store.Querier, h Host, o Operation) error {
+	if readOnly(o.Kind) || o.Binding == nil || o.Binding.Kind != FederationBinding {
+		return nil
+	}
+	farm, err := farmServers(ctx, q, h, FederationNodes(o.Binding.Params))
+	if err == nil && farm.Refuses() {
+		return ErrConflict
+	}
+	return err
+}
+
+// UnenrolledFarmServers names the servers that a change of this binding reaches
+// and that have no agent here. It is empty for a binding of any other kind.
+func UnenrolledFarmServers(ctx context.Context, q store.Querier, connectionID, kind, params string) ([]string, error) {
+	if kind != FederationBinding {
+		return nil, nil
+	}
+	var values map[string]string
+	if err := json.Unmarshal([]byte(params), &values); err != nil {
+		return nil, err
+	}
+	id, err := store.WorkerHostIDForConnection(ctx, q, connectionID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil // the host was removed
+	}
+	if err != nil {
+		return nil, err
+	}
+	h, err := GetHost(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	farm, err := farmServers(ctx, q, h, FederationNodes(values))
+	return farm.Unenrolled, err
 }

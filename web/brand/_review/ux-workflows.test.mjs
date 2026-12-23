@@ -18,7 +18,7 @@ function consoleFor(role, scripts, { hash = '' } = {}) {
   };
   const location = { origin: 'https://console.example.test', hash };
   const ctx = vm.createContext({ window: { Vernimp: V }, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', ...scripts]) {
+  for (const script of ['ui', 'parts', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; };
@@ -61,7 +61,7 @@ test('a delivered store binding is installed and read back, never verified or aw
   const store = { id: 's', kind: 'windows_store', label: 'Store', versions, deployment, endpoints: [] };
   assert.equal(V.model.noLiveCheck(store), true);
   assert.equal(V.model.storeInstalled(store), true);
-  assert.deepEqual(plain(V.model.bindingLabel(store)), ['neutral', 'Installed (read-back only)']);
+  assert.deepEqual(plain(V.model.bindingLabel(store)), ['neutral', 'Installed']);
   const next = V.model.nextStep(store);
   assert.equal(next.kind, 'none');
   assert.match(next.note, /read the store back; there is no live TLS check/);
@@ -97,7 +97,7 @@ test('a certificate waiting on an inspect-only host offers Allow delivery to an 
     assert.match(page, expect, role);
     assert.match(page, /web01\.example\.test is in inspect-only mode/);
     assert.doesNotMatch(page, /data-action="redeploy"/, 'nothing to redeploy while held');
-    // Nothing on the page delivers while the host only reads; the host link keeps the way back.
+    // Nothing on the page delivers while the computer only reads; the computer link keeps the way back.
     assert.doesNotMatch(page, /<button type="button" class="[^"]*" data-action="deliver"/);
     assert.match(page, /Host <a href="#hosts\/h1\?back=%23certificates%2Fcert&amp;from=Intranet">web01\.example\.test<\/a>/);
   }
@@ -152,20 +152,103 @@ test('deterministic host answers offer no Retry; transient ones keep it; NTDS em
     'HTTP.sys application, 0.0.0.0:8443, app id 7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10');
   for (const code of ['worker_role_consent_required', 'binding_ldaps_dc_unavailable', 'binding_ldaps_certificate_name', 'binding_ldaps_store_ambiguous',
     'binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain', 'binding_sstp_selection_uncertain', 'binding_winrm_shared_port',
-    'binding_rds_role_missing', 'binding_iis_payload_required', 'binding_http_sys_app_payload_required', 'binding_service_payload_required', 'binding_service_restored', 'binding_service_down', 'binding_service_blocked', 'binding_service_changed', 'binding_service_not_restored', 'binding_service_restart_left', 'binding_service_unreadable', 'binding_service_stop_uncertain', 'binding_service_settings_changed', 'binding_sql_topology_unknown', 'binding_sql_clustered', 'binding_http_sys_app_missing', 'binding_http_sys_app_reserved', 'binding_http_sys_app_unsettled', 'binding_http_sys_extended_changed']) {
+    'binding_rds_role_missing', 'binding_iis_payload_required', 'binding_http_sys_app_payload_required', 'binding_service_payload_required', 'binding_service_restored', 'binding_service_down', 'binding_service_blocked', 'binding_service_changed', 'binding_service_not_restored', 'binding_service_restart_left', 'binding_service_unreadable', 'binding_service_stop_uncertain', 'binding_service_settings_changed', 'binding_sql_topology_unknown', 'binding_sql_clustered', 'binding_http_sys_app_missing', 'binding_http_sys_app_reserved', 'binding_http_sys_app_unsettled', 'binding_http_sys_extended_changed',
+    'binding_adfs_node_differs', 'binding_adfs_mode_unclear', 'binding_adfs_node_unchanged', 'binding_adfs_out_of_time', 'binding_adfs_record_missing']) {
     assert.equal(V.causes.retryRestriction({ code }), 'recover', code);
-    assert.equal(V.causes.wants({ code }, { retry: true }), '', code + ' never asks for Retry');
+    assert.notEqual(V.causes.wants({ code }, { retry: true }), 'retry', code + ' never asks for Retry');
   }
   for (const code of ['binding_ldaps_store_write_failed', 'binding_winrm_set_failed', 'binding_sstp_set_failed'])
     assert.equal(V.causes.retryRestriction({ code }), '', code + ' may be retried');
-  for (const code of ['binding_service_changed', 'binding_service_unreadable']) {
-    const text = (evidence) => V.causes.CODES[code].step({ code, evidence }).text;
-    assert.match(text({ hostDetail: 'ExampleReport+MSSQL$PROD01' }), /did not run when the agent checked: ExampleReport, MSSQL\$PROD01\. Start them in this order before you release the change\./, code);
-    assert.doesNotMatch(text({}), /did not run/, code + ' names nothing without a name');
-  }
   const step = (evidence) => V.causes.CODES.binding_ldaps_store_empty.step({ code: 'binding_ldaps_store_empty', evidence }).text;
   assert.match(step({ servedFingerprint: 'ab'.repeat(32) }), /Port 636 serves a certificate, but NTDS Personal is empty/);
   assert.match(step({}), /port 636 presented no certificate VERNIMP could read/);
+});
+
+// ---- a Windows service that a person repairs ---------------------------------------------------
+const thumb = { a: 'a1'.repeat(20), b: 'b2'.repeat(20) };
+const signInPlaces = (certauth, other, port) => `certauth.sts.example.test:443=${thumb.a}=${certauth}+sts.example.test:49443=${thumb.b}=${other}${port ? `+clientport=${port}` : ''}`;
+function causeBlock(code, { detail, evidence, role = 'admin', ...ctx } = {}) {
+  const { V } = consoleFor(role, ['causes', 'causes/windows_targets', 'model']);
+  const cause = { code, summary: 'The words of the server.', severity: 'error', evidence: { hostReason: code, ...(detail && { hostDetail: detail }), ...evidence } };
+  return V.causes.block(cause, { service: 'AD FS', kind: 'adfs', host: { hostname: 'fs1.example.test', href: '#hosts/h1' },
+    certificateHref: '#certificates/c', again: V.ui.button('Check again', { action: 'retry-delivery', tone: V.causes.repairedOutside(cause) ? 'primary' : '' }), ...ctx }).text;
+}
+const primaries = (page) => [...page.matchAll(/class="[^"]*primary[^"]*"[^>]*>([^<]*)</g)].map((m) => m[1]);
+
+test('a refused Windows service is named with its server, and the repair or the check after it is the one main button', () => {
+  const page = causeBlock('binding_service_changed', { service: 'Report server PBIRS', detail: 'ExampleReport+MSSQL$PROD01' });
+  assert.match(page, /Report server PBIRS on fs1\.example\.test: somebody else changed its certificate settings\./);
+  assert.match(page, /ExampleReport and MSSQL\$PROD01 ran before the change and do not run now\. Start them in this order\./);
+  assert.match(page, /Start-Service -Name &#39;ExampleReport&#39;\nStart-Service -Name &#39;MSSQL\$PROD01&#39;|Start-Service -Name '/);
+  assert.deepEqual(primaries(page), ['Check again']);
+  assert.equal(page.split('The words of the server.').length, 2, 'the server sentence stands once, in the details');
+  assert.doesNotMatch(page, /Host detail|The computer’s code/);
+  assert.doesNotMatch(causeBlock('binding_service_changed'), /ran before the change|Start-Service/);
+  // A name that could mean something else in a command never gets into one.
+  assert.doesNotMatch(causeBlock('binding_service_changed', { detail: "A'; Stop-Computer; '" }), /Start-Service/);
+  for (const [code, main] of [['worker_role_consent_required', 'Review service roles'], ['binding_service_payload_required', 'Update the Windows agent'],
+    ['binding_service_blocked', 'Open fs1.example.test'], ['binding_adfs_node_not_ready', 'Show destinations'], ['binding_adfs_node_restricted', 'Open Agents']]) {
+    const block = causeBlock(code);
+    assert.deepEqual(primaries(block), [main], code);
+    assert.match(block, /Check again/, code + ' offers the check beside the repair');
+  }
+  // The same delivery can never succeed here, so nothing offers to repeat it.
+  for (const code of ['binding_certificate_names', 'binding_service_key_type', 'binding_adfs_farm_differs', 'binding_adfs_host_missing', 'binding_adfs_not_primary', 'binding_sql_clustered'])
+    assert.doesNotMatch(causeBlock(code), /Check again/, code);
+  const { V } = consoleFor('admin', ['causes', 'causes/windows_targets']);
+  assert.equal(V.causes.repairFirst({ code: 'binding_adfs_farm_differs' }).at, 'binding');
+  assert.equal(V.causes.repairFirst({ code: 'binding_adfs_mode_unclear' }).at, 'host');
+  assert.match(causeBlock('worker_role_consent_required', { role: 'operator' }), /Ask an administrator to allow the role/);
+});
+
+test('AD FS with two sign-in places: both are compared, and one is recommended only where the facts agree', () => {
+  const mode = (detail) => causeBlock('binding_adfs_mode_unclear', { detail });
+  const remove = (page) => [...page.matchAll(/<pre class="update-command">netsh http delete sslcert hostnameport=([^<]*)</g)].map((m) => m[1]);
+  // The set port and the older certificate say the same: one recommendation, one command, and what stays open.
+  let page = mode(signInPlaces('20270321', '20270104', 443));
+  assert.match(page, new RegExp(thumb.a.toUpperCase() + '[\\s\\S]*21 Mar 2027[\\s\\S]*' + thumb.b.toUpperCase() + '[\\s\\S]*4 Jan 2027'));
+  assert.match(page, /Recommended\.<\/strong> Remove sts\.example\.test:49443\. AD FS is set to port 443/);
+  assert.match(page, /Not certain: whether somebody still signs in there/);
+  assert.deepEqual(remove(page), ['sts.example.test:49443']);
+  assert.deepEqual(primaries(page), ['Check again']);
+  page = mode(signInPlaces('20270104', '20270321', 49443));
+  assert.match(page, /Remove certauth\.sts\.example\.test:443\./);
+  assert.deepEqual(remove(page), ['certauth.sts.example.test:443']);
+  // They disagree, or nothing speaks for one of them: no recommendation, both commands stay folded.
+  for (const detail of [signInPlaces('20270104', '20270321', 443), signInPlaces('20270104', '20270104', 0), 'certauth.sts.example.test:443+sts.example.test:49443']) {
+    page = mode(detail);
+    assert.match(page, /No recommendation\./, detail);
+    assert.doesNotMatch(page, /Recommended\.|Probably left over/, detail);
+    assert.deepEqual(remove(page), ['certauth.sts.example.test:443', 'sts.example.test:49443'], detail);
+    assert.doesNotMatch(page, /clientport/, detail);
+  }
+  // Only the dates: still a recommendation, and it says what was not read.
+  page = mode(signInPlaces('20270321', '20270104', 0));
+  assert.match(page, /Remove sts\.example\.test:49443\. Its certificate expires earlier\.[^<]*could not read which port/);
+  // A certificate that differs between the servers has no thumbprint to show.
+  assert.match(mode(`certauth.sts.example.test:443=${thumb.a}+sts.example.test:49443+clientport=443`), /Not the same on every server/);
+  // No place for user sign-in at all: nothing may be removed, least of all the main one.
+  page = mode(`localhost:443=${thumb.a}+sts.example.test:443=${thumb.a}+clientport=443`);
+  assert.match(page, /neither on certauth and port 443 nor on another port\. It is set to port 443\./);
+  assert.deepEqual(remove(page), []);
+  // Without the page's context the server's sentence stays, and the facts name places only.
+  const { V } = consoleFor('admin', ['causes', 'causes/windows_targets']);
+  const plainBlock = V.causes.block({ code: 'binding_adfs_mode_unclear', summary: 'Server words.', evidence: { hostDetail: signInPlaces('20270321', '20270104', 443) } }).text;
+  assert.match(plainBlock, /Server words\.[\s\S]*Places found<\/dt><dd>certauth\.sts\.example\.test:443, sts\.example\.test:49443</);
+});
+
+test('a waiting AD FS delivery says for whom it waits, when it checks again and when it stops', () => {
+  const waiting = { detail: 'fs2.example.test', queued: true, nextRunAt: '2026-12-23T10:05:00Z', stepRetry: { attempts: 4, limit: 8, until: '2026-12-23T10:35:00Z' } };
+  const page = causeBlock('binding_adfs_node_not_ready', waiting);
+  assert.match(page, /class="cause is-warning/);
+  assert.match(page, /AD FS on fs1\.example\.test: fs2\.example\.test does not have this certificate yet\./);
+  assert.match(page, /VERNIMP checks again at [\s\S]*, attempt 5 of 8\. If nothing changes by about [\s\S]*, the delivery needs attention\./);
+  assert.doesNotMatch(page, /40 minutes/, 'the end comes from the server');
+  assert.match(causeBlock('binding_adfs_node_not_ready', { ...waiting, stepRetry: undefined }), /Deliveries to other services do not wait for it\./);
+  assert.deepEqual(primaries(page), ['Show destinations']);
+  assert.doesNotMatch(page, /Check again/, 'it checks by itself');
+  assert.match(causeBlock('binding_adfs_farm_unreadable', waiting), /fs2\.example\.test cannot be read[\s\S]*Test-WSMan -ComputerName fs2\.example\.test/);
+  assert.match(causeBlock('binding_adfs_node_not_ready', { detail: 'fs2.example.test' }), /class="cause is-error[\s\S]*Check again/);
 });
 
 test('approvals name a host by its host name, label the adoption environment, and fail closed when unassigned', async () => {
@@ -230,7 +313,7 @@ test('a requested destination is kept, preselected only when confirmed, and neve
 
   const absent = await requestPage('ldaps');
   assert.match(absent.page, /It wasn’t found on web01\.example\.test during the last inspection/);
-  assert.match(absent.page, /data-action="inspect-host" data-id="h1">Inspect host</);
+  assert.match(absent.page, /data-action="inspect-host" data-id="h1">Inspect now</);
   assert.equal(selected(absent.page), '', 'the store is not silently put in place of LDAPS');
 
   const auto = await requestPage('auto');
@@ -241,7 +324,7 @@ test('a requested destination is kept, preselected only when confirmed, and neve
   assert.match(linuxOnly.page, /can’t serve it\. Confirm with the requester/);
 });
 
-test('a request does not put SQL Server into a consumer with other bindings', async () => {
+test('a request does not put SQL Server into a system with other bindings', async () => {
   const { V } = await requestPage('auto');
   const consumer = { id: 'web', name: 'Web', bindings: [{ id: 'b', kind: 'iis' }] };
   V.current.data = { admin: { machine: host('deliver'), profile: { id: 'p' }, services: [consumer], places: [{ kind: 'sql_server' }, { kind: 'rdgw' }] } };
@@ -249,7 +332,7 @@ test('a request does not put SQL Server into a consumer with other bindings', as
   V.nodes = { '#request-place': { value: 'sql_server' }, '#destination-error': error };
   await V.actions.run('choose-device-certificate', { dataset: { use: 'existing' }, isConnected: true });
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /SQL Server needs a consumer of its own/);
+  assert.match(error.textContent, /SQL Server needs a system of its own/);
   error.hidden = true;
   V.nodes['#request-place'].value = 'rdgw';
   await V.actions.run('choose-device-certificate', { dataset: { use: 'existing' }, isConnected: true });
@@ -297,11 +380,11 @@ test('a finished delivery job shows a live-check problem in the Deliveries’ wo
   const names = new Map([['deploymentdep', { name: 'Old cert on Old firewall', href: '#deployments/dep', deployment }]]);
   const jobs = [{ id: 'j1', kind: 'deploy', subjectType: 'deployment', subjectId: 'dep', state: 'succeeded', createdAt: '2026-12-12T07:59:00Z' }];
   const page = V.views.jobs.render({ jobs, names }).text;
-  assert.match(page, /Succeeded/);
-  assert.match(page, /<a href="#deployments\/dep">Delivered · Live check: Name mismatch<\/a>/);
-  assert.match(page, /aria-label="None scheduled">—</);
+  assert.match(page, />Done</);
+  assert.match(page, /<a href="#deployments\/dep">Delivered. Clients can refuse it: wrong name<\/a>/);
+  assert.match(page, /class="muted none">—</);
   deployment.endpoints[0].nameMatch = true;
-  assert.doesNotMatch(V.views.jobs.render({ jobs, names }).text, /Live check:/, 'a clean live check adds nothing');
+  assert.doesNotMatch(V.views.jobs.render({ jobs, names }).text, /Delivered\. /, 'a clean live check adds nothing');
 });
 
 test('a host names its installed certificates, marks the expired one, and says where each is used', () => {
@@ -313,13 +396,12 @@ test('a host names its installed certificates, marks the expired one, and says w
     discovery: { coverage: { iis: 'read' }, uses: [{ provider: 'iis', place: 'IIS Default Web Site *:443:', fingerprint: fp('B') }] } } };
   const data = { host: { ...host('inspect'), agent_version: '1.4.0', observations: { inventory, bindings: [] } }, alerts: [], connectionProfiles: [], consumers: [],
     known: [[fp('b'), { id: 'cert', name: 'Intranet', number: 2 }]] };
-  const page = V.views.host.render(data, { back: '#certificates/cert', from: 'Intranet' }).text;
-  assert.match(page, /<a href="#certificates\/cert">← Back to Intranet<\/a>/);
+  const page = V.views.host.render(data).text;
   assert.match(page, /<th[^>]*>Certificate<\/th><th[^>]*>Used by<\/th>/);
   assert.match(page, /VERNIMP certificate: <a href="#certificates\/cert">Intranet<\/a>, version 2<\/small>/);
-  assert.match(page, /No matching version in this host’s bindings/);
-  assert.match(page, /status-chip error">Expired</);
+  assert.match(page, /No version of the places on this computer/);
+  assert.match(page, /class="state is-red"><svg(?:(?!<\/svg>)[^])*<\/svg><span>Expired</);
   assert.match(page, /IIS[^<]* · IIS Default Web Site \*:443<\/span>/);
   assert.doesNotMatch(page, /\*:443:</, 'no stray colon after the port');
-  assert.match(page, /Not seen in a service binding/);
+  assert.match(page, /Not seen at a service/);
 });

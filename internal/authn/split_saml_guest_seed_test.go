@@ -20,7 +20,7 @@ var guestSeed struct {
 	rootID string
 }
 
-func guestCells(t *testing.T) (splitSAMLFixture, TenantAccess, TenantAccess) {
+func guestCells(t *testing.T) (splitSAMLFixture, splitCell, splitCell) {
 	t.Helper()
 	guestSeed.once.Do(func() {
 		base := prepareSplitSAMLBase(t)
@@ -55,7 +55,7 @@ func guestCells(t *testing.T) (splitSAMLFixture, TenantAccess, TenantAccess) {
 	return f, first, second
 }
 
-func activeGuestPlatform(t *testing.T) (splitSAMLFixture, TenantAccess) {
+func activeGuestPlatform(t *testing.T) (splitSAMLFixture, splitCell) {
 	t.Helper()
 	f, first, second := guestCells(t)
 	return f, f.bindReadyCells(first, second)

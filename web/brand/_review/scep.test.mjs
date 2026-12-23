@@ -177,7 +177,7 @@ test('an AD CS profile shows the template, the CA request and why the agent or t
   const renewed = { ...request, id: 'q_7', renewal: true, renewsRevoked: true };
   assert.match(show({ requests: [renewed] }), /A certificate that this one was renewed from is revoked\..*Revoke it too\./s);
   assert.doesNotMatch(show({ requests: [{ ...renewed, revoked: true }] }), /Revoke it too/);
-  assert.match(show({ profile: { ...adcsProfile, status: 'agent_update_needed' } }), /No Windows agent.*new enough for SCEP and EST.*href="#hosts"/s);
+  assert.match(show({ profile: { ...adcsProfile, status: 'agent_update_needed' } }), /No Windows agent.*new enough for SCEP and EST.*href="#agents"/s);
   assert.match(out, /agent1\.example\.test, &lt;agent2&gt;/);
   assert.match(show({ profile: { ...adcsProfile, unapprovedAgents: ['<agent2>'] } }), /does not name &lt;agent2&gt;.*Approve enrollment/s);
   assert.match(show({ profile: { ...adcsProfile, status: 'grant_needed', grantState: 'scope_changed' } }), /none of the approved Windows agents is left.*Approve enrollment/s);
@@ -373,7 +373,7 @@ test('the form offers EST only with a listener and says how to get one', () => {
   const names = (fields) => fields.map((f) => f.name);
   const without = form(false).fields({});
   assert.ok(!names(without).includes('protocol'));
-  assert.match(without.find((f) => f.name === 'protocolInfo').hint, /est_listen/);
+  assert.match(without.find((f) => f.name === 'protocolInfo').hint, /Settings → Server settings → Listeners/);
   const spec = form(true);
   assert.ok(spec.redrawOn.includes('protocol'));
   assert.deepEqual([...spec.fields({}).find((f) => f.name === 'protocol').options].map((o) => o.value), ['scep', 'est']);
@@ -437,7 +437,7 @@ test('without the listener an EST profile says what is missing', () => {
   const { V } = load();
   const out = page(V, { profile: { ...estProfile, status: 'listener_needed', url: undefined } });
   assert.match(out, /Needs the EST listener/);
-  assert.match(out, /est_listen/);
+  assert.match(out, /Turn on the EST listener[^]*href="#settings\/server\/listeners\?setting=est_listen"/);
   assert.doesNotMatch(out, /EST URL|undefined/);
 });
 

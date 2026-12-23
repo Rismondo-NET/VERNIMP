@@ -3,7 +3,9 @@ package discovery
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -38,8 +40,11 @@ func MonitoredSighting(ctx context.Context, q store.Querier, id string) (Sightin
 	return x, err
 }
 
-// ProbeEndpoint reuses the scanner's allowlist, trust sources, TLS handshake
-// and protocol negotiators. It performs no inventory writes.
+// ProbeEndpoint reuses the scanner's trust sources, TLS handshake and protocol
+// negotiators. It reaches public addresses too: the endpoint was named by an
+// administrator, and a scan was not. A list that an administrator saved empty,
+// or that waits for a review, stops it. It performs no inventory writes;
+// RecordProbe stores the result.
 func (s *Service) ProbeEndpoint(ctx context.Context, host string, port int, protocol, sni string) (*Sighting, string, error) {
 	t, err := s.trust(ctx)
 	if err != nil {
@@ -53,8 +58,44 @@ func (s *Service) ProbeEndpoint(ctx context.Context, host string, port int, prot
 	if err != nil {
 		return nil, "", err
 	}
-	got := s.probeWithName(ctx, s.Guard.ScanDialer(policy.Allowed, s.TenantNetworks), scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}, t, name)
+	if policy.stops() != "" {
+		return nil, cause.DiscoveryScanRefused, nil
+	}
+	got := s.probeWithName(ctx, s.Guard.MonitorDialer(host, policy.Allowed, s.TenantNetworks), scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}, t, name)
+	if got.code == cause.DiscoveryScanRefused {
+		got.code = cause.MonitorAddressRefused
+	}
 	return got.sighting, got.code, ctx.Err()
+}
+
+// RecordProbe adds what a monitored endpoint served to the inventory. An
+// endpoint with its own TLS server name is a place of its own: a scan of the
+// same address can see another certificate.
+func (s *Service) RecordProbe(ctx context.Context, q store.Querier, x Sighting, sni string) error {
+	x.SourceID = NetworkSource
+	x.Place, x.SNI = probePlace(x.Host, x.Port, x.Protocol, sni)
+	return recordSighting(ctx, q, &x)
+}
+
+func probePlace(host string, port int, protocol, sni string) (place, name string) {
+	place = scanEndpoint{Host: host, ScanPort: ScanPort{Port: port, Protocol: protocol}}.place()
+	if sni == "" || strings.EqualFold(sni, host) {
+		return place, ""
+	}
+	return place + " (" + sni + ")", sni
+}
+
+// SightingOfProbe is the inventory record of a certificate that a monitored
+// endpoint served, or "" when it was read before endpoints were recorded.
+func SightingOfProbe(ctx context.Context, q store.Querier, host string, port int, protocol, sni, fingerprint string) (string, error) {
+	place, _ := probePlace(host, port, protocol, sni)
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT id FROM discovery_sightings WHERE source_id=? AND place=? AND fingerprint=?`,
+		NetworkSource, place, fingerprint).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 func (f Facts) MonitorFindings(now time.Time, days int) []cause.Cause {

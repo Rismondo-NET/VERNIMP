@@ -22,7 +22,7 @@ import (
 func (a *App) catchUpTenant(ctx context.Context, b *App) error {
 	ctx = audit.WithoutActingTeam(ctx)
 	platform, id := a.Platform.DB.SQL(), string(b.ID)
-	if err := b.Audit.ReplayExits(ctx, platform, id); err != nil {
+	if err := b.Audit.ReplaySessions(ctx, platform, id); err != nil {
 		return err
 	}
 	if err := b.Audit.ReplayTenantStates(ctx, platform, id, b.Generation); err != nil {

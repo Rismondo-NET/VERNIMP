@@ -125,7 +125,7 @@ func TestSplitSAMLWriterCandidate(t *testing.T) {
 	q := f.service.DB.SQL()
 	c := f.checked(t, samldouble.Login{Name: "Current", Groups: []string{splitOtherGroup}, Roles: []string{entraid.RoleViewer}})
 	// This assignment was not present at verification time.
-	accessOK(t, second.AddMapping(ctx, f.root.ID, store.TenantRoleMapping{Target: splitSecond, DisplayName: "Readers", Role: string(authz.Admin),
+	accessOK(t, second.AddMapping(ctx, store.TenantRoleMapping{Target: splitSecond, DisplayName: "Readers", Role: string(authz.Admin),
 		DirectoryClaim: store.DirectoryClaim{Source: SourceDirectory, Kind: "group", Value: splitOtherGroup}}))
 	// Only the second authorized journal is ready; the first tenant's
 	// projection must not be the authority for this fallback.

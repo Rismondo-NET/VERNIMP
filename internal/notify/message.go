@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 )
 
 // Message is the versioned HTTPS payload. SMTP renders the same facts as prose.
@@ -16,6 +17,7 @@ type Message struct {
 	EventID        string        `json:"event_id"`
 	OccurredAt     time.Time     `json:"occurred_at"`
 	Subject        string        `json:"subject"`
+	Title          string        `json:"title,omitempty"` // of an alert, as in the console
 	Object         *Object       `json:"object,omitempty"`
 	CertificateIDs []string      `json:"certificate_ids,omitempty"`
 	Cause          *MessageCause `json:"cause,omitempty"`
@@ -25,7 +27,8 @@ type Message struct {
 	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
 	Group          *AlertGroup   `json:"group,omitempty"`
 	Report         *ReportRef    `json:"customer_report,omitempty"`
-	mail           *ReportMail
+	mail           *customer.Copy
+	removed        bool // the object of the alert is gone
 }
 
 // AlertGroup lists the alerts of one kind that share a message.
@@ -83,6 +86,9 @@ func (m Message) plainText() string {
 	var b strings.Builder
 	if m.Object != nil {
 		fmt.Fprintf(&b, "%s: %s\n", objectWord(m.Object.Type), m.Object.Name)
+	}
+	if m.Title != "" {
+		fmt.Fprintln(&b, m.Title)
 	}
 	if m.Cause != nil {
 		writeCause(&b, m.Cause)

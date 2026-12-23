@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -67,7 +68,7 @@ func (p *provider) Hold(ctx context.Context, order string, answers map[string]st
 }
 
 // allowed carries the same cause as a name that leads elsewhere, because the CA
-// gets no answer either way. It is certain, so the kind is terminal.
+// gets no answer either way.
 func (p *provider) allowed(ctx context.Context, name string) error {
 	if p.x.off(p.method) != "" {
 		return p.unreachable(remote.Terminal, name, listenerOff, "")
@@ -75,10 +76,15 @@ func (p *provider) allowed(ctx context.Context, name string) error {
 	if p.cell.Allow == nil {
 		return nil
 	}
-	if err := p.cell.Allow(ctx, name); err != nil {
-		return cause.With(err, cause.NameUnreachable, map[string]any{"name": name, "method": p.method, "reason": otherTenant})
+	err := p.cell.Allow(ctx, name)
+	if err == nil {
+		return nil
 	}
-	return nil
+	reason := permissionRefused
+	if wait := new(engine.Wait); errors.As(err, &wait) {
+		reason = permissionWaiting
+	}
+	return cause.With(err, cause.NameUnreachable, map[string]any{"name": name, "method": p.method, "reason": reason})
 }
 
 func (p *provider) unreachable(kind remote.Kind, name, reason, found string) error {
@@ -115,7 +121,9 @@ const (
 	otherServer    = "other_server"
 	redirected     = "redirected"
 	listenerOff    = "listener_off"
-	otherTenant    = "other_tenant"
+
+	permissionWaiting = "permission_waiting"
+	permissionRefused = "permission_refused"
 )
 
 // maxAddresses bounds the addresses of one name that are asked.

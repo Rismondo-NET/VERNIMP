@@ -6,7 +6,7 @@ import vm from 'node:vm';
 function alertsConsole(role = 'admin', api) {
   const V = { api, current: {}, app: { session: { user: { role } } } };
   const context = vm.createContext({ window: { Vernimp: V } });
-  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'views-overview']) {
+  for (const script of ['ui', 'parts', 'tables', 'model', 'pieces', 'causes', 'views-overview']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   }
   return V;
@@ -97,7 +97,7 @@ test('each alert prepares its explanation and fallback approval target once', ()
   assert.doesNotMatch(V.views.alerts.render({ alerts, certificates }).text, /standing-approval/);
 });
 
-test('a consumer alert cannot retry any previous version, only an exact delivery or job alert can', () => {
+test('a system alert cannot retry any previous version, only an exact delivery or job alert can', () => {
   const V = alertsConsole();
   const alert = { id: 'missing', state: 'open', condition: 'approval_missing', objectType: 'consumer', objectId: 'web', certificateId: 'cert' };
   const deployments = ['old', 'import', 'rollback'].map((id) => ({ id, versionNumber: 1, consumerId: 'web',

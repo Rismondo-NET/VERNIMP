@@ -99,7 +99,7 @@ func (a *Adapter) Upload(ctx context.Context, target adapters.Target, b adapters
 		return err
 	}
 	current := pki.Fingerprint(item.leaf)
-	if current == name {
+	if current == name && !change.RepairChain {
 		return s.confirmKey(ctx, b.Kind)
 	}
 	if current != change.From {

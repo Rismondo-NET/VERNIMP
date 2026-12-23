@@ -7,7 +7,6 @@ import "testing"
 // been read with both databases in mind (tenantHandled, agentAdminPath). A new
 // route that crosses fails here until its owner decides.
 var closedInTenants = map[string]string{
-	"GET /api/v1/backup-status":             ofThePlatform,
 	"GET /api/v1/updates/expiry-warnings":   ofThePlatform,
 	"PUT /api/v1/settings/metrics":          ofThePlatform,
 	"POST /api/v1/settings/metrics-token":   ofThePlatform,

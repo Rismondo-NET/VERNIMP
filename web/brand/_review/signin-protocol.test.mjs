@@ -11,7 +11,7 @@ const html = (strings, ...values) => strings.reduce((out, s, i) => out + s + (i 
 function signInView() {
   const V = {
     api: { isSample: () => false },
-    ui: { html, put() {}, chip: (_, t) => t, panel: (h, b) => h + b, may: () => true, inTenant: () => false, roleReason: () => '', button: (t) => t, toast() {}, when: (t) => t, date: (t) => t,
+    ui: { html, put() {}, chip: (_, t) => t, panel: (h, b) => h + b, may: () => true, inTenant: () => false, roleReason: () => '', button: (t) => t, toast() {}, when: (t) => t, date: (t) => String(t).slice(0, 10), dateTime: (t) => t,
       $: (selector) => (selector === '#gate' ? { dataset: { taglineFirst: 'Certificates', taglineSecond: 'kept current' } } : null), clock: { now: () => 0 } },
     actions: { register() {} },
     confirm: { passwordFields: () => [{ name: 'ownPassword', type: 'secret' }], note: () => '' },
@@ -103,32 +103,9 @@ test('the settings page offers no certificate step for SAML and shows the picker
   assert.match(oidc, /2\. Register the public certificate/);
 });
 
-test('administrator opt-ins sit in a closed disclosure, both off, with plain guidance', () => {
-  const V = signInView();
-  const page = V.signInPage({ options: {}, username: '', message: '' });
-  const block = page.match(/<details class="login-admin-options" id="signin-admin-options">[\s\S]*?<\/details>/)?.[0];
-  assert.ok(block, 'the disclosure exists');
-  assert.doesNotMatch(block.split('>')[0], /\bopen\b/);
-  assert.match(block, /<summary[^>]*>Session approval options \(administrators only\)<span class="login-admin-state"/);
-  for (const name of ['orderInstallConfirm', 'renewalConfirm']) {
-    const input = block.match(new RegExp(`<input type="checkbox" name="${name}"[^>]*>`))?.[0];
-    assert.ok(input, name + ' is inside the disclosure');
-    assert.doesNotMatch(input, /\bchecked\b/);
-  }
-  assert.match(block, /without typing your password again/);
-  assert.match(block, /explicit approval/);
-  assert.ok(page.indexOf('</details>') < page.indexOf('id="sign-in-submit"'), 'the options come before Sign in');
-});
-
-test('tenant mode offers no sign-in choice, because each approval needs its own confirmation', () => {
-  const page = signInView().signInPage({ options: { sessionChoices: false }, username: '', message: '' });
-  assert.doesNotMatch(page, /type="checkbox"/);
-  assert.match(page, /<p class="hint" id="signin-admin-options">Administrators confirm each approval separately\.<\/p>/);
-});
-
 test('with tenants the sign-in form asks for a directory code and keeps LDAP out of the way of everybody else', () => {
   const V = signInView();
-  const page = (options, more) => V.signInPage({ options: { ldap: true, directoryCode: true, sessionChoices: false, ...options }, username: '', message: '', ...more });
+  const page = (options, more) => V.signInPage({ options: { ldap: true, directoryCode: true, ...options }, username: '', message: '', ...more });
   const plain = page({});
   assert.match(plain, /value="local" selected/);
   assert.match(plain, /id="signin-directory-field" hidden>/);
@@ -146,39 +123,42 @@ test('with tenants the sign-in form asks for a directory code and keeps LDAP out
   assert.doesNotMatch(V.signInPage({ options: { ldap: true }, username: '', message: '' }), /signin-directory/);
 });
 
-test('LDAP sign-in and setup explain fresh checks and reserve session choices for local accounts', () => {
+test('the LDAP settings say when VERNIMP learns that somebody left a group', () => {
   const V = signInView();
-  const page = source => V.signInPage({ options: { ldap: true }, source, username: '', message: '' });
-  assert.match(page('ldap'), /id="signin-admin-options" hidden>/);
-  assert.match(page('ldap'), /id="signin-ldap-confirm">Each approval requires your LDAP password/);
-  assert.match(page('local'), /id="signin-admin-options">/);
-  assert.match(page('local'), /id="signin-ldap-confirm" hidden>/);
   V.settingsTitle = () => '';
-  const setup = V.views['settings-signin'].render({ ...saved, ldapConfig: { version: 0 } });
-  assert.match(setup, /Each new approval requires the LDAP password and a current role check/);
+  const page = (mode) => V.views['settings-signin'].render({ ...saved, ldapConfig: { version: 1, active: true, directory: { mode, servers: [], groups: [] } } });
+  assert.match(page('search_bind'), /checks the groups again/);
+  assert.match(page('ad_upn'), /only when/);
 });
 
-test('recent confirmation excludes LDAP and fresh actions, and expires at the ten-minute boundary', () => {
+test('one rule for every kind of sign-in: the last proof counts until it ends, except for actions that always ask', () => {
   const V = signInView();
-  vm.runInNewContext(readFileSync(new URL('../../static/confirm.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
+  vm.runInNewContext(readFileSync(new URL('../../static/confirm.js', import.meta.url), 'utf8'), { window: { Vernimp: V }, Intl, Date });
+  const at = Date.parse('2026-12-01T10:00:00Z');
   const session = {
     user: { source: 'local' },
-    recentConfirmation: { method: 'password', confirmedAt: new Date(0).toISOString(), expiresAt: new Date(600000).toISOString() },
-    confirmationRules: { standing: { fresh: true } },
+    recentConfirmation: { method: 'password', confirmedAt: new Date(at).toISOString(), expiresAt: new Date(at + 3600000).toISOString() },
+    confirmationRules: { export_key: { fresh: true }, standing: {} },
   };
-  V.ui.clock.now = () => 599999;
+  V.ui.clock.now = () => at + 3599999;
+  for (const [source, method] of [['local', 'password'], ['ldap', 'ldap'], ['entra', 'directory']]) {
+    session.user.source = source;
+    session.recentConfirmation.method = method;
+    assert.equal(V.confirm.recent(session, 'export_key'), null, source);
+    assert.equal(V.confirm.recent(session, 'standing'), session.recentConfirmation, source);
+  }
+  V.ui.clock.now = () => at + 3600000;
   assert.equal(V.confirm.recent(session, 'standing'), null);
-  assert.equal(V.confirm.recent(session, 'issue'), session.recentConfirmation);
-  assert.match(V.confirm.recentNote(session.recentConfirmation), /10 minutes/);
-  session.user.source = 'ldap';
-  assert.equal(V.confirm.recent(session, 'issue'), null);
-  session.recentConfirmation.method = 'ldap';
-  assert.equal(V.confirm.recent(session, 'issue'), null);
-  session.user.source = 'entra';
-  session.recentConfirmation.method = 'directory';
-  assert.equal(V.confirm.recent(session, 'renew'), session.recentConfirmation);
-  V.ui.clock.now = () => 600000;
-  assert.equal(V.confirm.recent(session, 'renew'), null);
+  // The server reports only what counts. A browser that is a moment behind must not ask again.
+  V.ui.clock.now = () => at - 5;
+  assert.equal(V.confirm.recent(session, 'standing'), session.recentConfirmation);
+  // The line claims only what was proved.
+  V.ui.clock.now = () => at + 1000;
+  const line = (method, signIn) => V.confirm.recentNote({ ...session.recentConfirmation, method, signIn });
+  assert.match(line('password', true), /Confirmed \d\d:\d\d when you signed in\./);
+  assert.match(line('ldap', false), /with your password\./);
+  assert.match(line('directory', true), /when you signed in at Microsoft\./);
+  assert.match(line('directory', false), /\d\d:\d\d at Microsoft\./);
 });
 
 test('the sign-in form says whose directory gets the password before it asks for one', () => {

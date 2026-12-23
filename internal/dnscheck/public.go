@@ -16,7 +16,7 @@ type PublicView struct{ Resolver *Resolver }
 
 func (v PublicView) LookupNetIP(ctx context.Context, _ string, host string) ([]netip.Addr, error) {
 	if v.Resolver == nil || len(v.Resolver.Recursive) == 0 {
-		return nil, fmt.Errorf("configure dns_resolvers for public endpoint verification")
+		return nil, fmt.Errorf("add a DNS server under Settings > Server settings > DNS to check public endpoints")
 	}
 	var out []netip.Addr
 	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {

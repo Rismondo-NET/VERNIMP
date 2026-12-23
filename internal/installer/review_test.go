@@ -106,7 +106,7 @@ func TestUninstallRecoversLegacyInventoryBeforeDeleting(t *testing.T) {
 	h.files[statePath] = f
 	_, err := runHost(h, "", "uninstall")
 	require(t, err)
-	if _, ok := h.files[optDir]; ok {
+	if _, ok := h.files[releases]; ok {
 		t.Fatal("legacy release could not be removed from its pinned manifest")
 	}
 }

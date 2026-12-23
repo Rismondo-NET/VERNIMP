@@ -134,7 +134,7 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 		{"preflight", context.Canceled.Error(), false, false},
 		{"open", "context canceled", true, false},
 		{"KEK proof", context.Canceled.Error(), true, true},
-		{"address", "read console address", true, true},
+		{"settings", "read server settings", true, true},
 		{"issuance", "read issuance settings", true, true},
 		{"updates", "repository", true, true},
 		{"worker address", "listen", true, true},
@@ -166,8 +166,9 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 				// An absent database needs no read-only proof; the canceled
 				// context first reaches SQLite under the lock.
 				a.Config.Database += ".fresh"
+				opt.Create = true
 				cancel()
-			case "KEK proof", "address":
+			case "KEK proof", "settings":
 				opt.Clock = proofClock{s.clk, func() {
 					if tc.step == "KEK proof" {
 						cancel()

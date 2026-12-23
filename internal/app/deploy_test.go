@@ -154,13 +154,12 @@ func TestServiceUnitHasTheSandboxAndNoSecret(t *testing.T) {
 	if u.one(t, "Service", "User") != exampleCfg.ServiceUser {
 		t.Errorf("the unit runs as %s, the example configuration says service_user %s", u.one(t, "Service", "User"), exampleCfg.ServiceUser)
 	}
-	// No capability, one system-call filter with a way out that is not death,
-	// no address family beyond IP and the local socket.
-	if caps := u.values("Service", "CapabilityBoundingSet"); len(caps) != 1 || caps[0] != "" {
-		t.Errorf("CapabilityBoundingSet=%v, want it empty", caps)
-	}
-	if amb := u.values("Service", "AmbientCapabilities"); len(amb) > 0 && amb[0] != "" {
-		t.Errorf("AmbientCapabilities=%v", amb)
+	// Only the capability to open a low port, one system-call filter with a way
+	// out that is not death, no address family beyond IP and the local socket.
+	for _, key := range []string{"CapabilityBoundingSet", "AmbientCapabilities"} {
+		if caps := u.values("Service", key); !slices.Equal(caps, []string{"CAP_NET_BIND_SERVICE"}) {
+			t.Errorf("%s=%v, want CAP_NET_BIND_SERVICE alone", key, caps)
+		}
 	}
 	filter := strings.Join(u.values("Service", "SystemCallFilter"), " ")
 	if !strings.Contains(filter, "@system-service") || !strings.Contains(filter, "~@privileged") {
@@ -221,9 +220,15 @@ func TestBackupTimerUsesSameSandboxAndKeyWithoutNetwork(t *testing.T) {
 	t.Parallel()
 	main := parseUnit(t, unitPath)
 	u := parseUnit(t, "../../deploy/vernimpd-backup.service")
-	for _, key := range []string{"User", "Group", "UMask", "WorkingDirectory", "StateDirectory", "StateDirectoryMode", "ProtectSystem", "ProtectHome", "PrivateTmp", "NoNewPrivileges", "CapabilityBoundingSet", "AmbientCapabilities", "LockPersonality", "MemoryDenyWriteExecute", "RestrictRealtime", "RestrictSUIDSGID", "RestrictNamespaces", "SystemCallArchitectures", "SystemCallFilter", "SystemCallErrorNumber"} {
+	for _, key := range []string{"User", "Group", "UMask", "WorkingDirectory", "StateDirectory", "StateDirectoryMode", "ProtectSystem", "ProtectHome", "PrivateTmp", "NoNewPrivileges", "LockPersonality", "MemoryDenyWriteExecute", "RestrictRealtime", "RestrictSUIDSGID", "RestrictNamespaces", "SystemCallArchitectures", "SystemCallFilter", "SystemCallErrorNumber"} {
 		if !slices.Equal(u.values("Service", key), main.values("Service", key)) {
 			t.Errorf("backup unit differs on %s", key)
+		}
+	}
+	// A backup listens on nothing, so it has no capability at all.
+	for _, key := range []string{"CapabilityBoundingSet", "AmbientCapabilities"} {
+		if caps := u.values("Service", key); !slices.Equal(caps, []string{""}) {
+			t.Errorf("backup unit sets %s=%v", key, caps)
 		}
 	}
 	if !slices.Equal(u.values("Service", "LoadCredential"), main.values("Service", "LoadCredential")) {

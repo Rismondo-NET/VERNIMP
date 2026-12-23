@@ -62,7 +62,7 @@ func retainedTenantDB(t *testing.T) *DB {
 	db := secretPlanDB(t)
 	migrationFixtures(t, db, `DELETE FROM internal_ca; DELETE FROM console_certificate;
 		DELETE FROM secrets WHERE purpose IN ('internal-ca-key','console-key');
-		DELETE FROM agent_console_address; DELETE FROM platform_updates;
+		DELETE FROM agent_console_address; DELETE FROM server_settings; DELETE FROM platform_updates;
 		UPDATE secrets SET key_version=1; UPDATE instance SET instance_id='inst_000000000000000000000000';`+retainedLink)
 	return db
 }

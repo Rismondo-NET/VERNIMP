@@ -420,7 +420,7 @@ func (j *job) steps(report *workerchan.LinuxServices, uids, gids []int) []Step {
 	if j.keystore() {
 		password = "On the page of this host, choose Store PKCS#12 password… and enter the password of the keystore. The binding needs it. "
 	}
-	steps = append(steps, Step{Title: "Set up the delivery in VERNIMP", Text: password + "Choose Inspect host. The service then appears with the new path. Choose Manage with VERNIMP, set up the binding and deliver. " +
+	steps = append(steps, Step{Title: "Set up the delivery in VERNIMP", Text: password + "Choose Inspect now. The service then appears with the new path. Choose Manage with VERNIMP, set up the binding and deliver. " +
 		"Do this soon: until the first delivery, nothing renews the files in the new directory."})
 	return append(steps, j.retire(report))
 }

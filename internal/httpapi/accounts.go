@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 
@@ -48,20 +49,26 @@ func (s *Server) localChange(action string) func(*call) (int, any, error) {
 		if s.splitEdge() && action != authn.ChangePassword {
 			return s.changeTenantUser(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role}, in.Password.value)
 		}
-		if action == authn.ChangePassword {
-			if err := s.confirmPerson(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, nil); err != nil {
+		if s.splitEdge() {
+			if err := s.verifyConfirmation(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, nil); err != nil {
 				return failed(err)
 			}
-		} else if err := s.confirmChange(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role}); err != nil {
-			return failed(err)
-		}
-		if s.splitEdge() {
 			return s.changeTenantPassword(c, in.Password.value)
+		}
+		var by context.Context
+		var err error
+		if action == authn.ChangePassword {
+			by, err = s.personConfirmation(c, in.confirmation, action, nil)
+		} else {
+			by, err = s.changeConfirmation(c, in.confirmation, administration{Action: action, UserID: id, Role: in.Role})
+		}
+		if err != nil {
+			return failed(err)
 		}
 		u, err := s.Auth.ChangeLocal(ctx, c.user, c.token, action, id, in.Role, in.Password.value, func(tx *sql.Tx, lost bool) error {
 			_, err := s.as(c).ApproverChanged(ctx, tx, id, lost)
 			return err
-		})
+		}, s.confirmedChange(by, action))
 		if err != nil {
 			return failed(err)
 		}
@@ -104,8 +111,8 @@ func (s *Server) setAccessPolicy(c *call) (int, any, error) {
 		return failed(err)
 	}
 	policy, err := s.as(c).ChangeAccessPolicy(ctx, in.AccessChange, func(q store.Querier) error {
-		if s.CellID != "" { // the session is on the platform: the proof rereads it
-			return approval.CheckFreshConfirmation(ctx, q, s.Clock.Now())
+		if err := approval.RequireConfirmation(ctx, q, s.Clock.Now(), changeAccess); err != nil || s.CellID != "" {
+			return err // in a tenant the session is on the platform: the proof reread it
 		}
 		return s.Auth.CheckAccountSession(ctx, q, c.user, c.token)
 	})

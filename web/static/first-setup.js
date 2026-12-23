@@ -68,7 +68,7 @@
   function forget(bindingId) {
     try {
       const [path, query = ''] = location.hash.split('?');
-      if (!path.startsWith('#consumers/')) return;
+      if (!/^#(consumers|systems)\//.test(path)) return;
       const q = new URLSearchParams(query);
       if (q.get('binding') && q.get('binding') !== bindingId) return;
       if (!q.has('setup') && !q.has('check')) return;
@@ -76,7 +76,7 @@
       q.delete('check');
       const rest = q.toString();
       history.replaceState(history.state, '', rest ? `${path}?${rest}` : path);
-      if (V.current?.name === 'consumer' && V.current.params) {
+      if (['consumer', 'system'].includes(V.current?.name) && V.current.params) {
         const { setup, check, ...kept } = V.current.params;
         V.current.params = kept;
         V.current.hash = location.hash;
@@ -359,12 +359,12 @@
   function remember(flow) {
     try {
       const [path, query = ''] = location.hash.split('?');
-      if (!path.startsWith('#consumers/')) return;
+      if (!/^#(consumers|systems)\//.test(path)) return;
       const q = new URLSearchParams(query);
       q.set('binding', flow.bindingId);
       q.set('check', flow.jobId);
       history.replaceState(history.state, '', `${path}?${q}`);
-      if (V.current?.name === 'consumer' && V.current.params?.id === flow.consumerId) {
+      if (['consumer', 'system'].includes(V.current?.name) && V.current.data?.id === flow.consumerId) {
         V.current.params = { ...V.current.params, binding: flow.bindingId, check: flow.jobId };
         V.current.hash = location.hash;
       }
@@ -511,7 +511,7 @@
     if (selectable && ['pin_current', 'adopt_served'].includes(a.state) && facts.can_select_served === false) {
       return { tone: 'warning', title: 'The agent could not confirm LDAPS delivery permission',
         body: html`<p>Open <strong>${flow.hostName}</strong> and review <strong>Windows service roles</strong>. If you can edit the roles, select LDAPS and save. Check again here after the agent confirms.</p>`,
-        link: flow.host?.id ? ['Open host', `#hosts/${encodeURIComponent(flow.host.id)}`] : null,
+        link: flow.host?.id ? ['Open computer', `#hosts/${encodeURIComponent(flow.host.id)}`] : null,
         primary: canCheck() ? again() : null };
     }
     if (a.state === 'pin_current' || view.offer?.mode === 'pin_current') {
@@ -848,7 +848,7 @@
   }
 
   // ---- 4. start -----------------------------------------------------------------------------------
-  function startSheet(flow) {
+  async function startSheet(flow) {
     const p = flow.preview;
     const adopt = p.mode === 'adopt_served';
     const pin = p.mode === 'pin_current';
@@ -859,21 +859,22 @@
       ${replacement(p)}
       ${pin ? html`<p>${p.production && html`<strong>Production.</strong> `}Approve one change to LDAPS on ${flow.consumer.name}. Select the current certificate in NTDS Personal. Version ${v.number} waits for a separate delivery.</p>
         ${certificatePair(flow, flow.view)}` : html`<p>This starts one job: the first setup of the LDAPS binding of ${flow.consumer.name} on ${flow.hostName}, ${adopt ? 'pinning the certificate port 636 serves now' : `pinning version ${v?.number ?? ''}`}.</p>`}
-      <p class="hint">${V.confirm.microsoft() ? 'Confirm it now, even if you confirmed something a moment ago.' : 'Confirm with your password, even if you confirmed something a moment ago. It is sent once and never stored.'}</p>
-      ${V.confirm.note()}
       <div id="first-setup-start"></div>
       <div id="first-setup-problem"></div>`);
     if (!root) return;
     if (pin) void fillInventoryNames(flow, flow.view, root.querySelector('[data-inventory-names]'));
     const host = $('#first-setup-start', root);
+    const confirmed = await V.confirm.covering('initialize_binding');
+    if (!alive(flow) || !host.isConnected) return;
     const base = { preflight: p.preflight, versionId: p.versionId, mode: p.mode, baseline: p.baseline || '' };
     V.forms.mount(host, {
       id: 'first-setup-start-form',
+      outro: confirmed ? V.confirm.recentNote(confirmed) : V.confirm.note(),
       submit: pin ? 'Select current certificate' : adopt ? 'Adopt certificate' : `Activate version ${v?.number ?? ''}`,
       clearAfterAttempt: ['ownPassword'],
       fields: [
         { name: 'reason', label: pin ? 'Reason for this selection' : 'Why this first setup is made', type: 'textarea', required: true, rows: 2, hint: 'Recorded with the approval and in the audit log. Up to 500 characters.' },
-        ...V.confirm.passwordFields(),
+        ...(confirmed ? [] : V.confirm.passwordFields()),
       ],
       async onSubmit(values) {
         const reason = String(values.reason || '').trim().slice(0, 500);
@@ -881,11 +882,11 @@
         const requestKey = flow.key(body, 'start');
         let sent = false;
         try {
-          const proof = await V.confirm.proof({ values, route: 'reauthBindingInitialization', params: params(flow), body, host });
-          if (proof === V.forms.CANCELLED || !alive(flow) || !host.isConnected) return V.forms.CANCELLED;
-          const confirmation = proof.reauthId ? { reauthId: proof.reauthId } : { password: proof.ownPassword };
-          sent = true;
-          return await api.call('bindingInitialization', { params: params(flow), body: { ...body, requestKey, ...confirmation }, idempotencyKey: requestKey });
+          return await V.confirm.guarded({ covered: !!confirmed, values, passwordAs: 'password', route: 'reauthBindingInitialization', params: params(flow), body, host }, (proof) => {
+            if (!alive(flow) || !host.isConnected) return V.forms.CANCELLED;
+            sent = true;
+            return api.call('bindingInitialization', { params: params(flow), body: { ...body, requestKey, ...proof }, idempotencyKey: requestKey });
+          });
         } catch (error) {
           if (!alive(flow) || !host.isConnected) return V.forms.CANCELLED;
           if (pin && sent && error?.outcomeUnknown) {
@@ -1092,7 +1093,7 @@
       <h3 id="first-setup-title-${b.id}">LDAPS first setup</h3>
       <p>${said ? '' : `${intro} `}The check only reads. It changes nothing on the host.</p>
       <div class="actions">
-        ${admin ? html`${control(consumer, b, asked || said)}
+        ${admin ? html`${control(consumer, b, asked && !said)}
           ${lastCheck && button('Show the last check', { action: 'first-setup-show', data: { consumer: consumer.id, binding: b.id, job: lastCheck } })}`
           : html`<p class="muted">${api.isSample() ? 'Sample data: checks are not sent.' : 'A global administrator can check the LDAPS setup and start a first setup.'}</p>`}
       </div>

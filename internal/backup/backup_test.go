@@ -339,6 +339,17 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 		must(t, errors.Join(writeArchive(f.ctx, out, mut, snap, anchor, f.vault), out.Close()))
 		assertRefused(t, f, path, f.keyPath, "backup_audit_invalid")
 	})
+	t.Run("what an archive says about itself", func(t *testing.T) {
+		if got, err := ReadManifest(f.ctx, archive); err != nil || got.InstanceID != m.InstanceID || !got.CreatedAt.Equal(m.CreatedAt) {
+			t.Fatal("the archive was not recognised", err)
+		}
+		if _, err := ReadManifest(f.ctx, filepath.Join(t.TempDir(), "absent")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("a missing file must be recognised as missing", err)
+		}
+		if _, err := ReadManifest(f.ctx, f.keyPath); cause.Of(err).Code != "backup_archive_invalid" {
+			t.Fatal("another file was read as an archive", err)
+		}
+	})
 	t.Run("existing files", func(t *testing.T) {
 		limitBackup(t)
 		for _, suffix := range []string{"", "-wal", "-shm", "-journal", ".audit-anchor"} {
@@ -348,6 +359,9 @@ func TestRestoreRefusalsLeaveDestinationUntouched(t *testing.T) {
 			_, err := Restore(f.ctx, RestoreOptions{Database: dst, From: archive, KEKFile: f.keyPath, Clock: f.clk})
 			if cause.Of(err).Code != "restore_destination_exists" {
 				t.Fatalf("expected existing file refusal; got %v", err)
+			}
+			if !strings.Contains(err.Error(), dst+suffix) || !strings.Contains(err.Error(), RestoreCommand) {
+				t.Fatalf("the refusal names neither the file nor the next step: %v", err)
 			}
 			b, err := os.ReadFile(dst + suffix)
 			must(t, err)

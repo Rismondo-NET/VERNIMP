@@ -149,14 +149,24 @@ func (f *fixture) probe(d delivery, at time.Time, match bool, problem string) {
 	for _, e := range d.endpoints {
 		f.n++
 		served := ""
-		if problem == "" {
-			served = "served"
+		if match && problem == "" {
+			served = f.fingerprint(d.version)
+		} else if problem == "" {
+			served = "another leaf"
 		}
 		f.tx(func(tx *sql.Tx) error {
 			return store.CreateObservation(f.t.Context(), tx, store.Observation{ID: fmt.Sprintf("obs_%d", f.n), DeploymentID: d.id, BindingID: d.binding, Host: e.Host, Port: e.Port, SNI: e.SNI,
 				Checked: at, ServedLeafFP: served, FingerprintMatch: match, NameMatch: match, ChainResult: "ok", Error: problem})
 		})
 	}
+}
+
+func (f *fixture) fingerprint(version string) (out string) {
+	f.t.Helper()
+	if err := f.db.SQL().QueryRowContext(f.t.Context(), `SELECT fingerprint FROM versions WHERE id=?`, version).Scan(&out); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
 }
 
 func (f *fixture) alert(objectType, object, condition string, opened time.Time, closed time.Time, reason string) {

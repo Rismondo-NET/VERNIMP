@@ -41,6 +41,9 @@ type Facts struct {
 	Presented          int       `json:"presentedCerts"`
 	NameMatches        *bool     `json:"nameMatches"`
 	SelfSigned         bool      `json:"selfSigned"`
+	// SNI is the TLS server name that was asked for when it differs from the
+	// address. A server can present another certificate for each name.
+	SNI string `json:"sni,omitempty"`
 }
 
 func inspect(certs []*x509.Certificate, host string, now time.Time, roots *x509.CertPool, known []*x509.Certificate) Facts {

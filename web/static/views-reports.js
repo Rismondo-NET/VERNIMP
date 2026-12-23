@@ -108,9 +108,9 @@
   function inventoryCharts(certificates, bindings) {
     if (!certificates.length) return '';
     const statusCounts = new Map();
-    for (const c of certificates) statusCounts.set(c.state, (statusCounts.get(c.state) || 0) + 1);
+    for (const c of certificates) statusCounts.set(V.ui.shownState(c), (statusCounts.get(V.ui.shownState(c)) || 0) + 1);
     const due = statusCounts.get('renewal_due') || 0;
-    const manual = certificates.filter((c) => c.state === 'renewal_due' && c.renewalSource === 'manual').length;
+    const manual = certificates.filter((c) => V.ui.shownState(c) === 'renewal_due' && c.renewalSource === 'manual').length;
     const dueLabel = manual === 0 ? 'Renewal due' : manual === due ? 'Upload due' : 'Renewal or upload due';
     return html`<div class="report-chart-grid">
       ${donut('report-status', 'Certificate status', 'certificate', Object.entries(CERTIFICATE_STATES).map(([key, [tone, label]]) =>
@@ -286,7 +286,7 @@
     return endpoints.map((e) => {
       // lastExpiry survives failed probes. It is then historical evidence only.
       const status = e.paused ? 'Paused' : !e.lastStatus ? 'Awaiting first probe'
-        : e.lastStatus === 'unreachable' ? 'Unreachable' : e.lastStatus === 'observed' ? 'Observed' : 'Needs attention';
+        : e.lastStatus === 'unreachable' ? 'Unreachable' : e.lastStatus === 'observed' ? 'Observed' : e.lastStatus === 'not_checked' ? 'Not checked' : 'Needs attention';
       return { name: e.name, c: inventory.get(e.certificateId), e, status,
         ...expiryDate(!e.paused && e.lastStatus === 'observed' ? e.lastExpiry : null) };
     }).sort(byExpiry);
@@ -397,12 +397,12 @@
       },
     ];
     if (monitors !== undefined) groups.push({
-      id: 'monitors', label: 'Monitored endpoints', rows: monitors, heading: 'Monitored services',
+      id: 'monitors', label: 'Watched services', rows: monitors, heading: 'Monitored services',
       note: monitors?.length ? expirySummary(monitors, now) : 'No endpoints configured',
       description: 'Only successful, active checks count toward expiry totals. Open a service to see its fingerprint, trust and name checks.',
       columns: ['Endpoint', 'Monitoring', 'Observed expiry', 'Inventory expiry'],
       cells: monitorCells,
-      empty: html`<p>No monitored endpoints. <a href="#discovery/monitored-endpoints">Open monitored endpoints</a> to review monitoring options.</p>`,
+      empty: html`<p>No watched services. <a href="#discovery/monitored-endpoints">Open watched services</a> to review monitoring options.</p>`,
     });
     return groups;
   }
@@ -610,16 +610,15 @@
 
   async function reportData(trustOnly) {
     if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
-    const [certificates, alerts, endpoints, customerReports] = await Promise.all([
+    const [certificates, alerts, endpoints] = await Promise.all([
       trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => r.certificates),
       trustOnly ? undefined : optionalList('alerts', 'alerts'),
       may('read') && !V.api.isSample() ? optionalList('monitorEndpoints', 'endpoints') : undefined,
-      may('read') && !trustOnly ? optional('customerReports') : undefined,
     ]);
     const inventory = new Map((certificates || []).map((c) => [c.id, c]));
     const deployments = certificates?.some((c) => c.totalBindings) ? await optionalList('deployments', 'deployments') : [];
     // Refresh time-based filters on the shell's poll even when the API data is unchanged.
-    return { certificates, alerts, customerReports, minute: Math.floor(clock.now() / 60000),
+    return { certificates, alerts, minute: Math.floor(clock.now() / 60000),
       probes: certificates && deployments && deliveryProbes(deployments, inventory),
       monitors: endpoints && monitorRows(endpoints, inventory) };
   }
@@ -686,14 +685,14 @@
         ${trustPanel('Delivery endpoints', probes,
           'Addresses come from the latest delivery plan for each current binding and may have changed since. The issuer comes from a stored leaf with the observed fingerprint. A match alone does not establish trust.',
           'No delivery probes to show. A binding without a live check has no observed trust result.', now)}
-        ${monitors !== undefined && trustPanel('Monitored endpoints', monitors,
+        ${monitors !== undefined && trustPanel('Watched services', monitors,
           'The issuer comes from the served leaf. Open a service to review the chain and any linked fingerprint comparison.',
-          html`No monitored endpoints. <a href="#discovery/monitored-endpoints">Review monitoring</a>`, now)}
+          html`No watched services. <a href="#discovery/monitored-endpoints">Review monitoring</a>`, now)}
       </div>`;
     },
   };
 
-  V.views.reports = {
+  V.views['reports-inventory'] = {
     section: 'reports',
     title: 'Reports',
     holdRefresh: V.ui.rowMenuOpen,
@@ -712,9 +711,9 @@
         html`${V.ui.linkButton('Service trust', '#reports/trust')}
           <button type="button" data-jump="report-agenda">90-day agenda</button>
           <button type="button" data-jump="report-downloads">Downloads</button>`)}
+        ${may('read') && V.customerReports.tabs('inventory')}
         ${!alerts && html`<div class="report-warning" role="status">Alert details are unavailable. Certificate dates are still shown.
           <button type="button" data-report-retry>Try again</button></div>`}
-        ${data.customerReports !== undefined && V.customerReports.panel(data.customerReports)}
         ${dashboard(groups, params, from)}
         ${inventoryCharts(certificates, bindings)}
         ${weeks.some((week) => week.entries.length) && timeline(weeks, from, until)}

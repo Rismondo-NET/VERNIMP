@@ -21,6 +21,7 @@ var tableClasses = map[string]tableClass{
 	"console_certificate":      platformOnly,
 	"agent_console_address":    platformOnly,
 	"platform_updates":         platformOnly,
+	"server_settings":          platformOnly,
 	"tenants":                  platformOnly,
 	"tenant_keys":              platformOnly,
 	"tenant_members":           platformOnly,
@@ -29,6 +30,12 @@ var tableClasses = map[string]tableClass{
 	"tenant_routes":            platformOnly,
 	"tenant_networks":          platformOnly,
 	"device_claims":            platformOnly,
+	"tenant_transitions":       platformOnly,
+	"tenant_deletion_policy":   platformOnly,
+	"console_permits":          platformOnly,
+	"console_keys":             platformOnly,
+	"listener_names":           platformOnly,
+	"shared_console_adoption":  platformOnly,
 	"backup_sets":              platformOnly,
 	"backup_set_members":       platformOnly,
 
@@ -61,7 +68,7 @@ var tableClasses = map[string]tableClass{
 	"setup_guide":                    everyFile,
 	"access_policy":                  everyFile,
 	"production_agent_release_halts": everyFile,
-	"policy":                         everyFile, // the platform uses only the backup age
+	"policy":                         everyFile, // the platform uses only the backup age and confirm_again
 
 	"split_attempts":                  tenantOnly, // Historical evidence stays with the original audit chain.
 	"observations":                    tenantOnly,
@@ -92,6 +99,7 @@ var tableClasses = map[string]tableClass{
 	"private_acme_profiles":           tenantOnly,
 	"acme_orders":                     tenantOnly,
 	"acme_revocations":                tenantOnly,
+	"leaked_keys":                     tenantOnly,
 	"ca_time_observations":            tenantOnly,
 	"adcs_profiles":                   tenantOnly,
 	"adcs_profile_agents":             tenantOnly,
@@ -119,6 +127,7 @@ var tableClasses = map[string]tableClass{
 	"deployment_binding_evidence":     tenantOnly,
 	"acm_slots":                       tenantOnly,
 	"service_apply_journal":           tenantOnly,
+	"host_certificate_choices":        tenantOnly,
 	"host_pauses":                     tenantOnly,
 	"device_addresses":                tenantOnly,
 	"device_address_policy":           tenantOnly,
@@ -162,6 +171,12 @@ var tableClasses = map[string]tableClass{
 	"discovery_sources":               tenantOnly,
 	"report_provider":                 tenantOnly, // The sender a tenant prints on its own reports.
 	"customer_reports":                tenantOnly,
+	"customer_report_notes":           tenantOnly,
+	"customer_report_sends":           tenantOnly,
+	"customer_report_files":           tenantOnly,
+	"customer_report_policy":          tenantOnly,
+	"customer_report_labels":          tenantOnly,
+	"system_setups":                   tenantOnly,
 	"monitor_policy":                  tenantOnly,
 	"monitored_endpoints":             tenantOnly,
 	"monitor_observations":            tenantOnly,

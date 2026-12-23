@@ -179,7 +179,7 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	change(work)
 	change(`INSERT INTO steps(job_id,seq,name,state,idempotency_key,outcome,next_run_ms)
 		VALUES('login-test',0,'check','unknown','login-test/check','unknown',10)`)
-	if other.idleForSuspension(ctx) {
+	if other.drainedForHandoff(ctx, false) {
 		t.Fatal("unresolved work must still block suspension")
 	}
 	// A platform-wide grant reaches the busy tenant: refused before commit.
@@ -189,7 +189,9 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 	if registered != 0 {
 		t.Fatal("a platform-wide grant committed while another tenant had unresolved work")
 	}
-	other.stateChange.Lock()
+	if !other.stateChange.TryLock() {
+		t.Fatal("fixture: the other tenant is busy")
+	}
 	blocked(subject, group)
 	other.stateChange.Unlock()
 	// An unrelated tenant must still prove that the identity is absent. Even a
@@ -323,7 +325,8 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		return id
 	}
 	orig, rev := makeCert("original"), makeCert("revision")
-	splitCheck(t, store.LinkCertificateRevision(ctx, q, orig, rev))
+	_, err = q.ExecContext(ctx, `INSERT INTO certificate_revisions(original_id,revision_id) VALUES(?,?)`, orig, rev)
+	splitCheck(t, err)
 	detail := func(token string, local bool) {
 		t.Helper()
 		w := guestRequest(t, ctx, handler, origin, token)("GET", "certificates/"+orig, all.ActiveTenantID, "", 200)
@@ -370,8 +373,11 @@ func checkTenantSAML(t *testing.T, a *App, password, target string) {
 		t.Fatal("unlock changed the original identity or grant")
 	}
 	read("certificates", target, 200)
-	viewer = guest
+	clk.Advance(time.Minute)
+	release := holdRestored(t, a, mine, other)
+	viewer = login(subject, group)
 	guest = login(idfixture.UUID(98), idfixture.UUID(97))
+	release()
 	_, all, err = a.Auth.AuthenticateSession(ctx, guest.Value)
 	splitCheck(t, err)
 	if !all.PlatformAdmin {

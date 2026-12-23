@@ -75,7 +75,7 @@ func (a Acting) SetWorkerHostMode(ctx context.Context, id, mode string) (workerc
 		return err
 	})
 	if errors.Is(err, workerchan.ErrSuspended) {
-		err = conflictf("this host is suspended after a restore; confirm its key and reinstate it before enabling delivery")
+		err = conflictf("this computer is paused after a restore; compare its key and resume it before enabling delivery")
 	}
 	if errors.Is(err, workerchan.ErrConflict) {
 		err = conflictf("delivery requires an active host with a valid identity and an acknowledged restore")
@@ -101,6 +101,9 @@ func (a Acting) SetWorkerHostRoles(ctx context.Context, id, roles, previous, rep
 		_, err = a.s.Approvals.Admit(ctx, tx, sc, a.who.ID, "worker_host:"+h.ID)
 		return err
 	})
+	if errors.Is(err, workerchan.ErrInvalid) {
+		return h, invalid("choose the Windows service roles from the list of the host")
+	}
 	if errors.Is(err, workerchan.ErrConflict) {
 		return h, conflictf("Refresh the host and check its roles. The Windows agent must support role changes, delivery must be enabled and pending writes must finish first.")
 	}

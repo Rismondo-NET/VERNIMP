@@ -28,15 +28,19 @@ var _ adapters.BindingApplyAdapter = (*Adapter)(nil)
 
 func (a *Adapter) Manifest() adapters.Manifest {
 	kind, name := Type, "TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC)"
-	setup := "Choose this for TrueNAS Community Edition or SCALE 25.04 and later. Use an API key with access to the WebSocket API at /api/current."
+	setup := "Choose this for TrueNAS Community Edition or SCALE 25.04 and later, which answer at /api/current."
 	if a.core {
 		kind, name = TypeCore, "TrueNAS CORE (REST v2)"
-		setup = "Choose this for TrueNAS CORE 13, or SCALE before 25.04, which use REST v2. Use an API key with access to /api/v2.0."
+		setup = "Choose this for TrueNAS CORE 13, or SCALE before 25.04, which answer at /api/v2.0."
 	}
 	return adapters.Manifest{
 		Type: kind, DisplayName: name,
-		Setup:        []string{setup, "Use the direct Web UI address and its current public certificate. VERNIMP updates the pin when it changes the Web UI certificate.", "Allow reading the host ID, certificates, settings and import jobs, importing certificates, changing the UI certificate and restarting the Web UI. A restart can interrupt open sessions."},
-		BindingKinds: []adapters.BindingKind{{Kind: WebUI, Description: "TrueNAS Web UI and API over HTTPS", Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true}},
+		Setup: []string{setup,
+			"In TrueNAS, create an API key for VERNIMP and copy it. TrueNAS shows it once.",
+			"Its user has to read the host ID, certificates, settings and jobs, import certificates, change the web interface certificate and restart the web interface."},
+		SignIn: &adapters.SignIn{Port: 443, Credential: "API key"},
+		BindingKinds: []adapters.BindingKind{{Kind: WebUI, Description: "TrueNAS Web UI and API over HTTPS", Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true,
+			Effect: "The TrueNAS web interface restarts. Open sessions may disconnect."}},
 		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingAffectsControlChannel: true, VerificationPropagationDelay: 30 * time.Second},
 	}
 }

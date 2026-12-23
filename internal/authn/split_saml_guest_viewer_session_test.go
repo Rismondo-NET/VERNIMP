@@ -197,7 +197,7 @@ func TestSplitSAMLGuestViewerSessionEvidence(t *testing.T) {
 
 func TestSplitSAMLGuestViewerSessionWindow(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"partial open", "cancel", "closed", "wrong journal", "wrong generation", "wrong reader", "borrowed cell", "borrowed platform", "lost ready", "expired", "disabled", "cell rollback"} {
+	for _, mode := range []string{"partial open", "cancel", "closed", "wrong journal", "wrong generation", "wrong reader", "borrowed cell", "borrowed platform", "lost ready", "expired", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -245,9 +245,6 @@ func TestSplitSAMLGuestViewerSessionWindow(t *testing.T) {
 				return good.OpenViewerReader(ctx)
 			}
 			p.Close = func() error { closes++; return good.Close() }
-			if mode == "cell rollback" {
-				cell.Audit.Observe(func(context.Context, *sql.Tx, audit.Event, time.Time) error { return context.Canceled })
-			}
 			refuseViewerSession(t, ctx, d, p)
 			refuseViewerSession(t, ctx, d, good)
 			if opens != 1 || closes != 1 || v.gateOpen {
@@ -378,7 +375,7 @@ func TestSplitSAMLGuestViewerSessionCommit(t *testing.T) {
 			if got.State != flow || v.gateOpen || reads != n || samlCount(t, q, `SELECT count(*) FROM sessions`) != want ||
 				samlCount(t, q, `SELECT count(*) FROM audit_log WHERE action='session.tenant_entered'`) != want ||
 				samlCount(t, q, `SELECT count(*) FROM users WHERE display_name='changed'`) != 0 ||
-				samlCount(t, cell.DB.SQL(), `SELECT count(*) FROM audit_log WHERE action='session.tenant_entered' AND outcome='intended'`) != 1 {
+				samlCount(t, cell.DB.SQL(), `SELECT count(*) FROM audit_log WHERE action='session.tenant_entered' AND outcome='ok'`) != 0 {
 				t.Fatal("wrong durable boundary, admission or replay")
 			}
 			checkedSAML{fed: v.fed, flow: v.flow}.state(t, store.FlowFailed, entraid.Internal)
@@ -434,8 +431,8 @@ func TestSplitSAMLGuestViewerSession(t *testing.T) {
 		rows[1].Action != "session.sign_in" || !reflect.DeepEqual(rows[1].Detail, map[string]any{"method": SourceDirectory}) {
 		t.Fatal("unexpected audit detail")
 	}
-	for n, c := range v.plan.Cells {
-		if samlCount(t, c.DB.SQL(), `SELECT count(*) FROM sessions`) != 0 || samlCount(t, c.DB.SQL(), `SELECT count(*) FROM audit_log WHERE action='session.tenant_entered' AND actor=? AND outcome='intended' AND json_extract(detail,'$.correlationId')=? AND json_extract(detail,'$.direction')='enter'`, u.ID, pair) != n {
+	for _, c := range v.plan.Cells {
+		if samlCount(t, c.DB.SQL(), `SELECT count(*) FROM sessions`) != 0 || samlCount(t, c.DB.SQL(), `SELECT count(*) FROM audit_log WHERE action='session.tenant_entered' AND actor=? AND json_extract(detail,'$.correlationId')=?`, u.ID, pair) != 0 {
 			t.Fatal("unexpected cell entry")
 		}
 	}

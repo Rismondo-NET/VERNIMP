@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/fortiosdouble"
@@ -30,17 +31,24 @@ func TestDeviceIdentityCheckStopsAfterOneRead(t *testing.T) {
 	}
 	c.must(204, "PUT", base+"/credential", map[string]any{"token": store.NewID("invalid")})
 	w.expectCause(c.must(502, "POST", path, nil)["cause"], "credential_rejected", "warning")
-	c.must(409, "POST", path, nil)
+	w.drive()
 	if w.dev.Calls("") != 1 || w.connection().Status != store.StatusCredentialRejected {
 		t.Fatal("a rejected token must stop further contact")
 	}
+	// Only an administrator's test sends it again, once, and a second refusal
+	// leaves the connection as it was.
+	w.user("operator").must(403, "POST", path, nil)
+	w.expectCause(c.must(502, "POST", path, nil)["cause"], "credential_rejected", "warning")
+	if w.dev.Calls("") != 2 || w.connection().Status != store.StatusCredentialRejected || !slices.Contains(w.openAlerts(), "credential_rejected") {
+		t.Fatal("a second refusal must keep the connection rejected")
+	}
 	c.must(204, "PUT", base+"/credential", map[string]any{"token": w.dev.Token})
 	c.must(204, "POST", path, nil)
-	if w.connection().DeviceIdentity == "" || w.dev.Calls("") != 2 || w.dev.Calls(fortiosdouble.CallImport) != 0 || w.hasDeployment() {
+	if w.connection().DeviceIdentity == "" || w.dev.Calls("") != 3 || w.dev.Calls(fortiosdouble.CallImport) != 0 || w.hasDeployment() {
 		t.Fatalf("expected identity only, got %v", w.dev.CallsList())
 	}
 	for _, action := range []string{"connection_profile.credential_tested.intent", "connection_profile.credential_tested"} {
-		if w.auditActions()[action] != 2 {
+		if w.auditActions()[action] != 3 {
 			t.Fatalf("missing audit for %s", action)
 		}
 	}
@@ -48,7 +56,7 @@ func TestDeviceIdentityCheckStopsAfterOneRead(t *testing.T) {
 	w.expectCause(c.must(502, "POST", path, nil)["cause"], "device_rate_limited", "warning")
 	w.dev.SetFaults(fortiosdouble.Faults{})
 	w.expectCause(c.must(502, "POST", path, nil)["cause"], "device_rate_limited", "warning")
-	if w.dev.Calls("") != 3 {
+	if w.dev.Calls("") != 4 {
 		t.Fatal("the test ignored the device pause")
 	}
 }
@@ -126,6 +134,112 @@ func TestReplacedDeviceCredentialOffersTargetedRetry(t *testing.T) {
 	for _, name := range []string{"deploy_failed", "credential_rejected"} {
 		if slices.Contains(w.openAlerts(), name) {
 			t.Fatalf("open alert %s", name)
+		}
+	}
+}
+
+// The system refused the credential for a reason that is solved now: the same
+// credential works again after one test, and the deliveries can resume.
+func TestStoredCredentialWorksAgainAfterATest(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	w.issue()
+	w.drive()
+	w.renew()
+	w.dev.SetFaults(fortiosdouble.Faults{Status: 401})
+	w.drive()
+	c := w.admin()
+	base := "/api/v1/connection-profiles"
+	path := base + "/" + w.connID + "/test-connection"
+	stopped := func() []map[string]any {
+		t.Helper()
+		for _, p := range objects(c.must(200, "GET", base, nil)["connectionProfiles"]) {
+			if p["id"] == w.connID {
+				return objects(p["stoppedDeliveries"])
+			}
+		}
+		t.Fatal("connection not found")
+		return nil
+	}
+	failure := w.deployment()["failure"].(map[string]any)
+	evidence := failure["evidence"].(map[string]any)
+	if w.connection().Status != store.StatusCredentialRejected || evidence["connectionProfileId"] != w.connID || evidence["credentialReplaced"] != nil {
+		t.Fatalf("the failure must name its connection: %v", failure)
+	}
+	w.dev.SetFaults(fortiosdouble.Faults{})
+	calls := w.dev.Calls("")
+	secret := w.connection().AuthSecretID
+	c.must(204, "POST", path, nil)
+	if p := w.connection(); w.dev.Calls("") != calls+1 || p.Status != store.StatusOK || p.StatusDetail != "" || p.AuthSecretID != secret {
+		t.Fatalf("one call must settle it: %d calls, %+v", w.dev.Calls("")-calls, p.Status)
+	}
+	if slices.Contains(w.openAlerts(), "credential_rejected") {
+		t.Fatal("the alert stays open")
+	}
+	w.drive()
+	d := w.deployment()
+	if d["state"] != "needs_attention" && d["state"] != "failed" {
+		t.Fatalf("a delivery resumed by itself: %v", d["state"])
+	}
+	if list := stopped(); len(list) != 1 || list[0]["id"] != d["id"] {
+		t.Fatalf("stopped deliveries: %v", list)
+	}
+	token := objects(w.get("/api/v1/consumers/" + w.consumerID)["bindings"])[0]["reviewToken"].(string)
+	c.must(202, "POST", "/api/v1/deployments/"+d["id"].(string)+"/retry", map[string]any{"recoveryConnectionId": w.connID, "reviewedBindings": []string{token}})
+	w.drive()
+	w.expect(w.deployment(), "stage", "verified")
+	if len(stopped()) != 0 || w.versionCount() != 2 {
+		t.Fatal("the retry must finish the same version")
+	}
+}
+
+// One rejected credential stops every delivery of the connection. They are
+// offered oldest first, because a delivery does not continue while a newer one
+// of the same consumer runs: in this order all of them can continue at once.
+func TestStoppedDeliveriesAreOfferedInTheOrderInWhichTheyCanContinue(t *testing.T) {
+	w := newWorld(t)
+	w.configure(options{})
+	w.issue()
+	w.drive()
+	c := w.admin()
+	first := w.certID
+	w.certID = id(w, c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "lab sign-in", "names": []string{"signin.lab.example.test"},
+		"caProfileId": w.caID, "dnsProfileId": w.dnsID, "environment": "lab", "keyPolicy": "ecdsa-p256"}))
+	w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "signin.lab.example.test"}})
+	second := w.certID
+	w.issue()
+	w.drive()
+	w.expect(w.deployment(), "stage", "verified")
+	w.dev.SetFaults(fortiosdouble.Faults{Status: 401})
+	for _, certificate := range []string{first, second} {
+		c.must(202, "POST", "/api/v1/certificates/"+certificate+"/force-renew", nil)
+		w.drive()
+	}
+	w.dev.SetFaults(fortiosdouble.Faults{})
+	c.must(204, "POST", "/api/v1/connection-profiles/"+w.connID+"/test-connection", nil)
+	w.drive()
+	var stopped []map[string]any
+	for _, p := range objects(c.must(200, "GET", "/api/v1/connection-profiles", nil)["connectionProfiles"]) {
+		if p["id"] == w.connID {
+			stopped = objects(p["stoppedDeliveries"])
+		}
+	}
+	if len(stopped) != 2 || stopped[0]["certificateName"] == "lab sign-in" || stopped[1]["certificateName"] != "lab sign-in" {
+		t.Fatalf("stopped deliveries: %v", stopped)
+	}
+	for _, d := range stopped {
+		var tokens []string
+		for _, b := range objects(w.get("/api/v1/consumers/" + w.consumerID)["bindings"]) {
+			if b["certificateName"] == d["certificateName"] {
+				tokens = append(tokens, b["reviewToken"].(string))
+			}
+		}
+		c.must(202, "POST", "/api/v1/deployments/"+d["id"].(string)+"/retry", map[string]any{"recoveryConnectionId": w.connID, "reviewedBindings": tokens})
+	}
+	w.drive()
+	for _, d := range objects(w.get("/api/v1/deployments")["deployments"]) {
+		if d["state"] != "succeeded" {
+			t.Errorf("%s version %v: %v", d["certificateName"], d["versionNumber"], d["state"])
 		}
 	}
 }

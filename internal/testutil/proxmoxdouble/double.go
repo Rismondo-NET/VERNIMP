@@ -38,6 +38,7 @@ const (
 
 type Faults struct {
 	RejectAuth, RejectWrite, ResetUpload, ResetDelete, ServePrevious bool
+	DropChain                                                        bool // keeps only the leaf of an upload
 	WriteStatus                                                      int
 	ConfigStatus                                                     int
 	Slow, Outage                                                     time.Duration
@@ -211,6 +212,16 @@ func (d *Double) SetForeign(t testing.TB) {
 
 const api = "/api2/json"
 
+// ForgetChain leaves only the leaf in the certificate file and on the wire, as
+// an edit by hand would.
+func (d *Double) ForgetChain() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cert := *d.selected
+	cert.Certificate = cert.Certificate[:1]
+	d.selected, d.served = &cert, &cert
+}
+
 func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	faults := d.faults
@@ -314,7 +325,12 @@ func (d *Double) read(w http.ResponseWriter, r *http.Request) {
 				rows = append(rows, certRow("pveproxy-ssl.pem", selected.Leaf))
 			}
 		case Backup:
-			rows = append(rows, certRow("proxy.pem", selected.Leaf))
+			// Backup Server returns its whole certificate file, the others only the leaf.
+			row := certRow("proxy.pem", selected.Leaf)
+			for _, der := range selected.Certificate[1:] {
+				row["pem"] = row["pem"].(string) + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+			}
+			rows = append(rows, row)
 		case Mail:
 			rows = append(rows, certRow("pmg-api.pem", selected.Leaf))
 		}
@@ -384,6 +400,9 @@ func (d *Double) mutate(w http.ResponseWriter, r *http.Request, faults Faults) {
 	if err != nil || cert.Leaf == nil {
 		respond(w, http.StatusBadRequest, nil)
 		return
+	}
+	if faults.DropChain {
+		cert.Certificate = cert.Certificate[:1]
 	}
 	d.mu.Lock()
 	d.counts.Uploads++

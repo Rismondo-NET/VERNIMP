@@ -1,0 +1,530 @@
+// "Add a certificate": what the flow works out from the server's answers, what the review says, and that one
+// confirmation gives exactly the approvals the person has read. The flow runs in a browser in secure-flow.test.mjs; the
+// server's part is in internal/lifecycle and internal/e2e (system_setup_test.go).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+const NOW = Date.parse('2026-12-13T10:00:00Z');
+const DAY = 864e5;
+const at = (days) => new Date(NOW + days * DAY).toISOString();
+// Values made in the sandbox have its own prototypes.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function flow({ role = 'admin', scripts = [], answer = () => { throw new Error('unexpected call'); } } = {}) {
+  const calls = [];
+  const V = {
+    views: {}, current: { data: {}, name: 'secure' }, settingsTitle: () => '',
+    api: { isSample: () => false, keyed: () => () => 'key', call: async (name, options = {}) => { calls.push({ name, ...plain(options) }); return answer(name, options, calls); } },
+    actions: { register: () => {} }, app: { session: { user: { role, source: 'local' } }, reload: () => {} },
+    forms: { CANCELLED: Symbol('cancelled'), explain: (e) => e.message },
+  };
+  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', pathname: '/', hash: '' }, URL, URLSearchParams, Intl, setTimeout, document: { querySelector: () => null },
+    localStorage: { getItem: () => null, setItem: () => {} } });
+  for (const script of ['ui', 'confirm', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'causes/setup', 'causes/windows_targets', 'approvals', 'views-certs', 'secure-model', 'views-secure', ...scripts])
+    vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  V.ui.clock.now = () => NOW;
+  V.api.ApiError = class extends Error {};
+  // Lists count as lists only when they are made inside.
+  const inside = (value) => vm.runInContext('JSON.parse', ctx)(JSON.stringify(value));
+  return { V, calls, inside, logic: V.secureModel };
+}
+
+const admin = { kind: 'global/admin', description: 'Server certificate of the administrative HTTPS listener (system global)', affects_control_channel: true };
+const portal = { kind: 'user/portal', description: 'Certificate of the sign-in portal', endpoint_optional: true };
+const profile = { kind: 'profile/tls', description: 'TLS profile', params: ['entry'], endpoint_optional: true };
+const adapter = { type: 'box', display_name: 'Box (REST)', capabilities: {}, binding_kinds: [admin, portal, profile] };
+const connection = { id: 'con', adapter: 'box', name: 'Branch firewall', host: 'fw.example.test', port: 8443, environment: 'lab' };
+
+test('a place is the same place however its parameters are ordered, and options are not part of it', () => {
+  const { logic } = flow();
+  assert.equal(logic.placeKey('iis', { site: 'A & B', port: '443', ip: '' }), logic.placeKey('iis', { port: '443', site: 'A & B', 'option.mode': 'Auto' }));
+  assert.deepEqual(plain(logic.parseKey(logic.placeKey('iis', { site: 'A & B', port: '443' }))), { kind: 'iis', params: { port: '443', site: 'A & B' } });
+});
+
+test('a wildcard stands for exactly one label', () => {
+  const { logic } = flow();
+  for (const [pattern, name, want] of [['*.example.test', 'a.example.test', true], ['*.example.test', 'a.b.example.test', false], ['*.example.test', 'example.test', false],
+    ['A.example.test', 'a.EXAMPLE.test', true], ['*.example.test', 'aexample.test', false]]) assert.equal(logic.covers(pattern, name), want, `${pattern} ${name}`);
+});
+
+test('places come with their certificate, who manages them and how the result is seen', () => {
+  const { logic } = flow();
+  const answer = { inventory: { objects: [{ name: 'old', fingerprint: 'AB', dns_names: ['fw.example.test'], not_after: at(5) }],
+    bindings: { 'global/admin': ['old'], 'user/portal': ['gone'], 'profile/tls?entry=web+shop': [], 'other/kind': ['old'] } }, known: { ab: { selfSigned: true, certificateName: 'Old' } } };
+  const places = plain(logic.connectionPlaces({ answer, adapter, connection, managed: [{ key: 'profile/tls?entry=web+shop', certificateName: 'Shop' }] }));
+  assert.deepEqual(places.map((p) => [p.label, p.detail, p.certificate?.title ?? null, p.managed?.certificateName ?? null]),
+    [['Administrative HTTPS listener', '', 'fw.example.test', null], ['Sign-in portal', '', 'gone', null], ['TLS profile', 'web shop', null, 'Shop']]);
+  assert.equal(places[0].certificate.selfSigned, true);
+  assert.deepEqual([places[0].check, places[0].endpoint.port], ['wire', 8443]);
+  // The port of another service is not guessed.
+  assert.deepEqual([places[1].endpoint.port, places[1].optional], [0, true]);
+});
+
+test('a place without a delivery is not finished, however it was saved, and only one the certificate came from is done', () => {
+  const { logic } = flow();
+  const setups = [{ id: 'set', state: 'open', connectionProfileId: 'con', certificateId: 'crt', plan: { places: [{ kind: 'user/portal', params: {} }] } }];
+  const at = (kind, more) => ({ kind, certificateId: 'crt', certificateName: 'Shop', delivered: false, ...more });
+  const [consumer] = [{ id: 'cns', connectionProfileId: 'con', bindings: [at('web_ui'), at('held', { firstDelivery: 'hold' }), at('user/portal'), at('taken', { imported: true }), at('done', { delivered: true })] }];
+  // One that waits for its first delivery is offered again, with what was saved for it.
+  assert.deepEqual(plain(logic.managedPlaces([consumer], setups)).map((p) => [p.key, p.unfinished?.id || p.unfinished]),
+    [['web_ui', true], ['user/portal', 'set'], ['taken', null], ['done', null]]);
+});
+
+test('a service on a computer that waits for its first delivery is offered, and never counts as renewed', () => {
+  const { V, logic } = flow();
+  const binding = (id, more) => ({ id, kind: 'service', params: { path: '/etc/' + id }, endpoints: [], certificateId: 'crt', certificateName: 'Shop', delivered: false, ...more });
+  const consumer = { id: 'cns', connectionProfileId: 'con', bindings: [binding('waits', { firstDelivery: 'automatic' }), binding('old'), binding('done', { delivered: true })] };
+  // The service is recognised by its path. What else is suggested for it now differs from what was saved.
+  V.hostInventory = { adoptionRows: () => consumer.bindings.map((b) => ({ key: b.id, kind: b.kind, label: b.id, params: { ...b.params, unit: 'new' }, paired: { c: consumer, b } })) };
+  const host = { hostname: 'web.example.test', linux: {}, observations: { inventory: { result: { certificates: [{ fingerprint: 'ab', not_after: at(5) }] } } } };
+  const agent = { type: 'agent', capabilities: {}, binding_kinds: [{ kind: 'service', description: 'Service', agent_platform: 'linux', params: ['path', 'unit'] }] };
+  const places = plain(logic.withWaiting(logic.hostPlaces({ host, adapter: agent, consumers: [consumer], managed: logic.managedPlaces([consumer]) }), [consumer]));
+  assert.deepEqual(places.map((p) => [p.detail, p.managed && (p.managed.unfinished ? 'not finished' : 'renewed'), p.waits || '']), [['waits', null, 'crt'], ['old', 'not finished', ''], ['done', 'renewed', '']]);
+  assert.deepEqual(places[0].params, { path: '/etc/waits' });
+});
+
+test('a Windows server is read although some of its services name no place that can be chosen', () => {
+  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const [dc, signing] = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const agent = { type: 'agent', capabilities: {}, binding_kinds: [{ kind: 'ldaps', description: 'Active Directory LDAPS', agent_platform: 'windows', params: ['dc_fqdn'] },
+    { kind: 'iis', description: 'IIS website', agent_platform: 'windows', params: ['site', 'ip', 'port', 'hostname'] }] };
+  const host = { hostname: 'dc.example.test', windows_role_report: 'local:ldaps+iis', observations: { inventory: { result: {
+    certificates: [{ fingerprint: dc, not_after: at(90), details: { dns_names: ['dc.example.test'] } }, { fingerprint: signing, not_after: at(90) }],
+    discovery: { coverage: { ldaps: 'partial', adfs: 'read', iis: 'read' }, uses: [{ provider: 'ldaps', place: 'Local TLS dc.example.test:636', fingerprint: dc },
+      { provider: 'ldaps', place: 'Local TLS dc.example.test:3269', fingerprint: dc }, { provider: 'adfs', place: 'Token-Signing primary', fingerprint: signing }, { provider: 'http_sys', place: 'ip 0.0.0.0:5986', fingerprint: signing },
+        // The registration of the website is the website. It is listed once.
+        { provider: 'iis', place: 'Shop *:8443:', fingerprint: dc }, { provider: 'http_sys', place: 'ip 0.0.0.0:8443', fingerprint: dc }] } } } } };
+  const places = plain(logic.hostPlaces({ host, adapter: agent }));
+  assert.deepEqual(places.map((p) => [p.detail, !!p.reason, p.managed]), [['dc.example.test:636', false, null], ['dc.example.test:3269', true, null],
+    ['Shop, port 8443', false, null], ['Token-Signing primary', true, null], ['ip 0.0.0.0:5986', true, null]]);
+});
+
+test('expired comes first, then self-signed, then the next to expire, and what was not read last', () => {
+  const { logic } = flow();
+  const place = (label, certificate, read = true) => ({ label, detail: '', certificate, read });
+  const order = logic.order([place('valid', { notAfter: at(200) }), place('empty', null), place('unread', null, false), place('own', { selfSigned: true, notAfter: at(300) }),
+    place('soon', { notAfter: at(9) }), place('expired', { notAfter: at(-1) })], NOW);
+  assert.equal(order.map((p) => p.label).join(), 'expired,own,soon,valid,unread,empty');
+});
+
+test('names come from the certificates in use, then from the address, and never from an IP address', () => {
+  const { logic } = flow();
+  const p = (...names) => ({ certificate: { names } });
+  assert.deepEqual(plain(logic.wantedNames([p('A.example.test', '192.0.2.4'), p('a.example.test', 'b.example.test')], connection)), ['a.example.test', 'b.example.test']);
+  assert.deepEqual(plain(logic.wantedNames([{ certificate: null }], connection)), ['fw.example.test']);
+  assert.deepEqual(plain(logic.wantedNames([{ certificate: null }], { host: '192.0.2.4' })), []);
+  assert.deepEqual(plain(logic.wantedNames([{ certificate: null }], { host: 'fw' })), []);
+});
+
+test('the plan asks the live check for a name the certificate covers, and keeps the choice about renewal', () => {
+  const { logic } = flow();
+  const place = { key: 'a', kind: 'global/admin', params: {}, label: 'Admin', detail: '', certificate: { names: ['www.example.test'] }, endpoint: { host: '192.0.2.4', port: 443, sni: '' } };
+  const state = { places: [place, { ...place, key: 'b' }], chosen: new Set(['a']), names: [{ name: 'www.example.test', on: true }, { name: 'x.invalid', on: false }], certificateId: null, caProfileId: '' };
+  const plan = plain(logic.planOf(state, { caProfileId: 'ca', dnsProfileIds: ['dns'], existing: [] }));
+  assert.deepEqual(plan, { places: [{ kind: 'global/admin', params: {}, endpoints: [{ host: '192.0.2.4', port: 443, sni: 'www.example.test' }] }],
+    names: ['www.example.test'], caProfileId: 'ca', dnsProfileIds: ['dns'], unattended: true });
+  const reuse = plain(logic.planOf({ ...state, certificateId: 'crt', unattended: false }, { existing: [{ id: 'crt', names: ['*.example.test'] }] }));
+  // The names in use go along, so that the review can say which of them the certificate lacks.
+  assert.deepEqual([reuse.certificateId, reuse.names, reuse.caProfileId, reuse.unattended], ['crt', ['www.example.test'], undefined, false]);
+});
+
+test('a saved draft is opened from its plan alone and saved unchanged, for every kind of place and whatever the window held', () => {
+  const { logic, inside } = flow();
+  const option = [{ name: 'option.missing', default: 'stop' }];
+  const kinds = [admin, { ...portal, options: option }, { ...profile, options: option }, { kind: 'tls_secret', description: 'TLS secret', params: ['namespace', 'secret_name'], endpoint_optional: true },
+    { kind: 'directory', description: 'Directory service', endpoint_from_target: true }, { kind: 'signing', description: 'Signing certificate', read_back_only: true }, { kind: 'windows_store', description: 'Certificate store' }];
+  const target = { ...adapter, binding_kinds: kinds };
+  const at = (n) => ({ host: `n${n}.example.test`, port: 8000 + n, sni: '' });
+  const many = (n) => Array.from({ length: n }, (_, i) => at(i + 1));
+  const fresh = { names: ['a.example.test', 'fw.example.test'], caProfileId: 'ca2', dnsProfileIds: ['dns2'] };
+  const params = { 'global/admin': {}, 'user/portal': {}, 'profile/tls': { entry: 'web' }, tls_secret: { namespace: 'prod', secret_name: 'shop' }, directory: {}, signing: {}, windows_store: {} };
+  const create = { 'option.missing': 'create' };
+  const cases = [
+    ...kinds.map((k) => [`${k.kind} without an address`, k.kind, {}, [], fresh]),
+    ...['global/admin', 'user/portal', 'profile/tls', 'tls_secret'].flatMap((kind) => [1, 2, 8].map((n) => [`${kind} with ${n}`, kind, {}, many(n), fresh])),
+    ['create if missing', 'profile/tls', create, many(2), fresh],
+    ['an option that was not saved', 'profile/tls', {}, many(1), fresh],
+    ['a server name', 'user/portal', create, [{ ...at(1), sni: 'www.example.test' }, at(2)], fresh],
+    ['an IP address without a server name', 'user/portal', {}, [{ host: '192.0.2.7', port: 443, sni: '' }], fresh],
+    ['a certificate that exists', 'user/portal', create, many(2), { names: ['a.example.test'], certificateId: 'crt' }],
+    ['only this delivery', 'global/admin', {}, many(1), { ...fresh, unattended: false }],
+  ];
+  // The server stores an address without a server name with an empty one.
+  const stored = (plan) => ({ ...plan, places: plan.places.map((p) => ({ ...p, endpoints: p.endpoints.map((e) => ({ sni: '', ...e })) })) });
+  for (const [name, kind, more, endpoints, certificate] of cases) {
+    const place = { kind, params: { ...params[kind], ...more }, endpoints };
+    const plan = { places: [place], unattended: true, ...certificate };
+    const system = { adapter: target, connection, managed: [] };
+    const reported = () => logic.connectionPlaces(inside({ answer: { inventory: { objects: [{ name: 'old', fingerprint: 'AB', dns_names: ['old.example.test'], not_after: at(5) }], bindings: { [logic.placeKey(kind, params[kind])]: ['old'] } } }, ...system }));
+    // The window holds an older version: another address, option and name, and the wish of a link.
+    const other = inside({ ...plan, version: 'v1', certificateId: '', names: ['old.example.test'], places: [{ kind, params: { ...params[kind], 'option.missing': 'other' }, endpoints: [{ host: 'old.example.test', port: 1, sni: '' }] }] });
+    const held = logic.draftOf(undefined, other, inside(system));
+    logic.takeRead(held, reported());
+    held.wantedCertificate = 'linked';
+    for (const window of [undefined, held]) for (const reads of [[reported()], [[]], [reported(), reported()], [reported(), []]]) {
+      const draft = logic.draftOf(window, inside({ ...plan, setupId: 'sup', version: 'v2' }), inside(system));
+      for (const places of reads) logic.takeRead(draft, places);
+      assert.equal(draft.wantedCertificate, undefined, name);
+      const check = inside({ existing: [{ id: 'crt', names: ['a.example.test'] }, { id: 'linked', names: plan.names }], caProfileId: 'ca1', dnsProfileIds: ['dns1'] });
+      assert.deepEqual(stored(plain(logic.planOf(draft, check))), plan, name);
+      // The same version again is the draft of this window, with what was changed in it.
+      assert.equal(logic.draftOf(draft, { version: 'v2' }), draft);
+    }
+  }
+});
+
+test('a place of a plan saved in this window stays when the next read does not report it', () => {
+  const { logic, inside } = flow();
+  const secret = { kind: 'tls_secret', description: 'TLS secret', params: ['namespace', 'secret_name'], endpoint_optional: true };
+  const system = inside({ adapter: { ...adapter, binding_kinds: [secret] }, connection, managed: [] });
+  const params = (name) => ({ namespace: 'prod', secret_name: name });
+  const reported = (...names) => logic.connectionPlaces(inside({ ...plain(system), answer: { inventory: { objects: [], bindings: Object.fromEntries(names.map((n) => [logic.placeKey(secret.kind, params(n)), []])) } } }));
+  const draft = logic.draftOf(undefined, undefined, system);
+  logic.takeRead(draft, reported('shop', 'mail', 'other'));
+  for (const n of ['shop', 'mail']) draft.chosen.add(logic.placeKey(secret.kind, params(n)));
+  draft.names = [{ name: 'a.example.test', on: true }];
+  draft.caProfileId = 'ca';
+  const plan = () => logic.planOf(draft, inside({ existing: [], dnsProfileIds: [] }));
+  const saved = plain(plan());
+  assert.equal(saved.places.length, 2);
+  logic.wasSaved(draft, plan(), 'sup', 'v1');
+  logic.takeRead(draft, reported('shop'));
+  assert.deepEqual(plain(plan()).places.map((p) => p.params.secret_name).sort(), ['mail', 'shop']);
+  // Nothing else is kept: a place that was not chosen goes with the report.
+  assert.equal(draft.places.length, 2);
+});
+
+test('what no field shows stays with a changed draft, and what follows from the certificate is worked out again', () => {
+  const { logic, inside } = flow();
+  const saved = { version: 'v1', places: [{ kind: 'user/portal', params: { 'option.missing': 'create' }, endpoints: [{ host: '192.0.2.7', port: 443, sni: '' }, { host: '192.0.2.8', port: 443, sni: '' }] }],
+    names: ['a.example.test'], caProfileId: 'ca', dnsProfileIds: ['dns2'], unattended: true };
+  const draft = logic.draftOf(undefined, inside(saved), inside({ adapter, connection, managed: [] }));
+  draft.names[0].on = false;
+  draft.names.push({ name: 'b.example.test', on: true });
+  const plan = plain(logic.planOf(draft, inside({ existing: [], dnsProfileIds: ['dns1'] })));
+  assert.deepEqual(plan.places, [{ kind: 'user/portal', params: { 'option.missing': 'create' }, endpoints: [{ host: '192.0.2.7', port: 443, sni: 'b.example.test' }, saved.places[0].endpoints[1]] }]);
+  assert.deepEqual([plan.names, plan.dnsProfileIds], [['b.example.test'], ['dns1']]);
+});
+
+const steps = (...states) => states.map((state, i) => ({ key: ['prepare', 'issue', 'place', 'renew'][i], place: i === 2 ? 0 : -1, ...(typeof state === 'string' ? { state } : state) }));
+const review = (fields = {}) => ({ revision: 'r1.0', system: 'Branch firewall', host: 'fw.example.test', port: 8443, adapter: 'box', environment: 'lab', ownerTeam: '', unattended: true, fresh: false,
+  certificate: { id: '', name: 'fw.example.test', names: ['fw.example.test'], environment: 'lab', issuer: 'Lab CA', issuerEnvironment: 'lab' }, missingNames: [], validatedBy: [], beyondTeam: [],
+  places: [{ kind: 'global/admin', params: {}, options: {}, endpoints: [{ host: 'fw.example.test', port: 8443 }], check: 'wire' }], standing: null, previous: null, agents: [], approvals: [], production: [], problems: [], ...fields });
+const setup = ({ review: r, ...fields } = {}) => ({ id: 'sup', state: 'open', connectionProfileId: 'con', connectionName: 'Branch firewall', certificateId: 'crt', mayApprove: true, mayManage: true, needs: '', author: 'admin',
+  plan: { places: [{ kind: 'global/admin', params: {}, bindingId: 'bnd', endpoints: [] }], names: ['fw.example.test'], unattended: true }, steps: steps('done', 'done', 'seen', 'done'), review: review(r), ...fields });
+const cert = (fields = {}) => ({ id: 'crt', name: 'fw.example.test', names: ['fw.example.test'], currentVersion: 1, versions: [{ id: 'v1', number: 1, notAfter: at(80) }],
+  rows: [{ consumer: { id: 'cns', name: 'Branch firewall' }, binding: { id: 'bnd', kind: 'global/admin', endpoints: [] } }], ...fields });
+const words = (markup) => markup.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const page = (s, c = cert(), role) => {
+  const { V, inside } = flow({ role });
+  return V.views['secure-setup'].render({ setup: inside(s), cert: c && inside(c), session: { user: { source: 'local' } }, kinds: new Map([admin, portal, profile].map((k) => [k.kind, k])) }).text;
+};
+
+test('the page draws the state the server names and decides nothing itself', () => {
+  // The certificate and its delivery look fine, and the server says otherwise: the server counts.
+  const stopped = page(setup({ needs: 'repair', steps: steps('done', 'done', { state: 'person', action: 'resume', problem: { code: 'setup_delivery_paused', message: 'Delivery is paused.', evidence: { consumerId: 'cns' } } }, 'waiting') }));
+  assert.match(stopped, /It stopped\. Solve the cause below/);
+  assert.match(stopped, /Delivery is paused\.[\s\S]*href="#consumers\/cns"/);
+  assert.doesNotMatch(stopped, /In progress|serves the new certificate/);
+  // Nothing is in progress unless the server names a job.
+  assert.doesNotMatch(page(setup({ steps: steps('done', 'waiting', 'waiting', 'waiting') }), null), /In progress|is checking the names|Installing/);
+  assert.match(page(setup({ steps: steps('done', { state: 'working', jobId: 'j' }, 'waiting', 'waiting') }), cert({ versions: [] })), /Lab CA is checking the names/);
+  const at443 = (e) => cert({ rows: [{ consumer: { id: 'cns' }, binding: { id: 'bnd', endpoints: [{ host: 'fw.example.test', port: 8443, checkedAt: at(0), ...e }] } }] });
+  const seen = page(setup({ state: 'finished' }), at443({ fingerprintMatch: true }));
+  assert.match(seen, /Branch firewall serves the new certificate[\s\S]*fw\.example\.test:8443<\/code> serves the new certificate/);
+  // A check took place there. That alone does not say what was found.
+  assert.doesNotMatch(page(setup({ state: 'finished' }), at443({ fingerprintMatch: false })), /8443<\/code> serves/);
+});
+
+const delivered = () => cert({ rows: [{ consumer: { id: 'cns', name: 'Branch firewall' }, binding: { id: 'bnd', kind: 'global/admin', endpoints: [{ host: 'fw.example.test', port: 8443 }],
+  deployment: { id: 'dpl', mode: 'deploy', stage: 'bound', bindings: [{ bindingId: 'bnd' }] } } }] });
+
+test('an address that was not looked at yet can be checked at once', () => {
+  const html = page(setup({ needs: 'repair', steps: steps('done', 'done', { state: 'person', action: 'check', problem: { code: 'setup_not_seen', message: 'Not seen.', evidence: {} } }, 'waiting') }), delivered());
+  assert.match(html, /data-action="probe-binding"/);
+  assert.equal(html.match(/class="[^"]*primary/g).length, 1);
+});
+
+test('a service that the host holds says when VERNIMP goes on, and can be asked at once', () => {
+  const failure = { code: 'binding_service_changed', message: 'Changed.', evidence: { opensAt: at(1) } };
+  const held = cert({ rows: [{ consumer: { id: 'cns', name: 'Shop', worker: { id: 'wrk', hostname: 'srv.example.test' } }, binding: { id: 'bnd', kind: 'global/admin', versions: [{ id: 'v1', number: 1 }], endpoints: [],
+    deployment: { id: 'dpl', jobId: 'job', mode: 'deploy', state: 'needs_attention', versionNumber: 1, bindings: [], failure: { ...failure, summary: 'Changed.', severity: 'error' } } } }] });
+  const show = (evidence) => page(setup({ needs: 'repair', steps: steps('done', 'done', { state: 'person', action: 'retry', problem: { ...failure, evidence } }, 'waiting') }), held);
+  const html = show(failure.evidence);
+  assert.match(html, /It does not check by itself before the maintenance window opens/);
+  assert.match(html, /data-action="retry-delivery"[^>]*data-again="yes"[^>]*>Check again</);
+  assert.match(html, /Open the delivery</);
+  assert.match(show({ windowTooShort: true }), /It does not check by itself\. The maintenance window is shorter than 15 minutes/);
+});
+
+test('a finished setup shows first what was lost since', () => {
+  const lost = (fields, step, c) => page(setup({ state: 'finished', needs: 'repair', updatedAt: at(-9), steps: step, ...fields }), c);
+  const gone = (removed) => ({ state: 'gone', action: 'restart', problem: { code: 'setup_object_removed', message: 'It was removed.', evidence: { removed } } });
+  const certificate = lost({ certificateId: '' }, steps('done', gone('certificate'), 'waiting', 'waiting'), null);
+  assert.match(certificate, /<h1[^>]*>The certificate for Branch firewall is gone<\/h1>[\s\S]*Finished on .*2026/);
+  assert.match(lost({}, steps('done', 'done', gone('place'), 'waiting')), /<h1[^>]*>A place on Branch firewall is gone<\/h1>/);
+  const unseen = lost({}, steps('done', 'done', { state: 'person', action: 'check', problem: { code: 'setup_not_seen', message: 'Not seen.', evidence: {} } }, 'waiting'), delivered());
+  assert.match(unseen, /<h1[^>]*>Branch firewall needs attention<\/h1>/);
+  for (const html of [certificate, unseen]) {
+    assert.doesNotMatch(html, /<h1[^>]*>[^<]*serves the new certificate|The certificate is on/);
+    assert.equal(html.match(/class="[^"]*primary/g).length, 1, 'one main button');
+  }
+  // A renewal under way is neither.
+  const renewing = page(setup({ state: 'finished', updatedAt: at(-60), steps: steps('done', 'done', { state: 'working', jobId: 'j' }, 'waiting') }));
+  assert.match(renewing, /<h1[^>]*>Branch firewall<\/h1>[\s\S]*Finished on/);
+});
+
+test('the choice about renewal is saved with the version that was read, and a refusal is shown on the draft as it is now', async () => {
+  let refuse = true;
+  const { V, calls, inside } = flow({ answer: () => { if (refuse) throw Object.assign(new Error('The plan was changed.'), { status: 409 }); return { id: 'sup', version: 'v3' }; } });
+  let reloads = 0;
+  V.app.reload = async () => { reloads++; };
+  const box = { checked: false };
+  const form = { querySelector: (s) => s === '#secure-unattended' ? box : null };
+  const root = { querySelector: (s) => s === '#secure-confirm' ? form : null };
+  const data = (version) => inside({ setup: setup({ state: 'draft', steps: [], version, review: { production: [{ type: 'certificate', name: 'Shop' }], approvals: [{ action: 'standing', place: -1 }] } }), cert: null, session: { user: { source: 'local' } } });
+  const shown = (version) => V.views['secure-setup'].render({ ...data(version), kinds: new Map([[admin.kind, admin]]) }).text;
+  V.views['secure-setup'].bind(root, data('v1'));
+  await box.onchange();
+  assert.deepEqual([calls[0].name, calls[0].body.version, calls[0].body.plan.unattended, reloads], ['updateSystemSetup', 'v1', false, 1]);
+  assert.match(shown('v2'), /id="secure-unattended" checked[\s\S]*id="secure-confirm-error" role="alert">The plan was changed\./);
+  refuse = false;
+  V.views['secure-setup'].bind(root, data('v2'));
+  await box.onchange();
+  assert.deepEqual([calls[1].body.version, reloads], ['v2', 2]);
+  assert.doesNotMatch(shown('v3'), /The plan was changed/);
+});
+
+test('a stopped setup says that an administrator goes beyond the rules of the team', () => {
+  const stopped = { needs: 'repair', steps: steps('done', 'waiting', { state: 'person', action: 'continue', problem: { code: 'setup_not_allowed', message: 'Not allowed.', evidence: {} } }, 'waiting') };
+  const html = page(setup({ ...stopped, review: { ownerTeam: 'Engineering', beyondTeam: ['the name fw.example.test'] } }));
+  assert.match(html, /This goes beyond what Engineering may do: the name fw\.example\.test\.[\s\S]*data-action="secure-continue"/);
+  assert.doesNotMatch(page(setup(stopped)), /goes beyond/);
+});
+
+test('what is gone is said, and the way out is to start again', () => {
+  const gone = page(setup({ needs: 'repair', certificateId: '', steps: steps('done', { state: 'gone', action: 'restart', problem: { code: 'setup_object_removed', message: 'The certificate was removed, or this setup may not use it any more.', evidence: { removed: 'certificate' } } }, 'waiting', 'waiting') }), null);
+  assert.match(gone, /The certificate was removed[\s\S]*data-action="secure-restart"[^>]*>Start again/);
+  assert.doesNotMatch(gone, /Removed<\/dt>|secure-continue|Solve the cause/);
+});
+
+test('a wait names the authority, the host or the window and says when it goes on', () => {
+  const working = (key, more = {}) => key === 'issue' ? steps('done', { state: 'working', jobId: 'j' }, 'waiting', 'waiting') : steps('done', 'done', { state: 'working', jobId: 'j', ...more }, 'waiting');
+  const queued = { id: 'j', state: 'queued', nextRunAt: at(0.01), cause: { code: 'ca_rate_limited', summary: 'The CA is limiting requests.' } };
+  assert.match(page(setup({ steps: working('issue') }), cert({ versions: [], issueJob: queued })), /Waiting for Lab CA\. [\s\S]*VERNIMP tries again/);
+  const on = (consumer) => cert({ rows: [{ consumer: { id: 'cns', name: 'Shop', ...consumer }, binding: { id: 'bnd', endpoints: [] } }] });
+  assert.match(page(setup({ steps: working('place') }), on({ worker: { hostname: 'srv.example.test', last_seen: at(-1) } })), /Waiting for srv\.example\.test\. Its agent last reported/);
+  assert.match(page(setup({ steps: working('place') }), on({ worker: { hostname: 'srv.example.test', last_seen: at(0) } })), /Installing and checking…/);
+  assert.match(page(setup({ steps: steps('done', 'done', { state: 'waiting', opensAt: at(1) }, 'waiting') }), on({})), /Waits for the maintenance window of <a[^>]*>Shop<\/a>, which opens/);
+});
+
+test('whoever approves later reads the same review as at the start', () => {
+  const facts = (html) => /<dl class="definition secure-summary">.*?<\/dl>/s.exec(html)[0];
+  const r = { approvals: [{ action: 'pair', place: 0 }] };
+  const draft = page(setup({ state: 'draft', steps: [], review: r }), null);
+  const waiting = setup({ needs: 'approval', steps: steps({ state: 'done' }, 'waiting', { state: 'person', action: 'approve' }, 'waiting'), review: r });
+  assert.equal(facts(page(waiting)), facts(draft));
+  assert.match(page(waiting), /Waits for an approval\./);
+  const other = page({ ...waiting, mayApprove: false });
+  assert.equal(facts(other), facts(draft));
+  assert.match(other, /An administrator has to approve this\.[\s\S]*#secure\/sup/);
+  assert.doesNotMatch(other, /secure-password|>Approve</);
+  const rejected = steps('done', 'waiting', { state: 'person', action: 'approve', problem: { code: 'setup_approval_lapsed', evidence: { state: 'rejected', at: at(-1) } } }, 'waiting');
+  assert.match(page({ ...waiting, steps: rejected }), /An approval for this was rejected/);
+});
+
+/** A server that asks for the given approvals one after another. */
+function asks(...actions) {
+  const left = announced(...actions);
+  return (name, options) => {
+    if (name === 'continueSystemSetup') return setup({ needs: left.length ? 'approval' : '', review: { revision: `r1.${left.length}`, approvals: left } });
+    if (name === 'session') return session;
+    if (name === 'createApproval') { left.shift(); return { id: 'apv' }; }
+    throw new Error('unexpected ' + name + JSON.stringify(options));
+  };
+}
+const given = (calls) => calls.filter((c) => c.name === 'createApproval').map((c) => c.body);
+const announced = (...actions) => actions.map((action) => ({ action, place: action === 'pair' ? 0 : -1 }));
+const session = { user: { source: 'local' } };
+const confirmed = (source) => ({ user: { source }, recentConfirmation: { method: 'password', signIn: true, confirmedAt: at(-0.01), expiresAt: at(0.03) } });
+
+test('one confirmation gives exactly the approvals of the review that was read', async () => {
+  const { V, calls } = flow({ answer: asks('pair', 'standing', 'issue') });
+  const end = await V.secure.run(setup(), announced('pair', 'standing', 'issue'), 'secret', null);
+  assert.equal(end.needs, '');
+  // The page names the review. What the approval is for is written by the server.
+  assert.deepEqual(given(calls), [3, 2, 1].map((left) => ({ setupId: 'sup', revision: `r1.${left}`, password: 'secret' })));
+  assert.deepEqual(calls.filter((c) => c.name === 'continueSystemSetup').map((c) => c.body), Array(4).fill({ revision: 'r1.0' }));
+});
+
+test('facts that changed while it goes on stop the run, although the approval was announced', async () => {
+  const { V, calls } = flow({ answer: (name) => name === 'continueSystemSetup' && setup({ needs: 'approval', review: { revision: 'r2.1', approvals: announced('issue') } }) });
+  await V.secure.run(setup(), announced('issue'), 'secret', null);
+  assert.deepEqual(given(calls), []);
+});
+
+test('an approval that was not announced stops the run and is not given', async () => {
+  const { V, calls } = flow({ answer: asks('pair', 'issue') });
+  const end = await V.secure.run(setup(), announced('pair'), 'secret', null);
+  assert.equal(given(calls).length, 1);
+  assert.equal(end.review.approvals[0].action, 'issue');
+});
+
+test('a person who may not approve starts the setup and gives nothing', async () => {
+  const { V, calls } = flow({ role: 'scoped', answer: asks('pair') });
+  await V.secure.run(setup({ mayApprove: false }), [], '', null);
+  assert.deepEqual(calls.map((c) => c.name), ['continueSystemSetup']);
+});
+
+test('a changed plan or a refused password ends the run at that approval', async () => {
+  for (const [status, text] of [[409, 'The plan was changed. Review it again.'], [403, 'the password is wrong']]) {
+    const server = asks('pair', 'issue');
+    const { V, calls } = flow({ answer: (name, options) => { if (name === 'createApproval') throw Object.assign(new Error(text), { status }); return server(name, options); } });
+    await assert.rejects(V.secure.run(setup(), announced('pair', 'issue'), 'secret', null), { message: text });
+    assert.equal(given(calls).length, 1);
+  }
+});
+
+test('the sign-in covers every approval of the review, and nothing is asked', async () => {
+  for (const source of ['local', 'ldap', 'entra']) {
+    const { V, calls } = flow({ answer: (name, options) => name === 'session' ? confirmed(source) : server(name, options) });
+    const server = asks('pair', 'standing', 'issue');
+    V.app.session.user.source = source;
+    await V.secure.run(setup(), announced('pair', 'standing', 'issue'), '', null);
+    assert.deepEqual(given(calls), [3, 2, 1].map((left) => ({ setupId: 'sup', revision: `r1.${left}` })), source);
+    assert.ok(!calls.some((c) => c.name === 'reauthApproval'), source);
+  }
+});
+
+test('the review says when it was confirmed, or asks for the password, also for an approval that gets wider', () => {
+  const { V, inside } = flow();
+  const form = (session) => V.views['secure-setup'].render({ setup: inside(setup({ state: 'draft', steps: [], review: { approvals: announced('standing'),
+    standing: { actions: ['deliver', 'renew'], expiresAt: at(40), places: [{ system: 'Mail', kind: 'user/portal', params: {} }, { system: 'Branch firewall', kind: 'global/admin', params: {} }], others: 1 },
+    previous: { actions: ['renew'], places: 2, addedAgents: [], approverDisabled: true } } })), cert: null, session, kinds: new Map([[admin.kind, admin], [portal.kind, portal]]) });
+  assert.doesNotMatch(form(confirmed('local')).text, /secure-password/);
+  assert.match(form(confirmed('local')).text, /data-confirmed>Confirmed \d\d:\d\d when you signed in\.</);
+  assert.match(form(session).text, /id="secure-password"/);
+  assert.doesNotMatch(form(session).text, /data-confirmed|chose at sign-in|a moment ago/);
+  const text = words(form(session));
+  assert.match(text, /these 3 places: Mail, Sign-in portal Branch firewall, Administrative HTTPS listener 1 place of other teams/);
+  assert.match(text, /The approval ends .* This place joins the approval that exists for its renewal\. It then also covers: deliver a certificate version to a system\. Whoever gave it may no longer approve/);
+});
+
+const facts = (fields) => {
+  const { V, inside } = flow();
+  return words(V.secure.reviewFacts({ setup: inside(setup({ state: 'draft', review: fields })), kinds: new Map([[admin.kind, admin], [portal.kind, portal]]) }));
+};
+
+test('the review says what is ordered, where it goes, how it is checked and what is production', () => {
+  const lab = facts();
+  assert.match(lab, /fw\.example\.test New, issued by Lab CA Lab/);
+  assert.match(lab, /Goes to Branch firewall fw\.example\.test:8443 Administrative HTTPS listener/);
+  assert.match(lab, /VERNIMP connects to fw\.example\.test:8443 and checks that the new certificate is served/);
+  assert.match(lab, /Nothing here is marked as production/);
+  const production = { production: [{ type: 'certificate', name: 'Shop' }] };
+  assert.match(facts(production), /Renewal By itself.* Production Production the certificate Shop/);
+  assert.match(facts({ ...production, unattended: false }), /Each renewal waits for an approval/);
+  const other = facts({ missingNames: ['vpn.example.test'], ownerTeam: 'Engineering', beyondTeam: ['the name fw.example.test'], places: [{ kind: 'user/portal', params: {}, options: { 'Restart the service': 'yes' }, endpoints: [], check: 'none' }] });
+  assert.match(other, /It does not cover vpn\.example\.test\./);
+  assert.match(other, /Belongs to Engineering This goes beyond what Engineering may do: the name fw\.example\.test/);
+  assert.match(other, /Sign-in portal Restart the service: yes/);
+  assert.match(other, /It has no address to check the result/);
+});
+
+test('the review names everything that selects a place, and no stored credential', () => {
+  const secret = { kind: 'tls_secret', description: 'TLS secret in a namespace', params: ['namespace', 'secret_name'] };
+  const p12 = { kind: 'linux_pfx', description: 'Linux PKCS#12 file', params: ['pkcs12_path', 'password_secret_id'] };
+  const { V, inside } = flow();
+  const text = (kind, params) => V.secureModel.placeText(new Map([[kind.kind, kind]]), inside({ kind: kind.kind, params }));
+  assert.match(text(secret, { namespace: 'prod', secret_name: 'payments-gateway' }), /namespace prod, secret name payments-gateway$/);
+  const iis = { kind: 'iis', description: 'IIS HTTPS site binding (Windows Server 2019, build 17763, or later)', params: ['site', 'ip', 'port', 'hostname'] };
+  assert.equal(text(iis, { ip: '*', port: '9443', site: 'Default Web Site', hostname: '', 'option.iis_ssl_mode': 'auto' }), 'IIS website: Default Web Site, port 9443');
+  assert.equal(text(iis, { ip: '192.0.2.7', port: '443', site: 'Shop', hostname: 'shop.example.test' }), 'IIS website: Shop, shop.example.test, 192.0.2.7, port 443');
+  assert.match(text(p12, { pkcs12_path: '/etc/app/tls.p12', password_secret_id: 'sec_1' }), /pkcs12 path \/etc\/app\/tls\.p12$/);
+});
+
+test('one of several ways to name a place is a choice with one field', () => {
+  const { logic, inside } = flow();
+  const kind = { kind: 'cloud', description: 'Cloud certificate', params: ['arn', 'slot'], endpoint_optional: true,
+    one_of: [{ param: 'slot', label: 'Import a new certificate', field: 'Name for it' }, { param: 'arn', label: 'Replace an imported certificate', field: 'ARN' }] };
+  const kinds = logic.fillInKinds(inside({ adapter: { ...adapter, binding_kinds: [kind, profile] } }));
+  assert.deepEqual(plain(kinds.map((k) => [k.id, k.params, k.choice?.field ?? null])), [['cloud slot', ['slot'], 'Name for it'], ['cloud arn', ['arn'], 'ARN'], ['profile/tls', ['entry'], null]]);
+  const p = logic.typedPlace(kinds[0], { slot: 'shop' }, { connection });
+  assert.deepEqual([p.key, p.detail, p.typed], ['cloud?slot=shop', 'shop', true]);
+});
+
+test('what is decided about a place does not say which place it is, and only a described place is asked what the list answers', () => {
+  const { logic } = flow();
+  const kind = { kind: 'store', description: 'Keystore', params: ['path', 'password_secret_id'], options: [{ name: 'option.missing', label: 'This file', default: 'stop', values: ['stop', 'create'], unlisted: true }] };
+  const typed = logic.typedPlace(kind, { path: '/etc/a.p12' }, { connection });
+  assert.deepEqual([typed.key, typed.secret, typed.options.length, plain(typed.params)], [logic.placeKey('store', { path: '/etc/a.p12', password_secret_id: 'sec', 'option.missing': 'create' }), 'password_secret_id', 1, { 'option.missing': 'stop', path: '/etc/a.p12' }]);
+  const listed = logic.connectionPlaces({ answer: { inventory: { objects: [], bindings: {}, places: [{ binding: 'store?path=%2Fetc%2Fa.p12', name: 'a.p12', managed: true, subject: 'CN=a.example.test,O=Example' },
+    { binding: 'store?path=%2Fetc%2Fb.p12', name: 'b.p12', managed: false, cause: { code: 'x', summary: 'Somebody else renews it.' } }] } }, adapter: { ...adapter, binding_kinds: [kind] }, connection });
+  assert.deepEqual(plain(listed.map((p) => [p.detail, p.options.length, p.certificate?.names ?? null, p.reason])), [['a.p12', 0, ['a.example.test'], ''], ['b.p12', 0, null, 'Somebody else renews it.']]);
+  // A new read keeps what was decided.
+  const draft = logic.draftOf(undefined, undefined, {});
+  draft.places = [{ ...typed, params: { ...typed.params, 'option.missing': 'create', password_secret_id: 'sec' } }];
+  logic.takeRead(draft, [logic.typedPlace(kind, { path: '/etc/a.p12' }, { connection })]);
+  assert.deepEqual(plain(draft.places[0].params), { path: '/etc/a.p12', 'option.missing': 'create', password_secret_id: 'sec' });
+});
+
+test('the name of a known service fills in its port, its protocol and what else it needs', () => {
+  const { logic } = flow();
+  const kind = { kind: 'generic_unit', description: 'Service', params: ['unit', 'fullchain_path', 'key_path', 'key_uid'], optional_params: ['key_uid'], options: [{ name: 'option.probe_protocol', default: 'tls', values: [] }],
+    pem_templates: [{ unit: 'mail.service', port: 25, key_owner: 'root', probe_protocol: 'smtp_starttls' }, { unit: 'proxy.service', port: 443, key_owner: 'service' }] };
+  const paths = { fullchain_path: '/etc/a.pem', key_path: '/etc/a.key' };
+  const mail = logic.typedPlace(kind, { unit: 'mail.service', ...paths }, { connection });
+  assert.deepEqual([mail.endpoint.port, mail.params['option.probe_protocol'], mail.options.length], [25, 'smtp_starttls', 0]);
+  assert.deepEqual(plain(logic.missingOf(kind, { unit: 'mail.service', ...paths })), []);
+  assert.deepEqual(plain(logic.missingOf(kind, { unit: 'proxy.service', ...paths })), ['key_uid']);
+});
+
+test('the first delivery is a line of its own above the button, and the choice about renewal stands with the list', () => {
+  const production = [{ type: 'certificate', name: 'Shop' }];
+  const draft = (r) => page(setup({ state: 'draft', steps: [], review: { production, ...r } }), null);
+  const both = draft({ approvals: [{ action: 'standing', place: -1 }], standing: { actions: ['deliver', 'renew'], expiresAt: null, places: [{ system: 'Branch firewall', kind: 'global/admin', params: {} }], others: 0 } });
+  assert.match(both, /Renew and install by itself<\/span><\/label>\s*<h3[^>]*>With this you approve/);
+  const lines = [...both.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1].replace(/<[^>]+>/g, '')).filter((l) => /private key on|without asking/.test(l));
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^Put .* and its private key on Branch firewall, .*, now$/);
+  // An approval that names this delivery is that line already.
+  assert.doesNotMatch(draft({ approvals: [{ action: 'pair', place: 0 }] }), /, now</);
+});
+
+test('a certificate the target can never take leads to another one, not to the same delivery again', () => {
+  const { V, inside } = flow();
+  Object.assign(V.causes.CODES, { example_key_type: { otherCertificate: true, text: () => 'It needs another key.' } });
+  const next = V.model.nextStep(inside({ id: 'b', kind: 'site', params: {}, endpoints: [], versions: [{ number: 1 }], deployment: { id: 'd', jobId: 'j', state: 'needs_attention', mode: 'deploy', versionNumber: 1, bindings: [],
+    failure: { code: 'example_key_type', summary: 'It needs another key.', evidence: {} } } }), null);
+  assert.deepEqual([next.kind, next.label], ['switch', 'Use another certificate…']);
+});
+
+test('the review names the Windows agents an approval covers and the ones that are added', () => {
+  const agents = [{ id: 'a', name: 'ca1.example.test' }, { id: 'b', name: 'ca2.example.test' }];
+  const production = { production: [{ type: 'certificate', name: 'Shop' }], agents, standing: { actions: ['deliver', 'renew'], expiresAt: null, places: [{ system: 'Branch firewall', kind: 'global/admin', params: {} }], others: 0 } };
+  const first = facts(production);
+  assert.match(first, /Requests sent by ca1\.example\.test ca2\.example\.test An agent added later needs a new approval\./);
+  const replaced = facts({ ...production, previous: { actions: ['deliver', 'renew'], places: 1, addedAgents: [agents[1]], approverDisabled: false } });
+  assert.match(replaced, /It then also covers requests sent by ca2\.example\.test\./);
+  assert.doesNotMatch(facts(), /Requests sent by/);
+});
+
+test('a link chooses the system, the place and the names in advance', () => {
+  const { V } = flow();
+  assert.equal(V.secure.href('con/1'), '#secure/system/con%2F1');
+  const href = V.secure.href('con', { place: V.secureModel.placeKey('iis', { site: 'A & B' }), names: ['a.example.test', 'b.example.test'], certificate: 'crt' });
+  const query = new URLSearchParams(href.split('?').slice(1).join('?'));
+  assert.deepEqual(plain(V.secureModel.parseKey(query.get('place'))), { kind: 'iis', params: { site: 'A & B' } });
+  assert.deepEqual([query.getAll('name'), query.get('certificate')], [['a.example.test', 'b.example.test'], 'crt']);
+});
+
+test('an installation without the agent channel starts with its connections instead of an error', async () => {
+  const answers = { systemSetups: { systemSetups: [] }, adapters: { adapters: [adapter] }, connectionProfiles: { connectionProfiles: [connection] } };
+  const failure = (status) => (name) => { if (name === 'hosts') throw Object.assign(new Error('not found'), { status }); return answers[name]; };
+  const without = flow({ answer: failure(404) });
+  assert.match(without.V.views.secure.render(await without.V.views.secure.load()).text, /Branch firewall/);
+  // Every other failure stays a failure.
+  await assert.rejects(flow({ answer: failure(503) }).V.views.secure.load());
+});

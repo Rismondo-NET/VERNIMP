@@ -150,6 +150,7 @@ func (c *crashSite) restore(t *testing.T, files map[string][]byte) {
 		}))
 	}
 	for path, data := range files {
+		splitCheck(t, os.MkdirAll(filepath.Dir(path), 0700))
 		splitCheck(t, os.WriteFile(path, data, 0600))
 	}
 }

@@ -11,6 +11,8 @@ import { join } from 'node:path';
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST === '1';
+/** How much longer than here a wait may take on a CI machine. The same tests took up to three times as long there; a wait ends as soon as its condition holds. */
+export const patience = process.env.CI ? 3 : 1;
 
 /**
  * The debugging port and path Edge writes to DevToolsActivePort. Edge may still hold the file open while
@@ -242,7 +244,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
 
   /** The window a page opened, once it shows an address that matches. */
   async function popup(match, what = 'a window to open', context, timeout = 30000) {
-    const until = Date.now() + timeout;
+    const until = Date.now() + timeout * patience;
     while (Date.now() < until) {
       const { targetInfos } = await send('Target.getTargets');
       const found = targetInfos.find((t) => t.type === 'page' && (!context || t.browserContextId === context) && match(t.url));
@@ -337,7 +339,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         // Let the previous fixture finish its replies before replacing handlers.
         // A deliberately held response does not count as an active request.
         if (intercepting) await waitForIdle();
-        state.rules = rules;
+        // The bell asks on every page. A made-up session is unknown to the server, whose 401 would sign the page out.
+        const madeUp = rules.some((r) => r.match('https://localhost/api/v1/session', 'GET') && r.fulfill);
+        state.rules = !madeUp ? rules : [...rules, { match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/incidents', fulfill: { body: { incidents: [], count: 0 } } }];
         // After clearing the rules, pass requests through until the target closes.
         // Disabling Fetch can race with the continuation of an already-paused request.
         if (rules.length && !intercepting) {
@@ -373,7 +377,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       },
       /** Waits for an expression to become truthy; says what it waited for when it does not. */
       async wait(expression, what, timeout = 30000) {
-        const until = Date.now() + timeout;
+        const until = Date.now() + timeout * patience;
         const pollMs = fastMode() ? 15 : 120;
         let last;
         while (Date.now() < until) {

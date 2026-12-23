@@ -3,12 +3,15 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -126,6 +129,9 @@ func (s *Service) issueParams(ctx context.Context, c store.Certificate, action s
 	if source.Source != "" {
 		return nil, conflictf("renew this certificate through its ACME, SCEP or EST client or by signing a new CSR")
 	}
+	if err := checkProfilesInUse(ctx, s.DB.SQL(), c.CAProfileID, c.DNSProfileIDs); err != nil {
+		return nil, err
+	}
 	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
 	if err != nil {
 		return nil, err
@@ -159,6 +165,10 @@ func (s *Service) uncollectedOrder(ctx context.Context, q store.Querier, job eng
 	return false, nil
 }
 
+// errCollectFirst refuses an order while the CA may hold the certificate of the
+// previous one. A person reads it, so it names no job.
+var errCollectFirst = conflictf("the previous order was sent to the CA. Retry it to collect its certificate before ordering another")
+
 // Check inside admission, including jobs with a different idempotency key.
 // Return the same snapshot for force renewal to retire any replaceable jobs.
 func (s *Service) checkIssueOwner(ctx context.Context, q store.Querier, certificateID, jobID string) ([]engine.Job, error) {
@@ -171,7 +181,7 @@ func (s *Service) checkIssueOwner(ctx context.Context, q store.Querier, certific
 	}
 	for _, other := range jobs {
 		if other.ID != jobID && (other.State == engine.JobRunning || other.State == engine.JobQueued) {
-			return nil, conflictf("issue job %s is still running", other.ID)
+			return nil, conflictf("another order of this certificate is still running")
 		}
 	}
 	pending, err := acme.CollectionJob(ctx, q, certificateID)
@@ -179,9 +189,80 @@ func (s *Service) checkIssueOwner(ctx context.Context, q store.Querier, certific
 		return nil, err
 	}
 	if pending != "" && pending != jobID {
-		return nil, conflictf("issue job %s submitted to the CA: retry it to collect that certificate before ordering another", pending)
+		return nil, errCollectFirst
+	}
+	submitted := pending != ""
+	for _, own := range jobs {
+		if h, ok := s.issuers().forJob(own).(issuerSubmission); ok && own.ID == jobID {
+			if submitted, err = h.SubmissionUnresolved(ctx, q, jobID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if submitted { // Collecting what the CA has issued orders nothing.
+		return jobs, nil
+	}
+	if leaked, err := store.LeakedRequest(ctx, q, certificateID); err != nil {
+		return nil, err
+	} else if leaked {
+		return nil, conflictf("%s", cause.KeyLeakedReason())
 	}
 	return jobs, nil
+}
+
+// RenewalHold says why nobody can renew this certificate now, or nothing: an
+// order, a delivery or a roll back of it is open. It is the reason of the
+// disabled button and that of the refusal. except is the job of the renewal
+// itself. A delivery that stopped or waits for a person holds nothing.
+func (s *Service) RenewalHold(ctx context.Context, q store.Querier, certificateID, except string) (string, error) {
+	jobs, err := s.Engine.JobsOfIn(ctx, q, acme.Kind, certificateID)
+	if err != nil {
+		return "", err
+	}
+	for _, j := range jobs {
+		if j.ID != except && (j.State == engine.JobQueued || j.State == engine.JobRunning) {
+			return "An order is already in progress.", nil
+		}
+	}
+	if pending, err := acme.CollectionJob(ctx, q, certificateID); err != nil {
+		return "", err
+	} else if pending != "" {
+		return "Collect the submitted order first.", nil
+	}
+	for _, j := range jobs {
+		h, ok := s.issuers().forJob(j).(replacementConflict)
+		if !ok || j.State != engine.JobNeedsAttention {
+			continue
+		}
+		if open, err := h.SubmissionUnresolved(ctx, q, j.ID); err != nil {
+			return "", err
+		} else if open {
+			return h.ReplacementConflict(ctx, q, j.ID)
+		}
+	}
+	var version string
+	var back bool
+	err = q.QueryRowContext(ctx, `SELECT d.version_id,d.rollback_job_id=j.id FROM deployments d JOIN jobs j ON j.id IN (d.job_id,d.rollback_job_id)
+		WHERE d.certificate_id=? AND j.state IN ('queued','running') ORDER BY 2 DESC,j.rowid LIMIT 1`, certificateID).Scan(&version, &back)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	versions, err := store.ListVersions(ctx, q, certificateID)
+	if err != nil {
+		return "", err
+	}
+	name := "A version"
+	for _, v := range versions {
+		if v.ID == version {
+			name = fmt.Sprintf("Version %d", v.Number)
+		}
+	}
+	if back {
+		return name + " is being rolled back. Renew when that has ended.", nil
+	}
+	return name + " is being delivered. Renew when that has ended, or stop the delivery first.", nil
 }
 
 // CurrentIssueJob follows the same priority as admission. A stalled download
@@ -208,6 +289,12 @@ func (s *Service) abandonIssue(ctx context.Context, q store.Querier, job engine.
 		return err
 	}
 	return s.Issuer.AbandonIn(ctx, q, job.ID)
+}
+
+// replacementConflict is an issuer that says what to do about a request it still holds.
+type replacementConflict interface {
+	SubmissionUnresolved(context.Context, store.Querier, string) (bool, error)
+	ReplacementConflict(context.Context, store.Querier, string) (string, error)
 }
 
 type issuerSubmission interface {

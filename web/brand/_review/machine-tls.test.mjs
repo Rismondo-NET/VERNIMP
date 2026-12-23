@@ -146,9 +146,9 @@ function machineFlow({ role = 'admin', issuer = ca, source = 'vernimp', environm
   };
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, location,
     document: { addEventListener() {} }, URL, URLSearchParams, Event });
-  for (const script of ['ui', 'tables', 'views-templates', 'views-issuingca', 'views-acmes', 'app']) {
+  for (const script of ['ui', 'model', 'tables', 'views-templates', 'views-issuingca', 'views-acmes', 'app']) {
     const js = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
-    vm.runInContext(js.replace('function parseRoute(hash)', 'V.parseRoute = parseRoute; function parseRoute(hash)'), ctx);
+    vm.runInContext(js.replace('async function enter(session)', 'V.parseRoute = parseRoute; async function enter(session)'), ctx);
   }
   V.ui.clock.now = () => Date.parse(now);
   V.app.session = { user: { role } };

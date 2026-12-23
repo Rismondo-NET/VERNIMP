@@ -316,6 +316,11 @@ func TestLedgerFileGuards(t *testing.T) {
 		must(t, os.Symlink(l.path, l.path+".link"))
 		refuse(l.path + ".link")
 	}
+	must(t, os.Link(l.path, l.path+".second"))
+	refuse(l.path)
+	must(t, os.Remove(l.path+".second"))
+	_, err = read(l.path, l.instance, l.ks.Vault)
+	must(t, err)
 	must(t, os.Truncate(l.path, MaxSize+1))
 	refuse(l.path)
 }

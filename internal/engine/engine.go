@@ -16,7 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
-	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
@@ -91,6 +91,9 @@ type Job struct {
 	// queued on an explicitly coded wait (see internal/cause).
 	CauseCode     string
 	CauseEvidence map[string]any
+	// Yielded is set while the job waits and other jobs with its lock key may run
+	// before it, see Yielding.
+	Yielded bool
 }
 
 // JobSpec describes a job to submit. Jobs with the same LockKey never run
@@ -174,6 +177,9 @@ type Wait struct {
 	// Free waits are not counted against the poll limit, because the job cannot
 	// end them itself: an operator's pause, or a name that another order holds.
 	Free bool
+	// Fresh waits end with new questions: the next pass asks the target again and
+	// uses no answer from before the wait.
+	Fresh bool
 }
 
 func (w *Wait) Error() string { return "waiting: " + w.Reason }
@@ -221,16 +227,22 @@ type Engine struct {
 	// CanRun is an optional system-wide dispatch gate set before use. An error
 	// or a false result stops dispatch, including recovery of running jobs.
 	CanRun func(context.Context) (bool, error)
+	// Permit is asked with the objects a job names before the job is stored,
+	// retried or cancelled, for the one who does it, and before each of its
+	// steps for the one who last asked for it. Nil allows everything.
+	Permit func(ctx context.Context, q store.Querier, actor string, named ...string) error
 	// Crash is a test hook: returning true abandons execution at that point.
 	Crash func(kind, step string, at CrashPoint) bool
 	// Random returns [0,1) for jitter.
 	Random func() float64
 
 	share     *processwork.Share
+	passLimit time.Duration // processwork.PassLimit, except in tests
 	handlers  map[string]Handler
 	mu        sync.Mutex
-	inflight  map[string]string // job id -> lock key of the jobs running in this process
-	readLocks map[string]bool   // synchronous reads that hold a job lock key
+	observes  map[string]bool       // kinds that only look, see RegisterObserver
+	inflight  map[string]runningJob // by job ID, the jobs running in this process
+	readLocks map[string]bool       // synchronous reads that hold a job lock key
 	running   sync.WaitGroup
 }
 
@@ -241,20 +253,40 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer, log *slog.Logger) *En
 
 // NewWithBudget registers one cell with the daemon's job and device limits.
 func NewWithBudget(db *store.DB, clk clock.Clock, aud *audit.Writer, log *slog.Logger, budget *processwork.Budget) *Engine {
-	return &Engine{DB: db, Clock: clk, Audit: aud, Log: log, Policy: DefaultPolicy, Concurrency: processwork.Capacity, share: budget.Register(),
-		Random: rand.Float64, handlers: map[string]Handler{}, inflight: map[string]string{}}
+	return &Engine{DB: db, Clock: clk, Audit: aud, Log: log, Policy: DefaultPolicy, Concurrency: processwork.Capacity, share: budget.Register(), passLimit: processwork.PassLimit,
+		Random: rand.Float64, handlers: map[string]Handler{}, observes: map[string]bool{}, inflight: map[string]runningJob{}}
 }
 
 // Register adds the handler of a job kind.
 func (e *Engine) Register(kind string, h Handler) { e.handlers[kind] = h }
 
-const jobCols = `id,kind,idempotency_key,subject_type,subject_id,lock_key,state,params,attempt,next_run_ms,last_error,created_ms,updated_ms,priority,approval_id,cause_code,cause_evidence`
+// RegisterObserver adds the handler of a job kind that only looks at something
+// and changes nothing outside. Such jobs have their own places and never take
+// one from a renewal, a delivery or any other work.
+func (e *Engine) RegisterObserver(kind string, h Handler) {
+	e.Register(kind, h)
+	e.observes[kind] = true
+}
+
+type runningJob struct {
+	lock string
+	lane processwork.Lane
+}
+
+func (e *Engine) lane(kind string) processwork.Lane {
+	if e.observes[kind] {
+		return processwork.Observe
+	}
+	return processwork.Work
+}
+
+const jobCols = `id,kind,idempotency_key,subject_type,subject_id,lock_key,state,params,attempt,next_run_ms,last_error,created_ms,updated_ms,priority,approval_id,cause_code,cause_evidence,yielded`
 
 func scanJob(r interface{ Scan(...any) error }) (Job, error) {
 	var j Job
 	var params, evidence string
 	var next, created, updated int64
-	if err := r.Scan(&j.ID, &j.Kind, &j.IdempotencyKey, &j.SubjectType, &j.SubjectID, &j.LockKey, &j.State, &params, &j.Attempt, &next, &j.LastError, &created, &updated, &j.Priority, &j.ApprovalID, &j.CauseCode, &evidence); err != nil {
+	if err := r.Scan(&j.ID, &j.Kind, &j.IdempotencyKey, &j.SubjectType, &j.SubjectID, &j.LockKey, &j.State, &params, &j.Attempt, &next, &j.LastError, &created, &updated, &j.Priority, &j.ApprovalID, &j.CauseCode, &evidence, &j.Yielded); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return j, store.ErrNotFound
 		}
@@ -272,6 +304,16 @@ func scanJob(r interface{ Scan(...any) error }) (Job, error) {
 // a handler that holds no Engine.
 func JobIn(ctx context.Context, q store.Querier, id string) (Job, error) {
 	return scanJob(q.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
+}
+
+// JobsIn is JobIn for several jobs. One that is gone is missing.
+func JobsIn(ctx context.Context, q store.Querier, ids []string) (map[string]Job, error) {
+	jobs, err := queryJobs(ctx, q, `WHERE id IN (SELECT value FROM json_each(?))`, store.JSONString(ids))
+	out := make(map[string]Job, len(jobs))
+	for _, j := range jobs {
+		out[j.ID] = j
+	}
+	return out, err
 }
 
 // Job loads one job.
@@ -396,6 +438,9 @@ func (e *Engine) SubmitTx(ctx context.Context, tx *sql.Tx, spec JobSpec) (Job, b
 	n, _ := res.RowsAffected()
 	created := n == 1
 	if created {
+		if err := e.permit(ctx, tx, spec.Actor, spec.SubjectID, string(params)); err != nil {
+			return Job{}, false, err
+		}
 		if spec.Admit != nil {
 			approval, err := spec.Admit(ctx, tx, id)
 			if err != nil {
@@ -422,6 +467,35 @@ func (e *Engine) SubmitTx(ctx context.Context, tx *sql.Tx, spec JobSpec) (Job, b
 	}
 	j, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE idempotency_key=?`, spec.IdempotencyKey))
 	return j, created, err
+}
+
+func (e *Engine) permit(ctx context.Context, q store.Querier, actor, subject, params string) error {
+	if e.Permit == nil {
+		return nil
+	}
+	if actor == "" {
+		actor = "system"
+	}
+	return e.Permit(ctx, q, actor, subject, params)
+}
+
+type requesterKey struct{}
+
+// Requester is who last asked for the job whose step runs in ctx. It is empty
+// where nothing is asked (Engine.Permit is nil).
+func Requester(ctx context.Context) string {
+	actor, _ := ctx.Value(requesterKey{}).(string)
+	return actor
+}
+
+// permitted asks Permit again before a step: the right of whoever asked for
+// the job may have ended since.
+func (e *Engine) permitted(ctx context.Context, job Job) error {
+	params, err := json.Marshal(job.Params)
+	if err != nil {
+		return err
+	}
+	return e.Permit(ctx, e.DB.SQL(), Requester(ctx), job.SubjectID, string(params))
 }
 
 // StepRecord is the persisted state of one step.
@@ -546,6 +620,7 @@ func (e *Engine) PausedUntil(ctx context.Context, host string) (time.Time, error
 
 // due returns the jobs that may run now: queued (or left running by a dead
 // process), due, and not behind an older job with the same lock key.
+// Interrupted jobs come first, then by priority and by the time they became due.
 func (e *Engine) due(ctx context.Context) ([]Job, error) {
 	if e.CanRun != nil {
 		if allowed, err := e.CanRun(ctx); err != nil || !allowed {
@@ -556,6 +631,10 @@ func (e *Engine) due(ctx context.Context) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	order, err := e.queueOf(ctx, active)
+	if err != nil {
+		return nil, err
+	}
 	now := e.Clock.Now()
 	taken := map[string]bool{}
 	var out []Job
@@ -563,25 +642,34 @@ func (e *Engine) due(ctx context.Context) ([]Job, error) {
 	defer e.mu.Unlock()
 	// A job that is running in this process holds its lock key even while its
 	// row says queued between two of its passes.
-	for _, key := range e.inflight {
-		if key != "" {
-			taken[key] = true
+	for _, r := range e.inflight {
+		if r.lock != "" {
+			taken[r.lock] = true
 		}
 	}
 	for key := range e.readLocks {
 		taken[key] = true
 	}
-	for _, j := range active {
-		_, running := e.inflight[j.ID]
-		blocked := j.LockKey != "" && taken[j.LockKey] && !running
-		if j.LockKey != "" {
-			taken[j.LockKey] = true
+	running := func(id string) bool { _, ok := e.inflight[id]; return ok }
+	for _, j := range order.order(active, taken, now, running) {
+		if !running(j.ID) && !j.NextRun.After(now) {
+			out = append(out, j)
 		}
-		if blocked || running || j.NextRun.After(now) {
-			continue
-		}
-		out = append(out, j)
 	}
+	// Who has waited longest goes first. In the order of submission, old jobs
+	// that look again every minute would keep a newer one from ever starting.
+	slices.SortStableFunc(out, func(a, b Job) int {
+		if (a.State == JobRunning) != (b.State == JobRunning) {
+			if a.State == JobRunning {
+				return -1
+			}
+			return 1
+		}
+		if a.Priority != b.Priority {
+			return b.Priority - a.Priority
+		}
+		return a.NextRun.Compare(b.NextRun)
+	})
 	return out, nil
 }
 
@@ -591,15 +679,12 @@ func (e *Engine) NextDue(ctx context.Context) (time.Time, bool, error) {
 	if err != nil {
 		return time.Time{}, false, err
 	}
+	order, err := e.queueOf(ctx, active)
+	if err != nil {
+		return time.Time{}, false, err
+	}
 	var next time.Time
-	taken := map[string]bool{}
-	for _, j := range active {
-		if j.LockKey != "" {
-			if taken[j.LockKey] {
-				continue
-			}
-			taken[j.LockKey] = true
-		}
+	for _, j := range order.order(active, nil, e.Clock.Now(), func(string) bool { return false }) {
 		if next.IsZero() || j.NextRun.Before(next) {
 			next = j.NextRun
 		}
@@ -615,43 +700,47 @@ func (e *Engine) NextDue(ctx context.Context) (time.Time, bool, error) {
 // which is what tests that drive the engine by hand rely on.
 func (e *Engine) Tick(ctx context.Context) (int, error) {
 	jobs, err := e.due(ctx)
-	if err != nil || len(jobs) == 0 {
-		e.share.Withdraw()
+	for _, l := range []processwork.Lane{processwork.Work, processwork.Observe} {
+		if !slices.ContainsFunc(jobs, func(j Job) bool { return e.lane(j.Kind) == l }) {
+			e.share.Withdraw(l)
+		}
+	}
+	if err != nil {
 		return 0, err
 	}
 	workers := max(e.Concurrency, 1)
 	var errs []error
 	started := 0
 	for _, j := range jobs {
+		lane := e.lane(j.Kind)
 		e.mu.Lock()
-		full := len(e.inflight) >= workers
+		full := e.inLane(lane) >= workers
 		_, alreadyRunning := e.inflight[j.ID]
 		busy := alreadyRunning || e.lockHeld(j.LockKey)
+		var place *processwork.Place
 		if !full && !busy {
-			if e.share.Try() {
-				e.inflight[j.ID] = j.LockKey
+			if place = e.share.Try(e.Clock, lane); place != nil {
+				e.inflight[j.ID] = runningJob{j.LockKey, lane}
 			} else {
 				full = true
 			}
 		}
 		e.mu.Unlock()
-		if full {
-			break
-		}
-		if busy {
+		if full || busy {
 			continue
 		}
 		started++
 		if workers == 1 {
-			if err := e.runAdmitted(ctx, j); err != nil {
+			if err := e.runAdmitted(ctx, j, place); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
 		e.running.Add(1)
+		ctx := processwork.Owner(ctx) // the job outlives this pass and has a limit of its own
 		go func() {
 			defer e.running.Done()
-			if err := e.runAdmitted(ctx, j); err != nil && ctx.Err() == nil {
+			if err := e.runAdmitted(ctx, j, place); err != nil && ctx.Err() == nil {
 				e.Log.Error("job pass failed", "job", j.ID, "kind", j.Kind, "error", err.Error())
 			}
 		}()
@@ -661,14 +750,24 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 
 // Keep cleanup scoped to one job, even for inline ticks. Release admission
 // after runSafely's device unlock and before the worker signals completion.
-func (e *Engine) runAdmitted(ctx context.Context, j Job) error {
+func (e *Engine) runAdmitted(ctx context.Context, j Job, place *processwork.Place) error {
 	defer func() {
 		e.mu.Lock()
-		e.share.Release()
+		place.Leave()
 		delete(e.inflight, j.ID)
 		e.mu.Unlock()
 	}()
 	return e.runSafely(ctx, j)
+}
+
+// inLane requires e.mu.
+func (e *Engine) inLane(l processwork.Lane) (n int) {
+	for _, r := range e.inflight {
+		if r.lane == l {
+			n++
+		}
+	}
+	return n
 }
 
 // TryReadLock reserves the same lock used by a job for a synchronous read.
@@ -698,8 +797,8 @@ func (e *Engine) lockHeld(key string) bool {
 	if e.readLocks[key] {
 		return true
 	}
-	for _, current := range e.inflight {
-		if current == key {
+	for _, r := range e.inflight {
+		if r.lock == key {
 			return true
 		}
 	}
@@ -726,19 +825,46 @@ func (e *Engine) Running() int {
 // runSafely runs one pass of a job. A panic in a handler or step is the job's
 // failure, not the process's: the job is parked for a person with the panic as
 // its cause, and its open intent is reconciled when it is retried.
+//
+// A part of a pass that ended the same way in its own goroutine counts as
+// failed there (processwork.Contain). Either way one alert names the job until
+// a pass of it ends without a panic.
 func (e *Engine) runSafely(ctx context.Context, j Job) (err error) {
 	ctx, unlock := e.share.Begin(ctx)
 	defer unlock()
+	ctx, stop := processwork.Limit(ctx, e.passLimit)
+	defer stop()
+	ctx, panicked := processwork.Watch(ctx)
 	defer func() {
-		r := recover()
-		if r == nil {
-			return
+		p := panicked()
+		if r := recover(); r != nil {
+			p = processwork.Recovered(r)
+			err = e.finishAfterPanic(context.WithoutCancel(ctx), e.handlers[j.Kind], j, fmt.Errorf("the job panicked: %w", p))
 		}
-		e.Log.Error("job panicked", "job", j.ID, "kind", j.Kind, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-		cause := fmt.Errorf("internal error: the job panicked: %v", r)
-		err = e.finishAfterPanic(context.WithoutCancel(ctx), e.handlers[j.Kind], j, cause)
+		e.reportPanic(context.WithoutCancel(ctx), j, p)
 	}()
 	return e.run(ctx, j)
+}
+
+// ConditionPassPanicked is the alert of work that ended with an internal error.
+const ConditionPassPanicked = "pass_panicked"
+
+func (e *Engine) reportPanic(ctx context.Context, j Job, p *processwork.Panic) {
+	defer processwork.Contain(ctx, nil)
+	var err error
+	if p != nil {
+		e.Log.Error("job panicked", "job", j.ID, "kind", j.Kind, "error", p.What, "stack", p.Stack)
+		err = e.Audit.RaiseAlert(ctx, e.DB.SQL(), "job", j.ID, ConditionPassPanicked,
+			"A job of the kind "+j.Kind+" ended with an internal error. What it did before is recorded, and nothing it left open counts as done. The log of the service has the place.")
+	} else {
+		var open bool
+		if err = e.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type='job' AND object_id=? AND condition=? AND state='open')`, j.ID, ConditionPassPanicked).Scan(&open); err == nil && open {
+			err = e.Audit.CloseAlert(ctx, e.DB.SQL(), "job", j.ID, ConditionPassPanicked)
+		}
+	}
+	if err != nil {
+		e.Log.Error("the alert about a job with an internal error could not be saved", "job", j.ID, "error", err.Error())
+	}
 }
 
 // RunDue ticks until no job is due.
@@ -772,8 +898,8 @@ func recordJobIn(ctx context.Context, tx *sql.Tx, writer *audit.Writer, j Job, e
 	if j.CauseEvidence == nil {
 		evidence = []byte("{}")
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state=?,next_run_ms=?,last_error=?,updated_ms=?,cause_code=?,cause_evidence=? WHERE id=?`,
-		j.State, store.Ms(j.NextRun), j.LastError, store.Ms(j.Updated), j.CauseCode, string(evidence), j.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state=?,next_run_ms=?,last_error=?,updated_ms=?,cause_code=?,cause_evidence=?,yielded=? WHERE id=?`,
+		j.State, store.Ms(j.NextRun), j.LastError, store.Ms(j.Updated), j.CauseCode, string(evidence), j.Yielded && j.State == JobQueued, j.ID); err != nil {
 		return err
 	}
 	if ev == nil {
@@ -843,8 +969,9 @@ func (e *Engine) finishAfterPanic(ctx context.Context, h Handler, j Job, cause e
 		if r == nil {
 			return
 		}
-		e.Log.Error("the handler panicked again while finishing the job", "job", j.ID, "kind", j.Kind, "panic", fmt.Sprint(r))
-		msg := fmt.Sprintf("%v; finishing it panicked too: %v", cause, r)
+		p := processwork.Recovered(r)
+		e.Log.Error("the handler panicked again while finishing the job", "job", j.ID, "kind", j.Kind, "error", p.What, "stack", p.Stack)
+		msg := fmt.Sprintf("%v; finishing it panicked too: %v", cause, p)
 		err = e.setJob(ctx, j, JobNeedsAttention, e.Clock.Now(), msg, &audit.Event{Actor: "system", Action: "job." + JobNeedsAttention,
 			ObjectType: "job", ObjectID: j.ID, Outcome: audit.OutcomeFailed, Detail: map[string]any{"kind": j.Kind, "step": "", "error": msg}})
 	}()
@@ -857,12 +984,12 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		return e.finish(ctx, nil, job, "", JobFailed, fmt.Errorf("no handler for job kind %q", job.Kind))
 	}
 	lastCause := causes.Cause{Code: job.CauseCode, Evidence: job.CauseEvidence}
-	job.CauseCode, job.CauseEvidence = "", nil
+	job.CauseCode, job.CauseEvidence, job.Yielded = "", nil, false
 	// due returns a snapshot. A schedule can be removed between selection
 	// and dispatch, so claim the row only while it is still runnable.
 	// Running rows may still be finishing a committed outcome. Preserve its
 	// cause across repeated interruptions. A queued attempt starts fresh.
-	res, err := e.DB.SQL().ExecContext(ctx, `UPDATE jobs SET state='running',updated_ms=?,
+	res, err := e.DB.SQL().ExecContext(ctx, `UPDATE jobs SET state='running',yielded=0,updated_ms=?,
 		cause_code=CASE WHEN state='running' THEN cause_code ELSE '' END,
 		cause_evidence=CASE WHEN state='running' THEN cause_evidence ELSE '{}' END
 		WHERE id=? AND state IN ('queued','running') AND next_run_ms<=?`, store.Ms(e.Clock.Now()), job.ID, store.Ms(e.Clock.Now()))
@@ -871,6 +998,14 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
+	}
+	if e.Permit != nil {
+		// Without a record of who asked, Permit decides over an empty name.
+		actor, err := store.JobRequester(ctx, e.DB.SQL(), job.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		ctx = context.WithValue(ctx, requesterKey{}, actor)
 	}
 	for seq, step := range h.Steps(job) {
 		rec, err := e.step(ctx, job, seq, step.Name)
@@ -908,7 +1043,13 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		if rec.NextRun.After(e.Clock.Now()) {
 			return e.setJob(ctx, job, JobQueued, rec.NextRun, rec.Error, nil)
 		}
-		gateErr := h.Gate(ctx, job, step.Name)
+		var gateErr error
+		if e.Permit != nil {
+			gateErr = e.permitted(ctx, job)
+		}
+		if gateErr == nil {
+			gateErr = h.Gate(ctx, job, step.Name)
+		}
 		recovering := rec.State == StepUnknown && step.Reconcile != nil
 		if gateErr != nil && (!recovering || !canReadAfterRefusal(gateErr)) {
 			return e.gateFailed(ctx, h, job, rec, gateErr)
@@ -959,6 +1100,18 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 				return err
 			}
 			done, readErr := step.Reconcile(externalStep(ctx, job, rec, true), job)
+			if late := processwork.Overlong(ctx); late != nil {
+				ctx := context.WithoutCancel(ctx)
+				switch {
+				case gateErr != nil:
+					return e.parkUnknown(ctx, h, job, rec, gateErr)
+				case done && readErr == nil:
+					return e.succeeded(ctx, job, rec, "reconciled") // the next pass goes on
+				case exhausted:
+					return e.parkUnknown(ctx, h, job, rec, late)
+				}
+				return e.failed(ctx, h, job, rec, late, step)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -1011,6 +1164,16 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		err = step.Do(externalStep(ctx, job, rec, false), job)
 		if e.Crash != nil && e.Crash(job.Kind, step.Name, BeforeOutcome) {
 			return ErrCrashed
+		}
+		if late := processwork.Overlong(ctx); late != nil {
+			// Not the end of the service: this step alone hung. A success it
+			// still reported counts, otherwise its outcome is unknown.
+			ctx := context.WithoutCancel(ctx)
+			if err == nil {
+				return e.succeeded(ctx, job, rec, "outcome") // the next pass goes on
+			}
+			rec.State = StepPending
+			return e.failed(ctx, h, job, rec, late, step)
 		}
 		if ctx.Err() != nil {
 			// Shutting down: leave the intent open so it is reconciled later.
@@ -1134,9 +1297,13 @@ func (e *Engine) failed(ctx context.Context, h Handler, job Job, rec StepRecord,
 	// A step whose earlier outcome is unknown stays unknown until it has been
 	// reconciled, whatever goes wrong in the meantime.
 	wasUnknown := rec.State == StepUnknown || rec.State == StepIntended
+	job.Yielded = Yields(cause)
 
 	var wait *Wait
 	if errors.As(cause, &wait) {
+		if wait.Fresh {
+			rec.Attempts++
+		}
 		if !wait.Free {
 			rec.Polls++
 		}
@@ -1263,54 +1430,72 @@ func (e *Engine) Retry(ctx context.Context, jobID, actor string) (Job, error) {
 // as the retry itself. It returns the approval the job runs under from now on;
 // empty keeps the one it has. An error refuses the retry.
 func (e *Engine) RetryWith(ctx context.Context, jobID, actor string, admit func(ctx context.Context, tx *sql.Tx, j Job) (string, error)) (Job, error) {
-	j, err := e.Job(ctx, jobID)
+	return e.RetryChecked(ctx, jobID, actor, nil, admit)
+}
+
+// RetryChecked is RetryWith with a check that sees the job and its subject as
+// they stopped, in the same transaction and before anything is reset. A caller
+// that chose the job earlier decides there again.
+func (e *Engine) RetryChecked(ctx context.Context, jobID, actor string, check func(ctx context.Context, tx *sql.Tx, j Job) error,
+	admit func(ctx context.Context, tx *sql.Tx, j Job) (string, error),
+) (Job, error) {
+	err := e.DB.Tx(ctx, func(tx *sql.Tx) error { return e.RetryIn(ctx, tx, jobID, actor, check, admit) })
+	j, readErr := e.Job(ctx, jobID)
+	if err == nil {
+		err = readErr
+	}
+	return j, err
+}
+
+// RetryIn is RetryChecked inside a transaction of the caller, for one that
+// starts several jobs with one decision.
+func (e *Engine) RetryIn(ctx context.Context, tx *sql.Tx, jobID, actor string, check func(ctx context.Context, tx *sql.Tx, j Job) error,
+	admit func(ctx context.Context, tx *sql.Tx, j Job) (string, error),
+) error {
+	current, err := JobIn(ctx, tx, jobID)
 	if err != nil {
-		return j, err
+		return err
 	}
-	if j.State != JobFailed && j.State != JobNeedsAttention {
-		return j, ErrNotRetryable
+	h, ok := e.handlers[current.Kind]
+	if !ok || current.State != JobFailed && current.State != JobNeedsAttention {
+		return ErrNotRetryable
 	}
-	h, ok := e.handlers[j.Kind]
-	if !ok {
-		return j, ErrNotRetryable
+	if check != nil {
+		if err := check(ctx, tx, current); err != nil {
+			return err
+		}
 	}
-	now := store.Ms(e.Clock.Now())
-	err = e.DB.Tx(ctx, func(tx *sql.Tx) error {
-		current, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=?`, j.ID))
+	fresh, err := h.Retrying(ctx, tx, current)
+	if err != nil {
+		return err
+	}
+	if err := resetRetrySteps(ctx, tx, jobID, fresh); err != nil {
+		return err
+	}
+	params, err := json.Marshal(current.Params)
+	if err != nil {
+		return err
+	}
+	if err := e.permit(ctx, tx, actor, current.SubjectID, string(params)); err != nil {
+		return err
+	}
+	if admit != nil {
+		approval, err := admit(ctx, tx, current)
 		if err != nil {
 			return err
 		}
-		if current.State != JobFailed && current.State != JobNeedsAttention {
-			return ErrNotRetryable
-		}
-		fresh, err := h.Retrying(ctx, tx, current)
-		if err != nil {
-			return err
-		}
-		if err := resetRetrySteps(ctx, tx, j.ID, fresh); err != nil {
-			return err
-		}
-		if admit != nil {
-			approval, err := admit(ctx, tx, current)
-			if err != nil {
+		if approval != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET approval_id=? WHERE id=?`, approval, jobID); err != nil {
 				return err
 			}
-			if approval != "" {
-				if _, err := tx.ExecContext(ctx, `UPDATE jobs SET approval_id=? WHERE id=?`, approval, j.ID); err != nil {
-					return err
-				}
-			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued',attempt=attempt+1,next_run_ms=?,last_error='',updated_ms=? WHERE id=?`, now, now, j.ID); err != nil {
-			return err
-		}
-		return e.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "job.retried", ObjectType: "job", ObjectID: j.ID,
-			Detail: audit.MCPDetail(ctx, map[string]any{"kind": j.Kind})})
-	})
-	if err != nil {
-		return j, err
 	}
-	return e.Job(ctx, jobID)
+	now := store.Ms(e.Clock.Now())
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued',attempt=attempt+1,next_run_ms=?,last_error='',updated_ms=? WHERE id=?`, now, now, jobID); err != nil {
+		return err
+	}
+	return e.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "job.retried", ObjectType: "job", ObjectID: jobID,
+		Detail: audit.MCPDetail(ctx, map[string]any{"kind": current.Kind})})
 }
 
 // resetRetrySteps computes the reset from the journal as it stood before Retry.
@@ -1366,15 +1551,27 @@ func (e *Engine) Cancel(ctx context.Context, jobID, actor, reason string) error 
 
 // CancelIn lets replacing work cancel its predecessor in the same transaction.
 func (e *Engine) CancelIn(ctx context.Context, tx *sql.Tx, jobID, actor, reason string) error {
-	res, err := tx.ExecContext(ctx, `UPDATE jobs SET state='cancelled',last_error=?,updated_ms=? WHERE id=? AND state IN ('queued','needs_attention','failed')`,
-		reason, store.Ms(e.Clock.Now()), jobID)
+	return e.endIn(ctx, tx, jobID, actor, JobCancelled, reason, reason)
+}
+
+// CompleteIn ends a job that reached its result and stopped in a step after it.
+func (e *Engine) CompleteIn(ctx context.Context, tx *sql.Tx, jobID, actor, reason string) error {
+	return e.endIn(ctx, tx, jobID, actor, JobSucceeded, "", reason)
+}
+
+func (e *Engine) endIn(ctx context.Context, tx *sql.Tx, jobID, actor, state, lastError, reason string) error {
+	if err := e.permit(ctx, tx, actor, jobID, ""); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET state=?,last_error=?,updated_ms=? WHERE id=? AND state IN ('queued','needs_attention','failed')`,
+		state, lastError, store.Ms(e.Clock.Now()), jobID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
-	return e.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "job.cancelled", ObjectType: "job", ObjectID: jobID,
+	return e.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "job." + state, ObjectType: "job", ObjectID: jobID,
 		Detail: audit.MCPDetail(ctx, map[string]any{"reason": reason})})
 }
 

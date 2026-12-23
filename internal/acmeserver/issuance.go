@@ -34,17 +34,34 @@ type InventorySource struct {
 	SCEPProfileID string `json:"scepProfileId,omitempty"`
 }
 
-// CertificateSource names the enrollment a client holds the key of. The list
-// reads it for every certificate, so both kinds share one statement.
+// CertificateSource names the enrollment a client holds the key of.
 func CertificateSource(ctx context.Context, q store.Querier, id string) (InventorySource, error) {
-	var src InventorySource
-	err := q.QueryRowContext(ctx, `SELECT source,COALESCE(profile_id,''),COALESCE(account_id,''),'' FROM csr_enrollments WHERE certificate_id=?1
-		UNION ALL SELECT COALESCE(json_extract(p.policy,'$.protocol'),'scep'),'','',p.id FROM scep_requests q JOIN scep_profiles p ON p.id=q.profile_id WHERE q.certificate_id=?1 LIMIT 1`, id).
-		Scan(&src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+	all, err := CertificateSources(ctx, q, []string{id})
+	return all[id], err
+}
+
+// CertificateSources reads several certificates at once. One whose key VERNIMP
+// holds has no entry.
+func CertificateSources(ctx context.Context, q store.Querier, ids []string) (map[string]InventorySource, error) {
+	rows, err := q.QueryContext(ctx, `SELECT certificate_id,source,COALESCE(profile_id,''),COALESCE(account_id,''),'' FROM csr_enrollments WHERE certificate_id IN (SELECT value FROM json_each(?1))
+		UNION ALL SELECT q.certificate_id,COALESCE(json_extract(p.policy,'$.protocol'),'scep'),'','',p.id FROM scep_requests q JOIN scep_profiles p ON p.id=q.profile_id
+			WHERE q.certificate_id IN (SELECT value FROM json_each(?1))`, store.JSONString(ids))
+	if err != nil {
+		return nil, err
 	}
-	return src, err
+	defer rows.Close()
+	out := map[string]InventorySource{}
+	for rows.Next() {
+		var id string
+		var src InventorySource
+		if err := rows.Scan(&id, &src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID); err != nil {
+			return nil, err
+		}
+		if _, first := out[id]; !first {
+			out[id] = src
+		}
+	}
+	return out, rows.Err()
 }
 
 func leafRequest(c parsedCSR, days int, before, after *time.Time, actor string) issuingca.CSRLeaf {

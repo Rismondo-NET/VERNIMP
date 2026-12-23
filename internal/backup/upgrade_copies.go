@@ -220,7 +220,7 @@ func recorded(tenants []store.Tenant, schema int) []store.Tenant {
 }
 
 func migrateCopy(ctx context.Context, path string, registry []store.Tenant, latest int) error {
-	db, err := store.Open(ctx, path)
+	db, err := store.OpenUpgrading(ctx, path)
 	if err != nil {
 		return wrap("backup_schema_invalid", "a copy could not be migrated", err)
 	}

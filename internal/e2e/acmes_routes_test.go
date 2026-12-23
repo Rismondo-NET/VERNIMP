@@ -208,6 +208,8 @@ func TestACMEProductionConsoleApprovals(t *testing.T) {
 
 func exerciseACMEProductionConsoleApprovals(t *testing.T, w *world) {
 	t.Helper()
+	w.askAgain("always")
+	defer w.askAgain("1h")
 	var workHeld atomic.Bool
 	options := acmeserver.Options{
 		Origin: w.srv.URL, Validate: func(context.Context, acmeserver.Profile, acmeserver.Proof) error { return nil },

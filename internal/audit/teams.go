@@ -20,13 +20,29 @@ func WithoutActingTeam(ctx context.Context) context.Context {
 	return context.WithValue(ctx, actingTeamKey{}, "")
 }
 
+type schedulerKey struct{}
+
+// ByScheduler marks what the scheduler does with the rights of a person. The
+// actor stays that person: "by the scheduler, for them".
+func ByScheduler(ctx context.Context) context.Context {
+	return context.WithValue(ctx, schedulerKey{}, true)
+}
+
 func attributeTeam(ctx context.Context, event Event) Event {
-	if team, ok := ctx.Value(actingTeamKey{}).(string); ok && team != "" {
-		event.Detail = maps.Clone(event.Detail)
-		if event.Detail == nil {
-			event.Detail = make(map[string]any)
-		}
+	team, _ := ctx.Value(actingTeamKey{}).(string)
+	scheduled := ctx.Value(schedulerKey{}) != nil
+	if team == "" && !scheduled {
+		return event
+	}
+	event.Detail = maps.Clone(event.Detail)
+	if event.Detail == nil {
+		event.Detail = make(map[string]any)
+	}
+	if team != "" {
 		event.Detail["actingTeamId"] = team
+	}
+	if scheduled {
+		event.Detail["byScheduler"] = true
 	}
 	return event
 }

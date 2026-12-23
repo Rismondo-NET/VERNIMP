@@ -166,14 +166,14 @@ func TestAgentRollbackRefusalAppliesOnlyToOfferingHostAndBeforeDownloadRequest(t
 	if state, _, _ := agentUpdateState(t, c, l.ID); state != "leased" {
 		t.Fatalf("another host changed the update state to %s", state)
 	}
-	_, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) ([]byte, error) {
+	err := closed(c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) (*agentrelease.File, error) {
 		// The server recorded that bytes were requested before opening the
 		// artifact. A contradictory report must preserve that intent.
 		if _, err := c.PollBinary(ctx, p, "1.2.2", "", report); err != nil {
 			return nil, err
 		}
-		return c.AgentReleases.Read(a)
-	})
+		return c.AgentReleases.Open(a)
+	}))
 	if err != nil {
 		t.Fatalf("rollback refusal changed an update after download was requested: %v", err)
 	}

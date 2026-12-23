@@ -144,7 +144,7 @@ func (a Acting) DeleteCertificate(ctx context.Context, id, review string) error 
 		if err := plan.check(review); err != nil {
 			return err
 		}
-		if err := approval.CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+		if err := approval.RequireConfirmation(ctx, tx, s.Clock.Now(), approval.ActionCertificateDelete); err != nil {
 			return err
 		}
 		scope, err := s.certificateDeletionScope(ctx, tx, c)
@@ -418,13 +418,13 @@ func (s *Service) certificateHolds(ctx context.Context, q store.Querier, c store
 	if err != nil {
 		return nil, err
 	}
-	add(HoldEnrollment, use.Enrollments, "An ACME, SCEP or EST client or the owner of an external CSR can request it again. End that enrollment under Settings, ACME server or SCEP and EST.",
-		"%d enrollments can request it again. End them under Settings, ACME server.")
-	add(HoldBinding, use.Bindings, "It has a binding. Remove it on the certificate or consumer page.", "It has %d bindings. Remove them on the certificate or consumer page.")
-	add(HoldSwitch, use.Switches, "A binding was switched to another certificate that is not delivered yet. Deliver it from the consumer page.",
-		"%d bindings were switched to other certificates that are not delivered yet. Deliver them from the consumer page.")
-	add(HoldJob, use.OpenJobs, "A job for it is queued, running or waiting for attention. Let it finish or resolve it under Jobs.",
-		"%d jobs for it are queued, running or waiting for attention. Let them finish or resolve them under Jobs.")
+	add(HoldEnrollment, use.Enrollments, "A request of its device is not finished. Let it finish or close it on the certificate page.",
+		"%d requests of its device are not finished. Let them finish or close them on the certificate page.")
+	add(HoldBinding, use.Bindings, "It has a binding. Remove it on the page of the certificate or the system.", "It has %d bindings. Remove them on the page of the certificate or the system.")
+	add(HoldSwitch, use.Switches, "A binding was switched to another certificate that is not delivered yet. Deliver it from the page of the system.",
+		"%d bindings were switched to other certificates that are not delivered yet. Deliver them from the page of the system.")
+	add(HoldJob, use.OpenJobs, "A job for it is queued, running or waiting for attention. Let it finish, or open it under Jobs and close it.",
+		"%d jobs for it are queued, running or waiting for attention. Let them finish, or open them under Jobs and close them.")
 	orders := use.OpenOrders
 	if orders == 0 {
 		// Orders the CA may have fulfilled although their job is over.
@@ -432,8 +432,8 @@ func (s *Service) certificateHolds(ctx context.Context, q store.Querier, c store
 			return nil, err
 		}
 	}
-	add(HoldOrder, orders, "An order at the CA is not settled, or its DNS records are not removed. Resolve its job under Jobs.",
-		"%d orders at the CA are not settled, or their DNS records are not removed. Resolve their jobs under Jobs.")
+	add(HoldOrder, orders, "An order at the CA is not settled, or its DNS records are not removed. Open its job under Jobs, then retry it or choose Close this order…",
+		"%d orders at the CA are not settled, or their DNS records are not removed. Open their jobs under Jobs, then retry them or choose Close this order…")
 	add(HoldRequest, use.OpenRequests, "A certificate request for it is open. Finish or reject it under Requests.",
 		"%d certificate requests for it are open. Finish or reject them under Requests.")
 	add(HoldCSR, use.PendingCSRs, "A signing request waits for its certificate. Upload it or cancel the request on the certificate page.",

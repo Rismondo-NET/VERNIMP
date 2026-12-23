@@ -62,7 +62,7 @@ func releaseArchive(t *testing.T, version string, units map[string]string) (arch
 }
 
 func withSource(h *managedHost, f *fakeSource) {
-	h.source = func() (releaseSource, error) { return f, nil }
+	h.source = func(string) (releaseSource, error) { return f, nil }
 }
 
 func TestPrepareStagesVerifiesAndRemovesTheArchive(t *testing.T) {

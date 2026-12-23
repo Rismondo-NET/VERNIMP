@@ -20,14 +20,17 @@ const wait = (selector) => page.wait(`document.querySelector(${js(selector)})`, 
 const exists = (selector) => page.eval(`!!document.querySelector(${js(selector)})`);
 const valueOf = (id) => page.eval(`document.querySelector('#${id}').value`);
 const active = () => page.eval(`document.activeElement?.id || document.activeElement?.tagName`);
-const open = (form) => page.eval(`document.querySelector('#${form} .field-fold').open`);
+const open = (form) => page.eval(`document.querySelector('#${form} [data-field=trustedRootsPem] .field-fold').open`);
 const go = async (hash, selector) => {
   await page.eval(`(() => { document.querySelector('#modal').close(); location.hash = '#overview'; })()`);
   await page.wait(`!document.querySelector('#modal').open && document.querySelector('#main h1')`, 'the overview');
   await page.eval(`location.hash = ${js(hash)}`);
   await wait(selector);
 };
-const manual = (form) => page.click(`#${form} [data-manual-trust]`);
+const manual = async (form) => {
+  await wait(`#${form} [data-manual-trust]`);
+  await page.click(`#${form} [data-manual-trust]`);
+};
 const tab = () => page.key('Tab', 9);
 const text = (selector) => page.eval(`document.querySelector(${js(selector)}).textContent.trim()`);
 const saves = () => page.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api/v1/connection-profiles'));
@@ -36,20 +39,13 @@ const toggle = async (form) => {
   await page.eval(`document.querySelector(${js(summary(form))}).focus()`);
   await page.click(summary(form));
 };
-const summary = (form) => `#${form} .field-fold > summary`;
+const summary = (form) => `#${form} [data-field=trustedRootsPem] .field-fold > summary`;
 
 const forms = {
   'connection-form': async () => {
     await go('#consumers/connections/new', '#connection-form-adapter');
     await page.fill('#connection-form-adapter', s.adapterType);
     await wait('#connection-form-pins');
-  },
-  'consumer-form': async () => {
-    await go('#consumers/new', '#consumer-form-adapter');
-    await page.fill('#consumer-form-adapter', s.adapterType);
-    await wait('#consumer-form-connectionMode-new');
-    await page.check('#consumer-form-connectionMode-new');
-    await wait('#consumer-form-pins');
   },
   'change-address': async () => {
     await go(`#consumers/connections/${connection}`, '[data-action=change-management-address]');
@@ -59,11 +55,9 @@ const forms = {
 };
 const destination = async (form, port = s.device.port) => {
   if (await exists(`#${form}-name`)) await page.fill(`#${form}-name`, `Lab ${randomUUID().slice(0, 8)}`);
-  if (form === 'consumer-form') await page.fill('#consumer-form-connectionName', `Lab ${randomUUID().slice(0, 8)}`);
-  await page.fill(`#${form}-environment`, 'lab');
-  await page.fill(`#${form}-host`, s.device.host);
-  await page.fill(`#${form}-port`, String(port));
+  if (form !== 'change-address') await page.check(`#${form} [name=environment][value=lab]`);
   await page.check(`#${form}-allowLoopback`);
+  await page.fill(`#${form}-host`, `${s.device.host}:${port}`);
   await page.fill(`#${form}-token`, randomUUID());
 };
 
@@ -114,7 +108,7 @@ const layout = (form) => page.eval(`(() => {
   const submit = form.querySelector('[type=submit]').getBoundingClientRect();
   return { overflow: fields.scrollHeight - fields.clientHeight, cut, submit: submit.bottom <= innerHeight + 1 && submit.right <= innerWidth + 1,
     page: document.documentElement.scrollWidth - innerWidth,
-    summary: Math.round(form.querySelector('.field-fold > summary').getBoundingClientRect().height), columns: [...form.querySelectorAll('[data-editor-column]')].map((c) => Math.round(c.getBoundingClientRect().height)) };
+    summary: Math.round(form.querySelector('[data-field=trustedRootsPem] .field-fold > summary').getBoundingClientRect().height), columns: [...form.querySelectorAll('[data-editor-column]')].map((c) => Math.round(c.getBoundingClientRect().height)) };
 })()`);
 
 test('every form with the CA field stays readable at each size and text size', async () => {
@@ -122,15 +116,9 @@ test('every form with the CA field stays readable at each size and text size', a
     await page.size(1280, 900);
     await show();
     await destination(form);
-    for (const state of ['normal', 'checked', 'read', 'manual', 'open']) {
-      if (state === 'checked') {
-        await page.click(`#${form} [data-check-device]`);
-        await page.wait(`/Address allowed/.test(document.querySelector('#${form} [data-certificate-status]').textContent)`, 'the allowed address');
-      }
-      if (state === 'read') {
-        await page.click(`#${form} [data-inspect-certificate]`);
-        await wait(`#${form} [data-approve-key]`);
-      }
+    for (const state of ['read', 'compare', 'manual', 'open']) {
+      if (state === 'read') await wait(`#${form} [data-approve-key]`);
+      if (state === 'compare') await page.click(`#${form} .device-trust details > summary`);
       if (state === 'manual') await manual(form);
       if (state === 'open') await toggle(form);
       for (const [width, height, scale] of [[1280, 900, 1], [1280, 900, 2], [390, 844, 1], [390, 844, 2]]) {
@@ -139,8 +127,8 @@ test('every form with the CA field stays readable at each size and text size', a
         const result = await layout(form);
         if (process.env.VERNIMP_TRUST_MEASURE) console.log(form, state, width, scale, js(result));
         assert.deepEqual({ cut: result.cut, page: result.page, submit: result.submit }, { cut: [], page: 0, submit: true }, `${form} ${state} ${width}px × ${scale}`);
-        // Reading a certificate or typing a CA may need scrolling. The start of every form does not, nor does Add consumer before that.
-        if (width === 1280 && scale === 1 && (state === 'normal' || (form === 'consumer-form' && state === 'checked')))
+        // Comparing a certificate or typing a CA may need scrolling. Up to the tick that confirms it, no form does.
+        if (width === 1280 && scale === 1 && state === 'read')
           assert.ok(result.overflow <= 1, `${form} ${state}: ${result.overflow}px need scrolling`);
         if (['manual', 'open'].includes(state)) assert.ok(result.summary >= (width === 390 ? 44 : 28), `${form}: the summary is ${result.summary}px high`);
         if (state === 'open') assert.deepEqual(await missedFields(page, form, `#${form}-pins`), [], `${form} ${width}px × ${scale}`);
@@ -161,7 +149,7 @@ test('a present CA opens the field, and closing it keeps the text', async () => 
       const form = V.forms.mount(host, { id: 'saved-trust', submit: 'Save', onSubmit() {}, fields: [
         { name: 'adapter', label: 'Kind', type: 'text', value: adapter.type },
         ...V.connections.fields(adapter, { environment: 'lab' }).map((f) => f.name === 'trustedRootsPem' ? { ...f, value } : f)] });
-      const fold = host.querySelector('.field-fold');
+      const fold = host.querySelector('[data-field=trustedRootsPem] .field-fold');
       const before = { open: fold.open, hidden: fold.closest('[data-field]').hidden, value: form.values().trustedRootsPem };
       fold.open = false;
       return { ...before, closed: form.values().trustedRootsPem };
@@ -200,7 +188,8 @@ test('a CA without a pin is found, entered and saved by keyboard', async () => {
 
   const sent = saves().length;
   await page.click(`#${form}-submit`);
-  await page.wait("!document.querySelector('#modal').open", 'the saved connection', 8000);
+  // The credential of this test is made up: the connection is saved, and its system says that it cannot be read.
+  await page.wait("location.hash.startsWith('#secure/system/') && /could not be read/.test(document.querySelector('#main').textContent)", 'the saved connection', 8000);
   const body = JSON.parse(saves()[sent].body);
   assert.deepEqual([body.pins, body.trustedRootsPem], [[], ca]);
 });
@@ -211,7 +200,8 @@ test('an error opens the CA field and takes the focus there, in every form', asy
   for (const [form, show] of Object.entries(forms)) {
     const roots = `${form}-trustedRootsPem`;
     await show();
-    await destination(form);
+    // An address that is known already would lead to its connection.
+    await destination(form, form === 'connection-form' ? 2 : undefined);
     await manual(form);
     const sent = saves().length;
 

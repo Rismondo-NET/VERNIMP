@@ -82,7 +82,7 @@ func TestRenameConsumerKeepsEverythingAttached(t *testing.T) {
 	if use.LiveApprovals != 1 {
 		t.Fatalf("the approval no longer names the consumer: %+v", use)
 	}
-	open, err := store.OpenConsumerAlerts(ctx, q, "cns")
+	open, err := store.OpenObjectAlerts(ctx, q, "consumer", "cns")
 	r.must(err)
 	if len(open) != 1 {
 		t.Fatalf("the rename touched the consumer's alerts: %v", open)

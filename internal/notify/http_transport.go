@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -173,13 +174,11 @@ func notificationContext(m Message) string {
 }
 
 func notificationExplanation(m Message) string {
-	if m.Cause == nil {
-		return m.NextAction
+	lines := []string{m.Title, "", m.NextAction}
+	if m.Cause != nil {
+		lines[1] = m.Cause.Summary
 	}
-	if m.NextAction == "" {
-		return m.Cause.Summary
-	}
-	return m.Cause.Summary + "\n" + m.NextAction
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return line == "" }), "\n")
 }
 
 func notificationDetails(m Message) string {

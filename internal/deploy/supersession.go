@@ -3,10 +3,13 @@ package deploy
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -53,6 +56,20 @@ func (d *Deployer) takeOverIn(ctx context.Context, tx *sql.Tx, id string) ([]tak
 	takeovers, err := store.DeliveryTakeovers(ctx, tx, id)
 	if err != nil {
 		return nil, err
+	}
+	if id != "" {
+		done, err := store.ListDeploymentBindings(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range done {
+			if p.State != store.BindBound && p.State != store.BindVerified {
+				continue
+			}
+			if err := d.supersedeWaiting(ctx, tx, id, p.BindingID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var alerts []takeoverAlert
 	for _, took := range takeovers {
@@ -178,6 +195,38 @@ func checkNewerPlaces(ctx context.Context, q store.Querier, dep store.Deployment
 	return nil
 }
 
+// checkStillRestored compares what a repeated delivery found selected with what
+// the rolled back one had found and put back. Somebody else's choice since then
+// is not replaced without a person. The new certificate itself is no conflict.
+func (d *Deployer) checkStillRestored(ctx context.Context, follows string, found []store.DeploymentBinding) error {
+	if follows == "" {
+		return nil
+	}
+	before, err := store.ListDeploymentBindings(ctx, d.DB.SQL(), follows)
+	if err != nil {
+		return remote.New(remote.Retryable, "load the rolled back delivery", err)
+	}
+	for _, now := range found {
+		i := slices.IndexFunc(before, func(p store.DeploymentBinding) bool { return p.BindingID == now.BindingID && p.Key == now.Key })
+		if i < 0 || now.Replaces == "" && now.Factory == nil && len(now.Previous) > 0 {
+			continue // a place of its own, or the new certificate is there already
+		}
+		was := before[i]
+		same := slices.Equal(slices.Sorted(slices.Values(was.Previous)), slices.Sorted(slices.Values(now.Previous)))
+		if a, b := rollbackFingerprint(was), rollbackFingerprint(now); a != "" && b != "" {
+			same = a == b
+		}
+		if !same {
+			return causes.With(remote.Errorf(remote.Conflict, "%s was changed by someone else since the last rollback; it is left as it is", now.Key),
+				causes.ServedChangedOutside, map[string]any{"binding": now.Key, "bindingId": now.BindingID})
+		}
+	}
+	return nil
+}
+
 func supersededError(id string) error {
+	if id == store.DeviceReplaced {
+		return errors.New("this delivery ended when its device was replaced")
+	}
 	return fmt.Errorf("this delivery was superseded by delivery %s", id)
 }

@@ -454,9 +454,6 @@ func (f *Federation) Discard(ctx context.Context, actor string) error {
 		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 			return err
 		}
-		if s.Protocol == store.SignInProtocolSAML {
-			return settingConflict("switch to OpenID Connect to manage its prepared certificate")
-		}
 		if s.PendingSecretID == "" {
 			return store.ErrNotFound
 		}
@@ -1269,6 +1266,7 @@ func (f *Federation) signIn(ctx context.Context, flow store.SignInFlow, who entr
 		}
 		session.User = u
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
+		session.proof = f.Service.directoryProof(who.AuthTime)
 		if err := f.Service.storeSession(ctx, tx, &session, map[string]any{"method": SourceDirectory, "source": source}); err != nil {
 			return err
 		}

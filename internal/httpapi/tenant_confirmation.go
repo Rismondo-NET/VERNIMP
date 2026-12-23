@@ -29,9 +29,38 @@ func (s *Server) startConfirmation(c *call, f *authn.Federation, purpose string,
 	return departure, sessionRefusal(err)
 }
 
-// spendConfirmation uses the person's password or Microsoft confirmation, once
-// and on the platform, for exactly this request in this tenant. Nothing in the
-// tenant has changed when it returns.
+// standingConfirmation is the proof this session still holds. q reads the
+// platform.
+func (s *Server) standingConfirmation(ctx context.Context, q store.Querier, c *call) (authn.Confirmation, error) {
+	again, err := s.tenantConfirmAgain(ctx)
+	if err != nil {
+		return authn.Confirmation{}, err
+	}
+	return s.Auth.StandingConfirmation(ctx, q, c.token, c.user, again)
+}
+
+// tenantConfirmAgain is the tenant's own setting, empty without tenants.
+func (s *Server) tenantConfirmAgain(ctx context.Context) (string, error) {
+	if s.CellID == "" {
+		return "", nil
+	}
+	return store.ConfirmAgain(ctx, s.db())
+}
+
+// sameInDirectory asks an LDAP directory about the person before their proof
+// counts again. The other sources answer only when the person signs in.
+func (s *Server) sameInDirectory(c *call) bool {
+	if authn.UserSource(c.user) != authn.SourceLDAP {
+		return true
+	}
+	f, err := s.console(c).federation()
+	return err == nil && f.LDAPUnchanged(c.r.Context(), c.user, s.CellID)
+}
+
+// spendConfirmation uses a proof of the person, once and on the platform, for
+// exactly this request in this tenant: the password or Microsoft confirmation
+// they gave for it, or the one that still stands. Nothing in the tenant has
+// changed when it returns.
 func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (*authn.TenantProof, error) {
 	defer password.value.Zero()
 	ctx := c.r.Context()
@@ -39,6 +68,21 @@ func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purp
 		return nil, errForbidden
 	}
 	a := authn.TenantAction{TenantID: s.CellID, Purpose: purpose, Action: action, Request: request, Personal: action == mcpTokenCreate}
+	if reauthID == "" && password.value.IsZero() && !approval.RuleFor(action).Fresh {
+		again, err := s.tenantConfirmAgain(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Ask the directory only when there is a proof that could count.
+		if have, err := s.Auth.StandingConfirmation(ctx, s.platformDB(), c.token, c.user, again); err != nil {
+			return nil, err
+		} else if !have.At.IsZero() && s.sameInDirectory(c) {
+			p, err := s.Auth.SpendStanding(ctx, c.token, c.user, a, source(c.r), again)
+			if p != nil || err != nil {
+				return p, sessionRefusal(err)
+			}
+		}
+	}
 	if !c.user.External() {
 		if reauthID != "" {
 			return nil, fmt.Errorf("%w: a local user confirms with the password, not with reauthId", errBadRequest)
@@ -56,7 +100,7 @@ func (s *Server) spendConfirmation(c *call, password secretField, reauthID, purp
 		return nil, fmt.Errorf("%w: you sign in with Microsoft: confirm with Microsoft, not with a password", errBadRequest)
 	}
 	if reauthID == "" {
-		return nil, fmt.Errorf("%w: reauthId is required: confirm with Microsoft first", errBadRequest)
+		return nil, confirmationNeeded{"reauthId is required: confirm with Microsoft first"}
 	}
 	f, err := c.edge.federation()
 	if err != nil {
@@ -75,7 +119,7 @@ func (s *Server) spendLDAPPassword(c *call, a authn.TenantAction, password secre
 	if err != nil {
 		return nil, errForbidden
 	}
-	refund, err := c.edge.allowLDAPAttempt(c)
+	refund, err := c.edge.admitConfirmation(c)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +134,7 @@ func (s *Server) spendLDAPPassword(c *call, a authn.TenantAction, password secre
 	return p, nil
 }
 
-// tenantConfirmation is actionConfirmation in a tenant. Every action takes its
-// own proof: the platform's recent-confirmation window is not used here.
+// tenantConfirmation is actionConfirmation in a tenant.
 func (s *Server) tenantConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (context.Context, error) {
 	ctx := c.r.Context()
 	p, err := s.spendConfirmation(c, password, reauthID, purpose, action, request)
@@ -178,12 +221,12 @@ func (s *Server) reauthTenantAdministration(c *call) (int, any, error) {
 }
 
 // tenantAdministration says whether an action of POST /api/v1/auth/reauth acts
-// on an object of the tenant, on an account with a role in it or on the LDAP
-// sign-in.
+// on an object of the tenant, on an account with a role in it, on the LDAP
+// sign-in or on the settings of the server.
 func tenantAdministration(action string) bool {
 	_, account := tenantAccountChange(administration{Action: action})
 	switch action {
-	case approveCertificateRequest, changeAccess, configureLDAP, activateLDAP, deactivateLDAP, removeLDAP:
+	case deleteTenantAction, approveCertificateRequest, changeAccess, configureLDAP, activateLDAP, deactivateLDAP, removeLDAP, changeServerSettings, approval.ConfirmAgainChange:
 		return true
 	}
 	return account

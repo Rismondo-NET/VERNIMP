@@ -515,6 +515,7 @@ func (c *command) reconfigure(ctx context.Context, r reconfigureRequest) error {
 		}
 	}
 
+	c.consoleValues(s.Answers.DataDir, s.Version)
 	current := namesOf(cfg.Config)
 	recorded := consoleNames{AllowedHosts: s.Answers.AllowedHosts, PublicURL: rec.PublicURL}
 	next := current

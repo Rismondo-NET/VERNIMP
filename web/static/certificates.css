@@ -1,0 +1,93 @@
+/* views-certificates.js: the list, the life line and the page of one certificate. Colours come from theme.css. */
+
+.certificate-list td { font-variant-numeric: tabular-nums; }
+@media (min-width: 1081px) {
+  .certificate-list td { padding-block: 9px; }
+  .certificate-list td:has(.icon-button) { padding-block: 0; }
+  .certificate-list td:first-child[data-label='Certificate'] { min-width: 13.5rem; }
+  .certificate-list td[data-label='System'] { min-width: 11rem; }
+  .certificate-list td[data-label='Next'] { min-width: 11.5rem; }
+}
+.certificate-list .state, .certificate-list td[data-label='Until']:not(:has(.newest)) { white-space: nowrap; }
+
+/* The answer with its life line */
+.life {
+  --lane: 44px;
+  --track: color-mix(in srgb, var(--ink) 62%, var(--surface));
+  --thin: color-mix(in srgb, var(--muted) 45%, var(--surface));
+  padding: 0 var(--space-5) var(--space-4) calc(var(--space-5) + 28px + var(--space-4));
+  container-type: inline-size;
+}
+.life svg { display: block; width: 100%; overflow: visible; }
+.life-row {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr) 11rem;
+  gap: 0 var(--space-5);
+  align-items: center;
+  height: var(--lane);
+}
+.life-row.life-axis { height: 18px; }
+.life-name, .life-ends { min-width: 0; font-size: var(--type-supporting); font-variant-numeric: tabular-nums; line-height: 1.35; }
+.life-row :is(b, span) { display: block; }
+.life-row b { font-weight: var(--weight-semibold); }
+.life-row span { color: var(--muted); }
+.life .life-line { height: var(--lane); }
+.life-axis text { fill: var(--muted); font: var(--weight-medium) var(--type-metadata) / 1 var(--font-ui); }
+.life-axis .is-now { fill: var(--ink); }
+.life-now { stroke: var(--control-line); }
+.life-step { height: var(--lane); fill: color-mix(in srgb, var(--muted) 60%, var(--surface)); transform: translateX(-1px); }
+.life-past, .life-rest { stroke: var(--track); stroke-width: 5; }
+.life-end { stroke: var(--track); stroke-width: 3; }
+.life-tail { stroke: var(--thin); stroke-width: 2; }
+.is-old .life-base { stroke: var(--thin); stroke-width: 3; }
+.is-old b { color: var(--muted); font-weight: var(--weight-medium); }
+.is-ready .life-base { stroke: var(--track); stroke-width: 3; stroke-dasharray: 2 4; }
+.is-plan .life-base { stroke: var(--automation); stroke-width: 3; stroke-dasharray: 7 4; }
+.life-renew { fill: var(--automation); stroke: var(--surface); stroke-width: 1.5; }
+.life-seen { fill: var(--surface); stroke: var(--muted); stroke-width: 2; }
+.life-seen:is(.is-live, .is-red, .is-amber) { stroke: var(--surface); }
+.life-seen.is-live { fill: var(--success); }
+.life-seen.is-red { fill: var(--red); }
+.life-seen.is-amber { fill: var(--orange); }
+.life.is-red .is-service :is(.life-rest, .life-end) { stroke: var(--red); }
+.life.is-amber .is-service :is(.life-rest, .life-end) { stroke: var(--orange); }
+.life.is-red .is-service .life-ends b { color: var(--red); }
+
+.certificate-next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-6);
+  align-items: center;
+  justify-content: space-between;
+}
+.certificate-next > div:first-child { flex: 1 1 24rem; }
+.certificate-next p + p { margin-top: var(--space-1); }
+.certificate-next .actions { margin: 0; }
+
+/* A system in the answer is a link, and the check stands in its sentence. */
+.answer-says a { color: inherit; text-decoration-line: underline; text-decoration-color: var(--control-line); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.answer-says a:hover { color: var(--link); }
+/* The one check of the page, beside the time of the last one. */
+.answer-head [data-action="check-certificate"] { min-height: 28px; margin-inline-start: var(--space-2); padding-block: 2px; font-size: var(--type-supporting); }
+
+/* Places and the folds below them */
+#places { scroll-margin-top: var(--space-4); }
+.place-label { color: var(--muted); font-weight: var(--weight-regular); }
+.place-notes.plain { margin: 0; padding: var(--space-4) var(--space-5); border-top: 1px solid var(--line-soft); }
+.fold[data-detail='renewal-approval'] .panel-title { display: none; }
+
+@container (max-width: 660px) {
+  .life-step { display: none; }
+  .life-row:not(.life-axis) { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 36px 30px; height: 66px; }
+  .life-ends { text-align: end; }
+  .life .life-line { grid-column: 1 / -1; grid-row: 2; height: 30px; }
+  .life-row.life-axis { display: block; }
+  .life-axis > span { display: none; }
+}
+@media (max-width: 700px) {
+  .life { padding-inline: var(--space-4); }
+  .answer-head [data-action="check-certificate"] { min-height: 44px; margin-block-start: var(--space-2); margin-inline-start: 0; }
+}
+
+/* A step whose action is a sentence keeps its own width: the sentence goes below. */
+.panel:has(#leaked-key) .setup-step > .row-actions:has(> p) { grid-column: 2 / -1; justify-content: flex-start; text-align: start; }

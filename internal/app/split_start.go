@@ -28,7 +28,7 @@ func checkLinkedStart(ctx context.Context, db *store.DB, path string, role store
 	if role.Role == "platform" {
 		want = first.expected.Platform
 	} else if role.TenantID != first.tenant {
-		pin := first.added[path]
+		pin := first.pins()[path]
 		if pin == nil || role != pin.role {
 			return tenancy.ErrUnavailable
 		}

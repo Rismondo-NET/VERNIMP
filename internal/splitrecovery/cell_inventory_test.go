@@ -67,8 +67,10 @@ func TestCheckMigratedCellInventorySnapshots(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reader.Close() })
 	writer := cellInventoryTx(t, db.SQL())
-	checkCellInventory(t, writer, false) // Both migration seeds are still present.
+	checkCellInventory(t, writer, false) // The migration seeds are still present.
 	cellInventoryExec(t, writer, `DELETE FROM main.agent_console_address`)
+	checkCellInventory(t, writer, false)
+	cellInventoryExec(t, writer, `DELETE FROM main.server_settings`)
 	checkCellInventory(t, writer, false)
 	cellInventoryExec(t, writer, `DELETE FROM main.platform_updates;
 		INSERT INTO main.users(id,username,password_hash,role,created_ms) VALUES
@@ -123,7 +125,7 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(tables) != 22 { // Includes verified_team_groups, discarded with the other caches.
+	if len(tables) != 29 { // Includes verified_team_groups, discarded with the other caches, server settings, tenant control and the shared console.
 		t.Fatal("review the migrated cell table set")
 	}
 	db, err := sql.Open("sqlite", ":memory:")
@@ -163,7 +165,7 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 
 func TestCheckMigratedCellInventoryUsers(t *testing.T) {
 	db := cellInventoryDB(t)
-	cellInventoryExec(t, db.SQL(), `DELETE FROM main.agent_console_address; DELETE FROM main.platform_updates;
+	cellInventoryExec(t, db.SQL(), `DELETE FROM main.agent_console_address; DELETE FROM main.server_settings; DELETE FROM main.platform_updates;
 		INSERT INTO main.users(id,username,password_hash,role,created_ms) VALUES('a','first','','viewer',1)`)
 	for name, value := range map[string]string{
 		"nonempty": "hex(randomblob(16))", "space": "' '", "nul": "char(0)", "empty-blob": "zeroblob(0)",
@@ -181,7 +183,7 @@ func TestCheckMigratedCellInventoryUsers(t *testing.T) {
 
 func TestCheckMigratedCellInventoryForeignKeys(t *testing.T) {
 	tx := cellInventoryTx(t, cellInventoryDB(t).SQL())
-	cellInventoryExec(t, tx, `DELETE FROM main.agent_console_address; DELETE FROM main.platform_updates;
+	cellInventoryExec(t, tx, `DELETE FROM main.agent_console_address; DELETE FROM main.server_settings; DELETE FROM main.platform_updates;
 		CREATE TEMP TABLE team_member_sources(x); PRAGMA defer_foreign_keys=ON`)
 	checkCellInventory(t, tx, true)
 	cellInventoryExec(t, tx, `INSERT INTO main.team_member_sources VALUES('team','local','fixture','read')`)
@@ -193,7 +195,7 @@ func TestCheckMigratedCellInventoryForeignKeys(t *testing.T) {
 func TestCheckMigratedCellInventoryUnavailable(t *testing.T) {
 	ctx := t.Context()
 	tx := cellInventoryTx(t, cellInventoryDB(t).SQL())
-	cellInventoryExec(t, tx, `DELETE FROM main.agent_console_address; DELETE FROM main.platform_updates`)
+	cellInventoryExec(t, tx, `DELETE FROM main.agent_console_address; DELETE FROM main.server_settings; DELETE FROM main.platform_updates`)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if CheckMigratedCellInventory(ctx, nil) != errCellInventory || CheckMigratedCellInventory(cancelled, tx) != errCellInventory {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 )
 
@@ -128,6 +129,7 @@ func (x *Index) ServeTLS(ctx context.Context, l net.Listener) error {
 		}
 		open.Go(func() {
 			defer conn.Close()
+			defer processwork.Contain(ctx, nil)
 			ctx, cancel := clock.WithTimeout(ctx, connectionTime)
 			defer cancel()
 			_ = tls.Server(conn, config).HandshakeContext(ctx)

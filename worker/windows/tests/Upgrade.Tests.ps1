@@ -28,6 +28,13 @@ BeforeAll {
         }
         return $path
     }
+    $key = [Security.Cryptography.RSA]::Create(2048)
+    $script:rootFile = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=installation', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1).CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1)).RawData
+    $script:identityFile = [ordered]@{ origin = 'https://worker.lab.example/'; hostname = 'host.lab.example'; root = Get-WorkerSha256 $script:rootFile; key = 'VernimpWorker-' + ('a' * 32); public_key = ''; receipt = ''; id = 'wrk_test'; client = '' } | ConvertTo-Json -Compress
+    function Add-Identity([string] $Directory) {
+        [IO.File]::WriteAllText((Join-Path $Directory 'identity.json'), $script:identityFile)
+        [IO.File]::WriteAllBytes((Join-Path $Directory 'root.cer'), $script:rootFile)
+    }
     function New-Installed([string] $Number = '1.0.0') {
         # An older installation: other bytes in most files, files that did not exist yet, and
         # the state an upgrade must keep.
@@ -37,7 +44,7 @@ BeforeAll {
             if ($name -cin @('Clear-WorkerHold.ps1','HttpSys.cs','Wire.ps1')) { continue }
             [IO.File]::WriteAllText((Join-Path $path $name), "# old $name`r`n")
         }
-        [IO.File]::WriteAllText((Join-Path $path 'identity.json'), 'identity bytes')
+        Add-Identity $path
         [IO.File]::WriteAllText((Join-Path $path 'holds.json'), '{"holds":[]}')
         [IO.File]::WriteAllText((Join-Path $path 'worker.log'), "line`r`n")
         Set-WorkerMode $path $true
@@ -445,6 +452,7 @@ function Format-WorkerLoggingPolicy {}
 function Resolve-WorkerInstallMode { 'keep' }
 function Assert-WorkerStateTree {}
 function Read-WorkerIdentityState { @{ origin = 'https://test.invalid/'; hostname = 'test.invalid'; root = 'unused' } }
+function Get-WorkerRootFingerprints($State) { $State.root }
 function Get-OwnedWorkerTask { @{ Actions = @(@{ Arguments = '-File "fixture\Bootstrap-Worker.ps1"' }) } }
 function Get-WorkerUpgradeAdvice($Reason) { $Reason }
 function Get-WorkerModeName { 'read-only' }
@@ -602,6 +610,7 @@ Describe 'The installer replaces the code of an existing installation' {
     }
     It 'can restore a failed newer upgrade without authorizing a downgrade of the installed release' {
         $installed = New-Release '1.1.23'
+        Add-Identity $installed
         $release = New-Release '1.1.23'
         $wire = Join-Path $installed 'Wire.ps1'
         Write-WorkerText (Join-Path $installed 'upgrade.pending') "replace Wire.ps1`r`n"
@@ -614,6 +623,7 @@ Describe 'The installer replaces the code of an existing installation' {
 
     It 'removes the DNS module on an approved downgrade to a release before DNS support' {
         $installed = New-Release '1.1.15'
+        Add-Identity $installed
         $release = New-Release '1.1.14'
         $operatorFile = Join-Path $installed 'operator.ps1'
         [IO.File]::WriteAllText($operatorFile, '# operator-owned file')
@@ -630,6 +640,7 @@ Describe 'The installer replaces the code of an existing installation' {
 
     It 'supports a downgrade to the Windows role development payload without DNS' {
         $installed = New-Release (Get-WorkerCodeRelease $base)
+        Add-Identity $installed
         $release = New-Release '1.1.20'
         [IO.File]::Exists((Join-Path $installed 'Dns.ps1')) | Should -BeTrue
         [IO.File]::Exists((Join-Path $release 'Dns.ps1')) | Should -BeFalse
@@ -649,6 +660,7 @@ Describe 'The installer replaces the code of an existing installation' {
     It 'upgrades from DNS only and restores each earlier file set on downgrade' {
         $combined = Get-WorkerCodeRelease $base
         $installed = New-Release '1.1.16'
+        Add-Identity $installed
         $release = New-Release $combined
         (Get-WorkerCodeChanges $release $installed) | Should -Contain 'Adcs.ps1'
         Invoke-Upgrade
@@ -675,6 +687,7 @@ Describe 'The installer replaces the code of an existing installation' {
 
     It 'restores a removed module from an interrupted downgrade' {
         $installed = New-Release '1.1.15'
+        Add-Identity $installed
         $file = Join-Path $installed 'Dns.ps1'
         $digest = Get-WorkerFileHash $file
         Write-WorkerText (Join-Path $installed 'upgrade.pending') "replace Dns.ps1`r`n"
@@ -685,6 +698,7 @@ Describe 'The installer replaces the code of an existing installation' {
 
     It 'journals and restores the DNS module when the downgrade cannot delete its marker' {
         $installed = New-Release '1.1.16'
+        Add-Identity $installed
         $release = New-Release '1.1.14'
         $tree = Get-Tree $installed
         $names = @(Get-WorkerCodeChanges $release $installed)

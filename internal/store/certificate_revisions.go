@@ -2,11 +2,8 @@ package store
 
 import "context"
 
-func LinkCertificateRevision(ctx context.Context, q Querier, original, revision string) error {
-	_, err := q.ExecContext(ctx, `INSERT INTO certificate_revisions(original_id,revision_id) VALUES(?,?)`, original, revision)
-	return err
-}
-
+// CertificateRevisionLink leads between a certificate and a separate one that
+// earlier versions of VERNIMP made to change it.
 type CertificateRevisionLink struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`

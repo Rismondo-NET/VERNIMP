@@ -19,16 +19,16 @@ FLYTIMP cannot add an action to an existing credential. If one is missing, creat
 
 ## Add the target
 
-1. In **Consumers → Connections → Add connection**, choose **FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself, not of a proxy.
-2. Choose **Read current certificate**. A new FLYTIMP uses a self-signed certificate, so the chain check fails. Compare the SHA-256 with the certificate on the FLYTIMP server over a connection you already trust. Confirm the public key only if they match. This first check sends no token.
+1. In **Systems → More → Add a connection…**, choose **FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself, not of a proxy.
+2. VERNIMP reads the certificate by itself. A new FLYTIMP uses a self-signed certificate, so it is not trusted yet. Compare the fingerprint under **How do I compare it?** with the certificate on the FLYTIMP server over a connection you already trust. Confirm the public key only if they match. This first check sends no token.
 3. Enter the token, save and test the connection. VERNIMP records the instance ID of FLYTIMP as the device identity. A different ID at this address stops every write. A FLYTIMP restored from a backup keeps its ID.
-4. Add a consumer for the connection. Choose **Add a binding → Console HTTPS certificate**. There are no parameters.
+4. After saving, VERNIMP leads to **Add a certificate** with the console's HTTPS certificate selected. Choose the certificate, then **Review**. The review names the certificate FLYTIMP uses now, because it cannot be brought back.
 
 ## First delivery
 
 **Preview** reads FLYTIMP and changes nothing. It stops with a reason if the credential lacks one of the two actions, FLYTIMP is too old, the console host name is missing or not covered, or another system answers at the address.
 
-VERNIMP does not hold the private key of a certificate it did not issue. For the first delivery, preview therefore says that VERNIMP cannot restore the present certificate, and you have to acknowledge it. Keep a backup of that certificate and key on the FLYTIMP server if you need them.
+VERNIMP does not hold the private key of a certificate it did not issue. The review of the first delivery therefore names the present certificate, and confirming it agrees to replace exactly that one. Keep a backup of that certificate and key on the FLYTIMP server if you need them.
 
 FLYTIMP installs the certificate in its running listener. It does not restart. Sessions, open connections and running jobs continue. The pinned key of the connection follows every certificate VERNIMP installs. **Verified** comes only from VERNIMP's own TLS check of the listener.
 

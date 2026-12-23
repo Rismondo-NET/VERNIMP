@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/hex"
 	"strings"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
@@ -26,6 +27,12 @@ const (
 type ConversionObject struct {
 	Label string `json:"label"`
 	Link  string `json:"link,omitempty"`
+	// Hint says what to choose on that page when the entry itself does not.
+	Hint string `json:"hint,omitempty"`
+	// JobKind is the kind of a job that is in the way, and NextAttempt when it
+	// tries again by itself.
+	JobKind     string     `json:"jobKind,omitempty"`
+	NextAttempt *time.Time `json:"nextAttempt,omitempty"`
 }
 
 // ConversionBlocker is one thing in the way of a conversion, in words an
@@ -113,8 +120,8 @@ func (s *Server) convertTenant(c *call) (int, any, error) {
 			}
 		}
 	}
-	check := ConversionCheck{Blockers: []ConversionBlocker{{Code: "managed_service_required", Title: "This server can’t convert itself.",
-		Action: "Conversion needs the packaged Linux service with its default paths and the update service enabled."}}}.Done()
+	check := ConversionCheck{Blockers: []ConversionBlocker{{Code: "managed_service_required", Title: "This server is not a standard managed installation.",
+		Action: "Conversion needs the packaged Linux service with its update service. Install that package on a server, restore a backup of this installation there and convert that one."}}}.Done()
 	if s.TenantConversion != nil {
 		check = s.TenantConversion(ctx, c.user, c.token, source(c.r), in.Name, in.Password.value)
 	}

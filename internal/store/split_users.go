@@ -151,8 +151,9 @@ const splitLocalInput = `WITH local AS (
 		idp_tenant,idp_subject,idp_login,directory_verified_ms,substr(password_hash,length(?1)+1) AS body
 	FROM main.users`
 const splitLocalRules = `)
-SELECT count(*)=count(*) FILTER (WHERE
-	typeof(id)='text' AND id<>'' AND id=trim(id) AND instr(id,char(0))=0
+SELECT count(*)=count(*) FILTER (WHERE ` + splitLocalRule + `)
+	AND count(*) FILTER (WHERE role='admin' AND disabled=0)>0 FROM local`
+const splitLocalRule = `typeof(id)='text' AND id<>'' AND id=trim(id) AND instr(id,char(0))=0
 	AND typeof(username)='text' AND length(username) BETWEEN 1 AND 64 AND instr(username,char(0))=0
 	AND username GLOB '[a-z0-9]*' AND username NOT GLOB '*[^a-z0-9._-]*'
 	AND typeof(display_name)='text' AND instr(display_name,char(0))=0 AND typeof(created_ms)='integer'
@@ -164,5 +165,26 @@ SELECT count(*)=count(*) FILTER (WHERE
 		(retired=0 AND substr(password_hash,1,length(?1))=?1
 		AND instr(password_hash,char(0))=0 AND length(body)=66
 		AND substr(body,1,22) NOT GLOB '*[^A-Za-z0-9+/]*' AND substr(body,23,1)='$'
-		AND substr(body,24) NOT GLOB '*[^A-Za-z0-9+/]*')))
-	AND count(*) FILTER (WHERE role='admin' AND disabled=0)>0 FROM local`
+		AND substr(body,24) NOT GLOB '*[^A-Za-z0-9+/]*'))`
+
+// UnassignableUsers lists the accounts that the conversion cannot carry over
+// as they are stored, with their ID and name.
+func UnassignableUsers(ctx context.Context, tx *sql.Tx) ([]User, error) {
+	rows, err := tx.QueryContext(ctx, splitLocalInput+`)
+		SELECT id,username,display_name FROM local WHERE CASE WHEN idp_subject='' THEN (`+splitLocalRule+`) IS NOT 1
+			ELSE username IS NOT `+directoryAccountName+` OR typeof(display_name)<>'text' OR instr(display_name,char(0))<>0
+				OR typeof(created_ms)<>'integer' END ORDER BY username`, splitLocalVerifierPrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}

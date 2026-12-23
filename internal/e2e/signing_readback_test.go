@@ -66,7 +66,7 @@ func TestSigningReadBackOnlyUpgrade(t *testing.T) {
 			}
 		}
 	}
-	if _, err := w.app.Deployer.ProbeBinding(w.ctx, "system", oldID, signing, []store.Endpoint{{Host: w.dev.Host, Port: ep.port, SNI: ep.sni}}); err == nil {
+	if _, err := w.app.Deployer.ProbeBinding(w.ctx, "system", oldID, store.Binding{ID: signing}, []store.Endpoint{{Host: w.dev.Host, Port: ep.port, SNI: ep.sni}}, false); err == nil {
 		t.Fatal("deployer accepted a signing probe")
 	}
 	w.expect(w.probeBinding(portal), "verified", true)

@@ -5,12 +5,15 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // Browsers interpret a final numeric label as an IPv4 address, including
@@ -62,6 +65,16 @@ func effectiveConsoleURL(cfg Config, defaultURL, selected, savedDefault string) 
 		}
 	}
 	return defaultURL
+}
+
+// consoleURL is the address of the console this process uses. An address chosen
+// with the older setting applies until the server settings name another one.
+func (a *App) consoleURL(ctx context.Context, defaultURL string) (string, error) {
+	selected, savedDefault, err := store.GetServerConsoleAddress(ctx, a.Platform.DB.SQL())
+	if err != nil || slices.ContainsFunc(a.settingsResets, func(o serversettings.Order) bool { return o.Key == "public_url" }) {
+		return defaultURL, err
+	}
+	return effectiveConsoleURL(a.Config, defaultURL, selected, savedDefault), nil
 }
 
 func (a *App) agentConsoleOptions(ctx context.Context) []string {

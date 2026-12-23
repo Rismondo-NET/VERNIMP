@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 // Values made inside the page's context compare by content, not by realm.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -28,8 +29,9 @@ function consoleFor(role, { dom = false } = {}) {
     confirm: { note: () => '' }, handlers, toasts: [], elements: new Map(),
   };
   const location = { origin: 'https://console.example.test', hash: '' };
+  V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V }, location, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'forms', 'model', 'pieces', 'views-certs']) {
+  for (const script of ['ui', 'forms', 'model', 'pieces', 'views-certs', ...SYSTEM_SCRIPTS]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script !== 'ui') continue;
     V.ui.openModal = (markup) => { V.modal = markup.text; V.elements.clear(); };
@@ -114,7 +116,7 @@ test('the inspection decides the Windows places; a missing service is never offe
 test('a new binding offers the active host’s inspected services, the store first, and says where they come from', async () => {
   const { V } = consoleFor('admin');
   const { calls, page, fields } = await bindingPage(V, answers());
-  assert.deepEqual(plain(calls.find(([name]) => name === 'host')), ['host', { id: 'h1' }], 'the detail of the active host of this consumer');
+  assert.deepEqual(plain(calls.find(([name]) => name === 'host')), ['host', { id: 'h1' }], 'the detail of the active host of this system');
   const kind = fields().kind;
   assert.deepEqual(plain(kind.options.map((o) => o.value)), ['windows_store', 'iis', 'sstp']);
   assert.equal(kind.options[0].label, 'Windows Certificate Store (Local Computer → Personal)');
@@ -139,7 +141,7 @@ test('without a usable inspection every supported service stays available and th
     const { page, fields } = await bindingPage(V, answers({ detail }));
     assert.match(page, words);
     // Inspecting only reads: it is offered in place, so the form and its choices stay.
-    assert.match(page, /data-action="inspect-host" data-id="h1">Inspect host<\/button>/);
+    assert.match(page, /data-action="inspect-host" data-id="h1">Inspect now<\/button>/);
     assert.doesNotMatch(page, /then come back here/);
     const options = fields().kind.options;
     assert.deepEqual(plain(options.map((o) => o.value)), ['windows_store', 'iis', 'rdgw', 'ldaps', 'sstp']);
@@ -147,38 +149,78 @@ test('without a usable inspection every supported service stays available and th
   }
   const { V } = consoleFor('admin');
   const missing = await bindingPage(V, answers({ hosts: [{ ...activeHost, state: 'suspended' }] }));
-  assert.match(missing.page, /No active host is linked to this consumer/);
+  assert.match(missing.page, /No active host is linked to this system/);
   assert.ok(!missing.calls.some(([name]) => name === 'host'));
 });
 
-test('SQL Server is offered only in a consumer of its own', async () => {
+test('SQL Server is offered only in a system of its own', async () => {
   const sql = { kind: 'sql_server', description: 'SQL Server instance (Windows Server 2019, build 17763, or later)', agent_platform: 'windows', params: ['instance'], own_consumer: true };
   const replies = (bindings) => answers({ kinds: [...windowsKinds, sql], detail: activeHost, consumer: { bindings } });
   const { V } = consoleFor('admin');
   const empty = await bindingPage(V, replies([]));
   assert.ok(empty.fields().kind.options.some((o) => o.value === 'sql_server'));
-  assert.match(empty.fields({ certificateId: 'cert', kind: 'sql_server' }).kind.hint.text, /This consumer then takes no other binding/);
+  assert.match(empty.fields({ certificateId: 'cert', kind: 'sql_server' }).kind.hint.text, /This system then takes no other binding/);
   assert.doesNotMatch(empty.page, /consumer of its own/);
 
   const shared = await bindingPage(V, replies([{ id: 'b', kind: 'iis' }]));
   assert.ok(!shared.fields().kind.options.some((o) => o.value === 'sql_server'));
   assert.ok(shared.fields().kind.options.some((o) => o.value === 'rdgw'), 'the other services are still offered');
-  const add = /href="#consumers\/new\?connection=p&amp;kind=sql_server&amp;place=sql_server[^"]*">Add another consumer</;
-  assert.match(shared.page, /SQL Server is not listed, because it needs a consumer of its own/);
+  const add = /href="#consumers\/new\?connection=p&amp;kind=sql_server&amp;place=sql_server[^"]*">Add another system</;
+  assert.match(shared.page, /SQL Server is not listed, because it needs a system of its own/);
   assert.match(shared.page, add);
 
   const view = V.views['binding-new'];
   const wanted = view.render(shared.data, { kind: 'sql_server', place: 'sql_server', certificate: 'cert' }).text;
-  assert.match(wanted, /SQL Server needs a consumer of its own/);
+  assert.match(wanted, /SQL Server needs a system of its own/);
   assert.match(wanted, add);
   assert.match(wanted, /certificate=cert/);
   assert.doesNotMatch(wanted, /form-host/);
 
   V.api.call = async (name) => replies([{ id: 'b', kind: 'sql_server' }])[name];
   const reserved = view.render(await view.load({ id: 'web' }), {}).text;
-  assert.match(reserved, /Web server is only for SQL Server/);
-  assert.match(reserved, /href="#consumers\/new\?connection=p">Add another consumer</);
+  assert.match(reserved, /Web server is reserved for SQL Server/);
+  assert.match(reserved, /href="#consumers\/new\?connection=p">Add another system</);
   assert.doesNotMatch(reserved, /form-host/);
+});
+
+test('every service that the agent can hold gets a system of its own', async () => {
+  const own = ['reporting_services', 'wmsvc', 'adfs', 'wap'].map((kind) => ({ kind, agent_platform: 'windows', params: [], own_consumer: true }));
+  const names = 'Report server, IIS Management Service, AD FS, Web Application Proxy';
+  const { V } = consoleFor('admin');
+  const replies = (bindings) => answers({ kinds: [...windowsKinds, ...own], detail: activeHost, consumer: { bindings } });
+  const shared = await bindingPage(V, replies([{ id: 'b', kind: 'iis' }]));
+  assert.ok(shared.page.includes(`Not listed, because each needs a system of its own: ${names}.`), shared.page);
+  assert.ok(!shared.fields().kind.options.some((o) => own.some((k) => k.kind === o.value)));
+  // A binding itself carries no flag. Its kind reserves the consumer.
+  for (const { kind } of own) {
+    assert.equal(V.model.consumerConflict({ bindings: [{ kind }] }, { kind: 'iis' }), 'reserved', kind);
+    assert.equal(V.model.consumerConflict({ bindings: [{ kind: 'iis' }] }, { kind }), 'shared', kind);
+  }
+  assert.deepEqual(plain(V.model.sharedOwnConsumers({ bindings: [{ kind: 'iis' }, { kind: 'wmsvc' }, { kind: 'wap' }] })), ['IIS Management Service', 'Web Application Proxy']);
+  assert.deepEqual(plain(V.model.sharedOwnConsumers({ bindings: [{ kind: 'wmsvc' }] })), []);
+});
+
+test('an AD FS binding names every server of the farm in one way', async () => {
+  const farm = { kind: 'adfs', agent_platform: 'windows', params: ['nodes'], own_consumer: true };
+  const { V } = consoleFor('admin');
+  let saved;
+  V.approvals = { standingOf: () => [], perform: async (o) => { saved = o.request()[1].body; return { id: 'b' }; } };
+  const f = await bindingPage(V, { ...answers({ kinds: [...windowsKinds, farm], detail: activeHost }), approvals: { approvals: [] } });
+  const field = f.fields({ certificateId: 'cert', kind: 'adfs' })['param.nodes'];
+  assert.equal(field.value, 'web01.example.test', 'the enrolled host is one of them');
+  assert.equal(field.label, 'Servers of the farm');
+  assert.match(field.hint, /Get-AdfsFarmInformation/);
+  assert.equal(field.validate('WEB01.example.test. fs2.example.test'), '');
+  assert.match(field.validate('fs2.example.test'), /Add web01\.example\.test/);
+  assert.match(field.validate('web01.example.test, fs2'), /complete DNS name of fs2/);
+  // The server stores the list joined, in 2,048 characters. 32 long names are more than that.
+  const long = (n, length) => Array.from({ length: n }, (_, i) => `fs${String(i).padStart(2, '0')}-`.padEnd(length - 13, 'a') + '.example.test');
+  assert.match(field.validate(['web01.example.test', ...long(31, 65)].join(' ')), /have 2,064 characters together.*up to 2,048/);
+  assert.equal(field.validate(['web01.example.test', ...long(30, 65)].join('; ')), '', 'separators and repeats do not count');
+  assert.equal(field.validate(['web01.example.test', 'WEB01.example.test.', ...long(30, 65)].join(',  ')), '');
+  await f.spec.onSubmit({ certificateId: 'cert', kind: 'adfs', 'param.nodes': 'WEB01.example.test., fs2.example.test;fs1.example.test fs2.example.test',
+    endpoints: [{ host: 'web01.example.test', port: 443, sni: 'sts.example.test' }] });
+  assert.deepEqual(plain(saved.params), { nodes: 'fs1.example.test,fs2.example.test,web01.example.test' });
 });
 
 test('LDAPS starts with the enrolled name even if a link suggests another host', async () => {
@@ -336,123 +378,32 @@ test('first delivery choice reaches pairing review and the new binding tracks th
     const values = { certificateId: 'cert', kind: b.kind, firstDelivery: value };
     fields(values);
     assert.equal(spec.submit, label);
+    // Delivery is decided in the one review. Only a binding that waits for a later decision is saved here.
+    let asked;
+    V.secure.review = async (...args) => { asked = args; };
     const review = await spec.onSubmit(values);
-    assert.equal(review.confirm, label);
-    assert.equal(review.request()[1].body.firstDelivery, value);
-    assert.match(review.body.text, value === 'hold' ? /stays on hold/ : /immediately/);
-    const c = consumerDetail({ bindings: [{ ...b, firstDelivery: value }] });
-    const text = V.views.consumer.render(c).text;
+    if (value === 'hold') {
+      assert.equal(review.confirm, label);
+      assert.equal(review.request()[1].body.firstDelivery, value);
+      assert.match(review.body.text, /stays on hold/);
+      assert.equal(asked, undefined);
+    } else {
+      assert.equal(review, V.forms.CANCELLED);
+      assert.equal(asked[0], 'p');
+      assert.deepEqual(plain(asked[2]), { places: [{ kind: 'windows_store', params: {}, endpoints: [], consumerId: 'web' }], certificateId: 'cert', unattended: true });
+    }
+    const c = consumerDetail({ bindings: [{ ...b, firstDelivery: value, ...(value === 'automatic' && { waiting: { key: 'place', state: 'waiting' } }) }] });
+    const text = systemPage(V, c);
     assert.doesNotMatch(text, /Never delivered|View job/);
-    assert.match(text, value === 'hold' ? /First delivery on hold/ : /Delivery requested/);
+    if (value === 'hold') { assert.match(text, /is ready and not delivered here yet/); assert.match(text, /data-action="deliver"/); }
+    else assert.match(text, /starts by itself/);
     assert.equal(V.views.consumer.busy(c), value === 'automatic');
   }
   const deployment = { id: 'dep', state: 'pending', mode: 'deploy', stage: 'issued', versionNumber: 1,
     jobId: 'actual', bindings: [], endpoints: [] };
-  const text = V.views.consumer.render(consumerDetail({ bindings: [{ ...b, deployment }] })).text;
-  assert.match(text, /href="#jobs\/actual">View job/);
-  assert.match(text, /In progress/);
-  assert.doesNotMatch(text, /Never delivered|Delivery requested/);
+  const text = systemPage(V, consumerDetail({ bindings: [{ ...b, deployment }] }), { system: { status: { level: 'running', code: 'running' } } });
+  assert.match(text, /href="#deployments\/dep">Open the delivery/);
+  assert.match(text, /Delivery in progress: version 1/);
+  assert.doesNotMatch(text, /Never delivered/);
 });
 
-test('Remove consumer… is in the consumer’s admin zone, also when it is empty, never for viewers or a system target', () => {
-  const { V } = consoleFor('admin');
-  const empty = V.views.consumer.render(consumerDetail()).text;
-  assert.match(empty, /Remove this consumer/);
-  assert.match(empty, /data-action="remove-consumer" data-id="web"/);
-  assert.match(V.views.consumer.render(consumerDetail({ bindings: [] })).text, /delivery history, VERNIMP keeps it and you can pause it instead.*installed certificates stay in place/);
-  // A known blocker is said before anyone types a name, with the way that works next to it.
-  for (const [extra, reason] of [
-    [{ deliveryHistory: true }, /Cannot remove: delivery history is recorded\./],
-    [{ removable: false, removalBlockedReason: 'has_delivery_history' }, /Cannot remove: delivery history is recorded\./],
-    [{ bindings: [{ id: 'b1', kind: 'windows_store', label: 'Store', certificateName: 'Intranet', params: {}, endpoints: [], versions: [] }] }, /Cannot remove: bindings remain\./],
-  ]) {
-    const page = V.views.consumer.render(consumerDetail(extra)).text;
-    assert.match(page, /Retire or pause this consumer/);
-    assert.match(page, /data-action="remove-consumer" data-id="web"[^>]*>|disabled aria-describedby="[^"]+" data-action="remove-consumer"/);
-    assert.match(page, /<button type="button" class="danger" disabled aria-describedby="reason-\d+" data-action="remove-consumer"/);
-    assert.match(page, reason);
-    assert.match(page, /data-action="pause-consumer" data-id="web" data-paused="true">Pause scheduling/);
-  }
-  const paused = V.views.consumer.render(consumerDetail({ deliveryHistory: true, paused: true })).text;
-  assert.match(paused, /data-action="pause-consumer" data-id="web" data-paused="false">Resume scheduling/);
-  assert.doesNotMatch(paused, /class="button primary" href="#consumers\/web\/bind"/, 'a paused consumer has no prominent Add a binding');
-  const empty1 = V.views.consumer.render(consumerDetail()).text;
-  assert.equal((empty1.match(/href="#consumers\/web\/bind"/g) || []).length, 1, 'one Add a binding, in the empty state');
-  const system = consumerDetail({ manifest: { type: 'console', capabilities: { in_process: true }, binding_kinds: [] } });
-  assert.doesNotMatch(V.views.consumer.render(system).text, /remove-consumer/);
-  const viewer = consoleFor('viewer').V;
-  assert.doesNotMatch(viewer.views.consumer.render(consumerDetail()).text, /remove-consumer/);
-});
-
-test('removing a consumer needs its name, explains a refusal and leaves for the list on success', async () => {
-  const { V, location } = consoleFor('admin', { dom: true });
-  const blocked = consumerDetail({ bindings: [{ id: 'b1', kind: 'windows_store', label: 'Store', certificateName: 'Intranet', params: {}, endpoints: [] }] });
-  V.current.data = blocked;
-  V.actions.run('remove-consumer', { dataset: { id: 'web' } });
-  assert.equal(V.modal, undefined, 'a consumer with bindings opens no dialog that is certain to fail');
-  const consumer = consumerDetail();
-  V.current.data = consumer;
-  V.actions.run('remove-consumer', { dataset: { id: 'web' } });
-  assert.match(V.modal, /Remove Web server\?/);
-  assert.match(V.modal, /It has no bindings/);
-  assert.match(V.modal, /Type <strong class="approval-expected break">Web server<\/strong> to confirm/);
-  const typed = V.elements.get('#remove-consumer-name');
-  const submit = V.elements.get('#remove-consumer-submit');
-  const error = V.elements.get('#remove-consumer-error');
-  const form = V.elements.get('#remove-consumer-form');
-  assert.equal(typed.focused, true);
-  typed.value = 'Web';
-  await typed.fire('input');
-  assert.equal(submit.disabled, true);
-  typed.value = ' web server ';
-  await typed.fire('input');
-  assert.equal(submit.disabled, false);
-  const calls = [];
-  V.api.call = async () => { throw Object.assign(new Error('not found'), { status: 404 }); };
-  await form.fire('submit');
-  assert.match(error.innerHTML, /no longer exists/);
-  assert.equal(submit.disabled, false, 'after a 404 the person can look and try again');
-  V.api.call = async (name, options) => {
-    calls.push([name, options]);
-    if (name === 'removeConsumer') throw Object.assign(new Error('conflict: consumer "Web server" is still in use and was not removed: a delivery to it is recorded and its history keeps the consumer (pause the consumer instead)'), { status: 409 });
-    return null;
-  };
-  await form.fire('submit');
-  assert.deepEqual(plain(calls), [['removeConsumer', { params: { id: 'web' } }]]);
-  assert.match(error.innerHTML, /Web server couldn’t be removed\.<\/strong> Still in use: a delivery to it is recorded and its history keeps the consumer \(pause the consumer instead\)\./);
-  assert.doesNotMatch(error.innerHTML, /conflict:|was not removed\./);
-  assert.match(error.innerHTML, /Nothing was changed/);
-  assert.equal(submit.disabled, true, 'retrying the same removal cannot succeed');
-  assert.equal(typed.disabled, true);
-  assert.match(V.elements.get('#remove-consumer-footer').innerHTML, /id="remove-consumer-cancel">Cancel<\/button>[\s\S]*class="primary" id="remove-consumer-pause">Pause scheduling/);
-  const pause = V.elements.get('#remove-consumer-pause');
-  assert.equal(pause.focused, true);
-  await pause.onclick();
-  assert.deepEqual(plain(calls.at(-1)), ['pauseConsumer', { params: { id: 'web' }, body: { paused: true } }]);
-  assert.equal(V.modal, null);
-  assert.match(V.toasts.at(-1), /Scheduling paused for Web server/);
-  // A refusal that pausing cannot settle (a job and a pre-authorized request rule) offers no Pause, and
-  // names both holds as the server words them.
-  V.current.data = consumerDetail();
-  V.actions.run('remove-consumer', { dataset: { id: 'web' } });
-  const other = V.elements.get('#remove-consumer-name');
-  other.value = 'Web server';
-  await other.fire('input');
-  V.api.call = async () => { throw Object.assign(new Error('conflict: consumer "Web server" is still in use and was not removed: a job for it is queued, running or waiting for attention (let it finish or resolve it in Jobs); a preauthorized request rule in the server configuration names it (remove it from request_policy first)'), { status: 409 }); };
-  await V.elements.get('#remove-consumer-form').fire('submit');
-  const refused = V.elements.get('#remove-consumer-error').innerHTML;
-  assert.match(refused, /Still in use: a job for it is queued[\s\S]*request_policy first\)\. Nothing was changed\./);
-  assert.doesNotMatch(refused, /past deliveries|Pause scheduling/);
-  assert.doesNotMatch(V.elements.get('#remove-consumer-footer').innerHTML, /remove-consumer-pause/);
-  assert.match(V.elements.get('#remove-consumer-footer').innerHTML, /id="remove-consumer-cancel">Close<\/button>/);
-  V.current.data = consumerDetail();
-  V.actions.run('remove-consumer', { dataset: { id: 'web' } });
-  const again = V.elements.get('#remove-consumer-name');
-  again.value = 'Web server';
-  await again.fire('input');
-  V.api.call = async () => null;
-  await V.elements.get('#remove-consumer-form').fire('submit');
-  assert.equal(V.modal, null);
-  assert.equal(location.hash, '#consumers');
-  assert.match(V.toasts.at(-1), /Web server removed/);
-});

@@ -15,7 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
 )
 
-func (f splitSAMLFixture) checkNoGuest(t *testing.T, second TenantAccess) {
+func (f splitSAMLFixture) checkNoGuest(t *testing.T, second splitCell) {
 	t.Helper()
 	tx := samlReceiptSnapshot(t, f.service)
 	if samlCount(t, tx, `SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM users WHERE idp_subject<>'')

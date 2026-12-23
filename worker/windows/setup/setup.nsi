@@ -113,7 +113,7 @@ Section
   StrCmp $0 1602 cleanup
 failed:
   StrCmp $Unattended 1 +2
-  MessageBox MB_ICONSTOP "Setup could not start or was interrupted. Check Windows PowerShell 5.1 script policy and .NET Framework 4.8. Check Hosts before trying again."
+  MessageBox MB_ICONSTOP "Setup could not start or was interrupted. Check Windows PowerShell 5.1 script policy and .NET Framework 4.8. Check Agents before trying again."
   StrCpy $0 1
   Goto cleanup
 unattended:

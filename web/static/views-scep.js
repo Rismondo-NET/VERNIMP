@@ -69,7 +69,7 @@
     options: [['scep', 'SCEP', 'For printers, Microsoft Intune and older network devices.'], ['est', 'EST', 'For network and IoT devices that support it. Runs over HTTPS and also allows ECDSA keys.']]
       .map(([value, label, hint]) => ({ value, label: html`${label}<small>${hint}</small>` })), hint: 'The device must support the protocol. The choice cannot be changed later.' }
     : { name: 'protocolInfo', label: 'Protocol', type: 'display', value: 'SCEP', flag: false,
-      hint: `EST needs its own listener. ${V.ui.inTenant() ? 'Ask the server administrator to turn it on.' : 'To offer it, set est_listen in the configuration file of the server and restart it.'}` };
+      hint: `EST needs its own listener. ${V.ui.settingOpen('server') ? 'Turn it on under Settings → Server settings → Listeners.' : 'Ask a platform administrator to turn it on.'}` };
 
   // The template decides what a certificate contains, so choosing one fills in what the profile has to allow.
   const fillFromTemplate = (form) => (_authority, template) => {
@@ -308,9 +308,8 @@
     button('Approve enrollment…', { action: 'grant-scep-profile', tone: 'primary' }));
     if (p.status === 'credential_needed') return notice('The certificate for the app registration has expired or is missing. VERNIMP cannot ask Intune, and devices receive no certificates.',
       button('Create certificate…', { action: 'replace-scep-intune-certificate', tone: 'primary' }));
-    if (p.status === 'listener_needed') return notice(`This server does not accept EST connections, so devices cannot enroll or renew. ${V.ui.inTenant() ? 'Ask the server administrator to turn on the EST listener.'
-      : 'Set est_listen in the configuration file of the server, check the server address and restart the server.'}`);
-    if (p.status === 'agent_update_needed') return notice('No Windows agent that may take the requests is new enough for SCEP and EST. Requests of devices wait until one is updated.', linkButton('Open Hosts', '#hosts'));
+    if (p.status === 'listener_needed') return notice(`This server does not accept EST connections, so devices cannot enroll or renew. ${V.ui.settingOpen('server') ? 'Turn on the EST listener.' : 'Ask a platform administrator to turn on the EST listener.'}`, linkButton('Open Server settings', '#settings/server/listeners?setting=est_listen'));
+    if (p.status === 'agent_update_needed') return notice('No Windows agent that may take the requests is new enough for SCEP and EST. Requests of devices wait until one is updated.', linkButton('Open Agents', '#agents'));
     if (p.status === 'unavailable') return notice('The registration certificate of this profile has expired or is missing. VERNIMP renews it while the issuing CA is active.',
       linkButton('Open issuing CA', caHref(ca, p.caId)));
     const r = p.registrationCertificate;
@@ -511,9 +510,10 @@
       html`${requestStatus(r, ca)}${r.state === 'issued' && r.notAfter && html`<small>Expires ${dateTime(r.notAfter)}</small>`}`,
       html`${r.message || (r.renewsRevoked && !r.revoked && 'A certificate that this one was renewed from is revoked. VERNIMP does not hand out this one any more. Revoke it too.') || (r.state !== 'issuing' ? '–' : r.adcsRequestId ? 'A CA manager may have to issue the request at the CA.' : `The ${isADCS(ca) ? 'request' : 'order'} is running. Open the certificate for its steps.`)}${r.adcsRequestId && html`<small class="break">AD CS request ${r.adcsRequestId}${r.caMessage && ': ' + r.caMessage}</small>`}${r.decidedBy && html`<small>${r.state === 'denied' ? 'Denied' : 'Approved'} by ${r.decidedBy}</small>`}`,
       dateTime(r.createdAt),
-      admin && html`<div class="row-actions">${r.state === 'pending' && html`${button('Approve…', { action: 'approve-scep-request', data: { id: r.id } })} ${button('Deny…', { action: 'deny-scep-request', data: { id: r.id } })}`}
-        ${r.state === 'issued' && !r.revoked && (isPublic(ca) ? linkButton('Open to revoke', '#certificates/' + r.certificateId)
-          : isADCS(ca) ? button('Mark as revoked…', { action: 'record-scep-revocation', data: { id: r.id } }) : button('Revoke…', { action: 'revoke-scep-certificate', data: { id: r.id } }))}</div>`,
+      admin && V.ui.rowActions(`enrollment-actions-${r.id}`, requested(r), r.state === 'pending' && button('Approve…', { action: 'approve-scep-request', data: { id: r.id } }), [
+        r.state === 'pending' && button('Deny…', { action: 'deny-scep-request', data: { id: r.id } }),
+        r.state === 'issued' && !r.revoked && (isPublic(ca) ? linkButton('Open to revoke', '#certificates/' + r.certificateId)
+          : isADCS(ca) ? button('Mark as revoked…', { action: 'record-scep-revocation', data: { id: r.id } }) : button('Revoke…', { action: 'revoke-scep-certificate', data: { id: r.id } }))]),
     ]), 'Enrollments through this profile') : empty('No enrollments yet', p.status === 'active'
       ? 'Set up a device with the address above. Every request appears here with its outcome.' : 'Requests appear here once the profile is active.'), { count: requests.length });
   }

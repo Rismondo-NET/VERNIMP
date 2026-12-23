@@ -13,6 +13,8 @@ import { startDevServer } from './devserver.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
+const MORE = '#main [popovertarget="certificates-more"]';
+
 function keyboard(page) {
   const keys = { Tab: 9, Enter: 13, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, k: 75, ' ': 32 };
   async function press(key, modifiers = 0) {
@@ -33,7 +35,16 @@ function keyboard(page) {
     assert.fail('Tab did not reach ' + selector);
   }
   const type = text => page.cdp('Input.insertText', { text });
-  return { press, focused, tabTo, type };
+  /** The form of a certificate without a system is in the menu "More" of the list. */
+  async function newCertificate() {
+    await tabTo(MORE);
+    await press('Enter');
+    await page.wait(matches(MORE) + " && document.querySelector('#certificates-more').matches(':popover-open')", 'the open menu', 3000);
+    await tabTo('#certificates-more a[href="#certificates/new"]');
+    await press('Enter');
+    await focused('#certificate-form-name');
+  }
+  return { press, focused, tabTo, type, newCertificate };
 }
 
 test('keyboard workflows and the update hold', async t => {
@@ -54,7 +65,7 @@ test('keyboard workflows and the update hold', async t => {
 
   await t.test('navigate, protect a draft, filter and inspect a certificate, search backwards and open approvals', async () => {
     const page = await browser.newPage();
-    const { press, tabTo, focused, type } = keyboard(page);
+    const { press, tabTo, focused, type, newCertificate } = keyboard(page);
     await page.goto(dev.info.url + '/?sample#overview');
     await page.wait("document.querySelector('#main h1')", 'overview');
     await press('Tab');
@@ -64,10 +75,7 @@ test('keyboard workflows and the update hold', async t => {
     await tabTo('#main-navigation a[href="#certificates"]', true);
     await press('Enter');
     await focused('#main');
-    const add = '#main a[href="#certificates/new"]';
-    await tabTo(add);
-    await press('Enter');
-    await focused('#certificate-form-name');
+    await newCertificate();
     await type('Draft');
     await press('Escape');
     await focused('[data-keep-editing]');
@@ -83,7 +91,7 @@ test('keyboard workflows and the update hold', async t => {
     await press('Tab');
     await focused('[data-discard-edits]');
     await press('Enter');
-    await focused(add);
+    await focused(MORE); // the menu is closed again, so its button has the focus
     await tabTo('#certificate-filter');
     await type('no-matches');
     assert.match(await page.text('#certificate-rows'), /Nothing matches/);
@@ -143,14 +151,14 @@ test('keyboard workflows and the update hold', async t => {
     await press('Tab');
     await focused('#nav-toggle');
     await press('Enter');
-    await tabTo('#main-navigation a[href="#consumers"]');
+    await tabTo('#main-navigation a[href="#systems"]');
     await press('Escape');
     await focused('#nav-toggle[aria-expanded=false]');
     await press('Enter');
-    await tabTo('#main-navigation a[href="#consumers"]');
+    await tabTo('#main-navigation a[href="#systems"]');
     await press('Enter');
     await focused('#main');
-    assert.equal(await page.eval('location.hash'), '#consumers');
+    assert.equal(await page.eval('location.hash'), '#systems');
     assert.equal(await page.visible('#main-navigation'), false);
     assert.deepEqual(page.problems, []);
   });
@@ -215,7 +223,7 @@ test('keyboard workflows and the update hold', async t => {
   for (const target of ['second input', 'second remove button', 'discard prompt']) {
     await t.test('late templates preserve focus and selection at the ' + target, async () => {
       const page = await session('admin', 'certificates');
-      const { press, tabTo, focused, type } = keyboard(page);
+      const { press, tabTo, focused, type, newCertificate } = keyboard(page);
       await page.eval(`(() => {
         const call = Vernimp.api.call;
         Vernimp.api.call = (op, ...args) => op === 'certificateTemplates' ? new Promise(done => {
@@ -225,9 +233,7 @@ test('keyboard workflows and the update hold', async t => {
       })()`);
       await tabTo('.skip');
       await press('Enter');
-      await tabTo('#main a[href="#certificates/new"]');
-      await press('Enter');
-      await focused('#certificate-form-name');
+      await newCertificate();
       const prompt = target === 'discard prompt';
       const button = target === 'second remove button';
       if (prompt) await tabTo('#certificate-form-names');
@@ -323,7 +329,7 @@ test('keyboard workflows and the update hold', async t => {
       for (const [rules, expected] of [
         [[offline], /unavailable/],
         [[rule('updates', paused(3)), held], /3 open local warnings/],
-        [[rule('updates', free), rule('alerts', { alerts: [] }), rule('certificates', { certificates: [] }), offline], /Refresh alerts/],
+        [[rule('updates', free), rule('incidents', { incidents: [] }), rule('certificates', { certificates: [] }), offline], /Refresh alerts/],
       ]) {
         await page.rules(rules);
         await page.eval('Vernimp.app.reload()');
@@ -333,7 +339,7 @@ test('keyboard workflows and the update hold', async t => {
       }
       assert.doesNotMatch(await page.text('#alerts-preview'), /paused|open local warnings/);
       await press('Enter');
-      await page.wait("!document.querySelector('#alerts-preview').innerText.includes('Refresh alerts') && !document.querySelector('.alerts-links').hidden", 'normal drawer', 3000);
+      await page.wait("document.querySelector('#alerts-preview').innerText.includes('Nothing needs you') && !document.querySelector('.alerts-links').hidden", 'normal drawer', 3000);
       assert.ok(page.requests.every(r => r.method === 'GET'));
       assert.deepEqual(page.problems, []);
     });
@@ -502,7 +508,7 @@ test('keyboard workflows and the update hold', async t => {
     await focused('#open-alerts');
     await tabTo('#nav-toggle');
     await press('Enter');
-    await tabTo('#main-navigation a[href="#jobs"]');
+    await tabTo('#main-navigation a[href="#activity"]');
     await press('Enter');
     await focused('#main');
     await tabTo('#update-banner a', true);

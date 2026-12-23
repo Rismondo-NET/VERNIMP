@@ -25,6 +25,7 @@ func TestRecoverySlowsWithinBudgetAndParksOnce(t *testing.T) {
 	}}}}}
 	e, clk := setup(t, h)
 	j := submit(t, e, "one")
+	left := (5 + 10 + 20 + 160 + 320 + 640 + 810) * time.Second // until the last attempt
 	for i, seconds := range []int{5, 10, 20, 160, 320, 640, 810, 0} {
 		run(t, e)
 		got := state(t, e, j.ID)
@@ -46,6 +47,10 @@ func TestRecoverySlowsWithinBudgetAndParksOnce(t *testing.T) {
 			break
 		}
 		remaining := got.NextRun.Sub(clk.Now().Truncate(time.Millisecond))
+		if until := clk.Now().Add(left).UTC().Format(time.RFC3339); info["until"] != until {
+			t.Fatalf("attempt %d gives up at %v, want %s", calls, info["until"], until)
+		}
+		left -= remaining
 		if got.State != JobQueued || remaining != time.Duration(seconds)*time.Second {
 			t.Fatalf("attempt %d: %s waits %s", calls, got.State, remaining)
 		}

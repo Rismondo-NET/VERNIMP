@@ -48,8 +48,8 @@ type TenantAction struct {
 type TenantProof struct {
 	Confirmation
 	service    *Service
-	hash       string // of the session
-	userID     string
+	hash       string     // of the session
+	user       store.User // as the request was checked with
 	tenant     string
 	generation int
 	personal   bool
@@ -91,12 +91,15 @@ func (s *Service) tenantActor(ctx context.Context, q store.Querier, hash, userID
 	return id, row, nil
 }
 
+// spend records one proof for exactly this action. use says whether there is
+// one: given just now, which then stands for later actions, or a standing one
+// that it puts into p.
 func (s *Service) spend(ctx context.Context, token string, user store.User, a TenantAction, method, source string,
-	use func(tx *sql.Tx, row store.Tenant, requestHash string) (bool, error)) (*TenantProof, error) {
+	use func(p *TenantProof, tx *sql.Tx, requestHash string) (bool, error)) (*TenantProof, error) {
 	if !s.PlatformOnly() || token == "" || len(token) > 128 || a.TenantID == "" || a.Purpose == "" || a.Action == "" || IsSplitSAMLUser(user) {
 		return nil, ErrSession
 	}
-	p := &TenantProof{service: s, hash: digest(token), userID: user.ID, tenant: a.TenantID, personal: a.Personal,
+	p := &TenantProof{service: s, hash: digest(token), user: user, tenant: a.TenantID, personal: a.Personal,
 		Confirmation: Confirmation{Method: method, ID: store.NewID("cfm")}}
 	ok := false
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -113,13 +116,22 @@ func (s *Service) spend(ctx context.Context, token string, user store.User, a Te
 		if err != nil {
 			return err
 		}
-		if ok, err = use(tx, row, hash); err != nil || !ok {
+		if ok, err = use(p, tx, hash); err != nil || !ok {
 			return err
 		}
-		p.generation, p.At = row.Generation, store.T(store.Ms(s.Clock.Now()))
-		return s.Audit.AppendTx(audit.WithoutActingTeam(ctx), tx, audit.Event{Actor: user.ID, Action: "session.reauthenticate", ObjectType: "user", ObjectID: user.ID,
-			Detail: map[string]any{"method": method, "for": a.Purpose, "source": source, "tenant": a.TenantID, "generation": row.Generation,
-				"confirms": a.Action, "request": hash, "confirmationId": p.ID}})
+		p.generation = row.Generation
+		detail := map[string]any{"for": a.Purpose, "source": source, "tenant": a.TenantID, "generation": row.Generation,
+			"confirms": a.Action, "request": hash, "confirmationId": p.ID}
+		if p.Reused {
+			detail["reused"], detail["confirmed_ms"], detail["at_sign_in"] = true, store.Ms(p.At), p.SignIn
+		} else {
+			p.At = store.T(store.Ms(s.Clock.Now()))
+			if err := s.remember(ctx, tx, p.hash, id.user, method, p.At); err != nil {
+				return err
+			}
+		}
+		detail["method"] = p.Method
+		return s.Audit.AppendTx(audit.WithoutActingTeam(ctx), tx, audit.Event{Actor: user.ID, Action: "session.reauthenticate", ObjectType: "user", ObjectID: user.ID, Detail: detail})
 	})
 	if err != nil || !ok {
 		return nil, err
@@ -133,7 +145,18 @@ func (s *Service) SpendPassword(ctx context.Context, token string, user store.Us
 	if UserSource(user) != SourceLocal {
 		return nil, ErrSession
 	}
-	return s.spend(ctx, token, user, a, "password", source, func(*sql.Tx, store.Tenant, string) (bool, error) { return true, nil })
+	return s.spend(ctx, token, user, a, "password", source, func(*TenantProof, *sql.Tx, string) (bool, error) { return true, nil })
+}
+
+// SpendStanding uses the proof this session still holds for one more action. It
+// answers nil when there is none. again is the tenant's setting.
+func (s *Service) SpendStanding(ctx context.Context, token string, user store.User, a TenantAction, source, again string) (*TenantProof, error) {
+	return s.spend(ctx, token, user, a, "", source, func(p *TenantProof, tx *sql.Tx, _ string) (bool, error) {
+		c, err := s.StandingConfirmation(ctx, tx, token, user, again)
+		c.ID = p.ID
+		p.Confirmation = c
+		return !c.At.IsZero(), err
+	})
 }
 
 // SpendTenantConfirmation uses a confirmed Microsoft sign-in, once, for
@@ -143,7 +166,7 @@ func (f *Federation) SpendTenantConfirmation(ctx context.Context, flowID, token 
 	if UserSource(user) != SourceDirectory {
 		return nil, ErrSession
 	}
-	p, err := s.spend(ctx, token, user, a, SourceDirectory, source, func(tx *sql.Tx, _ store.Tenant, hash string) (bool, error) {
+	p, err := s.spend(ctx, token, user, a, SourceDirectory, source, func(_ *TenantProof, tx *sql.Tx, hash string) (bool, error) {
 		return store.UseSignInFlow(ctx, tx, flowID, a.Purpose, user.ID, digest(token), hash, s.Clock.Now().Add(-ConfirmationLifetime))
 	})
 	if err != nil || p != nil {
@@ -165,7 +188,7 @@ func (p *TenantProof) Check(ctx context.Context, q store.Querier) error {
 	if !ok || p == nil || p.service == nil || (!p.used.CompareAndSwap(nil, tx) && p.used.Load() != tx) {
 		return ErrSession
 	}
-	id, row, err := p.service.tenantActor(ctx, p.service.DB.SQL(), p.hash, p.userID, p.tenant)
+	id, row, err := p.service.tenantActor(ctx, p.service.DB.SQL(), p.hash, p.user.ID, p.tenant)
 	if err != nil {
 		return err
 	}
@@ -179,13 +202,41 @@ func (p *TenantProof) Check(ctx context.Context, q store.Querier) error {
 	if state != store.TenantUserCurrent || !p.personal && id.user.Role != string(authz.Admin) {
 		return authz.ErrRole
 	}
+	if !p.Reused {
+		return nil
+	}
+	again, err := store.ConfirmAgain(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return p.Stands(ctx, p.service.DB.SQL(), again)
+}
+
+// Stands reads a reused proof again. q reads the platform.
+func (p *TenantProof) Stands(ctx context.Context, q store.Querier, again string) error {
+	if !p.Reused {
+		return nil
+	}
+	c, err := p.service.standing(ctx, q, p.hash, p.user, again)
+	if err == nil && c.At.IsZero() {
+		return ErrConfirmAgain
+	}
+	return err
+}
+
+// admitPlatform is Check for an action whose write is on the platform itself.
+// The caller has read the session in tx.
+func (p *TenantProof) admitPlatform(tx *sql.Tx, s *Service, token, tenant, actor string) error {
+	if p == nil || p.service != s || p.personal || p.hash != digest(token) || p.tenant != tenant || p.user.ID != actor || !p.used.CompareAndSwap(nil, tx) {
+		return ErrSession
+	}
 	return nil
 }
 
 // ProjectTenantUser brings the tenant's copy of the signed-in account in line
-// with the platform. The platform's write lock is held until the tenant has
-// committed, so an older role never replaces a newer one. changed runs in the
-// tenant transaction after the copy was written.
+// with the platform. The tenant's transaction is open before the platform is
+// read, so an older role never replaces a newer one. changed runs in it after
+// the copy was written.
 func (s *Service) ProjectTenantUser(ctx context.Context, token, tenant string, cell *store.DB, journal *audit.Writer, changed func(context.Context, *sql.Tx) error) error {
 	return s.projectTenantUser(ctx, token, tenant, "", cell, journal, changed)
 }
@@ -205,20 +256,26 @@ func (s *Service) projectTenantUser(ctx context.Context, token, tenant, member s
 		return ErrSession
 	}
 	hash := digest(token)
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		row, err := store.GetSession(ctx, tx, hash)
-		if err != nil {
-			return errors.Join(ErrSession, err)
-		}
-		id, _, err := s.tenantActor(ctx, tx, hash, row.UserID, tenant)
-		if err != nil {
-			return err
-		}
-		if IsSplitSAMLUser(id.user) || !s.Audit.MatchesTenant(ctx, tx, tenant, cell, journal) {
-			return store.ErrConflict
-		}
-		u, role := id.user, id.user.Role
-		if member != "" && member != u.ID {
+	ctx = audit.WithoutActingTeam(ctx)
+	return cell.Tx(ctx, func(ct *sql.Tx) error {
+		var u store.User
+		var role string
+		if err := s.DB.Read(ctx, func(tx *sql.Tx) error {
+			row, err := store.GetSession(ctx, tx, hash)
+			if err != nil {
+				return errors.Join(ErrSession, err)
+			}
+			id, _, err := s.tenantActor(ctx, tx, hash, row.UserID, tenant)
+			if err != nil {
+				return err
+			}
+			if IsSplitSAMLUser(id.user) || !s.Audit.MatchesTenant(ctx, tx, tenant, cell, journal) {
+				return store.ErrConflict
+			}
+			u, role = id.user, id.user.Role
+			if member == "" || member == u.ID {
+				return nil
+			}
 			if role != string(authz.Admin) {
 				return authz.ErrRole
 			}
@@ -232,14 +289,14 @@ func (s *Service) projectTenantUser(ctx context.Context, token, tenant, member s
 			if role = string(access.RoleFor(tenant)); u.External() || !authz.ValidAccountRole(authz.Role(role)) {
 				return store.ErrNotFound
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		ctx := audit.WithoutActingTeam(ctx)
-		return cell.Tx(ctx, func(ct *sql.Tx) error {
-			if err := store.PutTenantUser(ctx, ct, u, role); err != nil {
-				return err
-			}
-			return changed(ctx, ct)
-		})
+		if err := store.PutTenantUser(ctx, ct, u, role); err != nil {
+			return err
+		}
+		return changed(ctx, ct)
 	})
 }
 

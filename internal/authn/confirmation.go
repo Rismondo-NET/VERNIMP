@@ -4,119 +4,202 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-const RecentConfirmationLifetime = 10 * time.Minute
-
+// Confirmation is proof that the person at a session was there: they signed in
+// or confirmed something at this time.
 type Confirmation struct {
 	Method string
 	At     time.Time
+	// SignIn: the proof is the sign-in of the session, not a confirmation.
+	SignIn bool
+	// Reused: the person did not prove it for this action. The proof stands
+	// until Until and has to be read again when the action is written.
 	Reused bool
+	Until  time.Time
 	// ID joins the platform's record of a proof spent in a tenant with the
 	// tenant's record of the action.
 	ID string
 }
 
-// OrderInstallConfirmation checks only the choice for orders and updates.
-func (s *Service) OrderInstallConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	c, err := s.SessionConfirmations(ctx, q, token, user)
-	return c.OrderInstall, err
-}
+// confirmAgain is the setting for how long a proof counts, the strictest first.
+// No session outlives SessionLifetime.
+var confirmAgain = []struct {
+	value string
+	lasts time.Duration
+}{{"always", 0}, {"15m", 15 * time.Minute}, {DefaultConfirmAgain, time.Hour}, {"8h", 8 * time.Hour}, {"session", SessionLifetime}}
 
-// RenewalConfirmation checks only the choice for standing renewal grants.
-func (s *Service) RenewalConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	c, err := s.SessionConfirmations(ctx, q, token, user)
-	return c.Renewal, err
-}
+const DefaultConfirmAgain = "1h"
 
-// HostAdoptionConfirmation checks only the choice for adopting or confirming
-// one named pending host. The order and update choice never stands in for it.
-func (s *Service) HostAdoptionConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	c, err := s.SessionConfirmations(ctx, q, token, user)
-	return c.HostAdoption, err
-}
+// ErrConfirmAgain means that a proof ran out before the action was written.
+var ErrConfirmAgain = errors.New("your last confirmation no longer counts: confirm this action again")
 
-// LoginConfirmations reads the order and renewal choices. It is kept for
-// callers that predate host adoption; it never reports that choice.
-func (s *Service) LoginConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (orderInstall, renewal Confirmation, err error) {
-	c, err := s.SessionConfirmations(ctx, q, token, user)
-	return c.OrderInstall, c.Renewal, err
-}
-
-// SessionConfirmations holds the sign-in choices still valid for a session.
-// A zero Confirmation means that choice is not available.
-type SessionConfirmations struct {
-	OrderInstall Confirmation
-	Renewal      Confirmation
-	HostAdoption Confirmation
-}
-
-// SessionConfirmations reads the independent administrator choices without
-// opening the recent approval window. Callers must recheck the selected
-// action in the transaction that admits it.
-func (s *Service) SessionConfirmations(ctx context.Context, q store.Querier, token string, user store.User) (SessionConfirmations, error) {
-	var out SessionConfirmations
-	if token == "" || len(token) > 128 || user.Disabled || user.Role != string(authz.Admin) {
-		return out, nil
+// ConfirmAgainRank orders the values of the setting: a higher one asks less
+// often. It is negative for a value that does not exist.
+func ConfirmAgainRank(value string) int {
+	for i, c := range confirmAgain {
+		if c.value == value {
+			return i
+		}
 	}
-	// Ignore any directory choices persisted by earlier versions.
-	if UserSource(user) != SourceLocal {
-		return out, nil
+	return -1
+}
+
+// ConfirmAgain is what applies: the setting of the installation, or the one of
+// the tenant where that is stricter. Both may be empty.
+func ConfirmAgain(installation, tenant string) string {
+	if ConfirmAgainRank(installation) < 0 {
+		installation = DefaultConfirmAgain
 	}
-	now := s.Clock.Now()
-	var created int64
-	var orders, renewals, adoption bool
-	// Both the sign-in and the last observed activity must predate this
-	// check, even when the clock has moved backwards.
-	err := q.QueryRowContext(ctx, `SELECT s.created_ms,s.order_install_confirm,s.renewal_confirm,s.host_adoption_confirm FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.id_hash=? AND (s.order_install_confirm=1 OR s.renewal_confirm=1 OR s.host_adoption_confirm=1)
-		AND u.id=? AND u.role=? AND u.disabled=0 AND u.team_only=0 AND u.request_only=0
-		AND u.idp_tenant=? AND u.idp_subject=?
-		AND s.expires_ms>? AND s.created_ms<=s.last_seen_ms AND s.last_seen_ms BETWEEN ? AND ?`,
-		digest(token), user.ID, user.Role, user.IDPTenant, user.IDPSubject,
-		store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now)).Scan(&created, &orders, &renewals, &adoption)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
+	if rank := ConfirmAgainRank(tenant); rank >= 0 && rank < ConfirmAgainRank(installation) {
+		return tenant
 	}
+	return installation
+}
+
+// SetConfirmAgain changes the setting in the database of tx, whose history is
+// log. detail says how the actor confirmed it.
+func SetConfirmAgain(ctx context.Context, tx *sql.Tx, log *audit.Writer, actor, from, to string, detail map[string]any) error {
+	if err := store.SetConfirmAgain(ctx, tx, to); err != nil {
+		return err
+	}
+	detail["confirm_again_from"], detail["confirm_again_to"] = from, to
+	return log.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "policy.changed", ObjectType: "policy", ObjectID: "confirm_again", Detail: detail})
+}
+
+// signInMethod marks a stored proof that is the sign-in itself.
+const signInMethod = "sign_in:"
+
+// remember keeps a proof with the session. It counts for the person and the
+// role they have now.
+func (s *Service) remember(ctx context.Context, q store.Querier, hash string, user store.User, method string, at time.Time) error {
+	res, err := q.ExecContext(ctx, `UPDATE sessions SET confirmed_ms=?,confirmed_role=?,confirmed_method=?,last_seen_ms=? WHERE id_hash=? AND user_id=?`,
+		store.Ms(at), user.Role, method, store.Ms(s.Clock.Now()), hash, user.ID)
 	if err != nil {
-		return out, err
+		return err
 	}
-	at := store.T(created)
-	proof := Confirmation{Method: "session_login", At: at, Reused: true}
-	if orders {
-		out.OrderInstall = proof
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrSession, err)
 	}
-	if renewals {
-		out.Renewal = proof
-	}
-	if adoption {
-		out.HostAdoption = proof
-	}
-	return out, nil
+	return nil
 }
 
-// RememberConfirmation opens the approval window after a fresh confirmation
-// for an approval. Other confirmation purposes do not use it.
-func (s *Service) RememberConfirmation(ctx context.Context, token string, user store.User, method string) (Confirmation, error) {
-	if token == "" || UserSource(user) == SourceLDAP {
-		return Confirmation{}, ErrSession
+// touch records that a session was used at now. last is the use before it. If
+// the server's clock is behind that, it was set back: the age of the proof is
+// unknown, so it ends, also for the time when the clock has caught up again.
+func touch(ctx context.Context, q store.Querier, hash string, last, now time.Time) error {
+	if !now.Before(last) {
+		return store.TouchSession(ctx, q, hash, now)
 	}
-	now := store.T(store.Ms(s.Clock.Now()))
-	res, err := s.DB.SQL().ExecContext(ctx, `UPDATE sessions SET confirmed_ms=?,confirmed_role=?,confirmed_method=?
-		WHERE id_hash=? AND user_id=? AND expires_ms>? AND last_seen_ms>=?
-		AND EXISTS (SELECT 1 FROM users WHERE id=? AND role=? AND disabled=0)`,
-		store.Ms(now), user.Role, method, digest(token), user.ID, store.Ms(now), store.Ms(now.Add(-SessionIdle)), user.ID, user.Role)
+	// Another request may have done it, and the person confirmed again since.
+	_, err := q.ExecContext(ctx, `UPDATE sessions SET last_seen_ms=?,confirmed_ms=NULL,confirmed_role='',confirmed_method='' WHERE id_hash=? AND last_seen_ms=?`,
+		store.Ms(now), hash, store.Ms(last))
+	return err
+}
+
+func dueTouch(last, now time.Time) bool { return now.Before(last) || now.Sub(last) > touchEvery }
+
+// directoryProof is what a Microsoft sign-in proves. Microsoft may answer from
+// its own session without asking the person, so only the time it names for
+// their last sign-in counts, and without one nothing does.
+func (s *Service) directoryProof(at time.Time) Confirmation {
+	if now := s.Clock.Now(); at.After(now) {
+		at = now
+	}
+	return Confirmation{Method: SourceDirectory, At: at}
+}
+
+// RememberConfirmation keeps a confirmation that was just checked, so that it
+// counts for later actions as well.
+func (s *Service) RememberConfirmation(ctx context.Context, token string, user store.User, method string) (Confirmation, error) {
+	proof := Confirmation{Method: method, At: store.T(store.Ms(s.Clock.Now()))}
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if valid, err := s.ConfirmationSessionValid(ctx, tx, token, user); err != nil || !valid {
+			return errors.Join(ErrSession, err)
+		}
+		return s.remember(ctx, tx, digest(token), user, method, proof.At)
+	})
 	if err != nil {
 		return Confirmation{}, err
 	}
-	if count, err := res.RowsAffected(); err != nil || count != 1 {
-		return Confirmation{}, errors.Join(ErrSession, err)
+	return proof, nil
+}
+
+// StandingConfirmation is the last proof of this session that still counts for
+// further actions; At is zero when there is none. It is bound to the session,
+// the account and its role, and ends with any of them. again is the setting of
+// the tenant, if there is one. Every action reads it once more in the
+// transaction that performs it.
+func (s *Service) StandingConfirmation(ctx context.Context, q store.Querier, token string, user store.User, again string) (Confirmation, error) {
+	if token == "" || len(token) > 128 {
+		return Confirmation{}, nil
 	}
-	return Confirmation{Method: method, At: now}, nil
+	return s.standing(ctx, q, digest(token), user, again)
+}
+
+func (s *Service) standing(ctx context.Context, q store.Querier, hash string, user store.User, again string) (Confirmation, error) {
+	var none Confirmation
+	row, current, err := s.sessionNow(ctx, q, hash)
+	if errors.Is(err, ErrSession) || errors.Is(err, store.ErrNotFound) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	if current.ID != user.ID || current.Role != user.Role || current.PasswordHash != user.PasswordHash ||
+		current.IDPTenant != user.IDPTenant || current.IDPSubject != user.IDPSubject {
+		return none, nil
+	}
+	var at int64
+	var role, method string
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(confirmed_ms,0),COALESCE(confirmed_role,''),COALESCE(confirmed_method,'') FROM sessions WHERE id_hash=?`, hash).Scan(&at, &role, &method); err != nil {
+		return none, err
+	}
+	installation, err := store.ConfirmAgain(ctx, q)
+	if err != nil {
+		return none, err
+	}
+	lasts := confirmAgain[ConfirmAgainRank(ConfirmAgain(installation, again))].lasts
+	proof := Confirmation{At: store.T(at), Until: store.T(at).Add(lasts), Reused: true}
+	proof.Method, proof.SignIn = strings.CutPrefix(method, signInMethod)
+	// With a clock that was set back the age of the proof is unknown. The next
+	// request of the session forgets it (touch).
+	now := store.T(store.Ms(s.Clock.Now()))
+	if at == 0 || role != current.Role || proof.At.After(row.LastSeen) || row.LastSeen.After(now) || !now.Before(proof.Until) {
+		return none, nil
+	}
+	return proof, nil
+}
+
+// sessionNow reads a valid session and its user, with the role in the tenant
+// the session is in.
+func (s *Service) sessionNow(ctx context.Context, q store.Querier, hash string) (store.Session, store.User, error) {
+	projection, err := s.sessionProjection(ctx, q)
+	if err != nil {
+		return store.Session{}, store.User{}, err
+	}
+	if projection != "" {
+		id, err := s.tenantIdentity(ctx, q, hash)
+		return id.row, id.user, err
+	}
+	row, err := store.GetSession(ctx, q, hash)
+	if err != nil {
+		return row, store.User{}, err
+	}
+	u, err := store.GetUser(ctx, q, row.UserID)
+	if err != nil {
+		return row, u, err
+	}
+	allowed, err := sessionAllowed(ctx, q, row, u, s.Clock.Now())
+	if err == nil && !allowed {
+		err = ErrSession
+	}
+	return row, u, err
 }
 
 // ConfirmationSessionValid checks a fresh action's session again in the
@@ -125,7 +208,7 @@ func (s *Service) ConfirmationSessionValid(ctx context.Context, q store.Querier,
 	var created int64
 	now := s.Clock.Now()
 	err := q.QueryRowContext(ctx, `SELECT s.created_ms FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND u.idp_tenant=? AND u.idp_subject=?
+		WHERE s.id_hash=? AND u.id=? AND CASE WHEN u.request_only THEN 'requester' WHEN u.team_only THEN 'scoped' ELSE u.role END=? AND u.disabled=0 AND u.idp_tenant=? AND u.idp_subject=?
 		AND s.expires_ms>? AND s.last_seen_ms>=?`,
 		digest(token), user.ID, user.Role, user.IDPTenant, user.IDPSubject, store.Ms(now), store.Ms(now.Add(-SessionIdle))).Scan(&created)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -140,28 +223,4 @@ func (s *Service) ConfirmationSessionValid(ctx context.Context, q store.Querier,
 		return active && age >= 0 && age < directorySession(minutes), err
 	}
 	return true, nil
-}
-
-// RecentConfirmation reads an unexpired proof of this session and role. A
-// backward clock adjustment cannot make a confirmation from the future valid.
-func (s *Service) RecentConfirmation(ctx context.Context, q store.Querier, token string, user store.User) (Confirmation, error) {
-	var proof Confirmation
-	// A pre-upgrade LDAP confirmation cannot attest to current membership.
-	if token == "" || UserSource(user) == SourceLDAP {
-		return proof, nil
-	}
-	now := s.Clock.Now()
-	var at int64
-	err := q.QueryRowContext(ctx, `SELECT s.confirmed_ms,s.confirmed_method FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.id_hash=? AND u.id=? AND u.role=? AND u.disabled=0 AND s.confirmed_role=u.role
-		AND s.expires_ms>? AND s.last_seen_ms>=? AND s.confirmed_ms<=? AND s.confirmed_ms>?`,
-		digest(token), user.ID, user.Role, store.Ms(now), store.Ms(now.Add(-SessionIdle)), store.Ms(now), store.Ms(now.Add(-RecentConfirmationLifetime))).Scan(&at, &proof.Method)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Confirmation{}, nil
-	}
-	if err != nil {
-		return Confirmation{}, err
-	}
-	proof.At, proof.Reused = store.T(at), true
-	return proof, nil
 }

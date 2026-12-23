@@ -14,11 +14,11 @@ type coverageGroup struct {
 // Offered settings name the editor ID, action or direct link in the indicated
 // step. Exclusions explain where the setting belongs outside setup.
 var coverage = []coverageGroup{
-	{step: "excluded", reason: "Switching a service requires an existing binding and an issued replacement. Review the pairing and its delivery in Consumers after setup.", items: `
+	{step: "excluded", reason: "Switching a service requires an existing binding and an issued replacement. Review the pairing and its delivery in Systems after setup.", items: `
 api:POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview
 api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/certificate
 `},
-	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule. Set them in Consumers after creating the destination.", items: `
+	{step: "excluded", reason: "Maintenance windows depend on a specific consumer's operating schedule. Set them in Systems after creating the destination.", items: `
 api:GET /api/v1/consumers/{id}/delivery-window
 api:PUT /api/v1/consumers/{id}/delivery-window
 setting:PUT /api/v1/consumers/{id}/delivery-window#current
@@ -27,16 +27,23 @@ setting:PUT /api/v1/consumers/{id}/delivery-window#startUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#endUtc
 setting:PUT /api/v1/consumers/{id}/delivery-window#timeZone
 `},
-	{step: "administrator", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
+	{step: "signin", mode: "linked", evidence: "['Open Users', '#settings/users']", items: `
 api:GET /api/v1/users
 api:GET /api/v1/settings/access-policy
 api:PUT /api/v1/settings/access-policy
 setting:PUT /api/v1/settings/access-policy#feature
 setting:PUT /api/v1/settings/access-policy#enabled
 `},
-	{step: "excluded", reason: "Windows tray suggestions start on, and the linked Users page turns them off. An exception for one computer requires an enrolled host that has reported its platform. Set it in Hosts after enrollment.", items: `
+	{step: "excluded", reason: "Windows tray suggestions start on, and the linked Users page turns them off. An exception for one computer requires an enrolled host that has reported its platform. Set it under Agents after enrollment.", items: `
 setting:PUT /api/v1/settings/access-policy#hostId
 setting:PUT /api/v1/settings/access-policy#choice
+`},
+	{step: "excluded", reason: "A sign-in confirms approvals for one hour, which suits a first setup. Settings > Sign-in changes it.", items: `
+api:GET /api/v1/settings/confirm-again
+api:PUT /api/v1/settings/confirm-again
+setting:PUT /api/v1/settings/confirm-again#value
+api:GET /api/v1/installation/confirm-again
+api:PUT /api/v1/installation/confirm-again
 `},
 	{step: "excluded", reason: "Windows tray groups are configured in Settings > Users after the Windows hosts have enrolled and checked in.", items: `
 setting:PUT /api/v1/settings/access-policy#group
@@ -52,11 +59,16 @@ api:POST /api/v1/bootstrap
 api:GET /api/v1/backup-status
 api:POST /api/v1/backups
 `},
-	{step: "excluded", reason: "These settings exist only after the conversion to tenants, for platform administrators. Settings > Installation alerts has their editor.", items: `
+	{step: "excluded", reason: "These settings exist only after the conversion to tenants, for platform administrators. Settings > Installation alerts and Settings > Backup have their editors.", items: `
 api:GET /api/v1/installation/alerts
 api:POST /api/v1/installation/alerts/clear
 api:GET /api/v1/installation/backup
 api:PUT /api/v1/installation/backup
+api:POST /api/v1/installation/backups
+api:POST /api/v1/installation/restore/acknowledge
+api:GET /api/v1/installation/shared-names
+api:PUT /api/v1/installation/shared-names
+api:PUT /api/v1/installation/console-places/{bindingId}
 api:GET /api/v1/installation/notification-channel-kinds
 api:GET /api/v1/installation/notification-channels
 api:POST /api/v1/installation/notification-channels
@@ -70,7 +82,7 @@ api:GET /api/v1/console/names
 api:GET /api/v1/health
 api:GET /api/v1/internal-ca
 `},
-	{step: "platform", mode: "linked", evidence: "['Configure monitoring', '#settings/monitoring']", items: `
+	{step: "notifications", mode: "linked", evidence: "['Configure monitoring', '#settings/monitoring']", items: `
 api:GET /api/v1/settings/monitoring
 api:PUT /api/v1/settings/heartbeat
 setting:PUT /api/v1/settings/heartbeat#enabled
@@ -96,12 +108,11 @@ setting:PUT /api/v1/auth/entra/config#samlEntityId
 setting:PUT /api/v1/auth/entra/config#samlSigningCertificate
 setting:PUT /api/v1/auth/entra/config#tenantId
 `},
-	{step: "signin", mode: "linked", evidence: "['Console address', '#settings/address']", items: `
+	{step: "sources", mode: "linked", evidence: "['Console address', '#settings/address']", items: `
 api:GET /api/v1/settings/console-address
 api:PUT /api/v1/settings/console-address
 setting:PUT /api/v1/settings/console-address#revision
 setting:PUT /api/v1/settings/console-address#selectedUrl
-setting:PUT /api/v1/settings/console-address#serverUrl
 `},
 	{step: "signin", mode: "embedded", evidence: "'signin-prepare'", items: `
 api:GET /api/v1/auth/entra/credential
@@ -152,7 +163,7 @@ api:POST /api/v1/auth/ldap/tenant/deactivate
 api:POST /api/v1/auth/ldap/remove
 api:POST /api/v1/auth/ldap/tenant/remove
 `},
-	{step: "signin", mode: "linked", evidence: "['Open Teams', '#settings/teams']", items: `
+	{step: "policies", mode: "linked", evidence: "['Open Teams', '#settings/teams']", items: `
 api:GET /api/v1/teams
 api:POST /api/v1/teams
 api:PUT /api/v1/teams/{id}
@@ -359,7 +370,7 @@ api:POST /api/v1/dns-profiles/{id}/test-cleanup
 	{step: "dns", mode: "linked", evidence: "['Replace DNS provider credentials', '#settings/dns']", items: `
 api:PUT /api/v1/dns-profiles/{id}/credential
 `},
-	{step: "targets", mode: "embedded", evidence: "action: 'add-host'", items: `
+	{step: "targets", mode: "embedded", evidence: "'Get the agent'", items: `
 adapter:hostagent
 api:GET /api/v1/agent-packages/{platform}
 api:GET /api/v1/hosts
@@ -383,7 +394,7 @@ api:PUT /api/v1/consumers/{id}/name
 	{step: "excluded", reason: "Moving an existing consumer is inventory maintenance after setup.", items: `
 api:POST /api/v1/consumers/{id}/move
 `},
-	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding'", items: `
+	{step: "targets", mode: "embedded", evidence: "V.views.secure.render(values.secure, { embedded: true })", items: `
 worker-binding:windows_store
 worker-binding:iis
 worker-binding:rdgw
@@ -396,6 +407,7 @@ worker-binding:http_sys_app
 worker-binding:sql_server
 worker-binding:reporting_services
 worker-binding:wmsvc
+worker-binding:adfs
 worker-binding:wap
 worker-binding:pem_files
 worker-binding:pkcs12_file
@@ -407,7 +419,7 @@ worker-binding:generic_unit
 worker-binding:openclaw_gateway
 worker-binding:unchecked_unit
 `},
-	{step: "targets", mode: "embedded", evidence: "editor('connection', 'Add a target connection')", items: `
+	{step: "targets", mode: "embedded", evidence: "V.connections.form(host", items: `
 adapter:aws-acm
 adapter:azure-key-vault
 adapter:entra-appproxy
@@ -436,7 +448,7 @@ setting:POST /api/v1/settings/device-addresses/check#environment
 setting:POST /api/v1/settings/device-addresses/check#host
 setting:POST /api/v1/settings/device-addresses/check#allowLoopback
 `},
-	{step: "targets", mode: "linked", evidence: "links(['Device addresses', '#settings/devices'])", items: `
+	{step: "targets", mode: "linked", evidence: "['Device addresses', '#settings/devices']", items: `
 api:GET /api/v1/settings/device-addresses
 api:PUT /api/v1/settings/device-addresses
 api:POST /api/v1/settings/device-addresses/reauth
@@ -451,14 +463,25 @@ setting:PUT /api/v1/settings/device-addresses#fromEnvironment
 setting:PUT /api/v1/settings/device-addresses#action
 setting:PUT /api/v1/settings/device-addresses#addresses
 `},
-	{step: "targets", mode: "linked", evidence: "links(['Manage connections', '#consumers/connections'])", items: `
+	{step: "targets", mode: "linked", evidence: "['Manage connections', '#consumers/connections']", items: `
 api:PATCH /api/v1/connection-profiles/{id}
 api:DELETE /api/v1/connection-profiles/{id}
 api:PUT /api/v1/connection-profiles/{id}/credential
 `},
-	{step: "targets", mode: "embedded", evidence: "editor('consumer', 'Add a consumer')", items: `
+	{step: "targets", mode: "embedded", evidence: "V.views.secure.render(values.secure, { embedded: true })", items: `
+api:GET /api/v1/system-setups
+api:POST /api/v1/system-setups
+api:POST /api/v1/system-setups/check
+api:GET /api/v1/system-setups/{id}
+api:PUT /api/v1/system-setups/{id}
+api:DELETE /api/v1/system-setups/{id}
+api:POST /api/v1/system-setups/{id}/continue
+`},
+	{step: "targets", mode: "embedded", evidence: "V.views.secure.render(values.secure, { embedded: true })", items: `
 api:GET /api/v1/consumers
 api:POST /api/v1/consumers
+api:GET /api/v1/consumers/{id}
+api:POST /api/v1/consumers/{id}/bindings
 `},
 	{step: "targets", mode: "embedded", evidence: "action: 'discovery-edit-scan'", items: `
 api:GET /api/v1/discovery/scan-jobs
@@ -469,35 +492,29 @@ api:PUT /api/v1/discovery/scan-jobs/{id}
 api:GET /api/v1/discovery/scan-runs/{id}
 api:POST /api/v1/discovery/scan-jobs/{id}/run
 `},
-	{step: "targets", mode: "embedded", evidence: "Download public credential", items: `
+	{step: "targets", mode: "linked", evidence: "['Manage connections', '#consumers/connections']", items: `
 api:GET /api/v1/connection-profiles/{id}/credential-certificate
-`},
-	{step: "targets", mode: "embedded", evidence: "action: 'test-connection'", items: `
 api:POST /api/v1/connection-profiles/{id}/test-connection
-`},
-	{step: "targets", mode: "linked", evidence: "linkButton('Inventory and signing certificate', `#consumers/connections/${encodeURIComponent(p.id)}`)", items: `
 api:DELETE /api/v1/connection-profiles/{id}/credential-certificate/prepared
 api:GET /api/v1/connection-profiles/{id}/credential-certificate/prepared
 api:POST /api/v1/connection-profiles/{id}/credential-certificate/activate
 api:POST /api/v1/connection-profiles/{id}/credential-certificate/prepare
 api:POST /api/v1/connection-profiles/{id}/inventory
-`},
-	{step: "targets", mode: "linked", evidence: "linkButton('Manage pinned keys', `#consumers/connections/${encodeURIComponent(p.id)}/pins`)", items: `
 api:GET /api/v1/connection-profiles/{id}/pins
 api:PUT /api/v1/connection-profiles/{id}/pins
+api:POST /api/v1/connection-profiles/{id}/replacement
+api:POST /api/v1/connection-profiles/{id}/trusted-roots/review
+api:PUT /api/v1/connection-profiles/{id}/trusted-roots
 `},
-	{step: "targets", mode: "linked", evidence: "`#hosts/${encodeURIComponent(host.id)}`", items: `
+	{step: "targets", mode: "linked", evidence: "['Open Agents', '#agents']", items: `
 api:GET /api/v1/hosts/{id}
 api:POST /api/v1/hosts/{id}/confirm
 api:POST /api/v1/hosts/{id}/mode
+api:PUT /api/v1/hosts/{id}/certificates-elsewhere
 api:PUT /api/v1/hosts/{id}/display-name
 api:POST /api/v1/hosts/{id}/windows-roles
 api:POST /api/v1/hosts/{id}/pkcs12-passwords
 setting:POST /api/v1/hosts/{id}/pkcs12-passwords#password
-`},
-	{step: "targets", mode: "linked", evidence: "linkButton('Add a binding', `#consumers/${encodeURIComponent(item.id)}/bind`)", items: `
-api:GET /api/v1/consumers/{id}
-api:POST /api/v1/consumers/{id}/bindings
 `},
 	{step: "notifications", mode: "embedded", evidence: "editor('channel', 'Add a notification channel')", items: `
 api:GET /api/v1/notification-channel-kinds
@@ -535,9 +552,6 @@ api:DELETE /api/v1/notification-rules/{id}
 api:GET /api/v1/notification-channels/{id}
 api:GET /api/v1/notification-rules/{id}
 `},
-	{step: "excluded", reason: "The server sets request limits and exact preauthorization rules. Administrators can restrict those settings further in the console.", items: `
-host-config:request_policy
-`},
 	{step: "policies", mode: "linked", evidence: "['Certificate retention on devices', '#consumers/retention']", items: `
 api:GET /api/v1/retention
 api:PUT /api/v1/retention
@@ -567,12 +581,17 @@ setting:PUT /api/v1/customer-reports/provider#logo
 	{step: "excluded", reason: "The sender editor sends the revision it read to detect concurrent edits.", items: `
 setting:PUT /api/v1/customer-reports/provider#revision
 `},
+	{step: "excluded", reason: "Copies exist only after a report was sent. The Reports page shows the period, which has a default, and changes it there.", items: `
+api:PUT /api/v1/customer-reports/retention
+setting:PUT /api/v1/customer-reports/retention#days
+`},
 	{step: "excluded", reason: "A customer report needs managed certificates to show anything. The Reports page creates, changes and opens them once certificates exist.", items: `
 api:POST /api/v1/customer-reports
 api:PUT /api/v1/customer-reports/{id}
 api:DELETE /api/v1/customer-reports/{id}
-api:POST /api/v1/customer-reports/{id}/send-again
-api:POST /api/v1/customer-reports/{id}/test
+api:GET /api/v1/customer-reports/{id}/report
+api:POST /api/v1/customer-reports/{id}/note
+api:POST /api/v1/customer-reports/{id}/send
 api:GET /api/v1/customer-reports/{id}/document
 `},
 	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
@@ -581,8 +600,12 @@ api:PUT /api/v1/policy
 setting:PUT /api/v1/policy#approvalNoticeDays
 setting:PUT /api/v1/policy#autoRollback
 setting:PUT /api/v1/policy#backupMaxAgeDays
+setting:PUT /api/v1/policy#continueHeld
 setting:PUT /api/v1/policy#dnsFixedDelaySeconds
 setting:PUT /api/v1/policy#expiryAlertDays
+setting:PUT /api/v1/policy#redelivery
+setting:PUT /api/v1/policy#redeliveryAttempts
+setting:PUT /api/v1/policy#inspectDays
 setting:PUT /api/v1/policy#renewalAttempts
 setting:PUT /api/v1/policy#renewalSpacingMinutes
 `},
@@ -623,7 +646,7 @@ setting:PUT /api/v1/updates/policy#token
 	{step: "excluded", reason: "The update editor sends the current policy revision automatically to detect concurrent edits.", items: `
 setting:PUT /api/v1/updates/policy#policyRevision
 `},
-	{step: "policies", mode: "linked", evidence: "['Hosts', '#hosts']", items: `
+	{step: "policies", mode: "linked", evidence: "['Agents', '#agents']", items: `
 api:POST /api/v1/hosts/automatic-agent-updates
 `},
 	{step: "excluded", reason: "The expiry warnings shown during a platform update are a read of stored data and have no setting.", items: `
@@ -660,7 +683,7 @@ api:GET /api/v1/auth/options
 api:POST /api/v1/auth/entra/callback
 api:POST /api/v1/auth/reauth
 `},
-	{step: "excluded", reason: "Inspect an enrolled host in Hosts. Linux download and file diagnostics require local root access and have no setup setting.", items: `
+	{step: "excluded", reason: "Inspect an enrolled host under Agents. Linux download and file diagnostics require local root access and have no setup setting.", items: `
 api:GET /api/v1/hosts/{id}/inventory
 api:POST /api/v1/hosts/{id}/inspect
 `},
@@ -708,6 +731,7 @@ api:POST /api/v1/consumers/{id}/bindings/{bindingId}/preflights
 api:DELETE /api/v1/discovery/ct-watches/{id}
 api:DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement
 api:DELETE /api/v1/discovery/scan-jobs/{id}
+api:DELETE /api/v1/discovery/sightings/{id}/claim/draft
 api:GET /api/v1/discovery/ct-watches
 api:GET /api/v1/discovery/ct-watches/{id}/issuances
 api:GET /api/v1/discovery/managed
@@ -742,6 +766,7 @@ setting:PUT /api/v1/discovery/ct-sources/{id}#token
 	{step: "excluded", reason: "Operators choose the monitored locations, expiry policy, or individual manual signing workflow after setup. Bundle export needs an existing version and re-authentication.", items: `
 api:GET /api/v1/discovery/monitor-policy
 api:GET /api/v1/discovery/monitored-endpoints
+api:DELETE /api/v1/discovery/monitored-endpoints/{id}
 api:GET /api/v1/discovery/monitored-endpoints/{id}
 api:POST /api/v1/discovery/monitored-endpoints
 api:POST /api/v1/discovery/monitored-endpoints/{id}/probe
@@ -783,7 +808,7 @@ setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#sanTypes
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#acmeProfile
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#adcsTemplate
 `},
-	{step: "excluded", reason: "These actions maintain existing objects after setup. Edit verification endpoints on the binding under Consumers, or delete an unused template from its CA profile.", items: `
+	{step: "excluded", reason: "These actions maintain existing objects after setup. Edit verification endpoints on the binding under Systems, or delete an unused template from its CA profile.", items: `
 api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints
 api:DELETE /api/v1/ca-profiles/{id}/templates/{templateId}
 `},
@@ -811,47 +836,15 @@ api:GET /api/v1/setup-guide
 api:POST /api/v1/setup-guide/finish
 api:PUT /api/v1/setup-guide
 `},
-	{step: "excluded", reason: "These options define the installed service, listener or application assets. Manage them with host installation and maintenance.", items: `
-host-config:allow_public_listen
-host-config:allowed_hosts
-host-config:brand_dir
-host-config:database
-host-config:disable_unassigned_worker_adoption
-host-config:disable_worker_adoption
-host-config:est_listen
-host-config:http_validation_listen
-host-config:listen
-host-config:service_user
-host-config:static_dir
-host-config:tick_seconds
-host-config:tls_validation_listen
-host-config:worker_listen
-`},
-	{step: "excluded", reason: "These are deployment trust and credential paths or key versions. Handle them through host provisioning and rotation.", items: `
-host-config:bootstrap_token_file
-host-config:issuing_ca_trust_anchors
-host-config:kek_file
-host-config:kek_source_file
-host-config:kek_version
-host-config:tls_cert
-host-config:tls_key
-`},
-	{step: "excluded", reason: "These settings control host network boundaries and CA or DNS classification. Follow host configuration and change control.", items: `
-host-config:acme_validation_resolvers
-host-config:device_allow_cidrs
-host-config:dns_resolvers
-host-config:dns_zone_servers
-host-config:lab_networks
-host-config:scan_allow_cidrs
-host-config:staging_device_networks
-host-config:staging_directories
-host-config:private_acme_directories
-host-config:staging_zones
-`},
-	{step: "excluded", reason: "Correcting or removing unused profiles is maintenance after setup. Use Settings → DNS providers or Certificate authorities.", items: `
+	{step: "excluded", reason: "Correcting, retiring or removing profiles is maintenance after setup. Use Settings → DNS providers or Certificate authorities.", items: `
 api:PUT /api/v1/dns-profiles/{id}/zones
 api:DELETE /api/v1/dns-profiles/{id}
 api:DELETE /api/v1/ca-profiles/{id}
+api:GET /api/v1/dns-profiles/{id}/retirement
+api:GET /api/v1/ca-profiles/{id}/retirement
+api:POST /api/v1/dns-profiles/{id}/retire
+api:POST /api/v1/dns-profiles/{id}/replacement
+api:POST /api/v1/ca-profiles/{id}/retire
 `},
 	{step: "excluded", reason: "Resolver preferences and grant reminders tune an existing installation. Use DNS and issuance settings under DNS providers or Certificate authorities after setup.", items: `
 api:GET /api/v1/settings/issuance
@@ -863,11 +856,75 @@ setting:PUT /api/v1/settings/issuance#zoneServers
 setting:PUT /api/v1/settings/issuance#grantWarningDays
 host-config:acme_grant_warning_days
 `},
-	{step: "excluded", reason: "The guide displays the console origin. Change public_url with the host installer reconfigure command.", items: `
+	{step: "sources", mode: "linked", evidence: "['Console access under Server settings', '#settings/server/console']", items: `
+api:GET /api/v1/server-settings
+api:PUT /api/v1/server-settings
+api:POST /api/v1/server-settings/confirm
+api:POST /api/v1/server-settings/revert
+api:POST /api/v1/server-settings/review
+setting:POST /api/v1/server-settings/confirm#revision
+setting:POST /api/v1/server-settings/revert#revision
+setting:POST /api/v1/server-settings/review#revision
+setting:POST /api/v1/server-settings/review#values
+setting:PUT /api/v1/server-settings#revision
+setting:PUT /api/v1/server-settings#values
+host-config:allow_public_listen
+host-config:allowed_hosts
+host-config:listen
 host-config:public_url
 `},
-	{step: "excluded", reason: "The managed release repository is set with the host installer reconfigure command.", items: `
+	{step: "sources", mode: "linked", evidence: "['Private CAs and test directories', '#settings/server/cas']", items: `
+host-config:issuing_ca_trust_anchors
+host-config:private_acme_directories
+host-config:staging_directories
+`},
+	{step: "dns", mode: "linked", evidence: "['Answer without DNS', '#settings/server/listeners']", items: `
+host-config:http_validation_listen
+host-config:tls_validation_listen
+`},
+	{step: "dns", mode: "linked", evidence: "['DNS servers and staging zones', '#settings/server/dns']", items: `
+host-config:acme_validation_resolvers
+host-config:dns_resolvers
+host-config:dns_zone_servers
+host-config:staging_zones
+`},
+	{step: "targets", mode: "linked", evidence: "['Address for agents', '#settings/server/listeners?setting=worker_listen']", items: `
+host-config:worker_listen
+`},
+	{step: "targets", mode: "linked", evidence: "['Computers that may join', '#settings/server/agents']", items: `
+host-config:disable_unassigned_worker_adoption
+host-config:disable_worker_adoption
+`},
+	{step: "targets", mode: "linked", evidence: "['Networks of lab, staging and production', '#settings/server/devices']", items: `
+host-config:device_allow_cidrs
+host-config:lab_networks
+host-config:staging_device_networks
+`},
+	{step: "sources", mode: "linked", evidence: "['EST listener', '#settings/server/listeners?setting=est_listen']", items: `
+host-config:est_listen
+`},
+	{step: "policies", mode: "linked", evidence: "['Request rules, scan networks and update source', '#settings/server']", items: `
+host-config:request_policy
+host-config:scan_allow_cidrs
 host-config:update_repository
+`},
+	{step: "excluded", reason: "The installer sets this for a server that is converted to tenants before the first sign-in. It ends with the first administrator.", items: `
+host-config:preparing_tenants
+`},
+	{step: "excluded", reason: "The check interval suits a new installation. It can be changed later under Settings → Server settings.", items: `
+host-config:tick_seconds
+`},
+	{step: "excluded", reason: "The server needs these values before it can read its settings, or they belong to the installed version. Server settings shows them with the reason.", items: `
+host-config:bootstrap_token_file
+host-config:brand_dir
+host-config:database
+host-config:kek_file
+host-config:kek_source_file
+host-config:kek_version
+host-config:service_user
+host-config:static_dir
+host-config:tls_cert
+host-config:tls_key
 `},
 }
 

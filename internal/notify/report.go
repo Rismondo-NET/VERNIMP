@@ -6,65 +6,42 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// CustomerReport is the event of a scheduled customer report. Rules cannot
+// CustomerReport is the event of a report that leaves by email. Rules cannot
 // select it. Its recipients come from the report, not from the channel.
 const CustomerReport = "customer_report"
 
+// ConditionReportNotSent and ConditionReportHeld carry the period as suffix.
 const (
-	reportPrefix = "customer-report:"
+	ConditionReportNotSent = "report_not_sent:"
+	ConditionReportHeld    = "report_held:"
+)
+
+const (
 	// Common mail servers accept 10 MB after encoding, which adds a third.
 	reportLimit   = 7 << 20
 	reportTimeout = time.Minute
 )
 
-var (
-	// ErrInUse refuses to delete a channel that a customer report still needs.
-	ErrInUse = errors.New("notification channel in use")
-	// ErrNotRepeatable refuses to send an email again.
-	ErrNotRepeatable = errors.New("customer report cannot be sent again")
-	// ErrReport wraps a sentence that says why a report cannot be sent until
-	// somebody changes it. Any other error is tried again.
-	ErrReport = errors.New("customer report not sent")
-)
+// ErrInUse refuses to delete a channel that a customer report still needs.
+var ErrInUse = errors.New("notification channel in use")
 
-// ReportRef is stored in the outbox. The document is written when it is sent,
-// so a retry never carries older facts than its cut-off says.
+// ReportRef is stored in the outbox. The copy it names was written before, so
+// every attempt sends the same bytes.
 type ReportRef struct {
 	ID     string `json:"id"`
 	Period string `json:"period"`
-	// To is the recipient of a test. A scheduled email reads the saved list.
-	To string `json:"to,omitempty"`
+	Send   string `json:"send"`
 }
 
-type ReportFile struct {
-	Name, Type string
-	Data       []byte
-}
-
-type ReportMail struct {
-	Subject, Text, ReplyTo string
-	To                     []string
-	Files                  []ReportFile
-}
-
-type DueReport struct {
-	ReportRef
-	Customer, ChannelID string
-}
-
-// ReportSource owns the saved reports and writes their documents.
+// ReportSource writes the reports whose date has come and queues them.
 type ReportSource interface {
-	TakeDue(ctx context.Context, tx *sql.Tx, now time.Time) ([]DueReport, error)
-	StillSends(ctx context.Context, q store.Querier, id, channel string) (bool, error)
-	ChannelUser(ctx context.Context, q store.Querier, channel string) (string, error)
-	Mail(ctx context.Context, ref ReportRef) (ReportMail, error)
+	Run(ctx context.Context) error
 }
 
 // CheckReportRoute refuses a channel that cannot carry a report.
@@ -84,100 +61,83 @@ func (s *Service) CheckReportRoute(ctx context.Context, q store.Querier, channel
 	return nil
 }
 
-func (s *Service) scheduleReports(ctx context.Context) error {
+func (s *Service) runReports(ctx context.Context) error {
 	if s.Reports == nil {
 		return nil
 	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
-		due, err := s.Reports.TakeDue(ctx, tx, s.clk.Now())
-		if err != nil {
-			return err
-		}
-		for _, d := range due {
-			// The event ID keeps a customer from getting a period twice, also
-			// after the report moved to another channel. An email that certainly
-			// never left does not count.
-			event, sent := reportPrefix+d.ID+":"+d.Period, false
-			// An email that still waits on the previous channel would be
-			// cancelled there after the period had been taken for sent.
-			if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state='cancelled',next_ms=NULL,updated_ms=?,
-				result='{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The customer report uses another channel now."}}'
-				WHERE event=? AND event_id=? AND channel_id<>? AND state IN ('pending','retrying')`, store.Ms(s.clk.Now()), CustomerReport, event, d.ChannelID); err != nil {
-				return err
-			}
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE event=? AND event_id=?
-				AND (state NOT IN ('cancelled','parked') OR unknown_repeats>0))`, CustomerReport, event).Scan(&sent); err != nil {
-				return err
-			}
-			if sent {
-				continue
-			}
-			m := s.reportMessage(CustomerReport, event, d.Customer, d.ReportRef)
-			if _, err := s.queue(ctx, tx, d.ChannelID, "system", m); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return s.Reports.Run(ctx)
 }
 
-// SendReportAgain queues the last scheduled email of a report once more, after
-// an operator decided on an unknown outcome or removed the reason for a stop.
-func (s *Service) SendReportAgain(ctx context.Context, tx *sql.Tx, id, channel string) (period string, err error) {
-	if paused, err := backup.Quarantined(ctx, tx); err != nil {
-		return "", err
-	} else if paused {
-		return "", backup.QuarantineError()
-	}
-	// An unknown email keeps its state until it is claimed, so that the next
-	// attempt is recorded as a possible duplicate and is not repeated.
-	err = tx.QueryRowContext(ctx, `UPDATE notification_outbox SET next_ms=?1,updated_ms=?1,state=CASE state WHEN 'parked' THEN 'retrying' ELSE state END
-		WHERE rowid=(SELECT rowid FROM notification_outbox WHERE event=?2 AND json_extract(payload,'$.customer_report.id')=?3 ORDER BY created_ms DESC,rowid DESC LIMIT 1)
-		AND channel_id=?4 AND state IN ('unknown','parked') AND next_ms IS NULL RETURNING json_extract(payload,'$.customer_report.period')`,
-		store.Ms(s.clk.Now()), CustomerReport, id, channel).Scan(&period)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%w: the last email of this report is not waiting for a decision, or the report now uses another channel. Reload the page. You can still create the report and send it yourself", ErrNotRepeatable)
-	}
-	return period, err
+func (s *Service) reportMessage(event, name string, c customer.Send) Message {
+	return Message{Version: 1, Event: event, EventID: customer.EventPrefix + c.ID, OccurredAt: s.clk.Now().UTC(), Object: &Object{Type: CustomerReport, ID: c.ReportID, Name: name},
+		Subject: "Customer report " + c.Period, URL: s.consoleLink("reports"), Report: &ReportRef{ID: c.ReportID, Period: c.Period, Send: c.ID}}
 }
 
-func (s *Service) reportMessage(event, eventID, customer string, ref ReportRef) Message {
-	return Message{Version: 1, Event: event, EventID: eventID, OccurredAt: s.clk.Now().UTC(), Object: &Object{Type: CustomerReport, ID: ref.ID, Name: customer},
-		Subject: "Customer report " + ref.Period, URL: s.consoleLink("reports"), Report: &ref}
+// QueueReport hands a stored copy to the outbox, in the transaction that
+// stored it.
+func (s *Service) QueueReport(ctx context.Context, tx *sql.Tx, channel, name string, c customer.Send) error {
+	_, err := s.queue(ctx, tx, channel, c.Actor, s.reportMessage(CustomerReport, name, c))
+	return err
 }
 
-// TestReport sends one report to one address and returns the transport facts.
-func (s *Service) TestReport(ctx context.Context, actor, channel, customer string, ref ReportRef) (Result, error) {
-	return s.test(ctx, actor, channel, func(ctx context.Context, tx *sql.Tx, _ Channel) (Message, error) {
-		if err := s.CheckReportRoute(ctx, tx, channel, []string{ref.To}); err != nil {
+// SendReport stores the copy, sends it and returns the transport facts. What
+// the mail server did not take for now is tried again, unless it is a test.
+// before runs in the transaction that stores the copy.
+func (s *Service) SendReport(ctx context.Context, channel, name string, c customer.Send, before func(context.Context, *sql.Tx) error) (Result, error) {
+	return s.test(ctx, c.Actor, channel, func(ctx context.Context, tx *sql.Tx, _ Channel) (Message, error) {
+		if err := s.CheckReportRoute(ctx, tx, channel, c.Recipients); err != nil {
 			return Message{}, err
 		}
-		return s.reportMessage(Test, store.NewID("ntest"), customer, ref), nil
+		if err := before(ctx, tx); err != nil {
+			return Message{}, err
+		}
+		if err := customer.AddSend(ctx, tx, c, s.clk.Now()); err != nil {
+			return Message{}, err
+		}
+		event := CustomerReport
+		if c.Test {
+			event = Test
+		}
+		return s.reportMessage(event, name, c), nil
 	})
 }
 
-// addReport writes the document into the message. It reports false with the
+// RecallReport takes a report back that waits for the mail server. It reports
+// false while an attempt runs, because the server may already have it.
+func (s *Service) RecallReport(ctx context.Context, tx *sql.Tx, send string) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state='cancelled',next_ms=NULL,updated_ms=?,
+		result='{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The report was changed before the mail server took it."}}'
+		WHERE event=? AND event_id=? AND state IN ('pending','retrying')`, store.Ms(s.clk.Now()), CustomerReport, customer.EventPrefix+send)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ReportFits says whether common mail servers accept the files.
+func ReportFits(files []customer.File) bool {
+	size := 0
+	for _, f := range files {
+		if f.Kind != customer.Page {
+			size += len(f.Data)
+		}
+	}
+	return size <= reportLimit
+}
+
+// addReport puts the stored copy into the message. It reports false with the
 // result to record when nothing can be sent.
 func (s *Service) addReport(ctx context.Context, p *profile, m *Message) (Result, bool) {
 	const code = "customer_report_failed"
-	if s.Reports == nil {
-		return Result{}.failed(Parked, "message", code, "Customer reports are unavailable on this server."), false
-	}
-	v, err := s.Reports.Mail(ctx, *m.Report)
-	if errors.Is(err, ErrReport) {
-		return Result{}.failed(Parked, "message", code, sentence(err)), false
+	c, err := customer.ReadCopy(ctx, s.db.SQL(), m.Report.Send)
+	if errors.Is(err, store.ErrNotFound) {
+		return Result{}.failed(Parked, "message", code, "The copy of this report no longer exists."), false
 	}
 	if err != nil {
-		return Result{}.failed(Retrying, "message", code, "The customer report could not be created."), false
+		return Result{}.failed(Retrying, "message", code, "The copy of this report could not be read."), false
 	}
-	size := 0
-	for _, f := range v.Files {
-		size += len(f.Data)
-	}
-	if size > reportLimit {
-		return Result{}.failed(Parked, "message", code, "The customer report is too large for an email. Create it on the Reports page and send it another way."), false
-	}
-	to, err := json.Marshal(v.To)
+	to, err := json.Marshal(c.Recipients)
 	if err != nil {
 		return Result{}.failed(Parked, "message", code, "The customer report has invalid recipients."), false
 	}
@@ -186,77 +146,47 @@ func (s *Service) addReport(ctx context.Context, p *profile, m *Message) (Result
 		settings[k] = raw
 	}
 	settings["to"] = to
-	p.Settings, m.Subject, m.mail = settings, v.Subject, &v
+	p.Settings, m.Subject, m.mail = settings, c.Subject, &c.Copy
 	return Result{}, true
 }
 
-func sentence(err error) string {
-	text := strings.TrimPrefix(err.Error(), ErrReport.Error()+": ")
-	return strings.ToUpper(text[:1]) + strings.TrimSuffix(text[1:], ".") + "."
+// settleReport records the answer of the mail server with the copy. One alert
+// leads to the report if a sending that nobody watches did not arrive.
+func (s *Service) settleReport(ctx context.Context, tx *sql.Tx, a attempt, r Result) error {
+	ref := a.m.Report
+	if ref.Send == "" {
+		return nil // Written before copies were kept.
+	}
+	state := map[string]string{Sent: customer.Sent, Unknown: customer.Unknown, Parked: customer.Failed, Retrying: customer.Queued}[r.State]
+	reason := ""
+	if r.Cause != nil {
+		reason = r.Cause.Summary
+	}
+	if r.Refused != "" {
+		// The address is shown with the report. The alert also goes elsewhere.
+		reason = "The mail server refused one of the addresses. Nobody received this report."
+	}
+	if err := customer.Settle(ctx, tx, ref.Send, state, reason, r.Refused, s.clk.Now()); err != nil || a.m.Event == Test {
+		return err
+	}
+	switch {
+	case r.State == Sent:
+		return s.CloseReportAlerts(ctx, tx, ref.ID, ref.Period)
+	case r.State == Retrying || a.actor != "system" && a.tries == 1:
+		return nil
+	}
+	return s.aud.RaiseAlertEpisode(ctx, tx, CustomerReport, ref.ID, ConditionReportNotSent+ref.Period, reason, map[string]any{"delivery_cause": r.Cause.Code})
 }
 
-// ReportSend is the last scheduled email of a report.
-type ReportSend struct {
-	Period string     `json:"period"`
-	State  string     `json:"state"`
-	At     time.Time  `json:"at"`
-	NextAt *time.Time `json:"nextAt,omitempty"`
-	Reason string     `json:"reason,omitempty"`
-}
-
-// ReportSends returns the newest scheduled email of every report.
-func (s *Service) ReportSends(ctx context.Context) (map[string]ReportSend, error) {
-	rows, err := s.db.SQL().QueryContext(ctx, `SELECT event_id,state,updated_ms,next_ms,result FROM notification_outbox WHERE event=? ORDER BY created_ms,rowid`, CustomerReport)
-	if err != nil {
-		return nil, err
-	}
-	type entry struct {
-		id string
-		ReportSend
-	}
-	list, err := listRows(rows, func(r rowScanner) (e entry, err error) {
-		var event, raw string
-		var updated int64
-		var next sql.NullInt64
-		if err := r.Scan(&event, &e.State, &updated, &next, &raw); err != nil {
-			return e, err
-		}
-		e.id, e.Period, _ = strings.Cut(strings.TrimPrefix(event, reportPrefix), ":")
-		e.At = store.T(updated)
-		if next.Valid {
-			at := store.T(next.Int64)
-			e.NextAt = &at
-		}
-		var result Result
-		if err := json.Unmarshal([]byte(raw), &result); err != nil {
-			return e, err
-		}
-		if result.Cause != nil {
-			e.Reason = result.Cause.Summary
-		}
-		return e, nil
-	})
-	out := map[string]ReportSend{}
-	for _, e := range list {
-		out[e.id] = e.ReportSend
-	}
-	return out, err
-}
-
-func (s *Service) reportStillSends(ctx context.Context, q store.Querier, id, channel string) (bool, error) {
-	if s.Reports == nil {
-		return false, nil
-	}
-	return s.Reports.StillSends(ctx, q, id, channel)
+// CloseReportAlerts ends what waited for one period.
+func (s *Service) CloseReportAlerts(ctx context.Context, tx *sql.Tx, id, period string) error {
+	return errors.Join(s.aud.CloseAlert(ctx, tx, CustomerReport, id, ConditionReportHeld+period), s.aud.CloseAlert(ctx, tx, CustomerReport, id, ConditionReportNotSent+period))
 }
 
 func (s *Service) refuseChannelInUse(ctx context.Context, q store.Querier, id string) error {
-	if s.Reports == nil {
-		return nil
-	}
-	customer, err := s.Reports.ChannelUser(ctx, q, id)
-	if err != nil || customer == "" {
+	name, err := customer.ChannelUser(ctx, q, id)
+	if err != nil || name == "" {
 		return err
 	}
-	return fmt.Errorf("%w: it sends the customer report for %s. Turn off email for that report under Reports, or choose another channel there", ErrInUse, customer)
+	return fmt.Errorf("%w: it sends the report for %s. Choose another channel under Reports, or send that report only by hand", ErrInUse, name)
 }

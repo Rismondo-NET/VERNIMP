@@ -311,19 +311,27 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 		t.Fatalf("the next start would refuse the restored tenant: %v %v", held, err)
 	}
 	restore("restore", point, 409)
-	// Nothing opens this tenant before the next start, so an account loses its
-	// access now. While the tenant is being changed, the answer is busy.
-	path := "/api/v1/users/" + people["restore-waiting"].id + "/disable"
+	// Nothing opens this tenant before the next start, and at other times it is
+	// busy. Neither keeps an account's access: the platform decides alone, and
+	// the tenant follows before it serves.
+	path := "/api/v1/users/" + people["restore-waiting"].id
+	ended := func(when string) {
+		t.Helper()
+		admin.must(t, 200, "POST", path+"/disable", proof)
+		if _, err := signInTo(ctx, a, "restore-waiting", password, home); err == nil || disabled("restore-waiting") {
+			t.Fatalf("%s: the account kept its access or the closed tenant was written: %v", when, err)
+		}
+		if !a.Auth.Owed(target) {
+			t.Fatalf("%s: the tenant would open without following", when)
+		}
+	}
 	busy := func(when string) {
 		t.Helper()
 		if _, _, err := a.admitPeer(ctx, target); !errors.Is(err, authn.ErrTenantBusy) {
 			t.Fatalf("%s: %v", when, err)
 		}
-		// The route has written to the tenant of the session by then, and says so.
-		admin.must(t, 500, "POST", path, proof)
-		if _, err := signInTo(ctx, a, "restore-waiting", password, home); err != nil {
-			t.Fatalf("%s: the refused change took effect: %v", when, err)
-		}
+		ended(when)
+		admin.must(t, 200, "POST", path+"/enable", proof)
 	}
 	if !c.stateChange.TryLock() {
 		t.Fatal("the failed restore still holds the tenant")
@@ -333,10 +341,7 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 	c.chainAlert.Store(false)
 	busy("the tenant is closed for a moment")
 	c.chainAlert.Store(true)
-	admin.must(t, 200, "POST", path, proof)
-	if _, err := signInTo(ctx, a, "restore-waiting", password, home); err == nil || disabled("restore-waiting") {
-		t.Fatalf("the account kept its access or the closed tenant was written: %v", err)
-	}
+	ended("the tenant stays closed")
 	_, err = c.DB.SQL().ExecContext(ctx, `DROP TRIGGER stop_here`)
 	splitCheck(t, err)
 	splitCheck(t, a.Auth.Logout(ctx, admin.session.Token, admin.session.User.ID))

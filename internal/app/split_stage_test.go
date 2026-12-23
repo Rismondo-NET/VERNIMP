@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
@@ -24,6 +25,7 @@ func TestStagePlatform(t *testing.T) {
 	for _, tc := range []struct{ name, blocker string }{
 		{"fresh", ""},
 		{"restrictedPolicy", ""},
+		{"asksEveryTime", ""},
 		{"mismatchedCA", ""},
 		{"mismatchedConsole", ""},
 		{"occupied", "split_metadata_present"},
@@ -91,6 +93,8 @@ func (seed stageSite) test(t *testing.T, scenario, blocker string) {
 	switch scenario {
 	case "restrictedPolicy":
 		_, err = a.DB.SQL().ExecContext(ctx, `UPDATE access_policy SET requests_disabled=1,grants_disabled=0,adoption_disabled=1,unassigned_disabled=1,windows_destinations_disabled=1,revision=17`)
+	case "asksEveryTime":
+		err = store.SetConfirmAgain(ctx, a.DB.SQL(), "always")
 	case "mismatchedCA":
 		_, err = a.DB.SQL().ExecContext(ctx, `UPDATE internal_ca SET cert_pem=(SELECT cert_pem FROM console_certificate)`)
 	case "mismatchedConsole":
@@ -227,6 +231,11 @@ func (seed stageSite) test(t *testing.T, scenario, blocker string) {
 				if !preserved {
 					t.Fatal("staging lost stored policy values")
 				}
+			}
+			again, err := store.ConfirmAgain(ctx, tx)
+			splitCheck(t, err)
+			if want := map[bool]string{true: "always", false: "1h"}[scenario == "asksEveryTime"]; authn.ConfirmAgain(again, "") != want {
+				t.Fatalf("the platform asks after %q", again)
 			}
 			link, rev, err := store.GetAgentConsoleAddress(ctx, tx)
 			splitCheck(t, err)

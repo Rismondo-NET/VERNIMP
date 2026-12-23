@@ -70,7 +70,7 @@ func (h offlineUpdateSet) inventory(ctx context.Context) ([]offlineCell, error) 
 		if row.State == "deleted" {
 			continue
 		}
-		if (row.State != "active" && row.State != "suspended") || row.SchemaVersion != latest ||
+		if (row.State != "active" && row.State != "suspended" && row.State != "deleting") || row.SchemaVersion != latest ||
 			row.Default != (row.ID == own.role.TenantID) || (row.Default && found) {
 			return nil, errSetMismatch
 		}

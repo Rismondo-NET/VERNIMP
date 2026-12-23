@@ -40,15 +40,22 @@ const (
 type productSpec struct {
 	id, name, kind, description, file, notice string
 	port                                      int
+	setup, credential, format                 string
 }
 
 var products = [...]productSpec{
 	ve: {TypeVE, "Proxmox VE", KindVE, "PVE node HTTPS certificate", "pveproxy-ssl.pem",
-		"Rollback removes the custom certificate and serves the node's factory certificate if that certificate and its pin are known. Keep a backup of the current certificate and key.", 8006},
+		"Rollback removes the custom certificate and serves the node's factory certificate if that certificate and its pin are known. Keep a backup of the current certificate and key.", 8006,
+		"In Proxmox VE, open Datacenter → Permissions → API Tokens and create a token. It needs Sys.Audit on / and Sys.Modify on /nodes. With privilege separation, give both to the token and to its user.",
+		"API token", "user@realm!name=secret"},
 	backup: {TypeBackup, "Proxmox Backup Server", KindBackup, "Backup Server HTTPS certificate", "proxy.pem",
-		"Without the previous private key, restore a backup of the previous certificate and key on Backup Server. Deleting its certificate generates a new self-signed key that must be trusted separately.", 8007},
+		"Without the previous private key, restore a backup of the previous certificate and key on Backup Server. Deleting its certificate generates a new self-signed key that must be trusted separately.", 8007,
+		"In Backup Server, open Configuration → Access Control → API Token and create a token. It needs Sys.Modify on /system/certificates.",
+		"API token", "user@realm!name:secret"},
 	mail: {TypeMail, "Proxmox Mail Gateway", KindMail, "Mail Gateway HTTPS certificate", "pmg-api.pem",
-		"Without the previous private key, restore a backup of the previous certificate and key on Mail Gateway. Deleting its API certificate generates a new self-signed key that must be trusted separately.", 8006},
+		"Without the previous private key, restore a backup of the previous certificate and key on Mail Gateway. Deleting its API certificate generates a new self-signed key that must be trusted separately.", 8006,
+		"In Mail Gateway, open Configuration → User Management and create a user with the role Administrator that signs in without a second factor.",
+		"User name and password", "user@realm:password"},
 }
 
 func (p product) port() int { return products[p].port }
@@ -72,11 +79,13 @@ func (a *Adapter) Manifest() adapters.Manifest {
 	p := products[a.product]
 	return adapters.Manifest{
 		Setup: []string{
-			"Use a scoped API token for VE or Backup Server. Mail Gateway uses username:password. Allow node inventory and management certificate updates. Plan for the management service to reload.",
+			p.setup,
 		},
-		Type: p.id, DisplayName: p.name,
+		SignIn: &adapters.SignIn{Port: p.port, Credential: p.credential, Format: p.format},
+		Type:   p.id, DisplayName: p.name,
 		BindingKinds: []adapters.BindingKind{{Kind: p.kind, Description: p.description,
-			Params: []string{ParamNode}, AffectsControlChannel: true, EndpointFromTarget: true}},
+			Params: []string{ParamNode}, AffectsControlChannel: true, EndpointFromTarget: true,
+			Effect: "The web interface of the node reloads. Guests keep running."}},
 		Capabilities: adapters.Capabilities{
 			ReceivesPrivateKey: true, BindingAffectsControlChannel: true, CanRollback: true, SupportsDryRun: true,
 			CompensateOnProbeMismatch: true, VerificationPropagationDelay: 30 * time.Second, LossyRollbackNotice: p.notice,
@@ -192,7 +201,7 @@ func (a *Adapter) localPlace(ctx context.Context, c *client, b adapters.Binding)
 		return "", err
 	}
 	if b.Params[ParamNode] != nodes.Local {
-		return "", remote.Errorf(remote.Conflict, "the binding does not name this profile's local Proxmox node")
+		return "", remote.Missing(remote.Conflict, "the binding does not name this profile's local Proxmox node")
 	}
 	return nodes.Local, nil
 }
@@ -215,6 +224,20 @@ func (cert certificate) leaf() *x509.Certificate {
 		return nil
 	}
 	return certs[0]
+}
+
+// chain returns what the product reports behind the leaf. Backup Server returns
+// its whole certificate file. VE and Mail Gateway return only the leaf of theirs,
+// whatever the file holds, so their answer says nothing about the chain.
+func (cert certificate) chain(p product) ([]*x509.Certificate, bool) {
+	if p != backup || cert.leaf() == nil {
+		return nil, false
+	}
+	certs, err := pki.ParseCertificatesPEM([]byte(cert.PEM))
+	if err != nil {
+		return nil, false
+	}
+	return certs[1:], true
 }
 
 func (cert certificate) factory() *adapters.FactoryCertificate {
@@ -370,6 +393,10 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, req adapters.Requ
 			p.Factory = factory.factory()
 		}
 		out.Changes = append(out.Changes, "Replace the node's HTTPS certificate and reload the proxy.")
+	} else if chain, known := selected.chain(a.product); known {
+		if missing := adapters.MissingIntermediates(req.Bundle, chain); len(missing) != 0 {
+			out.Changes = append(out.Changes, adapters.ChainRepairNote(missing))
+		}
 	}
 	out.Places = []adapters.Place{p}
 	return out, nil
@@ -407,6 +434,10 @@ func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, 
 	}
 	p := b.Key()
 	out.Bindings[p], out.Fingerprints[p], out.Endpoints[p] = []string{selected.Fingerprint}, selected.Fingerprint, *endpoint
+	out.Leaves = map[string]*x509.Certificate{p: selected.leaf()}
+	if chain, known := selected.chain(a.product); known {
+		out.StoredChains = map[string][]*x509.Certificate{p: chain}
+	}
 	if slices.Contains(out.Bindings[p], name) {
 		out.ObjectExists, out.ObjectFingerprint = true, name
 	}

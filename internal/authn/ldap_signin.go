@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -403,6 +404,53 @@ func (f *Federation) checkLDAP(ctx context.Context, s LDAPSettings, login string
 	if !ldap.ValidPassword(password) {
 		return ldap.Identity{}, ldap.InvalidCredentials
 	}
+	return f.askLDAP(ctx, s, func(client ldap.Client, cred vault.Secret) (ldap.Identity, error) {
+		if testing {
+			return client.Test(ctx, s.Directory, login, password, cred, s.groupIDs)
+		}
+		return client.Verify(ctx, s.Directory, login, password, cred, s.groupIDs)
+	})
+}
+
+// LDAPUnchanged asks the directory whether a person still has the role they act
+// with, before an earlier proof counts once more. Only a service account can
+// ask without the person's password; without one the answer is always true, and
+// the time a proof counts is the only limit. No answer or another one is false:
+// the person confirms with the password, which settles their access.
+func (f *Federation) LDAPUnchanged(ctx context.Context, user store.User, tenant string) bool {
+	var s LDAPSettings
+	var err error
+	if f.Service.PlatformOnly() {
+		s, err = f.ldapAt(ctx, f.db(), user.IDPTenant)
+	} else {
+		s, err = f.LDAPSettings(ctx, "")
+	}
+	if err != nil || !s.Active {
+		return false
+	}
+	if s.Directory.Mode != ldap.SearchBind {
+		return true
+	}
+	who, err := f.askLDAP(ctx, s, func(client ldap.Client, cred vault.Secret) (ldap.Identity, error) {
+		return client.Lookup(ctx, s.Directory, user.IDPLogin, cred, s.groupIDs)
+	})
+	if err != nil && err != ldap.NoRole || who.Subject != user.IDPSubject {
+		return false
+	}
+	if f.Service.PlatformOnly() {
+		access, _, err := f.ldapAccess(ctx, f.db(), s, who)
+		return err == nil && string(access.RoleFor(tenant)) == user.Role
+	}
+	same := false
+	err = f.Service.DB.Read(ctx, func(tx *sql.Tx) error {
+		_, err := resolveLDAP(ctx, tx, s, &who, false)
+		same = err == nil && string(who.Role) == user.Role
+		return err
+	})
+	return err == nil && same
+}
+
+func (f *Federation) askLDAP(ctx context.Context, s LDAPSettings, ask func(ldap.Client, vault.Secret) (ldap.Identity, error)) (ldap.Identity, error) {
 	var cred vault.Secret
 	if s.BindSecretID != "" {
 		var err error
@@ -424,10 +472,7 @@ func (f *Federation) checkLDAP(ctx context.Context, s LDAPSettings, login string
 		}
 		defer leave()
 	}
-	if testing {
-		return client.Test(ctx, s.Directory, login, password, cred, s.groupIDs)
-	}
-	return client.Verify(ctx, s.Directory, login, password, cred, s.groupIDs)
+	return ask(client, cred)
 }
 
 // directoryChecks is how many connections to one tenant's directory are open at
@@ -454,18 +499,18 @@ func (s *Service) enterDirectory(ctx context.Context, tenant string) (leave func
 	}
 }
 
-// ldapAttemptKeys counts failures for one name in one directory. In tenant mode
-// a source is counted for each directory as well: a directory that is down,
-// or somebody who tries names in it, slows down no other one.
-func (f *Federation) ldapAttemptKeys(realm, login, source string) []string {
+// ldapAttempt counts failures for one name in one directory. In tenant mode an
+// address is counted for each directory as well: a directory that is down, or
+// somebody who tries names in it, slows down no other one.
+func (f *Federation) ldapAttempt(realm, login, source string) attempt {
 	if len(login) > 384 {
 		login = login[:384]
 	}
-	keys := []string{realm + ":" + digest(strings.ToLower(strings.TrimSpace(login))), "source:" + source}
+	account, address := realm+":"+digest(strings.ToLower(strings.TrimSpace(login))), ratelimit.SourceKey(source)
 	if f.Service.PlatformOnly() {
-		keys[1] = "source:" + realm + ":" + source
+		address = realm + ":" + address
 	}
-	return keys
+	return attempt{tight: account + "\x00" + address, wide: []string{account, "source:" + address}}
 }
 
 func (f *Federation) ldapDenied(ctx context.Context, actor, action, tenant, source, login string, err error) error {
@@ -499,12 +544,12 @@ func (f *Federation) TestLDAP(ctx context.Context, by LDAPAdmin, source, login s
 		return ldap.Identity{}, settingConflict("save the LDAP settings first")
 	}
 	canonical := s.Directory.CanonicalLogin(login)
-	keys := f.ldapAttemptKeys(s.Realm(), canonical, source)
-	if err := f.Service.slow(ctx, keys...); err != nil {
+	counted := f.ldapAttempt(s.Realm(), canonical, source)
+	if err := f.Service.slow(ctx, counted); err != nil {
 		return ldap.Identity{}, err
 	}
 	who, err := f.checkLDAP(ctx, s, login, password, true)
-	f.Service.count(err == nil, keys...)
+	f.Service.count(err == nil, counted)
 	if err != nil {
 		return ldap.Identity{}, f.ldapDenied(ctx, actor, "sign_in.tested", s.TenantID, source, canonical, err)
 	}
@@ -586,8 +631,8 @@ func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault
 		return Session{}, ErrCredentials
 	}
 	countName := s.Directory.CanonicalLogin(login)
-	keys := f.ldapAttemptKeys(s.Realm(), countName, source)
-	if err := f.Service.slow(ctx, keys...); err != nil {
+	counted := f.ldapAttempt(s.Realm(), countName, source)
+	if err := f.Service.slow(ctx, counted); err != nil {
 		return Session{}, err
 	}
 	who, err := f.checkLDAP(ctx, s, login, password, false)
@@ -603,7 +648,7 @@ func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault
 			err = clearErr
 		}
 	}
-	f.Service.count(err == nil, keys...)
+	f.Service.count(err == nil, counted)
 	if err != nil {
 		var reason ldap.Cause
 		if errors.As(err, &reason) {
@@ -709,6 +754,7 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 		}
 		session.User = u
 		session.Expires = f.Service.Clock.Now().Add(directorySession(s.SessionMinutes))
+		session.proof = Confirmation{Method: SourceLDAP, At: f.Service.Clock.Now()}
 		if err := f.Service.storeSession(ctx, tx, &session, map[string]any{"method": SourceLDAP, "source": source}); err != nil {
 			return err
 		}
@@ -728,8 +774,8 @@ func (f *Federation) ReauthenticateLDAP(ctx context.Context, user store.User, to
 	if !s.Active || user.IDPTenant != s.Realm() {
 		return ErrCredentials
 	}
-	keys := f.ldapAttemptKeys(s.Realm(), user.IDPLogin, source)
-	if err := f.Service.slow(ctx, keys...); err != nil {
+	counted := confirmAttempt(user.ID)
+	if err := f.Service.slow(ctx, counted); err != nil {
 		return err
 	}
 	who, err := f.checkLDAP(ctx, s, user.IDPLogin, password, false)
@@ -745,15 +791,25 @@ func (f *Federation) ReauthenticateLDAP(ctx context.Context, user store.User, to
 			err = clearErr
 		}
 	}
-	f.Service.count(err == nil, keys...)
+	f.Service.count(err == nil, counted)
 	var reason ldap.Cause
 	if errors.As(err, &reason) {
 		if auditErr := f.ldapDenied(ctx, user.ID, "session.reauthenticate", "", source, s.Directory.CanonicalLogin(user.IDPLogin), err); auditErr != reason {
 			return auditErr
 		}
-		return ErrCredentials
+		return refusedLDAP(reason)
 	}
 	return err
+}
+
+// refusedLDAP says to a person who is signed in whether the directory refused
+// their password or could not be asked.
+func refusedLDAP(reason ldap.Cause) error {
+	switch reason {
+	case ldap.Unreachable, ldap.TLSFailure, ldap.Timeout, ldap.ServiceBindFailed, ldap.LookupFailed, ldap.AddressRefused:
+		return ErrDirectoryDown
+	}
+	return ErrCredentials
 }
 
 func (f *Federation) confirmLDAP(ctx context.Context, settings LDAPSettings, original store.User, who ldap.Identity, token, source, purpose string) error {

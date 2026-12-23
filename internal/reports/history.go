@@ -156,7 +156,7 @@ const historySQL = `WITH visible AS (
   CASE WHEN json_type(o.facts,'$.nameMatches') IN ('true','false') THEN json_extract(o.facts,'$.nameMatches') END,
   COALESCE(json_extract(o.facts,'$.chainResult'),'')
  FROM monitored_endpoints e LEFT JOIN monitor_observations o ON o.endpoint_id=e.id AND o.revision=e.revision
-  AND o.checked_ms>=?3 AND o.checked_ms<?4
+  AND o.checked_ms>=?3 AND o.checked_ms<?4 AND ` + store.MonitorStatus + `<>'` + store.MonitorNotChecked + `'
  LEFT JOIN versions v ON v.id=o.expected_version_id
  WHERE NOT ?1
 )

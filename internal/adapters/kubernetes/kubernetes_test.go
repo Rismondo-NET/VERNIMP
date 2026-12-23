@@ -174,6 +174,9 @@ func TestMissingSecretNeedsTheChoice(t *testing.T) {
 	f := empty(t, missingStop)
 	_, err := f.plan()
 	f.want(err, remote.Terminal, cause.KubernetesSecretMissing)
+	if e, _ := remote.As(err); !e.Missing {
+		t.Error("the secret is not reported as missing")
+	}
 	f.want(f.upload(), remote.Terminal, cause.KubernetesSecretMissing)
 	if f.Counts().Attempts != 0 {
 		t.Fatal("wrote without the choice")

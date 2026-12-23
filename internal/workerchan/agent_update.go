@@ -2,9 +2,7 @@ package workerchan
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -39,6 +37,8 @@ type AgentPoll struct {
 	Linux                   *linuxbinding.HostScope
 	LinuxReceiptKeys        []string
 	LinuxReceiptQuarantined bool
+	Root                    string    // see ValidAgentRoot
+	Time                    time.Time // of the host's clock, zero from an older agent
 }
 
 type AgentUpdateTarget struct {
@@ -586,8 +586,29 @@ func (c *Channel) queueAutomaticAgentUpdate(ctx context.Context, tx *sql.Tx, h i
 	return c.queueAgentUpdate(ctx, tx, h, version, artifact, "system", true)
 }
 
-func (c *Channel) AgentBinary(ctx context.Context, p Peer, version, lease string) ([]byte, string, error) {
-	return c.agentBinary(ctx, p, version, lease, c.AgentReleases.Read)
+// AgentBinary opens the leased executable. The caller closes it.
+func (c *Channel) AgentBinary(ctx context.Context, p Peer, version, lease string) (*agentrelease.File, string, error) {
+	return c.agentBinary(ctx, p, version, lease, c.AgentReleases.Open)
+}
+
+// AgentDownloadCutOff ends an update whose file did not leave the server whole,
+// so the agent cannot run it: it is offered again like any failed download. The
+// update counts as downloaded from the first byte on, so that a server that
+// stops in between leaves an unknown outcome. The same holds if the lease was
+// used for a second download, which moved updated_ms: one may have arrived.
+func (c *Channel) AgentDownloadCutOff(ctx context.Context, lease string) error {
+	return c.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var id string
+		err := tx.QueryRowContext(ctx, `UPDATE worker_agent_updates SET state='leased' WHERE lease=? AND state='downloaded'
+			AND deadline_ms-updated_ms=? RETURNING id`, lease, agentUpdateWindow.Milliseconds()).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return c.cancelAgentUpdates(ctx, tx, "system", updateDownloadRefused, `id=?`, id)
+	})
 }
 
 // AgentProof relays the installed release's manifest and the detached
@@ -662,7 +683,7 @@ func (c *Channel) authorizedAgentDownload(ctx context.Context, tx *sql.Tx, p Pee
 	return h, r, err
 }
 
-func (c *Channel) agentBinary(ctx context.Context, p Peer, version, lease string, read func(agentrelease.Artifact) ([]byte, error)) ([]byte, string, error) {
+func (c *Channel) agentBinary(ctx context.Context, p Peer, version, lease string, open func(agentrelease.Artifact) (*agentrelease.File, error)) (*agentrelease.File, string, error) {
 	if !agentrelease.ValidVersion(version) || !validID(lease) {
 		return nil, "", ErrInvalid
 	}
@@ -679,9 +700,7 @@ func (c *Channel) agentBinary(ctx context.Context, p Peer, version, lease string
 	}); err != nil {
 		return nil, "", err
 	}
-	data, readErr := read(agentrelease.Artifact{Release: before.release, Version: before.Version, SHA256: before.sha256, Platform: platform})
-	sum := sha256.Sum256(data)
-	digest := hex.EncodeToString(sum[:])
+	file, openErr := open(agentrelease.Artifact{Release: before.release, Version: before.Version, SHA256: before.sha256, Platform: platform})
 	var refused bool
 	err := c.DB.Tx(ctx, func(tx *sql.Tx) error {
 		h, r, err := c.authorizedAgentDownload(ctx, tx, p, version, lease)
@@ -691,23 +710,27 @@ func (c *Channel) agentBinary(ctx context.Context, p Peer, version, lease string
 		if r.ID != before.ID || r.release != before.release || h.AgentPlatform() != platform {
 			return ErrUnavailable
 		}
-		if readErr != nil || r.sha256 != digest {
+		if openErr != nil || r.sha256 != before.sha256 {
 			refused = true
 			return c.cancelAgentUpdates(ctx, tx, "system", updateDownloadRefused, `id=? AND state='leased'`, r.ID)
 		}
-		if r.State == "downloaded" {
-			return nil
+		if r.State == "downloaded" { // a second download: see AgentDownloadCutOff
+			_, err := tx.ExecContext(ctx, `UPDATE worker_agent_updates SET updated_ms=MAX(updated_ms+1,?) WHERE id=?`, store.Ms(c.Clock.Now()), r.ID)
+			return err
 		}
 		if err := c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, cause.AgentUpdateRetriesExhausted); err != nil {
 			return err
 		}
 		return c.setAgentUpdateState(ctx, tx, h.ID, h.ID, r, "downloaded", store.Ms(c.Clock.Now().Add(agentUpdateWindow)))
 	})
+	if err == nil && refused {
+		err = ErrUnavailable
+	}
 	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
 		return nil, "", err
 	}
-	if refused {
-		return nil, "", ErrUnavailable
-	}
-	return data, digest, nil
+	return file, before.sha256, nil
 }

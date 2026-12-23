@@ -19,14 +19,7 @@ func TestEntraAdministratorIssuesAndAuthorizesUnattendedRenewal(t *testing.T) {
 	viewer.must(200, "GET", "/api/v1/certificates/"+w.certID, nil)
 	viewer.must(403, "POST", path, nil)
 	admin, user := w.directorySignIn(d, entradouble.Admin)
-	inspect := func() {
-		t.Helper()
-		session := admin.must(200, "GET", "/api/v1/session", nil)
-		if session["orderInstallConfirm"] == true || session["renewalConfirm"] == true || session["hostAdoptionConfirm"] == true {
-			t.Fatal("the directory sign-in inherited a local login choice")
-		}
-	}
-	inspect()
+	w.askAgain("always") // every approval goes through Microsoft here
 	w.refusedFor(admin, "POST", path, nil, "single-use")
 	preview := admin.must(200, "POST", approvals+"/preview", map[string]any{"action": "issue", "certificateId": w.certID})
 	w.expect(preview, "covered", false)
@@ -52,7 +45,6 @@ func TestEntraAdministratorIssuesAndAuthorizesUnattendedRenewal(t *testing.T) {
 	}
 	approve := func(request map[string]any) string {
 		t.Helper()
-		admin.must(403, "POST", approvals, with(request, "confirmWithSession", true))
 		admin.must(400, "POST", approvals, request)
 		proof, flow := confirm(w, d, admin, approvals+"/reauth", request, entradouble.Admin)
 		w.expect(flow, "status", "confirmed")
@@ -71,7 +63,6 @@ func TestEntraAdministratorIssuesAndAuthorizesUnattendedRenewal(t *testing.T) {
 	// Even a recent issue confirmation must not authorize a standing grant.
 	standing := approve(map[string]any{"kind": "standing", "actions": []string{"renew"},
 		"certificateId": w.certID, "scopeHash": w.standingScopeHash(admin, w.certID)})
-	inspect()
 	admin.must(204, "DELETE", "/api/v1/session", nil)
 	at, view := renewalAt(w)
 	w.expect(view, "approvalNeededBy", nil)

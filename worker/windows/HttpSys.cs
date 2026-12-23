@@ -47,6 +47,42 @@ namespace Vernimp.Windows {
                 }
             }
         }
+
+        // The standard SSL settings as they are, to put them back later (HttpSys.RestoreAppSettings).
+        // They are no secrets: netsh http show sslcert shows them to every user.
+        public string Settings {
+            get {
+                using (var buffer = new MemoryStream())
+                using (var writer = new BinaryWriter(buffer)) {
+                    foreach (uint number in new[] { CertCheckMode, FreshnessTime, RetrievalTimeout, Flags }) writer.Write(number);
+                    writer.Write(CtlIdentifier ?? "");
+                    writer.Write(CtlStoreName ?? "");
+                    writer.Flush();
+                    return Convert.ToBase64String(buffer.ToArray());
+                }
+            }
+        }
+
+        // No standard setting differs from what a registration has that names only its certificate.
+        public bool Plain {
+            get { return (CertCheckMode | FreshnessTime | RetrievalTimeout | Flags) == 0 && String.IsNullOrEmpty(CtlIdentifier) && String.IsNullOrEmpty(CtlStoreName); }
+        }
+
+        internal static HttpSysEntry FromSettings(string settings) {
+            try {
+                using (var buffer = new MemoryStream(Convert.FromBase64String(settings)))
+                using (var reader = new BinaryReader(buffer)) {
+                    var entry = new HttpSysEntry {
+                        CertCheckMode = reader.ReadUInt32(), FreshnessTime = reader.ReadUInt32(), RetrievalTimeout = reader.ReadUInt32(), Flags = reader.ReadUInt32()
+                    };
+                    string identifier = reader.ReadString(), store = reader.ReadString();
+                    entry.CtlIdentifier = identifier.Length == 0 ? null : identifier;
+                    entry.CtlStoreName = store.Length == 0 ? null : store;
+                    if (buffer.Position == buffer.Length) return entry;
+                }
+            } catch (Exception) { }
+            throw new HttpSysWriteRefusedException("binding_http_sys_unreadable");
+        }
     }
 
     // A URL reservation: the prefix, its port, and who may listen on it, as SDDL.
@@ -432,6 +468,16 @@ namespace Vernimp.Windows {
             ChangeCertificate(owner, name, sni, port, expected, hash);
         }
 
+        // Puts the standard settings of a named application's registration back. Its certificate stays.
+        public static void RestoreAppSettings(string appId, string name, int port, HttpSysEntry expected, string settings) {
+            Guid owner;
+            if (!Guid.TryParseExact(appId, "D", out owner) || owner == Guid.Empty || Array.IndexOf(RoleAppIds, owner.ToString("D")) >= 0) {
+                throw new HttpSysWriteRefusedException("binding_http_sys_app_reserved");
+            }
+            if (expected == null || !expected.Found) throw new HttpSysWriteRefusedException("binding_http_sys_app_missing");
+            ChangeCertificate(owner, name, false, port, expected, expected.Hash, HttpSysEntry.FromSettings(settings));
+        }
+
         // A registration without an application ID, as the setup of the IIS Management Service leaves
         // it. The ID says nothing here, so the caller has to know the owner of the port. It stays empty.
         public static void SetUnnamedCertificate(string name, int port, HttpSysEntry expected, byte[] hash) {
@@ -446,7 +492,7 @@ namespace Vernimp.Windows {
             ChangeCertificate(IisAppId, "0.0.0.0", false, port, expected, null);
         }
 
-        private static void ChangeCertificate(Guid owner, string name, bool sni, int port, HttpSysEntry expected, byte[] hash) {
+        private static void ChangeCertificate(Guid owner, string name, bool sni, int port, HttpSysEntry expected, byte[] hash, HttpSysEntry settings = null) {
             // Recheck at the native boundary. HTTP.sys has no compare-and-set or
             // compare-and-delete, so this still requires exclusive administrative use.
             HttpSysEntry current;
@@ -462,6 +508,8 @@ namespace Vernimp.Windows {
                 AssertExtended(expected, current);
             }
 
+            // Without other settings the registration keeps its own.
+            if (settings == null) settings = current;
             var version = new Version { Major = 1, Minor = 0 };
             int result = HttpInitialize(version, InitializeConfig, IntPtr.Zero);
             if (result != 0) throw new HttpSysWriteRefusedException("binding_http_sys_unreadable");
@@ -473,9 +521,9 @@ namespace Vernimp.Windows {
                     thumbprint = Marshal.AllocHGlobal(hash.Length);
                     Marshal.Copy(hash, 0, thumbprint, hash.Length);
                     store = Marshal.StringToHGlobalUni(String.IsNullOrEmpty(current.Store) ? "MY" : current.Store);
-                    ctlIdentifier = Marshal.StringToHGlobalUni(current.CtlIdentifier);
-                    ctlStore = Marshal.StringToHGlobalUni(current.CtlStoreName);
-                    param = CertificateParameters(owner, current, hash.Length, thumbprint, store, ctlIdentifier, ctlStore);
+                    ctlIdentifier = Marshal.StringToHGlobalUni(settings.CtlIdentifier);
+                    ctlStore = Marshal.StringToHGlobalUni(settings.CtlStoreName);
+                    param = CertificateParameters(owner, settings, hash.Length, thumbprint, store, ctlIdentifier, ctlStore);
                 }
                 int size;
                 int configId;
@@ -533,18 +581,18 @@ namespace Vernimp.Windows {
                 expected.Policy == actual.Policy;
         }
 
-        private static SslParam CertificateParameters(Guid owner, HttpSysEntry current, int length, IntPtr hash, IntPtr store, IntPtr ctlIdentifier, IntPtr ctlStore) {
+        private static SslParam CertificateParameters(Guid owner, HttpSysEntry settings, int length, IntPtr hash, IntPtr store, IntPtr ctlIdentifier, IntPtr ctlStore) {
             return new SslParam {
                 HashLength = length,
                 Hash = hash,
                 AppId = owner,
                 StoreName = store,
-                DefaultCertCheckMode = current.CertCheckMode,
-                DefaultRevocationFreshnessTime = current.FreshnessTime,
-                DefaultRevocationUrlRetrievalTimeout = current.RetrievalTimeout,
+                DefaultCertCheckMode = settings.CertCheckMode,
+                DefaultRevocationFreshnessTime = settings.FreshnessTime,
+                DefaultRevocationUrlRetrievalTimeout = settings.RetrievalTimeout,
                 DefaultCtlIdentifier = ctlIdentifier,
                 DefaultCtlStoreName = ctlStore,
-                DefaultFlags = current.Flags
+                DefaultFlags = settings.Flags
             };
         }
 

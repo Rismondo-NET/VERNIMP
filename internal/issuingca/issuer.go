@@ -49,7 +49,7 @@ func issueScope(c store.Certificate) approval.Scope {
 }
 
 func (a *Authority) Gate(ctx context.Context, job engine.Job, _ string) error {
-	c, err := store.GetCertificate(ctx, a.DB.SQL(), job.SubjectID)
+	c, err := store.CertificateForJob(ctx, a.DB.SQL(), job.SubjectID, job.ID)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func (a *Authority) Gate(ctx context.Context, job engine.Job, _ string) error {
 }
 
 func (a *Authority) checkProfile(ctx context.Context, q store.Querier, id string) error {
-	p, err := store.GetCAProfile(ctx, q, id)
+	p, err := store.CAForWork(ctx, q, id)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 	if _, err := store.GetVersionByOrder(ctx, q, job.ID); !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	cert, err := store.GetCertificate(ctx, q, job.SubjectID)
+	cert, err := store.CertificateForJob(ctx, q, job.SubjectID, job.ID)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 		if _, err := store.GetVersionByOrder(ctx, tx, job.ID); !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		c, err := store.GetCertificate(ctx, tx, job.SubjectID)
+		c, err := store.CertificateForJob(ctx, tx, job.SubjectID, job.ID)
 		if err != nil {
 			return err
 		}

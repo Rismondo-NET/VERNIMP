@@ -162,7 +162,7 @@ func (s *Service) checkMoveTarget(ctx context.Context, q store.Querier, c store.
 			return err
 		}
 		if !active || to == "" || from != to {
-			return conflictf("choose an active host on the same platform. Check enrollment and inventory in Hosts")
+			return conflictf("choose an active host on the same platform. Check enrollment and inventory under Agents")
 		}
 	}
 	return nil

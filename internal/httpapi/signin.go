@@ -22,6 +22,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -166,10 +167,7 @@ func (s *Server) signInOptions(c *call) (int, any, error) {
 		CanonicalOrigin string       `json:"canonicalOrigin"`
 		Unreachable     bool         `json:"unreachable"`
 		Problem         *problemView `json:"problem"`
-		// SessionChoices: the sign-in can replace later confirmations. In
-		// tenant mode every action needs its own proof (spendConfirmation).
-		SessionChoices bool `json:"sessionChoices"`
-	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem")), SessionChoices: !s.splitEdge()}
+	}{LocalSignIn: store.LocalSignInAll, Problem: viewProblem(c.r.URL.Query().Get("problem"))}
 	// The same for every installation with tenants, so that the page never says
 	// which directories exist.
 	out.LDAP = s.SignIn != nil && s.splitEdge()
@@ -386,6 +384,8 @@ type signInConfigView struct {
 	TestedAt               *string                `json:"testedAt"`
 	RoleSources            store.EntraRoles       `json:"roleSources"`
 	CanActivate            bool                   `json:"canActivate"`
+	// Unused is an OpenID Connect certificate prepared before a change to SAML.
+	Unused *signInCertificateView `json:"unusedCertificate,omitempty"`
 }
 
 func (s *Server) signInConfig(c *call) (int, any, error) {
@@ -408,6 +408,7 @@ func (s *Server) signInConfig(c *call) (int, any, error) {
 	out.EntraOptions = authn.EntraOptions{Protocol: settings.Protocol, LoginLabel: &settings.LoginLabel, SAMLEntityID: settings.SAMLEntityID, SAMLSigningCertificate: settings.SAMLSigningCertificate}
 	if settings.Protocol == store.SignInProtocolSAML {
 		out.CanActivate = f.Tested(settings) && !settings.Active
+		out.Unused = out.Prepared
 		out.Certificate, out.Prepared = nil, nil
 		if settings.Active {
 			out.Certificate = viewCertificate(settings.SAMLSigningCertificate)
@@ -601,17 +602,28 @@ type administration struct {
 	// TenantDirectory: the LDAP action is for the session's own tenant.
 	TenantDirectory       bool `json:"tenantDirectory,omitempty"`
 	ReplaceBindCredential bool `json:"replaceBindCredential,omitempty"`
+	// SettingsRevision and ServerSettings are a change of the server settings.
+	SettingsRevision int64                      `json:"settingsRevision,omitempty"`
+	ServerSettings   map[string]json.RawMessage `json:"serverSettings,omitempty"`
+	// ConfirmAgain is the new value; Installation says that it is not only for
+	// the session's own tenant.
+	ConfirmAgain string `json:"confirmAgain,omitempty"`
+	Installation bool   `json:"installation,omitempty"`
 }
 
 // canonical keeps what the action is about, in one form.
 func (a administration) canonical() (administration, bool) {
 	out := administration{Action: a.Action}
 	switch a.Action {
+	case deleteTenantAction:
+		out.TenantID, out.Name = a.TenantID, a.Name
 	case approveCertificateRequest:
 		out.RequestID = a.RequestID
 		if out.RequestID == "" {
 			return out, false
 		}
+	case approval.ConfirmAgainChange:
+		out.ConfirmAgain, out.Installation = a.ConfirmAgain, a.Installation
 	case createAccount:
 		out.Username, out.Role = a.Username, a.Role
 	case disableAccount, enableAccount:
@@ -634,6 +646,8 @@ func (a administration) canonical() (administration, bool) {
 		out.LDAPVersion, out.TenantDirectory = a.LDAPVersion, a.TenantDirectory
 	case activateLDAP, deactivateLDAP, removeLDAP:
 		out.LDAPVersion, out.TenantDirectory = a.LDAPVersion, a.TenantDirectory
+	case changeServerSettings:
+		out.SettingsRevision, out.ServerSettings = a.SettingsRevision, compactValues(a.ServerSettings)
 	case prepareCredential, activateCredential, deactivateSignIn:
 	default:
 		return out, false
@@ -658,6 +672,22 @@ func (s *Server) refused(c *call, change administration) error {
 		return err
 	}
 	switch change.Action {
+	case approval.ConfirmAgainChange:
+		at := s
+		if change.Installation {
+			at = s.console(c)
+		}
+		own, err := at.ownsConfirmAgain(c)
+		if err != nil {
+			return err
+		}
+		have, err := at.readConfirmAgain(ctx, own)
+		if err != nil {
+			return err
+		}
+		return have.check(change.ConfirmAgain)
+	case deleteTenantAction:
+		return s.console(c).checkTenantDeletion(c, change)
 	case authn.ResetPassword, authn.ChangeRole, authn.RetireAccount, authn.DeleteAccount:
 		_, err := authn.CheckLocalChange(ctx, s.platformDB(), c.user, change.Action, change.UserID, change.Role)
 		return err
@@ -677,6 +707,13 @@ func (s *Server) refused(c *call, change administration) error {
 		return s.Auth.CheckNewUser(ctx, change.Username, authz.Role(change.Role))
 	case disableAccount, enableAccount:
 		return s.Auth.CheckSetDisabled(ctx, change.UserID, change.Action == disableAccount)
+	case changeServerSettings:
+		server := s.console(c)
+		if err := server.settingsAdmin(c); err != nil {
+			return err
+		}
+		_, err := server.Settings.Review(ctx, serversettings.Change{Revision: change.SettingsRevision, Values: change.ServerSettings})
+		return err
 	}
 	f, err := s.console(c).federation()
 	if err != nil {
@@ -706,13 +743,14 @@ func (s *Server) refused(c *call, change administration) error {
 	return f.CheckDeactivate(ctx)
 }
 
+// confirmChange is changeConfirmation for a write that always asks and checks
+// the session itself.
 func (s *Server) confirmChange(c *call, by confirmation, change administration) error {
 	_, err := s.changeConfirmation(c, by, change)
 	return err
 }
 
-// changeConfirmation is confirmChange for a write that checks the confirmation
-// again in its own transaction, as every write in a tenant must.
+// changeConfirmation confirms a change of accounts, access or sign-in.
 func (s *Server) changeConfirmation(c *call, by confirmation, change administration) (context.Context, error) {
 	ctx := c.r.Context()
 	request, known := change.canonical()
@@ -727,13 +765,9 @@ func (s *Server) changeConfirmation(c *call, by confirmation, change administrat
 	return s.personConfirmation(c, by, request.Action, request)
 }
 
-// personConfirmation confirms one administrative request. In a tenant the
-// returned context carries the proof, and the write must check it.
+// personConfirmation confirms one administrative request.
 func (s *Server) personConfirmation(c *call, by confirmation, action string, request any) (context.Context, error) {
-	if s.CellID != "" {
-		return s.tenantConfirmation(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, action, request)
-	}
-	return c.r.Context(), s.confirmPerson(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, request)
+	return s.actionConfirmation(c, by.OwnPassword, by.ReauthID, authn.PurposeAdministration, action, request)
 }
 
 func (s *Server) reauthAdministration(c *call) (int, any, error) {
@@ -790,6 +824,14 @@ func (s *Server) reauthAdministration(c *call) (int, any, error) {
 	return s.leaveToConfirm(c, departure, err)
 }
 
+// confirmedChange is how ctx confirms the change of an account.
+func (s *Server) confirmedChange(ctx context.Context, action string) authn.Confirmed {
+	return authn.Confirmed{
+		Check:  func(tx *sql.Tx) error { return approval.RequireConfirmation(ctx, tx, s.Auth.Clock.Now(), action) },
+		Detail: func(detail map[string]any) { approval.ConfirmationDetail(ctx, detail) },
+	}
+}
+
 func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
 	action := enableAccount
 	if disabled {
@@ -803,7 +845,8 @@ func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
 		if s.splitEdge() {
 			return s.changeTenantUser(c, in, administration{Action: action, UserID: c.id()}, vault.Secret{})
 		}
-		if err := s.confirmChange(c, in, administration{Action: action, UserID: c.id()}); err != nil {
+		ctx, err := s.changeConfirmation(c, in, administration{Action: action, UserID: c.id()})
+		if err != nil {
 			return failed(err)
 		}
 		var given approval.Given
@@ -811,7 +854,7 @@ func (s *Server) setUserDisabled(disabled bool) func(*call) (int, any, error) {
 			var err error
 			given, err = s.as(c).ApproverChanged(c.r.Context(), tx, u.ID, disabled)
 			return err
-		})
+		}, s.confirmedChange(ctx, action))
 		if err != nil {
 			return failed(err)
 		}
@@ -891,6 +934,9 @@ type approvalRequest struct {
 	ExpiresInMinutes int            `json:"expiresInMinutes"`
 	ExpiresAt        *time.Time     `json:"expiresAt,omitempty"`
 	Reason           string         `json:"reason"`
+	// SetupID and Revision name an approval a setup waits for; see fromSetup.
+	SetupID  string `json:"setupId,omitempty"`
+	Revision string `json:"revision,omitempty"`
 }
 
 func (r approvalRequest) canonical() approvalRequest {
@@ -929,36 +975,11 @@ type installRequest struct {
 	ReleaseID int64  `json:"releaseId"`
 }
 
-// confirmPerson makes sure the person at this session is there: a local user
-// types the password, a user of the directory has just signed in again for
-// exactly this request.
-func (s *Server) confirmPerson(c *call, password secretField, reauthID, purpose string, request any) error {
-	return s.verifyConfirmation(c, password, reauthID, purpose, request)
-}
-
-// A fresh LDAP bind confirms only the current action. It must not open or
-// consume a reusable approval window, even on sessions from an older server.
-func usesApprovalWindow(user store.User, purpose string) bool {
-	return purpose == authn.PurposeApproval && authn.UserSource(user) != authn.SourceLDAP
-}
-
-func (s *Server) confirmNow(c *call, password secretField, reauthID, purpose string, request any) (authn.Confirmation, error) {
-	if err := s.verifyConfirmation(c, password, reauthID, purpose, request); err != nil {
-		return authn.Confirmation{}, err
-	}
-	method := "password"
-	switch authn.UserSource(c.user) {
-	case authn.SourceLDAP:
-		method = "ldap"
-	case authn.SourceDirectory:
-		method = "directory"
-	}
-	if usesApprovalWindow(c.user, purpose) {
-		return s.Auth.RememberConfirmation(c.r.Context(), c.token, c.user, method)
-	}
-	return authn.Confirmation{Method: method, At: s.Auth.Clock.Now()}, nil
-}
-
+// actionConfirmation is the one way to an action that a person has to confirm.
+// Their sign-in or last confirmation counts as long as the setting says, unless
+// the rule of the action always asks. A password or reauthId that was sent is
+// always checked, and then stands for later actions. The returned context
+// carries the proof; the write checks it again in its own transaction.
 func (s *Server) actionConfirmation(c *call, password secretField, reauthID, purpose, action string, request any) (context.Context, error) {
 	ctx := c.r.Context()
 	defer password.value.Zero()
@@ -968,42 +989,49 @@ func (s *Server) actionConfirmation(c *call, password secretField, reauthID, pur
 	if s.CellID != "" {
 		return s.tenantConfirmation(c, password, reauthID, purpose, action, request)
 	}
-	var proof authn.Confirmation
-	var err error
-	window := usesApprovalWindow(c.user, purpose)
-	if window && !approval.RuleFor(action).Fresh && reauthID == "" && password.value.IsZero() {
-		proof, err = s.Auth.RecentConfirmation(ctx, s.platformDB(), c.token, c.user)
+	if reauthID == "" && password.value.IsZero() && !approval.RuleFor(action).Fresh {
+		proof, err := s.standingConfirmation(ctx, s.platformDB(), c)
 		if err != nil {
 			return ctx, err
+		}
+		if !proof.At.IsZero() && s.sameInDirectory(c) {
+			return approval.WithConfirmation(ctx, proof, func(ctx context.Context, q store.Querier) error {
+				current, err := s.standingConfirmation(ctx, q, c)
+				if err == nil && current.At.IsZero() {
+					return authn.ErrConfirmAgain
+				}
+				return err
+			}), nil
 		}
 	}
-	if proof.At.IsZero() {
-		proof, err = s.confirmNow(c, password, reauthID, purpose, request)
-		if err != nil {
-			return ctx, err
-		}
+	if err := s.verifyConfirmation(c, password, reauthID, purpose, request); err != nil {
+		return ctx, err
+	}
+	method := "password"
+	if source := authn.UserSource(c.user); source != authn.SourceLocal {
+		method = source
+	}
+	proof, err := s.Auth.RememberConfirmation(ctx, c.token, c.user, method)
+	if err != nil {
+		return ctx, sessionRefusal(err)
 	}
 	return approval.WithConfirmation(ctx, proof, func(ctx context.Context, q store.Querier) error {
-		if !window {
-			valid, err := s.Auth.ConfirmationSessionValid(ctx, q, c.token, c.user)
-			if err == nil && !valid {
-				return errForbidden
-			}
-			return err
-		}
-		current, err := s.Auth.RecentConfirmation(ctx, q, c.token, c.user)
-		if err == nil && (!current.At.Equal(proof.At) || current.Method != proof.Method) {
+		valid, err := s.Auth.ConfirmationSessionValid(ctx, q, c.token, c.user)
+		if err == nil && !valid {
 			return errForbidden
 		}
 		return err
 	}), nil
 }
 
+// confirmationNeeded refuses an action because the person has not confirmed it.
+// Its code tells the console to ask for the proof and keep everything else.
+type confirmationNeeded struct{ text string }
+
+func (e confirmationNeeded) Error() string { return errBadRequest.Error() + ": " + e.text }
+func (e confirmationNeeded) Unwrap() error { return errBadRequest }
+
 func (s *Server) verifyConfirmation(c *call, password secretField, reauthID, purpose string, request any) error {
-	if s.CellID != "" {
-		_, err := s.spendConfirmation(c, password, reauthID, purpose, purpose, request)
-		return err
-	}
 	if authn.UserSource(c.user) == authn.SourceLDAP {
 		return s.confirmLDAPPassword(c, password, reauthID, purpose)
 	}
@@ -1019,7 +1047,7 @@ func (s *Server) verifyConfirmation(c *call, password secretField, reauthID, pur
 		return fmt.Errorf("%w: you sign in with Microsoft: confirm with Microsoft, not with a password", errBadRequest)
 	}
 	if reauthID == "" {
-		return fmt.Errorf("%w: reauthId is required: confirm with Microsoft first", errBadRequest)
+		return confirmationNeeded{"reauthId is required: confirm with Microsoft first"}
 	}
 	f, err := s.federation()
 	if err != nil || c.token == "" {
@@ -1035,6 +1063,9 @@ func (s *Server) reauthApproval(c *call) (int, any, error) {
 	}
 	var in approvalRequest
 	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.fromSetup(c, &in); err != nil {
 		return failed(err)
 	}
 	if err := in.check(); err != nil {

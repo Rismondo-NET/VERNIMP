@@ -145,8 +145,11 @@ func (e Env) Client(hosts ...string) *http.Client {
 // Field is one member of a provider's credential, so that a console can draw
 // the form from data.
 type Field struct {
-	Name        string
+	Name string
+	// Description is the label, a noun. What to enter is said in Hint, and an
+	// example of it is the Placeholder.
 	Description string
+	Placeholder string
 	// Secret fields are never shown again once stored.
 	Secret    bool
 	Required  bool

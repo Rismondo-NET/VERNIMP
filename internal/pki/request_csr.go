@@ -11,6 +11,7 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -79,7 +80,7 @@ func validateCSR(der []byte, enrollment bool) (*x509.CertificateRequest, string,
 	}
 	keyType := csrKeyType(req.PublicKey)
 	if keyType == "" {
-		return nil, "", errors.New("the CSR uses an unsupported public key")
+		return nil, "", refusedKey(req.PublicKey)
 	}
 	return req, keyType, nil
 }
@@ -247,6 +248,21 @@ func RequestedKey(der []byte) (crypto.PublicKey, error) {
 		return nil, errors.New("the stored CSR is damaged")
 	}
 	return req.PublicKey, nil
+}
+
+// refusedKey names the key of the request and the ones to use instead.
+func refusedKey(publicKey crypto.PublicKey) error {
+	uses := "a key type that VERNIMP does not accept"
+	switch key := publicKey.(type) {
+	case *rsa.PublicKey:
+		uses = fmt.Sprintf("RSA %d", key.N.BitLen())
+		if key.E != 65537 {
+			uses += " with a public exponent other than 65537"
+		}
+	case *ecdsa.PublicKey:
+		uses = "the elliptic curve " + key.Curve.Params().Name
+	}
+	return fmt.Errorf("This request uses %s. Use RSA 3072, RSA 4096 or an ECDSA key on P-256 or P-384.", uses)
 }
 
 func csrKeyType(publicKey crypto.PublicKey) string {

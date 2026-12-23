@@ -124,28 +124,38 @@ func (s *Service) renewalDefaultChange(ctx context.Context, share int) (RenewalD
 	}
 	now := s.Clock.Now()
 	out.Examples = renewalExamples(share, now.UTC())
-	manual := map[string]bool{}
+	certs = slices.DeleteFunc(certs, func(c store.Certificate) bool { return c.Archived })
+	ids := make([]string, len(certs))
+	for i, c := range certs {
+		ids[i] = c.ID
+	}
+	sources, err := acmeserver.CertificateSources(ctx, q, ids)
+	if err != nil {
+		return out, err
+	}
+	// A client that holds the key renews by itself.
+	all := len(certs)
+	certs = slices.DeleteFunc(certs, func(c store.Certificate) bool { return sources[c.ID].Source != "" })
+	out.Client = all - len(certs)
+	ids = ids[:0]
 	for _, c := range certs {
-		if c.Archived {
-			continue
-		}
-		if _, known := manual[c.CAProfileID]; !known {
-			ca, err := store.GetCAProfile(ctx, q, c.CAProfileID)
-			if err != nil {
-				return out, err
-			}
-			manual[c.CAProfileID] = ca.Source == store.CASourceManual
-		}
-		source, err := acmeserver.CertificateSource(ctx, q, c.ID)
-		if err != nil {
-			return out, err
-		}
-		if manual[c.CAProfileID] || source.Source != "" {
+		ids = append(ids, c.ID)
+	}
+	heads, err := store.CertificateVersionHeads(ctx, q, ids)
+	if err != nil {
+		return out, err
+	}
+	facts, err := s.readRenewalFacts(ctx, certs, heads)
+	if err != nil {
+		return out, err
+	}
+	for _, c := range certs {
+		if facts.cas[c.CAProfileID].Source == store.CASourceManual {
 			out.Client++
 			continue
 		}
-		v, err := store.LatestVersion(ctx, q, c.ID)
-		if errors.Is(err, store.ErrNotFound) {
+		head, issued := heads[c.ID]
+		if !issued {
 			if c.RenewBeforeDays > 0 {
 				out.OwnDays++
 			} else {
@@ -153,23 +163,16 @@ func (s *Service) renewalDefaultChange(ctx context.Context, share int) (RenewalD
 			}
 			continue
 		}
-		if err != nil {
-			return out, err
-		}
-		before, err := s.renewalPlanWith(ctx, c, v, policy.RenewalShare, now)
-		if err != nil {
-			return out, err
-		}
+		v := head.Version
+		evidence := facts.evidence(v, now)
+		before := facts.plan(c, v, policy.RenewalShare, evidence, now)
 		if before.Source == "override" {
 			out.OwnDays++
 			continue
 		}
 		out.Certificates++
 		v.RenewalHold = time.Time{}
-		after, err := s.renewalPlanWith(ctx, c, v, share, now)
-		if err != nil {
-			return out, err
-		}
+		after := facts.plan(c, v, share, evidence, now)
 		if share > 0 && (after.Source == "ari" || after.Source == "template") {
 			out.Issuer++
 		}

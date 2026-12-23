@@ -183,7 +183,7 @@ func initializationRead(err error, b adapters.Binding) error {
 	}
 	evidence := maps.Clone(why.Evidence)
 	evidence["binding"] = b.Key()
-	if settledLDAPSRead(why.Code) {
+	if settledSelection(why.Code) {
 		return &engine.Parked{Code: why.Code, Evidence: evidence, Reason: cause.Sentence(cause.Cause{Code: why.Code, Evidence: evidence}, false)}
 	}
 	return cause.With(remote.Errorf(remote.Retryable, "the worker could not complete the preflight of the binding"), why.Code, evidence)

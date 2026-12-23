@@ -256,6 +256,21 @@ func testLinuxPurgeRename(t *testing.T) {
 	if !st.mode.IsDir() {
 		t.Fatal("destination did not receive directory")
 	}
+	// A restore moves the data into a private folder and the new ones out of one.
+	private := filepath.Join(root, "aside")
+	require(t, os.Mkdir(private, 0o700))
+	inside := filepath.Join(private, "data")
+	require(t, h.moveData(to, inside))
+	if err := h.moveData(to, from); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a missing folder was moved", err)
+	}
+	require(t, h.moveData(inside, from))
+	open := filepath.Join(root, "open")
+	require(t, os.Mkdir(open, 0o700))
+	require(t, os.Chmod(open, 0o777))
+	if err := h.moveData(from, filepath.Join(open, "data")); err == nil {
+		t.Fatal("moved into a folder others may write")
+	}
 }
 
 func testLinuxDatabaseLockExclusiveAndNoLinks(t *testing.T) {
@@ -525,14 +540,14 @@ func testLinuxDatabaseInstance(t *testing.T) {
 		return n
 	}
 	before := names()
-	id, err := h.databaseInstance(ctx, dir, state)
-	if err != nil || id != "inst_00112233" {
-		t.Fatalf("instance not read: %q %v", id, err)
+	id, people, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir))
+	if err != nil || id != "inst_00112233" || people != 0 {
+		t.Fatalf("instance not read: %q, %d accounts, %v", id, people, err)
 	}
 	if after := names(); !reflect.DeepEqual(before, after) {
 		t.Fatalf("reading wrote files: %v -> %v", before, after)
 	}
-	if _, err := h.databaseInstance(ctx, dir, fileState{ino: state.ino + 1, dev: state.dev}); !errors.Is(err, errDataIdentity) {
+	if _, _, err := h.databaseInstance(ctx, dir, fileState{ino: state.ino + 1, dev: state.dev}, databaseCopy(dir)); !errors.Is(err, errDataIdentity) {
 		t.Fatal("read through the wrong directory", err)
 	}
 	database := filepath.Join(dir, dbName)
@@ -552,7 +567,7 @@ func testLinuxDatabaseInstance(t *testing.T) {
 		},
 	} {
 		prepare()
-		if id, err := h.databaseInstance(ctx, dir, state); err == nil {
+		if id, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 			t.Errorf("%s database gave %q", name, id)
 		}
 		_ = os.Remove(database)

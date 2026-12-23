@@ -81,7 +81,7 @@ func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Type: Type, DisplayName: "VERNIMP console",
 		BindingKinds: []adapters.BindingKind{{Kind: KindName, Params: []string{ParamName},
-			Description: "A host name of this console (one entry of allowed_hosts) served with the certificate"}},
+			Description: "A name of this console, served with the certificate"}},
 		// The key stays inside this server, but it is the key that terminates TLS
 		// for the console, so pairing is decided like any other key-receiving target.
 		// It replaces the console's own certificate: default tenant only.
@@ -174,7 +174,7 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 			return adapters.Plan{}, err
 		}
 		if !h.Serves(n) {
-			return adapters.Plan{}, problem(remote.Terminal, CodeNameNotServed, "The console does not answer to this name: it is not in allowed_hosts.", map[string]any{"binding": b.Key()})
+			return adapters.Plan{}, problem(remote.Terminal, CodeNameNotServed, "The console does not answer to this name: it is not one of the allowed names under Settings > Server settings.", map[string]any{"binding": b.Key()})
 		}
 		if err := r.Bundle.Leaf.VerifyHostname(n); err != nil {
 			return adapters.Plan{}, problem(remote.Terminal, CodeNameMismatch, "The certificate does not cover this host name.", map[string]any{"binding": b.Key(), "name": n})

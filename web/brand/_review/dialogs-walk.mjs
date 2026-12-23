@@ -3,7 +3,7 @@ import { missedFields } from './reach.mjs';
 
 export async function dialogsWalk({ page, get, check, hash, server, dev, selectLabel, signIn, submitForm, confirmDialog, ADMIN, CONTRAST }) {
   const widthModes = [1280, 390];
-  const moreTrigger = '#main [popovertarget="connection-actions-connection_uncontacted_example"]';
+  const moreTrigger = '#main [popovertarget="access-more"]';
   const nativeClose = async () => {
     for (let press = 0; press < 3; press++) await page.key('Escape', 27);
     // CDP key events stay cancelable on some browser builds. Cover the same
@@ -15,7 +15,8 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   };
   const fieldPlacement = async (label, left, right) => {
     const layout = await page.eval(`(() => {
-      const column = (selector) => document.querySelector(selector)?.closest('[data-editor-column]')?.dataset.editorColumn;
+      // A form without columns counts as the left one.
+      const column = (selector) => document.querySelector(selector)?.closest('[data-editor-column], .editor-fields')?.dataset.editorColumn || 'left';
       const fields = document.querySelector('.editor-fields');
       const placements = [['left', ${JSON.stringify(left)}], ['right', ${JSON.stringify(right)}]];
       return { viewport: [innerWidth, innerHeight], overflowY: fields.scrollHeight - fields.clientHeight,
@@ -45,28 +46,18 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
         }
         const contrast = await page.eval(CONTRAST);
         check(`${name} ${theme} ${width}px text contrast`, contrast.bad.length === 0, contrast.bad.join(' | '));
-        if (name === 'connections' && width === 1280) {
-          check(`connection row actions fit on one line at 1280px in ${theme}`, await page.eval(`(() => {
-            const table = document.querySelector('#panel-all-connections').closest('.panel').querySelector('.table-wrap');
-            const rows = [...table.querySelectorAll('.connection-row-actions')];
-            return table.scrollWidth <= table.clientWidth + 1 && rows.every((row) => {
-              const actions = [...row.querySelectorAll('a,button')].filter((action) => action.getClientRects().length);
-              return actions.every((action) => Math.abs(action.getBoundingClientRect().top - actions[0].getBoundingClientRect().top) < 2);
-            });
-          })()`));
-        }
         await page.shot(`editors-${name}-${theme}-${width}`);
-        if (name === 'connections') {
+        if (name === 'connection') {
           // Focus alone does not scroll to a button that already has it. At the lower edge the menu has to open upwards.
           await page.eval(`(() => { const more = document.querySelector(${JSON.stringify(moreTrigger)}); more.scrollIntoView({ block: 'end' }); more.focus(); })()`);
           await page.key('Enter', 13, '\r');
-          const menu = '#connection-actions-connection_uncontacted_example:popover-open';
+          const menu = '#access-more:popover-open';
           check(`More opens the credential action at ${width}px in ${theme}`, await page.visible(`${menu} [data-action=replace-connection]`));
           check(`the open menu fits the viewport at ${width}px in ${theme}`, await page.eval(`(() => {
             const box = document.querySelector(${JSON.stringify(menu)})?.getBoundingClientRect();
             return !!box && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
           })()`));
-          await page.shot(`editors-connections-more-${theme}-${width}`);
+          await page.shot(`editors-connection-more-${theme}-${width}`);
           await page.key('Escape', 27);
           check(`Escape closes More at ${width}px in ${theme}`, await page.eval(`!document.querySelector(${JSON.stringify(menu)}) && document.activeElement.matches(${JSON.stringify(moreTrigger)})`));
         }
@@ -75,26 +66,20 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
     await page.size(1280, 900);
   };
 
+  const lab = (await get('/api/v1/connection-profiles')).connectionProfiles.find((p) => p.name === 'Lab firewall');
+  await hash(page, 'settings/connections');
+  check('legacy connection list bookmark leads to Systems, which lists the connection', await page.eval(`location.hash==='#systems' && [...document.querySelectorAll('#main tbody a')].some((a) => a.textContent === 'Lab firewall')`));
+  await layouts('systems');
+  // A system with a menu for its connection. The answer is the one of a connection nobody signed in to yet.
   await page.rules([{ match: (url, method) => url.endsWith('/api/v1/connection-profiles') && method === 'GET', rewrite: (body) => ({
-    ...body,
-    connectionProfiles: [{
-      id: 'connection_uncontacted_example', name: 'Lab firewall awaiting contact', adapter: server.adapterType, host: 'new-fw.example.test',
-      port: 443, environment: 'lab', pins: [server.device.pin], status: 'ok',
-    }, ...body.connectionProfiles, {
-      id: 'connection_layout_example', name: 'Application Proxy layout example', adapter: 'entra-appproxy', host: '', port: 0,
-      environment: 'production', pins: [], config: { credential_kind: 'certificate_assertion' }, status: 'ok',
-      deviceIdentity: '00000003-aaaa-aaaa-aaaa-aaaaaaaaaaaa', inUse: true, environmentLocked: true,
-    }],
-  }) }]);
+    ...body, connectionProfiles: body.connectionProfiles.map((p) => p.id === lab.id ? { ...p, deviceIdentity: '', status: 'ok' } : p) }) }]);
   try {
-    await hash(page, 'settings/connections');
-    check('legacy connection list bookmark redirects to Consumers', await page.eval(`location.hash==='#consumers/connections' && document.querySelector('[aria-label="Consumer sections"] [aria-current="page"]').textContent==='Connections'`));
+    await hash(page, `consumers/connections/${lab.id}`);
     check('a connection awaiting first contact has no device identity or working state', await page.eval(`(() => {
-      const row = [...document.querySelectorAll('#main tbody tr')].find((item) => item.querySelector('strong')?.textContent === 'Lab firewall awaiting contact');
-      return row?.querySelector('[data-label=State]').textContent.trim() === 'Not contacted yet'
-        && row.querySelector('[data-label=Device]').innerText.trim() === '—';
-    })()`));
-    await layouts('connections');
+      const facts = document.querySelector('#system-access, details:has([data-action=test-connection])').textContent.replace(/\\s+/g, ' ');
+      return /State\\s*Not contacted yet/.test(facts) && /Identity\\s*Recorded at the first contact/.test(facts) && !/working/i.test(facts);
+    })()`), await page.text('#main'));
+    await layouts('connection');
   } finally {
     await page.rules([]);
   }
@@ -112,33 +97,32 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   check('Changing the destination removes previous setup instructions', !(await page.text('#connection-form')).includes('Application.ReadWrite.OwnedBy'));
   await page.fill('#connection-form-host', 'firewall.example.test');
   await fieldPlacement('Add connection starts with every field in view at 1280 × 900',
-    ['#connection-form-name', '#connection-form-adapter', '#connection-form-host', '#connection-form-port', '#connection-form-environment'], ['#connection-form-token']);
+    ['#connection-form-adapter', '#connection-form-environment', '#connection-form-host', '#connection-form-token'], []);
   await layouts('connection-new');
   await page.click('#connection-form-cancel');
   await page.click('[data-discard-edits]');
-  await page.wait(`location.hash==='#consumers/connections' && !document.querySelector('#modal').open`, 'the connection list after discarding');
+  await page.wait(`location.hash==='#systems' && !document.querySelector('#modal').open`, 'the systems after discarding');
 
   await hash(page, 'consumers/connections/new');
   await selectLabel(page, '#connection-form-adapter', 'FortiGate');
   await page.fill('#connection-form-name', 'Unused dialog connection');
-  await page.fill('#connection-form-environment', 'lab');
+  await page.check('#connection-form [name=environment][value=lab]');
   await page.fill('#connection-form-host', server.device.host);
   await page.fill('#connection-form-port', String(server.device.port));
   await page.fill('#connection-form-token', server.device.token);
   await page.check('#connection-form-allowLoopback');
-  await page.click('#connection-form [data-inspect-certificate]');
   await page.wait("document.querySelector('#connection-form [data-approve-key]')", 'the device certificate', 7000);
   const inspection = page.requests.findLast((r) => r.url.includes('/connection-profiles/inspect-certificate'));
   check('certificate inspection excludes credentials even when already entered', !!inspection?.body &&
     Object.keys(JSON.parse(inspection.body)).sort().join(',') === 'adapter,allowLoopback,environment,host,port');
   await page.click('#connection-form-submit');
   check('a certificate read alone does not approve the public key',
-    (await page.text('#connection-form-pins-error')).includes('confirm the public key') &&
+    (await page.text('#connection-form-pins-error')).includes('Confirm the certificate first') &&
     await page.eval("document.activeElement.matches('[data-approve-key]:not(:checked)')"));
   await page.check('#connection-form [data-approve-key]');
   await page.fill('#connection-form-port', String(server.device.port === 65531 ? 65530 : 65531));
-  check('changing the port discards the previous approval', !await page.exists('#connection-form [data-approve-key]') &&
-    (await page.text('[data-certificate-status]')).includes('destination changed'));
+  check('changing the port discards the previous approval', !await page.exists('#connection-form [data-approve-key]'));
+  await page.wait(`document.querySelector('#connection-form [data-manual-trust]')`, 'the read that fails at this port', 15000);
   await page.click('#connection-form [data-manual-trust]');
   await page.fill('#connection-form-pins', '1234');
   check('connection verification flags the short pin as it is entered', (await page.text('#connection-form-pins-error')).includes('64 hexadecimal'));
@@ -148,20 +132,25 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await layouts('connection-manual');
   const missed = await missedFields(page, 'connection-form', '#connection-form-pins');
   check('Add connection with manual trust: every field is reached by keyboard and by scrolling at 1280 × 900', !missed.length, missed.join(' | '));
-  await page.click('#connection-form .field-fold > summary');
+  await page.click('#connection-form [data-field=trustedRootsPem] summary');
   await layouts('connection-manual-ca');
-  await page.click('#connection-form .field-fold > summary');
+  await page.click('#connection-form [data-field=trustedRootsPem] summary');
   await page.fill('#connection-form-token', server.device.token);
-  await page.check('#connection-form-allowLoopback');
-  await submitForm(page, 'connection-form', 'consumers/connections');
+  await page.click('#connection-form-submit');
+  await page.wait(`/^#secure\\/system\\//.test(location.hash) && /could not be read/.test(document.querySelector('#main').textContent)`, 'the answer of the first sign-in', 30000);
+  check('a connection that does not answer is kept, and the next page says so with its cause', /Unused dialog connection could not be read/.test(await page.text('#main')) && await page.exists('#main .cause, #main .secure-cause') && !(await page.text('#main')).includes(server.device.token));
+  await layouts('connection-saved-not-working');
   const unused = (await get('/api/v1/connection-profiles')).connectionProfiles.find((p) => p.name === 'Unused dialog connection');
   await hash(page, `settings/connections/${unused.id}`);
-  check('legacy connection detail bookmark opens the same connection', await page.eval(`location.hash===${JSON.stringify(`#consumers/connections/${unused.id}`)} && document.querySelector('#main h1')?.textContent.trim()==='Unused dialog connection'`));
+  check('legacy connection detail bookmark opens the same connection', await page.eval(`location.hash===${JSON.stringify(`#consumers/connections/${unused.id}`)} && document.querySelector('#main h1')?.textContent.trim().startsWith('Unused dialog connection')`));
   await page.click('[data-action=change-management-address]');
   await page.wait(`document.querySelector('#change-address-pins')`, 'the form for another address');
   await layouts('connection-address');
+  await page.check('#change-address-allowLoopback');
+  await page.fill('#change-address-host', server.device.host);
+  await page.wait(`document.querySelector('#change-address [data-manual-trust]')`, 'the read of the new address', 15000);
   await page.click('#change-address [data-manual-trust]');
-  await page.click('#change-address .field-fold > summary');
+  await page.click('#change-address [data-field=trustedRootsPem] summary');
   await layouts('connection-address-ca');
   await page.click('#change-address-cancel');
   if (await page.exists('.editor-discard:not([hidden])')) await page.click('[data-discard-edits]');
@@ -181,122 +170,103 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await layouts('connection-edit');
   await page.fill('#connection-edit-name', 'Renamed dialog connection');
   await submitForm(page, 'connection-edit', `consumers/connections/${unused.id}`);
-  await page.click('[data-action=delete-connection]');
-  await confirmDialog(page, 'Delete connection');
+  await page.click('#main [data-action=remove-system]');
+  await page.wait(`document.querySelector('#remove-system-name')`, 'the dialog that removes the system');
   await layouts('connection-delete');
-  await page.click('#action-submit');
-  check('deleting a connection requires typing its current name', (await page.text('#action-error')).includes('exactly as shown'));
-  await page.fill('#delete-connection-name', 'Renamed dialog connection');
-  await page.click('#action-submit');
-  await page.wait(`location.hash==='#consumers/connections' && !document.querySelector('#modal').open`, 'the list after deleting the unused connection');
+  await page.fill('#remove-system-name', 'Unused dialog connection');
+  check('removing a connection requires typing its current name', await page.eval(`document.querySelector('#remove-system-submit').disabled`) && /The connection and its stored credential/.test(await page.text('#modal')));
+  await page.fill('#remove-system-name', 'Renamed dialog connection');
+  await page.click('#remove-system-submit');
+  await page.wait(`location.hash==='#systems' && !document.querySelector('#modal').open`, 'the list after removing the unused connection');
   check('the unused connection is removed from the server', !(await get('/api/v1/connection-profiles')).connectionProfiles.some((p) => p.id === unused.id));
 
-  await hash(page, 'consumers');
-  await page.eval(`document.querySelector('a[href="#consumers/new"]').focus()`);
-  await page.key('Enter', 13, '\r');
-  await page.wait(`document.activeElement.id === 'consumer-form-name'`, 'the first field to receive focus');
-  await selectLabel(page, '#consumer-form-adapter', 'FortiGate');
-  check('consumer dialog filters existing connections by kind', await page.eval(`Array.from(document.querySelector('#consumer-form-connectionProfileId').options).filter(o=>o.value).every(o=>o.text.includes('firewall'))`));
-  await selectLabel(page, '#consumer-form-connectionProfileId', 'Lab firewall');
-  const modalWidth = await page.eval(`document.querySelector('#modal').getBoundingClientRect().width`);
-  check('existing connection shows the inherited environment', !(await page.exists('#consumer-form-environment')) && (await page.text('.editor-summary')).includes('Lab'));
-  await layouts('consumer-existing');
+  // The dialog from its menu: focus, the discard prompt, and a draft that keeps no credential.
+  const openAdd = async () => {
+    await page.click('#main [popovertarget="systems-more"]');
+    await page.eval(`document.querySelector('#main a[href="#consumers/connections/new"]').focus()`);
+    await page.key('Enter', 13, '\r');
+    await page.wait(`document.querySelector('#modal').open && document.activeElement.id === 'connection-form-adapter'`, 'the first field to receive focus');
+  };
+  const backAtMenu = `!document.querySelector('#modal').open && location.hash === '#systems' && document.activeElement.matches('[popovertarget="systems-more"]')`;
+  await hash(page, 'systems');
+  await openAdd();
+  await selectLabel(page, '#connection-form-adapter', 'FortiGate');
   await page.key('Escape', 27);
   await page.wait(`document.querySelector('.editor-discard:not([hidden])')`, 'the discard prompt');
   await page.click('[data-keep-editing]');
-  check('Keep editing retains the selected adapter', await page.eval(`document.querySelector('#consumer-form-adapter').value === ${JSON.stringify(server.adapterType)}`));
+  check('Keep editing retains the selected adapter', await page.eval(`document.querySelector('#connection-form-adapter').value === ${JSON.stringify(server.adapterType)}`));
   await page.key('Escape', 27);
   await page.click('[data-discard-edits]');
-  await page.wait(`document.activeElement.getAttribute('href') === '#consumers/new' && !document.querySelector('#modal').open`, 'focus to return to Add consumer');
-  check('Escape and Discard changes return focus to Add consumer', true);
+  await page.wait(backAtMenu, 'focus to return to the menu that opened the dialog');
+  check('Escape and Discard changes return focus to the menu of Systems', true);
 
-  await page.click('#main a[href="#consumers/new"]');
-  await page.wait(`document.querySelector('#consumer-form-name')`, 'the reopened consumer form');
-  await page.fill('#consumer-form-name', 'Keep this draft');
-  await selectLabel(page, '#consumer-form-adapter', 'FortiGate');
-  await page.check('#consumer-form-connectionMode-new');
-  await page.fill('#consumer-form-token', server.device.token);
+  await openAdd();
+  await selectLabel(page, '#connection-form-adapter', 'FortiGate');
+  await page.fill('#connection-form-host', 'draft.example.test');
+  await page.fill('#connection-form-token', server.device.token);
   await nativeClose();
-  await page.wait(`location.hash==='#consumers' && !document.querySelector('#modal').open &&
-    document.querySelector('#main a[href="#consumers/new"]')`, 'the consumer list after a native close');
-  await page.click('#main a[href="#consumers/new"]');
-  await page.wait(`document.querySelector('#consumer-form-name')?.value === 'Keep this draft'`, 'the draft after reopening Add consumer');
-  check('three Escapes and a native close preserve the draft without its token', await page.eval(`document.querySelector('#consumer-form-token').value === ''`));
-  await page.click('#consumer-form-cancel');
+  await page.wait(backAtMenu, 'the systems after a native close');
+  await openAdd();
+  await page.wait(`document.querySelector('#connection-form-host')?.value === 'draft.example.test'`, 'the draft after reopening Add connection');
+  check('three Escapes and a native close preserve the draft without its token', await page.eval(`document.querySelector('#connection-form-token').value === ''`));
+  await page.click('#connection-form-cancel');
   await page.click('[data-discard-edits]');
 
-  await hash(page, 'consumers/new');
-  await selectLabel(page, '#consumer-form-adapter', 'FortiGate');
-  await page.check('#consumer-form-connectionMode-new');
-  await page.fill('#consumer-form-name', 'Dialog lab consumer');
-  await page.fill('#consumer-form-connectionName', 'Dialog lab connection');
-  await page.fill('#consumer-form-host', server.device.host);
-  await page.fill('#consumer-form-port', String(server.device.port === 65534 ? 65533 : 65534));
-  await page.fill('#consumer-form-environment', 'lab');
-  await page.check('#consumer-form-allowLoopback');
-  await page.click('#consumer-form [data-check-device]');
-  await page.wait(`/Address allowed/.test(document.querySelector('#consumer-form [data-certificate-status]').textContent)`, 'the allowed address');
-  await fieldPlacement('consumer with an inline connection fits without scrolling at 1280 × 900 after Check address',
-    ['#consumer-form-name', '#consumer-form-host'], ['#consumer-form-token', '#consumer-form-allowLoopback', '#consumer-form-testAfterSave']);
-  await page.click('#consumer-form [data-manual-trust]');
-  await page.fill('#consumer-form-pins', server.device.pin);
-  check('the Add consumer dialog keeps its width and shows only folded access and service guidance for new connections', await page.eval(`(() => {
-    const guidance = [...document.querySelectorAll('#modal .editor-summary > *')];
-    return document.querySelector('#modal').getBoundingClientRect().width === ${modalWidth} && guidance.length === 2
-      && guidance[0].matches('details[data-access-help]:not([open])') && guidance[0].textContent.includes('dedicated API administrator')
-      && guidance[1].matches('details[data-service-help]:not([open])') && guidance[1].textContent.includes('Saving this consumer adds no bindings');
-  })()`));
-  await fieldPlacement('consumer with an inline connection uses both columns without scrolling at 1280 × 900',
-    ['#consumer-form-name', '#consumer-form-adapter', '#consumer-form-connectionMode', '#consumer-form-host', '#consumer-form-port', '#consumer-form-environment'],
-    ['#consumer-form-pins', '#consumer-form-trustedRootsPem', '#consumer-form-token', '#consumer-form-allowLoopback']);
-  await layouts('consumer-inline');
-  await page.click('#consumer-form .field-fold > summary');
-  await layouts('consumer-inline-ca');
-  await page.click('#consumer-form .field-fold > summary');
-  await page.fill('#consumer-form-token', server.device.token);
-  const start = page.requests.length;
-  await page.rules([{ match: (url, method) => url.endsWith('/api/v1/consumers') && method === 'POST', fulfill: { code: 409, body: { error: 'Consumer could not be saved in this test.' } } }]);
+  // A refused save is repeated with the same key, so it never adds the system twice.
+  await hash(page, 'consumers/connections/new');
+  await selectLabel(page, '#connection-form-adapter', 'FortiGate');
+  await page.fill('#connection-form-name', 'Dialog lab connection');
+  await page.fill('#connection-form-host', server.device.host);
+  await page.fill('#connection-form-port', String(server.device.port === 65534 ? 65533 : 65534));
+  await page.check('#connection-form-allowLoopback');
+  await page.check('#connection-form [name=environment][value=lab]');
+  await page.wait(`document.querySelector('#connection-form [data-manual-trust]')`, 'the read that fails at this port', 15000);
+  await page.click('#connection-form [data-manual-trust]');
+  await page.fill('#connection-form-pins', server.device.pin);
+  check('Add connection says folded which access the credential needs', (await page.text('#connection-form [data-field=token] .access-help:not([open])')).includes('REST API administrator'));
+  await page.fill('#connection-form-token', server.device.token);
+  const creates = () => page.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/api/v1/connection-profiles'));
+  const earlier = creates().length;
+  await page.rules([{ match: (url, method) => url.endsWith('/api/v1/connection-profiles') && method === 'POST', fulfill: { code: 409, body: { error: 'Connection could not be saved in this test.' } } }]);
   try {
-    await page.click('#consumer-form-submit');
-    await page.wait(`document.querySelector('#consumer-form-connectionProfileId-hint')?.textContent.includes('was saved')`, 'the saved connection to be selected after a consumer failure');
+    await page.click('#connection-form-submit');
+    await page.wait(`document.querySelector('#connection-form-error').textContent.includes('could not be saved in this test')`, 'the refused save');
   } finally {
     await page.rules([]);
   }
+  check('refused save: everything but the credential stays in the form', await page.eval(`document.querySelector('#connection-form-token').value === '' && document.querySelector('#connection-form-pins').value === ${JSON.stringify(server.device.pin)} && document.querySelector('#connection-form-name').value === 'Dialog lab connection'`));
+  await page.fill('#connection-form-token', server.device.token);
+  await page.click('#connection-form-submit');
+  await page.wait(`/^#secure\\/system\\//.test(location.hash)`, 'the system after the retry');
+  const keys = creates().slice(earlier).map((request) => request.headers['Idempotency-Key']);
+  check('refused save: the retry reuses its idempotency key and adds one connection', keys.length === 2 && !!keys[0] && keys[0] === keys[1]
+    && (await get('/api/v1/connection-profiles')).connectionProfiles.filter((p) => p.name === 'Dialog lab connection').length === 1, keys.join(' '));
   const connection = (await get('/api/v1/connection-profiles')).connectionProfiles.find((p) => p.name === 'Dialog lab connection');
-  check('partial save: the connection is selected, the API failure is shown and the credential field is removed', !!connection
-    && (await page.eval(`document.querySelector('#consumer-form-connectionProfileId').value`)) === connection.id
-    && (await page.text('#consumer-form-error')).includes('Consumer could not be saved') && !(await page.exists('#consumer-form-token')));
-  await page.click('#consumer-form-cancel');
-  check('discarding the partial draft names the connection that stays saved', (await page.text('[data-discard-note]')).includes('Dialog lab connection stays saved.'));
-  await layouts('consumer-partial-discard');
-  await page.click('[data-keep-editing]');
-  await page.click('#consumer-form-submit');
-  await page.wait(`/^#consumers\\/[^/]+\\/bind$/.test(location.hash) && document.querySelector('#main h1')`, 'the binding page after the retry');
-  const requests = page.requests.slice(start).filter((request) => request.method === 'POST' && /\/api\/v1\/(connection-profiles|consumers)$/.test(request.url));
-  check('partial save: retry posts only the consumer and reuses its idempotency key', requests.map((r) => r.url.split('/').pop()).join(',') === 'connection-profiles,consumers,consumers'
-    && !!requests[1].headers['Idempotency-Key'] && requests[1].headers['Idempotency-Key'] === requests[2].headers['Idempotency-Key']);
-  const consumer = (await get('/api/v1/consumers')).consumers.find((p) => p.name === 'Dialog lab consumer');
-  await hash(page, `consumers/${consumer.id}`);
-  check('consumer detail shows its connection, pins and replacement action', (await page.text('#main')).includes('Dialog lab connection')
-    && (await page.text('#main')).includes(server.device.pin) && await page.exists('#main [data-action="replace-connection"]'));
-  await layouts('consumer-detail');
+  await hash(page, `systems/${connection.id}`);
+  check('the page of the system shows its connection, how it is recognized and the replacement of the credential', /recognized by 1 pinned key/.test(await page.text('#main')) && await page.exists('#main [data-action="replace-connection"]'));
 
-  let { hosts } = await get('/api/v1/hosts');
-  if (!hosts.some((h) => h.state === 'active')) {
-    const result = await dev.control('POST', '/fixture/host-active');
+  // The start of "Add a certificate" offers every system there is, and a computer that waits for its confirmation says so.
+  for (const state of ['host-active', 'host-pending']) {
+    const result = await dev.control('POST', '/fixture/' + state);
     if (!result?.ok) throw new Error('could not seed the loopback host');
-    ({ hosts } = await get('/api/v1/hosts'));
   }
-  const { adapters } = await get('/api/v1/adapters');
-  const worker = adapters.find((a) => a.capabilities.async_external_actor);
-  await hash(page, 'consumers/new');
-  await page.fill('#consumer-form-adapter', worker.type);
-  const options = await page.eval(`Array.from(document.querySelector('#consumer-form-connectionProfileId').options).map(o=>o.value).filter(Boolean)`);
-  check('host agent only offers active enrolled hosts and links to Hosts', options.length > 0 && options.every((id) => hosts.some((h) => h.state === 'active' && h.connection_profile_id === id))
-    && !(await page.exists('#consumer-form-host, #consumer-form-port, #consumer-form-token, #consumer-form-connectionMode')) && await page.exists('#consumer-form a[href="#hosts"]'));
-  await layouts('consumer-host');
-  await page.click('#consumer-form-cancel');
-  await page.click('[data-discard-edits]');
+  const { hosts } = await get('/api/v1/hosts');
+  await hash(page, 'secure');
+  await page.wait(`document.querySelector('#secure-systems a')`, 'the systems to choose from');
+  const offered = await page.eval(`[...document.querySelectorAll('#secure-systems a')].map((a) => ({ to: a.getAttribute('href'), text: a.textContent }))`);
+  check('Add a certificate offers the connections and the confirmed computers, and a new computer has to be confirmed first', offered.some((s) => s.to.startsWith('#secure/system/' + lab.id) && /Lab firewall/.test(s.text))
+    && hosts.filter((h) => h.state === 'active').every((h) => offered.some((s) => s.to.startsWith('#secure/') && s.text.includes(h.hostname)))
+    && hosts.filter((h) => h.state === 'pending').every((h) => offered.some((s) => s.to === '#hosts/' + h.id && /Confirm this server first/.test(s.text))), JSON.stringify(offered));
+  await layouts('secure-systems');
+  await hash(page, 'secure/new');
+  await selectLabel(page, '#secure-system-form-adapter', 'Windows or Linux server');
+  await page.wait(`document.querySelector('#secure-system-form-submit').textContent.trim() === 'Get the agent'`, 'the way to the agent');
+  check('a Windows or Linux server asks for no address or credential, and leads to the agent', !(await page.exists('#secure-system-form :is([name=host], [name=port], [name=token])')) && /Install the VERNIMP agent/.test(await page.text('#secure-system-form')));
+  await layouts('secure-server');
+  await selectLabel(page, '#secure-system-form-adapter', 'FortiGate');
+  await layouts('secure-new');
+  await page.clickText('Cancel', '#secure-system-form');
+  if (await page.exists('.editor-discard:not([hidden])')) await page.click('[data-discard-edits]');
 
   await hash(page, 'settings/ca/new');
   check('ACME CA catalogue choice is labelled Start from and offers manual entry', await page.eval(`document.querySelector('label[for="ca-form-catalogueId"]').textContent === 'Start from'
@@ -378,7 +348,7 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await page.rules([{ match: (url, method) => url.endsWith('/api/v1/ca-catalogue') && method === 'GET', rewrite: (body) => ({ ...body, publicationOrigin: '' }) }]);
   try {
     await hash(page, 'settings/ca/vernimp/new');
-    check('With no origin, the dialog explains public_url and requires both URLs', await page.eval(`document.querySelector('[data-publication-notice]').textContent.includes('public_url')
+    check('With no origin, the dialog names the server address and requires both URLs', await page.eval(`document.querySelector('[data-publication-notice]').textContent.includes('server address')
       && !document.querySelector('#issuing-ca-form-useCustomUrls') && ['issuerUrl', 'crlUrl'].every(name => {
         const url = document.querySelector('#issuing-ca-form-' + name);
         return !url.readOnly && !url.value && url.getAttribute('aria-required') === 'true';

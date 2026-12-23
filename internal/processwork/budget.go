@@ -7,23 +7,55 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 const Capacity = 4
 
+// A Lane is a set of places. Jobs of one lane never wait for those of another.
+type Lane int
+
+const (
+	// Work changes something: issue, renew, deliver, roll back, revoke.
+	Work Lane = iota
+	// Observe only looks: scans, certificate transparency, monitoring. It can
+	// take hours, so it never uses a place that work needs.
+	Observe
+	lanes
+)
+
+// placeTime is how long a running pass keeps others from the common places.
+// Whoever waits for a slow server then delays only its own tenant: its share
+// counts the pass until it ends.
+const placeTime = 2 * time.Minute
+
+// PassLimit ends a pass by its context. Every call of a pass has a limit of its
+// own that is far shorter.
+const PassLimit = 15 * time.Minute
+
 // A Budget belongs to one process. The zero value is ready for use.
 type Budget struct {
-	mu                     sync.Mutex
-	cells, running, active int
-	waiting                []*Share
-	devices                map[string]chan struct{}
+	mu      sync.Mutex
+	cells   int
+	running map[*Place]bool
+	waiting [lanes][]*Share
+	devices map[string]chan struct{}
+}
+
+// A Place belongs to one pass until it ends.
+type Place struct {
+	share *Share
+	lane  Lane
+	clock clock.Clock
+	since time.Time
 }
 
 // Share is registered once per engine, before starting its scheduler.
 type Share struct {
-	budget  *Budget
-	running int
-	closed  bool
+	budget *Budget
+	closed bool
 }
 
 func (b *Budget) Register() *Share {
@@ -33,62 +65,83 @@ func (b *Budget) Register() *Share {
 	return &Share{budget: b}
 }
 
-// Try never queues a job snapshot or dispatches between ticks. Up to capacity
-// reserve one slot for every other registered cell, including idle cells. Above
-// capacity give each cell one turn, FIFO among denied cells. This requires
-// continued ticks and jobs that eventually return; running work isn't preempted.
-func (s *Share) Try() bool {
+// Try returns a place or nil. It never queues a job snapshot or dispatches
+// between ticks. Up to capacity reserve one place for every other registered
+// cell, including idle cells. Above capacity give each cell one turn, FIFO among
+// denied cells. This requires continued ticks; running work isn't preempted.
+//
+// Two numbers bound what runs. A share never has more passes than it could have
+// if all others were idle, however long they take. All shares together have
+// Capacity passes, not counting those older than placeTime. So no tenant can
+// keep the others waiting, and no more than cells times share can run.
+func (s *Share) Try(clk clock.Clock, l Lane) *Place {
 	b := s.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s.closed {
-		return false
+		return nil
+	}
+	var own, common int
+	active := map[*Share]bool{}
+	for p := range b.running {
+		if p.lane != l {
+			continue
+		}
+		if p.share == s {
+			own++
+		}
+		if p.clock.Now().Sub(p.since) < placeTime {
+			common++
+			active[p.share] = true
+		}
+	}
+	if own >= max(Capacity-b.cells, 0)+1 {
+		return nil
 	}
 	if b.cells <= Capacity {
 		// Count cells with work, not jobs: the third cell still gets its
 		// first slot even when two peers have already started three jobs.
-		if b.running >= Capacity || (s.running > 0 && b.running-b.active >= Capacity-b.cells) {
-			return false
+		if common >= Capacity || (own > 0 && common-len(active) >= Capacity-b.cells) {
+			return nil
 		}
 	} else {
-		if s.running != 0 {
-			return false
-		}
-		pos := slices.Index(b.waiting, s)
+		pos := slices.Index(b.waiting[l], s)
 		if pos < 0 {
-			pos = len(b.waiting)
-			b.waiting = append(b.waiting, s)
+			pos = len(b.waiting[l])
+			b.waiting[l] = append(b.waiting[l], s)
 		}
-		if pos >= Capacity-b.running {
-			return false
+		if pos >= Capacity-common {
+			return nil
 		}
-		b.waiting = slices.Delete(b.waiting, pos, pos+1)
+		b.waiting[l] = slices.Delete(b.waiting[l], pos, pos+1)
 	}
-	if s.running == 0 {
-		b.active++
+	p := &Place{s, l, clk, clk.Now()}
+	if b.running == nil {
+		b.running = make(map[*Place]bool)
 	}
-	s.running++
-	b.running++
-	return true
+	b.running[p] = true
+	return p
 }
 
-// Withdraw drops an unclaimed turn if this tick has no runnable work.
-func (s *Share) Withdraw() {
+// Leave gives the place back when its pass has ended.
+func (p *Place) Leave() {
+	b := p.share.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.running, p)
+}
+
+// Withdraw drops an unclaimed turn if this tick has no runnable job in l.
+func (s *Share) Withdraw(l Lane) {
 	b := s.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.waiting = slices.DeleteFunc(b.waiting, func(w *Share) bool { return w == s })
+	b.leave(s, l)
 }
 
-func (s *Share) Release() {
-	b := s.budget
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.running--
-	s.running--
-	if s.running == 0 {
-		b.active--
-	}
+// leave requires b.mu.
+func (b *Budget) leave(s *Share, l Lane) {
+	b.waiting[l] = slices.DeleteFunc(b.waiting[l], func(w *Share) bool { return w == s })
 }
 
 // Close removes this cell after its scheduler and jobs have drained.
@@ -101,10 +154,10 @@ func (s *Share) Close() {
 	}
 	s.closed = true
 	b.cells--
-	if b.cells <= Capacity {
-		b.waiting = nil
-	} else {
-		b.waiting = slices.DeleteFunc(b.waiting, func(w *Share) bool { return w == s })
+	for l := range lanes {
+		if b.leave(s, l); b.cells <= Capacity {
+			b.waiting[l] = nil
+		}
 	}
 }
 

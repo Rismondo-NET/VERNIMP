@@ -50,7 +50,7 @@ type CertificateRequest struct {
 
 const requestCols = `id,requester_id,team_id,kind,state,environment,production,input,
 	COALESCE(reviewer_id,''),COALESCE(acting_team_id,''),approval_id,job_id,result_version_id,reason,created_ms,updated_ms,
-	(SELECT COALESCE(NULLIF(u.display_name,''),u.username) FROM users u WHERE u.id=certificate_requests.requester_id),
+	COALESCE((SELECT COALESCE(NULLIF(u.display_name,''),u.username) FROM users u WHERE u.id=certificate_requests.requester_id),'Unknown account'),
 	COALESCE((SELECT json_array(p.progress,p.binding_id,p.deployment_id) FROM request_progress p
  JOIN consumers c ON c.id=p.consumer_id JOIN certificates cert ON cert.id=p.certificate_id
  WHERE p.request_id=certificate_requests.id AND p.issue_job_id=certificate_requests.job_id
@@ -116,9 +116,26 @@ func ReplaceCertificatePublicCSR(ctx context.Context, q Querier, certID string, 
 
 // HasCertificatePublicCSR checks custody before first issuance without reading the CSR.
 func HasCertificatePublicCSR(ctx context.Context, q Querier, certID string) (bool, error) {
-	var exists bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_public_csrs WHERE certificate_id=?)`, certID).Scan(&exists)
-	return exists, err
+	held, err := PublicCSRHolders(ctx, q, []string{certID})
+	return held[certID], err
+}
+
+// PublicCSRHolders is HasCertificatePublicCSR for several certificates.
+func PublicCSRHolders(ctx context.Context, q Querier, certIDs []string) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT certificate_id FROM certificate_public_csrs WHERE certificate_id IN (SELECT value FROM json_each(?))`, jsonString(certIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func CertificatePublicCSR(ctx context.Context, q Querier, certID string) ([]byte, error) {
@@ -174,6 +191,14 @@ const requestVisible = `(requester_id=? OR (production=0 AND team_id IN (SELECT 
 func ListCertificateRequests(ctx context.Context, q Querier, requester string, reviewTeams []string, globalAdmin bool) ([]CertificateRequest, error) {
 	return listCertificateRequests(ctx, q, `? OR `+requestVisible+`
 		ORDER BY created_ms DESC,id DESC`, globalAdmin, requester, jsonString(reviewTeams))
+}
+
+// CountRequestsToReview counts the requests that wait for the decision of this
+// person. Nobody decides about a request of their own.
+func CountRequestsToReview(ctx context.Context, q Querier, person string, reviewTeams []string, globalAdmin bool) (n int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT COUNT(*) FROM certificate_requests WHERE state='submitted' AND requester_id<>? AND (? OR `+requestVisible+`)`,
+		person, globalAdmin, person, jsonString(reviewTeams)).Scan(&n)
+	return n, err
 }
 
 func RunningCertificateRequests(ctx context.Context, q Querier) ([]CertificateRequest, error) {

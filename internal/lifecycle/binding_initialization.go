@@ -413,7 +413,7 @@ func (s *Service) initializationVersion(ctx context.Context, q store.Querier, i 
 		return v, err
 	}
 	if revoked {
-		return v, conflictf("version %s has been revoked or is on hold for ACME revocation", v.ID)
+		return v, conflictf("version %s has been revoked, is on hold for ACME revocation, or its private key leaked", v.ID)
 	}
 	return v, nil
 }
@@ -845,7 +845,7 @@ func (s *Service) doStartBindingInitialization(ctx context.Context, actor, consu
 			return conflictf("the first setup of binding %s is already under way as job %s; it was not started again", bindingID, job.ID)
 		}
 		out = BindingInitializationStarted{ApprovalID: given.ID, Deployment: dep, Job: job}
-		return releaseFirstDelivery(ctx, tx, []string{bindingID})
+		return s.releaseFirstDelivery(ctx, tx, actor, job.ID, []string{bindingID})
 	})
 	if err != nil {
 		return BindingInitializationStarted{}, err

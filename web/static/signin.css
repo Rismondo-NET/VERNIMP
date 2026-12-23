@@ -160,3 +160,54 @@ fieldset.login-theme {
     height: 44px;
   }
 }
+
+/* The first administrator: one short form, and help that stays folded until it is needed. */
+#first-administrator h1 {
+  margin-block: var(--space-6) var(--space-3);
+  font-size: var(--type-page);
+  letter-spacing: -0.8px;
+  line-height: 1.25;
+}
+#first-administrator .gate-lead {
+  margin-bottom: var(--space-5);
+  color: var(--muted);
+}
+.gate-help {
+  margin-top: var(--space-3);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--type-supporting);
+}
+#bootstrap-host + .gate-help {
+  margin-top: var(--space-6);
+}
+.gate-help[open] {
+  padding-bottom: var(--space-4);
+}
+.gate-help summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+.gate-help > summary {
+  font-weight: var(--weight-semibold);
+}
+.gate-help h2 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--type-body);
+}
+.gate-help p {
+  margin-block: 0 var(--space-3);
+}
+.gate-help .host-command {
+  margin-block: var(--space-2) var(--space-3);
+}
+.gate-help .host-command .update-command {
+  flex-basis: 100%;
+}
+.gate-panel .gate-help .host-command button {
+  width: auto;
+  min-height: 44px;
+}

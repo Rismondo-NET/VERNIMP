@@ -12,7 +12,9 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/challenge"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
+	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 )
 
 // ConditionValidationListener is the alert of a configured validation listener
@@ -34,7 +36,7 @@ const (
 // validationIndex holds the answers for CAs of the whole process and checks the
 // optional listeners. Those for validation are public on purpose, so they are not
 // held to the rule for the console's.
-func validationIndex(cfg Config, opt Options) (*challenge.Index, error) {
+func checkValidationListeners(cfg Config) error {
 	used := map[string]string{cfg.Listen: "listen", cfg.WorkerListen: "worker_listen"}
 	for _, l := range []struct {
 		key, address string
@@ -44,12 +46,19 @@ func validationIndex(cfg Config, opt Options) (*challenge.Index, error) {
 			continue
 		}
 		if err := CheckListenAddress(l.address, l.public); err != nil {
-			return nil, fmt.Errorf("config: %s: %w", l.key, err)
+			return fmt.Errorf("config: %s: %w", l.key, err)
 		}
 		if other := used[l.address]; other != "" {
-			return nil, fmt.Errorf("config: %s and %s name the same address", other, l.key)
+			return fmt.Errorf("config: %s and %s name the same address", other, l.key)
 		}
 		used[l.address] = l.key
+	}
+	return nil
+}
+
+func validationIndex(cfg Config, opt Options) (*challenge.Index, error) {
+	if err := checkValidationListeners(cfg); err != nil {
+		return nil, err
 	}
 	x := opt.Validation
 	if x == nil {
@@ -71,9 +80,13 @@ func (a *App) serveValidation(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		a.keepValidation(ctx, "http_validation", a.Config.HTTPValidationListen, a.serveHTTPValidation)
+		a.keep(ctx, "http validation", func(ctx context.Context) {
+			a.keepValidation(ctx, "http_validation", a.Config.HTTPValidationListen, a.serveHTTPValidation)
+		})
 	}()
-	a.keepValidation(ctx, "tls_validation", a.Config.TLSValidationListen, a.validation.ServeTLS)
+	a.keep(ctx, "tls validation", func(ctx context.Context) {
+		a.keepValidation(ctx, "tls_validation", a.Config.TLSValidationListen, a.validation.ServeTLS)
+	})
 	<-done
 }
 
@@ -84,8 +97,14 @@ func (a *App) keepValidation(ctx context.Context, object, address string, serve 
 		},
 		func() error {
 			return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", object, ConditionValidationListener,
-				"The validation listener on "+address+" ("+object+"_listen) is not open, so a CA cannot check names through it. Certificates that depend on it are not renewed.")
+				"The validation listener on "+address+" ("+listenerPlace(object)+") is not open, so a CA cannot check names through it. Certificates that depend on it are not renewed.")
 		}, serve)
+}
+
+// listenerPlace is where the console sets the address of a listener.
+func listenerPlace(object string) string {
+	d, _ := serversettings.Find(object + "_listen")
+	return "Settings > Server settings > " + d.Place()
 }
 
 // keepListener opens an optional listener and tries again when that fails or
@@ -118,7 +137,7 @@ func (a *App) keepListener(ctx context.Context, object, address string, closeAle
 				last, open = a.Service.Clock.Now(), true
 				alert(func() error {
 					return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", object, ConditionListenerFull,
-						"The listener on "+address+" ("+setting+") closed new connections, because too many were open in total or from one private address. Some devices or CAs have to try again.")
+						"The listener on "+address+" ("+listenerPlace(object)+") closed new connections, because too many were open in total or from one private address. Some devices or CAs have to try again.")
 				})
 			} else if open && a.Service.Clock.Now().Sub(last) >= listenerQuiet {
 				alert(notFull)
@@ -133,7 +152,7 @@ func (a *App) keepListener(ctx context.Context, object, address string, closeAle
 			bounded := challenge.Bounded(l)
 			served, stop := context.WithCancel(ctx)
 			var watching sync.WaitGroup
-			watching.Go(func() { watch(served, bounded) })
+			watching.Go(func() { defer processwork.Contain(ctx, nil); watch(served, bounded) })
 			err = serve(ctx, bounded)
 			stop()
 			watching.Wait()
@@ -174,9 +193,12 @@ func (a *App) validationProblem() string {
 	return "the validation listeners of this server answer for the default tenant only; use a DNS provider for these names"
 }
 
-func (a *App) validationName(context.Context, string) error {
+func (a *App) validationName(ctx context.Context, name string) error {
 	if problem := a.validationProblem(); problem != "" {
 		return remote.Errorf(remote.Terminal, "%s", problem)
 	}
-	return nil
+	if a.sharedBudget == nil {
+		return nil // an installation without tenants
+	}
+	return a.shared.listenerName(ctx, name)
 }

@@ -460,9 +460,9 @@ func TestTheStartRevalidatesEverythingAndLeavesNoApproval(t *testing.T) {
 			return t.Context()
 		},
 			func(err error) bool { return errors.Is(err, approval.ErrInvalid) }},
-		"confirmation from the session": {func(f *initFixture, _ *BindingInitializationStart, ctx context.Context) context.Context {
-			return approval.WithConfirmation(t.Context(), authn.Confirmation{Method: "password", At: f.clk.Now(), Reused: true}, func(context.Context, store.Querier) error { return nil })
-		}, func(err error) bool { return errors.Is(err, approval.ErrInvalid) }},
+		"sign-in that ran out": {func(f *initFixture, _ *BindingInitializationStart, ctx context.Context) context.Context {
+			return approval.WithConfirmation(t.Context(), authn.Confirmation{Method: "password", At: f.clk.Now(), Reused: true}, func(context.Context, store.Querier) error { return authn.ErrConfirmAgain })
+		}, func(err error) bool { return errors.Is(err, authn.ErrConfirmAgain) }},
 		"mcp": {func(f *initFixture, _ *BindingInitializationStart, ctx context.Context) context.Context {
 			return approval.WithMCPToken(ctx, "mcp_tok", string(authz.Admin))
 		},

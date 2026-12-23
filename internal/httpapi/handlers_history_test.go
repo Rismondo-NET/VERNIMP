@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,14 @@ func TestLiveCheckHistory(t *testing.T) {
 	if clipped[1][1] != defaults[1][1] {
 		t.Fatal(clipped)
 	}
+	// A check that VERNIMP refused to make is no failed check of the service.
+	exec("UPDATE monitor_observations SET cause_code='discovery_scan_refused' WHERE job_id='failed'")
+	if refused := request(global, period+"csv", 200).Body.String(); slices.ContainsFunc(strings.Split(refused, "\n"), func(line string) bool {
+		return strings.Contains(line, ",Monitor,") && strings.Contains(line, "No leaf")
+	}) {
+		t.Errorf("a refused check counts as a failure:\n%s", refused)
+	}
+	exec("UPDATE monitor_observations SET cause_code='' WHERE job_id='failed'")
 	// Missing or unreadable data must not produce a partial export.
 	exec("UPDATE monitor_observations SET facts='invalid' WHERE job_id='current'")
 	request(global, period+"html", 500)

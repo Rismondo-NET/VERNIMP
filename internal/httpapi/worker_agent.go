@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
@@ -50,6 +51,16 @@ func (s *Server) workerAgentUpdate(c *call) (int, any, error) {
 	return http.StatusAccepted, update, nil
 }
 
+// agentTime is what the clock of the host says. Nothing but a notice depends on
+// it, so one that cannot be read refuses no agent.
+func agentTime(r *http.Request) time.Time {
+	at, err := time.Parse(time.RFC3339, r.Header.Get("Vernimp-Agent-Time"))
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
 func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 	p := workerchan.AgentPoll{Enrollment: r.Header.Get("Vernimp-Agent-Enrollment") == "1", Supported: r.Header.Get("Vernimp-Agent-Update") == "1"}
 	p.EnrollmentRecovery = p.Enrollment && r.Header.Get("Vernimp-Agent-Enrollment-Recovery") == "1"
@@ -91,6 +102,13 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 		}
 		p.WindowsRoleReport = report
 	}
+	if v := r.Header.Values(agentRootHeader); len(v) != 0 {
+		if len(v) != 1 || v[0] == "" {
+			return p, workerchan.ErrInvalid
+		}
+		p.Root = v[0]
+	}
+	p.Time = agentTime(r)
 	dns := r.Header.Values("Vernimp-Worker-DNS")
 	if len(dns) != 0 {
 		if len(dns) != 1 || dns[0] != "1" {

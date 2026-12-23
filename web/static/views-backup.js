@@ -7,9 +7,18 @@
   const read = (name, id) => api.call(name, id ? { params: { id } } : {});
   const restoreIsOpen = (alerts) => alerts.some((a) => a.state === 'open' && a.condition === 'restored');
   let creating = false;
+  let warning = ''; // of the last backup made here
+  // With separate tenants the running service backs up all of them at once. Only platform administrators read and
+  // start that. A tenant sees its own restore and its own part of the last backup.
+  const whole = () => ui.canManageTenants();
+  const createCall = () => whole() ? 'createInstallationBackup' : 'createBackup';
+  const mayCreate = () => whole() || !ui.inTenant() && may('manage');
 
-  function manualResult(result) {
+  function manualResult(result, incomplete) {
+    if (incomplete) return html`<p class="notice"><strong>Last backup incomplete.</strong> ${incomplete}</p>`;
     if (!result) return '';
+    if (whole() && result.outcome === 'unconfirmed') return html`<p class="notice" id="backup-unconfirmed"><strong>Last manual backup interrupted.</strong>
+      ${when(result.recordedAt)} The next backup continues or replaces it.</p>`;
     const name = result.name && html`<code class="break">${result.name}</code>`;
     if (result.outcome === 'unconfirmed') return html`<div class="notice" id="backup-unconfirmed">
       <p><strong>Last manual backup unconfirmed.</strong> ${when(result.recordedAt)}</p>
@@ -18,13 +27,14 @@
     </div>`;
     if (result.outcome === 'failed') return html`<p class="notice"><strong>Last manual backup failed.</strong> ${when(result.recordedAt)}
       Check the audit history, available disk space and service account access on the server.</p>`;
+    if (whole()) return ''; // the time of the last complete backup stands below
     if (result.outcome === 'created') return html`<p>Last manual backup recorded ${when(result.recordedAt)}. ${name}</p>`;
     return '';
   }
 
   function backupControls(status, review) {
     if (!status || api.isSample()) return '';
-    if (!may('manage')) return html`<p class="hint">A console administrator can create a backup here.</p>`;
+    if (!mayCreate()) return html`<p class="hint">A console administrator can create a backup here.</p>`;
     const manual = status.manualBackup;
     const state = review?.open ? 'restore' : manual?.state;
     const reasons = {
@@ -32,45 +42,58 @@
       recent: 'Wait one minute after the backup, then refresh status.',
       unconfirmed: 'Wait one minute, then refresh status. Refreshing does not start another backup.',
       restore: 'Finish the restore review before creating a new backup.',
-      audit: html`Review the <a href="#history">audit history</a> against independent records. Ask the host administrator to investigate the audit alert before taking a new backup.`,
+      audit: html`Review the <a href="#history">audit history</a> against independent records. Ask the administrator of the server to investigate the audit alert before taking a new backup.`,
       update: html`Check <a href="#settings/updates">Platform updates</a> and finish any recovery on the server first.`,
       storage: 'Ask the server administrator to check the backups folder in the data directory. Symbolic links are unsupported.',
+      ...(whole() && { audit: 'The audit log of the installation does not verify. Follow the recovery steps in the runbook first.', update: 'Finish the update on the server first.' }),
     };
     const ready = state === 'ready' && !!manual.revision && !creating;
     const unconfirmed = manual?.lastResult?.outcome === 'unconfirmed';
     const readyHint = unconfirmed ? 'Back up now creates a separate archive.'
-      : 'Save a verified archive in the backups folder on this server. Copy it off the host separately.';
-    return panel('Manual backup', html`<div id="backup-controls">
+      : whole() ? 'VERNIMP backs up the installation and every tenant each day and keeps the last 14 complete backups in the backups folder on this server. Copy the whole folder to another computer.'
+      : 'Save a verified archive in the backups folder on this server. Copy it to another computer separately.';
+    return panel(whole() ? 'Backup of the installation' : 'Manual backup', html`<div id="backup-controls">
       <div class="break" role="status" id="backup-result">
-        ${!creating && manualResult(manual?.lastResult)}
+        ${!creating && manualResult(manual?.lastResult, status.incomplete)}
+        ${!creating && warning && html`<p class="notice"><strong>The backup is complete.</strong> ${warning}</p>`}
+        ${whole() && html`<p>${V.installation.copyText(status)} ${status.maxAgeDays ? `VERNIMP warns after ${status.maxAgeDays} ${status.maxAgeDays === 1 ? 'day' : 'days'} without a backup.` : 'The age warning is off.'}</p>`}
         <p>${creating ? 'Creating and checking the archive…' : ready ? readyHint
           : reasons[state] || 'Console backup is unavailable. Ask the server administrator to check the installation and backup service.'}</p>
       </div>
       <div class="actions">
         ${ready && button('Back up now', { action: 'create-backup', tone: unconfirmed ? '' : 'primary' })}
         ${button('Refresh status', { action: 'reload-view' })}
+        ${whole() && linkButton('Change the age warning', '#settings/installation')}
       </div>
     </div>`);
   }
 
   V.actions.register('create-backup', async (el) => {
     const { data, token } = V.current;
-    const manual = data?.status?.manualBackup;
-    if (creating || !may('manage') || api.isSample() || data?.review?.open || manual?.state !== 'ready' || !manual.revision) return;
+    const all = whole(), manual = (all ? data?.installation : data?.status)?.manualBackup;
+    if (creating || !mayCreate() || api.isSample() || !all && data?.review?.open || manual?.state !== 'ready' || !manual.revision) return;
     const result = ui.$('#backup-result');
     creating = true;
+    warning = '';
     el.disabled = true;
     result.textContent = 'Creating and checking the archive…';
     try {
-      const archive = await api.call('createBackup', { body: { revision: manual.revision } });
+      const archive = await api.call(createCall(), { body: { revision: manual.revision } });
       if (token !== V.current.token) return;
       if (!archive?.authenticated || !archive.name) throw new Error();
-      result.textContent = 'Backup created and verified. Copy the archive off the host.';
-      ui.toast('Backup created and verified. Copy the archive off the host.', { tone: 'success' });
+      const done = `Backup created and verified. Copy the ${all ? 'backups folder' : 'archive'} to another computer.`;
+      warning = archive.warning || '';
+      result.textContent = `${done} ${warning}`;
+      ui.toast(`${done} ${warning}`, { tone: warning ? 'warning' : 'success' });
       creating = false;
       await V.app.reload();
     } catch (error) {
       if (token !== V.current.token || error.status === 401) return;
+      // A backup of many tenants outlasts the request. The page then reads how it goes on.
+      if (all && !error.status) {
+        creating = false;
+        return V.app.reload();
+      }
       result.setAttribute('role', 'alert');
       result.textContent = error.updateHold ? 'A platform update is running. Check Platform updates before starting a backup.'
         : error.status === 409 ? error.message.replace(/^conflict: /, '').replace(/^./, c => c.toUpperCase())
@@ -122,11 +145,11 @@
           : 'Work status unknown. Refresh status and check the server.'}</dd></div>
         ${known && html`<div><dt>Other operations</dt><dd>${m.blocker
           ? html`${m.blocker.reason || 'Unresolved work. Refresh status.'} ${m.blocker.jobId && html`<a href="#jobs/${m.blocker.jobId}">Review the blocking job</a>`}`
-          : 'The update check reports no blocking host operation, agent update or notification.'}</dd></div>`}
+          : 'The update check reports no blocking work on a computer, agent update or notification.'}</dd></div>`}
         <div><dt>Recovery copy</dt><dd>${copy || 'Authenticated archive recorded within the age limit.'}
           ${status && checkManual && 'Check Manual backup before proceeding.'}</dd></div>
       </dl>
-      <p>This snapshot does not pause work. Verify the off-host copy, separate key and restore rehearsal.
+      <p>This snapshot does not pause work. Verify the copy on another computer, separate key and restore rehearsal.
         VERNIMP has no automatic failover. Isolate the original writer before starting a replacement.</p>`);
   }
 
@@ -147,8 +170,10 @@
   V.views['settings-backup'] = {
     section: 'settings', title: 'Backup',
     holdRefresh: () => creating,
-    busy: ({ status }) => status?.manualBackup?.state === 'running',
+    busy: ({ status, installation }) => (installation || status)?.manualBackup?.state === 'running',
     async load() {
+      const installation = whole() ? await read('installationBackup') : undefined;
+      if (['scoped', 'requester'].includes(ui.role())) return { installation }; // no role that reads this tenant
       // An unreadable status leaves the rest of the page usable and says so; a session or update hold still stops it.
       const status = await read('backupStatus').catch((error) => {
         if (error.status === 401 || error.updateHold) throw error;
@@ -156,59 +181,82 @@
       });
       const [policy, { alerts }] = await Promise.all([read('policy'), read('alerts')]);
       const restored = alerts.some((a) => a.condition === 'restored');
-      if (!restored) return { status, policy };
-      const [{ certificates }, { consumers }, { jobs }, { connectionProfiles }, { hosts }, names] = await Promise.all([...['certificates', 'consumers', 'jobs', 'connectionProfiles', 'hosts'].map((n) => read(n)), jobWords().jobSubjects()]);
+      if (!restored) return { status, policy, installation };
+      const [{ certificates }, { consumers }, { jobs }, { connectionProfiles }, { hosts }, names, settings] = await Promise.all([...['certificates', 'consumers', 'jobs', 'connectionProfiles', 'hosts'].map((n) => read(n)), jobWords().jobSubjects(), V.serverSettings?.restored()]);
       const [certs, systems] = await Promise.all([
         Promise.all(certificates.map((c) => read('certificate', c.id))),
         Promise.all(consumers.map((c) => read('consumer', c.id))),
       ]);
-      return { status, policy, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names } };
+      return { status, policy, installation, review: { open: restoreIsOpen(alerts), certs, systems, jobs, connectionProfiles, hosts, names, settings } };
     },
-    render({ status, policy, review }) {
+    render({ status, policy, installation, review }) {
       const paused = review?.systems.filter((c) => c.paused) || [];
       const uncontacted = review?.connectionProfiles.filter((p) => p.notContactedSinceRestore) || [];
       const suspended = review?.hosts.filter((h) => h.state === 'suspended') || [];
       const pending = review?.jobs.filter((j) => ['queued', 'running', 'needs_attention', 'failed'].includes(j.state)) || [];
       const pairings = review?.systems.flatMap((s) => s.bindings.map((b) => [html`<a href="#consumers/${s.id}">${s.name}</a>`, b.label, b.certificateName])) || [];
-      return html`${V.settingsTitle('backup', 'Create a local archive and review the inventory after a restore.')}
-        ${review && panel('Restore review', html`<section id="restore-review">
-          ${review.open ? html`<p class="notice"><strong>Restore quarantine is active.</strong> Nothing is issued or delivered.</p>` : html`<p><strong>Quarantine was acknowledged.</strong> Review and resume paused consumers one by one. Acknowledging does not resume them.</p>`}
+      const words = 'Backups that hold this tenant, and the review after a restore.';
+      return html`${status === undefined ? ui.title('Backup', words) : V.settingsTitle('backup', ui.inTenant() ? words : 'Create a local archive and review the inventory after a restore.')}
+        ${installation?.quarantined && panel('Restore of the installation', html`<section id="installation-review">
+          <p class="notice"><strong>The installation is waiting for your review.</strong> Until you release it, no tenant is added, opened, suspended or deleted, and no backup or update starts.</p>
+          <p>${installation.restoredBackupAt ? html`Restored backup taken at ${ui.dateTime(installation.restoredBackupAt)}.` : 'The restored backup time is unavailable.'} Compare the <a href="#settings/tenants">tenants</a> and the platform administrators with your records since then. A tenant marked closed there was not restored.</p>
+          ${installation.endedDeletions?.length > 0 && html`<p>These tenants were waiting to be deleted. The restore ended that: they stay suspended, and nothing is deleted. To delete one after all, order it again in <a href="#settings/tenants">Tenants</a> after the release.</p>
+            <ul class="plain stacked" id="ended-deletions">${installation.endedDeletions.map((d) => html`<li><strong>${d.name}</strong>${d.due ? html`, was to be deleted on ${ui.date(d.due)}` : ''}</li>`)}</ul>`}
+          <p>Each tenant has its own review, which an administrator of that tenant finishes on this page.</p>
+          ${button('Release the installation…', { action: 'release-installation', tone: 'primary' })}
+        </section>`, { tone: 'warning' })}
+        ${review && panel(ui.inTenant() ? 'Restore of this tenant' : 'Restore review', html`<section id="restore-review">
+          ${review.open ? html`<p class="notice"><strong>Restore quarantine is active.</strong> Nothing is issued or delivered.</p>` : html`<p><strong>Quarantine was acknowledged.</strong> Review and resume the paused deliveries one by one. Acknowledging does not resume them.</p>`}
           <p id="restore-backup-boundary" data-backup-at="${status?.restoredBackupAt || ''}">${status?.restoredBackupAt ? html`Restored backup taken at ${ui.dateTime(status.restoredBackupAt)}.` : 'The restored backup time is unavailable.'} Revocations and leaf issuance after that time are unknown.</p>
           <p>This inventory is the restored instance’s record, not a live check. Devices may serve newer certificates; approvals may have been given and renewals may have run since this backup. Compare the live systems and the CA’s records before acknowledging.</p>
           <p>The restore turned MCP off and revoked every token from the backup. Both MCP approval settings require console approval again. Create replacement tokens in <a href="#settings/mcp">Settings › MCP</a>.</p>
+          ${review.settings?.length > 0 && html`<h3>Server settings that wait for you</h3><p>They allow more than this server’s start values, which apply until you decide in <a href="#settings/server">Settings › Server settings</a>.</p>
+            <ul class="plain" id="restore-settings">${review.settings.map((name) => html`<li>${name}</li>`)}</ul>`}
           <h3>Certificates and versions</h3>
           ${review.certs.length ? table(['Certificate', 'Versions held'], review.certs.map((c) => [html`<a href="#certificates/${c.id}">${c.name}</a>`, c.versions.length ? html`<ul class="plain">${c.versions.map((v) => html`<li>Version ${v.number}, expires ${when(v.notAfter)} ${ui.fingerprint(v.fingerprint)}</li>`)}</ul>` : 'None']), 'Restored certificates') : empty('No certificates recorded', '')}
-          <h3>Pairings</h3>${pairings.length ? table(['Consumer', 'Binding', 'Certificate'], pairings, 'Restored pairings') : html`<p>None recorded.</p>`}
+          <h3>Pairings</h3>${pairings.length ? table(['System', 'Place', 'Certificate'], pairings, 'Restored pairings') : html`<p>None recorded.</p>`}
           <h3>Queued and stopped jobs</h3>${pending.length ? html`<ul class="plain">${pending.map((j) => html`<li><a href="#jobs/${j.id}">${jobWords().KIND_WORDS[j.kind] || j.kind}</a>: ${jobWords().subject(review.names, j)} · ${j.state.replaceAll('_', ' ')}</li>`)}</ul>` : html`<p>None recorded.</p>`}
           <h3>Connections not contacted since restore</h3>${uncontacted.length ? html`<ul class="plain">${uncontacted.map((p) => html`<li>${p.name}</li>`)}</ul>` : html`<p>None reported.</p>`}
-          <h3>Hosts paused after restore</h3>${suspended.length ? html`<ul class="plain" id="restore-hosts">${suspended.map((h) => html`<li><a href="#hosts/${h.id}">${h.hostname}</a>: deliveries wait until a person has compared its key fingerprint and reinstated it.</li>`)}</ul>` : html`<p>None reported.</p>`}
-          <h3>Paused consumers</h3>${paused.length ? html`<ul class="plain">${paused.map((c) => html`<li><a href="#consumers/${c.id}">${c.name}</a></li>`)}</ul>` : html`<p>None reported.</p>`}
+          <h3>Computers paused after the restore</h3>${suspended.length ? html`<ul class="plain" id="restore-hosts">${suspended.map((h) => html`<li><a href="#hosts/${h.id}">${h.hostname}</a>: deliveries wait until a person has compared its key fingerprint and resumed it.</li>`)}</ul>` : html`<p>None reported.</p>`}
+          <h3>Paused deliveries</h3>${paused.length ? html`<ul class="plain">${paused.map((c) => html`<li><a href="#consumers/${c.id}">${c.name}</a></li>`)}</ul>` : html`<p>None reported.</p>`}
           ${status?.revocationReconciliationRequired && html`<h3>Reconcile revocations before resuming</h3>
             <p class="notice">Compare the restored CA records with the last published revocation lists and independent records. Open each affected certificate and record every missing revocation before acknowledging the restore. If a version is missing, keep quarantine in place.</p>
             <a href="#certificates">Review certificates</a>`}
           ${review.open && button('Review acknowledgement…', { action: 'acknowledge-restore', allowed: may('manage') && !!status, tone: 'primary',
             reason: may('manage') ? 'Backup status could not be read, so the revocation check is unknown. Read the status again before acknowledging.' : roleReason('manage') })}
         </section>`, { tone: review.open ? 'warning' : '' })}
-        ${backupControls(status, review)}
-        ${maintenance(status, policy, review)}
-        ${panel('Backup history', backupSummary(status, policy))}
-        ${panel('External backup', html`<p><strong>Store the key separately.</strong> Exclude the key-encryption key from the external backup job. Save it once in a separately controlled secret store or on protected offline media.</p>
+        ${ui.inTenant() ? installation && backupControls(installation, { open: installation.quarantined }) : [backupControls(status, review), maintenance(status, policy, review)]}
+        ${status !== undefined && panel(ui.inTenant() ? 'Backups of this tenant' : 'Backup history', html`${backupSummary(status, !ui.inTenant() && policy)}
+          ${ui.inTenant() && !whole() && html`<p>VERNIMP backs up all tenants together every day. Ask a platform administrator for a backup or a restore.</p>`}`)}
+        ${ui.inTenant() ? whole() && panel('Restore a lost server', html`<p><strong>Keep two things off this server, in two different places:</strong> the whole folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. The folder contains host names and audit history of every tenant.</p>
+          <p>Install the same version of VERNIMP on a new server and run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FOLDER</code> there. All tenants come back together. It cannot add one tenant later or replace a server that already has separate tenants. The lost server must not run again.</p>`)
+        : [panel('External backup', html`<p><strong>Keep two files off this server, in two different places:</strong> the newest <code class="break">.vbackup</code> file from the folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. With both, one command brings a lost server back. Exclude the key from the external backup job and save it once.</p>
           ${status?.hookAvailable ? html`<p>For the standard data directory, have the server administrator run <code class="break">/bin/sh /opt/vernimp/current/deploy/backup-hook.sh</code> as root before the external job. Stop the job if the hook fails. With a custom data directory, check the hook’s output location first.</p>`
             : status && html`<p>The backup hook is unavailable on this server. Check the installed release before scheduling an external job.</p>`}
-          <p>Copy the archives and configuration to protected, versioned storage. The archive contains host names and audit history. Check the external job separately.</p>`)}
-        ${panel('Restore an archive', html`<p>Use an isolated replacement server, the original installation key and the matching release. Stop all writers on the replacement host and follow “Restore an archive” in the recovery runbook.</p>
-          <p>Keep the original archive intact. Return here after the restore to compare live systems and certificate records before lifting quarantine.</p>`)}`;
+          <p>Copy the archives and configuration to protected, versioned storage. The archive contains computer names and audit history. Check the external job separately.</p>`),
+        panel('Restore an archive', html`<p>Install VERNIMP on a new server and run <code class="break">sudo /opt/vernimp/current/vernimp-installer restore --archive FILE</code> there. It asks for the key file. The lost server must not run again.</p>
+          <p>Keep the original archive intact. Return here after the restore to compare live systems and certificate records before lifting quarantine.</p>`)]}`;
     },
   };
 
+  V.actions.register('release-installation', () => whole() && V.approvals.perform({
+    heading: html`Release the installation<span data-installation></span>`, // no tenant in the title
+    body: html`<p>Tenants can be added, opened, suspended and deleted again, and backups and updates start again. Tenants that are still in review stay on hold.</p>`,
+    acknowledge: 'I compared the tenants and the platform administrators with what changed since the backup.',
+    confirm: 'Release installation', hasKey: false,
+    request: () => ['releaseInstallation', { body: { inventoryReviewed: true } }],
+    done: 'Installation released.', after: () => V.app.reload(),
+  }));
+
   V.actions.register('acknowledge-restore', () => V.current.data.status && V.approvals.perform({
     heading: 'Acknowledge the restore',
-    body: html`<p>Automatic work may resume. Consumers stay paused until you resume each one separately. Get fresh approval for production work.</p>`,
+    body: html`<p>${ui.inTenant() ? 'Automatic work of this tenant may resume. The installation and the other tenants keep their own review.' : 'Automatic work may resume.'} Deliveries stay paused until you resume them for each system. Get fresh approval for production work.</p>
+      ${V.current.data.review?.settings?.length > 0 && html`<p>These server settings from the backup still wait for you in <a href="#settings/server">Server settings</a>: ${V.current.data.review.settings.join('; ')}.</p>`}`,
     acknowledge: V.current.data.status?.revocationReconciliationRequired
       ? 'I compared the restored inventory and queued work with live systems, checked every issuing CA and recorded all missing revocations.'
       : 'I have compared the restored inventory with the live systems and reviewed the queued work.',
     confirm: 'Acknowledge restore', hasKey: false,
     request: () => ['acknowledgeRestore', { body: { inventoryReviewed: true, ...(V.current.data.status?.revocationReconciliationRequired && { revocationsReconciled: true }) } }],
-    done: 'Restore acknowledged. Consumers are still paused.', after: () => V.app.reload(),
+    done: 'Restore acknowledged. Deliveries are still paused.', after: () => V.app.reload(),
   }));
 })();

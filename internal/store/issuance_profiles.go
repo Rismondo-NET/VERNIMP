@@ -31,7 +31,7 @@ func ProfileApproval(ctx context.Context, tx *sql.Tx, typ, id string, now time.T
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT kind,action,objects,ca_profile_id,certificate_id FROM approvals
-		WHERE state='active' AND superseded_by='' AND (expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`, Ms(now))
+		WHERE state='active' AND superseded_by='' AND `+LiveApprovalExpiry, Ms(now))
 	if err != nil {
 		return false, err
 	}

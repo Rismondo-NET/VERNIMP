@@ -20,7 +20,7 @@ func retentionObjects(periods string) []Ref {
 // and records after these periods. It replaces the one before and has no end
 // date. The caller stores the periods in the same transaction.
 func (s *Service) GrantRetention(ctx context.Context, tx *sql.Tx, actor, periods string) (string, error) {
-	if err := CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+	if err := RequireConfirmation(ctx, tx, s.Clock.Now(), RetentionChange); err != nil {
 		return "", err
 	}
 	if active, err := isActiveGlobalAdmin(ctx, tx, actor); err != nil {

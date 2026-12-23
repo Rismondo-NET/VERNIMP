@@ -44,7 +44,7 @@ func TestMigratedCellApprovalFence(t *testing.T) {
 		t.Fatal("busy generation")
 	}
 	defer c.stateChange.Unlock()
-	if !c.admission.closeIdle() || !c.idleForSuspension(ctx) {
+	if !c.admission.closeIdle() || !c.drainedForHandoff(ctx, false) {
 		t.Fatal("cannot close generation")
 	}
 	var target authn.SAMLRevocationTarget
@@ -155,7 +155,7 @@ func testGuestMaintenanceJournal(t *testing.T, mode string) {
 		t.Fatal("could not acquire admission fence")
 	}
 	// Keep admission closed until fixture shutdown even on an uncertain outcome.
-	if !c.idleForSuspension(ctx) {
+	if !c.drainedForHandoff(ctx, false) {
 		t.Fatal("cell not idle")
 	}
 	scope, revoke := context.WithCancel(ctx)
@@ -607,7 +607,7 @@ func testGuestMaintenanceJournal(t *testing.T, mode string) {
 							return store.ErrConflict
 						}
 						tip, err := w.Head(ctx)
-						if err != nil || tip.Seq != end.Seq+1 {
+						if err != nil || tip.Seq != end.Seq { // closed again: the copy waits
 							return store.ErrConflict
 						}
 						return maintenanceJournalCheck(scope, a, c, target, pin, platformPin, instance, tip)(ctx, row, db, w)
@@ -744,11 +744,12 @@ func checkGuestSession(t *testing.T, ctx context.Context, a, c *App, session *au
 	}
 	const entry = `SELECT json_extract(detail,'$.correlationId') FROM main.audit_log
 		WHERE actor=? AND action='session.tenant_entered' AND object_type='tenant' AND object_id=? AND outcome=? AND seq>?`
-	var intent, observed string
-	splitCheck(t, c.DB.SQL().QueryRowContext(ctx, entry+` AND seq=? AND prev_hash=? AND json_extract(detail,'$.direction')='enter'`, user, tenant, "intended", viewer.Seq, viewer.Seq+1, viewer.Hash).Scan(&intent))
+	var observed string
 	splitCheck(t, p.DB.SQL().QueryRowContext(ctx, entry, user, tenant, "ok", receipt.Seq).Scan(&observed))
-	if intent == "" || intent != observed {
-		t.Fatal("unpaired tenant entry")
+	// The tenant copies the entry while its admission is open, or later.
+	splitCheck(t, c.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE seq>? AND NOT (seq=? AND json_extract(detail,'$.correlationId')=?)`, viewer.Seq, viewer.Seq+1, observed).Scan(&n))
+	if observed == "" || n != 0 {
+		t.Fatal("the entry is missing, or the tenant's log moved by something else")
 	}
 	u, binding, err := p.Auth.AuthenticateSession(ctx, session.Token)
 	if err != nil || u.ID != user || u.Role != "viewer" || u.Disabled || u.Retired || len(u.TeamGrants) != 0 ||

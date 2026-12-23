@@ -28,6 +28,7 @@ const (
 	causeUnknownSigner   = "unknown_certificate"
 	causeRevoked         = "revoked"
 	causeRevocationOpen  = "revocation_open"
+	causeKeyLeaked       = "key_leaked"
 	causeExpired         = "expired"
 	causeReplaced        = "replaced"
 	causeRenewalOff      = "renewal_off"
@@ -113,6 +114,8 @@ func causeText(cause string) string {
 		return "The renewal did not use a certificate issued by this profile."
 	case causeRevoked:
 		return "The certificate, its key or a certificate it was renewed from was revoked. The device needs a new key and a new enrollment."
+	case causeKeyLeaked:
+		return "This key, or the one of the certificate to renew, was reported as leaked. The device needs a new key and a new enrollment."
 	case causeRevocationOpen:
 		return "The public CA has not confirmed yet whether this certificate or one it was renewed from is revoked. The device can renew only if the CA refuses the revocation."
 	case causeExpired:

@@ -545,7 +545,18 @@ Describe 'Agent updates and installer runs keep an open first setup protected' {
     }
     BeforeEach {
         $script:installed = New-Release (Get-WorkerCodeRelease $base)
-        [IO.File]::WriteAllText((Join-Path $installed 'identity.json'), 'identity bytes')
+        function New-Root([string] $Name) {
+            $key = [Security.Cryptography.RSA]::Create(2048)
+            $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$Name", $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            return ,$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1)).RawData
+        }
+        function Set-Identity([byte[]] $Root, [byte[]] $AgentRoot) {
+            $state = [ordered]@{ origin = 'https://worker.lab.example/'; hostname = 'dc.lab.example'; root = Get-WorkerSha256 $Root; key = 'VernimpWorker-' + ('a' * 32); public_key = ''; receipt = ''; id = 'wrk_test'; client = '' }
+            if ($AgentRoot) { $state.agent_root = [Convert]::ToBase64String($AgentRoot) }
+            [IO.File]::WriteAllText((Join-Path $installed 'identity.json'), ($state | ConvertTo-Json -Compress))
+            [IO.File]::WriteAllBytes((Join-Path $installed 'root.cer'), $Root)
+        }
+        Set-Identity (New-Root 'installation')
         Set-WorkerMode $installed $false
         $script:clock = @{ Wait = { param($seconds) }; Utc = { [DateTime]::UtcNow.AddHours(1) } }
         $script:task = [Collections.Generic.List[string]]::new()
@@ -599,6 +610,36 @@ Describe 'Agent updates and installer runs keep an open first setup protected' {
         $release = New-Release '1.1.30'
         Update-WorkerInstallation $release $installed $clock 'keep' $true { $script:task.Add('stop') } { $script:task.Add('start') } 6>$null
         Get-WorkerCodeRelease $installed | Should -BeExactly '1.1.30'
+    }
+    It 'keeps an agent that trusts the root of its tenant from a release that does not know it: <how>, <offered>' -ForEach @(
+        @{ how = 'installed with it'; offered = '1.1.42'; expected = 'worker_tenant_root' }
+        @{ how = 'changed to it'; offered = '1.1.42'; expected = 'worker_tenant_root' }
+        @{ how = 'after an interrupted step back'; offered = '1.1.42'; expected = 'worker_tenant_root' }
+        @{ how = 'changed to it'; offered = '1.1.43'; expected = 'installed' }
+        @{ how = 'not at all'; offered = '1.1.42'; expected = 'installed' }
+    ) {
+        $tenant = New-Root ('a' + ('0' * 32) + '.agents.vernimp.invalid')
+        if ($how -ceq 'installed with it') { Set-Identity $tenant }
+        if ($how -cin @('changed to it','after an interrupted step back')) { Set-Identity (New-Root 'installation') $tenant }
+        $script:installed = $installed
+        # The agent of a later release, so that 1.1.43 is a step back as well.
+        [IO.File]::WriteAllText((Join-Path $installed 'Wire.ps1'), ([IO.File]::ReadAllText((Join-Path $installed 'Wire.ps1')) -creplace "Agent = '[0-9.]+'", "Agent = '1.1.99'"))
+        $release = New-Release $offered
+        if ($how -ceq 'after an interrupted step back') {
+            [IO.File]::Move((Join-Path $installed 'Wire.ps1'), (Join-Path $installed 'Wire.ps1.old'))
+            [IO.File]::Copy((Join-Path $release 'Wire.ps1'), (Join-Path $installed 'Wire.ps1'))
+            [IO.File]::WriteAllText((Join-Path $installed 'upgrade.pending'), "replace Wire.ps1`n")
+        }
+        $digest = Get-WorkerCodeDigest $installed
+        $identity = Get-WorkerFileHash (Join-Path $installed 'identity.json')
+        $result = try { Update-WorkerInstallation $release $installed $clock 'keep' $true { $script:task.Add('stop') } { $script:task.Add('start') } 6>$null; 'installed' } catch { $_.Exception.Message }
+        $result | Should -BeExactly $expected
+        Get-WorkerFileHash (Join-Path $installed 'identity.json') | Should -BeExactly $identity
+        if ($expected -cne 'installed') {
+            Get-WorkerCodeDigest $installed | Should -BeExactly $digest
+            @($script:task) | Should -Not -Contain 'stop'
+            (Get-WorkerEventText $expected) | Should -Match 'also not with -AllowDowngrade.*use release 1\.1\.43 or later'
+        } else { Get-WorkerCodeRelease $installed | Should -BeExactly $offered }
     }
     It 'installs a newer release under an open setup and the setup stays open and protected afterwards' {
         Add-OpenSetup $installed 'intent'

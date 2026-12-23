@@ -78,7 +78,7 @@ func TestIdlePollSettlesAChangeThatWaitedForPermission(t *testing.T) {
 // Without an answer from the server the mode and the roles are not known.
 func TestFailedPollSettlesNothing(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{0, 401, 409, 503} {
+	for _, status := range []int{0, 403, 409, 503} {
 		l, _ := testLoop(t, replyStep{"poll", Reply{Status: status, Settle: true}, 0})
 		if _, err := l.cycle(context.Background()); err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestPollAuthRefusalPreservesLastContact(t *testing.T) {
 	if delay, err := l.cycle(ctx); err != nil || delay < 30*time.Second {
 		t.Fatalf("idle = %v, %v", delay, err)
 	}
-	if delay, err := l.cycle(ctx); err != nil || delay != 5*time.Minute {
+	if delay, err := l.cycle(ctx); err != nil || delay < 4*time.Minute-10*time.Second || delay > retryCeiling {
 		t.Fatalf("suspended = %v, %v", delay, err)
 	}
 	if s := l.Status(); !s.LastContact.Equal(start) || s.Condition != "authentication_refused" {

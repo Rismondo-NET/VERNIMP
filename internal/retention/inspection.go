@@ -129,11 +129,11 @@ func (i *Item) checkHost(h *inspection, now time.Time) {
 		i.Reason = previous + "Keep this version. A host inspection reported a matching service or binding. Inspect the host again and check certificate usage."
 	case use.file:
 		i.State, i.ReviewAfter = "unknown", nil
-		i.Reason = previous + "Keep this version. A host inspection found a matching certificate file. Review its paths in Hosts and check which services use them."
+		i.Reason = previous + "Keep this version. A host inspection found a matching certificate file. Review its paths under Agents and check which services use them."
 	case h.at.IsZero() || h.at.After(now) || now.Sub(h.at) > maxAge:
-		i.Reason += " Run Inspect host for a current usage report."
+		i.Reason += " Run Inspect now for a current usage report."
 	case h.partial:
-		i.Reason += " Review incomplete inspection coverage in Hosts."
+		i.Reason += " Review incomplete inspection coverage under Agents."
 	case h.linux:
 		i.Reason += " Check services and files outside the agent’s allowed directories."
 	default:

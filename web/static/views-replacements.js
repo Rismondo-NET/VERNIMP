@@ -13,12 +13,35 @@
     if (!admin() || !adapter || adapter.capabilities.in_process) return '';
     return html`${consumer && button('Move consumer…', { action: 'move-consumer', data: { id: consumer.id } })}
       ${device(adapter) && p.deviceIdentity && button('Change port…', { action: 'replace-connection', data: { id: p.id, name: p.name, format: 'token', port: p.port, host: p.host } })}
-      ${device(adapter) && button(p.deviceIdentity ? 'Connect another device…' : 'Change address…', { action: 'change-management-address', data: { id: p.id } })}`;
+      ${device(adapter) && !p.anotherDeviceAnswers && button(p.deviceIdentity ? 'Change address or device…' : 'Change address…', { action: 'change-management-address', data: { id: p.id } })}`;
   }
+  /** The repair of a connection whose address answers as another device. */
+  const connectDevice = (p, adapter) => admin() && device(adapter) && html`<div class="actions">${button('This is the replacement…',
+    { action: 'change-management-address', data: { id: p.id }, tone: 'primary' })}</div>`;
   const managed = (c) => !c.archived && !c.source && c.renewalSource !== 'manual' && !c.manual;
-  function namesAction(c) {
+  const CHANGE = 'Change certificate…';
+  /** Changes names, CA, DNS providers or key of a certificate where it is. */
+  function changeAction(c, tone = '') {
     if (!admin() || !managed(c)) return '';
-    return button('Revise certificate…', { action: 'change-certificate-names', data: { id: c.id } });
+    const renew = c.actions?.forceRenew;
+    const reason = c.paused ? 'Resume renewal first.' : c.requesterKey ? 'The requester holds the key. Submit a new CSR with the names it needs.'
+      : c.acmePreauthorizedOnly ? 'This certificate relies on authorizations its CA already has. Create a new certificate for other names.'
+        : renew && !renew.allowed ? renew.reason : '';
+    return button(CHANGE, { action: 'change-certificate', data: { id: c.id }, tone, allowed: !reason, reason });
+  }
+  /** A change that was ordered: what it brings, or that it stopped. The certificate is the old one until then. */
+  function pendingChange(c) {
+    const p = c.pendingChange;
+    if (!p) return '';
+    const names = p.names.join() === c.names.join() ? '' : p.names.join(', ');
+    const open = ['queued', 'running'].includes(p.state);
+    const job = c.issueJob?.id === p.jobId && c.issueJob;
+    const stays = c.currentVersion > 0 && (open ? 'The present certificate stays in use until the new one is delivered.'
+      : `The present certificate stays in use${c.next?.kind === 'renew' ? ' and renews as before' : ''}.`);
+    if (!open && !names && !stays) return '';
+    return html`<div class="notice" role="status" id="pending-change"><p>${open && html`<strong>A change of this certificate is being issued.</strong>`}
+      ${names && html`${open ? 'New names' : 'Names of the stopped change'}: <span class="break">${names}</span>.`} ${stays}</p>
+      ${!open && admin() && job?.canClose && html`<div class="actions">${V.orderClose.control(job, { allowed: true })}</div>`}</div>`;
   }
   function showResult(href, text) {
     ui.closeModal();
@@ -57,30 +80,130 @@
     } };
   }
 
-  V.actions.register('change-management-address', (el) => {
-    const data = V.current.data;
+  /** The connection of the page, or the one a cause elsewhere names. */
+  async function subject(id) {
+    const page = V.current.data;
+    if (page?.profile?.id === id) return page;
+    const [{ connectionProfiles }, { adapters }] = await Promise.all([api.call('connectionProfiles'), api.call('adapters')]);
+    const profile = connectionProfiles.find((p) => p.id === id);
+    return { profile, adapter: adapters.find((a) => a.type === profile?.adapter) };
+  }
+  /**
+   * A connection whose device was exchanged or moved. The device that answers is read and shown beside the recorded
+   * one. Only that device, with the key it showed, is then connected: the systems, places and history stay.
+   */
+  function changeDevice(p, adapter) {
+    const heading = `${p.anotherDeviceAnswers ? 'Replace the device' : 'Change the address or device'} of ${p.name}`;
+    const root = ui.openEditor(heading, { owner: null,
+      description: 'The system keeps its places, certificates and history. VERNIMP first shows which device answers and changes nothing until you confirm it.' });
+    const fields = V.connections.fields(adapter, { environment: p.environment }).map((f) => {
+      if (f.name === 'environment') return { ...f, type: 'text', hidden: true };
+      if (f.name === 'host') return { ...f, value: p.host };
+      if (f.name === 'port') return { ...f, value: p.port, fold: `Change port (${p.port})`, folded: true };
+      if (f.name === 'token') return { ...f, enhance: (_wrap, form) => bindDestination(form) };
+      // The stored setting counts. It is not part of this change.
+      if (f.name === 'allowLoopback') return { ...f, value: p.allowLoopback, showWhen: null, hidden: true, advanced: false };
+      return f;
+    });
+    const read = async () => (await api.call('connectionProfiles')).connectionProfiles.find((x) => x.id === p.id);
+    const uses = (now, identity, address) => now?.deviceIdentity === `${adapter.type}:${identity}` && V.model.addressOf(now) === address;
+    edit(root, {
+      id: 'change-device', submit: 'Check the device', clearSecrets: true,
+      fields: [{ name: 'adapter', label: 'System type', type: 'text', showWhen: () => false, readOnly: true, value: adapter.type }, ...fields],
+      async onSubmit(v) {
+        const target = { host: v.host, port: v.port, pins: (v.pins || []).map((x) => x.toLowerCase()), trustedRootsPem: v.trustedRootsPem || '' };
+        let token = v.token;
+        const call = (more) => ['replaceDevice', { params: { id: p.id }, body: { ...target, token, ...more } }];
+        let found;
+        try {
+          found = await api.call(...call());
+        } catch (error) {
+          const at = error.cause?.evidence?.retryAt;
+          throw at ? new api.ApiError(`${V.forms.explain(error)} Check it again after ${ui.dateTime(at)}.`, { status: error.status }) : error;
+        }
+        if (!ui.stillOpen(root)) return V.forms.CANCELLED;
+        const same = found.device === found.recorded;
+        const done = same ? `${p.name} is now reached at ${V.model.addressOf(target)}.` : `${p.name} now uses ${found.device}.`;
+        const NO_ANSWER = {};
+        const result = await V.approvals.perform({
+          heading: `${same ? 'Change the address' : 'Replace the device'} of ${p.name}`,
+          question: { action: 'device_replace', connectionProfileId: p.id, device: found.device, deviceKey: found.key, deviceRoots: found.roots },
+          subjects: [{ type: 'connection_profile', id: p.id, name: p.name }, ...found.places.map((x) => ({ type: 'binding', id: x.bindingId, name: placeWords(adapter, x) }))],
+          body: comparison(p, adapter, target, found, same),
+          confirm: same ? 'Change address' : `Replace with ${found.device}`,
+          done, unknown: NO_ANSWER,
+          again: { label: 'Check the device again…', run: async () => changeDevice(await read() || p, adapter) },
+          async revalidate() {
+            if (!uses(await read(), found.recorded, found.recordedAddress)) throw new api.ApiError(`${p.name} was changed after this check.`);
+          },
+          request: () => call({ device: found.device, key: found.key, recorded: found.recorded, recordedAddress: found.recordedAddress }),
+          discard: () => { token = ''; }, hasKey: false, readFirst: true,
+          after: () => V.app.reload(),
+        });
+        if (result === NO_ANSWER) {
+          const now = await read().catch(() => null);
+          if (uses(now, found.device, V.model.addressOf(target))) toast(done, { carry: true });
+          else toast(now ? `No answer from the server. ${p.name} still uses ${found.recorded}. Check the device again.`
+            : `No answer from the server. Reload the page to see which device ${p.name} uses.`, { tone: 'error', carry: true });
+          V.app.reload();
+        }
+        return V.forms.CANCELLED;
+      },
+    });
+    // The address is known, so its certificate is read at once.
+    $('#change-device-host', root).dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  const placeWords = (adapter, { kind, params }) => [V.parts.placeName({ label: V.model.placeLabel(adapter.binding_kinds?.find((k) => k.kind === kind) || { kind }) }),
+    ...Object.entries(params || {}).filter(([k, v]) => v && k !== V.model.CREDENTIAL_PARAM).map(([, v]) => v)].join(' · ');
+
+  function comparison(p, adapter, target, found, same) {
+    const side = (title, address, identity, key) => html`<li><p class="cause-place">${title}</p><dl>
+      <div><dt>Identity</dt><dd><code class="break">${identity}</code></dd></div>
+      <div><dt>Address</dt><dd class="break">${address}</dd></div>
+      <div><dt>Key</dt><dd><code class="break">${key}</code></dd></div></dl></li>`;
+    const known = same && p.pins.includes(found.key);
+    const missing = found.places.filter((x) => x.problem), held = found.places.filter((x) => x.held && !x.problem);
+    const waits = missing.length + held.length, n = found.places.length;
+    const list = (title, places, then) => places.length > 0 && html`<h3>${title}</h3><ul>${places.map((x) => html`<li class="break">${placeWords(adapter, x)}</li>`)}</ul><p>${then}</p>`;
+    return html`${same && html`<p><strong>This is the same device at a new address.</strong> Its deliveries, approvals and rollbacks stay as they are.</p>`}
+      ${!same && waits > 0 && html`<p><strong>${n === 1 ? 'The only place here waits for you.' : waits === n ? `All ${n} places wait for you.` : `${waits} of ${n} places ${waits === 1 ? 'waits' : 'wait'} for you.`}</strong> The reason is below.</p>`}
+      ${!known && html`<p>Continue only if the ${!same && 'new '}device itself shows this certificate fingerprint:<br>${V.parts.copy(found.certificate, 'fingerprint')}</p>
+        <p>Its identity, such as a serial number, proves nothing. A unit in between can repeat it.</p>
+        <details><summary>Where do I find it?</summary><p>On the certificate page or the local console of the device, or in your browser at https://${V.model.addressOf(target)} from a network you trust.</p></details>`}
+      <ul class="cause-compare">${side('Recorded device', found.recordedAddress, found.recorded, p.pins.join(', ') || 'Trusted through its CA certificate')}
+        ${side(same ? 'Now' : 'New device', V.model.addressOf(target), found.device, found.key)}</ul>
+      ${found.roots.length > 0 && html`<p>The device is trusted through ${found.roots.length === 1 ? 'this CA certificate' : 'these CA certificates'}, also with another key later:</p>
+        <ul>${found.roots.map((r) => html`<li><code class="break">${r}</code></li>`)}</ul>`}
+      ${!same && html`${list('Not on the new device', missing, 'Set it up on the device, then choose Deliver on the page of the system. Or remove the place.')}
+        ${list('Saved without delivery', held, 'Choose Deliver on the page of the system when ready.')}
+        ${waits < n && html`<p>${waits ? n - waits === 1 ? 'The other place gets' : 'The other places get' : n === 1 ? 'Its place gets' : 'Every place gets'} the newest certificate, also a renewal whose delivery you postponed. VERNIMP delivers it by itself when no pause or delivery window holds it back. Standing approvals stay valid for this system. Without one, this confirmation covers the first delivery.</p>`}
+        <p>Open deliveries and unused single-use approvals for ${found.recorded} end. What was stored from it for a rollback is never written to ${found.device}.</p>`}`;
+  }
+
+  V.actions.register('change-management-address', async (el) => {
+    const data = await subject(el.dataset.id);
     const p = data?.profile;
     const adapter = data?.manifest || data?.adapter;
     if (!admin() || !p || p.id !== el.dataset.id || !device(adapter)) return;
+    if (p.deviceIdentity) return changeDevice(p, adapter);
     const root = ui.openEditor(`Change address for ${p.name}`, {
-      wide: true, owner: null,
-      description: `${V.model.addressOf(p)} stays available. Save a separate connection with its own trust and token, then choose which consumer to move.`,
+      owner: null,
+      description: `${V.model.addressOf(p)} stays available. Save a separate ${V.ui.ENVIRONMENTS[p.environment]} connection with its own credential, then choose which system to move.`,
     });
     const fields = V.connections.fields(adapter, { environment: p.environment }).map((f) => {
-      if (f.name === 'environment') return { ...f, options: f.options.filter((o) => o.value === p.environment), hint: 'The new connection stays in this environment.' };
-      if (f.name === 'host') return { ...f, value: p.deviceIdentity ? '' : p.host,
-        validate: (v, all) => p.deviceIdentity && v?.toLowerCase().replace(/\.$/, '') === p.host
-          ? 'To keep this device and its bindings, close this form and choose Change port.' : f.validate?.(v, all) || '' };
+      if (f.name === 'environment') return { ...f, type: 'text', hidden: true };
+      if (f.name === 'host') return { ...f, value: p.host };
       if (f.name === 'port') return { ...f, value: p.port, validate: (port, all) =>
         port === p.port && all.host?.toLowerCase().replace(/\.$/, '') === p.host ? 'Change the host or port first.' : '' };
       if (f.name === 'token') return { ...f, label: 'New API token', enhance: (_wrap, form) => bindDestination(form) };
       return f;
     });
     edit(root, {
-      id: 'change-address', submit: 'Save new connection', columns: true, clearSecrets: true,
+      id: 'change-address', submit: 'Save new connection', clearSecrets: true,
       fields: [
-        { ...V.connections.nameField('name', 'New connection name'), value: nameFor(p.name) },
-        { name: 'adapter', label: 'System type', type: 'text', hidden: true, readOnly: true, value: adapter.type },
+        { ...V.connections.nameField('name', 'New connection name'), value: nameFor(p.name), advanced: true },
+        { name: 'adapter', label: 'System type', type: 'text', showWhen: () => false, readOnly: true, value: adapter.type },
         ...fields,
       ],
       onSubmit: (v, { keyFor }) => V.connections.create(adapter, v.name, { ...v, environment: p.environment }, keyFor),
@@ -92,11 +215,11 @@
         try {
           linked = (await api.call('consumers')).consumers.filter((c) => c.connectionProfileId === p.id);
         } catch {
-          return showResult(href, 'Connection saved. Open Consumers to choose which system to move.');
+          return showResult(href, 'Connection saved. Open Systems to choose which system to move.');
         }
         if (!root.isConnected) return;
         if (!linked.length) return showResult(href, 'New connection saved. The original is unchanged.');
-        const picker = ui.openEditor('New connection saved', { description: `${result.name} is ready. These consumers still use ${p.name}. Move each one separately.` });
+        const picker = ui.openEditor('New connection saved', { description: `${result.name} is ready. These systems still use ${p.name}. Move each one separately.` });
         put($('#form-host', picker), html`<ul class="plain spaced">${linked.map(c => html`<li>${button(`Move ${c.name}…`, {
           action: 'move-consumer', data: { id: c.id, target: result.id, from: p.id },
         })}</li>`)}</ul><div class="actions">${linkButton('Open new connection', href)}</div>`);
@@ -135,7 +258,7 @@
   async function move(source, adapter, target) {
     if (!adapter || adapter.capabilities.in_process) return;
     const worker = adapter.capabilities.async_external_actor;
-    const root = ui.openEditor(source.name ? `Move ${source.name}` : 'Move consumer', { owner: null });
+    const root = ui.openEditor(source.name ? `Move ${source.name}` : 'Move system', { owner: null });
     const host = $('#form-host', root);
     put(host, html`<p role="status">Checking available connections…</p>`);
     ui.focusEditor(root);
@@ -145,12 +268,12 @@
         api.call('consumer', { params: { id: source.id } }), api.call('connectionProfiles'), worker ? api.call('hosts') : null,
       ]);
     } catch (error) {
-      if (root.isConnected) put(host, html`<p role="alert">${target && 'The new connection was saved.'} Open the consumer and try again. ${V.forms.explain(error, { write: false })}</p>`);
+      if (root.isConnected) put(host, html`<p role="alert">${target && 'The new connection was saved.'} Open the system and try again. ${V.forms.explain(error, { write: false })}</p>`);
       return;
     }
     if (!root.isConnected) return;
     if (c.connectionProfileId !== source.connectionProfileId || c.adapterType !== adapter.type) {
-      put(host, html`<p role="alert">The connection changed. Open the consumer to review its current destination.</p>${linkButton('Open consumer', `#consumers/${c.id}`)}`);
+      put(host, html`<p role="alert">The connection changed. Open the system to review its current destination.</p>${linkButton('Open system', `#consumers/${c.id}`)}`);
       return;
     }
     const options = choices(c, adapter, profiles.connectionProfiles, agents?.hosts || []);
@@ -159,20 +282,20 @@
     const scope = html`<p>${saved && html`<strong>${saved.name} saved.</strong> `}${c.name} uses <strong>${original?.name || c.connection}</strong> · ${environment(c.environment)}</p>`;
     if (!options.length || (target && !options.some(o => o.value === target))) {
       put(host, html`${scope}<p role="status">${worker
-        ? 'Choose an active host on the same platform in this environment. Check enrollment and inventory in Hosts.'
+        ? 'Choose an active host on the same platform in this environment. Check enrollment and inventory under Agents.'
         : 'No matching destination is ready. Check the system type, environment and connection status.'}</p>
-        <p>${c.ownerTeamId ? 'The owner team needs access to the destination.' : 'For a consumer without an owner team, choose a connection without team grants.'}</p>
+        <p>${c.ownerTeamId ? 'The owner team needs access to the destination.' : 'For a system without an owner team, choose a connection without team grants.'}</p>
         <div class="actions">${c.ownerTeamId && linkButton('Review team access', '#settings/teams')}
-        ${worker ? linkButton('Open Hosts', '#hosts') : linkButton('Open connections', '#consumers/connections')}
+        ${worker ? linkButton('Open Agents', '#agents') : linkButton('Open connections', '#consumers/connections')}
         ${!worker && !target && linkButton('Add connection', '#consumers/connections/new')}</div>`);
       return;
     }
     const separate = c.bindings.length > 0 || !c.actions?.move?.allowed;
-    const copy = { ...V.connections.nameField('replacementName', 'Replacement consumer name'), value: nameFor(c.name) };
+    const copy = { ...V.connections.nameField('replacementName', 'Replacement system name'), value: nameFor(c.name) };
     edit(root, {
-      id: 'move-consumer', submit: separate ? 'Create replacement' : 'Move consumer',
-      intro: html`${scope}${separate ? html`<p>This consumer is still in use. Its bindings, approvals, schedule and history stay here. The replacement starts paused. Add and approve its bindings separately.</p>`
-        : html`<p>This consumer has no active links. Its name, owner and scheduling settings stay the same. Nothing changes on either system.</p>`}`,
+      id: 'move-consumer', submit: separate ? 'Create replacement' : 'Move system',
+      intro: html`${scope}${separate ? html`<p>This system is still in use. Its bindings, approvals, schedule and history stay here. The replacement starts paused. Add and approve its bindings separately.</p>`
+        : html`<p>This system has no active links. Its name, owner and scheduling settings stay the same. Nothing changes on either system.</p>`}`,
       fields: [
         { name: 'connectionProfileId', label: 'New connection', type: 'select', required: true,
           options, value: target || (options.length === 1 ? options[0].value : '') },
@@ -183,146 +306,162 @@
         environment: c.environment, ownerTeamId: c.ownerTeamId || '', ...(separate && { replacementName: v.replacementName }),
       }, keyFor),
       onSuccess: (result) => showResult(`#consumers/${encodeURIComponent(result.id)}`, separate
-        ? 'Replacement created paused. Add bindings and review scheduling.' : 'Consumer moved. The original connection is still available.'),
+        ? 'Replacement created paused. Add bindings and review scheduling.' : 'System moved. The original connection is still available.'),
     });
   }
 
   const rank = (env) => ['lab', 'staging', 'production'].indexOf(env);
-  const renewal = (days) => days ? `${days} ${days === 1 ? 'day' : 'days'} before expiry` : 'Automatic';
+  const systems = (n) => (n === 1 ? 'the same system' : `the same ${n} systems`);
 
-  function reviewRevision(root, c, definition, plan, dnsProfiles, template) {
+  /** What the change does, and the one confirmation for the order and its delivery. */
+  function reviewChange(root, c, { change, plan, shown, confirmed }) {
     const host = $('#form-host', root);
     const draft = $('form', host);
-    const dns = dnsProfiles.filter((p) => definition.dnsProfileIds?.includes(p.id)).map((p) => p.name);
-    const compare = (label, before, after) => html`<p class="break"><strong>${label}</strong><br>${before !== after && html`${before} → `}${after}</p>`;
+    const back = () => {
+      host.replaceChildren(draft);
+      $('#change-certificate-submit', host).focus();
+    };
+    const row = (label, before, after) => before !== after && html`<div><dt>${label}</dt><dd class="break">${after || 'None'}<small>Now ${before || 'none'}</small></dd></div>`;
+    const added = plan.names.filter((n) => !c.names.includes(n)), removed = c.names.filter((n) => !plan.names.includes(n));
+    const list = (names) => html`<ul class="plain">${names.map((n) => html`<li><code>${n}</code></li>`)}</ul>`;
+    const needs = (p) => (p.problem ? 0 : p.uncovered ? 1 : 2);
+    const places = [...plan.places].sort((a, b) => needs(a) - needs(b) || a.consumer.localeCompare(b.consumer));
+    const blocked = places.some((p) => p.problem);
+    const served = new Set(places.filter((p) => !p.later).map((p) => p.consumerId)).size;
+    const label = (p) => {
+      const binding = c.rows?.find((r) => r.binding.id === p.bindingId)?.binding;
+      return binding ? V.certificateActions.bindingIdentity(binding).title : p.kind;
+    };
+    const window = (p) => c.rows?.find((r) => r.consumer.id === p.consumerId)?.consumer.deliveryWindow;
+    const and = (parts) => parts.filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
+    // The approval that goes on: what it allows, where and until when.
+    const grant = plan.approval;
+    const covered = grant?.actions.includes('deliver') ? places.filter((p) => grant.bindingIds.includes(p.bindingId)) : [];
+    const where = covered.length < places.length ? and(covered.map((p) => `${p.consumer} (${label(p)})`)) : places.length === 1 ? 'this system' : 'all these systems';
+    const renewals = grant && ` You also approve ${and(['later renewals', grant.actions.includes('retry') && 'retries', covered.length && `their delivery to ${where}`])}, ${grant.expiresAt ? `until ${V.ui.dateTime(grant.expiresAt)}` : 'without an end date'}.`;
+    const confirm = served ? `Issue and deliver to ${systems(served)}` : 'Issue certificate';
     V.forms.mount(host, {
-      id: 'revision-review', labelledBy: 'modal-title', submit: 'Save paused revision', fields: [],
-      intro: html`<h3 tabindex="-1" id="revision-heading">Review ${definition.name}</h3>
-        ${compare('Issuer', `${c.caProfile} (${plan.previousIssuerEnvironment})`, `${plan.issuer} (${plan.issuerEnvironment})`)}
-        ${compare('Certificate environment', c.environment, plan.environment)}
-        ${plan.previousIssuerEnvironment === 'staging' && plan.issuerEnvironment === 'production' && html`<p class="notice"><strong>Moving from staging to production</strong><br>Check the production issuer and DNS choices. The staging certificate keeps its existing settings. Production issuance and delivery need separate approval.</p>`}
-        ${plan.environment === 'production' && plan.issuerEnvironment !== 'production' && html`<p class="notice">The issuer is still in ${plan.issuerEnvironment}. Choose a production issuer to obtain a production certificate.</p>`}
-        ${compare('Names', c.names.join(', '), plan.names.join(', '))}
-        ${compare('Common name', (c.commonName ?? 'First DNS name') || 'None', (definition.commonName ?? 'First DNS name') || 'None')}
-        ${compare('Template', c.templateName ? `${c.templateName}, version ${c.templateVersion}` : 'CA defaults', template)}
-        ${compare('DNS providers', c.dnsProfiles.map((p) => p.name).join(', ') || 'None', dns.join(', ') || 'None')}
-        ${compare('Key', c.keyPolicy, definition.keyPolicy)}
-        ${compare('Renewal', renewal(c.renewBeforeDays), renewal(definition.renewBeforeDays))}
-        <h3>Bindings and approvals</h3>
-        <p>${c.name} keeps its schedule, versions, bindings and approvals. No order or delivery starts.</p>
-        ${plan.standing && html`<p>The original standing approval lists ${plan.standing.bindingIds.length} bindings. Switching a binding can invalidate it. Review the remaining scope after each switch.</p>
-          ${(plan.standing.scopeChanged || plan.standing.approverDisabled) && html`<p>Review the original approval now. Its scope or administrator access has changed.</p>`}`}
-        ${plan.bindings.length ? html`<ul>${plan.bindings.map((b) => html`<li class="break">
-          <strong>${b.consumer}</strong> · ${b.kind} · ${b.environment} · ${b.id}
-          ${plan.standing?.bindingIds.includes(b.id) && html`<br>Listed in the original standing approval.`}
-          ${b.nameProblem && html`<br>The adapter rejected these names. Review the binding before switching.`}
-          ${b.keyProblem && html`<br>This service cannot use the new key type. The binding stays with ${c.name}.`}
-          ${b.uncovered?.length && html`<br>Names missing from the revision · ${b.uncovered.join(', ')}`}
-          ${!b.nameProblem && !b.uncovered?.length && html`<br>No stored name conflict found. Check the service before switching.`}
-          ${(b.production || b.receivesKey) && html`<br>A new pairing needs approval${b.receivesKey && ' for private key delivery'}.`}
-        </li>`)}</ul>` : html`<p>No bindings to switch.</p>`}
-        ${c.keyPolicy !== definition.keyPolicy && html`<p>Check that each service supports the new key type and size.</p>`}
-        <h3>After saving</h3>
-        <p>${plan.environment === 'production' ? 'Approve issuance for the new definition. ' : ''}Choose Issue, check the issued certificate and review each switch separately. No grants transfer. Review renewal approvals before resuming the schedule.</p>`,
-      onCancel() {
-        host.replaceChildren(draft);
-        $('#change-names-submit', host).focus();
+      id: 'change-review', labelledBy: 'modal-title', submit: confirm, clearAfterAttempt: ['ownPassword'],
+      fields: plan.production && !blocked && !confirmed ? V.confirm.passwordFields() : [],
+      intro: html`<h3 tabindex="-1" id="change-heading">What changes</h3>
+        <dl class="definition">
+          ${added.length > 0 && html`<div><dt>New names</dt><dd>${list(added)}</dd></div>`}
+          ${removed.length > 0 && html`<div><dt>Removed names</dt><dd>${list(removed)}</dd></div>`}
+          ${shown.map(([name, before, after]) => row(name, before, after))}
+          ${row('CA', c.caProfile, plan.issuer)}
+          ${row('Environment', V.ui.ENVIRONMENTS[c.environment], V.ui.ENVIRONMENTS[plan.environment])}
+          ${V.approvals.agentsRow(grant?.enrollmentAgents)}
+        </dl>
+        <h3>Where it is delivered</h3>
+        ${places.length ? html`<ul class="plain spaced" id="change-places">${places.map((p) => html`<li class="break"><strong>${p.consumer}</strong> · ${label(p)}
+          ${p.problem ? html`<p class="error-text">It cannot use the changed certificate: ${p.problem}</p>`
+            : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : window(p) && html`<small>Gets it in its maintenance window.</small>`}
+          ${p.uncovered?.length && html`<p class="notice"><strong>Still checked as ${p.uncovered.join(', ')}.</strong> The new certificate does not cover ${p.uncovered.length === 1 ? 'that name' : 'those names'}. If clients use a new name there, change the endpoint of this binding afterwards.</p>`}</li>`)}</ul>`
+          : html`<p>It is not used on any system yet.</p>`}
+        ${blocked ? html`<p role="alert">Go back and choose something that every system can use, or remove the certificate from that system first.</p>`
+          : html`${c.currentVersion > 0 && html`<p>Every system keeps the present certificate until the new one is delivered there. If the CA refuses the order, nothing changes.</p>`}
+          <p>${plan.renews ? 'Later renewals use the new settings.'
+            : plan.approvalDue ? 'The renewal approval is still being carried over from the last change. To keep it, go back and review again in a minute.'
+              : 'It does not renew by itself until an administrator approves that.'}${plan.production && ` With your confirmation you approve this order${served ? ' and its delivery' : ''}.${renewals || ''}`}</p>
+          ${plan.production && (confirmed ? V.confirm.recentNote(confirmed) : V.confirm.note())}`}`,
+      onCancel: back,
+      onSubmit(values, { keyFor }) {
+        const body = { change, review: plan.review };
+        const send = (proof) => post('changeCertificate', c.id, { ...body, ...proof }, () => keyFor(body));
+        return plan.production ? V.confirm.guarded({ covered: !!confirmed, values, route: 'reauthCertificateChange', params: { id: c.id }, body, host }, send) : send({});
       },
-      onSubmit: (_, { keyFor }) => post('createCertificateRevision', c.id, { definition, review: plan.review }, keyFor),
-      onSuccess: (result) => showResult(`#certificates/${encodeURIComponent(result.id)}`, 'Revision saved paused. Review the settings before issuing.'),
+      onSuccess() {
+        ui.closeModal();
+        toast('The changed certificate is being issued.', { tone: 'success' });
+        return V.app.reload();
+      },
     });
-    $('#revision-review-cancel', host).textContent = 'Back to editing';
-    $('#revision-heading', host).focus();
+    $('#change-review-cancel', host).textContent = 'Back';
+    if (blocked) $('#change-review-submit', host).remove();
+    $('#change-heading', host).focus();
   }
 
-  V.actions.register('change-certificate-names', async (el) => {
+  V.actions.register('change-certificate', async (el) => {
     const c = V.current.data;
     if (!admin() || !c || c.id !== el.dataset.id || !managed(c)) return;
-    const root = ui.openEditor(`Revise ${c.name}`, { wide: true });
+    const root = ui.openEditor(`Change ${c.name}`, { wide: true });
     const host = $('#form-host', root);
     if ($('form', host)) return ui.focusEditor(root);
-    if (c.acmePreauthorizedOnly) {
-      put(host, html`<p>This certificate relies on existing CA authorizations. Choose validation for the new names on a new certificate.</p>
-        ${linkButton('New certificate', '#certificates/new', 'primary')}`);
-      return ui.focusEditor(root);
-    }
-    put(host, html`<p role="status">Loading issuer and DNS settings…</p>`);
+    put(host, html`<p role="status">Loading CAs and DNS providers…</p>`);
+    // An order that stopped is corrected, not typed again.
+    const from = c.pendingChange || c;
     let caProfiles, dnsProfiles;
     const cache = new Map();
     try {
       [{ caProfiles }, { dnsProfiles }] = await Promise.all([api.call('caProfiles'), api.call('dnsProfiles')]);
-      const current = caProfiles.find((p) => p.id === c.caProfileId);
-      if (['acme', 'vernimp'].includes(current.source)) {
-        const { templates } = await api.call('certificateTemplates', { params: { id: current.id } });
-        cache.set(current.id, templates);
+      const selected = caProfiles.find((p) => p.id === from.caProfileId);
+      if (['acme', 'vernimp'].includes(selected?.source)) {
+        const { templates } = await api.call('certificateTemplates', { params: { id: selected.id } });
+        cache.set(selected.id, templates);
       }
     } catch (error) {
       if (root.isConnected) put(host, html`<p role="alert">${V.forms.explain(error, { write: false })}</p>`);
       return;
     }
     if (!root.isConnected) return;
-    const current = caProfiles.find((p) => p.id === c.caProfileId);
-    const choices = caProfiles.filter((p) => p.source !== 'manual' && rank(p.environment) >= rank(current.environment));
+    const present = caProfiles.find((p) => p.id === c.caProfileId);
+    const choices = caProfiles.filter((p) => p.source !== 'manual' && rank(p.environment) >= rank(present?.environment));
     const identity = V.templates.renderCertificateNameFields(choices, host, cache);
-    const issuer = (v) => choices.find((p) => p.id === (v.caProfileId || c.caProfileId));
-    const acme = (v) => issuer(v)?.source === 'acme';
+    const acme = (v) => choices.find((p) => p.id === (v.caProfileId || from.caProfileId))?.source === 'acme';
+    const isIP = (name) => name.includes(':') || /^\d+(\.\d+){3}$/.test(name);
     const initial = {
-      names: c.sans?.filter((s) => s.type === 'dns').map((s) => s.value) ?? c.names,
-      ipSANs: c.sans?.filter((s) => s.type === 'ip').map((s) => s.value) || [],
+      names: from.names.filter((n) => !isIP(n)), ipSANs: from.names.filter(isIP),
       commonName: c.commonName === undefined ? '@first' : c.commonName || '@none',
       templateId: c.templateId || 'default',
     };
+    const providers = from.dnsProfileIds || c.dnsProfiles.map((p) => p.id);
     const form = V.forms.mount(host, {
-      id: 'change-names', labelledBy: 'modal-title', columns: true, previewOnly: true,
-      submit: 'Review revision', onCancel: () => ui.requestModalClose(),
-      intro: html`<p>${c.name} stays in use. Save a separate paused revision with the same owner and subject.</p>
-        ${current.environment === 'staging' && html`<p>Moving to production? ${choices.some((p) => p.environment === 'production')
-          ? 'Choose a production issuer and check which DNS providers will answer its challenges. Changing only the certificate environment keeps the staging issuer.'
-          : html`Add a production issuer in <a href="#settings/ca">Certificate authorities</a> first.`}</p>`}`,
-      redrawOn: ['caProfileId', 'dnsProfileIds', 'templateId'],
+      id: 'change-certificate', labelledBy: 'modal-title', columns: true, previewOnly: true,
+      submit: 'Review change', onCancel: () => ui.requestModalClose(),
+      redrawOn: ['caProfileId', 'templateId'],
       fields(v) {
-        const profiles = acme(v) ? dnsProfiles.filter((p) => v.dnsProfileIds?.includes(p.id)) : [];
-        const minimum = Math.max(rank(c.environment), rank(issuer(v)?.environment), ...profiles.map((p) => rank(p.environment)));
-        const env = V.settingsFields.environment(rank(v.environment) >= minimum ? v.environment : ['lab', 'staging', 'production'][minimum]);
         const [template, ...names] = identity.fields(v);
         return [
-          { ...V.connections.nameField('name', 'Revision name'), value: nameFor(c.name) },
           ...names.filter((f) => f.name in initial).map((f) => ({ ...f, value: initial[f.name] })),
           { name: 'caProfileId', label: 'Certificate authority', type: 'select', column: 'right', required: true,
-            options: choices.map((p) => ({ value: p.id, label: `${p.name} (${p.environment})` })), value: c.caProfileId },
-          { ...template, value: initial.templateId, hint: 'Check the destination template and its current version before saving.' },
+            options: choices.map((p) => ({ value: p.id, label: `${p.name} (${p.environment})` })), value: from.caProfileId },
+          { ...template, value: initial.templateId },
           { name: 'dnsProfileIds', label: 'DNS providers', type: 'choices', column: 'right', required: true,
             requiredText: 'Choose a DNS provider with a matching zone.', showWhen: acme,
-            options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${p.environment} · ${p.zones.join(', ')}` })),
-            value: c.dnsProfiles.map((p) => p.id) },
-          { ...env, derivedValue: true, column: 'right', options: env.options.filter((o) => rank(o.value) >= minimum),
-            hint: 'Use the current environment or higher. Production requires new approvals.' },
-          { ...identity.key(v), column: 'right', value: c.keyPolicy },
-          V.renewalDaysField(c, true),
+            options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${p.environment} · ${p.zones.join(', ')}` })), value: providers },
+          { ...identity.key(v, from.keyPolicy), column: 'right', value: from.keyPolicy },
         ];
       },
       async onSubmit(v) {
         if (!identity.ready(v)) throw new api.ApiError('Wait for templates to load. If loading failed, reopen this editor.');
-        const body = identity.body(v);
-        delete body.subject;
-        if (c.commonName !== undefined && !body.sans) {
-          body.sans = body.names.map((value) => ({ type: 'dns', value }));
-          body.commonName = body.names[0];
-          delete body.names;
+        const change = { ...identity.body(v), caProfileId: v.caProfileId, dnsProfileIds: acme(v) ? v.dnsProfileIds || [] : [], keyPolicy: v.keyPolicy };
+        delete change.subject; // it stays
+        if (c.commonName !== undefined && !change.sans) {
+          change.sans = change.names.map((value) => ({ type: 'dns', value }));
+          change.commonName = change.names[0];
+          delete change.names;
         }
-        const definition = { ...body, name: v.name, ownerTeamId: c.ownerTeamId || '', caProfileId: v.caProfileId,
-          dnsProfileIds: v.dnsProfileIds || [], environment: v.environment, keyPolicy: v.keyPolicy, renewBeforeDays: v.renewBeforeDays ?? 0 };
-        const selected = cache.get(v.caProfileId)?.find((t) => t.id === v.templateId);
-        const template = selected?.version ? `${selected.name}, version ${selected.version}` : 'CA defaults';
-        const plan = await api.call('previewCertificateRevision', { params: { id: c.id }, body: definition });
+        const chosen = cache.get(v.caProfileId)?.find((t) => t.id === v.templateId);
+        const template = (name, version) => (version ? `${name}, version ${version}` : 'CA defaults');
+        const provider = (ids) => dnsProfiles.filter((p) => ids.includes(p.id)).map((p) => p.name).join(', ');
+        const plan = await api.call('reviewCertificateChange', { params: { id: c.id }, body: change });
         if (JSON.stringify(form.values()) !== JSON.stringify(v)) throw new api.ApiError('The draft changed. Review it again.');
-        return { definition, plan, template };
+        return { change, plan, shown: [
+          ...(c.commonName === undefined && !change.sans ? [] : [['Common name', c.commonName ?? c.names[0], change.commonName ?? change.names[0]]]),
+          ['Template', template(c.templateName, c.templateVersion), template(chosen?.name, chosen?.version)],
+          ['DNS providers', provider(c.dnsProfiles.map((p) => p.id)), provider(change.dnsProfileIds)],
+          ['Key', V.ui.keyName(c.keyPolicy), V.ui.keyName(change.keyPolicy)],
+        ] };
       },
-      onSuccess: ({ definition, plan, template }) => reviewRevision(root, c, definition, plan, dnsProfiles, template),
+      async onSuccess(result) {
+        const opening = root.firstElementChild;
+        const confirmed = result.plan.production ? await V.confirm.covering('certificate.change') : null;
+        if (root.closest('dialog')?.open && root.firstElementChild === opening) reviewChange(root, c, { ...result, confirmed });
+      },
     });
     identity.bind(form);
     ui.focusEditor(root);
   });
 
-  V.replacements = { connectionActions, namesAction };
+  V.replacements = { connectionActions, connectDevice, changeAction, pendingChange };
 })();

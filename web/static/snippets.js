@@ -17,13 +17,21 @@
     return missing ? null : out;
   }
 
-  const markup = (snippets) => snippets.map((s) => html`<details class="snippet"><summary>${s.title}</summary>
+  /** key: the details of one place, so that a page drawn again keeps them open. */
+  const markup = (snippets, key = '') => snippets.map((s) => html`<details class="snippet" ${key && html`data-detail="snippet ${key}"`}><summary>${s.title}</summary>
     ${s.hint && html`<p class="hint">${s.hint}</p>`}
     <div class="host-command"><pre class="update-command">${s.text}</pre>${button(html`Copy<span class="visually-hidden"> ${s.title}</span>`, { action: 'copy-snippet' })}</div></details>`);
 
   V.actions.register('copy-snippet', async (el) => {
     try {
       await navigator.clipboard.writeText(el.closest('.host-command').querySelector('pre').textContent);
+      toast('Copied.');
+    } catch { toast('Could not copy. Select the text and copy it.'); }
+  });
+
+  V.actions.register('copy-value', async (el) => {
+    try {
+      await navigator.clipboard.writeText(el.dataset.value);
       toast('Copied.');
     } catch { toast('Could not copy. Select the text and copy it.'); }
   });

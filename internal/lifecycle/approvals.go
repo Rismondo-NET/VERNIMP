@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
@@ -43,6 +44,11 @@ type ApprovalQuestion struct {
 	// BindingKind and BindingParams are the place a pairing would create.
 	BindingKind   string
 	BindingParams map[string]string
+	// FirstDelivery says that the new place also gets its first delivery.
+	FirstDelivery bool
+	// The new device of a replacement, as its check showed it.
+	Device, DeviceKey string
+	DeviceRoots       []string
 }
 
 // ScopeOf builds the scope of an action from the objects it is about, reading
@@ -69,6 +75,13 @@ func (s *Service) scopeAndRetryJob(ctx context.Context, q ApprovalQuestion) (app
 		return approval.Scope{}, j, invalid("the first setup of a binding resumes only under the approval it was started with; no retry approval can be given for it")
 	}
 	sc, err := s.jobScope(ctx, j)
+	if err == nil && j.Kind == acme.Kind {
+		left, err := s.Issuer.LeftRecords(ctx, s.DB.SQL(), j.ID)
+		if err != nil {
+			return approval.Scope{}, j, err
+		}
+		sc = withWriters(sc, left)
+	}
 	// A delayed removal still requires the exact receipt and version.
 	if j.Kind != deploy.KindRetire {
 		sc.Action, sc.Job, sc.JobAction = approval.ActionRetry, j.ID, j.Params["action"]
@@ -159,8 +172,8 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		return importExistingScope(c), err
 	}
 	if !slices.Contains([]string{approval.ActionIssue, approval.ActionForceRenew, approval.ActionRenew, approval.ActionDeliver,
-		approval.ActionRollback, approval.ActionRollbackCompensating, approval.ActionImportOnly, approval.ActionPair, approval.ActionPinChange,
-		approval.ActionDNSTest, approval.ActionCredentialReplace, approval.ActionConfirmWorker, approval.ActionEnableWorkerDelivery,
+		approval.ActionRollback, approval.ActionRollbackCompensating, approval.ActionImportOnly, approval.ActionPair, approval.ActionFirstDelivery, approval.ActionPinChange,
+		approval.ActionDNSTest, approval.ActionCredentialReplace, approval.ActionDeviceReplace, approval.ActionConfirmWorker, approval.ActionEnableWorkerDelivery,
 		approval.ActionAgentUpdate, approval.ActionCAActivate, approval.ActionCARevoke, approval.ActionADCSResubmit}, q.Action) {
 		return sc, invalid("action is not one the gate knows")
 	}
@@ -225,7 +238,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			sc.Job = q.JobID
 		}
 		return sc, nil
-	case approval.ActionDeliver, approval.ActionImportOnly, approval.ActionPair:
+	case approval.ActionDeliver, approval.ActionImportOnly, approval.ActionPair, approval.ActionFirstDelivery:
 		c, err := certificate(q.CertificateID)
 		if err != nil {
 			return sc, err
@@ -238,6 +251,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 		cn, err := consumer(q.ConsumerID)
 		if err != nil {
 			return sc, err
+		}
+		if q.Action == approval.ActionFirstDelivery {
+			return s.firstDeliveryScope(ctx, db, c, cn)
 		}
 		sc, err = s.deliveryScope(ctx, db, q.Action, c, cn)
 		if err == nil && q.Action != approval.ActionPair {
@@ -269,6 +285,9 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			if err == nil {
 				err = s.workerPairScope(ctx, &sc)
 			}
+			if err == nil && q.FirstDelivery {
+				err = s.withFirstDelivery(ctx, db, c, &sc)
+			}
 		}
 		return sc, err
 	case approval.ActionRollback, approval.ActionRollbackCompensating:
@@ -285,13 +304,19 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, invalid("unknown binding of this consumer")
 		}
 		return sc, err
-	case approval.ActionPinChange, approval.ActionCredentialReplace:
+	case approval.ActionPinChange, approval.ActionCredentialReplace, approval.ActionDeviceReplace:
 		p, err := store.GetConnectionProfile(ctx, db, q.ConnectionID)
 		if errors.Is(err, store.ErrNotFound) {
 			return sc, invalid("unknown connection profile")
 		}
 		if err != nil {
 			return sc, err
+		}
+		if q.Action == approval.ActionDeviceReplace {
+			if q.Device == "" || q.DeviceKey == "" || q.MCPPreview || approval.IsMCP(ctx) {
+				return sc, invalid("check the new device in the console and name it with its key")
+			}
+			return s.deviceReplaceScope(ctx, db, p, q.Device, q.DeviceKey, q.DeviceRoots)
 		}
 		return s.connectionChangeScope(ctx, db, q.Action, p)
 	case approval.ActionDNSTest:

@@ -165,7 +165,7 @@ func TestATenantAnswersOnlyForNamesOfItsOwnAndWhileItRuns(t *testing.T) {
 func TestAListenerThatIsOffSaysWhichSettingOpensIt(t *testing.T) {
 	x := index()
 	x.HTTPListen, x.TLSListen = "", ""
-	for method, setting := range map[string]string{dnsprovider.HTTP01: "http_validation_listen", dnsprovider.TLSALPN01: "tls_validation_listen"} {
+	for method, setting := range map[string]string{dnsprovider.HTTP01: "HTTP-01 listener", dnsprovider.TLSALPN01: "TLS-ALPN-01 listener"} {
 		p := listening(t, x, method, Cell{}, netguard.Policy{}, name)
 		for what, err := range map[string]error{"ready": p.Ready(t.Context()), "present": p.Present(t.Context(), name, value)} {
 			if err == nil || !strings.Contains(err.Error(), setting) || reason(err) != listenerOff || remote.KindOf(err) != remote.Terminal {
@@ -592,7 +592,7 @@ func TestAnOrderHoldsAllOfItsTLSNamesOrNone(t *testing.T) {
 	}
 	refused := Cell{Allow: func(context.Context, string) error { return remote.Errorf(remote.Terminal, "not here") }}
 	err := listening(t, again, dnsprovider.TLSALPN01, refused, netguard.Policy{}, name).Hold(t.Context(), "seven", map[string]string{name: "seven.key"})
-	if reason(err) != otherTenant || hold("eight.key", name) != nil {
+	if reason(err) != permissionRefused || hold("eight.key", name) != nil {
 		t.Errorf("a tenant that may not answer took a name: %v", err)
 	}
 }

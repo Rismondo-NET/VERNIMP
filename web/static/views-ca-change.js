@@ -8,6 +8,7 @@
   const issues = {
     no_delivery: 'No delivery plan for this binding', superseded: 'Delivery superseded',
     rollback: 'Review the rollback check', failed: 'Latest check failed', no_endpoint: 'No live endpoint',
+    not_checked: 'Not checked, blocked by the scan allowlist',
   };
   const valid = (at) => Number.isFinite(Date.parse(at));
   const time = (at) => valid(at) ? when(at) : 'Unknown';

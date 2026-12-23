@@ -83,18 +83,91 @@
 .cause-step .actions:not(:first-child) {
   margin-top: var(--space-2);
 }
+/* A card that follows the message directly keeps its distance. */
+.cause + .card,
+.cause + section {
+  margin-top: var(--space-4);
+}
+/* Places of one service beside each other. They stack where the width is too small for both. */
+.cause-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--space-4);
+  margin: var(--space-4) 0;
+  padding: 0;
+  list-style: none;
+}
+.cause-compare > li {
+  min-width: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+.cause-compare .cause-place {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 28px;
+  font-weight: var(--weight-medium);
+}
+.cause-compare dl {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+.cause-compare dl > div {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  align-items: baseline;
+}
+.cause-compare dt {
+  color: var(--muted);
+}
+.cause-compare dd {
+  margin: 0;
+}
+/* The button beside an identifier stays small: 28 px high, enough for a finger with its spacing. */
+.cause-compare .copy-value {
+  min-height: 28px;
+  margin-inline-start: var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: var(--type-metadata);
+}
+/* Commands for the host: the title of each one, then the line to copy. */
+.cause-commands {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 46rem;
+  margin: var(--space-3) 0;
+}
+.cause-step .cause-command-title {
+  margin: 0;
+  color: var(--muted);
+}
+.cause-commands .host-command {
+  margin-top: var(--space-1);
+}
+.cause-commands .snippet .hint {
+  margin: 0 0 var(--space-2);
+}
 /* Inside a list row the row has its own buttons and its own spacing. */
-.worklist-body .cause {
+:is(.worklist-body, .work-text) .cause {
   max-width: none;
   margin: var(--space-2) 0 0;
 }
 td .cause {
   margin-top: var(--space-2);
 }
+.cause + .panel {
+  margin-top: var(--space-6);
+}
 /* Beside full-width blocks (a delivery's proof and endpoints) the box spans the same width; its
    sentences keep a readable line length, and its facts use the room. */
 .cause.cause-wide {
   max-width: none;
+}
+#host-attention .cause {
+  margin-bottom: var(--space-6);
 }
 .cause-wide :is(.cause-summary, .cause-step p, .cause-raw p) {
   max-width: var(--measure);
@@ -114,57 +187,35 @@ td .cause {
   }
 }
 
-/* The explanation of an address that answers as another device. */
-.identity-explainer {
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line-soft);
+/* A cause in a list row: text only, the row has the buttons. */
+.cause-line {
+  max-width: var(--measure);
   font-size: var(--type-supporting);
 }
-.identity-explainer h4 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--type-supporting);
-  font-weight: var(--weight-semibold);
+.cause-line > p {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
 }
-.identity-explainer h4:not(:first-child) {
-  margin-top: var(--space-4);
-}
-.identity-explainer .cause-facts {
-  margin-top: 0;
-}
-.identity-ways {
-  margin: 0 0 var(--space-3);
-  padding-inline-start: var(--space-5);
-}
-.identity-ways li + li {
-  margin-top: var(--space-2);
+.cause-line .cause-next {
+  color: var(--muted);
 }
 
-/* Trust this server, and the same fingerprint on the first-start screen. */
+/* Trust this server, and the same fingerprint on the first-administrator page. */
 .ca-fingerprint-line,
 .ca-fingerprint-form {
   margin: 0 0 var(--space-2);
   overflow-wrap: anywhere;
 }
-.gate-ca {
-  margin-top: var(--space-6);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  font-size: var(--type-supporting);
+.trust-steps details + details {
+  border-top: 1px solid var(--line);
 }
-.trust-steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: var(--space-4);
-}
-.trust-steps h3 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--type-body);
+.trust-steps summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
 }
 .trust-steps ol {
-  margin: 0;
+  margin: 0 0 var(--space-3);
   padding-inline-start: var(--space-5);
 }
 .trust-steps li + li {
@@ -175,4 +226,134 @@ td .cause {
 .device-cell small {
   display: block;
   color: var(--muted);
+}
+
+/* The repair dialog: the steps with their true state, and what is served now. Its upper edge stays where it is while the
+   content changes, also in the approval that it asks for. */
+dialog:has(.repair-dialog) {
+  --repair-top: min(12vh, 7rem);
+  margin-block: var(--repair-top) auto;
+  max-height: calc(100dvh - var(--repair-top) - var(--space-4));
+}
+.editor-dialog .editor.repair-dialog {
+  max-height: calc(100dvh - var(--repair-top) - var(--space-4) - 2px);
+}
+.repair-dialog summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  min-height: 28px;
+  cursor: pointer;
+  list-style: none;
+}
+.repair-dialog summary::-webkit-details-marker {
+  display: none;
+}
+.repair-dialog summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-inline: 2px 4px;
+  border-block-start: 1px solid;
+  border-inline-end: 1px solid;
+  transform: rotate(45deg);
+}
+.repair-dialog details[open] > summary::before {
+  transform: rotate(135deg);
+}
+@media (pointer: coarse), (max-width: 40rem) {
+  .repair-dialog :is(summary, button, select, input:not([type='checkbox'], [type='radio'])) {
+    min-height: 44px;
+  }
+}
+.repair-steps {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.repair-steps li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+.repair-steps li + li {
+  border-top: 1px solid var(--line);
+}
+.repair-steps small {
+  display: block;
+  color: var(--muted);
+}
+.repair-mark {
+  text-align: center;
+  font-weight: var(--weight-semibold);
+}
+.repair-steps .is-todo {
+  color: var(--muted);
+}
+.repair-steps .is-now {
+  font-weight: var(--weight-semibold);
+}
+.repair-steps .is-now small {
+  font-weight: var(--weight-regular);
+}
+.repair-steps .is-done .repair-mark {
+  color: var(--success);
+}
+.repair-steps .is-now .repair-mark {
+  color: var(--info);
+}
+.repair-steps .is-failed .repair-mark {
+  color: var(--red);
+}
+#modal .cause + p {
+  margin-top: var(--space-3);
+}
+#repair-stored {
+  padding-inline: 0;
+}
+.repair-proof {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.repair-proof > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.repair-proof > * + .repair-place {
+  margin-top: var(--space-3);
+}
+.repair-proof dt {
+  max-width: 14rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.repair-proof dd {
+  margin: 0;
+}
+.repair-open p {
+  overflow-wrap: anywhere;
+}
+.repair-places {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.repair-places li + li {
+  margin-top: var(--space-2);
+}
+.repair-places small {
+  display: block;
+}
+.repair-names {
+  margin: var(--space-3) 0;
 }

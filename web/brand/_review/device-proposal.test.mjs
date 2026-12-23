@@ -32,10 +32,10 @@ test('reopened requests use the saved selection and keep live and read-back resu
   const defined = { certificateId: 'cert', consumerId: 'service', progress: 'defined' };
   assert.match(page(defined), /#consumers\/service\/bind\?certificate=cert&amp;request=drq_/);
   const linked = { ...defined, bindingId: 'binding', versionId: 'version' };
-  assert.match(page({ ...linked, progress: 'verified' }), /success[^>]*>Verified live/);
+  assert.match(page({ ...linked, progress: 'verified' }), /is-green"><svg(?:(?!<\/svg>)[^])*<\/svg><span>Verified live/);
   const read = page({ ...linked, progress: 'readback' });
   assert.match(read, /Read back only/);
-  assert.doesNotMatch(read, /success[^>]*>Verified live/);
+  assert.doesNotMatch(read, /is-green"><svg(?:(?!<\/svg>)[^])*<\/svg><span>Verified live/);
   assert.match(read, /#consumers\/service\?binding=binding/);
   assert.doesNotMatch(show(undefined, 'viewer', false, [request]).page, /drq_/);
 });
@@ -45,7 +45,7 @@ test('adding a prerequisite profile preserves the computer request until binding
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, Intl, URLSearchParams });
   for (const script of ['ui', 'tables', 'model', 'views-certs', 'app']) {
     const js = readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8');
-    vm.runInContext(js.replace('function parseRoute(hash)', 'V.parseRoute = parseRoute; function parseRoute(hash)'), ctx);
+    vm.runInContext(js.replace('async function enter(session)', 'V.parseRoute = parseRoute; async function enter(session)'), ctx);
   }
   V.app.session = { user: { role: 'admin' } };
   const view = V.views['certificate-new'];

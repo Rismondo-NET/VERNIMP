@@ -65,6 +65,7 @@ func checkTenantApproval(t *testing.T, live *App, session authn.Session) {
 		return body
 	}
 	const path = "/api/v1/approvals"
+	splitCheck(t, store.SetConfirmAgain(ctx, cell, "always"))
 	call(400, "POST", path, approval("routine", ""))
 	// confirm goes to Microsoft for one change and comes back with the answer.
 	confirm := func(path string, body any) string {
@@ -150,7 +151,7 @@ func checkTenantApproval(t *testing.T, live *App, session authn.Session) {
 	// The tenant names the confirmation; the platform event is joined to it.
 	var pair string
 	splitCheck(t, cell.QueryRowContext(ctx, `SELECT json_extract(detail,'$.correlationId') FROM audit_log WHERE action='user.created' AND object_id=?
-		AND outcome='intended' AND json_extract(detail,'$.authentication')='entra' AND json_extract(detail,'$.confirmationId')<>''`, added["id"]).Scan(&pair))
+		AND outcome='ok' AND json_extract(detail,'$.authentication')='entra' AND json_extract(detail,'$.confirmationId')<>''`, added["id"]).Scan(&pair))
 	for name, db := range map[string]*sql.DB{"platform": live.API.Auth.DB.SQL(), "tenant": cell} {
 		var rows int
 		splitCheck(t, db.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='user.created' AND object_id=? AND outcome='ok'

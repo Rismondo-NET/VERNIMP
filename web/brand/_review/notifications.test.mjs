@@ -13,8 +13,8 @@ function editor(manage = true, tenant = false) {
     channels: [{ id: 'ch', name: 'Relay' }], kinds: [{ id: 'smtp', fields: [] }, { id: 'syslog', fields: [] }],
   };
   const V = {
-    views: {}, api: { isSample: () => false, call: (name, args) => { calls.push({ name, args }); return {}; } },
-    ui: { ENVIRONMENTS: { lab: 'Lab', staging: 'Staging', production: 'Production' }, may: () => manage, inTenant: () => tenant, settingOpen: (key) => !tenant || !['address', 'backup', 'signin'].includes(key),
+    views: {}, settingsTitle: () => '', api: { isSample: () => false, call: (name, args) => { calls.push({ name, args }); return {}; } },
+    ui: { ENVIRONMENTS: { lab: 'Lab', staging: 'Staging', production: 'Production' }, may: () => manage, rowMore: (_id, _name, items) => items, rowActions: (_id, _name, first, others) => [first, ...others], inTenant: () => tenant, settingOpen: (key) => !tenant || !['address', 'backup', 'signin', 'server'].includes(key),
       html: (parts, ...values) => String.raw({ raw: parts }, ...values.map((v) => (Array.isArray(v) ? v.join('') : v || v === 0 ? v : ''))),
       panel: (heading, body) => `${heading}${body}`, empty: (heading) => heading, table: (heads, rows) => rows.flat().join(' '), chip: (tone, text) => text,
       button: (label) => label, roleReason: () => '', fit: (text) => text, when: (at) => at, openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
@@ -23,7 +23,7 @@ function editor(manage = true, tenant = false) {
     tables: { time: () => ({}), readPages: async () => ({ messages: [], total: 0, all: 0 }) },
   };
   vm.runInNewContext(readFileSync(new URL('../../static/views-notifications.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
-  return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values) => V.views['settings-notifications'].render(values, { embedded: true }),
+  return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values, embedded = true) => V.views['settings-notifications'].render(values, { embedded }),
     open(name, id = '') { handlers.get(name)({ dataset: { id } }); return spec; } };
 }
 
@@ -123,7 +123,7 @@ test('a tenant is told only about alerts it can receive', () => {
   const page = view.page({ ...view.data, messages: [], rules: [rule] });
   assert.match(page, /No rule sends failures that belong to no certificate, such as a failed discovery scan or notification channel\./);
   assert.match(page, /turn on “Also send alerts about VERNIMP and shared systems”/);
-  assert.match(page, /ask the server administrator to set the server address/);
+  assert.match(view.page({ ...view.data, messages: [], rules: [rule] }, false), /ask the server administrator to set the server address/);
   assert.doesNotMatch(page, /#settings\/address|failed backup/);
   const option = view.open('edit-notification-rule').fields({ delivery: 'immediately' }).find((f) => f.name === 'installation_wide');
   assert.match(option.hint, /never sends alerts about notification channels, discovery scans/);

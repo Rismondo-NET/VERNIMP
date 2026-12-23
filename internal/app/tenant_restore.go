@@ -110,7 +110,7 @@ func (a *App) restoreTenant(ctx context.Context, token, active, id, operation, p
 		return "", store.ErrConflict
 	}
 	var c *App
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if string(child.ID) == id {
 			c = child
 			break

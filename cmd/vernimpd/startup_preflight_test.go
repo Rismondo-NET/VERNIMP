@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -84,5 +86,74 @@ func TestRefusedStartupLeavesOldDatabaseUnchanged(t *testing.T) {
 				t.Fatalf("anchor appeared: %v", err)
 			}
 		})
+	}
+}
+
+// A service without its database is started again every few seconds. It must
+// leave the place empty, or the restore that follows finds files in its way.
+func TestWithoutADatabaseNothingIsMade(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"missing directory", "empty directory", "dangling link", "link", "empty file"} {
+		for _, command := range []string{"service", "audit accept-head"} {
+			t.Run(state+", "+command, func(t *testing.T) {
+				t.Parallel()
+				d := t.TempDir()
+				data := filepath.Join(d, "data")
+				database, elsewhere := filepath.Join(data, "vernimp.db"), filepath.Join(d, "elsewhere.db")
+				if state != "missing directory" {
+					if err := os.Mkdir(data, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wants, left := []string{database, "vernimp-installer restore --archive FILE"}, 0
+				switch state {
+				case "link":
+					dbfixture.Seed(t, elsewhere)
+					fallthrough
+				case "dangling link":
+					if err := os.Symlink(elsewhere, database); err != nil {
+						t.Fatal(err)
+					}
+					left = 1
+				case "empty file":
+					write(t, database, nil)
+					left = 1
+				default:
+					wants = append(wants, "vernimpd init -config FILE")
+				}
+				before, _ := os.ReadFile(elsewhere)
+				key := make([]byte, vault.KeySize)
+				if _, err := rand.Read(key); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(d, "kek"), key)
+				raw, err := json.Marshal(map[string]any{"listen": "127.0.0.1:0", "database": database, "kek_file": filepath.Join(d, "kek"), "allowed_hosts": []string{"127.0.0.1"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := filepath.Join(d, "config.json")
+				write(t, cfg, raw)
+				if command == "service" {
+					err = run(t.Context(), []string{"-config", cfg}, io.Discard, func(net.Addr) { t.Error("listened") })
+				} else {
+					err = runAcceptHead(t.Context(), []string{"-config", cfg}, io.Discard, io.Discard)
+				}
+				if !errors.Is(err, app.ErrNoDatabase) {
+					t.Fatalf("it says %v", err)
+				}
+				for _, want := range wants {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("it does not name %q: %v", want, err)
+					}
+				}
+				entries, err := os.ReadDir(data)
+				if state == "missing directory" && !errors.Is(err, os.ErrNotExist) || state != "missing directory" && (err != nil || len(entries) != left) {
+					t.Errorf("it left %v, %v", entries, err)
+				}
+				if after, _ := os.ReadFile(elsewhere); !bytes.Equal(before, after) {
+					t.Error("it wrote through the link")
+				}
+			})
+		}
 	}
 }

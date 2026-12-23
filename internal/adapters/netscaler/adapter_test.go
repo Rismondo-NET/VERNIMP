@@ -405,3 +405,19 @@ func TestNetScalerInventoryClassifiesIssuerCertkeys(t *testing.T) {
 		t.Fatalf("reported %d issuer rows, want 3", issuers)
 	}
 }
+
+func TestNetScalerSaysThatACertkeyIsMissing(t *testing.T) {
+	a, d, target, b := target(t)
+	r := netscalerdouble.NewDelivery(t, clock.Real())
+	d.SetFaults(netscalerdouble.Faults{ManagementReference: true})
+	_, err := a.Plan(t.Context(), target, r, []adapters.Binding{b})
+	if e, ok := remote.As(err); !ok || e.Missing {
+		t.Fatalf("a place that is refused for another reason: %v", err)
+	}
+	d.SetFaults(netscalerdouble.Faults{})
+	b.Params = map[string]string{ParamName: "gone"}
+	_, err = a.Plan(t.Context(), target, r, []adapters.Binding{b})
+	if e, ok := remote.As(err); !ok || !e.Missing {
+		t.Fatalf("a place the device does not have: %v", err)
+	}
+}

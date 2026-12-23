@@ -140,10 +140,12 @@ func TestInstallAppliesTheNameRuleToItsAnswers(t *testing.T) {
 			})
 		}
 	}
+	// At the question a person types only the name; the address is added, first.
 	h := fresh(t)
-	if _, err := runHost(h, "\nconsole.example.net\n\n", "install", "--release", d); err == nil || !strings.Contains(err.Error(), "does not contain the listen address") || len(h.writes) != 0 {
-		t.Fatal("prompted names without the address were accepted", err, h.writes)
+	if _, err := runHost(h, "\nconsole.example.net\n\n\n", "install", "--release", d); err != nil || !slices.Equal(readState(t, h).Answers.AllowedHosts, []string{"127.0.0.1", "console.example.net"}) {
+		t.Fatal("the listen address was not recorded first", err)
 	}
+	h = fresh(t)
 	giveAnswers(h, noAddress)
 	if _, err := runHost(h, "", "install", "--release", d, "--answers", answersPath, "--allow-name-first"); err == nil || len(h.writes) != 0 {
 		t.Fatal("the flag allowed a list without the address", err)

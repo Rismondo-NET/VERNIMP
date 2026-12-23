@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -14,7 +13,7 @@ import (
 // stopSchedule runs in the same writer transaction as the removal. A job
 // already inside a network call must finish first. Queued retries must never
 // be dispatched after the schedule disappears, even from an older revision.
-func (s *Service) stopSchedule(ctx context.Context, tx *sql.Tx, actor, kind, object, id string, conditions ...string) error {
+func (s *Service) stopSchedule(ctx context.Context, tx *sql.Tx, actor, kind, object, id, name string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id,state FROM jobs WHERE kind=? AND subject_type=? AND subject_id=?
  AND state IN ('queued','running','needs_attention') ORDER BY rowid`, kind, object, id)
 	if err != nil {
@@ -35,18 +34,13 @@ func (s *Service) stopSchedule(ctx context.Context, tx *sql.Tx, actor, kind, obj
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	const reason = "Discovery schedule deleted"
 	for _, job := range pending {
-		if err := s.Engine.CancelIn(ctx, tx, job, actor, reason); err != nil {
+		if err := s.Engine.CancelIn(ctx, tx, job, actor, "Discovery schedule deleted"); err != nil {
 			return err
 		}
 	}
-	for _, condition := range conditions {
-		if err := s.Audit.CloseAlertWithReason(ctx, tx, object, id, condition, reason); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = s.Audit.CloseRemovedObject(ctx, tx, object, id, name)
+	return err
 }
 
 // DeleteScanJob removes only the definition. Scan results are attached
@@ -57,7 +51,7 @@ func (s *Service) DeleteScanJob(ctx context.Context, actor, id string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.stopSchedule(ctx, tx, actor, ScanKind, scanObject, id, cause.DiscoveryScanFailed); err != nil {
+		if err := s.stopSchedule(ctx, tx, actor, ScanKind, scanObject, id, job.Name); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM discovery_scan_jobs WHERE id=?", id); err != nil {
@@ -76,7 +70,7 @@ func (s *Service) DeleteCTWatch(ctx context.Context, actor, id string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.stopSchedule(ctx, tx, actor, CTKind, ctWatchType, id, cause.DiscoveryCTPollFailed, cause.DiscoveryCTExternal); err != nil {
+		if err := s.stopSchedule(ctx, tx, actor, CTKind, ctWatchType, id, watch.Domain); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM discovery_ct_cursors WHERE watch_id=?", id); err != nil {

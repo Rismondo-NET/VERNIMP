@@ -519,7 +519,7 @@ func TestAnEndpointOutsideTheAllowlistIsRefusedByAddress(t *testing.T) {
 		}
 		ev := w.expectCause(out["cause"], "endpoint_not_allowed", "warning")
 		msg := out["error"].(string)
-		if ev["setting"] != "lab_networks" || !strings.Contains(msg, "device allowlist of this instance (lab_networks)") || !strings.Contains(msg, tt.host) {
+		if ev["setting"] != "lab_networks" || !strings.Contains(msg, "the lab device networks of this server") || !strings.Contains(msg, tt.host) {
 			t.Errorf("%s: %q %v", tt.host, msg, ev)
 		}
 		if tt.address != "" && (ev["address"] != tt.address || !strings.Contains(msg, "The address "+tt.address)) {
@@ -544,7 +544,7 @@ func TestAProductionEndpointIsCheckedAgainstTheProductionList(t *testing.T) {
 	binding := id(w, c.must(201, "POST", "/api/v1/consumers/"+consumer+"/bindings", map[string]any{"certificateId": w.certID, "kind": fortios.KindAuthCert, "endpoints": []any{}}))
 
 	status, out := c.do("PUT", endpointsPath(consumer, binding), map[string]any{"endpoints": []map[string]any{{"host": "127.0.0.1", "port": 443, "sni": ""}}}, nil)
-	if status != 400 || !strings.Contains(out["error"].(string), "127.0.0.1") || !strings.Contains(out["error"].(string), "(device_allow_cidrs)") {
+	if status != 400 || !strings.Contains(out["error"].(string), "127.0.0.1") || !strings.Contains(out["error"].(string), "the production device networks of this server (Settings > Server settings > Device networks)") {
 		t.Fatalf("outside the production list: %d %v", status, out)
 	}
 	c.must(204, "PUT", endpointsPath(consumer, binding), map[string]any{"endpoints": []map[string]any{{"host": "198.51.100.2", "port": 443, "sni": "fw.lab.example.test"}}})
@@ -729,7 +729,7 @@ func TestPairingRefusesAnAddressOutsideTheAllowlist(t *testing.T) {
 		}
 		ev := w.expectCause(out["cause"], "endpoint_not_allowed", "warning")
 		if msg := out["error"].(string); ev["setting"] != "lab_networks" || !strings.Contains(msg, tt.says) ||
-			!strings.Contains(msg, "device allowlist of this instance (lab_networks)") {
+			!strings.Contains(msg, "the lab device networks of this server") {
 			t.Errorf("%s: %q %v", tt.host, msg, ev)
 		}
 	}
@@ -1106,4 +1106,69 @@ func TestEndpointsAreHeldDuringRestoreQuarantine(t *testing.T) {
 	c = w.admin()
 	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
 	w.setEndpoints(binding)
+}
+
+// An address nobody has looked at yet is not verified. The edit itself raises
+// nothing, starts nothing and restores nothing; the next pass looks there.
+func TestAnEditedAddressIsNotVerifiedBeforeItIsProbed(t *testing.T) {
+	w := newWorld(t)
+	portal := endpoint{w.dev.AuthPort, "auth.lab.example.test"}
+	second := endpoint{w.dev.AuthPort, "portal.lab.example.test"}
+	binding := w.authOnly(portal, second)
+	w.issue()
+	w.drive()
+	state := func(stage, place string) {
+		t.Helper()
+		dep := w.deployment()
+		w.expect(dep, "state", "succeeded")
+		w.expect(dep, "stage", stage)
+		w.expect(w.places(dep)[fortios.KindAuthCert], "state", place)
+		if (dep["verifiedAt"] == nil) != (stage == "bound") {
+			t.Fatalf("verifiedAt at stage %s: %v", stage, dep["verifiedAt"])
+		}
+	}
+	state("verified", "verified")
+	calls, jobs := len(w.dev.CallsList()), w.jobCount()
+	quiet := func() {
+		t.Helper()
+		if slices.Contains(w.openAlerts(), "not_serving") || w.jobCount() != jobs || len(w.dev.CallsList()) != calls {
+			t.Fatalf("alerts %v, jobs %s, calls %v", w.openAlerts(), w.jobs(), w.dev.CallsList()[calls:])
+		}
+	}
+
+	// Fewer addresses, or the same ones in another order, are still the checked ones.
+	w.setEndpoints(binding, second, portal)
+	state("verified", "verified")
+	w.setEndpoints(binding, portal)
+	state("verified", "verified")
+
+	wrong := endpoint{closedPort(t), "auth.lab.example.test"}
+	w.setEndpoints(binding, wrong)
+	state("bound", "bound")
+	quiet()
+
+	// Back at an address with a recent result: it is probed at once, not in six hours.
+	w.setEndpoints(binding, portal)
+	state("bound", "bound")
+	w.clk.Advance(time.Minute)
+	backupOK(t, w.app.Service.Schedule(w.ctx))
+	state("verified", "verified")
+	quiet()
+
+	// Only what the probe then sees is a problem. It is told, and nothing is rolled back.
+	w.setEndpoints(binding, portal, wrong)
+	state("bound", "bound")
+	w.clk.Advance(time.Minute)
+	backupOK(t, w.app.Service.Schedule(w.ctx))
+	state("bound", "bound")
+	if !slices.Contains(w.openAlerts(), "not_serving") || w.jobCount() != jobs || len(w.dev.CallsList()) != calls {
+		t.Fatalf("alerts %v, jobs %s", w.openAlerts(), w.jobs())
+	}
+	// One result per pass and half hour, not one every minute.
+	seen := w.count(`SELECT count(*) FROM observations`)
+	w.clk.Advance(time.Minute)
+	backupOK(t, w.app.Service.Schedule(w.ctx))
+	if got := w.count(`SELECT count(*) FROM observations`); got != seen {
+		t.Fatalf("an address that does not answer is probed every minute: %d, then %d", seen, got)
+	}
 }

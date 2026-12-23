@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
@@ -14,7 +13,7 @@ import (
 )
 
 func init() {
-	registerActionRoles(map[string]authz.Action{"ChangeDevicePort": authz.Manage, "MoveConsumer": authz.Manage, "ReplaceCertificateNames": authz.Manage})
+	registerActionRoles(map[string]authz.Action{"ChangeDevicePort": authz.Manage, "MoveConsumer": authz.Manage})
 }
 
 func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
@@ -38,9 +37,6 @@ func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
 	scoped := r.as(authz.Scoped, store.TeamGrant{TeamID: "team", Access: authz.TeamManage})
 	if _, err := scoped.MoveConsumer(ctx, "cns", move); !errors.Is(err, authz.ErrRole) {
 		t.Fatalf("team move: %v", err)
-	}
-	if _, err := scoped.ReplaceCertificateNames(ctx, "crt", "team", "copy", nil, nil); !errors.Is(err, authz.ErrRole) {
-		t.Fatalf("team replacement: %v", err)
 	}
 	for _, target := range []string{"connection", "wrong-kind", "wrong-env", "next"} {
 		bad := move
@@ -99,35 +95,5 @@ func TestMoveConsumerChecksScopeAndKeepsApprovals(t *testing.T) {
 		if (id == "cns" && u.LiveApprovals != 1) || (id == out.ID && u.InUse()) {
 			t.Fatalf("approval scope changed for %s: %+v", id, u)
 		}
-	}
-}
-
-func TestCertificateReplacementKeepsTeamPolicyAndRenewalSettings(t *testing.T) {
-	t.Parallel()
-	r := newConsumerRemoval(t)
-	r.must(store.CreateUser(t.Context(), r.db.SQL(), store.User{ID: "usr_admin", Username: "admin", Role: "admin"}))
-	ctx, q := t.Context(), r.db.SQL()
-	r.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "ca", Name: "ca", Source: store.CASourceADCS, Environment: "lab"}))
-	r.must(store.UpdateTeam(ctx, q, store.Team{ID: "team", Name: "team", AllowedNamePatterns: []string{"*.example.test"}}))
-	r.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "cert", Name: "before", CAProfileID: "ca", Names: []string{"old.example.test"}, OwnerTeamID: "team", KeyPolicy: "ecdsa-p256", Environment: "lab", RenewBeforeDays: 15}))
-	admin := r.as(authz.Admin)
-	replace := func(ctx context.Context, name string) (store.Certificate, error) {
-		return admin.ReplaceCertificateNames(ctx, "cert", "team", "after", []string{name}, nil)
-	}
-	if _, err := replace(ctx, "new.example.test"); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("ungranted issuer: %v", err)
-	}
-	r.must(r.db.Tx(ctx, func(tx *sql.Tx) error {
-		return store.ReplaceTeamProfileAccess(ctx, tx, "team", store.TeamProfiles{CA: []string{"ca"}})
-	}))
-	for _, n := range []string{"new.other.test", "OLD.example.test.", "invalid"} {
-		if _, err := replace(ctx, n); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("accepted %q: %v", n, err)
-		}
-	}
-	c, err := replace(ctx, "NEW.example.test.")
-	r.must(err)
-	if c.ID == "cert" || c.OwnerTeamID != "team" || !c.Paused || c.Names[0] != "new.example.test" || c.RenewBeforeDays != 15 {
-		t.Fatalf("wrong replacement: %+v", c)
 	}
 }

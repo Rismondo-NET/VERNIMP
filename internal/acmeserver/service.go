@@ -137,7 +137,7 @@ func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
 
 func (s *Server) CreateProfile(ctx context.Context, actor string, p Profile) (Profile, error) {
 	if s.opts.Origin == "" {
-		return Profile{}, input("configure the HTTPS public_url before creating an ACME profile")
+		return Profile{}, input("set the server address under Settings > Server settings before creating an ACME profile")
 	}
 	if err := p.validate(); err != nil {
 		return Profile{}, input(err.Error())
@@ -237,7 +237,7 @@ func (s *Server) ActivateProfile(ctx context.Context, actor, profile string) (Pr
 }
 
 func (s *Server) issuanceCA(ctx context.Context, q store.Querier, id string) (store.CAProfile, error) {
-	ca, err := store.GetCAProfile(ctx, q, id)
+	ca, err := store.CAForWork(ctx, q, id)
 	if err != nil {
 		return ca, err
 	}
@@ -380,8 +380,11 @@ func (s *Server) RevokeEAB(ctx context.Context, actor, profile, id string) error
 			}
 			return nil
 		}
-		var grant string
-		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(enrollment_approval_id,'') FROM acmes_eab WHERE id=?", id).Scan(&grant); err != nil {
+		var grant, secret string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(enrollment_approval_id,''),secret_id FROM acmes_eab WHERE id=?", id).Scan(&grant, &secret); err != nil {
+			return err
+		}
+		if err := s.ca.Keys.Erase(ctx, tx, secret, id, eabPurpose); err != nil {
 			return err
 		}
 		if grant != "" {

@@ -16,7 +16,7 @@ import (
 // verify Receipt first. Open only the selected admission; OpenViewerReader
 // transfers a fresh pinned query-only handle while it is open. Close must
 // restore closed admission even on cancellation or partial Open. CheckJournal
-// and Check verify closed bindings and approvals after the tenant intent.
+// and Check verify closed bindings and approvals inside the platform transaction.
 // Never re-enter the platform pool from Open, Close or a journal check.
 type SAMLGuestViewerSessionPlan struct {
 	Receipt          audit.Head                               `json:"-"`
@@ -39,15 +39,15 @@ type guestViewerLogin struct {
 	out                   Session
 	start                 int64
 	pair                  string
-	entry, signIn, cell   audit.Head
+	entry, signIn         audit.Head
 	enteredAt, signedInAt int64
 	cellSchema            int64
 	row                   store.Session
 }
 
 // StartSession consumes one actual Finish, not a receipt reconstructed from
-// disk. On any error keep the outer fence: the tenant intent can outlive a
-// platform rollback and the platform commit can outlive failed observation.
+// disk. On any error keep the outer fence: the
+// platform commit can outlive failed observation.
 // Never retry this exchange, compensate or publish an unconfirmed session.
 func (d SAMLGuestViewerDecision) StartSession(ctx context.Context, p SAMLGuestViewerSessionPlan) (SAMLGuestViewerSession, error) {
 	var none SAMLGuestViewerSession
@@ -156,7 +156,7 @@ func (l *guestViewerLogin) admit(ctx context.Context, tx *sql.Tx, p SAMLGuestVie
 	l.start = store.Ms(l.s.Clock.Now())
 	l.out.Expires = store.T(l.start).Add(directorySession(l.x.cfg.SessionMinutes))
 	if l.s.storeSession(audit.WithoutActingTeam(ctx), tx, &l.out, viewerSignInDetail()) != nil || !l.ready(ctx, tx) ||
-		!l.viewerOnly(l.out.User, l.out.TenantSession) || l.out.Projected || l.out.choices.any() {
+		!l.viewerOnly(l.out.User, l.out.TenantSession) || l.out.Projected || !l.out.proof.At.IsZero() {
 		return store.ErrConflict
 	}
 	return nil

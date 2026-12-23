@@ -428,10 +428,12 @@ func TestPairingForAKeyReceivingTargetNeedsASingleUseApprovalEvenInTheLab(t *tes
 		"endpoints": []map[string]any{{"host": w.dev.Host, "port": w.dev.ServicePort, "sni": "auth.lab.example.test"}}}, "single-use")
 }
 
-// Approvals are given by an administrator in a session who types the password
-// again; viewers and operators cannot, and nobody can without it.
+// Where VERNIMP asks every time, approvals are given by an administrator in a
+// session who types the password again; viewers and operators cannot, and nobody
+// can without it.
 func TestApprovalsNeedAnAdministratorWhoTypesThePasswordAgain(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
+	w.askAgain("always")
 	body := func(password string) map[string]any {
 		b := map[string]any{"kind": "single_use", "action": "issue", "objects": []map[string]any{{"type": "certificate", "id": w.certID}}}
 		if password != "" {

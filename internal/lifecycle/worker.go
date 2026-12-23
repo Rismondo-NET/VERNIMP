@@ -153,7 +153,7 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 		if claimed := a.s.adoptionNetworkClaimed(current); claimed != nil {
 			return h, claimed
 		}
-		return h, conflictf("the host's source address now belongs to a configured environment. Refresh Hosts and review the request again")
+		return h, conflictf("the host's source address now belongs to a configured environment. Refresh Agents and review the request again")
 	}
 	if errors.Is(err, workerchan.ErrAdoption) {
 		return h, conflictf("this host can no longer be adopted without a code. Reject the request and enroll the host with a code")
@@ -276,7 +276,7 @@ func (s *Service) adoptionNetworkClaimed(h workerchan.Host) error {
 		return nil
 	}
 	return conflictf("the host's source address %s now belongs to the configured %s device addresses, so its environment follows from that network and cannot be chosen. "+
-		"Refresh Hosts and review the request again", h.Address, strings.Join(known, " and "))
+		"Refresh Agents and review the request again", h.Address, strings.Join(known, " and "))
 }
 
 // WorkerConfirmScope is the approval scope of confirming or adopting a host. An
@@ -355,7 +355,11 @@ func (a Acting) DeleteWorkerHost(ctx context.Context, id string) error {
 				return err
 			}
 			if use.Consumers {
-				return conflictf("a consumer still uses the connection of this host. Remove the consumer or move it to another host first")
+				names, err := store.ConnectionConsumerNames(ctx, tx, h.ConnectionID)
+				if err != nil {
+					return err
+				}
+				return conflictf("%s the connection of this host: %s. Remove the consumers or move them to another host first", countOf(len(names), "consumer still uses", "consumers still use"), strings.Join(names, ", "))
 			}
 		}
 		if _, err := a.s.Workers.DeleteTx(ctx, tx, a.who.ID, id); errors.Is(err, workerchan.ErrUpdateSlotHeld) {
@@ -409,7 +413,10 @@ type WorkerInput struct {
 	AgentPoll                    workerchan.AgentPoll
 }
 
-func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf *x509.Certificate, decode func() (WorkerInput, error)) (any, error) {
+// WorkerRequest runs one request of an agent. ownRoot says that the agent opened
+// the connection with the name of its tenant's agent root; the listener has
+// checked that it is this tenant's.
+func (a Acting) WorkerRequest(ctx context.Context, action, address string, ownRoot bool, leaf *x509.Certificate, decode func() (WorkerInput, error)) (any, error) {
 	if a.who.Role != workerRole {
 		return nil, authz.ErrRole
 	}
@@ -420,7 +427,7 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 	var peer workerchan.Peer
 	var peerErr error
 	if action != "enrol" && action != "claim" {
-		peer, peerErr = c.Authenticate(ctx, leaf, address)
+		peer, peerErr = c.AuthenticateAgent(ctx, leaf, address, ownRoot, action == "renew")
 		if peerErr != nil && !errors.Is(peerErr, workerchan.ErrSource) {
 			return nil, peerErr
 		}
@@ -448,13 +455,13 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 		}
 		return c.Enrol(ctx, in.Hostname, address, in.Code, in.Receipt, in.CSR)
 	case "claim":
-		return c.Claim(ctx, address, in.Receipt)
+		return c.Claim(ctx, address, ownRoot, in.Receipt)
 	case "renew":
-		return c.Renew(ctx, peer)
+		return c.Renew(ctx, peer, in.AgentPoll.Time)
 	case "certificate-requests":
 		return nil, a.s.submitDeviceRequest(ctx, peer, "", in.Destination, address, nil, in.RequestTags, in.Proposal)
 	case "poll":
-		lease, err := c.PollBinary(ctx, peer, in.Version, in.LegacyMode, in.AgentPoll)
+		lease, err := c.PollHeld(ctx, peer, in.Version, in.LegacyMode, in.AgentPoll)
 		if err != nil {
 			return nil, err
 		}
@@ -484,8 +491,9 @@ func (a Acting) WorkerRequest(ctx context.Context, action, address string, leaf 
 		}
 		return out, nil
 	case "agent":
-		data, hash, err := c.AgentBinary(ctx, peer, in.Version, in.Lease)
-		return WorkerAgentBinary{Data: data, SHA256: hash}, err
+		file, hash, err := c.AgentBinary(ctx, peer, in.Version, in.Lease)
+		return WorkerAgentBinary{File: file, SHA256: hash,
+			CutOff: func(ctx context.Context) error { return c.AgentDownloadCutOff(ctx, in.Lease) }}, err
 	case "agent_proof":
 		return c.AgentProof(ctx, peer, in.Version, in.Lease)
 	case "artifact":

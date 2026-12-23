@@ -36,12 +36,25 @@ func checkUpdateHealth(ctx context.Context, clk clock.Clock, a Answers, ca []byt
 	return *result.BootstrapRequired, nil
 }
 
+func parseCA(ca []byte) (*x509.Certificate, error) {
+	block, rest := pem.Decode(ca)
+	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 {
+		return nil, errors.New("invalid installed CA certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !cert.IsCA {
+		return nil, errors.New("invalid installed CA certificate")
+	}
+	return cert, nil
+}
+
 type healthAnswer struct {
 	Status, Version, InternalCAFingerprint string
 	BootstrapRequired                      *bool
 	InstanceID                             string
 	UpdatePending, UpdateDrained           bool
 	ConsoleNamesWithoutCertificate         []string
+	leaf                                   string // SHA-256 of the certificate the answer came with
 }
 
 // verifiedHealth asks the local listener for the server's health under the
@@ -51,13 +64,9 @@ type healthAnswer struct {
 // internal CA. Only a certificate that does not verify moves on to the next name.
 func verifiedHealth(ctx context.Context, clk clock.Clock, a Answers, ca []byte, version string) (healthAnswer, error) {
 	var result healthAnswer
-	block, rest := pem.Decode(ca)
-	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 {
-		return result, errors.New("invalid installed CA certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || !cert.IsCA {
-		return result, errors.New("invalid installed CA certificate")
+	cert, err := parseCA(ca)
+	if err != nil {
+		return result, err
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
@@ -66,10 +75,15 @@ func verifiedHealth(ctx context.Context, clk clock.Clock, a Answers, ca []byte, 
 		return result, errors.New("invalid listen address")
 	}
 	ip := address.Addr().String()
+	private := address.Addr().IsPrivate() || address.Addr().IsLoopback()
 	var refused error
+	// The names can come from a file of the service account. However many it
+	// lists and however slowly it answers, root does not wait longer than this.
+	ctx, cancel := clock.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	for _, name := range a.AllowedHosts {
 		g := &netguard.Guard{}
-		client := g.Client(netguard.Policy{Hosts: []string{ip}, AllowLoopback: true, PrivateOnly: true}, netguard.Options{
+		client := g.Client(netguard.Policy{Hosts: []string{ip}, AllowLoopback: true, PrivateOnly: private}, netguard.Options{
 			TLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: name, Time: clk.Now}, Timeout: 2 * time.Second, DisableKeepAlives: true,
 		})
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -94,6 +108,9 @@ func verifiedHealth(ctx context.Context, clk clock.Clock, a Answers, ca []byte, 
 		defer res.Body.Close()
 		if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&result) != nil || result.Status != "ok" || result.Version != version || result.InternalCAFingerprint != digest(cert.Raw) || result.BootstrapRequired == nil {
 			return result, errors.New("the verified HTTPS endpoint did not report the expected ready version and CA")
+		}
+		if res.TLS != nil && len(res.TLS.PeerCertificates) > 0 {
+			result.leaf = digest(res.TLS.PeerCertificates[0].Raw)
 		}
 		return result, nil
 	}

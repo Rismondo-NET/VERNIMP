@@ -54,6 +54,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
+	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -61,12 +62,6 @@ import (
 )
 
 var validZone = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-
-// The staging directories recognised when the configuration names none.
-const (
-	LetsEncryptStaging = "https://acme-staging-v02.api.letsencrypt.org/directory"
-	GoogleStaging      = "https://dv.acme-v02.test-api.pki.goog/directory"
-)
 
 // bootstrapLifetime is how long a first-administrator token is accepted.
 const bootstrapLifetime = time.Hour
@@ -155,6 +150,9 @@ type Config struct {
 	// UpdateRepository is root configuration on a managed host. Empty disables updates.
 	UpdateRepository string                  `json:"update_repository,omitempty"`
 	RequestPolicy    lifecycle.RequestPolicy `json:"request_policy,omitempty"`
+	// PreparingTenants is written by the installer for a server that is converted
+	// to tenants before anyone signs in. The first page then signs nobody in.
+	PreparingTenants bool `json:"preparing_tenants,omitempty"`
 }
 
 func (c Config) tickInterval() time.Duration {
@@ -205,7 +203,13 @@ func LoadConfig(path string) (Config, error) {
 type Options struct {
 	// Split opens an already active platform and existing cells. Never read
 	// from configuration. TenantLaunch sets it only for a supervised run.
-	Split    bool
+	Split bool
+	// Offline is a start that serves nobody: it opens no listener to try it and
+	// does not count as an attempt with unconfirmed settings.
+	Offline bool
+	// Create lets this start make the database. Only init sets it: a server
+	// that finds none must not go on with an empty one.
+	Create   bool
 	initial  *splitStartRequest // offline supervisor, initial generation only
 	live     *liveCheckpoint    // only the supervised service, never an offline writer
 	Clock    clock.Clock
@@ -216,7 +220,8 @@ type Options struct {
 	Log                *slog.Logger
 	Version            string
 	ManagedUpdates     bool
-	WorkerAdapter      string // adapter name supplied by the command, not configuration
+	WorkerAdapter      string        // adapter name supplied by the command, not configuration
+	WorkerHold         time.Duration // see workerchan.Channel.Hold
 	WorkerDNS          func(*workerchan.Channel, *engine.Engine) dnsprovider.Definition
 	// LoopbackForTests lets objects of any environment reach loopback addresses,
 	// so that a test can drive production objects against doubles. It is not
@@ -236,7 +241,10 @@ type Options struct {
 
 // App is a wired server.
 type App struct {
+	// Config is what this process uses: the configuration file with the values
+	// saved in the console. fileConfig is the file alone.
 	Config        Config
+	fileConfig    Config
 	Platform      *tenancy.Platform
 	*tenancy.Cell // the one cell wired for the daemon and offline commands
 	registry      *tenancy.Registry
@@ -244,11 +252,17 @@ type App struct {
 	// splitCells is non-nil only on the platform owner. Child runtimes do
 	// not have a registry or any references to their siblings.
 	splitBase     string // original configured database, before the root takes platform.db
-	splitCells    []*App
+	splitCells    []*App // guarded by tenants once the service runs, see cells
+	tenants       tenantRuntime
+	shared        *sharedConsole       // set for the default tenant of a tenant installation
 	recovery      *tenantRecoveryPoint // protected by stateChange
 	networkChange sync.Mutex           // on the platform owner: one assignment of networks at a time
-	stateChange   sync.Mutex           // per child, never taken by ordinary admissions
+	stateChange   tenantLock           // per child, the lifecycle lock of its tenant; never taken by ordinary admissions
 	admission     tenantAdmission
+	endWork       atomic.Pointer[context.CancelFunc] // cancels the background work of this tenant
+	retired       atomic.Bool                        // this runtime never serves again; the tenant opens as a new one
+	dbUse         sync.RWMutex                       // held while something without admission reads the tenant's database
+	dbClosed      bool
 	sharedBudget  *processwork.Budget
 	validation    *challenge.Index // one for the process, shared with the children
 	Issuer        *acme.Issuer
@@ -259,6 +273,18 @@ type App struct {
 	// A committed change requests a drain. The handler that requested it
 	// must be able to finish writing its response before we return.
 	consoleAddressReload <-chan struct{}
+	reloads              chan<- struct{}
+	restarting           atomic.Bool
+	work                 workGate // the schedule of this cell
+	settings             *serversettings.Service
+	settingsPlan         serversettings.Plan
+	settingsResets       []serversettings.Order // read at the start, recorded after the audit check
+	triesSettings        bool                   // this start uses unconfirmed values
+	closedListeners      map[string]string      // listeners whose address could not be opened, with the reason
+	listenerTries        listenerTries          // the restarts they caused
+	settingsSaved        serversettings.Values  // what this start found in the database, see ConsoleRecord
+	settingsOptions      Options                // of this start, to make the choice of the next one
+	previousEnvs         *authz.Environments
 	// Only the actual console socket may authorize its own TLS self-check.
 	consoleListener atomic.Pointer[net.TCPAddr]
 	// CA is the installation's internal CA once it exists (nil before init).
@@ -272,6 +298,9 @@ type App struct {
 	managedMu   sync.Mutex
 	lock        *instancelock.Lock
 	initialPair *splitStartPair
+	restored    *restoredSet // on a tenant: the hold it may be served with
+	backingUp   sync.Mutex   // on the platform owner: one backup of the installation at a time
+	nextBackup  time.Time    // of the installation pass only
 	anchored    atomic.Int64 // sequence number of the head last stored outside the database
 	anchorMu    sync.Mutex
 	// pendingHold is guarded by anchorMu. Only a split child can have one.
@@ -301,7 +330,14 @@ func distinctResolvers(installed []string) []string {
 // New opens the database and wires the components. Close releases them.
 func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 	a := &App{Config: cfg, Log: opt.Log}
-	if err := a.start(ctx, opt); err != nil {
+	err := a.start(ctx, opt)
+	if err != nil && a.triesSettings && ctx.Err() == nil && !opt.Split {
+		// The start is recorded, so this one goes back to the values before it.
+		opt.Log.Error("the server could not start with the changed console address", "error", err.Error())
+		a = &App{Config: cfg, Log: opt.Log}
+		err = a.start(ctx, opt)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -311,61 +347,10 @@ func New(ctx context.Context, cfg Config, opt Options) (*App, error) {
 // listeners or long-lived services. Failure cleanup must not flush or advance
 // an audit anchor: the database or its chain may not have passed preflight.
 func (a *App) start(ctx context.Context, opt Options) error {
-	cfg := a.Config
-	if err := cfg.RequestPolicy.Validate(); err != nil {
-		return err
-	}
-	pins, err := dnscheck.CanonicalZoneServers(cfg.DNSZoneServers)
-	if err != nil {
-		return fmt.Errorf("config: dns_zone_servers: %w", err)
-	}
-	for zone, servers := range pins {
-		pins[zone] = distinctResolvers(servers)
-	}
-	cfg.DNSZoneServers = pins
-	cfg.DNSResolvers = distinctResolvers(cfg.DNSResolvers)
-	cfg.ACMEValidationResolvers = distinctResolvers(cfg.ACMEValidationResolvers)
-	defaultURL, err := notify.PublicURL(cfg.PublicURL)
+	a.fileConfig = a.Config
+	cfg, d, err := derive(a.Config, opt)
 	if err != nil {
 		return err
-	}
-	scanAllowlist, err := netguard.ParseAddressList(cfg.ScanAllowCIDRs)
-	if err != nil {
-		return fmt.Errorf("config: scan_allow_cidrs: %w", err)
-	}
-	if cfg.StagingDirectories == nil {
-		cfg.StagingDirectories = []string{LetsEncryptStaging, GoogleStaging}
-	}
-	envs := authz.Environments{IssuingCAAnchors: cfg.IssuingCAAnchors, StagingDirectories: cfg.StagingDirectories, PrivateACMEDirectories: cfg.PrivateACMEDirectories}
-	for _, l := range []struct {
-		name    string
-		entries []string
-		into    *netguard.AddressList
-	}{
-		{"lab_networks", cfg.LabNetworks, &envs.LabDevices},
-		{"staging_device_networks", cfg.StagingDeviceNetworks, &envs.StagingDevices},
-		{"device_allow_cidrs", cfg.DeviceAllowCIDRs, &envs.ProductionDevices},
-	} {
-		list, err := netguard.ParseAddressList(l.entries)
-		if err != nil {
-			return fmt.Errorf("config: %s: %w", l.name, err)
-		}
-		*l.into = list
-	}
-	envs, err = envs.Validated()
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	for _, z := range cfg.StagingZones {
-		z = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(z), "."))
-		if !validZone.MatchString(z) {
-			return fmt.Errorf("config: staging_zones: %q is not a DNS zone (a name such as lab.example.org)", z)
-		}
-		envs.StagingZones = append(envs.StagingZones, z)
-	}
-	envs.LoopbackForTests = opt.LoopbackForTests
-	if cfg.KEKVersion == 0 {
-		cfg.KEKVersion = 1
 	}
 	a.Config = cfg
 	if a.validation, err = validationIndex(cfg, opt); err != nil {
@@ -378,7 +363,7 @@ func (a *App) start(ctx context.Context, opt Options) error {
 		}
 	}()
 	if opt.Split {
-		if err := a.startSplit(ctx, opt, envs, scanAllowlist, defaultURL); err != nil {
+		if err := a.startSplit(ctx, opt, d); err != nil {
 			return errors.New("split platform unavailable")
 		}
 		started = true
@@ -387,19 +372,28 @@ func (a *App) start(ctx context.Context, opt Options) error {
 	if err := a.buildPlatform(ctx, opt); err != nil {
 		return err
 	}
-	selected, savedDefault, err := store.GetServerConsoleAddress(ctx, a.Platform.DB.SQL())
+	if d, err = a.applySettings(ctx, opt, d); err != nil {
+		return err
+	}
+	cfg = a.Config
+	p := a.Platform
+	p.InternalCA.Hosts = cfg.AllowedHosts
+	publicURL, err := a.consoleURL(ctx, d.defaultURL)
 	if err != nil {
 		return fmt.Errorf("read console address: %w", err)
 	}
-	publicURL := effectiveConsoleURL(cfg, defaultURL, selected, savedDefault)
-	p := a.Platform
 	a.Cell = &tenancy.Cell{ID: tenancy.Combined, DB: p.DB, Keys: p.Keys, Audit: p.Audit}
 	p.Auth = authn.NewForCell(p.DB, a.Cell.DB, opt.Clock, p.Audit)
 	a.Auth = p.Auth
-	if err := a.wireCell(ctx, opt, envs, scanAllowlist, defaultURL, publicURL); err != nil {
+	if err := a.wireCell(ctx, opt, d.envs, d.scan, d.defaultURL, publicURL); err != nil {
 		return err
 	}
+	a.Service.DevicesBefore = a.previousEnvs
+	a.wireSettings(opt, publicURL)
 	if err := a.reconcileStart(ctx); err != nil {
+		return err
+	}
+	if err := a.settleSettings(ctx, opt); err != nil {
 		return err
 	}
 	a.registry, err = tenancy.NewRegistry(p, a.Cell)
@@ -410,8 +404,57 @@ func (a *App) start(ctx context.Context, opt Options) error {
 	return nil
 }
 
+// ErrNoDatabase is why a server without its database does not start.
+var ErrNoDatabase = errors.New("no database")
+
+type noDatabase struct{ message string }
+
+func (e noDatabase) Error() string { return e.message }
+func (noDatabase) Unwrap() error   { return ErrNoDatabase }
+
+// databaseThere refuses a start without a database and changes nothing. A
+// restore that stopped halfway has its own words.
+func databaseThere(database string) error {
+	if st, err := os.Lstat(database); err == nil {
+		if !st.Mode().IsRegular() || st.Size() == 0 {
+			return noDatabase{fmt.Sprintf(`%s is a link, a folder or an empty file, not a database, and it was not changed. Put the database itself there.
+To bring a server back from its backup: sudo %s`, database, backup.RestoreCommand)}
+		}
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := backup.AfterInterruptedRestore(database); errors.Is(err, backup.ErrUnfinished) {
+		return err
+	}
+	return noDatabase{fmt.Sprintf(`there is no database at %s, and none was made. If it should be there, check that its disk is mounted.
+To bring a lost server back from its backup: sudo %s
+To begin with an empty installation: vernimpd init -config FILE`, database, backup.RestoreCommand)}
+}
+
+// openCombined opens the database for the server. Only init may create it, also
+// when it has gone since databaseThere looked.
+func openCombined(ctx context.Context, database string, create bool) (*store.DB, error) {
+	if create {
+		return store.Open(ctx, database)
+	}
+	db, err := store.OpenUpgrading(ctx, database)
+	if err != nil {
+		if gone := databaseThere(database); gone != nil {
+			return nil, gone
+		}
+	}
+	return db, err
+}
+
 func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 	cfg := a.Config
+	if !opt.Create {
+		// Before the lock, the audit anchor or anything else is written there.
+		if err := databaseThere(cfg.Database); err != nil {
+			return err
+		}
+	}
 	v, err := vault.Load(cfg.KEKFile, cfg.KEKVersion)
 	if err != nil {
 		return err
@@ -424,6 +467,11 @@ func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 		}
 	}()
 	keys := &keystore.Keystore{Vault: v, Clock: opt.Clock}
+	if os.Geteuid() == 0 { // init or audit accept-head; the service runs as its own user
+		if err := checkDatabaseNames(cfg.Database); err != nil {
+			return err
+		}
+	}
 	// Refuse a bad key without changing the DB, anchor, or instance lock.
 	if err := proveExistingKey(ctx, cfg.Database, keys); err != nil {
 		return err
@@ -433,12 +481,18 @@ func (a *App) buildPlatform(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
+	// No restore runs under the lock. What one left must not stop the start.
+	if err := backup.AfterInterruptedRestore(cfg.Database); errors.Is(err, backup.ErrUnfinished) {
+		return err
+	} else if err != nil {
+		opt.Log.Warn("files of an interrupted restore could not be removed", "error", err.Error())
+	}
 	// Repeat under the lock in case another process changed the database
 	// between the no-write preflight and acquisition.
 	if err := proveExistingKey(ctx, cfg.Database, keys); err != nil {
 		return err
 	}
-	db, err := store.Open(ctx, cfg.Database)
+	db, err := openCombined(ctx, cfg.Database, opt.Create)
 	if err != nil {
 		return err
 	}
@@ -503,7 +557,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	issuer := &acme.Issuer{DB: db, Clock: clk, Keys: keys, Guard: guard, DNS: opt.DNS, Audit: aud, Log: log, Environments: envs, Approvals: approvals, Resolver: resolver}
 	deployer := &deploy.Deployer{DB: db, Clock: clk, Keys: keys, Guard: guard, Adapters: opt.Adapters,
 		Prober: &tlsprobe.Prober{Now: clk.Now, Timeout: 10 * time.Second}, Audit: aud, Log: log, Pauses: eng, Environments: envs, Jobs: eng, Approvals: approvals,
-		PublicDNS: cfg.DNSResolvers}
+		PublicDNS: cfg.DNSResolvers, DeliveryWindow: lifecycle.OutsideDeliveryWindow}
 	deployer.FixedTests = opt.FixedTestNetwork
 	eng.Register(deploy.Kind, deployer)
 	eng.Register(deploy.KindRetire, deploy.Retirement{D: deployer})
@@ -520,11 +574,11 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		return fmt.Errorf("read issuance settings: %w", err)
 	}
 	svc.Discovery = &discovery.Service{Adapters: opt.Adapters, DB: db, Clock: clk, Audit: aud, Engine: eng, Guard: guard, Keys: keys, Allowlist: scanAllowlist}
-	eng.Register(discovery.ScanKind, svc.Discovery)
-	eng.Register(discovery.CTKind, svc.Discovery.CTHandler())
+	eng.RegisterObserver(discovery.ScanKind, svc.Discovery)
+	eng.RegisterObserver(discovery.CTKind, svc.Discovery.CTHandler())
 	svc.PortalGrants, svc.RequestPolicy = approvals, cfg.RequestPolicy
 	svc.Monitor = &monitor.Service{DB: db, Clock: clk, Audit: aud, Engine: eng, Discovery: svc.Discovery, Keys: keys, Approvals: approvals, Environments: envs}
-	eng.Register(monitor.Kind, svc.Monitor)
+	eng.RegisterObserver(monitor.Kind, svc.Monitor)
 	svc.IssuingCA = &issuingca.Authority{DB: db, Clock: clk, Keys: keys, Audit: aud, Approvals: approvals,
 		PublicationOrigin: pkiOrigin(cfg, publicURL), Environments: envs}
 
@@ -539,7 +593,8 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	notifications.Adapters = opt.Adapters
 	svc.Notifications = notifications
-	notifications.Reports = lifecycle.CustomerReportMail{Service: svc, Style: httpapi.CustomerReportStyle}
+	svc.ReportFiles = httpapi.CustomerReportFiles
+	notifications.Reports = lifecycle.CustomerReportMail{Service: svc}
 	aud.Observe(notifications.Observe)
 	// Reconcile before serving or running jobs, with the observer in place
 	// for both the opening of an alert and its resolution after repair.
@@ -556,7 +611,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		sum, err := keys.Vault.MAC("idempotent request", data)
 		return hex.EncodeToString(sum), err
 	}
-	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, RequestDigest: requestDigest,
+	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PreparingTenants: cfg.PreparingTenants, RequestDigest: requestDigest,
 		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
@@ -582,16 +637,9 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		a.API.TenantConversion = a.consoleConversion(cfg, opt.Version)
 	}
 	svc.ConsoleBackup = lifecycle.NewConsoleBackup(cfg.Database, cfg.KEKFile, cfg.KEKVersion, opt.Version, a.chainAlert.Load)
-	reload := make(chan struct{}, 1)
-	a.consoleAddressReload = reload
-	svc.ReloadConsoleAddress = func() {
-		select {
-		case reload <- struct{}{}:
-		default:
-		}
-	}
+	a.acceptReloads()
 	a.wireMonitoring(guard, opt.Version)
-	deployer.Local = consoleHost{a, a}
+	deployer.Local = consoleHost{a: a, cell: a}
 	provider := &entraid.Client{Guard: guard, Clock: clk}
 	a.API.SignIn = &authn.Federation{Service: platform.Auth, Keys: platform.Keys, Provider: provider, LDAP: ldap.Client{Guard: *guard, Clock: clk}, RedirectURI: signInRedirect(publicURL, cfg)}
 	if err := a.wireUpdates(opt, guard); err != nil {
@@ -608,7 +656,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		if ad, err := opt.Adapters.Get(opt.WorkerAdapter); err != nil || !ad.Manifest().Capabilities.AsyncExternalActor {
 			return errors.New("worker listener requires a registered asynchronous adapter")
 		}
-		workers := &workerchan.Channel{DB: db, Clock: clk, Started: clk.Now(), Keys: keys, Audit: aud, CA: platform.InternalCA, Approvals: approvals, AgentReleases: agentrelease.Running(),
+		workers := &workerchan.Channel{DB: db, Clock: clk, Started: clk.Now(), Hold: opt.WorkerHold, Keys: keys, Audit: aud, CA: platform.InternalCA, Approvals: approvals, AgentReleases: agentrelease.Running(),
 			DisableAdoption: cfg.DisableWorkerAdoption, DisableUnassignedAdoption: cfg.DisableUnassignedWorkerAdoption,
 			CheckAddress: func(environment, address string) error {
 				addr, err := netip.ParseAddr(address)
@@ -621,6 +669,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		// rule for it on every request, not to the environment's alone.
 		workers.CheckSource = svc.WorkerSourceAllowed
 		svc.Workers, svc.WorkerAdapter, deployer.Workers = workers, opt.WorkerAdapter, workers
+		workers.BindWindow = deployer.BindWindow
 		eng.Register(workerchan.InspectionKind, workers.InspectionHandler())
 		// Explicit preflights of a binding, and the evidence an approval of
 		// its first setup names.
@@ -761,7 +810,7 @@ func (a *App) installBootstrap(ctx context.Context) error {
 // Close releases the database.
 func (a *App) Close() error {
 	var childErr error
-	if a.splitCells == nil {
+	if a.cells() == nil {
 		a.Engine.Stop()
 	} else {
 		for _, child := range a.splitCells {
@@ -773,7 +822,7 @@ func (a *App) Close() error {
 	flushErr := a.Audit.Flush(context.Background(), true)
 	anchorErr := a.writeAnchor(context.Background())
 	err := errors.Join(childErr, flushErr, anchorErr, a.release())
-	if a.splitCells != nil && err != nil {
+	if a.cells() != nil && err != nil {
 		return tenancy.ErrUnavailable
 	}
 	return err
@@ -788,7 +837,7 @@ func (a *App) release() error {
 	}
 	if a.Platform != nil {
 		err = errors.Join(err, a.Platform.DB.Close())
-		if a.splitCells != nil {
+		if a.cells() != nil {
 			a.Platform.Vault.Zero()
 		}
 	}
@@ -879,7 +928,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		a.Log.Warn("the console has no certificate for these names", "names", strings.Join(names, ", "))
 	}
 	api := a.API
-	if a.splitCells == nil {
+	if a.cells() == nil {
 		cell, err := a.registry.Resolve(tenancy.Combined)
 		if err != nil {
 			return false, err
@@ -908,7 +957,7 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 		nextConsole, _ = a.refreshConsoleCertificate(ctx)
 	}
 	var requests *runtimeRequests
-	if a.splitCells != nil {
+	if a.cells() != nil {
 		requests = &runtimeRequests{}
 	}
 	requests.protect(srv)
@@ -926,33 +975,55 @@ func (a *App) RunUntilReload(ctx context.Context, l net.Listener) (bool, error) 
 	scheduler := processwork.NewScheduler(a.Service.Clock)
 	stopCell := a.registerAll(ctx, scheduler, interval)
 	wg.Go(func() { scheduler.Run(ctx) })
-	wg.Go(func() { a.watchDisk(ctx) })
-	wg.Go(func() { a.serveValidation(ctx) })
-	wg.Go(func() { a.serveEST(ctx, requests) })
+	wg.Go(func() { a.keep(ctx, "disk", a.watchDisk) })
+	wg.Go(func() { a.keep(ctx, "validation", a.serveValidation) })
+	wg.Go(func() { a.keep(ctx, "est", func(ctx context.Context) { a.serveEST(ctx, requests) }) })
 	if a.updateGate != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); a.checkUpdates(ctx) }()
+		go func() { defer wg.Done(); a.keep(ctx, "updates", a.checkUpdates) }()
 	}
 	if a.API.SignIn != nil {
-		wg.Go(func() { a.watchSignInCertificate(ctx) })
+		wg.Go(func() { a.keep(ctx, "sign-in certificate", a.watchSignInCertificate) })
 	}
 	if a.Config.TLSCert == "" || a.Config.WorkerListen != "" {
+		due := a.Service.Clock.Now().Add(nextConsole)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			a.keepConsoleCertificate(ctx, nextConsole)
+			a.keep(ctx, "console certificate", func(ctx context.Context) { a.keepConsoleCertificate(ctx, due) })
 		}()
 	}
+	// A restart waits until every job has finished its step.
+	idle := make(chan struct{})
+	wg.Go(func() {
+		select {
+		case <-ctx.Done():
+		case <-a.consoleAddressReload:
+			a.restarting.Store(true)
+			a.finishSteps()
+			close(idle)
+		}
+	})
 	served := make(chan error, 1)
 	// The same port answers plain HTTP with a redirect to HTTPS.
 	redirecting := a.redirectListener(l, requests)
 	go func() { served <- srv.ServeTLS(redirecting, "", "") }()
+	if err := a.recordConsole(); err != nil {
+		a.Log.Error("the console address could not be recorded for the installer", "error", err.Error())
+	}
+	if err := a.settings.Serving(ctx); err != nil && ctx.Err() == nil {
+		a.Log.Error("the changed console address could not be offered for confirmation", "error", err.Error())
+	}
+	wg.Go(func() {
+		a.settings.Watch(ctx, func(err error) { a.Log.Error("the server settings could not be checked", "error", err.Error()) })
+	})
+	wg.Go(func() { a.tryClosedListener(ctx) })
 	consoleDone := served
 	var reload bool
 	select {
 	case <-ctx.Done():
-	case <-a.consoleAddressReload:
-		reload = true
+	case <-idle:
+		reload = ctx.Err() == nil
 	case err = <-consoleDone:
 		consoleDone = nil
 	case err = <-workerDone:

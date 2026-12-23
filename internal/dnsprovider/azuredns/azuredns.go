@@ -74,7 +74,7 @@ func definition(arm, authority string) dnsprovider.Definition {
 		Rank: 30, Tested: dnsprovider.SimulatedOnly,
 		Fields: []dnsprovider.Field{
 			{Name: "subscription_id", Description: "Azure subscription ID", Required: true},
-			{Name: "resource_group", Description: "Resource group containing the DNS zone", Required: true},
+			{Name: "resource_group", Description: "Resource group", Hint: "The resource group that contains the DNS zone.", Required: true},
 			{Name: "cloud", Description: "Azure cloud", Default: "public", Choices: dnsprovider.FixedChoices(
 				dnsprovider.Choice{Value: "public", Label: "Azure Public"},
 				dnsprovider.Choice{Value: "us-government", Label: "Azure US Government"},

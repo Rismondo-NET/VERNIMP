@@ -9,6 +9,7 @@ package deploy
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
@@ -33,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
@@ -63,6 +66,10 @@ const (
 
 // ParamDeliveryTargets limits a delivery to the binding IDs admitted for it.
 const ParamDeliveryTargets = "delivery_targets"
+
+// ParamFollows names the rolled back delivery that an automatic attempt
+// repeats. The plan stops when the system no longer has what was put back.
+const ParamFollows = "follows"
 
 // ModeImport delivers the certificate object and selects it nowhere.
 const ModeImport = "import"
@@ -109,6 +116,7 @@ type Pauses interface {
 // Submitter is the part of the engine that accepts jobs.
 type Submitter interface {
 	Submit(ctx context.Context, spec engine.JobSpec) (engine.Job, bool, error)
+	SubmitTx(ctx context.Context, tx *sql.Tx, spec engine.JobSpec) (engine.Job, bool, error)
 }
 
 // Deployer is the engine handler.
@@ -129,10 +137,13 @@ type Deployer struct {
 	// Approvals is the production gate, checked again before every step.
 	Approvals *approval.Service
 	// Jobs submits the rollback of a deployment that failed.
-	Jobs            Submitter
-	Workers         *workerchan.Channel
-	FixedTests      *FixedTestNetwork
-	PublicDNS       []string // explicitly configured recursive resolvers for public endpoints
+	Jobs       Submitter
+	Workers    *workerchan.Channel
+	FixedTests *FixedTestNetwork
+	PublicDNS  []string // explicitly configured recursive resolvers for public endpoints
+	// DeliveryWindow says whether the maintenance window of a consumer is closed and
+	// when it opens. Nil means that there are no windows.
+	DeliveryWindow  func(c store.Consumer, at time.Time) (opens time.Time, short, closed bool)
 	SelectPublicDNS func([]string) []string
 	// Local is this server's own handle, given to the adapters whose manifest
 	// says InProcess. It is never a network client.
@@ -152,6 +163,15 @@ type subject struct {
 	// places are the places this deployment changes, as recorded by its plan.
 	places  []store.DeploymentBinding
 	adapter adapters.Adapter
+}
+
+// keyUse says that the key goes to the places of this delivery.
+func (s subject) keyUse(ctx context.Context) context.Context {
+	bindings := make([]string, 0, len(s.places))
+	for _, p := range s.places {
+		bindings = append(bindings, p.BindingID)
+	}
+	return keyuse.To(ctx, bindings...)
 }
 
 func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
@@ -390,14 +410,17 @@ func (d *Deployer) deviceTarget(conn store.ConnectionProfile, token vault.Secret
 	if err != nil {
 		return adapters.Target{}, remote.New(remote.Terminal, "device TLS", err)
 	}
-	t := adapters.Target{
+	return d.deviceTargetOver(conn, token, tlsCfg), nil
+}
+
+func (d *Deployer) deviceTargetOver(conn store.ConnectionProfile, token vault.Secret, tlsCfg *tls.Config) adapters.Target {
+	return adapters.Target{
 		BaseURL: "https://" + net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port)),
 		HTTP:    d.Guard.Client(d.policy(conn), netguard.Options{TLS: tlsCfg, DisableKeepAlives: true}),
 		Token:   token,
 		Now:     d.Clock.Now,
 		Sleep:   d.Clock.Sleep,
 	}
-	return t, nil
 }
 
 // CheckDeviceCredential stops after the normal authenticated identity read.
@@ -446,9 +469,72 @@ func (d *Deployer) CheckDevicePort(ctx context.Context, conn store.ConnectionPro
 	return identity != "" && conn.Adapter+":"+identity == conn.DeviceIdentity, nil
 }
 
+// CheckDeviceTrust reads the identity of the device with the stored credential
+// over a connection that accepts nothing but the given CA certificates. No
+// identity is claimed and no alert or credential state is changed.
+func (d *Deployer) CheckDeviceTrust(ctx context.Context, conn store.ConnectionProfile, rootsPEM string) (identity string, err error) {
+	host := net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port))
+	until, err := d.Pauses.PausedUntil(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	if until.After(d.Clock.Now()) {
+		return "", causes.With(remote.Errorf(remote.RateLimited, "the device asked us to wait before testing"), causes.DeviceRateLimited, map[string]any{"endpoint": host, "retryAt": until})
+	}
+	a, err := d.Adapters.Get(conn.Adapter)
+	if err != nil {
+		return "", err
+	}
+	token, err := d.Keys.Get(ctx, d.DB.SQL(), conn.AuthSecretID, conn.ID, keystore.PurposeDeviceToken)
+	if err != nil {
+		return "", err
+	}
+	// A pin that is still accepted would let the test pass without the new CA.
+	tlsCfg, err := netguard.DeviceTLS(conn.Host, nil, rootsPEM, d.Clock.Now)
+	if err != nil {
+		return "", err
+	}
+	// An adapter words a failed handshake in its own way. Keep the verdict.
+	var untrusted atomic.Bool
+	verify := tlsCfg.VerifyConnection
+	tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		err := verify(cs)
+		if err != nil {
+			untrusted.Store(true)
+		}
+		return err
+	}
+	identity, err = a.Identity(ctx, d.deviceTargetOver(conn, token, tlsCfg))
+	if err != nil && untrusted.Load() {
+		return "", netguard.ErrUntrusted
+	}
+	if err != nil || identity == "" {
+		return "", err
+	}
+	return conn.Adapter + ":" + identity, nil
+}
+
 // ConditionDeviceIdentity is the alert of a profile whose address now answers as
 // another device than the one recorded, or as one another profile reaches.
 const ConditionDeviceIdentity = "device_identity"
+
+// ClaimIdentity records that the device belongs to this tenant. An installation
+// without tenants claims nothing.
+func (d *Deployer) ClaimIdentity(ctx context.Context, adapter, said string) error {
+	ns, ok := d.Adapters.ClaimNamespace(adapter)
+	if !ok || d.Environments.TenantNetworks == nil {
+		return nil
+	}
+	if d.ClaimDevice == nil {
+		return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
+	}
+	if err := d.ClaimDevice(ctx, ns, said); errors.Is(err, store.ErrConflict) {
+		return remote.Errorf(remote.Terminal, "this device already belongs to another tenant of this installation, so nothing was changed on it. Contact the platform administrator")
+	} else if err != nil {
+		return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
+	}
+	return nil
+}
 
 // checkIdentity validates and persists the authenticated identity before a
 // target escapes. The local queue stays keyed by profile even on first contact.
@@ -473,15 +559,8 @@ func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfi
 	identity := conn.Adapter + ":" + said
 	if conn.DeviceIdentity == "" || conn.DeviceIdentity == identity {
 		// Recheck existing pins too: a pre-split pin is not a platform claim.
-		if ns, ok := d.Adapters.ClaimNamespace(conn.Adapter); ok && d.Environments.TenantNetworks != nil {
-			if d.ClaimDevice == nil {
-				return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
-			}
-			if err := d.ClaimDevice(ctx, ns, said); errors.Is(err, store.ErrConflict) {
-				return remote.Errorf(remote.Terminal, "this device already belongs to another tenant of this installation, so nothing was changed on it. Contact the platform administrator")
-			} else if err != nil {
-				return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
-			}
+		if err := d.ClaimIdentity(ctx, conn.Adapter, said); err != nil {
+			return err
 		}
 		if err := processwork.LockDevice(ctx, identity); err != nil {
 			return err
@@ -516,7 +595,7 @@ func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfi
 		return err
 	case conn.DeviceIdentity != identity:
 		recorded := strings.TrimPrefix(conn.DeviceIdentity, conn.Adapter+":")
-		return stop(causes.DeviceIdentityChanged, fmt.Sprintf("%s:%d now answers as another device (%s, recorded %s): the address belongs to a different device, and nothing was written; check the address, then remove this connection profile and create it again for the device now there",
+		return stop(causes.DeviceIdentityChanged, fmt.Sprintf("%s:%d now answers as another device (%s, recorded %s): nothing was written. If this is the replacement, connect it on the page of the system. If not, check the address",
 			conn.Host, conn.Port, said, recorded), map[string]any{"endpoint": net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port)), "device": said, "recordedDevice": recorded})
 	}
 	return d.Audit.CloseAlert(ctx, d.DB.SQL(), "connection_profile", conn.ID, ConditionDeviceIdentity)
@@ -562,6 +641,9 @@ func (d *Deployer) Gate(ctx context.Context, job engine.Job, _ string) error {
 		return err
 	}
 	if err := pauseGate(s); err != nil {
+		return d.goesOnLater(ctx, job, err)
+	}
+	if err := d.awaitWindow(ctx, job, s); err != nil {
 		return err
 	}
 	if err := d.checkVersionRevoked(ctx, s.ver.ID); err != nil {
@@ -590,7 +672,7 @@ func (d *Deployer) Gate(ctx context.Context, job engine.Job, _ string) error {
 // A paused consumer, including one restored from backup, permits no contact.
 func pauseGate(s subject) error {
 	if s.consumer.Paused {
-		return &engine.Wait{After: time.Minute, Reason: "the consumer is paused", Free: true}
+		return engine.Yielding(&engine.Wait{After: time.Minute, Reason: "the consumer is paused", Free: true})
 	}
 	return nil
 }
@@ -871,8 +953,22 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 		return err
 	}
 	plan, err := s.adapter.Plan(ctx, t, req, wanted)
+	var alone *adapters.PlaceError
+	if errors.As(err, &alone) {
+		return refusedRead(err)
+	}
 	if err != nil {
 		return err
+	}
+	if len(plan.Held) != 0 && len(plan.Places) == 0 {
+		first := plan.Held[wanted[0].Key()]
+		if first == nil {
+			return remote.Errorf(remote.Terminal, "the adapter did not plan binding %q", wanted[0].Key())
+		}
+		if err := d.apartUnplanned(ctx, job, s, bindings, plan.Held); err != nil {
+			return remote.New(remote.Retryable, "separate a held place", err)
+		}
+		return refusedRead(first)
 	}
 	m := s.adapter.Manifest()
 	control := false
@@ -885,23 +981,31 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 		return remote.New(remote.Retryable, "list versions", err)
 	}
 	var acks map[string]string
+	agreed := map[string]string{} // by whom, for each binding
 	if atomic {
 		acks = d.atomicRollbackPlan(ctx, s, &plan, known, bindingIDs(bindings))
-		var submitted map[string]string
-		_ = json.Unmarshal([]byte(job.Params[ParamLossyRollback]), &submitted)
-		for _, b := range bindings {
-			if token := acks[b.ID]; token != "" && submitted[b.ID] != token {
-				return acknowledgementRequired(b.ID)
-			}
-		}
 	}
 	places := map[string]adapters.Place{}
 	for _, p := range plan.Places {
 		places[p.Key] = p
 	}
+	var receipts map[string]string
+	_ = json.Unmarshal([]byte(job.Params[ParamLossyRollback]), &receipts)
+	for i, b := range bindings {
+		if token := acks[b.ID]; token != "" {
+			if agreed[b.ID], err = d.agreedLoss(ctx, job, s, t, b, places[wanted[i].Key()], token, receipts); err != nil {
+				return err
+			}
+		}
+	}
+	var held []separated
 	for i, b := range bindings {
 		kind, _ := m.BindingKind(b.Kind)
 		place, ok := places[wanted[i].Key()]
+		if why := plan.Held[wanted[i].Key()]; !ok && why != nil && kind.OwnConsumer {
+			held = append(held, separated{binding: b.ID, why: why})
+			continue
+		}
 		if !ok {
 			return remote.Errorf(remote.Terminal, "the adapter did not plan binding %q", wanted[i].Key())
 		}
@@ -915,7 +1019,7 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 				(kind.PublicEndpoint && (ep.Port != 443 || ep.SNI != ep.Host)) {
 				return remote.Errorf(remote.Terminal, "the adapter did not discover an exact HTTPS verification endpoint")
 			}
-			b.Endpoints = []store.Endpoint{{Host: ep.Host, Port: ep.Port, SNI: ep.SNI}}
+			b.Endpoints = []store.Endpoint{AddressEndpoint(store.Endpoint{Host: ep.Host, Port: ep.Port, SNI: ep.SNI}, b.Endpoints, s.cert.Names)}
 		}
 		if s.adapter.Manifest().Capabilities.AsyncExternalActor {
 			place.ReplacesNotAfter, _, err = workerReplacementExpiry(ctx, d.DB.SQL(), place.ReplacesFingerprint, place.ReplacesNotAfter)
@@ -935,6 +1039,9 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 			record.Factory = &factory
 		}
 		records = append(records, record)
+	}
+	if err := d.checkStillRestored(ctx, job.Params[ParamFollows], records); err != nil {
+		return err
 	}
 	// The key the management listener has now has to be accepted again if the
 	// change is ever rolled back. It is recorded whether the profile is verified
@@ -970,11 +1077,14 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 					summary.DER = nil
 					fallback = &summary
 				}
-				if err := d.Audit.AppendTx(ctx, tx, audit.Event{Actor: job.Params[ParamLossyActor], Action: "deployment.lossy_rollback_acknowledged",
+				if err := d.Audit.AppendTx(ctx, tx, audit.Event{Actor: agreed[r.BindingID], Action: "deployment.lossy_rollback_acknowledged",
 					ObjectType: "deployment", ObjectID: s.dep.ID, Detail: map[string]any{"binding": r.BindingID, "receipt": token, "rollback": fallback}}); err != nil {
 					return err
 				}
 			}
+		}
+		if err := d.separateIn(ctx, tx, job, s, held); err != nil {
+			return err
 		}
 		dep, err := store.GetDeployment(ctx, tx, s.dep.ID)
 		if err != nil {
@@ -1102,7 +1212,7 @@ func (d *Deployer) importStep(ctx context.Context, job engine.Job) error {
 // versionKey opens the version's key for a target that receives it directly,
 // and checks that it belongs to the leaf.
 func (d *Deployer) versionKey(ctx context.Context, s subject, req adapters.Request) (vault.Secret, error) {
-	sec, err := d.Keys.Get(ctx, d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
+	sec, err := d.Keys.Get(s.keyUse(ctx), d.DB.SQL(), s.ver.KeySecretID, s.ver.OrderID, keystore.PurposeCertificateKey)
 	if err != nil {
 		return sec, remote.New(remote.Terminal, "open certificate key", err)
 	}
@@ -1375,7 +1485,7 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 		return false, err
 	}
 	places := s.phase(control)
-	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	st, stuck, err := d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return false, err
 	}
@@ -1390,9 +1500,19 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 	var refused []workerchan.BindOutcome
 	again := false
 	for _, p := range places {
+		if stuck[p.Key] != nil {
+			continue
+		}
 		out, err := d.hostBind(ctx, s, job, step, p, s.dep.ObjectName)
 		if err != nil {
 			return false, err
+		}
+		if len(s.places) > 1 && s.separable(p) && out.Failed && out.Current && out.Reason != causes.AgentLeaseExpired {
+			if stuck == nil {
+				stuck = map[string]error{}
+			}
+			stuck[p.Key] = causes.With(remote.Errorf(remote.Unknown, "the host refused the change"), workerWriteFailure(causes.WorkerBindRefused, 1, false, []workerchan.BindOutcome{out}).Code, nil)
+			continue
 		}
 		if !st.Selects(p.Key, s.dep.ObjectName) {
 			refused = append(refused, out)
@@ -1410,6 +1530,9 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 		}
 		again = again || out.Unconfirmed()
 	}
+	if err := d.apart(ctx, job, s, stuck); err != nil {
+		return false, err
+	}
 	if !allSelected(places, st, s.dep.ObjectName) {
 		if observedSelections(s.adapter.Manifest().Capabilities, places, st, s.dep.ObjectName) {
 			return false, incompleteSelection(places, st, s.dep.ObjectName)
@@ -1426,7 +1549,8 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 	return true, d.bound(ctx, s, control)
 }
 
-func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) error {
+func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err error) {
+	defer func() { err = d.goesOnLater(ctx, job, err) }()
 	s, t, req, err := d.connected(ctx, job)
 	if err != nil {
 		return err
@@ -1438,11 +1562,20 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) error
 		}
 		return d.bound(ctx, s, control)
 	}
-	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	if len(places) == 1 && places[0].State == store.BindPlanned {
+		// Before anything is asked: a wait here can be repeated without an end.
+		if err := d.outsideWindow(job, s, places[0], false); err != nil {
+			return err
+		}
+	}
+	st, held, err := d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return err
 	}
 	if err := d.recordConfigured(ctx, s.dep.ID, places, st); err != nil {
+		return err
+	}
+	if err := d.apart(ctx, job, s, held); err != nil {
 		return err
 	}
 	if !st.ObjectExists || st.ObjectFingerprint != s.ver.Fingerprint {
@@ -1465,24 +1598,62 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) error
 			// Asking again writes nothing; a host that holds the binding refuses.
 		}
 		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName}
-		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindWriting); err != nil {
-			return err
+		err := checkWrite(ctx, s.adapter, t, p, change)
+		if err == nil {
+			if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindWriting); err != nil {
+				return err
+			}
+			if control {
+				return d.controlWrite(ctx, s.conn.ID, pki.SPKIFingerprint(req.Bundle.Leaf), func(t adapters.Target) error {
+					return s.adapter.Bind(ctx, t, selection(p), change)
+				})
+			}
+			if err = s.adapter.Bind(ctx, t, selection(p), change); err == nil {
+				continue
+			}
+			if causes.Of(err).Code != causes.DeliveryWindowClosed {
+				return fmt.Errorf("%s: %w", p.Key, err)
+			}
+			out, failed := d.hostBind(ctx, s, job, step, p, s.dep.ObjectName)
+			if failed != nil {
+				return failed
+			}
+			if out.Job == "" {
+				// No host has taken the change, so the place is as it was planned.
+				if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindPlanned); err != nil {
+					return err
+				}
+			}
 		}
-		if control {
-			return d.controlWrite(ctx, s.conn.ID, pki.SPKIFingerprint(req.Bundle.Leaf), func(t adapters.Target) error {
-				return s.adapter.Bind(ctx, t, selection(p), change)
-			})
+		var alone *adapters.PlaceError
+		if errors.As(err, &alone) {
+			// Nothing was written there. The others do not wait for it.
+			current, failed := d.load(ctx, job)
+			if failed != nil {
+				return failed
+			}
+			if apart := d.apart(ctx, job, current, map[string]error{p.Key: err}); apart != nil {
+				return apart
+			}
 		}
-		if err := s.adapter.Bind(ctx, t, selection(p), change); err != nil {
-			return fmt.Errorf("%s: %w", p.Key, err)
-		}
+		return fmt.Errorf("%s: %w", p.Key, err)
 	}
-	st, err = s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
+	st, held, err = d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return err
 	}
 	if err := d.recordConfigured(ctx, s.dep.ID, places, st); err != nil {
 		return err
+	}
+	if len(held) != 0 {
+		// The write began there. Its outcome goes with the place: read it first.
+		current, err := d.load(ctx, job)
+		if err != nil {
+			return err
+		}
+		if err := d.apart(ctx, job, current, held); err != nil {
+			return err
+		}
 	}
 	if !allSelected(places, st, s.dep.ObjectName) {
 		return remote.Errorf(remote.Retryable, "the target does not show the new selection")
@@ -1668,7 +1839,8 @@ func (d *Deployer) conclude(ctx context.Context, s subject) error {
 		return remote.New(remote.Retryable, "load bindings", err)
 	}
 	ApplyProbePolicy(d.Adapters, s.consumer.Adapter, places)
-	if !allPlacesProbed(places) || !latestProbesMatch(places, observations, s.ver.Fingerprint, d.Clock.Now()) {
+	now := d.Clock.Now()
+	if !allPlacesProbed(places) || !LatestProbesMatch(places, observations, s.ver.Fingerprint, now.Add(-probeAge), now) {
 		return nil
 	}
 	return d.reached(ctx, s.dep.ID, "verified")
@@ -1741,7 +1913,7 @@ func (d *Deployer) Finished(ctx context.Context, job engine.Job, step string, ca
 	// Worker interruptions and service apply decisions have their own recovery
 	// path. Other failures can compensate when the write journal and policy allow.
 	var configured *configuredMismatchParked
-	workerUnavailable := slices.Contains([]string{causes.HostIdentityExpired, causes.HostSuspended, causes.HostRevoked, causes.HostInspectOnly, causes.WorkerBindingShared}, why.Code)
+	workerUnavailable := slices.Contains([]string{causes.HostIdentityExpired, causes.HostSuspended, causes.HostRevoked, causes.HostInspectOnly, causes.WorkerBindingShared, causes.FederationNodeRestricted, causes.FederationNodeShortName}, why.Code)
 	if !workerUnavailable && job.Params[recoveredForVerify] != "true" && why.Code != causes.ServiceApplyBlocked && !errors.As(cause, &configured) &&
 		slices.Contains([]string{stepBind, stepVerify, stepBindControl, stepVerifyControl}, step) {
 		decision, err := d.compensates(ctx, job.ID, dep)
@@ -1896,7 +2068,7 @@ func (d *Deployer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]
 	}
 	// An unresolved restart survives a newer job that only queued or parked.
 	// Its own apply step still checks that the original selection is in place.
-	openApply, err := hasOpenServiceApply(ctx, tx, job.ID)
+	openApply, err := HasOpenServiceApply(ctx, tx, job.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1952,7 +2124,11 @@ func (d *Deployer) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]
 		}
 		// Without a saved plan, retry will plan the current pairings.
 		if len(places) == 0 {
+			targets := job.Params[ParamDeliveryTargets]
 			for _, b := range paired {
+				if targets != "" && !slices.Contains(strings.Split(targets, ","), b.ID) {
+					continue
+				}
 				places = append(places, store.DeploymentBinding{BindingID: b.ID, Key: (adapters.Binding{Kind: b.Kind, Params: b.Params}).Key()})
 			}
 		}

@@ -48,10 +48,10 @@ func TestSplitTablePlanComplete(t *testing.T) {
 
 func TestSplitTablePlanBoundaries(t *testing.T) {
 	for want, names := range map[SplitDisposition][]string{
-		SplitMovePlatform:  {"internal_ca", "console_certificate", "agent_console_address", "platform_updates", "sign_in_settings", "ldap_sign_in"},
+		SplitMovePlatform:  {"internal_ca", "console_certificate", "agent_console_address", "platform_updates", "server_settings", "sign_in_settings", "ldap_sign_in"},
 		SplitDiscard:       {"bootstrap", "sessions", "sign_in_flows", "idempotent_answers", "platform_verified_groups", "verified_team_groups"},
 		SplitNewPlatform:   {"tenants", "tenant_keys", "tenant_members", "tenant_role_mappings", "device_claims", "tenant_routes"},
-		SplitRequireEmpty:  {"backup_sets", "backup_set_members", "tenant_networks"},
+		SplitRequireEmpty:  {"backup_sets", "backup_set_members", "tenant_networks", "console_permits", "console_keys", "listener_names", "shared_console_adoption"},
 		SplitKeepTenant:    {"jobs", "journal", "steps", "split_attempts", "observations", "notification_renewals", "notification_renewal_bindings"},
 		SplitDatabaseRole:  {"database_role"},
 		SplitSchemaHistory: {"schema_migrations"},

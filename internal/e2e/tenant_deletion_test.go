@@ -128,16 +128,17 @@ func TestTenantSharedAccountDeletion(t *testing.T) {
 	if len(s.spent("alpha")) != before || s.deletedIn(platform, id) || s.deletedIn(s.cell("alpha"), id) {
 		t.Fatal("a tenant deleted an account that another one uses")
 	}
-	// The other tenant fails: nothing changes anywhere.
-	_, err = s.cell("beta").ExecContext(s.ctx, `CREATE TRIGGER stop_here BEFORE UPDATE OF username ON users BEGIN SELECT RAISE(ABORT,'stopped'); END`)
+	// The other tenant fails: the account is gone, and that tenant stays closed
+	// until its copy is gone too.
+	beta := s.cell("beta")
+	_, err = beta.ExecContext(s.ctx, `CREATE TRIGGER stop_here BEFORE UPDATE OF username ON users BEGIN SELECT RAISE(ABORT,'stopped'); END`)
 	cellOK(t, err)
-	s.want(provider, 500, "POST", path, proof)
-	_, err = s.cell("beta").ExecContext(s.ctx, `DROP TRIGGER stop_here`)
-	cellOK(t, err)
-	if s.deletedIn(platform, id) {
-		t.Fatal("a failed deletion was made on the platform")
-	}
 	s.want(provider, 204, "POST", path, proof)
+	if !s.deletedIn(platform, id) || s.a.API.SessionCell(s.ctx, "beta") != nil {
+		t.Fatal("the account is still there, or a tenant with an old copy serves")
+	}
+	_, err = beta.ExecContext(s.ctx, `DROP TRIGGER stop_here`)
+	cellOK(t, err)
 	for name, db := range map[string]*sql.DB{"platform": platform, "alpha": s.cell("alpha"), "beta": s.cell("beta")} {
 		if !s.deletedIn(db, id) || s.journaled(db, "user.delete", id, "ok") != 1 {
 			t.Fatalf("%s: the account is still there or its deletion is not recorded", name)

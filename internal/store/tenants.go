@@ -106,12 +106,14 @@ func ListTenants(ctx context.Context, q Querier) ([]Tenant, error) {
 	return platformList(ctx, q, scanTenant, `SELECT `+tenantCols+` FROM tenants ORDER BY id`)
 }
 
+// ChangeTenantRetention also accepts a deleted tenant: its archives follow the
+// retention until none is left.
 func ChangeTenantRetention(ctx context.Context, tx *sql.Tx, id string, previous, next int) error {
 	if previous < 0 || next < 0 || previous == next {
 		return ErrConflict
 	}
 	return platformChange(tx.ExecContext(ctx, `UPDATE tenants SET backup_retention_days=nullif(?,0)
-		WHERE id=? AND coalesce(backup_retention_days,0)=? AND state IN ('active','suspended')`, next, id, previous))
+		WHERE id=? AND coalesce(backup_retention_days,0)=?`, next, id, previous))
 }
 
 func SetTenantRetention(ctx context.Context, q Querier, id string, days int) error {
@@ -136,15 +138,19 @@ func ChangeTenantState(ctx context.Context, q Querier, id, from, to string, now 
 	default:
 		return ErrConflict
 	}
-	return platformChange(q.ExecContext(ctx, `UPDATE tenants SET state=?,state_ms=? WHERE id=? AND state=? AND state_ms<=?`, to, Ms(now), id, from, Ms(now)))
+	// A clock that was corrected must not refuse a change. The time only grows.
+	return platformChange(q.ExecContext(ctx, `UPDATE tenants SET state=?,state_ms=max(state_ms,?) WHERE id=? AND state=?`, to, Ms(now), id, from))
 }
 
-// TombstoneTenant is the registry part of an approved deletion. The caller
-// must roll back the transaction on error. Archive membership and policy stay.
+// TombstoneTenant is the registry part of an approved deletion whose wait is
+// over. The caller must roll back the transaction on error. A deletion that
+// waited goes on as TenantErasing until its files are gone. Archive membership and policy stay,
+// and so do the device claims: no other tenant may take over a device because
+// the tenant that managed it is gone.
 func TombstoneTenant(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
-	if err := platformChange(tx.ExecContext(ctx, `UPDATE tenants SET state='deleted',name=NULL,state_ms=?
-		WHERE id=? AND is_default=0 AND state='deleting' AND state_ms<=?
-		AND NOT EXISTS(SELECT 1 FROM sessions WHERE active_tenant_id=tenants.id)`, Ms(now), id, Ms(now.Add(-30*24*time.Hour)))); err != nil {
+	if err := platformChange(tx.ExecContext(ctx, `UPDATE tenants SET state='deleted',name=NULL,state_ms=max(state_ms,?)
+		WHERE id=? AND is_default=0 AND state='deleting'
+		AND NOT EXISTS(SELECT 1 FROM sessions WHERE active_tenant_id=tenants.id)`, Ms(now), id)); err != nil {
 		return err
 	}
 	directory, err := GetTenantLDAPSignIn(ctx, tx, id)
@@ -160,7 +166,9 @@ func TombstoneTenant(ctx context.Context, tx *sql.Tx, id string, now time.Time) 
 	for _, statement := range []string{
 		`DELETE FROM tenant_keys WHERE tenant_id=?`, `DELETE FROM tenant_members WHERE tenant_id=?`,
 		`DELETE FROM tenant_role_mappings WHERE tenant_id=?`, `DELETE FROM tenant_routes WHERE tenant_id=?`,
-		`DELETE FROM tenant_networks WHERE tenant_id=?`, `DELETE FROM device_claims WHERE tenant_id=?`,
+		`DELETE FROM tenant_networks WHERE tenant_id=?`,
+		`UPDATE tenant_transitions SET kind='erasing',due_ms=NULL WHERE tenant_id=?`,
+		`DELETE FROM console_permits WHERE tenant_id=?`, `DELETE FROM console_keys WHERE tenant_id=?`, `DELETE FROM listener_names WHERE tenant_id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
 			return err

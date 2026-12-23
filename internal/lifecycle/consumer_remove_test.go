@@ -86,7 +86,7 @@ func (r consumerRemoval) unchanged() {
 	if _, err := store.GetConsumer(r.t.Context(), r.db.SQL(), "cns"); err != nil {
 		r.t.Fatalf("a refused removal changed the consumer: %v", err)
 	}
-	open, err := store.OpenConsumerAlerts(r.t.Context(), r.db.SQL(), "cns")
+	open, err := store.OpenObjectAlerts(r.t.Context(), r.db.SQL(), "consumer", "cns")
 	r.must(err)
 	if len(open) != 1 {
 		r.t.Fatalf("a refused removal touched the consumer's alerts: %v", open)
@@ -128,13 +128,13 @@ func TestRemoveConsumerDeletesAnUnusedConsumerAndRecordsIt(t *testing.T) {
 	if _, err := store.GetTeam(ctx, r.db.SQL(), "team"); err != nil {
 		t.Fatalf("the owning team went with the consumer: %v", err)
 	}
-	open, err := store.OpenConsumerAlerts(ctx, r.db.SQL(), "cns")
+	open, err := store.OpenObjectAlerts(ctx, r.db.SQL(), "consumer", "cns")
 	r.must(err)
 	if len(open) != 0 {
 		t.Fatalf("alerts of the deleted consumer stay open: %v", open)
 	}
 	closed := r.audited("alert.closed")
-	if len(closed) != 1 || closed[0]["reason"] != "consumer deleted" {
+	if len(closed) != 1 || closed[0]["reason"] != audit.ObjectRemoved {
 		t.Fatalf("the alert was not closed with the reason: %v", closed)
 	}
 	events := r.audited("consumer.deleted")
@@ -176,7 +176,7 @@ func TestRemoveConsumerRefusesWhileAnythingDependsOnIt(t *testing.T) {
 		t.Fatalf("want a conflict, got %v", err)
 	}
 	for _, want := range []string{`consumer "mistake" is still in use`, "it has a binding (remove it on the consumer first)",
-		"an active approval names it or one of its bindings (revoke it in Approvals", "a preauthorized request rule in the server configuration names it (remove it from request_policy"} {
+		"an active approval names it or one of its bindings (revoke it in Approvals", "a rule for automatic review names it (remove the rule under Settings > Server settings"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not say %q", err, want)
 		}
@@ -189,7 +189,7 @@ func TestRemoveConsumerRefusesWhileAnythingDependsOnIt(t *testing.T) {
 	r.clk.Set(r.clk.Now().Add(2 * time.Hour)) // the approval expires
 	err = r.as(authz.Admin).RemoveConsumer(ctx, "cns")
 	if !errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "binding") || strings.Contains(err.Error(), "approval") ||
-		!strings.Contains(err.Error(), "request_policy") {
+		!strings.Contains(err.Error(), "rule for automatic review") {
 		t.Fatalf("want only the configuration rule left, got %v", err)
 	}
 	r.unchanged()
@@ -200,15 +200,19 @@ func TestRemoveConsumerRefusesWhileAnythingDependsOnIt(t *testing.T) {
 // Plural counts read as such.
 func TestConsumerInUseCountsInPlural(t *testing.T) {
 	t.Parallel()
-	got := strings.Join(consumerInUse(store.ConsumerUse{Bindings: 2, Deliveries: 3, OpenJobs: 4, OpenRequests: 5, DiscoveryDrafts: 6}, 0), "; ")
-	for _, want := range []string{"it has 2 bindings (remove them", "3 deliveries to it are recorded", "(pause the consumer instead)",
-		"4 jobs for it", "5 open certificate requests", "6 discovery claims"} {
+	got := strings.Join(consumerInUse(store.ConsumerUse{Bindings: 2, Deliveries: 3, OpenJobs: 4, OpenRequests: 5, DiscoveryDrafts: 2}, 0, false,
+		[]store.ConsumerDraft{{CertificateName: "one"}, {CertificateName: "two"}}), "; ")
+	for _, want := range []string{"it has 2 bindings (remove them", "3 deliveries to it are recorded and not all", "(open them in Deliveries",
+		"4 jobs for it", "5 open certificate requests", `certificate "one" plans a delivery`, `certificate "two" plans`, "choose Remove draft"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q does not say %q", got, want)
 		}
 	}
-	if strings.Contains(got, "approval") || strings.Contains(got, "request_policy") {
+	if strings.Contains(got, "approval") || strings.Contains(got, "rule for automatic review") {
 		t.Errorf("%q names dependencies that are not there", got)
+	}
+	if got := consumerInUse(store.ConsumerUse{Deliveries: 3}, 0, true, nil); len(got) != 1 || !strings.Contains(got[0], "Remove from inventory") {
+		t.Errorf("settled deliveries: %q", got)
 	}
 }
 
@@ -300,7 +304,7 @@ func TestConsumerRemovalReadsStandingApprovalsAsTheRemovalDoes(t *testing.T) {
 
 	// A preauthorized request rule is reported here as on removal.
 	r.s.RequestPolicy.Preauthorized = []RequestGrant{{ConsumerID: "cns"}}
-	if got := check(false, "request_policy"); got.RequestRules != 1 {
+	if got := check(false, "rule for automatic review"); got.RequestRules != 1 {
 		t.Fatalf("request rules = %d", got.RequestRules)
 	}
 	r.s.RequestPolicy.Preauthorized = nil

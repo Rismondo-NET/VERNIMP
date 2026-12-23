@@ -11,13 +11,10 @@ import (
 
 func init() {
 	minimumRole["POST /api/v1/consumers/{id}/move"] = "admin"
-	minimumRole["POST /api/v1/certificates/{id}/replacement"] = "admin"
-	registerEndpointChecks(beforeSignOut, "Address and certificate corrections", func(w *world, c *client) {
+	registerEndpointChecks(beforeSignOut, "Address corrections", func(w *world, c *client) {
 		move := prepareMove(w, c)
 		move["replacementName"] = "Prepared consumer"
 		c.must(201, "POST", "/api/v1/consumers/"+w.consumerID+"/move", move)
-		c.must(201, "POST", "/api/v1/certificates/"+w.certID+"/replacement", map[string]any{
-			"ownerTeamId": "", "name": "Prepared certificate", "names": []string{"new.lab.example.test"}})
 	})
 }
 
@@ -95,12 +92,10 @@ func TestCorrectionsPreserveTheOriginalAndNeedFreshApproval(t *testing.T) {
 	oldCert, oldConsumer := w.get(certPath), w.get(consumerPath)
 	ca, dev := w.outbound()
 	move := prepareMove(w, c)
-	names := map[string]any{"ownerTeamId": "", "name": "Corrected", "names": []string{"updated.lab.example.test"}}
 	bare := *c
 	bare.csrf = ""
 	for _, client := range []*client{op, &bare} {
 		client.must(403, "POST", consumerPath+"/move", move)
-		client.must(403, "POST", certPath+"/replacement", names)
 	}
 	c.must(409, "POST", consumerPath+"/move", move)
 	move["replacementName"] = "Spare"
@@ -122,16 +117,6 @@ func TestCorrectionsPreserveTheOriginalAndNeedFreshApproval(t *testing.T) {
 		"certificateId": w.certID, "kind": originalBinding["kind"],
 		"endpoints": []map[string]any{{"host": w.dev.Host, "port": w.dev.Port, "sni": "fw.lab.example.test"}},
 	}, "single-use")
-	c.must(400, "POST", certPath+"/replacement", map[string]any{"ownerTeamId": "", "name": "Bad", "names": []string{"bad.outside.invalid"}})
-	names["ownerTeamId"] = "different"
-	c.must(409, "POST", certPath+"/replacement", names)
-	names["ownerTeamId"] = ""
-	replacement := id(w, c.must(201, "POST", certPath+"/replacement", names))
-	fresh := w.get("/api/v1/certificates/" + replacement)
-	if fresh["paused"] != true || len(objects(fresh["versions"])) != 0 || fresh["totalBindings"] != float64(0) ||
-		fresh["caProfileId"] != w.caID || fresh["keyPolicy"] != oldCert["keyPolicy"] || fresh["latestIssueJob"] != nil {
-		t.Fatalf("unexpected replacement: %v", fresh)
-	}
 	after := w.get(certPath)
 	if !reflect.DeepEqual(oldCert["versions"], after["versions"]) || !reflect.DeepEqual(oldCert["names"], after["names"]) ||
 		!reflect.DeepEqual(oldConsumer["bindings"], w.get(consumerPath)["bindings"]) || w.get(consumerPath)["connectionProfileId"] != w.connID {
@@ -152,45 +137,7 @@ func TestCorrectionsPreserveTheOriginalAndNeedFreshApproval(t *testing.T) {
 	}
 }
 
-func TestReplacementPreservesTypedIdentityAndTemplate(t *testing.T) {
-	w := newWorld(t)
-	c := w.admin()
-	ca := id(w, c.must(201, "POST", issuingCAsPath, map[string]any{"name": "Lab issuer", "environment": "lab"}))
-	path := "/api/v1/ca-profiles/" + ca + "/templates"
-	policy := map[string]any{"name": "TLS subject", "extendedKeyUsages": []string{"server_auth"},
-		"keyUsages": []string{"digital_signature"}, "keyPolicies": []string{"ecdsa-p256"},
-		"sanTypes": []string{"dns", "ip"}, "validityDays": 30, "subjectFields": map[string]string{"O": "required"}}
-	tpl := id(w, c.must(201, "POST", path, policy))
-	const certs = "/api/v1/certificates/"
-	original := id(w, c.must(201, "POST", "/api/v1/certificates", map[string]any{"name": "Original", "caProfileId": ca,
-		"templateId": tpl, "keyPolicy": "ecdsa-p256", "commonName": "old.example.test",
-		"subject": map[string]string{"organization": "Example"},
-		"sans":    []map[string]string{{"type": "ip", "value": "192.0.2.1"}, {"type": "dns", "value": "old.example.test"}}}))
-	before := w.get(certs + original)
-	input := map[string]any{"name": "Next", "names": []string{"new.example.test"}, "ownerTeamId": ""}
-	route := certs + original + "/replacement"
-	c.must(400, "POST", route, input)
-	input["commonName"] = "old.example.test"
-	c.must(400, "POST", route, input)
-	input["commonName"] = "new.example.test"
-	next := id(w, c.must(201, "POST", route, input))
-	after := w.get(certs + next)
-	for _, key := range []string{"subject", "templateId", "templateVersionId", "keyPolicy", "caProfileId", "environment"} {
-		if !reflect.DeepEqual(before[key], after[key]) {
-			t.Errorf("%s changed", key)
-		}
-	}
-	if after["commonName"] != "new.example.test" || !reflect.DeepEqual(after["names"], []any{"new.example.test", "192.0.2.1"}) {
-		t.Fatal("wrong DNS or IP names", after["names"])
-	}
-	policy["expectedVersionId"] = before["templateVersionId"]
-	policy["validityDays"] = 25
-	c.must(200, "PUT", path+"/"+tpl, policy)
-	input["name"] = "Another"
-	c.must(409, "POST", route, input)
-}
-
-func TestReplacementKeepsRetiredHistoryAndRefusesRestrictedSources(t *testing.T) {
+func TestReplacementKeepsRetiredHistory(t *testing.T) {
 	w := newWorld(t)
 	w.configure(options{})
 	w.setPolicy(false)
@@ -209,10 +156,4 @@ func TestReplacementKeepsRetiredHistoryAndRefusesRestrictedSources(t *testing.T)
 	c.must(201, "POST", path+"/move", move)
 	w.expect(w.get(path), "connectionProfileId", w.connID)
 	w.expect(w.get("/api/v1/deployments/"+id(w, dep)), "consumerId", w.consumerID)
-	const certs = "/api/v1/certificates/"
-	limited := preauthorizedCertificate(w, "before.lab.example.test")
-	c.must(204, "PUT", certs+w.certID+"/archived", map[string]any{"archived": true, "confirmName": "lab wildcard"})
-	for _, source := range []string{w.certID, limited} {
-		c.must(409, "POST", certs+source+"/replacement", map[string]any{"name": "Copy", "ownerTeamId": "", "names": []string{"after.lab.example.test"}})
-	}
 }

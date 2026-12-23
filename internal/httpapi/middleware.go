@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -17,7 +20,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
@@ -162,9 +167,9 @@ func (s *Server) endpoint(rt route) http.Handler {
 		}
 		c := &call{w: w, r: r}
 		signIns, anonymous := s.limiters()
-		if rt.public && (changing || browser) {
-			// Sign-in and bootstrap are where a password is hashed: a source
-			// that keeps failing is stopped before any of that work.
+		if rt.public && (changing || browser) && rt.method+" "+rt.path != passwordSignIn {
+			// A source that keeps failing is stopped before any work. The
+			// sign-in with a password counts for its account, see admitSignIn.
 			if ok, wait := signIns.Allow(ratelimit.SourceKey(source(r))); !ok {
 				if browser {
 					// A person's browser gets the sign-in page, not JSON.
@@ -253,6 +258,15 @@ func (s *Server) endpoint(rt route) http.Handler {
 				s.deny(w, r, c.user.ID, http.StatusForbidden, "your role does not allow this")
 				return
 			}
+			// The key of a certificate may open for this person, see keyuse.
+			_, token := mcpCaller(r)
+			c.r = c.r.WithContext(keyuse.ByPerson(c.r.Context(), c.user.ID, token))
+			if changing && s.SharedUse != nil {
+				if err := s.checkSharedUse(c, rt); err != nil {
+					s.fail(c, err)
+					return
+				}
+			}
 		}
 		handle := rt.handle
 		if idempotentCreates[rt.method+" "+rt.path] {
@@ -271,6 +285,43 @@ func (s *Server) endpoint(rt route) http.Handler {
 	})
 }
 
+// checkSharedUse passes on every text of the request, so that no route has to
+// remember the question. The handler reads the body again.
+func (s *Server) checkSharedUse(c *call, rt route) error {
+	body, err := io.ReadAll(c.r.Body)
+	if err != nil {
+		return err
+	}
+	c.r.Body = io.NopCloser(bytes.NewReader(body))
+	if onlyReads(rt, body) {
+		return nil
+	}
+	var texts []string
+	for d := json.NewDecoder(bytes.NewReader(body)); ; {
+		token, err := d.Token()
+		if err != nil {
+			break // the end, or a body that its handler refuses
+		}
+		if text, ok := token.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	return s.SharedUse(c.r.Context(), c.user.ID, c.r.URL.Path+" "+c.r.URL.RawQuery, texts)
+}
+
+// onlyReads knows the two POST requests about a certificate that change nothing
+// and hand out no key: the live check and the download of the public files.
+func onlyReads(rt route, body []byte) bool {
+	switch rt.path {
+	case "/api/v1/consumers/{id}/bindings/{bindingId}/probe":
+		return true
+	case "/api/v1/certificates/{id}/versions/{versionId}/bundle":
+		var o monitor.ExportOptions
+		return json.Unmarshal(body, &o) == nil && o.Validate() == nil && !o.Private()
+	}
+	return false
+}
+
 // refuseAnonymous answers a request without a valid session. A source that
 // makes many of them is told to slow down instead of being answered each time.
 func (s *Server) refuseAnonymous(w http.ResponseWriter, r *http.Request, limiter *ratelimit.Limiter) {
@@ -279,6 +330,51 @@ func (s *Server) refuseAnonymous(w http.ResponseWriter, r *http.Request, limiter
 		return
 	}
 	s.deny(w, r, "anonymous", http.StatusUnauthorized, "sign in required")
+}
+
+const passwordSignIn = http.MethodPost + " /api/v1/session"
+
+// admitSignIn stops a sign-in before a password is hashed or a directory is
+// asked. One account from one address has a tight limit. One address has a wide
+// one, which an account that signed in from there before does not need: people
+// behind a shared address do not lock each other out.
+func (s *Server) admitSignIn(c *call, method, directory, username string) error {
+	s.limiters()
+	address := ratelimit.SourceKey(source(c.r))
+	sum := sha256.Sum256([]byte(method + "\x00" + directory + "\x00" + strings.ToLower(strings.TrimSpace(username))))
+	account := address + "\x00" + string(sum[:])
+	known := s.accounts.Known(account)
+	if !known {
+		if ok, wait := s.addresses.Allow(address); !ok {
+			return tooManyAttempts(c, wait)
+		}
+	}
+	if ok, wait := s.accounts.Allow(account); !ok {
+		return tooManyAttempts(c, wait)
+	}
+	c.refund = func() {
+		s.accounts.Refund(account)
+		if !known {
+			s.addresses.Refund(address)
+		}
+	}
+	return nil
+}
+
+// admitConfirmation limits the passwords that a signed-in person types to
+// confirm an action. Neither failed sign-ins nor other people use it up.
+func (s *Server) admitConfirmation(c *call) (refund func(), err error) {
+	s.limiters()
+	key := ratelimit.SourceKey(source(c.r)) + "\x00" + c.user.ID
+	if ok, wait := s.confirms.Allow(key); !ok {
+		return nil, tooManyAttempts(c, wait)
+	}
+	return func() { s.confirms.Refund(key) }, nil
+}
+
+func tooManyAttempts(c *call, wait time.Duration) error {
+	c.w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+	return errTooManyRequests
 }
 
 // tooMany answers 429 with Retry-After and records the refusal in aggregate.
@@ -300,8 +396,9 @@ func (s *Server) fail(c *call, err error) {
 		return
 	}
 	if why := cause.Of(err); why.Code == cause.HostInspectOnly || why.Code == cause.WorkerBindingShared ||
-		why.Code == cause.IISPayloadRequired || why.Code == cause.HTTPSysAppPayloadRequired || why.Code == cause.ServiceTargetPayloadRequired || why.Code == cause.ServiceKeyType || why.Code == cause.DiscoveryImportRestricted ||
-		why.Code == cause.RollbackOutcomeUnknown || why.Code == cause.PriorAtomicUploadUnresolved {
+		why.Code == cause.IISPayloadRequired || why.Code == cause.HTTPSysAppPayloadRequired || why.Code == cause.ServiceTargetPayloadRequired || why.Code == cause.ServiceKeyType || why.Code == cause.FederationHostMissing || why.Code == cause.FederationNodeRestricted || why.Code == cause.DiscoveryImportRestricted ||
+		why.Code == cause.RollbackOutcomeUnknown || why.Code == cause.PriorAtomicUploadUnresolved ||
+		why.Code == cause.SetupChanged {
 		writeJSON(c.w, http.StatusConflict, struct {
 			Error string     `json:"error"`
 			Cause *causeView `json:"cause"`
@@ -315,6 +412,14 @@ func (s *Server) fail(c *call, err error) {
 			Error string     `json:"error"`
 			Cause *causeView `json:"cause"`
 		}{err.Error(), newCause(why, false, "warning")})
+		return
+	}
+	if why := cause.Of(err); why.Code == cause.PlatformAdminNeeded {
+		s.record(c.r, actor, http.StatusForbidden)
+		writeJSON(c.w, http.StatusForbidden, struct {
+			Error string     `json:"error"`
+			Cause *causeView `json:"cause"`
+		}{cause.Sentence(why, false), newCause(why, false, "warning")})
 		return
 	}
 	if code, refused := authn.ProblemCode(err); refused {
@@ -332,10 +437,6 @@ func (s *Server) fail(c *call, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, authn.ErrAccountPartly):
-		// The reason can name what belongs to another tenant.
-		s.Log.Error("an account change failed after a tenant had ended access", "route", c.r.Pattern)
-		writeError(c.w, http.StatusInternalServerError, authn.ErrAccountPartly.Error())
 	case errors.Is(err, authn.ErrBreakGlassOnly):
 		writeError(c.w, http.StatusForbidden, err.Error()) // audited by authn
 	case errors.Is(err, authn.ErrSignInInvalid):
@@ -352,10 +453,12 @@ func (s *Server) fail(c *call, err error) {
 			}
 		}
 		s.deny(c.w, c.r, actor, http.StatusForbidden, err.Error())
+	case errors.As(err, new(confirmationNeeded)), errors.Is(err, authn.ErrConfirmAgain):
+		writeJSON(c.w, http.StatusBadRequest, map[string]string{"code": "confirmation_needed", "error": err.Error()})
 	case errors.Is(err, authz.ErrTeamGrantRequired):
 		s.record(c.r, actor, http.StatusForbidden)
 		writeJSON(c.w, http.StatusForbidden, map[string]string{"code": "team_grant_required", "error": err.Error()})
-	case errors.Is(err, authz.ErrEnvironment), errors.Is(err, authz.ErrRole), errors.Is(err, errForbidden), errors.Is(err, errReauth):
+	case errors.Is(err, authz.ErrEnvironment), errors.Is(err, authz.ErrRole), errors.Is(err, errForbidden), errors.Is(err, errReauth), errors.Is(err, authn.ErrDirectoryDown):
 		if errors.Is(err, authz.ErrRole) || errors.Is(err, errForbidden) {
 			setMCPError(c.w, "role_forbidden")
 		}
@@ -377,7 +480,11 @@ func (s *Server) fail(c *call, err error) {
 	case errors.Is(err, lifecycle.ErrConflict):
 		writeError(c.w, http.StatusConflict, err.Error())
 	case errors.Is(err, store.ErrConflict):
-		writeError(c.w, http.StatusConflict, "an object with these identifying values already exists")
+		text, said := strings.CutPrefix(err.Error(), store.ErrConflict.Error()+": ")
+		if !said {
+			text = "an object with these identifying values already exists"
+		}
+		writeError(c.w, http.StatusConflict, text)
 	case errors.Is(err, store.ErrNotFound):
 		writeError(c.w, http.StatusNotFound, "not found")
 	case errors.Is(err, netguard.ErrRefused), errors.Is(err, netguard.ErrUntrusted):

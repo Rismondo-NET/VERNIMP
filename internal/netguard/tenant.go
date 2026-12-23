@@ -207,12 +207,16 @@ func ServerAddress(addr netip.Addr) bool {
 		if !ok {
 			return true
 		}
-		if ip, ok := netip.AddrFromSlice(n.IP); !ok || ip.Unmap() == unwrap(addr) {
+		if ip, ok := netip.AddrFromSlice(n.IP); !ok || reaches(addr, ip.Unmap()) {
 			return true
 		}
 	}
 	return false
 }
+
+// reaches reports whether addr is own or carries it. An own 6to4 or Teredo
+// address carries another one and is still this server.
+func reaches(addr, own netip.Addr) bool { return addr.Unmap() == own || unwrap(addr) == own }
 
 // TenantScope holds the current ranges of the tenant one cell serves. A cell
 // builds one scope and hands the same pointer to every policy it creates, so a
@@ -256,8 +260,15 @@ func (p Policy) tenantCheck(addr netip.Addr) error {
 	if err := networks.Allows(p.Purpose, p.Environment, addr); err != nil {
 		return err
 	}
-	if !networks.unrestricted && tenantPrivate(unwrap(addr)) && ServerAddress(addr) {
+	if !networks.unrestricted && platformOnly(p.Purpose, unwrap(addr)) && ServerAddress(addr) {
 		return ErrTenantNetwork
 	}
 	return nil
+}
+
+// platformOnly says whether an address of this server is refused to a tenant.
+// A private one always is. A tenant's discovery does not look at the server
+// through its public address either.
+func platformOnly(purpose Purpose, addr netip.Addr) bool {
+	return purpose == PurposeDiscovery || tenantPrivate(addr)
 }

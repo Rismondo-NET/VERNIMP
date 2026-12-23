@@ -48,6 +48,36 @@ type installState struct {
 	AllowDirty bool     `json:"allow_dirty,omitempty"`
 	Answers    Answers  `json:"answers"`
 	Files      []string `json:"release_files,omitempty"`
+	// Firewall is the rule the person agreed to, recorded before anything is
+	// done. A removal takes it back.
+	Firewall *firewallRule `json:"firewall,omitempty"`
+	// Unfinished is what is still to do once the console runs. The next run
+	// does it. It is absent on a finished installation.
+	Unfinished []string `json:"unfinished,omitempty"`
+	// Restore is a confirmed restore of a backup, until its console answers.
+	Restore *restoreRecord `json:"restore,omitempty"`
+	// Prepared is the folder of a restore that was not confirmed. The next
+	// restore or removal deletes it.
+	Prepared string `json:"restore_prepared,omitempty"`
+	// Units are still to be switched on after a restore that was given up.
+	Units []formerUnit `json:"units_to_return,omitempty"`
+}
+
+const (
+	openPort = "firewall"
+	giveLink = "link"
+)
+
+func (s *installState) owes(what string) bool { return slices.Contains(s.Unfinished, what) }
+
+func (s *installState) owe(what string) {
+	if !s.owes(what) {
+		s.Unfinished = append(s.Unfinished, what)
+	}
+}
+
+func (s *installState) settle(what string) {
+	s.Unfinished = slices.DeleteFunc(s.Unfinished, func(u string) bool { return u == what })
 }
 
 func (c *command) state() (*installState, error) {
@@ -68,12 +98,18 @@ func (c *command) state() (*installState, error) {
 		return nil, err
 	}
 	var s installState
-	if decode(raw, &s) != nil || !versionPattern.MatchString(s.Version) || !hashPattern.MatchString(s.Manifest) || !slices.Contains([]string{pending, initialized, installed, removing, purging, removed}, s.Phase) || s.Answers.validate() != nil || s.Instance != "" && !instancePattern.MatchString(s.Instance) || slices.Contains([]string{initialized, installed, purging}, s.Phase) && (s.Instance == "" || s.DataIdentity == "") {
+	if decode(raw, &s) != nil || !versionPattern.MatchString(s.Version) || !hashPattern.MatchString(s.Manifest) || !slices.Contains([]string{pending, initialized, installed, restoring, removing, purging, removed}, s.Phase) || s.Answers.validate() != nil || s.Instance != "" && !instancePattern.MatchString(s.Instance) || slices.Contains([]string{initialized, installed}, s.Phase) && (s.Instance == "" || s.DataIdentity == "") || s.Phase == purging && s.Instance != "" && s.DataIdentity == "" {
 		return nil, errors.New("installer state is invalid; inspect it before proceeding")
 	}
 	_, _, validData := dataIdentity(s.DataIdentity)
 	if (s.DataIdentity != "" && !validData) || (s.DataCleared && s.Phase != purging) {
 		return nil, errors.New("installer data identity or purge checkpoint is invalid")
+	}
+	if s.Firewall != nil && !s.Firewall.valid() || slices.ContainsFunc(s.Unfinished, func(u string) bool { return u != openPort && u != giveLink }) || s.owes(openPort) && s.Firewall == nil {
+		return nil, errors.New("installer state is invalid; inspect it before proceeding")
+	}
+	if s.Phase == restoring && s.Restore == nil || s.Restore != nil && !s.Restore.valid(s.Answers.DataDir) || s.Prepared != "" && !restoreFolder(s.Answers.DataDir, s.Prepared) || slices.ContainsFunc(s.Units, foreignUnit) {
+		return nil, errors.New("installer state is invalid; inspect it before proceeding")
 	}
 	for _, name := range s.Files {
 		if !releasePath(name) {
@@ -338,7 +374,13 @@ func releaseInventory(b *Bundle) []string {
 	return files
 }
 
-func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidate Answers, named settingsAnswers, explicit, force bool, initial *installState, prepareTenant bool) error {
+// installPlan is how a new installation deals with the person in front of it.
+type installPlan struct {
+	ask      bool // show the summary and wait for Enter
+	firewall bool // the port may be opened without asking
+}
+
+func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidate Answers, named settingsAnswers, explicit, force bool, initial *installState, prepareTenant bool, plan installPlan) error {
 	check := func(s *installState) (Answers, error) {
 		if s == nil {
 			if err := c.checkDirty(nil, b); err != nil {
@@ -364,8 +406,14 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if prepareTenant && (s.Phase != pending && s.Phase != initialized && s.Phase != removed || recorded.UpdateRepository != "") {
 			return Answers{}, errTenantLayout
 		}
-		if explicit && (!reflect.DeepEqual(candidate, s.Answers) || !named.apply(recorded).equal(recorded)) {
-			return Answers{}, errors.New("answers differ from the recorded install; resume without --answers or use the recorded answers (names changed with reconfigure are recorded)")
+		// Until the installation is finished its address and names may change:
+		// the server can have another address after an interruption.
+		answers := s.Answers
+		if explicit && s.Phase != installed {
+			answers.Listen, answers.AllowedHosts = candidate.Listen, candidate.AllowedHosts
+		}
+		if explicit && (!reflect.DeepEqual(candidate, answers) || !named.apply(recorded).equal(recorded)) {
+			return Answers{}, errors.New(differing(candidate, answers, s.Phase == installed))
 		}
 		scan, err := c.readScanSettings()
 		if err != nil {
@@ -386,7 +434,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 				return Answers{}, errors.New("answers differ from the installed scan_allow_cidrs. Use reconfigure to change it")
 			}
 		}
-		return s.Answers, nil
+		return answers, nil
 	}
 	a, err := check(initial)
 	if err != nil {
@@ -396,17 +444,36 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err != nil {
 		return err
 	}
+	// What was agreed before an interruption is looked at again: the firewall may
+	// be off by now, the port open, or the address another one.
+	place := c.inUse(a)
+	if place.Listen != a.Listen && initial != nil && initial.Phase == installed {
+		// The service wrote that record. While it runs, a port is opened only
+		// where its console really answers.
+		if ca, err := c.caCertificate(); err != nil {
+			place = a
+		} else if _, err := c.host.consoleLeaf(ctx, c.clk, place, ca, b.Version); err != nil {
+			place = a
+		}
+	}
+	rule, err := c.planFirewall(ctx, place, plan.ask, plan.firewall || initial != nil && initial.owes(openPort))
+	if err != nil {
+		return err
+	}
 	if initial != nil && initial.Phase == installed && strings.HasPrefix(initial.DataIdentity, "marker:") {
 		if err := c.checkDataIdentity(a.DataDir, initial); err != nil {
 			return err
 		}
-		c.say("VERNIMP %s is already installed; nothing changed. Use status or repair if needed.\n", b.Version)
-		return nil
+		return c.alreadyInstalled(ctx, initial, b.Version, rule)
 	}
-	if initial == nil || initial.Instance == "" {
-		if err := app.CheckInitTerminal(c.out); err != nil {
-			return err
+	if initial == nil {
+		if plan.ask {
+			if err := c.confirmPlan(b, a, freshSet(named), rule); err != nil {
+				return err
+			}
 		}
+	} else {
+		c.say("Continuing the installation of VERNIMP %s.\n", b.Version)
 	}
 	lock, err := c.host.lock()
 	if err != nil {
@@ -450,20 +517,25 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if err := c.save(s); err != nil {
 			return err
 		}
-		c.say("VERNIMP %s is already installed; recorded the persistent data identity.\n", b.Version)
-		return nil
+		c.say("Recorded the persistent data identity.\n")
+		return c.alreadyInstalled(ctx, s, b.Version, rule)
 	}
 	if s == nil {
 		// Recheck ownership before recording responsibility for these paths.
 		if _, err := c.preflightLocked(ctx, a); err != nil {
 			return err
 		}
-		c.say("Recording fresh-install intent.\n")
+		c.changed = true
+		c.say("Installing VERNIMP %s.\n", b.Version)
+		c.detail("Recording fresh-install intent.\n")
 		if err := c.host.mkdir(configDir, 0o750, rootOwner); err != nil {
 			return err
 		}
 		s = &installState{Version: b.Version, Manifest: b.Digest(), Phase: pending, Forced: forced, AllowDirty: c.allowDirty && b.Dirty, Answers: a, Files: releaseInventory(b)}
 		s.PreparingTenant = prepareTenant
+		if err := c.agree(ctx, s, rule); err != nil {
+			return err
+		}
 		// Recorded before the intent, so that a resume without --answers still
 		// writes them. A record left by an earlier installation is replaced.
 		if previous, err := c.readScanSettings(); err != nil {
@@ -483,7 +555,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if err := c.save(s); err != nil {
 			return err
 		}
-	} else if s.Phase == removed || (forced && !s.Forced) {
+	} else {
 		if s.Phase == removed {
 			if err := c.checkRemoved(ctx, s, b); err != nil {
 				return err
@@ -497,15 +569,22 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 				s.Phase = initialized
 			}
 		}
+		if err := c.agree(ctx, s, rule); err != nil {
+			return err
+		}
 		s.Forced = s.Forced || forced
 		if err := c.save(s); err != nil {
 			return err
 		}
 	}
+	c.changed = true
 	if err := c.managedUnits(ctx); err != nil {
 		return err
 	}
-	c.say("Ensuring service account and directories.\n")
+	if err := c.readdress(ctx, s, a); err != nil {
+		return err
+	}
+	c.detail("Ensuring service account and directories.\n")
 	service, found, err := c.host.account(ctx)
 	if err != nil {
 		return err
@@ -533,7 +612,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err := c.installUpdater(b, service); err != nil {
 		return err
 	}
-	c.say("Installing files that match the archive manifest, configuration and systemd units.\n")
+	c.detail("Installing files that match the archive manifest, configuration and systemd units.\n")
 	if err := c.copyRelease(b); err != nil {
 		return err
 	}
@@ -549,6 +628,7 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 			return err
 		}
 		set.applyTo(&cfg)
+		cfg.PreparingTenants = prepareTenant
 		if cfg.ScanAllowCIDRs, err = c.readScanSettings(); err != nil {
 			return err
 		}
@@ -584,11 +664,12 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 		if err != nil || !main.stopped() {
 			return errors.New("the server is not confirmed stopped; do not initialize a running installation")
 		}
-		c.say("Initializing the instance. Keep the fingerprint and one-time token shown below.\n")
-		identity, err := c.host.initialize(ctx, cfg, c.out, c.clk, b.Version)
+		c.detail("Initializing the instance.\n")
+		identity, token, err := c.host.initialize(ctx, cfg, initRun{out: plainWriter{c.out}, details: c.detailWriter(), clk: c.clk, version: b.Version})
 		if err != nil {
 			return err
 		}
+		c.token, c.tokenUntil = token, c.clk.Now().Add(app.InitTokenLifetime)
 		if !instancePattern.MatchString(identity.InstanceID) || len(identity.CAPEM) == 0 {
 			return errors.New("init did not return a usable instance identity")
 		}
@@ -622,13 +703,21 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	if err != nil {
 		return err
 	}
-	c.say("Starting the service and checking HTTPS readiness.\n")
+	c.say("Starting the service and waiting until the console answers.\n")
 	if err := c.enableStart(ctx, units[0]); err != nil {
 		return err
 	}
 	bootstrap, err := c.waitReady(ctx, a, ca, b.Version)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w\nThe console must be able to use %s. %s", err, c.inUse(a).Listen, c.elsewhere(ctx))
+	}
+	if bootstrap && c.token.IsZero() {
+		// The token of an interrupted run was never seen, or is already lost.
+		if err := c.renewToken(ctx, a, ca, b.Version); errors.Is(err, app.ErrAdministratorExists) {
+			bootstrap = false
+		} else if err != nil {
+			return err
+		}
 	}
 	if !prepareTenant {
 		if err := c.enableStart(ctx, units[2]); err != nil {
@@ -648,23 +737,208 @@ func (c *command) install(ctx context.Context, i systemInfo, b *Bundle, candidat
 	}
 	s.Phase = installed
 	s.PreparingTenant = false
+	// From here on the console works; what follows only hands it over.
+	if err := c.dropRemovalTool(); err != nil {
+		return err
+	}
+	if bootstrap {
+		s.owe(giveLink)
+	}
 	if err := c.save(s); err != nil {
 		return err
 	}
-	c.say("VERNIMP %s is ready at %s. Compare the internal CA fingerprint from initialization before trusting the CA.\n", b.Version, a.url())
-	if bootstrap {
-		c.say("Use the first-administrator token once. If lost or expired, see the runbook for issuing another.\n")
-	} else if initial != nil && initial.Instance != "" {
-		c.say("The instance already has an administrator; sign in with that account. No setup token was issued.\n")
-	} else {
-		c.say("The instance already has an administrator; sign in with that account. No setup token is needed.\n")
+	c.running = true
+	c.say("\nVERNIMP %s is running.\n", b.Version)
+	if !bootstrap && initial != nil && initial.Instance != "" {
+		c.say("The instance already has an administrator; sign in with that account at %s. No setup token was issued.\n", c.origin(ctx, a))
+	} else if !bootstrap {
+		c.say("The instance already has an administrator; sign in with that account at %s. No setup token is needed.\n", c.origin(ctx, a))
 	}
 	if prepareTenant {
 		c.say("The public CA certificate is at %s. Automatic backups and updates are disabled. Keep a verified offline copy before conversion.\n", caPath)
 	} else {
-		c.say("The public CA certificate is at %s; the backup timer is enabled.\n", caPath)
+		c.detail("The public CA certificate is at %s; the backup timer is enabled.\n", caPath)
 	}
+	return c.settleRest(ctx, s, ca, bootstrap)
+}
+
+// readdress brings the configuration and the record of an unfinished
+// installation to the address and names in a: those given now, else the
+// recorded ones. Whatever an interruption left in the two files, the next run
+// makes them agree.
+func (c *command) readdress(ctx context.Context, s *installState, a Answers) error {
+	var cfg serverConfig
+	stale := false
+	if _, err := c.host.inspect(configPath); err == nil {
+		if cfg, err = c.retainedConfig(); err != nil {
+			return err
+		}
+		stale = cfg.Listen != a.Listen || !slices.Equal(cfg.AllowedHosts, a.AllowedHosts)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !stale && reflect.DeepEqual(a, s.Answers) {
+		return nil
+	}
+	c.say("The console gets the address %s and the names %s.\n", a.Listen, strings.Join(a.AllowedHosts, ", "))
+	if stale {
+		if u, err := c.host.unit(ctx, units[0]); err != nil {
+			return err
+		} else if !u.stopped() {
+			if err := c.host.control(ctx, "stop", units[0]); err != nil {
+				return err
+			}
+		}
+		cfg.Listen, cfg.AllowedHosts = a.Listen, a.AllowedHosts
+		if err := c.host.write(configPath, jsonFile(cfg.Config), cfg.st.mode.Perm(), cfg.st.owner); err != nil {
+			return err
+		}
+	}
+	s.Answers = a
+	return c.save(s)
+}
+
+// agree records the firewall rule a person said yes to, or that none is needed
+// any more. There is one record: another rule in it is closed first, and as long
+// as that fails it stays there and the new one is not opened.
+func (c *command) agree(ctx context.Context, s *installState, rule *firewallRule) error {
+	if rule != nil && s.Firewall != nil && *rule != *s.Firewall {
+		if err := c.closeAgreedPort(ctx, s); err != nil {
+			return err
+		}
+		if s.Firewall != nil {
+			c.firewallNote, rule = rule.closedNote(), nil
+		}
+	}
+	if rule == nil {
+		s.settle(openPort)
+		return nil
+	}
+	s.Firewall = rule
+	s.owe(openPort)
 	return nil
+}
+
+// settleRest does what is left once the console runs: it opens the agreed port
+// and hands over the link. Each is struck off the record when it is done. The
+// caller holds the installer lock when there is something to do.
+func (c *command) settleRest(ctx context.Context, s *installState, ca []byte, bootstrap bool) error {
+	var closed error
+	if s.owes(openPort) {
+		r := *s.Firewall
+		if err := c.host.firewallPort(ctx, r, true); err != nil {
+			closed = fmt.Errorf("VERNIMP is running, but %s did not open port %d. Open it yourself: %s\nOr run the same command again", r.Tool, r.Port, r.shown(true))
+		} else {
+			c.say("%s opened port %d %s.\n", r.Tool, r.Port, r.scope())
+			s.settle(openPort)
+			if err := c.save(s); err != nil {
+				return err
+			}
+		}
+	}
+	if s.owes(giveLink) {
+		if bootstrap && c.token.IsZero() {
+			// The token of an interrupted run was never seen.
+			if err := c.renewToken(ctx, s.Answers, ca, s.Version); errors.Is(err, app.ErrAdministratorExists) {
+				bootstrap = false
+			} else if err != nil {
+				return errors.Join(err, closed)
+			}
+		}
+		if bootstrap {
+			if err := c.handOver(ctx, s.Answers, ca, s.Version); err != nil {
+				return errors.Join(fmt.Errorf("VERNIMP is running, but %w. Run the same command again, or make a new link with: sudo %s setup-link", err, installerCommand), closed)
+			}
+		}
+		s.settle(giveLink)
+		if err := c.save(s); err != nil {
+			return errors.Join(err, closed)
+		}
+	}
+	if c.firewallNote != "" {
+		c.say("\n%s\n", c.firewallNote)
+	}
+	return closed
+}
+
+// alreadyInstalled answers a repeated installation. It succeeds only when the
+// recorded version runs and answers, and after everything that an interrupted
+// run left open is done. rule is a port to open that was agreed or asked for.
+func (c *command) alreadyInstalled(ctx context.Context, s *installState, version string, rule *firewallRule) error {
+	c.running = true
+	u, err := c.host.unit(ctx, units[0])
+	if err != nil {
+		return err
+	}
+	if u.stopped() {
+		return fmt.Errorf("VERNIMP %s is installed, but its service does not run. Start it with: sudo systemctl start %s", version, units[0])
+	}
+	ca, err := c.caCertificate()
+	if err != nil {
+		return err
+	}
+	bootstrap, err := c.waitReady(ctx, s.Answers, ca, version)
+	if err != nil {
+		return fmt.Errorf("VERNIMP %s is installed, but its console does not answer: %w", version, err)
+	}
+	unfinished := len(s.Unfinished) > 0
+	if unfinished || rule != nil {
+		lock, err := c.host.lock()
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		now, err := c.state()
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(now, s) {
+			return errors.New("installer state changed in the meantime; run the same command again")
+		}
+		if err := c.requireCombinedService(); err != nil {
+			return err
+		}
+		if err := c.noInterruptedUpdate(); err != nil {
+			return err
+		}
+		if err := c.agree(ctx, s, rule); err != nil {
+			return err
+		}
+		if err := c.save(s); err != nil {
+			return err
+		}
+	}
+	if unfinished {
+		c.say("VERNIMP %s runs. What an interrupted run left open is done now.\n", version)
+		return c.settleRest(ctx, s, ca, bootstrap)
+	}
+	c.say("VERNIMP %s is already installed and runs.\n", version)
+	c.say("Newer versions are installed in the console, under Settings, Updates.\n")
+	if bootstrap {
+		c.say("It has no administrator yet. Make the link for the first one with: sudo %s setup-link\n", installerCommand)
+	} else {
+		c.say("Sign in at %s\n", c.origin(ctx, s.Answers))
+	}
+	return c.settleRest(ctx, s, ca, bootstrap)
+}
+
+// differing says which answers a repeated installation gives differently, and
+// what to do.
+func differing(asked, recorded Answers, finished bool) string {
+	text, next := "the answers differ from the recorded installation", "Run the command again without them. Only the address and the names can still change before the installation is finished"
+	if finished {
+		next = "Run the command again without them; names are changed with: sudo " + installerCommand + " reconfigure"
+	}
+	for _, d := range []struct{ option, asked, recorded string }{
+		{"--listen", asked.Listen, recorded.Listen},
+		{"--names", strings.Join(asked.AllowedHosts, ", "), strings.Join(recorded.AllowedHosts, ", ")},
+		{"--data-dir", asked.DataDir, recorded.DataDir},
+	} {
+		if d.asked != d.recorded {
+			text += fmt.Sprintf("\n   %-11s %s is recorded, %s was given", d.option, d.recorded, d.asked)
+		}
+	}
+	return text + ".\n" + next
 }
 
 func (c *command) checkRemoved(ctx context.Context, s *installState, b *Bundle) error {
@@ -724,6 +998,10 @@ func (c *command) checkRetained(a Answers) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Listen != a.Listen {
+		// The record decides about the address, and readdress writes it.
+		cfg.Listen, cfg.AllowedHosts = a.Listen, a.AllowedHosts
+	}
 	if !sameIdentity(cfg.Config, a) {
 		return errIdentityChanged
 	}
@@ -738,7 +1016,7 @@ func (c *command) preflightLocked(ctx context.Context, a Answers) (bool, error) 
 		return false, err
 	}
 	for _, p := range []string{configPath, keyPath, caPath, optDir, a.DataDir, unitDir + units[0], unitDir + units[1], unitDir + units[2]} {
-		if _, err := c.host.inspect(p); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := c.host.inspect(p); !errors.Is(err, fs.ErrNotExist) && !(p == optDir && c.emptyOwn(p)) {
 			return false, fmt.Errorf("fresh-install path %s is not confirmed absent", p)
 		}
 	}
@@ -756,6 +1034,18 @@ func (c *command) preflightLocked(ctx context.Context, a Answers) (bool, error) 
 		}
 	}
 	return true, nil
+}
+
+// emptyOwn says whether dir is an empty directory only root can write to, or
+// holds only the record of a removal tool: what an interrupted removal leaves. Nothing in it can be overwritten or adopted.
+func (c *command) emptyOwn(dir string) bool {
+	st, err := c.host.inspect(dir)
+	if err != nil || !st.mode.IsDir() || st.owner.uid != rootOwner.uid || st.mode.Perm()&0o022 != 0 {
+		return false
+	}
+	names, err := c.host.entries(dir)
+	names = slices.DeleteFunc(names, func(n string) bool { return path.Join(dir, n) == removalRecord })
+	return err == nil && len(names) == 0
 }
 
 func (c *command) checkPreseededTrust() error {
@@ -822,13 +1112,20 @@ func (c *command) enableStart(ctx context.Context, name string) error {
 	return nil
 }
 
+const readyLimit = 30 * time.Second
+
 func (c *command) waitReady(ctx context.Context, a Answers, ca []byte, version string) (bool, error) {
-	for deadline := c.clk.Now().Add(30 * time.Second); ; {
+	return c.waitReadyFor(ctx, readyLimit, a, ca, version)
+}
+
+func (c *command) waitReadyFor(ctx context.Context, limit time.Duration, a Answers, ca []byte, version string) (bool, error) {
+	for deadline := c.clk.Now().Add(limit); ; {
 		if bootstrap, err := c.host.health(ctx, c.clk, a, ca, version); err == nil {
 			return bootstrap, nil
 		}
 		if !c.clk.Now().Before(deadline) {
-			return false, cause.With(errors.New("HTTPS readiness could not be verified against the installed CA and version; inspect the service journal, then rerun install"), "installer_readiness_unverified", map[string]any{"version": version, "severity": "stop"})
+			c.logTail(ctx)
+			return false, cause.With(errors.New("HTTPS readiness could not be verified against the installed CA and version; see all log lines with: sudo journalctl -u vernimpd.service"), "installer_readiness_unverified", map[string]any{"version": version, "severity": "stop"})
 		}
 		if err := c.clk.Sleep(ctx, time.Second); err != nil {
 			return false, err

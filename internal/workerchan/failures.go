@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
@@ -30,8 +31,14 @@ func reportedOperationFailure(kind, result string) error {
 		}
 	}
 	// A failed write must go through deployment reconciliation first. Reads
-	// can expose their accepted report as the cause immediately.
+	// can expose their accepted report as the cause immediately. A change that
+	// ran out of time says so too: it can be ordered again (FailedWrites), and
+	// this is the cause when the repeats are spent.
 	if !readOnly(kind) {
+		var report FailureReason
+		if kind == Bind && json.Unmarshal([]byte(result), &report) == nil && report.Reason == cause.AgentLeaseExpired {
+			return cause.With(err, report.Reason, map[string]any{"hostReason": report.Reason})
+		}
 		return err
 	}
 	if kind == ADCSDirectory {
@@ -62,6 +69,8 @@ type BindOutcome struct {
 	Failed, Lost bool
 	// Current: the bind belongs to the job, operator attempt and step asked about.
 	Current bool
+	// Job is the job that gave the host this bind.
+	Job string
 	FailureReason
 }
 
@@ -101,6 +110,7 @@ func (c *Channel) LastBind(ctx context.Context, connectionID string, binding Bin
 		out.Lost = state == "unknown"
 		out.Failed = state == "reported" && status == "failed"
 		prefix := fmt.Sprintf("%s/%d/%s/", jobID, attempt, step)
+		out.Job, _, _ = strings.Cut(key, "/")
 		out.Current = len(key) >= len(prefix) && key[:len(prefix)] == prefix
 		if out.Failed {
 			if err := json.Unmarshal([]byte(result), &out.FailureReason); err != nil {
@@ -124,12 +134,32 @@ func (c *Channel) HasInvalidatedWrite(ctx context.Context, jobID, kind string) (
 
 // FailedWrites counts accepted negative reports in the current operator
 // attempt, separate from unreported/expired leases. Call only after read-back.
+//
+// A change of a service that ended with lease_expired does not count: the agent
+// says that only when the lease ran out before its write and the service shows
+// the previous certificate. The change is ordered again, as often as the engine
+// repeats a step.
 func (c *Channel) FailedWrites(ctx context.Context, jobID string, attempt int, step, kind string) (int, error) {
 	prefix := fmt.Sprintf("%s/%d/%s/", jobID, attempt, step)
-	var count int
-	err := c.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM worker_operations WHERE job_id=? AND substr(call_key, 1, ?)=?
-		AND state='reported' AND reported_status='failed' AND json_extract(operation,'$.kind')=?`, jobID, len(prefix), prefix, kind).Scan(&count)
-	return count, err
+	rows, err := c.DB.SQL().QueryContext(ctx, `SELECT COALESCE(json_extract(operation,'$.binding.kind'),''), result FROM worker_operations
+		WHERE job_id=? AND substr(call_key, 1, ?)=? AND state='reported' AND reported_status='failed' AND json_extract(operation,'$.kind')=?`, jobID, len(prefix), prefix, kind)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var target, result string
+		if err := rows.Scan(&target, &result); err != nil {
+			return 0, err
+		}
+		var why FailureReason
+		if kind == Bind && ServiceTarget(target) && json.Unmarshal([]byte(result), &why) == nil && why.Reason == cause.AgentLeaseExpired {
+			continue
+		}
+		count++
+	}
+	return count, rows.Err()
 }
 
 // LastFailure is what the host said the last time an operation of this kind

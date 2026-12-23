@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 type trayGlyph uint8
@@ -175,7 +177,8 @@ func stateTone(glyph trayGlyph, label string) trayTone {
 }
 
 func trayState(s Status, now time.Time) (trayGlyph, string, string) {
-	if !s.LastContact.IsZero() && now.Sub(s.LastContact) > 15*time.Minute {
+	// A wrong clock is the reason why contact is overdue.
+	if s.Condition != "clock_wrong" && !s.LastContact.IsZero() && now.Sub(s.LastContact) > 15*time.Minute {
 		return trayOffline, "Disconnected", "Contact is overdue. The server last answered more than 15 minutes ago."
 	}
 	switch s.Condition {
@@ -199,6 +202,8 @@ func trayState(s Status, now time.Time) (trayGlyph, string, string) {
 		return trayAttention, "Needs attention", "The host identity expired. Review enrollment in the VERNIMP console."
 	case "authentication_refused":
 		return trayAttention, "Needs attention", "The server refused authentication. Review the host in the VERNIMP console."
+	case "clock_wrong":
+		return trayAttention, "Needs attention", "The clock of this computer is " + clock.Off(s.ClockOff()) + " the server’s. Correct the time. The agent then goes on by itself."
 	case "server_hold":
 		return trayAttention, "Needs attention", "The server has put this host on hold. Review the host in the VERNIMP console."
 	case "pending_enrolment":

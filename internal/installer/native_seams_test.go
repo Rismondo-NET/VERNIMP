@@ -112,7 +112,7 @@ func TestLinuxDatabaseInstanceReadsTheCheckedDescriptorNotAPath(t *testing.T) {
 				}
 			})
 			var id string
-			within(t, 20*time.Second, "databaseInstance", func() { id, err = h.databaseInstance(ctx, dir, state) })
+			within(t, 20*time.Second, "databaseInstance", func() { id, _, err = h.databaseInstance(ctx, dir, state, databaseCopy(dir)) })
 			if err != nil || id != "inst_aaaaaaaa" {
 				t.Fatalf("read %q (%v), want the instance of the descriptor that was checked", id, err)
 			}
@@ -155,7 +155,7 @@ func TestLinuxDatabaseInstanceNeverReadsAForeignFileUnderARace(t *testing.T) {
 	}()
 	defer func() { stop.Store(true); <-finished }()
 	for i := 0; i < 300; i++ {
-		id, err := h.databaseInstance(ctx, dir, state)
+		id, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir))
 		if err == nil && id != "inst_aaaaaaaa" {
 			t.Fatalf("call %d read %q, a file outside the data directory", i, id)
 		}
@@ -177,7 +177,7 @@ func TestLinuxDatabaseInstanceRefusesAFIFOWithoutHanging(t *testing.T) {
 	state, err := h.inspect(dir)
 	require(t, err)
 	within(t, 10*time.Second, "databaseInstance on a FIFO", func() {
-		if id, err := h.databaseInstance(context.Background(), dir, state); err == nil {
+		if id, _, err := h.databaseInstance(context.Background(), dir, state, databaseCopy(dir)); err == nil {
 			t.Errorf("a FIFO gave %q", id)
 		}
 	})
@@ -213,7 +213,7 @@ func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
 			seen = true
 		}
 	})
-	id, err := probe.databaseInstance(ctx, dir, state)
+	id, _, err := probe.databaseInstance(ctx, dir, state, databaseCopy(dir))
 	if err != nil || id != "inst_aaaaaaaa" || !seen {
 		t.Fatalf("a leftover copy broke the read: %q %v", id, err)
 	}
@@ -224,7 +224,7 @@ func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
 	// Garbage and a wrong instance ID are refused and leave nothing either.
 	require(t, os.Rename(database, database+".real"))
 	require(t, os.WriteFile(database, bytes.Repeat([]byte("not sqlite "), 500), 0o600))
-	if _, err := h.databaseInstance(ctx, dir, state); err == nil {
+	if _, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 		t.Fatal("garbage accepted")
 	}
 	if names := scratchNames(t, root); len(names) != 1 {
@@ -241,7 +241,7 @@ func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
 	require(t, err)
 	require(t, f.Truncate(maxDatabaseCopy+1))
 	require(t, f.Close())
-	if id, err := h.databaseInstance(ctx, dir, state); err == nil {
+	if id, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 		t.Fatalf("a database over the size cap was read: %q", id)
 	} else {
 		t.Log("refused:", err)
@@ -255,7 +255,7 @@ func TestLinuxDatabaseInstanceCopyIsBoundedPrivateAndRemoved(t *testing.T) {
 	require(t, os.Remove(database))
 	require(t, os.Rename(database+".real", database))
 	require(t, os.WriteFile(scratch, []byte("x"), 0o600))
-	if _, err := h.databaseInstance(ctx, dir, state); err == nil {
+	if _, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 		t.Fatal("a non-directory leftover was accepted")
 	}
 }

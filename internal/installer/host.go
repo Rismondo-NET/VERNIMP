@@ -8,7 +8,9 @@ import (
 	"path"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 const (
@@ -101,6 +103,7 @@ type platformHost interface {
 // Host is the installer's OS boundary. Only the Linux implementation makes
 // host changes; command tests substitute a recorded host without systemd/root.
 type Host interface {
+	setupHost
 	info(context.Context) systemInfo
 	space(string) (uint64, error)
 	port(context.Context, string) error
@@ -131,8 +134,15 @@ type Host interface {
 	unitStatus(context.Context, string) (UnitStatus, error)
 	startNoBlock(context.Context, string) error
 	lock() (io.Closer, error)
-	initialize(context.Context, app.Config, io.Writer, clock.Clock, string) (app.InitIdentity, error)
+	// initialize makes the instance and returns the token of the first
+	// administrator, empty when none was issued. It never prints the token.
+	initialize(context.Context, app.Config, initRun) (app.InitIdentity, vault.Secret, error)
 	health(context.Context, clock.Clock, Answers, []byte, string) (bool, error)
+	// backupManifest is what an archive says about itself, before any check.
+	backupManifest(context.Context, string) (backup.Manifest, error)
+	// restoreData checks an archive with its key completely and then unpacks it
+	// into a private folder of root.
+	restoreData(context.Context, restoreRun) (restoredData, error)
 	// uncovered is the server's own list of console names it has no certificate
 	// for, read over the same verified connection as health.
 	uncovered(context.Context, clock.Clock, Answers, []byte, string) ([]string, error)
@@ -141,9 +151,11 @@ type Host interface {
 	lockData(string) (io.Closer, error)
 	readDataMarker(string, fileState) (string, error)
 	// databaseInstance reads the instance ID stored in the database inside the
-	// pinned data directory without writing anything. removeDataMarker unlinks
+	// pinned data directory and counts its accounts (-1: unknown) without
+	// writing anything there. The last argument is the folder for its private
+	// copy, which it replaces and removes. removeDataMarker unlinks
 	// whatever stands at the marker name in that directory (never following it).
-	databaseInstance(context.Context, string, fileState) (string, error)
+	databaseInstance(context.Context, string, fileState, string) (string, int, error)
 	removeDataMarker(string, fileState) error
 	writeDataMarker(string, fileState, string) error
 	moveData(string, string) error

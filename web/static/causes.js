@@ -35,6 +35,7 @@
   // sends the real sentence as the `detail` fact (alert conditions that have no cause code of their own).
   // step(cause, ctx): what to do next, as { text, want, href, label }. want says which button belongs
   // to it: 'retry' and 'approve' are the page's own buttons (ctx.retry, ctx.approve), 'link' is href.
+  // waits: true for a cause that describes work still running, not an attempt that stopped.
   const CODES = Object.create(null);
   const register = (labels) => {
     for (const [code, label] of Object.entries(labels)) {
@@ -52,6 +53,12 @@
       return { text, want: to ? 'link' : '', href: to, label: label || 'Open it' };
     } : () => null,
   });
+  /** The service of a binding on a Windows host, by the name an administrator knows; '' for any other binding. */
+  function serviceName(kind, params) {
+    if (!WORKER_KINDS[kind] || kind === 'iis') return '';
+    if (kind === 'http_sys_app' || !params?.instance) return WORKER_KINDS[kind];
+    return `${WORKER_KINDS[kind]} ${params.instance}`;
+  }
   const known = (code) => Object.prototype.hasOwnProperty.call(CODES, code);
   const TONES = { error: 'error', warning: 'warning', info: 'info' };
   const tone = (cause, fallback = 'error') => TONES[cause?.severity] || fallback;
@@ -99,6 +106,7 @@
     propagationDeadline: 'Waits until',
     dcFqdn: 'Domain controller in the binding',
     enrolledHost: 'Enrolled host',
+    servers: 'Servers',
     certificateNames: 'DNS names in the certificate',
     baseline: 'Served on port 636',
     target: 'Chosen version',
@@ -108,7 +116,7 @@
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
-  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', wap: 'Web Application Proxy' };
+  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy' };
   /** The server's name for a place on a worker host (kind?name=value&…), as words; any other name as it is. */
   const placeWords = (key) => {
     const [kind, query] = String(key).split('?');
@@ -129,7 +137,6 @@
   const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
   // An identifier is for the machine. It is shown only where the console can say whose it is.
   const isIdKey = (key) => /(^|[a-z])Ids?$|^id$/.test(key);
-  const BOOLEAN_KEYS = new Set(['waitingForPropagation', 'wildcardOnly']);
 
   /** What one missing piece of a standing approval is, in words: the renewal itself, or one delivery. */
   const gapWords = (gap) => {
@@ -142,20 +149,21 @@
   /** An object in a list of evidence, as its name; empty when it has none that a person would know. */
   const nameOfObject = (v) => (v && typeof v === 'object' ? v.name || v.consumerName || v.hostname || v.displayName || '' : '');
 
+  /** The sentence of the server with the deadline in local time. */
   function approvalDueSentence(cause) {
     const needed = cause.evidence?.neededBy;
     if (!needed || Number.isNaN(Date.parse(needed))) return '';
-    if (cause.evidence.action === 'deliver') return `Renewal can proceed. Automatic delivery needs approval by ${dateTime(needed)}.`;
-    return Date.parse(needed) <= V.ui.clock.now()
-      ? `The approval deadline was ${dateTime(needed)}. Review the standing approval for this renewal.`
-      : `A standing approval is needed by ${dateTime(needed)} so that the renewal can run without anyone present.`;
+    return `${cause.summary} ${Date.parse(needed) <= V.ui.clock.now() ? 'The deadline was' : 'It is needed by'} ${dateTime(needed)}.`;
   }
 
   /** One piece of evidence as a [label, value] pair, or null when it is not worth a line. */
   function fact(key, value, ctx) {
     if (value === null || value === undefined || value === '') return null;
     if (key === 'endpoints') return null; // read as a list, below
-    if (key === 'deliveryEvidence') return null;
+    if (['deliveryEvidence', 'dnsProfile', 'caProfile', 'connectionProfile', 'consumerName', 'removed', 'confirm'].includes(key)) return null; // the sentence names them
+    if (key === 'opensAt' || key === 'windowTooShort') return null; // the next step says it
+    // The alert says the rest in its sentence and its steps.
+    if (ctx.code === 'unmanaged_expiring' && key !== 'fingerprint') return null;
     if (key === 'reason' && ctx.code === 'issuance_address_refused') return null;
     if (ctx.code === 'discovery_ct_external_certificate' && key === 'issuances' && Array.isArray(value)) {
       return ['Unknown issuances', html`<details><summary>View ${value.length} ${value.length === 1 ? 'certificate' : 'certificates'}</summary>
@@ -163,10 +171,12 @@
           <small>Serial ${x.serial} · Expires ${V.ui.when(x.notAfter)}</small></li>`)}</ul>
       </details>`];
     }
-    if (BOOLEAN_KEYS.has(key)) return null;
     // The server's sentence usually says it; the fact is for the causes whose sentence does not.
+    if (typeof value === 'boolean' && key !== 'held') return null; // the sentence says it
     if (key === 'held') return value === true && !/holds further IIS writes/.test(ctx.summary) ? ['Hold on the host', 'Further IIS writes to this address and port are refused there'] : null;
-    if (key === 'restore' || (ctx.code === 'clock_offset' && CLOCK_SAID.has(key))) return null;
+    // Yes or no is for the sentences and buttons of a cause, never a fact of its own.
+    if (typeof value === 'boolean') return null;
+    if (ctx.code === 'clock_offset' && CLOCK_SAID.has(key)) return null;
     if (key === 'pausedCertificates' && (!value || /Certificates paused/.test(ctx.summary))) return null;
     // A binding named by its ID (the first-setup causes) is shown by name where the page knows it, else not at all.
     if (key === 'binding' && typeof value === 'string' && /^[a-z]+_[A-Za-z0-9]+$/.test(value)) {
@@ -176,6 +186,7 @@
     if (key === 'binding' && typeof value === 'string') return [LABELS.binding || 'Place', placeWords(value)];
     // A SHA-256 fingerprint under any name (baseline, target, selected) is shown as a fingerprint.
     if (typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)) return [LABELS[key] || humanize(key), fingerprint(value)];
+    if (key === 'hostDetail' && ctx.code === 'binding_adfs_mode_unclear') return ['Places found', String(value).split('+').filter((part) => !part.startsWith('clientport=')).map((part) => part.split('=')[0]).join(', ')];
     if (key === 'hostReason') return [LABELS[key], html`<code>${value}</code>`];
     const label = LABELS[key] || humanize(key);
     if (key === 'missing' && Array.isArray(value)) {
@@ -190,7 +201,7 @@
     if (typeof value === 'object') return null;
     if (isIdKey(key)) {
       const name = ctx.nameOf ? ctx.nameOf(value) : '';
-      return name && name !== value ? [label.replace(/ ids?$/i, ''), name] : null;
+      return name && name !== value && !ctx.summary.includes(name) ? [label.replace(/ ids?$/i, ''), name] : null;
     }
     if (isFingerprintKey(key)) return [label, fingerprint(value)];
     if (key === 'endpoint' || key === 'otherProfile') return [label, html`<code>${value}</code>`];
@@ -241,11 +252,53 @@
     const entry = CODES[cause.code];
     let text = '';
     if (typeof entry?.headline === 'function') text = entry.headline(cause, ctx);
+    // Where the page knows the service, one sentence names it and its server. The server's own words follow in the details.
+    if (entry?.say && ctx.service) text = `${ctx.service}${ctx.host ? ` on ${ctx.host.hostname}` : ''}: ${entry.say(cause)}.`;
     if (!text) text = entry?.headline === 'detail' && cause.evidence?.detail ? cause.evidence.detail : cause.summary;
-    return V.ui.durationWords(text);
+    // A sentence of the server has its times in UTC; the page shows every time the same way.
+    return V.ui.durationWords(String(text || '').replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z(?![\w-])/g, (at) => dateTime(at)));
+  }
+
+  const details = (lines, key) => lines.length > 0 && html`<details class="cause-raw" ${key && html`data-detail="cause-${key}"`}><summary>What the system said</summary>${lines.map((line) => html`<p>${line}</p>`)}</details>`;
+
+  /** What a waiting delivery does next by itself, and when it stops waiting. */
+  function waitLine({ nextRunAt, stepRetry }) {
+    const { attempts, limit, until } = stepRetry || {};
+    const counted = Number.isSafeInteger(attempts) && Number.isSafeInteger(limit) && attempts < limit;
+    return html`<p>${nextRunAt ? html`VERNIMP checks again at ${V.ui.when(nextRunAt)}` : 'VERNIMP checks again by itself'}${counted && `, attempt ${attempts + 1} of ${limit}`}. ${until && counted ? html`If nothing changes by about ${V.ui.when(until)}, the delivery needs attention.` : 'Deliveries to other services do not wait for it.'}</p>`;
+  }
+
+  /** Two or more places of one service beside each other, with what the agent read about each. */
+  const compared = (places) => places && places.length > 0 && html`<ul class="cause-compare">${places.map((p) => html`<li>
+      <p class="cause-place"><code>${p.place}</code>${p.note}</p>
+      <dl>
+        <div><dt>Certificate</dt><dd>${p.thumbprint ? html`<code class="break">${p.thumbprint.toUpperCase()}</code> <button type="button" class="copy-value" data-action="copy-value" data-value="${p.thumbprint.toUpperCase()}">Copy<span class="visually-hidden"> the thumbprint of ${p.place}</span></button>` : 'Not the same on every server'}</dd></div>
+        <div><dt>Expires</dt><dd>${p.expires ? V.ui.dateTime(p.expires).split(',')[0] : 'Not read'}</dd></div>
+      </dl></li>`)}</ul>`;
+
+  /** Commands for the host, each copied with one click. A folded one is for a case that the person decides. */
+  function commands(items, key) {
+    const line = (item) => html`<div class="host-command"><pre class="update-command">${item.text}</pre><button type="button" data-action="copy-snippet">Copy<span class="visually-hidden"> ${item.title}</span></button></div>`;
+    return items?.length > 0 && html`<div class="cause-commands">${items.map((item, i) => item.folded
+      ? html`<details class="snippet" ${key && html`data-detail="command-${key}-${i}"`}><summary>${item.title}</summary>${item.hint && html`<p class="hint">${item.hint}</p>`}${line(item)}</details>`
+      : html`<div><p class="cause-command-title">${item.title}</p>${line(item)}</div>`)}</div>`;
   }
 
   // ---- the block -------------------------------------------------------------------------------
+  // The server sends the next step of an alert with its cause, in the words of the e-mail about it. The button is
+  // still the page's own where the page can act, and a step that opens the repair itself goes first.
+  function nextOf(cause, ctx) {
+    const entry = CODES[cause.code];
+    const own = entry?.step ? entry.step(cause, ctx) : null;
+    if (!cause.nextStep || own?.direct) return own;
+    if (own && ctx[own.want]) return { ...own, text: cause.nextStep };
+    return { text: cause.nextStep, want: cause.page ? 'link' : '', href: cause.page && cause.page !== 'alerts' ? '#' + cause.page : '', label: 'Open ' + cause.pageName };
+  }
+
+  /** The button of a next step: a repair opens its dialog over this page, everything else is a link. */
+  const stepButton = (step, tone = '') => step.action
+    ? V.ui.button(step.label, { action: step.action, data: step.data, tone }) : linkButton(step.label, step.href, tone);
+
   /**
    * One cause as one block: icon and sentence, the evidence as labelled facts, and the next step with
    * its button where the console can know it.
@@ -254,18 +307,26 @@
    * @param {object} [ctx]
    *   text      the old free text, shown only where the server sent no cause
    *   tone      the tone to use without a cause (default error)
-   *   queued   the job has another automatic attempt scheduled
+   *   queued   the job has another automatic attempt scheduled; nextRunAt: when; stepRetry: which attempt of how many
    *   retry     the page's own retry button (markup); approve: its approval button
+   *   again     "Check again" for a cause that a person repairs first: it reads, then continues the delivery
+   *   prominent false where another block of the page has the main button
+   *   rebind    the page's own button for a binding that has to be made again
+   *   service, host { hostname, href }, kind, instance: what stopped, named in the sentence of the cause
    *   href, hrefLabel, credentialHref, credentialLabel, certificateHref, consumerHref: where steps lead
    *   nameOf    (id) => name for objects named in evidence
    *   step      false to leave the next step out (a list that has its own buttons)
+   *   repair    the next step in the words of the repair that the page offers itself; the block adds no link of its own
    *   extra     markup shown after the facts, before the next step
    *   key       a stable key, so an open "what the system said" stays open when the page redraws
    *   wide      true where the box lines up with full-width blocks; its text keeps a readable measure
+   *   lead      true where the next step is the main action of the page
+   *   line      true in a list whose rows have their own buttons: text without a box, the facts behind Details
    */
   function block(cause, ctx = {}) {
     if (!cause) {
       if (!ctx.text) return '';
+      if (ctx.line) return html`<div class="cause-line" data-cause="none"><p>${ctx.text}</p>${ctx.extra}</div>`;
       const t = ctx.tone || 'error';
       return html`<div class="cause is-${t}${ctx.wide ? ' cause-wide' : ''}" data-cause="none">
         <span class="cause-icon">${icon(t === 'info' ? 'note' : 'alert')}</span>
@@ -274,58 +335,63 @@
       </div>`;
     }
     const entry = CODES[cause.code];
-    const t = tone(cause);
+    const waits = !!entry?.waits && ctx.queued === true;
+    const t = waits ? 'warning' : tone(cause);
     const headline = headlineOf(cause, ctx);
-    const rows = facts(cause, ctx);
-    const next = ctx.step === false || !entry?.step ? null : entry.step(cause, ctx);
+    // The sentence and the step carry these names already. The code of the host stays with the system's words.
+    const named = !!entry?.names && !!ctx.service;
+    const rows = facts(named ? { ...cause, evidence: { ...cause.evidence, hostReason: '', hostDetail: '', servers: '', enrolledHost: '' } } : cause, ctx);
+    const next = ctx.step === false ? null : nextOf(cause, ctx);
     let button = '';
     if (next) {
       if (next.want === 'retry' && retryable(cause)) button = ctx.retry || '';
       else if (next.want === 'approve') button = ctx.approve || (next.href ? linkButton(next.label, next.href) : '');
-      else if (next.want === 'link' && next.href && next.href !== ctx.here) button = linkButton(next.label, next.href, '');
+      else if (next.want === 'link' && next.href && next.href !== ctx.here && !ctx.repair)
+        button = html`${stepButton(next, (next.direct || next.primary || ctx.lead) && ctx.prominent !== false ? 'primary' : '')}${next.second && stepButton(next.second)}`;
+      if (next.main) button = ctx.rebind || (ctx.consumerHref && ctx.consumerHref !== ctx.here ? linkButton('Open binding', ctx.consumerHref, ctx.prominent !== false ? 'primary' : '') : '');
     }
+    const again = next && entry?.again && !ctx.queued ? ctx.again || '' : '';
     // The old text stays one click away, for the person who needs the system's own words.
-    const raw = ctx.text && ctx.text !== headline && ctx.text !== cause.summary ? ctx.text : '';
+    const raw = ctx.text && ![headline, cause.summary, cause.evidence?.detail].includes(ctx.text) ? ctx.text : '';
+    const system = (named ? [cause.summary, raw, cause.evidence?.hostReason && `Code: ${cause.evidence.hostReason}`] : [raw]).filter((text) => text && text !== headline);
+    const list = rows.length > 0 && html`<dl class="cause-facts">${rows.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`;
+    const resent = cause.evidence?.redelivery && html`<p>${V.model.redeliveryText(cause.evidence.redelivery)}</p>`;
+    if (ctx.line) return html`<div class="cause-line" data-cause="${cause.code}">
+      <p>${headline}${cause.evidence?.automaticRollbackHeld && ' Automatic rollback was held back.'}</p>
+      ${resent}
+      ${ctx.extra}
+      ${next?.text && html`<p class="cause-next">${next.text}</p>`}
+      ${(list || raw) && html`<details class="worklist-evidence" ${ctx.key && html`data-detail="cause-${ctx.key}"`}><summary>Details</summary>${list}${raw && html`<p class="break">${raw}</p>`}</details>`}
+    </div>`;
     return html`<div class="cause is-${t}${ctx.wide ? ' cause-wide' : ''}" data-cause="${cause.code}">
       <span class="cause-icon">${icon(entry?.icon || (t === 'info' ? 'note' : 'alert'))}</span>
       <div class="cause-body">
         <p class="cause-summary"><span class="visually-hidden">${TONE_WORDS[t]} </span>${headline}</p>
         ${cause.evidence?.automaticRollbackHeld && html`<p>Automatic rollback was held back.</p>`}
-        ${rows.length > 0 && html`<dl class="cause-facts">${rows.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`}
+        ${resent}
+        ${list}
         ${ctx.extra}
-        ${raw && html`<details class="cause-raw" ${ctx.key && html`data-detail="cause-${ctx.key}"`}><summary>What the system said</summary><p>${raw}</p></details>`}
-        ${(next?.text || button) && html`<div class="cause-step">${next?.text && html`<p><strong>Next step.</strong> ${next.text}</p>`}${button && html`<div class="actions">${button}</div>`}</div>`}
+        ${!named && details(system, ctx.key)}
+        ${(next?.text || button) && html`<div class="cause-step">${next?.text && html`<p><strong>${waits ? 'Waiting.' : 'Next step.'}</strong> ${ctx.repair || next.text}</p>`}
+          ${waits && waitLine(ctx)}${compared(next.compare)}${next.advice && html`<p><strong>${next.advice.title}</strong> ${next.advice.text}</p><p>${next.advice.open}</p>`}${commands(next.commands, ctx.key)}${next.after && again && html`<p>${next.after}</p>`}${(button || again) && html`<div class="actions">${button}${again}</div>`}</div>`}
+        ${named && details(system, ctx.key)}
       </div>
     </div>`;
   }
 
   /**
-   * The screen-level explanation of an address that answers as another device: what was expected, what
-   * answered, that nothing was written, and the ways out. The API has no action that edits or removes a
-   * target connection or that accepts a replacement device, so the ways out are the ones the console can
-   * actually take, and it says so.
+   * What was expected at an address that answers as another device, and what answered.
    *
-   * @param {{profile?: object, answered?: string, note?: string, endpoint?: string}} what
+   * @param {{profile?: object, answered?: string, endpoint?: string}} what
    */
-  function identityExplainer({ profile, answered, note, endpoint }) {
+  function identityExplainer({ profile, answered, endpoint }) {
     const expected = profile?.deviceIdentity || '';
     const address = endpoint || (profile ? `${profile.host}:${profile.port}` : '');
-    return html`<div class="identity-explainer" id="identity-explainer">
-      <h4>What happened</h4>
-      <dl class="cause-facts">
+    return html`<dl class="cause-facts" id="identity-explainer">
         ${address && html`<div><dt>Address</dt><dd><code>${address}</code></dd></div>`}
-        <div><dt>Expected</dt><dd>${expected ? html`<code class="break">${expected}</code><small>What the device reported at first contact.</small>` : 'Not recorded'}</dd></div>
-        <div><dt>What answered</dt><dd>${answered ? html`<code class="break">${answered}</code>` : 'Another device. The server’s note above says which.'}</dd></div>
-        <div><dt>Written to the device</dt><dd><strong>Nothing.</strong><small>The device is asked who it is before every call, so nothing was sent to it.</small></dd></div>
-      </dl>
-      <h4>What you can do</h4>
-      <ol class="identity-ways">
-        <li><strong>The address is wrong,</strong> or it was handed to another device by mistake. Put the address right at its source, for example in DNS or on the network. The alert closes by itself at the next call that finds the expected device there.</li>
-        <li><strong>This really is a replacement device.</strong> The connection stays tied to the device it first met, and this console has no action that accepts another one under the same connection. Add a target connection for the new device (it is recorded at its first contact), a consumer that uses it, and bind the certificate again.</li>
-      </ol>
-      ${note && html`<p class="muted">The server’s note: ${note}</p>`}
-      <div class="actions"><a class="button" href="#consumers/connections">Open target connections</a><a class="button" href="#consumers/connections/new">Add a target connection</a></div>
-    </div>`;
+        <div><dt>Expected</dt><dd>${expected ? html`<code class="break">${expected}</code>` : 'Not recorded'}</dd></div>
+        ${answered && html`<div><dt>Answered</dt><dd><code class="break">${answered}</code></dd></div>`}
+      </dl>`;
   }
 
   /** The sentence of a cause alone, for a table cell or a list line; the old text when there is none. */
@@ -340,20 +406,40 @@
 
   /** Which of the page's own buttons the cause's next step is: 'retry', 'approve', 'link' or ''. */
   const wants = (cause, ctx = {}) => (cause && CODES[cause.code]?.step ? CODES[cause.code].step(cause, ctx)?.want || '' : '');
+  /**
+   * What a person repairs before a retry can help, or null. Until then a retry is not the main action of a page.
+   * `at`: 'page' the repair is a dialog or another page, 'binding' the binding is made again, 'host' it is on the
+   * system itself, '' the page has no button for it. `again`: the same delivery can go on after the repair.
+   */
+  const repairFirst = (cause, ctx = {}) => {
+    const next = cause && ctx.step !== false && nextOf(cause, ctx);
+    if (!next) return null;
+    const again = CODES[cause.code]?.again === true && retryRestriction(cause) === 'recover';
+    const at = next.main ? 'binding' : next.want === 'link' ? (next.href && next.href !== ctx.here ? 'page' : '') : again && !next.want ? 'host' : '';
+    return at || again ? { at, again } : null;
+  };
+  /** Whether the repair is on the host, so that the page's main button is the check after it. */
+  const repairedOutside = (cause) => repairFirst(cause)?.at === 'host';
+  /** Why the attempt before the running one stopped. Nobody has to act on it any more. */
+  const earlier = (cause) => html`<p class="muted">${CODES[cause?.code]?.short ? `The earlier attempt stopped: ${CODES[cause.code].short}.` : 'The earlier attempt stopped.'}</p>`;
   const retryRestriction = (cause) => {
     const entries = [cause?.code, cause?.evidence?.hostReason, cause?.evidence?.rollbackCode].map((code) => CODES[code]);
     if (entries.some((entry) => entry?.retryable === false)) return 'review';
     return entries.some((entry) => entry?.retry === false) ? 'recover' : '';
   };
   const retryable = (cause) => retryRestriction(cause) === '';
+  /** While the connection still holds a rejected credential nothing is called, so a retry would only stop again. */
+  const waitsForCredential = (cause) => cause?.code === 'credential_rejected' && !!cause.evidence?.connectionProfileId && !cause.evidence.credentialReplaced;
 
   // Profile repair is independent of whether the order is still retryable.
-  function profileStep(c) {
+  function profileStep(c, ctx = {}) {
+    if (c?.evidence?.credentialReplaced && (c.evidence.dnsProfileId || c.evidence.caProfileId)) return V.repair?.step(c) || { text: 'The credential was replaced. Retry the order.', want: 'retry' };
     const address = c?.code === 'issuance_address_refused';
     const dnsAuth = ['dns_provider_authentication_failed', 'dns_tsig_key_rejected'].includes(c?.code);
-    if (!address && !dnsAuth && c?.code !== 'credential_rejected') return null;
+    const silent = c?.code === 'dns_provider_unreachable' || (c?.code === 'dns_provider_unavailable' && !!c.evidence?.dnsProfileId);
+    if (!address && !dnsAuth && !silent && c?.code !== 'credential_rejected') return null;
     const ev = c.evidence || {};
-    const dns = dnsAuth || !!ev.dnsProfileId;
+    const dns = dnsAuth || silent || !!ev.dnsProfileId;
     if (!dns && !ev.caProfileId && !address) return null;
     const id = dns ? ev.dnsProfileId : ev.caProfileId;
     const profile = dns ? 'DNS provider' : 'CA profile';
@@ -361,24 +447,27 @@
     let text = dns ? 'Review the DNS credential and its access to the zone.' : 'Review the account and credentials on the CA profile.';
     if (dns && c.code === 'credential_rejected') text = 'Replace the rejected credential on this DNS provider.';
     if (c.code === 'dns_tsig_key_rejected') text = 'Check the TSIG key name, algorithm and secret on this DNS provider.';
+    if (silent) text = ctx.queued ? 'Test this DNS provider. The order is tried again by itself.' : 'Test this DNS provider. When it answers, retry the order.';
     if (address) {
       switch (ev.reason) {
         case 'loopback': text = 'Check the lab profile’s loopback option. Use it only for a service on this server.'; break;
-        case 'lab_networks': text = 'Check every DNS answer against lab_networks in the server configuration. Device grants do not apply.'; break;
-        case 'private_directory': text = 'Compare the directory URL and all DNS answers with private_acme_directories under DNS and issuance settings → Server limits and trust.'; break;
-        case 'private_configuration': text = 'Compare the CA profile, its trust roots and the installed directory entry under DNS and issuance settings → Server limits and trust.'; break;
-        case 'public_only': text = dns ? 'Check that the provider host resolves only to public addresses.' : 'Check the directory URL and DNS answers. Private CAs require a separate directory and IP in private_acme_directories.'; break;
+        case 'lab_networks': text = 'Check every DNS answer against the lab networks under Settings → Server settings → Device networks. Device grants do not apply.'; break;
+        case 'private_directory': text = 'Compare the directory URL and all DNS answers with the private ACME directories under Settings → Server settings → Certificate authorities.'; break;
+        case 'private_configuration': text = 'Compare the CA profile, its trust roots and the entry of the private ACME directory under Settings → Server settings → Certificate authorities.'; break;
+        case 'public_only': text = dns ? 'Check that the provider host resolves only to public addresses.' : 'Check the directory URL and DNS answers. A private CA needs an entry with its directory and IP address under Settings → Server settings → Certificate authorities.'; break;
         case 'private_only': text = 'Check that the lab host resolves only to private addresses.'; break;
         case 'blocked': text = 'Check the host and its DNS answers. An address grant cannot allow this range.'; break;
         default: text = 'Check the profile’s destination and any redirects with the server administrator.';
       }
     }
-    if (!admin) text = `Ask an administrator to review the ${profile} ${address ? 'address' : 'credential'}.`;
+    if (!admin) text = `Ask an administrator to review the ${profile} ${address ? 'address' : silent ? 'and its network access' : 'credential'}.`;
     if (['scoped', 'requester'].includes(V.ui.role())) return { text };
+    const repair = V.repair?.step(c, null, ctx.job && { job: ctx.job });
+    if (repair) return ctx.queued ? { ...repair, text: `${repair.text} The next attempt also comes by itself.` } : repair;
     if (address && ev.reason === 'lab_networks' && admin && !V.api.isSample())
-      return { text, want: 'link', href: '#settings/devices', label: 'Review lab installation defaults' };
+      return { text, want: 'link', ...(V.ui.settingOpen('server') ? { href: '#settings/server/devices?setting=lab_networks', label: 'Open Device networks' } : { href: '#settings/devices', label: 'Open device addresses' }) };
     return { text, want: 'link', href: (dns ? '#settings/dns' : '#settings/ca') + (id ? '?profile=' + encodeURIComponent(id) : ''), label: 'Open ' + profile };
   }
 
-  V.causes = { register, plain, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, sentence, tone, known, of, facts, icon, wants, retryable, retryRestriction, holds, placeWords, profileStep };
+  V.causes = { register, plain, serverSummary, approvalDueSentence, identityExplainer, CODES, ICONS, block, nextOf, stepButton, sentence, tone, known, of, facts, icon, wants, repairFirst, repairedOutside, earlier, retryable, retryRestriction, waitsForCredential, serviceName, holds, placeWords, profileStep };
 })();

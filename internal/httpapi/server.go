@@ -25,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
+	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -37,6 +38,8 @@ func (s *Server) platformDB() store.Querier { return s.Auth.DB.SQL() }
 
 // Server holds what the handlers need.
 type Server struct {
+	// PreparingTenants says that the first administrator must not be signed in.
+	PreparingTenants bool
 	TenantConversion func(context.Context, store.User, string, string, string, vault.Secret) ConversionCheck
 	// SessionCell is set only on the split platform edge. A cell never has
 	// a resolver and cannot traverse to a peer.
@@ -45,6 +48,8 @@ type Server struct {
 	PeerCell         func(context.Context, string) (*Server, func(), error)
 	PrepareTenant    authn.TenantPreparer
 	TenantTransition authn.TenantTransition
+	// TenantControl is set on the split root only (tenant_state.go).
+	TenantControl *TenantControl
 	// ReviewTenantNetworks reads the effect of an assignment, for a new tenant
 	// without an ID. ChangeTenantNetworks commits and applies a reviewed one.
 	ReviewTenantNetworks func(ctx context.Context, id, base string, next store.TenantAssignment) (lifecycle.TenantNetworkReview, error)
@@ -62,6 +67,8 @@ type Server struct {
 	// Installation answers for the platform database on the split edge: the
 	// alerts about the server and their channels (installation.go).
 	Installation *Server
+	// Settings are the settings of the server itself. A tenant's server has none.
+	Settings *serversettings.Service
 	// SignIn is the sign-in with a directory.
 	SignIn    *authn.Federation
 	SplitSAML func(context.Context, authn.Callback) (authn.Arrival, error)
@@ -102,12 +109,20 @@ type Server struct {
 	// offered as a link on the page of a refused host name. Empty: no link.
 	PublicURL              string
 	AgentIndex             *workerchan.AgentIndex // split edge only
+	AgentRoots             *workerchan.AgentRoots // split edge only
 	WorkerPort             string
 	WorkerNames            func() []string
 	WorkerAdoptionDisabled bool
 	// WorkerUnassignedAdoptionDisabled refuses adoption requests from source
 	// addresses in no configured environment.
 	WorkerUnassignedAdoptionDisabled bool
+	// SharedUse is asked before a signed-in person changes something: path is
+	// the address of the request and body every text in it. It refuses what
+	// belongs to a part of the server that all tenants use. Nil in every tenant
+	// that owns no such part.
+	SharedUse func(ctx context.Context, person, path string, body []string) error
+	// SharedNames serves platform administrators. Set on Installation only.
+	SharedNames SharedNames
 	// ConsoleNames reports, for every name the console serves, which certificate
 	// answers for it. Nil when the server does not serve TLS itself.
 	ConsoleNames func(ctx context.Context) []ConsoleName
@@ -116,7 +131,10 @@ type Server struct {
 	refusalPage []byte
 
 	limitOnce                       sync.Once
-	signIns                         *ratelimit.Limiter // console sign-in and bootstrap attempts, before any password work
+	signIns                         *ratelimit.Limiter // codes, tokens and other public attempts of one address
+	addresses                       *ratelimit.Limiter // password sign-ins of one address, whatever the account
+	accounts                        *ratelimit.Limiter // password sign-ins of one account from one address
+	confirms                        *ratelimit.Limiter // confirmations of one signed-in person from one address
 	workerBootstrap, workerRequests *ratelimit.Limiter
 	anonymous                       *ratelimit.Limiter // requests without a valid session, before the session lookup
 	dnsPlans                        *ratelimit.Limiter // saved and draft DNS plans can do resolver I/O
@@ -127,8 +145,8 @@ type Server struct {
 // Limits are the per-source limits applied before authentication. A zero field
 // takes its default.
 type Limits struct {
-	SignInBurst    int           // failed or pending sign-ins a source may have at once (default 10)
-	SignInEvery    time.Duration // time to regain one (default 6 seconds)
+	SignInBurst    int           // failed sign-ins of one account from one address (default 10); six times as many from one address
+	SignInEvery    time.Duration // time to regain one (default 6 seconds); a third of it for the address
 	AnonymousBurst int           // requests without a valid session (default 120)
 	AnonymousEvery time.Duration // (default 500 milliseconds)
 	Sources        int           // sources tracked per limiter (default 4096)
@@ -137,6 +155,8 @@ type Limits struct {
 // DefaultLimits are the limits of a server whose Limits are zero.
 var DefaultLimits = Limits{SignInBurst: 10, SignInEvery: 6 * time.Second, AnonymousBurst: 120, AnonymousEvery: 500 * time.Millisecond, Sources: 4096}
 
+// limiters returns the limit of public attempts that name no account, by
+// address, and the one of requests without a session.
 func (s *Server) limiters() (signIns, anonymous *ratelimit.Limiter) {
 	s.limitOnce.Do(func() {
 		l := s.Limits
@@ -157,7 +177,11 @@ func (s *Server) limiters() (signIns, anonymous *ratelimit.Limiter) {
 		if clk == nil {
 			clk = clock.Real()
 		}
-		s.signIns = &ratelimit.Limiter{Clock: clk, Burst: pick(l.SignInBurst, d.SignInBurst), Every: pickD(l.SignInEvery, d.SignInEvery), MaxKeys: pick(l.Sources, d.Sources)}
+		burst, every := pick(l.SignInBurst, d.SignInBurst), pickD(l.SignInEvery, d.SignInEvery)
+		s.signIns = &ratelimit.Limiter{Clock: clk, Burst: burst, Every: every, MaxKeys: pick(l.Sources, d.Sources)}
+		s.addresses = &ratelimit.Limiter{Clock: clk, Burst: burst * 6, Every: every / 3, MaxKeys: pick(l.Sources, d.Sources)}
+		s.accounts = &ratelimit.Limiter{Clock: clk, Burst: burst, Every: every, MaxKeys: pick(l.Sources, d.Sources)}
+		s.confirms = &ratelimit.Limiter{Clock: clk, Burst: burst, Every: every, MaxKeys: pick(l.Sources, d.Sources)}
 		s.anonymous = &ratelimit.Limiter{Clock: clk, Burst: pick(l.AnonymousBurst, d.AnonymousBurst), Every: pickD(l.AnonymousEvery, d.AnonymousEvery), MaxKeys: pick(l.Sources, d.Sources)}
 		s.workerBootstrap = &ratelimit.Limiter{Clock: clk, Burst: workerBootstrapBurst, Every: workerBootstrapEvery, MaxKeys: d.Sources}
 		s.workerRequests = &ratelimit.Limiter{Clock: clk, Burst: workerRequestsBurst, Every: workerRequestsEvery, MaxKeys: d.Sources}
@@ -321,6 +345,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.updateCAProfile, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/test", false, authz.Manage, s.testCAProfile, scopeTenant, viaSession},
 		{del, "/api/v1/ca-profiles/{id}", false, authz.Manage, s.deleteCAProfile, scopeTenant, viaSession},
+		{get, "/api/v1/ca-profiles/{id}/retirement", false, authz.Manage, s.caProfileRetirement, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/retire", false, authz.Manage, s.retireCAProfile, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/adcs", false, authz.Manage, s.createADCSProfile, scopeTenant, viaSession},
 		{put, "/api/v1/ca-profiles/{id}/adcs", false, authz.Manage, s.updateADCSProfile, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/reset", false, authz.Manage, s.resetCAProfile, scopeTenant, viaSession},
@@ -355,6 +381,9 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/dns-profiles", false, authz.Manage, s.createDNSProfile, scopeTenant, viaSession},
 		{put, "/api/v1/dns-profiles/{id}/zones", false, authz.Manage, s.setDNSZones, scopeTenant, viaSession},
 		{del, "/api/v1/dns-profiles/{id}", false, authz.Manage, s.deleteDNSProfile, scopeTenant, viaSession},
+		{get, "/api/v1/dns-profiles/{id}/retirement", false, authz.Manage, s.dnsProfileRetirement, scopeTenant, viaSession},
+		{post, "/api/v1/dns-profiles/{id}/retire", false, authz.Manage, s.retireDNSProfile, scopeTenant, viaSession},
+		{post, "/api/v1/dns-profiles/{id}/replacement", false, authz.Manage, s.moveDNSCertificates, scopeTenant, viaSession},
 		{get, "/api/v1/settings/issuance", false, authz.Manage, s.issuanceSettings, scopeTenant, viaSession},
 		{put, "/api/v1/settings/issuance", false, authz.Manage, s.saveIssuanceSettings, scopeTenant, viaSession},
 		{put, "/api/v1/dns-profiles/{id}/credential", false, authz.Manage, s.setDNSCredential, scopeTenant, viaSession},
@@ -368,6 +397,7 @@ func (s *Server) routes() []route {
 		{http.MethodPatch, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.updateConnectionProfile, scopeTenant, viaSession},
 		{del, "/api/v1/connection-profiles/{id}", false, authz.Manage, s.deleteConnectionProfile, scopeTenant, viaSession},
 		{put, "/api/v1/connection-profiles/{id}/credential", false, authz.Manage, s.setConnectionCredential, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/replacement", false, authz.Manage, s.replaceDevice, scopeTenant, viaSession},
 		{get, "/api/v1/connection-profiles/{id}/credential-certificate", false, authz.Manage, s.connectionCertificate, scopeTenant, viaSession},
 		{post, "/api/v1/connection-profiles/{id}/credential-certificate/prepare", false, authz.Manage, s.prepareConnectionCertificate, scopeTenant, viaSession},
 		{get, "/api/v1/connection-profiles/{id}/credential-certificate/prepared", false, authz.Manage, s.preparedConnectionCertificate, scopeTenant, viaSession},
@@ -377,6 +407,8 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/connection-profiles/{id}/inventory", false, authz.Manage, s.connectionInventory, scopeTenant, viaSession},
 		{get, "/api/v1/connection-profiles/{id}/pins", false, authz.Read, s.getConnectionPins, scopeTenant, viaSession},
 		{put, "/api/v1/connection-profiles/{id}/pins", false, authz.Manage, s.putConnectionPins, scopeTenant, viaSession},
+		{put, "/api/v1/connection-profiles/{id}/trusted-roots", false, authz.Manage, s.putTrustedRoots, scopeTenant, viaSession},
+		{post, "/api/v1/connection-profiles/{id}/trusted-roots/review", false, authz.Manage, s.reviewTrustedRoots, scopeTenant, viaSession},
 		{get, "/api/v1/adapters", false, authz.Read, s.listAdapters, scopeTenant, viaSession},
 
 		{get, "/api/v1/certificates", false, authz.Read, s.listCertificates, scopeTenant, viaSession},
@@ -397,9 +429,9 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/certificates/{id}/deletion/reauth", false, authz.Manage, s.reauthCertificateDeletion, scopeTenant, viaSession},
 		{post, "/api/v1/certificates/{id}/deletion", false, authz.Manage, s.deleteCertificate, scopeTenant, viaSession},
 		{post, "/api/v1/certificates/{id}/expired-keys/erase", false, authz.Manage, s.eraseExpiredKeys, scopeTenant, viaSession},
-		{post, "/api/v1/certificates/{id}/replacement", false, authz.Manage, s.replaceCertificateNames, scopeTenant, viaSession},
-		{post, "/api/v1/certificates/{id}/revisions/preview", false, authz.Manage, s.previewCertificateRevision, scopeTenant, viaSession},
-		{post, "/api/v1/certificates/{id}/revisions", false, authz.Manage, s.createCertificateRevision, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/change/review", false, authz.Manage, s.reviewCertificateChange, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/change/reauth", false, authz.Manage, s.reauthCertificateChange, scopeTenant, viaSession},
+		{post, "/api/v1/certificates/{id}/change", false, authz.Manage, s.changeCertificate, scopeTenant, viaSession},
 
 		{put, "/api/v1/discovery/networks", false, authz.Manage, s.setDiscoveryNetworks, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/sources", false, authz.Read, s.discoverySources, scopeTenant, viaSession},
@@ -413,6 +445,7 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/discovery/sightings", false, authz.Read, s.discoverySightings, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/sightings/{id}", false, authz.Read, s.discoverySighting, scopeTenant, viaSession},
 		{post, "/api/v1/discovery/sightings/{id}/claim", false, authz.Manage, s.claimDiscovery, scopeTenant, viaSession},
+		{del, "/api/v1/discovery/sightings/{id}/claim/draft", false, authz.Manage, s.removeDiscoveryDraft, scopeTenant, viaSession},
 		{post, "/api/v1/discovery/sightings/{id}/import-key", false, authz.Manage, s.importDiscoveryKey, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/managed", false, authz.Read, s.discoveryManaged, scopeTenant, viaSession},
 		{get, "/api/v1/discovery/policy", false, authz.Read, s.discoveryPolicy, scopeTenant, viaSession},
@@ -468,6 +501,9 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/jobs", false, authz.Read, s.listJobs, scopeTenant, viaSession},
 		{get, "/api/v1/jobs/{id}", false, authz.Read, s.getJob, scopeTenant, viaSession},
 		{post, "/api/v1/jobs/{id}/retry", false, authz.Deploy, s.retryJob, scopeTenant, viaSession},
+		{post, "/api/v1/jobs/{id}/run-now", false, authz.Deploy, s.runJobNow, scopeTenant, viaSession},
+		{post, "/api/v1/jobs/{id}/close/review", false, authz.ForceRenew, s.reviewOrderClosure, scopeTenant, viaSession},
+		{post, "/api/v1/jobs/{id}/close", false, authz.ForceRenew, s.closeOrder, scopeTenant, viaSession},
 		{post, "/api/v1/jobs/{id}/adcs-recovery", false, authz.ForceRenew, s.recoverADCSRequest, scopeTenant, viaSession},
 
 		{get, "/api/v1/policy", false, authz.Read, s.getPolicy, scopeTenant, viaSession},
@@ -502,6 +538,11 @@ func (s *Server) routes() []route {
 		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule, scopeTenant, viaSession},
 		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox, scopeTenant, viaSession},
 
+		{get, "/api/v1/incidents", false, authz.Read, s.listIncidents, scopeTenant, viaSession},
+		{get, "/api/v1/repairs", false, authz.Read, s.readRepair, scopeTenant, viaSession},
+		{post, "/api/v1/repairs", false, authz.Deploy, s.continueRepair, scopeTenant, viaSession},
+		{get, "/api/v1/systems", false, authz.Read, s.listSystems, scopeTenant, viaSession},
+		{get, "/api/v1/systems/{id}", false, authz.Read, s.getSystem, scopeTenant, viaSession},
 		{get, "/api/v1/alerts", false, authz.Read, s.listAlerts, scopeTenant, viaSession},
 		{post, "/api/v1/alerts/clear", false, authz.Read, s.clearAlerts, scopeTenant, viaSession},
 		{get, "/api/v1/audit", false, authz.Read, s.listAudit, scopeTenant, viaSession},
@@ -509,13 +550,22 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/reports/certificates", false, authz.Read, s.reportCertificates, scopeTenant, viaSession},
 		{get, "/api/v1/reports/expiry.ics", false, authz.Read, s.reportExpiry, scopeTenant, viaSession},
 		{get, "/api/v1/reports/audit", false, authz.Read, s.reportAudit, scopeTenant, viaSession},
+		{get, "/api/v1/system-setups", false, authz.Read, s.systemSetups, scopeTenant, viaSession},
+		{post, "/api/v1/system-setups", false, authz.Manage, s.createSystemSetup, scopeTenant, viaSession},
+		{post, "/api/v1/system-setups/check", false, authz.Manage, s.checkSystemSetup, scopeTenant, viaSession},
+		{get, "/api/v1/system-setups/{id}", false, authz.Read, s.systemSetup, scopeTenant, viaSession},
+		{put, "/api/v1/system-setups/{id}", false, authz.Manage, s.updateSystemSetup, scopeTenant, viaSession},
+		{post, "/api/v1/system-setups/{id}/continue", false, authz.Manage, s.continueSystemSetup, scopeTenant, viaSession},
+		{del, "/api/v1/system-setups/{id}", false, authz.Manage, s.removeSystemSetup, scopeTenant, viaSession},
 		{get, "/api/v1/customer-reports", false, authz.Read, s.customerReports, scopeTenant, viaSession},
 		{post, "/api/v1/customer-reports", false, authz.Manage, s.createCustomerReport, scopeTenant, viaSession},
 		{put, "/api/v1/customer-reports/provider", false, authz.Manage, s.saveReportProvider, scopeTenant, viaSession},
+		{put, "/api/v1/customer-reports/retention", false, authz.Manage, s.saveCustomerReportRetention, scopeTenant, viaSession},
 		{put, "/api/v1/customer-reports/{id}", false, authz.Manage, s.updateCustomerReport, scopeTenant, viaSession},
 		{del, "/api/v1/customer-reports/{id}", false, authz.Manage, s.deleteCustomerReport, scopeTenant, viaSession},
-		{post, "/api/v1/customer-reports/{id}/send-again", false, authz.Manage, s.sendCustomerReportAgain, scopeTenant, viaSession},
-		{post, "/api/v1/customer-reports/{id}/test", false, authz.Manage, s.testCustomerReport, scopeTenant, viaSession},
+		{get, "/api/v1/customer-reports/{id}/report", false, authz.Read, s.customerReport, scopeTenant, viaSession},
+		{post, "/api/v1/customer-reports/{id}/note", false, authz.Manage, s.saveCustomerReportNote, scopeTenant, viaSession},
+		{post, "/api/v1/customer-reports/{id}/send", false, authz.Manage, s.sendCustomerReport, scopeTenant, viaSession},
 		{get, "/api/v1/customer-reports/{id}/document", false, authz.Read, s.customerReportDocument, scopeTenant, viaSession},
 		{get, "/api/v1/backup-status", false, authz.Read, s.backupStatus, scopeTenant, viaSession},
 		{post, "/api/v1/backups", false, authz.Manage, s.createBackup, scopePlatform, viaNone},
@@ -532,7 +582,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install"), scopePlatform, viaNone},
 		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel"), scopePlatform, viaNone},
 		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore, scopeTenant, viaSession},
-	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes(), s.scepRoutes(), s.installationRoutes())...)
+	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes(), s.scepRoutes(), s.installationRoutes(), s.serverSettingsRoutes(), s.confirmAgainRoutes(), s.tenantControlRoutes())...)
 }
 
 var causeBundle, causeBundleModified = web.MustCauseBundle()
@@ -569,7 +619,7 @@ func (s *Server) consoleHandler() http.Handler {
 	// unless this listener is the split platform edge.
 	if !s.splitEdge() {
 		routes = slices.DeleteFunc(routes, func(rt route) bool {
-			return installationRoute(rt) || tenantLDAPRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == networksTenantPath || rt.path == reviewNetworksTenantPath || rt.path == restoreTenantPath
+			return installationRoute(rt) || tenantLDAPRoute(rt) || tenantControlRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == networksTenantPath || rt.path == reviewNetworksTenantPath || rt.path == restoreTenantPath
 		})
 	}
 	api, console := s.muxes(routes)

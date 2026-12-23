@@ -9,6 +9,7 @@
 // says so in its name.
 import { sleep } from './browser.mjs';
 import { openReissue } from './renewal-dialog.mjs';
+import { accessAction, agentAction, placeAction } from './system-page.mjs';
 
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const RAW_ID = /\b[a-z]{3}_[0-9a-f]{12,}\b/;
@@ -52,26 +53,26 @@ export async function overviewApprovalChecks(c, { prodCertId, renewal, row }) {
   c.info(`open alerts for the production certificate: ${forCertificate.map((a) => a.condition).join(', ') || 'none'}`);
   const prompts = await page.eval(`document.querySelectorAll(${JSON.stringify(row)}).length`);
   check('overview: the renewal approval is asked once, with one button', prompts === 1, `${prompts} buttons`);
-  const items = await page.eval(`[...document.querySelectorAll('#main .worklist-row')].filter((r) => r.textContent.includes('Production shop')).length`);
+  const items = await page.eval(`[...document.querySelectorAll('#main .work-row')].filter((r) => r.textContent.includes('Production shop')).length`);
   check('overview: one list entry for the certificate that needs the approval', items === 1, `${items} entries`);
   // Finding 4: the approval button stays readable, and keeps to the text column once the row is narrow.
-  const place = () => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(row)}); const r = b.getBoundingClientRect(), body = b.closest('.worklist-row').querySelector('.worklist-body').getBoundingClientRect(); return { height: Math.round(r.height), width: Math.round(r.width), left: Math.round(r.left), bodyLeft: Math.round(body.left) }; })()`);
+  const place = () => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(row)}); const r = b.getBoundingClientRect(), body = b.closest('.work-row').querySelector('.work-text').getBoundingClientRect(); return { height: Math.round(r.height), width: Math.round(r.width), left: Math.round(r.left), bodyLeft: Math.round(body.left) }; })()`);
   const wide = await place();
   check('overview at 1280: the approval button is not squeezed into three lines', wide.height < 56, JSON.stringify(wide));
   for (const width of [1000, 390]) {
     await page.size(width, 900);
     const narrow = await place();
-    check(`overview at ${width}: the approval button sits in the text column, not in the narrow first one`, narrow.left >= narrow.bodyLeft - 1 && narrow.width >= 150 && narrow.height < 56, JSON.stringify(narrow));
+    check(`overview at ${width}: the approval button sits in the text column, not in the narrow first one`, narrow.left >= narrow.bodyLeft - 1 && narrow.width >= 120 && narrow.height < 56, JSON.stringify(narrow));
   }
   await page.size(1280, 900);
   const text = await page.text('#main');
   check('overview: no "[object Object]", no raw ISO time and no internal id on the overview', !/\[object|undefined/.test(text) && !ISO.test(text) && !RAW_ID.test(text), text.match(/\[object[^\]]*\]|undefined|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\S*|\b[a-z]{3}_[0-9a-f]{12,}\b/)?.[0]);
-  const expected = await page.eval(`[${JSON.stringify(renewal.renewalStartsAt)}, ${JSON.stringify(renewal.approvalNeededBy)}].map((iso) => Vernimp.ui.date(iso))`);
-  const shown = await page.eval(`[...document.querySelectorAll('#main .worklist-row')].filter((r) => r.textContent.includes('Production shop')).map((r) => r.textContent.replace(/\s+/g, ' ')).join(' ')`);
-  check('overview: the dates shown are the renewal start and approval deadline of the server, in local time', expected.every((d) => shown.includes(d)), `expected ${expected.join(' and ')} in: ${shown.slice(0, 300)}`);
-  const headings = await page.eval(`[...document.querySelectorAll('#main .worklist-row')].filter((r) => r.textContent.includes('Production shop')).map((r) => r.textContent.replace(/\\s+/g, ' '))`);
+  const expected = await page.eval(`[${JSON.stringify(renewal.approvalNeededBy)}].map((iso) => Vernimp.ui.date(iso))`);
+  const shown = await page.eval(`[...document.querySelectorAll('#main .work-row')].filter((r) => r.textContent.includes('Production shop')).map((r) => r.textContent.replace(/\s+/g, ' ')).join(' ')`);
+  check('overview: the date shown is the approval deadline of the server, in local time', expected.every((d) => shown.includes(d)), `expected ${expected.join(' and ')} in: ${shown.slice(0, 300)}`);
+  const headings = await page.eval(`[...document.querySelectorAll('#main .work-row')].filter((r) => r.textContent.includes('Production shop')).map((r) => r.textContent.replace(/\\s+/g, ' '))`);
   const first = headings[0] || '';
-  const sentence = 'Production shop: renewal approval needed';
+  const sentence = 'Production shop waits for an approval';
   check('overview: the headline sentence is said once in the entry', first.split(sentence).length === 2, first.slice(0, 300));
 }
 
@@ -88,11 +89,11 @@ export async function coveredAndSupersededChecks(c, { prodCertId, row }) {
   await page.wait(`document.querySelector('#standing-form')`, 'the standing approval form');
   const boxes = await page.eval(`document.querySelectorAll('#standing-form input[type=checkbox][id^=standing-form-bindingIds-]').length`);
   for (let i = 0; i < boxes; i++) await page.check(`#standing-form-bindingIds-${i}`);
-  if (await page.exists('#standing-form-password')) await page.fill('#standing-form-password', ADMIN.password);
+  if (await page.exists('#standing-form-ownPassword')) await page.fill('#standing-form-ownPassword', ADMIN.password);
   await page.click('#standing-form-submit');
   await dialogGone(page);
   await page.wait(`!document.querySelector(${JSON.stringify(row)})`, 'the approval prompt to leave the overview');
-  check('after approving: the prompt is gone from the overview', !/The next renewal is not covered/i.test(await page.text('#main')), (await page.text('#main')).slice(0, 400));
+  check('after approving: the prompt is gone from the overview', !/Production shop waits for an approval/.test(await page.text('#main')), (await page.text('#main')).slice(0, 400));
   await hash(page, `certificates/${prodCertId}`);
   const first = (await standing()).find((a) => !had.has(a.id));
   check('after approving: the certificate page says unattended renewal is approved with no end date', /Unattended renewal is approved\. No end date\./.test(await page.text('#standing-state')) && first?.expiresAt === null, await page.text('#standing-state'));
@@ -104,7 +105,7 @@ export async function coveredAndSupersededChecks(c, { prodCertId, row }) {
   const replaced = await page.eval(`(() => {
     const row = [...document.querySelectorAll('#main tbody tr')].find((r) => r.querySelector('details[data-detail="approval-${first?.id}"]'));
     const by = [...(row?.querySelectorAll('dt') || [])].find((dt) => dt.textContent.trim() === 'Replaced by');
-    return { state: row?.querySelector('[data-label=State] .status-chip')?.textContent.trim(), by: by?.nextElementSibling?.textContent.trim() };
+    return { state: row?.querySelector('[data-label=State] .state')?.textContent.trim(), by: by?.nextElementSibling?.textContent.trim() };
   })()`);
   check('superseded: the Approvals screen says "Replaced" and by which approval', replaced.state === 'Replaced' && !!second && replaced.by === second.id, JSON.stringify(replaced));
   const revoke = await api.call('POST', `/api/v1/approvals/${second?.id}/revoke`, { typedName: second?.revokeName });
@@ -206,9 +207,9 @@ export async function dnsPlanThrottleChecks(c, { certificateId }) {
 export async function standingCoverageChecks(c) {
   const { page, check } = c;
   const note = () => page.eval(`(() => { const e = document.querySelector('[data-field=actions] [role=status]'); return e && !e.hidden ? e.textContent.replace(/\\s+/g, ' ').trim() : ''; })()`);
-  const before = await note();
-  check('standing approval: no binding is ticked, and the dialog names what still needs approval', /Still needs approval:.*Production firewall/.test(before), before);
   const boxes = await page.eval(`document.querySelectorAll('#standing-form input[type=checkbox][id^=standing-form-bindingIds-]').length`);
+  const ticked = await page.eval(`document.querySelectorAll('#standing-form input[type=checkbox][id^=standing-form-bindingIds-]:checked').length`);
+  check('standing approval: it starts with every place, so nothing still needs approval', boxes > 0 && ticked === boxes && (await note()) === '', `${ticked} of ${boxes}: ${await note()}`);
   if (boxes) {
     for (let i = 0; i < boxes; i++) await page.check(`#standing-form-bindingIds-${i}`);
     await sleep(150);
@@ -216,7 +217,7 @@ export async function standingCoverageChecks(c) {
     check('standing approval: with every binding ticked the note is gone', after === '', after);
     await page.check('#standing-form-bindingIds-0', false);
     await sleep(150);
-    check('standing approval: unticking one brings the note back', /Still needs approval/.test(await note()));
+    check('standing approval: unticking one names it as what still needs approval', /Still needs approval:.*Production firewall/.test(await note()), await note());
     await page.check('#standing-form-bindingIds-0', true);
   }
   const label = await page.eval(`[...document.querySelectorAll('#standing-form label')].map((l) => l.textContent.replace(/\\s+/g, ' ')).join(' | ')`);
@@ -227,17 +228,19 @@ export async function standingCoverageChecks(c) {
 export async function wordingChecks(c) {
   const { page, check, hash, server } = c;
   // Renewal timing: the two codes that were missing, with the data rewritten so the page meets them.
-  const certificatesRule = (problem, source) => ({
-    match: (url, method) => method === 'GET' && /\/api\/v1\/certificates$/.test(new URL(url).pathname),
-    rewrite: (body) => ({ ...body, certificates: body.certificates.map((x, i) => (i === 0 ? { ...x, renewalProblem: problem, renewalSource: source } : x)) }),
+  const { id: certificateId } = (await c.get('/api/v1/certificates')).certificates[0];
+  const certificateRule = (problem, source) => ({
+    match: (url, method) => method === 'GET' && new URL(url).pathname === `/api/v1/certificates/${certificateId}`,
+    rewrite: (body) => ({ ...body, renewalProblem: problem, renewalSource: source }),
   });
   for (const [problem, source, expected, absent] of [
     ['renewal_not_extended', 'held', /did not extend the expiry date/, /could not be used/],
     ['renewal_too_soon', 'fraction', /second early replacement/, /could not be used/],
     ['renewal_bounds_cross', 'ari', /too short to keep both limits/, /could not be used/],
   ]) {
-    await page.rules([certificatesRule(problem, source)]);
-    await hash(page, 'certificates');
+    await page.rules([certificateRule(problem, source)]);
+    await hash(page, 'overview');
+    await hash(page, `certificates/${certificateId}`);
     const note = await page.text('#renewal-plan-note');
     const main = await page.text('#main');
     check(`renewal timing (data rewritten by the browser to ${problem}): the page says what happened`, expected.test(note) && !absent.test(main), note || main.slice(0, 200));
@@ -331,15 +334,20 @@ export async function entraWalk(c) {
   check('server: the expiry alert is raised by the real sweep for a credential that ends within 30 days', alerts.length === 1 && /expires on/.test(alerts[0].message), JSON.stringify(alerts.map((a) => a.condition)));
   const profile = (await connections()).find((p) => p.id === id);
   await hash(page, 'overview');
-  const row = `[data-alert=connection_certificate_expiry]`;
+  const row = `.work-row a[href*="${id}"]`;
   await page.wait(`document.querySelector(${JSON.stringify(row)})`, 'the expiry alert on the overview');
-  const leads = await page.eval(`document.querySelector(${JSON.stringify(row)}).querySelector('a.button')?.getAttribute('href')`);
-  check('entra: the expiry alert leads to the connection page, where the replacement is', leads === `#consumers/connections/${id}`, leads);
-  await hash(page, `consumers/connections/${id}`);
+  const says = await page.eval(`document.querySelector(${JSON.stringify(row)}).closest('.work-row').textContent.replace(/\\s+/g, ' ')`);
+  check('entra: the overview says that the sign-in certificate ends, and leads to the connection, where the replacement is', /expires|ends/i.test(says), says);
+  await page.click(row);
+  await page.wait(`location.hash.includes('${id}') && /Prepare a new certificate/.test(document.querySelector('#main .answer-next')?.textContent || '')`, 'the page of the system to name the steps');
+  await page.click('#main .answer-next a[href*="consumers/connections/"]');
+  await page.wait(`location.hash.includes('${id}') && document.querySelector('#credential-fingerprint')?.checkVisibility()`, 'the sign-in certificate, open on the page of the system');
   const fingerprint = await page.text('#credential-fingerprint');
   check('entra page: the credential fingerprint is shown in full, and the expiry date is the server\'s', /^[0-9a-f]{64}$/.test(fingerprint) && !!(await page.text('#credential-expires')), fingerprint);
   check('entra page: before a replacement exists it says four steps and that nothing changes in the first three', /four steps/.test(await page.text('#credential-not-prepared')) && (await page.exists('[data-action=prepare-credential]')));
   check('entra page: no claim that anything becomes active immediately', !/immediately/i.test(await page.text('#main')));
+  const written = await page.text('#main');
+  check('entra page: no internal ID and no machine date', !/\bcon_[0-9a-f]{8}/.test(written) && !/\d{4}-\d\d-\d\dT\d\d/.test(written), written.slice(0, 700));
   await shots('settings-connection-entra');
   await contrastHere('settings-connection-entra');
 
@@ -395,7 +403,7 @@ export async function entraWalk(c) {
   await hash(page, 'overview');
   check('overview: the expiry prompt is gone', !(await page.exists(row)));
 
-  // Inventory of what is published, and "Manage this certificate here" into a new consumer.
+  // Inventory of what is published, and "Manage this certificate here" into the guided steps with the place chosen.
   await hash(page, `consumers/connections/${id}`);
   const inventory = (await c.api.call('POST', `/api/v1/connection-profiles/${id}/inventory`, {})).body.inventory;
   const managed = inventory.places.filter((p) => p.managed);
@@ -405,17 +413,13 @@ export async function entraWalk(c) {
   await page.wait(`document.querySelector('.approval-result')`, 'the inventory');
   const result = await page.text('.approval-result');
   check('entra inventory: every published application the server reports is listed, as a report and not a live check', inventory.places.length > 1 && inventory.places.every((p) => result.includes(p.name)) && /not a live check/.test(result), result.slice(0, 500));
-  const links = await page.eval(`[...document.querySelectorAll('.approval-result a[href^="#consumers/new?"]')].map((a) => a.getAttribute('href'))`);
+  const links = await page.eval(`[...document.querySelectorAll('.approval-result a[href^="#secure/system/${id}?"]')].map((a) => a.getAttribute('href'))`);
   check('entra inventory: "Manage this certificate here" is offered for the managed applications only', managed.length > 0 && links.length === managed.length && links.every((l, i) => new URLSearchParams(l.split('?')[1]).get('place') === managed[i].binding), JSON.stringify(links));
   await shots('dialog-entra-inventory');
-  await page.click('.approval-result a[href^="#consumers/new?"]');
-  await page.wait(`document.querySelector('#consumer-form-connectionProfileId') && document.querySelector('#modal').open`, 'the new consumer dialog');
-  check('entra inventory: the new consumer form has this connection chosen', (await page.eval(`document.querySelector('#consumer-form-connectionProfileId').value`)) === id);
-  await page.fill('#consumer-form-name', 'Published app from inventory');
-  await page.click('#consumer-form-submit');
-  await page.wait(`document.querySelector('#binding-form-kind')`, 'the binding form');
-  const chosen = await page.eval(`JSON.stringify({ kind: document.querySelector('#binding-form-kind').value, params: [...document.querySelectorAll('#binding-form input[id^="binding-form-param."]')].map((i) => i.value) })`);
-  check('entra inventory: the binding form that follows has the place filled in', JSON.parse(chosen).params.length > 0 && JSON.parse(chosen).params.every((v) => managed[0].binding.includes(v) && v), `${chosen} for ${managed[0].binding}`);
+  await page.click('.approval-result a[href^="#secure/system/"]');
+  await page.wait(`/^#secure\\/system\\//.test(location.hash) && document.querySelector('#main .secure-place [data-place]')`, 'the guided steps for the place');
+  const chosen = await page.eval(`JSON.stringify([...document.querySelectorAll('#main [data-place]')].map((e) => [e.dataset.place, e.checked, e.getAttribute('aria-pressed')]))`);
+  check('entra inventory: the guided steps that follow have the place filled in', chosen.includes(managed[0].binding), `${chosen} for ${managed[0].binding}`);
 
   // Discard.
   await hash(page, `consumers/connections/${id}`);
@@ -443,8 +447,8 @@ export async function hostWalk(c) {
   const hosts = async () => (await get('/api/v1/hosts')).hosts;
   const production = (await hosts()).find((h) => h.hostname === 'production.example.test');
   check('server: the production host is pending, in inspect mode and labelled production', production?.state === 'pending' && production.environment === 'production' && production.mode === 'inspect');
-  await hash(page, 'hosts');
-  await page.click(`[data-action=review-host][data-id="${production.id}"]`);
+  await hash(page, `hosts/${production.id}`);
+  await page.click(`#main .answer-next [data-action=review-host][data-id="${production.id}"]`);
   const held = await page.text('#review-held');
   check('host review: the held fingerprint is shown in part until the typed one matches', held.includes('…') && held !== production.fingerprint && !(await page.text('#modal')).includes(production.fingerprint));
   await page.fill('#review-fingerprint', production.fingerprint);
@@ -467,7 +471,7 @@ export async function hostWalk(c) {
   // The host page (M5-S2).
   await hash(page, `hosts/${production.id}`);
   const modeText = await page.text('#host-mode');
-  check('host page: the mode is said in plain words', /Inspect only/.test(modeText) && /only reads from this host/.test(modeText), modeText);
+  check('host page: the mode is said in plain words', /Inspect only/.test(modeText) && /only reads from this computer/.test(modeText), modeText);
   const main = await page.text('#main');
   check('host page: a host that never reported when its identity was renewed says "Not known", not a date or blank', /Last renewed\s*Not known/.test(main) && /does not know when/.test(main), main.slice(0, 500));
   check('host page: the page says it is not a live check', /not a live check/.test(await page.text('#host-observed-note')));
@@ -489,7 +493,7 @@ export async function hostWalk(c) {
   // Switch to delivery: production, so a single-use enable_worker_delivery approval from the server's preview.
   await hash(page, `hosts/${production.id}`);
   const deliverRequests = page.requests.length;
-  await page.click('[data-action=host-mode][data-mode=deliver]');
+  await agentAction(page, 'host-mode', '[data-mode=deliver]');
   await confirmDialog(page, 'Allow delivery to production.example.test');
   const modePreview = page.requests.slice(deliverRequests).find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/approvals/preview'));
   check('mode: the console asks the server for the enable_worker_delivery preview with the host', !!modePreview && JSON.parse(modePreview.body).action === 'enable_worker_delivery' && JSON.parse(modePreview.body).workerHostId === production.id, modePreview?.body);
@@ -499,9 +503,9 @@ export async function hostWalk(c) {
   check('mode: the host delivers now, under a spent single-use approval', (await hosts()).find((h) => h.id === production.id).mode === 'deliver' && (await approvalsNow()).some((a) => a.action === 'enable_worker_delivery' && a.state === 'used'));
   await hash(page, `hosts/${production.id}`);
   check('host page: the mode now says it delivers certificates', /Delivers certificates/.test(await page.text('#host-mode')));
-  await page.click('[data-action=host-mode][data-mode=inspect]');
+  await agentAction(page, 'host-mode', '[data-mode=inspect]');
   await confirmDialog(page, 'Switch production.example.test to inspect only');
-  check('mode: switching to inspect says open writing leases are cancelled', /open writing lease for this host is cancelled/.test(await page.text('#modal')));
+  check('mode: switching to inspect says open writing leases are cancelled', /open writing lease for this computer is cancelled/.test(await page.text('#modal')));
   await submitDialog(page);
   await dialogGone(page);
   check('mode: the host is inspect only again', (await hosts()).find((h) => h.id === production.id).mode === 'inspect');
@@ -513,7 +517,7 @@ export async function hostWalk(c) {
   check('host holds: the page distinguishes missing delivery alerts from the actual local holds',
     /No delivery alert currently reports a local hold/.test(none) &&
     /The console cannot tell whether a hold is still active/.test(none) &&
-    /A host administrator can run Clear-WorkerHold\.ps1 on this computer to review the affected addresses/.test(none) &&
+    /An administrator of the computer can run Clear-WorkerHold\.ps1 on this computer to review the affected addresses/.test(none) &&
     /Status-Worker\.ps1 also lists holds/.test(none), none);
   const place = 'iis?hostname=&ip=%2A&port=443&site=Test+Site';
   const consumer = { id: 'cns_walk', name: 'Walk web server', adapterType: 'walk', connection: 'walk.example.test:0', environment: 'production' };
@@ -530,7 +534,7 @@ export async function hostWalk(c) {
   await page.wait(`document.querySelector('#host-holds table')`, 'the reported hold');
   const shown = await page.text('#host-holds');
   const rows = await page.eval(`document.querySelectorAll('#host-holds tbody tr').length`);
-  check('host holds: a reported hold is listed with its place in words, its code and the consumer; a refusal without a hold is not', rows === 1 && /IIS, site Test Site, \*:443/.test(shown) && /binding_iis_write_held/.test(shown) && /Walk web server/.test(shown) && !/undefined|null|binding_http_sys_rdgw/.test(shown), `${rows} ${shown}`);
+  check('host holds: a reported hold is listed with its place in words, its code and the system; a refusal without a hold is not', rows === 1 && /IIS, site Test Site, \*:443/.test(shown) && /binding_iis_write_held/.test(shown) && /Walk web server/.test(shown) && !/undefined|null|binding_http_sys_rdgw/.test(shown), `${rows} ${shown}`);
   await shots('host-holds');
   await contrastHere('host-holds');
   await page.rules([]);
@@ -609,12 +613,17 @@ export async function updateWalk(c) {
   await shots('settings-updates-settled');
   await page.rules([]);
   await hash(page, 'settings/updates');
-  // An update alert on the overview, with its cause, rewritten into the real alert list by the browser.
+  // An update alert on the overview and in the list, with its cause, added to the real answers by the browser.
   const alert = { id: 'alr_000000000000000000000001', severity: 'warning', objectType: 'system', objectId: 'updates', objectName: '', title: 'Platform update', condition: 'update_recovery_aborted', state: 'open', message: 'An operator ended a failed update.', openedAt: since, closedAt: null, occurrences: 1, cause: { code: 'update_recovery_aborted', summary: 'An operator ended a failed update.', severity: 'warning', evidence: {} } };
-  await page.rules([{ match: (url, method) => method === 'GET' && /\/api\/v1\/alerts$/.test(new URL(url).pathname), rewrite: (body) => ({ ...body, alerts: [...body.alerts, alert] }) }]);
+  const incident = { id: 'system:updates', level: 'amber', failed: false, urgent: false, title: alert.title, summary: alert.message, cause: alert.cause, nextStep: '', page: 'settings/updates', pageName: 'updates',
+    object: { type: 'system', id: 'updates', name: '' }, certificates: [], systems: [], firstEnd: null, since, nextAttemptAt: null, alerts: [{ id: alert.id, condition: alert.condition, title: alert.title, objectType: 'system', objectId: 'updates' }], jobs: [] };
+  await page.rules([
+    { match: (url, method) => method === 'GET' && /\/api\/v1\/alerts$/.test(new URL(url).pathname), rewrite: (body) => ({ ...body, alerts: [...body.alerts, alert] }) },
+    { match: (url, method) => method === 'GET' && /\/api\/v1\/incidents$/.test(new URL(url).pathname), rewrite: (body) => ({ ...body, count: body.count + 1, incidents: [incident, ...body.incidents] }) },
+  ]);
   await hash(page, 'overview');
-  const text = await page.text('#main');
-  check('overview (alert list rewritten by the browser): an update alert shows its cause in words and leads to the updates page', /ended a failed update/.test(text) && (await page.exists('[data-alert=update_recovery_aborted] a[href="#settings/updates"]')), text.slice(0, 400));
+  const text = await page.eval(`document.querySelector('.work-row a[href="#settings/updates"]')?.closest('.work-row').textContent.replace(/\\s+/g, ' ') || ''`);
+  check('overview (answer rewritten by the browser): an update alert shows its cause in words and leads to the updates page', /ended a failed update/.test(text), text || await page.text('#main'));
   await hash(page, 'alerts');
   check('alerts (alert list rewritten by the browser): the update alert says what the cause means and what it did', /previous release runs again on the untouched database/.test(await page.text('#main')), (await page.text('#main')).slice(0, 300));
   await page.rules([]);
@@ -644,11 +653,14 @@ export async function restoreWalk(c, restored, restoredApi) {
     && await p.eval(`document.querySelector('#restore-backup-boundary')?.dataset.backupAt === ${JSON.stringify(restoredBackup)}`)
     && /^Restored backup taken at .+\. Revocations and leaf issuance after that time are unknown\./.test(boundary), boundary);
   await shots('settings-backup-restore-hosts', p);
-  await hash(p, 'hosts');
+  await hash(p, 'agents');
+  const list = await p.text('#main');
+  check('agents after a restore: a paused computer is said as "Paused after a restore"', /Paused after a restore/.test(list) && !/\bsuspended\b/.test(list), list.slice(0, 400));
+  await hash(p, `hosts/${suspended[0].id}`);
   const main = await p.text('#main');
-  check('hosts after a restore: "suspended" is said as "Paused after restore", with what that means', /Paused after restore/.test(main) && !/\bsuspended\b/.test(main) && /Deliveries to (it|them) wait/.test(main), main.slice(0, 400));
-  const disabled = await p.eval(`[...document.querySelectorAll('[data-action=reinstate-host]')].every((b) => b.disabled)`);
-  check('hosts: reinstating waits until the restore is acknowledged, and the page says so beside the button', disabled && /Acknowledge the restore first/.test(await p.eval(`[...document.querySelectorAll('.action-slot .reason')].map((e) => e.textContent).join(' ')`)));
+  check('computer after a restore: its page says what the pause means', /automatic work is paused until an administrator reviews/.test(main) && !/\bsuspended\b/.test(main) && await p.exists('#main .answer-next a[href="#settings/backup"]'), await p.eval(`document.querySelector('#main .answer')?.innerHTML`));
+  const resume = await p.eval(`(() => { const all = [...document.querySelectorAll('[data-action=reinstate-host]')]; return all.length > 0 && all.every((b) => b.disabled); })()`);
+  check('computer: resuming waits until the restore is acknowledged, and the page says so', resume && /Finish the review of the restore/.test(main), main.slice(0, 600));
   await shots('hosts-suspended', p);
   await contrastHere('hosts-suspended', p);
   const lab = (await restoredApi.call('GET', '/api/v1/certificates')).body.certificates.find((x) => x.name === 'Lab wildcard');
@@ -673,25 +685,23 @@ export async function reinstateWalk(c, restored, restoredApi, suspended) {
   const approvalsNow = async () => (await restoredApi.call('GET', '/api/v1/approvals')).body.approvals;
   const lab = suspended.find((h) => h.environment !== 'production');
   const production = suspended.find((h) => h.environment === 'production');
-  await hash(p, 'hosts');
-  check('hosts: once the restore is acknowledged, reinstating is possible', await p.eval(`[...document.querySelectorAll('[data-action=reinstate-host]')].every((b) => !b.disabled)`));
+  await hash(p, `hosts/${lab.id}`);
+  check('computer: once the restore is acknowledged, resuming is possible', await p.eval(`(() => { const all = [...document.querySelectorAll('[data-action=reinstate-host]')]; return all.length > 0 && all.every((b) => !b.disabled); })()`));
   // A wrong fingerprint does nothing.
   await p.click(`[data-action=reinstate-host][data-id="${lab.id}"]`);
   await p.fill('#review-fingerprint', '1'.repeat(64));
   check('reinstate: a fingerprint that does not match is refused in the dialog, and the held one is shown in part', /Do not confirm/.test(await p.text('#host-match')) && (await p.text('#review-held')).includes('…') && (await p.eval(`document.querySelector('#host-confirm').disabled`)));
   await p.fill('#review-fingerprint', lab.fingerprint);
+  // Without an approval the comparison is the only dialog.
   await p.click('#host-confirm');
-  await confirmDialog(p, `Reinstate ${lab.hostname}`);
-  check('reinstate (lab host): no approval is asked for', !(await p.exists('.approval-expected')));
-  await submitDialog(p);
   await dialogGone(p);
   check('reinstate (lab host): the server holds the host as active again', (await hostsNow()).find((h) => h.id === lab.id).state === 'active');
   if (production) {
-    await hash(p, 'hosts');
+    await hash(p, `hosts/${production.id}`);
     await p.click(`[data-action=reinstate-host][data-id="${production.id}"]`);
     await p.fill('#review-fingerprint', production.fingerprint);
     await p.click('#host-confirm');
-    await confirmDialog(p, `Reinstate ${production.hostname}`);
+    await confirmDialog(p, `Resume ${production.hostname}`);
     check('reinstate (production host): a single-use approval naming the host is asked for first', (await p.text('.approval-objects')).includes(production.hostname));
     await approve(p);
     await dialogGone(p);

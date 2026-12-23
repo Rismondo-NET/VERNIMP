@@ -30,9 +30,17 @@ type liveCheckpoint struct {
 	// file and moved keep the last known heads for a start after a crash.
 	file  *progressFile
 	moved chan struct{}
+	// writing covers reading the heads and storing them, so that an older
+	// reading never replaces a newer one.
+	writing sync.Mutex
+	// stopImage ends the image that is being read. A tenant that closes must
+	// not wait for a scan of every database.
+	stopImage context.CancelFunc
 	// closed is fixed before the first request. Only a verified supervised
 	// start sets it, and only then can a tenant stay closed on its own.
 	closed map[string]closedTenant
+	// launch is what the supervisor started. A backup keeps it.
+	launch TenantLaunch
 }
 
 const (
@@ -164,38 +172,12 @@ func (c *liveCheckpoint) monitor(ctx context.Context, a *App, clk clock.Clock) (
 	followed := make(chan struct{})
 	go func() {
 		defer close(followed)
-		c.follow(run, a, clk)
+		a.keep(run, "checkpoint", func(ctx context.Context) { c.follow(ctx, a, clk) })
 	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var rest time.Duration
-		for {
-			// Reading a large installation takes long. Spend at most a
-			// small part of the time on it.
-			if rest > 0 && clk.Sleep(run, rest) != nil {
-				return
-			}
-			// A fixed two-second scan can repeatedly collide with the
-			// scheduler's default tick. Coalesce each burst of commits.
-			select {
-			case <-run.Done():
-				return
-			case <-c.dirty:
-				if clk.Sleep(run, 150*time.Millisecond) != nil {
-					return
-				}
-			case <-clk.After(5 * time.Second):
-			}
-			begin := clk.Now()
-			if !c.capture(a, run) {
-				return
-			}
-			rest = 0
-			if took := clk.Now().Sub(begin); took > time.Second {
-				rest = min(20*took, 30*time.Minute)
-			}
-		}
+		a.keep(run, "checkpoint", func(run context.Context) { c.publish(run, a, clk) })
 	}()
 	return func() bool {
 		cancel()
@@ -203,6 +185,36 @@ func (c *liveCheckpoint) monitor(ctx context.Context, a *App, clk clock.Clock) (
 		<-followed
 		return c.beforeCommit()
 	}, nil
+}
+
+func (c *liveCheckpoint) publish(run context.Context, a *App, clk clock.Clock) {
+	var rest time.Duration
+	for {
+		// Reading a large installation takes long. Spend at most a
+		// small part of the time on it.
+		if rest > 0 && clk.Sleep(run, rest) != nil {
+			return
+		}
+		// A fixed two-second scan can repeatedly collide with the
+		// scheduler's default tick. Coalesce each burst of commits.
+		select {
+		case <-run.Done():
+			return
+		case <-c.dirty:
+			if clk.Sleep(run, 150*time.Millisecond) != nil {
+				return
+			}
+		case <-clk.After(5 * time.Second):
+		}
+		begin := clk.Now()
+		if !c.capture(a, run) {
+			return
+		}
+		rest = 0
+		if took := clk.Now().Sub(begin); took > time.Second {
+			rest = min(20*took, 30*time.Minute)
+		}
+	}
 }
 
 func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
@@ -214,6 +226,9 @@ func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
 	}
 	scope, cancel := clock.WithTimeout(ctx, 10*time.Second+readTime(a.liveBytes()))
 	defer cancel()
+	c.mu.Lock()
+	c.stopImage = cancel
+	c.mu.Unlock()
 	record, ok := a.liveImage(scope)
 	if !ok || scope.Err() != nil {
 		return true
@@ -239,13 +254,33 @@ func (c *liveCheckpoint) capture(a *App, ctx context.Context) bool {
 	return true
 }
 
+func (c *liveCheckpoint) interrupt() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopImage != nil {
+		c.stopImage()
+	}
+}
+
+// touch asks for a new image and new heads although nothing was committed: the
+// set of open databases changed.
+func (c *liveCheckpoint) touch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case c.dirty <- struct{}{}:
+	default:
+	}
+	c.signal()
+}
+
 // readTime allows for a slow disk, 20 MB/s, when every byte has to be read.
 func readTime(size int64) time.Duration {
 	return time.Duration(size/(20<<20)) * time.Second
 }
 
 func (a *App) liveBytes() (total int64) {
-	for _, owner := range append([]*App{a}, a.splitCells...) {
+	for _, owner := range append([]*App{a}, a.cells()...) {
 		for _, suffix := range []string{"", "-wal"} {
 			if info, err := os.Lstat(owner.DB.Path() + suffix); err == nil {
 				total += info.Size()
@@ -268,7 +303,7 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	if e != nil || !pair.matchesRegistry(a.splitBase, rows) {
 		return zero, false
 	}
-	cells := append([]*App(nil), a.splitCells...)
+	cells := append([]*App(nil), a.cells()...)
 	sort.Slice(cells, func(i, j int) bool {
 		if cells[i].Default != cells[j].Default {
 			return cells[i].Default
@@ -280,63 +315,13 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	}
 	stop := splitStop{splitRuntimeStore: pair.storage, First: pair.first, Version: pair.version, ID: store.NewID("stop"), Upgrades: slices.Clone(pair.upgrades)}
 	for _, owner := range append([]*App{a}, cells...) {
-		path := owner.DB.Path()
-		info, err := os.Lstat(path)
-		if err != nil || !pair.matches(path, info) || owner.chainAlert.Load() || !noCrashConflict(path) {
-			return zero, false
-		}
-		item := stoppedDatabase{Role: store.DatabaseRole{Role: "platform"}}
-		if owner != a {
-			if !owner.admission.open() || !owner.drainedForHandoff(ctx, true) {
-				return zero, false
-			}
-			item.Role = store.DatabaseRole{Role: "tenant", TenantID: string(owner.ID), PlatformInstanceID: pair.origin.Installation}
-			if !owner.Default {
-				pin := pair.added[path]
-				if pin == nil || !pin.active || pin.fresh {
-					return zero, false
-				}
-				item.Created = pin.created
-			}
-		}
-		if owner.writeAnchor(ctx) != nil {
-			return zero, false
-		}
-		item.Instance, _, err = store.GetInstance(ctx, owner.DB.SQL())
-		if err != nil || item.Instance == "" {
-			return zero, false
-		}
-		item.Head, err = owner.Audit.Head(ctx)
-		if err != nil || !stoppedAnchor(ctx, owner.DB.SQL(), path, item.Head) {
-			return zero, false
-		}
-		anchor, e := os.Lstat(path + ".audit-anchor")
-		if e != nil {
-			return zero, false
-		}
-		item.Anchor, e = boundedClosedHash(path+".audit-anchor", anchor, anchor.Size())
-		if e != nil {
-			return zero, false
-		}
-		ledger, ok := item.stoppedLedger(ctx, owner.DB.SQL(), path, owner.Keys)
+		item, ok := a.liveDatabase(ctx, owner)
 		if !ok {
-			return zero, false
-		}
-		item.Ledger = ledger
-		// A deletion writes its intent under the same writer reservation.
-		err = owner.DB.WithFrozenImage(ctx, func(sum [32]byte) error {
-			if now, err := closedLedger(path); err != nil || now != ledger {
-				return store.ErrConflict
-			}
-			item.Main = sum
-			return nil
-		})
-		if err != nil || item.Main == [32]byte{} {
 			return zero, false
 		}
 		stop.Files = append(stop.Files, item)
 	}
-	for path, pin := range pair.added {
+	for path, pin := range pair.pins() {
 		if pin.active {
 			continue
 		}
@@ -348,5 +333,72 @@ func (a *App) liveImage(ctx context.Context) (splitStop, bool) {
 	}
 	additional := stop.Files[2:]
 	sort.Slice(additional, func(i, j int) bool { return additional[i].Role.TenantID < additional[j].Role.TenantID })
-	return stop, len(rows) == len(stop.Files)-1 && ctx.Err() == nil
+	return stop, len(liveTenants(rows)) == len(stop.Files)-1 && ctx.Err() == nil
+}
+
+// liveDatabase describes one open database. It keeps the tenant from closing
+// its files meanwhile.
+func (a *App) liveDatabase(ctx context.Context, owner *App) (stoppedDatabase, bool) {
+	var zero stoppedDatabase
+	pair := a.initialPair
+	done, ok := owner.useDB()
+	if !ok {
+		return zero, false
+	}
+	defer done()
+	path := owner.DB.Path()
+	info, err := os.Lstat(path)
+	if err != nil || !pair.matches(path, info) || owner.chainAlert.Load() || !noCrashConflict(path) {
+		return zero, false
+	}
+	item := stoppedDatabase{Role: store.DatabaseRole{Role: "platform"}}
+	if owner != a {
+		if !owner.admission.open() || !owner.drainedForHandoff(ctx, true) {
+			return zero, false
+		}
+		item.Role = store.DatabaseRole{Role: "tenant", TenantID: string(owner.ID), PlatformInstanceID: pair.origin.Installation}
+		if !owner.Default {
+			pin := pair.pins()[path]
+			if pin == nil || !pin.active || pin.fresh {
+				return zero, false
+			}
+			item.Created = pin.created
+		}
+	}
+	if owner.writeAnchor(ctx) != nil {
+		return zero, false
+	}
+	item.Instance, _, err = store.GetInstance(ctx, owner.DB.SQL())
+	if err != nil || item.Instance == "" {
+		return zero, false
+	}
+	item.Head, err = owner.Audit.Head(ctx)
+	if err != nil || !stoppedAnchor(ctx, owner.DB.SQL(), path, item.Head) {
+		return zero, false
+	}
+	anchor, e := os.Lstat(path + ".audit-anchor")
+	if e != nil {
+		return zero, false
+	}
+	item.Anchor, e = boundedClosedHash(path+".audit-anchor", anchor, anchor.Size())
+	if e != nil {
+		return zero, false
+	}
+	ledger, ok := item.stoppedLedger(ctx, owner.DB.SQL(), path, owner.Keys)
+	if !ok {
+		return zero, false
+	}
+	item.Ledger = ledger
+	// A deletion writes its intent under the same writer reservation.
+	err = owner.DB.WithFrozenImage(ctx, func(sum [32]byte) error {
+		if now, err := closedLedger(path); err != nil || now != ledger {
+			return store.ErrConflict
+		}
+		item.Main = sum
+		return nil
+	})
+	if err != nil || item.Main == [32]byte{} {
+		return zero, false
+	}
+	return item, true
 }

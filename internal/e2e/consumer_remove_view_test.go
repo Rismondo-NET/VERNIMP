@@ -26,7 +26,7 @@ func TestConsumerDetailShowsRemovalEligibility(t *testing.T) {
 	admin := w.admin()
 
 	held := w.removal(admin)
-	if held["allowed"] != false || !strings.Contains(str(held["reason"]), "1 binding") {
+	if held["allowed"] != false || str(held["reason"]) != "Remove its binding first." {
 		t.Fatalf("removal of a paired consumer: %v", held)
 	}
 	for _, role := range []string{"viewer", "operator"} {
@@ -56,10 +56,14 @@ func TestConsumerDetailShowsDeliveryHistoryKeepsIt(t *testing.T) {
 	w.drive()
 	w.expect(w.deployment(), "state", "succeeded")
 	admin := w.admin()
+	// The binding is all that has to go. The deliveries do not hold it.
+	if r := w.removal(admin); r["allowed"] != false || str(r["reason"]) != "Remove its binding first. Its delivery history is kept." {
+		t.Fatalf("removal with a binding and a settled delivery: %v", r)
+	}
 	admin.must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
 	r := w.removal(admin)
 	reason := str(r["reason"])
-	if r["allowed"] != false || !strings.Contains(reason, "recorded deliver") || !strings.Contains(reason, "pause it instead") || strings.Contains(reason, "binding") {
+	if r["allowed"] != false || !strings.Contains(reason, "Remove it from inventory; its delivery history is kept") || strings.Contains(reason, "binding") {
 		t.Fatalf("removal with delivery history: %v", r)
 	}
 	w.consumerRemovalRefused(admin, "a delivery to it is recorded")

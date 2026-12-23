@@ -70,13 +70,13 @@ func TestDirectoryDefaultGeneration(t *testing.T) {
 		t.Fatal("default not idle")
 	}
 	defer child.admission.reopen()
-	splitCheck(t, a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
-		targets, err := authn.SAMLRevocationTargetsTx(ctx, p, b.PlatformInstanceID, nil)
-		if err != nil || len(targets) != 1 || !targets[0].Default {
-			return errors.New("missing default")
-		}
-		return child.DB.Tx(ctx, func(c *sql.Tx) error {
-			_, err := a.revokeDirectoryCacheTx(ctx, p, c, targets[0], b, store.SplitCellDirectoryAbsent, directoryOrder{})
+	splitCheck(t, child.DB.Tx(ctx, func(c *sql.Tx) error {
+		return a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
+			targets, err := authn.SAMLRevocationTargetsTx(ctx, p, b.PlatformInstanceID, nil)
+			if err != nil || len(targets) != 1 || !targets[0].Default {
+				return errors.New("missing default")
+			}
+			_, err = a.revokeDirectoryCacheTx(ctx, p, c, targets[0], b, store.SplitCellDirectoryAbsent, directoryOrder{})
 			return err
 		})
 	}))
@@ -147,8 +147,8 @@ func TestDirectoryCacheGeneration(t *testing.T) {
 	state := store.SplitCellDirectoryAbsent
 	attempt := func(target *App, expected authn.SAMLRevocationTarget, binding store.SplitCellDirectoryBinding, want int64) {
 		t.Helper()
-		err := a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
-			return target.DB.Tx(ctx, func(c *sql.Tx) error {
+		err := target.DB.Tx(ctx, func(c *sql.Tx) error {
+			return a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
 				changes := func() int64 {
 					var total int64
 					splitCheck(t, c.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&total))
@@ -274,8 +274,8 @@ func TestDirectoryCacheGeneration(t *testing.T) {
 			attempt(child, selected, b, -1)
 			order = pin
 		}
-		err = a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
-			return child.DB.Tx(ctx, func(c *sql.Tx) error {
+		err = child.DB.Tx(ctx, func(c *sql.Tx) error {
+			return a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
 				n, err := a.revokeDirectoryCacheTx(ctx, p, c, selected, b, store.SplitCellDirectoryPresent, order)
 				if err != nil || n != 1 {
 					t.Fatal("group withdrawal failed")
@@ -303,8 +303,8 @@ func TestDirectoryCacheGeneration(t *testing.T) {
 		}
 		return nil
 	})
-	err = a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
-		return child.DB.Tx(ctx, func(c *sql.Tx) error {
+	err = child.DB.Tx(ctx, func(c *sql.Tx) error {
+		return a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
 			n, err := a.revokeDirectoryCacheTx(ctx, p, c, selected, b, state, order)
 			if n != 0 {
 				t.Fatal("partial result on audit failure")
@@ -321,8 +321,8 @@ func TestDirectoryCacheGeneration(t *testing.T) {
 	// through a fresh transaction, then exercise a no-change reconciliation.
 	var cellHead audit.Head
 	for _, want := range []int64{1, 0} {
-		splitCheck(t, a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
-			return child.DB.Tx(ctx, func(c *sql.Tx) error {
+		splitCheck(t, child.DB.Tx(ctx, func(c *sql.Tx) error {
+			return a.Platform.DB.Tx(ctx, func(p *sql.Tx) error {
 				n, err := a.revokeDirectoryCacheTx(ctx, p, c, selected, b, state, order)
 				if err != nil {
 					return err

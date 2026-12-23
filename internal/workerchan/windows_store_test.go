@@ -41,6 +41,34 @@ func TestWindowsStorePlaceNeverReachesTheWire(t *testing.T) {
 	}
 }
 
+// A read that fails ends an inspection, and a service can be held for longer.
+func TestInspectionReadsServicesThatCanBeHeldLast(t *testing.T) {
+	t.Parallel()
+	c, clk, p := newTestChannel(t)
+	for _, b := range [][3]string{{"b_1", "wmsvc", "{}"}, {"b_2", "rdgw", "{}"}, {"b_3", "sql_server", `{"instance":"PROD01"}`}, {"b_4", "rdp_listener", "{}"}} {
+		if _, err := c.DB.SQL().ExecContext(t.Context(), `INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,params,created_ms)
+			VALUES(?,'cn_test','con_test','crt_test',?,?,0)`, b[0], b[1], b[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng := engine.New(c.DB, clk, c.Audit, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	j, _, err := c.SubmitInspection(t.Context(), eng, p.id, "admin", "order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bindings []Binding
+	if err := json.Unmarshal([]byte(j.Params["bindings"]), &bindings); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, b := range bindings {
+		kinds = append(kinds, b.Kind)
+	}
+	if len(kinds) != 4 || ServiceTarget(kinds[0]) || ServiceTarget(kinds[1]) || !ServiceTarget(kinds[2]) || !ServiceTarget(kinds[3]) {
+		t.Fatalf("read in the order %v", kinds)
+	}
+}
+
 func TestInspectionSkipsTheCertificateStorePlace(t *testing.T) {
 	t.Parallel()
 	c, clk, p := newTestChannel(t)

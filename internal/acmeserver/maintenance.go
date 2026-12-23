@@ -19,8 +19,39 @@ func (s *Server) Sweep(ctx context.Context) error {
 		if err := s.sweepGrantAlerts(ctx, tx); err != nil {
 			return err
 		}
+		if err := s.eraseSpentEAB(ctx, tx); err != nil {
+			return err
+		}
 		return s.sweepCSRs(ctx, tx)
 	})
+}
+
+// eraseSpentEAB clears registration credentials that no longer open. One that
+// was revoked or has registered its account is never asked for again.
+func (s *Server) eraseSpentEAB(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id,secret_id FROM acmes_eab e
+		WHERE revoked_ms IS NOT NULL OR EXISTS(SELECT 1 FROM acmes_accounts a WHERE a.eab_id=e.id)`)
+	if err != nil {
+		return err
+	}
+	var spent [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			rows.Close()
+			return err
+		}
+		spent = append(spent, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, c := range spent {
+		if err := s.ca.Keys.EraseUnreadable(ctx, tx, c[1], c[0], eabPurpose); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) sweepGrantAlerts(ctx context.Context, tx *sql.Tx) error {

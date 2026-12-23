@@ -27,7 +27,8 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     const sample = (await demo('certificates')).certificates[0];
     const certificates = Array.from({length: 105}, (_, i) => ({...sample, name: 'Device ' + (i + 1),
       id: 'item' + i, environment: i === 104 ? 'lab' : 'staging', names: [i === 104 ? 'needle.example.test' : 'device' + i + '.example.test'],
-      totalBindings:0, state: i === 104 ? 'expired' : 'valid'}));
+      totalBindings:0, state: i === 104 ? 'expired' : 'valid', trouble: null,
+      status: i === 104 ? {level: 'grey', code: 'ended'} : {level: 'green', code: 'ok'}, next: {kind: 'none', at: null}}));
     certificates[0].name='X'.repeat(90);
     const hosts = [{id:'h', hostname:'needle-host.example.test', display_name:'Needle host', state:'active', address:'192.0.2.1', agent_version:'1', mode:'deliver', environment:'lab'},
       {id:'z',hostname:'other.example.test', state:'suspended', environment:'staging'}];
@@ -36,7 +37,9 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
     consumers[0].name = 'Needle <img>';
     const connectionProfiles = (await demo('connectionProfiles')).connectionProfiles;
     connectionProfiles[0].name = 'Needle gateway';
-    window.changedConnection = connectionProfiles[1];
+    const systems = (await demo('systems')).systems;
+    const needle = systems.find((s) => s.consumers.some((c) => c.id === consumers[0].id));
+    Object.assign(needle, {name: 'Needle <img>', status: {level: 'grey', code: 'paused'}});
     window.calls = [];
     V.api.call = async (method, opts) => {
       window.calls.push(method);
@@ -44,6 +47,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
       if (method === 'teamAccess') return {teams: window.noTeams ? [] : [{id:'test'}]};
       if (method === 'hosts' && window.slow) return new Promise(resolve => { window.complete = () => resolve({hosts}); });
       if (method === 'hosts') return {hosts};
+      if (method === 'systems') return {systems};
       if (method === 'consumers') return {consumers};
       if (method === 'connectionProfiles' && window.fail) throw new Error('private error');
       if (method === 'connectionProfiles') return {connectionProfiles};
@@ -66,7 +70,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.equal(await page.eval('document.activeElement.id'), 'certificate-filter');
   await page.fill('#certificate-order', '-name');
   assert.match(await page.text('#certificate-rows tbody tr:nth-child(2)'), /Device 105/);
-  await page.fill('#certificate-state', 'Expired');
+  await page.click('#certificate-scope-ended');
   await page.eval('Vernimp.app.redraw()');
   assert.equal(await rows(), 1);
   assert.match(await page.text('#certificate-rows'), /Device 105/);
@@ -83,7 +87,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   assert.equal(await page.eval(`document.activeElement.matches('${more}')`), true);
   await page.click('#certificate-reset');
 
-  for (const [route, key] of [['certificates', 'certificate'], ['consumers', 'consumer'], ['hosts', 'host'], ['consumers/connections', 'connection']]) {
+  for (const [route, key] of [['certificates', 'certificate'], ['consumers', 'system'], ['systems?show=agents', 'agent']]) {
     await go(route, '#' + key + '-filter');
     for (const width of [1280, 805, 320]) {
       await page.size(width, 900);
@@ -100,31 +104,21 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
       })()`), route + ' fits at ' + width);
     }
     await page.size(1280, 900);
-    if (key === 'consumer') {
-      await page.fill('#consumer-state', 'active');
+    if (key === 'system') {
+      const all = await rows();
+      await page.fill('#system-filter', 'paused');
       assert.equal(await rows(), 1);
-      await page.fill('#consumer-state', 'Paused');
-      assert.match(await page.text('#consumer-rows'), /Needle/);
-      assert.ok(await page.exists('#consumer-actions-cns_fw a:last-child[href$="review=removal"]'));
+      assert.match(await page.text('#system-rows'), /Needle <img>/);
+      assert.equal(await page.exists('#system-rows img'), false);
+      assert.ok(await page.exists('#system-rows [popover] [data-action=pause-consumer]'));
+      await page.click('#system-reset');
+      assert.equal(await rows(), all);
     }
-    if (key === 'host') {
-      await page.fill('#host-filter', '192.0.2.1');
+    if (key === 'agent') {
+      await page.fill('#agent-filter', '192.0.2.1');
       assert.equal(await rows(), 1);
-      await page.click('#host-reset');
-      for (const id of ['h', 'z']) assert.ok(await page.exists(`#host-actions-${id} [data-action=revoke-host]:last-child`));
-    }
-    if (key === 'connection') {
-      await page.fill('#connection-state', 'Credential rejected');
-      assert.equal(await rows(), 1);
-      assert.ok(await page.visible('[data-action=replace-connection]'));
-      await page.click('#connection-rows [popovertarget]');
-      const review = '#connection-rows [popover] a:last-child[href$="review=removal"]';
-      assert.ok(await page.visible(review));
-      await page.eval('window.changedConnection.inUse = true');
-      await page.click(review);
-      await page.wait("document.querySelector('.page-title [role=status]')", 'connection rechecked', 3000);
-      assert.match(await page.text('.page-title'), /now in use/);
-      assert.equal(await page.exists('[data-action=delete-connection]'), false);
+      await page.click('#agent-reset');
+      for (const id of ['h', 'z']) assert.ok(await page.exists(`#agent-${id} [data-action=revoke-host]:last-child`));
     }
   }
 
@@ -149,7 +143,8 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   await page.fill('#task-query', 'needle');
   await asked();
   await idle();
-  assert.equal(await page.eval("document.querySelectorAll('#task-results a').length"), 2);
+  assert.equal(await page.eval("document.querySelectorAll('#task-results [data-kind] a').length"), 2);
+  assert.match(await page.text('[aria-labelledby=found-actions]'), /Add a certificate to Needle <img>…/, 'the one system found offers its action');
   assert.equal(await page.exists('#task-results img'), false);
   assert.match(await page.text('#task-results'), /Needle <img>/);
   assert.deepEqual(await page.eval('window.calls'), ['search']);
@@ -182,11 +177,11 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   await open();
   await page.fill('#task-query', 'needle-host');
   await page.key('Enter', 13, '\r');
-  await page.wait("location.hash === '#hosts?host=h' && document.querySelector('#main tbody tr')", 'team host summary', 3000);
+  await page.wait("location.hash === '#systems?show=hosts&host=h' && document.querySelector('#main tbody tr')", 'team host summary', 3000);
   assert.match(await page.text('#main'), /needle-host/);
-  assert.doesNotMatch(await page.text('#main'), /other\.example|192\.0\.2\.1|Inspect host/);
-  await go('consumers', '#consumer-filter');
-  assert.equal(await page.eval("document.querySelector('#consumer-state').value"), '', 'new session gets no prior filters');
+  assert.doesNotMatch(await page.text('#main'), /other\.example|192\.0\.2\.1|Inspect now/);
+  await go('consumers', '#system-filter');
+  assert.equal(await page.eval("document.querySelector('#system-scope [aria-pressed=true]').dataset.tableScope"), '', 'new session gets no prior filters');
   assert.deepEqual(page.problems, []);
   assert.ok(page.requests.every(req => req.method === 'GET' && req.url.startsWith('file:')));
 });

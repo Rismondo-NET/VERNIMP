@@ -387,7 +387,9 @@ func exerciseUpdateRoutes(t *testing.T, w *world, c *client) {
 	c.must(202, "POST", "/api/v1/updates/cancel", selection)
 	respondUpdate(t, dir, updates.Status{State: updates.Available, Installed: s.Version, ChangedAt: w.clk.Now()})
 	prepared()
+	w.askAgain("always")
 	c.must(400, "POST", "/api/v1/updates/install", selection)
+	w.askAgain("1h")
 	// A release that is not the prepared one is refused before the password is
 	// looked at.
 	c.must(409, "POST", "/api/v1/updates/install", map[string]any{"version": candidate.Version, "releaseId": 99, "password": "not-the-password-at-all"})

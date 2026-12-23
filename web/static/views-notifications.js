@@ -32,7 +32,7 @@
   // What a test message went through, in the order the sender does it.
   const STEP_WORDS = { resolved: 'Found the address', connected: 'Connected', tls: 'Transport security', authenticated: 'Sign-in or signature', accepted: 'Receiver accepted the message', written: 'Wrote the syslog frame' };
   const STEP_STATES = { ok: 'worked', failed: 'failed', signed: 'signed with the shared secret', supplied: 'credentials supplied', unknown: 'outcome unknown', not_required: 'not needed', not_encrypted: 'plain TCP' };
-  const choiceLabels = { tls: 'TLS (encrypted)', tcp: 'TCP (not encrypted)', rfc5424: 'RFC 5424', cef: 'CEF (ArcSight)' };
+  const choiceLabels = { tls: 'TLS (encrypted)', tcp: 'TCP (not encrypted)', rfc5424: 'RFC 5424', cef: 'CEF (ArcSight)', starttls: 'STARTTLS', implicit: 'TLS from the start' };
 
   const steps = (r) => html`<ul class="plain spaced">${r.steps.map((s) => html`<li>${STEP_WORDS[s.name] || s.name.replace(/_/g, ' ')}: ${STEP_STATES[s.state] || s.state.replace(/_/g, ' ')}</li>`)}</ul>`;
   V.notificationResult = { state, steps };
@@ -68,11 +68,11 @@
   }
   V.views['settings-notifications'] = {
     section: 'settings', title: 'Notifications', load,
-    render({ kinds, channels, rules, messages, history, teams = [] }, { id, embedded } = {}) {
+    render({ kinds, channels, rules, messages, history, teams = [] }, { id, embedded, rest } = {}) {
       const recorded = history ? history.messages : messages;
       const names = new Map(channels.map((c) => [c.id, c.name]));
       return html`${!embedded && V.settingsTitle('notifications', 'Tell VERNIMP who to reach when work stops or needs approval.')}
-        <p class="notice">For full links in messages, ${may('manage') && !api.isSample() && V.ui.settingOpen('address') ? html`<a href="#settings/address">set the server address</a>` : `ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`}. Without it, messages contain relative links.</p>
+        ${!embedded && html`<p class="notice">For full links in messages, ${may('manage') && !api.isSample() && V.ui.settingOpen('server') ? html`<a href="#settings/server/console?setting=public_url">set the server address</a>` : `ask ${V.ui.inTenant() ? 'the server administrator' : 'an administrator'} to set the server address`}. Without it, messages contain relative links.</p>`}
         ${rules.length > 0 && !rules.some(sendsInstallation) && html`<p class="notice">${V.ui.inTenant() ? 'No rule sends failures that belong to no certificate, such as a failed discovery scan or notification channel.' : 'No rule sends failures of VERNIMP itself, such as a failed backup, update or audit check.'} Edit a rule, select “Failures” and turn on “Also send alerts about VERNIMP and shared systems”, or add a rule for failures without filters.</p>`}
         ${panel('Channels', channels.length ? html`<ul class="worklist">${[...channels].sort((a, b) => Number(b.id === id) - Number(a.id === id)).map((c) => {
           const latest = messages.find((m) => m.channel_id === c.id && (embedded ? m.event === 'test' : (m.state === 'sent' || failed(m))));
@@ -85,15 +85,27 @@
               ${c.private_addresses_unusable && html`<p>Edit the channel. Correct the host or replace the HTTPS URL.</p>`}
               ${c.private_addresses_pending && !c.private_addresses_unusable && html`<p>Add the allowed private addresses or wait for DNS to recover.</p>`}
               ${!c.private_addresses_pending && latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}</div>
-            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, 'primary')} ${ask('Edit…', 'edit-notification', c.id)} ${ask('Delete…', 'delete-notification', c.id)}</div></li>`;
-        })}</ul>` : empty('No channels yet', 'Add a channel and send it a test before relying on it.'), { actions: !embedded && html`${may('manage') && kinds.some((kind) => kind.id === 'teams') &&
+            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, !embedded || (c === channels[0] && latest?.state !== 'sent') ? 'primary' : '')}${V.ui.rowMore(`channel-actions-${c.id}`, c.name, html`${ask('Edit…', 'edit-notification', c.id)}${ask('Delete…', 'delete-notification', c.id)}`)}</div></li>`;
+        })}</ul>${rest}` : empty('No channels yet', 'Add a channel and send it a test before relying on it.'), { actions: !embedded && html`${may('manage') && kinds.some((kind) => kind.id === 'teams') &&
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
             ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
-        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', html`<div class="row-actions">${ask('Edit…', 'edit-notification-rule', r.id)} ${ask('Delete…', 'delete-notification-rule', r.id)}</div>`]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', 'primary') : '' })}
-        ${!embedded && panel('Recent messages', (history ? history.all : messages.length) ? V.tables.list('message', recorded, messageSpec({ history, channels })) : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
+        ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', V.ui.rowActions(`rule-actions-${r.id}`, r.name, '', [ask('Edit…', 'edit-notification-rule', r.id), ask('Delete…', 'delete-notification-rule', r.id)])]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', embedded ? '' : 'primary') : '' })}
+        ${!embedded && panel('Recent messages', (history ? history.all : messages.length) ? V.tables.list('message', recorded, messageSpec({ history, channels })) : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to systems are listed under <a href="#deployments">Deliveries</a>.`))}`;
     },
-    bindChannel(host, { kinds }, { labelledBy, onSaved }) {
-      V.forms.mount(host, channelForm(kinds, null, { labelledBy, onSaved }));
+    bindChannel(host, { kinds }, { labelledBy, onSaved, brief, taken }) {
+      const spec = channelForm(kinds, null, { labelledBy, onSaved });
+      if (!spec || !brief) return spec && V.forms.mount(host, spec);
+      // The kind already names a first channel. Addresses and roots are for private servers only.
+      const nameOf = (id) => (kinds.find((k) => k.id === id) || kinds[0]).name;
+      // What most mail servers ask for. A person changes it only where theirs differs.
+      const proposed = { smtp_port: { value: 587 }, smtp_tls_mode: { value: 'starttls' }, smtp_to: { rows: 2, hint: 'One address per line.' } };
+      V.forms.mount(host, {
+        ...spec,
+        fields: (v) => spec.fields(v).map((f) => f.name === 'name' ? { ...f, value: nameOf(v.kind) } : { ...f, ...proposed[f.name] }),
+        brief: ['kind', ...kinds.flatMap((k) => k.fields.filter((f) => f.type !== 'pem' && f.id !== 'private_addresses').map((f) => `${k.id}_${f.id}`))],
+        propose: { name: (v) => nameOf(v.kind) },
+        taken,
+      });
     },
   };
 
@@ -207,17 +219,17 @@
           hint: 'Leave blank for no reminders. Choose 1 to 168 hours between messages while an error stays open.', showWhen: reminders },
         { name: 'channel_ids', label: 'Send to', type: 'choices', required: true, value: current?.channel_ids ?? channels.map((c) => c.id), options: channels.map((c) => ({ value: c.id, label: c.name })) },
         { name: 'team_id', label: 'Owner team', type: 'select', placeholder: 'All teams', value: current?.team_id, options: teamOptions,
-          hint: 'Agents and connections match when every consumer on them belongs to this team. Certificates and consumers without a team are not sent. Other rules can still send to these channels. Check each rule before sharing a channel with a team.' },
+          hint: 'Agents and connections match when every system on them belongs to this team. Certificates and systems without a team are not sent. Other rules can still send to these channels. Check each rule before sharing a channel with a team.' },
         { name: 'environment', label: 'Environment', type: 'select', placeholder: 'All environments', value: current?.environment,
           options: Object.entries(ui.ENVIRONMENTS).map(([value, label]) => ({ value, label })), hint: 'Matches certificates, consumers, connections, agents, CAs, DNS providers and ACME profiles by their environment. Events must match every filter.' },
         { name: 'certificate_ids', label: 'Only these certificates', type: 'choices', value: current?.certificate_ids || [], options: certificateOptions,
           hint: 'Leave all unchecked to use just the filters above. Selecting certificates excludes requests without a certificate, and alerts about agents and CAs.' },
         { name: 'installation_wide', label: 'Also send alerts about VERNIMP and shared systems', type: 'checkbox', value: current?.installation_wide ?? false, showWhen: filtered,
-          hint: `Without this, the rule never sends alerts about ${V.ui.inTenant() ? '' : 'backups, restores, the audit log, updates, sign-in, the server address, '}notification channels, discovery scans, CT watches and monitored endpoints without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.` },
+          hint: `Without this, the rule never sends alerts about ${V.ui.inTenant() ? '' : 'backups, restores, the audit log, updates, sign-in, the server address, '}notification channels, discovery scans, domain watches and watched services without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.` },
         { name: 'frequency', label: 'Frequency', type: 'select', required: true, value: !expiry && s?.frequency || 'weekly', options: frequencies, showWhen: (v) => v.delivery === 'summary' },
         { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [{ value: 'daily', label: 'Daily' }, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'expiry_days', label: 'Look ahead (days)', type: 'number', required: true, min: 1, max: 365, value: current?.expiry_days ?? 30,
-          hint: 'Include renewal alerts, inventory and monitored endpoints. If a service still serves a different certificate, its observed expiry appears separately.', showWhen: (v) => v.delivery === 'expiry_digest' },
+          hint: 'Include renewal alerts, inventory and watched services. If a service still serves a different certificate, its observed expiry appears separately.', showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'send_empty', label: 'Send even when no certificates match', type: 'checkbox', value: current?.send_empty ?? false, showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'weekday', label: 'Day of week', type: 'select', required: true, value: String(s?.weekday ?? 1), options: weekdays.map((label, i) => ({ value: String(i), label })), showWhen: (v) => scheduled(v) && frequency(v) === 'weekly' },
         { name: 'day', label: 'Day of month', type: 'number', required: true, min: 1, max: 28, value: s?.day ?? 1, showWhen: (v) => v.delivery === 'summary' && v.frequency === 'monthly' },

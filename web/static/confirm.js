@@ -1,5 +1,6 @@
-// Confirm a sensitive change using the session's recent confirmation when the server allows it.
-// A fresh confirmation uses the local or LDAP password, or opens Microsoft sign-in.
+// Confirms a sensitive change. The sign-in or the last confirmation counts for as long as the
+// server says. After that, and for the few actions that always ask, the person types the local or
+// LDAP password or signs in at Microsoft.
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
@@ -23,21 +24,26 @@
   const note = () =>
     microsoft() ? html`<p class="hint confirm-note">Pressing the button opens a Microsoft window: you sign in again there, for exactly this.</p>` : '';
 
+  /** Why the last confirmation doesn't help, for the few actions that always ask. */
+  const alwaysNote = () => html`<p class="hint confirm-note">VERNIMP always asks again for this.</p>`;
+
   const rule = (session, action) => session?.confirmationRules?.[action] || {};
+  /** The sign-in or confirmation that covers this action now, or null when the person has to confirm it. */
   function recent(session, action) {
     const proof = session?.recentConfirmation;
-    if (session?.user?.source === 'ldap' || proof?.method === 'ldap') return null;
-    const now = V.ui.clock.now();
-    return !rule(session, action).fresh && proof && Date.parse(proof.confirmedAt) <= now && now < Date.parse(proof.expiresAt) ? proof : null;
+    return !rule(session, action).fresh && proof && V.ui.clock.now() < Date.parse(proof.expiresAt) ? proof : null;
   }
+  /** The same for a dialog that has not read the session. Without an answer the person is asked. */
+  const covering = async (action) => recent(await api.call('session').catch(() => null), action);
+  const clockTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+  /** One quiet line: when and how, and no more than was proved. */
   function recentNote(proof) {
-    const method = proof.method === 'password' ? 'your password' : 'your directory sign-in';
-    const minutes = Math.floor((V.ui.clock.now() - Date.parse(proof.confirmedAt)) / 60000);
-    const when = minutes <= 0 ? 'just now' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
-    return html`<p class="hint confirm-note">Confirmed with ${method} ${when}. You can reuse this confirmation for eligible approvals for 10 minutes from that time.</p>`;
+    const at = V.ui.date(proof.confirmedAt) === V.ui.date(new Date(V.ui.clock.now()).toISOString())
+      ? clockTime.format(new Date(proof.confirmedAt)) : V.ui.dateTime(proof.confirmedAt);
+    const how = proof.method === 'directory' ? proof.signIn ? 'when you signed in at Microsoft' : 'at Microsoft'
+      : proof.signIn ? 'when you signed in' : 'with your password';
+    return html`<p class="hint confirm-note" data-confirmed>Confirmed ${at} ${how}.</p>`;
   }
-
-  const orderNote = () => html`<p class="hint confirm-note">You chose to confirm with this sign-in. Review the change before continuing.</p>`;
 
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -128,32 +134,103 @@
    * The proof a guarded change is sent with: the password typed into values, or a fresh sign-in for
    * exactly body. route is the call that starts that sign-in.
    */
-  async function proof({ values = {}, route = 'reauthAdministration', params, body, host }) {
+  async function proof({ values = {}, route = 'reauthAdministration', params, body, host, unchanged }) {
     if (!microsoft()) return { ownPassword: values.ownPassword };
-    const flow = await atMicrosoft(() => api.call(route, { params, body }), host);
+    const flow = await atMicrosoft(() => api.call(route, { params, body }), host, unchanged);
     return flow === V.forms.CANCELLED ? flow : { reauthId: flow.id };
+  }
+
+  // Some routes call the typed password by another name.
+  const named = (proof, name) => {
+    const { ownPassword, ...rest } = proof;
+    return ownPassword === undefined || name === 'ownPassword' ? proof : { ...rest, [name]: ownPassword };
+  };
+
+  /** Asks for nothing but the proof, in the place of the form's buttons. The entries stay. Resolves with it, or CANCELLED. */
+  function askAgain(at, message) {
+    const box = document.createElement('div');
+    box.className = 'notice confirm-again';
+    const id = V.ui.nextId('confirm-again');
+    put(box, html`<p id="${id}-text"><strong>Confirm once more.</strong> Your last confirmation has ended. Your entries stay as they are.</p>
+      ${!microsoft() && html`<div class="field"><label for="${id}">${passwordName()}</label>
+        <input id="${id}" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" aria-describedby="${id}-text ${id}-error" aria-required="true" /></div>`}
+      <p class="field-error" id="${id}-error" role="alert">${message}</p>
+      <p class="actions"><button type="button" class="primary" data-again>${microsoft() ? 'Sign in at Microsoft' : 'Confirm and continue'}</button>
+        <button type="button" data-stop>Cancel</button></p>`);
+    const buttons = $('.form-actions, .dialog-footer, :scope > .actions', at.host);
+    if (buttons) buttons.before(box);
+    else at.host.append(box);
+    // The buttons of the form wait, and the line about the earlier confirmation is no longer true.
+    const covered = $('[data-confirmed]', at.host);
+    if (covered) covered.hidden = true;
+    if (buttons) buttons.hidden = true;
+    const input = $('input', box);
+    const go = $('[data-again]', box);
+    box.scrollIntoView({ block: 'nearest' });
+    (input || go).focus();
+    return new Promise((done, fail) => {
+      const end = (settle, value) => { box.remove(); if (buttons) buttons.hidden = false; settle(value); };
+      $('[data-stop]', box).onclick = () => end(done, V.forms.CANCELLED);
+      go.onclick = async () => {
+        if (input && !input.value) {
+          $('.field-error', box).textContent = 'Enter your password.';
+          input.focus();
+          return;
+        }
+        box.hidden = true; // the wait for Microsoft has its own message
+        try {
+          end(done, await proof({ ...at, values: { ownPassword: input?.value } }));
+        } catch (error) { end(fail, error); }
+      };
+      box.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.target !== input) return;
+        event.preventDefault(); // not the form around it
+        go.click();
+      });
+    });
+  }
+
+  /**
+   * Sends a guarded change with the proof it needs. covered: the last confirmation counts, so nothing was
+   * asked. When the server disagrees, because the time ran out meanwhile, only the proof is asked for and
+   * the same change is sent again. Everything else is as in proof(). Call it straight from the click.
+   */
+  async function guarded({ covered, passwordAs = 'ownPassword', ...at }, send) {
+    const CANCELLED = V.forms.CANCELLED;
+    const first = covered ? {} : await proof(at);
+    if (first === CANCELLED) return first;
+    try {
+      return await send(named(first, passwordAs));
+    } catch (error) {
+      if (error.code !== 'confirmation_needed') throw error;
+    }
+    for (let message = ''; ;) {
+      const again = at.host.isConnected ? await askAgain(at, message) : CANCELLED;
+      if (again === CANCELLED) return again;
+      try {
+        return await send(named(again, passwordAs));
+      } catch (error) {
+        if (microsoft() || error.status !== 403 || !/\bpassword is wrong\b/i.test(error.message || '')) throw error;
+        message = `${V.forms.explain(error)} Type it again.`;
+      }
+    }
   }
 
   /**
    * A dialog that names one change of who may do what and asks the person to confirm it.
    * @param {object} spec heading, body (markup or a promise of it), confirm (button), danger,
-   *   change (what is confirmed), route (the call that starts the sign-in for it, as in proof),
+   *   change (what is confirmed), action (its name, when change has none), route (the call that starts the sign-in for it, as in proof),
    *   send(proof) -> Promise, done(result)
    */
   async function dialog(spec) {
     const root = openModal(html`<h2 id="modal-title">${spec.heading}</h2><p class="muted" role="status">Reading what this would change…</p>`);
     const opening = root.firstElementChild;
     const isOpen = () => root.closest('dialog').open && root.firstElementChild === opening;
+    const action = spec.action || spec.change?.action;
     let body;
-    let cached;
-    let useLogin = false;
+    let session;
     try {
-      if (spec.policyAction || spec.allowOrderInstall) {
-        const [markup, session] = await Promise.all([spec.body, api.call('session')]);
-        body = markup;
-        if (spec.policyAction) cached = recent(session, spec.policyAction);
-        useLogin = spec.allowOrderInstall && session?.user?.source === 'local' && session.orderInstallConfirm === true;
-      } else body = await spec.body;
+      [body, session] = await Promise.all([spec.body, api.call('session')]);
     } catch (error) {
       if (!isOpen()) return;
       put(root, html`<h2 id="modal-title">${spec.heading}</h2><p class="error-text" role="alert">${V.forms.explain(error, { write: false })}</p>
@@ -162,21 +239,16 @@
       return;
     }
     if (!isOpen()) return;
-    put(root, html`<h2 id="modal-title">${spec.heading}</h2>${body}${useLogin ? orderNote() : cached ? recentNote(cached) : note()}<div id="confirm-host"></div>`);
+    const cached = recent(session, action);
+    put(root, html`<h2 id="modal-title">${spec.heading}</h2>${body}${cached ? recentNote(cached) : html`${rule(session, action).fresh && alwaysNote()}${note()}`}<div id="confirm-host"></div>`);
     const host = $('#confirm-host', root);
     V.forms.mount(host, {
       id: 'confirm-form',
       submit: spec.confirm,
       clearAfterAttempt: ['ownPassword'],
-      fields: cached || useLogin ? [] : passwordFields(spec.passwordLabel).map(field =>
+      fields: cached ? [] : passwordFields(spec.passwordLabel).map(field =>
         spec.confirmSignIn ? { ...field, currentPassword: true, hint: 'Use the password you sign in with. VERNIMP checks it once and clears the field.' } : field),
-      async onSubmit(values) {
-        if (useLogin) return spec.send({ confirmWithSession: true });
-        if (cached && V.ui.clock.now() >= Date.parse(cached.expiresAt)) throw new api.ApiError('Your recent confirmation expired. Reopen this dialog to confirm again.');
-        const confirmed = cached ? {} : await proof({ values, route: spec.route, params: spec.params, body: spec.change, host });
-        if (confirmed === V.forms.CANCELLED) return confirmed;
-        return spec.send(confirmed);
-      },
+      onSubmit: (values) => guarded({ covered: !!cached, values, passwordAs: spec.passwordAs, route: spec.route, params: spec.params, body: spec.change, host }, spec.send),
       onSuccess(result) {
         closeModal();
         spec.done(result);
@@ -192,5 +264,5 @@
     ($('input', host) || submit).focus();
   }
 
-  V.confirm = { microsoft, passwordName, passwordFields, note, rule, recent, recentNote, orderNote, atMicrosoft, proof, dialog, sendWindow, closeWindow };
+  V.confirm = { microsoft, passwordName, passwordFields, note, alwaysNote, rule, recent, covering, recentNote, atMicrosoft, proof, guarded, dialog, sendWindow, closeWindow };
 })();

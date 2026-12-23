@@ -20,7 +20,7 @@ try {
     # Taken once, from the files this process loaded.
     $agentVersion = Get-WorkerAgentVersion $directory
     $identity = Read-WorkerIdentityState $directory
-    $root = Read-WorkerRoot (Join-Path $directory 'root.cer') $identity.root
+    $root = Read-WorkerPinnedRoot $directory $identity
     $context = New-WorkerContext $directory (ConvertTo-WorkerOrigin $identity.origin) $root (New-WorkerClock)
     $context.OwnKey = $identity.key
     $context.AgentVersion = $agentVersion

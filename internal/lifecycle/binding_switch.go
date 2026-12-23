@@ -191,7 +191,10 @@ func (a Acting) bindingSwitch(ctx context.Context, consumerID, bindingID, certif
 		if err := store.DeleteBinding(ctx, tx, b.ID); err != nil {
 			return err
 		}
-		if err := store.CreateBinding(ctx, tx, next); err != nil {
+		if err := s.Approvals.EndFirstDelivery(ctx, tx, a.who.ID, b.ID, ""); err != nil {
+			return err
+		}
+		if err := s.addBinding(ctx, tx, a.who.ID, next, nil); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO binding_switches(binding_id) VALUES(?)`, next.ID); err != nil {
@@ -218,10 +221,10 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 	if v.ImportRestriction != "" || now.Before(v.NotBefore) || !now.Before(v.NotAfter) {
 		return conflictf("choose an unrestricted certificate valid now")
 	}
-	if blocked, err := store.FingerprintDeliveryBlocked(ctx, q, v.Fingerprint); err != nil {
+	if blocked, err := store.VersionDeliveryBlocked(ctx, q, v.ID); err != nil {
 		return err
 	} else if blocked {
-		return conflictf("this certificate has been revoked or is on hold for ACME revocation")
+		return conflictf("this certificate has been revoked, is on hold for ACME revocation, or its private key leaked")
 	}
 	if adapter.Manifest().Capabilities.ReceivesPrivateKey {
 		if _, err := store.CertificatePublicCSR(ctx, q, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -248,6 +251,9 @@ func (s *Service) checkSwitchVersion(ctx context.Context, q store.Querier, adapt
 	}
 	place := adapters.Binding{Kind: b.Kind, Params: b.Params}
 	if err := checkPlaceCertificate(adapter, place, c); err != nil {
+		return err
+	}
+	if err := checkPlaceIssuers(ctx, q, adapter, place, c, v); err != nil {
 		return err
 	}
 	if checker, ok := adapter.(adapters.PlaceNameCheck); ok {

@@ -224,7 +224,7 @@ func TestSetDefaultRenewalTimeRefusals(t *testing.T) {
 	}
 	// Other policy settings leave the default alone.
 	p.RenewalAttempts = 5
-	f.must(as("admin", authz.Admin).SetPolicy(ctx, p))
+	f.must(as("admin", authz.Admin).SetPolicy(ctx, func(stored *store.Policy) error { *stored = p; return nil }))
 	if p, err = f.s.Policy(ctx); err != nil || p.RenewalShare != 30 || p.RenewalAttempts != 5 {
 		t.Fatalf("policy: %+v, %v", p, err)
 	}

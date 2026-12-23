@@ -22,6 +22,28 @@ func (g *Guard) ScanDialer(allowed AddressList, tenant *TenantScope) *Dialer {
 	return d
 }
 
+// MonitorPolicy is the rule for one endpoint that an administrator named for
+// monitoring: a public address, or a private one inside the scan address list.
+// Unlike a scan, which walks whole ranges, it reaches exactly this host. The
+// blocked and special-purpose ranges stay refused, and tenant limits private
+// addresses to the discovery ranges of the cell's tenant.
+func MonitorPolicy(host string, private AddressList, tenant *TenantScope) Policy {
+	p := DestinationPolicy(host, private)
+	p.Tenant, p.Purpose = tenant, PurposeDiscovery
+	return p
+}
+
+// MonitorDialer pins the endpoint like every dialer: one lookup, of which each
+// answer must be allowed, and the connection goes to the checked address.
+func (g *Guard) MonitorDialer(host string, private AddressList, tenant *TenantScope) *Dialer {
+	return g.Dialer(MonitorPolicy(host, private, tenant))
+}
+
+// CheckMonitor judges a literal address like MonitorDialer, without a call.
+func (g *Guard) CheckMonitor(host string, addr netip.Addr, private AddressList, tenant *TenantScope) error {
+	return g.MonitorDialer(host, private, tenant).policy.Check(host, addr)
+}
+
 type noScanDNS struct{}
 
 func (noScanDNS) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {

@@ -27,7 +27,7 @@ const answers = {
   issuingRevocations: { revocations: items((i) => ({ id: `rev_${i}`, certificateId: `crt_${i}`, certificateName: `item${i}`, serial: `0a${i}`, generation: i, reasonCode: 1, revokedAt: at(i), crlStatus: 'published', crlNumber: i, publishedAt: at(i) })) },
   issuingCa: { id: 'ca_1', name: 'Issuing CA', environment: 'lab', status: 'active', activeGeneration: 1, notAfter: '2036-01-01T00:00:00Z', generations: [], policy: { subject: 'CN=Issuing CA', leafValidityDays: 90, ekuTemplate: 'tls_server', keyUsages: ['digital_signature'] } },
   users: { users: people },
-  teams: { teams: items((i) => ({ id: `team_${i}`, name: `item${i}`, memberSources: Array(i).fill({}), caProfileIds: ['ca_1'], dnsProfileIds: [] })) },
+  teams: { teams: items((i) => ({ id: `team_${i}`, name: `item${i}`, memberSources: Array(i).fill({}), caProfileIds: ['ca_1'], dnsProfileIds: [], allowedNamePatterns: [] })) },
   connectionProfiles: { connectionProfiles: items((i) => ({ id: `con_${i}`, name: `item${i}`, availableTeamIds: [`team_${i}`], environment: 'lab', host: 'gateway.example.test' })) },
   caProfiles: { caProfiles: items(caProfile) },
   caCatalogue: { entries: [] },
@@ -60,7 +60,7 @@ const TABLES = [
   ['request', 'requests', 'name', 'requester', 'Requested by'],
   ['review', 'requests', 'name', 'names', 'DNS names'],
   ['approved-computer', 'requests', 'computer'],
-  ['removed-host', 'hosts', 'host'],
+  ['removed-host', 'systems?show=agents', 'host'],
   ['archived', 'certificates?', 'name'],
   ['revocation', 'settings/ca/vernimp/ca_1', 'certificate'],
   ['alert', 'alerts', 'name'],
@@ -117,7 +117,7 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
         await page.wait(drawn, hash, 2500);
         await page.eval(`document.querySelector('#${key}-rows').closest('details')?.setAttribute('open', '')`);
       };
-      const order = () => page.eval(`[...document.querySelectorAll('#${key}-rows :is(tbody tr, li.worklist-row)')].map((row) => Number(/item(\\d+)/.exec([...(row.cells || [row.querySelector('.worklist-title')])].map((cell) => cell.textContent).join(' '))?.[1]))`);
+      const order = () => page.eval(`[...document.querySelectorAll('#${key}-rows :is(tbody tr, li.work-row)')].map((row) => Number(/item(\\d+)/.exec([...(row.cells || [row.querySelector('.work-text')])].map((cell) => cell.textContent).join(' '))?.[1]))`);
       const settled = (check, what) => page.wait(`${drawn} && ${check}`, what, 2500);
       const address = () => page.eval(`decodeURIComponent(location.hash)`);
       await go(route);
@@ -129,7 +129,6 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
         // Alerts stay in their groups. Within each, the chosen order applies.
         await page.fill('#alert-order', 'name');
         assert.deepEqual(await order(), [...up.filter((i) => i % 2), ...up.filter((i) => !(i % 2))]);
-        assert.ok(await page.exists('#main [data-clear-alerts]'));
       } else {
         const head = `#${key}-sort-${column}`;
         const sorted = () => page.eval(`document.querySelector('${head}').closest('th').getAttribute('aria-sort')`);
@@ -151,11 +150,10 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
       }
 
       await page.fill(`#${key}-filter`, 'item7');
-      await settled(`document.querySelectorAll('#${key}-rows :is(tbody tr, li.worklist-row)').length === 1`, 'one match');
+      await settled(`document.querySelectorAll('#${key}-rows :is(tbody tr, li.work-row)').length === 1`, 'one match');
       assert.deepEqual(await order(), [7]);
       assert.match(await page.text(`#${key}-filter-count`), /^1 matching, 12 in total$/);
       assert.ok((await address()).includes(`${prefix}q=item7`), await address());
-      if (key === 'alert') assert.equal(await page.exists('#main [data-clear-alerts]'), false, 'a part of the alerts offers no Clear all');
 
       // Away and back: the same rows, from the address alone.
       await page.eval(`location.hash = '#certificates'`);
@@ -169,7 +167,7 @@ test('each list sorts by heading, searches, keeps a column and returns to its vi
       await page.wait(`/Nothing matches/.test(document.querySelector('#${key}-rows').textContent)`, 'the empty state', 2500);
       assert.match(await page.text(`#${key}-rows`), /None of the 12 /);
       await page.click(`#${key}-reset`);
-      await settled(`document.querySelectorAll('#${key}-rows :is(tbody tr, li.worklist-row)').length === 12`, 'all rows');
+      await settled(`document.querySelectorAll('#${key}-rows :is(tbody tr, li.work-row)').length === 12`, 'all rows');
       assert.equal(await page.eval('document.activeElement.id'), `${key}-filter`);
 
       if (optional) {

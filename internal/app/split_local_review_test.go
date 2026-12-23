@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
@@ -134,19 +133,19 @@ func TestSplitLocalReview(t *testing.T) {
 	}
 }
 
-// What a person allowed for the length of a session, such as installing without
-// another question, says nothing about a conversion. It neither replaces the
-// fresh confirmation nor stands in its way.
-func TestSplitLocalReviewChoices(t *testing.T) {
+// How long a sign-in counts says nothing about a conversion. It neither
+// replaces the fresh confirmation nor stands in its way.
+func TestSplitLocalReviewWithAnyConfirmationSetting(t *testing.T) {
 	t.Parallel()
 	password := store.NewID("test")
 	seed := prepareRegisterSite(t, password)
-	for _, choice := range []authn.LoginChoices{{OrderInstall: true}, {Renewal: true}, {HostAdoption: true}, {}} {
+	for _, again := range []string{"", "always", "session"} {
 		s := seed.copySite(t)
 		ctx := t.Context()
 		a := s.open()
+		splitCheck(t, store.SetConfirmAgain(ctx, a.DB.SQL(), again))
 		secret := vault.SecretString(password)
-		session, err := a.Auth.LoginWithChoices(ctx, "admin", secret, splitLoginSource, choice)
+		session, err := a.Auth.Login(ctx, "admin", secret, splitLoginSource)
 		secret.Zero()
 		splitCheck(t, err)
 		splitCheck(t, a.Close())

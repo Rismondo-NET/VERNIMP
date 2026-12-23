@@ -54,15 +54,16 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   };
   await hash(page, 'discovery');
   check('discovery: navigation opens the empty inventory with a way to scan jobs',
-    /No sightings yet/.test(await body()) && await page.exists('#main a[href="#discovery/scan-jobs"]'));
+    /Find certificates that VERNIMP does not manage yet/.test(await body()) && await page.exists('#main a[href="#discovery/scan-jobs"]'));
   check('discovery: the empty inventory distinguishes endpoint checks, log watches and host inspection',
-    await page.visible('#main [data-action=monitor-add]') && await page.exists('#main a[href="#hosts"]') &&
-    /public issuances/.test(await body()) && /As an administrator/.test(await body()));
+    await page.visible('#main a[href="#discovery/monitored-endpoints"]') && await page.exists('#main a[href="#agents"]') &&
+    /The logs cannot tell which certificate is in use/.test(await body()));
   await page.shot('discovery-empty-1280');
   await page.size(390, 844);
-  check('discovery: empty inventory fits at 390 px and explains the limits of an empty list',
-    (await page.eval(OVERFLOW)).scroll <= 0 && /still be in use/.test(await body()));
+  check('discovery: empty inventory fits at 390 px and says what a scan does',
+    (await page.eval(OVERFLOW)).scroll <= 0 && /It changes nothing/.test(await body()));
   await page.size(1280, 900);
+  await hash(page, 'discovery/monitored-endpoints');
   await page.click('#main [data-action=monitor-add]');
   await page.fill('#monitor-endpoint-form-address', 'example.test:443');
   await page.fill('#monitor-endpoint-form-expiryDays', '7, 7');
@@ -73,7 +74,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await dialogGone(page);
   await hash(page, 'discovery/scan-jobs');
   check('discovery: blocked jobs point administrators to network ranges before preparation',
-    /Scans are blocked.*Add approved network ranges.*Prepare scan job/s.test(await body())
+    /Scans are blocked.*Add approved network ranges.*Prepare a scan/s.test(await body())
       && await page.exists('#main .notice a[href="#discovery/sources"]'));
   await page.click('#main .notice a[href="#discovery/sources"]');
   await page.wait("document.querySelector('[data-action=edit-network-ranges]')", 'network range editor');
@@ -90,7 +91,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: a manual job can be saved but cannot be run without approval',
     /Blocked.*Manual only/s.test(await body()) && !(await page.exists('#main [data-action=discovery-run-scan]')));
   await page.click('[data-action=discovery-delete-scan]');
-  check('discovery: scan removal names the schedule and explains retention', /Console scan fixture.*Past jobs.*audit history/s.test(await page.text('#modal')));
+  check('discovery: scan removal names the schedule and explains retention', /Console scan fixture.*Past runs.*history stay available/s.test(await page.text('#modal')));
   await page.click('#action-cancel');
   await dialogGone(page);
   check('discovery: cancelling leaves the scan job', /Console scan fixture/.test(await body()));
@@ -98,7 +99,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.click('#action-submit');
   await dialogGone(page);
   await page.wait(`!document.querySelector('[data-action=discovery-delete-scan]')`, 'scan job removed');
-  check('discovery: scan removal returns to the list', /No scan jobs/.test(await body()));
+  check('discovery: scan removal returns to the list', /No scans/.test(await body()));
   await hash(page, 'discovery/ct-watches');
   await page.click('[data-action=discovery-edit-watch]');
   check('discovery: the CT watch editor has a labeled source, an empty domain and fallback off',
@@ -116,7 +117,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.click('#action-submit');
   await dialogGone(page);
   await page.wait(`location.hash === '#discovery/ct-watches' && document.querySelector('[data-action=discovery-edit-watch]') && !document.querySelector('[data-action=discovery-delete-watch]')`, 'back to the list after deleting the watch');
-  check('discovery: deleting a watch keeps its provider available', /No CT watches/.test(await body()) && await page.visible('[data-action=discovery-edit-watch]'));
+  check('discovery: deleting a watch keeps its provider available', /No domain watches/.test(await body()) && await page.visible('[data-action=discovery-edit-watch]'));
   await hash(page, 'discovery/sources');
   check('discovery: sources show the configured CT search and editable expiry window',
     /crt\.sh/.test(await body()) && await page.visible('[data-action=discovery-edit-policy]'));
@@ -198,7 +199,7 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   await page.rules([reply('/api/v1/jobs/' + watch.lastRunId, retrying), ...watchRules]);
   await hash(page, 'jobs/' + watch.lastRunId);
   check('discovery: queued CT retry names the domain and points to the watch',
-    /Check public certificate logs.*example.test.*try again automatically/s.test(await body()) &&
+    /Read public logs.*example.test.*try again automatically/s.test(await body()) &&
     !/needs attention|read back before/i.test(await body()) && await page.visible('#main a[href="#discovery/ct-watches/watch-fixture"]'));
   await page.wait(`document.querySelector('#toast').hidden`, 'prior deletion notice dismissed');
   await page.shot('discovery-poll-retry');
@@ -280,17 +281,16 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: a failed read gives a retry action', await page.visible('#main [data-action=reload-view]'));
   await page.rules(inventoryRules);
   await hash(page, 'overview');
-  check('discovery: the Overview tile links its finding count to filtered inventory',
-    /2 results outside the managed certificate inventory/.test(await page.text('[aria-labelledby="panel-discovery-results"]')) &&
-    await page.exists('#main a[href="#discovery?match=outside&finding=discovery_expired"]'));
+  check('discovery: the Overview says how many certificates were found outside VERNIMP and links to them',
+    /2 certificates found outside VERNIMP/.test(await body()) && await page.exists('#main a[href="#discovery?match=outside"]'), await body());
   await hash(page, 'discovery');
   const inventory = await page.text('#main tbody');
   await page.shot('discovery-inventory-1280');
   await page.click('#main details[data-detail=discovery-tasks] summary');
   check('discovery: populated inventory keeps source guidance available without hiding results',
-    await page.visible('#main details a[href="#hosts"]') && await page.visible('#main #discovery-finding'));
+    await page.visible('#main details a[href="#agents"]') && await page.visible('#main #discovery-finding'));
   await page.click('#main details[data-detail=discovery-tasks] summary');
-  check('discovery: the table shows all three match states', ['Matched', 'Candidate', 'Unmanaged'].every((state) => inventory.includes(state)));
+  check('discovery: the table shows all three match states', ['In VERNIMP', 'Possible match', 'Not managed'].every((state) => inventory.includes(state)));
   const fit = await page.eval(`(() => {
     const table = document.querySelector('#main table');
     return !!table && Math.abs(table.offsetWidth - table.parentElement.clientWidth) <= 1 &&
@@ -311,14 +311,14 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   check('discovery: a CT record cannot start monitoring without an address',
     !await page.exists('#main [data-action=monitor-claim]') && /Public logs show issuance/.test(await body()));
   await hash(page, 'discovery');
-  await page.fill('#discovery-match', 'unmanaged');
+  await page.click('#discovery-scope-unmanaged');
   await page.wait(`document.querySelectorAll('#main tbody tr').length === 1`, 'filtered inventory');
   await page.click('#main tbody a');
   await page.wait(`document.querySelector('#main h1')?.textContent === 'inventory.example.test'`, 'sighting detail');
   const detail = await body();
   check('discovery: a network sighting separates monitoring and managed renewal',
-    /Monitor only/.test(detail) && /Manage renewal/.test(detail) && await page.visible('#main [data-action=monitor-claim]') &&
-    await page.exists('#main a[href="#hosts"]') && await page.exists('#main a[href="#consumers/connections"]'));
+    /Monitor only/.test(detail) && /Renew it with VERNIMP/.test(detail) && await page.visible('#main [data-action=monitor-claim]') &&
+    await page.exists('#main a[href="#agents"]') && await page.exists('#main a[href="#consumers/connections"]'));
   check('discovery: detail shows trust roots, fingerprint evidence and the finding in a wide cause box',
     /Configured issuer roots/.test(detail) && /Leaf fingerprint/.test(detail) && /certificate has expired/i.test(detail) &&
     await page.exists('#main .cause-wide'));
@@ -330,14 +330,15 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   const profile = { id: 'fixture-profile', name: 'Fixture profile', source: 'acme', environment: 'lab', zones: ['example.test'] };
   await page.rules([
     ...inventoryRules, reply('/api/v1/ca-profiles', { caProfiles: [profile] }), reply('/api/v1/dns-profiles', { dnsProfiles: [profile] }),
+    reply('/api/v1/consumers', { consumers: [] }), reply('/api/v1/connection-profiles', { connectionProfiles: [] }), reply('/api/v1/certificates', { certificates: [] }),
   ]);
   await page.eval(`document.querySelector('[data-action=discovery-claim]').focus()`);
   await page.click('[data-action=discovery-claim]');
-  await page.wait(`document.querySelector('#discovery-edit-name')`, 'claim form');
-  check('discovery: claim prefills the observed name and defaults to staging',
-    await scope('#discovery-edit-name') === observed.names[0] && await scope('#discovery-edit-environment') === 'staging');
-  await page.fill('#discovery-edit-draftMode', 'monitor_only');
-  check('discovery: claim keeps its Cancel action after choosing a draft', await page.visible('#discovery-edit-cancel'));
+  await page.wait(`document.querySelector('#takeover-name')`, 'takeover form');
+  check('discovery: taking over prefills the observed name and the only certificate authority',
+    await scope('#takeover-name') === observed.names[0] && await scope('#takeover-caProfileId') === profile.id);
+  check('discovery: the takeover names the server and keeps a way out',
+    (await page.text('dialog[open]')).includes(observed.host + ':443') && await page.visible('#takeover-cancel'));
   await page.key('Escape', 27);
   await dialogGone(page);
   check('discovery: Escape closes claim and returns focus to its action',

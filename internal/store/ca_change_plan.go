@@ -67,7 +67,7 @@ type CAPlanMonitor struct {
 
 func CAPlanMonitors(ctx context.Context, q Querier) ([]CAPlanMonitor, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.id,e.name,e.host,e.port,e.sni,e.interval_seconds,e.paused,
- COALESCE(e.certificate_id,''),o.checked_ms,COALESCE(o.status,''),COALESCE(o.fingerprint,''),
+ COALESCE(e.certificate_id,''),o.checked_ms,COALESCE(`+MonitorStatus+`,''),COALESCE(o.fingerprint,''),
  COALESCE(json_extract(o.facts,'$.chainResult'),''),json_extract(o.facts,'$.nameMatches'),
  COALESCE(json_extract(o.facts,'$.notAfter'),'')
  FROM monitored_endpoints e LEFT JOIN monitor_observations o ON o.observation_id=(

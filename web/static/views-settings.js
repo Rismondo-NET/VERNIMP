@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, put, chip, title, empty, panel, table, fit, environment, may, roleReason, button, linkButton, rowMenu, closeModal, toast, $ } = V.ui;
+  const { html, put, chip, title, empty, panel, table, fit, date, environment, may, roleReason, button, linkButton, rowMenu, closeModal, toast, $ } = V.ui;
   const { api } = V;
   const views = (V.views = V.views || {});
   const load = (name, params) => api.call(name, { params });
@@ -38,7 +38,7 @@
       ['scep', 'SCEP and EST', 'Certificates for printers, network devices and managed clients'],
     ]],
     ['Access', [
-      ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL and directory login'],
+      ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL, directory login and when approvals ask again'],
       ['users', 'Users', 'Accounts, roles, certificate requests and host enrollment'],
       ['teams', 'Teams', 'Membership, permissions and resource access'],
       ['trust', 'Trust this server', 'Root certificate and fingerprint'],
@@ -52,23 +52,23 @@
       ['cleanup', 'Cleanup', 'How long expired certificates, private keys and old job records stay'],
     ]],
     ['Platform', [
-      ['tenants', 'Tenants', 'Registry status, backup retention and display names'],
+      ['tenants', 'Tenants', 'Customers, their state, size and backups'],
       ['installation', 'Installation alerts', 'Channels, messages and backup age for the whole installation'],
       ['setup', 'Setup guide', 'Configure this server and verify your first delivery'],
       ['address', 'Console address', 'HTTPS certificate, MCP, Windows agent links and sign-in'],
+      ['server', 'Server settings', 'Listeners, allowed names, device networks, trusted CAs and DNS'],
       ['updates', 'Platform updates', 'Console and agent releases'],
       ['mcp', 'MCP', 'Assistant access and personal tokens'],
     ]],
   ];
   // The updates page of a tenant holds the agent policy only, its monitoring page the heartbeat only.
   const settingWords = ([key, label, detail]) => !V.ui.inTenant() ? [label, detail]
-    : key === 'signin' ? [label, 'LDAP directories, directory codes and group mappings'] : key === 'setup' ? [label, 'Configure this tenant and verify your first delivery'] : key === 'updates' ? ['Agent updates', 'Update policy for production hosts'] : key === 'monitoring' ? [label, 'Health checks and heartbeat'] : [label, detail];
+    : key === 'signin' ? [label, 'LDAP directories, group mappings and when approvals ask again'] : key === 'setup' ? [label, 'Configure this tenant and verify your first delivery'] : key === 'updates' ? ['Agent updates', 'Update policy for production hosts'] : key === 'monitoring' ? [label, 'Health checks and heartbeat'] : [label, detail];
   const onServer = () => V.ui.inTenant() && may('manage') && panel('Managed on the server', html`
     <p>These settings cover the whole installation, so they do not appear in a tenant. The runbook describes the steps for the server administrator.</p>
     <dl class="definition" id="settings-on-server">
       <div><dt>Console updates</dt><dd>Installed with <code>vernimp-installer tenant-upgrade</code> while the service is stopped.</dd></div>
-      <div><dt>Installation backups</dt><dd>Exported with <code>vernimpd tenant-export-stop</code> while the service is stopped.${V.ui.canManageTenants() && html` <a href="#settings/installation">Last copy and alert limit</a>`}</dd></div>
-      <div><dt>Console address</dt><dd>Set with <code>public_url</code> in the server configuration.</dd></div>
+      <div><dt>Listeners, networks and console address</dt><dd>${V.ui.settingLink('#settings/server', 'Server settings', 'A platform administrator changes them under Server settings.')}</dd></div>
       <div><dt>Microsoft sign-in</dt><dd>Carried over by the tenant conversion. It cannot be changed in tenant mode yet.</dd></div>
       <div><dt>Prometheus metrics</dt><dd>The scrape token cannot be changed in tenant mode yet.</dd></div>
     </dl>`);
@@ -76,17 +76,20 @@
     if (!V.ui.settingOpen(key)) return false;
     if (key === 'tenants') return V.ui.canManageTenants() || V.ui.canConvertTenants();
     if (key === 'installation') return V.ui.canManageTenants();
+    if (key === 'server') return !!V.serverSettings?.allowed();
     if (['setup', 'teams', 'address', 'devices', 'cleanup'].includes(key)) return may('manage') && !api.isSample();
     if (['users', 'signin'].includes(key)) return may('manage');
     return true;
   }
+  /** Name, content and address of every setting this person sees, for the search. */
+  V.settingPages = () => groups.flatMap(([, items]) => items.filter(visibleSetting)).map((item) => [...settingWords(item), `#settings/${item[0]}`]);
   views.settings = {
     section: 'settings', title: 'Settings', load: async () => ({}),
     render() {
       return html`${title('Settings', '', html`<input type="search" id="settings-search" aria-label="Search settings" placeholder="Search settings" />`)}
         <nav class="settings-index" aria-label="Settings">
-          ${groups.map(([heading, items]) => html`<section>
-            <h2>${heading}</h2>
+          ${groups.map(([heading, items]) => html`<section class="panel panel-flush" aria-labelledby="settings-${heading.toLowerCase()}">
+            <div class="panel-title"><h2 id="settings-${heading.toLowerCase()}">${heading}</h2></div>
             <ul>${items.filter(visibleSetting).map((item) => [item[0], ...settingWords(item)]).map(([key, label, detail]) =>
               html`<li><a href="#settings/${key}"><strong>${label}</strong><span>${detail}</span>
                 <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
@@ -114,568 +117,15 @@
   };
   const settingsTitle = (active, description, actions) => {
     const [, items] = groups.find(([, pages]) => pages.some(([key]) => key === active));
-    return html`<div class="settings-path">
-        <a href="#settings" class="all-settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>All settings</a>
-        <nav class="section-tabs" aria-label="Settings sections">
-          ${items.filter((item) => item[0] === active || visibleSetting(item)).map((item) => [item[0], settingWords(item)[0]]).map(([key, label]) => html`<a href="#settings/${key}" ${key === active && html`aria-current="page"`}>${label}</a>`)}
-        </nav>
-      </div>
-      ${title(settingWords(items.find(([key]) => key === active))[0], description, actions)}`;
+    return title(settingWords(items.find(([key]) => key === active))[0], description, actions,
+      V.ui.tabs('Settings sections', items.filter((item) => item[0] === active || visibleSetting(item)).map((item) => ({ href: '#settings/' + item[0], label: settingWords(item)[0], current: item[0] === active }))));
   };
 
   V.settingsTitle = settingsTitle;
 
-  // The registry includes tenants outside the switcher. Its IDs never confer access.
-  const registryStates = { active: 'Active', suspended: 'Suspended', deleting: 'Deleting', deleted: 'Deleted' };
-  const supervisorReload = 'The supervisor must pause listeners and scheduling, then reload the runtime in the same process. Keep the service running.';
-  const editableTenant = (row) => row.state === 'active' || row.state === 'suspended';
-  const validTenantId = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/.test(id);
+  // The names a tenant can have. views-tenants.js holds everything else about the tenants of an installation.
   const validTenantName = (name) => /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._&'()-]{0,127}$/u.test(name);
   const tenantNameHelp = "Start with a letter or number. Use up to 128 letters, numbers, spaces or these symbols: . _ & ' ( ) -";
-  const retentionText = (days) => days === 0 ? 'No automatic cleanup' : `${days} ${days === 1 ? 'day' : 'days'}`;
-  const environmentName = (value) => V.ui.ENVIRONMENTS[value] || value;
-  const networkUse = (n) => n.connections ? 'Agents and connections' : 'Agents only';
-  // Only the server knows the networks of a row: the first tenant uses the addresses of the installation.
-  const validAssignment = (a) => Array.isArray(a?.networks) && Array.isArray(a.dnsServers) &&
-    a.networks.every((n) => typeof n?.network === 'string' && typeof n.environment === 'string' && typeof n.connections === 'boolean') &&
-    a.dnsServers.every((d) => typeof d === 'string');
-  const validNetworks = (row) => row.networks === undefined || (validAssignment(row) && typeof row.assignmentRevision === 'string' &&
-    (row.networksFault === undefined || typeof row.networksFault === 'string'));
-  const sameAssignment = (...rows) => new Set(rows.map((a) =>
-    JSON.stringify([a.networks.map((n) => [n.network, n.environment, n.connections]), a.dnsServers]))).size === 1;
-  const canAssignNetworks = (row) => editableTenant(row) && row.isDefault === false && Array.isArray(row.networks);
-  function networkCell(row) {
-    if (!row.networks) return row.isDefault && html`<span class="muted">Installation settings</span>`;
-    if (row.networksFault) return html`<strong>Damaged</strong><p class="break">${row.networksFault}</p>`;
-    if (!row.networks.length) return html`<span class="muted">None</span>`;
-    const more = row.networks.length - 3;
-    return html`${row.networks.slice(0, 3).map((n) => html`<div><code class="break">${n.network}</code>
-      <small>${environmentName(n.environment)}${!n.connections && ' · Agents only'}</small></div>`)}${more > 0 && html`<small>and ${more} more</small>`}`;
-  }
-  const networkList = (rows, dnsServers = []) => html`<ul class="plain">${rows.map((n) =>
-    html`<li><code class="break">${n.network}</code> · ${environmentName(n.environment)} · ${networkUse(n)}</li>`)}
-    ${dnsServers.length > 0 && html`<li>DNS for ACME validation · <code class="break">${dnsServers.join(', ')}</code></li>`}</ul>`;
-
-  /** The networks of one tenant as rows. The rows live here, so adding or removing one keeps the others. */
-  function networkEditor(host, draft = {}) {
-    const rows = (draft.networks || []).map((n) => ({ ...n }));
-    let dns = (draft.dnsServers || []).join(', ');
-    const focus = (selector) => $(selector, host)?.focus();
-    function show() {
-      put(host, html`${rows.map((n, i) => html`<fieldset class="tenant-network"><legend class="visually-hidden">Network ${i + 1}</legend>
-          <label>Network<input data-network-field="network" data-index="${i}" value="${n.network}" placeholder="10.20.0.0/24" required autocomplete="off" spellcheck="false" autocapitalize="none" /></label>
-          <label>Environment<select data-network-field="environment" data-index="${i}" required>
-            <option value="">Choose…</option>
-            ${['production', 'staging', 'lab'].map((env) => html`<option value="${env}" ${n.environment === env && html`selected`}>${environmentName(env)}</option>`)}</select></label>
-          <label>Used by<select data-network-field="connections" data-index="${i}">
-            <option value="yes" ${n.connections && html`selected`}>Agents and connections</option>
-            <option value="no" ${!n.connections && html`selected`}>Agents only</option></select></label>
-          <button type="button" data-remove-network="${i}" aria-label="Remove network ${i + 1}">Remove</button>
-        </fieldset>`)}
-        <button type="button" data-add-network>Add network</button>
-        ${rows.length > 0 && html`<label class="tenant-dns">DNS servers for ACME validation (optional)
-          <input data-network-dns value="${dns}" placeholder="10.20.0.53" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="network-dns-help" /></label>
-          <p class="hint" id="network-dns-help">Needed only if the tenant uses the ACME server. Enter up to 4 IP addresses inside the networks for connections, separated by commas.</p>`}`);
-    }
-    host.oninput = host.onchange = ({ target }) => {
-      const { networkField: field, index, networkDns } = target.dataset;
-      if (networkDns !== undefined) dns = target.value;
-      const row = rows[Number(index)];
-      if (field && row) row[field] = field === 'connections' ? target.value === 'yes' : target.value;
-    };
-    host.onclick = ({ target }) => {
-      const { addNetwork, removeNetwork } = target.dataset;
-      if (addNetwork !== undefined) {
-        rows.push({ network: '', environment: '', connections: true });
-        show();
-        focus(`[data-network-field="network"][data-index="${rows.length - 1}"]`);
-      } else if (removeNetwork !== undefined) {
-        rows.splice(Number(removeNetwork), 1);
-        show();
-        focus('[data-add-network]');
-      }
-    };
-    show();
-    return {
-      /** The entered assignment, or the first thing that is missing. */
-      read() {
-        for (const [i, n] of rows.entries())
-          for (const [field, message] of [['network', 'Enter an address or a network, such as 10.20.0.0/24.'], ['environment', 'Choose an environment for each network.']])
-            if (!n[field].trim()) {
-              focus(`[data-network-field="${field}"][data-index="${i}"]`);
-              return { problem: message };
-            }
-        return { networks: rows.map((n) => ({ network: n.network.trim(), environment: n.environment, connections: n.connections })),
-          dnsServers: rows.length ? dns.split(/[\s,;]+/).filter(Boolean) : [] };
-      },
-    };
-  }
-  const networkHelp = html`<p id="networks-help">Hosts with an agent report from these private networks. For connections, this server also reaches devices, monitored endpoints and scans there.
-    Two tenants can have the same network for agents. Their hosts then need an enrollment code. A network for connections belongs to one tenant.</p>`;
-
-  const validReview = (r) => typeof r?.revision === 'string' && r.revision && ['stops', 'narrows', 'othersNarrow'].every((k) => typeof r[k] === 'string') &&
-    ['unresolved', 'othersUnresolved', 'installation'].every((k) => Number.isSafeInteger(r[k])) && typeof r.unchecked === 'boolean' && validAssignment(r.removed);
-  /** What the server found, most serious first. It counts and never names the objects of a tenant. */
-  function networkEffect(r) {
-    const names = (n) => `${n} saved ${n === 1 ? 'name' : 'names'}`;
-    return html`${r.stops && html`<div class="notice"><p><strong>Stops working in this tenant: ${r.stops}</strong></p>
-        <p>They stay saved, but VERNIMP refuses them until their network is assigned again. Nothing is delivered to them, and checks and scans of them fail. An alert in the tenant reports it.</p></div>`}
-      ${r.narrows && html`<p>Lose some of their allowed addresses in this tenant: ${r.narrows}.</p>`}
-      ${r.unchecked && html`<p class="notice">This tenant isn’t open, so its hosts and connections could not be checked. Whatever is outside these networks stops working.</p>`}
-      ${r.unresolved > 0 && html`<p>${names(r.unresolved)} in this tenant gave no DNS answer. The effect on ${r.unresolved === 1 ? 'it' : 'them'} is unknown.</p>`}
-      ${r.othersNarrow && html`<p>Lose these networks from their allowed addresses in other tenants: ${r.othersNarrow}.</p>`}
-      ${r.othersUnresolved > 0 && html`<p>${names(r.othersUnresolved)} in other tenants gave no DNS answer. If one leads into these networks, it stops working there.</p>`}
-      ${r.installation > 0 && html`<p>${r.installation} ${r.installation === 1 ? 'channel' : 'channels'} for installation alerts may lead into these networks. Check Installation alerts before you save.</p>`}`;
-  }
-
-  function stateAction(row) {
-    if (!editableTenant(row) || row.isDefault !== false || row.id === V.app.session.activeTenantId) return '';
-    return row.state === 'active' ? 'Suspend' : 'Reactivate';
-  }
-  function registryRows(rows) {
-    if (!rows.length) return empty('No matching tenants', 'Try a different name, ID or status.');
-    return table(['Tenant', fit('Status'), 'Networks', 'Backup retention', ''], rows.map((row) => {
-      const days = row.backupRetentionDays;
-      const action = stateAction(row);
-      const others = html`<button type="button" data-rename-tenant="${row.id}" aria-label="Rename ${row.name} (${row.id})">Rename</button>
-          <button type="button" data-retention-tenant="${row.id}" aria-label="Edit retention for ${row.name} (${row.id})">Edit retention</button>
-          ${action && html`<button type="button" data-state-tenant="${row.id}" aria-label="${action} ${row.name} (${row.id})">${action}</button>`}`;
-      return [
-        html`<strong class="break"><bdi>${row.state === 'deleted' ? 'Deleted tenant' : row.name}</bdi></strong>
-          <small class="break"><bdi>${row.id}</bdi></small>
-          ${row.closedReason && html`<p class="break">${row.closedReason}</p>`}`,
-        row.closedReason ? html`<strong>Closed</strong>${row.state !== 'active' && html`<small>${registryStates[row.state]}</small>`}` : registryStates[row.state],
-        networkCell(row),
-        retentionText(days),
-        editableTenant(row) && html`<div class="actions">${canAssignNetworks(row)
-          ? rowMenu(`tenant-actions-${row.id}`, row.name, html`<button type="button" data-networks-tenant="${row.id}" aria-label="Edit networks for ${row.name} (${row.id})">Edit networks</button>`, others)
-          : others}</div>`,
-      ];
-    }), 'Registered tenants');
-  }
-
-  // Even a new navigation must wait for an outstanding write before reading again.
-  let pendingRegistryWrite;
-  // What was typed into a form the server refused. The next complete list opens the form again, once.
-  // It only fills the form: saving needs a new review.
-  let keptDraft = null;
-  views['settings-tenants'] = {
-    section: 'settings', title: 'Tenants', holdRefresh: () => true,
-    async load() {
-      const session = V.app.session;
-      const token = V.current.token;
-      if (pendingRegistryWrite) await pendingRegistryWrite.catch(() => {});
-      if (session !== V.app.session || token !== V.current.token || !V.ui.canManageTenants())
-        throw new Error('Reload the console to check your access.');
-      const result = await load('tenants');
-      if (!Array.isArray(result?.tenants) || !result.tenants.every((row) => row && typeof row.name === 'string' &&
-          validTenantId(row.id) && typeof row.state === 'string' && Object.hasOwn(registryStates, row.state) &&
-          (row.closedReason === undefined || typeof row.closedReason === 'string') && validNetworks(row) &&
-          Number.isSafeInteger(row.backupRetentionDays) && row.backupRetentionDays >= 0) ||
-          new Set(result.tenants.map((row) => row.id)).size !== result.tenants.length)
-        throw new Error('The registry returned incomplete information. Reload the list.');
-      return { tenants: result.tenants };
-    },
-    render({ tenants }) {
-      if (!V.ui.canManageTenants()) return '';
-      const description = `Registry status does not indicate health or grant access. New and reactivated tenants aren’t available immediately. ${supervisorReload}`;
-      const reload = html`<button type="button" data-action="reload-view">Reload list</button>
-        <button type="button" class="primary" id="new-tenant">Create tenant</button>`;
-      const heading = ['scoped', 'requester'].includes(V.ui.role())
-        ? title('Tenants', description, reload) : settingsTitle('tenants', description, reload);
-      return html`<div class="tenant-registry">${heading}
-        <p id="registry-message" role="status" tabindex="-1"></p>
-        ${tenants.length ? html`<label>Search by name, ID or status<input id="registry-search" type="search" autocomplete="off" /></label>
-          <p id="registry-count" role="status">${tenants.length} registered</p>
-          <div id="registry-results">${registryRows(tenants)}</div>` : empty('No registered tenants', 'Choose Create tenant to register the first tenant.')}
-      </div>`;
-    },
-    bind(main, data) {
-      if (!V.ui.canManageTenants()) return;
-      const { session } = V.app;
-      const { activeTenantId } = session;
-      const { token, hash } = V.current;
-      const current = () => V.ui.canManageTenants() && V.app.session === session && session.activeTenantId === activeTenantId && V.current.token === token &&
-        V.current.data === data && location.hash === hash;
-      async function refreshRegistry(message) {
-        if (!current()) return;
-        // Replace the entire snapshot, even on conflict or lost acknowledgement. Never replay the POST.
-        const reload = V.app.redraw();
-        const next = V.current.token;
-        await reload;
-        if (V.current.token !== next || session !== V.app.session || session.activeTenantId !== activeTenantId ||
-            !V.ui.canManageTenants() || location.hash !== hash) return;
-        const notice = $('#registry-message', main);
-        if (!notice) return toast(message, { tone: 'info' });
-        notice.textContent = message;
-        notice.focus();
-      }
-      const activeForm = (form) => current() && !pendingRegistryWrite && form.isConnected && $('#modal').open;
-      const words = (error) => V.forms.plain(error.message);
-      const keepDraft = (id, draft, message) => { keptDraft = { session, activeTenantId, id, draft, message }; };
-      /** Says why a form is open again, or puts the cursor into its first field. */
-      const startForm = (form, first, message) => {
-        const alert = $('[role=alert]', form);
-        alert.textContent = message;
-        (message ? alert : first)?.focus();
-      };
-      /** Asks the server for the effect and keeps the form open if it refuses. Only Cancel works meanwhile. */
-      async function checkNetworks(form, body, stale) {
-        const submit = $('[type=submit]', form);
-        const alert = $('[role=alert]', form);
-        const label = submit.textContent;
-        const controls = [submit, ...form.querySelectorAll('input, select, [data-add-network], [data-remove-network]')];
-        alert.textContent = '';
-        for (const control of controls) control.disabled = true;
-        submit.textContent = 'Checking…';
-        try {
-          const review = await api.call('reviewTenantNetworks', { body });
-          if (!activeForm(form)) return null;
-          if (!validReview(review)) throw new Error();
-          return review;
-        } catch (error) {
-          if (!activeForm(form)) return null;
-          if (stale && error.code === 'networks_changed') {
-            await stale(words(error));
-            return null;
-          }
-          alert.textContent = [400, 409].includes(error.status) ? words(error) : 'The networks could not be checked. Nothing was changed. Try again.';
-          alert.focus();
-          return null;
-        } finally {
-          for (const control of controls) control.disabled = false;
-          submit.textContent = label;
-        }
-      }
-      function createForm(draft = {}, message = '') {
-        if (!current() || pendingRegistryWrite) return;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant">
-          <h2 id="modal-title">Create tenant<span data-installation></span></h2>
-          <label>Display name<input id="create-name" required autofocus autocomplete="off" value="${draft.name ?? ''}" aria-describedby="create-name-help" /></label>
-          <p id="create-name-help">${tenantNameHelp}</p>
-          <label>Administrator login name<input id="create-admin" required autocomplete="off" spellcheck="false" autocapitalize="none" value="${draft.adminUsername ?? ''}" aria-describedby="create-admin-help" /></label>
-          <p id="create-admin-help">Use an existing, enabled local administrator account. Directory accounts aren’t supported.</p>
-          <label>Backup retention (days)<input id="create-days" required inputmode="numeric" value="${draft.backupRetentionDays ?? ''}" aria-describedby="create-days-help" /></label>
-          <p id="create-days-help">Enter 1 to 36500 days, or 0 for no automatic cleanup.</p>
-          <h3>Private networks</h3>
-          ${networkHelp}
-          <p>You can assign networks later. Without them, the tenant reaches public addresses only.</p>
-          <div class="tenant-networks" id="create-networks"></div>
-          <p role="alert" tabindex="-1"></p>
-          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Review tenant</button></div></form>`, { wide: true });
-        const form = $('#create-tenant', root);
-        const editor = networkEditor($('#create-networks', form), draft);
-        startForm(form, $('#create-name', form), message);
-        const invalid = (selector, message) => {
-          $('[role=alert]', form).textContent = message;
-          $(selector, form).focus();
-        };
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (!activeForm(form)) return;
-          const name = $('#create-name', form).value.trim();
-          const adminUsername = $('#create-admin', form).value.trim();
-          const days = $('#create-days', form).value.trim();
-          if (!validTenantName(name)) return invalid('#create-name', 'Check the length and characters in the name.');
-          if (!adminUsername) return invalid('#create-admin', 'Enter the login name of an enabled local administrator account.');
-          if (!/^\d+$/.test(days) || Number(days) > 36500) return invalid('#create-days', 'Enter a whole number from 0 to 36500.');
-          const body = { name, adminUsername, backupRetentionDays: Number(days) };
-          const { problem, networks, dnsServers } = editor.read();
-          if (problem) {
-            $('[role=alert]', form).textContent = problem;
-            return;
-          }
-          if (!networks.length) return reviewTenant(body);
-          const review = await checkNetworks(form, { networks, dnsServers });
-          if (review) reviewTenant({ ...body, networks, dnsServers, networksRevision: review.revision }, review);
-        };
-      }
-      function reviewTenant(body, review) {
-        const { name, adminUsername, backupRetentionDays, networks = [], dnsServers } = body;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="confirm-tenant">
-          <h2 id="modal-title">Review tenant<span data-installation></span></h2>
-          <p>Create this tenant and grant the local account administrator access?</p>
-          <p class="break">New tenant: <strong><bdi>${name}</bdi></strong></p>
-          <p class="break">Administrator login: <strong><bdi>${adminUsername}</bdi></strong></p>
-          <p>Backup retention: ${retentionText(backupRetentionDays)}</p>
-          ${networks.length ? html`<h3>Private networks</h3>${networkList(networks, dnsServers)}${networkEffect(review)}` : html`<p>Private networks: None. You can assign them later with Edit networks.</p>`}
-          <p>The new tenant won’t be available immediately. ${supervisorReload} You’ll stay in your current tenant.</p>
-          <div class="dialog-footer"><button type="button" id="edit-tenant" autofocus>Back</button>
-            <button class="primary" type="submit">Create tenant</button></div></form>`);
-        const form = $('#confirm-tenant', root);
-        const back = $('#edit-tenant', form);
-        back.onclick = () => { if (activeForm(form)) createForm(body); };
-        back.focus();
-        let sent = false;
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (sent || !activeForm(form)) return;
-          sent = true;
-          closeModal();
-          put(main, html`<p role="status">Creating tenant…</p>`);
-          let message = 'Creation not confirmed. A matching name does not confirm administrator access. Preserve the evidence and check the registry and administrator assignment. Do not repeat the request.';
-          try {
-            pendingRegistryWrite = api.call('createTenant', { body });
-            const answer = await pendingRegistryWrite;
-            if (validTenantId(answer?.id) && answer.name === name && answer.state === 'active' &&
-                answer.backupRetentionDays === backupRetentionDays && answer.restartRequired === true)
-              message = `Created ${name} (${answer.id}) in the registry. ${supervisorReload} Check tenant access separately.`;
-          } catch (error) {
-            // Only an answer that rules the tenant out opens the form again. After a lost one it may exist.
-            if (error.status >= 400 && !error.outcomeUnknown) {
-              message = `The tenant was not created. ${words(error)}`;
-              if (error.status === 400 && !networks.length) message = 'Creation rejected. Check the name, enabled local administrator account and backup retention.';
-              if (error.status === 409 && !networks.length) message = 'The tenant was not created. Check for a conflicting name and the local administrator account.';
-              keepDraft('', body, message);
-            }
-          } finally {
-            pendingRegistryWrite = null;
-          }
-          await refreshRegistry(message);
-        };
-      }
-      $('#new-tenant', main).onclick = () => createForm();
-      if (keptDraft) {
-        const { id, draft, message, ...from } = keptDraft;
-        const row = id && data.tenants.find((item) => item.id === id);
-        keptDraft = null;
-        if (from.session === session && from.activeTenantId === activeTenantId) {
-          if (!id) createForm(draft, message);
-          else if (row && canAssignNetworks(row) && (row.networksFault || !sameAssignment(row, draft))) editNetworks(row, draft, message);
-        }
-      }
-      if (!data.tenants.length) return;
-      const search = $('#registry-search', main);
-      const results = $('#registry-results', main);
-      search.oninput = () => {
-        if (!current()) return;
-        const words = search.value.trim().toLowerCase().split(/\s+/);
-        const matches = data.tenants.filter(({ id, name, state, closedReason }) => {
-          const text = `${id} ${state === 'deleted' ? '' : name} ${state} ${closedReason ? 'closed' : ''}`.toLowerCase();
-          return words.every((word) => text.includes(word));
-        });
-        $('#registry-count', main).textContent = `${matches.length} of ${data.tenants.length} registered`;
-        put(results, registryRows(matches));
-      };
-      function confirmState(row) {
-        const action = stateAction(row);
-        if (!action) return;
-        const { id, state: previousState, name } = row;
-        const suspending = previousState === 'active';
-        const state = suspending ? 'suspended' : 'active';
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-state">
-          <h2 class="break" id="modal-title">${action} <bdi>${name}</bdi>?</h2>
-          <p class="break">Tenant ID: <bdi>${id}</bdi></p>
-          <p id="state-impact">${suspending
-            ? 'Suspension stops automatic certificate renewals. Certificates may expire while this tenant is suspended.'
-            : `This marks the tenant active in the registry. Renewals won’t resume immediately. ${supervisorReload}`}</p>
-          <p>You’ll stay in your current tenant.</p>
-          <div class="dialog-footer"><button type="button" id="cancel-state" data-action="cancel-editor" autofocus>Cancel</button>
-            <button type="submit" class="primary" aria-describedby="state-impact">${action} tenant</button></div></form>`);
-        const form = $('#tenant-state', root);
-        $('#cancel-state', form).focus();
-        let sent = false;
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (sent || !activeForm(form) || row.id !== id || row.name !== name || row.state !== previousState ||
-              !data.tenants.includes(row) || !stateAction(row)) return;
-          sent = true;
-          closeModal();
-          put(main, html`<p role="status">${suspending ? 'Suspending' : 'Reactivating'} tenant…</p>`);
-          let message = `Status change for ${id} not confirmed. Preserve the evidence and check the registry and service. Do not repeat the request.`;
-          try {
-            pendingRegistryWrite = api.call('setTenantState', { body: { id, previousState, state } });
-            const answer = await pendingRegistryWrite;
-            if (answer?.id === id && answer.state === state && answer.restartRequired === !suspending) {
-              message = `The registry recorded ${id} as ${state}.`;
-              if (!suspending) message += ` ${supervisorReload} Check tenant availability and certificate renewals separately.`;
-            }
-          } catch (error) {
-            if (error.status === 409) message = `Status change for ${id} not confirmed. Review the latest registry status. Do not repeat the request.`;
-          } finally {
-            pendingRegistryWrite = null;
-          }
-          await refreshRegistry(message);
-        };
-      }
-      function editNetworks(row, draft = row, message = '') {
-        if (!canAssignNetworks(row)) return;
-        const { id, name } = row;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-networks" aria-describedby="networks-help">
-          <h2 class="break" id="modal-title">Private networks of <bdi>${name}</bdi><span data-installation></span></h2>
-          ${networkHelp}
-          ${row.networksFault && html`<p class="notice">${row.networksFault}</p>`}
-          ${draft !== row && !row.networksFault && html`<h3>Assigned now</h3>${row.networks.length ? networkList(row.networks, row.dnsServers) : html`<p>None</p>`}
-            <h3>Your entries</h3>`}
-          <div class="tenant-networks" id="edit-networks"></div>
-          <p role="alert" tabindex="-1"></p>
-          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Review networks</button></div></form>`, { wide: true });
-        const form = $('#tenant-networks', root);
-        const host = $('#edit-networks', form);
-        const editor = networkEditor(host, draft);
-        startForm(form, $('input, [data-add-network]', host), message);
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (!activeForm(form) || !data.tenants.includes(row)) return;
-          const { problem, ...next } = editor.read();
-          if (problem || (!row.networksFault && sameAssignment(next, row))) {
-            $('[role=alert]', form).textContent = problem || 'Nothing changed yet.';
-            return;
-          }
-          const review = await checkNetworks(form, { id, assignmentRevision: row.assignmentRevision, ...next }, async (message) => {
-            keepDraft(id, next, message);
-            closeModal();
-            await refreshRegistry(message);
-          });
-          if (review) reviewNetworks(row, next, review);
-        };
-      }
-      function reviewNetworks(row, next, review) {
-        const { id, name } = row;
-        const { removed } = review; // Compared with the networks saved at the time of the review.
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="confirm-networks">
-          <h2 class="break" id="modal-title">Save the networks of <bdi>${name}</bdi>?<span data-installation></span></h2>
-          <p class="break">Tenant ID: <bdi>${id}</bdi></p>
-          ${networkEffect(review)}
-          <h3>Assigned after saving</h3>
-          ${next.networks.length ? networkList(next.networks, next.dnsServers) : html`<p>None. The tenant reaches public addresses only.</p>`}
-          ${removed.networks.length + removed.dnsServers.length > 0 && html`<h3>Removed or changed</h3>${networkList(removed.networks, removed.dnsServers)}`}
-          <p>The change applies at once and is recorded in the history of the tenant.${removed.networks.some((n) => n.connections) && ' Devices that the tenant has connected to stay reserved for it.'}</p>
-          <div class="dialog-footer"><button type="button" id="back-networks" autofocus>Back</button>
-            <button class="primary" type="submit">Save networks</button></div></form>`, { wide: true });
-        const form = $('#confirm-networks', root);
-        const back = $('#back-networks', form);
-        back.onclick = () => { if (activeForm(form)) editNetworks(row, next); };
-        back.focus();
-        let sent = false;
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (sent || !activeForm(form) || !data.tenants.includes(row) || !canAssignNetworks(row)) return;
-          sent = true;
-          closeModal();
-          put(main, html`<p role="status">Saving networks…</p>`);
-          let message = `The networks of ${id} are not confirmed. Check the networks assigned now before making another change.`;
-          let saved = false;
-          try {
-            pendingRegistryWrite = api.call('setTenantNetworks', { body: { id, revision: review.revision, ...next } });
-            const answer = await pendingRegistryWrite;
-            saved = answer?.id === id && answer.networks?.length === next.networks.length && typeof answer.restartRequired === 'boolean';
-            if (saved) message = `Saved the networks of ${name}.${answer.restartRequired ? ' The running tenant could not take all of them. Restart the service.' : ''}`;
-          } catch (error) {
-            if (error.status >= 400 && !error.outcomeUnknown) message = `The networks were not saved. ${words(error)}`;
-          } finally {
-            pendingRegistryWrite = null;
-          }
-          if (!saved) keepDraft(id, next, message);
-          await refreshRegistry(message);
-        };
-      }
-      function editRetention(row) {
-        const { id, name, backupRetentionDays: previousDays } = row;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-retention">
-          <h2 id="modal-title">Edit backup retention</h2>
-          <p class="break"><strong><bdi>${name}</bdi></strong> (<bdi>${id}</bdi>)</p>
-          <p>Current retention: ${retentionText(previousDays)}</p>
-          <label>Backup retention (days)<input id="retention-days" required inputmode="numeric" value="${previousDays}" aria-describedby="retention-help" /></label>
-          <p id="retention-help">Enter 0 to turn off automatic cleanup. Saving does not delete backups. A shorter period can remove older backups at the next cleanup.</p>
-          <div id="retention-zero" hidden><label class="check"><input type="checkbox" id="confirm-zero" /> Turn off automatic cleanup for this tenant</label></div>
-          <p role="alert"></p>
-          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Save retention</button></div></form>`);
-        const form = $('#tenant-retention', root);
-        const input = $('#retention-days', form);
-        const confirm = $('#confirm-zero', form);
-        const alert = $('[role=alert]', form);
-        input.focus();
-        input.oninput = () => {
-          alert.textContent = '';
-          confirm.checked = false;
-          $('#retention-zero', form).hidden = !/^0+$/.test(input.value.trim()) || previousDays === 0;
-        };
-        let sent = false;
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (sent || !activeForm(form) || !data.tenants.includes(row) || !editableTenant(row) ||
-              row.id !== id || row.name !== name || row.backupRetentionDays !== previousDays) return;
-          const raw = input.value.trim();
-          const days = Number(raw);
-          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(days) || days === previousDays) {
-            alert.textContent = 'Enter a different whole number of days, starting at 0.';
-            return input.focus();
-          }
-          if (days === 0 && !confirm.checked) {
-            $('#retention-zero', form).hidden = false;
-            alert.textContent = 'Confirm that you want to turn off automatic cleanup.';
-            return confirm.focus();
-          }
-          sent = true;
-          closeModal();
-          put(main, html`<p role="status">Saving backup retention…</p>`);
-          let message = `Backup retention for ${id} not confirmed. Check the registry before making another change.`;
-          try {
-            pendingRegistryWrite = api.call('setTenantRetention', { body: { id, previousDays, days } });
-            const answer = await pendingRegistryWrite;
-            if (answer?.id === id && answer.backupRetentionDays === days)
-              message = `Saved backup retention for ${id}: ${retentionText(days)}.`;
-          } catch (error) {
-            if (error.status === 409) message = 'The registry changed. Review the current retention before editing again.';
-            if (error.status === 400) message = 'Retention not accepted. Check the number of days.';
-          } finally {
-            pendingRegistryWrite = null;
-          }
-          await refreshRegistry(message);
-        };
-      }
-      results.onclick = (event) => {
-        const target = event.target.closest('[data-rename-tenant], [data-state-tenant], [data-retention-tenant], [data-networks-tenant]');
-        if (!target || !current() || pendingRegistryWrite) return;
-        const { stateTenant, renameTenant, retentionTenant, networksTenant } = target.dataset;
-        const row = data.tenants.find((item) => item.id === (stateTenant ?? retentionTenant ?? networksTenant ?? renameTenant));
-        if (!row || !editableTenant(row)) return;
-        if (stateTenant !== undefined) return confirmState(row);
-        if (retentionTenant !== undefined) return editRetention(row);
-        if (networksTenant !== undefined) return editNetworks(row);
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="rename-tenant">
-          <h2 id="modal-title">Rename tenant</h2>
-          <p class="break">Changing <strong><bdi>${row.name}</bdi></strong>. The tenant ID stays <bdi>${row.id}</bdi>.</p>
-          <label>New display name<input required autofocus autocomplete="off" value="${row.name}" aria-describedby="rename-help" /></label>
-          <p id="rename-help">${tenantNameHelp}</p>
-          <p role="alert"></p>
-          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Rename tenant</button></div></form>`);
-        const form = $('#rename-tenant', root);
-        const input = $('input', form);
-        let sent = false;
-        form.onsubmit = async (event) => {
-          event.preventDefault();
-          if (sent || !activeForm(form)) return;
-          const name = input.value.trim();
-          if (name === row.name || !validTenantName(name)) {
-            $('[role=alert]', form).textContent = name === row.name ? 'Enter a different name.' : 'Check the length and characters in the name.';
-            input.focus();
-            return;
-          }
-          sent = true;
-          closeModal();
-          put(main, html`<p role="status">Renaming tenant…</p>`);
-          let message = 'Rename not confirmed. Check the current name before making another change.';
-          try {
-            pendingRegistryWrite = api.call('renameTenant', { body: { id: row.id, previousName: row.name, name } });
-            const answer = await pendingRegistryWrite;
-            if (answer?.id === row.id && answer.name === name) message = `Renamed ${row.id} to ${name}.`;
-          } catch (error) {
-            if (error.status === 409) message = 'The registry changed or the name is in use. Review the list before renaming.';
-            if (error.status === 400) message = 'Name not accepted. Check the spelling and choose a different name.';
-          } finally {
-            pendingRegistryWrite = null;
-          }
-          await refreshRegistry(message);
-        };
-      };
-    },
-  };
 
   // ---- combined installation: one-time conversion to tenants ---------------------------------
   // The same page and address as the registry. A combined installation has no tenant in its session, so
@@ -683,18 +133,21 @@
   const CONVERSION_PAGES = {
     '#settings/updates': 'Open Platform updates', '#settings/users': 'Open Users', '#settings/signin': 'Open Sign-in',
     '#settings/address': 'Open Console address', '#settings/ca': 'Open Certificate authorities', '#settings/notifications': 'Open Notifications',
-    '#alerts': 'Open Alerts', '#jobs': 'Open Jobs',
+    '#settings/backup': 'Open Backup', '#alerts': 'Open Alerts', '#jobs': 'Open Jobs',
   };
   const consoleAddress = (link) => link === undefined || (typeof link === 'string' && /^#[a-z]+(\/[A-Za-z0-9_-]+)*$/.test(link));
   const validBlockers = (rows) => Array.isArray(rows) && rows.length > 0 && rows.every((b) => b &&
     ['code', 'title', 'action'].every((key) => typeof b[key] === 'string' && b[key]) && consoleAddress(b.link) &&
-    (b.objects === undefined || (Array.isArray(b.objects) && b.objects.every((o) => o && typeof o.label === 'string' && consoleAddress(o.link)))));
+    (b.objects === undefined || (Array.isArray(b.objects) && b.objects.every((o) => o && typeof o.label === 'string' && consoleAddress(o.link) &&
+      (o.jobKind === undefined || typeof o.jobKind === 'string') && (o.hint === undefined || typeof o.hint === 'string') && (o.nextAttempt === undefined || Number.isFinite(Date.parse(o.nextAttempt)))))));
+  // The server names a job by its kind; the console has the words for it.
+  const blockerLabel = (o) => (o.jobKind && V.jobWords && o.label.endsWith(o.jobKind) ? o.label.slice(0, -o.jobKind.length) + V.jobWords(o.jobKind) : o.label);
   /** Everything the server found, in the order in which it makes sense to act. */
   function conversionBlockers(rows) {
     return html`<ul class="plain conversion-blockers">${rows.map((b) => html`<li>
       <h3>${b.title}</h3>
       <p>${b.action}</p>
-      ${b.objects?.length && html`<ul>${b.objects.map((o) => html`<li class="break">${o.link ? html`<a href="${o.link}">${o.label}</a>` : o.label}</li>`)}
+      ${b.objects?.length && html`<ul>${b.objects.map((o) => html`<li class="break">${o.link ? html`<a href="${o.link}">${blockerLabel(o)}</a>` : blockerLabel(o)}${o.hint && html`<small>${o.hint}</small>`}${o.nextAttempt && html`<small>Next attempt ${V.ui.when(o.nextAttempt)}</small>`}</li>`)}
         ${b.more && html`<li>More of these exist. The list continues when these are cleared.</li>`}</ul>`}
       ${b.link && html`<div class="actions">${linkButton(CONVERSION_PAGES[b.link] || 'Open page', b.link)}</div>`}
     </li>`)}</ul>`;
@@ -744,7 +197,7 @@
           <ul>
             <li>The service goes offline during the conversion. Afterwards you sign in again.</li>
             <li>All active administrators will manage the platform. Other accounts keep their roles in the first tenant. Disabled and retired accounts stay inactive.</li>
-            <li>From then on, updates and backups run offline.</li>
+            <li>From then on, updates run offline. VERNIMP backs up all tenants together every day.</li>
             <li>Make a current backup first. In an LXC container or VM, restoring a complete snapshot can silently bring back old data and deleted keys. For independent rollback protection, use the external storage procedure in the runbook instead of converting here.</li>
           </ul>`
         : html`<p role="status"><strong>${conversionCount(blockers.length)}</strong></p>${conversionBlockers(blockers)}`;
@@ -875,13 +328,14 @@
       ${outcome !== 'accepted' && html`<div class="actions"><button type="button" class="primary" data-action="reload-view">Reload</button></div>`}`;
   }
   // One address for both: the registry for a split installation, the conversion for a combined one.
-  const registryView = views['settings-tenants'];
-  const tenantsPage = () => (V.ui.canConvertTenants() ? conversionView : registryView);
+  const tenantsPage = () => (V.ui.canConvertTenants() ? conversionView : V.tenantRegistry); // views-tenants.js
   views['settings-tenants'] = {
-    ...registryView,
+    section: 'settings', title: 'Tenants',
+    holdRefresh: () => tenantsPage().holdRefresh?.() ?? true,
+    busy: (data) => !!tenantsPage().busy?.(data),
     load: (...args) => tenantsPage().load(...args),
     render: (...args) => tenantsPage().render(...args),
-    bind: (...args) => tenantsPage().bind(...args),
+    bind: (...args) => tenantsPage().bind?.(...args),
   };
 
   const STATUS_WORDS = {
@@ -892,7 +346,7 @@
     const [tone, text] = p.status === 'ok' ? normal : STATUS_WORDS[p.status] || ['warning', p.status];
     return html`${chip(tone, text)}${p.statusDetail && html`<small>${p.statusDetail}</small>`}`;
   };
-  const addButton = (label, href, any) => (may('manage') ? linkButton(label, href, any ? '' : 'primary') : '');
+  const addButton = (label, href) => (may('manage') ? linkButton(label, href, 'primary') : '');
 
   /** A secret that is typed once and sent once. JSON objects are sent as objects, anything else as text. */
   const parseCredential = (text) => {
@@ -957,13 +411,13 @@
       return (v) => names.map((name) => v[name]).filter(Boolean);
     }
     const recursive = servers('recursive', 'Recursive DNS', installed.recursive, current.recursive,
-      'Uses the server’s own DNS when available. Public endpoint checks need an explicit resolver in dns_resolvers.');
+      'Uses the server’s own DNS when available. Checks of public endpoints need a DNS server listed under Server settings.');
     const zones = Object.keys(installed.zoneServers).sort().map((zone, i) => [
       zone, servers(`zone${i}`, `Name server for ${zone}`, installed.zoneServers[zone], current.zoneServers[zone], 'No server pinned.'),
     ]);
     const validation = servers('validation', 'ACME validation', installed.validation, current.validation,
-      V.app.session?.activeTenantId ? 'Enrollment checks need private DNS servers. The platform administrator assigns them to an added tenant. The first tenant uses acme_validation_resolvers on this host.'
-        : 'Enrollment checks need private DNS servers in acme_validation_resolvers on this host.');
+      V.app.session?.activeTenantId ? 'Enrollment checks need private DNS servers. The platform administrator assigns them to an added tenant. The first tenant uses those under Server settings.'
+        : 'Enrollment checks need private DNS servers. Add them under Server settings.');
     fields.push({ name: 'grantWarningDays', type: 'number', label: 'Warn before an enrollment grant expires (days)',
       min: 1, max: 90, required: true, value: current.grantWarningDays,
       hint: `Choose 1 to 90 days. The installation default is ${installed.grantWarningDays} days. This only changes reminders.` });
@@ -973,11 +427,11 @@
       intro: `${data.installationChanged ? 'The installation changed. Review the active choices and warning interval before saving. ' : ''}Choose the servers to use in order. Keep at least one per list. The service checks all selected name servers for each pinned zone.`,
       fields, submit: 'Save settings', done: 'DNS and issuance settings saved.',
       summary: html`<details><summary>Server limits and trust</summary>
-        <p>These settings decide where the service can connect and which issuers and zones qualify for staging. Change them in the server configuration and restart the service.</p>
+        <p>These settings decide where the service can connect and which issuers and zones qualify for staging. Change them under ${V.ui.settingLink('#settings/server', 'Server settings')}.</p>
         <dl class="definition">
-          <div><dt>Recursive DNS (dns_resolvers)</dt><dd>${list(installed.recursive)}</dd></div>
-          <div><dt>Zone pins (dns_zone_servers)</dt><dd>${list(zones.map(([z]) => z + ' → ' + installed.zoneServers[z].join(', ')))}</dd></div>
-          <div><dt>ACME validation (acme_validation_resolvers)</dt><dd>${list(installed.validation)}</dd></div>
+          <div><dt>Recursive DNS</dt><dd>${list(installed.recursive)}</dd></div>
+          <div><dt>Zone pins</dt><dd>${list(zones.map(([z]) => z + ' → ' + installed.zoneServers[z].join(', ')))}</dd></div>
+          <div><dt>ACME validation</dt><dd>${list(installed.validation)}</dd></div>
           <div><dt>Staging zones</dt><dd>${list(data.stagingZones)}</dd></div>
           <div><dt>Staging directories</dt><dd>${list(data.stagingDirectories)}</dd></div>
           <div><dt>Private production directories</dt><dd>${list(Object.entries(data.privateDirectories).map(([url, ip]) => url + ' → ' + ip))}</dd></div>
@@ -991,7 +445,8 @@
     });
   });
 
-  const removeProfile = (p, kind) => profileAdmin() && button('Delete profile…', { action: 'delete-issuer-profile', data: { id: p.id, kind } });
+  // A profile that records refer to is retired, one that was never used is deleted.
+  const removeProfile = (p, kind) => profileAdmin() && (p.hasHistory ? V.profileRetire?.button(p, kind) : button('Delete profile…', { action: 'delete-issuer-profile', data: { id: p.id, kind } }));
   V.actions.register('delete-issuer-profile', (el) => {
     if (!profileAdmin()) return;
     const dns = el.dataset.kind === 'dns';
@@ -1113,7 +568,7 @@
     // A private directory can require EAB even when its preset normally does not.
     const fixedWithoutEAB = entry?.directoryUrl && entry.eab === 'none';
     const eab = !p.accountRegistered && !fixedWithoutEAB && (p.eabConfigured || entry?.eab === 'required' || p.status === 'credential_rejected');
-    const remove = !p.accountRegistered && !p.abandonedOrders && removeProfile(p, 'ca');
+    const remove = removeProfile(p, 'ca');
     const test = profileAdmin() && p.source === 'acme' && button('Test…', { action: 'test-ca', data: { id: p.id, name: p.name } });
     const credential = eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') });
     const again = reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') });
@@ -1123,16 +578,14 @@
       next !== credential && credential, next !== again && again, remove]);
   };
 
-  // One action stays visible. The others wait behind More, unless there are only one or two.
-  const caRow = (p, first, others) => {
-    const rest = others.filter(Boolean);
-    return html`<div class="row-actions">${rest.length > 2 ? rowMenu(`ca-actions-${p.id}`, p.name, first, rest) : html`${first}${rest}`}</div>`;
-  };
+  const caRow = (p, first, others) => V.ui.rowActions(`ca-actions-${p.id}`, p.name, first, others);
 
   // An old job may outlive its profile. Never point to a different row in its place.
-  function profileNote(profiles, id) {
+  function profileNote(profiles, id, retired = []) {
     if (!id) return '';
     const profile = profiles.find(p => p.id === id);
+    const past = retired.find(p => p.id === id);
+    if (past) return html`<p class="notice" role="status"><strong>${past.name}</strong> was retired on ${V.ui.date(past.retiredAt)}. It is listed under Retired.</p>`;
     return html`<p class="notice" role="status">${profile
       ? html`Showing <strong>${profile.name}</strong> first.`
       : 'The linked profile is no longer available. Review the current profiles below.'}</p>`;
@@ -1154,13 +607,13 @@
     title: 'Certificate authorities',
     holdRefresh: V.ui.rowMenuOpen,
     load: async () => ({ ...(await load('caProfiles')), ...(await load('caCatalogue')) }),
-    render({ caProfiles, entries }, { profile } = {}) {
-      const actions = html`${addButton('Add an ACME CA', '#settings/ca/new', caProfiles.length)}
-        ${may('manage') && linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}
+    render({ caProfiles, retired, entries }, { profile } = {}) {
+      const actions = html`${V.issuanceSettingsButton()}
         ${may('manage') && linkButton('Create VERNIMP CA', '#settings/ca/vernimp/new')}
-        ${V.issuanceSettingsButton()}`;
+        ${may('manage') && linkButton('Add Microsoft AD CS', '#settings/ca/adcs/new')}
+        ${addButton('Add an ACME CA', '#settings/ca/new')}`;
       return html`${settingsTitle('ca', 'The services that sign certificates. A registered ACME account still needs an issuance and renewal test.', actions)}
-        ${profileNote(caProfiles, profile)}
+        ${profileNote(caProfiles, profile, retired)}
         ${panel('Certificate authorities', caProfiles.length
           ? V.tables.list('ca-profile', profileFirst(caProfiles, profile), caSpec((p) => p.source === 'vernimp' ? [
                 html`<a href="${V.issuingCA.href(p.id)}"><strong>${p.name}</strong></a>`,
@@ -1189,7 +642,8 @@
                 html`${statusChip(p, p.accountRegistered ? ['success', 'Account registered'] : ['neutral', 'Configured'])}${p.abandonedOrders > 0 && html`<small>${p.abandonedOrders} order${p.abandonedOrders === 1 ? '' : 's'} abandoned</small>`}`,
                 caActions(p, caEntry(entries, p.catalogueId)),
               ]))
-          : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length })}
+          : empty('No CA yet', 'A certificate authority signs your certificates. Start with a staging CA.', addButton('Add an ACME CA', '#settings/ca/new')), { count: caProfiles.length, only: true })}
+        ${V.profileRetire?.section(retired, (type) => type === 'adcs-agent' ? 'Microsoft AD CS' : 'ACME', retired?.some((p) => p.id === profile))}
         <details class="destination">
           <summary>Choosing a CA for machine TLS certificates</summary>
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
@@ -1206,8 +660,11 @@
     description: 'Choose an ACME directory. Use staging to test issuance before adding a production CA.',
     wide: true,
     load: (_route, { entries }) => ({ entries }),
-    bind(root, { entries }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel } = {}) {
+    bind(root, { entries }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel, brief, taken } = {}) {
       if (!host) return;
+      // The setup guide starts with a test CA and proposes a name, so only the contact is left to fill in.
+      const plainName = (id) => (id && id !== 'other' && caEntry(entries, id)?.name.replace(/[^\w .-]/g, '')) || '';
+      const test = brief && caEntry(entries, 'letsencrypt-staging')?.id;
       const labelOf = (entry) => entry.id === 'other' ? 'Another ACME CA (enter the details)' : entry.name;
       const docs = (chosen) => chosen.docsUrl && html`<a href="${chosen.docsUrl}" target="_blank" rel="noreferrer">${chosen.id === 'other' ? 'ACME documentation' : `${chosen.name} documentation`}</a>`;
       const form = V.forms.mount(host, {
@@ -1220,23 +677,27 @@
         clearSecrets: true,
         redrawOn: ['catalogueId'],
         discardSecretsOn: ['catalogueId'],
+        brief: brief && ['catalogueId'],
+        start: test && { catalogueId: test },
+        propose: brief && { name: (v) => plainName(v.catalogueId) },
+        taken,
         fields: (values) => {
           const chosen = caEntry(entries, values.catalogueId);
           const known = chosen?.directoryUrl;
           const eab = ['required', 'optional'].includes(chosen?.eab);
           return [
           { name: 'catalogueId', label: 'Start from', flag: false, type: 'select', placeholder: 'Choose a CA…', options: entries.map((e) => ({ value: e.id, label: labelOf(e) })),
-            hint: !onCancel && chosen && html`${chosen.notes} ${docs(chosen)}` },
-          { name: 'name', label: 'Name', type: 'text', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
+            hint: !onCancel && chosen && html`${chosen.id !== test && chosen.notes} ${docs(chosen)}` },
+          { name: 'name', label: 'Name', type: 'text', required: true, value: brief ? plainName(values.catalogueId) : undefined, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
           { name: 'directoryUrl', column: 'right', section: eab && chosen.id !== 'other' ? `Credentials from ${chosen.name}` : 'Directory settings', label: 'ACME directory URL', type: 'text', inputType: 'url', required: true,
             value: known || values.directoryUrl, derivedValue: true, readOnly: !!known,
             hint: known ? 'For a different directory, choose “Another ACME CA” under Start from.' : chosen?.eabHelp,
             validate: (v) => (/^https:\/\/[^\s/]+\S*$/i.test(v) ? '' : 'Enter an https:// address.') },
           ...(eab ? eabFields(chosen.eab === 'required', known ? chosen.eabHelp : '').map((field) => ({ ...field, column: 'right' })) : []),
-          { name: 'contactEmail', label: 'Contact email', type: 'text', inputType: 'email', required: true, hint: 'The CA writes here about expiring certificates and problems.', validate: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? '' : 'Enter an email address.') },
+          { name: 'contactEmail', label: 'Contact email', type: 'text', inputType: 'email', required: true, hint: 'The CA writes here when a certificate expires.', validate: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? '' : 'Enter an email address.') },
           chosen?.environment === 'production' ? { name: 'environment', label: 'Environment', type: 'display', flag: false, derivedValue: true, value: 'Production' }
             : V.settingsFields.environment('', { derived: true }),
-          { name: 'tlsRootsPem', label: 'Roots that vouch for the CA’s own server', type: 'textarea', advanced: true, mono: true, rows: 3, hint: 'For a private directory, enter the PEM roots that verify its HTTPS server here. The server owner must allow the exact URL and IP in private_acme_directories. Public directories can use system trust.' },
+          { name: 'tlsRootsPem', label: 'Roots that vouch for the CA’s own server', type: 'textarea', advanced: true, mono: true, rows: 3, hint: 'For a private directory, enter the PEM roots that verify its HTTPS server here. Its exact URL and IP address must also be listed under Settings → Server settings → Certificate authorities. Public directories can use system trust.' },
           { name: 'issuerRootsPem', label: 'Roots that issue the certificates', type: 'textarea', advanced: true, mono: true, rows: 3, hint: 'For a private directory, enter the PEM roots that verify the issued certificates here. Fill both fields even if they use the same root. Public issuers can use system trust.' },
           testCAField,
           { name: 'allowLoopback', label: 'Allow this CA at a loopback address (lab only)', type: 'checkbox', showWhen: (v) => v.environment === 'lab', hint: 'For a CA running on this same computer. Never for a real CA.' },
@@ -1296,7 +757,7 @@
       intro: 'The CA gives a key ID and an HMAC key. They are used once, to register the account. Anything stored before is discarded.',
       fields: eabFields(true, el.dataset.help || 'You find both in your account at the CA.'),
       submit: 'Save credential',
-      done: 'The EAB credential was stored. Retry the work that stopped, or issue the certificate: the account is registered then.',
+      done: 'EAB credential saved. The account is registered with the next order.',
       request: (v) => api.call('setCaEab', { params: { id: el.dataset.id }, body: { eabKid: v.eabKid, eabHmacKey: v.eabHmacKey } }),
     }),
   );
@@ -1312,29 +773,30 @@
   const dnsRowActions = (p, provider) => {
     if (!may('manage')) return '';
     const replace = button('Replace credential…', { action: 'replace-dns', data: { id: p.id, name: p.name } });
-    const edits = profileAdmin() && html`${button(p.challenge ? 'Edit names…' : provider?.singleZone ? 'Edit zone…' : 'Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } })}${removeProfile(p, 'dns')}`;
-    if (provider?.journaledOnly) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, replace, edits) : replace;
+    const edits = profileAdmin() && [button(p.challenge ? 'Edit names…' : provider?.singleZone ? 'Edit zone…' : 'Edit zones…', { action: 'edit-dns-zones', data: { id: p.id } }), removeProfile(p, 'dns')];
+    const row = (first, ...others) => V.ui.rowActions(`dns-actions-${p.id}`, p.name, first, others);
+    if (provider?.journaledOnly) return row(replace, edits);
     const test = button('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' '), challenge: p.challenge || '' } });
-    if (p.challenge) return edits ? rowMenu(`dns-actions-${p.id}`, p.name, test, edits) : test;
+    if (p.challenge) return row(test, edits);
     if (p.testCleanup && profileAdmin()) {
       const review = button('Review cleanup…', { action: 'review-dns-cleanup', data: { id: p.id } });
-      return rowMenu(`dns-actions-${p.id}`, p.name, review, html`${replace}${test}`);
+      return row(review, replace, test);
     }
     const replaceFirst = p.status === 'credential_rejected';
-    return rowMenu(`dns-actions-${p.id}`, p.name, replaceFirst ? replace : test, html`${replaceFirst ? test : replace}${edits}`);
+    return row(replaceFirst ? replace : test, replaceFirst ? test : replace, edits);
   };
 
   views['settings-dns'] = {
     section: 'settings',
     title: 'DNS providers',
     load: async () => {
-      const [{ dnsProfiles }, { providers }] = await Promise.all([load('dnsProfiles'), load('dnsProviders')]);
-      return { dnsProfiles, providers };
+      const [{ dnsProfiles, retired }, { providers }] = await Promise.all([load('dnsProfiles'), load('dnsProviders')]);
+      return { dnsProfiles, retired, providers };
     },
-    render({ dnsProfiles, providers }, { profile } = {}) {
-      const actions = html`${addButton('Add a DNS provider', '#settings/dns/new', dnsProfiles.length)}${V.issuanceSettingsButton()}`;
+    render({ dnsProfiles, retired, providers }, { profile } = {}) {
+      const actions = html`${V.issuanceSettingsButton()}${addButton('Add a DNS provider', '#settings/dns/new')}`;
       return html`${settingsTitle('dns', 'How VERNIMP proves to an ACME CA that you control a name: with a temporary DNS record, or with an answer from this server.', actions)}
-        ${profileNote(dnsProfiles, profile)}
+        ${profileNote(dnsProfiles, profile, retired)}
         ${panel('DNS providers', dnsProfiles.length
           ? V.tables.list('dns-profile', profileFirst(dnsProfiles, profile), {
               caption: 'DNS providers', noun: 'DNS providers', placeholder: 'Search name, provider or zone', quiet: true,
@@ -1346,21 +808,23 @@
                 { id: 'zones', label: 'Zones or names', value: (p) => p.zones[0], cell: (p) => p.zones.join(', ') },
                 V.tables.environmentColumn(),
                 { id: 'state', label: 'State', fit: true, cell: (p) => html`${p.testCleanup && chip('warning', 'Check test record')}${(!p.testCleanup || p.status !== 'ok') && statusChip(p, ['neutral', 'Configured'])}` },
-                { id: 'actions', label: '', locked: true, cell: (p) => html`<div class="row-actions">${dnsRowActions(p, providers.find((x) => x.id === p.provider))}</div>` },
+                { id: 'actions', label: '', locked: true, cell: (p) => dnsRowActions(p, providers.find((x) => x.id === p.provider)) },
               ],
             })
-          : empty('No DNS provider yet', 'ACME uses a DNS provider to verify names. AD CS and the built-in CA can issue without one.', addButton('Add a DNS provider', '#settings/dns/new')), { count: dnsProfiles.length })}`;
+          : empty('No DNS provider yet', 'ACME uses a DNS provider to verify names. AD CS and the built-in CA can issue without one.', addButton('Add a DNS provider', '#settings/dns/new')), { count: dnsProfiles.length, only: true })}
+        ${V.profileRetire?.section(retired, (type) => providerName(providers, type), retired?.some((p) => p.id === profile))}`;
     },
   };
 
   const credentialName = (field) => `credential_${field}`;
   function dnsFields(chosen) {
     return (chosen?.fields || []).map((f) => chosen.id === 'acme-dns' && f.name === 'accounts' ? ({
-      name: credentialName(f.name), label: 'acme-dns registrations', type: 'accountRows', required: true,
+      name: credentialName(f.name), label: f.description || f.name, type: 'accountRows', required: true,
       hint: 'Use one registration for example.org and *.example.org. Create the CNAME shown for each registration. The two most recent TXT values stay until replaced.',
     }) : ({
       name: credentialName(f.name),
       label: f.description || f.name,
+      placeholder: f.placeholder,
       type: f.choices ? 'select' : f.number ? 'number' : f.multiline ? (f.secret ? 'secretText' : 'textarea') : (f.secret ? 'secret' : 'text'),
       options: f.choices,
       value: f.default,
@@ -1405,10 +869,14 @@
     description: 'Give VERNIMP a credential that can manage challenge records in the zones you list, or let this server answer the CA itself.',
     load: (_route, { providers }) => ({ providers }),
     unavailable: ({ providers }) => !providers.length && html`<p>This server offers no DNS provider.</p>`,
-    bind(root, { providers }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel } = {}) {
+    bind(root, { providers }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel, brief, taken } = {}) {
       if (!host) return;
+      const plainName = (id) => providers.find((x) => x.id === id)?.displayName.replace(/[^\w .-]/g, '');
       V.forms.mount(host, {
         id: 'dns-form',
+        brief: brief && ['provider'],
+        propose: brief && { name: (v) => plainName(v.provider) },
+        taken,
         labelledBy,
         submit: 'Add DNS provider',
         onCancel,
@@ -1418,13 +886,13 @@
         fields: (values) => {
           const chosen = providers.find((x) => x.id === values.provider);
           return [
-            { name: 'name', label: 'Name', type: 'text', required: true, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
+            { name: 'name', label: 'Name', type: 'text', required: true, value: brief ? plainName(values.provider) : undefined, showWhen: (v) => !brief || !!v.provider, hint: '1 to 64 letters, digits, spaces, dots, hyphens or underscores, starting with a letter or digit.' },
             { name: 'provider', label: 'Provider', type: 'picker', required: true, placeholder: 'Choose a provider…', search: 'Search providers', noun: 'provider', value: providers.length === 1 ? providers[0].id : '',
               validate: (id) => sentence(providers.find((x) => x.id === id)?.problem),
               options: providers.map((x) => ({ value: x.id, label: x.labOnly ? `${x.displayName} (lab only)` : x.displayName, group: x.common ? 'Most used' : 'All other providers' })),
               hint: [chosen?.labOnly ? 'This provider works only against a server in the lab, so what you add here is a lab provider.'
                 : [sentence(chosen?.problem), chosen?.help].filter(Boolean).join(' ') || 'What VERNIMP asks for below depends on the provider.', chosen?.tested].filter(Boolean).join(' ') },
-            chosen?.challenge ? namesField() : chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: chosen?.labOnly
+            chosen?.challenge ? namesField() : chosen?.singleZone ? singleZoneField() : { name: 'zones', label: 'Zones', type: 'list', required: true, rows: 3, hint: brief ? 'One per line, for example example.net. VERNIMP can prove every name inside them.' : chosen?.labOnly
                 ? 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider.'
                 : 'One zone per line, for example example.net. Only names inside these zones can be proven with this provider. The server decides the environment from the zones: staging when every zone is one the server lists as a staging zone, production otherwise. In production nothing is ordered, delivered or changed until an administrator has named it in an approval.' },
             ...dnsFields(chosen),
@@ -1497,11 +965,11 @@
     const provider = providers.find((p) => p.id === profile?.provider);
     if (!profile || !provider?.fields?.length) return toast('Provider settings unavailable. Refresh DNS providers and try again.');
     settingsDialog({
-      heading: `Replace credential for ${profile.name}`,
+      heading: `Replace the credential of ${profile.name}`,
       intro: `${provider.displayName} · ${profile.zones.join(', ')}. Enter all credential settings again. Saving replaces the stored settings for every certificate using this profile.`,
       fields: dnsFields(provider),
       submit: 'Replace credential',
-      done: 'Credential replaced. Check the DNS profile before the next renewal.',
+      done: 'Credential replaced.',
       request: (v) => api.call('setDnsCredential', { params: { id: profile.id }, body: { credential: dnsCredential(provider, v) } }),
     });
   });
@@ -1518,7 +986,7 @@
     const visibility = !lookup || /^not checked:/.test(lookup.detail) ? 'Visibility unchecked'
       : !lookup.ok ? 'Not observed during test' : '';
     const retained = /^not removed:/.test(step('remove record')?.detail);
-    return html`${visibility ? chip('info', visibility) : chip('success', 'Test passed')}${retained && chip('neutral', 'Record retained')}`;
+    return html`${visibility ? chip('neutral', visibility) : chip('success', 'Test passed')}${retained && chip('neutral', 'Record retained')}`;
   };
 
   /** Writes one TXT record in the zone and takes it away again, and shows each step. A production profile asks for an approval. */
@@ -1555,7 +1023,7 @@
         ${r.cleanupPending && html`<p>Choose <strong>Review cleanup</strong> in Settings → DNS providers and check all listed values at the provider.</p>`}
         <ol class="test-steps" id="dns-test-steps">${r.steps.map((st) => {
           const expectation = { connect: 'Set up the provider with its stored credential', 'check CNAME': 'Check that the CNAME points to the provider', 'create record': 'Write a temporary TXT record', 'look for record': 'Check whether the record is served yet', 'remove record': 'Clean up the test value', 'check credential': 'Confirm the credential is current', 'record result': 'Save the result in History' };
-          const label = st.name === 'look for record' && !st.ok ? chip('info', 'Not observed')
+          const label = st.name === 'look for record' && !st.ok ? chip('neutral', 'Not observed')
             : /^not (checked|removed):/.test(st.detail) && st.ok ? chip('neutral', 'Not checked or changed')
             : st.ok ? chip('success', 'Done') : chip('error', 'Failed');
           return html`<li>${label} <strong>${expectation[st.name] || st.name}</strong><small>${V.ui.durationWords(st.detail)}</small></li>`;
@@ -1564,17 +1032,19 @@
   });
 
   // ---- target connections ---------------------------------------------------------------------
-  const connectionStatus = (p, adapter) => {
+  const hostRemoved = (host) => host?.state === 'revoked';
+  const connectionStatus = (p, adapter, host) => {
+    if (hostRemoved(host)) return ['warning', 'Computer removed'];
     if (p.status !== 'ok') return STATUS_WORDS[p.status] || ['warning', p.status];
+    if (p.anotherDeviceAnswers) return ['error', 'Another device answers'];
     if (p.notContactedSinceRestore) return ['neutral', 'Awaiting check'];
     if (adapter?.capabilities.in_process) return ['success', 'Ready'];
     if (!p.deviceIdentity) return ['neutral', 'Not contacted yet'];
     if (isCertificateCredential(adapter, p.config)) return ['success', 'Identity verified'];
     return STATUS_WORDS.ok;
   };
-  const connectionState = (p, adapter) => {
-    const status = connectionStatus(p, adapter);
-    if (p.status !== 'ok' || status === STATUS_WORDS.ok) return statusChip(p);
+  const connectionState = (p, adapter, host) => {
+    const status = connectionStatus(p, adapter, host);
     return p.notContactedSinceRestore ? html`<span title="Not contacted since restore">${chip(...status)}</span>` : chip(...status);
   };
   /** What the device said it is at first contact; before that, nothing is known, and the page says so. */
@@ -1582,14 +1052,12 @@
     p.deviceIdentity
       ? html`<code class="break device-identity">${p.deviceIdentity}</code><small>Reported at first contact. A different answer stops every write.</small>`
       : html`<span class="muted device-identity">Not recorded</span>`;
-  const deviceInTable = (p) => {
-    if (p.notContactedSinceRestore || !p.deviceIdentity) return html`<span class="muted" title="Device identity unavailable">—</span>`;
-    const identity = p.deviceIdentity.split(':').at(-1);
-    return html`<code class="device-identity" title="${p.deviceIdentity}">${identity.slice(0, 12)}${identity.length > 12 ? '…' : ''}</code>`;
-  };
   const isCertificateCredential = (adapter, config) => (config?.credential_kind || adapter?.connection?.credential_kind) === 'certificate_assertion';
-  const setupHelp = (adapter) => adapter?.setup?.length && html`<h3>Before you connect</h3>
-    <ol class="spaced-list">${adapter.setup.map((step) => html`<li>${step}</li>`)}</ol>${adapter.snippets && V.snippets.markup(adapter.snippets)}`;
+  // What the person does on the system first, in the few steps its adapter names.
+  const setupHelp = (adapter) => adapter?.setup?.length > 0 && html`<details class="access-help">
+    <summary>${adapter.sign_in ? 'How do I get it?' : 'Prepare the system'}</summary><ol>${adapter.setup.map((step) => html`<li>${step}</li>`)}</ol>${adapter.snippets && V.snippets.markup(adapter.snippets)}</details>`;
+  // The repair dialog asks for the same things.
+  V.credentialForms = { dnsFields, dnsCredential, eabFields, parseCredential, setupHelp };
   const identitySummary = (p) => p?.config?.tenant_id && html`<small class="break">Tenant · <code>${p.config.tenant_id}</code></small>
     <small class="break">Client · <code>${p.config.client_id}</code></small>`;
   const connectionAddress = (p, adapter) => adapter?.capabilities.async_external_actor ? 'Host asks for work'
@@ -1597,120 +1065,26 @@
       ? [...(adapter.connection.outbound_hosts || []), ...(adapter.connection.outbound_host_templates || [])
         .filter((entry) => p.config?.[entry.config_key]).map((entry) => `${entry.prefix || ''}${p.config[entry.config_key]}${entry.suffix || ''}`)].join(', ') || 'Set by the adapter'
       : V.model.addressOf(p);
-  const testDevice = (p) => may('manage') && p.status === 'ok' && !api.isSample() &&
-    button('Test connection…', { action: 'test-connection', data: { id: p.id, name: p.name, device: 'yes' } });
   const stoppedDeliveries = (p) => may('manage') && p.stoppedDeliveries?.length > 0 && html`
     <div class="notice" role="status">
-      <strong>${p.stoppedDeliveries.length === 1 ? 'One stopped delivery' : `${p.stoppedDeliveries.length} stopped deliveries`}</strong>
-      <p>The credential was replaced. Review each delivery before resuming it.</p>
+      <strong>${p.stoppedDeliveries.length === 1 ? 'One stopped delivery waits' : `${p.stoppedDeliveries.length} stopped deliveries wait`}</strong>
+      <p>The credential works again. Nothing resumes by itself.</p>
+      ${p.stoppedDeliveries.length > 1 && html`<div class="actions">${button('Resume them…', { action: 'resume-credential-deliveries', data: { id: p.id }, tone: 'primary' })}</div>`}
       <ul class="plain">${p.stoppedDeliveries.map(d => html`<li class="break">
         <a href="#consumers/${encodeURIComponent(d.consumerId)}">${d.consumerName}</a> · ${d.certificateName} · Version ${d.versionNumber}
         <div class="actions">${button(html`Retry delivery…<span class="visually-hidden"> ${d.certificateName} to ${d.consumerName}</span>`,
           { action: 'retry-credential-delivery', data: { connection: p.id, consumer: d.consumerId, deployment: d.id, job: d.jobId, version: d.versionId } })}</div>
       </li>`)}</ul>
     </div>`;
-  // A target that lists places to choose from has no certificate of its own to report.
-  const tokenOnly = (adapter) => adapter.binding_kinds?.some((kind) => kind.listed);
-  const connectionActions = (p, adapter, host, { row = false } = {}) => {
-    if (!adapter || adapter.capabilities.in_process) return '';
-    const manage = row && may('manage') && !api.isSample();
-    const menu = (primary, secondary) => manage || secondary ? rowMenu(`connection-actions-${p.id}`, p.name, primary, html`
-      ${manage && linkButton('Edit connection…', `${connectionHref(p.id)}/edit`)}
-      ${secondary}
-      ${manage && !p.inUse && linkButton('Review deletion…', `${connectionHref(p.id)}?review=removal`)}`) : primary;
-    if (adapter.capabilities.async_external_actor) {
-      const open = linkButton('Open host', host ? `#hosts/${host.id}` : '#hosts');
-      const inspect = row && host && V.hostInspection.rowAction(host);
-      return menu(open, inspect);
-    }
-    if (isCertificateCredential(adapter, p.config))
-      return menu(linkButton(p.deviceIdentity ? 'Manage access' : 'Finish setup', connectionHref(p.id)));
-    const replace = button('Replace credential…', { action: 'replace-connection', data: { id: p.id, name: p.name, format: adapter.connection ? 'json' : 'token' }, allowed: may('manage'), reason: roleReason('manage') });
-    const replaceFirst = p.status === 'credential_rejected' && may('manage');
-    if (adapter.connection && row && !manage) return '';
-    if (adapter.connection) return !row ? replace : replaceFirst ? menu(replace) : menu(linkButton('Open', connectionHref(p.id)), replace);
-    const pins = html`<a class="button" href="#consumers/connections/${p.id}/pins" aria-label="Pinned keys of ${p.name}">Pinned keys</a>`;
-    if (row && !may('manage')) return pins;
-    const test = testDevice(p);
-    // The console shows this date only on request: the system reports it, VERNIMP does not store it.
-    const read = test && adapter.capabilities.reports_credential_expiry &&
-      button(tokenOnly(adapter) ? 'Read token expiry…' : 'Read certificate and token expiry…', { action: 'read-connection-expiry', data: { id: p.id, name: p.name, token: tokenOnly(adapter) && 'only' } });
-    if (!row) return html`${test}${read}${pins}${replace}`;
-    return menu(replaceFirst ? replace : pins, html`${test}${replaceFirst ? pins : replace}`);
-  };
-  const pinsCell = (p, adapter) => adapter?.connection ? 'Uses system trust' : adapter?.capabilities.async_external_actor ? 'Managed through host enrollment' : adapter?.capabilities.in_process ? 'Local to this server'
-    : p.pins.length ? html`<ul class="plain">${p.pins.map((pin) => html`<li><code class="break">${pin}</code></li>`)}</ul>` : 'Uses a trusted chain';
-
-  function connectionPanel(p, adapter, host, consumer) {
-    return panel('Connection', html`<dl class="definition">
-      <div><dt>Name</dt><dd>${p.name}${identitySummary(p)}</dd></div>
-      <div><dt>Address</dt><dd>${host?.address && html`<code>${host.address}</code> `}${connectionAddress(p, adapter)}</dd></div>
-      <div><dt>Device identity</dt><dd>${p.notContactedSinceRestore ? 'Unavailable' : host ? host.hostname : deviceCell(p)}</dd></div>
-      <div><dt>Pinned keys</dt><dd>${pinsCell(p, adapter)}</dd></div>
-      <div><dt>Environment</dt><dd>${environment(p.environment)}</dd></div>
-      <div><dt>State</dt><dd>${connectionState(p, adapter)}</dd></div>
-    </dl><div class="actions">${V.replacements?.connectionActions(p, adapter, consumer)}${connectionActions(p, adapter, host)}</div>${stoppedDeliveries(p)}`);
-  }
-
-  views.connections = {
-    holdRefresh: V.ui.rowMenuOpen,
-    section: 'consumers',
-    title: 'Connections',
-    async load() {
-      const [{ connectionProfiles }, { adapters }] = await Promise.all([load('connectionProfiles'), load('adapters')]);
-      const needsHosts = connectionProfiles.some(p => adapters.some(a => a.type === p.adapter && a.capabilities.async_external_actor));
-      const { hosts } = needsHosts && !api.isSample() ? await load('hosts').catch(() => ({ hosts: [] })) : {};
-      return { connectionProfiles, adapters, hosts };
-    },
-    render({ connectionProfiles, adapters, hosts = [] }) {
-      const byType = new Map(adapters.map(a => [a.type, a]));
-      const byConnection = new Map(hosts.filter(h => h.state !== 'revoked').map(h => [h.connection_profile_id, h]));
-      const typeName = (p) => byType.get(p.adapter)?.display_name || p.adapter;
-      const stateWords = (p) => connectionStatus(p, byType.get(p.adapter))[1];
-      return html`${V.consumerTabs('connections')}${title('Connections', 'Connections can be shared by several consumers.', addButton('Add connection', '#consumers/connections/new', connectionProfiles.length))}
-        ${panel('All connections', connectionProfiles.length
-          ? html`<p class="hint">The device identity is recorded at first contact. A different identity stops writes.</p>
-            ${V.tables.list('connection', connectionProfiles, {
-              caption: 'Connections', noun: 'connections', placeholder: 'Search name, address, type or device', sort: 'name',
-              search: (p) => [p.name, p.adapter, typeName(p), connectionAddress(p, byType.get(p.adapter)), byConnection.get(p.id)?.hostname,
-                p.notContactedSinceRestore ? '' : p.deviceIdentity, stateWords(p), p.environment, V.ui.ENVIRONMENTS[p.environment]],
-              filters: [
-                { id: 'state', label: 'Filter by state', all: 'All states', value: stateWords },
-                V.tables.environmentFilter,
-                { id: 'type', label: 'Filter by type', all: 'All types', value: typeName },
-              ],
-              columns: [
-                { id: 'name', label: 'Connection', locked: true, value: (p) => p.name,
-                  cell: (p) => html`<a href="#consumers/connections/${p.id}"><strong>${p.name}</strong></a><small>${typeName(p)}</small>${identitySummary(p)}${stoppedDeliveries(p)}` },
-                { id: 'address', label: 'Address', type: 'ip', value: (p) => connectionAddress(p, byType.get(p.adapter)),
-                  cell: (p) => {
-                    const adapter = byType.get(p.adapter);
-                    return html`<span class="connection-list-address break">${connectionAddress(p, adapter)}</span>${!adapter?.connection && !adapter?.capabilities.async_external_actor && !adapter?.capabilities.in_process && html`<small>${p.pins.length ? `${p.pins.length} pinned key${p.pins.length === 1 ? '' : 's'}` : 'Uses a trusted chain'}</small>`}`;
-                  } },
-                { id: 'device', label: 'Device', value: (p) => p.notContactedSinceRestore ? '' : p.deviceIdentity, cell: deviceInTable },
-                V.tables.environmentColumn({ fit: false }),
-                { id: 'state', label: 'State', type: 'severity', value: (p) => V.tables.urgency(connectionStatus(p, byType.get(p.adapter))[0]),
-                  cell: (p) => connectionState(p, byType.get(p.adapter)) },
-                V.tables.plain('type', 'Type', typeName),
-                V.tables.plain('host', 'Host', (p) => byConnection.get(p.id)?.hostname),
-                V.tables.plain('pins', 'Pinned keys', (p) => p.pins.length, { type: 'number' }),
-                V.tables.time('credential', 'Credential expires', (p) => p.credentialCertificateNotAfter, 'Not known', { first: 'asc' }),
-                { id: 'actions', label: 'Actions', locked: true, cell: (p) => {
-                  const adapter = byType.get(p.adapter);
-                  const host = adapter?.capabilities.async_external_actor && byConnection.get(p.id);
-                  return html`<div class="row-actions connection-row-actions">${connectionActions(p, adapter, host, { row: true })}</div>`;
-                } },
-              ],
-            })}`
-          : empty('No connections yet', 'Add a connection for a firewall or gateway. A Windows or Linux host gets its connection when you enroll it under Hosts.',
-            html`${addButton('Add connection', '#consumers/connections/new')}${linkButton('Open Hosts', '#hosts')}`), { count: connectionProfiles.length })}`;
-    },
-  };
-
+  const trustName = (d) => (d.trustedRoots && !d.pins?.length ? 'CA certificate' : 'Pinned keys');
+  const trustedList = (certificates) => certificates?.length ? html`<ul class="plain">${certificates.map((c) => html`<li><strong class="break">${c.subject}</strong>
+      <small>Expires ${date(c.notAfter)}${c.issuer !== c.subject && html`. Issued by ${c.issuer}`}</small><code class="break">${c.fingerprint}</code></li>`)}</ul>`
+    : html`<p class="muted">The saved certificate cannot be read.</p>`;
+  const pemText = (value) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(value) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.';
   views['connection-pins'] = {
     section: 'consumers',
-    parent: ['consumers/connections', 'Connections'],
-    title: (d) => `Pinned keys of ${d.profile?.name || 'the connection'}`,
+    parent: ['systems', 'Systems'],
+    title: (d) => `${trustName(d)} of ${d.profile?.name || 'the connection'}`,
     form: true,
     async load({ id }) {
       const [pins, { connectionProfiles }] = await Promise.all([load('connectionPins', { id }), load('connectionProfiles')]);
@@ -1718,17 +1092,66 @@
     },
     render(d) {
       const how = d.pins.length && d.trustedRoots ? 'A pinned key or a trusted chain: either is enough.' : d.pins.length ? 'Only a pinned key. The system is accepted when its public key is one of these.' : d.trustedRoots ? 'Only a trusted chain. No key is pinned.' : 'Neither a pin nor a chain: nothing can be verified.';
-      return html`${title(`Pinned keys of ${d.profile.name}`, 'The public keys VERNIMP accepts when it connects to this system. A system that presents any other key is not talked to.')}
+      const caOnly = trustName(d) !== 'Pinned keys';
+      const editPins = button('Edit pinned keys…', { action: 'edit-connection-pins', allowed: may('manage'), reason: roleReason('manage') });
+      const replaceCA = d.trustedRoots && button('Replace CA certificate…', { action: 'replace-connection-ca', tone: caOnly ? 'primary' : '', allowed: may('manage'), reason: roleReason('manage') });
+      return html`${title(`${trustName(d)} of ${d.profile.name}`, caOnly ? 'VERNIMP connects to this system only when its certificate leads to this CA certificate.'
+          : d.trustedRoots ? 'VERNIMP connects to this system when it presents one of the pinned keys, or a certificate that leads to one of the CA certificates.'
+            : 'The public keys VERNIMP accepts when it connects to this system. A system that presents any other key is not talked to.')}
         ${panel('How this connection is verified', html`<dl class="definition">
             <div><dt>System</dt><dd><code>${d.profile.host}:${d.profile.port}</code> ${d.profile.environment && environment(d.profile.environment)}</dd></div>
             <div><dt>Device</dt><dd id="pins-device">${deviceCell(d.profile)}</dd></div>
             <div><dt>Verified by</dt><dd id="pins-how">${how}</dd></div>
             <div><dt>Pinned keys</dt><dd>${d.pins.length ? html`<ul class="plain" id="pins-current">${d.pins.map((p) => html`<li><code class="break">${p}</code></li>`)}</ul>` : 'None.'}<small>The SHA-256 of the public key, 64 hex characters.</small></dd></div>
+            ${d.trustedRoots && html`<div><dt>CA certificates</dt><dd id="trusted-current">${trustedList(d.trustedCertificates)}</dd></div>`}
           </dl>
-          ${d.approval.required !== 'none' && html`<p class="notice" id="pins-approval">${d.approval.production ? 'This is a production connection (or one a production system uses), so replacing its pins needs a single-use approval. The dialog asks for it.' : 'Replacing these pins needs an approval.'}${d.approval.covered ? ' One covers it now.' : ''}</p>`}`)}
-        <div class="actions">${button('Edit pinned keys…', { action: 'edit-connection-pins', allowed: may('manage'), reason: roleReason('manage') })}</div>`;
+          ${d.approval.required !== 'none' && html`<p class="notice" id="pins-approval">${d.approval.production ? 'This is a production connection (or one a production system uses), so a change here needs a single-use approval. The dialog asks for it.' : 'A change here needs an approval.'}${d.approval.covered ? ' One covers it now.' : ''}</p>`}`)}
+        <div class="actions">${caOnly ? html`${replaceCA}${editPins}` : html`${editPins}${replaceCA}`}</div>`;
     },
   };
+
+  V.actions.register('replace-connection-ca', () => {
+    const d = V.current.data;
+    const name = d.profile.name;
+    const root = V.ui.openEditor(`Replace the CA certificate of ${name}`);
+    const host = $('#form-host', root);
+    if (host.querySelector('form')) return V.ui.focusEditor(root);
+    V.forms.mount(host, {
+      id: 'trusted-roots-form',
+      labelledBy: 'modal-title',
+      submit: 'Compare…',
+      onCancel: () => V.ui.requestModalClose(),
+      redrawOn: [],
+      fields: [
+        { name: 'trustedRootsPem', label: 'New CA certificate', type: 'textarea', mono: true, rows: 8, required: true, validate: pemText,
+          hint: 'PEM format. It replaces every CA certificate this connection accepts now. To accept both while the system changes over, paste the current one too.' },
+      ],
+      async onSubmit(v) {
+        const params = { id: d.profile.id };
+        const { trustedCertificates } = await api.call('reviewTrustedRoots', { params, body: { trustedRootsPem: v.trustedRootsPem } });
+        const prints = (list) => list.map((c) => c.fingerprint).sort().join();
+        if (prints(trustedCertificates) === prints(d.trustedCertificates))
+          throw new api.ApiError('This connection already accepts exactly these certificates.', { field: 'trustedRootsPem' });
+        return V.approvals.perform({
+          heading: `Replace the CA certificate of ${name}`,
+          body: html`<p>Compare the new fingerprint with the one from the administrator of <strong>${name}</strong> (<code>${d.profile.host}:${d.profile.port}</code>).</p>
+            <dl class="definition"><div><dt>Accepted now</dt><dd>${trustedList(d.trustedCertificates)}</dd></div>
+              <div><dt>Accepted afterwards</dt><dd>${trustedList(trustedCertificates)}</dd></div></dl>
+            <p>VERNIMP first connects with the new certificate and the saved credential. If that fails, nothing changes.${d.pins.length > 0 && ' Pinned keys stay accepted.'}</p>`,
+          confirm: 'Test and replace',
+          done: 'The connection works with the new CA certificate, which is now saved.',
+          question: { action: 'pin_change', connectionProfileId: d.profile.id },
+          subjects: [{ type: 'connection_profile', id: d.profile.id, name, environment: d.profile.environment }],
+          confirmObject: { type: 'connection_profile', id: d.profile.id },
+          request: () => ['setTrustedRoots', { params, body: { trustedRootsPem: v.trustedRootsPem } }],
+          after: () => V.app.redraw(),
+          hasKey: false,
+        });
+      },
+      onSuccess() {},
+    });
+    V.ui.focusEditor(root);
+  });
 
   V.actions.register('edit-connection-pins', () => {
       const d = V.current.data;
@@ -1778,7 +1201,7 @@
     validate: (v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(v) ? '' : 'Start with a letter or digit and use at most 64 allowed characters.',
   });
 
-  // The server's causes for a refused management host. Each names a rule, and
+  // The server's causes for a refused address. Each names a rule, and
   // the field that corrects it. Only a separate administrator review returns IPs.
   const ADDRESS_WORDS = {
     device_name_unresolved: () => 'This name does not resolve on the VERNIMP server.',
@@ -1794,14 +1217,13 @@
   // the certificate read, the address check of manual trust, or the save.
   const AGAIN = {
     read: 'Then read the certificate again.',
-    check: 'Then check the address again.',
     save: 'Then save again.',
   };
 
   /**
-   * A refused management host as { code, field, words, step, cause }, or null
+   * A refused address as { code, field, words, step, cause }, or null
    * for any other error. again names what repeats the check once the cause is
-   * corrected: 'read' (default), 'check' or 'save'.
+   * corrected: 'read' (default) or 'save'.
    */
   function addressRefusal(error, again = 'read') {
     const cause = error?.cause;
@@ -1884,8 +1306,10 @@
 
   // The Device addresses page passes details: its own review of the change, the
   // button and a way back. It then sits in a dialog instead of a form.
-  function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true, from = '', onCancel, details) {
+  async function reviewDeviceChange(box, view, env, action, addresses, done, current = () => true, from = '', onCancel, details) {
     if (!deviceAdmin()) return;
+    const confirmed = await V.confirm.covering('device_addresses.change');
+    if (!deviceAdmin() || !box.isConnected || !current()) return;
     const change = { revision: view.revision, environment: env, action, addresses };
     const label = V.ui.ENVIRONMENTS[env];
     const allow = action === 'allow';
@@ -1910,7 +1334,7 @@
         : html`<p>${allow ? 'All device connections, delivery checks and agents in this environment can use these IPs. Check that they belong here.'
         : 'This stops access and keeps the IPs reserved here. To use them elsewhere, choose Move. You can also enter a removed IP in the new environment to move it later.'}</p>`}
       ${deviceUses(group)}`}
-      ${V.confirm.microsoft() ? V.confirm.note() : html`<label>${V.confirm.passwordName()}<input type="password" data-address-password autocomplete="current-password"></label>`}
+      ${confirmed ? V.confirm.recentNote(confirmed) : V.confirm.microsoft() ? V.confirm.note() : html`<label>${V.confirm.passwordName()}<input type="password" data-address-password autocomplete="current-password"></label>`}
       <p role="alert" class="error-text" data-address-error></p>
       <div class="${details ? 'dialog-footer' : 'row-actions'}">${footer}</div>
     </div>`);
@@ -1946,23 +1370,25 @@
       try {
         const values = { ownPassword: password?.value };
         if (password) password.value = '';
-        const proof = await V.confirm.proof({ values, route: 'reauthDeviceAddresses', body: change, host: panel });
-        if (proof === V.forms.CANCELLED || !active()) return;
         // Keep this review attached until the write settles. Do not apply a
         // reply to a different form if navigation closed this one.
-        const scope = panel.closest('form, main') || panel.closest('[data-devices]') || box;
-        const controls = [...scope.querySelectorAll('button:enabled, input:enabled, textarea:enabled, select:enabled')];
-        let result;
-        submitted = true;
-        try {
-          for (const control of controls) control.disabled = true;
-          panel.setAttribute('aria-busy', 'true');
-          result = await api.call('changeDeviceAddresses', { body: { ...change, ...proof } });
-          if (!result?.revision || !result.environments?.[env]) throw new api.ApiError('Incomplete reply.', { status: 200 });
-        } finally {
-          for (const control of controls) control.disabled = false;
-          panel.removeAttribute('aria-busy');
-        }
+        const result = await V.confirm.guarded({ covered: !!confirmed, values, route: 'reauthDeviceAddresses', body: change, host: panel }, async (proof) => {
+          if (!active()) return V.forms.CANCELLED;
+          const scope = panel.closest('form, main') || panel.closest('[data-devices]') || box;
+          const controls = [...scope.querySelectorAll('button:enabled, input:enabled, textarea:enabled, select:enabled')];
+          submitted = true;
+          try {
+            for (const control of controls) control.disabled = true;
+            panel.setAttribute('aria-busy', 'true');
+            const saved = await api.call('changeDeviceAddresses', { body: { ...change, ...proof } });
+            if (!saved?.revision || !saved.environments?.[env]) throw new api.ApiError('Incomplete reply.', { status: 200 });
+            return saved;
+          } finally {
+            for (const control of controls) control.disabled = false;
+            panel.removeAttribute('aria-busy');
+          }
+        });
+        if (result === V.forms.CANCELLED) return;
         toast(move ? `Moved to ${label}.` : allow ? 'Device addresses allowed.' : action === 'release' ? 'Device addresses released.' : 'Device addresses removed.');
         if (!active()) {
           // The page can still be open without the dialog. Its list has changed.
@@ -2028,7 +1454,7 @@
         ${blocked && html`<p>Resolve the blocked addresses above, then check again.</p>`}
         ${available && html`<p class="hint">To allow a whole network, use Settings → Device addresses.</p>`}
         <details><summary>Current addresses in ${label}</summary><p>${deviceIPs([...group.installed, ...group.allowed])}</p></details>
-        ${(available || moves.size) && !blocked && html`<div data-review-selected></div>`}`);
+        ${(available || moves.size > 0) && !blocked && html`<div data-review-selected></div>`}`);
       const review = $('[data-review-selected]', box);
       for (const button of box.querySelectorAll('[data-move-ip]')) button.onclick = () => {
         for (const p of box.querySelectorAll('[data-pick-address]')) p.checked = false;
@@ -2048,289 +1474,261 @@
   }
 
 
+  /**
+   * An address as people have it: host, host:port, [IPv6]:port or a URL from the browser.
+   * port is 0 when the text names none. null when it is no address.
+   */
+  function parseAddress(text) {
+    const url = /^https:\/\/([^/?#]*)/i.exec(text);
+    const rest = url ? url[1] : text;
+    const m = /^(?:\[([\da-f:.]+)\]|([^\s:/@[\]?#]+))(?::(\d{1,5}))?$/i.exec(rest);
+    if (m) return { host: m[1] || m[2], port: m[3] ? Number(m[3]) : url ? 443 : 0 };
+    return /^[\da-f]*(?::[\da-f.]*){2,}$/i.test(rest) ? { host: rest, port: 0 } : null;
+  }
+
+  // A port in the address goes where it belongs, and the folded port says which one is used.
+  function splitAddress(_wrap, form) {
+    const { host, port } = form.elements;
+    const summary = port.closest('.field-fold')?.querySelector('summary');
+    const named = () => { if (summary) summary.textContent = `Change port (${port.value || 'none'})`; };
+    host.addEventListener('change', () => {
+      const address = parseAddress(host.value.trim());
+      if (!address) return;
+      host.value = address.host;
+      if (address.port) port.value = address.port;
+      named();
+    });
+    port.addEventListener('input', named);
+  }
+
+  /**
+   * The certificate of a new connection. It is read by itself as soon as the destination is complete, without the
+   * credential. A trusted chain with the right name needs nothing more. Every other certificate needs the person's
+   * confirmation, and until then the form is not sent.
+   */
   function deviceTrust(wrap, form, show, showFor) {
     const input = $('textarea', wrap);
     const roots = $('[data-field=trustedRootsPem]', form);
     // Placed at the CA certificate itself, for a target that is verified by nothing else.
     const caOnly = wrap === roots;
-    const accepted = `The management host was accepted. The ${caOnly ? 'CA certificate' : 'pins and CA certificates'} entered here ${caOnly ? 'is' : 'are'} kept.`;
     const panel = document.createElement('div');
     panel.className = 'device-trust';
-    put(panel, html`<div class="row-actions">
-        <button type="button" data-inspect-certificate>Read current certificate</button>
-        ${deviceAdmin() && html`<button type="button" data-check-device>Check address</button>`}
-        <button type="button" data-manual-trust>Enter pins or CA manually</button>
-      </div>
-      <div role="status" data-certificate-status></div>
-      <div data-server-addresses></div>
-      <div data-certificate-review></div>`);
+    put(panel, html`${!caOnly && html`<p class="field-legend">Certificate</p>`}<div role="status" data-certificate-status></div>
+      <div data-certificate-review></div><div data-server-addresses></div>`);
     // Keep the text area first for the normal field reader and error label.
     input.after(panel);
-    const inspect = $('[data-inspect-certificate]', panel);
-    const manualButton = $('[data-manual-trust]', panel);
     const status = $('[data-certificate-status]', panel);
     const review = $('[data-certificate-review]', panel);
     const server = $('[data-server-addresses]', panel);
-    const addressButton = $('[data-check-device]', panel);
-    manualButton.hidden = caOnly;
     const target = () => ({
       adapter: form.elements.adapter.value, environment: form.elements.environment.value,
       host: form.elements.host.value.trim(), port: Number(form.elements.port.value),
       allowLoopback: !!form.elements.allowLoopback?.checked && form.elements.environment.value === 'lab',
     });
-    // refused: the address policy turned this destination away; it holds until
-    // the destination changes or a new check answers otherwise. failed: another
-    // error of the last read is shown at this field. A correction made outside
-    // the form (DNS, the device, the server's address lists) is picked up by
-    // checking again: in manual mode too, without touching what was entered.
-    let revision = 0, manual = false, candidate, refused = null, failed = false;
     const here = () => JSON.stringify(target());
-    const confirmed = () => candidate && candidate.address === here() && $('[data-approve-key]', review)?.checked;
-    const refusal = () => (refused && refused.address === here() ? refused : null);
-    // Commands and configuration keys read as code, so they can be found and typed exactly.
+    // asked is the destination that everything shown here belongs to. A changed destination drops all of it.
+    let revision = 0, manual = false, asked = '', candidate = null, refused = null, failure = '';
+    const confirmed = () => candidate && asked === here() && (candidate.trusted || $('[data-approve-key]', review)?.checked);
+    const readAgain = html`<button type="button" data-inspect-certificate>Read again</button>`;
+    const byHand = html`<button type="button" class="link" data-manual-trust>Enter pins or CA manually</button>`;
+    // Configuration keys and commands read as code, so they can be found and typed exactly.
     const codeWords = (text) => text.split(/(vernimp-installer reconfigure|lab_networks|staging_device_networks)/)
       .map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
-    function showRefusal() {
-      const r = refusal();
-      if (!r) return;
-      const { step } = addressRefusal({ cause: r.cause }, manual ? 'check' : 'read');
-      put(status, html`<p class="hint">${manual ? 'The management host was refused.' : 'The certificate was not read.'} Nothing was sent to the device, and the API token stayed in this form.</p>
-        ${step && html`<p class="hint" data-address-step>${codeWords(step)}</p>`}
-        ${manual && html`<div class="row-actions"><button type="button" data-address-recheck>Check address again</button></div>`}`);
-      const again = $('[data-address-recheck]', status);
-      if (again) again.onclick = () => check();
-      if (deviceAdmin() && ['device_addresses_not_configured', 'device_address_outside_environment', 'device_address_partly_outside'].includes(r.code)) {
-        const request = revision;
-        reviewDeviceHost(server, target(), () => manual ? checkAddress() : check(), () => request === revision && r === refusal());
-      }
+
+    function say(text, actions) {
+      status.textContent = text;
+      put(review, actions || '');
     }
-    function clearRefusal() {
-      if (!refused) return;
-      const field = refused.field;
-      refused = null;
-      server.replaceChildren();
-      status.textContent = '';
-      showFor(field, '');
-    }
-    function reset(message = '') {
+    function reset() {
       revision++;
       server.replaceChildren();
-      candidate = null;
-      review.replaceChildren();
-      inspect.disabled = false;
-      status.textContent = message;
-      if (failed) show('');
-      failed = false;
-      showRefusal();
+      panel.removeAttribute('aria-busy');
+      if (refused) showFor(refused.field, '');
+      if (failure) show('');
+      asked = failure = '';
+      candidate = refused = null;
+      if (caOnly) say('');
+      else if (manual) say('', html`<button type="button" class="link" data-manual-trust>Use the current certificate instead</button>`);
+      else say(form.elements.host.value.trim() && !form.elements.environment.value ? 'Choose the environment. VERNIMP then reads the certificate.' : 'VERNIMP reads it once the address is complete.');
     }
     function mode(useManual) {
       manual = useManual;
-      reset();
       for (const el of [input, $('label', wrap), $('.hint', wrap), roots]) if (el) el.hidden = !manual;
-      inspect.hidden = manual;
-      manualButton.textContent = manual ? 'Use the current certificate instead' : 'Enter pins or CA manually';
+      if (!caOnly) $('.field-legend', panel).hidden = manual;
       if (!manual) {
-        input.value = '';
-        $('textarea', roots).value = '';
+        input.value = $('textarea', roots).value = '';
         $('details', roots).open = false;
       }
-    }
-    mode(caOnly || !!(input.value.trim() || $('textarea', roots).value.trim()));
-    manualButton.onclick = () => {
-      mode(!manual);
-      (manual ? input : inspect).focus();
-    };
-    const invalidate = (event) => {
-      if (!['adapter', 'host', 'port', 'environment', 'allowLoopback'].includes(event.target.name)) return;
-      revision++;
-      server.replaceChildren();
-      // A result belongs to the destination it was read for, whichever way trust is entered.
-      if (refused && !refusal()) clearRefusal();
-      if (manual) {
-        if (inspect.disabled) reset();
-        else if (!refusal()) status.textContent = '';
-        return;
-      }
-      if (candidate || inspect.disabled) reset('The destination changed. Read the certificate again.');
-      else if (failed) reset();
-    };
-    form.addEventListener('input', invalidate);
-    form.addEventListener('change', invalidate);
-    // One check of the destination, without the API token. In normal mode it
-    // reads the certificate for comparison; in manual mode it only asks whether
-    // the address is allowed now, and the pins and CA entered stay as they are.
-    async function check() {
-      const body = target();
-      const asManual = manual;
-      clearRefusal();
       reset();
-      if (!body.host || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
-        if (asManual) status.textContent = 'Enter the management host and HTTPS port first.';
-        else {
-          failed = true;
-          show({ input: inspect, message: 'Enter the management host and HTTPS port first.' });
-        }
-        form.elements[body.host ? 'port' : 'host'].focus();
-        return;
-      }
-      const address = JSON.stringify(body);
+    }
+    function readOnce() {
+      const { host, port, environment: env } = target();
+      if (!manual && asked !== here() && env && parseAddress(host) && port >= 1 && port <= 65535) check();
+    }
+    const changed = (event) => {
+      if (!['host', 'port', 'environment', 'allowLoopback'].includes(event.target.name)) return;
+      if (asked !== here()) reset();
+      if (event.type === 'change') readOnce();
+    };
+    form.addEventListener('input', changed);
+    form.addEventListener('change', changed);
+    panel.addEventListener('click', (event) => {
+      if (event.target.matches('[data-inspect-certificate]')) check(true);
+      if (!event.target.matches('[data-manual-trust]')) return;
+      mode(!manual);
+      if (manual) input.focus();
+      else readOnce();
+    });
+
+    async function check(byPerson = false) {
+      reset();
+      const body = target();
+      asked = JSON.stringify(body);
       const request = revision;
-      const active = () => request === revision && panel.isConnected && address === here() && manual === asManual;
-      let note = '';
-      inspect.disabled = true;
-      status.textContent = asManual ? 'Checking the address without an API token…' : 'Reading the public certificate without an API token…';
+      const active = () => request === revision && panel.isConnected && asked === here();
+      panel.setAttribute('aria-busy', 'true');
+      say(`Reading the certificate of ${body.host}…`);
       try {
         const r = await api.call('inspectConnectionCertificate', { body });
         if (!active()) return;
         showFor('host', '');
-        if (asManual) {
-          note = accepted;
-          return;
-        }
-        if (!/^[0-9a-f]{64}$/.test(r.spki) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) {
-          failed = true;
-          show('The certificate could not be identified. Read it again.');
-          return;
-        }
-        const chain = { expired: 'Certificate expired', not_yet_valid: 'Certificate not yet valid', incomplete: 'Incomplete chain', untrusted: 'Chain not trusted' };
-        const host = r.host.includes(':') ? `[${r.host}]` : r.host;
-        candidate = { address, pin: r.spki };
-        put(review, html`<strong class="break">${host}:${r.port}</strong>
-          <div class="break">${r.subject || 'No common name'} · ${r.issuer || 'Issuer name unavailable'}</div>
-          <div>Expires ${V.ui.when(r.notAfter)}</div>
-          <div>${r.nameMatch ? chip('success', 'Name matches') : chip('warning', 'Name mismatch')}
-          ${r.chainResult === 'trusted' ? chip('success', 'Trusted chain') : chip('warning', chain[r.chainResult] || 'Chain not verified')}</div>
-          <small>Certificate SHA-256</small><code class="break">${r.fingerprint}</code>
-          <p class="hint" data-compare-where>Compare it with the certificate details on the device itself, or with your browser's certificate viewer at https://${host}:${r.port}, from a network you trust. If they match, you can trust the public key. VERNIMP also accepts later certificates with that same key. No API token is sent until you confirm.</p>
-          <label class="check"><input type="checkbox" data-approve-key><span>I checked the fingerprint. Trust this public key for ${host}:${r.port}.</span></label>`);
-        const approve = $('[data-approve-key]', review);
-        approve.onchange = () => show('');
-        approve.focus();
+        if (!/^[0-9a-f]{64}$/.test(r.spki) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) throw new api.ApiError('The certificate could not be identified. Read it again.');
+        showCertificate(r);
       } catch (error) {
         if (!active()) return;
-        const r = addressRefusal(error);
-        if (r) {
-          refused = { ...r, address };
-          showFor(r.field, r.words);
-          return;
+        refused = addressRefusal(error);
+        if (refused) {
+          showFor(refused.field, refused.words);
+          say('The certificate was not read. Nothing was sent to the system.', html`${refused.step && html`<p class="hint" data-address-step>${codeWords(refused.step)}</p>`}${readAgain}`);
+          if (refused.code === 'device_address_loopback') form.elements.allowLoopback.closest('details')?.setAttribute('open', '');
+          if (['device_addresses_not_configured', 'device_address_outside_environment', 'device_address_partly_outside'].includes(refused.code))
+            reviewDeviceHost(server, body, check, active);
+        } else {
+          failure = V.forms.explain(error, { write: false });
+          say('The certificate was not read.', html`<div class="row-actions">${readAgain}${byHand}</div>`);
+          show(failure);
         }
-        // Not a refusal of the address: the old refusal no longer stands. Manual
-        // trust does not need the certificate, and saving checks the address again.
-        if (asManual) {
-          note = `The certificate could not be read: ${V.forms.explain(error, { write: false })} Saving checks the address again.`;
-          return;
-        }
-        failed = true;
-        show({ input: inspect, message: V.forms.explain(error, { write: false }) });
       } finally {
         if (request === revision) {
-          inspect.disabled = false;
-          status.textContent = note;
-          showRefusal();
-          // The check-again button was replaced: keep the keyboard on it, or on the entered pins.
-          if (asManual) ($('[data-address-recheck]', status) || input).focus();
+          panel.removeAttribute('aria-busy');
+          if (byPerson) $('[data-approve-key], [data-inspect-certificate], summary', review)?.focus();
         }
       }
     }
-    inspect.onclick = () => check();
-    // This check is DNS-only. In particular a manual first save can be
-    // refused before any token or user-entered trust material leaves the form.
-    async function checkAddress(beforeSave = false) {
-      if (!deviceAdmin()) return true;
-      const body = target();
-      if (!body.host) {
-        showFor('host', 'Enter a management host first.');
-        form.elements.host.focus();
-        return false;
-      }
-      clearRefusal();
+    function showCertificate(r) {
+      const host = r.host.includes(':') ? `[${r.host}]` : r.host;
+      const address = r.port === 443 ? host : `${host}:${r.port}`;
+      const trusted = r.chainResult === 'trusted' && r.nameMatch;
+      const name = (dn) => /(?:^|,\s*)CN=([^,]+)/.exec(dn)?.[1] || dn;
+      const selfSigned = r.issuer && r.issuer === r.subject;
+      const facts = `${selfSigned ? 'Self-signed' : `Issued by ${name(r.issuer) || 'an unnamed issuer'}`}, valid until ${V.ui.date(r.notAfter)}`;
+      candidate = { pin: r.spki, trusted };
+      const more = html`<p>Fingerprint (SHA-256)<br><code class="break">${r.fingerprint}</code></p><div class="row-actions">${readAgain}${byHand}</div>`;
+      if (trusted) return say('', html`<details class="certificate-trusted"><summary>${chip('success', 'Trusted')} ${facts}</summary>${more}</details>`);
+      const chain = { expired: 'It has expired.', not_yet_valid: 'It is not valid yet.', incomplete: 'The system does not send its complete chain.',
+        untrusted: selfSigned ? '' : 'This server does not know its issuer.', trusted: '' };
+      say('', html`<p class="break"><strong>${name(r.subject) || 'No common name'}</strong></p>
+        <p class="hint break">${facts}. ${[chain[r.chainResult] ?? 'Its chain could not be checked.', !r.nameMatch && `It does not name ${host}.`].filter(Boolean).join(' ')}</p>
+        <label class="check"><input type="checkbox" data-approve-key><span>This is ${address}. Trust this key.</span></label>
+        <details><summary>How do I compare it?</summary>
+          <p data-compare-where>Open https://${address} in your browser from a network you trust, or the certificate page of the system itself. The certificate there must show this fingerprint. VERNIMP then accepts later certificates with the same key too.</p>${more}</details>`);
+      $('[data-approve-key]', review).onchange = () => show('');
+    }
+    // Pins and CA certificates entered by hand are not compared with anything. Whether the address is allowed is
+    // still asked before they and the credential leave the form. This check only resolves the name.
+    async function checkAddress() {
       reset();
       const request = revision;
       const address = here();
       const active = () => revision === request && panel.isConnected && address === here();
-      const result = await reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), active);
+      const result = await reviewDeviceHost(server, target(), checkAddress, active);
       if (!active() || !result) return false;
-      if (!result.answers.length || result.answers.some(a => a.status !== 'allowed')) {
-        showFor('host', 'Review the addresses under First connection.');
-        if (beforeSave) ($('[data-move-ip], [data-pick-address]', server) || addressButton)?.focus();
-        return false;
-      }
-      showFor('host', '');
-      status.textContent = manual ? accepted : 'Address allowed. Read the current certificate to continue.';
-      return true;
+      const allowed = result.answers.length > 0 && result.answers.every((a) => a.status === 'allowed');
+      showFor('host', allowed ? '' : `Review the addresses under ${caOnly ? 'the CA certificate' : 'Certificate'}.`);
+      if (allowed) {
+        server.replaceChildren();
+        status.textContent = 'The address is allowed.';
+      } else $('[data-move-ip], [data-pick-address]', server)?.focus();
+      return allowed;
     }
-    if (addressButton) addressButton.onclick = () => checkAddress();
+
+    mode(caOnly || !!(input.value.trim() || $('textarea', roots).value.trim()));
+    // Another kind keeps the address. A form for one known system waits for the new address.
+    if (form.elements.adapter.matches('select')) readOnce();
     return {
-      beforeSubmit: () => !manual || checkAddress(true),
+      beforeSubmit: () => !manual || checkAddress(),
       onFailure(error, attempted) {
         const r = addressRefusal(error);
         const body = target();
         if (!r || body.host !== attempted.host || body.environment !== attempted.environment || body.port !== attempted.port) return;
         const request = revision;
         const address = here();
-        if (r.code !== 'device_name_unresolved') reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), () => request === revision && address === here());
+        if (r.code !== 'device_name_unresolved') reviewDeviceHost(server, body, manual ? checkAddress : check, () => request === revision && address === here());
       },
       read: () => caOnly ? input.value.trim() : manual ? input.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : confirmed() ? [candidate.pin] : [],
-      // While the destination stands refused, the field to correct carries the
-      // refusal and nothing here offers manual pins as a way around it.
-      deferred: () => !!refusal(),
+      // Without a read there is no complete destination, or it was refused. Those fields say what is wrong.
+      deferred: () => !manual && (!asked || !!refused),
       problem: () => !manual && !confirmed() && {
-        input: $('[data-approve-key]', review) || inspect,
-        message: candidate ? 'Compare the fingerprint and confirm the public key first.' : 'Read the current certificate or enter pins or a CA manually.',
+        input: $('[data-approve-key], [data-inspect-certificate]', review) || form.elements.host,
+        message: failure || (candidate ? 'Confirm the certificate first.' : 'The certificate is still being read. Try again in a moment.'),
       },
-      problemFor: (name) => {
-        const r = refusal();
-        return r && r.field === name ? r.words : '';
-      },
+      problemFor: (name) => refused?.field === name ? refused.words : '',
     };
   }
 
   function connectionFields(adapter, values) {
     if (!adapter || adapter.capabilities.async_external_actor) return [];
     const fixed = adapter.connection;
-    const token = (label, hint) => ({ name: 'token', label, type: 'secret', column: 'right', required: true, hint });
+    const { credential = 'Credential', format, port } = adapter.sign_in || {};
+    const help = setupHelp(adapter);
+    const token = (hint) => ({ name: 'token', label: credential, type: 'secret', column: 'right', required: true, help,
+      hint: html`${format && html`Enter it as <code>${format}</code>. `}${hint}` });
     if (fixed) {
       const fields = (adapter.config_schema || []).map((f) => ({
-        name: `config_${f.name}`, label: f.description || f.name, type: 'text', required: f.required,
+        name: `config_${f.name}`, label: f.description || f.name, hint: f.hint, placeholder: f.placeholder, type: 'text', required: f.required, advanced: !f.required,
         ...(f.type === 'uuid' && { requiredText: `Enter the ${f.description}.`,
           validate: (v) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(v) ? '' : `Enter the full ${f.description} including hyphens.` }),
       }));
       const kind = fields.find((f) => f.name === 'config_credential_kind');
       if (kind) Object.assign(kind, {
-        label: 'Credential type', type: 'select', required: true, value: fixed.credential_kind,
+        label: 'Credential type', hint: '', type: 'select', required: true, advanced: false, value: fixed.credential_kind,
         options: [fixed.credential_kind, ...(fixed.alternative_credential_kinds || [])].map((value) => ({
           value, label: value === 'certificate_assertion' ? 'Certificate generated by VERNIMP' : 'Supply a credential',
         })),
       });
       if (!isCertificateCredential(adapter, { credential_kind: values.config_credential_kind }))
-        fields.push(token('Credential', 'Enter the credential value or JSON object required by this service.'));
+        fields.push(token('VERNIMP stores it encrypted.'));
+      else fields.at(-1).help = help;
       fields.push({ name: 'environment', label: 'Environment', type: 'display', flag: false, derivedValue: true, value: environment(fixed.environment) });
       return fields;
     }
-    const environmentField = { ...V.settingsFields.environment(values.environment), hint: 'Production changes require a named approval.' };
+    // No value is chosen in advance: a wrong one would go unnoticed.
+    const environmentField = { ...V.settingsFields.environment(), type: 'radio', value: values.environment, requiredText: 'Choose the environment.',
+      hint: 'A production system changes only with the approval of an administrator.' };
     if (adapter.capabilities.in_process) return [environmentField];
-    const pem = (value) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(value) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.';
     const trust = adapter.capabilities.requires_trusted_ca ? [
-      { name: 'trustedRootsPem', label: 'CA certificate', type: 'textarea', mono: true, rows: 5, column: 'right', required: true, transient: true, enhance: deviceTrust, validate: pem,
-        group: 'First connection', groupHint: 'Paste the CA certificate of the system in PEM format. VERNIMP sends the token only to a server whose certificate comes from this CA.' },
+      { name: 'trustedRootsPem', label: 'CA certificate', type: 'textarea', mono: true, rows: 5, column: 'right', required: true, transient: true, enhance: deviceTrust, validate: pemText,
+        hint: 'Paste the CA certificate of the system in PEM format. VERNIMP sends the credential only to a server whose certificate comes from this CA.' },
     ] : [
-      { name: 'pins', label: 'Public key pins', type: 'list', rows: 2, column: 'right', group: 'First connection', groupHint: 'Check the current certificate before VERNIMP sends the API token. Reading it makes no changes.', flag: false,
+      { name: 'pins', label: 'Public key pins', type: 'list', rows: 2, column: 'right', flag: false,
         enhance: deviceTrust, transient: true, hint: 'One SHA-256 public key fingerprint (SPKI) per line, up to 8.', live: true, validateWith: 'trustedRootsPem', validateEmpty: true,
         validate(list = [], all) {
           if (!list.length && !all.trustedRootsPem) return 'Enter a pinned key or a trusted chain.';
           if (list.length > 8) return 'Enter at most 8 pins.';
           return list.every((p) => /^[0-9a-fA-F]{64}$/.test(p)) ? '' : 'A pin is 64 hexadecimal characters.';
         } },
-      { name: 'trustedRootsPem', label: 'Trusted CA certificates', type: 'textarea', mono: true, rows: 2, column: 'right', group: 'First connection', flag: false, transient: true,
-        fold: 'No pin? Enter trusted CA certificates (PEM)', hint: 'PEM certificates for the management server.', live: true, validate: pem },
+      { name: 'trustedRootsPem', label: 'Trusted CA certificates', type: 'textarea', mono: true, rows: 2, column: 'right', flag: false, transient: true,
+        fold: 'No pin? Enter trusted CA certificates (PEM)', hint: 'PEM certificates for the management server.', live: true, validate: pemText },
     ];
     return [
       environmentField,
-      { name: 'host', label: 'Management host', type: 'text', required: true, placeholder: 'fw.example.net', half: true },
-      { name: 'port', label: 'Port', type: 'number', required: true, min: 1, max: 65535, value: 443, half: true },
+      { name: 'host', label: 'Address', type: 'text', required: true, placeholder: 'server.example.net', column: 'right', enhance: splitAddress,
+        validate: (v) => parseAddress(v) ? '' : 'Enter a name or an IP address, for example server.example.net.' },
+      { name: 'port', label: 'Port', type: 'number', required: true, min: 1, max: 65535, value: port, column: 'right', transient: true,
+        ...(port && { fold: `Change port (${port})`, folded: true }) },
+      { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', advanced: true, showWhen: (v) => (v.environment ?? values.environment) === 'lab', hint: 'For a local device, the loopback address must also be in the lab networks under Settings → Server settings → Device networks.' },
       ...trust,
-      token('API token', 'Use a token scoped to certificate management. VERNIMP stores it encrypted.'),
-      { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', showWhen: (v) => v.environment === 'lab', hint: 'For a local device, the loopback address must also be in lab_networks.' },
+      token(`VERNIMP stores it encrypted${adapter.capabilities.requires_trusted_ca ? '' : ' and sends it only once the certificate is trusted'}.`),
     ];
   }
 
@@ -2353,66 +1751,79 @@
       environment: adapter.connection?.environment || body.environment, config: body.config, certificateCredential: isCertificateCredential(adapter, body.config) };
   }
 
-  const testOnSave = (adapter) => adapter && !adapter.connection && !adapter.capabilities.in_process && !adapter.capabilities.async_external_actor
-    ? [{ name: 'testAfterSave', label: 'Test connection after saving', type: 'checkbox', column: 'right', transient: true,
-      hint: 'Read the device identity with the saved token. This records first contact and needs no production approval. The connection stays saved if the test fails.' }] : [];
-  async function checkSavedDevice(id) {
-    try {
-      await api.call('testConnection', { params: { id } });
-      return '';
-    } catch (error) {
-      return error.cause?.code === 'credential_rejected' ? 'Credential rejected. Replace the API token in Connections.'
-        : error.cause?.summary || V.forms.explain(error, { write: false });
+  V.connections = { status: connectionStatus, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, form: connectionForm, kindName, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal };
+
+  Object.assign(V.connections, { stopped: stoppedDeliveries, ownCredential: isCertificateCredential });
+
+  // One form adds a connection, wherever it is asked for: the connection dialog, the setup guide and "Add a certificate".
+  const SERVER = 'server';
+  function kindName(adapter) {
+    return String(adapter?.display_name || '').replace(/ \(.*\)$/, '');
+  }
+  function freeName(text, connections) {
+    const used = new Set(connections.map((c) => c.name.toLowerCase()));
+    const base = (text.replace(/[^A-Za-z0-9 ._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '') || 'System').slice(0, 58);
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? base : `${base} ${n}`;
+      if (!used.has(name.toLowerCase())) return name;
     }
   }
-  V.connections = { panel: connectionPanel, nameField: connectionName, fields: connectionFields, create: createConnection, address: connectionAddress, setupHelp, identitySummary, confirmAddresses: reviewDeviceChange, addressRefusal, explainAddressRefusal, testOnSave, checkSavedDevice, testDevice };
+  /** reuse: an address that is known already leads to its connection instead of a second one. */
+  function connectionForm(host, { adapters, submit, reuse, ...rest }) {
+    const targets = adapters.filter((a) => !a.capabilities.async_external_actor);
+    const kinds = [...(targets.length < adapters.length ? [{ value: SERVER, label: 'Windows or Linux server' }] : []),
+      ...targets.map((a) => ({ value: a.type, label: a.display_name })).sort((a, b) => a.label.localeCompare(b.label, 'en'))];
+    const only = kinds.length === 1 ? kinds[0].value : '';
+    const adapterFor = (v) => targets.find((a) => a.type === (v.adapter || only));
+    const isServer = (v) => (v.adapter || only) === SERVER;
+    // Read once: a repeated attempt must ask for the same name, or it could add the system twice.
+    let connections;
+    const spec = {
+      clearSecrets: true, ...rest,
+      redrawOn: ['adapter', 'config_credential_kind'],
+      discardSecretsOn: ['adapter', 'config_credential_kind'],
+      summary: (v) => isServer(v) && html`<p>Install the VERNIMP agent on the server. It reports the services and their certificates.</p>`,
+      fields(v) {
+        spec.submit = isServer(v) ? 'Get the agent' : submit;
+        const adapter = adapterFor(v);
+        return [
+          { name: 'adapter', label: 'Kind of system', type: 'select', required: true, value: only, options: kinds },
+          ...connectionFields(adapter, v),
+          ...(adapter ? [{ ...connectionName(), required: false, advanced: true, flag: false, hint: 'Leave blank to use the address.' }] : []),
+        ];
+      },
+      async onSubmit(v, { keyFor }) {
+        if (isServer(v)) {
+          location.hash = '#hosts?show=downloads';
+          return V.forms.CANCELLED;
+        }
+        const adapter = adapterFor(v);
+        connections ||= (await load('connectionProfiles')).connectionProfiles;
+        const same = connections.filter((c) => reuse && v.host && c.adapter === adapter.type && c.port === v.port && c.host.toLowerCase() === v.host.toLowerCase());
+        const known = same.find((c) => c.environment === v.environment) || same[0];
+        if (known) {
+          const place = V.ui.ENVIRONMENTS[known.environment] || known.environment;
+          if (known.environment !== v.environment) throw new api.ApiError(`${known.name} has this address already and is marked ${place}. Choose ${place} to open it.`, { field: 'environment' });
+          toast(`${known.name} has this address already, so it was opened. The credential you entered was not used.`, { carry: true });
+          return known;
+        }
+        return createConnection(adapter, v.name || freeName(v.host || kindName(adapter), connections), v, keyFor);
+      },
+    };
+    return V.forms.mount(host, spec);
+  }
 
   views['connection-new'] = {
     base: '#consumers/connections',
     title: 'Add connection',
-    wide: true,
-    load: (_route, { adapters }) => ({ adapters: adapters.filter((a) => !a.capabilities.async_external_actor) }),
-    unavailable: ({ adapters }) => !adapters.length && html`<p>Use <a href="#hosts">Hosts</a> to enroll a system.</p>`,
-    destination: (result) => result.certificateCredential ? `#consumers/connections/${result.id}` : '#consumers/connections',
+    load: async (_route, { adapters }) => ({ adapters: adapters || (await load('adapters')).adapters }),
+    // The next step is the system itself: what it uses today, and which certificate it gets.
+    destination: (result) => result.certificateCredential ? connectionHref(result.id) : V.secure.href(result.id),
     bind(root, { adapters }, _route, { host = $('#form-host', root), labelledBy, onSaved, onCancel } = {}) {
-      if (!host) return;
-      const defaultKind = adapters.length === 1 ? adapters[0].type : '';
-      const adapterFor = (v) => adapters.find((a) => a.type === (v.adapter || defaultKind));
-      V.forms.mount(host, {
-        id: 'connection-form',
-        labelledBy,
-        submit: 'Add connection',
-        summary: (v) => setupHelp(adapterFor(v)),
-        onCancel,
-        columns: !!onCancel,
-        clearSecrets: true,
-        redrawOn: ['adapter', 'config_credential_kind'],
-        discardSecretsOn: ['adapter', 'config_credential_kind'],
-        fields: (v) => [
-          connectionName(),
-          { name: 'adapter', label: 'Kind of system', type: 'select', required: true, value: defaultKind,
-            hint: V.evidence?.device.get(adapterFor(v)?.type),
-            options: adapters.map((a) => ({ value: a.type, label: a.display_name })) },
-          ...connectionFields(adapterFor(v), v),
-          ...testOnSave(adapterFor(v)),
-        ],
-        onSubmit: (v, { keyFor }) => createConnection(adapterFor(v), v.name, v, keyFor),
-        async onSuccess(result, values, submitter) {
-          if (values.testAfterSave && testOnSave(adapterFor(values)).length) {
-            put(host, html`<p role="status">Connection saved. Checking the device identity…</p>`);
-            const problem = await checkSavedDevice(result.id);
-            if (!host.isConnected) return;
-            if (problem) {
-              put(host, html`<p><strong>${result.name}</strong> was saved. The connection test failed.</p>
-                <p class="error-text" role="alert">${problem}</p>
-                <div class="actions"><button type="button" class="primary">Done</button></div>`);
-              const done = $('button', host);
-              done.onclick = () => onSaved(result);
-              done.focus();
-              return;
-            }
-            V.forms.created(result, 'Connection added. The device identity check succeeded.');
-          } else V.forms.created(result, 'Connection added.');
+      if (host) connectionForm(host, {
+        id: 'connection-form', submit: 'Add connection', reuse: true, adapters, labelledBy, onCancel,
+        onSuccess(result, _values, submitter) {
+          V.forms.created(result, 'Connection added.');
           return onSaved(result, submitter);
         },
       });
@@ -2421,42 +1832,69 @@
 
   V.actions.register('replace-connection', async (el) => {
     el.closest('[popover]')?.hidePopover();
-    const { id, name, format } = el.dataset;
+    const { id } = el.dataset;
+    let { name, format } = el.dataset;
     const portChange = el.dataset.port ? { host: el.dataset.host, current: Number(el.dataset.port) } : null;
-    const heading = portChange ? `Change the management port for ${name}` : `Replace the ${format === 'json' ? 'credential' : 'API token'} of ${name}`;
+    let heading = portChange ? `Change the management port for ${name}` : `Replace the credential of ${name}`;
     const question = { action: 'credential_replace', connectionProfileId: id };
     const root = V.ui.openEditor(heading, { owner: null });
     const host = $('#form-host', root);
     put(host, html`<p role="status">Checking whether this needs an approval…</p>`);
     V.ui.focusEditor(root);
-    let need, consumers;
+    let need, consumers, waits;
     try {
-      [need, { consumers }] = await Promise.all([V.approvals.need(question), load('consumers')]);
+      // A cause on another page names only the connection.
+      const [{ connectionProfiles }, { adapters }] = format ? [{}, {}] : await Promise.all([load('connectionProfiles'), load('adapters')]);
+      if (!V.ui.stillOpen(root)) return;
+      if (!format) {
+        const p = connectionProfiles.find((x) => x.id === id);
+        const adapter = adapters.find((a) => a.type === p?.adapter);
+        if (!p || isCertificateCredential(adapter, p.config)) {
+          closeModal();
+          location.hash = connectionHref(id);
+          return;
+        }
+        format = adapter.connection ? 'json' : 'token';
+        // It may have been renamed since the search or the alert named it.
+        name = p.name;
+        $('#modal-title', root).textContent = heading = `Replace the credential of ${name}`;
+      }
+      [need, { consumers }, waits] = await Promise.all([V.approvals.need(question), load('consumers'), portChange ? [] : V.resume.waiting(id)]);
     } catch (error) {
-      if (root.isConnected) put(host, html`<p class="error-text" role="alert">The approval requirement could not be checked. ${V.forms.explain(error, { write: false })}</p>`);
+      if (V.ui.stillOpen(root)) put(host, html`<p class="error-text" role="alert">The approval requirement could not be checked. ${V.forms.explain(error, { write: false })}</p>`);
       return;
     }
-    if (!root.isConnected) return;
+    if (!V.ui.stillOpen(root)) return;
     const needsApproval = need.required !== 'none';
     const productionIds = (need.productionObjects || []).filter((s) => s.startsWith('consumer ')).map((s) => s.slice('consumer '.length));
     const names = productionIds.map((id) => consumers.find((c) => c.id === id)?.name || id);
     const why = names.length ? `Production uses this connection: ${names.join(', ')}.` : 'This is a production connection.';
-    const done = portChange ? 'Device identity confirmed. The port and API token were updated for all consumers using this connection.' : 'Credential replaced. Review any stopped deliveries on this connection.';
+    const done = portChange ? 'Device identity confirmed. The port and API token were updated for all systems using this connection.' : 'Credential replaced.';
+    let stored = false;
+    let proceed = true;
+    /** The new credential is stored. It is checked once, then the deliveries shown in this dialog continue. */
+    const follow = async () => {
+      stored = true;
+      return V.resume.checkAndContinue({ id, connection: name, items: waits, proceed });
+    };
+    const refused = (error) => error.cause?.code === 'credential_rejected' ? `${name} rejected this credential too. Enter another one.`
+      : `The new credential is stored, but ${name} could not be checked. ${V.forms.explain(error)}`;
     V.forms.mount(host, {
       id: 'secret-form',
       labelledBy: 'modal-title',
       intro: html`${needsApproval && html`<p><strong>This needs a single-use approval.</strong> ${why} Review the approval on the next step.</p>`}
         ${portChange ? html`<p>Current address <strong>${V.model.addressOf({ host: portChange.host, port: portChange.current })}</strong></p>
-          <p>Enter the token for the new port. VERNIMP checks the certificate and device identity before saving. All consumers keep their bindings. Saved check addresses stay the same. Checks that use the management address follow the new port on the next delivery.</p>`
-          : html`<p>VERNIMP stores the new credential encrypted. Stopped deliveries wait for you to review and retry them.</p>`}`,
-      submit: needsApproval ? 'Continue to approval' : portChange ? 'Check and save port' : 'Replace credential',
-      onCancel: () => V.ui.requestModalClose(),
+          <p>Enter the token for the new port. VERNIMP checks the certificate and device identity before saving. All systems keep their bindings. Saved check addresses stay the same. Checks that use the management address follow the new port on the next delivery.</p>`
+          : html`<p>VERNIMP stores the new credential encrypted and checks it with one sign-in to ${name}.</p>`}`,
+      submit: needsApproval ? 'Continue to approval' : portChange ? 'Check and save port' : 'Replace and check',
+      onCancel: () => stored ? (closeModal(), V.app.reload()) : V.ui.requestModalClose(),
       fields: [...(portChange ? [{ name: 'port', label: 'New management port', type: 'number', required: true, min: 1, max: 65535,
         validate: (v) => Number(v) === portChange.current ? 'Enter a different port.' : '' }] : []),
         { name: 'secret', label: format === 'json' ? 'New credential' : portChange ? 'API token for the new port' : 'New API token', type: 'secret', required: true,
         hint: format === 'json' ? 'Enter the credential value or JSON object required by this service.' : 'Use a token scoped to certificate management.' }],
       async onSubmit(v) {
         let token = format === 'json' ? parseCredential(v.secret) : v.secret;
+        proceed = V.resume.proceeds(root);
         v.secret = '';
         $('#secret-form-secret', root).value = '';
         const discard = () => { token = ''; };
@@ -2470,17 +1908,19 @@
           await V.approvals.perform({
             heading, question,
             body: html`<p>${why} The console sends the new credential after approval.</p>
-              ${portChange && html`<p>Check ${portChange.host} and change its port from ${portChange.current} to ${v.port} for all linked consumers.</p>`}`,
-            confirm: portChange ? 'Check and save port' : 'Replace credential', done,
+              ${portChange && html`<p>Check ${portChange.host} and change its port from ${portChange.current} to ${v.port} for all linked systems.</p>`}`,
+            confirm: portChange ? 'Check and save port' : 'Replace and check', done,
             subjects: [{ type: 'connection_profile', id, name }],
             confirmObject: { type: 'connection_profile', id },
-            request, discard, hasKey: false, after: () => V.app.reload(),
+            request, discard, hasKey: false,
+            after: () => portChange ? V.app.reload() : follow().then((text) => V.ui.toast(text, { tone: 'success' }), (error) => V.ui.toast(refused(error), { tone: 'error' })).finally(() => V.app.reload()),
           });
           return V.forms.CANCELLED;
         }
         const [endpoint, options] = request();
         try {
-          return await api.call(endpoint, options);
+          const result = await api.call(endpoint, options);
+          return portChange ? result : { text: await follow().catch((error) => { throw new api.ApiError(refused(error)); }) };
         } catch (error) {
           if (error.unreachable) throw new api.ApiError('No answer from the server. The credential may have changed. Check the connection before trying again.');
           throw error;
@@ -2488,12 +1928,17 @@
           options.body.token = '';
         }
       },
-      onSuccess() {
+      onSuccess(result) {
         closeModal();
-        toast(done);
+        toast(result?.text || done, { tone: 'success' });
         V.app.reload();
       },
     });
+    if (waits.length) {
+      const box = document.createElement('div');
+      put(box, V.resume.choice(waits));
+      $('.editor-fields', host).append(box);
+    }
     V.ui.focusEditor(root);
   });
 
@@ -2502,49 +1947,36 @@
   // then activate under an approval. Until activation the current key stays in place.
   const sha256 = async (der) => (der ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', der)), (n) => n.toString(16).padStart(2, '0')).join('') : '');
   const connectionHref = (id) => `#consumers/connections/${encodeURIComponent(id)}`;
-  const connectionManagement = (p, review) => may('manage') && html`
+  const connectionManagement = (p) => may('manage') && html`
     ${linkButton('Edit connection', `${connectionHref(p.id)}/edit`)}
-    ${review && !api.isSample() && html`<p role="status">${p.inUse
-      ? 'This connection is now in use. You cannot delete it.'
-      : 'Review the connection before deleting it. Deletion also removes the saved credential.'}</p>`}
     ${!p.inUse && button('Delete connection…', { action: 'delete-connection' })}`;
+  // The part of a system page for a connection that signs in with its own certificate. It has no address of its own.
   views.connection = {
-    section: 'consumers', parent: ['consumers/connections', 'Connections'], title: (d) => d.profile.name,
-    async load({ id, consumer, certificate }) {
+    async load({ id }) {
       const [{ connectionProfiles }, { adapters }] = await Promise.all([load('connectionProfiles'), load('adapters')]);
       const profile = connectionProfiles.find((p) => p.id === id);
       const adapter = adapters.find((a) => a.type === profile?.adapter);
       if (!profile) throw new api.ApiError('No connection with that ID.', { status: 404 });
-      if (adapter?.capabilities.async_external_actor) {
-        const { hosts } = await load('hosts');
-        return { profile, adapter, host: hosts.find((h) => h.connection_profile_id === id) };
-      }
       if (!isCertificateCredential(adapter, profile.config)) return { profile, adapter };
-      const [der, prepared, target] = await Promise.all([
+      const [der, prepared] = await Promise.all([
         load('connectionCertificate', { id }).catch(() => null),
-        profile.credentialCertificatePrepared ? load('preparedConnectionCertificate', { id }).catch(() => null) : Promise.resolve(null),
-        consumer && may('manage') && profile.deviceIdentity && profile.status === 'ok' && !profile.notContactedSinceRestore
-          ? load('consumer', { id: consumer }).catch(() => null) : null,
+        profile.credentialCertificatePrepared ? load('preparedConnectionCertificate', { id }).catch(() => null) : null,
       ]);
-      const continueBinding = target && target.id === consumer && target.connectionProfileId === id
-        ? `#consumers/${encodeURIComponent(consumer)}/bind${certificate ? '?certificate=' + encodeURIComponent(certificate) : ''}` : '';
-      return { profile, adapter, continueBinding, fingerprint: await sha256(der).catch(() => ''), preparedFingerprint: await sha256(prepared).catch(() => '') };
+      return { profile, adapter, fingerprint: await sha256(der).catch(() => ''), preparedFingerprint: await sha256(prepared).catch(() => '') };
     },
-    render({ profile: p, adapter, host, fingerprint, preparedFingerprint, continueBinding }, { reviewRemoval } = {}) {
-      if (!isCertificateCredential(adapter, p.config)) return html`${title(p.name, adapter?.display_name, connectionManagement(p, reviewRemoval))}${connectionPanel(p, adapter, host)}`;
+    render({ profile: p, adapter, fingerprint, preparedFingerprint }) {
       const base = `/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate`;
       const manage = (label, action, extra = {}) => button(label, { action, data: { id: p.id }, allowed: may('manage'), reason: roleReason('manage'), ...extra });
-      return html`${title(p.name, adapter.display_name, connectionManagement(p, reviewRemoval))}
+      return html`<div class="actions">${connectionManagement(p)}</div>
         ${panel('Credential certificate', html`${identitySummary(p)}
-          ${!p.deviceIdentity && setupHelp(adapter)}
           <p><strong>This is the certificate VERNIMP signs in with.</strong> Only the public certificate can be downloaded. The private key never leaves VERNIMP.</p>
           <dl class="definition"><div><dt>Connection</dt><dd>${connectionState(p, adapter)}</dd></div>
             <div><dt>Fingerprint (SHA-256)</dt><dd><code class="break" id="credential-fingerprint">${fingerprint || 'Could not read the public certificate'}</code></dd></div>
             <div><dt>Expires</dt><dd id="credential-expires">${V.ui.when(p.credentialCertificateNotAfter)}</dd></div></dl>
-          ${p.deviceIdentity && html`<details><summary>Required access</summary>${setupHelp(adapter)}</details>`}
+          ${setupHelp(adapter)}
           <p>Testing verifies sign-in and identity. Read inventory separately to check access to each destination. A read cannot prove permission to change it.</p>
           <div class="actions">${!api.isSample() && (V.app?.session?.activeTenantId ? V.fileButton('publicCredential', 'Download certificate', { id: p.id }) : html`<a class="button" href="${base}" download="vernimp-connection.cer">Download certificate</a>`)}
-          ${manage('Test connection', 'test-connection')}${continueBinding && linkButton('Continue to binding', continueBinding, 'primary')}</div>`)}
+          ${manage('Test connection', 'test-connection', { tone: p.deviceIdentity && p.status === 'ok' && !p.notContactedSinceRestore ? '' : 'primary' })}</div>`)}
         ${panel('Published applications', html`<p>${p.environment === 'production' ? 'This reads a production system. It does not change a published application.' : 'Reads the published applications and their configured certificates.'} Register the credential first.</p>
           ${button('Read what is published…', { action: 'connection-inventory', allowed: may('manage'), reason: roleReason('manage') })}`)}
         ${panel('Replace the credential', p.credentialCertificatePrepared
@@ -2572,7 +2004,7 @@
       const fixed = profile.environmentLocked || adapter?.connection || adapter?.capabilities.async_external_actor;
       const field = fixed
         ? { name: 'environment', type: 'display', flag: false, value: environment(profile.environment), label: 'Environment', hint: 'This connection’s environment is fixed.' }
-        : { ...V.settingsFields.environment(profile.environment), hint: 'Changing the environment updates every consumer that uses this connection.',
+        : { ...V.settingsFields.environment(profile.environment), hint: 'Changing the environment updates every system that uses this connection.',
           options: V.settingsFields.environment().options.filter((o) => !profile.allowLoopback || o.value === 'lab') };
       V.forms.mount(host, {
         id: 'connection-edit', labelledBy, onCancel, submit: 'Save connection',
@@ -2623,12 +2055,16 @@
   V.actions.register('test-connection', (el) => {
     el.closest?.('[popover]')?.hidePopover();
     const context = V.actions.context(el);
+    if (el.dataset.stored) {
+      const { id, name } = el.dataset;
+      return V.resume.testStored(id, name, () => context ? context.reload() : V.app.reload());
+    }
     if (el.dataset.device) {
       const { id, name } = el.dataset;
       return V.approvals.perform({
         heading: `Test the connection to ${name}`, confirm: 'Test connection', hasKey: false,
         body: html`<p>VERNIMP reads the device identity with the saved API token and records it on first contact. This read needs no production approval.</p>
-          <p>The test leaves device settings and deliveries unchanged. If the device rejects the token, replace it before testing again.</p>`,
+          <p>The test leaves device settings and deliveries unchanged. If the device rejects the token, deliveries to it stop.</p>`,
         request: () => ['testConnection', { params: { id } }],
         done: 'The device identity check succeeded. Write access and live certificates were not tested.',
       }).finally(() => context ? context.reload() : V.app.reload());
@@ -2668,7 +2104,7 @@
         ${r.inventory.places?.length ? table(['Application', 'External address', 'Configured certificate', ''], r.inventory.places.map((place) => [
           place.name, html`<code class="break">${place.external_url || 'Not reported'}</code>`,
           place.cause ? V.causes.block(place.cause, { step: false }) : html`${place.subject || 'No certificate reported'}${place.thumbprint && html`<small>SHA-1 thumbprint: <code class="break">${place.thumbprint}</code></small>`}${place.not_after && html`<small>Expires ${V.ui.when(place.not_after)}</small>`}`,
-          place.managed && kind ? linkButton('Manage this certificate here', `#consumers/new?connection=${encodeURIComponent(p.id)}&kind=${encodeURIComponent(kind.kind)}&place=${encodeURIComponent(place.binding)}`) : '',
+          place.managed && kind ? linkButton('Manage this certificate here', V.secure.href(p.id, { place: place.binding })) : '',
         ]), 'Published applications') : empty('No published applications reported', 'Check that the registration owns the applications you expect to manage.')}`,
     });
   });
@@ -2795,7 +2231,11 @@
         redrawOn: [],
         fields: [
           { name: 'autoRollback', label: 'Roll back by itself when a delivery cannot be verified live', type: 'checkbox', value: policy.autoRollback, hint: 'Recommended. If the new certificate is not served after a delivery, the previous selection is restored and checked again, without waiting for a person.' },
+          { name: 'redelivery', label: 'Deliver again after a rollback', type: 'checkbox', value: policy.redelivery !== false, hint: 'Repeats an automatic delivery after about 1, 6 and 24 hours, then once a day, and sooner when the served certificate is about to expire. No new certificate is ordered. Attempts wait while delivery is paused, unapproved or its outcome is unknown.' },
+          { name: 'redeliveryAttempts', label: 'Attempts to deliver again', type: 'number', required: true, min: 1, max: 30, value: policy.redeliveryAttempts ?? 10, hint: '1 to 30 for each version and system. After the last one the alert asks for a person.' },
+          { name: 'continueHeld', label: 'Continue a held delivery by itself', type: 'checkbox', value: policy.continueHeld !== false, hint: 'Recommended. VERNIMP asks the host again after 15 minutes, then less often, up to every 4 hours. The delivery continues when the service is free. Turn this off to continue only with Check again.' },
           { name: 'expiryAlertDays', label: 'Warn this many days before a certificate expires', type: 'number', required: true, min: 1, max: 365, value: policy.expiryAlertDays ?? 14, hint: '1 to 365. Short-lived certificates warn later: when a sixth of their lifetime is left, or a third if VERNIMP does not renew them. Discovery uses the same number of days.' },
+          { name: 'inspectDays', label: 'Inspect each host again after this many days', type: 'number', required: true, min: 0, max: 90, value: policy.inspectDays ?? 7, hint: '0 to 90. An inspection only reads. It finds certificates that services use and VERNIMP does not manage, so that it can warn before they expire. Set to 0 to inspect only with Inspect now.' },
           { name: 'approvalNoticeDays', label: 'Days of notice for a renewal that needs approval', type: 'number', required: true, min: 1, max: 30, value: policy.approvalNoticeDays, hint: 'VERNIMP warns this many days before an unattended renewal would stop for approval.' },
           !V.ui.inTenant() && { name: 'backupMaxAgeDays', label: 'Warn when a backup is older than this many days', type: 'number', required: true, min: 0, max: 3650, value: policy.backupMaxAgeDays, hint: 'Set to 0 to turn off the backup warning.' },
           { name: 'renewalAttempts', label: 'Attempts per renewal', type: 'number', required: true, min: 1, max: 20, value: policy.renewalAttempts, hint: '1 to 20. After the last failed attempt an alert opens. VERNIMP then tries once a day, and more often near expiry, while the certificate is valid.' },
@@ -2803,7 +2243,7 @@
           { name: 'dnsFixedDelaySeconds', label: 'Wait time when DNS checks are unavailable (seconds)', type: 'number', required: true, min: 10, max: 3600, value: policy.dnsFixedDelaySeconds ?? 60, hint: '10 to 3600 seconds. Before the CA is asked, VERNIMP looks for the challenge record at the zone’s name servers. When none of them can be asked from this server, it waits this long instead.' },
         ].filter(Boolean),
         async onSubmit(v) {
-          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, expiryAlertDays: v.expiryAlertDays, backupMaxAgeDays: v.backupMaxAgeDays ?? policy.backupMaxAgeDays } });
+          return api.call('setPolicy', { body: { autoRollback: !!v.autoRollback, redelivery: !!v.redelivery, redeliveryAttempts: v.redeliveryAttempts, continueHeld: !!v.continueHeld, renewalAttempts: v.renewalAttempts, renewalSpacingMinutes: v.renewalSpacingHours * 60, dnsFixedDelaySeconds: v.dnsFixedDelaySeconds, approvalNoticeDays: v.approvalNoticeDays, expiryAlertDays: v.expiryAlertDays, inspectDays: v.inspectDays, backupMaxAgeDays: v.backupMaxAgeDays ?? policy.backupMaxAgeDays } });
         },
         onSuccess(result, _values, submitter) {
           toast('Policy saved.');
@@ -2974,14 +2414,15 @@
     const local = user.source === 'local';
     const me = user.id === V.app.session.user.id;
     if (user.readOnly) return html`<span class="muted">${user.shared ? 'A platform administrator manages this account.' : 'Managed in the directory.'}</span>`;
-    return html`<div class="row-actions">
-      ${local && me && button('Change password…', { action: 'change-password' })}
-      ${local && !me && button('Change role…', { action: 'change-role', data })}
-      ${local && !me && button('Reset password…', { action: 'reset-password', data })}
-      ${!(me && V.ui.inTenant()) && !user.enableHeld && (user.disabled ? button('Enable…', { action: 'enable-user', data }) : button('Disable…', { action: 'disable-user', data }))}
-      ${local && !me && button('Retire…', { action: 'retire-user', data })}
-      ${!local && !me && user.disabled && erase}
-    </div>${user.enableHeld && html`<small>A platform administrator disabled this account. Only a platform administrator can enable it again.</small>`}`;
+    const able = !(me && V.ui.inTenant()) && !user.enableHeld;
+    return html`${V.ui.rowActions(`user-actions-${user.id}`, user.name, able && user.disabled && button('Enable…', { action: 'enable-user', data }), [
+      local && me && button('Change password…', { action: 'change-password' }),
+      local && !me && button('Change role…', { action: 'change-role', data }),
+      local && !me && button('Reset password…', { action: 'reset-password', data }),
+      able && !user.disabled && button('Disable…', { action: 'disable-user', data }),
+      local && !me && button('Retire…', { action: 'retire-user', data }),
+      !local && !me && user.disabled && erase,
+    ])}${user.enableHeld && html`<small>A platform administrator disabled this account. Only a platform administrator can enable it again.</small>`}`;
   }
 
   const accessSettings = {
@@ -2992,14 +2433,15 @@
     unassigned: ['Hosts outside known networks', 'Allow code-free requests from addresses outside the configured environments. Review the address and choose an environment before adoption.'],
   };
 
+  const serverLink = () => V.ui.settingOpen('server') && html` <a href="#settings/server">Server settings</a>`;
   function accessPanel(policy) {
     if (!policy) return '';
     return panel('Requests and host enrollment', table(['Setting', fit('State'), ''], Object.entries(accessSettings).filter(([feature]) => policy[feature]).map(([feature, [label, hint]]) => {
       const { enabled, locked } = policy[feature];
       const reason = feature === 'unassigned' && !policy.adoption.enabled ? 'Enrollment without a code is off.'
         : feature === 'windowsDestinations' ? 'Certificate requests are off.'
-        : feature === 'preauthorization' ? (!policy.requests.enabled ? 'Certificate requests are off.' : 'No rules configured on this server.')
-          : 'Disabled by this server.';
+        : feature === 'preauthorization' ? (!policy.requests.enabled ? 'Certificate requests are off.' : html`No rules yet.${serverLink()}`)
+          : html`Turned off for this server.${serverLink()}`;
       return [html`<strong>${label}</strong><small>${hint}</small>
         ${feature === 'preauthorization' && policy.ruleCount > 0 && html`<small>${count(policy.ruleCount, 'server rule')}</small>`}`,
         chip(enabled ? 'success' : 'neutral', enabled ? 'On' : 'Off'),
@@ -3017,7 +2459,7 @@
     return V.confirm.dialog({
       heading: `${action} ${feature === 'windowsDestinations' ? label : label.toLowerCase()}?`,
       body: html`<p>${hint}</p>
-        ${feature === 'windowsDestinations' && html`<p>To change one computer, open <strong>Hosts → This host → Certificate requests</strong>. Browser codes on Windows always leave the choice to the console administrator.</p>`}
+        ${feature === 'windowsDestinations' && html`<p>To change one computer, open <strong>Agents → the computer → Certificate requests</strong>. Browser codes on Windows always leave the choice to the console administrator.</p>`}
         ${!policy.enabled && ['requests', 'preauthorization'].includes(feature) && html`<p>Approved requests that lose permission before work starts can fail. Check their status in Requests.</p>`}
         ${['requests', 'adoption'].includes(feature) && html`<p>Turning this back on restores the previous choice for ${feature === 'requests' ? 'automatic review and Windows tray suggestions' : 'hosts outside known networks'} within this server’s limits.</p>`}`,
       confirm: action,
@@ -3040,17 +2482,15 @@
     return panel('Windows host groups', html`
       <p>Set a default for new tray requests on several computers. A host setting overrides its group. Hosts outside groups use the system default unless they have an individual setting.</p>
       ${!enabled && html`<p class="notice">Certificate requests are off. Group settings are saved and will apply when requests resume.</p>`}
-      ${groups.length ? table(['Group', 'Hosts', 'Group default', 'Actions'], groups.map(g => [
+      ${groups.length ? table(['Group', 'Computers', 'Group default', ''], groups.map(g => [
         html`<strong class="break">${g.name}</strong>`,
         html`<details><summary>${count(g.hostIds.length, 'host')}</summary>${policy.windowsHosts.filter(h => g.hostIds.includes(h.id)).map(h =>
           html`<small class="break"><a href="#hosts/${encodeURIComponent(h.id)}">${h.hostname}</a> · ${groupHostIdentity(h)}${h.choice !== 'inherit' && ' · Individual setting'}
             ${enabled && h.eligible && groups.length > 1 && button(html`Move host…<span class="visually-hidden"> ${h.hostname} · Enrollment ID ${h.id} from ${g.name}</span>`,
               { action: 'move-windows-host', data: { id: h.id, from: g.id } })}</small>`)}</details>`,
         groupChoices[g.choice],
-        enabled ? html`<div class="row-actions">
-          ${button(html`Edit…<span class="visually-hidden"> ${g.name}</span>`, { action: 'windows-group', data: { id: g.id } })}
-          ${!g.hostIds.length && button(html`Delete…<span class="visually-hidden"> ${g.name}</span>`, { action: 'delete-windows-group', data: { id: g.id } })}
-        </div>` : 'Paused',
+        enabled ? V.ui.rowActions(`group-actions-${g.id}`, g.name, '', [button('Edit…', { action: 'windows-group', data: { id: g.id } }),
+          !g.hostIds.length && button('Delete…', { action: 'delete-windows-group', data: { id: g.id } })]) : 'Paused',
       ]), 'Windows host groups') : html`<p class="muted">No groups yet. A host can belong to one group. Groups grant no team access or delivery rights.</p>`}`,
     { count: groups.length, actions: enabled && button('Add group…', { action: 'windows-group' }) });
   }
@@ -3164,6 +2604,12 @@
   });
 
   const userState = (u) => u.retired ? 'Retired' : u.disabled ? 'Disabled' : 'Active';
+  /** Who else can enter a tenant, said to its own administrators. They also see when that last happened. */
+  const platformPanel = (entries) => panel('Platform administrators', html`
+    <p>Platform administrators run this installation. They are administrators in every active tenant, so also in this one. Each time one of them opens it, the <a href="#history">history</a> records it.</p>
+    ${Array.isArray(entries) && (entries.length ? table(['Opened by', fit('When')], entries.map((e) => [html`<span class="break">${e.name}</span>`, V.ui.when(e.at)]), 'Last entries of platform administrators')
+      : html`<p class="muted">None of them has opened this tenant yet.</p>`)}`);
+
   views['settings-users'] = {
     section: 'settings',
     title: 'Users',
@@ -3178,7 +2624,7 @@
       const retired = data.users.filter((u) => u.retired);
       const tenant = V.ui.inTenant();
       const roleLabel = tenant ? 'Role in this tenant' : 'Global role';
-      return html`${settingsTitle('users', tenant ? 'Who can sign in to this tenant, and what each role may do.' : 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new', true))}
+      return html`${settingsTitle('users', tenant ? 'Who can sign in to this tenant, and what each role may do.' : 'Who can sign in, and what each role may do.', addButton('Add a user', '#settings/users/new'))}
         ${panel('Users', html`${V.tables.list('user', users, {
           caption: 'Users', noun: 'users', placeholder: 'Search name or role', sort: 'name',
           search: (u) => [u.name, ROLE_WORDS[u.role] || u.role, V.ui.accessWords(u).source], ids: (u) => [u.id],
@@ -3193,13 +2639,14 @@
               cell: (u) => html`${ROLE_WORDS[u.role] || u.role}${u.source !== 'local' && html`<small>Assigned at directory sign-in</small>`}` },
             { id: 'source', label: 'Signs in with', fit: true, value: (u) => V.ui.accessWords(u).source, cell: (u) => V.ui.accessWords(u).source },
             { id: 'state', label: 'State', fit: true, value: userState, cell: (u) => chip(userState(u) === 'Active' ? 'success' : 'neutral', userState(u)) },
-            { id: 'actions', label: 'Actions', locked: true, cell: userActions },
+            { id: 'actions', label: '', locked: true, fit: true, cell: userActions },
           ],
         })}${retired.length > 0 && html`<details class="destination" data-detail="retired-users"><summary>Retired accounts (${retired.length})</summary>
-            ${table(['Name', roleLabel, 'Actions'], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length })}
+            ${table(['Name', roleLabel, ''], retired.map((u) => [html`<strong>${u.name}</strong>`, ROLE_WORDS[u.role] || u.role, userActions(u)]), 'Retired accounts')}</details>`}`, { count: users.length, only: true })}
         <p class="muted">Directory users appear after their first sign-in. Disable an account to block the person. Delete a disabled account that is no longer needed. ${tenant ? 'Change their passwords and group assignments in the directory.' : html`Change their passwords in the directory and their role mappings under <a href="#settings/signin">Sign-in</a>.`} Manage team access under <a href="#settings/teams">Teams</a>.</p>
         ${accessPanel(data.policy)}
         ${windowsGroupPanel(data.policy)}
+        ${tenant && platformPanel(data.platformEntries)}
         ${panel('What the roles may do', html`<ul class="plain spaced">
           <li><strong>Requester</strong> uses the request portal.</li>
           <li><strong>Team access only</strong> works within assigned teams.</li>

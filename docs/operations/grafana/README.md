@@ -27,7 +27,7 @@ The other panels only include reporting instances. A missing row during an outag
 
 - **Open alerts** sums open conditions per instance and shows zero when none remain. Compare **Open alerts by condition** with **Alerts**, including **Cleared by you**. A condition disappears when its last alert closes.
 - **Certificate expiry** shows days remaining by certificate ID. Review values at or below seven days. Negative values mean expired. Paused and revoked certificates can appear. Certificates without an expiry have no row. Compare **Certificate inventory** with stored states. Use **Check live** on the binding to verify what a listener serves.
-- **Agent polls** shows seconds since the last poll at scrape time. Check **Hosts** above 600 seconds. Revoked agents and hosts that never polled have no row.
+- **Agent polls** shows seconds since the last poll at scrape time. Check **Agents** above 600 seconds. Revoked agents and hosts that never polled have no row.
 
 The sample rules wait two minutes before firing. The dashboard shows the latest measurements without that delay.
 

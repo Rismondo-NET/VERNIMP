@@ -28,12 +28,14 @@ func New() *Adapter { return &Adapter{} }
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Use a dedicated vCenter identity with access to inspect and replace the machine TLS certificate. Verify the management name and trust chain before replacement.",
+			"In vCenter, create a user for VERNIMP and give it a role with the certificate management privileges at the top level.",
 		},
-		Type: "vcenter", DisplayName: "VMware vCenter",
+		SignIn: &adapters.SignIn{Port: 443, Credential: "User name and password", Format: "username:password"},
+		Type:   "vcenter", DisplayName: "VMware vCenter",
 		BindingKinds: []adapters.BindingKind{{
 			Kind: KindMachineSSL, Description: "Machine SSL (vCenter HTTPS)",
 			AffectsControlChannel: true, EndpointFromTarget: true,
+			Effect: "vCenter services can restart. Management access can be interrupted for that time.",
 		}},
 		Capabilities: adapters.Capabilities{
 			// Identity reports what the device is: claimable for one tenant.
@@ -166,6 +168,7 @@ func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, 
 	if cert != nil {
 		fp := pki.Fingerprint(cert)
 		st.Bindings[KindMachineSSL], st.Fingerprints[KindMachineSSL] = []string{fp}, fp
+		st.Leaves = map[string]*x509.Certificate{KindMachineSSL: cert}
 		if fp == name {
 			st.ObjectExists, st.ObjectFingerprint = true, fp
 		}
@@ -225,5 +228,5 @@ func atomicOnly() error {
 }
 
 func missing() error {
-	return cause.With(remote.Errorf(remote.Conflict, "the Machine SSL certificate is missing from VECS"), cause.VCenterMachineSSLMissing, nil)
+	return cause.With(remote.Missing(remote.Conflict, "the Machine SSL certificate is missing from VECS"), cause.VCenterMachineSSLMissing, nil)
 }

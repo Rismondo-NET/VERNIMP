@@ -127,12 +127,15 @@ func (c *Channel) authorizeEnrollment(ctx context.Context, tx *sql.Tx, j engine.
 		j.Params["issue_source"] != store.CASourceADCS || j.ID != o.Enrollment.Intent || h.Mode != ModeDeliver {
 		return ErrConflict
 	}
-	crt, err := store.GetCertificate(ctx, tx, j.SubjectID)
+	crt, err := store.CertificateForJob(ctx, tx, j.SubjectID, j.ID)
 	if err != nil {
 		return err
 	}
-	ca, err := store.GetCAProfile(ctx, tx, crt.CAProfileID)
-	if err != nil {
+	ca, err := store.CAForWork(ctx, tx, crt.CAProfileID)
+	var retired *store.RetiredError
+	if errors.As(err, &retired) {
+		return ErrConflict
+	} else if err != nil {
 		return err
 	}
 	p, err := store.GetADCSProfile(ctx, tx, ca.ID)

@@ -90,7 +90,7 @@ func TestPublicProbeUsesExplicitDNSAndRefusesPrivateAnswers(t *testing.T) {
 	}
 	d.PublicDNS = nil
 	got = d.probe(ctx, subject{}, ep, "", adapters.BindingKind{PublicEndpoint: true}, nil)
-	if !strings.Contains(got.Error, "configure dns_resolvers") || localCalls != 1 {
+	if !strings.Contains(got.Error, "add a DNS server") || localCalls != 1 {
 		t.Fatalf("missing public DNS fell back to system DNS: %q", got.Error)
 	}
 }

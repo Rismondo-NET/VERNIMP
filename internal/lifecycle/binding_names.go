@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -25,7 +26,7 @@ func checkPlaceCertificateKey(adapter adapters.Adapter, place adapters.Binding, 
 	}
 	if err := checker.CheckPlaceKey(place, pki.KeyPolicy(cert.KeyPolicy)); err != nil {
 		why := causes.Of(err)
-		return causes.With(invalid("%v", err), why.Code, why.Evidence)
+		return causes.With(invalid("%s", cmp.Or(causes.Sentence(why, false), err.Error())), why.Code, why.Evidence)
 	}
 	return nil
 }

@@ -48,9 +48,11 @@ var _ adapters.ApplyEvidenceAdapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Enter administrator:API-key:PFX-passphrase for a dedicated administrator. Plan for certificate import, configuration changes and commit on the selected system.",
+			"Create an administrator for VERNIMP whose XML API role allows configuration, operational requests, import and commit.",
+			"Generate an API key for this administrator, and choose a passphrase. VERNIMP protects the uploaded certificate file with it.",
 		},
-		Type: Type, DisplayName: "Palo Alto PAN-OS",
+		SignIn: &adapters.SignIn{Port: 443, Credential: "Administrator, API key and passphrase", Format: "administrator:API-key:passphrase"},
+		Type:   Type, DisplayName: "Palo Alto PAN-OS",
 		Capabilities: adapters.Capabilities{
 			// Identity reports what the device is: claimable for one tenant.
 			ClaimNamespace:     Type,

@@ -123,6 +123,10 @@ func (r *atomicRecovery) read(ctx context.Context, recovery engine.Job) error {
 	if err != nil {
 		return err
 	}
+	req, err := requestVersion(s.ver)
+	if err != nil {
+		return err
+	}
 	places := slices.DeleteFunc(slices.Clone(s.places), func(p store.DeploymentBinding) bool {
 		return p.State != store.BindWriting || p.SupersededBy != ""
 	})
@@ -143,6 +147,22 @@ func (r *atomicRecovery) read(ctx context.Context, recovery engine.Job) error {
 		}
 		for _, p := range places {
 			state, observed := recoveredAtomicSelection(p, s.dep.ObjectName, st)
+			if state == store.BindBound {
+				// A repaired chain is not settled by the selection, which was
+				// right before. Another upload is the operator's decision.
+				repair, err := readChainRepair(ctx, tx, job.ID, p.BindingID)
+				if err != nil {
+					return err
+				}
+				if repair.Sent != 0 {
+					missing, reported := st.MissingChain(p.Key, req.Bundle)
+					if observed, _ = repair.over(caps, d.Clock.Now(), reported && len(missing) == 0); observed {
+						if err := d.recordChainRepairIn(ctx, tx, s, p, req.Bundle, st); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			if !observed {
 				ambiguous = true
 				continue

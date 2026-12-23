@@ -232,13 +232,14 @@ func TestCertificateRenewalTimingRange(t *testing.T) {
 }
 
 func TestCertificateListBindingReads(t *testing.T) {
-	const n = 16
-	s := historyServer(t, n, 8)
-	addHistory(t, s, n, 8, 160)
-	// Allow one source and one renewal lookup per manual certificate,
-	// plus inventory, heads, revocations, shared CA, team names and binding counts.
-	if reads := snapshotStatements(t, s, s.listCertificates); reads > 2*n+6 {
-		t.Fatalf("%d reads for %d certificates, expected grouped binding counts", reads, n)
+	var reads [2]int64
+	for i, n := range []int{8, 32} {
+		s := historyServer(t, n, 8)
+		addHistory(t, s, n, 8, 10*n)
+		reads[i] = snapshotStatements(t, s, s.listCertificates)
+	}
+	if reads[0] < 1 || reads[1] != reads[0] {
+		t.Fatalf("%d reads for 8 certificates and %d for 32", reads[0], reads[1])
 	}
 }
 

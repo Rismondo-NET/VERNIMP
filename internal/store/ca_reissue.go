@@ -67,8 +67,9 @@ func LatestCAReissue(ctx context.Context, q Querier, caProfileID string) (CAReis
 	return scanReissue(q.QueryRowContext(ctx, `SELECT `+reissueCols+` FROM ca_reissues WHERE ca_profile_id=? ORDER BY state IN ('running','paused') DESC,rowid DESC LIMIT 1`, caProfileID))
 }
 
-func RunningCAReissues(ctx context.Context, q Querier) ([]CAReissue, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+reissueCols+` FROM ca_reissues WHERE state='running' ORDER BY rowid`)
+// OpenCAReissues are the running and the paused ones.
+func OpenCAReissues(ctx context.Context, q Querier) ([]CAReissue, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+reissueCols+` FROM ca_reissues WHERE state IN ('running','paused') ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +142,11 @@ func SetCAReissueItem(ctx context.Context, tx *sql.Tx, id, state, reason string)
 	return changedOne(tx.ExecContext(ctx, `UPDATE ca_reissue_items SET state=?,reason=? WHERE id=? AND state='waiting'`, state, reason, id))
 }
 
+// ApproveCAReissueItem gives a waiting item another approval.
+func ApproveCAReissueItem(ctx context.Context, tx *sql.Tx, id, approval string) error {
+	return changedOne(tx.ExecContext(ctx, `UPDATE ca_reissue_items SET approval_id=?,reason='' WHERE id=? AND state='waiting'`, approval, id))
+}
+
 // OrderCAReissueItem records the order of a waiting item.
 func OrderCAReissueItem(ctx context.Context, tx *sql.Tx, id, job string, run int) error {
 	return changedOne(tx.ExecContext(ctx, `UPDATE ca_reissue_items SET state='ordered',reason='',job_id=?,run=? WHERE id=? AND state='waiting'`, job, run, id))
@@ -161,17 +167,4 @@ func VersionOfIssueJob(ctx context.Context, q Querier, job string) (Version, err
 	v, err := scanVersion(q.QueryRowContext(ctx, `SELECT `+verCols+` FROM versions
 		WHERE order_id=?1 OR order_id IN (SELECT id FROM acme_orders WHERE job_id=?1) ORDER BY rowid DESC LIMIT 1`, job))
 	return v, notFound(err)
-}
-
-// SetCertificateIssuer changes what issues the next version. The versions so
-// far keep the CA that issued them, for delivery, rollback and revocation, and
-// their key type.
-func SetCertificateIssuer(ctx context.Context, tx *sql.Tx, old, next Certificate) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE versions SET ca_profile_id=COALESCE(ca_profile_id,NULLIF(?1,?2)),key_policy=COALESCE(key_policy,NULLIF(?3,?4))
-		WHERE certificate_id=?5`, old.CAProfileID, next.CAProfileID, old.KeyPolicy, next.KeyPolicy, old.ID); err != nil {
-		return err
-	}
-	return changedOne(tx.ExecContext(ctx, `UPDATE certificates SET ca_profile_id=?,dns_profile_ids=?,key_policy=?,template_id=NULLIF(?,''),template_version_id=NULLIF(?,'')
-		WHERE id=? AND ca_profile_id=? AND key_policy=?`,
-		next.CAProfileID, JSONString(next.DNSProfileIDs), next.KeyPolicy, next.TemplateID, next.TemplateVersionID, old.ID, old.CAProfileID, old.KeyPolicy))
 }

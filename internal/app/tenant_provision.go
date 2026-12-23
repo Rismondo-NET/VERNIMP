@@ -28,7 +28,7 @@ var newTenantID = regexp.MustCompile(`^[a-z]{1,16}_[0-9a-f]{24}$`)
 // strand an unregistered directory. Never adopt, overwrite or remove it here:
 // check the registry after an uncertain commit and use a fresh ID on retry.
 func (a *App) prepareTenant(ctx context.Context, tx *sql.Tx, row store.Tenant) error {
-	if a.splitCells == nil || a.chainAlert.Load() || tx == nil || !newTenantID.MatchString(row.ID) || row.Default ||
+	if a.cells() == nil || a.chainAlert.Load() || tx == nil || !newTenantID.MatchString(row.ID) || row.Default ||
 		(row.Generation != 0 && row.Generation != 1) || (row.State != "" && row.State != "active") {
 		return tenancy.ErrUnavailable
 	}

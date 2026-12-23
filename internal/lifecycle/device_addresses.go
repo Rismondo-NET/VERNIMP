@@ -116,16 +116,23 @@ func deviceDigest(value any) string {
 	return hex.EncodeToString(h[:])
 }
 
-// LoadDeviceAddresses runs once after audit verification and before any listeners
-// or jobs start. Do not silently layer old grants on a changed installation.
-// Returning the host files to an earlier state does not reactivate held grants.
-func (s *Service) LoadDeviceAddresses(ctx context.Context) error {
-	envs := s.Environments
+func defaultsDigest(envs authz.Environments) string {
 	baseline := map[string][]string{}
 	for _, env := range environmentOrder {
 		baseline[env] = envs.InstalledDevices(env).Strings()
 	}
-	digest := deviceDigest([]any{baseline, envs.PrivateACMEDirectories})
+	return deviceDigest([]any{baseline, envs.PrivateACMEDirectories})
+}
+
+// LoadDeviceAddresses runs once after audit verification and before any listeners
+// or jobs start. Do not silently layer old grants on a changed installation.
+// Returning the host files to an earlier state does not reactivate held grants.
+//
+// A change that an administrator reviewed in the server settings is the
+// exception: DevicesBefore holds the lists it was compared with, and only the
+// addresses that conflict with the new lists are held.
+func (s *Service) LoadDeviceAddresses(ctx context.Context) error {
+	digest := defaultsDigest(s.Environments)
 	var current deviceState
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var before string
@@ -133,19 +140,34 @@ func (s *Service) LoadDeviceAddresses(ctx context.Context) error {
 			return err
 		}
 		if before != digest {
-			res, err := tx.ExecContext(ctx, `UPDATE device_addresses SET state='defaults' WHERE state='allowed'`)
-			if err != nil {
-				return err
+			reason := "installation defaults changed"
+			var n int64
+			if s.DevicesBefore != nil && before == defaultsDigest(*s.DevicesBefore) {
+				reason = "server settings changed"
+				held, err := s.heldByChange(ctx, tx)
+				if err != nil {
+					return err
+				}
+				for _, address := range held {
+					if _, err := tx.ExecContext(ctx, `UPDATE device_addresses SET state='defaults' WHERE address=?`, address); err != nil {
+						return err
+					}
+				}
+				n = int64(len(held))
+			} else {
+				res, err := tx.ExecContext(ctx, `UPDATE device_addresses SET state='defaults' WHERE state='allowed'`)
+				if err != nil {
+					return err
+				}
+				if n, err = res.RowsAffected(); err != nil {
+					return err
+				}
 			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE device_address_policy SET defaults_digest=?,revision=?,last_change='' WHERE singleton=1`, digest, store.NewID("net")); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE device_address_policy SET defaults_digest=?,revision=?,last_change='' WHERE singleton=1`, digest, store.NewID("net")); err != nil {
 				return err
 			}
 			if n > 0 {
-				if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "device_addresses.held", ObjectType: "device_addresses", ObjectID: "installation", Detail: map[string]any{"count": n, "reason": "installation defaults changed"}}); err != nil {
+				if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "device_addresses.held", ObjectType: "device_addresses", ObjectID: "installation", Detail: map[string]any{"count": n, "reason": reason}}); err != nil {
 					return err
 				}
 			}
@@ -687,7 +709,7 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 		if err := s.checkRestoreIn(ctx, tx); err != nil {
 			return err
 		}
-		if err := approval.CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+		if err := approval.RequireConfirmation(ctx, tx, s.Clock.Now(), "device_addresses.change"); err != nil {
 			return err
 		}
 		state, err := s.deviceState(ctx, tx, true)

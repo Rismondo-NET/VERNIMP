@@ -1,11 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -82,19 +82,16 @@ func (s *Server) updatePolicy(c *call) (int, any, error) {
 func (s *Server) updateRequest(action string) func(*call) (int, any, error) {
 	return func(c *call) (int, any, error) {
 		var in struct {
-			ConfirmWithSession bool        `json:"confirmWithSession"`
-			RequestID          *string     `json:"requestId"`
-			Version            string      `json:"version"`
-			ReleaseID          int64       `json:"releaseId"`
-			Password           secretField `json:"password"`
-			ReauthID           string      `json:"reauthId"`
+			oldConfirmation
+			RequestID *string     `json:"requestId"`
+			Version   string      `json:"version"`
+			ReleaseID int64       `json:"releaseId"`
+			Password  secretField `json:"password"`
+			ReauthID  string      `json:"reauthId"`
 		}
 		defer in.Password.value.Zero()
 		if err := decode(c, &in); err != nil {
 			return failed(err)
-		}
-		if in.ConfirmWithSession && action != "install" {
-			return failed(fmt.Errorf("%w: only installations require confirmation", errBadRequest))
 		}
 		if in.RequestID != nil {
 			if action != "cancel" || *in.RequestID == "" || in.Version != "" || in.ReleaseID != 0 || !in.Password.value.IsZero() || in.ReauthID != "" {
@@ -108,19 +105,8 @@ func (s *Server) updateRequest(action string) func(*call) (int, any, error) {
 		if !updates.ValidVersion(in.Version) || in.ReleaseID <= 0 || action != "install" && (!in.Password.value.IsZero() || in.ReauthID != "") {
 			return failed(fmt.Errorf("%w: select a valid release", errBadRequest))
 		}
-		ctx := c.r.Context()
-		if in.ConfirmWithSession {
-			var err error
-			ctx, err = s.orderInstallContext(c, in.Password, in.ReauthID)
-			if err != nil {
-				return failed(err)
-			}
-		}
-		if err := s.as(c).RequestUpdate(ctx, action, in.Version, in.ReleaseID, func() error {
-			if in.ConfirmWithSession {
-				return approval.CheckConfirmation(ctx, s.platformDB())
-			}
-			return s.confirmPerson(c, in.Password, in.ReauthID, authn.PurposeUpdateInstall, installRequest{in.Version, in.ReleaseID})
+		if err := s.as(c).RequestUpdate(c.r.Context(), action, in.Version, in.ReleaseID, func() (context.Context, error) {
+			return s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeUpdateInstall, "update.install", installRequest{in.Version, in.ReleaseID})
 		}); err != nil {
 			return failed(err)
 		}

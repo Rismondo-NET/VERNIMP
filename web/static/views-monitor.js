@@ -21,6 +21,7 @@
   };
   const states = {
     observed: ['success', 'Observed'], unreachable: ['error', 'Unreachable'], needs_attention: ['error', 'Needs attention'],
+    not_checked: ['warning', 'Not checked'],
   };
   const status = (value) => chip(...(states[value] || ['neutral', 'Awaiting first probe']));
   const action = (label, name, data, tone = '') => button(label, { action: name, data, tone });
@@ -34,12 +35,13 @@
       ? '' : 'Use up to 10 different whole numbers from 1 to 365, separated by commas.';
   }
   const probeState = (e) => e.paused ? ['neutral', 'Paused'] : states[e.latest?.status || e.lastStatus] || ['neutral', 'Awaiting first probe'];
-  const endpointVerb = (e) => chip(...probeState(e));
+  const NOT_CHECKED = { monitor_address_refused: 'Address not allowed', discovery_scan_refused: 'Checks are stopped' };
+  const endpointVerb = (e) => html`${chip(...probeState(e))}${!e.paused && NOT_CHECKED[e.latest?.cause || e.lastCause] && html`<small>${NOT_CHECKED[e.latest?.cause || e.lastCause]}</small>`}`;
   const protocolWords = (e) => protocols[e.protocol] || e.protocol;
 
   V.views['monitored-endpoints'] = {
     section: 'discovery',
-    title: 'Monitored endpoints',
+    title: 'Watched services',
     load: () => api.isSample() ? { endpoints: [] } : load('monitorEndpoints'),
     render({ endpoints }) {
       const actions = may('manage') && html`${action('Expiry thresholds…', 'monitor-policy')}${action('Add endpoint…', 'monitor-add', {}, 'primary')}`;
@@ -47,7 +49,7 @@
         ${!may('manage') && html`<p>${may('deploy') ? 'You can run a check from any active endpoint. An administrator can add endpoints or change schedules.'
           : 'You can review checks and alerts. Operators can run checks and administrators can configure endpoints.'}</p>`}
         ${panel('Endpoints', endpoints.length ? V.tables.list('endpoint', endpoints, {
-          caption: 'Monitored endpoints', noun: 'endpoints', placeholder: 'Search name, address or TLS name', sort: 'name',
+          caption: 'Watched services', noun: 'endpoints', placeholder: 'Search name, address or TLS name', sort: 'name',
           search: (e) => [e.name, e.address, e.sni, protocolWords(e), probeState(e)[1], e.lastTrust?.issuer],
           filters: [
             { id: 'state', label: 'Filter by probe status', all: 'All statuses', value: (e) => probeState(e)[1] },
@@ -66,18 +68,53 @@
             V.tables.plain('issuer', 'Issuer', (e) => e.lastTrust?.issuer),
           ],
         })
-          : empty('No monitored endpoints', may('manage')
-            ? 'Use Add endpoint for a known host and port, or open a network sighting and choose Monitor endpoint.'
-            : 'Ask an administrator to add the service. Include its host, port and TLS name.', linkButton('Review inventory', '#discovery')), { count: endpoints.length })}`;
+          : empty('No watched services', may('manage')
+            ? 'Use Add endpoint for a known host and port, or open a found certificate and choose Watch this service.'
+            : 'Ask an administrator to add the service. Include its host, port and TLS name.', linkButton('Found certificates', '#discovery')), { count: endpoints.length })}`;
     },
   };
 
+  const isAddress = (host) => /^\d+(\.\d+){3}$/.test(host) || host.includes(':');
+  /** VERNIMP refused the call itself: the system was not asked, so the page does not send anyone there. */
+  const stoppedNotice = () => html`<p class="notice" role="status">The <a href="#discovery/sources">scan allowlist</a> stops all endpoint checks. The system itself was not asked.
+    ${!may('manage') && 'Ask an administrator to review it.'}</p>`;
+  const refusedNotice = (e) => html`<div class="notice" role="status">
+    <p>VERNIMP did not contact this endpoint. ${isAddress(e.host) ? 'Its address is' : html`${e.host} leads to an address`} outside the
+      <a href="#discovery/sources">networks it may check</a>. The system itself was not asked.</p>
+    ${may('manage') ? isAddress(e.host)
+      ? html`<div class="actions">${action('Allow this address…', 'monitor-allow', { address: e.host }, 'primary')}</div>`
+      : html`<p>${ui.inTenant() ? 'Add its address to the scan allowlist. An address outside the networks of this tenant needs the platform administrator.'
+        : 'Add its address to the scan allowlist, then choose Probe now.'}</p>`
+      : html`<p>Ask an administrator to allow it.</p>`}
+  </div>`;
+
+  /** Adds one address to the scan allowlist and leaves every other entry as it is. */
+  async function allowAddress(address) {
+    const now = await load('discoverySources');
+    // One more address must not switch checks on again that an administrator stopped.
+    if (now.networkPolicyChanged || !Array.isArray(now.scanAllowlist) || !now.networkRevision || (now.networkOverride && !now.scanAllowlist.length))
+      throw new api.ApiError('The scan allowlist stops all endpoint checks. Open Discovery, Networks and logs and review it first.');
+    try {
+      await api.call('setDiscoveryNetworks', { body: { networkRevision: now.networkRevision, scanAllowlist: [...now.scanAllowlist, address] } });
+    } catch (error) {
+      if (error.status === 400 && now.networkDefaults?.length)
+        throw new api.ApiError(`${address} is outside the networks set for this ${ui.inTenant() ? 'tenant' : 'installation'} (${now.networkDefaults.join(', ')}). ${ui.inTenant() ? 'Ask the platform administrator to assign it.' : 'Extend them under Settings → Server settings first.'}`);
+      throw error;
+    }
+  }
+  const allowWords = (address) => html`<p>This adds <strong>${address}</strong> to the scan allowlist. Scans may then check it too.</p>`;
+
   V.views['monitored-endpoint'] = {
     section: 'discovery',
-    parent: ['discovery/monitored-endpoints', 'Monitored endpoints'],
+    parent: ['discovery/monitored-endpoints', 'Watched services'],
     title: ({ endpoint }) => endpoint.name,
-    load: (params) => load('monitorEndpoint', params),
-    render({ endpoint: e, history, findings }) {
+    async load(params) {
+      const data = await load('monitorEndpoint', params);
+      // The inventory record of the served certificate says whether VERNIMP already manages it.
+      const { servedSightingId } = data.endpoint;
+      return { ...data, sighting: servedSightingId ? await load('discoverySighting', { id: servedSightingId }).catch(() => null) : null };
+    },
+    render({ endpoint: e, history, findings, sighting }) {
       const o = e.latest;
       const observed = o?.facts ? o : e.lastServed;
       const f = observed?.facts;
@@ -87,8 +124,10 @@
           ? chip('warning', 'Match not confirmed') : 'Awaiting comparison';
       const checkNow = may('deploy') ? 'Choose Probe now to check again.' : 'An operator can run a new check.';
       const historyHref = history.length === 50 ? `${endpointHref(e.id)}?before=${history.at(-1).id}` : '';
+      const refused = o?.status === 'not_checked';
       const actions = html`${may('manage') && action('Edit endpoint…', 'monitor-edit')}
-        ${may('deploy') && !e.paused && action('Probe now', 'monitor-probe', { id: e.id }, 'primary')}`;
+        ${may('manage') && !api.isSample() && action('Remove endpoint…', 'monitor-remove')}
+        ${may('deploy') && !e.paused && action('Probe now', 'monitor-probe', { id: e.id }, refused || (f && !e.certificateId) ? '' : 'primary')}`;
       return html`${title(e.name, `${e.address} · ${protocols[e.protocol] || e.protocol}`, actions)}
         ${facts([
           ['Latest probe', endpointVerb(e), o ? when(o.checkedAt) : ''],
@@ -98,8 +137,11 @@
         ])}
         ${e.paused ? html`<p class="notice">Scheduled checks are paused. ${may('manage') ? 'Edit the endpoint to resume them.' : 'Ask an administrator to resume them.'}</p>`
           : !o ? html`<p class="notice">Waiting for the first scheduled check. ${may('deploy') && 'Choose Probe now to check immediately.'}</p>`
-            : !o.facts && html`<p class="notice">The latest check could not read a certificate. Confirm the address, TLS name and
-              <a href="#discovery/sources">allowed ranges</a>. ${checkNow}</p>`}
+            : o.cause === 'discovery_scan_refused' ? stoppedNotice() : refused ? refusedNotice(e) : !o.facts && html`<p class="notice">The latest check could not read a certificate. Confirm the address and TLS name. ${checkNow}</p>`}
+        ${panel('Renewal and installation', e.certificateId
+          ? html`<p>After installing the signed certificate, run a new check to compare its fingerprint with the linked version.</p>
+            ${linkButton('Open linked certificate', '#certificates/' + encodeURIComponent(e.certificateId))}`
+          : renewal(e, f, sighting))}
         ${panel('Findings', findings.length
           ? html`<ul class="plain spaced">${findings.map((item) => html`<li>${item.message}</li>`)}</ul>`
           : html`<p class="muted">${o ? 'No open findings.' : 'Findings appear after the first probe.'}</p>`)}
@@ -114,23 +156,38 @@
           <div><dt>Trust result</dt><dd>${f.chainResult.replaceAll('_', ' ')}${f.trustRoots?.length ? html`<small>${f.trustRoots.map((root) => root.replaceAll('_', ' ')).join(', ')}</small>` : ''}</dd></div>
           <div><dt>TLS</dt><dd>${f.tlsVersion} · ${f.tlsCipherSuite}</dd></div>
         </dl><details data-detail="served-chain"><summary>Served chain (PEM)</summary><pre class="break">${observed.chainPem}</pre></details>`) : ''}
-        ${panel('Renewal and installation', e.certificateId
-          ? html`<p>After installing the signed certificate, run a new check to compare its fingerprint with the linked version.</p>
-            ${linkButton('Open linked certificate', '#certificates/' + encodeURIComponent(e.certificateId))}`
-          : html`<p>Monitoring works without a linked certificate. To renew by hand, ${may('manage') ? 'create' : 'ask an administrator to create'}
-              a certificate signing request (CSR). Have your CA sign it, install it on the service and run another check.</p>
-            <div class="actions">${may('manage') && linkButton('Create manual CSR', manualHref(e.id))}
-              ${linkButton('Review delivery targets', '#consumers')}</div>`)}
         ${panel('Fingerprint history', history.length
           ? html`${table(['Observed', 'SHA-256 fingerprint', 'Issuer', 'Expires'], history.map((h) => [
               when(h.checkedAt), fingerprint(h.fingerprint), h.facts.issuer, date(h.facts.notAfter),
             ]), 'First observation and subsequent fingerprint changes')}
             ${historyHref && linkButton('Older observations', historyHref)}`
           : html`<p class="muted">The first successful check and later fingerprint changes will appear here.</p>`)}
-        <div class="actions">${linkButton('All monitored endpoints', base)}
-          ${e.sightingId && linkButton('Original sighting', '#discovery/sightings/' + encodeURIComponent(e.sightingId))}</div>`;
+        <div class="actions">${linkButton('All watched services', base)}
+          ${e.sightingId && linkButton('Where it was found', '#discovery/sightings/' + encodeURIComponent(e.sightingId))}</div>`;
     },
   };
+
+  /** How the served certificate can be renewed: by VERNIMP, or by hand. */
+  function renewal(e, served, x) {
+    const manage = may('manage');
+    const byHand = manage && linkButton('Create manual CSR', manualHref(e.id));
+    const claim = x?.claim && !x.claim.archived ? x.claim : null;
+    const certificateLink = (id, name) => html`<a class="break" href="#certificates/${encodeURIComponent(id)}">${name}</a>`;
+    if (!served) return html`<p>After the first successful check, VERNIMP can take over the renewal of the certificate it finds here.</p>
+      ${byHand && html`<div class="actions">${byHand}</div>`}`;
+    if (x?.match.status === 'matched') return html`<p>This server uses ${certificateLink(x.match.certificates[0].certificateId, x.match.certificates[0].name)}, which VERNIMP manages.</p>`;
+    if (claim) {
+      const [label, href] = V.takeover.nextStep(x);
+      return html`<p>${certificateLink(claim.certificateId, claim.certificateName)} is set up to replace this certificate. The server still uses the old one.</p>
+        <div class="actions">${manage ? linkButton(label, href, 'primary') : ''}</div>`;
+    }
+    if (x?.match.status === 'candidate') return html`<p>VERNIMP has ${x.match.certificates.map((c, i) => html`${i > 0 && ', '}${certificateLink(c.certificateId, c.name)}`)} with the same names. This server uses another certificate.</p>
+      <div class="actions">${manage && linkButton('Choose the system', V.takeover.nextStep(x, x.match.certificates[0].certificateId, null)[1], 'primary')}</div>`;
+    return html`<p>${manage ? 'VERNIMP can order a new certificate, install it here and renew it from then on.' : 'An administrator can let VERNIMP renew this certificate.'}
+        ${manage && 'To renew by hand instead, create a signing request (CSR) for your CA.'}</p>
+      ${manage && html`<div class="actions">${x ? V.takeover.button(x)
+        : button('Let VERNIMP manage it…', { action: 'discovery-claim', allowed: false, reason: e.paused ? 'This certificate was read by an older version. Resume the checks in Edit endpoint first.' : 'This certificate was read by an older version. Choose Probe now first.' })}${byHand}</div>`}`;
+  }
 
   function modalForm(heading, spec, intro = '') {
     const root = openModal(html`<h2 id="modal-title">${heading}</h2>${intro}<div id="monitor-form-host"></div>`);
@@ -156,13 +213,24 @@
       { name: 'intervalSeconds', label: 'Check interval in seconds', type: 'number', min: 60, max: 2592000,
         value: e.intervalSeconds || 21600, hint: 'The default is 6 hours (21600 seconds). Choose between 1 minute and 30 days.' },
       { name: 'expiryDays', label: 'Expiry warnings', value: e.expiryDays?.join(', '), validate: validateDays, hint: `${thresholdHint} Leave blank to use the defaults.` },
-      { name: 'paused', label: 'Pause scheduled probes', type: 'checkbox', value: e.paused },
+      { name: 'paused', label: 'Pause scheduled probes', type: 'checkbox', value: e.paused, hint: e.id ? 'Pausing closes the open alerts of this endpoint.' : '' },
     ];
-    modalForm(sighting ? 'Monitor this endpoint' : e.id ? 'Edit monitored endpoint' : 'Add monitored endpoint', {
+    const host = modalForm(sighting ? 'Monitor this endpoint' : e.id ? 'Edit watched service' : 'Add watched service', {
       id, fields, submit: 'Save endpoint',
       onSubmit(values) {
         return api.call(sighting ? 'claimMonitorEndpoint' : e.id ? 'updateMonitorEndpoint' : 'createMonitorEndpoint', {
           params: { id: sighting?.id || e.id }, body: { ...values, expiryDays: days(values.expiryDays), intervalSeconds: Number(values.intervalSeconds || 0) },
+        }).catch((error) => {
+          const { code, evidence, summary } = error.cause || {};
+          if (code === 'monitor_address_refused') {
+            error.field = 'address';
+            error.fieldMessage = summary;
+            error.message = evidence.reason === 'networks' ? 'Allow the address below, or enter another one.'
+              : ['off', 'review'].includes(evidence.reason) ? 'Review the scan allowlist first.'
+                : evidence.reason === 'tenant' ? 'Enter another address, or ask the platform administrator to assign this network.' : 'Enter another address.';
+            offerAddress(host, evidence);
+          }
+          throw error;
         });
       },
       onSuccess(result) {
@@ -171,7 +239,43 @@
         location.hash = endpointHref(result.id);
       },
     }, html`${sighting && html`<p class="break"><strong>${sighting.place}</strong></p>`}
-      <p>Saving schedules read-only checks for addresses in the <a href="#discovery/sources">allowed ranges</a>. Monitoring never renews or installs certificates.</p>`);
+      <p>Checks only read the certificate. Public addresses work directly. A private address must be in the <a href="#discovery/sources">scan allowlist</a>.</p>`);
+  }
+
+  /** The way out of a refusal in the form that was refused: allow the address there, then save again. */
+  function offerAddress(host, { reason, address }) {
+    $('#monitor-allow', host)?.remove();
+    const form = $('form', host);
+    const box = document.createElement('div');
+    box.id = 'monitor-allow';
+    box.className = 'notice';
+    if (['off', 'review'].includes(reason)) {
+      put(box, html`<a href="#discovery/sources">Open the scan allowlist</a>`);
+      $('.form-actions', form).before(box);
+    }
+    if (reason !== 'networks') return;
+    put(box, html`${allowWords(address)}<p class="error-text" role="alert" hidden></p>
+      <div class="actions"><button type="button" class="primary">Allow this address and save</button></div>`);
+    // While the address is refused, allowing it is the main action.
+    const save = $('button[type=submit]', form);
+    save.classList.remove('primary');
+    const done = () => { box.remove(); save.classList.add('primary'); };
+    $('.form-actions', form).before(box);
+    const allow = $('button', box);
+    allow.onclick = async () => {
+      allow.disabled = true;
+      try {
+        await allowAddress(address);
+        done();
+        form.requestSubmit();
+      } catch (error) {
+        allow.disabled = false;
+        Object.assign($('.error-text', box), { hidden: false, textContent: forms.explain(error) });
+      }
+    };
+    form.addEventListener('input', done, { once: true });
+    // The form puts the focus on its message first. The way out below it has to be visible too.
+    requestAnimationFrame(() => box.scrollIntoView({ block: 'nearest' }));
   }
 
   // Another page can fill in the address of a service that it knows.
@@ -180,6 +284,39 @@
     editEndpoint(address ? { address, protocol, name } : {});
   });
   V.actions.register('monitor-edit', () => editEndpoint(V.current.data.endpoint));
+  V.actions.register('monitor-allow', (el) => {
+    const { endpoint: e } = V.current.data;
+    const { address } = el.dataset;
+    const root = openModal(html`<h2 id="modal-title">Allow ${address}</h2>${allowWords(address)}
+      <p class="error-text" role="alert" hidden></p>
+      <div class="dialog-footer"><button type="button" id="allow-cancel">Cancel</button><button type="button" class="primary" id="allow-address">Allow and check</button></div>`);
+    $('#allow-cancel', root).onclick = closeModal;
+    const allow = $('#allow-address', root);
+    allow.onclick = async () => {
+      allow.disabled = true;
+      try {
+        await allowAddress(address);
+        if (!e.paused) await api.call('probeMonitorEndpoint', { params: { id: e.id } });
+        closeModal();
+        toast(e.paused ? 'Address allowed.' : 'Address allowed. A check is queued.');
+        V.app.reload();
+      } catch (error) {
+        allow.disabled = false;
+        Object.assign($('.error-text', root), { hidden: false, textContent: forms.explain(error) });
+      }
+    };
+    allow.focus();
+  });
+  V.actions.register('monitor-remove', () => {
+    const { endpoint: e } = V.current.data;
+    return V.pieces.confirmAction({
+      heading: `Remove ${e.name}`, confirm: 'Remove endpoint', tone: 'danger', hasKey: false,
+      body: html`<p>VERNIMP stops checking <strong>${e.address}</strong>. Its observations and fingerprint history are deleted and its open alerts close.</p>
+        <p>The service and its certificate stay as they are.${e.certificateId && ' The linked certificate stays in VERNIMP.'}</p>`,
+      request: () => ['removeMonitorEndpoint', { params: { id: e.id } }],
+      done: 'Endpoint removed.', after: () => { location.hash = base; },
+    });
+  });
   V.actions.register('monitor-claim', () => editEndpoint({}, V.current.data.sighting));
   V.actions.register('monitor-probe', async (el) => {
     el.disabled = true;
@@ -225,14 +362,15 @@
     render(e) {
       if (e.unavailable) return html`${title('Console name unavailable')}<p>Review the available HTTPS names in <a href="#settings/address">Console address</a>.</p>`;
       return html`${title('Create a manual CSR', e.id ? e.name : 'Create a request to send to your signing CA.')}
-        ${may('manage') ? html`<div id="manual-csr-form-host"></div>` : html`<p>Only administrators can start a manual CSR.</p>`}`;
+        ${ui.panel('Certificate request', may('manage') ? html`<div id="manual-csr-form-host"></div>` : html`<p>Only administrators can start a manual CSR.</p>`)}`;
     },
     bind(root, e, route = {}, { onCancel, onSaved, beforeSave, suggestedNames, labelledBy } = {}) {
       const host = $('#manual-csr-form-host', root);
       if (!host) return;
       forms.mount(host, {
         id: 'manual-csr-form', labelledBy, submit: 'Generate CSR',
-        intro: e.consoleName && html`<p>For console HTTPS on <strong>${e.consoleName}</strong>. Return the signed certificate and issuer chain before reviewing the binding.</p>`,
+        intro: e.consoleName && html`<p>For console HTTPS on <strong>${e.consoleName}</strong>. Return the signed certificate and issuer chain before you choose the certificate for the console.</p>`,
+        columns: !onCancel, // the page has room for two, a dialog has not
         onCancel,
         cancel: onCancel ? undefined : { href: e.id ? endpointHref(e.id) : e.consoleName ? V.consoleTLS.choose(e.consoleName, '', route.consumer) : '#certificates', label: 'Cancel' },
         fields: [
@@ -243,7 +381,7 @@
           { name: 'environment', label: 'Environment', type: 'select', required: true, value: 'staging', options: choices(ui.ENVIRONMENTS),
             hint: 'For lab or staging, upload the chain including a root trusted for that environment.' },
           { name: 'renewBeforeDays', label: 'Prepare renewal this many days before expiry', type: 'number', required: true, value: 30 },
-          ...Object.entries(subjectFields).map(([name, label]) => ({ name, label })),
+          ...Object.entries(subjectFields).map(([name, label], i) => ({ name, label, column: 'right', section: i === 0 && 'Subject' })),
         ],
         async onSubmit(values) {
           if (beforeSave) await beforeSave();
@@ -468,9 +606,11 @@
 
   V.actions.register('certificate-bundle', ({ dataset }) => {
     const params = { id: dataset.id, versionId: dataset.version };
-    modalForm('Download delivery bundle', {
-      id: 'monitor-bundle-format', submit: 'Continue',
-      fields: [{ name: 'format', label: 'File format', type: 'select', required: true, value: 'fullchain', options: choices(formats) }],
+    const { key, pfx, legacy, ...open } = formats;
+    const onlyPublic = V.current.data?.platformAdminNeeded;
+    modalForm(onlyPublic ? 'Download public certificate' : 'Download delivery bundle', {
+      id: 'monitor-bundle-format', submit: onlyPublic ? 'Download' : 'Continue',
+      fields: [{ name: 'format', label: 'File format', type: 'select', required: true, value: 'fullchain', options: choices(onlyPublic ? open : formats) }],
       async onSubmit({ format }) {
         const opt = { format: format === 'legacy' ? 'pfx' : format, legacy: format === 'legacy' };
         if (opt.format === 'key' || opt.format === 'pfx') return { privateOptions: opt };

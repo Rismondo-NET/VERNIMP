@@ -535,9 +535,11 @@ func ParsePreflightResult(raw string, o Operation) (PreflightResult, error) {
 	return p, err
 }
 
-// settledReads are failure reasons of a read of an LDAPS binding that the same
-// read gives again until a person changes the host, or an unfinished
-// initialization is resumed. Every other read failure can pass on its own.
+// settledReads are failure reasons of a read of an LDAPS or AD FS binding that
+// the same read gives again until a person changes the host, or an unfinished
+// initialization is resumed. Every other read failure can pass on its own: a
+// server of a farm that does not answer, or one that still has another
+// certificate while somebody changes the farm.
 //
 // binding_ldaps_dc_unavailable is not one of them: the agent gives it for a
 // stopped or starting NTDS service as well as for a name that is not this
@@ -550,6 +552,10 @@ var settledReads = map[string]bool{
 	"binding_ldaps_store_ambiguous":     true,
 	"binding_ldaps_selection_uncertain": true,
 	ReasonInitializePending:             true,
+	"binding_adfs_not_primary":          true,
+	"binding_adfs_farm_differs":         true,
+	"binding_adfs_mode_unclear":         true,
+	"binding_adfs_record_missing":       true,
 }
 
 // SettledReadReason reports whether a failed read_binding, inventory or

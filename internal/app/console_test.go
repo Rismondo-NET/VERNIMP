@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,26 @@ func TestWorkerNamesUseCurrentInternalListenerCertificate(t *testing.T) {
 	s.clk.Set(current(t, a).NotAfter.Add(time.Minute))
 	if len(a.workerNames()) != 0 {
 		t.Fatal("offered an expired worker identity")
+	}
+}
+
+// An installation made with an address alone has no DNS name to offer, now or
+// later. Its agents use the address that the certificate names.
+func TestWorkerNamesFallBackToTheAddress(t *testing.T) {
+	t.Parallel()
+	s := newInitializedSite(t)
+	a := s.open()
+	defer a.Close()
+	ensure(t, a)
+	leaf := *current(t, a)
+	leaf.DNSNames, leaf.IPAddresses = nil, []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("192.0.2.10").To4(), net.ParseIP("2001:db8::10")}
+	a.console.Store(&tls.Certificate{Leaf: &leaf})
+	if names := a.workerNames(); !slices.Equal(names, []string{"192.0.2.10", "2001:db8::10"}) {
+		t.Fatalf("unexpected addresses %v", names)
+	}
+	leaf.DNSNames = []string{"console.lab.test"}
+	if names := a.workerNames(); !slices.Equal(names, []string{"console.lab.test"}) {
+		t.Fatalf("offered an address beside a name: %v", names)
 	}
 }
 

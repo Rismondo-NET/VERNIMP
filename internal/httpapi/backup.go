@@ -16,7 +16,9 @@ func (s *Server) backupStatus(c *call) (int, any, error) {
 	}
 	var manual *lifecycle.ConsoleBackupStatus
 	var maintenance *lifecycle.MaintenanceStatus
-	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+	// The button and the update state belong to the installation. A tenant sees
+	// its own restore and its own part of the last backup.
+	if s.CellID == "" && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		view, err := s.as(c).ConsoleBackupStatus(c.r.Context())
 		if err != nil {
 			return failed(err)

@@ -213,6 +213,16 @@ func (a Acting) SCEPRegistrationCertificates(ctx context.Context, ca string) ([]
 	return out, scepError(err)
 }
 
+// checkRegistrationUse refuses to move the registration certificate of a SCEP
+// profile away from its CA or its RSA key.
+func checkRegistrationUse(ctx context.Context, q store.Querier, old, next store.Certificate) error {
+	profiles, err := registrationUse(ctx, q, old.ID)
+	if err == nil && profiles != "" && (old.CAProfileID != next.CAProfileID || !strings.HasPrefix(next.KeyPolicy, "rsa")) {
+		err = invalid("SCEP profiles use it as their registration certificate, which needs its CA and an RSA key: %s. Choose another one there first", profiles)
+	}
+	return err
+}
+
 // registrationUse names the SCEP profiles that answer devices with the
 // certificate, or returns "".
 func registrationUse(ctx context.Context, q store.Querier, certificate string) (string, error) {

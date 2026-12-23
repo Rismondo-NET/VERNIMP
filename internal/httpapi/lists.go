@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/listing"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -47,22 +49,22 @@ func since(expr string, at time.Time) []listing.Condition {
 // jobTitles are the names of the job kinds in the console, KIND_WORDS in
 // views-ops.js: the list is searched and sorted by what a reader sees.
 var jobTitles = map[string]string{
-	"discovery_ct_poll":   "Check public certificate logs",
+	"discovery_ct_poll":   "Read public logs",
 	"discovery_scan":      "Scan for certificates",
-	"retire_import":       "Remove a superseded certificate import",
+	"retire_import":       "Remove a replaced certificate",
 	"issue":               "Order a certificate",
 	"deploy":              "Deliver a certificate",
-	"initialize_binding":  "Set up a binding for the first time",
-	"preflight_binding":   "Check a binding before its first setup",
+	"initialize_binding":  "Set up a place for the first time",
+	"preflight_binding":   "Check a place before its first setup",
 	"rollback":            "Roll back a delivery",
 	"read_back_delivery":  "Read the selected certificate",
-	"inspect_host":        "Inspect a host",
+	"inspect_host":        "Inspect a computer",
 	"windows_dns_cleanup": "Remove a Windows DNS challenge",
 }
 
 // jobStates holds the console's word for each state and how urgent it is.
 var jobStates = []struct{ state, word string }{
-	{"succeeded", "Succeeded"}, {"cancelled", "Cancelled"}, {"queued", "Queued"}, {"running", "Running"}, {"failed", "Failed"}, {"needs_attention", "Needs attention"},
+	{"succeeded", "Done"}, {"cancelled", "Cancelled"}, {"queued", "Waiting"}, {"running", "In progress"}, {"failed", "Failed for good"}, {"needs_attention", "Failed"},
 }
 
 const deletedName = `replace(%[1]s.name,' (deleted '||%[1]s.id||')',' (deleted)')`
@@ -105,15 +107,32 @@ var jobTable = func() listing.Table {
 // askedJobs answers a search of the jobs, or nothing when none was asked for.
 func (s *Server) askedJobs(c *call) (any, error) {
 	ctx, values := c.r.Context(), c.r.URL.Query()
-	if !listing.Asked(values, "state", "kind") {
+	if !listing.Asked(values, "state", "kind", "finished") {
 		return nil, nil
 	}
-	ask, err := jobTable.Parse(values, "-created")
+	standard, from, automatic := "-created", "created_ms", values.Has("finished")
+	if automatic {
+		if values.Get("finished") != "automatic" {
+			return nil, fmt.Errorf("%w: finished must be automatic", listing.ErrQuery)
+		}
+		standard, from = "-updated", "updated_ms"
+	}
+	ask, err := jobTable.Parse(values, standard)
 	if err != nil {
 		return nil, err
 	}
+	if automatic && !values.Has("limit") {
+		// Who asks what was done in a period gets all of it, not the first page.
+		if ask.Since.IsZero() {
+			return nil, fmt.Errorf("%w: finished needs since or limit", listing.ErrQuery)
+		}
+		ask.Limit = math.MaxInt32
+	}
 	scope, args := authz.ReadableSubjects(ctx)
-	filters := slices.Concat(is("state", values.Get("state")), is("kind", values.Get("kind")), since("created_ms", ask.Since))
+	filters := slices.Concat(is("state", values.Get("state")), is("kind", values.Get("kind")), since(from, ask.Since))
+	if automatic {
+		filters = append(filters, listing.Condition{SQL: finishedAlone, Args: []any{engine.JobSucceeded}})
+	}
 	page, err := jobTable.Read(ctx, s.db(), ask, listing.Condition{SQL: scope, Args: args}, filters...)
 	if err != nil {
 		return nil, err
@@ -132,6 +151,11 @@ func (s *Server) askedJobs(c *call) (any, error) {
 	}
 	for i := range views {
 		views[i].SubjectName = names[views[i].ID]
+	}
+	if automatic {
+		if err := s.addJobResults(c, views); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"jobs": views, "total": page.Total, "all": page.All, "next": page.Next}, nil
 }
@@ -194,7 +218,7 @@ var auditTable = listing.Table{From: "audit_log", Key: "seq",
 			SELECT j.id,` + fmt.Sprintf(deletedName, "c") + ` FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id)
 		) GROUP BY id) o ON o.id=object_id`,
 	Search: []string{auditActor, "action", `COALESCE(o.name,'')`, "object_type", "outcome",
-		`CASE ` + auditResult + ` WHEN 'started' THEN 'Started' WHEN 'succeeded' THEN 'Succeeded' WHEN 'failed' THEN 'Failed' WHEN 'denied' THEN 'Denied' WHEN 'unknown' THEN 'Outcome unknown' WHEN '' THEN 'Not recorded' END`},
+		`CASE ` + auditResult + ` WHEN 'started' THEN 'Started' WHEN 'succeeded' THEN 'Done' WHEN 'failed' THEN 'Failed' WHEN 'denied' THEN 'Refused' WHEN 'unknown' THEN 'Outcome unknown' WHEN '' THEN 'Not recorded' END`},
 	Detail: "detail", IDs: []string{"object_id"},
 }
 

@@ -22,7 +22,7 @@
     .filter((p) => p.source === 'vernimp')
     .map((p) => ({ value: p.id, label: p.name + ' (' + p.environment + ')' }));
   const status = (value) => {
-    const labels = { valid: ['success', 'Valid'], pending: ['neutral', 'Pending'], ready: ['info', 'Ready'],
+    const labels = { valid: ['success', 'Valid'], pending: ['neutral', 'Pending'], ready: ['neutral', 'Ready'],
       invalid: ['error', 'Invalid'], deactivated: ['warning', 'Deactivated'], revoked: ['warning', 'Revoked'],
       active: ['success', 'Active'], expired: ['warning', 'Expired'], superseded: ['neutral', 'Replaced'],
       unused: ['neutral', 'Unused'], bound: ['success', 'Bound'] };
@@ -67,7 +67,7 @@
       const add = may('manage') ? linkButton('New ACME profile', profileHome + '/new', 'primary') : '';
       const help = may('manage') && !api.isSample() && profiles.some((p) => ['lab', 'staging'].includes(p.environment))
         ? ' Open a lab or staging profile to preview cert-manager resources.' : '';
-      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.' + help, html`${add}${V.issuanceSettingsButton?.()}`)}
+      return html`${V.settingsTitle('acme', 'Set policy for clients that enroll and renew through ACME.' + help, html`${V.issuanceSettingsButton?.()}${add}`)}
         ${panel('Profiles', profiles.length ? V.tables.list('acme-profile', profiles, {
           caption: 'ACME enrollment profiles', noun: 'profiles', placeholder: 'Search name or identifier', sort: 'name', quiet: true,
           search: (p) => [p.name, p.identifiers, p.challenges], filters: [V.tables.environmentFilter],
@@ -149,7 +149,7 @@
           ${button('Copy directory URL', { action: 'copy-acme-directory' })}` : p.activationPending
           ? html`<p>This profile needs a single-use approval before clients can enroll.</p>
             ${admin && button('Activate profile…', { action: 'activate-acme-profile', tone: 'primary' })}`
-          : html`<p>Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/address', 'server address') : 'server address'} (<code>public_url</code>) to publish this directory.</p>`)}
+          : html`<p>Set the ${may('manage') && !api.isSample() ? V.ui.settingLink('#settings/server/console?setting=public_url', 'server address') : 'server address'} to publish this directory.</p>`)}
         ${panel('Policy', html`<dl class="facts">
           <div><dt>Issuing CA</dt><dd><a href="#settings/ca/vernimp/${p.caId}">${ca?.name || p.caId}</a></dd></div>
           <div><dt>Allowed identifiers</dt><dd>${p.identifiers.join(', ')}</dd></div>

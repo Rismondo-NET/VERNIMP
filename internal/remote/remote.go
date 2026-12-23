@@ -52,6 +52,8 @@ type Error struct {
 	Subject string
 	Msg     string
 	Err     error
+	// Missing says that the target does not have the object the call was for.
+	Missing bool
 }
 
 func (e *Error) Error() string {
@@ -70,6 +72,11 @@ func New(k Kind, msg string, cause error) *Error { return &Error{Kind: k, Msg: m
 // Errorf builds a classified error without a wrapped cause.
 func Errorf(k Kind, format string, args ...any) *Error {
 	return &Error{Kind: k, Msg: fmt.Sprintf(format, args...)}
+}
+
+// Missing builds a classified error for an object that the target does not have.
+func Missing(k Kind, format string, args ...any) *Error {
+	return &Error{Kind: k, Msg: fmt.Sprintf(format, args...), Missing: true}
 }
 
 // As returns the classified error inside err, if any.
@@ -124,7 +131,7 @@ func FromStatus(status int, retryAfter string, now time.Time, host, msg string, 
 		}
 		e.RetryAfter = ParseRetryAfter(retryAfter, now)
 	default:
-		e.Kind = Terminal
+		e.Kind, e.Missing = Terminal, status == http.StatusNotFound && !write
 	}
 	return e
 }

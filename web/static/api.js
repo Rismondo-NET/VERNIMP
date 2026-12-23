@@ -22,6 +22,9 @@
     renameTenant: ['POST', '/api/v1/tenants/rename'],
     setTenantState: ['POST', '/api/v1/tenants/state'],
     setTenantRetention: ['POST', '/api/v1/tenants/retention'],
+    tenantContents: ['GET', '/api/v1/tenants/{id}/contents'],
+    deleteTenant: ['POST', '/api/v1/tenants/delete'],
+    setTenantDeletionWait: ['POST', '/api/v1/tenants/deletion-wait'],
     reviewTenantNetworks: ['POST', '/api/v1/tenants/networks/review'],
     setTenantNetworks: ['POST', '/api/v1/tenants/networks'],
     tenantConversion: ['GET', '/api/v1/tenant-conversion'],
@@ -33,6 +36,8 @@
     finishSetupGuide: ['POST', '/api/v1/setup-guide/finish'],
     users: ['GET', '/api/v1/users'],
     accessPolicy: ['GET', '/api/v1/settings/access-policy'],
+    confirmAgain: ['GET', '/api/v1/settings/confirm-again'],
+    setConfirmAgain: ['PUT', '/api/v1/settings/confirm-again'],
     changeAccessPolicy: ['PUT', '/api/v1/settings/access-policy'],
     changePassword: ['POST', '/api/v1/session/password'],
     resetPassword: ['POST', '/api/v1/users/{id}/reset-password'],
@@ -99,6 +104,8 @@
     updateCaProfile: ['PUT', '/api/v1/ca-profiles/{id}'],
     testCaProfile: ['POST', '/api/v1/ca-profiles/{id}/test'],
     deleteCaProfile: ['DELETE', '/api/v1/ca-profiles/{id}'],
+    retireCaProfile: ['POST', '/api/v1/ca-profiles/{id}/retire'],
+    caProfileRetirement: ['GET', '/api/v1/ca-profiles/{id}/retirement'],
     issuanceSettings: ['GET', '/api/v1/settings/issuance'],
     saveIssuanceSettings: ['PUT', '/api/v1/settings/issuance'],
     certificateTemplates: ['GET', '/api/v1/ca-profiles/{id}/templates'],
@@ -130,6 +137,8 @@
     renewIssuingCa: ['POST', '/api/v1/issuing-cas/{id}/renewal'],
     issuingRevocations: ['GET', '/api/v1/issuing-cas/{id}/revocations'],
     revokeACMEVersion: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/revoke-acme'],
+    reportLeakedKey: ['POST', '/api/v1/certificates/{id}/versions/{versionId}/leaked-key'],
+    withdrawLeakedKey: ['DELETE', '/api/v1/certificates/{id}/leaked-key'],
     revokeIssuingVersion: ['POST', '/api/v1/issuing-cas/{id}/revocations'],
     acmeProfiles: ['GET', '/api/v1/acme-profiles'],
     previewCertManager: ['POST', '/api/v1/acme-profiles/{id}/cert-manager'],
@@ -167,6 +176,9 @@
     dnsProfiles: ['GET', '/api/v1/dns-profiles'],
     setDnsZones: ['PUT', '/api/v1/dns-profiles/{id}/zones'],
     deleteDnsProfile: ['DELETE', '/api/v1/dns-profiles/{id}'],
+    retireDnsProfile: ['POST', '/api/v1/dns-profiles/{id}/retire'],
+    moveDnsCertificates: ['POST', '/api/v1/dns-profiles/{id}/replacement'],
+    dnsProfileRetirement: ['GET', '/api/v1/dns-profiles/{id}/retirement'],
     dnsProviders: ['GET', '/api/v1/dns-providers'],
     testDnsProfile: ['POST', '/api/v1/dns-profiles/{id}/test'],
     acknowledgeDnsTestCleanup: ['POST', '/api/v1/dns-profiles/{id}/test-cleanup'],
@@ -175,6 +187,9 @@
     connectionProfiles: ['GET', '/api/v1/connection-profiles'],
     connectionPins: ['GET', '/api/v1/connection-profiles/{id}/pins'],
     setConnectionPins: ['PUT', '/api/v1/connection-profiles/{id}/pins'],
+    replaceDevice: ['POST', '/api/v1/connection-profiles/{id}/replacement'],
+    reviewTrustedRoots: ['POST', '/api/v1/connection-profiles/{id}/trusted-roots/review'],
+    setTrustedRoots: ['PUT', '/api/v1/connection-profiles/{id}/trusted-roots'],
     createConnectionProfile: ['POST', '/api/v1/connection-profiles'],
     inspectConnectionCertificate: ['POST', '/api/v1/connection-profiles/inspect-certificate'],
     updateConnectionProfile: ['PATCH', '/api/v1/connection-profiles/{id}'],
@@ -189,9 +204,9 @@
     certificateDeletion: ['GET', '/api/v1/certificates/{id}/deletion'],
     reauthCertificateDeletion: ['POST', '/api/v1/certificates/{id}/deletion/reauth'],
     deleteCertificate: ['POST', '/api/v1/certificates/{id}/deletion'],
-    previewCertificateRevision: ['POST', '/api/v1/certificates/{id}/revisions/preview'],
-    createCertificateRevision: ['POST', '/api/v1/certificates/{id}/revisions'],
-    replaceCertificateNames: ['POST', '/api/v1/certificates/{id}/replacement'],
+    reviewCertificateChange: ['POST', '/api/v1/certificates/{id}/change/review'],
+    changeCertificate: ['POST', '/api/v1/certificates/{id}/change'],
+    reauthCertificateChange: ['POST', '/api/v1/certificates/{id}/change/reauth'],
     reportCertificates: ['GET', '/api/v1/certificates?include=binding_ids'],
     createCertificate: ['POST', '/api/v1/certificates'],
     certificate: ['GET', '/api/v1/certificates/{id}'],
@@ -225,6 +240,7 @@
     monitorEndpoints: ['GET', '/api/v1/discovery/monitored-endpoints'],
     monitorEndpoint: ['GET', '/api/v1/discovery/monitored-endpoints/{id}?before={before}'],
     createMonitorEndpoint: ['POST', '/api/v1/discovery/monitored-endpoints'],
+    removeMonitorEndpoint: ['DELETE', '/api/v1/discovery/monitored-endpoints/{id}'],
     updateMonitorEndpoint: ['PUT', '/api/v1/discovery/monitored-endpoints/{id}'],
     probeMonitorEndpoint: ['POST', '/api/v1/discovery/monitored-endpoints/{id}/probe'],
     claimMonitorEndpoint: ['POST', '/api/v1/discovery/sightings/{id}/monitor'],
@@ -249,6 +265,7 @@
     discoveryPolicy: ['GET', '/api/v1/discovery/policy'],
     setDiscoveryPolicy: ['PUT', '/api/v1/discovery/policy'],
     claimDiscovery: ['POST', '/api/v1/discovery/sightings/{id}/claim'],
+    removeDiscoveryDraft: ['DELETE', '/api/v1/discovery/sightings/{id}/claim/draft'],
     importDiscoveryKey: ['POST', '/api/v1/discovery/sightings/{id}/import-key'],
     host: ['GET', '/api/v1/hosts/{id}'],
     hostCertificateReview: ['GET', '/api/v1/hosts/{id}?include=certificate_matches'],
@@ -257,6 +274,7 @@
     inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
     adcsDirectory: ['GET', '/api/v1/hosts/{id}/adcs-directory'],
     readAdcsDirectory: ['POST', '/api/v1/hosts/{id}/adcs-directory'],
+    setHostCertificatesElsewhere: ['PUT', '/api/v1/hosts/{id}/certificates-elsewhere'],
     renameHost: ['PUT', '/api/v1/hosts/{id}/display-name'],
     setHostRoles: ['POST', '/api/v1/hosts/{id}/windows-roles'],
     setHostMode: ['POST', '/api/v1/hosts/{id}/mode'],
@@ -286,6 +304,13 @@
     rejectHost: ['POST', '/api/v1/hosts/{id}/reject'],
     revokeHost: ['POST', '/api/v1/hosts/{id}/revoke'],
     deleteHost: ['POST', '/api/v1/hosts/{id}/delete'],
+    systemSetups: ['GET', '/api/v1/system-setups'],
+    createSystemSetup: ['POST', '/api/v1/system-setups'],
+    checkSystemSetup: ['POST', '/api/v1/system-setups/check'],
+    systemSetup: ['GET', '/api/v1/system-setups/{id}'],
+    updateSystemSetup: ['PUT', '/api/v1/system-setups/{id}'],
+    removeSystemSetup: ['DELETE', '/api/v1/system-setups/{id}'],
+    continueSystemSetup: ['POST', '/api/v1/system-setups/{id}/continue'],
     connectionInventory: ['POST', '/api/v1/connection-profiles/{id}/inventory'],
     connectionCertificate: ['GET', '/api/v1/connection-profiles/{id}/credential-certificate'],
     prepareConnectionCertificate: ['POST', '/api/v1/connection-profiles/{id}/credential-certificate/prepare'],
@@ -306,8 +331,10 @@
     createCustomerReport: ['POST', '/api/v1/customer-reports'],
     updateCustomerReport: ['PUT', '/api/v1/customer-reports/{id}'],
     deleteCustomerReport: ['DELETE', '/api/v1/customer-reports/{id}'],
-    sendCustomerReportAgain: ['POST', '/api/v1/customer-reports/{id}/send-again'],
-    testCustomerReport: ['POST', '/api/v1/customer-reports/{id}/test'],
+    customerReport: ['GET', '/api/v1/customer-reports/{id}/report'],
+    saveCustomerReportNote: ['POST', '/api/v1/customer-reports/{id}/note'],
+    sendCustomerReport: ['POST', '/api/v1/customer-reports/{id}/send'],
+    saveReportRetention: ['PUT', '/api/v1/customer-reports/retention'],
     saveReportProvider: ['PUT', '/api/v1/customer-reports/provider'],
     deleteNotificationRule: ['DELETE', '/api/v1/notification-rules/{id}'],
     notificationOutbox: ['GET', '/api/v1/notification-outbox'],
@@ -317,6 +344,11 @@
     reauthCertificateRename: ['POST', '/api/v1/certificates/{id}/name/reauth'],
     setRenewalTiming: ['PUT', '/api/v1/certificates/{id}/renewal-timing'],
     pauseCertificate: ['PUT', '/api/v1/certificates/{id}/paused'],
+    incidents: ['GET', '/api/v1/incidents'],
+    repair: ['GET', '/api/v1/repairs'],
+    continueRepair: ['POST', '/api/v1/repairs'],
+    systems: ['GET', '/api/v1/systems'],
+    system: ['GET', '/api/v1/systems/{id}'],
     consumers: ['GET', '/api/v1/consumers'],
     removeConsumer: ['DELETE', '/api/v1/consumers/{id}'],
     archiveConsumer: ['POST', '/api/v1/consumers/{id}/archive'],
@@ -374,14 +406,29 @@
     stopDeployment: ['POST', '/api/v1/deployments/{id}/stop'],
     resolveUpload: ['POST', '/api/v1/deployments/{id}/upload-resolution'],
     jobs: ['GET', '/api/v1/jobs'],
+    finishedJobs: ['GET', '/api/v1/jobs?finished=automatic&since={since}'],
     job: ['GET', '/api/v1/jobs/{id}'],
     retryJob: ['POST', '/api/v1/jobs/{id}/retry'],
+    reviewOrderClosure: ['POST', '/api/v1/jobs/{id}/close/review'],
+    closeOrder: ['POST', '/api/v1/jobs/{id}/close'],
+    runJobNow: ['POST', '/api/v1/jobs/{id}/run-now'],
     alerts: ['GET', '/api/v1/alerts'],
     clearAlerts: ['POST', '/api/v1/alerts/clear'],
     installationAlerts: ['GET', '/api/v1/installation/alerts'],
-    clearInstallationAlerts: ['POST', '/api/v1/installation/alerts/clear'],
+    serverSettings: ['GET', '/api/v1/server-settings'],
+    reviewServerSettings: ['POST', '/api/v1/server-settings/review'],
+    saveServerSettings: ['PUT', '/api/v1/server-settings'],
+    confirmServerSettings: ['POST', '/api/v1/server-settings/confirm'],
+    revertServerSettings: ['POST', '/api/v1/server-settings/revert'],
+    installationConfirmAgain: ['GET', '/api/v1/installation/confirm-again'],
+    setInstallationConfirmAgain: ['PUT', '/api/v1/installation/confirm-again'],
     installationBackup: ['GET', '/api/v1/installation/backup'],
     setInstallationBackup: ['PUT', '/api/v1/installation/backup'],
+    createInstallationBackup: ['POST', '/api/v1/installation/backups'],
+    releaseInstallation: ['POST', '/api/v1/installation/restore/acknowledge'],
+    sharedNames: ['GET', '/api/v1/installation/shared-names'],
+    decideSharedName: ['PUT', '/api/v1/installation/shared-names'],
+    decideConsolePlace: ['PUT', '/api/v1/installation/console-places/{id}'],
     installationChannelKinds: ['GET', '/api/v1/installation/notification-channel-kinds'],
     installationChannels: ['GET', '/api/v1/installation/notification-channels'],
     createInstallationChannel: ['POST', '/api/v1/installation/notification-channels'],
@@ -397,13 +444,17 @@
   // sent there. internal/httpapi/console_tenant_test.go compares this list with the routes the server opens.
   const PLATFORM_ONLY = new Set(['bootstrap', 'consoleAddress', 'consoleNames', 'setConsoleAddress',
     'signInConfig', 'saveSignInConfig', 'prepareSignInCertificate', 'discardSignInCertificate', 'testSignIn', 'activateSignIn', 'deactivateSignIn',
-    'backupStatus', 'createBackup', 'setMetricsSettings', 'rotateMetricsToken', 'revokeMetricsToken',
+    'createBackup', 'setMetricsSettings', 'rotateMetricsToken', 'revokeMetricsToken',
     'updates', 'heldExpiryWarnings', 'setUpdatePolicy', 'updatesCheck', 'updatesPrepare', 'updatesCancel', 'updatesInstall', 'reauthInstall',
     'tenantConversion', 'startTenantConversion', 'signOutOthers']);
   // Only platform administrators may send these, in whichever tenant they are.
   const PLATFORM_ADMIN = new Set(['tenants', 'renameTenant', 'createTenant', 'setTenantState', 'setTenantRetention', 'reviewTenantNetworks', 'setTenantNetworks',
-    'installationAlerts', 'clearInstallationAlerts', 'installationBackup', 'setInstallationBackup', 'installationChannelKinds', 'installationChannels',
+    'tenantContents', 'deleteTenant', 'setTenantDeletionWait',
+    'installationConfirmAgain', 'setInstallationConfirmAgain',
+    'installationAlerts', 'installationBackup', 'setInstallationBackup', 'createInstallationBackup', 'releaseInstallation', 'sharedNames', 'decideSharedName', 'decideConsolePlace', 'installationChannelKinds', 'installationChannels',
     'createInstallationChannel', 'updateInstallationChannel', 'deleteInstallationChannel', 'testInstallationChannel', 'installationMessages']);
+  // The settings of the server: with tenants for platform administrators, otherwise for administrators.
+  const SERVER_CALLS = new Set(['serverSettings', 'reviewServerSettings', 'saveServerSettings', 'confirmServerSettings', 'revertServerSettings']);
   const ANONYMOUS = new Set(['health', 'bootstrap', 'recoverAdmin', 'signIn', 'session', 'authOptions', 'submitDeviceRequest', 'deviceRequestOptions']);
   // Calls whose success answer is a DER certificate, not JSON.
   const BINARY = new Set(['connectionCertificate', 'preparedConnectionCertificate']);
@@ -420,8 +471,7 @@
     ['auditCSV', ['/api/v1/reports/audit?format=csv', 'text/csv', 'vernimp-audit.csv']],
     ['auditJSONL', ['/api/v1/reports/audit?format=jsonl', 'application/x-ndjson', 'vernimp-audit.jsonl']],
     // The server names these files after the customer and period.
-    ['customerReportView', ['/api/v1/customer-reports/{id}/document?format=html', 'text/html']],
-    ['customerReportHTML', ['/api/v1/customer-reports/{id}/document?format=html', 'text/html', 'certificate-report.html', true]],
+    ['customerReportPDF', ['/api/v1/customer-reports/{id}/document?format=pdf', 'application/pdf', 'certificate-report.pdf', true]],
     ['customerReportCSV', ['/api/v1/customer-reports/{id}/document?format=csv', 'text/csv', 'certificate-report.csv', true]],
     ['requestChain', ['/api/v1/requests/{id}/certificate-chain', 'application/x-pem-file', 'certificate-chain.pem']],
     ['csrPEM', ['/api/v1/csr-requests/{id}/certificate/pem', 'application/x-pem-file', 'certificate.pem']],
@@ -432,6 +482,7 @@
     ['publicCredential', [ENDPOINTS.connectionCertificate[1], 'application/pkix-cert', 'vernimp-connection.cer']],
     ['nextCredential', [ENDPOINTS.preparedConnectionCertificate[1], 'application/pkix-cert', 'vernimp-connection-prepared.cer']],
     ['agentZip', ['/api/v1/agent-packages/{platform}', 'application/zip', 'vernimp-agent-{platform}.zip']],
+    ['agentRoot', ['/api/v1/agent-packages/{platform}?format=root', 'application/x-pem-file', 'vernimp-agent-root.pem']],
     ['agentInstaller', ['/api/v1/agent-packages/{platform}?format=exe', 'application/octet-stream', 'vernimp-agent-{platform}.exe']],
     ['agentConfigured', ['/api/v1/agent-packages/{platform}?format=configured&workerName={workerName}', 'application/zip', 'vernimp-agent-{platform}-setup.zip']],
   ]);
@@ -568,7 +619,7 @@ ${JSON.stringify(body)}`);
           !(name === 'certificate' && /^[a-z0-9_-]+$/i.test(params.id || '')) &&
           !(name === 'tenants' && V.app.session.platformAdmin === true))
         throw new ApiError('This page is not available.', { status: 403 });
-    } else if (PLATFORM_ADMIN.has(name) && !V.ui.canManageTenants())
+    } else if ((PLATFORM_ADMIN.has(name) || SERVER_CALLS.has(name) && V.ui.inTenant()) && !V.ui.canManageTenants())
       throw new ApiError('This page is not available.', { status: 403 });
     if (V.app?.session?.activeTenantId && PLATFORM_ONLY.has(name))
       throw new ApiError('This applies to the whole installation and is managed on the server.', { status: 403 });
@@ -579,8 +630,7 @@ ${JSON.stringify(body)}`);
           : typeof body.password !== 'string' || 'reauthId' in body)))
       throw new ApiError('Check the tenant name and confirmation.', { status: 400 });
     if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
-        !(body.previousState === 'active' && body.state === 'suspended' ||
-          body.previousState === 'suspended' && body.state === 'active')))
+        !['active>suspended', 'suspending>active', 'suspended>active', 'deleting>suspended'].includes(`${body.previousState}>${body.state}`)))
       throw new ApiError('Choose another tenant and review its status.', { status: 400 });
     if (sample) {
       if (method !== 'GET')
@@ -624,7 +674,7 @@ ${JSON.stringify(body)}`);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-    const timeout = AbortSignal.timeout(file && params.platform ? 300000 : name === 'createBackup' || name === 'startTenantConversion' ? 60000 : TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(file && params.platform ? 300000 : ['createBackup', 'createInstallationBackup', 'startTenantConversion', 'sendCustomerReport'].includes(name) ? 60000 : TIMEOUT_MS);
     let response;
     let text = '';
     try {
@@ -695,6 +745,8 @@ ${JSON.stringify(body)}`);
           tenantClosed: response.status === 503 && data?.code === 'tenant_closed' },
       );
       if (response.status === 409 && data?.code === 'networks_changed') error.code = data.code;
+      if (response.status === 400 && data?.code === 'confirmation_needed') error.code = data.code;
+      if (response.status === 400 && SERVER_CALLS.has(name) && typeof data?.field === 'string') error.field = data.field;
       if (response.status === 409 && name === 'startTenantConversion' && Array.isArray(data?.blockers))
         error.conversionBlockers = data.blockers;
       if (response.status === 409 && (name === 'saveSetupGuide' || name === 'finishSetupGuide'))

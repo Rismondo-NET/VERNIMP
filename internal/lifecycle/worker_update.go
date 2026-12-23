@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -87,6 +88,7 @@ func (s *Service) workerAgentUpdateApproval(ctx context.Context, q ApprovalQuest
 }
 
 type WorkerAgentBinary struct {
-	Data   []byte
+	File   *agentrelease.File // closed by whoever sends it
 	SHA256 string
+	CutOff func(context.Context) error // for a file that was not sent whole
 }

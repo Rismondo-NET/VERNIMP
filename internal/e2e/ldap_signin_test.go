@@ -169,6 +169,7 @@ func TestLDAPApprovalAlwaysRebindsEvenWithinTenMinutes(t *testing.T) {
 	setMCP(admin, true)
 	token, _ := createMCPToken(t, admin, map[string]any{})
 	d, _ := setUpLDAP(w, admin)
+	w.askAgain("always")
 	c := w.newClient()
 	ldapLogin(c, 200, ldapdouble.Password)
 	body := map[string]any{"kind": "single_use", "action": "force_renew", "objects": []map[string]string{{"type": "certificate", "id": w.certID}}}
@@ -267,8 +268,9 @@ func TestLDAPApprovalDemotionInsideTenMinutes(t *testing.T) {
 		dir["groups"] = append(dir["groups"].([]map[string]string),
 			map[string]string{"group": ldapdouble.LowerGroupDN, "displayName": "Directory viewers", "role": "viewer"})
 	})
-	c, out := choiceLogin(w, true, map[string]any{"orderInstallConfirm": true})
-	wantChoices(t, c, out, false, false, false)
+	w.askAgain("always")
+	c := w.newClient()
+	ldapLogin(c, 200, ldapdouble.Password)
 	body := map[string]any{"kind": "single_use", "action": "issue", "objects": []map[string]string{{"type": "certificate", "id": w.certID}}}
 	c.must(201, "POST", approvals, with(body, "password", ldapdouble.Password))
 	before := w.count("SELECT count(*) FROM approvals")
@@ -276,7 +278,6 @@ func TestLDAPApprovalDemotionInsideTenMinutes(t *testing.T) {
 	d.LowerMapped.Store(true)
 	d.Mapped.Store(false)
 	c.must(400, "POST", approvals, body)
-	c.must(403, "POST", approvals, with(body, "confirmWithSession", true))
 	c.must(409, "POST", approvals, with(body, "password", ldapdouble.Password))
 	user := c.must(200, "GET", sessionPath, nil)["user"].(map[string]any)
 	if user["role"] != "viewer" || w.count("SELECT count(*) FROM approvals") != before {

@@ -90,6 +90,9 @@ func (a Acting) acmeProfile(ctx context.Context, id string) (store.CAProfile, er
 	if err == nil && p.Source != store.CASourceACME {
 		return p, invalid("choose an ACME profile")
 	}
+	if err == nil {
+		err = refuseRetired(p.Name, p.Retired)
+	}
 	return p, err
 }
 
@@ -214,7 +217,7 @@ func (s *Service) checkACMEChange(ctx context.Context, tx *sql.Tx, id string, di
 	now := s.Clock.Now()
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM jobs j JOIN certificates c ON c.id=j.subject_id
-		WHERE c.ca_profile_id=?1 AND j.subject_type='certificate' AND j.kind='issue' AND j.state='failed'
+		WHERE (c.ca_profile_id=?1 OR instr(j.params,?1)>0) AND j.subject_type='certificate' AND j.kind='issue' AND j.state='failed'
 		AND (EXISTS (SELECT 1 FROM approvals a WHERE a.id=j.approval_id AND a.kind='single_use'
 			AND a.state='used' AND a.used_ms>?2)
 		OR EXISTS (SELECT 1 FROM approvals a,json_each(a.objects) r WHERE a.action='retry'
@@ -229,7 +232,7 @@ func (s *Service) checkACMEChange(ctx context.Context, tx *sql.Tx, id string, di
 	}
 	var busy bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM jobs j JOIN certificates c ON c.id=j.subject_id WHERE c.ca_profile_id=?1
+		SELECT 1 FROM jobs j JOIN certificates c ON c.id=j.subject_id WHERE (c.ca_profile_id=?1 OR instr(j.params,?1)>0)
 			AND j.subject_type='certificate' AND j.kind='issue' AND j.state IN ('queued','running','needs_attention')
 		UNION ALL SELECT 1 FROM certificate_requests WHERE state IN ('submitted','approved','running') AND json_extract(input,'$.caProfileId')=?1
 	)`, id).Scan(&busy)

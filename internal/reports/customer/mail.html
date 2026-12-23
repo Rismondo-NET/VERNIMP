@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="{{.Language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>{{.Subject}}</title></head>
+<body style="margin:0;background:#ffffff"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px"><tr><td style="padding:24px 20px 28px;text-align:left;color:#17222c;font-size:15px;line-height:1.5;font-family:'Segoe UI',Arial,sans-serif">
+{{if .Test}}<p style="margin:0 0 14px;color:#52616e">{{.Test}}</p>
+{{end}}<h1 style="margin:0 0 14px;font-size:21px;line-height:1.3;font-family:'Segoe UI',Arial,sans-serif">{{range $i, $line := .Head}}{{if $i}}<br>{{end}}{{$line}}{{end}}</h1>
+{{range .Lead}}<p style="margin:0 0 10px">{{.}}</p>
+{{end}}{{range .Message}}<p style="margin:0 0 10px">{{.}}</p>
+{{end}}{{if .Asks}}<h2 style="margin:26px 0 6px;font-size:16px;line-height:1.35;font-family:'Segoe UI',Arial,sans-serif">{{.AsksTitle}}</h2>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{{range .Asks}}<tr><td style="padding:9px 0;border-top:1px solid #cfd7de;color:#17222c;font-size:15px;line-height:1.45;font-family:'Segoe UI',Arial,sans-serif"><strong>{{index . 0}}</strong><br><span style="color:#52616e">{{index . 1}}</span></td></tr>{{end}}</table>
+{{end}}<p style="margin:16px 0 10px">{{range $i, $line := .Said}}{{if $i}}<br>{{end}}{{$line}}{{end}}</p>
+<p style="margin:28px 0 0;padding-top:12px;border-top:1px solid #cfd7de;font-size:13px;color:#52616e">{{.Sender}}{{if .Contact}}<br>{{.Contact}}{{end}}</p>
+</td></tr></table></td></tr></table></body></html>

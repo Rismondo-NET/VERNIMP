@@ -33,7 +33,7 @@ func newGuestPrepare(t *testing.T, login samldouble.Login) *guestPrepareFixture 
 	return prepareGuestFlow(t, login, f, first, second)
 }
 
-func prepareGuestFlow(t *testing.T, login samldouble.Login, f splitSAMLFixture, first, second TenantAccess) *guestPrepareFixture {
+func prepareGuestFlow(t *testing.T, login samldouble.Login, f splitSAMLFixture, first, second splitCell) *guestPrepareFixture {
 	t.Helper()
 	ctx := t.Context()
 	p := &guestPrepareFixture{splitSAMLFixture: f}

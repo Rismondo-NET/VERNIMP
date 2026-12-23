@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -131,6 +132,8 @@ type InspectionView struct {
 	HostID    string        `json:"host_id"`
 	Inventory *Observation  `json:"inventory"`
 	Bindings  []Observation `json:"bindings"`
+	// Held are the services that the same inspection could not read.
+	Held []Selection `json:"held,omitempty"`
 }
 
 func (c *Channel) Observations(ctx context.Context, id string) (InspectionView, error) {
@@ -165,7 +168,11 @@ func (c *Channel) Observations(ctx context.Context, id string) (InspectionView, 
 			out.Bindings = append(out.Bindings, o)
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || out.Inventory == nil {
+		return out, err
+	}
+	out.Held, err = heldReads(ctx, c.DB.SQL(), id, out.Inventory.JobID)
+	return out, err
 }
 
 func (c *Channel) recordObservation(ctx context.Context, tx *sql.Tx, r record, o Operation, result string) error {
@@ -173,9 +180,11 @@ func (c *Channel) recordObservation(ctx context.Context, tx *sql.Tx, r record, o
 	if o.Binding != nil {
 		binding = bindingKey(*o.Binding)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO worker_observations(operation_id,host_id,job_id,observed_ms,kind,binding,result) VALUES(?,?,?,?,?,?,?)`,
-		r.id, r.host, r.job, store.Ms(c.Clock.Now()), o.Kind, binding, result)
-	return err
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_observations(operation_id,host_id,job_id,observed_ms,kind,binding,result) VALUES(?,?,?,?,?,?,?)`,
+		r.id, r.host, r.job, store.Ms(c.Clock.Now()), o.Kind, binding, result); err != nil || o.Kind != Inventory {
+		return err
+	}
+	return KeepCertificatesInUse(ctx, tx, r.host)
 }
 
 // SubmitInspection snapshots the selectors so the job has stable step names
@@ -234,6 +243,17 @@ func (c *Channel) SubmitInspection(ctx context.Context, eng *engine.Engine, id, 
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// The agent can hold these services for longer, so every other place is
+		// read first and they share the last step.
+		slices.SortStableFunc(bindings, func(a, b Binding) int {
+			held := func(b Binding) int {
+				if ServiceTarget(b.Kind) {
+					return 1
+				}
+				return 0
+			}
+			return held(a) - held(b)
+		})
 		raw, _ := json.Marshal(bindings)
 		j, created, err = eng.SubmitTx(ctx, tx, engine.JobSpec{Kind: InspectionKind, SubjectType: inspectionSubject, SubjectID: id, Actor: actor,
 			IdempotencyKey: key, LockKey: inspectionSubject + ":" + id, Params: map[string]string{"connection": h.ConnectionID, "bindings": string(raw)}})
@@ -301,8 +321,18 @@ func (i inspection) Steps(j engine.Job) []engine.Step {
 		}}
 	}
 	steps := []engine.Step{step("inventory", Operation{Kind: Inventory})}
+	var services []Binding
 	for n, b := range bindings {
+		if ServiceTarget(b.Kind) {
+			services = append(services, b)
+			continue
+		}
 		steps = append(steps, step(fmt.Sprintf("read_binding_%d", n+1), Operation{Kind: ReadBinding, Binding: &b}))
+	}
+	if len(services) != 0 {
+		steps = append(steps, engine.Step{Name: "read_services", Do: func(ctx context.Context, j engine.Job) error {
+			return i.c.readServices(ctx, j.Params["connection"], services)
+		}})
 	}
 	return steps
 }

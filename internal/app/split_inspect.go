@@ -192,13 +192,20 @@ func combinedObstacles(ctx context.Context, tx *sql.Tx, path string, keys *keyst
 	// A plan is valid only in this snapshot. Do not cache it for the flip or
 	// obscure a more specific reason why this source cannot be transferred.
 	plan, err := store.ReadSplitSecretPlan(ctx, tx)
-	switch {
-	case err != nil:
+	if err != nil {
+		plan = nil
 		if !slices.ContainsFunc(out.codes, explainsPlan) {
 			out.add("secret_ownership_unverified")
 		}
+	}
+	switch {
 	case keys != nil:
-		unreadable, lost, ok := splitUnreadableKeys(ctx, tx, plan, keys.Vault, erased)
+		// Without a plan something above already stops the conversion. The keys
+		// are listed all the same, so that they are no surprise afterwards.
+		unreadable, lost, ok := splitKeyProblems(ctx, tx, plan, keys.Vault, erased, keys.Clock.Now())
+		if !ok && plan == nil && ctx.Err() == nil {
+			break
+		}
 		if !ok {
 			return out, tenancy.ErrUnavailable
 		}
@@ -208,6 +215,7 @@ func combinedObstacles(ctx context.Context, tx *sql.Tx, path string, keys *keyst
 		if len(lost) != 0 && !slices.Contains(out.codes, "erasure_unverified") {
 			out.add("key_missing", lost...)
 		}
+	case plan == nil:
 	default:
 		return out, tenancy.ErrUnavailable
 	}
@@ -260,8 +268,16 @@ func (o *splitObstacles) directory(ctx context.Context, tx *sql.Tx, keys *keysto
 	default:
 		o.add("directory_inventory_unverified")
 	}
+	users, err := store.UnassignableUsers(ctx, tx)
+	if err != nil {
+		return tenancy.ErrUnavailable
+	}
+	for _, u := range users {
+		o.add("directory_accounts", httpapi.ConversionObject{Label: u.Name()})
+	}
 	if len(o.codes) == before && !slices.Contains(o.codes, "local_admin_missing") && store.CheckMigrationUsers(ctx, tx) != nil {
-		o.add("directory_accounts")
+		// Every account is fine by itself, so the sign-in settings are incomplete.
+		o.add("directory_certificate")
 	}
 	return nil
 }

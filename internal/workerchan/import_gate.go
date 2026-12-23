@@ -275,10 +275,10 @@ func importAt(ctx context.Context, tx *sql.Tx, r record, o Operation) (pendingIm
 	return imp, nil
 }
 
-// withdrawImport retires an import that was offered and never leased because
-// no current read admits it. Nothing reached a host. Its position is freed, so
-// the step that asks for it again is told to read first.
-func (c *Channel) withdrawImport(ctx context.Context, tx *sql.Tx, r record) error {
+// withdraw retires a change that was offered and never leased because it may not
+// be made now. Nothing reached a host. Its position is freed, so the step that
+// asks for it again is told why.
+func (c *Channel) withdraw(ctx context.Context, tx *sql.Tx, r record, kind, reason string) error {
 	if err := c.erase(ctx, tx, r); err != nil {
 		return err
 	}
@@ -290,5 +290,5 @@ func (c *Channel) withdrawImport(ctx context.Context, tx *sql.Tx, r record) erro
 		return errors.Join(err, ErrConflict)
 	}
 	return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "worker.offer_withdrawn", ObjectType: "worker_host", ObjectID: r.host,
-		Detail: map[string]any{"operation": r.id, "job": r.job, "delivery": r.delivery, "kind": ImportPFX, "reason": "import_check"}})
+		Detail: map[string]any{"operation": r.id, "job": r.job, "delivery": r.delivery, "kind": kind, "reason": reason}})
 }

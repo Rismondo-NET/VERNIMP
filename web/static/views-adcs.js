@@ -388,7 +388,7 @@
       const active = usable(hosts);
       if (!active.length && !profile) {
         put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the host, allow delivery and wait for its first check-in.</p>
-          <div class="actions">${linkButton('Open Hosts', '#hosts')}</div>`);
+          <div class="actions">${linkButton('Open Agents', '#agents')}</div>`);
         return;
       }
       const agents = agentList({ hosts, known: settings.agents, chosen: settings.hostIds || (active.length === 1 ? [active[0].id] : []) });
@@ -411,7 +411,7 @@
         fields: [
           { name: 'name', label: 'Name', type: 'text', required: true, value: profile?.name },
           { ...V.settingsFields.environment(profile?.environment), validate: fits },
-          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, the server owner can list the root under issuing_ca_trust_anchors, as the issuer guide describes.'),
+          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, list the root as a lab or staging root under Settings → Server settings → Certificate authorities.'),
           environmentNote('staging', 'This CA belongs to staging', 'Its root certificate is listed as a staging root on this server.'),
           environmentNote('lab', 'This CA belongs to the lab', 'Its root certificate is listed as a lab root on this server.'),
           { name: 'hostIds', label: 'Windows agents', type: 'custom', required: true, enhance: keep('agents', agents.enhance),

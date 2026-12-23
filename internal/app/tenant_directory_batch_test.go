@@ -107,8 +107,8 @@ func testDirectoryBatch(t *testing.T, boundary string) {
 		c := children[w.Intent.TenantID]
 		b := bindings[n]
 		b.UserRole = ""
-		splitCheck(t, p.DB.Tx(ctx, func(pt *sql.Tx) error {
-			return c.DB.Tx(ctx, func(ct *sql.Tx) error {
+		splitCheck(t, c.DB.Tx(ctx, func(ct *sql.Tx) error {
+			return p.DB.Tx(ctx, func(pt *sql.Tx) error {
 				_, err := a.revokeDirectoryCacheTx(ctx, pt, ct, w.Target, b, store.SplitCellDirectoryPresent, directoryOrder{head: head, intent: w.Intent})
 				return err
 			})

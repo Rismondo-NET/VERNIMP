@@ -65,6 +65,11 @@ func TestInventoryAndIdentity(t *testing.T) {
 			}
 			b := adapters.Binding{Kind: tt.a.Manifest().BindingKinds[0].Kind, Params: map[string]string{"node": d.Node}}
 			req := d.NewDelivery(t)
+			gone := adapters.Binding{Kind: b.Kind, Params: map[string]string{"node": "gone"}}
+			_, err = tt.a.Plan(t.Context(), tg, req, []adapters.Binding{gone})
+			if e, ok := remote.As(err); !ok || !e.Missing {
+				t.Fatalf("a node this device is not: %v", err)
+			}
 			plan, err := tt.a.Plan(t.Context(), tg, req, []adapters.Binding{b})
 			if err != nil {
 				t.Fatal(err)

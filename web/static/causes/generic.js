@@ -3,16 +3,27 @@
   const V = window.Vernimp;
   const { register, plain, serverSummary, approvalDueSentence } = V.causes;
 
+  /** The connection a failure names, else the page's own link, else the list. */
+  const connectionHref = (c, ctx) => (c.evidence?.connectionProfileId
+    ? `#consumers/connections/${encodeURIComponent(c.evidence.connectionProfileId)}` : ctx.credentialHref || '#consumers/connections');
+
+  /** True when this person can start the repair on the named connection. The link then opens its form. */
+  const repairs = (c) => !!c.evidence?.connectionProfileId && V.ui.may('manage') && !V.api?.isSample?.();
+
   register({
     certificate_template_refused: plain('certificate', 'certificate template policy refused the request'),
     acme_profile_unavailable: plain('certificate', 'the ACME profile is unavailable'),
-    consumer_environment_mismatch: plain('warning', "the consumer takes its connection's environment", 'Choose a connection in the environment you want.'),
+    consumer_environment_mismatch: plain('warning', "a system has the environment of its connection", 'Choose a connection in the environment you want.'),
     connection_changed: plain('warning', "the connection's environment changed", 'Reload the connection and try again.'),
     connection_in_use_by_higher_environment: plain('warning', 'a bound certificate uses a higher environment', 'Choose an environment that covers the certificate.'),
     approval_missing: {
       icon: 'approval',
       short: 'no approval covers a production action',
-      step: (c, ctx) => ({
+      // A first delivery has one page that does all the rest: the review of "Add a certificate".
+      step: (c, ctx) => c.evidence?.first && V.ui.may('manage') && !V.api?.isSample?.() ? {
+        direct: true, text: 'Read what is delivered and approve it. The rest follows by itself.', want: 'link', href: `#consumers/${encodeURIComponent(c.evidence.consumerId)}`,
+        label: 'Approve the first delivery…', action: 'secure-place', data: { consumer: c.evidence.consumerId, certificate: c.evidence.certificateId },
+      } : ({
         text: 'An administrator gives the approval. The work then carries on where it stopped and nothing is done twice.',
         want: ctx.approve ? 'approve' : ctx.href ? 'link' : '',
         href: ctx.href,
@@ -32,25 +43,22 @@
         if (profile) return profile;
         if (c.evidence?.credentialReplaced) {
           if (c.evidence.retryRunning) return { text: 'The retry is in progress.' };
-          return { text: 'The credential was replaced. Review the stopped delivery and retry it with the same certificate.',
+          return V.repair?.step(c) || { text: 'The credential works again. Review the stopped delivery and retry it with the same certificate.',
             want: ctx.href ? 'link' : 'retry', href: ctx.href, label: ctx.hrefLabel || 'Review delivery' };
         }
         if (V.app?.session?.user?.role === 'scoped')
           return { text: 'Ask an administrator to replace the connection credential before retrying.' };
-        return {
-          text: 'Replace the credential, then retry. Nothing calls the system again until it is replaced.',
-          want: 'link',
-          href: ctx.credentialHref || '#consumers/connections',
-          label: ctx.credentialLabel || 'Replace the credential',
-        };
+        const link = { want: 'link', href: connectionHref(c, ctx) };
+        if (!repairs(c)) return { ...link, text: 'Ask an administrator to replace the credential of the connection.', label: ctx.credentialLabel || 'Open connection' };
+        return { ...link, ...V.repair?.step(c) };
       },
     },
     device_unreachable: {
       icon: 'unreachable',
       short: 'the system could not be reached',
       step: (c, ctx) => ctx.queued
-        ? { text: 'Check that the system is reachable from this server. It is tried again by itself.' }
-        : { text: 'Check that the system is reachable from this server. Retry when the connection is restored.', want: 'retry' },
+        ? { text: `Check that ${c.evidence?.dnsProvider || 'the system'} is reachable from this server. It is tried again by itself.` }
+        : { text: `Check that ${c.evidence?.dnsProvider || 'the system'} is reachable from this server. Retry when the connection is restored.`, want: 'retry' },
     },
     device_rate_limited: {
       icon: 'clock',
@@ -73,28 +81,29 @@
       icon: 'swap',
       short: 'the address answers as another device',
       step: (c, ctx) => ({
-        text: 'Nothing was written. Check that the address of the connection is right. If the device was replaced, the new one needs a target connection of its own.',
+        text: `If the device was replaced, ${repairs(c) ? 'connect the new one' : 'an administrator connects the new one on the page of the system'}. If the address was wrong, the alert closes when the expected device answers there again.`,
         want: 'link',
-        href: ctx.credentialHref || '#consumers/connections',
-        label: 'Open target connections',
+        ...(repairs(c) && { direct: true, action: 'change-management-address', data: { id: c.evidence.connectionProfileId } }),
+        href: connectionHref(c, ctx),
+        label: repairs(c) ? 'This is the replacement…' : 'Open connection',
       }),
     },
     device_shared_by_profiles: {
       icon: 'devices',
       short: 'another connection already reaches this device',
-      step: () => ({ text: 'A device has one target connection. Use that one for this device and leave the other unused.', want: 'link', href: '#consumers/connections', label: 'Open target connections' }),
+      step: () => ({ text: 'A device has one target connection. Use that one for this device and leave the other unused.', want: 'link', href: '#consumers/connections', label: 'Open connections' }),
     },
     served_other_certificate: {
       icon: 'certificate',
       short: 'the system still served another certificate',
-      step: () => ({ text: 'Compare the certificate on the listener and on any proxy in front of it. Review the endpoint and choose Check live before deciding whether to deliver again.' }),
+      step: () => ({ text: 'Compare the certificate on the listener and on any proxy in front of it. Review the address and choose Check live before deciding whether to deliver again.' }),
     },
     endpoint_not_observable: {
       icon: 'hidden',
-      short: 'the endpoint could not be reached to check it',
+      short: 'the address could not be reached to check it',
       // Nothing was observed, so a read-only Check live comes before a Retry of the job (model.nextStep).
       liveCheckFirst: true,
-      step: () => ({ text: 'Check DNS, the port and the server name from the VERNIMP server. Choose Check live on the binding to test it again.' }),
+      step: () => ({ text: 'Check DNS, the port and the server name from the VERNIMP server. Choose Check live on the place to test it again.' }),
     },
     version_expired: {
       icon: 'expired',
@@ -105,17 +114,17 @@
     rollback_not_for_this_delivery: {
       icon: 'refused',
       short: 'the rollback does not belong to this delivery',
-      step: (c, ctx) => ({ text: 'Roll back from the consumer, where the delivery to undo is named.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open the consumer' }),
+      step: (c, ctx) => ({ text: 'Roll back from the page of the system, where the delivery to undo is named.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open system' }),
     },
     rollback_places_changed: {
       icon: 'approval',
       short: 'the places changed since the rollback was approved',
-      step: (c, ctx) => ({ text: 'Roll back again. The approval has to name the places as they are now.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open the consumer' }),
+      step: (c, ctx) => ({ text: 'Roll back again. The approval has to name the places as they are now.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open system' }),
     },
     rollback_failed: {
       icon: 'alert',
       short: 'putting the previous selection back failed',
-      step: (c, ctx) => ({ text: 'Check by hand what the system serves now. Then roll back again, or deliver a version you know is right.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open the consumer' }),
+      step: (c, ctx) => ({ text: 'Check by hand what the system serves now. Then roll back again, or deliver a version you know is right.', want: ctx.consumerHref ? 'link' : '', href: ctx.consumerHref, label: 'Open system' }),
     },
     failed: { icon: 'alert', short: 'the work failed', step: () => ({ text: 'Read the facts above, fix what they point to, then retry.', want: 'retry' }) },
     parked: { icon: 'pause', short: 'the work stopped and waits', step: () => ({ text: 'Retry when the cause has been dealt with. It resumes where it stopped.', want: 'retry' }) },
@@ -136,14 +145,19 @@
         label: ctx.hrefLabel || 'Open Approvals',
       }),
     },
-    endpoint_not_allowed: plain('alert', 'the endpoint is outside the allowed device addresses', 'Use an address inside the device allowlist named above, or ask an administrator to add it to the instance configuration.'),
+    endpoint_not_allowed: {
+      icon: 'alert',
+      short: 'the address is outside the allowed device addresses',
+      step: () => (V.ui.may('manage') && !V.ui.inTenant()
+        ? { text: 'Add it under Settings, Device addresses, or use an address that is already allowed.', want: 'link', href: '#settings/devices', label: 'Open device addresses' }
+        : { text: V.ui.inTenant() ? 'Ask the platform administrator to allow the address, or use one that is already allowed.' : 'Ask an administrator to add it under Settings, Device addresses, or use an address that is already allowed.' }),
+    },
     approval_due: {
       icon: 'approval',
       short: 'automatic work needs approval soon',
       headline: (c, ctx) => approvalDueSentence(c, ctx),
       step: (c, ctx) => ({
-        text: c.evidence?.action === 'deliver' ? 'Review automatic delivery for the listed bindings. Other approved systems can continue.' : 'Review the certificate’s renewal and delivery permissions before the deadline.',
-        want: ctx.approve ? 'approve' : ctx.href ? 'link' : '', href: ctx.href, label: ctx.hrefLabel || 'Open the certificate',
+        text: c.nextStep, want: ctx.approve ? 'approve' : ctx.href ? 'link' : '', href: ctx.href, label: ctx.hrefLabel || 'Open the certificate',
       }),
     },
     notification_failed: plain('alert', 'a notification could not be delivered', 'Open the notification settings, look at the channel’s last result and send a test message.', '#settings/notifications', 'Open notifications'),

@@ -30,6 +30,12 @@ func recoveryCount(ctx context.Context, q store.Querier) (int, error) {
 	return store.CountLocalPlatformAdmins(ctx, q)
 }
 
+// PlatformAdmin checks that an account administers the platform now. It returns
+// authz.ErrRole when it does not and store.ErrNotFound when there is none.
+func PlatformAdmin(ctx context.Context, q store.Querier, id string) error {
+	return requirePlatformAdmin(ctx, q, id)
+}
+
 // Combined account handlers already authorize the legacy admin. In a prepared
 // file that role may apply only to one tenant; re-read platform authority.
 func requirePlatformAdmin(ctx context.Context, q store.Querier, actor string) error {

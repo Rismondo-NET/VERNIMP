@@ -104,7 +104,7 @@ func TestInstallWithDevelopmentPinsRequiresRecordedLab(t *testing.T) {
 			}
 			before := len(h.writes)
 			c := command{host: h, out: io.Discard, clk: fakeClock(), loadTrust: pins.Trust,
-				in: bufio.NewScanner(strings.NewReader("\n\n\n"))}
+				in: bufio.NewScanner(strings.NewReader("\n\n\n\n"))}
 			err := c.run(t.Context(), append(append([]string(nil), args...), "--allow-dirty"))
 			if name == "lab declaration revoked at lock" && !locked {
 				t.Fatal("installation stopped before the locked trust recheck")
@@ -294,7 +294,7 @@ func TestUnsignedDevelopmentRefusalNamesTheLabSwitchOnlyWhereItApplies(t *testin
 
 	install := []string{"install", "--release", cleanDir, "--archive", clean, "--expect-sha256", cleanSum}
 	h := fresh(t)
-	c = command{host: h, clk: fakeClock(), out: io.Discard, in: bufio.NewScanner(strings.NewReader("\n\n\n")),
+	c = command{host: h, clk: fakeClock(), out: io.Discard, in: bufio.NewScanner(strings.NewReader("\n\n\n\n")),
 		loadTrust: func() (updates.Trust, error) { return updates.Trust{}, nil }}
 	err := c.run(t.Context(), install)
 	if !errors.Is(err, updates.ErrUnsigned) || !strings.Contains(err.Error(), "--allow-unsigned-development") || len(h.writes) != 0 {
@@ -314,7 +314,7 @@ func TestInstallStableUnsignedMediaRequiresNoTrust(t *testing.T) {
 	h := fresh(t)
 	_, pinned := testMediaKeys()
 	trust := pinned
-	c := command{host: h, clk: fakeClock(), out: io.Discard, in: bufio.NewScanner(strings.NewReader("\n\n\n")),
+	c := command{host: h, clk: fakeClock(), out: io.Discard, in: bufio.NewScanner(strings.NewReader("\n\n\n\n")),
 		loadTrust: func() (updates.Trust, error) { return trust, nil }}
 	if err := c.run(t.Context(), args); !errors.Is(err, updates.ErrUnsigned) || len(h.writes) != 0 {
 		t.Fatalf("pinned host accepted stable unsigned media: %v, writes: %v", err, h.writes)
@@ -505,7 +505,7 @@ func TestPrivilegedCommandRejectsUnsafeEntrypoints(t *testing.T) {
 				h.files["/media/vernimp-installer"] = tc.entry
 			}
 			var out bytes.Buffer
-			in := bytes.NewBufferString("\n\n\n")
+			in := bytes.NewBufferString("\n\n\n\n")
 			c := command{host: h, stdin: in, in: bufio.NewScanner(in), out: &out, clk: fakeClock()}
 			err := c.run(context.Background(), []string{"install", "--release", d, "--archive", a, "--expect-sha256", sum})
 			if err == nil || !strings.Contains(err.Error(), "unpack as root") || len(h.writes) != 0 {

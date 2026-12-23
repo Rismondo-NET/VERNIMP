@@ -1,8 +1,12 @@
 package pki
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
@@ -229,5 +233,39 @@ func TestRequestCSRRefusesAdditionalExtensions(t *testing.T) {
 	}
 	if _, err := RequestCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), names); err == nil || !strings.Contains(err.Error(), "DNS name extension") {
 		t.Fatalf("CSR with CA basic constraints was accepted or refused for the wrong reason: %v", err)
+	}
+}
+
+func TestRefusedCSRKeyNamesTheKeyAndTheAcceptedOnes(t *testing.T) {
+	small, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	curve, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edwards, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const accepted = " Use RSA 3072, RSA 4096 or an ECDSA key on P-256 or P-384."
+	for _, tc := range []struct {
+		key  crypto.Signer
+		want string
+	}{
+		{small, "This request uses RSA 2048." + accepted},
+		{curve, "This request uses the elliptic curve P-521." + accepted},
+	} {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{"node.example.test"}}, tc.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ValidateEnrollmentCSR(der); err == nil || err.Error() != tc.want {
+			t.Errorf("got %v, want %q", err, tc.want)
+		}
+	}
+	if got := refusedKey(edwards.Public()).Error(); got != "This request uses a key type that VERNIMP does not accept."+accepted {
+		t.Error(got)
 	}
 }

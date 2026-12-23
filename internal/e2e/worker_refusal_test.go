@@ -43,7 +43,7 @@ func TestWorkerRefusalSaysWhatAndWhatNext(t *testing.T) {
 	}{
 		{workerchan.Bind, "binding_http_sys_rdgw_unconfigured", "", []string{"RD Gateway is installed but not configured", "rdgw binding"}},
 		{workerchan.Bind, "binding_http_sys_foreign_owner", "portal.example.net:443", []string{"another application", "portal.example.net:443", "netsh http show sslcert"}},
-		{workerchan.ImportPFX, "import_leaf_foreign_key", "", []string{"already installed with a key", "remove it on the host"}},
+		{workerchan.ImportPFX, "import_leaf_foreign_key", "", []string{"already installed with a key", "remove it on the computer"}},
 		{workerchan.ImportPFX, "worker_read_only", "", []string{"read-only", "-EnableDelivery"}},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
@@ -59,7 +59,7 @@ func TestWorkerRefusalSaysWhatAndWhatNext(t *testing.T) {
 				t.Fatalf("evidence: %v", d.FailureEvidence)
 			}
 			sentence := cause.Sentence(cause.Cause{Code: d.FailureCode, Evidence: d.FailureEvidence}, false)
-			for _, part := range append(tc.says, tc.reason, "The host refused the change") {
+			for _, part := range append(tc.says, tc.reason, "The computer refused the change") {
 				if !strings.Contains(sentence, part) {
 					t.Errorf("sentence lacks %q: %s", part, sentence)
 				}

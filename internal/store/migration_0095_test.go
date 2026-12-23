@@ -128,19 +128,34 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 			}
 		}
 		// Migration 0121 gives each request the agent of its profile, and 0122
-		// room for a revocation at the CA.
+		// room for a revocation at the CA. Migration 0137 adds three columns for
+		// the identities of agents.
 		added := []any(nil)
 		switch table {
 		case "worker_hosts":
-			before.columns, added = append(before.columns, "adcs_permission"), []any{""}
+			before.columns, added = append(before.columns, "adcs_permission", "agent_root", "identity_open_ms", "identity_copied_ms", "clock_off_ms"), []any{"", "", int64(0), int64(0), int64(0)}
 		case "adcs_requests":
 			before.columns, added = append(before.columns, "host_id", "passed_agents", "revoked_ms"), []any{nil, "{}", nil}
 			for _, profile := range readMigrationRows(t, old, `SELECT host_id FROM adcs_profiles`).rows {
 				added[0] = profile[0]
 			}
 		}
+		if table == "ca_profiles" || table == "dns_profiles" { // migration 0133
+			before.columns, added = append(before.columns, "retired_ms"), []any{nil}
+		}
 		if table == "scep_profiles" { // migration 0123
 			before.columns, added = append(before.columns, "stopped_ms"), []any{nil}
+		}
+		if table == "bindings" { // migration 0139
+			before.columns, added = append(before.columns, "replaced"), []any{""}
+		}
+		switch table { // migration 0138
+		case "deployments":
+			before.columns, added = append(before.columns, "separated_from"), []any{""}
+		case "jobs":
+			before.columns, added = append(before.columns, "yielded"), []any{int64(0)}
+		case "worker_hosts":
+			before.columns, added = append(before.columns, "certificates_in_use"), append(added, "")
 		}
 		for i := range before.rows {
 			before.rows[i] = append(before.rows[i], added...)
@@ -153,7 +168,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 				value any
 			}{{"retention_lab_key_days", int64(90)}, {"retention_lab_record_days", nil}, {"retention_staging_key_days", int64(90)},
 				{"retention_staging_record_days", nil}, {"retention_production_key_days", nil}, {"retention_production_record_days", nil},
-				{"retention_next_ms", nil}, {"retention_last", "{}"}, {"history_days", int64(90)}, {"history_next_ms", nil}, {"history_last", "{}"}, {"renewal_share", nil}} {
+				{"retention_next_ms", nil}, {"retention_last", "{}"}, {"history_days", int64(90)}, {"history_next_ms", nil}, {"history_last", "{}"}, {"renewal_share", nil}, {"redelivery", int64(1)}, {"redelivery_attempts", int64(10)}, {"continue_held", int64(1)}, {"inspect_days", int64(7)}, {"confirm_again", ""}} {
 				before.columns = append(before.columns, c.name)
 				for i := range before.rows {
 					before.rows[i] = append(before.rows[i], c.value)
@@ -195,6 +210,9 @@ func TestPlatformStorageConstraints(t *testing.T) {
 		INSERT INTO tenant_routes VALUES('agent_host',randomblob(32),'b',1);
 		INSERT INTO tenant_networks VALUES('b','','heartbeat','192.0.2.0/24',1);
 		INSERT INTO device_claims VALUES(randomblob(32),'b',1);
+		INSERT INTO console_permits VALUES('b','bnd','crt','console.example.test','usr',1);
+		INSERT INTO console_keys VALUES('b','fp','key',1,1);
+		INSERT INTO listener_names VALUES('b','name.example.test',0,'allowed','[]','usr',1);
 		INSERT INTO backup_sets VALUES('snapshot','complete',1,2);
 		INSERT INTO backup_set_members VALUES('snapshot','b','b','success','example.vbackup',randomblob(32),2)`)
 	refuse := func(query string, value any) {
@@ -224,6 +242,9 @@ func TestPlatformStorageConstraints(t *testing.T) {
 		"tenant_routes":            "created_ms",
 		"tenant_networks":          "created_ms",
 		"device_claims":            "created_ms",
+		"console_permits":          "granted_ms",
+		"console_keys":             "not_after_ms first_ms",
+		"listener_names":           "changed_ms",
 		"backup_sets":              "created_ms finished_ms",
 		"backup_set_members":       "finished_ms",
 	} {

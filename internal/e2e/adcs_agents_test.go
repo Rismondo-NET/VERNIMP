@@ -733,6 +733,66 @@ func TestADCSStandingApprovalDoesNotCoverAnAddedAgent(t *testing.T) {
 	}
 }
 
+// A change of the names keeps the approval for the agent it names. Only a change
+// of the CA brings other agents, and the review names them.
+func TestADCSChangeKeepsTheApprovedAgents(t *testing.T) {
+	a := newADCSAgents(t, "production")
+	list := func(ids ...string) {
+		a.settings["hostIds"] = ids
+		a.c.must(204, "PUT", "/api/v1/ca-profiles/"+a.profile+"/adcs", a.settings)
+	}
+	list(a.first.id)
+	path := createADCSCertificate(a.world, a.profile, "kept.svc.lab.test")
+	certificate := strings.TrimPrefix(path, "/api/v1/certificates/")
+	a.singleUse(a.c, approval.ActionIssue, [2]string{"certificate", certificate})
+	a.c.must(202, "POST", path+"/issue", nil)
+	adcsTick(a.world)
+	a.finish(a.first, a.first.poll(a.world, workerchan.SubmitCSR), 73)
+	a.approve(a.c, map[string]any{"kind": "standing", "certificateId": certificate, "bindingIds": []string{}, "actions": []string{"renew"}, "reason": "test"})
+	list(a.first.id, a.next.id)
+
+	change := func(draft map[string]any) map[string]any {
+		t.Helper()
+		plan := a.c.must(200, "POST", path+"/change/review", draft)
+		a.c.must(202, "POST", path+"/change", map[string]any{"change": draft, "review": plan["review"], "ownPassword": adminPassword})
+		return plan["approval"].(map[string]any)
+	}
+	agents := func() (ids []any) {
+		t.Helper()
+		if _, err := a.step(); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range objects(a.c.must(200, "GET", approvals, nil)["approvals"]) {
+			if g["kind"] == "standing" && g["state"] == "active" {
+				named, _ := g["enrollmentAgentIds"].([]any)
+				ids = append(append(ids, "approval"), named...)
+			}
+		}
+		return ids
+	}
+	if kept := change(map[string]any{"caProfileId": a.profile, "names": []string{"kept.svc.lab.test", "more.svc.lab.test"}, "keyPolicy": "ecdsa-p256"}); kept["enrollmentAgents"] != nil {
+		t.Fatalf("the CA stays, and the review names agents: %v", kept)
+	}
+	adcsTick(a.world)
+	a.finish(a.first, a.first.poll(a.world, workerchan.SubmitCSR), 74)
+	// Without a name it covers the agent chosen with the CA alone.
+	if got := agents(); !slices.Equal(got, []any{"approval"}) {
+		t.Fatalf("the approval that was kept names %v, and the first one named nobody", got)
+	}
+
+	a.settings["name"], a.settings["hostIds"] = "Another CA", []string{a.next.id, a.first.id}
+	other := id(a.world, a.c.must(201, "POST", adcsPath, a.settings))
+	shown := change(map[string]any{"caProfileId": other, "names": []string{"kept.svc.lab.test"}, "keyPolicy": "ecdsa-p256"})["enrollmentAgents"].([]any)
+	if len(shown) != 2 {
+		t.Fatalf("the review does not name the agents of the other CA: %v", shown)
+	}
+	adcsTick(a.world)
+	a.finish(a.next, a.next.poll(a.world, workerchan.SubmitCSR), 75)
+	if got := agents(); len(got) != 3 {
+		t.Fatalf("after the change of the CA the approval covers %v", got)
+	}
+}
+
 // The names travel with the lease only, and only to an agent that knows them.
 func TestADCSLeaseCarriesTheAllowedNames(t *testing.T) {
 	for _, permission := range []string{"", workerchan.ADCSPermissionOn} {

@@ -271,6 +271,7 @@ func (d *Double) read(w http.ResponseWriter, r *http.Request) {
 			}
 			value["fingerprint"] = "SHA256/" + strings.Join(octets, ":")
 			value["expirationDate"] = certs[0].NotAfter.Unix()
+			value["subjectAlternativeName"] = "DNS:" + strings.Join(certs[0].DNSNames, ", DNS:")
 		}
 		reply(w, 200, value)
 	default:
