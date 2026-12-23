@@ -146,9 +146,12 @@ test('the destinations panel counts live checks only for live bindings and says 
 
 test('deterministic host answers offer no Retry; transient ones keep it; NTDS empty is told apart', () => {
   const { V } = consoleFor('admin', ['causes', 'causes/windows_targets']);
+  assert.equal(V.causes.placeWords('iis?hostname=&ip=*&port=443&site=Site'), 'IIS, site Site, *:443');
+  assert.equal(V.causes.placeWords('http_sys_app?address=0.0.0.0&app_id=7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10&port=8443'),
+    'HTTP.sys application, 0.0.0.0:8443, app id 7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10');
   for (const code of ['worker_role_consent_required', 'binding_ldaps_dc_unavailable', 'binding_ldaps_certificate_name', 'binding_ldaps_store_ambiguous',
     'binding_ldaps_store_empty', 'binding_ldaps_selection_uncertain', 'binding_sstp_selection_uncertain', 'binding_winrm_shared_port',
-    'binding_rds_role_missing', 'binding_iis_payload_required']) {
+    'binding_rds_role_missing', 'binding_iis_payload_required', 'binding_http_sys_app_payload_required', 'binding_http_sys_app_missing', 'binding_http_sys_app_reserved', 'binding_http_sys_app_unsettled', 'binding_http_sys_extended_changed']) {
     assert.equal(V.causes.retryRestriction({ code }), 'recover', code);
     assert.equal(V.causes.wants({ code }, { retry: true }), '', code + ' never asks for Retry');
   }

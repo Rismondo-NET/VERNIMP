@@ -104,7 +104,7 @@ func UninstallNotice() string {
 	if err != nil || p.state == "" {
 		return unreadableSetup
 	}
-	return ldapsSetupNotice(p.state)
+	return ldapsSetupNotice(p.state) + serviceBindingNotice(p.state)
 }
 
 func uninstallMessage(text string, style uintptr) uintptr {

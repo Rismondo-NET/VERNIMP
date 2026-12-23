@@ -54,6 +54,9 @@ type Faults struct {
 }
 
 type Double struct {
+	// ExtraRoles is the second role header of a worker from 1.1.40.
+	ExtraRoles string
+
 	URL, Name              string
 	Source                 string
 	Clock                  func() time.Time
@@ -196,6 +199,9 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
 		if d.RoleReport != "" {
 			r.Header.Set("Vernimp-Windows-Roles", d.RoleReport)
+		}
+		if d.ExtraRoles != "" {
+			r.Header.Set(workerchan.ExtraWindowsRolesHeader, d.ExtraRoles)
 		}
 	}
 	c := &http.Client{Transport: t, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

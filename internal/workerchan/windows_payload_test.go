@@ -57,3 +57,65 @@ func TestWindowsPayloadBindingModeCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func httpSysAppBinding() Binding {
+	return Binding{Kind: HTTPSysAppBinding, Params: map[string]string{
+		"address": "0.0.0.0", "port": "8443", "app_id": "7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10",
+	}}
+}
+
+func TestHTTPSysAppBindingSelector(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"0.0.0.0", "::", "192.0.2.4", "2001:db8::5", "app.example.test", "abc.de"} {
+		b := httpSysAppBinding()
+		b.Params["address"] = address
+		if err := b.Validate(); err != nil {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	for name, change := range map[string]func(map[string]string){
+		"IIS wildcard":     func(p map[string]string) { p["address"] = "*" },
+		"short IPv4":       func(p map[string]string) { p["address"] = "192.0.2" },
+		"number":           func(p map[string]string) { p["address"] = "8443" },
+		"long IPv6":        func(p map[string]string) { p["address"] = "2001:db8:0:0:0:0:0:5" },
+		"upper-case name":  func(p map[string]string) { p["address"] = "App.example.test" },
+		"shell text":       func(p map[string]string) { p["address"] = "a;calc" },
+		"port zero":        func(p map[string]string) { p["port"] = "0" },
+		"port range":       func(p map[string]string) { p["port"] = "65536" },
+		"no port":          func(p map[string]string) { delete(p, "port") },
+		"GUID in braces":   func(p map[string]string) { p["app_id"] = "{" + p["app_id"] + "}" },
+		"additional field": func(p map[string]string) { p["store"] = "My" },
+	} {
+		b := httpSysAppBinding()
+		change(b.Params)
+		if b.Validate() == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestHTTPSysAppReadsNeedPayload(t *testing.T) {
+	t.Parallel()
+	b := httpSysAppBinding()
+	iis := Binding{Kind: "iis", Params: map[string]string{}}
+	for _, tc := range []struct {
+		name string
+		host Host
+		want bool
+	}{
+		{"unknown", Host{}, false},
+		{"old service", Host{WindowsPayloadVersion: "1.1.39", AgentUpdateSupported: true}, false},
+		{"current service", Host{WindowsPayloadVersion: "1.1.40", AgentUpdateSupported: true}, true},
+		{"current task", Host{AgentVersion: "1.1.40+01234567"}, true},
+	} {
+		for _, o := range []Operation{{Kind: ReadBinding, Binding: &b}, {Kind: Inventory, Bindings: []Binding{iis, b}}} {
+			err := tc.host.checkKnownKinds(o)
+			if (err == nil) != tc.want || (err != nil && cause.Of(err).Code != cause.HTTPSysAppPayloadRequired) {
+				t.Errorf("%s, %s: %v", tc.name, o.Kind, err)
+			}
+		}
+		if err := tc.host.checkKnownKinds(Operation{Kind: Inventory, Bindings: []Binding{iis}}); err != nil {
+			t.Errorf("%s: a known kind was refused: %v", tc.name, err)
+		}
+	}
+}

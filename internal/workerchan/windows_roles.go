@@ -12,7 +12,7 @@ import (
 
 // One canonical representation for the poll header, the comparison on save
 // and the audit log. Empty retains local policy. "-" explicitly grants none.
-var windowsRoleNames = []string{"iis", "ldaps", "rdgw", "rdp_listener", "rds_role", "sstp", "winrm_https"}
+var windowsRoleNames = []string{HTTPSysAppBinding, "iis", "ldaps", "rdgw", "rdp_listener", "rds_role", "sstp", "winrm_https"}
 
 func validWindowsRoles(value string) bool {
 	if value == "-" {
@@ -29,6 +29,35 @@ func validWindowsRoles(value string) bool {
 		prev = kind
 	}
 	return true
+}
+
+// ExtraWindowsRolesHeader carries the granted roles that a server before worker
+// 1.1.40 would refuse in Vernimp-Windows-Roles. Such a server ignores it.
+const ExtraWindowsRolesHeader = "Vernimp-Windows-Extra-Roles"
+
+// AddExtraWindowsRoles returns one report from the two headers of a poll.
+func AddExtraWindowsRoles(report, extra string) (string, error) {
+	src, roles, ok := strings.Cut(report, ":")
+	if !ok || extra != HTTPSysAppBinding || !validWindowsRoles(roles) || strings.HasPrefix(roles, HTTPSysAppBinding) {
+		return "", ErrInvalid
+	}
+	if roles == "-" {
+		return src + ":" + extra, nil
+	}
+	return src + ":" + extra + "+" + roles, nil
+}
+
+// rolesForPayload leaves out the roles that the polling agent does not know.
+// It would refuse the whole answer for one of them.
+func (h Host) rolesForPayload() string {
+	if h.supportsHTTPSysApp() {
+		return h.WindowsRoles
+	}
+	rest, found := strings.CutPrefix(h.WindowsRoles, HTTPSysAppBinding)
+	if found && rest == "" {
+		return "-"
+	}
+	return strings.TrimPrefix(rest, "+")
 }
 
 func validRoleReport(p AgentPoll) bool {
@@ -57,7 +86,9 @@ func (h Host) allowsWindowsRole(kind string) bool {
 		return false
 	}
 	if h.WindowsRoles == "" {
-		return true
+		// The host's own rules apply. Say no early where it reported them.
+		_, local, reported := strings.Cut(h.WindowsRoleReport, ":")
+		return kind != HTTPSysAppBinding || !reported || slices.Contains(strings.Split(local, "+"), kind)
 	}
 	return h.roleCapable() && validWindowsRoles(h.WindowsRoles) && slices.Contains(strings.Split(h.WindowsRoles, "+"), kind)
 }
@@ -78,7 +109,7 @@ func (h Host) allowsWindowsBinding(kind string, params map[string]string) bool {
 	return true
 }
 
-// SetWindowsRoles changes only the seven service selectors. It neither enables
+// SetWindowsRoles changes only the service selectors. It neither enables
 // delivery nor replays a job. Refuse changes during writes, including rollback.
 func (c *Channel) SetWindowsRoles(ctx context.Context, actor, id, roles, previous, report string, admit func(*sql.Tx, Host) error) (Host, error) {
 	var out Host
@@ -97,6 +128,7 @@ func (c *Channel) SetWindowsRoles(ctx context.Context, actor, id, roles, previou
 		// or a downgrade prevents the agent from accepting a new selection.
 		revoke := roles == "-" && h.WindowsRoles != "" && h.Linux == nil
 		if !h.active(c.Clock.Now()) || h.ConnectionID == "" || h.Mode != ModeDeliver || (!h.roleCapable() && !revoke) ||
+			(slices.Contains(strings.Split(roles, "+"), HTTPSysAppBinding) && !h.supportsHTTPSysApp()) ||
 			h.WindowsRoles != previous || h.WindowsRoleReport != report || roles == previous {
 			return ErrConflict
 		}

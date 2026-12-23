@@ -8,7 +8,7 @@ BeforeAll {
 Describe 'Worker failure reason coverage' {
     It 'classifies and logs every named operation refusal' {
         $functions = @{}
-        foreach ($file in @('Agent.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Dns.ps1','Bootstrap-Worker.ps1','Wire.ps1','State.ps1','Clock.ps1')) {
+        foreach ($file in @('Agent.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','Dns.ps1','Bootstrap-Worker.ps1','Wire.ps1','State.ps1','Clock.ps1')) {
             $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $base $file), [ref]$null, [ref]$null)
             foreach ($node in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
                 $functions[$node.Name] = $node.Body

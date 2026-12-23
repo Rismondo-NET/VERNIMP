@@ -24,6 +24,8 @@ namespace Vernimp.Windows {
         public string Mode;
         // The application ID of the entry's owner, lower-case 'D' format; empty when absent.
         public string AppId;
+        // A digest of the extended settings (HttpSys.ReadExtended); null when they were not read.
+        public string Extended;
         internal uint CertCheckMode, FreshnessTime, RetrievalTimeout, Flags;
         internal string CtlIdentifier, CtlStoreName;
 
@@ -47,7 +49,7 @@ namespace Vernimp.Windows {
         }
     }
 
-    // Reads and changes the exact HTTP.sys SSL registration for an IIS binding.
+    // Reads and changes the exact HTTP.sys SSL registration for an IIS binding or a named application.
     // The agent checks the IIS selector, sharing, RD Gateway ports and neighboring
     // registrations before calling a mutation method.
     public static class HttpSys {
@@ -59,6 +61,18 @@ namespace Vernimp.Windows {
         private const int QueryExact = 0;        // HttpServiceConfigQueryExact
         private const int QueryNext = 1;
         private static readonly Guid IisAppId = new Guid("4dc3e181-e14b-4a21-b022-59fc669b0914");
+        // Registrations of Windows roles, as in WorkerHttpSysOwners (Services.ps1).
+        private static readonly string[] RoleAppIds = {
+            "4dc3e181-e14b-4a21-b022-59fc669b0914", "afebb9ad-9b97-4a91-9ab5-daf4d59122f6", "ba195980-cd49-458b-9e23-c84ee0adcd75",
+            "5d89a20c-beab-4389-9447-324788eb944a", "f955c070-e044-456c-ac00-e9e4275b3f04", "5d8e2743-ef20-4d38-8751-7e400f200e65"
+        };
+        // The extended settings of an entry (HTTP_SERVICE_CONFIG_SSL_PARAM_EX in http.h). The SDK for
+        // build 18362 has the three IDs and the types 0 and 1, the SDK for build 26100 the types 0 to 6.
+        // The fields take 24 bytes in the first and 32 bytes in the second. Types 0 and 1 can come in
+        // either layout: what they use is in the first 24 bytes.
+        private const int ConfigSslCertInfoEx = 8, ConfigSslSniCertInfoEx = 9, ConfigSslCcsCertInfoEx = 10;
+        private const int ExtendedTypes = 7, ExtendedSessionTicketKeys = 5, ExtendedParamSize = 32, ExtendedFirstParamSize = 24;
+        private const int ErrorNotSupported = 50, ErrorInvalidParameter = 87;
 
         [StructLayout(LayoutKind.Sequential)] private struct Version { public ushort Major, Minor; }
         [StructLayout(LayoutKind.Sequential)] private struct SslKey { public IntPtr IpPort; }
@@ -88,6 +102,10 @@ namespace Vernimp.Windows {
         [StructLayout(LayoutKind.Sequential)] private struct SniSet { public SniKey Key; public SslParam Param; }
         [StructLayout(LayoutKind.Sequential)] private struct CcsQuery { public int QueryDesc; public SockAddrStorage Key; public uint Token; }
         [StructLayout(LayoutKind.Sequential)] private struct CcsSet { public SockAddrStorage Key; public SslParam Param; }
+
+        // HTTP_SERVICE_CONFIG_SSL_QUERY_EX, _CCS_QUERY_EX and _SNI_QUERY_EX. The address is embedded.
+        [StructLayout(LayoutKind.Sequential)] private struct AddressQueryEx { public int QueryDesc; public SockAddrStorage Key; public uint Token; public int ParamType; }
+        [StructLayout(LayoutKind.Sequential)] private struct SniQueryEx { public int QueryDesc; public SniKey Key; public uint Token; public int ParamType; }
 
         // SOCKADDR_IN or SOCKADDR_IN6 for the endpoint, as native memory.
         private static IntPtr Address(IPAddress address, int port, out int size) {
@@ -186,6 +204,163 @@ namespace Vernimp.Windows {
             return new SniKey { IpPort = endpoint, Host = host };
         }
 
+        // A digest of the extended settings of one existing entry: HTTP/2 window and limits, performance,
+        // TLS restrictions, error headers, session ticket keys and additional certificates. The values
+        // stay here, because ticket keys are secret. "" means that this Windows version has no such
+        // settings. The digest is followed by ":unread=" and the types that Windows has but does not
+        // return (CombineExtended). Any other setting that cannot be read is an exception.
+        public static string ReadExtended(string mode, string name, int port) {
+            if (IntPtr.Size != 8 || port < 1 || port > 65535) throw new InvalidOperationException("http_sys_extended");
+            int configId, param;
+            IntPtr host = IntPtr.Zero, address = IntPtr.Zero;
+            var codes = new int[ExtendedTypes];
+            var values = new byte[ExtendedTypes][];
+            if (HttpInitialize(new Version { Major = 1, Minor = 0 }, InitializeConfig, IntPtr.Zero) != 0) throw new InvalidOperationException("http_sys_initialize");
+            try {
+                int addressSize = 0;
+                if (mode == "sni") {
+                    if (String.IsNullOrEmpty(name) || name.Length > 253 || name.IndexOf('\0') >= 0) throw new InvalidOperationException("http_sys_address");
+                    configId = ConfigSslSniCertInfoEx;
+                    param = Marshal.SizeOf(typeof(SniKey));
+                    host = Marshal.StringToHGlobalUni(name);
+                } else if (mode == "ip" || mode == "ccs") {
+                    configId = mode == "ip" ? ConfigSslCertInfoEx : ConfigSslCcsCertInfoEx;
+                    param = Marshal.SizeOf(typeof(SockAddrStorage));
+                    if (mode == "ip") address = Address(IPAddress.Parse(name), port, out addressSize);
+                } else throw new InvalidOperationException("http_sys_address");
+                for (int type = 0; type < ExtendedTypes; type++) {
+                    object query;
+                    if (mode == "sni") query = new SniQueryEx { QueryDesc = QueryExact, Key = SniEndpoint(host, port), ParamType = type };
+                    else query = new AddressQueryEx { QueryDesc = QueryExact, Key = SniEndpoint(IntPtr.Zero, port).IpPort, ParamType = type };
+                    int size = Marshal.SizeOf(query);
+                    IntPtr input = Marshal.AllocHGlobal(size);
+                    try {
+                        Marshal.StructureToPtr(query, input, false);
+                        if (address != IntPtr.Zero) {
+                            var raw = new byte[addressSize];
+                            Marshal.Copy(address, raw, 0, addressSize);
+                            Marshal.Copy(raw, 0, IntPtr.Add(input, Marshal.OffsetOf(typeof(AddressQueryEx), "Key").ToInt32()), addressSize);
+                        }
+                        // Read twice, at two addresses. An answer that is not the same cannot be compared later.
+                        IntPtr first = IntPtr.Zero;
+                        try {
+                            int code;
+                            byte[] again;
+                            codes[type] = QueryExtended(configId, input, size, param, type, out first, out values[type]);
+                            IntPtr second = IntPtr.Zero;
+                            try { code = QueryExtended(configId, input, size, param, type, out second, out again); }
+                            finally { Marshal.FreeHGlobal(second); }
+                            if (code != codes[type] || BitConverter.ToString(again) != BitConverter.ToString(values[type])) throw new InvalidOperationException("http_sys_extended");
+                        } finally { Marshal.FreeHGlobal(first); }
+                    } finally { Marshal.FreeHGlobal(input); }
+                }
+            } finally {
+                Marshal.FreeHGlobal(host);
+                Marshal.FreeHGlobal(address);
+                HttpTerminate(InitializeConfig, IntPtr.Zero);
+            }
+            return CombineExtended(Environment.OSVersion.Version.Build, codes, values);
+        }
+
+        // One answer. The caller frees the buffer, which is cleared here.
+        private static int QueryExtended(int configId, IntPtr input, int inputSize, int param, int type, out IntPtr output, out byte[] value) {
+            int size = 1024;
+            value = new byte[0];
+            output = IntPtr.Zero;
+            for (int attempt = 0; attempt < 4; attempt++) {
+                output = Marshal.AllocHGlobal(size);
+                var answer = new byte[size];
+                Marshal.Copy(answer, 0, output, size);
+                int returned;
+                int result = HttpQueryServiceConfiguration(IntPtr.Zero, configId, input, inputSize, output, size, out returned, IntPtr.Zero);
+                if (result == 0) {
+                    try {
+                        Marshal.Copy(output, answer, 0, size);
+                        value = DecodeExtended(answer, returned, output.ToInt64(), param, type);
+                    } finally {
+                        Array.Clear(answer, 0, size);
+                        Marshal.Copy(answer, 0, output, size);
+                    }
+                    return 0;
+                }
+                if (result != ErrorInsufficientBuffer && result != ErrorMoreData) return result;
+                if (returned <= size || returned > 65536) throw new InvalidOperationException("http_sys_extended");
+                Marshal.FreeHGlobal(output);
+                output = IntPtr.Zero;
+                size = returned;
+            }
+            throw new InvalidOperationException("http_sys_extended");
+        }
+
+        // The part of an answer that does not depend on where it was written: the defined fields, then
+        // everything after them, with each pointer into the answer replaced by its offset.
+        private static byte[] DecodeExtended(byte[] answer, int length, long address, int param, int type) {
+            int fields = length - param;
+            // Nothing follows the fields of an address entry, so a length between the two layouts is
+            // a cut answer. The key of an SNI entry has a host name, which follows the fields.
+            bool cut = fields < (type < 2 ? ExtendedFirstParamSize : ExtendedParamSize) ||
+                (param == Marshal.SizeOf(typeof(SockAddrStorage)) && fields > ExtendedFirstParamSize && fields < ExtendedParamSize);
+            if (cut || length > answer.Length || BitConverter.ToInt32(answer, param) != type) {
+                throw new InvalidOperationException("http_sys_extended");
+            }
+            int end = param + ExtendedParamSize;
+            using (var buffer = new MemoryStream())
+            using (var writer = new BinaryWriter(buffer)) {
+                writer.Write(BitConverter.ToUInt64(answer, param + 8)); // Flags
+                uint first = BitConverter.ToUInt32(answer, param + 16);
+                writer.Write(first);
+                // HTTP/2 limits and performance have a second number here. In the others it is padding.
+                uint second = type == 1 || type == 2 ? BitConverter.ToUInt32(answer, param + 20) : 0;
+                writer.Write(second);
+                if (type >= 2) {
+                    long pointer = BitConverter.ToInt64(answer, param + 24);
+                    // The count or size that belongs to the pointer. Error headers have it after the status code.
+                    uint count = type == 2 ? second : type == 4 ? first >> 16 : first;
+                    if (pointer == 0 ? count != 0 : pointer < address + end || pointer > address + length) throw new InvalidOperationException("http_sys_extended");
+                    writer.Write(pointer == 0 ? 0L : pointer - address);
+                    writer.Write(length);
+                    for (int at = end; at < length; at += 8) {
+                        if (at + 8 <= length) {
+                            long word = BitConverter.ToInt64(answer, at);
+                            bool inside = word >= address && word <= address + length;
+                            writer.Write(inside);
+                            writer.Write(inside ? word - address : word);
+                        } else writer.Write(answer, at, length - at);
+                    }
+                }
+                writer.Flush();
+                return buffer.ToArray();
+            }
+        }
+
+        // An answer other than success is part of the digest too, so a setting that appears or goes away
+        // is a difference. "Not found" is the answer for a setting that is not there. "Not supported"
+        // says that Windows does not return it: whether a change keeps it stays unknown, and the result
+        // names the type. Windows answers so for session ticket keys on every entry. Such an answer
+        // for a type that this version is known to return is an exception.
+        private static string CombineExtended(int build, int[] codes, byte[][] values) {
+            Func<int, bool> absent = code => code == ErrorInvalidParameter || code == ErrorNotSupported;
+            if (build < 18362 && absent(codes[0]) && absent(codes[1])) return "";
+            using (var buffer = new MemoryStream())
+            using (var writer = new BinaryWriter(buffer))
+            using (var sha = SHA256.Create()) {
+                var unread = new List<string>();
+                for (int type = 0; type < codes.Length; type++) {
+                    bool known = build >= (type < 2 ? 18362 : 26100) && type != ExtendedSessionTicketKeys;
+                    if (codes[type] != 0 && codes[type] != ErrorNotFound && (known || !absent(codes[type]))) throw new InvalidOperationException("http_sys_extended");
+                    if (codes[type] == ErrorNotSupported || (codes[type] == ErrorInvalidParameter && build >= 26100)) {
+                        unread.Add(type.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    writer.Write(codes[type]);
+                    writer.Write(values[type].Length);
+                    writer.Write(values[type]);
+                }
+                writer.Flush();
+                string digest = BitConverter.ToString(sha.ComputeHash(buffer.ToArray())).Replace("-", "").ToLowerInvariant();
+                return unread.Count == 0 ? digest : digest + ":unread=" + String.Join(",", unread.ToArray());
+            }
+        }
+
         public static void SetIisCertificate(string name, bool sni, int port, HttpSysEntry expected, byte[] hash) {
             if (hash == null || hash.Length != 20) throw new HttpSysWriteRefusedException("binding_invalid_hash");
             if (expected == null) throw new HttpSysWriteRefusedException("binding_http_sys_unreadable");
@@ -193,16 +368,28 @@ namespace Vernimp.Windows {
             if (!expected.Found && (sni || name != "0.0.0.0")) {
                 throw new HttpSysWriteRefusedException(sni ? "binding_http_sys_absent_sni" : "binding_http_sys_absent_specific_ip");
             }
-            ChangeIisCertificate(name, sni, port, expected, hash);
+            ChangeCertificate(IisAppId, name, sni, port, expected, hash);
+        }
+
+        // Another application's own registration: only its certificate changes. The entry must exist
+        // and keep the application ID the caller names. IIS entries have their own method.
+        public static void SetAppCertificate(string appId, string name, bool sni, int port, HttpSysEntry expected, byte[] hash) {
+            Guid owner;
+            if (!Guid.TryParseExact(appId, "D", out owner) || owner == Guid.Empty || Array.IndexOf(RoleAppIds, owner.ToString("D")) >= 0) {
+                throw new HttpSysWriteRefusedException("binding_http_sys_app_reserved");
+            }
+            if (hash == null || hash.Length != 20) throw new HttpSysWriteRefusedException("binding_invalid_hash");
+            if (expected == null || !expected.Found) throw new HttpSysWriteRefusedException("binding_http_sys_app_missing");
+            ChangeCertificate(owner, name, sni, port, expected, hash);
         }
 
         public static void RemoveCreatedIisWildcard(int port, HttpSysEntry expected) {
             // The caller must have checked the journal for a verified creation.
             if (expected == null || !expected.Found) throw new HttpSysWriteRefusedException("binding_previous_mismatch");
-            ChangeIisCertificate("0.0.0.0", false, port, expected, null);
+            ChangeCertificate(IisAppId, "0.0.0.0", false, port, expected, null);
         }
 
-        private static void ChangeIisCertificate(string name, bool sni, int port, HttpSysEntry expected, byte[] hash) {
+        private static void ChangeCertificate(Guid owner, string name, bool sni, int port, HttpSysEntry expected, byte[] hash) {
             // Recheck at the native boundary. HTTP.sys has no compare-and-set or
             // compare-and-delete, so this still requires exclusive administrative use.
             HttpSysEntry current;
@@ -211,7 +398,12 @@ namespace Vernimp.Windows {
             } catch (InvalidOperationException) {
                 throw new HttpSysWriteRefusedException("binding_http_sys_unreadable");
             }
-            AssertIisRegistration(expected, current);
+            AssertRegistration(owner, expected, current);
+            if (hash != null && current.Found) {
+                try { current.Extended = ReadExtended(sni ? "sni" : "ip", name, port); }
+                catch (InvalidOperationException) { throw new HttpSysWriteRefusedException("binding_http_sys_extended_unreadable"); }
+                AssertExtended(expected, current);
+            }
 
             var version = new Version { Major = 1, Minor = 0 };
             int result = HttpInitialize(version, InitializeConfig, IntPtr.Zero);
@@ -226,7 +418,7 @@ namespace Vernimp.Windows {
                     store = Marshal.StringToHGlobalUni(String.IsNullOrEmpty(current.Store) ? "MY" : current.Store);
                     ctlIdentifier = Marshal.StringToHGlobalUni(current.CtlIdentifier);
                     ctlStore = Marshal.StringToHGlobalUni(current.CtlStoreName);
-                    param = CertificateParameters(current, hash.Length, thumbprint, store, ctlIdentifier, ctlStore);
+                    param = CertificateParameters(owner, current, hash.Length, thumbprint, store, ctlIdentifier, ctlStore);
                 }
                 int size;
                 int configId;
@@ -258,14 +450,21 @@ namespace Vernimp.Windows {
             }
         }
 
-        private static void AssertIisRegistration(HttpSysEntry expected, HttpSysEntry actual) {
+        private static void AssertRegistration(Guid owner, HttpSysEntry expected, HttpSysEntry actual) {
             if (actual.Found) {
-                if (actual.AppId != IisAppId.ToString("D")) throw new HttpSysWriteRefusedException("binding_http_sys_foreign_owner");
+                if (actual.AppId != owner.ToString("D")) {
+                    throw new HttpSysWriteRefusedException(owner == IisAppId ? "binding_http_sys_foreign_owner" : "binding_http_sys_app_missing");
+                }
                 if (!String.IsNullOrEmpty(actual.Store) && !String.Equals(actual.Store, "My", StringComparison.OrdinalIgnoreCase)) {
                     throw new HttpSysWriteRefusedException("binding_other_store");
                 }
             }
             if (!SameRegistration(expected, actual)) throw new HttpSysWriteRefusedException("binding_previous_mismatch");
+        }
+
+        private static void AssertExtended(HttpSysEntry expected, HttpSysEntry actual) {
+            if (expected.Extended == null || actual.Extended == null) throw new HttpSysWriteRefusedException("binding_http_sys_extended_unreadable");
+            if (expected.Extended != actual.Extended) throw new HttpSysWriteRefusedException("binding_previous_mismatch");
         }
 
         private static bool SameRegistration(HttpSysEntry expected, HttpSysEntry actual) {
@@ -277,11 +476,11 @@ namespace Vernimp.Windows {
                 expected.Policy == actual.Policy;
         }
 
-        private static SslParam CertificateParameters(HttpSysEntry current, int length, IntPtr hash, IntPtr store, IntPtr ctlIdentifier, IntPtr ctlStore) {
+        private static SslParam CertificateParameters(Guid owner, HttpSysEntry current, int length, IntPtr hash, IntPtr store, IntPtr ctlIdentifier, IntPtr ctlStore) {
             return new SslParam {
                 HashLength = length,
                 Hash = hash,
-                AppId = IisAppId,
+                AppId = owner,
                 StoreName = store,
                 DefaultCertCheckMode = current.CertCheckMode,
                 DefaultRevocationFreshnessTime = current.FreshnessTime,

@@ -27,6 +27,7 @@ BeforeAll {
 }
 Describe 'Windows binding guards before role writes' {
     BeforeEach {
+        Mock Read-WorkerHttpSysExtended { 'ext' }
         Mock Open-WorkerIis { $script:readCount++; if ($script:readCount -eq 1) { $script:before } else { $script:after } }
         $script:readCount = 0
         $myHash = [byte[]]@(1..20)

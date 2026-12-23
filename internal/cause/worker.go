@@ -21,8 +21,13 @@ const (
 	WorkerBindRefused    = "worker_bind_not_completed"
 )
 
+// HTTPSysAppPayloadRequired: the host's agent does not know this binding kind yet.
+const HTTPSysAppPayloadRequired = "binding_http_sys_app_payload_required"
+
 func init() {
 	registerFixedSentences(map[string]string{
+		HTTPSysAppPayloadRequired: "Certificates of other HTTP.sys applications require Windows worker payload 1.1.40 or later. Update the agent and wait for the host to poll before retrying.",
+
 		HostSuspended:       "The restore suspended this worker; an administrator must compare its key fingerprint and reinstate it.",
 		HostIdentityExpired: "Deliveries are waiting because the worker identity expired; enroll and confirm the host again.",
 		HostRevoked:         "The worker was revoked; deliveries are parked until an approved host is available.",
@@ -85,11 +90,13 @@ var hostRefusals = map[string]struct{ what, next string }{
 	"binding_http_sys_unreadable":         {"the HTTP.sys entry or the RD Gateway configuration cannot be read", "Check both on the host, then retry."},
 	"binding_http_sys_rdgw_unconfigured":  {"RD Gateway is installed but not configured, so an IIS binding on its port (443 unless changed) is refused", "Configure the gateway and set its certificate with an rdgw binding, or remove the role and retry."},
 	"binding_iis_write_held":              {"an earlier write to this address and port did not pass its checks and is on hold", "On the host, check netsh http show sslcert and the IIS bindings, release the hold with Clear-WorkerHold.ps1, then retry."},
-	"binding_iis_tls_flags_unsupported":   {"the IIS binding has TLS settings that delivery does not support yet", "Remove those settings from the binding, or assign the certificate by hand."},
+	"binding_iis_tls_flags_unsupported":   {"the IIS binding has TLS settings that this delivery cannot keep", "Assign the first certificate in IIS by hand, then deliver again. An agent before 1.1.40 refuses every binding with these settings. Update it first."},
 	"binding_certificate_not_delivered":   {"the certificate was not delivered by this worker, or its key link has changed", "Deliver the certificate again; if it was installed by hand, remove it first."},
 	"binding_certificate_validity":        {"the certificate is not valid at the host's time", "Check the host's clock and the certificate's dates, then retry."},
 	"binding_certificate_usage":           {"the certificate is not usable for server authentication", "Issue a certificate for server authentication."},
 	"binding_shared_iis_endpoint":         {"another IIS binding shares this HTTP.sys entry, so the change would also change it", "Give the binding its own address, port or SNI host name, or assign the certificate by hand."},
+
+	"binding_http_sys_extended_unreadable": {"extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, cannot be read, so whether a change keeps them cannot be checked", "Check netsh http show sslcert on the host, then retry or assign the certificate by hand."},
 }
 
 // IsHostRefusal reports whether the code is a refusal with words of its own.
@@ -133,6 +140,7 @@ var hostReasons = map[string]string{
 	"binding_iis_other_unverified":      "the IIS configuration could not be read back",
 	"binding_iis_commit_failed":         "the IIS certificate write failed, and part of the change may have been written",
 	"binding_iis_not_applied":           "IIS and HTTP.sys did not confirm the requested certificate selection",
+	"binding_http_sys_extended_changed": "extended settings of an HTTP.sys entry on the port are different or could not be read back",
 	"hold_state_unreadable":             "the agent could not read holds.json to check IIS write holds",
 }
 

@@ -90,6 +90,43 @@ func TestWindowsWorkerTargetsIISModeNeedsPayload(t *testing.T) {
 	}
 }
 
+// Another application on HTTP.sys, from the refusal on an older agent to the
+// verified delivery.
+func TestWindowsWorkerTargetsHTTPSysApp(t *testing.T) {
+	binding := adapters.Binding{Kind: workerchan.HTTPSysAppBinding, Params: map[string]string{
+		"address": "0.0.0.0", "port": "4443", "app_id": "7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10",
+	}}
+	w := workerSetup(t, false)
+	c := w.admin()
+	w.worker.Seed(binding, discoveryCertificate(t, w.clk.Now()))
+	bindings, err := store.ListBindings(w.ctx, w.app.DB.SQL(), w.consumer, w.certID)
+	backupOK(t, err)
+	body := map[string]any{"certificateId": w.certID, "kind": binding.Kind, "params": binding.Params, "endpoints": bindings[0].Endpoints}
+	path := "/api/v1/consumers/" + w.consumer + "/bindings"
+	poll := func(version, report, extra string) {
+		t.Helper()
+		w.worker.PayloadVersion, w.worker.RoleReport, w.worker.ExtraRoles = version, report, extra
+		_, status, err := w.worker.Poll(w.ctx)
+		wantWorkerStatus(t, 204, status, err)
+	}
+	const local = "local:iis+rdgw+rdp_listener"
+	poll("1.1.39", local, "")
+	w.expectCause(c.must(409, "POST", path, body)["cause"], "binding_http_sys_app_payload_required", "warning")
+	poll("1.1.40", local, "http_sys_app")
+	if got := c.must(200, "GET", "/api/v1/hosts/"+w.worker.ID, nil)["windows_role_report"]; got != "local:http_sys_app+iis+rdgw+rdp_listener" {
+		t.Fatalf("role report %v", got)
+	}
+	p := approval.PairRef(binding.Kind, binding.Params)
+	w.singleUse(c, approval.ActionPair, [2]string{"certificate", w.certID}, [2]string{"consumer", w.consumer},
+		[2]string{p.Type, p.ID}, [2]string{"worker_host", w.worker.ID})
+	c.must(201, "POST", path, body)
+	w.issue()
+	w.run(func() bool { return w.dep().State == "succeeded" })
+	if w.worker.Writes[workerchan.Bind] != 2 {
+		t.Fatalf("delivery writes %v", w.worker.Writes)
+	}
+}
+
 func TestWindowsWorkerTargetsOverlap(t *testing.T) {
 	type place struct {
 		name string

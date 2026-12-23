@@ -417,7 +417,7 @@ Describe 'Loopback worker channel with actual Go server code' {
     It 'passes the code and the per-lease feature through Binary-Worker.ps1 over the real channel' {
         $bridgeState = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'bridge')).FullName
         $bridgeCode = [IO.Directory]::CreateDirectory((Join-Path $bridgeState 'agent-code')).FullName
-        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1',
+        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1',
             'State.ps1','Agent.ps1','HttpSys.cs','WindowsTargets.cs','Secrets.cs','TlsValidation.cs')) {
             [IO.File]::Copy((Join-Path $base $name), (Join-Path $bridgeCode $name))
         }
@@ -624,7 +624,7 @@ function Get-WorkerCertificates {
     It 'passes the per-lease binding-initialization feature through Binary-Worker.ps1 over the real channel, and does not keep it' {
         $bridgeState = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'bridge-preflight')).FullName
         $bridgeCode = [IO.Directory]::CreateDirectory((Join-Path $bridgeState 'agent-code')).FullName
-        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1',
+        foreach ($name in @('Binary-Worker.ps1','Bootstrap-Worker.ps1','Windows.ps1','RolesDirectory.ps1','RolesRemote.ps1','Services.ps1','Clock.ps1','Adcs.ps1','Dns.ps1','Wire.ps1',
             'State.ps1','Agent.ps1','HttpSys.cs','WindowsTargets.cs','Secrets.cs','TlsValidation.cs')) {
             [IO.File]::Copy((Join-Path $base $name), (Join-Path $bridgeCode $name))
         }

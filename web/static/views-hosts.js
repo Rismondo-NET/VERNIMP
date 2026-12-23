@@ -15,8 +15,70 @@
 
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
     rdp_listener: 'RDP listener', winrm_https: 'WinRM HTTPS', sstp: 'SSTP', ldaps: 'LDAPS', rds_role: 'RDS deployment roles',
-    tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
-  const roleKeys = ['iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'sstp', 'winrm_https'];
+    http_sys_app: 'HTTP.sys application', tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
+  // The Windows service catalogue: a name, and how its certificate is renewed. The keys are the ones
+  // the agent reports (worker/windows/Services.ps1). iis: the site's own IIS binding carries it.
+  const throughIIS = 'Renews with the IIS binding of the same site.';
+  const storeThen = (step) => `Detected only. VERNIMP can install the certificate in the Windows certificate store. Then ${step}`;
+  const catalogue = {
+    iis_ftp: ['IIS FTP', storeThen('select it under FTP SSL Settings in IIS Manager.')],
+    iis_ccs: ['IIS central certificate store', 'Detected only. IIS reads these certificates as files from a share. Replace the file there.'],
+    wmsvc: ['IIS Management Service', storeThen('select it under Management Service in IIS Manager and restart that service.')],
+    wsus: ['WSUS', throughIIS],
+    mecm: ['Configuration Manager site system', throughIIS],
+    rd_web: ['RD Web Access', throughIIS],
+    adcs_web: ['AD CS web services', throughIIS],
+    storefront: ['Citrix StoreFront', throughIIS],
+    reporting_services: ['SQL Server Reporting Services', storeThen('select it in Report Server Configuration Manager.')],
+    wap: ['Web Application Proxy', storeThen('assign it with the Web Application Proxy cmdlets on every proxy server.')],
+    direct_access: ['DirectAccess (IP-HTTPS)', storeThen('select it in the Remote Access Management console.')],
+    http_sys_app: ['HTTP.sys application', 'Renews with a binding for this registration. If the application sets its certificate again when it starts, change it there too.'],
+    nps: ['Network Policy Server', storeThen('select it in the EAP settings of each network policy and restart the service.')],
+    sql_server: ['SQL Server', storeThen('select it in SQL Server Configuration Manager, let the service account read its key and restart the instance.')],
+    hyperv_replica: ['Hyper-V Replica', storeThen('select it in the replication settings of the host and of each replicated machine.')],
+    smb_quic: ['SMB over QUIC', storeThen('map it to the server name with Set-SmbServerCertificateMapping.')],
+    ikev2: ['Routing and Remote Access (IKEv2)', 'Detected only. The agent does not read which certificate IKEv2 uses. Check it on the host.'],
+    admin_center: ['Windows Admin Center', 'Detected only. The agent does not read its certificate. Change it with the Windows Admin Center setup.'],
+    entra_connector: ['Microsoft Entra private network connector', 'Renewed by the connector itself. Expiry here means that the connector stopped renewing it.'],
+    entra_connect: ['Microsoft Entra Connect', 'Detected only. The agent does not read its certificates.'],
+    prtg: ['PRTG', 'Detected only. PRTG reads certificate files from its program folder. Replace them there.'],
+    horizon: ['Horizon Connection Server', storeThen('give it the friendly name vdm, remove that name from the old one and restart the service.')],
+    veeam: ['Veeam Backup & Replication', 'Detected only. The agent does not read its certificate. Change it in the Veeam console.'],
+    citrix_broker: ['Citrix Delivery Controller', 'Detected only. An HTTPS registration of this service appears as an HTTP.sys application.'],
+    web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
+    service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
+  };
+  const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The selected certificate is not in a certificate store the agent can read.',
+    no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
+  /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
+  const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
+    .filter((u) => u.fingerprint && sameFingerprint(u.fingerprint, fp)).map((u) => ({ provider: s.service, place: u.place })));
+  const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
+  function serviceCatalogue(discovery, h, services = []) {
+    if (!discovery?.services) return html`<h3>Other services with certificates</h3>
+      <p>Not reported. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect host.</p>`;
+    const states = { present: 'Installed · certificate not read', unavailable: 'Could not read', partial: 'Partly read', truncated: 'More entries than shown' };
+    const rows = discovery.services.flatMap((s) => {
+      const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
+      const renewal = catalogue[s.service]?.[1] || 'Detected only.';
+      const setup = (u) => s.service === 'http_sys_app' && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
+      if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, renewal] }];
+      return s.uses.map((u) => {
+        const expiry = u.not_after ? ui.expiryState(u.not_after) : null;
+        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
+          u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
+          u.not_after ? html`${when(u.not_after)}${expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label)}`}` : html`<span class="muted">Not reported</span>`, setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal] };
+      });
+    }).sort((a, b) => a.at - b.at);
+    return html`<h3>Other services with certificates</h3>
+      ${rows.length ? html`<p>Read from the local configuration, soonest expiry first. Only a live check shows what a service presents.</p>
+        ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
+        : html`<p>The agent found none of the other services it knows.</p>`}`;
+  }
+  const roleKeys = ['http_sys_app', 'iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'sstp', 'winrm_https'];
+  // The agent has to know a role before it can be allowed. Older scripts do not know this one.
+  const knowsRole = (h, k) => k !== 'http_sys_app' || (/^\d+\.\d+\.\d+$/.test(h.windows_payload_version || '') &&
+    h.windows_payload_version.localeCompare('1.1.40', 'en', { numeric: true }) >= 0);
   const roleNames = (value) => roleKeys.filter((k) => value?.split('+').includes(k)).map((k) => providerLabels[k]).join(', ') || 'None';
   const destinationLabels = (p) => ({
     inherit: `Use ${p.groupId ? 'group default · ' + p.groupName : 'system default'} (${(p.groupChoice || p.default) === 'host' ? 'suggestions allowed' : 'console administrator chooses'})`,
@@ -105,8 +167,8 @@
         : may('manage') && current && !api.isSample() && html`<details class="destination" id="host-service-roles">
           <summary>Edit service roles</summary>
           <fieldset><legend>Allow certificate changes on ${h.hostname}</legend>
-          ${roleKeys.map((k) => html`<label class="check"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}</span></label>`)}
-          <p>Shared SSTP bindings and RD Web Access also need IIS. RD Redirector also needs RDP listener.</p>
+          ${roleKeys.filter((k) => knowsRole(h, k)).map((k) => html`<label class="check"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}</span></label>`)}
+          <p>Shared SSTP bindings and RD Web Access also need IIS. RD Redirector also needs RDP listener.${!knowsRole(h, 'http_sys_app') && ' HTTP.sys applications need Windows agent 1.1.40 or later.'}</p>
           <p>Uncheck a service to stop future changes. Installed certificates stay in place. Store-only delivery is separate.</p>
           ${button('Review changes…', { action: 'review-host-roles', data: { id: h.id } })}
           </fieldset></details>`}`, { id: 'windows-service-roles' });
@@ -162,7 +224,8 @@
         providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${u.shared && html`<small>Shared registration</small>`}`,
         u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : 'No leaf identified',
         serviceActions(h, u, services),
-      ]), 'Discovered service settings') : html`<p>${noUses}</p>`}`;
+      ]), 'Discovered service settings') : html`<p>${noUses}</p>`}
+      ${!h?.linux && serviceCatalogue(discovery, h, services)}`;
   }
 
   // ---- Linux services -------------------------------------------------------------------------
@@ -966,7 +1029,7 @@
     return out;
   }
   const sameFingerprint = (a, b) => !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase();
-  const placeWords = (u) => html`<span class="break">${providerLabels[u.provider] || u.provider} · ${String(u.place).replace(/(:\d+):$/, '$1')}</span>`;
+  const placeWords = (u) => html`<span class="break">${catalogueLabel(u.provider)} · ${String(u.place).replace(/(:\d+):$/, '$1')}</span>`;
   // Soonest expiry first, as on Certificates; a certificate without a reported expiry goes last.
   const byExpiry = (a, b) => (Date.parse(a.not_after) || Infinity) - (Date.parse(b.not_after) || Infinity);
 
@@ -989,7 +1052,7 @@
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
       const expiry = c.not_after ? ui.expiryState(c.not_after) : null;
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
-      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint));
+      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint));
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
         c.paths?.includes(certificatePath(binding.params))) : [];
@@ -1065,7 +1128,7 @@
     };
     apply();
   }
-  V.hostInventory = { reportedDetails, inventoryMatch };
+  V.hostInventory = { reportedDetails, inventoryMatch, usageReport, catalogue };
 
   // A review is tied to one immutable inspection ID and SHA-256. A subject
   // name alone can never connect an installed certificate to a service.
@@ -1114,6 +1177,12 @@
         const m = /^RD Gateway HTTPS (\d+) RPC \d+$/.exec(place);
         return { params: {}, port: m && portOK(m[1]) ? m[1] : undefined };
       }
+      case 'http_sys_app': {
+        const m = /^(ip ([\d.]+|\[[a-f\d:]+\])|sni ([a-zA-Z\d.-]+)):(\d+) app ([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/.exec(place);
+        const address = m && (m[3]?.toLowerCase() || m[2].replace(/^\[|\]$/g, ''));
+        if (!m || !portOK(m[4]) || !(m[3] ? hostNameOK(address) : ipOK(address))) return;
+        return { params: { address, port: m[4], app_id: m[5] }, port: m[4] };
+      }
       case 'sstp': return { params: {}, port: '443' };
       case 'rdp_listener': return { params: {} };
     }
@@ -1122,7 +1191,7 @@
   // Delivery options, secret references and key paths don't identify a
   // listener. Never put them into a proposed binding or navigation state.
   function serviceKey({ kind, params = {} }) {
-    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'] };
+    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'], http_sys_app: ['address', 'port', 'app_id'] };
     const parts = roleKeys.includes(kind)
       ? (fields[kind] || []).map(k => text(params?.[k]).toLowerCase())
       : [params?.unit || '', certificatePath(params)];
@@ -1163,13 +1232,14 @@
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
       add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
     }
-    for (const use of discovery?.uses || []) {
-      if (!sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
+    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => u.provider === 'http_sys_app');
+    for (const use of [...(discovery?.uses || []), ...(linux ? [] : apps)]) {
+      if (!apps.includes(use) && !sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
       // The service list names the same connector with its unit.
       if (use.provider === 'tomcat' && configured.some(({ s }) => s.id === 'tomcat')) continue;
       const kind = use.provider;
       const suggested = !linux && roleKeys.includes(kind) && windowsSuggestion(use, host);
-      const reason = !['read', 'partial', 'truncated'].includes(discovery.coverage?.[kind])
+      const reason = !apps.includes(use) && !['read', 'partial', 'truncated'].includes(discovery.coverage?.[kind])
         ? 'Inspection incomplete. Inspect the host again.'
         : !suggested ? kind === 'ldaps' ? 'Only an identified local listener on port 636 can be selected.'
           : 'The exact destination is unknown. Check the configuration on the host.' : '';
@@ -1185,7 +1255,7 @@
         (kind !== 'pkcs12_unit' || linux.pkcs12_units?.includes(params.unit)) &&
         (kind !== 'openclaw_gateway' || linux.openclaw_units?.includes(params.unit)));
       const keys = linux ? ['unit', 'certificate_path', 'fullchain_path', 'combined_path', 'pkcs12_path']
-        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'dc_fqdn'];
+        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'app_id', 'dc_fqdn'];
       const safe = Object.fromEntries(keys.filter(k => typeof params?.[k] === 'string').map(k => [k, params[k]]));
       const fields = adapter.binding_kinds?.find(k => k.kind === kind)?.params || [];
       const reason = !allowed ? 'The unit is outside the host’s allowed services.'
@@ -1595,7 +1665,7 @@
       const details = reportedDetails(leaf);
       const discovery = inventory.result.discovery;
       const coverage = discovery?.coverage || {};
-      const expected = h.linux ? ['tomcat'] : ['personal_store', 'http_sys', ...roleKeys, 'exchange', 'adfs'];
+      const expected = h.linux ? ['tomcat'] : ['personal_store', 'http_sys', ...roleKeys.filter((k) => k !== 'http_sys_app'), 'exchange', 'adfs'];
       const gaps = [...new Set([...expected, ...Object.keys(coverage)])].filter((k) => !['read', 'absent'].includes(coverage[k]));
       const unidentified = discovery?.uses?.filter((u) => !u.fingerprint).length || 0;
       const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);
@@ -1617,6 +1687,8 @@
       for (const { s, u } of linuxUses(h, leaf.fingerprint)) references.push([s.label,
         html`<span class="break">${u.container ? `Container ${u.container}` : s.unit || 'No single unit'}</span><small><code class="break">${u.certificate}</code></small>${u.config && html`<small class="break">Set in ${u.config}</small>`}`,
         u.blockers?.length ? 'Not ready for delivery' : 'Service configuration']);
+      for (const u of catalogueUses(discovery, leaf.fingerprint))
+        references.push([catalogueLabel(u.provider), html`<span class="break">${u.place}</span>`, catalogue[u.provider]?.[1] || 'Review separately']);
       for (const { binding, result, observed_at } of reads) {
         const { kind, params } = binding;
         if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&

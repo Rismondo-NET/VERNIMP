@@ -12,6 +12,7 @@ function Get-WorkerLocalDiagnostics($Directory, $Clock, [string] $OwnKey) {
     $context.ExtendedDiscovery = $true
     $context.CertificateDetails = $true
     $context.CertificateLabels = $true
+    $context.ServiceCatalogue = $true
     $local = @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } }
     return Invoke-WorkerOperation $context $local 90 @{} @{}
 }
@@ -40,6 +41,10 @@ function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal =
     if ($null -ne $Journal -and (Test-WorkerRoleBindIntent $Binding)) {
         $key = Get-WorkerBindingKey $Binding
         $intent = $Journal.RoleBindIntents[$key]
+        if ($null -ne $intent -and $Binding.kind -ceq 'http_sys_app') {
+            Resolve-WorkerHttpSysAppIntent $Journal $intent $Certificates
+            $intent = $null
+        }
         $written = $Journal.Written[$key]
     }
     $certificate = Find-WorkerThumbprint $Certificates (Get-WorkerBindingHash $Binding $Shared $Certificates $intent $written)
@@ -100,6 +105,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
     $op = $Lease.operation
     $clock = $Context.Clock
     $mayWrite = { if ((& $clock.Elapsed) + 10 -ge $Deadline) { throw 'lease_expired' } }.GetNewClosure()
+    $timeLeft = { $Deadline - (& $clock.Elapsed) - 10 }.GetNewClosure()
     Assert-WorkerLeaseTime $clock $Deadline
     if ($op.kind -cin @('submit_csr','retrieve_request')) { return Invoke-WorkerEnrollment $Context $op $mayWrite }
     if ($op.kind -ceq 'dns_challenge') {
@@ -198,6 +204,9 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         $result.certificates = $found[0..255]
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
+                if ($wantDetails -and $Context['ServiceCatalogue'] -and $result.Contains('discovery')) {
+                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline)
+                }
                 if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
             }
@@ -217,6 +226,19 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                 if ($roleIntent -or $Context['ConsoleRoles']) {
                     Assert-WorkerBindingRoles $Context.Directory $op.binding $Context['ConsoleRoles']
                 } elseif (Test-WorkerRoleBlock $Context.Directory) { throw 'worker_role_consent_required' }
+                if ($op.binding.kind -ceq 'http_sys_app') {
+                    # An IIS hold leaves the entries of its port unchecked, on every address.
+                    $held = Find-WorkerIisPortHold $Context.Directory $op.binding.params.port
+                    if ($null -ne $held) { throw ('binding_iis_write_held:' + (Format-WorkerEndpoint $held.ip $held.port)) }
+                }
+                if ($op.binding.kind -cin @('iis','http_sys_app')) {
+                    # A write changes the recorded state of every open change on the same port.
+                    foreach ($open in @($Journal.RoleBindIntents.Values)) {
+                        if ($open.binding.kind -ceq 'http_sys_app' -and $open.binding.params.port -ceq $op.binding.params.port) {
+                            Resolve-WorkerHttpSysAppIntent $Journal $open $certs
+                        }
+                    }
+                }
                 $priorOnHost = $Journal.Previous[$bindingKey]
                 $writtenOnHost = $Journal.Written[$bindingKey]
                 $current = $null
@@ -338,6 +360,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         $row.binding = @{ kind = 'iis'; params = @{ site = $p.site; ip = $p.ip; port = $p.port; hostname = $p.hostname } }
                     }
                     if ($effectState.Written -cne '') { $row.written = $effectState.Written }
+                    if ($Extra.ContainsKey('http_sys_unread')) { $effectState.Journal['HttpSysUnread'] = Format-WorkerEndpoint $row.binding.params.ip $row.binding.params.port }
                     foreach ($name in @('http_sys','http_sys_others','commit_failed')) { if ($Extra.ContainsKey($name)) { $row[$name] = $Extra[$name] } }
                     try {
                         Add-WorkerJournal $effectState.Journal @{ phase = 'effect'; id = $effectState.Id; effect = $row }
@@ -355,8 +378,8 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     if ($Step -ceq 'release') { Remove-WorkerIisHold $context.Directory $holdState.Params $holdState.Id; return }
                     if ($Step -ceq 'arm') { $Reason = 'check_not_completed' }
                     # Preserve the hold format across a software rollback. The failed
-                    # operation report still carries binding_iis_not_applied.
-                    if ($Reason -ceq 'binding_iis_not_applied') { $Reason = 'check_not_completed' }
+                    # operation report still carries the reason.
+                    if ($Reason -cin @('binding_iis_not_applied','binding_http_sys_extended_changed')) { $Reason = 'check_not_completed' }
                     Set-WorkerIisHold $context.Directory $holdState.Params $Reason $holdState.Id (& $context.Clock.Utc)
                     if ($Step -ceq 'failed') { Write-WorkerLog $context 'iis_hold_set' (Format-WorkerEndpoint $holdState.Params.ip $holdState.Params.port) }
                 }
@@ -369,7 +392,14 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                             previous = $effectState.Previous; written = $effectState.Written; scope = $Scope }
                         if ($roleRollback -and $effectState.Binding.kind -ceq 'ldaps') { $row.rollback = $true }
                         Add-WorkerRoleEvent $effectState.Journal $row
-                        & $mayWrite
+                        try { & $mayWrite }
+                        catch {
+                            # Nothing was written yet.
+                            if ($effectState.Binding.kind -ceq 'http_sys_app') {
+                                Add-WorkerRoleEvent $effectState.Journal @{ phase = 'bind_unapplied'; id = $effectState.Id; binding = $effectState.Binding }
+                            }
+                            throw
+                        }
                     }
                     $recordRestore = {
                         param([string] $Phase)
@@ -377,7 +407,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                         Add-WorkerRoleEvent $effectState.Journal @{ phase = $Phase; id = $intent.id; binding = $intent.binding }
                     }
                     Set-WorkerBindingHash $op.binding $desired $mayWrite $certs $effectState.Previous (!$rollback) -Prepare $prepareRole `
-                        -Intent $pendingBind -RoleRollback $roleRollback -RecordRestore $recordRestore
+                        -Intent $pendingBind -RoleRollback $roleRollback -RecordRestore $recordRestore -TimeLeft $timeLeft
                     if ((Read-WorkerSelection $op.binding $certs -Journal $Journal) -cne $op.fingerprint) { throw 'binding_readback_mismatch' }
                     $completed = $Journal.RoleBindIntents[$bindingKey]
                     if ($null -ne $completed) { Add-WorkerRoleEvent $Journal @{ phase = 'bind_effect'; id = $completed.id; binding = $completed.binding } }
@@ -466,6 +496,7 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
     [void]$Journal.Seen.Add($Lease.id)
     $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'failed'; result = @{} }
     $effect = @{ Value = $null }
+    $Journal['HttpSysUnread'] = ''
     try {
         $result = Invoke-WorkerOperation $Context $Lease $deadline $Journal $effect
         # Without its optional names an inventory can still be too large to send or to journal. It is
@@ -476,6 +507,8 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
         }
         $report.result = $result
         $report.status = 'ok'
+        # The certificate is in place, but some settings could not be compared. Say so on the host.
+        if ($Journal['HttpSysUnread']) { try { Write-WorkerLog $Context 'http_sys_settings_unread' $Journal['HttpSysUnread'] } catch { } }
     } catch {
         $exception = $_.Exception
         $cause = ''
@@ -495,7 +528,7 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
         # A write that failed more than one check names them all, the worst first. Only those
         # codes are joined: the text of a platform error is one cause, whatever it contains.
         $parts = @($cause)
-        if ($cause -cmatch '\Abinding_(?:(?:http_sys|iis)_other_|iis_commit_failed|iis_not_applied)') { $parts = @($cause.Split(';')) }
+        if ($cause -cmatch '\Abinding_(?:(?:http_sys|iis)_other_|http_sys_extended_changed|iis_commit_failed|iis_not_applied)') { $parts = @($cause.Split(';')) }
         $words = @(foreach ($part in $parts) {
             $word = ConvertTo-WorkerFailure $part $Lease.operation.kind $exception
             Write-WorkerLog $Context $word.Code $word.LogDetail
@@ -613,6 +646,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.ExtendedDiscovery = $lease['ExtendedDiscovery'] -eq $true
     $Context.CertificateDetails = $lease['CertificateDetails'] -eq $true
     $Context.CertificateLabels = $lease['CertificateLabels'] -eq $true
+    $Context.ServiceCatalogue = $lease['ServiceCatalogue'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true

@@ -15,9 +15,11 @@ function Get-WorkerTestShardWeights {
         'Pfx.Tests.ps1'                  = 8.2
         'WindowsTargets.Tests.ps1'       = 8.1
         'Guards.Tests.ps1'               = 6.6
+        'HttpSysApp.Tests.ps1'           = 6.0
         'Discovery.Tests.ps1'            = 4.9
         'Roles.Tests.ps1'                = 3.6
         'ClockWait.Tests.ps1'            = 3.2
+        'Services.Tests.ps1'             = 2.9
         'Operations.Tests.ps1'           = 2.4
         'IisWrites.Tests.ps1'            = 2.2
         'Adcs.Tests.ps1'                 = 1.9

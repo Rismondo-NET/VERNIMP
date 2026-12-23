@@ -32,20 +32,26 @@ function Assert-WorkerWinRMWriteScope([string] $Address, [int] $Port, [byte[]] $
             (ConvertTo-WorkerHex $entry.Hash) -cne $expectedHash) { throw 'binding_winrm_shared_port' }
     }
 
-    if ((Get-WorkerGatewayPortRefusal $Port) -cne '') { throw 'binding_winrm_shared_port' }
-    try { $services = @(Get-Service -Name 'W3SVC','RemoteAccess' -ErrorAction SilentlyContinue) }
+    if ((Get-WorkerGatewayPortRefusal $Port) -cne '' -or (Test-WorkerHttpsEndpointShared $ip $Port)) { throw 'binding_winrm_shared_port' }
+}
+function Test-WorkerHttpsEndpointShared([string] $Ip, [int] $Port, [string] $HostName = '', [switch] $IncludeStoppedSstp) {
+    # Whether an IIS binding, or SSTP on TCP 443, uses the HTTP.sys entry of this endpoint. With a
+    # host name it is the entry of that name, which only an IIS SNI binding can share.
+    # Only "no such service" counts as absent. Any other failure of the query is not an answer.
+    $problems = @()
+    try { $services = @(Get-Service -Name 'W3SVC','RemoteAccess' -ErrorAction SilentlyContinue -ErrorVariable problems) }
     catch { throw 'binding_http_sys_unreadable' }
+    if (@($problems | Where-Object { $_.FullyQualifiedErrorId -notlike 'NoServiceFoundForGivenName,*' }).Count -ne 0) { throw 'binding_http_sys_unreadable' }
     if (@($services | Where-Object Name -EQ 'W3SVC').Count -ne 0) {
         $manager = Open-WorkerIis
         try {
             foreach ($binding in @(Get-WorkerIisHttpsBindings $manager $Port)) {
-                if (Test-WorkerSharedIisEndpoint @{ ip = $ip; port = $Port } $binding.Binding -IncludeWildcardOverlap) {
-                    throw 'binding_winrm_shared_port'
-                }
+                if ($HostName) { if (Test-WorkerSharedSniEntry @{ port = $Port; hostname = $HostName } $binding.Binding) { return $true } }
+                elseif (Test-WorkerSharedIisEndpoint @{ ip = $Ip; port = $Port } $binding.Binding -IncludeWildcardOverlap) { return $true }
             }
         } finally { $manager.Dispose() }
     }
-    if ($Port -eq 443 -and @($services | Where-Object { $_.Name -eq 'RemoteAccess' -and $_.Status -eq 'Running' }).Count -ne 0) {
+    if (!$HostName -and $Port -eq 443 -and @($services | Where-Object { $_.Name -eq 'RemoteAccess' -and ($IncludeStoppedSstp -or $_.Status -eq 'Running') }).Count -ne 0) {
         $path = 'HKLM:\SYSTEM\CurrentControlSet\Services\SstpSvc\Parameters'
         $state = $null
         try {
@@ -53,8 +59,9 @@ function Assert-WorkerWinRMWriteScope([string] $Address, [int] $Port, [byte[]] $
                 $state = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
             }
         } catch { throw 'binding_http_sys_unreadable' }
-        if ($null -ne $state -and (Test-WorkerSstpConfiguration $state)) { throw 'binding_winrm_shared_port' }
+        if ($null -ne $state -and (Test-WorkerSstpConfiguration $state)) { return $true }
     }
+    return $false
 }
 function Set-WorkerWinRMCertificate([string] $Address, $Certificate, $Certificates, [string] $Previous, [scriptblock] $Prepare) {
     $listener = Get-WorkerWinRMListener $Address
@@ -277,6 +284,138 @@ function Set-WorkerRdsCertificate([string] $Role, $Certificate, $Certificates, [
         $after = @(Get-WorkerRdWebEntries $Certificate)
         Assert-WorkerHttpsRoleWrite $before $after $Certificate.GetCertHash() 'binding_rds_web_shared_port'
     }
+}
+
+# An application of its own on HTTP.sys, named by address or host name, port and application ID.
+# Only the certificate of its existing entry changes: an entry is never created, deleted or moved.
+# HTTP.sys uses the machine key itself, so the application's account needs no access to it.
+function Find-WorkerHttpSysAppEntry($Params, $Entries) {
+    if ($script:WorkerHttpSysOwners.ContainsKey($Params.app_id)) { throw 'binding_http_sys_app_reserved' }
+    $sni = !(Test-WorkerIpSelector $Params.address)
+    $found = @(foreach ($entry in $Entries) {
+        if ($entry.Port -ne [int]$Params.port) { continue }
+        if ($sni) { if ($entry.Mode -ceq 'sni' -and $entry.Name -ieq $Params.address) { $entry } }
+        elseif ($entry.Mode -ceq 'ip' -and [Net.IPAddress]::Parse($entry.Name).Equals([Net.IPAddress]::Parse($Params.address))) { $entry }
+    })
+    if ($found.Count -ne 1 -or $found[0].AppId -cne $Params.app_id) { throw 'binding_http_sys_app_missing' }
+    if ($found[0].Store -notin @('','My')) { throw 'binding_other_store' }
+    return $found[0]
+}
+function Get-WorkerHttpSysAppHash($Params) {
+    return ,([byte[]](Find-WorkerHttpSysAppEntry $Params (Get-WorkerHttpSysPortEntries ([int]$Params.port))).Hash)
+}
+function Read-WorkerHttpSysAppPort($Params) {
+    # Every registration of the port with its extended settings.
+    foreach ($entry in @(Get-WorkerHttpSysPortEntries ([int]$Params.port))) {
+        $entry.Extended = Read-WorkerHttpSysExtended $entry.Mode $entry.Name $entry.Port
+        $entry
+    }
+}
+function Get-WorkerHttpSysAppPortState($Entries, $Target) {
+    # A digest of the whole port. Only the certificate of the target is left out.
+    $rows = @(foreach ($entry in $Entries) {
+        $store = if ($entry.Store) { ([string]$entry.Store).ToLowerInvariant() } else { 'my' }
+        $hash = if ([object]::ReferenceEquals($entry, $Target)) { 'target' } else { ConvertTo-WorkerHex $entry.Hash }
+        @([string]$entry.Mode, ([string]$entry.Name).ToLowerInvariant(), $entry.AppId, $store, $entry.Policy, $entry.Extended, $hash) -join '|'
+    })
+    return Get-WorkerSha256 ($script:WorkerUtf8.GetBytes((($rows | Sort-Object -CaseSensitive) -join "`n")))
+}
+function Test-WorkerWinRMPort([string] $Ip, [int] $Port) {
+    # Whether a WinRM HTTPS listener uses this address and port. A stopped service answers no query,
+    # but its listeners stay in the registry.
+    # There, a listener without a port value uses the documented HTTPS default, 5986.
+    $service = Get-WorkerLocalService 'WinRM'
+    if ($null -eq $service) { return $false }
+    $listeners = @(if ($service.Status -eq 'Running') {
+        foreach ($row in @(Get-WorkerLocalHttpsListeners)) { @{ Address = [string]$row.Address; Port = $row.Port } }
+    } else {
+        $root = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener'
+        foreach ($name in @(Get-WorkerRegistryNames $root)) {
+            if ($name -notmatch '\A(.+)\+HTTPS\z') { continue }
+            $address = $Matches[1]
+            $used = Get-WorkerRegistryValue "$root\$name" 'Port'
+            @{ Address = $address; Port = $(if ($null -eq $used) { 5986 } else { $used }) }
+        }
+    })
+    foreach ($listener in $listeners) {
+        $used = 0
+        if (![int]::TryParse([string]$listener.Port, [ref]$used)) { throw 'binding_http_sys_unreadable' }
+        if ($used -ne $Port) { continue }
+        # An address other than IP:<address>, such as MAC:, is not resolved here and counts as used.
+        if ($Ip -cin @('0.0.0.0','::') -or $listener.Address -inotmatch '\AIP:(.+)\z') { return $true }
+        if ([Net.IPAddress]::Parse($Matches[1]).Equals([Net.IPAddress]::Parse($Ip))) { return $true }
+    }
+    return $false
+}
+function Assert-WorkerHttpSysAppScope($Params, [scriptblock] $TimeLeft) {
+    # Refuse an entry that a Windows role also uses or keeps its own copy of. Such a role would
+    # show the old certificate, or put it back.
+    $port = [int]$Params.port
+    if ((Get-WorkerGatewayPortRefusal $port) -cne '') { throw 'binding_http_sys_app_reserved' }
+    $name = if (Test-WorkerIpSelector $Params.address) { '' } else { $Params.address }
+    if (Test-WorkerHttpsEndpointShared $Params.address $port $name -IncludeStoppedSstp) { throw 'binding_http_sys_app_reserved' }
+    try {
+        # WinRM has no host name entries.
+        $winrm = !$name -and (Test-WorkerWinRMPort $Params.address $port)
+        $reserved = @(Get-WorkerServicePorts $TimeLeft)
+    } catch { throw 'binding_http_sys_unreadable' }
+    if ($winrm -or $port -in $reserved) { throw 'binding_http_sys_app_reserved' }
+}
+function Set-WorkerHttpSysAppEntry($Params, $Entry, [byte[]] $Hash) {
+    [Vernimp.Windows.HttpSys]::SetAppCertificate($Params.app_id, $Entry.Name, $Entry.Mode -ceq 'sni', $Entry.Port, $Entry, $Hash)
+}
+function Get-WorkerHttpSysAppWriteProblem($Before, $After, $Target, [byte[]] $Hash) {
+    # '' when the port holds the same entries with the same settings, and only the target a new hash.
+    if ($Before.Count -ne $After.Count) { return 'binding_http_sys_app_not_applied' }
+    $problem = ''
+    foreach ($prior in $Before) {
+        $now = @($After | Where-Object { $_.Mode -ceq $prior.Mode -and $_.Name -ieq $prior.Name })
+        $wanted = if ([object]::ReferenceEquals($prior, $Target)) { $Hash } else { $prior.Hash }
+        if ($now.Count -ne 1 -or $now[0].AppId -cne $prior.AppId -or $now[0].Policy -cne $prior.Policy -or
+            ($now[0].Store -ine $prior.Store -and !($prior.Store -ceq '' -and $now[0].Store -ieq 'My')) -or
+            (ConvertTo-WorkerHex $now[0].Hash) -cne (ConvertTo-WorkerHex $wanted)) { return 'binding_http_sys_app_not_applied' }
+        if ($now[0].Extended -cne $prior.Extended) { $problem = 'binding_http_sys_extended_changed' }
+    }
+    return $problem
+}
+function Set-WorkerHttpSysAppCertificate($Params, $Certificate, $Certificates, [string] $Previous, [scriptblock] $Prepare, [scriptblock] $Record, [scriptblock] $TimeLeft = { 60 }) {
+    # The intent holds the state of the whole port. It stays open, and holds further changes of this
+    # port, until the port shows that state again or an administrator clears it.
+    $before = @(Read-WorkerHttpSysAppPort $Params)
+    $entry = Find-WorkerHttpSysAppEntry $Params $before
+    Assert-WorkerPriorHash $Certificates $entry.Hash $Previous
+    Assert-WorkerHttpSysAppScope $Params $TimeLeft
+    & $Prepare (Get-WorkerHttpSysAppPortState $before $entry)
+    $hash = [byte[]]$Certificate.GetCertHash()
+    try { Set-WorkerHttpSysAppEntry $Params $entry $hash }
+    catch {
+        $failure = $_.Exception.GetBaseException()
+        if ($failure -is [Vernimp.Windows.HttpSysWriteRefusedException]) { & $Record 'bind_unapplied'; throw $failure.Reason }
+        $after = try { @(Read-WorkerHttpSysAppPort $Params) } catch { $null }
+        if ($null -ne $after -and (Get-WorkerHttpSysAppWriteProblem $before @($after) $entry $entry.Hash) -ceq '') { & $Record 'bind_unapplied' }
+        throw 'binding_http_sys_app_set_failed'
+    }
+    try { $after = @(Get-WorkerHttpSysPortEntries ([int]$Params.port)) } catch { throw 'binding_http_sys_app_not_applied' }
+    foreach ($now in $after) {
+        # Settings that cannot be read back are not shown to be unchanged.
+        try { $now.Extended = Read-WorkerHttpSysExtended $now.Mode $now.Name $now.Port } catch { $now.Extended = 'unreadable' }
+    }
+    $problem = Get-WorkerHttpSysAppWriteProblem $before $after $entry $hash
+    if ($problem -cne '') { throw $problem }
+}
+function Resolve-WorkerHttpSysAppIntent($Journal, $Intent, $Certificates) {
+    # Settles an open change by reading the port again: every registration must be as recorded before
+    # the write. Which certificate the target then has decides whether the write took effect.
+    Sync-WorkerServiceIntents $Journal
+    $key = Get-WorkerBindingKey $Intent.binding
+    if (!$Journal.RoleBindIntents.ContainsKey($key) -or $Journal.RoleBindIntents[$key].id -cne $Intent.id) { return }
+    $entries = @(Read-WorkerHttpSysAppPort $Intent.binding.params)
+    try { $entry = Find-WorkerHttpSysAppEntry $Intent.binding.params $entries } catch { throw 'binding_http_sys_app_unsettled' }
+    if ((Get-WorkerHttpSysAppPortState $entries $entry) -cne $Intent.scope) { throw 'binding_http_sys_app_unsettled' }
+    $certificate = Find-WorkerThumbprint $Certificates $entry.Hash
+    $applied = $null -ne $certificate -and (Get-WorkerSha256 $certificate.RawData) -ceq $Intent.written
+    if ($applied -and (Test-WorkerHttpSysUnread $entries)) { $Journal['HttpSysUnread'] = Format-WorkerEndpoint $Intent.binding.params.address $Intent.binding.params.port }
+    Add-WorkerRoleEvent $Journal @{ phase = $(if ($applied) { 'bind_effect' } else { 'bind_unapplied' }); id = $Intent.id; binding = $Intent.binding }
 }
 
 function Assert-WorkerRoleBindScope($Binding, $Prior, $Intent) {

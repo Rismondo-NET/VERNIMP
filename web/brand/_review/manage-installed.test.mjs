@@ -688,3 +688,30 @@ test('Harbor gets steps for a person and no delivery that restarts it', () => {
   assert.match(page, /sudo vernimp-agent allow --path \/srv\/tls</);
   assert.doesNotMatch(page, /allow --service harbor|allow --container/);
 });
+
+test('an HTTP.sys application from the service catalogue becomes one exact binding', async () => {
+  const f = fixture();
+  const app = '7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10';
+  f.adapter.binding_kinds.push({ kind: 'http_sys_app', params: ['address', 'port', 'app_id'], agent_platform: 'windows' });
+  f.discovery.uses = [];
+  const row = (place, extra = {}) => ({ place, fingerprint, ...extra });
+  f.discovery.services = [{ service: 'http_sys_app', state: 'read', uses: [
+    row(`ip 0.0.0.0:8443 app ${app}`), row(`ip [::]:8443 app ${app}`), row(`sni app.example.test:443 app ${app}`),
+    row(`ip 999.0.0.1:8443 app ${app}`), row(`ip 0.0.0.0:99999 app ${app}`), row('ip 0.0.0.0:8443 app <script>'),
+    row(`ip 192.0.2.4:9443 app ${app}`, { fingerprint: 'cd'.repeat(32) })] },
+  { service: 'sql_server', state: 'read', uses: [row('Instance MSSQLSERVER')] }];
+  f.consumer.bindings.push({ id: 'b', kind: 'http_sys_app', certificateId: 'other', params: { address: '::', port: '8443', app_id: app } });
+  await f.render();
+  assert.deepEqual(plain(f.data.rows.filter(r => !r.paired && !r.reason).map(r => r.params)), [
+    { address: '0.0.0.0', port: '8443', app_id: app }, { address: 'app.example.test', port: '443', app_id: app }]);
+  assert.match(f.page, /Already managed · Local · other/);
+  assert.match(f.page, /The exact destination is unknown/);
+  assert.doesNotMatch(f.page, /<script>|192\.0\.2\.4|http_sys_app \(not reported\)|HTTP\.sys application \(not reported\)/);
+  await f.start();
+  const fields = Object.fromEntries(f.form.fields({}).map(x => [x.name, x]));
+  assert.equal(fields['param.address'].value, '0.0.0.0');
+  assert.equal(fields['param.app_id'].label, 'Application ID');
+  await f.form.onSubmit({ certificateId: 'c', kind: 'http_sys_app', 'param.address': '0.0.0.0', 'param.port': '8443',
+    'param.app_id': ` {${app.toUpperCase()}} `, endpoints: [{ host: 'server.example.test', port: 8443 }] });
+  assert.deepEqual(plain(f.pair.params), { address: '0.0.0.0', port: '8443', app_id: app });
+});

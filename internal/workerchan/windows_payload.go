@@ -10,7 +10,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
-const iisModePayload = "1.1.23"
+const (
+	iisModePayload    = "1.1.23"
+	httpSysAppPayload = "1.1.40"
+)
 
 // RequiresIISModePayload reports whether the operator chose an explicit IIS mode.
 func (b Binding) RequiresIISModePayload() bool {
@@ -26,22 +29,50 @@ func (b Binding) withoutIISMode() Binding {
 	return b
 }
 
-func (h Host) supportsIISMode() bool {
+func (h Host) supportsIISMode() bool { return h.payloadFrom(iisModePayload) }
+
+func (h Host) supportsHTTPSysApp() bool { return h.payloadFrom(httpSysAppPayload) }
+
+func (h Host) payloadFrom(first string) bool {
 	version := h.WindowsPayloadVersion
 	if version == "" && !h.AgentUpdateSupported {
 		// Scheduled-task workers report the payload and optional digest as agent_version.
 		version, _, _ = strings.Cut(h.AgentVersion, "+")
 	}
-	return h.Linux == nil && (version == iisModePayload || updates.Newer(version, iisModePayload))
+	return h.Linux == nil && (version == first || updates.Newer(version, first))
 }
 
 // CheckBindingPayload checks an explicit binding mode against the last poll.
 func (h Host) CheckBindingPayload(b Binding) error {
+	if err := h.checkKnownKind(b); err != nil {
+		return err
+	}
 	if !h.allowsWindowsBinding(b.Kind, b.Params) {
 		return &engine.Parked{Code: "worker_role_consent_required", Reason: cause.Sentence(cause.Cause{Code: "worker_role_consent_required"}, false)}
 	}
 	if b.RequiresIISModePayload() && !h.supportsIISMode() {
 		return &engine.Parked{Code: cause.IISPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.IISPayloadRequired}, false)}
+	}
+	return nil
+}
+
+// checkKnownKind refuses a selector that the host's agent would reject as
+// malformed, for reads too.
+func (h Host) checkKnownKind(b Binding) error {
+	if b.Kind == HTTPSysAppBinding && !h.supportsHTTPSysApp() {
+		return &engine.Parked{Code: cause.HTTPSysAppPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.HTTPSysAppPayloadRequired}, false)}
+	}
+	return nil
+}
+
+func (h Host) checkKnownKinds(o Operation) error {
+	if o.Binding != nil {
+		return h.checkKnownKind(*o.Binding)
+	}
+	for _, b := range o.Bindings {
+		if err := h.checkKnownKind(b); err != nil {
+			return err
+		}
 	}
 	return nil
 }

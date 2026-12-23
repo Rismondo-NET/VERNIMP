@@ -266,7 +266,7 @@ func TestBindingInitializationSupportAndFeature(t *testing.T) {
 		}
 	}
 	if (Lease{}).Features() != WorkerFeatures || (Lease{BindingInitialization: true}).Features() != WorkerFeatures+", binding-initialization" ||
-		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-labels, certificate-details, binding-initialization" {
+		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-labels, service-catalogue, certificate-details, binding-initialization" {
 		t.Fatal("features")
 	}
 	for code, settled := range map[string]bool{

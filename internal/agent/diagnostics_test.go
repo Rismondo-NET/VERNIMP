@@ -7,12 +7,13 @@ import (
 
 func TestLocalDiagnosticsLinksBindingsAndRejectsOtherOutput(t *testing.T) {
 	fp := strings.Repeat("a", 64)
-	raw := strings.ReplaceAll(`{"certificates":[{"fingerprint":"fp","not_after":"2030-01-02T03:04:05Z","details":{"friendly_name":"Gateway","common_name":"web.example.test","dns_names":["a.example.test"],"more_dns_names":true}}],"bindings":[],"discovery":{"coverage":{"personal_store":"read","rdgw":"partial"},"uses":[{"provider":"rdgw","place":"HTTPS 443","fingerprint":"fp","shared":true},{"provider":"iis","place":"Web","fingerprint":""}]}}`, `"fp"`, `"`+fp+`"`)
+	raw := strings.ReplaceAll(`{"certificates":[{"fingerprint":"fp","not_after":"2030-01-02T03:04:05Z","details":{"friendly_name":"Gateway","common_name":"web.example.test","dns_names":["a.example.test"],"more_dns_names":true}}],"bindings":[],"discovery":{"coverage":{"personal_store":"read","rdgw":"partial"},"uses":[{"provider":"rdgw","place":"HTTPS 443","fingerprint":"fp","shared":true},{"provider":"iis","place":"Web","fingerprint":""}],"services":[{"service":"sql_server","state":"partial","uses":[{"place":"Instance MSSQLSERVER","fingerprint":"fp","not_after":"2030-01-02T03:04:05Z"},{"place":"Instance OLD","note":"missing"}]}]}}`, `"fp"`, `"`+fp+`"`)
 	result, err := localReport([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Gateway", "Used by", "HTTPS 443", "web.example.test", "a.example.test", "partial list", "certificate [1] (shared)", "partial", "no leaf identified", fp} {
+	for _, want := range []string{"Gateway", "Used by", "HTTPS 443", "web.example.test", "a.example.test", "partial list", "certificate [1] (shared)", "partial", "no leaf identified", fp,
+		"Other services with certificates (1)", `"Instance MSSQLSERVER"  certificate [1]  expires 2030-01-02T03:04:05Z`, `"Instance OLD"  no leaf identified "missing"`} {
 		if !strings.Contains(result, want) {
 			t.Errorf("missing %s", want)
 		}

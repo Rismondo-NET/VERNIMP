@@ -310,6 +310,52 @@ After **Inspect host**, the host page lists the certificates the agent reported,
 - **Name not reported** means the agent or the inspection supplied no details. Older agents report fingerprints only. Inspect the host again after an agent update.
 - With more than five certificates, a filter searches name, issuer, DNS names and fingerprint.
 
+### Windows services and their certificates
+
+**Inspect host** reads which services on a Windows host use a certificate. It changes nothing, reads no private key and no password, and runs no command from the console. Services with a delivery binding are listed under **Bindings and certificate use on this host**. All others are listed under **Other services with certificates** with their place, certificate, expiry and way of renewal. Those need Windows agent 1.1.40 or later.
+
+The **Tested** column says how each entry was tested. *Stand-in* means automated tests with substitutes for the Windows interface. No entry of the second table was tested on a server with the real role.
+
+**Services VERNIMP can switch.** All need Windows Server 2019 or later. The server's live check decides whether a delivery is verified.
+
+| Service | How the agent finds it | How the certificate is activated | Check and undo on the host |
+| --- | --- | --- | --- |
+| IIS website | HTTPS bindings of every site | The HTTP.sys registration is updated, without a restart | IIS and HTTP.sys are read back. The previous certificate is restored on a rollback. |
+| Remote Desktop Gateway | Gateway WMI settings | Gateway WMI method | Read back, previous selection restored |
+| Remote Desktop listener | `RDP-Tcp` WMI settings | WMI setting, new sessions use it. The key becomes readable for NETWORK SERVICE. | Read back, previous selection restored |
+| LDAPS on a domain controller | `NTDS\My` and the certificate on ports 636 and 3269 | Service store and a rootDSE renewal request, without a restart | Read back and local handshake, previous selection restored |
+| WinRM HTTPS | WinRM listeners | WinRM listener setting | Read back, previous selection restored |
+| SSTP VPN | Routing and Remote Access settings | Settings and HTTP.sys registration | Read back, previous selection restored |
+| RD Web Access, Connection Broker publishing and redirector | RDS snapshot | Remote Desktop deployment cmdlets | Read back, previous selection restored |
+| Other HTTP.sys applications, such as DNS over HTTPS, Work Folders, Citrix Delivery Controller or a WCF service | HTTP.sys registrations with an application ID of their own | The existing HTTP.sys registration is updated, without a restart. Needs agent 1.1.40 or later and the service role **HTTP.sys application**. Tested with stand-ins only. | Entry, settings and the other entries of the port are read back. The previous certificate is restored on a rollback. |
+| Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
+
+**Services VERNIMP only reports.** For most of them, add a **Windows Certificate Store** binding to renew and install the certificate, then select it in the service yourself.
+
+| Service | How the agent finds the certificate | Why there is no delivery, and what a test would need | Tested |
+| --- | --- | --- | --- |
+| WSUS, Configuration Manager site system, RD Web Access, AD CS web services, Citrix StoreFront | Application path in IIS, then the HTTPS bindings of that site | Delivered through the **IIS HTTPS site binding** of the site | Stand-in |
+| IIS FTP | FTP SSL settings of each site with an FTP binding | The live check has no FTPS probe. Needs an FTP site and an explicit-TLS check. | Stand-in |
+| IIS central certificate store | Registry, only whether it is on | The certificates are files on a share with its own account | Stand-in |
+| IIS Management Service | Registry selection and port | Needs a restart of the service and a server with the role | Stand-in |
+| AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | Every farm node and proxy must change together. Token signing and decryption certificates also change what partners trust. Needs a farm with a proxy. | Stand-in |
+| Web Application Proxy | HTTP.sys registrations of the proxy | Applications keep their own copy of the selection. Needs an AD FS farm with a proxy. | Stand-in |
+| Exchange | IIS applications and the Exchange snapshot | Service assignment covers SMTP, IMAP, POP and connectors. Needs an Exchange server. | Stand-in |
+| Network Policy Server | Server certificate in the EAP settings of the local policies. Shared secrets in the same file are not kept or reported. The file location is not documented by Microsoft. | A wrong certificate locks out Wi-Fi, VPN and wired clients, and the change needs a restart. Needs an NPS server and a client that authenticates. | Stand-in |
+| SQL Server | Registry selection of each instance | A wrong certificate or key permission stops the instance from starting. Needs an instance, a maintenance window and a TDS check. | Stand-in |
+| SQL Server Reporting Services | WMI provider of the report server | The report server keeps its own copy of the registration. Needs a report server. | Stand-in |
+| Hyper-V Replica | WMI replication settings | The host and each replicated machine select the certificate, and the partner must accept it. Needs two hosts. | Stand-in |
+| SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
+| DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
+| Routing and Remote Access (IKEv2) | Service is running. The certificate is not read. | Needs a VPN server and an IKEv2 client | Stand-in |
+| Microsoft Entra private network connector | Certificate issued by the connector registration service | The connector renews it itself | Stand-in |
+| PRTG | `cert\prtg.crt` in the program folder. The key file is not opened. | The service reads files and needs a restart. Needs a PRTG server. | Stand-in |
+| Horizon Connection Server | Friendly name `vdm` in the personal store | Needs a restart and a Connection Server | Stand-in |
+| Windows Admin Center, Microsoft Entra Connect, Veeam Backup & Replication, Citrix Delivery Controller | Service is installed. The certificate is not read. | No confirmed way to read the selection | Stand-in |
+| Web Hosting store and the stores of services such as AD LDS | Certificates in those stores | IIS bindings that use the Web Hosting store are refused for delivery | Stand-in |
+
+Not covered yet: Apache, nginx and Tomcat configuration files on Windows (Tomcat connectors appear only when a local Tomcat snapshot was supplied), Java keystores, Milestone and other products that keep certificates in their own files. A certificate that no known service uses still appears under **Installed certificates** with its expiry and the note **Not seen in a service binding**. That note does not prove that it is unused.
+
 ## Request a certificate from the host
 
 A certificate for an enrolled host can start in two ways:
@@ -470,7 +516,35 @@ This example renews the certificate on an existing HTTPS binding of the IIS site
 4. Under **Endpoints to check**, enter host `www.example.net` and port `443`. VERNIMP connects there after delivery to see which certificate is served.
 5. Preview, approve and deliver.
 
-The agent refuses a write that could change another service's certificate. This covers, for example, a shared non-SNI endpoint, an HTTP.sys registration owned by another application, an RD Gateway port, or IIS TLS settings such as **Disable legacy TLS**. The refusal names the reason in the console. After each write the agent reads IIS and HTTP.sys back. If anything is not as expected, it places a hold on that address and port and stops further IIS writes there until an administrator has checked the bindings and cleared the hold with `Clear-WorkerHold.ps1` from the matching support ZIP.
+The agent refuses a write that could change another service's certificate. This covers, for example, a shared non-SNI endpoint, an HTTP.sys registration owned by another application, or an RD Gateway port. The refusal names the reason in the console. IIS TLS settings such as **Disable legacy TLS** are kept and checked after the change from worker 1.1.40. Extended HTTP.sys settings, such as HTTP/2 limits, are compared, and a difference is reported as a failed delivery. A binding with such settings needs its first certificate assigned by hand. Earlier workers refuse these bindings. After each write the agent reads IIS and HTTP.sys back. If anything is not as expected, it places a hold on that address and port and stops further IIS writes there until an administrator has checked the bindings and cleared the hold with `Clear-WorkerHold.ps1` from the matching support ZIP.
+
+### Another application on HTTP.sys
+
+An application that registered its certificate with HTTP.sys itself, for example DNS over HTTPS or a self-hosted service, has an entry like this in `netsh http show sslcert`:
+
+```text
+IP:port          : 0.0.0.0:8443
+Application ID   : {7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10}
+```
+
+1. Update the Windows agent to 1.1.40 or later. Under **Hosts → Windows service roles**, allow **HTTP.sys application**.
+2. Choose **Inspect host**. Under **Other services with certificates**, choose **Manage with VERNIMP** next to the registration. The binding is filled in from the inspection. You can also add it by hand: **Where on the system** is **HTTP.sys application (existing registration)**, with address `0.0.0.0`, port `8443` and the application ID.
+3. Enter an endpoint to check, then preview, approve and deliver.
+
+- `0.0.0.0:8443` and `[::]:8443` are two registrations. Add a binding for each one the application uses.
+- VERNIMP replaces the certificate of an existing registration. It never creates one and never restarts the application.
+- An application can keep its own copy of the thumbprint and set the old certificate again when it starts. Restart it once in a maintenance window after the first delivery and choose **Check live**. If the old certificate returns, change it in the application as well.
+- IIS, WinRM, SSTP, RD Gateway, AD FS, Web Application Proxy, the IIS Management Service, Reporting Services and Power BI Report Server are refused here, also while WinRM, Routing and Remote Access or the report server is stopped.
+- A registration on an IPv6 link-local address (`fe80::…`) cannot be delivered.
+- Extended settings, such as HTTP/2 limits set with `netsh http update sslpropertyex`, are compared before and after the change. If Windows cannot return them, the agent refuses before the write. If they are different afterwards, the delivery fails and the port is held. Windows does not return TLS session ticket keys. If you set such keys on a registration, check them after each delivery: the agent cannot tell whether they are still there, and notes that in `worker.log` on the host. The [protocol](../WORKER-PROTOCOL.md) lists what can be compared on which Windows version.
+- An IIS hold on the port stops this delivery too (`binding_iis_write_held`), and an unfinished change here stops IIS deliveries on the same port. Release each with its own command: `Clear-WorkerHold.ps1` for IIS, `Clear-WorkerHold.ps1 -HttpSysApp` for this one.
+
+**The port is held** (`binding_http_sys_app_unsettled`). An earlier change is unfinished and the port no longer shows the registrations recorded before it. `Status-Worker.ps1` on the host shows the record. Nothing is written on this port until one of these is done:
+
+1. Compare `netsh http show sslcert` with the intended registrations. Restore what is changed or missing, then read the binding again in VERNIMP. The record closes itself when the port is as recorded.
+2. If the port is right as it is now, run `Clear-WorkerHold.ps1 -HttpSysApp` in an elevated console and type `CLEAR`. It changes only the agent's journal. Then read the binding again and deliver.
+
+Do this before installing an agent older than 1.1.40 or removing the agent. While the record is open, the older release is refused. **Uninstall** in Installed apps warns you and keeps the record; `Uninstall-Worker.ps1` refuses.
 
 ### nginx on Linux
 
@@ -646,7 +720,7 @@ Before you remove an agent, pause deliveries to the host and let running operati
 
 ### Windows: Programs and Features
 
-On a domain controller, check `Status-Worker.ps1` before removal. If the first LDAPS setup is unfinished or its record cannot be read, the confirmation warns you. Removing the agent keeps the journal but stops recovery. Resolve the setup first. The quiet command writes the warning to standard error and continues without asking.
+On a domain controller, check `Status-Worker.ps1` before removal. If the first LDAPS setup is unfinished or its record cannot be read, the confirmation warns you. Removing the agent keeps the journal but stops recovery. Resolve the setup first. An unfinished certificate change of an HTTP.sys application gives the same kind of warning on any server. The quiet command writes the warning to standard error and continues without asking.
 
 1. Open **Control Panel → Programs and Features** (on newer Windows versions also listed under **Installed apps**).
 2. Select **VERNIMP Agent → Uninstall** and approve elevation.

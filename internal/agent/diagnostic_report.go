@@ -50,6 +50,16 @@ type localInventory struct {
 	Discovery struct {
 		Coverage map[string]string
 		Uses     []requesttrack.Use
+		Services []localService
+	}
+}
+
+// localService is a service of the catalogue in worker/windows/Services.ps1.
+type localService struct {
+	Service, State string
+	Uses           []struct {
+		Place, Fingerprint, Note string
+		Expires                  time.Time `json:"not_after"`
 	}
 }
 
@@ -126,6 +136,26 @@ func (r localInventory) report() string {
 			out.WriteString(" (shared)")
 		}
 		out.WriteByte('\n')
+	}
+	if r.Discovery.Services != nil {
+		fmt.Fprintf(&out, "\nOther services with certificates (%d)\n", len(r.Discovery.Services))
+	}
+	for _, service := range r.Discovery.Services {
+		fmt.Fprintf(&out, "  %q  %q\n", service.Service, service.State)
+		for _, use := range service.Uses {
+			fmt.Fprintf(&out, "    %q  ", use.Place)
+			if id := leaf[use.Fingerprint]; id != 0 {
+				fmt.Fprintf(&out, "certificate [%d]", id)
+			} else if use.Fingerprint != "" {
+				fmt.Fprintf(&out, "SHA-256 %q", use.Fingerprint)
+			} else {
+				fmt.Fprintf(&out, "no leaf identified %q", use.Note)
+			}
+			if !use.Expires.IsZero() {
+				fmt.Fprintf(&out, "  expires %s", use.Expires.UTC().Format(time.RFC3339))
+			}
+			out.WriteByte('\n')
+		}
 	}
 	out.WriteString("\nInspection coverage\n")
 	keys := make([]string, 0, len(r.Discovery.Coverage))
