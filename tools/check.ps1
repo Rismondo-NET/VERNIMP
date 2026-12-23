@@ -94,8 +94,9 @@ $testGroups = [ordered]@{
         '^TestSplitCoordinatorRestart$'
         '^Test(SplitTerminalProcessExit|PrepareLocalConversion|PrepareTenantSource)$'
         '^TestSplit'
-        # These convert, stop or recover whole installations.
-        '^Test(AdminRecovery|Convert|Conversion|Crash|EveryConversion)'
+        # These kill, recover or convert whole installations.
+        '^Test(AdminRecovery|ConvertedErasure|Crash)'
+        '^Test(Convert|Conversion|EveryConversion)'
     )
     splitrecovery = @('^Test\w*(Projection|Flip)')
     authn = @('^TestSplitSAMLGuestViewerSession', '^TestSplitSAMLGuestViewer', '^TestSplitSAMLGuest')
@@ -107,7 +108,7 @@ $testGroups = [ordered]@{
 # take the next group whenever one finishes, so large groups of one package
 # spread over both lanes instead of queueing behind each other.
 $groupQueue = @(
-    'store/3', 'authn/1', 'authn/2', 'app/2', 'app/5', 'app/4', 'app/6', 'app/8', 'app/7', 'app/1'
+    'store/3', 'authn/1', 'authn/2', 'app/2', 'app/5', 'app/4', 'app/6', 'app/9', 'app/7', 'app/8', 'app/1'
     'store/1', 'authn/4', 'app/3', 'authn/3', 'splitrecovery/2', 'store/4', 'store/2', 'splitrecovery/1'
 )
 
@@ -428,6 +429,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             'TestPrepareLocalConversion'
             'TestPrepareTenantSource'
             'TestCrashSample'
+            'TestConvertSample'
         }
         'TestSplitFlipWorkerExtra'
         'TestSplitSAMLGuestSample'
@@ -498,7 +500,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     }
     Invoke-GroupedGoTests $Target 6>$null
     if ($Target -eq 'app') {
-        if ($patterns.Count -ne 8 -or
+        if ($patterns.Count -ne 9 -or
             $patterns[0] -cne '^(TestSplitFlipWorker)$' -or
             $patterns[1] -cne '^(TestSplitFlipRefusals)$' -or
             $patterns[2] -cne '^(TestSplitOriginalProcessExit|TestSplitConfirmInterruption)$' -or
@@ -506,7 +508,8 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
             $patterns[4] -cne '^(TestSplitTerminalProcessExit|TestPrepareLocalConversion|TestPrepareTenantSource)$' -or
             $patterns[5] -cne '^(TestSplitFlipWorkerExtra|TestSplitSAMLGuestSample|TestSplitSAMLGuestViewerSample)$' -or
             $patterns[6] -cne '^(TestCrashSample)$' -or
-            $patterns[7] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
+            $patterns[7] -cne '^(TestConvertSample)$' -or
+            $patterns[8] -cne '^(TestOrdinary|ExampleServer|FuzzReader)$') {
             throw 'Incorrect group selection.'
         }
     } elseif ($Target -eq 'store') {
@@ -607,7 +610,7 @@ $hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
 if ($hosted) {
     $E2EInMatrix = $true
     $partitions = @{
-        app = @(@(2, 3, 7), @(5, 1), @(4, 6), @(8))
+        app = @(@(2, 3, 7), @(5, 1, 8), @(4, 6), @(9))
         store = @(@(3), @(1, 2, 4))
     }
     Assert-GroupQueue
