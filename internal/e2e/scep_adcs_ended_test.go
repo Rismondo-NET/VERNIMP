@@ -291,6 +291,104 @@ func TestSCEPADCSEnteredRequestID(t *testing.T) {
 	d.wantSubmissions(1)
 }
 
+// A device can use one key for several requests, so the key does not show that
+// an entered ID is the right one. An ID or a certificate of another order is
+// refused, and the right ID can still be entered.
+func TestSCEPADCSEnteredRequestIDOfAnotherOrder(t *testing.T) {
+	d := newDeviceCA(t, "lab")
+	path, url := d.profile(d.body("Laptops", "one_time"))
+	first := newSCEPDevice(d.world, url)
+	secret := d.challenge(path, endedName)
+	first.enroll(endedName, secret)
+	submit := d.lease(workerchan.SubmitCSR)
+	earlier := d.sign(submit.Operation.Enrollment.CSR, nil)
+	d.report(submit, earlier)
+	d.drive()
+
+	body := d.body("Tablets", "one_time")
+	body["names"] = map[string]any{"dns": []string{"*.lab.example.test"}, "commonNames": []string{"*.lab.example.test"}, "subject": map[string]any{"O": []string{"Example"}}}
+	path, url = d.profile(body)
+	second := newSCEPDevice(d.world, url)
+	second.key, second.cert = first.key, first.cert
+	secret = d.challenge(path, endedName)
+	request := x509.CertificateRequest{Subject: pkix.Name{CommonName: endedName, Organization: []string{"Example"}}, DNSNames: []string{endedName}}
+	if r := second.ask(wire.PKCSReq, second.key, secret, request); r.PKIStatus != wire.PENDING {
+		t.Fatalf("the second request answers %v %v", r.PKIStatus, r.FailInfo)
+	}
+	submit = d.lease(workerchan.SubmitCSR)
+	d.clk.Advance(workerchan.LeaseDuration + time.Second)
+	adcsTick(d.world)
+	d.clk.Advance(24 * time.Hour)
+	adcsTick(d.world)
+	d.poll()
+
+	recovery := "/api/v1/jobs/" + d.newestJob().ID + "/adcs-recovery"
+	enter := func(status int, id int32) map[string]any {
+		t.Helper()
+		return d.admin().must(status, "POST", recovery, map[string]any{"decision": "read_back", "requestId": id})
+	}
+	if out := enter(409, earlier.RequestID); !strings.Contains(fmt.Sprint(out), "another order") {
+		t.Fatalf("the ID of the first order = %v", out)
+	}
+	// The certificate shows it too when the ID is not known here.
+	d.exec(`UPDATE adcs_requests SET request_id=900 WHERE request_id=?`, earlier.RequestID)
+	enter(202, earlier.RequestID)
+	d.report(d.lease(workerchan.RetrieveRequest), earlier)
+	d.drive()
+	if r := second.ask(wire.PKCSReq, second.key, secret, request); r.PKIStatus != wire.PENDING {
+		t.Fatalf("after the certificate of the first order: %v\n%s", r.PKIStatus, d.jobs())
+	}
+	if p := d.admin().must(200, "GET", path, nil); p["stopped"] != nil || d.versionCount() != 1 {
+		t.Fatalf("stopped = %v, %d certificates", p["stopped"], d.versionCount())
+	}
+	own := d.sign(submit.Operation.Enrollment.CSR, nil)
+	enter(202, own.RequestID)
+	d.report(d.lease(workerchan.RetrieveRequest), own)
+	d.drive()
+	if r := second.ask(wire.PKCSReq, second.key, secret, request); r.PKIStatus != wire.SUCCESS || r.Certificate.SerialNumber.Int64() != int64(own.RequestID) {
+		t.Fatalf("after the own ID: %v\n%s", r.PKIStatus, d.jobs())
+	}
+	d.wantSubmissions(2)
+}
+
+// A backup can hold an accepted order whose request was not recorded yet. The
+// original server may have sent it, so nothing is sent after the restore.
+func TestSCEPADCSRestoredBeforeTheRequestIsRecorded(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		d := newDeviceCA(t, "lab")
+		path, url := d.profile(d.body("Laptops", "one_time"))
+		secret := d.challenge(path, endedName)
+		device := newSCEPDevice(d.world, url)
+		if r := device.enroll(endedName, secret); r.PKIStatus != wire.PENDING || d.count(`SELECT count(*) FROM adcs_requests`) != 0 {
+			t.Fatalf("enrollment answers %v, %d requests recorded", r.PKIStatus, d.count(`SELECT count(*) FROM adcs_requests`))
+		}
+		if err := d.app.Audit.Append(d.ctx, audit.Event{Actor: "system", Action: "backup.restored", ObjectType: "system", ObjectID: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		d.reopen()
+		d.at(device)
+		if stopped { // before the request is recorded at all
+			d.exec(`UPDATE jobs SET state='needs_attention',cause_code='adcs_device_order' WHERE id=?`, d.newestJob().ID)
+		}
+		for range 3 {
+			d.clk.Advance(13 * time.Hour)
+			adcsTick(d.world)
+			if l := d.poll(); l.ID != "" && l.Operation.Kind == workerchan.SubmitCSR {
+				t.Fatal("the request is sent again")
+			}
+		}
+		if r := device.enroll(endedName, secret); r.PKIStatus != wire.PENDING {
+			t.Fatalf("before a person decides: %v\n%s", r.PKIStatus, d.jobs())
+		}
+		d.closes("outcome_unknown")
+		if r := device.enroll(endedName, secret); r.PKIStatus != wire.FAILURE {
+			t.Fatalf("the closed request answers %v", r.PKIStatus)
+		}
+		d.wantEnded(path, "adcs_closed")
+		d.wantSubmissions(0)
+	}
+}
+
 // AD CS issues what the profile does not allow. The template is wrong for every
 // device, so nothing of the profile reaches the CA until a person corrected it.
 // The names of the certificates to revoke do not depend on how long the server

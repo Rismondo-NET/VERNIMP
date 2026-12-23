@@ -61,6 +61,9 @@ func (o scepOrders) Place(ctx context.Context, tx *sql.Tx, order scep.Order) (st
 		approval.SCEPProfileParam: order.Profile, "after_version": after}
 	if order.Template != "" {
 		params[approval.SCEPTemplateParam] = order.Template
+		if params[adcs.AcceptedParam], err = adcs.Accepted(ctx, tx); err != nil {
+			return "", err
+		}
 	}
 	job, created, err := o.s.Engine.SubmitTx(ctx, tx, engine.JobSpec{
 		Kind: acme.Kind, IdempotencyKey: "scep:" + order.Request, SubjectType: "certificate", SubjectID: order.Certificate.ID,

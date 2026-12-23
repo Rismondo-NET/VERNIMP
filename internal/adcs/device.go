@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -64,6 +65,24 @@ func (s *Issuer) devices() (Devices, error) {
 	return nil, errors.New("the SCEP and EST service is not available yet")
 }
 
+// AcceptedParam keeps the last restore that the server knew of when it accepted
+// the order of a device. A backup can hold the order and not yet its request.
+const AcceptedParam = "accepted_restore_seq"
+
+// Accepted returns the value of AcceptedParam for a new order.
+func Accepted(ctx context.Context, q store.Querier) (string, error) {
+	var seq int64
+	err := q.QueryRowContext(ctx, `SELECT `+restoreCheckpoint).Scan(&seq)
+	return strconv.FormatInt(seq, 10), err
+}
+
+// restoredSince says whether the server was restored after it accepted the
+// order. The original server may have sent the request after the backup.
+func restoredSince(ctx context.Context, q store.Querier, job engine.Job) (bool, error) {
+	now, err := Accepted(ctx, q)
+	return err == nil && job.Params[AcceptedParam] != now, err
+}
+
 func (s *Issuer) prepareDevice(ctx context.Context, job engine.Job, sub subject) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := noneOpen(ctx, tx, job); err != nil {
@@ -82,8 +101,21 @@ func (s *Issuer) prepareDevice(ctx context.Context, job engine.Job, sub subject)
 		if repeated {
 			return cause.With(remote.Errorf(remote.Terminal, "%s", cause.Sentence(cause.Cause{Code: cause.ADCSDeviceRepeated}, false)), cause.ADCSDeviceRepeated, nil)
 		}
-		return s.record(ctx, tx, job, sub, "", csr)
+		return s.recordDevice(ctx, tx, job, sub, csr)
 	})
+}
+
+// recordDevice stores the request with the restore state of the accepted order.
+func (s *Issuer) recordDevice(ctx context.Context, tx *sql.Tx, job engine.Job, sub subject, csr []byte) error {
+	seq, err := strconv.ParseInt(job.Params[AcceptedParam], 10, 64)
+	if err != nil {
+		seq = -1 // no restore state is known, so nothing is sent
+	}
+	if err := s.record(ctx, tx, job, sub, "", csr); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE adcs_requests SET restore_audit_seq=? WHERE job_id=?`, seq, job.ID)
+	return err
 }
 
 func (s *Issuer) verifyDevice(ctx context.Context, job engine.Job, sub subject, r request, result workerchan.EnrollmentResult) (*x509.Certificate, []*x509.Certificate, error) {
@@ -134,7 +166,12 @@ func deviceFailure(code, reason string, id int32) error {
 func DeviceOutcome(ctx context.Context, tx *sql.Tx, jobID string) (state, disposition string, open bool, err error) {
 	r, err := requestOf(ctx, tx, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, nil
+		job, err := engine.JobIn(ctx, tx, jobID)
+		if err != nil {
+			return "", "", false, err
+		}
+		open, err = restoredSince(ctx, tx, job)
+		return "", "", open, err
 	}
 	if err != nil {
 		return "", "", false, err
@@ -187,6 +224,11 @@ func closeCase(ctx context.Context, q store.Querier, job engine.Job) (string, er
 	}
 	r, err := requestOf(ctx, q, job.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if restored, err := restoredSince(ctx, q, job); err != nil {
+			return "", err
+		} else if restored {
+			return CloseUnknown, nil
+		}
 		return CloseNotSent, nil
 	}
 	if err != nil {
@@ -241,6 +283,9 @@ func Status(ctx context.Context, q store.Querier, certificateID string) (*store.
 		out.CloseCase = which
 	default:
 		out, err = &store.ADCSStatus{State: "not_sent", JobID: job.ID, Device: true, CloseCase: which}, nil
+		if which == CloseUnknown {
+			out.State = "unknown"
+		}
 	}
 	return out, err
 }
@@ -261,21 +306,21 @@ func (s *Issuer) Close(ctx context.Context, tx *sql.Tx, job engine.Job, actor st
 		return nil
 	case CloseNotSent:
 		state = "refused" // so that this CSR counts as never sent
-		if _, err := requestOf(ctx, tx, job.ID); errors.Is(err, sql.ErrNoRows) {
-			sub, err := s.subject(ctx, tx, job)
-			if err != nil {
-				return err
-			}
-			csr, err := store.CertificatePublicCSR(ctx, tx, job.SubjectID)
-			if err != nil {
-				return err
-			}
-			if err := s.record(ctx, tx, job, sub, "", csr); err != nil {
-				return err
-			}
-		} else if err != nil {
+	}
+	if _, err := requestOf(ctx, tx, job.ID); errors.Is(err, sql.ErrNoRows) {
+		sub, err := s.subject(ctx, tx, job)
+		if err != nil {
 			return err
 		}
+		csr, err := store.CertificatePublicCSR(ctx, tx, job.SubjectID)
+		if err != nil {
+			return err
+		}
+		if err := s.recordDevice(ctx, tx, job, sub, csr); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
 	}
 	// An ID that a person entered never proved to belong to the request.
 	if _, err := tx.ExecContext(ctx, `UPDATE adcs_requests SET state=?,request_id=CASE operator_request_id WHEN 0 THEN request_id ELSE 0 END,operator_request_id=0,disposition=?,checked_ms=? WHERE job_id=?`,

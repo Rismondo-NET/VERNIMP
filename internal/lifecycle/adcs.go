@@ -69,7 +69,7 @@ func (a Acting) RecoverADCSRequest(ctx context.Context, jobID string, in ADCSRec
 		}
 		return a.s.admitRetry(ctx, tx, job, scope, a.who.ID)
 	})
-	if errors.Is(err, adcs.ErrDeviceOnce) {
+	if errors.Is(err, adcs.ErrDeviceOnce) || errors.Is(err, adcs.ErrOtherOrder) {
 		return out, conflictf("%v", err)
 	}
 	if errors.Is(err, adcs.ErrRecoveryUnavailable) || errors.Is(err, engine.ErrNotRetryable) {

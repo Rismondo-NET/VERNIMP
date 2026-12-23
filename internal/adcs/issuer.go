@@ -346,6 +346,23 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 		r.state, r.disposition = "parked", result.Disposition
 		return parked(r)
 	case "issued":
+		if r.operatorID {
+			// The other order can have got this ID or certificate since a person entered the ID.
+			leaf := ""
+			if cert, err := x509.ParseCertificate(result.Leaf); err == nil {
+				leaf = pki.Fingerprint(cert)
+			}
+			other, err := otherOrder(ctx, s.DB.SQL(), job.ID, sub.profile.CAConfig, r.id, leaf)
+			if err != nil {
+				return err
+			}
+			if other {
+				if err := s.update(ctx, job.ID, r, "unknown", cause.ADCSInvalidCertificate); err != nil {
+					return err
+				}
+				return unusable("The certificate of the entered CA request ID belongs to another order in VERNIMP. Enter the ID of this order", r)
+			}
+		}
 		if err := s.saveVersion(ctx, job, sub, r, result); err != nil {
 			var bad *engine.Parked
 			if !errors.As(err, &bad) {

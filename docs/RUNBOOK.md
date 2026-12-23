@@ -633,7 +633,7 @@ VERNIMP renews it like any other certificate, and the profile uses the new versi
 
 #### When a profile stops after a wrong certificate
 
-If AD CS issues a certificate that the profile does not allow, VERNIMP withholds it and sends nothing more of this profile to the CA. An alert opens once. The profile shows **Stopped** and names the CA requests. New requests and renewals are refused at once, and their challenges or secrets stay valid. Requests that were accepted but not sent yet are refused too. Devices with a valid certificate keep it.
+If AD CS issues a certificate that the profile does not allow, VERNIMP withholds it and sends nothing more of this profile to the CA. An alert opens once. The profile shows **Stopped** and names the newest 20 CA requests. **Enrollments** shows the others with the same reason. New requests and renewals are refused at once, and their challenges or secrets stay valid. Requests that were accepted but not sent yet are refused too. Devices with a valid certificate keep it.
 
 1. Revoke the named certificates in the Certification Authority console. They are valid, although no device has them.
 2. Open the certificate. The latest order says what was wrong. Correct the template: the subject must be **Supply in the request**. The template may leave out subject fields, but it may not add any. It may give only the uses that the profile allows. Or correct the profile.
@@ -645,7 +645,7 @@ If AD CS issues a certificate that the profile does not allow, VERNIMP withholds
 
 1. Open the certificate of the request, then **AD CS request**.
 2. In the Certification Authority console, look under **Issued Certificates**, **Pending Requests** and **Failed Requests** for a request of the agent's computer account at that time. **AD CS request** names the agent.
-3. If you find it, choose **Enter CA request ID…**. VERNIMP reads the certificate and checks it against the original request.
+3. If you find it, choose **Enter CA request ID…**. VERNIMP reads the certificate and checks it against the original request. An ID that belongs to another order is refused.
 4. If the CA has none, choose **Close request…**. The device is refused and can enroll again with a new challenge.
 
 **Close request…** ends every request of a device whose job stopped without a certificate, and a renewal is then possible again. The dialog says what applies:

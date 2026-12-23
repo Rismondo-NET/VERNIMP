@@ -58,12 +58,37 @@ func (s *Issuer) CheckResubmit(ctx context.Context, q store.Querier, scope appro
 	return err
 }
 
+// ErrOtherOrder refuses a CA request ID that another order already has.
+var ErrOtherOrder = errors.New("this CA request ID belongs to another order in VERNIMP. Look for the request of this order in the history of the CA and enter its ID")
+
+// otherOrder says whether the CA request or the certificate that a person points
+// to belongs to another order. The key does not show that: a device can use one
+// key for several requests.
+func otherOrder(ctx context.Context, q store.Querier, jobID, config string, id int32, fingerprint string) (bool, error) {
+	var other bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM adcs_requests r JOIN adcs_profiles p ON p.ca_profile_id=r.ca_profile_id
+			WHERE r.job_id<>? AND r.request_id=? AND r.operator_request_id=0 AND p.ca_config=? COLLATE NOCASE)
+		OR EXISTS(SELECT 1 FROM versions WHERE order_id<>? AND fingerprint=?)`, jobID, id, config, jobID, fingerprint).Scan(&other)
+	return other, err
+}
+
 // Recover records a read-back ID or one authorized submission of the saved CSR.
 // It runs inside the transaction that resumes the original job.
 func (s *Issuer) Recover(ctx context.Context, tx *sql.Tx, job engine.Job, actor string, requestID int32) error {
 	scope, err := s.RecoveryScope(ctx, tx, job)
 	if err != nil {
 		return err
+	}
+	if requestID != 0 {
+		sub, err := s.subject(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if other, err := otherOrder(ctx, tx, job.ID, sub.profile.CAConfig, requestID, ""); err != nil {
+			return err
+		} else if other {
+			return ErrOtherOrder
+		}
 	}
 	state, grant, decision := "unknown", "", "read_back"
 	if requestID == 0 {
