@@ -941,6 +941,18 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if _, err = tx.ExecContext(ctx, `UPDATE worker_operations SET state='reported',result=?,reported_status=? WHERE id=?`, result, report.Status, r.id); err != nil {
 			return err
 		}
+		if o.Enrollment != nil {
+			// The device waits. Read the answer now and not at the next check.
+			now := store.Ms(c.Clock.Now())
+			for _, wake := range []string{
+				`UPDATE steps SET next_run_ms=?1 WHERE job_id=?2 AND state='waiting' AND next_run_ms>?1`,
+				`UPDATE jobs SET next_run_ms=?1 WHERE id=?2 AND state='queued' AND next_run_ms>?1`,
+			} {
+				if _, err = tx.ExecContext(ctx, wake, now, o.Enrollment.Intent); err != nil {
+					return err
+				}
+			}
+		}
 		if readOnly(o.Kind) || o.Enrollment != nil || o.Kind == DNSChallenge {
 			if report.Status == "ok" {
 				if err = c.Audit.CloseAlert(ctx, tx, "worker_host", h.ID, LeaseCondition); err != nil {

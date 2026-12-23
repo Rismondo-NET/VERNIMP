@@ -25,6 +25,7 @@ const (
 	registrationArchived    = "archived"
 	registrationNotIssued   = "not_issued"
 	registrationNoKey       = "no_key"
+	registrationKeyBroken   = "key_unusable"
 	registrationRevoked     = "revoked"
 	registrationExpired     = "expired"
 	registrationEarly       = "not_valid_yet"
@@ -45,6 +46,8 @@ func registrationMessage(problem string) string {
 		return "it has not been issued yet"
 	case registrationNoKey:
 		return "VERNIMP does not hold the private key of its current version"
+	case registrationKeyBroken:
+		return "its stored private key cannot be read or does not belong to it. Renew it"
 	case registrationRevoked:
 		return "its current version is revoked. Renew it"
 	case registrationExpired:
@@ -76,6 +79,9 @@ type RegistrationCertificate struct {
 	Message string `json:"message,omitempty"`
 	// OtherIssuer says that the CA signs with another certificate since.
 	OtherIssuer bool `json:"otherIssuer,omitempty"`
+	// Delivered says that a destination is or was set up for it, whatever became
+	// of the delivery. Its key can then also be outside VERNIMP.
+	Delivered bool `json:"delivered,omitempty"`
 }
 
 type registration struct {
@@ -90,6 +96,13 @@ type registration struct {
 func (s *Server) registration(ctx context.Context, q store.Querier, ca store.CAProfile, id string) (registration, error) {
 	r := registration{RegistrationCertificate: RegistrationCertificate{ID: id}}
 	problem, err := s.readRegistration(ctx, q, ca, &r)
+	if err == nil && problem == "" {
+		// What the records say is not enough: devices need the key itself.
+		v := r.versions[0]
+		if _, keyErr := s.openCredential(ctx, q, v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey, r.leaf); keyErr != nil {
+			problem, err = registrationKeyBroken, ctx.Err()
+		}
+	}
 	r.Problem, r.Message = problem, registrationMessage(problem)
 	return r, err
 }
@@ -103,6 +116,9 @@ func (s *Server) readRegistration(ctx context.Context, q store.Querier, ca store
 		return "", err
 	}
 	r.Name = c.Name
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bindings WHERE certificate_id=?1) OR EXISTS(SELECT 1 FROM deployments WHERE certificate_id=?1)`, c.ID).Scan(&r.Delivered); err != nil {
+		return "", err
+	}
 	if r.versions, err = store.ListVersions(ctx, q, c.ID); err != nil {
 		return "", err
 	}

@@ -507,6 +507,96 @@ func TestSCEPADCSForeignKeyIdentifier(t *testing.T) {
 	}
 }
 
+// The agent answered in time, but the server was down until after the time for
+// the request. The answer counts, and nobody can close the request before.
+func TestSCEPADCSReadsAnAnswerAfterTheDeadline(t *testing.T) {
+	t.Parallel()
+	for _, parked := range []bool{false, true} {
+		d := newDeviceCA(t, "lab")
+		path, url := d.profile(d.body("Laptops", "one_time"))
+		secret := d.challenge(path, endedName)
+		device := newSCEPDevice(d.world, url)
+		device.enroll(endedName, secret)
+		submit := d.lease(workerchan.SubmitCSR)
+		job := d.newestJob()
+		adcsReport(d.world, d.peer, submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+		if parked {
+			d.exec(`UPDATE jobs SET state='needs_attention',cause_code='adcs_unknown' WHERE id='` + job.ID + `'`)
+		}
+		d.clk.Advance(25 * time.Hour)
+		d.reopen()
+		d.at(device)
+		if parked {
+			view := d.admin().must(200, "GET", "/api/v1/certificates/"+job.SubjectID, nil)["adcsRequest"].(map[string]any)
+			if view["closeCase"] != nil {
+				t.Fatalf("a request with a waiting answer can be closed: %v", view)
+			}
+			d.admin().must(409, "POST", "/api/v1/jobs/"+job.ID+"/adcs-recovery", map[string]any{"decision": "close"})
+			d.admin().must(202, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
+		}
+		d.drive()
+		if h := d.history(path); h["state"] != "issued" {
+			t.Fatalf("parked %v: history = %v\n%s", parked, h, d.jobs())
+		}
+		d.wantSubmissions(1)
+	}
+}
+
+// The answer of the agent is read at once and not at the next planned check.
+func TestSCEPADCSReadsTheAnswerAtOnce(t *testing.T) {
+	t.Parallel()
+	d := newDeviceCA(t, "lab")
+	path, url := d.profile(d.body("Laptops", "one_time"))
+	device := newSCEPDevice(d.world, url)
+	device.enroll(endedName, d.challenge(path, endedName))
+	submit := d.lease(workerchan.SubmitCSR)
+	adcsTick(d.world) // plans the next check
+	adcsReport(d.world, d.peer, submit, d.sign(submit.Operation.Enrollment.CSR, nil))
+	for range 5 {
+		adcsTick(d.world)
+	}
+	if n := d.count(`SELECT count(*) FROM adcs_requests WHERE state='issued'`); n != 1 {
+		t.Fatalf("the answer waits for the next check\n%s", d.jobs())
+	}
+}
+
+// A profile that stopped names every certificate to revoke.
+func TestSCEPADCSStoppedProfileNamesAll(t *testing.T) {
+	t.Parallel()
+	d := newDeviceCA(t, "lab")
+	path, url := d.profile(d.body("Laptops", "one_time"))
+	newSCEPDevice(d.world, url).enroll(endedName, d.challenge(path, endedName))
+	submit := d.lease(workerchan.SubmitCSR)
+	d.report(submit, d.sign(submit.Operation.Enrollment.CSR, func(c *x509.Certificate) any {
+		c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+		return nil
+	}))
+	d.drive()
+	columns := ""
+	rows, err := d.app.DB.SQL().Query(`SELECT name FROM pragma_table_info('scep_requests') WHERE name NOT IN ('id','transaction_id','job_id')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		columns += "," + name
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	d.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<104)
+		INSERT INTO scep_requests(id,transaction_id,job_id` + columns + `) SELECT 'copy'||i,'copy'||i,''` + columns + ` FROM scep_requests,n`)
+	stopped, _ := d.admin().must(200, "GET", path, nil)["stopped"].(map[string]any)
+	if list, _ := stopped["certificates"].([]any); len(list) != 105 {
+		t.Fatalf("%d listed", len(list))
+	}
+}
+
 // movingClock goes on by a millisecond with each reading.
 type movingClock struct{ *clock.Fake }
 

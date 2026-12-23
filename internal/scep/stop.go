@@ -33,7 +33,7 @@ const unsettled = `q.state='issuing' AND a.state='failed' AND a.disposition IN (
 // Stop says why a profile sends nothing to the CA.
 type Stop struct {
 	At time.Time `json:"at"`
-	// Certificates are the newest ones that the CA issued and no device got.
+	// Certificates are all that the CA issued and no device got, the newest first.
 	Certificates []Withheld `json:"certificates"`
 }
 
@@ -49,7 +49,7 @@ func (s *Server) withheld(ctx context.Context, p *Profile) error {
 	}
 	p.Stopped = &Stop{At: store.T(p.stopped), Certificates: []Withheld{}}
 	rows, err := s.db().QueryContext(ctx, `SELECT COALESCE(a.request_id,0),q.identity,COALESCE(q.certificate_id,'') FROM scep_requests q LEFT JOIN adcs_requests a ON a.job_id=q.job_id
-		WHERE q.profile_id=? AND ((q.cause=? AND q.updated_ms>=?) OR (`+unsettled+`)) ORDER BY q.updated_ms DESC,q.rowid DESC LIMIT 20`, p.ID, OrderUnusable, p.stopped)
+		WHERE q.profile_id=? AND ((q.cause=? AND q.updated_ms>=?) OR (`+unsettled+`)) ORDER BY q.updated_ms DESC,q.rowid DESC`, p.ID, OrderUnusable, p.stopped)
 	if err != nil {
 		return err
 	}

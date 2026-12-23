@@ -709,7 +709,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM scep_profiles WHERE id=?", id); err != nil {
 			return err
 		}
-		for _, condition := range []string{grantCondition, intuneCondition, stopCondition} {
+		for _, condition := range []string{grantCondition, intuneCondition, stopCondition, registrationCondition} {
 			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, condition); err != nil {
 				return err
 			}

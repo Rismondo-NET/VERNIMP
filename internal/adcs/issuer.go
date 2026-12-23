@@ -257,7 +257,12 @@ func (s *Issuer) enroll(ctx context.Context, job engine.Job) error {
 		}
 	}
 	if !s.Clock.Now().Before(r.deadline) {
-		return parked(r)
+		// The agent can have answered in time while this server was down.
+		if answered, err := workerchan.EnrollmentAnswered(ctx, s.DB.SQL(), job.ID, r.poll); err != nil {
+			return err
+		} else if !answered {
+			return parked(r)
+		}
 	}
 	e := &workerchan.EnrollmentOperation{CAConfig: sub.profile.CAConfig, Template: sub.profile.Template, Intent: job.ID, Poll: r.poll}
 	if r.state == "submitting" && r.resubmitApproval == "" {

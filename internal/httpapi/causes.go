@@ -58,8 +58,12 @@ func deliveryCause(d store.Deployment, places []store.DeploymentBinding) *causeV
 	for _, p := range places {
 		unproved = unproved || p.RestoredUnverified()
 	}
-	if d.FailureCode == cause.RolledBackByAdmin && !unproved {
-		return newCause(c, true, "info")
+	if d.FailureCode == cause.RolledBackByAdmin {
+		confirmed := rolledBack && !unproved
+		if confirmed || d.State == deploy.StateRollingBack {
+			return newCause(c, confirmed, "info")
+		}
+		return newCause(c, false, "error")
 	}
 	severity := "error"
 	if (rolledBack && !unproved) || d.FailureCode == "verification_propagation_pending" {
