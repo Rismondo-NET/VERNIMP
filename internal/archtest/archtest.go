@@ -85,11 +85,11 @@ var handlerReads = map[string][]string{
 	// (lifecycle.retireBlocker, store.GetDeliveryRetireFacts) and writes nothing.
 	"DeliveryRetireAvailable": nil,
 	"DeliveryStopReason":      nil, // Same read-only checks, with the stop policy.
-	"Adapters":                {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "Steps"},
+	"Adapters":                {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "JobsAt", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
 	"Approvals":     {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "ReportSends"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends"},
 }
 
 // storeWrite is how a store function that changes something is named.

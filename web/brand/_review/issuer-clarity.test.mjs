@@ -162,7 +162,7 @@ test('the empty ACME profile list invites only administrators to create one', ()
   assert.match(viewer, /A VERNIMP administrator creates ACME profiles/);
 });
 
-const certificateFiles = ['inventory.js', 'views-monitor.js', 'views-templates.js', 'views-certs.js'];
+const certificateFiles = ['tables.js', 'views-monitor.js', 'views-templates.js', 'views-certs.js'];
 const certificate = { id: 'cert_1', name: 'Web', names: ['web.example.test'], caProfile: 'Lab CA', environment: 'lab', totalBindings: 0, rows: [], versions: [] };
 
 test('Remove stays in the list and the review explains the archive and a paused restore', () => {

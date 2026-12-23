@@ -133,9 +133,15 @@
         return html`${heading}<p><a href="#hosts">Show all team hosts</a></p>
           ${selected ? table(columns, [row(selected)], 'Selected team host') : html`<p role="status">This host is unavailable.</p>`}`;
       }
-      return html`${heading}${hosts.length ? V.inventory.table('host', hosts, {
-        columns, caption: 'Hosts available to your teams', placeholder: 'Filter by host name',
-        describe: h => ({ name: h.hostname, state: h.state }), row,
+      return html`${heading}${hosts.length ? V.tables.list('host', hosts, {
+        caption: 'Hosts available to your teams', noun: 'hosts', placeholder: 'Search host name', sort: 'name',
+        search: (h) => [h.hostname, h.state, h.environment],
+        filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: (h) => h.state }, V.tables.environmentFilter],
+        columns: [
+          { id: 'name', label: 'Host', locked: true, value: (h) => h.hostname, cell: (h) => h.hostname },
+          V.tables.environmentColumn({ fit: false }),
+          { id: 'state', label: 'State', value: (h) => h.state, cell: (h) => h.state },
+        ],
       }) : html`<p>No hosts are available to your teams.</p>`}`;
     },
   };
@@ -151,24 +157,36 @@
         cas: cas.caProfiles, dns: dns.dnsProfiles, connections: connections.connectionProfiles };
     },
     render(data) {
+      const named = (items, ids) => (ids || []).map((id) => items.find((item) => item.id === id)?.name).filter(Boolean).join(', ');
       const heading = V.settingsTitle('teams', 'Manage team membership and access to certificates and consumers.',
         data && button('New team', { action: 'edit-team', tone: 'primary' }));
       if (!data) return html`${heading}<p>Only administrators can manage teams.</p>`;
       return html`${heading}${panel('Owner teams', data.teams.length
-        ? table(['Team', 'Member sources', 'CA profiles', 'DNS profiles', 'Actions'], data.teams.map((team) => [
-          team.name, team.memberSources.length, team.caProfileIds.length, team.dnsProfileIds.length,
-          html`<div class="row-actions">
-            <button type="button" data-action="edit-team" data-id="${team.id}" aria-label="Edit ${team.name}">Edit…</button>
-            ${button('Assign ownership…', { action: 'assign-owner-team', data: { id: team.id } })}
-          </div>`,
-        ]), 'Owner teams')
+        ? V.tables.list('team', data.teams, {
+          caption: 'Owner teams', noun: 'teams', placeholder: 'Search team or profile', sort: 'name',
+          search: (team) => [team.name, named(data.cas, team.caProfileIds), named(data.dns, team.dnsProfileIds)],
+          columns: [
+            { id: 'name', label: 'Team', locked: true, value: (team) => team.name, cell: (team) => team.name },
+            ...[['members', 'Member sources', 'memberSources'], ['cas', 'CA profiles', 'caProfileIds'], ['dns', 'DNS profiles', 'dnsProfileIds']].map(([id, label, field]) =>
+              ({ id, label, type: 'number', value: (team) => team[field].length, cell: (team) => team[field].length })),
+            V.tables.plain('ca-names', 'CA profile names', (team) => named(data.cas, team.caProfileIds)),
+            V.tables.plain('dns-names', 'DNS profile names', (team) => named(data.dns, team.dnsProfileIds)),
+            { id: 'actions', label: 'Actions', locked: true, cell: (team) => html`<div class="row-actions">
+              <button type="button" data-action="edit-team" data-id="${team.id}" aria-label="Edit ${team.name}">Edit…</button>
+              ${button('Assign ownership…', { action: 'assign-owner-team', data: { id: team.id } })}
+            </div>` },
+          ],
+        })
         : empty('No teams yet', 'Choose New team to let people request certificates. A team owns consumers, and its members can ask for certificates within the CA and DNS profiles you assign.'))}
-        ${data.connections.length > 0 && panel('Target connection access', table(['Target connection', 'Available to teams', 'Actions'],
-          data.connections.map((connection) => [
-            connection.name,
-            (connection.availableTeamIds || []).map((id) => data.teams.find((team) => team.id === id)?.name).filter(Boolean).join(', ') || 'None',
-            html`<button type="button" data-action="edit-connection-teams" data-id="${connection.id}" aria-label="Edit access for ${connection.name}">Edit access…</button>`,
-          ]), 'Target connection access'))}`;
+        ${data.connections.length > 0 && panel('Target connection access', V.tables.list('connection-access', data.connections, {
+          caption: 'Target connection access', noun: 'connections', placeholder: 'Search connection or team', sort: 'name', prefix: 'access', quiet: true,
+          search: (connection) => [connection.name, named(data.teams, connection.availableTeamIds)],
+          columns: [
+            { id: 'name', label: 'Target connection', locked: true, value: (connection) => connection.name, cell: (connection) => connection.name },
+            { id: 'teams', label: 'Available to teams', value: (connection) => named(data.teams, connection.availableTeamIds), cell: (connection) => named(data.teams, connection.availableTeamIds) || 'None' },
+            { id: 'actions', label: 'Actions', locked: true, cell: (connection) => html`<button type="button" data-action="edit-connection-teams" data-id="${connection.id}" aria-label="Edit access for ${connection.name}">Edit access…</button>` },
+          ],
+        }))}`;
     },
   };
 

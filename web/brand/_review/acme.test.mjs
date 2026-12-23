@@ -27,6 +27,7 @@ function views(file, capabilities = [], overrides = {}) {
     approvals: { certificatePanel: () => '' },
   };
   const context = { window: { Vernimp: app } };
+  vm.runInNewContext(readFileSync(staticFile('tables.js'), 'utf8'), context);
   if (file === 'views-certs.js') {
     vm.runInNewContext(readFileSync(staticFile('views-monitor.js'), 'utf8'), context);
     vm.runInNewContext(readFileSync(staticFile('views-templates.js'), 'utf8'), context);

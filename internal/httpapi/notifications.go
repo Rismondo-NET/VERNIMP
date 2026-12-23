@@ -101,6 +101,14 @@ func (s *Server) deleteNotificationRule(c *call) (int, any, error) {
 }
 
 func (s *Server) notificationOutbox(c *call) (int, any, error) {
+	if q := c.r.URL.Query(); q.Has("q") || q.Has("sort") || q.Has("since") || q.Has("after") || q.Has("state") || q.Has("channel") {
+		ask, err := notify.ParseOutbox(q)
+		if err != nil {
+			return answer(nil, err)
+		}
+		page, err := s.Service.Notifications.OutboxPage(c.r.Context(), q.Get("state"), q.Get("channel"), ask)
+		return notificationAnswer(http.StatusOK, map[string]any{"messages": page.Messages, "total": page.Total, "all": page.All, "next": page.Next}, err)
+	}
 	limit := 0
 	if raw := c.r.URL.Query().Get("limit"); raw != "" {
 		var err error

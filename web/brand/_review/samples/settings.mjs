@@ -38,6 +38,7 @@ export function liveRoutes({ production }) {
     ['settings-connections', 'consumers/connections'],
     ['settings-connections-new', 'consumers/connections/new'],
     ['settings-policy', 'settings/policy'],
+    ['settings-tenants', 'settings/tenants'],
     ['settings-trust', 'settings/trust'],
     ['settings-users', 'settings/users'],
     ['settings-teams', 'settings/teams'],

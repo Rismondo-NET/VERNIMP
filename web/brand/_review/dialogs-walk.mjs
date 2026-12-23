@@ -1,4 +1,6 @@
 // Console editors against the loopback development server. All credentials are disposable fixtures.
+import { missedFields } from './reach.mjs';
+
 export async function dialogsWalk({ page, get, check, hash, server, dev, selectLabel, signIn, submitForm, confirmDialog, ADMIN, CONTRAST }) {
   const widthModes = [1280, 390];
   const moreTrigger = '#main [popovertarget="connection-actions-connection_uncontacted_example"]';
@@ -55,7 +57,8 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
         }
         await page.shot(`editors-${name}-${theme}-${width}`);
         if (name === 'connections') {
-          await page.eval(`document.querySelector(${JSON.stringify(moreTrigger)}).focus()`);
+          // Focus alone does not scroll to a button that already has it. At the lower edge the menu has to open upwards.
+          await page.eval(`(() => { const more = document.querySelector(${JSON.stringify(moreTrigger)}); more.scrollIntoView({ block: 'end' }); more.focus(); })()`);
           await page.key('Enter', 13, '\r');
           const menu = '#connection-actions-connection_uncontacted_example:popover-open';
           check(`More opens the credential action at ${width}px in ${theme}`, await page.visible(`${menu} [data-action=replace-connection]`));
@@ -108,6 +111,8 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await selectLabel(page, '#connection-form-adapter', 'FortiGate');
   check('Changing the destination removes previous setup instructions', !(await page.text('#connection-form')).includes('Application.ReadWrite.OwnedBy'));
   await page.fill('#connection-form-host', 'firewall.example.test');
+  await fieldPlacement('Add connection starts with every field in view at 1280 × 900',
+    ['#connection-form-name', '#connection-form-adapter', '#connection-form-host', '#connection-form-port', '#connection-form-environment'], ['#connection-form-token']);
   await layouts('connection-new');
   await page.click('#connection-form-cancel');
   await page.click('[data-discard-edits]');
@@ -139,12 +144,28 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   check('connection verification flags the short pin as it is entered', (await page.text('#connection-form-pins-error')).includes('64 hexadecimal'));
   await page.fill('#connection-form-pins', server.device.pin);
   check('a valid pin clears the error without a submit', !(await page.text('#connection-form-pins-error')));
+  // Its help text is always shown, so manual trust in Add connection may scroll. Nothing may be out of reach.
+  await layouts('connection-manual');
+  const missed = await missedFields(page, 'connection-form', '#connection-form-pins');
+  check('Add connection with manual trust: every field is reached by keyboard and by scrolling at 1280 × 900', !missed.length, missed.join(' | '));
+  await page.click('#connection-form .field-fold > summary');
+  await layouts('connection-manual-ca');
+  await page.click('#connection-form .field-fold > summary');
   await page.fill('#connection-form-token', server.device.token);
   await page.check('#connection-form-allowLoopback');
   await submitForm(page, 'connection-form', 'consumers/connections');
   const unused = (await get('/api/v1/connection-profiles')).connectionProfiles.find((p) => p.name === 'Unused dialog connection');
   await hash(page, `settings/connections/${unused.id}`);
   check('legacy connection detail bookmark opens the same connection', await page.eval(`location.hash===${JSON.stringify(`#consumers/connections/${unused.id}`)} && document.querySelector('#main h1')?.textContent.trim()==='Unused dialog connection'`));
+  await page.click('[data-action=change-management-address]');
+  await page.wait(`document.querySelector('#change-address-pins')`, 'the form for another address');
+  await layouts('connection-address');
+  await page.click('#change-address [data-manual-trust]');
+  await page.click('#change-address .field-fold > summary');
+  await layouts('connection-address-ca');
+  await page.click('#change-address-cancel');
+  if (await page.exists('.editor-discard:not([hidden])')) await page.click('[data-discard-edits]');
+  await page.wait(`!document.querySelector('#modal').open`, 'the form for another address to close');
   await hash(page, `consumers/connections/${unused.id}/pins`);
   await page.click('[data-action=edit-connection-pins]');
   const draftPin = 'a'.repeat(64);
@@ -212,14 +233,26 @@ export async function dialogsWalk({ page, get, check, hash, server, dev, selectL
   await page.fill('#consumer-form-host', server.device.host);
   await page.fill('#consumer-form-port', String(server.device.port === 65534 ? 65533 : 65534));
   await page.fill('#consumer-form-environment', 'lab');
+  await page.check('#consumer-form-allowLoopback');
+  await page.click('#consumer-form [data-check-device]');
+  await page.wait(`/Address allowed/.test(document.querySelector('#consumer-form [data-certificate-status]').textContent)`, 'the allowed address');
+  await fieldPlacement('consumer with an inline connection fits without scrolling at 1280 × 900 after Check address',
+    ['#consumer-form-name', '#consumer-form-host'], ['#consumer-form-token', '#consumer-form-allowLoopback', '#consumer-form-testAfterSave']);
   await page.click('#consumer-form [data-manual-trust]');
   await page.fill('#consumer-form-pins', server.device.pin);
-  await page.check('#consumer-form-allowLoopback');
-  check('the Add consumer dialog keeps its width and shows only access guidance for new connections', await page.eval(`document.querySelector('#modal').getBoundingClientRect().width === ${modalWidth} && document.querySelector('#modal .editor-summary > [data-access-help]:only-child')?.textContent.includes('dedicated API administrator')`));
+  check('the Add consumer dialog keeps its width and shows only folded access and service guidance for new connections', await page.eval(`(() => {
+    const guidance = [...document.querySelectorAll('#modal .editor-summary > *')];
+    return document.querySelector('#modal').getBoundingClientRect().width === ${modalWidth} && guidance.length === 2
+      && guidance[0].matches('details[data-access-help]:not([open])') && guidance[0].textContent.includes('dedicated API administrator')
+      && guidance[1].matches('details[data-service-help]:not([open])') && guidance[1].textContent.includes('Saving this consumer adds no bindings');
+  })()`));
   await fieldPlacement('consumer with an inline connection uses both columns without scrolling at 1280 × 900',
     ['#consumer-form-name', '#consumer-form-adapter', '#consumer-form-connectionMode', '#consumer-form-host', '#consumer-form-port', '#consumer-form-environment'],
     ['#consumer-form-pins', '#consumer-form-trustedRootsPem', '#consumer-form-token', '#consumer-form-allowLoopback']);
   await layouts('consumer-inline');
+  await page.click('#consumer-form .field-fold > summary');
+  await layouts('consumer-inline-ca');
+  await page.click('#consumer-form .field-fold > summary');
   await page.fill('#consumer-form-token', server.device.token);
   const start = page.requests.length;
   await page.rules([{ match: (url, method) => url.endsWith('/api/v1/consumers') && method === 'POST', fulfill: { code: 409, body: { error: 'Consumer could not be saved in this test.' } } }]);

@@ -17,7 +17,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
     if (!nodes.has(selector)) nodes.set(selector, {
       id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '',
       classList: { toggle() {}, remove() {} }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
-      showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false,
+      showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false, closest: () => null,
       append(text) { this.textContent += text; }, querySelectorAll: () => [], querySelector: lookup,
     });
     return nodes.get(selector);
@@ -32,7 +32,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const history = { replaceState(_state, _title, value) { location.hash = value; } };
   const view = (name) => ({ title: name, section: name, load: async () => { loaded.push(name); return { name }; }, render: () => 'Example page' });
   const V = { actions: { register: (name, f) => actions.set(name, f) }, views: { overview: view('overview'), certificate: view('certificate'), requests: view('requests') },
-    inventory: { bind() {} }, setupGuide: { shouldOpen: async () => false }, alertClear: { isUnread: () => false, isClearedByMe: () => false },
+    tables: { bind() {}, asked: () => 0, menuOpen: () => false }, setupGuide: { shouldOpen: async () => false }, alertClear: { isUnread: () => false, isClearedByMe: () => false },
     backup: { restoreIsOpen: () => false } };
   const window = { Vernimp: V, matchMedia: () => ({}), scrollTo() {} };
   const transport = { reply: () => answer({}) };
@@ -49,7 +49,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const ctx = vm.createContext({ window, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
   const scripts = ['api', 'ui', 'model', 'app'];
   if (certificate) {
-    scripts.push('inventory', 'views-certs');
+    scripts.push('tables', 'views-certs');
     transport.reply = () => answer({ certificates: [certificate] });
   }
   for (const name of scripts) {
@@ -148,6 +148,7 @@ const supervisorReload = /supervisor must .*reload the runtime in the same proce
 test('only combined local sessions offer a password change, even with one tenant or a stale action', async () => {
   for (const initial of [session('north', ['north']), { ...session(), platformAdmin: true }, session('')]) {
     const f = await consoleFor(initial);
+    vm.runInContext(readFileSync(new URL('../../static/tables.js', import.meta.url), 'utf8'), f.ctx);
     vm.runInContext(readFileSync(new URL('../../static/views-settings.js', import.meta.url), 'utf8'), f.ctx);
     const split = !!initial.activeTenantId;
     assert.equal(f.node('#change-password').hidden, split);

@@ -15,7 +15,7 @@
 (() => {
   'use strict';
   const V = (window.Vernimp = window.Vernimp || {});
-  const { html, put, chip, when, ago, title, empty, panel, table, fit, environment, date, may, roleReason, button, linkButton, openModal, closeModal, toast, clock, day, $ } = V.ui;
+  const { html, put, chip, when, ago, title, empty, panel, environment, date, may, roleReason, button, linkButton, openModal, closeModal, toast, clock, day, $ } = V.ui;
   const { api, model } = V;
   const views = (V.views = V.views || {});
 
@@ -1498,29 +1498,43 @@
     </div>`;
   }
 
-  function approvalRows({ approvals, objectLabels, map = approvalMap(objectLabels), jobIndex = indexJobs([]) }) {
-    const shown = approvals.filter((a) => (!V.approvalFilter || a.state === V.approvalFilter) && (!V.approvalKindFilter || a.kind === V.approvalKindFilter));
-    const count = `${shown.length} of ${approvals.length} approval${approvals.length === 1 ? '' : 's'}`;
-    const rows = shown.map((a) => {
-      const [tone, text] = a.supersededBy ? ['neutral', 'Replaced'] : STATE_CHIP[a.state] || ['neutral', a.state];
-      const standing = a.kind === 'standing';
-      const portal = a.objects.some((o) => o.type === 'certificate_request' && a.reason === 'Certificate request ' + o.id);
-      return [
-        html`${chip(tone, text)}<small>${standing ? 'Standing' : 'Single-use'}</small>`,
-        html`${whatItNames(a, map)}
-          ${typedReason(a) && html`<div class="approval-reason"><strong>Reason</strong> ${portal ? 'Approved through the request portal' : a.reason}</div>`}
-          ${references(a)}`,
-        html`${a.createdByName || (V.ui.role() === 'scoped' ? 'Hidden for team access' : 'Name unavailable')}<small>${when(a.createdAt)}</small>
+  const KIND_WORDS = { single_use: 'Single-use', standing: 'Standing' };
+  const stateChip = (a) => (a.supersededBy ? STATE_CHIP.superseded : STATE_CHIP[a.state] || ['neutral', a.state]);
+  const actionOf = (a) => a.action || (a.actions?.includes('renew') ? 'standing_renewal' : 'standing_delivery');
+  const actionWords = (action) => ({ standing_renewal: 'Unattended renewal', standing_delivery: 'Unattended delivery' })[action] || ACTION_WORDS[action] || action;
+  const giverOf = (a) => a.createdByName || (V.ui.role() === 'scoped' ? 'Hidden for team access' : 'Name unavailable');
+  const portalApproval = (a) => a.objects.some((o) => o.type === 'certificate_request' && a.reason === 'Certificate request ' + o.id);
+  const refsOf = (a) => [a.certificateId && ['certificate', a.certificateId], a.caProfileId && ['ca_profile', a.caProfileId],
+    ...(a.bindingIds || []).map((id) => ['binding', id]), ...a.objects.map((o) => [o.type, o.id])].filter(Boolean);
+
+  function approvalSpec({ objectLabels, map = approvalMap(objectLabels), jobIndex = indexJobs([]) }) {
+    const names = (a) => refsOf(a).map(([type, id]) => displayName(map, type, id, a.templateVersionLabels));
+    return {
+      caption: 'Approvals', noun: 'approvals', placeholder: 'Search name, action, person or reason', sort: '-given',
+      search: (a) => [names(a), actionWords(actionOf(a)), ACTION_WORDS[a.action], (a.actions || []).map((x) => STANDING_WORDS[x]?.[0] || ACTION_WORDS[x] || x),
+        KIND_WORDS[a.kind], stateChip(a)[1], giverOf(a), a.confirmedByName, a.revokedByName, typedReason(a) && !portalApproval(a) ? a.reason : ''],
+      ids: (a) => [a.id, a.supersededBy, a.usedBy, refsOf(a).map(([, id]) => id)],
+      filters: [
+        { id: 'state', label: 'Filter by state', all: 'Every state', value: (a) => (a.supersededBy ? 'superseded' : a.state), options: Object.entries(STATE_CHIP).map(([v, [, label]]) => [v, label]) },
+        { id: 'kind', label: 'Filter by kind', all: 'Single-use and standing', value: (a) => a.kind, options: Object.entries(KIND_WORDS) },
+        { id: 'action', label: 'Filter by action', all: 'All actions', value: actionOf, words: actionWords },
+      ],
+      period: { label: 'Filter by date given', value: (a) => a.createdAt },
+      columns: [
+        { id: 'state', label: 'State', type: 'severity', value: (a) => V.tables.urgency(stateChip(a)[0]), cell: (a) => html`${chip(...stateChip(a))}<small>${KIND_WORDS[a.kind] || KIND_WORDS.single_use}</small>` },
+        { id: 'what', label: 'What it names', locked: true, value: (a) => names(a)[0], cell: (a) => html`${whatItNames(a, map)}
+          ${typedReason(a) && html`<div class="approval-reason"><strong>Reason</strong> ${portalApproval(a) ? 'Approved through the request portal' : a.reason}</div>`}
+          ${references(a)}` },
+        { id: 'by', label: 'Given by', value: giverOf, cell: (a) => html`${giverOf(a)}
           ${a.confirmedBy && html`<small>Re-confirmed by ${a.confirmedByName || 'Name unavailable'}</small>`}
-          ${a.auto && a.via === 'mcp' && html`<small>Automatic MCP grant</small>`}`,
-        a.state === 'revoked' ? html`Revoked ${a.revokedAt && when(a.revokedAt)}${a.revokedByName && html`<small>by ${a.revokedByName}</small>`}` : a.expiresAt ? when(a.expiresAt) : 'No end date',
-        usage(a, map, jobIndex),
-        approvalActions(a, map),
-      ];
-    });
-    return { count, body: rows.length
-      ? table(['State', 'What it names', 'Given by', fit('Ends'), 'Used for', ''], rows, 'Approvals, newest first')
-      : empty('No matching approvals', 'Choose another state or kind to see more approvals.') };
+          ${a.auto && a.via === 'mcp' && html`<small>Automatic MCP grant</small>`}` },
+        { id: 'given', label: 'Given', type: 'date', value: (a) => a.createdAt, cell: (a) => when(a.createdAt) },
+        { id: 'ends', label: 'Ends', type: 'date', first: 'asc', value: (a) => (a.state === 'revoked' ? a.revokedAt : a.expiresAt),
+          cell: (a) => (a.state === 'revoked' ? html`Revoked ${a.revokedAt && when(a.revokedAt)}${a.revokedByName && html`<small>by ${a.revokedByName}</small>`}` : a.expiresAt ? when(a.expiresAt) : 'No end date') },
+        { id: 'used', label: 'Used for', type: 'date', value: (a) => a.usedAt, cell: (a) => usage(a, map, jobIndex) },
+        { id: 'actions', label: '', locked: true, cell: (a) => approvalActions(a, map) },
+      ],
+    };
   }
 
   function indexJobs(jobs) {
@@ -1544,38 +1558,10 @@
     },
     render(data) {
       const { approvals } = data;
-      const filter = V.approvalFilter || '';
-      const kind = V.approvalKindFilter || '';
-      const results = approvalRows(data);
-      return html`${title('Approvals', 'What an administrator approved, who gave it, when, and how it was used. Newest first.')}
-        ${panel('All approvals', approvals.length
-          ? html`<div class="filter-row">
-                <span class="filter-field">
-                  <label for="approval-filter">Show</label>
-                  <select id="approval-filter" data-approval-filter>${[['', 'Every approval'], ...Object.entries(STATE_CHIP).map(([v, [, label]]) => [v, label])].map(([v, l]) => html`<option value="${v}" ${v === filter && html`selected`}>${l}</option>`)}</select>
-                </span>
-                <span class="filter-field">
-                  <label for="approval-kind-filter">Kind</label>
-                  <select id="approval-kind-filter" data-approval-kind-filter>${[['', 'Single-use and standing'], ['single_use', 'Single-use'], ['standing', 'Standing']].map(([v, l]) => html`<option value="${v}" ${v === kind && html`selected`}>${l}</option>`)}</select>
-                </span>
-                <span class="filter-hint" id="approval-count" role="status">${results.count}</span>
-              </div>
-              <div id="approval-rows">${results.body}</div>`
+      return html`${title('Approvals', 'What an administrator approved, who gave it, when, and how it was used.')}
+        ${panel('All approvals', approvals.length ? V.tables.list('approval', approvals, approvalSpec(data))
           : empty('No approval has been given', 'Give an approval from the action that needs it, or from a production certificate for unattended renewal.'),
           { count: approvals.length })}`;
-    },
-    bind(root, data) {
-      const select = $('#approval-filter', root);
-      const kind = $('#approval-kind-filter', root);
-      if (!select || !kind) return;
-      // Keep both native controls mounted, including focus and keyboard navigation.
-      select.onchange = kind.onchange = () => {
-        V.approvalFilter = select.value;
-        V.approvalKindFilter = kind.value;
-        const results = approvalRows(data);
-        put($('#approval-rows', root), results.body);
-        $('#approval-count', root).textContent = results.count;
-      };
     },
   };
 

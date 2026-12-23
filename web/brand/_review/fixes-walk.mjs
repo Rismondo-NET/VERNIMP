@@ -101,8 +101,12 @@ export async function coveredAndSupersededChecks(c, { prodCertId, row }) {
   const second = (await standing()).find((a) => !had.has(a.id) && a.id !== first.id);
   check('superseded: the server marks the first standing approval as replaced by the second', again.status < 300 && (await standing()).find((a) => a.id === first.id)?.supersededBy === second?.id, JSON.stringify(again));
   await hash(page, 'approvals');
-  const table = await page.text('#main');
-  check('superseded: the Approvals screen says "Replaced" and by which approval', table.includes(`Replaced by ${second?.id}`), table.slice(0, 600));
+  const replaced = await page.eval(`(() => {
+    const row = [...document.querySelectorAll('#main tbody tr')].find((r) => r.querySelector('details[data-detail="approval-${first?.id}"]'));
+    const by = [...(row?.querySelectorAll('dt') || [])].find((dt) => dt.textContent.trim() === 'Replaced by');
+    return { state: row?.querySelector('[data-label=State] .status-chip')?.textContent.trim(), by: by?.nextElementSibling?.textContent.trim() };
+  })()`);
+  check('superseded: the Approvals screen says "Replaced" and by which approval', replaced.state === 'Replaced' && !!second && replaced.by === second.id, JSON.stringify(replaced));
   const revoke = await api.call('POST', `/api/v1/approvals/${second?.id}/revoke`, { typedName: second?.revokeName });
   check('after approving: revoked again for the rest of the walk', revoke.status < 300, JSON.stringify(revoke));
   await hash(page, 'overview');
@@ -508,8 +512,9 @@ export async function hostWalk(c) {
   const none = await page.text('#host-holds');
   check('host holds: the page distinguishes missing delivery alerts from the actual local holds',
     /No delivery alert currently reports a local hold/.test(none) &&
-    /The host does not send the server its holds or say when one is released/.test(none) &&
-    /To see the holds in force, run Status-Worker\.ps1/.test(none), none);
+    /The console cannot tell whether a hold is still active/.test(none) &&
+    /A host administrator can run Clear-WorkerHold\.ps1 on this computer to review the affected addresses/.test(none) &&
+    /Status-Worker\.ps1 also lists holds/.test(none), none);
   const place = 'iis?hostname=&ip=%2A&port=443&site=Test+Site';
   const consumer = { id: 'cns_walk', name: 'Walk web server', adapterType: 'walk', connection: 'walk.example.test:0', environment: 'production' };
   const holding = (n, evidence) => ({ id: `alt_walk${n}`, condition: `deploy_failed:crt_walk${n}`, title: 'Delivery failed', objectType: 'consumer', objectId: consumer.id, objectName: consumer.name, state: 'open', severity: 'error', message: 'The host refused the change.', occurrences: 1, openedAt: new Date().toISOString(), cause: { code: 'worker_refused_by_host', summary: 'The host refused the change.', severity: 'error', evidence } });

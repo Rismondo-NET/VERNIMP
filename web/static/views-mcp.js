@@ -262,16 +262,22 @@
           ${may('manage') && button('Review change…', { action: 'set-mcp-directory-window' })}
         `)}
         ${panel('Tokens', tokens.length
-          ? table(['Name', 'User', 'Role', fit('Created'), fit('Last used'), fit('Expires'), fit('Directory verified until'), ''], tokens.map((t) => [
-            html`<strong>${t.name}</strong>${tokenEnd(t) && html`<div>${chip('neutral', tokenEnd(t))}</div>`}<div class="muted">Created by ${t.createdByName}</div>`,
-            t.userName,
-            roles[t.role] || t.role,
-            dateTime(t.createdAt),
-            t.lastUsedAt ? dateTime(t.lastUsedAt) : 'Never',
-            t.expiresAt ? dateTime(t.expiresAt) : 'No expiry',
-            t.directoryVerifiedUntil ? dateTime(t.directoryVerifiedUntil) : t.directory ? 'Sign in again' : '—',
-            button(tokenEnd(t) ? 'Delete…' : 'Revoke…', { action: tokenEnd(t) ? 'delete-mcp-token' : 'revoke-mcp-token', data: { id: t.id, name: t.name } }),
-          ]), 'MCP tokens')
+          ? V.tables.list('mcp-token', tokens, {
+            caption: 'MCP tokens', noun: 'tokens', placeholder: 'Search name or user', sort: '-created', quiet: true,
+            search: (t) => [t.name, t.userName, t.createdByName, roles[t.role] || t.role],
+            filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: (t) => tokenEnd(t) || 'Active' }],
+            columns: [
+              { id: 'name', label: 'Name', locked: true, value: (t) => t.name, cell: (t) => html`<strong>${t.name}</strong>${tokenEnd(t) && html`<div>${chip('neutral', tokenEnd(t))}</div>`}<div class="muted">Created by ${t.createdByName}</div>` },
+              { id: 'user', label: 'User', value: (t) => t.userName, cell: (t) => t.userName },
+              { id: 'role', label: 'Role', value: (t) => roles[t.role] || t.role, cell: (t) => roles[t.role] || t.role },
+              { id: 'created', label: 'Created', fit: true, type: 'date', value: (t) => t.createdAt, cell: (t) => dateTime(t.createdAt) },
+              { id: 'used', label: 'Last used', fit: true, type: 'date', value: (t) => t.lastUsedAt, cell: (t) => t.lastUsedAt ? dateTime(t.lastUsedAt) : 'Never' },
+              { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (t) => t.expiresAt, cell: (t) => t.expiresAt ? dateTime(t.expiresAt) : 'No expiry' },
+              { id: 'verified', label: 'Directory verified until', fit: true, type: 'date', first: 'asc', value: (t) => t.directoryVerifiedUntil,
+                cell: (t) => t.directoryVerifiedUntil ? dateTime(t.directoryVerifiedUntil) : t.directory ? 'Sign in again' : '—' },
+              { id: 'actions', label: '', locked: true, cell: (t) => button(tokenEnd(t) ? 'Delete…' : 'Revoke…', { action: tokenEnd(t) ? 'delete-mcp-token' : 'revoke-mcp-token', data: { id: t.id, name: t.name } }) },
+            ],
+          })
           : noTokens(enabled), { count: tokens.length })}
       `;
     },

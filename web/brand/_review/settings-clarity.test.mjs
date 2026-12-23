@@ -13,7 +13,7 @@ function consoleFor(role, scripts, document = undefined) {
     confirm: { note: () => '' }, consoleTLS: { panel: () => '' }, handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'inventory', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', 'tables', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
@@ -118,6 +120,66 @@ func TestCertificateListScopeAndHistory(t *testing.T) {
 	}
 }
 
+// The optional columns of the lists: the owner's name, the serial number of
+// the current version and the last delivery, all within the caller's scope.
+func TestListColumns(t *testing.T) {
+	t.Parallel()
+	s := certificateListServer(t, 16)
+	s.Service.Adapters = adapters.NewRegistry()
+	team := authz.WithReadScope(t.Context(), authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.db().ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE versions SET serial='0a'||id`)
+	if err := store.CreateCertificate(t.Context(), s.db(), store.Certificate{ID: "new", Name: "New", CAProfileID: "ca", Environment: "lab", OwnerTeamID: "a", RenewBeforeDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	bound := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	exec(`UPDATE deployments SET bound_ms=NULL`)
+	exec(`UPDATE deployments SET bound_ms=? WHERE id IN ('0','1')`, bound.UnixMilli())
+	exec(`UPDATE deployments SET bound_ms=? WHERE id='8'`, bound.Add(-time.Hour).UnixMilli())
+	exec(`UPDATE deployments SET mode='import',bound_ms=? WHERE id='2'`, bound.UnixMilli())
+	// The team may not see a later delivery of another team's certificate to its consumer.
+	exec(`INSERT INTO deployments(id,version_id,consumer_id,certificate_id,state,bound_ms,created_ms,updated_ms)
+		SELECT 'foreign',d.version_id,'0',d.certificate_id,'succeeded',?,1,1 FROM deployments d JOIN certificates c ON c.id=d.certificate_id WHERE c.owner_team_id<>'a' LIMIT 1`, bound.Add(time.Hour).UnixMilli())
+
+	_, body, err := s.listCertificates(certificateListCall(team))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serials := map[string]string{}
+	for _, c := range body.(map[string]any)["certificates"].([]certificateView) {
+		if c.OwnerTeamName != "a" {
+			t.Errorf("certificate %s names the owner %q", c.ID, c.OwnerTeamName)
+		}
+		serials[c.ID] = c.Serial
+	}
+	if want := map[string]string{"0": "0a0-1", "2": "0a2-1", "4": "0a4-1", "6": "0a6-1", "new": ""}; !maps.Equal(serials, want) {
+		t.Errorf("serial numbers %v, want %v", serials, want)
+	}
+
+	_, body, err = s.listConsumers(certificateListCall(team))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := map[string]string{}
+	for _, c := range body.(map[string]any)["consumers"].([]consumerView) {
+		if c.OwnerTeamName != "a" {
+			t.Errorf("consumer %s names the owner %q", c.ID, c.OwnerTeamName)
+		}
+		last[c.ID] = ""
+		if c.LastDeliveryAt != nil {
+			last[c.ID] = *c.LastDeliveryAt
+		}
+	}
+	if want := map[string]string{"0": "2026-01-01T10:00:00Z", "2": "", "4": "", "6": ""}; !maps.Equal(last, want) {
+		t.Errorf("last deliveries %v, want %v", last, want)
+	}
+}
+
 func TestCertificateRenewalTimingRange(t *testing.T) {
 	t.Parallel()
 	s := certificateListServer(t, 0)
@@ -174,8 +236,8 @@ func TestCertificateListBindingReads(t *testing.T) {
 	s := historyServer(t, n, 8)
 	addHistory(t, s, n, 8, 160)
 	// Allow one source and one renewal lookup per manual certificate,
-	// plus inventory, heads, revocations, shared CA and binding counts.
-	if reads := snapshotStatements(t, s, s.listCertificates); reads > 2*n+5 {
+	// plus inventory, heads, revocations, shared CA, team names and binding counts.
+	if reads := snapshotStatements(t, s, s.listCertificates); reads > 2*n+6 {
 		t.Fatalf("%d reads for %d certificates, expected grouped binding counts", reads, n)
 	}
 }

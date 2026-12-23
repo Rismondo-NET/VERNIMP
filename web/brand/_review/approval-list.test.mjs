@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function fixture(role = 'admin', size = 1) {
+function fixture(role = 'admin', size = 1, hash = '') {
   const calls = [];
   const handlers = new Map();
   const at = '2026-01-03T08:30:00Z';
@@ -36,8 +36,8 @@ function fixture(role = 'admin', size = 1) {
     } },
     views: { job: { title: () => 'Order a certificate' } },
   };
-  const context = vm.createContext({ window: { Vernimp: V }, Intl });
-  for (const script of ['ui', 'approvals'])
+  const context = vm.createContext({ window: { Vernimp: V }, Intl, URLSearchParams, location: { hash } });
+  for (const script of ['ui', 'tables', 'approvals'])
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), context);
   return { view: V.views.approvals, calls, handlers, lists, standing, single };
 }
@@ -50,23 +50,21 @@ for (const role of ['admin', 'scoped']) {
       const markup = view.render(data).text;
       assert.deepEqual(calls, ['approvals', 'jobs']);
       assert.ok(markup.includes('Server ' + (size - 1) + ': HTTPS'));
-      assert.match(markup, /id="approval-count" role="status">2 of 2 approvals/);
-      const state = { value: '' }, kind = { value: '' }, rows = {}, count = {};
-      const nodes = { '#approval-filter': state, '#approval-kind-filter': kind, '#approval-rows': rows, '#approval-count': count };
-      view.bind({ querySelector: (key) => nodes[key] }, data);
-      state.value = 'active';
-      state.onchange();
-      assert.equal(count.textContent, '1 of 2 approvals');
-      assert.match(rows.innerHTML, /Unattended renewal/);
-      assert.doesNotMatch(rows.innerHTML, /<select|apv_b/);
-      kind.value = 'single_use';
-      kind.onchange();
-      assert.match(rows.innerHTML, /No matching approvals/);
-      state.value = '';
-      state.onchange();
-      assert.match(rows.innerHTML, /apv_b/);
-      assert.doesNotMatch(rows.innerHTML, /apv_a|<select/);
-      assert.match(view.render(data).text, /value="single_use" selected/);
+      assert.match(markup, /id="approval-filter-count">2 in total</);
+      const shown = async (query) => {
+        const { view } = fixture(role, size, '#approvals?' + query);
+        const text = view.render(await view.load()).text;
+        return { text, count: /id="approval-filter-count">([^<]*)</.exec(text)[1], ids: ['apv_a', 'apv_b'].filter((id) => text.includes('data-detail="approval-' + id)).join() };
+      };
+      for (const [query, ids] of [['state=active', 'apv_a'], ['state=active&kind=single_use', ''], ['kind=single_use', 'apv_b'], ['action=standing_renewal', 'apv_a'],
+        ['action=issue', 'apv_b'], ['q=site+unattended', 'apv_a'], ['q=ORDER+used', 'apv_b'], ['q=server+0', 'apv_a'], ['q=crt_site', 'apv_a,apv_b'], ['q=crt', ''], ['sort=ends', 'apv_a,apv_b']])
+        assert.equal((await shown(query)).ids, ids, query);
+      const none = await shown('state=active&kind=single_use');
+      assert.equal(none.count, '0 matching, 2 in total');
+      assert.match(none.text, /None of the 2 approvals match/);
+      assert.match(none.text, /value="single_use" selected/);
+      // A search never tells a team member what the list withholds.
+      for (const query of ['q=alex', 'q=maintenance', 'q=job_order']) assert.equal((await shown(query)).ids, role === 'admin' ? query === 'q=job_order' ? 'apv_b' : query === 'q=maintenance' ? 'apv_a' : 'apv_a,apv_b' : '', role + query);
       assert.deepEqual(calls, ['approvals', 'jobs']);
     }
   });
@@ -74,19 +72,16 @@ for (const role of ['admin', 'scoped']) {
 
 test('Replaced is a readable, filterable state even when a team cannot see the successor', async () => {
   for (const role of ['admin', 'scoped']) {
-    const { view, standing, calls } = fixture(role);
+    const { view, standing, calls } = fixture(role, 1, '#approvals?state=superseded');
     standing.state = 'superseded';
     if (role === 'admin') standing.supersededBy = 'apv_next';
-    const data = await view.load();
-    assert.match(view.render(data).text, /value="superseded"[^>]*>Replaced<\/option>/);
-    const state = { value: 'superseded' }, rows = {}, count = {};
-    const nodes = { '#approval-filter': state, '#approval-kind-filter': { value: '' }, '#approval-rows': rows, '#approval-count': count };
-    view.bind({ querySelector: key => nodes[key] }, data);
-    state.onchange();
-    assert.equal(count.textContent, '1 of 2 approvals');
-    assert.match(rows.innerHTML, />Replaced</);
-    assert.doesNotMatch(rows.innerHTML, /superseded|apv_b/);
-    assert.equal(rows.innerHTML.includes('apv_next'), role === 'admin');
+    const markup = view.render(await view.load()).text;
+    assert.match(markup, /value="superseded"[^>]*>Replaced<\/option>/);
+    assert.match(markup, /id="approval-filter-count">1 matching, 2 in total</);
+    const rows = markup.slice(markup.indexOf('id="approval-rows"'));
+    assert.match(rows, />Replaced</);
+    assert.doesNotMatch(rows, /superseded|apv_b/);
+    assert.equal(rows.includes('apv_next'), role === 'admin');
     assert.deepEqual(calls, ['approvals', 'jobs']);
   }
 });

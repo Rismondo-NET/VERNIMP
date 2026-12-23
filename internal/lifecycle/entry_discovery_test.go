@@ -12,6 +12,7 @@ func init() {
 		"RunDiscoveryScan":      authz.Deploy,
 		"DiscoveryScanRun":      authz.Read,
 		"DiscoverySightings":    authz.Read,
+		"DiscoverySightingPage": authz.Read,
 		"DiscoverySummary":      authz.Read,
 		"DiscoverySighting":     authz.Read,
 		"DiscoveryManaged":      authz.Read,

@@ -2312,6 +2312,9 @@ dialog:not(.editor-dialog) .dialog-footer {
 .editor-field-group > .hint {
   margin-top: 0;
 }
+.device-trust {
+  overflow-wrap: anywhere;
+}
 textarea:not([hidden]) + .device-trust {
   margin-top: var(--space-2);
 }
@@ -2465,6 +2468,18 @@ td .row-actions.connection-row-actions {
 .form-advanced > summary {
   padding-block: var(--space-3);
   cursor: pointer;
+}
+.field-fold > summary {
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+.field-fold[open] > summary {
+  margin-bottom: var(--space-2);
+}
+@media (max-width: 760px) {
+  .field-fold > summary {
+    padding-block: var(--space-3);
+  }
 }
 .editor-dialog input[readonly] {
   background-color: var(--surface);
@@ -2933,7 +2948,8 @@ td .row-actions.connection-row-actions {
 .field {
   margin-bottom: var(--space-5);
 }
-.field > label {
+.field > label,
+.field-fold > label {
   margin-bottom: 0;
 }
 .field-flag {
@@ -3559,6 +3575,80 @@ ul.stacked li > small {
   font-size: var(--type-supporting);
   font-variant-numeric: tabular-nums;
 }
+/* Sortable headings keep the look of a heading. The text and its arrow are one target. */
+.table-sort {
+  min-height: 28px;
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
+  padding: var(--space-1) var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+.table-sort-mark {
+  margin-inline-start: var(--space-1);
+}
+th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
+  color: var(--ink);
+}
+/* Headings sort. Only where the rows become blocks and have no headings does a list of orders replace them. */
+.table-order {
+  display: none;
+}
+.inventory-controls[hidden] {
+  display: none;
+}
+.table-order.is-shown {
+  display: contents;
+}
+.table-order.is-shown select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0;
+}
+.table-columns:popover-open {
+  display: grid;
+  gap: var(--space-2);
+  /* As tall as the side with more room allows. The reset stays in view while the columns scroll. */
+  max-block-size: 100%;
+  max-inline-size: min(22rem, calc(100vw - 2 * var(--space-3)));
+  overflow: auto;
+  position-try-order: most-block-size;
+  position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+}
+.table-columns fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.table-columns legend {
+  padding: var(--space-1) var(--space-2);
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.table-columns .check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  margin: 0;
+  padding: 0 var(--space-2);
+}
+.table-columns [data-table-columns-reset] {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+}
+.table-columns button[aria-disabled='true'] {
+  color: var(--muted);
+}
+.table-error {
+  margin: 0 0 var(--space-3);
+}
 .inventory-rows .connection-more:popover-open,
 .overview-certificate-list .connection-more:popover-open {
   display: grid;
@@ -3576,7 +3666,15 @@ ul.stacked li > small {
 .inventory-rows :is(td, td small, td a, code) {
   overflow-wrap: anywhere;
 }
+/* A label breaks between words, never inside one. */
+.inventory-rows td :is(button, .button) {
+  overflow-wrap: normal;
+}
 @media (min-width: 801px) {
+  /* The name keeps its line where the other columns can give way. */
+  .inventory-rows td:first-child:has(> a, > strong > a) {
+    min-width: 11rem;
+  }
   .inventory-rows .table-wrap {
     margin-inline: calc(-1 * var(--panel-pad));
   }
@@ -3592,6 +3690,21 @@ ul.stacked li > small {
 }
 /* The sidebar still occupies 224px just above the phone breakpoint. Use labelled
    cells here too, with room for two or three fields beside one another. */
+@media (max-width: 1080px) {
+  .table-order {
+    display: contents;
+  }
+  .table-order select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-top: 0;
+  }
+  /* A heading that cannot be seen must not take keyboard focus. */
+  .inventory-rows .table-sort {
+    visibility: hidden;
+  }
+}
 @media (min-width: 801px) and (max-width: 1080px) {
   .inventory-rows table.stack, .inventory-rows tbody {
     display: block;
@@ -3619,6 +3732,7 @@ ul.stacked li > small {
   }
   .inventory-rows td:first-child, .inventory-rows td:last-child {
     grid-column: 1 / -1;
+    padding-inline: 0;
   }
   .inventory-rows td:not(:first-child, [data-label="Actions"], [data-label="Destination"])::before {
     display: block;
@@ -3639,7 +3753,7 @@ ul.stacked li > small {
   }
 }
 @media (max-width: 800px) {
-  .inventory-controls :is(input, select, button), .inventory-rows :is(button, .button), .inventory-rows + button {
+  .inventory-controls :is(input:not([type='checkbox']), select, button), .table-columns .check, .inventory-rows :is(button, .button), .inventory-rows + button {
     min-height: 44px;
   }
   .inventory-controls select {

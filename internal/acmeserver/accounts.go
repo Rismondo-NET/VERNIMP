@@ -56,26 +56,36 @@ func (s *Server) Accounts(ctx context.Context, profile string) ([]Account, error
 	if _, err := s.getProfile(ctx, s.db(), profile); err != nil {
 		return nil, err
 	}
-	rows, err := s.db().QueryContext(ctx, `SELECT a.id,a.profile_id,a.eab_id,a.thumbprint,a.status,a.contacts,a.created_ms,a.jwk,`+grantColumns+`
+	accounts := []Account{}
+	err := s.visitAccounts(ctx, profile, recentRows, func(_ int64, a Account) { accounts = append(accounts, a) })
+	return accounts, err
+}
+
+// recentRows is how many accounts or orders a list without a search returns.
+const recentRows = 500
+
+// visitAccounts reads the newest accounts of a profile, or all of them with a limit of -1.
+func (s *Server) visitAccounts(ctx context.Context, profile string, limit int, add func(int64, Account)) error {
+	rows, err := s.db().QueryContext(ctx, `SELECT a.id,a.profile_id,a.eab_id,a.thumbprint,a.status,a.contacts,a.created_ms,a.jwk,a.rowid,`+grantColumns+`
 		FROM acmes_accounts a JOIN acmes_eab e ON e.id=a.eab_id
-		LEFT JOIN approvals g ON g.id=e.enrollment_approval_id WHERE a.profile_id=? ORDER BY a.created_ms DESC LIMIT 500`, profile)
+		LEFT JOIN approvals g ON g.id=e.enrollment_approval_id WHERE a.profile_id=? ORDER BY a.created_ms DESC LIMIT ?`, profile, limit)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	accounts := []Account{}
 	for rows.Next() {
+		var key int64
 		var grant approval.Approval
 		var expires int64
-		a, err := scanAccount(rows, &grant.ID, &grant.State, &expires, &grant.SupersededBy)
+		a, err := scanAccount(rows, &key, &grant.ID, &grant.State, &expires, &grant.SupersededBy)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		grant.Expires = store.T(expires)
 		a.GrantView = grantView(grant, s.now())
-		accounts = append(accounts, a)
+		add(key, a)
 	}
-	return accounts, rows.Err()
+	return rows.Err()
 }
 
 func accountView(base string, a Account) map[string]any {

@@ -15,7 +15,7 @@ function fixture(role = 'admin') {
     settingsFields: { environment: () => ({ options: [] }) }, connections: { nameField: () => ({ name: 'name' }) },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl, Option: class {}, clearTimeout() {} });
-  for (const script of ['ui', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
+  for (const script of ['ui', 'tables', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse('2026-12-13T10:00:00Z');

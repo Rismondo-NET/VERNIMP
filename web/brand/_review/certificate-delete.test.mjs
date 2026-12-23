@@ -53,7 +53,7 @@ await runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase })
   await serve(archived);
   await open('#certificates', 'Certificates');
   await page.eval(`document.querySelector('#archive-history').open = true`);
-  assert.deepEqual(await page.eval(`[...document.querySelectorAll('#archive-history button')].map((b) => b.firstChild.textContent.trim())`), ['Restore paused…', 'Delete permanently…']);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('#archive-history .row-actions button, #archive-history td button')].map((b) => b.firstChild.textContent.trim())`), ['Restore paused…', 'Delete permanently…']);
   assert.deepEqual((await page.eval(SPACING)).tight, [], 'button spacing in the list');
   if (capture) await page.shot('archived-list', { viewport: true });
   for (const [cert, who] of [[{ ...archived, archived: false, paused: false }, session], [archived, { ...session, user: { ...session.user, role: 'viewer' } }],

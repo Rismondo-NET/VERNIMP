@@ -1311,7 +1311,7 @@ Use this procedure only when the managed installer reports that it cannot identi
 
 ### Check renewal coverage
 
-In **Add consumer**, choose the system and connection. **Services to consider** lists options from the installed adapter. For an enrolled host, wait for the agent to report its platform. Linux service suggestions use the reported unit scope. These are suggestions. Confirm installation, paths and access when adding a binding. Saving the consumer alone creates no binding or delivery approval.
+In **Add consumer**, choose the system and connection. **Services to consider** lists options from the installed adapter. For a new connection, expand it to see them. For an enrolled host, wait for the agent to report its platform. Linux service suggestions use the reported unit scope. These are suggestions. Confirm installation, paths and access when adding a binding. Saving the consumer alone creates no binding or delivery approval.
 
 Open a consumer with multiple supported service types and expand **Which services can receive a renewal?**. Counts include all configured bindings on this consumer. Check which certificate each one uses. Use **Preview** to check a planned replacement for references outside those bindings.
 
@@ -1363,7 +1363,7 @@ If a CT job shows **HTTP 404 (not found)**, the provider could not find the requ
 #### Acknowledge several expected issuances
 
 1. As an administrator, open **Discovery → CT watches → View issuances** for one domain. Check each **Unknown** certificate with its owner. Select only entries you recognize and expect for the same reason. Leave unfamiliar ones open. Investigate parse errors and fingerprint mismatches individually.
-2. Choose **Review selected…**. Check the count, names, issuers and full SHA-256 fingerprints. **Cancel** returns to the selection. **Clear selection** resumes automatic refresh. Changing the class filter or leaving the page clears the selection.
+2. Choose **Review selected…**. Check the count, names, issuers and full SHA-256 fingerprints. **Cancel** returns to the selection. **Clear selection** resumes automatic refresh. Searching, filtering and sorting keep the selection, and the review lists every selected entry, including those the filter hides. Leaving the page clears it.
 3. Enter one reason (1–500 UTF-8 bytes, no control characters or secrets) and choose **Acknowledge** with the selected count. Each change records the reason in **History**. Acknowledgement neither imports a certificate nor changes trust.
 
 The console checks each selected sighting again just before saving it. It skips changed or missing entries and never adds new findings to the selection. When saving each selection, the server checks that the same sighting is still unknown and its fingerprint still matches. If someone else has already confirmed it, their reason stays in place.
@@ -1383,9 +1383,9 @@ Before relying on automatic delivery, run a complete renewal on an isolated test
 
 ## Review existing approvals
 
-Open **Approvals** and combine **Show** and **Kind** to narrow the current list. Changing a filter keeps keyboard focus in that control and updates the result count locally. Refresh the page to request the latest state immediately.
+Open **Approvals** and combine search, state, kind and period to narrow the current list. Changing a filter keeps keyboard focus in that control and updates the result count locally. Refresh the page to request the latest state immediately.
 
-Read the action, affected objects and any recorded reason together. Names reflect the current records and may have changed since approval. Choose **Show → Replaced** to find approvals that a later approval superseded. Expand **References** with Enter or Space to compare identifiers with **History**, including when a name is unavailable. Older reasons that repeat a dialog heading appear there too. Team access omits administrator identities, reasons, successor IDs and global profile details.
+Read the action, affected objects and any recorded reason together. Names reflect the current records and may have changed since approval. Filter by the state **Replaced** to find approvals that a later approval superseded. Expand **References** with Enter or Space to compare identifiers with **History**, including when a name is unavailable. Older reasons that repeat a dialog heading appear there too. Team access omits administrator identities, reasons, successor IDs and global profile details.
 
 Follow a job link under **Used for** to check its outcome. **Used** means the approval was spent. The job can still fail or need attention.
 
@@ -1656,7 +1656,17 @@ From the Search field, press **Down** for the first result or **Up** for the las
 
 Press **Tab** to reach **Skip to content** and **Enter** to move to the page. In the new certificate editor, **Escape** with unsaved changes opens a confirmation with **Keep editing** selected. Press **Escape** again to return to the field, or choose **Discard changes** to leave the editor.
 
-In **Certificates**, **Consumers**, **Hosts** and **Connections**, combine text with state and environment filters. Sorting and filtering apply to the entire current list. **Show more** reveals another 50 rows. The tab remembers the last filters and order for each list during this sign-in. **Reset** clears them. Choosing a consumer for a certificate has its own filters.
+Lists share one set of controls. Type in the search field, where every word has to occur, and combine it with the filters next to it. **Jobs**, **History**, **Approvals** and **Messages** also filter by period. **Show more** loads the next rows, and the count says how many match and how many there are. **Reset** clears search and filters.
+
+Choose a column heading to sort by it, and choose it again to reverse the order. The arrow marks the sorted column. With the keyboard, press **Tab** to the heading and **Enter** or **Space**. On a narrow screen, use the **Sort by** list. Rows without a value come last in both directions. IP addresses sort by number, and names such as `web2` come before `web10`.
+
+**Columns** shows or hides columns, for example the issuer, the key type or the agent version. **Reset columns** restores the standard set. This browser remembers the columns and the last order for each list, person and tenant. If it keeps no storage, the choice lasts until the page is reloaded.
+
+The address holds search, filters and order. Copy it to send someone the same view, or use Back to return to it. An address without any of them opens the list in the order that the other person used last. The link gives no access: the other person sees only what their own rights allow. Search text therefore also appears in the browser history.
+
+Short lists on detail and settings pages show search and filters only when they have more than ten rows. Their headings still sort. A narrow window shows no headings, so such a short list keeps its standard order there.
+
+Jobs, History, Messages, Discovery inventory and the ACME accounts and orders are searched and sorted on the server, over all kept rows and not only the loaded ones. In the API, `q`, `sort` (a leading `-` reverses), `since`, `limit` and `after` ask for such a page. The answer holds `total`, `all` and, when more rows follow, `next` for the following `after`. An unknown sort column or a cursor of another order is refused with HTTP 400. Keep the search and the filters the same from page to page. Without these parameters the endpoints answer as before. The search reads neither message texts nor, for viewers, the contacts of ACME accounts.
 
 Open an object by name. Use **More** for secondary actions. Where available, removal or deletion comes last. For a certificate with bindings, review the bindings first. For an unused connection, **Review deletion…** opens the current connection details. Check the name and environment before choosing **Delete connection…**. Opening a search result or a removal review makes no change.
 

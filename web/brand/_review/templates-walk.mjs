@@ -184,12 +184,12 @@ export async function templateApprovalWalk({ page, api, check, hash, confirmDial
   const record = (await approvalsNow()).find((a) => a.action === 'issue' && a.objects.some((o) => o.id === certificate.id));
   check('templates: the saved approval names the same version ID', !!record?.objects.some((o) => o.id === saved.versionId));
   await hash(page, 'approvals');
-  if ((await page.eval("document.querySelector('#approval-filter').value")) !== '') {
-    await page.fill('#approval-filter', '');
-    await page.wait("document.querySelector('#approval-filter')?.value === ''", 'the unfiltered approval states');
+  if ((await page.eval("document.querySelector('#approval-state').value")) !== '') {
+    await page.fill('#approval-state', '');
+    await page.wait("document.querySelector('#approval-state')?.value === ''", 'the unfiltered approval states');
   }
-  if ((await page.eval("document.querySelector('#approval-kind-filter').value")) !== 'single_use') {
-    await page.fill('#approval-kind-filter', 'single_use');
+  if ((await page.eval("document.querySelector('#approval-kind').value")) !== 'single_use') {
+    await page.fill('#approval-kind', 'single_use');
   }
   await page.wait(`document.querySelector('#main table')?.textContent.includes(${JSON.stringify(label)})`, 'the approval label in the list');
   check('templates: the approvals list names the original template version', !(await page.text('#main table')).includes(saved.versionId));

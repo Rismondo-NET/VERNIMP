@@ -5,15 +5,15 @@ import vm from 'node:vm';
 
 // History, approval filters and the standing-approval load error, with the console's real scripts.
 // No browser, server or network: the DOM pieces are minimal stand-ins.
-function consoleFor(scripts, afterUi = () => {}) {
+function consoleFor(scripts, afterUi = () => {}, hash = '') {
   const handlers = new Map();
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
     actions: { register: (key, fn) => handlers.set(key, fn) },
     app: { session: { user: { role: 'admin' } } }, settingsTitle: () => '', confirm: { note: () => '' }, handlers,
   };
-  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', ...scripts]) {
+  const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl });
+  for (const script of ['ui', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui') afterUi(V);
   }
@@ -59,56 +59,30 @@ test('a recorded intent shows Started, never Succeeded; failed and unknown sends
   assert.doesNotMatch(markup, /<small>event: /, 'details are disclosed progressively, not inline');
 });
 
-test('the result filter offers the same words as the chips, in a fixed order, and filters by them', () => {
+test('the result filter offers the same words as the chips, in a fixed order', () => {
   const V = consoleFor(['model', 'pieces', 'causes', 'views-ops']);
   const markup = V.views.history.render({ entries, chainHead: null }).text;
-  const options = [...markup.match(/<select id="audit-outcome">(.*?)<\/select>/s)[1].matchAll(/<option value="([^"]*)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  const options = [...markup.match(/<select id="audit-result"[^>]*>(.*?)<\/select>/s)[1].matchAll(/<option value="([^"]*)" [^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(options, [['', 'Any result'], ['started', 'Started'], ['succeeded', 'Succeeded'], ['failed', 'Failed'],
     ['denied', 'Denied'], ['unknown', 'Outcome unknown'], ['raw:observed', 'observed']]);
-
-  const els = { '#audit-filter': { value: '' }, '#audit-outcome': { value: '' }, '#audit-rows': {}, '#entries-count': {} };
-  V.views.history.bind({ querySelector: (s) => els[s] }, { entries });
-  const shown = () => rows(els['#audit-rows'].innerHTML).map(([a, r]) => `${a} ${r}`);
-  els['#audit-outcome'].value = 'succeeded';
-  els['#audit-outcome'].onchange();
-  assert.deepEqual(shown(), ['notification.send.outcome Succeeded']);
-  assert.equal(els['#entries-count'].textContent, 1);
-  els['#audit-outcome'].value = 'started';
-  els['#audit-outcome'].onchange();
-  assert.equal(shown().length, 3);
-  assert.ok(shown().every((r) => r.endsWith('Started')));
 });
 
-test('the search reaches raw values in details and combines terms', () => {
-  const V = consoleFor(['model', 'pieces', 'causes', 'views-ops']);
-  const els = { '#audit-filter': { value: '' }, '#audit-outcome': { value: '' }, '#audit-rows': {}, '#entries-count': {} };
-  V.views.history.bind({ querySelector: (s) => els[s] }, { entries });
-  const search = (value, result = '') => {
-    els['#audit-filter'].value = value;
-    els['#audit-outcome'].value = result;
-    els['#audit-filter'].oninput();
-    return rows(els['#audit-rows'].innerHTML).map(([a, r]) => `${a} ${r}`);
+test('the server answers the search, result and period of the address over the whole log', async () => {
+  const V = consoleFor(['model', 'pieces', 'causes', 'views-ops'], () => {}, '#history?q=smtp_rejected&result=failed&period=7&sort=actor');
+  V.ui.clock.now = () => Date.parse('2026-12-20T00:00:00Z');
+  const calls = [];
+  V.api.call = async (name, { query }) => {
+    calls.push([name, { ...query }]);
+    return { entries: [entries[1]], chainHead: 'abc', total: 1, all: 4000, next: '' };
   };
-  assert.deepEqual(search('smtp_rejected'), ['notification.send.outcome Failed']);
-  assert.deepEqual(search('cert-1'), ['acme.order.intended Started']);
-  assert.equal(search('state intended').length, 2);
-  assert.deepEqual(search('msg-1', 'unknown'), ['notification.send.outcome Outcome unknown']);
-  assert.deepEqual(search('delivery_outcome_unknown'), ['delivery.outcome Outcome unknown']);
-  assert.equal(search('no such value').length, 0);
-  assert.match(els['#audit-rows'].innerHTML, /Clear the search or choose Any result/);
-});
-
-test('history and approval filters keep each label with its control', () => {
-  const V = consoleFor(['model', 'pieces', 'causes', 'views-ops']);
-  const history = V.views.history.render({ entries, chainHead: null }).text;
-  for (const id of ['audit-filter', 'audit-outcome'])
-    assert.match(history, new RegExp(`<span class="filter-field">\\s*<label for="${id}">[^<]+</label>\\s*<(input|select) id="${id}"`));
-  const source = readFileSync(new URL('../../static/approvals.js', import.meta.url), 'utf8');
-  for (const id of ['approval-filter', 'approval-kind-filter'])
-    assert.match(source, new RegExp(`<span class="filter-field">\\s*<label for="${id}">[^<]+</label>\\s*<select id="${id}"`));
-  const css = readFileSync(new URL('../../static/app.css', import.meta.url), 'utf8');
-  assert.match(css, /\.filter-row \.filter-field \{[^}]*display: inline-flex/);
-  assert.match(css, /@media \(max-width: 700px\) \{\s*\.filter-row \.filter-field \{[^}]*flex: 1 1 100%/);
+  const data = await V.views.history.load();
+  assert.deepEqual(calls, [['audit', { q: 'smtp_rejected', result: 'failed', since: '2026-12-13T00:00:00.000Z', sort: 'actor', limit: '50' }]]);
+  const markup = V.views.history.render(data).text;
+  assert.match(markup, /id="audit-filter-count">1 matching, 4000 in total</);
+  assert.match(markup, /value="failed" selected/);
+  data.entries = [];
+  data.total = 0;
+  assert.match(V.views.history.render(data).text, /None of the 4000 entries match/);
 });
 
 test('a load error in the standing-approval dialog is announced and focuses Close', async () => {

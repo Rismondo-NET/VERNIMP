@@ -283,6 +283,19 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
   await page.fill('#connection-form-environment', 'lab');
   await page.click('#connection-form [data-manual-trust]');
   await page.fill('#connection-form-pins', server.device.pin);
+  check('setup: the CA certificates are folded in the embedded connection', await page.eval(`document.querySelector('#connection-form .field-fold > summary').checkVisibility() && !document.querySelector('#connection-form-trustedRootsPem').checkVisibility()`));
+  await variants('targets-manual');
+  await page.click('#connection-form .field-fold > summary');
+  await variants('targets-manual-ca');
+  for (const [width, height] of [[1280, 900], [390, 844]]) {
+    await page.size(width, height);
+    await page.eval(`document.documentElement.style.fontSize = '175%'`); // twice the console's 87.5 %
+    const layout = await page.eval(OVERFLOW);
+    check(`setup: the embedded connection with a CA has no overflow at ${width} with 200 % text`, layout.scroll <= 1 && !layout.over.length, JSON.stringify(layout));
+  }
+  await page.eval(`document.documentElement.style.removeProperty('font-size')`);
+  await page.size(1280, 900);
+  await page.click('#connection-form .field-fold > summary');
   await page.fill('#connection-form-token', server.device.token);
   await page.check('#connection-form-allowLoopback');
   await page.click('#connection-form-submit');
@@ -335,7 +348,7 @@ export async function setupEditorsWalk({ page, check, hash, get, api, server, su
           await page.eval(`window.scrollTo(0, document.documentElement.scrollHeight)`);
           check(`setup ${name}: compact rail stays visible in ${theme}`, await page.eval(`(() => { const r = document.querySelector('.setup-rail').getBoundingClientRect(); return r.top >= 0 && r.bottom < innerHeight; })()`));
           check(`setup ${name}: editor disclosures have a 44 px touch target in ${theme}`,
-            await page.eval(`[...document.querySelectorAll('.setup-editor summary')].every((summary) => summary.getBoundingClientRect().height >= 44)`));
+            await page.eval(`[...document.querySelectorAll('.setup-editor summary')].filter((summary) => summary.checkVisibility()).every((summary) => summary.getBoundingClientRect().height >= 44)`));
         }
         await page.eval(`window.scrollTo(0, 0)`);
         const contrast = await page.eval(CONTRAST);

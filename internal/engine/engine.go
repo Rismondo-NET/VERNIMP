@@ -310,6 +310,11 @@ func (e *Engine) Jobs(ctx context.Context) ([]Job, error) {
 	return e.query(ctx, `ORDER BY rowid DESC LIMIT 500`)
 }
 
+// JobsAt loads the jobs with these row numbers, in the order given.
+func (e *Engine) JobsAt(ctx context.Context, rows []int64) ([]Job, error) {
+	return e.query(ctx, `JOIN (SELECT key AS place,value AS number FROM json_each(?)) wanted ON wanted.number=jobs.rowid ORDER BY wanted.place`, store.JSONString(rows))
+}
+
 // JobsOf lists every job of one kind about one subject, newest first. It has no
 // row cap: decisions about a subject must see all of its jobs.
 func (e *Engine) JobsOf(ctx context.Context, kind, subjectID string) ([]Job, error) {

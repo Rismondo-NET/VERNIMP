@@ -20,6 +20,7 @@ function editor(manage = true) {
       button: (label) => label, roleReason: () => '', fit: (text) => text, when: (at) => at, openModal: () => ({}), closeModal: () => { closed++; }, $: () => ({}) },
     actions: { register: (name, handler) => handlers.set(name, handler), context: () => ({ data }) },
     forms: { mount: (_, current) => { spec = current; } },
+    tables: { time: () => ({}), readPages: async () => ({ messages: [], total: 0, all: 0 }) },
   };
   vm.runInNewContext(readFileSync(new URL('../../static/views-notifications.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
   return { calls, data, closed: () => closed, load: V.views['settings-notifications'].load, page: (values) => V.views['settings-notifications'].render(values, { embedded: true }),

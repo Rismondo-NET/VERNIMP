@@ -145,11 +145,13 @@
     }
     const grouped = groupField(f);
     const label = f.type === 'checkbox' || grouped ? '' : html`<label for="${f.type === 'picker' ? `${id}-trigger` : id}"${f.type === 'picker' && html` id="${id}-label"`}>${f.label}${flag}</label>`;
-    return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
-      ${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
+    const body = html`${grouped ? html`<p class="field-legend" id="${id}-legend">${f.label}${flag}</p>` : label}
       ${control}
       ${f.state && html`<p class="secret-state" id="${stateId}">${chip(f.state.stored ? 'success' : 'neutral', f.state.stored ? 'Stored' : 'Not stored')} <span>${f.state.text}</span></p>`}
-      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}
+      ${f.hint && html`<p class="hint" id="${hintId}">${f.hint}</p>`}`;
+    // A folded field starts open when it has a value. Its error stays outside, so closing never hides it.
+    return html`<div class="field ${f.type === 'checkbox' ? 'field-check' : ''} ${f.half && 'editor-half'}" data-field="${f.name}" ${f.hidden && html`hidden`}>
+      ${f.fold ? html`<details class="field-fold" ${String(value ?? '').trim() && html`open`}><summary>${f.fold}</summary>${body}</details>` : body}
       <p class="field-error" id="${errorId}" role="alert"></p>
     </div>`;
   }
@@ -356,6 +358,7 @@
     }
 
     const el = () => root.querySelector('form');
+    const foldOf = (name) => field(name)?.querySelector('.field-fold');
     const field = (name) => el()?.querySelector(`[data-field="${CSS.escape(name)}"]`);
     const control = (name) => {
       const wrap = field(name);
@@ -492,6 +495,7 @@
       }
       if (issue?.input) c.setAttribute('aria-describedby', error.id);
       wrap.classList.toggle('has-error', !!message);
+      if (message && foldOf(name)) foldOf(name).open = true;
       if (c) {
         if (message) c.setAttribute('aria-invalid', 'true');
         else c.removeAttribute('aria-invalid');
@@ -535,7 +539,8 @@
       form.addEventListener('focusout', (event) => {
         if (drawing) return;
         const wrap = event.target.closest?.('[data-field]');
-        if (!wrap || wrap.hidden) return;
+        // Leaving the summary of a folded field is not leaving the field. It would open again at once.
+        if (!wrap || wrap.hidden || event.target.matches('.field-fold > summary')) return;
         const f = fieldsNow().find((x) => x.name === wrap.dataset.field);
         if (!f || f.type === 'endpoints' || f.type === 'choices') return;
         if (f.type === 'accountRows' && wrap.contains(event.relatedTarget)) return;
@@ -753,7 +758,7 @@
             reported.textContent = `${failure instanceof api.ApiError ? explain(failure) : 'The console could not send this request.'}${sentPasswords ? ' The registration passwords were cleared. Type them again.' : attemptedSecrets.length ? ' Re-enter the cleared secret fields.' : ''}`;
             if (failure instanceof api.ApiError && failure.field) show(failure.field, failure.fieldMessage || failure.message);
             for (const field of enhanced.values()) field?.onFailure?.(failure, all);
-            if (reported.isConnected) reported.focus();
+            if (reported.isConnected) (foldOf(failure.field) ? control(failure.field) : reported).focus();
             return;
           } finally {
             clearPasswords();

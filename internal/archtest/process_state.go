@@ -165,6 +165,7 @@ func reviewedState(path, name string) bool {
 		"internal/httpapi/handlers_history.go":    "historySource historyPage",
 		"internal/httpapi/idempotent.go":          "idempotentCreates",
 		"internal/httpapi/ldap_signin.go":         "ldapTestMessages",
+		"internal/httpapi/lists.go":               "jobTitles jobStates jobSubject jobTable auditTable",
 		"internal/httpapi/refusal.go":             "refusalSource refusalTemplate refusalStyleHash refusalCSP",
 		"internal/httpapi/route_scope.go":         "crossings",
 		"internal/httpapi/server.go":              "DefaultLimits causeBundle causeBundleModified",

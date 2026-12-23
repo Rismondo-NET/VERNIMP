@@ -20,7 +20,7 @@ function consoleFor(role, { hash = '' } = {}) {
   const location = { origin: 'https://console.example.test', hash };
   const history = { state: null, replaceState(_s, _t, url) { replaced.push(url); location.hash = url; } };
   const ctx = vm.createContext({ window: { Vernimp: V }, location, URL, URLSearchParams, Intl, history });
-  for (const script of ['ui', ...SCRIPTS]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', 'tables', ...SCRIPTS]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   V.ui.clock.now = () => Date.parse('2026-12-14T09:00:00Z');
   V.connections = { identitySummary: () => '', panel: () => '' };
   return { V, replaced, location };

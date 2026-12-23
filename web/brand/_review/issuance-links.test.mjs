@@ -14,7 +14,7 @@ function consoleViews(role = 'admin', data = {}) {
     templates: { certificateTemplateDetail: () => '', templateButton: () => '' },
   };
   const context = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'causes/generic', 'causes/dns', 'approvals',
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'causes/dns', 'approvals',
     'views-ops', 'views-certs', 'views-overview', 'views-settings', 'views-discovery']) {
     if (script === 'views-discovery') {
       const element = { isConnected: true, focus() {}, closest: () => ({ open: true }) };

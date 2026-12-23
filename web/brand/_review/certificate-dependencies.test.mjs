@@ -19,7 +19,7 @@ function consoleView(role = 'viewer') {
     monitor: { versionTrust: () => '' }, templates: { certificateTemplateDetail: () => '' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'views-teams', 'views-certs']) {
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'views-teams', 'views-certs']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse(checked);

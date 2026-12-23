@@ -153,6 +153,8 @@ type certificateView struct {
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
+	OwnerTeamName             string             `json:"ownerTeamName,omitempty"` // list only
+	Serial                    string             `json:"serial,omitempty"`        // list only, of the current version
 	Name                      string             `json:"name"`
 	Names                     []string           `json:"names"`
 	TemplateID                string             `json:"templateId"`
@@ -222,6 +224,8 @@ type consumerView struct {
 	ConnectionProfileID string                          `json:"connectionProfileId,omitempty"`
 	ID                  string                          `json:"id"`
 	OwnerTeamID         string                          `json:"ownerTeamId,omitempty"`
+	OwnerTeamName       string                          `json:"ownerTeamName,omitempty"`  // list only
+	LastDeliveryAt      *string                         `json:"lastDeliveryAt,omitempty"` // list only
 	Name                string                          `json:"name"`
 	Adapter             string                          `json:"adapter"`
 	AdapterType         string                          `json:"adapterType"`

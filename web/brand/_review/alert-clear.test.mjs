@@ -16,7 +16,7 @@ function clearConsole({ role = 'admin', sample = false, scripts = [], document }
     api: { isSample: () => sample, keyed: () => ({}), call: async (name, options) => { calls.push([name, options]); return V.answer?.(name, options); } },
   };
   const context = vm.createContext({ window: { Vernimp: V }, URLSearchParams, document });
-  for (const script of ['ui', 'model', 'pieces', 'causes', ...scripts, 'views-overview'])
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', ...scripts, 'views-overview'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   V.ui.clock.now = () => Date.parse('2026-12-13T10:00:00Z');
   return { V, calls, reloads };

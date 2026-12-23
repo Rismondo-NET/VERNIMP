@@ -34,24 +34,25 @@ function consoleFor({ role = 'admin', sample = false, items = three, answer, fil
     return control(key);
   }
   const root = { querySelector, querySelectorAll: () => boxes };
-  const ctx = vm.createContext({ window: { Vernimp: V }, document: root, URLSearchParams, TextEncoder, structuredClone,
+  const location = { hash: '#discovery/ct-watches/w1' + (filter && '?class=' + filter) };
+  const ctx = vm.createContext({ window: { Vernimp: V }, document: root, location, URLSearchParams, TextEncoder, structuredClone,
     CustomEvent, CSS: { escape: (s) => s } });
-  for (const script of ['ui', 'model', 'picker', 'forms', 'views-discovery'])
+  for (const script of ['ui', 'tables', 'model', 'picker', 'forms', 'views-discovery'])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   const view = V.views['discovery-ct-watch'];
   const data = { watch, items };
-  const markup = view.render(data, { class: filter }).text;
+  const markup = view.render(data).text;
   const editor = {};
   V.ui.openEditor = (title, options) => { Object.assign(editor, options); return root; };
   V.ui.activeEditor = () => editor;
   V.ui.requestModalClose = () => editor.onClose();
   for (const [, value] of markup.matchAll(/data-ct-select value="([^"]+)"/g))
-    boxes.push(Object.assign(control('box-' + value), { value, checked: false }));
+    boxes.push(Object.assign(control('box-' + value), { value, checked: false, matches: () => true }));
   if (boxes.length) view.bind(root, data);
   function select(ids) {
     for (const box of boxes) {
       box.checked = ids.includes(box.value);
-      box.change();
+      control('#ct-issuance-rows').change({ target: box });
     }
   }
   function review(ids) {
@@ -76,8 +77,9 @@ test('only admins can select visible, open certificates with usable evidence', (
   assert.match(markup, /id="ct-review" disabled/);
   assert.match(markup, /discovery-ack-ct/);
   assert.match(markup, /discovery-undo-ct/);
-  for (const options of [{ role: 'viewer' }, { role: 'operator' }, { sample: true }, { filter: 'acknowledged' }, { filter: 'ours' }])
+  for (const options of [{ role: 'viewer' }, { role: 'operator' }, { sample: true }])
     assert.doesNotMatch(consoleFor({ items, ...options }).markup, /data-ct-select|id="ct-review"/);
+  for (const filter of ['acknowledged', 'ours']) assert.doesNotMatch(consoleFor({ items, filter }).markup, /data-ct-select/);
 });
 
 test('selection pauses refresh, can be cleared or cancelled, and review shows exactly the checked identities', () => {

@@ -265,8 +265,8 @@ export async function causesWalk(c) {
   const all = await rowCount();
   check('approvals list: no row repeats the heading of the dialog as its reason', all > 0 && !(await page.eval(`[...document.querySelectorAll('#main .approval-reason')].some(e=>/^(Pair |Deliver version|Redeploy|Import only|Roll back|Retry |Issue this|Force renewal|Test |Replace the pinned)/.test(e.textContent.trim()))`)));
   const chooseKind = async (value) => {
-    await page.eval(`(()=>{const s=document.querySelector('#approval-kind-filter'); s.value=${JSON.stringify(value)}; s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await page.wait(`document.querySelector('#approval-kind-filter')?.value===${JSON.stringify(value)} && document.querySelector('#main table, #main .empty')`, 'the list to be filtered');
+    await page.eval(`(()=>{const s=document.querySelector('#approval-kind'); s.value=${JSON.stringify(value)}; s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await page.wait(`document.querySelector('#approval-kind')?.value===${JSON.stringify(value)} && document.querySelector('#main table, #main .empty')`, 'the list to be filtered');
     await sleep(300);
   };
   await chooseKind('standing');

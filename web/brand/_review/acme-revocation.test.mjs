@@ -12,7 +12,7 @@ function review(role = 'admin') {
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, document: {
     querySelector(selector) { assert.equal(selector, '#acme-reason-2'); return { value: '4' }; },
   } });
-  for (const script of ['ui', 'model', 'pieces', 'causes', 'views-teams', 'views-certs']) {
+  for (const script of ['ui', 'tables', 'model', 'pieces', 'causes', 'views-teams', 'views-certs']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse('2026-03-01T10:00:00Z');

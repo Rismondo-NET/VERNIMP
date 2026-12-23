@@ -126,6 +126,16 @@ func ListTeams(ctx context.Context, q Querier) ([]Team, error) {
 	return teams, rows.Err()
 }
 
+// TeamNames returns the name of every team by its ID.
+func TeamNames(ctx context.Context, q Querier) (map[string]string, error) {
+	teams, err := ListTeams(ctx, q)
+	names := make(map[string]string, len(teams))
+	for _, team := range teams {
+		names[team.ID] = team.Name
+	}
+	return names, err
+}
+
 func CreateTeam(ctx context.Context, q Querier, team Team) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO teams(id,name,allowed_name_patterns) VALUES(?,?,?)`,
 		team.ID, team.Name, jsonString(team.AllowedNamePatterns))

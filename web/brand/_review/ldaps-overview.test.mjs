@@ -65,7 +65,7 @@ function consoleFor(rows, role = 'admin', overrides = {}) {
   } };
   const V = { views: {}, api, actions: { register() {} } };
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, URLSearchParams, Intl });
-  for (const name of ['ui', 'model', 'first-setup', 'views-hosts', 'views-ldaps', 'app']) {
+  for (const name of ['ui', 'tables', 'model', 'first-setup', 'views-hosts', 'views-ldaps', 'app']) {
     vm.runInContext(script(name).replace('function parseRoute(hash) {', 'V.parseRoute = parseRoute; function parseRoute(hash) {'), ctx);
   }
   V.app.session = { user: { role } };

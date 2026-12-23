@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
@@ -1044,12 +1045,17 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	teams, err := store.TeamNames(ctx, s.db())
+	if err != nil {
+		return failed(err)
+	}
 	out := make([]certificateView, 0, len(certs))
 	for _, cert := range certs {
 		v, err := s.certificateView(ctx, sn, cert, includeBindingIDs)
 		if err != nil {
 			return failed(err)
 		}
+		v.OwnerTeamName, v.Serial = teams[cert.OwnerTeamID], sn.heads[cert.ID].Version.Serial
 		out = append(out, v)
 	}
 	return ok(map[string]any{"certificates": out})
@@ -1404,6 +1410,14 @@ func (s *Server) listConsumers(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	teams, err := store.TeamNames(ctx, s.db())
+	if err != nil {
+		return failed(err)
+	}
+	delivered, err := store.LastDeliveries(ctx, s.db(), func(owner string) bool { return authz.VisibleOwner(ctx, owner) })
+	if err != nil {
+		return failed(err)
+	}
 	out := []consumerView{}
 	for _, consumer := range all {
 		if !authz.VisibleOwner(ctx, consumer.OwnerTeamID) {
@@ -1413,6 +1427,7 @@ func (s *Server) listConsumers(c *call) (int, any, error) {
 		if err != nil {
 			return failed(err)
 		}
+		v.OwnerTeamName, v.LastDeliveryAt = teams[consumer.OwnerTeamID], stamp(delivered[consumer.ID])
 		out = append(out, v)
 	}
 	return ok(map[string]any{"consumers": out})
@@ -2290,6 +2305,7 @@ type jobView struct {
 	Kind          string  `json:"kind"`
 	SubjectType   string  `json:"subjectType"`
 	SubjectID     string  `json:"subjectId"`
+	SubjectName   string  `json:"subjectName,omitempty"` // searched lists only
 	State         string  `json:"state"`
 	Error         string  `json:"error,omitempty"`
 	CreatedAt     *string `json:"createdAt"`
@@ -2354,6 +2370,9 @@ func (s *Server) jobViews(ctx context.Context, visible []engine.Job) ([]jobView,
 }
 
 func (s *Server) listJobs(c *call) (int, any, error) {
+	if asked, err := s.askedJobs(c); asked != nil || err != nil {
+		return answer(asked, err)
+	}
 	jobs, err := s.Service.Engine.Jobs(c.r.Context())
 	if err != nil {
 		return failed(err)
@@ -2470,8 +2489,8 @@ func (s *Server) objectNames(c *call, ids []string) (map[string]string, error) {
 	return s.objectNamesIn(c, s.db(), ids)
 }
 
-func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[string]string, error) {
-	rows, err := db.QueryContext(c.r.Context(), `
+// namesOfObjects and auditTable have to name the same kinds of objects.
+const namesOfObjects = `
 		WITH wanted(id) AS (SELECT DISTINCT value FROM json_each(?) WHERE value<>'')
 		SELECT id,name,id FROM certificates WHERE id IN wanted UNION ALL
 		SELECT id,COALESCE(removed_name,name),'' FROM consumers WHERE id IN wanted UNION ALL
@@ -2488,7 +2507,10 @@ func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[str
 		SELECT v.id,c.name,c.id FROM versions v JOIN certificates c ON c.id=v.certificate_id WHERE v.id IN wanted UNION ALL
 		SELECT d.id,c.name,c.id FROM deployments d JOIN certificates c ON c.id=d.certificate_id WHERE d.id IN wanted UNION ALL
 		SELECT j.id,c.name,c.id FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
-			JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id IN wanted`, store.JSONString(ids))
+			JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id IN wanted`
+
+func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[string]string, error) {
+	rows, err := db.QueryContext(c.r.Context(), namesOfObjects, store.JSONString(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -2627,17 +2649,28 @@ type auditEntry struct {
 }
 
 func (s *Server) listAudit(c *call) (int, any, error) {
+	if asked, err := s.askedAudit(c); asked != nil || err != nil {
+		return answer(asked, err)
+	}
 	rows, head, err := s.Audit.Recent(c.r.Context(), 200)
 	if err != nil {
 		return failed(err)
 	}
+	out, err := s.auditEntries(c, rows)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"entries": out, "chainHead": head})
+}
+
+func (s *Server) auditEntries(c *call, rows []audit.Row) ([]auditEntry, error) {
 	ids := make([]string, 0, len(rows)*2)
 	for _, r := range rows {
 		ids = append(ids, r.Actor, r.ObjectID)
 	}
 	names, err := s.objectNames(c, ids)
 	if err != nil {
-		return failed(err)
+		return nil, err
 	}
 	out := []auditEntry{}
 	for _, r := range rows {
@@ -2652,7 +2685,7 @@ func (s *Server) listAudit(c *call) (int, any, error) {
 		out = append(out, auditEntry{Seq: r.Seq, At: stamp(store.T(r.TimeMs)), Actor: actor, Action: r.Action, ObjectType: r.ObjectType,
 			ObjectID: r.ObjectID, ObjectName: name, Outcome: r.Outcome, Detail: r.Detail})
 	}
-	return ok(map[string]any{"entries": out, "chainHead": head})
+	return out, nil
 }
 
 func (s *Server) verifyAudit(c *call) (int, any, error) {

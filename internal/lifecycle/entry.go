@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/discovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/listing"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -244,6 +245,13 @@ func (a Acting) DiscoverySightings(ctx context.Context, filter discovery.Sightin
 		return nil, false, err
 	}
 	return a.s.Discovery.Sightings(ctx, filter)
+}
+
+func (a Acting) DiscoverySightingPage(ctx context.Context, filter discovery.SightingFilter, ask listing.Query) (discovery.SightingPage, error) {
+	if err := a.allow(authz.Read); err != nil {
+		return discovery.SightingPage{}, err
+	}
+	return a.s.Discovery.SightingPage(ctx, filter, ask)
 }
 
 func (a Acting) DiscoverySighting(ctx context.Context, id string) (discovery.Sighting, error) {

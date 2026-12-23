@@ -160,14 +160,25 @@
       return chip('warning', 'Waiting for CRL refresh');
     };
     return panel('Revocations', revocations.length
-      ? table(['Certificate version', fit('Generation'), 'Reason', fit('Revoked'), fit('CRL publication')],
-          revocations.map((r) => [
-            html`<a href="#certificates/${r.certificateId}">${r.certificateName}</a><small>Serial <code>${r.serial}</code></small>`,
-            r.generation,
-            reasons[r.reasonCode],
-            dateTime(r.revokedAt),
-            revocationState(r),
-          ]), 'Certificate revocations')
+      ? V.tables.list('revocation', revocations, {
+          caption: 'Certificate revocations', noun: 'revocations', placeholder: 'Search certificate, serial number or reason', sort: '-revoked',
+          search: (r) => [r.certificateName, r.serial, reasons[r.reasonCode]],
+          filters: [
+            { id: 'reason', label: 'Filter by reason', all: 'All reasons', value: (r) => reasons[r.reasonCode] },
+            { id: 'crl', label: 'Filter by CRL publication', all: 'Any CRL publication', value: (r) => r.crlStatus,
+              words: (s) => ({ published: 'Published by VERNIMP', expired: 'Expired before publication' })[s] || 'Waiting for CRL refresh' },
+          ],
+          period: { label: 'Revoked', value: (r) => r.revokedAt },
+          columns: [
+            { id: 'certificate', label: 'Certificate version', locked: true, value: (r) => r.certificateName,
+              cell: (r) => html`<a href="#certificates/${r.certificateId}">${r.certificateName}</a><small>Serial <code>${r.serial}</code></small>` },
+            { id: 'generation', label: 'Generation', fit: true, type: 'number', value: (r) => r.generation, cell: (r) => r.generation },
+            { id: 'reason', label: 'Reason', value: (r) => reasons[r.reasonCode], cell: (r) => reasons[r.reasonCode] },
+            { id: 'revoked', label: 'Revoked', fit: true, type: 'date', value: (r) => r.revokedAt, cell: (r) => dateTime(r.revokedAt) },
+            { id: 'crl', label: 'CRL publication', fit: true, type: 'severity', words: ['published first', 'waiting first'],
+              value: (r) => ({ published: 0, expired: 1 })[r.crlStatus] ?? 2, cell: revocationState },
+          ],
+        })
       : empty('No revocations recorded', 'Open a certificate issued by this CA to revoke one of its versions.'), { count: revocations.length });
   }
 
@@ -261,7 +272,8 @@
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
           ['Signing generation', ca.activeGeneration || 'None yet'],
           ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation'],
-        ])}
+          ca.activeGeneration && ['Certificates', html`<a href="#certificates?ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`],
+        ].filter(Boolean))}
         ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
           ? linkButton('Continue to certificate', resume, 'primary')
           : html`<p>Activate this CA to use it for the first certificate.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
