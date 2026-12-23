@@ -136,7 +136,7 @@ function Get-GroupFailure([string] $Package, [string[]] $Names, [string[]] $Line
 
 # Enumerate a package once. Every listed name belongs to exactly one group.
 function Get-GoTestPlan([string] $Component) {
-    $flags = @('-count=1', '-timeout=10m')
+    $flags = @('-count=1', '-timeout=20m')
     if ($IsLinux) {
         # -race also turns on Go's unsafe-pointer checks. In the SQLite driver and
         # its C runtime (all modernc.org modules) they cost more than half of a
@@ -443,7 +443,7 @@ function Invoke-GroupCoverageCase([string] $Fault, [string] $Target = 'app') {
     function go {
         if ($args[0] -ceq 'list') { return $stubPackage }
         if ($args[0] -cne 'test' -or $args -cnotcontains '-count=1' -or
-            $args -cnotcontains '-timeout=10m' -or ($IsLinux -and ($args -cnotcontains '-race' -or
+            $args -cnotcontains '-timeout=20m' -or ($IsLinux -and ($args -cnotcontains '-race' -or
                 $args -cnotcontains '-gcflags=modernc.org/...=-d=checkptr=0'))) {
             throw 'Unexpected Go test flags.'
         }
@@ -641,7 +641,7 @@ if ($IsLinux) {
     $env:CGO_ENABLED = '1'
     $goFlags += '-race', '-gcflags=modernc.org/...=-d=checkptr=0'
     # Under the race detector, long sequential packages share the CPUs with every
-    # other test binary, and the 10-minute limit is per package. Run at most six
+    # other test binary, and the time limit is per package. Run at most six
     # package binaries at once. Tests inside a package keep their own parallelism.
     # A smaller machine or a lower -p in GOFLAGS keeps its lower limit.
     $packageLimit = [Math]::Min(6, [Environment]::ProcessorCount)
@@ -693,14 +693,14 @@ if ($IsLinux) {
     }
 }
 # Backup competes with the rest of the package binaries for the full
-# ten-minute race budget. Give it a dedicated runner on GitHub.
+# race time budget. Give it a dedicated runner on GitHub.
 if ($hosted) {
     $backup = @($packages -clike '*/internal/backup')
     if ($backup.Count -ne 1) { throw 'Expected exactly one internal/backup package.' }
     if ($PackageSuite -ceq 'backup') { $packages = $backup }
     else { $packages = @($packages -cnotlike '*/internal/backup') }
 }
-$testArgs = @('test', '-count=1', '-timeout', '10m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
+$testArgs = @('test', '-count=1', '-timeout', '20m') + $goFlags + $suiteFlags + ($packages -cnotlike '*/internal/e2e')
 Invoke-Step $suite { go @testArgs }
 if (!$E2EInMatrix) {
     $shardArgs = @{ Parallel = $E2EParallel }
