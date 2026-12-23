@@ -927,7 +927,7 @@ Earlier failed tests may lack a separate cleanup result. Check each indicated va
 
 ## Remove an unused DNS or CA profile
 
-Choose **Delete profile** under **Settings → Certificate authorities**, or **More → Delete profile** under **Settings → DNS providers**. Check the environment and type the current name exactly. This removes the local profile and its saved DNS or EAB credentials, including superseded copies. The provider account and DNS records stay unchanged. History remains available by the original ID. Recreating the profile requires new input and gives it a new ID.
+Choose **More → Delete profile…** under **Settings → Certificate authorities** or **Settings → DNS providers**. Check the environment and type the current name exactly. This removes the local profile and its saved DNS or EAB credentials, including superseded copies. The provider account and DNS records stay unchanged. History remains available by the original ID. Recreating the profile requires new input and gives it a new ID.
 
 Only unused DNS, AD CS and unregistered ACME profiles qualify. Keep manual and VERNIMP CAs, account keys and order history. Certificates, templates, team access, pending requests, jobs, active approvals and server request rules can block removal. Review each dependency where it is managed. Never remove an assignment solely to bypass this check. For DNS test holds, follow the cleanup steps above.
 
@@ -1133,7 +1133,7 @@ Only optional checks allow an empty list. A control connection needs an endpoint
 
 ## Delete an unused certificate template
 
-In **Settings → Certificate authorities**, open **Templates…** on the CA profile. An administrator can choose **Delete…** on an unused named template. Check the template and CA names before confirming. This deletes all versions of that template. The built-in CA defaults remain. If the template is assigned, use **Change template…** on each certificate first and reload the template list.
+In **Settings → Certificate authorities**, choose **Templates…** on the CA profile. If the row has a **More** button, it is there. An administrator can choose **Delete…** on an unused named template. Check the template and CA names before confirming. This deletes all versions of that template. The built-in CA defaults remain. If the template is assigned, use **Change template…** on each certificate first and reload the template list.
 
 ## A certificate is missing from a team binding
 
@@ -1728,7 +1728,7 @@ Follow a job link under **Used for** to check its outcome. **Used** means the ap
 
 Use this when a CA loses trust, its chain changes or a key type has to be replaced. Only a global administrator can do it, and in tenant mode only for the certificates of the open tenant. For a few certificates that need a check of every step, use **Incident rollout** below instead.
 
-1. Open **Settings → Certificate authorities** and choose **Reissue certificates…** at the CA. For a VERNIMP CA the button is also on its own page. CAs signed by hand do not have it.
+1. Open **Settings → Certificate authorities** and choose **Reissue certificates…** at the CA. If the row has a **More** button, it is there. For a VERNIMP CA the button is also on its own page. CAs signed by hand do not have it.
 2. Choose what issues the new certificates: the same CA or another one, and the same key type or a new one. The other CA must be in the same environment or a higher one and able to issue now. **Show certificates** orders nothing.
 3. Check the list. It shows the names, environment and destinations of each certificate, whether your start has to approve it and what else changes, for example a certificate template that is removed. Certificates that cannot be reissued stay in the list with the reason: the key is held by a device, an ACME, SCEP or EST client or whoever sent the CSR, the certificate is paused or was never issued, no DNS provider covers its names at the new CA, or its name rules, team or key type do not fit the new CA. All others are selected. Deselect what you want to leave out.
 4. Choose **Review and start…**. If production certificates are included, the dialog names them and asks you to confirm who you are. Your confirmation approves one order and its delivery for each of them. No other order can use these approvals. If a certificate or the CA changed since you opened the list, the start is refused: show the certificates again.

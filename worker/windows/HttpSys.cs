@@ -432,6 +432,14 @@ namespace Vernimp.Windows {
             ChangeCertificate(owner, name, sni, port, expected, hash);
         }
 
+        // A registration without an application ID, as the setup of the IIS Management Service leaves
+        // it. The ID says nothing here, so the caller has to know the owner of the port. It stays empty.
+        public static void SetUnnamedCertificate(string name, int port, HttpSysEntry expected, byte[] hash) {
+            if (hash == null || hash.Length != 20) throw new HttpSysWriteRefusedException("binding_invalid_hash");
+            if (expected == null || !expected.Found) throw new HttpSysWriteRefusedException("binding_http_sys_app_missing");
+            ChangeCertificate(Guid.Empty, name, false, port, expected, hash);
+        }
+
         public static void RemoveCreatedIisWildcard(int port, HttpSysEntry expected) {
             // The caller must have checked the journal for a verified creation.
             if (expected == null || !expected.Found) throw new HttpSysWriteRefusedException("binding_previous_mismatch");

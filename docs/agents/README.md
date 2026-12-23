@@ -330,7 +330,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | Other HTTP.sys applications, such as DNS over HTTPS, Work Folders, Citrix Delivery Controller or a WCF service | HTTP.sys registrations with an application ID of their own | The existing HTTP.sys registration is updated, without a restart. Needs agent 1.1.40 or later and the service role **HTTP.sys application**. Tested with stand-ins only. | Entry, settings and the other entries of the port are read back. The previous certificate is restored on a rollback. |
 | SQL Server | Registry selection of each instance | The selection of the instance is changed. It serves the new certificate after a restart, which the agent does only with the service role **Restart SQL Server**. Needs agent 1.1.41 or later. Tested with stand-ins only. | Selection read back, service checked after a restart. The previous selection is restored. |
 | SQL Server Reporting Services and Power BI Report Server | WMI provider of the report server | All bindings of the report server are removed and created again with the new certificate, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Its own list and HTTP.sys are read back and must agree. The previous certificate is restored. |
-| IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Both are read back and must agree. The previous certificate is restored. |
+| IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with the service of Windows Server 2025. | Both are read back and must agree. The previous certificate is restored. |
 | Web Application Proxy | HTTP.sys registrations of the proxy | `Set-WebApplicationProxySslCertificate` on this proxy, without a restart. Published applications keep their own selection. Needs agent 1.1.41 or later. Tested with stand-ins only. | Bindings read back, previous certificate restored |
 | Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
 
@@ -548,7 +548,7 @@ Do this before installing an agent older than 1.1.40 or removing the agent. Whil
 
 ### Services with their own certificate selection
 
-These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later. **They have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
+These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later. **Apart from the IIS Management Service they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
 
 1. Under **Hosts → Windows service roles**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
 2. Choose **Inspect host**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
@@ -621,7 +621,7 @@ The binding takes no values. There is one management service per host, on port 8
 - HTTP.sys holds the certificate that Web Deploy clients and IIS Manager see. It takes the new one at once, for new connections. The service is not restarted.
 - The registry holds the selection that IIS Manager shows. The agent changes both. If they differ before a delivery, it refuses (`binding_service_copies_differ`). Select the certificate once under **Management Service** in IIS Manager.
 - Microsoft documents a restart of the service after a change of its registry settings. If **Check live** still shows the previous certificate, restart the service once.
-- A port with a registration or a URL reservation of another program is refused (`binding_service_shared_port`).
+- A port with a registration or a URL reservation of another program is refused (`binding_service_shared_port`). The setup of the service registers the port without an application ID. From agent 1.1.42 on this is accepted if the HTTPS reservation of the port lets this service listen and names nobody else. Do not change the port with another tool during a delivery.
 
 #### Web Application Proxy
 

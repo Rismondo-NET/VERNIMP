@@ -47,6 +47,46 @@ test('DNS rows keep Test visible and put the credential change behind a keyboard
     'the help sits with the provider, not in the action column');
 });
 
+test('CA rows keep the next step visible and put the rare actions behind More', () => {
+  const ca = (id, more) => ({ id, name: `CA ${id}`, source: 'acme', directoryUrl: 'https://ca.example.test/dir', environment: 'lab', status: 'ok', acmeEdit: {}, ...more });
+  const caProfiles = [
+    ca('fresh'), ca('used', { accountRegistered: true }), ca('failing', { accountRegistered: true, status: 'unreachable' }),
+    ca('abandoned', { accountRegistered: true, abandonedOrders: 1 }),
+    ca('refused', { status: 'credential_rejected', eabConfigured: true, eabRejected: true }), ca('without', { catalogueId: 'eab' }),
+    { id: 'windows', name: 'CA windows', source: 'adcs', environment: 'lab', status: 'ok', adcs: { caConfig: 'ca.example.test\\Example', template: 'Web', hostIds: [] } },
+    { id: 'own', name: 'CA own', source: 'vernimp', environment: 'lab', status: 'ok' },
+  ];
+  const entries = [{ id: 'eab', directoryUrl: 'https://ca.example.test/dir', eab: 'required' }];
+  const rows = (role) => {
+    const V = consoleFor(role, ['model', 'views-settings']);
+    V.issuanceSettingsButton = () => '';
+    V.adcs = { availability: () => '' };
+    V.issuingCA = { href: (id) => `#settings/ca/${id}` };
+    V.templates = { templateButton: (p) => V.ui.button('Templates…', { action: 'certificate-templates', data: { id: p.id } }) };
+    V.caReissue = { button: (p) => V.ui.linkButton('Reissue certificates…', `#settings/ca/${p.id}/reissue`) };
+    const text = V.views['settings-ca'].render({ caProfiles, entries }).text;
+    return (id) => rowOf(text, `CA ${id}<`);
+  };
+  const admin = rows('admin');
+  for (const [id, first, hidden] of [
+    ['fresh', 'test-ca', ['edit-ca', 'certificate-templates', 'delete-issuer-profile']],
+    ['used', 'test-ca', ['edit-ca', 'certificate-templates']],
+    ['failing', 'reset-ca', ['test-ca', 'edit-ca', 'certificate-templates']],
+    ['abandoned', 'reset-ca', ['test-ca', 'edit-ca']],
+    ['refused', 'set-ca-eab', ['test-ca', 'edit-ca', 'certificate-templates', 'delete-issuer-profile']],
+    ['without', 'set-ca-eab', ['test-ca', 'edit-ca']],
+    ['windows', '#settings/ca/adcs/windows', ['certificate-templates', 'delete-issuer-profile']],
+  ]) {
+    const [shown, menu] = admin(id).split('popover>');
+    assert.ok(shown.includes(first), `${id}: ${first} is visible`);
+    assert.equal((shown.match(/data-action=/g) || []).length, first.startsWith('#') ? 0 : 1, `${id}: one action beside More`);
+    for (const action of hidden) assert.ok(menu.includes(action), `${id}: ${action} is behind More`);
+    assert.equal(menu.includes(`data-action="${first}"`), false, `${id}: no action appears twice`);
+  }
+  assert.doesNotMatch(admin('own'), /popover/, 'two actions need no menu');
+  assert.doesNotMatch(rows('viewer')('fresh'), /popover|data-action="(?:test|edit)-ca"/);
+});
+
 test('connection rows put every credential change behind More unless it was refused, and the empty list leads to Hosts', () => {
   const V = consoleFor('admin', ['model', 'views-settings']);
   const adapters = [{ type: 'pinned', display_name: 'Gateway', capabilities: {} },

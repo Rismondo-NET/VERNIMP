@@ -1114,15 +1114,19 @@
     const fixedWithoutEAB = entry?.directoryUrl && entry.eab === 'none';
     const eab = !p.accountRegistered && !fixedWithoutEAB && (p.eabConfigured || entry?.eab === 'required' || p.status === 'credential_rejected');
     const remove = !p.accountRegistered && !p.abandonedOrders && removeProfile(p, 'ca');
-    return html`<div class="row-actions">
-      ${profileAdmin() && p.source === 'acme' && button('Test…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
-      ${profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } })}
-      ${V.templates.templateButton(p)}
-      ${V.caReissue?.button(p)}
-      ${eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') })}
-      ${reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') })}
-      ${remove}
-    </div>`;
+    const test = profileAdmin() && p.source === 'acme' && button('Test…', { action: 'test-ca', data: { id: p.id, name: p.name } });
+    const credential = eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') });
+    const again = reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') });
+    // What the CA waits for comes first.
+    const next = may('manage') && (((p.eabRejected || !p.eabConfigured) && credential) || again);
+    return caRow(p, next || test, [next && test, profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } }), V.templates.templateButton(p), V.caReissue?.button(p),
+      next !== credential && credential, next !== again && again, remove]);
+  };
+
+  // One action stays visible. The others wait behind More, unless there are only one or two.
+  const caRow = (p, first, others) => {
+    const rest = others.filter(Boolean);
+    return html`<div class="row-actions">${rest.length > 2 ? rowMenu(`ca-actions-${p.id}`, p.name, first, rest) : html`${first}${rest}`}</div>`;
   };
 
   // An old job may outlive its profile. Never point to a different row in its place.
@@ -1148,6 +1152,7 @@
   views['settings-ca'] = {
     section: 'settings',
     title: 'Certificate authorities',
+    holdRefresh: V.ui.rowMenuOpen,
     load: async () => ({ ...(await load('caProfiles')), ...(await load('caCatalogue')) }),
     render({ caProfiles, entries }, { profile } = {}) {
       const actions = html`${addButton('Add an ACME CA', '#settings/ca/new', caProfiles.length)}
@@ -1162,7 +1167,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                html`<div class="row-actions">${V.templates.templateButton(p)}${V.caReissue?.button(p)}</div>`,
+                caRow(p, '', [V.templates.templateButton(p), V.caReissue?.button(p)]),
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -1170,7 +1175,7 @@
                 html`${V.adcs.availability(p.adcs)}<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
                   : 'Server authentication only'}</small>`,
-                html`<div class="row-actions">${V.templates.templateButton(p)}${V.caReissue?.button(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}</div>`,
+                caRow(p, may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`), [V.templates.templateButton(p), V.caReissue?.button(p), removeProfile(p, 'ca')]),
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
                 'Signed by an external CA',
