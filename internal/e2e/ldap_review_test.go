@@ -51,6 +51,7 @@ func TestLDAPSettingsAuditRecordsPublicConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var last float64
 	for i, action := range []string{"configured", "tested", "activated", "deactivated"} {
 		var raw string
 		if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT detail FROM audit_log WHERE action=? AND object_id='ldap'`, "sign_in."+action).Scan(&raw); err != nil {
@@ -62,13 +63,19 @@ func TestLDAPSettingsAuditRecordsPublicConfiguration(t *testing.T) {
 		}
 		want := map[string]any{
 			"baseDn": ldapdouble.BaseDN, "mode": "search_bind", "transport": "ldaps", "userAttribute": "uid", "groupAttribute": "memberOf",
-			"directorySessionMinutes": float64(60), "configVersion": float64(1 + max(0, i-1)), "bindCredentialReplaced": i == 0,
+			"directorySessionMinutes": float64(60), "bindCredentialReplaced": i == 0,
 		}
 		for key, value := range want {
 			if detail[key] != value {
 				t.Errorf("%s %s = %v, want %v", action, key, detail[key], value)
 			}
 		}
+		// Each change has a new version. A test belongs to the one that it tested.
+		version, _ := detail["configVersion"].(float64)
+		if action == "tested" && version != last || action != "tested" && version <= last {
+			t.Errorf("%s has version %v after %v", action, version, last)
+		}
+		last = version
 		for _, required := range []string{d.Address, pki.Fingerprint(certs[0]), ldapdouble.GroupDN, `"role":"admin"`} {
 			if !strings.Contains(raw, required) {
 				t.Errorf("%s audit is missing %q", action, required)

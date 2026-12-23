@@ -73,7 +73,9 @@ type Service struct {
 	split              bool // platform-only sessions; no combined mutations or grant reader
 	preparedProjection string
 	failures           map[string]*failure
-	recovered          map[string]int64 // see fenceTokens
+	recovered          map[string]int64         // see fenceTokens
+	owed               map[string]bool          // tenants that have to follow, see SettleTenant
+	directories        map[string]chan struct{} // see enterDirectory
 	// hashing bounds concurrent Argon2 runs, which each use 64 MiB.
 	hashing chan struct{}
 	dummy   string

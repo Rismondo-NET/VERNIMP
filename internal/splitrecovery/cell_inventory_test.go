@@ -123,7 +123,7 @@ func TestCheckMigratedCellInventoryTables(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(tables) != 21 { // Includes verified_team_groups, discarded with the other caches.
+	if len(tables) != 22 { // Includes verified_team_groups, discarded with the other caches.
 		t.Fatal("review the migrated cell table set")
 	}
 	db, err := sql.Open("sqlite", ":memory:")

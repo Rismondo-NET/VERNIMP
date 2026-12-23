@@ -201,6 +201,7 @@ func (s *Server) signIn(c *call) (int, any, error) {
 		Username            string      `json:"username"`
 		Password            secretField `json:"password"`
 		Source              string      `json:"source"`
+		Directory           string      `json:"directory"`
 		OrderInstallConfirm bool        `json:"orderInstallConfirm"`
 		RenewalConfirm      bool        `json:"renewalConfirm"`
 		HostAdoptionConfirm bool        `json:"hostAdoptionConfirm"`
@@ -220,8 +221,12 @@ func (s *Server) signIn(c *call) (int, any, error) {
 	case "", authn.SourceLocal:
 		sess, err = s.Auth.LoginWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
 	case authn.SourceLDAP:
-		if s.SignIn == nil || s.splitEdge() {
+		if s.SignIn == nil {
 			return failed(authn.ErrCredentials)
+		}
+		if s.splitEdge() {
+			sess, err = s.SignIn.LoginTenantLDAP(c.r.Context(), in.Directory, in.Username, in.Password.value, source(c.r))
+			break
 		}
 		sess, err = s.SignIn.LoginLDAP(c.r.Context(), in.Username, in.Password.value, source(c.r))
 	default:

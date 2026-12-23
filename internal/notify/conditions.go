@@ -119,7 +119,7 @@ var explanations = map[string]explanation{
 	"audit_chain":                    {"The audit chain could not be verified against its stored history.", "Stop making changes and compare the audit log with a verified backup. Follow the runbook."},
 	cause.TenantNetworkMissing:       {"", "Ask the platform administrator to assign the network to this tenant, or change the address. The alert closes by itself."},
 	"tenant_audit_chain":             {"The audit chain of this tenant could not be verified.", "Restore a verified copy of the tenant and restart the service. Follow the runbook."},
-	"tenant_unavailable":             {"This tenant failed its startup checks and is not running.", nextTenant},
+	"tenant_unavailable":             {"This tenant is closed: it failed its startup checks or could not save a change.", nextTenant},
 	"device_claimed_by_other_tenant": {"This tenant tried to use a device that already belongs to another tenant. The request was refused.", "Check which tenant manages the device before you change its connection."},
 	"console_certificate":            {"The server could not renew its console certificate.", "Open Settings, Server address and check the console certificate."},
 	"console_names":                  {"The console is opened under a name that its certificate does not cover.", "Open Settings, Server address and assign a certificate that covers every name."},
@@ -160,7 +160,7 @@ var systemObjects = map[string][2]string{
 // A tenant does not have the pages for the server itself. Its messages link to
 // the alert list instead and name who can act.
 var (
-	serverPages = []string{"settings/address", "settings/backup", "settings/signin"}
+	serverPages = []string{"settings/address", "settings/backup"}
 	tenantNext  = map[string]string{
 		cause.ErasureLedgerInvalid:  "Ask the server administrator to restore the latest intact copy of the record. The runbook has the steps under Certificate key erasure.",
 		cause.ErasureWALUnconfirmed: "VERNIMP tries again at the next start. If the alert stays open, ask the server administrator to check for other programs reading the tenant's database.",

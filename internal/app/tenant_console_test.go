@@ -48,7 +48,7 @@ func consoleOrderCase(t *testing.T, protocol string, directory bool) {
 	convertInstallation(t, conversionShape{protocol: protocol, directory: directory})
 }
 
-const ldapSubject = "00000000-0000-4000-8000-000000000042"
+const ldapSubject = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" // of the person in ldapdouble
 
 type conversionShape struct {
 	protocol            string
@@ -326,6 +326,7 @@ func convertInstallation(t *testing.T, shape conversionShape) {
 			if n := textRows(t, ctx, live.Platform.DB.SQL(), `SELECT user_id FROM tenant_members WHERE user_id=?`, u.ID); len(n) != 0 {
 				t.Fatal("the LDAP account belongs to a tenant")
 			}
+			connectLDAPAgain(t, live, password, u.ID)
 		}
 		if shape.switchedOff {
 			kept, e := store.GetSignInSettings(ctx, live.Platform.DB.SQL())

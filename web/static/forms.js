@@ -184,9 +184,13 @@
     <label>${f.groupLabel}<input data-group-part="group" value="${row.group || ''}" autocomplete="off" spellcheck="false" /></label>
     <label>Display name<input data-group-part="displayName" value="${row.displayName || ''}" autocomplete="off" maxlength="100" /></label>
     <label>Role<select data-group-part="role">
-      ${[['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Administrator'], ['scoped', 'Team access only'], ['requester', 'Requester']].map(([value, name]) =>
+      ${[['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Administrator'], ['scoped', 'Team access only'], ['requester', 'Requester']].filter(([value]) => value !== 'scoped' || !f.withoutTeams).map(([value, name]) =>
         html`<option value="${value}" ${row.role === value && html`selected`}>${name}</option>`)}
     </select></label>
+    ${f.targets && html`<label>Where<select data-group-part="target"><option value="">Choose…</option>
+      ${[...f.targets, ...(row.target && !f.targets.some(([value]) => value === row.target) ? [[row.target, `Unknown tenant ${row.target}`]] : [])].map(([value, name]) =>
+        html`<option value="${value}" ${row.target === value && html`selected`}>${name}</option>`)}
+    </select></label>`}
     <button type="button" data-remove-group>Remove group mapping</button>
   </fieldset>`;
   const groupRoleValues = (wrap) => [...wrap.querySelectorAll('[data-group-role]')].map((row) =>

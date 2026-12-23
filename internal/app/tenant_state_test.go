@@ -54,7 +54,7 @@ func TestTenantStateRestart(t *testing.T) {
 			if a.API.SessionCell(ctx, id) != nil || a.API.SessionCell(ctx, "cell-000") == nil {
 				t.Fatal("wrong tenant routing")
 			}
-			if child.Available() || child.enterBackground() {
+			if child.Available() || child.enterBackground(t.Context()) {
 				t.Fatal("stopped generation admitted background work")
 			}
 			if ok, err := child.Engine.CanRun(ctx); ok || err != nil {
@@ -112,7 +112,7 @@ func TestTenantStateAdmissions(t *testing.T) {
 	defer func() { splitCheck(t, a.Close()) }()
 	const id = "cell-001"
 	b := a.splitCells[1]
-	if !b.enterBackground() {
+	if !b.enterBackground(t.Context()) {
 		t.Fatal("active scheduler refused")
 	}
 	refuseState(t, a, id, "active", "suspended")

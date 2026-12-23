@@ -45,7 +45,7 @@ func (s *Server) internalMCPRead(w http.ResponseWriter, r *http.Request, rt rout
 // Fail closed for non-session protocols and operations whose current atomic
 // check spans both stores and has no reviewed handoff (tenantHandled). Never
 // use a session or proof from a tenant database for a confirmation. Platform health is narrowed
-// separately, and platform sign-in has no directory provider in split mode.
+// separately. The sign-in with Microsoft has its own checks (convertedRoute).
 func splitRoute(rt route) bool {
 	if rt.scope == scopePlatform && rt.via == viaNone {
 		if installationRoute(rt) {
@@ -58,6 +58,11 @@ func splitRoute(rt route) bool {
 			"POST /api/v1/users/{id}/retire", "POST /api/v1/users/{id}/delete", "POST /api/v1/users/{id}/disable", "POST /api/v1/users/{id}/enable", "POST /api/v1/session/password": // accounts with a role in the session's tenant (tenant_accounts.go)
 			return !rt.public
 		case "GET " + agentPackagePath: // the same public release for every tenant; agentPackage binds the tenant
+			return !rt.public
+		case "GET " + ldapSignInRoot + "/config", "PUT " + ldapSignInRoot + "/config", "POST " + ldapSignInRoot + "/test",
+			"POST " + ldapSignInRoot + "/activate", "POST " + ldapSignInRoot + "/deactivate", "POST " + ldapSignInRoot + "/remove",
+			"GET " + tenantLDAPRoot + "/config", "PUT " + tenantLDAPRoot + "/config", "POST " + tenantLDAPRoot + "/test",
+			"POST " + tenantLDAPRoot + "/activate", "POST " + tenantLDAPRoot + "/deactivate", "POST " + tenantLDAPRoot + "/remove": // authn.LDAPAdmin checks who may change which directory
 			return !rt.public
 		case "GET /api/v1/auth/options": // the password form needs it; the directory part has its own check
 			return true

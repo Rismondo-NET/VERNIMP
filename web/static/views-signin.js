@@ -17,13 +17,25 @@
     <path fill="#00a4ef" d="M0 11h10v10H0z"/><path fill="#ffb900" d="M11 11h10v10H11z"/>
   </svg>${buttonText(options)}`;
 
-  V.signInPage = ({ options, expired, message, username, source, wait, offerBootstrap, loading = false, requestFor = '' }) => {
+  // Whose directory gets the password. A tenant's administrators choose the server behind their code, and anybody
+  // can send a link with one, so the form says it before a password is typed.
+  V.signInDirectory = (code, tenant) => !code
+    ? html`<p class="hint">Without a code, your password goes to the directory of this installation.</p>`
+    : tenant
+      ? html`<p class="notice">Your password goes to the directory of the tenant <strong class="break">${tenant}</strong>, not to the one of this installation. Continue only if you belong to this tenant.</p>`
+      : html`<p class="notice">Nobody can sign in with this directory code at the moment. Do not enter your password. Ask your administrator for the right code.</p>`;
+
+  V.signInPage = ({ options, expired, message, username, source, wait, offerBootstrap, loading = false, requestFor = '', code = '' }) => {
     const { taglineFirst, taglineSecond } = $('#gate').dataset;
     const directory = !!options?.directory;
     const ldap = !!options?.ldap;
-    const passwordSource = ldap && source !== 'local' ? 'ldap' : 'local';
+    // With tenants the form always offers LDAP and asks which directory. It opens with LDAP only for people who
+    // came with a code or used LDAP here before.
+    const asksCode = ldap && !!options.directoryCode;
+    const passwordSource = ldap && (asksCode ? source === 'ldap' : source !== 'local') ? 'ldap' : 'local';
+    const behindButton = directory && (!ldap || asksCode);
     const breakGlass = options?.localSignIn === 'break_glass_only';
-    const formOpen = !directory || ldap || options.unreachable || (expired && source === 'local') || !!message || !!wait;
+    const formOpen = !behindButton || passwordSource === 'ldap' || options.unreachable || (expired && source === 'local') || !!message || !!wait;
     const resume = expired || !!message || !!wait;
     return html`<section class="login-panel" id="sign-in" role="main" aria-label="Console sign-in">
       <h1>${taglineFirst}<br />${taglineSecond}</h1>
@@ -37,12 +49,16 @@
           ? html`<button type="button" class="microsoft-login" id="sign-in-microsoft" ${!formOpen && 'autofocus'}>${microsoftLabel(options)}</button>`
           : html`<a class="button microsoft-login" id="sign-in-microsoft" href="${options.startUrl}">${microsoftLabel(options)}</a>`)}
         ${directory && html`<p class="muted" id="sign-in-wait" role="status"></p>`}
-        ${directory && !ldap && html`<button type="button" class="login-recovery" data-action="show-local-sign-in"
-          aria-controls="sign-in-form" aria-expanded="${String(formOpen)}">${breakGlass ? 'Local administrator sign-in' : 'Sign in with a name and password'}</button>`}
-        <form id="sign-in-form" class="${directory && ldap ? 'login-provider-form' : ''}" ${!formOpen && html`hidden`} novalidate>
+        ${behindButton && html`<button type="button" class="login-recovery" data-action="show-local-sign-in"
+          aria-controls="sign-in-form" aria-expanded="${String(formOpen)}">${breakGlass && !ldap ? 'Local administrator sign-in' : 'Sign in with a name and password'}</button>`}
+        <form id="sign-in-form" class="${directory && !behindButton ? 'login-provider-form' : ''}" ${!formOpen && html`hidden`} novalidate>
           ${ldap && html`<div class="field"><label for="signin-source">Account type</label>
             <select id="signin-source" name="source"><option value="ldap" ${passwordSource === 'ldap' && html`selected`}>LDAP directory</option>
               <option value="local" ${passwordSource === 'local' && html`selected`}>${breakGlass ? 'Local administrator' : 'Local account'}</option></select></div>`}
+          ${asksCode && html`<div class="field" id="signin-directory-field"${passwordSource !== 'ldap' && html` hidden`}><label for="signin-directory">Directory code</label>
+            <input id="signin-directory" name="directory" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="64" value="${code}" aria-describedby="signin-directory-hint" />
+            <p class="hint" id="signin-directory-hint">You get this code from your administrator. Leave it empty if you have none.</p>
+            <div id="signin-directory-owner" role="status">${V.signInDirectory(code, options.directoryTenant)}</div></div>`}
           ${directory && !ldap && breakGlass && html`<p class="hint">Only local administrators can sign in with a name and password here: the way in when Microsoft cannot be used.</p>`}
           ${message && html`<p id="sign-in-status" role="status">${message}</p>`}
           <div class="field"><label for="signin-username">User name</label>
@@ -239,29 +255,97 @@
   }
 
   const roleWords = { viewer: 'Viewer', operator: 'Operator', admin: 'Administrator', scoped: 'Team access only', requester: 'Requester' };
-  const groupField = (provider, value) => ({
+  const EVERYWHERE = 'platform';
+  const groupField = (provider, value, targets) => ({
     name: 'groups', label: 'Directory group mappings', type: 'groupRoles', value,
     groupLabel: provider === 'ldap' ? 'Group distinguished name (DN)' : 'Group object ID',
-    validate: (rows) => rows.some((r) => !r.group || !r.displayName) ? 'Enter a group identifier and a display name for each mapping.' : '',
+    // The server does not evaluate the team access of LDAP groups in a tenant.
+    withoutTeams: provider === 'ldap' && ui.inTenant(), targets,
+    validate: (rows) => rows.some((r) => !r.group || !r.displayName) ? 'Enter a group identifier and a display name for each mapping.'
+      : targets && rows.some((r) => !targets.some(([value]) => value === r.target)) ? 'Choose a tenant or the whole installation for each mapping.'
+      : targets && rows.some((r) => r.target === EVERYWHERE && r.role !== 'admin') ? 'For the whole installation, choose the role Administrator.' : '',
   });
-  const resultMarkup = (result) => html`<dl class="definition">
+  const resultMarkup = (result, targets) => html`<dl class="definition">
     ${result.dn && html`<div><dt>Resolved account DN</dt><dd><code class="break">${result.dn}</code></dd></div>`}
-    <div><dt>Role</dt><dd>${roleWords[result.role]}</dd></div>
+    ${!targets && html`<div><dt>Role</dt><dd>${roleWords[result.role]}</dd></div>`}
     <div><dt>Matched groups</dt><dd>${result.matchedGroups?.length ? html`<ul>
-      ${result.matchedGroups.map((row) => html`<li>${row.displayName} · ${roleWords[row.role]} <small><code class="break">${row.group}</code></small></li>`)}
+      ${result.matchedGroups.map((row) => html`<li>${row.displayName} · ${roleWords[row.role]}${targets && html` · ${targets.find(([value]) => value === row.target)?.[1] || row.target}`} <small><code class="break">${row.group}</code></small></li>`)}
     </ul>` : 'None'}</dd></div>
   </dl>`;
+
+  // The directory of the installation and, with tenants, the one of this tenant. They share the form and the steps.
+  // `targets` are the places where a group can give a role; only the directory of the installation has a choice.
+  const DIRECTORIES = {
+    installation: {
+      id: 'ldap', config: 'ldapConfig', change: {},
+      calls: { save: 'saveLDAPConfig', test: 'testLDAPSignIn', on: 'activateLDAPSignIn', off: 'deactivateLDAPSignIn', remove: 'removeLDAPSignIn' },
+      heading: () => ui.inTenant() ? 'Directory of the installation' : 'LDAP directory sign-in',
+      about: () => ui.inTenant()
+        ? 'One directory for all tenants. Each group gets a role in one tenant, or its people become platform administrators. They sign in without a directory code. The LDAP servers must not be in a network that is assigned to a tenant.'
+        : 'Use verified LDAP over TLS with Active Directory, OpenLDAP or FreeIPA. Upload the directory’s trusted CA certificates before testing. Local recovery access remains available.',
+      targets: (c) => ui.inTenant() ? [...(c.tenants || []).filter((t) => t.state !== 'deleted').map((t) => [t.id, t.name]), [EVERYWHERE, 'Whole installation']] : undefined,
+      switchedOn: () => 'Operators in a mapped group can sign in with their directory password.',
+      removed: () => ui.inTenant() ? 'Nobody can sign in to the LDAP accounts until the directory is set up again.' : 'LDAP accounts stay in the user list for the history, but nobody can sign in to them.',
+    },
+    tenant: {
+      id: 'tenant-ldap', config: 'tenantLDAPConfig', change: { tenantDirectory: true },
+      calls: { save: 'saveTenantLDAPConfig', test: 'testTenantLDAPSignIn', on: 'activateTenantLDAPSignIn', off: 'deactivateTenantLDAPSignIn', remove: 'removeTenantLDAPSignIn' },
+      heading: () => 'Directory of this tenant',
+      about: () => 'People of this tenant sign in with their own Active Directory, OpenLDAP or FreeIPA over TLS. Its groups give roles in this tenant only. A private server address must be in a network that a platform administrator assigned to this tenant for connections.',
+      targets: () => undefined,
+      switchedOn: () => 'People in a mapped group can sign in with their directory password. They need the directory code or the sign-in link.',
+      removed: () => 'Nobody can sign in to its accounts again. If you set up a directory later, it gets a new code and its people get new accounts.',
+    },
+  };
+  const signInLink = (code) => `${location.origin}/?directory=${encodeURIComponent(code)}`;
+
+  function ldapSection(kind, data, group) {
+    const c = data[kind.config];
+    const act = { directory: Object.keys(DIRECTORIES).find((key) => DIRECTORIES[key] === kind) };
+    return group(kind.heading(), html`
+      <p>${kind.about()}</p>
+      <p>Each new approval requires the LDAP password and a current role check, even during an active session.</p>
+      <p>${c.active ? chip('success', 'On') : chip('neutral', 'Off')}
+        ${c.testedAt && html`<span>Last successful test ${when(c.testedAt)}.</span>`}</p>
+      ${c.code && html`<dl class="definition"><div><dt>Directory code</dt><dd class="signin-redirect"><code id="${kind.id}-code">${c.code}</code>${button('Copy sign-in link', { action: 'ldap-copy-link', data: { code: c.code } })}
+        <small>The link opens the sign-in page with this code. The code is not a password.</small></dd></div></dl>`}
+      <details class="setup-editor" data-setup-editor name="setup-editor">
+        <summary id="${kind.id}-form-title">LDAP servers, trust and group mappings</summary>
+        <div id="${kind.id}-form-host"></div>
+      </details>
+      ${c.version > 0 && html`<details class="setup-editor" data-setup-editor name="setup-editor">
+        <summary id="${kind.id}-test-title">Test with a directory account</summary><div id="${kind.id}-test-host"></div>
+      </details>`}
+      <div class="actions">
+        ${c.active
+          ? button('Switch off LDAP sign-in…', { action: 'ldap-deactivate', data: act, tone: 'danger' })
+          : button('Switch on LDAP sign-in…', { action: 'ldap-activate', data: act, tone: 'primary', allowed: c.canActivate, reason: 'Save the settings and run a successful test first.' })}
+        ${c.version > 0 && !c.active && button('Remove LDAP connection…', { action: 'ldap-remove', data: act, tone: 'danger' })}
+      </div>
+      <div id="${kind.id}-test-result" aria-live="polite"></div>`);
+  }
 
   V.views['settings-signin'] = {
     section: 'settings',
     title: 'Sign-in',
     async load() {
       if (!may('manage')) return null;
+      if (ui.inTenant()) {
+        const platform = ui.canManageTenants();
+        const [tenantLDAPConfig, ldapConfig, registry] = await Promise.all([api.call('tenantLDAPConfig'),
+          platform ? api.call('ldapConfig') : null, platform ? api.call('tenants') : null]);
+        return { tenantLDAPConfig, ldapConfig, tenants: registry?.tenants };
+      }
       const [entra, ldapConfig] = await Promise.all([api.call('signInConfig'), api.call('ldapConfig')]);
       return { ...entra, ldapConfig };
     },
     render(c, { embedded } = {}) {
       if (!c) return html`${V.settingsTitle('signin', 'Choose how operators sign in to this console.')}${panel('Sign-in', html`<p>${roleReason('manage')}</p>`)}`;
+      const section = embedded ? (heading, body) => html`<section class="setup-section"><h3>${heading}</h3>${body}</section>` : panel;
+      if (ui.inTenant()) return html`${!embedded && V.settingsTitle('signin', 'LDAP directories for signing in to this console.')}
+        ${ldapSection(DIRECTORIES.tenant, c, section)}
+        ${!embedded && c.ldapConfig && ldapSection(DIRECTORIES.installation, c, section)}
+        ${!embedded && panel('Microsoft sign-in', html`<p>Sign-in with Microsoft covers the whole installation. It cannot be changed here yet.</p>`)}`;
       const saml = protocolOf(c) === 'saml';
       const configured = !!c.tenantId && (saml ? !!c.samlSigningCertificate : !!c.clientId);
       const sameAddress = c.redirectUriHostAllowed && originOf(c.redirectUri) === location.origin;
@@ -300,7 +384,7 @@
           <details data-detail="saml-signing-key"><summary>SHA-256 fingerprint</summary><code class="break">${candidate.sha256}</code></details></dd></div>`}
       </dl>${addressNotes(c, embedded)}${next && html`<p class="next-step"><strong>Next step.</strong> ${next}</p>`}`;
       const switchOff = c.active ? button('Switch off…', { action: 'signin-deactivate', tone: 'danger' }) : '';
-      const group = embedded ? (heading, body) => html`<section class="setup-section"><h3>${heading}</h3>${body}</section>` : panel;
+      const group = section;
       const picker = html`<p class="field-legend" id="signin-protocol-legend">Protocol</p>
           <div class="choices" id="signin-protocol" role="radiogroup" aria-labelledby="signin-protocol-legend" aria-describedby="signin-protocol-hint">
             ${Object.entries(PROTOCOLS).map(([value, p]) => html`<label class="check"><input type="radio" name="signin-protocol" id="signin-protocol-${value}" value="${value}" ${chosen === value && html`checked`} /><span>${p.title}<small>${p.about}</small></span></label>`)}
@@ -331,28 +415,12 @@
           <div id="signin-test-host"></div>
           <p class="error-text" id="signin-test-error" role="alert"></p>
           <div id="signin-test-result" aria-live="polite"></div>`)}
-        ${c.ldapConfig && group('LDAP directory sign-in', html`
-          <p>Use verified LDAP over TLS with Active Directory, OpenLDAP or FreeIPA. Upload the directory’s trusted CA certificates before testing. Local recovery access remains available.</p>
-          <p>Each new approval requires the LDAP password and a current role check, even during an active session.</p>
-          <p>${c.ldapConfig.active ? chip('success', 'On') : chip('neutral', 'Off')}
-            ${c.ldapConfig.testedAt && html`<span>Last successful test ${when(c.ldapConfig.testedAt)}.</span>`}</p>
-          <details class="setup-editor" data-setup-editor name="setup-editor">
-            <summary id="ldap-form-title">LDAP servers, trust and group mappings</summary>
-            <div id="ldap-form-host"></div>
-          </details>
-          ${c.ldapConfig.version > 0 && html`<details class="setup-editor" data-setup-editor name="setup-editor">
-            <summary id="ldap-test-title">Test with a directory account</summary><div id="ldap-test-host"></div>
-          </details>`}
-          <div class="actions">
-            ${c.ldapConfig.active
-              ? button('Switch off LDAP sign-in…', { action: 'ldap-deactivate', tone: 'danger' })
-              : button('Switch on LDAP sign-in…', { action: 'ldap-activate', tone: 'primary', allowed: c.ldapConfig.canActivate, reason: 'Save the settings and run a successful test first.' })}
-            ${c.ldapConfig.version > 0 && !c.ldapConfig.active && button('Remove LDAP connection…', { action: 'ldap-remove', tone: 'danger' })}
-          </div>
-          <div id="ldap-test-result" aria-live="polite"></div>`)}`;
+        ${c.ldapConfig && ldapSection(DIRECTORIES.installation, c, group)}`;
     },
     bind(root, c, _route, { onSaved } = {}) {
       if (!c) return;
+      for (const kind of Object.values(DIRECTORIES)) if (c[kind.config]) bindLDAP(root, kind, c, onSaved);
+      if (ui.inTenant()) return;
       const host = $('#signin-form-host', root);
       const notes = $('#signin-protocol-notes', root);
       let protocol = c.tenantId ? protocolOf(c) : '';
@@ -408,17 +476,19 @@
         },
       };
       mountForm();
-      if (c.ldapConfig) bindLDAP(root, c.ldapConfig, onSaved);
     },
   };
 
-  function bindLDAP(root, c, onSaved) {
-    const host = $('#ldap-form-host', root);
+  function bindLDAP(root, kind, data, onSaved) {
+    const c = data[kind.config];
+    const targets = kind.targets(data);
+    const host = $(`#${kind.id}-form-host`, root);
+    if (!host) return;
     const d = c.directory;
     const searchBind = (v) => v.mode === 'search_bind';
     const options = (pairs) => pairs.map(([value, label]) => ({ value, label }));
     V.forms.mount(host, {
-      id: 'ldap-form', submit: 'Save LDAP settings', clearAfterAttempt: ['ownPassword', 'serviceBindDn', 'serviceBindPassword'],
+      id: `${kind.id}-form`, submit: 'Save LDAP settings', clearAfterAttempt: ['ownPassword', 'serviceBindDn', 'serviceBindPassword'],
       fields: [
         { name: 'servers', label: 'Servers in connection order', type: 'list', required: true, value: d.servers, placeholder: 'dc1.example.net:636', hint: 'One DNS name and port per line, up to four servers.' },
         { name: 'transport', label: 'TLS transport', type: 'select', required: true, value: d.transport,
@@ -434,7 +504,7 @@
         { name: 'serviceBindDn', label: 'Service account DN', type: 'secret', showWhen: searchBind,
           hint: c.bindCredentialSet ? 'Enter both fields to replace the saved credential or change servers, TLS transport, trusted CAs, or the base DN.' : 'Enter both the service account DN and its password.' },
         { name: 'serviceBindPassword', label: 'Service account password', type: 'secret', showWhen: searchBind },
-        { ...groupField('ldap', d.groups), required: true },
+        { ...groupField('ldap', d.groups, targets), required: true },
         { name: 'minutes', label: 'LDAP session lifetime (minutes)', type: 'number', min: 5, max: 720, required: true, value: c.directorySessionMinutes },
         ...V.confirm.passwordFields(),
       ],
@@ -442,31 +512,31 @@
         const directory = { servers: v.servers, transport: v.transport, caPem: v.caPem, baseDn: v.baseDn, mode: v.mode, upnSuffix: v.upnSuffix,
           userAttribute: v.userAttribute, groupAttribute: v.groupAttribute, groups: v.groups };
         const minutes = { directorySessionMinutes: v.minutes };
-        const proof = await V.confirm.proof({ values: v, body: { action: 'ldap.configure', ldapDirectory: directory, ...minutes,
+        const proof = await V.confirm.proof({ values: v, body: { action: 'ldap.configure', ...kind.change, ldapVersion: c.version, ldapDirectory: directory, ...minutes,
           replaceBindCredential: !!(v.serviceBindDn || v.serviceBindPassword) }, host });
         if (proof === V.forms.CANCELLED) return proof;
-        return api.call('saveLDAPConfig', { body: { directory, ...minutes, serviceBindDn: v.serviceBindDn, serviceBindPassword: v.serviceBindPassword, ...proof } });
+        return api.call(kind.calls.save, { body: { version: c.version, directory, ...minutes, serviceBindDn: v.serviceBindDn, serviceBindPassword: v.serviceBindPassword, ...proof } });
       },
       onSuccess(result, _values, submitter) {
         toast('LDAP settings saved.');
         return onSaved ? onSaved(result, submitter) : V.app.reload();
       },
     });
-    pemUpload($('#ldap-form-caPem', host), 'Upload LDAP CA PEM');
-    const testHost = $('#ldap-test-host', root);
+    pemUpload($(`#${kind.id}-form-caPem`, host), 'Upload LDAP CA PEM');
+    const testHost = $(`#${kind.id}-test-host`, root);
     if (!testHost) return;
     V.forms.mount(testHost, {
-      id: 'ldap-test', submit: 'Test LDAP sign-in', clearAfterAttempt: ['password'],
+      id: `${kind.id}-test`, submit: 'Test LDAP sign-in', clearAfterAttempt: ['password'],
       fields: [
         { name: 'username', label: 'Directory user name', type: 'text', required: true },
         { name: 'password', label: 'Directory password', type: 'secret', required: true },
       ],
-      onSubmit: (body) => api.call('testLDAPSignIn', { body }),
+      onSubmit: (body) => api.call(kind.calls.test, { body }),
       async onSuccess(result, _values, submitter) {
         if (onSaved) await onSaved(result, submitter);
         else await V.app.reload();
-        const output = $('#ldap-test-result');
-        if (output) put(output, resultMarkup(result));
+        const output = $(`#${kind.id}-test-result`);
+        if (output) put(output, resultMarkup(result, targets));
       },
     });
   }
@@ -568,32 +638,46 @@
     });
   });
 
+  const chosenDirectory = (el) => {
+    const kind = DIRECTORIES[el.dataset.directory];
+    return { kind, c: V.actions.context(el)?.data[kind.config] || V.current.data[kind.config] };
+  };
+
   for (const active of [true, false]) {
     const action = active ? 'ldap-activate' : 'ldap-deactivate';
     V.actions.register(action, (el) => {
-      const c = V.actions.context(el)?.data.ldapConfig || V.current.data.ldapConfig;
+      const { kind, c } = chosenDirectory(el);
       return V.confirm.dialog({
         heading: active ? 'Switch on LDAP sign-in' : 'Switch off LDAP sign-in',
-        body: active ? html`<p>Operators in a mapped group can sign in with their directory password.</p>`
+        body: active ? html`<p>${kind.switchedOn()}</p>`
           : html`<p>LDAP sessions end immediately. Test with a mapped account to switch LDAP sign-in back on.</p>`,
         confirm: active ? 'Switch on' : 'Switch off', danger: !active,
-        change: { action: active ? 'ldap.activate' : 'ldap.deactivate', ldapVersion: c.version },
-        send: (proof) => api.call(active ? 'activateLDAPSignIn' : 'deactivateLDAPSignIn', { body: { version: c.version, ...proof } }),
+        change: { action: active ? 'ldap.activate' : 'ldap.deactivate', ...kind.change, ldapVersion: c.version },
+        send: (proof) => api.call(active ? kind.calls.on : kind.calls.off, { body: { version: c.version, ...proof } }),
         done: changed(el, active ? 'LDAP sign-in is on.' : 'LDAP sign-in is off.'),
       });
     });
   }
 
   V.actions.register('ldap-remove', (el) => {
-    const c = V.actions.context(el)?.data.ldapConfig || V.current.data.ldapConfig;
+    const { kind, c } = chosenDirectory(el);
     return V.confirm.dialog({
       heading: 'Remove LDAP connection',
-      body: html`<p>The servers, group mappings and the saved bind credential are deleted. LDAP accounts stay in the user list for the history, but nobody can sign in to them.</p>`,
+      body: html`<p>The servers, group mappings and the saved bind credential are deleted. ${kind.removed()}</p>`,
       confirm: 'Remove connection', danger: true,
-      change: { action: 'ldap.remove', ldapVersion: c.version },
-      send: (proof) => api.call('removeLDAPSignIn', { body: { version: c.version, ...proof } }),
+      change: { action: 'ldap.remove', ...kind.change, ldapVersion: c.version },
+      send: (proof) => api.call(kind.calls.remove, { body: { version: c.version, ...proof } }),
       done: changed(el, 'The LDAP connection was removed.'),
     });
+  });
+
+  V.actions.register('ldap-copy-link', async (el) => {
+    try {
+      await navigator.clipboard.writeText(signInLink(el.dataset.code));
+      toast('Sign-in link copied.');
+    } catch {
+      toast(`Copy this link: ${signInLink(el.dataset.code)}`);
+    }
   });
 
   V.actions.register('signin-deactivate', (el) =>

@@ -2,6 +2,7 @@
 package ldapdouble
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/netip"
@@ -43,12 +45,25 @@ type Options struct {
 	IdentityChanged, ServiceAccountEntry, Referral, NoWhoAmI        bool
 	ReplaceGroupOnMembership                                        bool
 	WhoAmI, ServerName                                              string
+	// LongLists adds a thousand groups to the person and a full range of
+	// members to each group, whatever attributes the client asked for.
+	LongLists bool
+	// Flood never ends an answer: FloodPacket the one to a bind, FloodEntries
+	// the entries of a search. It gives up after FloodLimit bytes.
+	Flood string
 }
+
+const (
+	FloodPacket  = "packet"
+	FloodEntries = "entries"
+	FloodLimit   = 8 << 20
+)
 
 type Server struct {
 	Address, CAPEM                     string
 	Connections, PlaintextBinds        atomic.Int32
 	Binds                              atomic.Int32
+	Flooded                            atomic.Int64 // bytes
 	Mapped, LowerMapped, GroupReplaced atomic.Bool
 }
 
@@ -192,6 +207,10 @@ func (s *Server) serve(raw net.Conn, cfg *tls.Config, opt Options) {
 			if opt.StallBind {
 				continue
 			}
+			if opt.Flood == FloodPacket {
+				s.flood(conn, []byte{0x30, 0x80, 0x02, 0x01, 0x01}, bytes.Repeat([]byte{0x05, 0x00}, 8192))
+				continue
+			}
 			bound = ""
 			name, password := op.Children[1].Data.String(), op.Children[2].Data.String()
 			if (name == BindDN && password == BindPassword) || ((name == UserDN || name == Login+"@example.test") && password == Password) {
@@ -214,7 +233,41 @@ func (s *Server) serve(raw net.Conn, cfg *tls.Config, opt Options) {
 	}
 }
 
+// flood sends start once and then more until the client hangs up.
+func (s *Server) flood(conn net.Conn, start, more []byte) {
+	if _, err := conn.Write(start); err != nil {
+		return
+	}
+	for s.Flooded.Load() < FloodLimit {
+		n, err := conn.Write(more)
+		s.Flooded.Add(int64(n))
+		if err != nil {
+			return
+		}
+	}
+}
+
+func longList(kind string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("cn=%s %04d of a department with a long name,ou=Another Unit,ou=Headquarters,%s", kind, i, BaseDN)
+	}
+	return out
+}
+
 func (s *Server) search(conn net.Conn, id, op *ber.Packet, bound string, opt Options) bool {
+	if opt.Flood == FloodEntries {
+		packet := ber.NewSequence("")
+		packet.AppendChild(id)
+		packet.AppendChild(entry(UserDN, map[string]string{"entryUUID": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}, nil))
+		s.flood(conn, nil, packet.Bytes())
+		return true
+	}
+	var userLists, groupLists map[string][]string
+	if opt.LongLists {
+		userLists = map[string][]string{"memberOf": longList("Group", 1000)}
+		groupLists = map[string][]string{"member;range=0-1499": longList("Person", 1500)}
+	}
 	base := op.Children[0].Data.String()
 	scope, _ := op.Children[1].Value.(int64)
 	filter, _ := ldap.DecompileFilter(op.Children[6])
@@ -235,17 +288,17 @@ func (s *Server) search(conn net.Conn, id, op *ber.Packet, bound string, opt Opt
 		if opt.ServiceAccountEntry && bound == BindDN {
 			dn = BindDN
 		}
-		if !reply(conn, id, entry(dn, attributes)) {
+		if !reply(conn, id, entry(dn, attributes, userLists)) {
 			return false
 		}
-		if opt.Referral {
-			ref := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultReference, nil, "")
-			ref.AppendChild(octet("ldap://referral.example.test/" + BaseDN))
-			if !reply(conn, id, ref) {
-				return false
-			}
+		if opt.DuplicateUser && !reply(conn, id, entry("cn=Another,"+BaseDN, attributes, nil)) {
+			return false
 		}
-		if opt.DuplicateUser && !reply(conn, id, entry("cn=Another,"+BaseDN, attributes)) {
+	}
+	if opt.Referral && scope == ldap.ScopeWholeSubtree {
+		ref := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultReference, nil, "")
+		ref.AppendChild(octet("ldap://referral.example.test/" + BaseDN))
+		if !reply(conn, id, ref) {
 			return false
 		}
 	}
@@ -258,7 +311,7 @@ func (s *Server) search(conn net.Conn, id, op *ber.Packet, bound string, opt Opt
 			} else if s.GroupReplaced.Load() {
 				uuid, guid = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", strings.Repeat("e", 16)
 			}
-			if !reply(conn, id, entry(base, map[string]string{"entryUUID": uuid, "objectGUID": guid})) {
+			if !reply(conn, id, entry(base, map[string]string{"entryUUID": uuid, "objectGUID": guid}, groupLists)) {
 				return false
 			}
 		}
@@ -270,7 +323,7 @@ func (s *Server) search(conn net.Conn, id, op *ber.Packet, bound string, opt Opt
 			if opt.ReplaceGroupOnMembership {
 				s.GroupReplaced.Store(true)
 			}
-			if !reply(conn, id, entry(UserDN, attributes)) {
+			if !reply(conn, id, entry(UserDN, attributes, userLists)) {
 				return false
 			}
 		}
@@ -286,17 +339,25 @@ func resultPacket(tag ber.Tag, result int) *ber.Packet {
 	return out
 }
 
-func entry(dn string, attributes map[string]string) *ber.Packet {
+func entry(dn string, attributes map[string]string, lists map[string][]string) *ber.Packet {
 	out := ber.Encode(ber.ClassApplication, ber.TypeConstructed, ldap.ApplicationSearchResultEntry, nil, "")
 	out.AppendChild(octet(dn))
 	list := ber.NewSequence("")
-	for key, value := range attributes {
+	add := func(key string, all ...string) {
 		attr := ber.NewSequence("")
 		attr.AppendChild(octet(key))
 		values := ber.Encode(ber.ClassUniversal, ber.TypeConstructed, ber.TagSet, nil, "")
-		values.AppendChild(octet(value))
+		for _, value := range all {
+			values.AppendChild(octet(value))
+		}
 		attr.AppendChild(values)
 		list.AppendChild(attr)
+	}
+	for key, value := range attributes {
+		add(key, value)
+	}
+	for key, all := range lists {
+		add(key, all...)
 	}
 	out.AppendChild(list)
 	return out

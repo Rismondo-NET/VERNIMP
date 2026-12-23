@@ -22,7 +22,7 @@ func UserSource(u store.User) string {
 	switch {
 	case !u.External():
 		return SourceLocal
-	case u.IDPTenant == store.LDAPIdentityTenant:
+	case store.IsLDAPRealm(u.IDPTenant):
 		return SourceLDAP
 	default:
 		return SourceDirectory
@@ -42,16 +42,25 @@ type ldapStoredConfig struct {
 	GroupIDs map[string]string `json:"groupIds,omitempty"`
 }
 
-func (f *Federation) LDAPSettings(ctx context.Context) (LDAPSettings, error) {
-	row, err := store.GetLDAPSignIn(ctx, f.db())
+// LDAPSettings reads the directory of one tenant or, with an empty tenant, the
+// one of the installation.
+func (f *Federation) LDAPSettings(ctx context.Context, tenant string) (LDAPSettings, error) {
+	row, err := ldapRow(ctx, f.db(), tenant)
 	if errors.Is(err, store.ErrNotFound) {
-		return LDAPSettings{LDAPSignIn: store.LDAPSignIn{SessionMinutes: store.DefaultSessionMinutes},
+		return LDAPSettings{LDAPSignIn: store.LDAPSignIn{TenantID: tenant, SessionMinutes: store.DefaultSessionMinutes},
 			Directory: ldap.Config{Mode: ldap.ADUPN, Transport: ldap.LDAPS, Servers: []string{}, Groups: []store.GroupRole{}}}, nil
 	}
 	if err != nil {
 		return LDAPSettings{}, err
 	}
 	return readLDAPSettings(row)
+}
+
+func ldapRow(ctx context.Context, q store.Querier, tenant string) (store.LDAPSignIn, error) {
+	if tenant != "" {
+		return store.GetTenantLDAPSignIn(ctx, q, tenant)
+	}
+	return store.GetLDAPSignIn(ctx, q)
 }
 
 func readLDAPSettings(row store.LDAPSignIn) (LDAPSettings, error) {
@@ -62,10 +71,13 @@ func readLDAPSettings(row store.LDAPSignIn) (LDAPSettings, error) {
 	return LDAPSettings{LDAPSignIn: row, Directory: config.Config, groupIDs: config.GroupIDs}, nil
 }
 
-func normalizeLDAP(directory ldap.Config, minutes int) (ldap.Config, error) {
+func (f *Federation) normalizeLDAP(ctx context.Context, by LDAPAdmin, directory ldap.Config, minutes int) (ldap.Config, error) {
 	normalized, err := directory.Normalize()
 	if err != nil {
 		return normalized, settingInvalid("%s", err)
+	}
+	if err := f.checkLDAPTargets(ctx, f.db(), by.Own, normalized.Groups); err != nil {
+		return normalized, err
 	}
 	if minutes < MinSessionMinutes || minutes > MaxSessionMinutes {
 		return normalized, settingInvalid("directorySessionMinutes is between %d and %d", MinSessionMinutes, MaxSessionMinutes)
@@ -91,20 +103,52 @@ func checkLDAPCredential(next ldap.Config, replace bool, previous LDAPSettings) 
 	return nil
 }
 
-func (f *Federation) CheckConfigureLDAP(ctx context.Context, config ldap.Config, minutes int, replace bool) error {
-	normalized, err := normalizeLDAP(config, minutes)
+func (f *Federation) CheckConfigureLDAP(ctx context.Context, by LDAPAdmin, version *int64, config ldap.Config, minutes int, replace bool) error {
+	if err := f.ldapAuthority(ctx, f.db(), by); err != nil {
+		return err
+	}
+	normalized, err := f.normalizeLDAP(ctx, by, config, minutes)
 	if err != nil {
 		return err
 	}
-	old, err := f.LDAPSettings(ctx)
+	old, err := f.LDAPSettings(ctx, by.tenant())
 	if err != nil {
+		return err
+	}
+	if err := f.sameLDAP(old.LDAPSignIn, version); err != nil {
 		return err
 	}
 	return checkLDAPCredential(normalized, replace, old)
 }
 
-func (f *Federation) ConfigureLDAP(ctx context.Context, actor string, config ldap.Config, minutes int, dn, password vault.Secret) error {
-	normalized, err := normalizeLDAP(config, minutes)
+// sameLDAP refuses a change that was made for other settings than the stored
+// ones; version 0 stands for none. A version names a connection and its state
+// (nextLDAPVersion).
+// Only a client of an ordinary installation may leave it out when it saves.
+func (f *Federation) sameLDAP(row store.LDAPSignIn, version *int64) error {
+	if version == nil {
+		if !f.Service.PlatformOnly() {
+			return nil
+		}
+		version = new(int64)
+	}
+	if row.Version != *version {
+		return settingConflict("LDAP settings changed; reload them and try again")
+	}
+	return nil
+}
+
+// nextLDAPVersion follows the last version of a directory. It is the time in
+// milliseconds, so that a platform that was restored from a backup does not
+// count through the versions again that it gave out after that backup. The last
+// version counts if the clock was set back.
+func (f *Federation) nextLDAPVersion(last int64) int64 {
+	return max(last+1, f.Service.Clock.Now().UnixMilli())
+}
+
+// ConfigureLDAP saves the settings that were opened with version.
+func (f *Federation) ConfigureLDAP(ctx context.Context, by LDAPAdmin, version *int64, config ldap.Config, minutes int, dn, password vault.Secret) error {
+	normalized, err := f.normalizeLDAP(ctx, by, config, minutes)
 	if err != nil {
 		return err
 	}
@@ -117,20 +161,34 @@ func (f *Federation) ConfigureLDAP(ctx context.Context, actor string, config lda
 		}
 		defer credential.Zero()
 	}
-	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
-		if err := legacySettingsWrite(ctx, tx); err != nil {
-			return err
+	return f.changeLDAP(ctx, by, func(tx *sql.Tx) (ldapEvent, error) {
+		if !f.Service.PlatformOnly() {
+			if err := legacySettingsWrite(ctx, tx); err != nil {
+				return ldapEvent{}, err
+			}
 		}
-		old, err := store.GetLDAPSignIn(ctx, tx)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+		old, err := ldapRow(ctx, tx, by.tenant())
+		missing := errors.Is(err, store.ErrNotFound)
+		if err != nil && !missing {
+			return ldapEvent{}, err
+		}
+		if err := f.sameLDAP(old, version); err != nil {
+			return ldapEvent{}, err
+		}
+		if missing {
+			if by.Own {
+				old = store.LDAPSignIn{TenantID: by.Active, DirectoryID: store.NewDirectoryID()}
+			}
+			if old.Version, err = store.LastLDAPVersion(ctx, tx, by.tenant()); err != nil {
+				return ldapEvent{}, err
+			}
 		}
 		previous, err := readLDAPSettings(old)
 		if err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		if err := checkLDAPCredential(normalized, replace, previous); err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		var groupIDs map[string]string
 		if previous.Directory.Mode == normalized.Mode {
@@ -138,40 +196,41 @@ func (f *Federation) ConfigureLDAP(ctx context.Context, actor string, config lda
 		}
 		data, err := json.Marshal(ldapStoredConfig{Config: normalized, GroupIDs: groupIDs})
 		if err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		next := old
+		var concerned []string
 		if replace {
-			next.BindSecretID, err = f.Keys.Put(ctx, tx, SourceLDAP, ldapBindPurpose, credential)
+			next.BindSecretID, err = f.Keys.Put(ctx, tx, next.Realm(), ldapBindPurpose, credential)
 			if err != nil {
-				return err
+				return ldapEvent{}, err
 			}
 		} else if normalized.Mode == ldap.ADUPN {
 			next.BindSecretID = ""
 		}
 		if old.BindSecretID != "" && old.BindSecretID != next.BindSecretID {
 			if err := store.DeleteSecret(ctx, tx, old.BindSecretID); err != nil {
-				return err
+				return ldapEvent{}, err
 			}
 		}
 		next.Config, next.SessionMinutes = string(data), minutes
 		if old.Config != next.Config || old.BindSecretID != next.BindSecretID || old.SessionMinutes != next.SessionMinutes {
-			next.Version++
+			next.Version = f.nextLDAPVersion(next.Version)
 			next.Active, next.Tested = false, time.Time{}
-			if err := f.endLDAPAccess(ctx, tx); err != nil {
-				return err
+			if concerned, err = f.endLDAPAccess(ctx, tx, next.Realm(), by.Actor); err != nil {
+				return ldapEvent{}, err
 			}
 		}
 		if err := store.PutLDAPSignIn(ctx, tx, next); err != nil {
-			return err
+			return ldapEvent{}, err
 		}
-		return f.auditLDAPSettings(ctx, tx, actor, "configured", LDAPSettings{LDAPSignIn: next, Directory: normalized}, replace)
+		return ldapEvent{"configured", LDAPSettings{LDAPSignIn: next, Directory: normalized}, replace, concerned}, nil
 	})
 }
 
 func (f *Federation) LDAPTested(s LDAPSettings) bool {
 	age := f.Service.Clock.Now().Sub(s.Tested)
-	return s.Directory.CAPEM != "" && len(s.groupIDs) > 0 && len(s.groupIDs) == len(s.Directory.Groups) &&
+	return s.Directory.CAPEM != "" && s.Directory.Pinned(s.groupIDs) &&
 		!s.Tested.IsZero() && age >= 0 && age <= testLifetime
 }
 
@@ -185,60 +244,67 @@ func (f *Federation) maySetLDAPActive(ctx context.Context, q store.Querier, sett
 	if !f.LDAPTested(settings) {
 		return settingConflict("test LDAP sign-in with a mapped account first; a test counts for 30 minutes")
 	}
+	if settings.TenantID != "" {
+		return nil // a platform administrator can enter the tenant
+	}
 	return fallback(ctx, q)
 }
 
-func (f *Federation) CheckLDAPActive(ctx context.Context, version int64, active bool) error {
-	s, err := f.LDAPSettings(ctx)
+func (f *Federation) CheckLDAPActive(ctx context.Context, by LDAPAdmin, version int64, active bool) error {
+	if err := f.ldapAuthority(ctx, f.db(), by); err != nil {
+		return err
+	}
+	s, err := f.LDAPSettings(ctx, by.tenant())
 	if err != nil {
 		return err
 	}
-	if s.Version != version {
-		return settingConflict("LDAP settings changed; reload them and try again")
+	if err := f.sameLDAP(s.LDAPSignIn, &version); err != nil {
+		return err
 	}
 	return f.maySetLDAPActive(ctx, f.db(), s, active)
 }
 
-func (f *Federation) SetLDAPActive(ctx context.Context, actor string, version int64, active bool) error {
-	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
-		row, err := store.GetLDAPSignIn(ctx, tx)
+func (f *Federation) SetLDAPActive(ctx context.Context, by LDAPAdmin, version int64, active bool) error {
+	return f.changeLDAP(ctx, by, func(tx *sql.Tx) (ldapEvent, error) {
+		row, err := ldapRow(ctx, tx, by.tenant())
 		if err != nil {
-			return err
+			return ldapEvent{}, err
 		}
-		if row.Version != version {
-			return settingConflict("LDAP settings changed; reload them and try again")
+		if err := f.sameLDAP(row, &version); err != nil {
+			return ldapEvent{}, err
 		}
 		settings, err := readLDAPSettings(row)
 		if err != nil {
-			return err
-		}
-		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		if err := f.maySetLDAPActive(ctx, tx, settings, active); err != nil {
-			return err
+			return ldapEvent{}, err
 		}
-		row.Version++
+		row.Version = f.nextLDAPVersion(row.Version)
 		row.Active = active
 		action := "activated"
+		var concerned []string
 		if !active {
 			action = "deactivated"
 			row.Tested = time.Time{}
-			if err := f.endLDAPAccess(ctx, tx); err != nil {
-				return err
-			}
+			concerned, err = f.endLDAPAccess(ctx, tx, row.Realm(), by.Actor)
+		} else if f.Service.PlatformOnly() {
+			err = f.grantLDAP(ctx, tx, settings)
+		}
+		if err != nil {
+			return ldapEvent{}, err
 		}
 		if err := store.PutLDAPSignIn(ctx, tx, row); err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		settings.LDAPSignIn = row
-		return f.auditLDAPSettings(ctx, tx, actor, action, settings, false)
+		return ldapEvent{action, settings, false, concerned}, nil
 	})
 }
 
-func removableLDAP(settings LDAPSettings, version int64) error {
-	if settings.Version != version {
-		return settingConflict("LDAP settings changed; reload them and try again")
+func (f *Federation) removableLDAP(settings LDAPSettings, version int64) error {
+	if err := f.sameLDAP(settings.LDAPSignIn, &version); err != nil {
+		return err
 	}
 	if settings.Active {
 		return settingConflict("switch off LDAP sign-in before removing the connection")
@@ -246,63 +312,91 @@ func removableLDAP(settings LDAPSettings, version int64) error {
 	return nil
 }
 
-func (f *Federation) CheckRemoveLDAP(ctx context.Context, version int64) error {
-	row, err := store.GetLDAPSignIn(ctx, f.db())
+func (f *Federation) CheckRemoveLDAP(ctx context.Context, by LDAPAdmin, version int64) error {
+	if err := f.ldapAuthority(ctx, f.db(), by); err != nil {
+		return err
+	}
+	row, err := ldapRow(ctx, f.db(), by.tenant())
 	if err != nil {
 		return err
 	}
-	return removableLDAP(LDAPSettings{LDAPSignIn: row}, version)
+	return f.removableLDAP(LDAPSettings{LDAPSignIn: row}, version)
 }
 
 // RemoveLDAP deletes the connection and its bind credential. The accounts stay,
 // because history names them; without a connection nobody can sign in to them.
-func (f *Federation) RemoveLDAP(ctx context.Context, actor string, version int64) error {
-	return f.Service.combinedTx(ctx, func(tx *sql.Tx) error {
-		row, err := store.GetLDAPSignIn(ctx, tx)
+func (f *Federation) RemoveLDAP(ctx context.Context, by LDAPAdmin, version int64) error {
+	return f.changeLDAP(ctx, by, func(tx *sql.Tx) (ldapEvent, error) {
+		row, err := ldapRow(ctx, tx, by.tenant())
 		if err != nil {
-			return err
+			return ldapEvent{}, err
 		}
 		settings, err := readLDAPSettings(row)
 		if err != nil {
-			return err
+			return ldapEvent{}, err
 		}
-		if err := removableLDAP(settings, version); err != nil {
-			return err
+		if err := f.removableLDAP(settings, version); err != nil {
+			return ldapEvent{}, err
 		}
-		if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
-			return err
+		concerned, err := f.endLDAPAccess(ctx, tx, row.Realm(), by.Actor)
+		if err != nil {
+			return ldapEvent{}, err
 		}
-		if err := f.endLDAPAccess(ctx, tx); err != nil {
-			return err
+		if err := store.DeleteLDAPSignIn(ctx, tx, row.TenantID); err != nil {
+			return ldapEvent{}, err
 		}
-		if err := store.DeleteLDAPSignIn(ctx, tx); err != nil {
-			return err
-		}
-		return f.auditLDAPSettings(ctx, tx, actor, "removed", settings, false)
+		return ldapEvent{"removed", settings, false, concerned}, nil
 	})
 }
 
-func (f *Federation) endLDAPAccess(ctx context.Context, tx *sql.Tx) error {
-	if err := store.DeleteLDAPSessions(ctx, tx); err != nil {
-		return err
+func (f *Federation) endLDAPAccess(ctx context.Context, tx *sql.Tx, realm, actor string) ([]string, error) {
+	if f.Service.PlatformOnly() {
+		return f.endLDAPRealm(ctx, tx, realm, actor)
 	}
-	return store.RevokeLDAPMCPTokens(ctx, tx, f.Service.Clock.Now())
+	if err := store.DeleteLDAPSessions(ctx, tx); err != nil {
+		return nil, err
+	}
+	return nil, store.RevokeLDAPMCPTokens(ctx, tx, f.Service.Clock.Now())
 }
 
-func (f *Federation) auditLDAPSettings(ctx context.Context, tx *sql.Tx, actor, action string, settings LDAPSettings, replaced bool) error {
+// ldapEvent is one change of the settings for the audit log.
+type ldapEvent struct {
+	action   string
+	settings LDAPSettings
+	replaced bool
+	// concerned are the tenants that have to follow.
+	concerned []string
+}
+
+func (e ldapEvent) audit(actor string) (audit.Event, error) {
+	settings, replaced := e.settings, e.replaced
 	d := settings.Directory
 	fingerprints, err := d.CAFingerprints()
 	if err != nil {
-		return err
+		return audit.Event{}, err
 	}
 	groups := make([]map[string]string, 0, len(d.Groups))
 	for _, m := range d.Groups {
-		groups = append(groups, map[string]string{"group": m.Group, "role": m.Role})
+		group := map[string]string{"group": m.Group, "role": m.Role}
+		if m.Target != "" {
+			group["target"] = m.Target
+		}
+		groups = append(groups, group)
 	}
-	return f.Service.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "sign_in." + action, ObjectType: signInObjectType, ObjectID: SourceLDAP,
+	return audit.Event{Actor: actor, Action: "sign_in." + e.action, ObjectType: signInObjectType, ObjectID: SourceLDAP,
 		Detail: map[string]any{"method": SourceLDAP, "servers": d.Servers, "transport": d.Transport, "caSHA256": fingerprints,
 			"baseDn": d.BaseDN, "mode": d.Mode, "upnSuffix": d.UPNSuffix, "userAttribute": d.UserAttribute, "groupAttribute": d.GroupAttribute,
-			"groups": groups, "directorySessionMinutes": settings.SessionMinutes, "configVersion": settings.Version, "bindCredentialReplaced": replaced}})
+			"groups": groups, "directorySessionMinutes": settings.SessionMinutes, "configVersion": settings.Version, "bindCredentialReplaced": replaced}}, nil
+}
+
+func (f *Federation) ldapClient(ctx context.Context, tenant string) (ldap.Client, error) {
+	if !f.Service.PlatformOnly() {
+		return f.LDAP, nil
+	}
+	if f.LDAPClient == nil {
+		return ldap.Client{}, ldap.Unreachable
+	}
+	return f.LDAPClient(ctx, tenant)
 }
 
 func (f *Federation) checkLDAP(ctx context.Context, s LDAPSettings, login string, password vault.Secret, testing bool) (ldap.Identity, error) {
@@ -312,28 +406,69 @@ func (f *Federation) checkLDAP(ctx context.Context, s LDAPSettings, login string
 	var cred vault.Secret
 	if s.BindSecretID != "" {
 		var err error
-		cred, err = f.Keys.Get(ctx, f.db(), s.BindSecretID, SourceLDAP, ldapBindPurpose)
+		cred, err = f.Keys.Get(ctx, f.db(), s.BindSecretID, s.Realm(), ldapBindPurpose)
 		if err != nil {
 			return ldap.Identity{}, ldap.ServiceBindFailed
 		}
 		defer cred.Zero()
 	}
-	client := f.LDAP
+	client, err := f.ldapClient(ctx, s.TenantID)
+	if err != nil {
+		return ldap.Identity{}, err
+	}
 	client.Clock = f.Service.Clock
+	if s.TenantID != "" {
+		leave, err := f.Service.enterDirectory(ctx, s.TenantID)
+		if err != nil {
+			return ldap.Identity{}, err
+		}
+		defer leave()
+	}
 	if testing {
 		return client.Test(ctx, s.Directory, login, password, cred, s.groupIDs)
 	}
 	return client.Verify(ctx, s.Directory, login, password, cred, s.groupIDs)
 }
 
-func ldapAttemptKeys(login, source string) []string {
+// directoryChecks is how many connections to one tenant's directory are open at
+// once. The server there is the tenant's choice, and each connection may cost
+// the memory that ldap.maxAnswers allows. Others wait for their turn.
+const directoryChecks = 4
+
+func (s *Service) enterDirectory(ctx context.Context, tenant string) (leave func(), err error) {
+	s.mu.Lock()
+	turns := s.directories[tenant]
+	if turns == nil {
+		if s.directories == nil {
+			s.directories = map[string]chan struct{}{}
+		}
+		turns = make(chan struct{}, directoryChecks)
+		s.directories[tenant] = turns
+	}
+	s.mu.Unlock()
+	select {
+	case turns <- struct{}{}:
+		return func() { <-turns }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// ldapAttemptKeys counts failures for one name in one directory. In tenant mode
+// a source is counted for each directory as well: a directory that is down,
+// or somebody who tries names in it, slows down no other one.
+func (f *Federation) ldapAttemptKeys(realm, login, source string) []string {
 	if len(login) > 384 {
 		login = login[:384]
 	}
-	return []string{"ldap:" + digest(strings.ToLower(strings.TrimSpace(login))), "source:" + source}
+	keys := []string{realm + ":" + digest(strings.ToLower(strings.TrimSpace(login))), "source:" + source}
+	if f.Service.PlatformOnly() {
+		keys[1] = "source:" + realm + ":" + source
+	}
+	return keys
 }
 
-func (f *Federation) ldapDenied(ctx context.Context, actor, action, source, login string, err error) error {
+func (f *Federation) ldapDenied(ctx context.Context, actor, action, tenant, source, login string, err error) error {
 	var reason ldap.Cause
 	if !errors.As(err, &reason) {
 		return err
@@ -341,15 +476,22 @@ func (f *Federation) ldapDenied(ctx context.Context, actor, action, source, logi
 	if len(login) > 64 {
 		login = login[:64]
 	}
-	if err := f.Service.Audit.Aggregate(ctx, audit.Event{Actor: actor, Action: action, Outcome: audit.OutcomeDenied,
-		Detail: map[string]any{"method": SourceLDAP, "reason": string(reason), "source": source, "username": login}}); err != nil {
+	detail := map[string]any{"method": SourceLDAP, "reason": string(reason), "source": source, "username": login}
+	if tenant != "" {
+		detail["tenant"] = tenant
+	}
+	if err := f.Service.Audit.Aggregate(ctx, audit.Event{Actor: actor, Action: action, Outcome: audit.OutcomeDenied, Detail: detail}); err != nil {
 		return err
 	}
 	return reason
 }
 
-func (f *Federation) TestLDAP(ctx context.Context, actor, token, source, login string, password vault.Secret) (ldap.Identity, error) {
-	s, err := f.LDAPSettings(ctx)
+func (f *Federation) TestLDAP(ctx context.Context, by LDAPAdmin, source, login string, password vault.Secret) (ldap.Identity, error) {
+	actor := by.Actor
+	if err := f.ldapAuthority(ctx, f.db(), by); err != nil {
+		return ldap.Identity{}, err
+	}
+	s, err := f.LDAPSettings(ctx, by.tenant())
 	if err != nil {
 		return ldap.Identity{}, err
 	}
@@ -357,35 +499,41 @@ func (f *Federation) TestLDAP(ctx context.Context, actor, token, source, login s
 		return ldap.Identity{}, settingConflict("save the LDAP settings first")
 	}
 	canonical := s.Directory.CanonicalLogin(login)
-	keys := ldapAttemptKeys(canonical, source)
+	keys := f.ldapAttemptKeys(s.Realm(), canonical, source)
 	if err := f.Service.slow(ctx, keys...); err != nil {
 		return ldap.Identity{}, err
 	}
 	who, err := f.checkLDAP(ctx, s, login, password, true)
 	f.Service.count(err == nil, keys...)
 	if err != nil {
-		return ldap.Identity{}, f.ldapDenied(ctx, actor, "sign_in.tested", source, canonical, err)
+		return ldap.Identity{}, f.ldapDenied(ctx, actor, "sign_in.tested", s.TenantID, source, canonical, err)
 	}
 	err = f.Service.DB.Tx(ctx, func(tx *sql.Tx) error {
-		u, err := f.ldapSessionStill(ctx, tx, actor, token)
+		if f.Service.PlatformOnly() {
+			if err := f.ldapAuthority(ctx, tx, by); err != nil {
+				return err
+			}
+		} else {
+			u, err := f.ldapSessionStill(ctx, tx, actor, by.Token)
+			if err != nil {
+				return err
+			}
+			if !authz.Allow(authz.Role(u.Role), authz.Manage) {
+				return authz.ErrRole
+			}
+		}
+		row, err := ldapRow(ctx, tx, by.tenant())
 		if err != nil {
 			return err
 		}
-		if !authz.Allow(authz.Role(u.Role), authz.Manage) {
-			return authz.ErrRole
-		}
-		row, err := store.GetLDAPSignIn(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if row.Version != s.Version || row.Config != s.Config {
+		if row.DirectoryID != s.DirectoryID || row.Version != s.Version || row.Config != s.Config {
 			return settingConflict("LDAP settings changed during the test; test again")
 		}
 		target, err := store.AccessTarget(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if target != "" {
+		if target != "" && !f.Service.PlatformOnly() {
 			if err := requirePlatformAdmin(ctx, tx, actor); err != nil {
 				return err
 			}
@@ -403,7 +551,11 @@ func (f *Federation) TestLDAP(ctx context.Context, actor, token, source, login s
 			return err
 		}
 		s.LDAPSignIn = row
-		return f.auditLDAPSettings(ctx, tx, actor, "tested", s, false)
+		e, err := ldapEvent{"tested", s, false, nil}.audit(actor)
+		if err != nil {
+			return err
+		}
+		return f.Service.Audit.AppendTx(ctx, tx, by.describe(e))
 	})
 	return who, err
 }
@@ -426,7 +578,7 @@ func (f *Federation) ldapSessionStill(ctx context.Context, q store.Querier, user
 func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault.Secret, source string) (Session, error) {
 	// Directory membership can change during a session. Only an interactive
 	// bind can confirm a new privileged action in both LDAP modes.
-	s, err := f.LDAPSettings(ctx)
+	s, err := f.LDAPSettings(ctx, "")
 	if err != nil {
 		return Session{}, err
 	}
@@ -434,7 +586,7 @@ func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault
 		return Session{}, ErrCredentials
 	}
 	countName := s.Directory.CanonicalLogin(login)
-	keys := ldapAttemptKeys(countName, source)
+	keys := f.ldapAttemptKeys(s.Realm(), countName, source)
 	if err := f.Service.slow(ctx, keys...); err != nil {
 		return Session{}, err
 	}
@@ -455,7 +607,7 @@ func (f *Federation) LoginLDAP(ctx context.Context, login string, password vault
 	if err != nil {
 		var reason ldap.Cause
 		if errors.As(err, &reason) {
-			if auditErr := f.ldapDenied(ctx, "anonymous", "session.sign_in", source, countName, err); auditErr != reason {
+			if auditErr := f.ldapDenied(ctx, "anonymous", "session.sign_in", "", source, countName, err); auditErr != reason {
 				return Session{}, auditErr
 			}
 			return Session{}, ErrCredentials
@@ -569,14 +721,14 @@ func (f *Federation) openLDAPSession(ctx context.Context, s LDAPSettings, who ld
 }
 
 func (f *Federation) ReauthenticateLDAP(ctx context.Context, user store.User, token, source, purpose string, password vault.Secret) error {
-	s, err := f.LDAPSettings(ctx)
+	s, err := f.LDAPSettings(ctx, "")
 	if err != nil {
 		return err
 	}
-	if !s.Active || UserSource(user) != SourceLDAP {
+	if !s.Active || user.IDPTenant != s.Realm() {
 		return ErrCredentials
 	}
-	keys := ldapAttemptKeys(user.IDPLogin, source)
+	keys := f.ldapAttemptKeys(s.Realm(), user.IDPLogin, source)
 	if err := f.Service.slow(ctx, keys...); err != nil {
 		return err
 	}
@@ -596,7 +748,7 @@ func (f *Federation) ReauthenticateLDAP(ctx context.Context, user store.User, to
 	f.Service.count(err == nil, keys...)
 	var reason ldap.Cause
 	if errors.As(err, &reason) {
-		if auditErr := f.ldapDenied(ctx, user.ID, "session.reauthenticate", source, s.Directory.CanonicalLogin(user.IDPLogin), err); auditErr != reason {
+		if auditErr := f.ldapDenied(ctx, user.ID, "session.reauthenticate", "", source, s.Directory.CanonicalLogin(user.IDPLogin), err); auditErr != reason {
 			return auditErr
 		}
 		return ErrCredentials

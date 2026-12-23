@@ -332,6 +332,7 @@ func (s *Service) ChangeTenantAccount(ctx context.Context, token, tenant string,
 		// that one goes first: a refusal then leaves no other tenant changed. No
 		// two of these transactions are open together, so their order is free.
 		targets = slices.Insert(slices.DeleteFunc(targets, func(id string) bool { return id == tenant }), 0, tenant)
+		away := map[string]string{}
 		for _, target := range targets {
 			cell, ok, err := w.Tenant(ctx, target)
 			if err != nil {
@@ -340,6 +341,11 @@ func (s *Service) ChangeTenantAccount(ctx context.Context, token, tenant string,
 			if !ok {
 				if target == tenant {
 					return store.ErrConflict
+				}
+				if change.Action == DisableAccount {
+					// Enabled again before that tenant opens, the account would
+					// otherwise find its unused approvals there still in force.
+					away[target] = ""
 				}
 				continue
 			}
@@ -379,6 +385,9 @@ func (s *Service) ChangeTenantAccount(ctx context.Context, token, tenant string,
 				return err
 			}
 			open = append(open, cell)
+		}
+		if err := s.appendWithdrawal(ctx, tx, actor.ID, "the account was disabled", u, away); err != nil {
+			return err
 		}
 		out = u
 		out.Role = string(before)
@@ -653,14 +662,18 @@ func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string
 	return actor, err
 }
 
-// ReconcileTenantUsers runs before a tenant serves. It takes away what the
-// platform withdrew while the tenant was not open, or since the backup it was
-// restored from: the copies of disabled, retired, deleted and removed accounts, and
-// tokens from before the account's last change of credentials.
+// ReconcileTenantUsers runs before a tenant serves. It applies the recorded
+// withdrawals (settleTenant) and takes away what else the platform withdrew
+// while the tenant was not open, or since the backup it was restored from: the
+// copies of disabled, retired, deleted and removed accounts, and tokens from
+// before the account's last change of credentials.
 func (s *Service) ReconcileTenantUsers(ctx context.Context, cell TenantDatabase) error {
 	const actor = "system"
 	ctx = audit.WithoutActingTeam(ctx)
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.settleTenant(ctx, tx, cell); err != nil {
+			return err
+		}
 		copies, err := store.ListUsers(ctx, cell.DB.SQL())
 		if err != nil {
 			return err
@@ -704,16 +717,27 @@ func (s *Service) ReconcileTenantUsers(ctx context.Context, cell TenantDatabase)
 					return err
 				}
 				role := access.RoleFor(cell.ID)
-				gone := u.Disabled || u.Retired || !u.External() && !authz.ValidAccountRole(role)
+				// The roles of an LDAP account are as current as those of a local
+				// one: a directory that was switched off has no mappings left.
+				byLDAP := UserSource(u) == SourceLDAP
+				gone := u.Disabled || u.Retired || (!u.External() || byLDAP) && !authz.ValidAccountRole(role)
 				if have.Disabled && !gone && u.External() {
 					// Enabled again while it had no role here. The copy must not
 					// block a later sign-in; the role comes from the directory.
-					if err := store.PutTenantUser(ctx, ct, u, have.Role); err != nil {
+					again := have.Role
+					if byLDAP {
+						again = string(role)
+					}
+					if err := store.PutTenantUser(ctx, ct, u, again); err != nil {
 						return err
 					}
 					continue
 				}
-				if have.Disabled || !gone && (u.External() || have.Role != string(authz.Admin) || role == authz.Admin) {
+				keep := u.External() || have.Role != string(authz.Admin) || role == authz.Admin
+				if byLDAP {
+					keep = !lowered(authz.Role(have.Role), role)
+				}
+				if have.Disabled || !gone && keep {
 					continue
 				}
 				next := string(role)

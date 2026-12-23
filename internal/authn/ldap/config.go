@@ -158,6 +158,11 @@ func (c Config) RetainGroupIDs(previous map[string]string) map[string]string {
 	return kept
 }
 
+// Pinned reports whether ids holds the object ID of every mapped group.
+func (c Config) Pinned(ids map[string]string) bool {
+	return len(c.Groups) > 0 && !slices.ContainsFunc(c.Groups, func(g store.GroupRole) bool { return ids[g.Group] == "" })
+}
+
 // Normalize validates settings before they can be stored or tested.
 func (c Config) Normalize() (Config, error) {
 	if c.Transport == "" {
@@ -223,13 +228,16 @@ func (c Config) Normalize() (Config, error) {
 		return c, err
 	}
 	var seen []*protocol.DN
+	c.Groups = slices.Clone(c.Groups)
 	for i, group := range c.Groups {
+		group.Target = strings.TrimSpace(group.Target)
+		c.Groups[i] = group
 		dn, ok := parseDN(group.Group)
 		if !ok {
 			return c, fmt.Errorf("LDAP group mapping %d needs a valid group DN", i+1)
 		}
-		for _, other := range seen {
-			if dn.EqualFold(other) {
+		for j, other := range seen {
+			if dn.EqualFold(other) && c.Groups[j].Target == group.Target {
 				return c, fmt.Errorf("LDAP group mapping %d duplicates an earlier group", i+1)
 			}
 		}

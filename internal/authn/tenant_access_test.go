@@ -380,7 +380,7 @@ func TestLDAPTargetsAndFacts(t *testing.T) {
 	}
 	accessOK(t, store.PutLDAPSignIn(ctx, q, row))
 	accessOK(t, s.PrepareTenantAccess(ctx, "first", "First"))
-	if err := f.ConfigureLDAP(ctx, root.ID, cfg, 30, vault.Secret{}, vault.Secret{}); !errors.Is(err, store.ErrConflict) {
+	if err := f.ConfigureLDAP(ctx, LDAPAdmin{Actor: root.ID}, nil, cfg, 30, vault.Secret{}, vault.Secret{}); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("LDAP settings replaced authority: %v", err)
 	}
 	claim := store.DirectoryClaim{Source: SourceLDAP, Kind: "group", Value: who.GroupIDs[ldapdouble.GroupDN]}

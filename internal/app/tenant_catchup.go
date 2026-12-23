@@ -44,12 +44,17 @@ func (a *App) catchUpTenant(ctx context.Context, b *App) error {
 	if err := b.Service.Addresses.Repair(ctx); err != nil {
 		return tenancy.ErrUnavailable
 	}
-	if err := a.Platform.Auth.ReconcileTenantUsers(ctx, authn.TenantDatabase{ID: id, DB: b.DB, Audit: b.Audit,
-		ApproverChanged: func(ctx context.Context, tx *sql.Tx, actor, user string, lost bool) error {
-			_, err := b.Approvals.ApproverChanged(ctx, tx, actor, user, lost)
-			return err
-		}}); err != nil {
+	if err := a.Platform.Auth.ReconcileTenantUsers(ctx, b.accountDatabase()); err != nil {
 		return tenancy.ErrUnavailable
 	}
 	return b.reconcileCell(ctx)
+}
+
+// accountDatabase is this tenant for a change of accounts on the platform.
+func (b *App) accountDatabase() authn.TenantDatabase {
+	return authn.TenantDatabase{ID: string(b.ID), DB: b.DB, Audit: b.Audit,
+		ApproverChanged: func(ctx context.Context, tx *sql.Tx, actor, user string, lost bool) error {
+			_, err := b.Approvals.ApproverChanged(ctx, tx, actor, user, lost)
+			return err
+		}}
 }

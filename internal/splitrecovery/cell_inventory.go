@@ -18,7 +18,7 @@ func CheckMigratedCellInventory(ctx context.Context, tx *sql.Tx) error {
 	// Only these compiled-in names enter SQL. Even the two migration seeds must
 	// be absent in a converted cell. A missing table or empty view is not proof.
 	for _, name := range [...]string{
-		"sessions", "sign_in_settings", "sign_in_flows", "ldap_sign_in", "bootstrap",
+		"sessions", "sign_in_settings", "sign_in_flows", "ldap_sign_in", "tenant_ldap_sign_in", "bootstrap",
 		"internal_ca", "console_certificate", "agent_console_address", "platform_updates",
 		"tenants", "tenant_keys", "tenant_members", "tenant_role_mappings", "platform_verified_groups",
 		"tenant_routes", "tenant_networks", "device_claims", "backup_sets", "backup_set_members",

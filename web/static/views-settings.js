@@ -62,14 +62,14 @@
   ];
   // The updates page of a tenant holds the agent policy only, its monitoring page the heartbeat only.
   const settingWords = ([key, label, detail]) => !V.ui.inTenant() ? [label, detail]
-    : key === 'setup' ? [label, 'Configure this tenant and verify your first delivery'] : key === 'updates' ? ['Agent updates', 'Update policy for production hosts'] : key === 'monitoring' ? [label, 'Health checks and heartbeat'] : [label, detail];
+    : key === 'signin' ? [label, 'LDAP directories, directory codes and group mappings'] : key === 'setup' ? [label, 'Configure this tenant and verify your first delivery'] : key === 'updates' ? ['Agent updates', 'Update policy for production hosts'] : key === 'monitoring' ? [label, 'Health checks and heartbeat'] : [label, detail];
   const onServer = () => V.ui.inTenant() && may('manage') && panel('Managed on the server', html`
     <p>These settings cover the whole installation, so they do not appear in a tenant. The runbook describes the steps for the server administrator.</p>
     <dl class="definition" id="settings-on-server">
       <div><dt>Console updates</dt><dd>Installed with <code>vernimp-installer tenant-upgrade</code> while the service is stopped.</dd></div>
       <div><dt>Installation backups</dt><dd>Exported with <code>vernimpd tenant-export-stop</code> while the service is stopped.${V.ui.canManageTenants() && html` <a href="#settings/installation">Last copy and alert limit</a>`}</dd></div>
       <div><dt>Console address</dt><dd>Set with <code>public_url</code> in the server configuration.</dd></div>
-      <div><dt>Sign-in provider</dt><dd>Carried over by the tenant conversion. It cannot be changed in tenant mode yet.</dd></div>
+      <div><dt>Microsoft sign-in</dt><dd>Carried over by the tenant conversion. It cannot be changed in tenant mode yet.</dd></div>
       <div><dt>Prometheus metrics</dt><dd>The scrape token cannot be changed in tenant mode yet.</dd></div>
     </dl>`);
   function visibleSetting([key]) {

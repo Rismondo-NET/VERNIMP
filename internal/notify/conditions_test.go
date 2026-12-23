@@ -36,6 +36,7 @@ var raisedAlerts = map[string][]alertCase{
 	`app/anchor.go | "tenant" | ConditionTenantAuditChain`:                                     {{"tenant", "tenant-1", "tenant_audit_chain"}},
 	`app/disk_space.go | "system" | cause.DiskSpace`:                                           {{"system", "storage", cause.DiskSpace}},
 	`app/cells.go | "tenant" | cellUnavailable`:                                                {{"tenant", "tenant-1", "tenant_unavailable"}},
+	`app/tenant_admission.go | "tenant" | cellUnavailable`:                                     {{"tenant", "tenant-1", "tenant_unavailable"}},
 	`app/cells.go | kind | condition`:                                                          {{"tenant", "tenant-1", "device_claimed_by_other_tenant"}},
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
 	`app/consolehost.go | "system" | ConditionConsoleNames`:                                    {{"system", "console", "console_names"}},

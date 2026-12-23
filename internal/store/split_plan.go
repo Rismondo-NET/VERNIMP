@@ -56,7 +56,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 		case "tenant_role_mappings":
 			// PrepareMigrationAccess can derive default-tenant mappings from inactive profiles.
 			return SplitNewPlatform, true
-		case "tenant_networks", "backup_sets", "backup_set_members":
+		case "tenant_networks", "tenant_ldap_sign_in", "backup_sets", "backup_set_members":
 			return SplitRequireEmpty, true
 		}
 	case everyFile:

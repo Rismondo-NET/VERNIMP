@@ -76,6 +76,7 @@ var otherSecretColumns = map[secretColumn]string{
 	{"issuing_ca_root_drafts", "key_secret_id"}:        "key of a root CA draft (issuing-ca-key)",
 	{"issuing_ca_versions", "key_secret_id"}:           "the generation's signing key that issued the version, not the leaf key (RecordIssuingCAVersion copies g.KeySecretID)",
 	{"ldap_sign_in", "bind_secret_id"}:                 "LDAP bind credential (ldap-bind, internal/authn)",
+	{"tenant_ldap_sign_in", "bind_secret_id"}:          "LDAP bind credential of one tenant (ldap-bind, internal/authn)",
 	{"notification_secrets", "secret_id"}:              "notification channel secret (notification_<field>, internal/notify)",
 	{"pending_connection_certificates", "secret_id"}:   "assertion key of a connection being replaced (the adapter's credential kind, internal/lifecycle/connection_certificate.go)",
 	{"platform_updates", "token_id"}:                   "release source token (platform-update-token, internal/updates)",

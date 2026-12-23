@@ -264,7 +264,8 @@
         ['Review old certificates', 'Import retention, cleanup and rollback protection', '#consumers/retention'],
         ['Cleanup', 'How long expired certificates, private keys and old job records stay', '#settings/cleanup'],
         ['Download agent', 'Windows and Linux installers and package verification', '#hosts?show=downloads'],
-        ['Microsoft Entra sign-in', 'Check the callback URL and console login settings', '#settings/signin'],
+        V.ui.inTenant() ? ['LDAP sign-in', 'Directory code, LDAP servers and group mappings', '#settings/signin']
+          : ['Microsoft Entra sign-in', 'Check the callback URL and console login settings', '#settings/signin'],
         ['Teams', 'Manage team membership and permissions', '#settings/teams'],
       );
     }
@@ -1026,6 +1027,31 @@
     return !!host;
   }
 
+  // With tenants, a person names their LDAP directory by a code. A sign-in link carries it, and this browser keeps
+  // the last one that worked. The code is no secret. A link counts for the page it opened: it never replaces the
+  // directory that this browser already keeps.
+  const DIRECTORY_KEY = 'vernimp-directory';
+  function linkedDirectory() {
+    const code = new URLSearchParams(location.search).get('directory') || '';
+    return /^[a-z0-9-]{1,64}$/i.test(code) ? code : '';
+  }
+  function lastDirectory() {
+    const code = linkedDirectory();
+    if (code) return { source: 'ldap', code };
+    try {
+      const kept = localStorage.getItem(DIRECTORY_KEY);
+      if (kept !== null) return { source: 'ldap', code: kept };
+    } catch { /* no storage */ }
+    return { source: '', code: '' };
+  }
+  function keepDirectory(body) {
+    try {
+      if (body.source === 'ldap' && body.directory && body.directory === linkedDirectory() && localStorage.getItem(DIRECTORY_KEY) !== null) return;
+      if (body.source === 'ldap') localStorage.setItem(DIRECTORY_KEY, body.directory);
+      else localStorage.removeItem(DIRECTORY_KEY);
+    } catch { /* no storage */ }
+  }
+
   let countdown = 0;
   let signInWait = 0;
   // `source` is how the person of an ended session signed in.
@@ -1037,12 +1063,13 @@
     clearInterval(countdown);
     clearInterval(signInWait);
     // That a session ended is said at once; which ways in there are takes a question to the server.
-    const view = { message, username, expired, wait, source, offerBootstrap };
+    const before = lastDirectory();
+    const view = { message, username, expired, wait, source: source || before.source, code: before.code, offerBootstrap };
     showGate(V.signInPage({ ...view, loading: true }), { signIn: true });
     const mine = gateShown;
     let options = null;
     try {
-      options = await api.call('authOptions', { params: { problem } });
+      options = await api.call('authOptions', { params: { problem, directory: before.code } });
     } catch {
       /* the name and password form is still offered */
     }
@@ -1104,14 +1131,19 @@
     const submit = $('#sign-in-submit');
     const error = $('#sign-in-error');
     const form = $('#sign-in-form');
+    const holds = new Set(); // why nothing can be sent at the moment
+    const block = (why, on) => {
+      holds[on ? 'add' : 'delete'](why);
+      submit.disabled = holds.size > 0;
+    };
     const hold = (seconds) => {
       const until = Date.now() + seconds * 1000;
-      submit.disabled = true;
+      block('wait', true);
       const draw = () => {
         const left = Math.ceil((until - Date.now()) / 1000);
         if (left <= 0) {
           clearInterval(countdown);
-          submit.disabled = false;
+          block('wait', false);
           submit.textContent = 'Sign in';
           error.textContent = 'You can try again now.';
           return;
@@ -1132,18 +1164,46 @@
       const ldap = form.source.value === 'ldap';
       $('#signin-admin-options', form).hidden = ldap;
       $('#signin-ldap-confirm', form).hidden = !ldap;
+      if (form.directory) $('#signin-directory-field', form).hidden = !ldap;
     };
     if (form.source) form.source.onchange = () => {
       form.password.value = '';
       syncChoices();
     };
     form.addEventListener('reset', () => setTimeout(syncChoices));
+    // The code whose directory the page names. No password is sent to another one.
+    let named = form.directory?.value.trim();
+    const nameDirectory = async () => {
+      const code = form.directory.value.trim();
+      const owner = $('#signin-directory-owner', form);
+      form.password.value = '';
+      named = undefined;
+      block('directory', true);
+      put(owner, html`<p class="hint">Checking the directory code…</p>`);
+      let notice;
+      let answered = true;
+      try {
+        notice = V.signInDirectory(code, code && (await api.call('authOptions', { params: { problem: '', directory: code } })).directoryTenant);
+      } catch {
+        answered = false;
+        notice = html`<p class="notice">The server did not say whose directory this code names. Do not enter your password yet. Choose Sign in to check the code again.</p>`;
+      }
+      if (form.directory.value.trim() !== code) return; // the check of the newer code follows
+      put(owner, notice);
+      if (answered) named = code;
+      block('directory', false);
+    };
+    if (form.directory) form.directory.onchange = nameDirectory;
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (submit.disabled) return;
       $('#sign-in-status', form)?.remove();
       const body = { username: form.username.value.trim(), password: form.password.value };
       if (form.source) body.source = form.source.value;
+      if (form.directory && body.source === 'ldap') {
+        body.directory = form.directory.value.trim();
+        if (body.directory !== named) return nameDirectory();
+      }
       if (body.source !== 'ldap') {
         for (const name of CHOICES) if (form[name]?.checked === true) body[name] = true;
       }
@@ -1151,15 +1211,16 @@
         error.textContent = 'Enter your user name and your password.';
         return;
       }
-      submit.disabled = true;
+      block('sending', true);
       error.textContent = '';
       try {
         const session = await api.call('signIn', { body });
         form.password.value = '';
+        if (form.directory) keepDirectory(body);
         await enter(session);
       } catch (failure) {
         form.password.value = '';
-        submit.disabled = false;
+        block('sending', false);
         if (failure.status === 429 && failure.retryAfter) return hold(failure.retryAfter);
         // A server from before this choice refuses the unknown field. It is never dropped silently: the
         // person learns the choice is not available, it is cleared, and they decide to sign in without it.
@@ -1172,7 +1233,7 @@
         error.textContent = failure.unreachable
           ? 'No answer from the server. Nothing was changed. Try again in a moment.'
           : failure.status === 401
-            ? 'The user name or the password is wrong.'
+            ? body.directory ? 'The directory code, the user name or the password is wrong.' : 'The user name or the password is wrong.'
             : failure.message;
         form.password.focus();
       }
@@ -1565,7 +1626,7 @@
       await enter(await api.call('session'));
       // A refusal that arrives in a window that is already signed in is said, not lost.
       if (problem && !V.ui.tenantDirectoryReadOnly?.()) {
-        const said = (await api.call('authOptions', { params: { problem } }).catch(() => null))?.problem?.message;
+        const said = (await api.call('authOptions', { params: { problem, directory: '' } }).catch(() => null))?.problem?.message;
         if (said) toast(said);
       }
       return;

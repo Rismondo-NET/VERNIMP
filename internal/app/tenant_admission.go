@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
+	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
@@ -147,23 +151,115 @@ func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func()
 // Only the edge resolves a cell. Never choose one using a request parameter
 // here. The immutable association is by the exact server the edge returned.
 func (a *App) admitSession(resolve func(context.Context, string) *httpapi.Server) func(context.Context, string) *httpapi.Server {
-	gates := make(map[*httpapi.Server]*tenantAdmission, len(a.splitCells))
+	children := make(map[*httpapi.Server]*App, len(a.splitCells))
 	for _, child := range a.splitCells {
-		gates[child.API] = &child.admission
+		children[child.API] = child
 	}
 	return func(ctx context.Context, id string) *httpapi.Server {
 		cell := resolve(ctx, id)
-		g := gates[cell]
-		if g == nil {
+		child := children[cell]
+		if child == nil {
 			return nil
 		}
 		if scope, ok := ctx.Value(splitRequestKey{}).(*tenantRequest); ok {
-			if !scope.bind(g) {
+			if !scope.bind(&child.admission) {
 				return nil
 			}
-		} else if !g.open() {
+		} else if !child.admission.open() {
+			return nil
+		}
+		if !child.settled(ctx) {
 			return nil
 		}
 		return cell
 	}
+}
+
+// settled lets a tenant follow what the platform has committed for it before
+// it serves a request or runs a background pass: withdrawn access must not be
+// used, and not come back to life with the next sign-in. The caller holds no
+// transaction.
+func (b *App) settled(ctx context.Context) bool {
+	if b.Platform == nil || b.Platform.Auth == nil {
+		return true
+	}
+	if b.Platform.Auth.Owed(string(b.ID)) {
+		if err := b.Platform.Auth.SettleTenant(ctx, b.accountDatabase()); err != nil {
+			if !errors.Is(err, authn.ErrTenantBusy) {
+				b.cannotFollow(ctx, err)
+			}
+			return false
+		}
+	}
+	b.follows(ctx)
+	return true
+}
+
+// followAlert remembers what the platform alert about a tenant that cannot
+// follow says, and since when. After a restart, the start of the tenant closes
+// or renews that alert.
+type followAlert struct {
+	mu     sync.Mutex
+	reason string
+	at     time.Time
+}
+
+// followAlertEvery is how often a lasting failure is reported again. Each
+// request and each background pass tries to follow.
+const followAlertEvery = time.Minute
+
+// cannotFollow shows the tenant as closed, like one that did not start. It
+// never waits for another request that is reporting the same.
+func (b *App) cannotFollow(ctx context.Context, cause error) {
+	if !b.following.mu.TryLock() {
+		return
+	}
+	defer b.following.mu.Unlock()
+	p, now, reason := b.Platform, b.Platform.Auth.Clock.Now(), followFault(cause)
+	if reason == b.following.reason && now.Sub(b.following.at) < followAlertEvery {
+		return
+	}
+	b.Log.Error("the tenant stays closed until it has ended the access that was withdrawn", "error", cause)
+	if err := p.Audit.RaiseAlert(context.WithoutCancel(ctx), p.DB.SQL(), "tenant", string(b.ID), cellUnavailable, reason); err != nil {
+		b.Log.Error("the alert about the closed tenant could not be saved", "error", err)
+		return
+	}
+	b.following.reason, b.following.at = reason, now
+}
+
+func (b *App) follows(ctx context.Context) {
+	if !b.following.mu.TryLock() {
+		return
+	}
+	defer b.following.mu.Unlock()
+	if b.following.reason == "" {
+		return
+	}
+	p := b.Platform
+	if err := p.Audit.CloseAlert(context.WithoutCancel(ctx), p.DB.SQL(), "tenant", string(b.ID), cellUnavailable); err != nil {
+		b.Log.Error("the alert about the closed tenant could not be closed; the next request tries again", "error", err)
+		return
+	}
+	b.following.reason = ""
+}
+
+// followFault says why a tenant cannot follow, for the tenant list.
+func followFault(err error) string {
+	why := "The log of the service has the cause."
+	var fault *sqlite.Error
+	if errors.As(err, &fault) {
+		switch fault.Code() & 0xff { // SQLite's primary result code
+		case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+			why = "Another operation holds the database."
+		case 8: // SQLITE_READONLY
+			why = "The database is read-only. Check the file permissions."
+		case 10: // SQLITE_IOERR
+			why = "The database could not be read or written. Check the storage."
+		case 11, 26: // SQLITE_CORRUPT, SQLITE_NOTADB
+			why = "The database is damaged. Check the storage."
+		case 13: // SQLITE_FULL
+			why = "The disk is full. Free space on the server."
+		}
+	}
+	return "The tenant is closed because it could not end access that was taken away. " + why + " VERNIMP tries again every few seconds, and the tenant then opens by itself."
 }

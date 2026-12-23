@@ -325,6 +325,12 @@ var minimumRole = map[string]string{
 	"POST /api/v1/auth/ldap/activate":               "admin",
 	"POST /api/v1/auth/ldap/deactivate":             "admin",
 	"POST /api/v1/auth/ldap/remove":                 "admin",
+	"GET /api/v1/auth/ldap/tenant/config":           "tenant-mode",
+	"PUT /api/v1/auth/ldap/tenant/config":           "tenant-mode",
+	"POST /api/v1/auth/ldap/tenant/test":            "tenant-mode",
+	"POST /api/v1/auth/ldap/tenant/activate":        "tenant-mode",
+	"POST /api/v1/auth/ldap/tenant/deactivate":      "tenant-mode",
+	"POST /api/v1/auth/ldap/tenant/remove":          "tenant-mode",
 	"GET /api/v1/auth/entra/config":                 "admin",
 	"PUT /api/v1/auth/entra/config":                 "admin",
 	"GET /api/v1/auth/entra/credential":             "admin",
@@ -497,9 +503,10 @@ func TestAuthorizationMatrix(t *testing.T) {
 			!strings.HasSuffix(path, "/reset") && !strings.HasSuffix(path, "/retry") {
 			body = map[string]any{}
 		}
-		if needs == "platform-admin" {
+		if needs == "platform-admin" || needs == "tenant-mode" {
 			// This matrix runs in combined mode. No local role mounts the
-			// split registry; exerciseTenantRegistry checks the separate grant.
+			// split registry; exerciseTenantRegistry checks the separate grant
+			// and TestTenantDirectories the roles for a tenant's directory.
 			anonymous.must(404, method, path, body)
 			for _, c := range clients {
 				c.must(404, method, path, body)
