@@ -765,24 +765,31 @@ type Version struct {
 	Received                   time.Time
 	ClockDisagreement          time.Time
 	ClockSetback               time.Time
-	ImportRestriction          string
-	ImportBindingID            string
+	// RenewalHold spreads the orders a changed default renewal time makes due.
+	RenewalHold time.Time
+	// CAProfileID is set when the certificate moved to another CA since, see
+	// IssuedBy.
+	CAProfileID       string
+	ImportRestriction string
+	ImportBindingID   string
 	// Number counts from the certificate's first version. Deleting an older
 	// version does not change it. Only ListVersions fills it in.
 	Number int
 }
 
-const verCols = `id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,received_ms,clock_disagreement_ms,clock_setback_ms,import_restriction,import_binding_id`
+// A new version never carries a hold.
+const newVerCols = `id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms,received_ms,clock_disagreement_ms,clock_setback_ms,import_restriction,import_binding_id`
+const verCols = newVerCols + `,renewal_hold_ms,COALESCE(ca_profile_id,'')`
 
 func scanVersion(r interface{ Scan(...any) error }, extra ...any) (Version, error) {
 	var v Version
 	var nb, na, c int64
-	var received, disagreement, setback sql.NullInt64
+	var received, disagreement, setback, hold sql.NullInt64
 	fields := []any{&v.ID, &v.CertificateID, &v.OrderID, &v.LeafPEM, &v.ChainPEM, &v.KeySecretID, &v.Fingerprint, &nb, &na, &v.Serial, &c, &received, &disagreement, &setback,
-		&v.ImportRestriction, &v.ImportBindingID}
+		&v.ImportRestriction, &v.ImportBindingID, &hold, &v.CAProfileID}
 	err := r.Scan(append(fields, extra...)...)
 	v.NotBefore, v.NotAfter, v.Created = T(nb), T(na), T(c)
-	v.Received, v.ClockDisagreement, v.ClockSetback = FromNullMs(received), FromNullMs(disagreement), FromNullMs(setback)
+	v.Received, v.ClockDisagreement, v.ClockSetback, v.RenewalHold = FromNullMs(received), FromNullMs(disagreement), FromNullMs(setback), FromNullMs(hold)
 	return v, err
 }
 
@@ -811,12 +818,21 @@ func (v Version) IssuedAt(now time.Time) time.Time {
 // the one before it: a clock that was set back must not put a new version
 // behind an old one, where it would never be delivered or renewed.
 func CreateVersion(ctx context.Context, q Querier, v Version) error {
-	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+verCols+`,deleted_before) VALUES(?,?,?,?,?,?,?,?,?,?,
+	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+newVerCols+`,deleted_before) VALUES(?,?,?,?,?,?,?,?,?,?,
 		MAX(?, COALESCE((SELECT MAX(created_ms)+1 FROM versions WHERE certificate_id=?), 0)),?,?,?,?,?,
 		COALESCE((SELECT MAX(deleted_before) FROM versions WHERE certificate_id=?), 0))`,
 		v.ID, v.CertificateID, v.OrderID, v.LeafPEM, v.ChainPEM, v.KeySecretID, v.Fingerprint, Ms(v.NotBefore), Ms(v.NotAfter), v.Serial, Ms(v.Created), v.CertificateID,
 		NullMs(v.Created), NullMs(v.ClockDisagreement), NullMs(v.ClockSetback), v.ImportRestriction, v.ImportBindingID, v.CertificateID)
 	return mapUnique(err)
+}
+
+// IssuedBy is the CA profile that issued the version. The certificate names the
+// CA of its next one.
+func (v Version) IssuedBy(c Certificate) string {
+	if v.CAProfileID != "" {
+		return v.CAProfileID
+	}
+	return c.CAProfileID
 }
 
 // GetVersion loads a version.
@@ -1335,6 +1351,10 @@ type Policy struct {
 	// ExpiryAlertDays is how long before its end a certificate raises the
 	// expiry warning. Discovery uses the same value. Writing zero keeps it.
 	ExpiryAlertDays int
+	// RenewalShare is the percentage of the lifetime left when a certificate
+	// without its own days renews; zero is automatic. SetPolicy leaves it alone,
+	// see SetRenewalShare.
+	RenewalShare int
 }
 
 // ExpiryNotice is the warning time of a certificate valid for life: the
@@ -1360,7 +1380,7 @@ func GetPolicy(ctx context.Context, q Querier) (Policy, error) {
 	var auto int
 	var spacing, delay int64
 	err := q.QueryRowContext(ctx, `SELECT auto_rollback,renewal_attempts,renewal_spacing_ms,dns_fixed_delay_ms,backup_max_age_days,approval_notice_days,
-		COALESCE((SELECT expiring_days FROM discovery_policy WHERE id=1),14) FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays)
+		COALESCE((SELECT expiring_days FROM discovery_policy WHERE id=1),14),COALESCE(renewal_share,0) FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays, &p.RenewalShare)
 	p.AutoRollback, p.RenewalSpacing, p.DNSFixedDelay = auto != 0, time.Duration(spacing)*time.Millisecond, time.Duration(delay)*time.Millisecond
 	return p, notFound(err)
 }

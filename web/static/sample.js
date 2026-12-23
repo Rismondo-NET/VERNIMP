@@ -287,7 +287,7 @@
       ldapConfig: { directory: { mode: 'ad_upn', transport: 'ldaps', servers: [], groups: [] }, version: 0, active: false, directorySessionMinutes: 60, bindCredentialSet: false, testedAt: null, canActivate: false },
       signInConfig: { protocol: 'oidc', loginLabel: '', roleSources: { appRoles: true, groupMapping: false, groups: [] }, tenantId: '', clientId: '', localSignIn: 'break_glass_only', directorySessionMinutes: 60, active: false, redirectUri: 'https://console.example.test/api/v1/auth/entra/callback', redirectUriIsIpAddress: false, redirectUriHostAllowed: true, certificate: null, prepared: null, testedAt: null, canActivate: false },
       audit: { entries, chainHead: fp('head') },
-      policy: { autoRollback: true, renewalAttempts: 8, renewalSpacingMinutes: 60, dnsFixedDelaySeconds: 60, backupMaxAgeDays: 7, approvalNoticeDays: 7, expiryAlertDays: 14 },
+      policy: { autoRollback: true, renewalAttempts: 8, renewalSpacingMinutes: 60, dnsFixedDelaySeconds: 60, backupMaxAgeDays: 7, approvalNoticeDays: 7, expiryAlertDays: 14, renewalSharePercent: 0 },
       health: { status: 'ok', version: 'sample', serverTime: at(0), bootstrapRequired: false, internalCaFingerprint: fp('internal-ca'), instanceId: 'inst_sample0000000000000000', consoleNamesWithoutCertificate: [],
         clockOffset: { seconds: 0, uncertaintySeconds: 1, observedAt: at(-hour) } },
     };

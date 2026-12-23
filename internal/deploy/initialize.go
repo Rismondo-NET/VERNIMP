@@ -156,7 +156,7 @@ func (d *Deployer) readInitSubject(ctx context.Context, q store.Querier, r Initi
 	if s.consumer.Paused {
 		return s, fmt.Errorf("%w: the consumer is paused", approval.ErrUnavailable)
 	}
-	ca, err := store.GetCAProfile(ctx, q, s.cert.CAProfileID)
+	ca, err := store.GetCAProfile(ctx, q, s.version.IssuedBy(s.cert))
 	if err != nil {
 		return s, err
 	}

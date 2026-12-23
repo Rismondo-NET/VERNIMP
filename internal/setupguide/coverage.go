@@ -243,6 +243,12 @@ api:PUT /api/v1/issuing-cas/{id}/signed-certificate
 	{step: "sources", mode: "linked", evidence: "['Manage External Account Binding credentials', '#settings/ca']", items: `
 api:PUT /api/v1/ca-profiles/{id}/eab
 `},
+	{step: "excluded", reason: "Replacing the certificates of a CA needs certificates that were already issued. Start it in Settings > Certificate authorities.", items: `
+api:GET /api/v1/ca-profiles/{id}/reissue
+api:POST /api/v1/ca-profiles/{id}/reissue
+api:POST /api/v1/ca-profiles/{id}/reissue/reauth
+api:POST /api/v1/ca-profiles/{id}/reissue/review
+`},
 	{step: "excluded", reason: "Inbound ACME enrollment uses a configured VERNIMP issuing CA. Set its validation policy and manage enrollment grants in Settings → ACME enrollment after setup.", items: `
 api:GET /api/v1/acme-profiles
 api:POST /api/v1/acme-profiles
@@ -555,6 +561,12 @@ setting:PUT /api/v1/policy#dnsFixedDelaySeconds
 setting:PUT /api/v1/policy#expiryAlertDays
 setting:PUT /api/v1/policy#renewalAttempts
 setting:PUT /api/v1/policy#renewalSpacingMinutes
+`},
+	{step: "policies", mode: "linked", evidence: "['Default renewal time', '#settings/policy']", items: `
+api:GET /api/v1/policy/renewal-default
+api:PUT /api/v1/policy/renewal-default
+setting:PUT /api/v1/policy/renewal-default#currentSharePercent
+setting:PUT /api/v1/policy/renewal-default#sharePercent
 `},
 	{step: "policies", mode: "linked", evidence: "['MCP access and approval settings', '#settings/mcp']", items: `
 api:GET /api/v1/settings/mcp

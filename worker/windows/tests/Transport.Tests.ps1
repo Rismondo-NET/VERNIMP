@@ -25,9 +25,10 @@ BeforeAll {
     $server.StartInfo.RedirectStandardOutput = $true
     $server.StartInfo.RedirectStandardError = $true
     $null = $server.Start()
-    function Read-FixtureLine {
+    # A loaded machine can take much longer to start the process than to answer.
+    function Read-FixtureLine([int] $Milliseconds = 15000) {
         $read = $server.StandardOutput.ReadLineAsync()
-        if (!$read.Wait(15000)) { throw 'loopback fixture timed out' }
+        if (!$read.Wait($Milliseconds)) { throw 'loopback fixture timed out' }
         if ([string]::IsNullOrEmpty($read.Result)) { throw ('loopback fixture exited: ' + $server.StandardError.ReadToEnd()) }
         return $read.Result
     }
@@ -37,7 +38,7 @@ BeforeAll {
         $answer = Read-FixtureLine
         if ($answer -cne 'ok') { throw "Loopback fixture rejected a test step: $answer" }
     }
-    $setup = (Read-FixtureLine) | ConvertFrom-Json
+    $setup = (Read-FixtureLine 60000) | ConvertFrom-Json
     $raw = [Convert]::FromBase64String($setup.root)
     $rootFile = Join-Path $TestDrive 'root.cer'
     [IO.File]::WriteAllBytes($rootFile, $raw)

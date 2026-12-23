@@ -146,6 +146,8 @@ func (a Acting) ForceRenew(ctx context.Context, certificateID, requestKey string
 type ReissueChoice struct {
 	Delivery   string `json:"delivery"`
 	ApprovalID string `json:"approvalId"`
+	// item is the item of a CA reissue that the approval was given for.
+	item string
 }
 
 func (a Acting) Reissue(ctx context.Context, certificateID, requestKey string, choice ReissueChoice) (engine.Job, bool, error) {

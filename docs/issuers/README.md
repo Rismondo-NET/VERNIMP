@@ -88,7 +88,7 @@ The profile shows **Configured**. VERNIMP registers the ACME account with the CA
 4. **DNS SANs**: `app.example.net`. Add `*.example.net` on its own line if you also want to test a wildcard. The base name and its wildcard need two TXT values at the same name, so they make a good test of the provider.
 5. **DNS providers**: `Cloudflare test`. The issuance plan beside the form shows which provider answers each name.
 6. **Key**: keep **ECDSA P-256** unless your destination needs RSA. ACME profiles offer ECDSA P-256, ECDSA P-384, RSA 3072 and RSA 4096. Check that every service that will receive the certificate accepts the key you choose.
-7. **When to renew**: keep **Use the CA's recommended time**.
+7. **When to renew**: keep **Use the default renewal time**.
 8. **Environment**: **Staging**.
 9. Select **Create certificate**.
 

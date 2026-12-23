@@ -21,6 +21,7 @@ const (
 	ReissueLater         = "later"
 	ReissueStanding      = "standing"
 	reissueScopeType     = "reissue_scope"
+	reissueItemType      = "ca_reissue_item"
 )
 
 type ReissueTarget struct {
@@ -34,6 +35,8 @@ type ReissuePlan struct {
 	Targets    []ReissueTarget `json:"targets"`
 	Production bool            `json:"production"`
 	Objects    []Ref           `json:"-"`
+	// Scope changes with the certificate, its bindings and their environments.
+	Scope string `json:"-"`
 }
 
 func reissueCertificate(c store.Certificate) string {
@@ -47,11 +50,22 @@ func reissueCertificate(c store.Certificate) string {
 }
 
 func (s *Service) PlanReissue(ctx context.Context, q store.Querier, id string) (ReissuePlan, error) {
-	plan := ReissuePlan{Mode: ReissueAfter, Targets: []ReissueTarget{}}
 	c, err := store.GetCertificate(ctx, q, id)
 	if err != nil {
-		return plan, err
+		return ReissuePlan{Mode: ReissueAfter, Targets: []ReissueTarget{}}, err
 	}
+	plan, err := s.PlanReissueOf(ctx, q, c)
+	if len(plan.Targets) == 0 {
+		plan.Objects = nil
+	}
+	return plan, err
+}
+
+// PlanReissueOf plans the reissue of a certificate as c describes it, which may
+// differ from the stored one in what issues it.
+func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Certificate) (ReissuePlan, error) {
+	id := c.ID
+	plan := ReissuePlan{Mode: ReissueAfter, Targets: []ReissueTarget{}, Objects: []Ref{{Type: "certificate", ID: id}}}
 	prod, err := ProductionObjects(ctx, q, Scope{Certificate: id, CAProfile: c.CAProfileID, DNSProfiles: c.DNSProfileIDs})
 	if err != nil {
 		return plan, err
@@ -61,10 +75,6 @@ func (s *Service) PlanReissue(ctx context.Context, q store.Querier, id string) (
 	if err != nil {
 		return plan, err
 	}
-	if len(bindings) == 0 {
-		return plan, nil
-	}
-	plan.Objects = []Ref{{Type: "certificate", ID: id}}
 	grants, err := s.StandingFor(ctx, q, id)
 	if err != nil {
 		return plan, err
@@ -98,7 +108,8 @@ func (s *Service) PlanReissue(ctx context.Context, q store.Querier, id string) (
 	if err != nil {
 		return plan, err
 	}
-	plan.Objects = append(plan.Objects, Ref{Type: reissueScopeType, ID: plan.Mode + ":" + reissueCertificate(c) + ":" + digest})
+	plan.Scope = reissueCertificate(c) + ":" + digest
+	plan.Objects = append(plan.Objects, Ref{Type: reissueScopeType, ID: plan.Mode + ":" + plan.Scope})
 	return plan, nil
 }
 
@@ -126,6 +137,42 @@ func (s *Service) draftReissue(ctx context.Context, q store.Querier, a *Approval
 	return nil
 }
 
+// GrantReissue records the approval to reissue one certificate as next
+// describes it and to deliver the result to its present bindings. The
+// administrator reviewed and freshly confirmed it as part of a CA reissue. item
+// names the place in that reissue and what was reviewed: only its order can
+// spend the approval.
+func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor string, next store.Certificate, item string) (string, error) {
+	if err := CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
+		return "", err
+	}
+	if active, err := isActiveGlobalAdmin(ctx, tx, actor); err != nil {
+		return "", err
+	} else if !active {
+		return "", invalid("only a global administrator can approve the reissue of production certificates")
+	}
+	plan, err := s.PlanReissueOf(ctx, tx, next)
+	if err != nil {
+		return "", err
+	}
+	a := Approval{ID: store.NewID("apv"), Kind: SingleUse, State: StateActive, Action: ActionReissueDeliver, Objects: append(plan.Objects, Ref{Type: reissueItemType, ID: item}),
+		CertificateID: next.ID, CreatedBy: actor, Created: s.Clock.Now()}
+	a.Expires = a.Created.Add(MaxSingleUseTTL)
+	for _, target := range plan.Targets {
+		a.BindingIDs = append(a.BindingIDs, target.BindingIDs...)
+	}
+	return a.ID, s.insert(ctx, tx, a)
+}
+
+// WithdrawReissue revokes an approval from GrantReissue if it was not used.
+func (s *Service) WithdrawReissue(ctx context.Context, tx *sql.Tx, actor, id string) error {
+	a, err := s.Get(ctx, tx, id)
+	if err != nil || a.Status(s.Clock.Now()) != StateActive {
+		return err
+	}
+	return s.revoke(ctx, tx, actor, id, false)
+}
+
 func sortedRefs(refs []Ref) []Ref {
 	refs = slices.Clone(refs)
 	slices.SortFunc(refs, func(a, b Ref) int { return strings.Compare(a.String(), b.String()) })
@@ -146,9 +193,21 @@ func (a Approval) reissueScope() (mode, certificate, bindings string) {
 	return "", "", ""
 }
 
+// reissueItem is the item of a CA reissue that the approval was given for.
+func (a Approval) reissueItem() string {
+	for _, ref := range a.Objects {
+		if ref.Type == reissueItemType {
+			return ref.ID
+		}
+	}
+	return ""
+}
+
 // SpendReissue spends the explicit approval with the issuance job. The
 // bindings stay as confirmed, even if they changed before the click arrived.
-func (s *Service) SpendReissue(ctx context.Context, tx *sql.Tx, approvalID, actor, job string, c store.Certificate) (string, error) {
+// item is the item of a CA reissue as in GrantReissue, or empty for a reissue
+// of its own.
+func (s *Service) SpendReissue(ctx context.Context, tx *sql.Tx, approvalID, actor, job string, c store.Certificate, item string) (string, error) {
 	if IsMCP(ctx) {
 		return "", fmt.Errorf("%w: reissue and delivery requires a console approval", ErrRequired)
 	}
@@ -162,6 +221,9 @@ func (s *Service) SpendReissue(ctx context.Context, tx *sql.Tx, approvalID, acto
 	current, err := store.GetCertificate(ctx, tx, c.ID)
 	if err != nil {
 		return "", err
+	}
+	if a.reissueItem() != item {
+		return "", fmt.Errorf("%w: the approval belongs to another reissue", ErrRequired)
 	}
 	mode, cert, _ := a.reissueScope()
 	if a.Status(s.Clock.Now()) != StateActive || a.CertificateID != c.ID || cert != reissueCertificate(current) || (mode != ReissueAfter && mode != ReissueStanding) {

@@ -64,6 +64,10 @@ type versionView struct {
 	Serial            string           `json:"serial"`
 	ImportRestriction string           `json:"importRestriction,omitempty"`
 	ImportBindingID   string           `json:"importBindingId,omitempty"`
+	// CAProfileID issued this version. Set only if the certificate has moved to
+	// another CA since.
+	CAProfileID string `json:"caProfileId,omitempty"`
+	CAProfile   string `json:"caProfile,omitempty"`
 
 	OwnedACME      bool                  `json:"ownedAcme,omitempty"`
 	ACMERevocation *store.ACMERevocation `json:"acmeRevocation,omitempty"`
@@ -177,6 +181,7 @@ type certificateView struct {
 	RenewAfter                *string            `json:"renewAfter"`
 	RenewalStartsAt           *string            `json:"renewalStartsAt"`
 	RenewalSource             string             `json:"renewalSource"`
+	RenewalSharePercent       int                `json:"renewalSharePercent,omitempty"`
 	RenewalOverrideDoesNotFit bool               `json:"renewalOverrideDoesNotFit"`
 	RenewalProblem            string             `json:"renewalProblem"`
 	RenewalWindow             *renewalWindowView `json:"renewalWindow"`
@@ -552,7 +557,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		if !start.IsZero() {
 			renewal = &start
 		}
-		v.RenewalStartsAt, v.RenewalSource = stamp(start), plan.Source
+		v.RenewalStartsAt, v.RenewalSource, v.RenewalSharePercent = stamp(start), plan.Source, plan.Share
 		v.RenewAfter = v.RenewalStartsAt // compatibility with older console builds
 		v.RenewalOverrideDoesNotFit, v.RenewalProblem = plan.OverrideDoesNotFit, plan.ARI.Problem
 		if plan.Source == "ari" {

@@ -89,7 +89,7 @@ func portalRevocable(ctx context.Context, q store.Querier, c store.Certificate, 
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
-	if err != nil || target.CAProfileID != c.CAProfileID {
+	if err != nil || target.CAProfileID != v.IssuedBy(c) {
 		return false, err
 	}
 	revoked, err := store.IsVersionRevoked(ctx, q, v.ID)

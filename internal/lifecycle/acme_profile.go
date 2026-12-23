@@ -249,6 +249,8 @@ func (s *Service) checkACMEChange(ctx context.Context, tx *sql.Tx, id string, di
 			SELECT 1 FROM acme_orders WHERE ca_profile_id=?1
 			UNION ALL SELECT 1 FROM secrets WHERE object_id=?1 AND purpose='acme-account-key'
 			UNION ALL SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?1
+			UNION ALL SELECT 1 FROM ca_reissue_items i JOIN ca_reissues r ON r.id=i.reissue_id JOIN jobs j ON j.id=i.job_id
+				WHERE r.target_ca_profile_id=?1 AND j.state='failed' -- a retry stays at the reviewed directory
 		)`, id).Scan(&busy)
 		if err != nil {
 			return err

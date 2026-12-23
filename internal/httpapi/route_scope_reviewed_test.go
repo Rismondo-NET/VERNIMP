@@ -57,6 +57,7 @@ GET /api/v1/auth/options platform none
 GET /api/v1/backup-status tenant session +platform
 GET /api/v1/ca-catalogue tenant session
 GET /api/v1/ca-profiles tenant session
+GET /api/v1/ca-profiles/{id}/reissue tenant session
 GET /api/v1/ca-profiles/{id}/templates tenant session
 GET /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
 GET /api/v1/certificates tenant session
@@ -123,6 +124,7 @@ GET /api/v1/notification-outbox tenant session
 GET /api/v1/notification-rules tenant session
 GET /api/v1/notification-rules/{id} tenant session
 GET /api/v1/policy tenant session
+GET /api/v1/policy/renewal-default tenant session
 GET /api/v1/reports/audit tenant session
 GET /api/v1/reports/certificates tenant session
 GET /api/v1/reports/expiry.ics tenant session
@@ -217,10 +219,14 @@ POST /api/v1/backups platform none +tenant
 POST /api/v1/bootstrap platform none
 POST /api/v1/ca-profiles tenant session
 POST /api/v1/ca-profiles/adcs tenant session
+POST /api/v1/ca-profiles/{id}/reissue tenant session
+POST /api/v1/ca-profiles/{id}/reissue/reauth tenant session
+POST /api/v1/ca-profiles/{id}/reissue/review tenant session
 POST /api/v1/ca-profiles/{id}/reset tenant session
 POST /api/v1/ca-profiles/{id}/template-assignments tenant session
 POST /api/v1/ca-profiles/{id}/templates tenant session
 POST /api/v1/ca-profiles/{id}/test tenant session
+POST /api/v1/ca-reissues/{id}/state tenant session
 POST /api/v1/certificates tenant session
 POST /api/v1/certificates/manual tenant session
 POST /api/v1/certificates/{id}/deletion tenant session +platform
@@ -416,6 +422,7 @@ PUT /api/v1/issuing-cas/{id}/signed-certificate tenant session
 PUT /api/v1/notification-channels/{id} tenant session
 PUT /api/v1/notification-rules/{id} tenant session
 PUT /api/v1/policy tenant session
+PUT /api/v1/policy/renewal-default tenant session
 PUT /api/v1/retention tenant session
 PUT /api/v1/scep-profiles/{id} tenant session
 PUT /api/v1/settings/access-policy tenant session +platform

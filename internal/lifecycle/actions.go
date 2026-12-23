@@ -211,6 +211,15 @@ func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, reques
 	if requestKey == "" {
 		requestKey = store.NewID("req")
 	}
+	return s.forceRenewAs(ctx, actor, cert, requestKey, choice, nil)
+}
+
+// forceRenewAs orders a certificate as cert describes it. prepare stores that
+// description, and whatever belongs to it, in the transaction that creates the
+// job: the change and the order exist together or not at all.
+func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Certificate, requestKey string, choice ReissueChoice, prepare func(tx *sql.Tx, jobID string) error) (engine.Job, bool, error) {
+	var none engine.Job
+	certificateID := cert.ID
 	key := "force:" + certificateID + ":" + requestKey
 	spec, err := s.issueSpec(ctx, actor, cert, key, approval.ActionForceRenew)
 	if err != nil {
@@ -225,10 +234,15 @@ func (s *Service) doForceRenew(ctx context.Context, actor, certificateID, reques
 		// confirmation named the bindings for the resulting version.
 		spec.Params[approval.ReissueApprovalParam] = choice.ApprovalID
 		admit = func(ctx context.Context, tx *sql.Tx, jobID string) (string, error) {
-			return s.Approvals.SpendReissue(ctx, tx, choice.ApprovalID, actor, jobID, cert)
+			return s.Approvals.SpendReissue(ctx, tx, choice.ApprovalID, actor, jobID, cert, choice.item)
 		}
 	}
 	spec.Admit = func(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+		if prepare != nil {
+			if err := prepare(tx, id); err != nil {
+				return "", err
+			}
+		}
 		grant, err := admit(ctx, tx, id)
 		if err != nil {
 			return "", err
@@ -1449,6 +1463,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		}
 	}
 	s.approvalSchedule.waits = pass.waits
+	errs = append(errs, s.runCAReissues(ctx))
 	errs = append(errs, s.scheduleRequestPortal(ctx))
 	errs = append(errs, s.clockAlerts(ctx, clocks))
 	errs = append(errs, s.Issuer.SweepWithEngine(ctx, s.Engine))

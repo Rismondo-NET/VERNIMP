@@ -81,6 +81,7 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 			check{`SELECT 1 FROM scep_profiles WHERE ca_id=?`, "a SCEP profile issues from this CA. Delete it in Settings → SCEP first"},
 			check{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "review the templates on this CA and remove unused templates first"},
 			check{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "order history needs this CA. Keep its profile"},
+			check{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1`, "certificates were reissued from or to this CA. Keep its profile for their history"},
 			check{`SELECT 1 FROM secrets WHERE object_id=? AND purpose='acme-account-key'`, "this CA has an account key. Keep the profile to retain access to its account"},
 		)
 	}

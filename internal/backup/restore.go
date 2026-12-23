@@ -361,6 +361,17 @@ func finishFile(path string, own func(*os.File) error) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
+// pauseRestoredReissues waits for a person: orders placed since the backup are
+// unknown here. An older backup does not have the table.
+func pauseRestoredReissues(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ca_reissues')`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE ca_reissues SET state='paused',note='Paused by a restore. Compare the certificates with the CA before you resume it.' WHERE state='running'`)
+	return err
+}
+
 func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifest) error {
 	clk := opt.Clock
 	db, err := store.OpenExisting(ctx, path)
@@ -426,6 +437,9 @@ func markRestore(ctx context.Context, opt RestoreOptions, path string, m Manifes
 		// Acknowledging the instance does not authorize reverting a target.
 		// Require separate, explicit resumption of each restored consumer.
 		if _, err := tx.ExecContext(ctx, `UPDATE consumers SET paused=1 WHERE paused=0`); err != nil {
+			return err
+		}
+		if err := pauseRestoredReissues(ctx, tx); err != nil {
 			return err
 		}
 		if err := cancelRestoredNotifications(ctx, tx, store.Ms(clk.Now())); err != nil {

@@ -28,6 +28,10 @@ import (
 
 const conditionIssuance = "issuance_failed"
 
+// ParamGeneration names the only CA generation that may sign for the job. An
+// order of a CA reissue has it. Any other job follows a renewal of the CA.
+const ParamGeneration = "ca_generation"
+
 func (a *Authority) Steps(engine.Job) []engine.Step {
 	return []engine.Step{{Name: "sign", Do: a.issue, Reconcile: a.issued}}
 }
@@ -142,6 +146,9 @@ func (a *Authority) issue(ctx context.Context, job engine.Job) error {
 		}
 		if err != nil {
 			return err
+		}
+		if reviewed := job.Params[ParamGeneration]; reviewed != "" && reviewed != g.ID {
+			return remote.Errorf(remote.Terminal, "The CA was renewed after this certificate was reviewed. Nothing was signed. The certificate needs a new review: start another reissue for it.")
 		}
 		p, err := loadPolicy(ctx, tx, c.CAProfileID)
 		if err != nil {

@@ -98,20 +98,23 @@ type inventoryEntry struct {
 }
 
 // Both exports use the same scoped certificate selection, version and renewal plan.
+// The CA and key type shown are those of the version. Its renewal follows what
+// is configured, which can already be another CA.
 func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner, only map[string]bool) ([]inventoryEntry, error) {
 	teams, limited := authz.ReadableTeams(ctx)
 	ids, err := json.Marshal(teams)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT c.id,c.name,c.names,c.environment,ca.name,c.key_policy,
+	rows, err := q.QueryContext(ctx, `SELECT c.id,c.name,c.names,c.environment,issuer.name,COALESCE(v.key_policy,c.key_policy),
 		c.ca_profile_id,ca.source,c.renew_before_days,c.paused,
 		COALESCE(e.source,CASE WHEN sc.profile_id IS NOT NULL THEN 'scep' END,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),COALESCE(sc.profile_id,''),
-		v.id,v.order_id,v.not_before_ms,v.not_after_ms,v.created_ms,v.received_ms,v.clock_disagreement_ms,v.clock_setback_ms,
+		v.id,v.order_id,v.not_before_ms,v.not_after_ms,v.created_ms,v.received_ms,v.clock_disagreement_ms,v.clock_setback_ms,v.renewal_hold_ms,
 		COALESCE(v.fingerprint IN (`+revokedLeaves+`), 0),
 		EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='certificate' AND a.object_id=c.id AND a.state='open')
 	FROM certificates c JOIN ca_profiles ca ON ca.id=c.ca_profile_id
 	LEFT JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
+	JOIN ca_profiles issuer ON issuer.id=COALESCE(v.ca_profile_id,c.ca_profile_id)
 	LEFT JOIN csr_enrollments e ON e.certificate_id=c.id
 	LEFT JOIN (SELECT certificate_id,min(profile_id) AS profile_id FROM scep_requests WHERE certificate_id IS NOT NULL GROUP BY certificate_id) sc ON sc.certificate_id=c.id
 	WHERE c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
@@ -126,12 +129,12 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 		var names string
 		var source string
 		var versionID, orderID sql.NullString
-		var notBefore, notAfter, created, received, disagree, setback sql.NullInt64
+		var notBefore, notAfter, created, received, disagree, setback, hold sql.NullInt64
 		var attention bool
 		d := &e.data
 		if err := rows.Scan(&d.ID, &d.Name, &names, &d.Environment, &d.CAProfile, &d.KeyType, &e.cert.CAProfileID, &source,
 			&e.cert.RenewBeforeDays, &e.cert.Paused, &d.Source, &d.ACMEProfileID, &d.ACMEAccountID, &d.SCEPProfileID, &versionID, &orderID, &notBefore, &notAfter, &created, &received,
-			&disagree, &setback, &e.revoked, &attention); err != nil {
+			&disagree, &setback, &hold, &e.revoked, &attention); err != nil {
 			return nil, err
 		}
 		if only != nil && !only[d.ID] {
@@ -148,7 +151,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 		e.version = store.Version{
 			ID: versionID.String, OrderID: orderID.String, CertificateID: d.ID,
 			NotBefore: store.FromNullMs(notBefore), NotAfter: store.FromNullMs(notAfter), Created: store.FromNullMs(created),
-			Received: store.FromNullMs(received), ClockDisagreement: store.FromNullMs(disagree), ClockSetback: store.FromNullMs(setback),
+			Received: store.FromNullMs(received), ClockDisagreement: store.FromNullMs(disagree), ClockSetback: store.FromNullMs(setback), RenewalHold: store.FromNullMs(hold),
 		}
 		if renewal == nil {
 			switch {

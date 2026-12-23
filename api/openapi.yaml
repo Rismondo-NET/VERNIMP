@@ -4883,6 +4883,192 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /api/v1/ca-profiles/{id}/reissue:
+    get:
+      summary: Show the reissue of a CA
+      description: The open reissue of this CA, or its last one. null when there was none.
+      operationId: caReissue
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: The reissue with every certificate in it.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Reissue certificates of a CA
+      description: >-
+        Orders new certificates for the named ones, three at a time, and delivers them as any renewal. Each certificate
+        changes its CA or key type together with its order. The replaced versions stay valid and stay with the CA that
+        issued them. Nothing is revoked. A certificate that changed since its review refuses the whole request with 409.
+        With production certificates it needs a fresh confirmation, ownPassword or reauthId from the reauth call, and
+        records one approval for each of them, valid for 24 hours. A CA has one open reissue. Global administrators only,
+        not available to MCP tokens. Recorded as ca_reissue.started and certificate.reissue_ordered.
+      operationId: startCAReissue
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificates]
+              properties:
+                targetCaProfileId: {type: string, description: The CA that issues the new certificates. Empty for the same CA.}
+                keyPolicy: {type: string, description: The key type of the new certificates. Empty to keep the key type of each.}
+                certificates: {$ref: '#/components/schemas/CAReissueChoices'}
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '200':
+          description: The started reissue.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/reissue/review:
+    post:
+      summary: Review what a reissue of a CA would do
+      description: Lists every certificate of this CA that is not archived, with what prevents its reissue. Changes and orders nothing.
+      operationId: reviewCAReissue
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                targetCaProfileId: {type: string}
+                keyPolicy: {type: string}
+      responses:
+        '200':
+          description: The certificates.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CAReissueCandidate'}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/reissue/reauth:
+    post:
+      summary: Begin fresh directory confirmation of a CA reissue
+      operationId: reauthCAReissue
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificates]
+              properties:
+                targetCaProfileId: {type: string}
+                keyPolicy: {type: string}
+                certificates: {$ref: '#/components/schemas/CAReissueChoices'}
+      responses:
+        '200':
+          description: Directory confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reauthId, url]
+                properties:
+                  reauthId: {type: string}
+                  url: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-reissues/{id}/state:
+    post:
+      summary: Pause, resume or stop a reissue
+      description: >-
+        Orders that were already placed go on. After a stop the remaining certificates keep their CA and key type, and
+        their unused approvals are withdrawn. Whoever resumes a reissue runs it from then on.
+        Recorded as ca_reissue.paused, ca_reissue.resumed or ca_reissue.stopped.
+      operationId: setCAReissueState
+      x-role: admin
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [state]
+              properties:
+                state: {type: string, enum: [running, paused, stopped]}
+      responses:
+        '200':
+          description: The new state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/issuing-cas:
     post:
       summary: Create a VERNIMP root CA profile
@@ -8587,7 +8773,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Policy'
+                $ref: '#/components/schemas/CurrentPolicy'
         '401':
           $ref: '#/components/responses/Error'
         '403':
@@ -8613,6 +8799,85 @@ paths:
       responses:
         '204':
           description: Success
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /api/v1/policy/renewal-default:
+    get:
+      summary: Preview another default renewal time
+      description: Says which certificates would get another date and which would become due at once. Changes nothing.
+      operationId: get_policy_renewal_default
+      x-role: admin
+      parameters:
+      - name: sharePercent
+        in: query
+        required: true
+        description: Share of the lifetime left when renewal starts, or 0 for automatic timing.
+        schema: {type: integer, minimum: 0, maximum: 66}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RenewalDefaultChange'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '421':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    put:
+      summary: Change the default renewal time
+      description: >-
+        Applies to certificates without their own days before expiry. Places no order. Certificates that become due
+        at once are ordered one after another. Refused with 409 if currentSharePercent is no longer the saved value.
+        Recorded as policy.renewal_default_changed.
+      operationId: put_policy_renewal_default
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sharePercent, currentSharePercent]
+              properties:
+                sharePercent: {type: integer, minimum: 0, maximum: 66, description: '17 to 66, or 0 for automatic timing.'}
+                currentSharePercent: {type: integer, minimum: 0, maximum: 66, description: The value this change replaces.}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RenewalDefaultChange'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -15430,6 +15695,75 @@ components:
         lab: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
         staging: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
         production: {$ref: '#/components/schemas/ExpiredCertificatePeriods'}
+    CAReissueChoices:
+      type: array
+      minItems: 1
+      items:
+        type: object
+        additionalProperties: false
+        required: [certificateId, review]
+        properties:
+          certificateId: {type: string}
+          review: {type: string, description: 'From the review of this certificate. It covers the current version, the settings and bindings and how the CA issues. If any of them changed, the start is refused.'}
+    CAReissueCandidate:
+      type: object
+      additionalProperties: false
+      required: [certificateId, name, names, environment, keyPolicy, notAfter, targets, production, blocker, notes, review]
+      properties:
+        certificateId: {type: string}
+        name: {type: string}
+        names: {type: array, items: {type: string}}
+        environment: {type: string}
+        keyPolicy: {type: string}
+        notAfter: {type: string, format: date-time, nullable: true}
+        targets: {type: array, items: {type: object}, description: Where the new certificate is delivered.}
+        production: {type: boolean, description: Starting the reissue approves this certificate for production.}
+        blocker: {type: string, description: Why it cannot be reissued. Empty if it can.}
+        notes: {type: array, items: {type: string}, description: What else changes with it.}
+        review: {type: string}
+    CAReissueResult:
+      type: object
+      additionalProperties: false
+      required: [reissue]
+      properties:
+        reissue:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, targetCaProfileId, targetName, keyPolicy, state, note, startedAt, finishedAt, atOnce, items]
+          properties:
+            id: {type: string}
+            targetCaProfileId: {type: string}
+            targetName: {type: string}
+            keyPolicy: {type: string, description: Empty if each certificate keeps its key type.}
+            state: {type: string, enum: [running, paused, stopped, finished]}
+            note: {type: string, description: Why VERNIMP paused it.}
+            startedAt: {type: string, format: date-time}
+            finishedAt: {type: string, format: date-time, nullable: true}
+            atOnce: {type: integer, description: How many orders are open at a time.}
+            items:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [certificateId, name, environment, state, reason, jobId, bindings, verifiedBindings]
+                properties:
+                  certificateId: {type: string}
+                  name: {type: string}
+                  environment: {type: string}
+                  state:
+                    type: string
+                    enum: [waiting, ordering, attention, failed, delivering, done, superseded, renewed, skipped, stopped]
+                    description: >-
+                      done means that the new certificate is issued and verified on every binding. attention and failed
+                      are states of the order job, which is retried as any other. superseded means that a later version
+                      has replaced the one from this order. renewed means that a renewal after the review made the order
+                      unnecessary. skipped means that the certificate, its bindings or the configuration of the CA no
+                      longer matched the review.
+                  reason: {type: string}
+                  jobId: {type: string}
+                  bindings: {type: integer}
+                  verifiedBindings: {type: integer}
     ExpiredCertificateCounts:
       type: object
       required: [lab, staging, production]
@@ -17200,6 +17534,8 @@ components:
         leafNames: {$ref: '#/components/schemas/LeafNames'}
         importRestriction: {type: string, enum: [below_policy, expired]}
         importBindingId: {type: string, description: The only binding eligible for delivery of a restricted import.}
+        caProfileId: {type: string, description: The CA that issued this version. Present only if the certificate has moved to another CA since.}
+        caProfile: {type: string, description: Name of that CA.}
         id:
           type: string
         number:
@@ -17527,6 +17863,91 @@ components:
       - autoRollback
       - renewalAttempts
       - renewalSpacingMinutes
+    CurrentPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        autoRollback:
+          type: boolean
+        renewalAttempts:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: Failed attempts before the renewal needs attention and its alert opens. VERNIMP then keeps trying at least a day apart, or at the configured spacing if that is longer, and more often near expiry, until the certificate expires.
+        renewalSpacingMinutes:
+          type: integer
+          minimum: 60
+          maximum: 43200
+          description: Wait between the attempts of one renewal.
+        approvalNoticeDays:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 7
+          description: Days before an uncovered renewal when the advance warning opens. Omission on PUT retains the current value.
+        expiryAlertDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 14
+          description: Days before expiry when the warning about a certificate opens. Never more than a sixth of the lifetime of a certificate that VERNIMP renews, so one valid for six days warns in its last day, and never more than a third for one that a person or a client renews. Discovery uses the same value (`expiringDays`). Omission on PUT retains the current value.
+        dnsFixedDelaySeconds:
+          type: integer
+          description: 'How long issuance waits for a DNS record that cannot be looked for (no resolver, or none of the name servers could be asked). Between 10 and 3600, default 60. On a change, absent or zero keeps the current value.'
+        backupMaxAgeDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          default: 7
+          description: Open a backup alert above this age. Zero disables the alert, and omission on a policy change preserves the current value.
+        renewalSharePercent:
+          type: integer
+          minimum: 0
+          maximum: 66
+          description: Default renewal time as the share of the lifetime left, or 0 for automatic timing. Changed through /api/v1/policy/renewal-default.
+      required:
+      - renewalSharePercent
+      - autoRollback
+      - renewalAttempts
+      - renewalSpacingMinutes
+    RenewalDefaultChange:
+      type: object
+      additionalProperties: false
+      required: [sharePercent, currentSharePercent, certificates, ownDays, managedElsewhere, earlier, later, issuerEarlier, dueNow, due, examples]
+      properties:
+        sharePercent: {type: integer}
+        currentSharePercent: {type: integer}
+        certificates: {type: integer, description: Certificates the default applies to.}
+        ownDays: {type: integer, description: Certificates with their own days before expiry.}
+        managedElsewhere: {type: integer, description: Certificates that a client renews or a person signs.}
+        earlier: {type: integer}
+        later: {type: integer}
+        issuerEarlier: {type: integer, description: Certificates that keep an earlier date from the CA or the AD CS template.}
+        dueNow: {type: integer, description: Certificates that become due at once.}
+        dueUntil: {type: string, format: date-time, description: When the last of them is ordered.}
+        due:
+          type: array
+          description: The first 200 of them in the order they are renewed.
+          items:
+            type: object
+            additionalProperties: false
+            required: [certificateId, name, environment, before, renewsAt, notAfter]
+            properties:
+              certificateId: {type: string}
+              name: {type: string}
+              environment: {type: string}
+              before: {type: string, format: date-time, description: Renewal date without the change.}
+              renewsAt: {type: string, format: date-time}
+              notAfter: {type: string, format: date-time}
+        examples:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [lifetimeDays, daysLeft]
+            properties:
+              lifetimeDays: {type: integer}
+              daysLeft: {type: number}
     Observation:
       type: object
       additionalProperties: false
@@ -17953,7 +18374,8 @@ components:
           deprecated: true
           description: Compatibility alias for renewalStartsAt.
         renewalStartsAt: {type: string, format: date-time, nullable: true, description: Clock-adjusted schedule for unattended renewal or manual CSR preparation. Null for ACME-server or CSR enrollments.}
-        renewalSource: {type: string, enum: ['', ari, fraction, override, manual, template, held]}
+        renewalSource: {type: string, enum: ['', ari, default, fraction, override, manual, template, held]}
+        renewalSharePercent: {type: integer, description: The default renewal time in use. Absent with automatic timing or days set for the certificate.}
         renewalOverrideDoesNotFit: {type: boolean}
         renewalProblem:
           type: string
@@ -18178,7 +18600,8 @@ components:
           deprecated: true
           description: Compatibility alias for renewalStartsAt.
         renewalStartsAt: {type: string, format: date-time, nullable: true, description: Clock-adjusted schedule for unattended renewal or manual CSR preparation. Null for ACME-server or CSR enrollments.}
-        renewalSource: {type: string, enum: ['', ari, fraction, override, manual, template, held]}
+        renewalSource: {type: string, enum: ['', ari, default, fraction, override, manual, template, held]}
+        renewalSharePercent: {type: integer, description: The default renewal time in use. Absent with automatic timing or days set for the certificate.}
         renewalOverrideDoesNotFit: {type: boolean}
         renewalProblem:
           type: string
@@ -18695,7 +19118,8 @@ components:
             One of certificate, certificate_template_version, consumer, connection_profile, dns_profile, ca_profile, ca_certificate,
             binding, job, job_attempt, deployment, binding_place, binding_initialization (the reviewed first setup of a binding), version, worker_host, agent_release, adoption_environment (lab,
             staging or production, only for confirm_worker on an unassigned host), reissue_scope or
-            certificate_request or renewal_job. The last two references are added by the server to bind a grant to a request or scheduled renewal.
+            certificate_request, renewal_job or ca_reissue_item. The last three references are added by the server to bind a grant to a request, a scheduled renewal
+            or one certificate of a CA reissue.
         id:
           type: string
           description: >-

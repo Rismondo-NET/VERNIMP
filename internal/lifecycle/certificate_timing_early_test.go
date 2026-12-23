@@ -187,7 +187,7 @@ func TestExplicitRenewalClockBounds(t *testing.T) {
 	}
 	c := r.certificate()
 	c.RenewBeforeDays = 5
-	plan, err := r.s.datedPlanWithEvidence(ctx, c, v, now, false, false)
+	plan, err := r.s.datedPlanWithEvidence(ctx, c, v, 0, now, false, false)
 	r.must(err)
 	if !plan.OverrideDoesNotFit || plan.Source != "fraction" || !plan.floor.Equal(now.Add(2*testDay)) {
 		t.Fatalf("fallback lost the automatic floor: %+v", plan)
@@ -196,7 +196,7 @@ func TestExplicitRenewalClockBounds(t *testing.T) {
 	// orders wait for a third on the local clock, until a set-back is seen.
 	ordered := v.NotBefore.Add(testDay)
 	for _, setback := range []bool{false, true} {
-		plan, err = r.s.datedPlanWithEvidence(ctx, c, v, ordered, true, setback)
+		plan, err = r.s.datedPlanWithEvidence(ctx, c, v, 0, ordered, true, setback)
 		r.must(err)
 		want := ordered.Add(2 * testDay)
 		if setback {

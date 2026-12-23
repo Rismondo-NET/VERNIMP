@@ -266,7 +266,7 @@
         : ca.activeGeneration ? linkButton(heading, href(ca.id) + '/renew')
         : button(heading, { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
       const plan = may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
-      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${plan}${may('manage') && action}`)}
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${plan}${ca.activeGeneration && V.caReissue?.button(ca)}${may('manage') && action}`)}
         ${facts([
           ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
@@ -534,8 +534,8 @@
   V.actions.register('revoke-issuing-version', (el) => revokeVersion(V.current.data, V.current.data.versions.find((v) => v.id === el.dataset.id)));
 
   function revokeVersion(c, version) {
-    const ca = c.issuingCa;
-    if (!version || !ca) return;
+    const ca = version && V.model.versionIssuer(c, version);
+    if (!ca) return;
     return V.approvals.perform({
       heading: (c.restoreRevocation ? 'Record missing revocation for version ' : 'Revoke version ') + version.number + ' of ' + c.name,
       body: html`${c.restoreRevocation && html`<p class="notice">Use only for an existing revocation missing from this backup. Check the original serial, version and reason. Publication stays on hold until restore acknowledgement.</p>`}<p>Revocation is permanent. Clients that check this CA’s CRL can reject the certificate after publication. Replace the version on systems that still serve it.</p>

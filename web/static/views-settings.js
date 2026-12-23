@@ -881,6 +881,7 @@
       ${profileAdmin() && p.source === 'acme' && button('Test…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
       ${profileAdmin() && p.acmeEdit && button('Edit…', { action: 'edit-ca', data: { id: p.id } })}
       ${V.templates.templateButton(p)}
+      ${V.caReissue?.button(p)}
       ${eab && button(p.eabConfigured ? 'Replace EAB credential…' : 'Add EAB credential…', { action: 'set-ca-eab', data: { id: p.id, name: p.name, help: entry?.eabHelp || '' }, allowed: may('manage'), reason: roleReason('manage') })}
       ${reset && button('Reset…', { action: 'reset-ca', data: { id: p.id, name: p.name }, allowed: may('manage'), reason: roleReason('manage') })}
       ${remove}
@@ -924,7 +925,7 @@
                 'VERNIMP CA',
                 environment(p.environment),
                 'See CA details',
-                V.templates.templateButton(p),
+                html`<div class="row-actions">${V.templates.templateButton(p)}${V.caReissue?.button(p)}</div>`,
               ] : p.adcs ? [
                 html`<strong>${p.name}</strong>`,
                 html`Microsoft AD CS<small><code class="break">${p.adcs.caConfig}</code> · ${p.adcs.template}</small>`,
@@ -932,7 +933,7 @@
                 html`Windows agent<small>${p.adcs.allowClientAuth
                   ? 'Server authentication required, client authentication allowed'
                   : 'Server authentication only'}</small>`,
-                html`<div class="row-actions">${V.templates.templateButton(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}</div>`,
+                html`<div class="row-actions">${V.templates.templateButton(p)}${V.caReissue?.button(p)}${may('manage') && linkButton('Edit', `#settings/ca/adcs/${p.id}`)}${removeProfile(p, 'ca')}</div>`,
               ] : p.source === 'manual' ? [
                 html`<strong>${p.name}</strong>`,
                 'Signed by an external CA',
@@ -2473,12 +2474,98 @@
   });
 
   // ---- renewal policy -------------------------------------------------------------------------
+  const RENEWAL_SHARE = { min: 17, max: 66 };
+  const shareText = (share) => share ? `When ${share}% of the lifetime is left` : 'Automatic';
+  const certificates = (n) => `${n} certificate${n === 1 ? '' : 's'}`;
+
+  function renewalDefaultPanel(policy) {
+    const share = policy.renewalSharePercent || 0;
+    return panel('Default renewal time', html`
+      ${V.ui.facts([['Renewal starts', shareText(share), share
+        ? 'If the CA recommends an earlier time, for example before a mass revocation, that time applies.'
+        : 'VERNIMP follows the CA’s recommendation or the AD CS template. Without one, renewal starts after two thirds of the lifetime.']])}
+      <p>The default applies to every certificate without its own number of days. Certificates renewed by an ACME or SCEP client and manually signed certificates keep their own schedule.</p>
+      ${may('manage') && html`<div class="actions">${button('Change default…', { action: 'renewal-default' })}</div>`}`);
+  }
+
+  function renewalDefaultReview(change) {
+    const { dueNow, due, examples } = change;
+    const moved = change.earlier + change.later;
+    const others = [change.ownDays && `${certificates(change.ownDays)} with their own number of days`, change.managedElsewhere && `${certificates(change.managedElsewhere)} renewed by a client or signed manually`].filter(Boolean);
+    return html`
+      ${V.ui.facts([
+        ['New default', shareText(change.sharePercent), `Now: ${shareText(change.currentSharePercent).toLowerCase()}`],
+        ['Change their date', `${moved} of ${certificates(change.certificates)}`, moved ? `${change.earlier} earlier, ${change.later} later` : ''],
+        ['Due at once', certificates(dueNow), dueNow ? html`VERNIMP orders them one after another until ${V.ui.dateTime(change.dueUntil)}. The certificate that expires first comes first.` : ''],
+        change.issuerEarlier && ['CA asks earlier', certificates(change.issuerEarlier), 'They keep the earlier date from the CA or the AD CS template.'],
+      ].filter(Boolean))}
+      ${others.length > 0 && html`<p>Not affected: ${others.join(' and ')}.</p>`}
+      ${dueNow > 0 && html`<h3>Certificates due at once</h3>
+        ${table(['Certificate', fit('Environment'), fit('Renewal until now'), fit('New renewal'), fit('Expires')], due.map((c) => [
+          html`<span class="break">${c.name}</span>`, environment(c.environment), V.ui.dateTime(c.before), V.ui.dateTime(c.renewsAt), V.ui.date(c.notAfter)]), 'Certificates due at once')}
+        ${dueNow > due.length && html`<p class="muted">The first ${due.length} of ${dueNow} are shown.</p>`}
+        <p>Approvals apply as before. A production certificate without a standing approval waits for one.</p>`}
+      <details><summary>Renewal by lifetime</summary>
+        ${table(['Lifetime', 'Renewal starts'], examples.map((e) => [`${e.lifetimeDays} days`, `${e.daysLeft} days before expiry`]), 'Renewal by lifetime')}
+        <p class="muted">At least a sixth of the lifetime and three days always stay for further attempts.</p>
+      </details>
+      <p class="form-error" id="renewal-default-error" role="alert"></p>`;
+  }
+
+  V.actions.register('renewal-default', () => {
+    if (!may('manage') || api.isSample()) return;
+    const current = V.current.data.renewalSharePercent || 0;
+    const edit = (share) => {
+      const root = V.ui.openModal(html`<h2 id="modal-title" tabindex="-1">Change default renewal time</h2>
+        <div id="renewal-default-form"></div>`);
+      V.forms.mount($('#renewal-default-form', root), {
+        id: 'renewal-default', labelledBy: 'modal-title', submit: 'Review change', onCancel: closeModal,
+        fields: [
+          { name: 'mode', label: 'When to renew', type: 'select', required: true, noPlaceholder: true, value: share ? 'share' : 'auto',
+            options: [{ value: 'auto', label: 'Automatic' }, { value: 'share', label: 'Choose a share of the lifetime' }],
+            hint: 'Automatic follows the CA’s recommendation or the AD CS template, otherwise two thirds of the lifetime.' },
+          { name: 'share', label: 'Lifetime left at renewal (percent)', type: 'number', required: true, ...RENEWAL_SHARE, value: share || 33, showWhen: (v) => v.mode === 'share',
+            hint: `${RENEWAL_SHARE.min} to ${RENEWAL_SHARE.max}. With 33 percent, a 90-day certificate renews about 30 days before expiry and a 47-day certificate about 16 days before.` },
+        ],
+        onSubmit: (v) => api.call('renewalDefault', { query: { sharePercent: v.mode === 'share' ? Number(v.share) : 0 } }),
+        onSuccess: (change) => review(change),
+      });
+      V.ui.focusEditor(root);
+    };
+    const review = (change) => {
+      const same = change.sharePercent === current;
+      const root = V.ui.openModal(html`<h2 id="modal-title" tabindex="-1">Review default renewal time</h2>
+        ${renewalDefaultReview(change)}
+        <div class="dialog-footer">
+          <button type="button" id="renewal-default-back">Back</button>
+          <button type="button" class="primary" id="renewal-default-save" ${same && html`disabled`}>Save default</button>
+        </div>`, { wide: true });
+      $('#modal-title', root).focus();
+      $('#renewal-default-back', root).onclick = () => edit(change.sharePercent);
+      const save = $('#renewal-default-save', root);
+      save.onclick = async () => {
+        save.disabled = true;
+        try {
+          await api.call('setRenewalDefault', { body: { sharePercent: change.sharePercent, currentSharePercent: current } });
+          closeModal();
+          toast('Default renewal time saved.', { tone: 'success' });
+          V.app.reload();
+        } catch (error) {
+          save.disabled = false;
+          put($('#renewal-default-error', root), V.forms.explain(error));
+        }
+      };
+    };
+    edit(current);
+  });
+
   views['settings-policy'] = {
     section: 'settings',
     title: 'Renewal policy',
     load: () => load('policy'),
     render: (policy) =>
-      html`${settingsTitle('policy', 'How VERNIMP behaves when something goes wrong on its own.')}
+      html`${settingsTitle('policy', 'When certificates renew, and what VERNIMP does when a renewal or delivery fails.')}
+        ${renewalDefaultPanel(policy)}
         ${panel('Renewal and rollback', html`<div id="form-host"></div>
           ${!may('manage') && html`<p class="notice">${roleReason('manage')} The values are shown, not editable.</p>`}`)}`,
     bind(root, policy, _route, { host = $('#form-host', root), labelledBy, onSaved } = {}) {

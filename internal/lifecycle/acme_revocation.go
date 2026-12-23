@@ -37,10 +37,10 @@ func (s *Service) acmeRevocationTarget(ctx context.Context, q store.Querier, in 
 	if err != nil {
 		return target, err
 	}
-	if cert.CAProfileID != in.CAProfileID {
+	if v.IssuedBy(cert) != in.CAProfileID {
 		return target, invalid("select the CA that issued this version")
 	}
-	ca, err := store.GetCAProfile(ctx, q, cert.CAProfileID)
+	ca, err := store.GetCAProfile(ctx, q, in.CAProfileID)
 	if err != nil {
 		return target, err
 	}

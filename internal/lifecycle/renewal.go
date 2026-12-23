@@ -104,6 +104,9 @@ type RenewalPlan struct {
 	ARI                acme.RenewalInfo
 	OverrideDoesNotFit bool
 	TimingRange        RenewalTimingRange
+	// Share is the default renewal time that applied, in percent of the
+	// lifetime left, also when the CA or its template asked for an earlier date.
+	Share int
 	// floor is the earliest ordinary renewal time. early says the CA asks for a
 	// replacement before it and this one is allowed; blocked says it asks and
 	// one was already made, so this version waits for its ordinary time.
@@ -431,22 +434,37 @@ func (s *Service) datedPlan(ctx context.Context, c store.Certificate, v store.Ve
 	if err != nil {
 		return RenewalPlan{}, err
 	}
-	return s.datedPlanWithEvidence(ctx, c, v, ordered, disagree, setback)
+	policy, err := s.Policy(ctx)
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	return s.datedPlanWithEvidence(ctx, c, v, policy.RenewalShare, ordered, disagree, setback)
 }
 
 // RenewalPlanForReport uses the scheduler's clock correction without
 // persisting observations while reading a certificate or downloading a report.
 func (s *Service) RenewalPlanForReport(ctx context.Context, c store.Certificate, v store.Version, now time.Time) (RenewalPlan, error) {
+	// The default does not reach manual signing, which then needs no more reads.
 	if manual, ok, err := s.manualRenewalPlan(ctx, c, v); ok || err != nil {
 		return manual, err
 	}
+	policy, err := s.Policy(ctx)
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	return s.renewalPlanWith(ctx, c, v, policy.RenewalShare, now)
+}
+
+// renewalPlanWith is the plan of a managed certificate under a given default
+// renewal time. Like RenewalPlanForReport it stores nothing.
+func (s *Service) renewalPlanWith(ctx context.Context, c store.Certificate, v store.Version, share int, now time.Time) (RenewalPlan, error) {
 	ordered, err := orderedAt(ctx, s.DB.SQL(), v)
 	if err != nil {
 		return RenewalPlan{}, err
 	}
 	disagree := !v.ClockDisagreement.IsZero() || clockDisagrees(ordered, v.NotBefore, v.NotAfter)
 	setback := !v.ClockSetback.IsZero() || now.Before(ordered.Add(-clockStepTolerance))
-	p, err := s.datedPlanWithEvidence(ctx, c, v, ordered, disagree, setback)
+	p, err := s.datedPlanWithEvidence(ctx, c, v, share, ordered, disagree, setback)
 	if err != nil {
 		return p, err
 	}
@@ -461,17 +479,30 @@ func (s *Service) manualRenewalPlan(ctx context.Context, c store.Certificate, v 
 	return RenewalPlan{Source: store.CASourceManual, TimingRange: UnissuedRenewalRange(), Starts: v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * 24 * time.Hour)}, true, nil
 }
 
-func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate, v store.Version, ordered time.Time, disagree, setback bool) (RenewalPlan, error) {
+func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate, v store.Version, share int, ordered time.Time, disagree, setback bool) (RenewalPlan, error) {
 	const day = 24 * time.Hour
 	validity := v.NotAfter.Sub(v.NotBefore)
 	p, bounded, short := fractionPlan(v.NotBefore, v.NotAfter, ordered, disagree, setback)
 	floor := p.floor
 	allowed, earliest := overrideRange(v, ordered, disagree, setback)
 	p.TimingRange = allowed
+	// The default renewal time takes the place of the fixed share. What the CA
+	// says about this certificate, in a renewal window or in its template, then
+	// only applies when it asks for an earlier date: a CA that is about to
+	// revoke still gets its replacement in time.
+	earlier := func(time.Time) bool { return true }
+	if share > 0 {
+		p.Source, p.Share = "default", share
+		p.Starts = bounded(v.NotAfter.Add(-shareOf(validity, share)))
+		if v.RenewalHold.After(p.Starts) {
+			p.Starts = bounded(v.RenewalHold)
+		}
+		earlier = p.Starts.After
+	}
 	if c.RenewBeforeDays > 0 {
 		if allowed.allows(c.RenewBeforeDays) {
 			p.Starts = v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * day)
-			p.Source, p.floor = "override", earliest
+			p.Source, p.floor, p.Share = "override", earliest, 0
 			return p.paced(), nil
 		}
 		p.OverrideDoesNotFit = true
@@ -482,9 +513,8 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 		if err != nil {
 			return p, err
 		}
-		if period > 0 {
-			p.Starts = bounded(v.NotAfter.Add(-period))
-			p.Source = "template"
+		if at := bounded(v.NotAfter.Add(-period)); period > 0 && earlier(at) {
+			p.Source, p.Starts = "template", at
 		}
 	} else {
 		ari, err := s.Issuer.CachedRenewalInfo(ctx, v.ID)
@@ -520,8 +550,8 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 				p.early = true
 				p.Source, p.Starts = "ari", ari.Pick // the one exception to the ordinary floor
 			}
-		} else if ari.Problem == "" && !ari.Pick.IsZero() {
-			p.Source, p.Starts = "ari", bounded(ari.Pick)
+		} else if at := bounded(ari.Pick); ari.Problem == "" && !ari.Pick.IsZero() && earlier(at) {
+			p.Source, p.Starts = "ari", at
 		}
 	}
 	if short {
