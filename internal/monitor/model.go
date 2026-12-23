@@ -333,7 +333,7 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 			return err
 		}
 		now := store.Ms(s.Clock.Now())
-		action := "monitor.endpoint.created"
+		action, changed := "monitor.endpoint.created", false
 		if id == "" {
 			id = store.NewID("mon")
 			_, err = tx.ExecContext(ctx, `INSERT INTO monitored_endpoints
@@ -345,7 +345,7 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 			if err != nil {
 				return err
 			}
-			changed := old.Address != e.Address || old.SNI != e.SNI || old.Protocol != e.Protocol
+			changed = old.Address != e.Address || old.SNI != e.SNI || old.Protocol != e.Protocol
 			if changed {
 				if err := s.clearFindings(ctx, tx, id); err != nil {
 					return err
@@ -369,7 +369,7 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 			return err
 		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: ObjectType, ObjectID: id,
-			Detail: map[string]any{"address": e.Address, "protocol": e.Protocol, "sighting": sightingID}})
+			Detail: map[string]any{"address": e.Address, "protocol": e.Protocol, "sighting": sightingID, "connectionChanged": changed}})
 	})
 	if err != nil {
 		return Endpoint{}, err

@@ -34,7 +34,7 @@ type ComplianceRow struct {
 }
 
 func Compliance(ctx context.Context, q store.Querier, now time.Time, plan RenewalPlanner, registry *adapters.Registry) (ComplianceReport, error) {
-	entries, err := inventoryEntries(ctx, q, now, plan)
+	entries, err := inventoryEntries(ctx, q, now, plan, nil)
 	if err != nil {
 		return ComplianceReport{}, err
 	}

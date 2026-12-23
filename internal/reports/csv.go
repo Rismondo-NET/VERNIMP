@@ -20,6 +20,9 @@ type csvRows struct {
 	encoder *csv.Writer
 }
 
+// SafeCell keeps a spreadsheet from reading a text value as a formula.
+func SafeCell(cell string) string { return complianceCell(cell) }
+
 func newCSV(dst io.Writer) *csvRows {
 	out := &csvRows{dst: dst}
 	out.encoder = csv.NewWriter(&out.buffer)

@@ -116,11 +116,6 @@
       ${donut('report-status', 'Certificate status', 'certificate', Object.entries(CERTIFICATE_STATES).map(([key, [tone, label]]) =>
         [key === 'renewal_due' ? dueLabel : label, statusCounts.get(key) || 0, key === 'paused' ? 'paused' : tone]))}
       ${authorityChart(certificates)}
-      ${donut('report-environment', 'By environment', 'certificate', [
-        ['Lab', certificates.filter((c) => c.environment === 'lab').length, 'neutral'],
-        ['Staging', certificates.filter((c) => c.environment === 'staging').length, 'info'],
-        ['Production', certificates.filter((c) => c.environment === 'production').length, 'warning'],
-      ])}
       ${donut('report-bindings', 'Binding verification', 'binding', [
         ['Verified live', bindings.verified, 'success'],
         ['Without live check (read back only)', bindings.unprobed, 'info'],
@@ -211,8 +206,8 @@
   }
 
   function agenda(weeks, alertFor, from, hasCertificates) {
-    const scheduled = weeks.filter((week) => week.entries.length);
-    const more = scheduled.slice(4);
+    const events = weeks.flatMap((week) => week.entries);
+    const more = events.slice(8);
     const note = ({ c, kind }) => {
       const alert = alertFor(c);
       if (alert) return alert;
@@ -220,20 +215,17 @@
       if (kind === 'renewal' && approvalNeeded(c)) return html`<small class="report-status-note">${approvalLabel(c)}</small>`;
       return '';
     };
-    const weekTable = ({ start, entries }) => html`<section class="report-week" aria-labelledby="week-${calendarDay(start)}">
-      <h3 id="week-${calendarDay(start)}">Week of ${date(start)}</h3>
-      ${table([fit('Date'), 'Certificate', fit('Event'), 'Status'], entries.map((event) => [
-        when(event.at, { utc: true }),
-        html`<a href="${certificateLink(event.c.id)}">${event.c.name}</a>`,
-        html`<span class="report-event-kind is-${event.kind}"><span aria-hidden="true"></span>${event.label}</span>`,
-        html`${certificateStatus(event.c)}${note(event)}`,
-      ]), `Certificate events for the week of ${date(start)}`)}
-    </section>`;
-    return panel('90-day agenda', scheduled.length ? html`<p class="muted report-agenda-note">Inventory dates in local time and UTC. Status reflects the latest version.</p>
-      <div class="report-agenda">${scheduled.slice(0, 4).map(weekTable)}
+    const eventTable = (list, caption) => table([fit('Date'), 'Certificate', fit('Event'), 'Status'], list.map((event) => [
+      when(event.at, { utc: true }),
+      html`<a href="${certificateLink(event.c.id)}">${event.c.name}</a>`,
+      html`<span class="report-event-kind is-${event.kind}"><span aria-hidden="true"></span>${event.label}</span>`,
+      html`${certificateStatus(event.c)}${note(event)}`,
+    ]), caption);
+    return panel('90-day agenda', events.length ? html`<p class="muted report-agenda-note">Inventory dates in local time and UTC. Status reflects the latest version.</p>
+      <div class="report-agenda">${eventTable(events.slice(0, 8), 'Certificate events in the next 90 days, earliest first')}
         ${more.length > 0 && html`<details class="report-data report-more-events" data-detail="report-more-events">
-          <summary>Show ${count(more.reduce((n, w) => n + w.entries.length, 0), 'more event')}</summary>
-          ${more.map(weekTable)}
+          <summary>Show ${count(more.length, 'more event')}</summary>
+          ${eventTable(more, 'Later certificate events')}
         </details>`}</div>`
       : html`<p class="muted">No certificate events in the next 90 days.</p>
         ${hasCertificates && html`<a href="#certificates">Open certificates</a>`}`, { id: 'report-agenda' });
@@ -603,27 +595,31 @@
       </div>`;
   }
 
-  async function optionalList(name, field) {
+  async function optional(name) {
     try {
-      const result = await V.api.call(name);
-      return Array.isArray(result?.[field]) ? result[field] : null;
+      return await V.api.call(name);
     } catch (error) {
       if (error.status === 401 || error.updateHold) throw error;
       return null;
     }
   }
+  async function optionalList(name, field) {
+    const result = await optional(name);
+    return Array.isArray(result?.[field]) ? result[field] : null;
+  }
 
   async function reportData(trustOnly) {
     if (V.ui.role() === 'scoped' && !(await V.teamAccess()).teams.length) return { noAccess: true };
-    const [certificates, alerts, endpoints] = await Promise.all([
+    const [certificates, alerts, endpoints, customerReports] = await Promise.all([
       trustOnly ? optionalList('reportCertificates', 'certificates') : V.api.call('reportCertificates').then((r) => r.certificates),
       trustOnly ? undefined : optionalList('alerts', 'alerts'),
       may('read') && !V.api.isSample() ? optionalList('monitorEndpoints', 'endpoints') : undefined,
+      may('read') && !trustOnly ? optional('customerReports') : undefined,
     ]);
     const inventory = new Map((certificates || []).map((c) => [c.id, c]));
     const deployments = certificates?.some((c) => c.totalBindings) ? await optionalList('deployments', 'deployments') : [];
     // Refresh time-based filters on the shell's poll even when the API data is unchanged.
-    return { certificates, alerts, minute: Math.floor(clock.now() / 60000),
+    return { certificates, alerts, customerReports, minute: Math.floor(clock.now() / 60000),
       probes: certificates && deployments && deliveryProbes(deployments, inventory),
       monitors: endpoints && monitorRows(endpoints, inventory) };
   }
@@ -700,6 +696,7 @@
   V.views.reports = {
     section: 'reports',
     title: 'Reports',
+    holdRefresh: V.ui.rowMenuOpen,
     load: () => reportData(false),
     render(data, params = {}) {
       if (data.noAccess) return title('Reports', 'You need read access to a team to see its certificates and reports.');
@@ -717,6 +714,7 @@
           <button type="button" data-jump="report-downloads">Downloads</button>`)}
         ${!alerts && html`<div class="report-warning" role="status">Alert details are unavailable. Certificate dates are still shown.
           <button type="button" data-report-retry>Try again</button></div>`}
+        ${data.customerReports !== undefined && V.customerReports.panel(data.customerReports)}
         ${dashboard(groups, params, from)}
         ${inventoryCharts(certificates, bindings)}
         ${weeks.some((week) => week.entries.length) && timeline(weeks, from, until)}

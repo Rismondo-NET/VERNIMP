@@ -84,7 +84,7 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 	members := list[:0]
 	for _, v := range list {
 		// A message that no longer qualifies is cancelled on its own turn.
-		ok, err := eligible(ctx, tx, v.id)
+		ok, err := s.eligible(ctx, tx, v.id)
 		if err != nil {
 			return "", err
 		}
@@ -139,13 +139,13 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 }
 
 // groupEligible rechecks every message of a group before each attempt.
-func groupEligible(ctx context.Context, tx *sql.Tx, route string) (bool, error) {
+func (s *Service) groupEligible(ctx context.Context, tx *sql.Tx, route string) (bool, error) {
 	var g groupRoute
 	if err := json.Unmarshal([]byte(route), &g); err != nil {
 		return false, err
 	}
 	for _, id := range g.Members {
-		if ok, err := eligible(ctx, tx, id); err != nil || !ok {
+		if ok, err := s.eligible(ctx, tx, id); err != nil || !ok {
 			return false, err
 		}
 	}

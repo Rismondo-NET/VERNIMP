@@ -72,7 +72,7 @@ const preparingEmpty = `
 	acmes_enrollment_grants acmes_validation_failures scep_profiles scep_credentials scep_challenges scep_requests discovery_claims discovery_ct_calls discovery_ct_cursors
 	discovery_ct_entries discovery_ct_fallback_cursors discovery_ct_pacing discovery_ct_polls discovery_ct_watch_issuances
 	discovery_ct_watches discovery_imports discovery_scan_attempts discovery_scan_jobs discovery_sightings
-	monitored_endpoints monitor_observations mcp_tokens console_selections`
+	monitored_endpoints monitor_observations mcp_tokens console_selections report_provider customer_reports`
 
 // PrepareMigrationAccess writes exactly this detail at seq 2 when it converts
 // the sign-in settings; a local-only preparation writes the empty object.

@@ -47,7 +47,7 @@ func TestStageSplitAccessPolicyTargetDrift(t *testing.T) {
 		"updater":          `UPDATE platform_updates SET daily=1-daily`,
 		"audit":            splitUpdateAudit + `(1,'system','platform.preparing','instance','fixture','ok','{}','','fixture')`,
 		"registry": `INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms)
-			VALUES('` + projectTenant + `','Default',1,'active',1,105,5,5)`,
+			VALUES('` + projectTenant + `','Default',1,'active',1,107,5,5)`,
 		"approval":        `INSERT INTO approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('other','standing','active','fixture',1,9)`,
 		"bootstrap":       `INSERT INTO bootstrap VALUES(1,lower(hex(randomblob(32))),10,2)`,
 		"session":         splitUsersFixture + `;` + splitAccessSession,

@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
@@ -98,21 +101,74 @@ func (smtpKind) validate(p profile) error {
 }
 
 func mailBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
+	if m.mail != nil {
+		return reportBytes(m, from, to, now)
+	}
 	if strings.ContainsAny(m.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
 		return nil, ErrInvalid
 	}
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "Date: %s\r\nMessage-ID: <%s@vernimp.invalid>\r\nFrom: %s\r\nTo: ", now.UTC().Format(time.RFC1123Z), m.ID, from)
+	mailHead(&b, m.ID, from, to, now)
+	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.Subject))
+	w := quotedprintable.NewWriter(&b)
+	_, err := w.Write([]byte(m.plainText()))
+	return b.Bytes(), errors.Join(err, w.Close())
+}
+
+func mailHead(b *bytes.Buffer, id string, from *mail.Address, to []*mail.Address, now time.Time) {
+	fmt.Fprintf(b, "Date: %s\r\nMessage-ID: <%s@vernimp.invalid>\r\nFrom: %s\r\nTo: ", now.UTC().Format(time.RFC1123Z), id, from)
 	for i, a := range to {
 		if i > 0 {
 			b.WriteString(",\r\n ")
 		}
 		b.WriteString(a.String())
 	}
-	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.Subject))
-	w := quotedprintable.NewWriter(&b)
-	_, err := w.Write([]byte(m.plainText()))
-	return b.Bytes(), errors.Join(err, w.Close())
+}
+
+// reportBytes writes a text part and the report files. Replies go to the
+// provider's contact address, not to the channel's sender.
+func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
+	if strings.ContainsAny(m.mail.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
+		return nil, ErrInvalid
+	}
+	var b bytes.Buffer
+	mailHead(&b, m.ID, from, to, now)
+	if m.mail.ReplyTo != "" {
+		reply, err := address(m.mail.ReplyTo)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, "\r\nReply-To: %s", reply)
+	}
+	parts := multipart.NewWriter(&b)
+	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject), parts.Boundary())
+	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"text/plain; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+	if err != nil {
+		return nil, err
+	}
+	w := quotedprintable.NewWriter(text)
+	if _, err := w.Write([]byte(m.mail.Text)); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	for _, f := range m.mail.Files {
+		part, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {f.Type}, "Content-Transfer-Encoding": {"base64"},
+			"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": f.Name})}})
+		if err != nil {
+			return nil, err
+		}
+		for data := base64.StdEncoding.EncodeToString(f.Data); data != ""; {
+			n := min(76, len(data))
+			if _, err := io.WriteString(part, data[:n]+"\r\n"); err != nil {
+				return nil, err
+			}
+			data = data[n:]
+		}
+	}
+	err = parts.Close()
+	return b.Bytes(), err
 }
 
 func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Result {

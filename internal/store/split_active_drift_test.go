@@ -71,7 +71,7 @@ func TestCheckSplitActiveDrift(t *testing.T) {
 		"suspended":  `UPDATE main.tenants SET state='suspended'`,
 		"generation": `UPDATE main.tenants SET generation=2`,
 		"extra-tenant": `INSERT INTO main.tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms)
-			VALUES('tenant_'||lower(hex(randomblob(12))),'Other',0,'active',1,105,5,5)`,
+			VALUES('tenant_'||lower(hex(randomblob(12))),'Other',0,'active',1,107,5,5)`,
 		"membership": `UPDATE main.tenant_members SET role='viewer' WHERE tenant_id IS NOT NULL`,
 		"key-state":  `UPDATE main.tenant_keys SET state='retained'`,
 		"key-box":    `PRAGMA ignore_check_constraints=ON; UPDATE main.tenant_keys SET wrapped_dek=zeroblob(59); PRAGMA ignore_check_constraints=OFF`,

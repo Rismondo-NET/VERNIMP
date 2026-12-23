@@ -282,6 +282,13 @@
     notificationRules: ['GET', '/api/v1/notification-rules'],
     createNotificationRule: ['POST', '/api/v1/notification-rules'],
     updateNotificationRule: ['PUT', '/api/v1/notification-rules/{id}'],
+    customerReports: ['GET', '/api/v1/customer-reports'],
+    createCustomerReport: ['POST', '/api/v1/customer-reports'],
+    updateCustomerReport: ['PUT', '/api/v1/customer-reports/{id}'],
+    deleteCustomerReport: ['DELETE', '/api/v1/customer-reports/{id}'],
+    sendCustomerReportAgain: ['POST', '/api/v1/customer-reports/{id}/send-again'],
+    testCustomerReport: ['POST', '/api/v1/customer-reports/{id}/test'],
+    saveReportProvider: ['PUT', '/api/v1/customer-reports/provider'],
     deleteNotificationRule: ['DELETE', '/api/v1/notification-rules/{id}'],
     notificationOutbox: ['GET', '/api/v1/notification-outbox'],
     issue: ['POST', '/api/v1/certificates/{id}/issue'],
@@ -368,6 +375,10 @@
     ['historyPrint', ['/api/v1/reports/certificates?view=history&format=html', 'text/html']],
     ['auditCSV', ['/api/v1/reports/audit?format=csv', 'text/csv', 'vernimp-audit.csv']],
     ['auditJSONL', ['/api/v1/reports/audit?format=jsonl', 'application/x-ndjson', 'vernimp-audit.jsonl']],
+    // The server names these files after the customer and period.
+    ['customerReportView', ['/api/v1/customer-reports/{id}/document?format=html', 'text/html']],
+    ['customerReportHTML', ['/api/v1/customer-reports/{id}/document?format=html', 'text/html', 'certificate-report.html', true]],
+    ['customerReportCSV', ['/api/v1/customer-reports/{id}/document?format=csv', 'text/csv', 'certificate-report.csv', true]],
     ['requestChain', ['/api/v1/requests/{id}/certificate-chain', 'application/x-pem-file', 'certificate-chain.pem']],
     ['caCSR', ['/api/v1/issuing-cas/{id}/csr', 'application/x-pem-file', 'vernimp-ca.csr.pem']],
     ['caCRT', ['/api/v1/issuing-cas/{id}/publications/{generation}.crt', 'application/pkix-cert', 'vernimp-ca.crt']],
@@ -377,7 +388,7 @@
   ]);
 
   async function readFileResponse(response, file, delivered) {
-    const [, type, filename] = file;
+    const [, type, filename, named] = file;
     const invalid = () => new ApiError('The server did not return the requested file.', { status: response.status });
     if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0] !== type || !response.body ||
         (filename && !/^attachment;/i.test(response.headers.get('Content-Disposition') || ''))) throw invalid();
@@ -397,7 +408,8 @@
     }
     if (!size) throw invalid();
     const blob = new Blob(parts, { type });
-    return filename ? { filename, blob } : { report: delivered(await blob.text()) };
+    const given = named && /filename="?([a-z0-9][a-z0-9.-]{0,150})"?$/.exec(response.headers.get('Content-Disposition'))?.[1];
+    return filename ? { filename: given || filename, blob } : { report: delivered(await blob.text()) };
   }
   // While the root updater holds the platform, the server answers every call except health, the update
   // status and the stored expiry warnings with this plain-text 503 (internal/app/updates.go).
@@ -490,7 +502,8 @@ ${JSON.stringify(body)}`);
    */
   async function call(name, { params = {}, body, idempotencyKey, signal } = {}) {
     const file = name === 'tenantFile' && files.get(params.kind);
-    if (name === 'tenantFile' && (!file || sample || !V.app?.session?.activeTenantId || V.app.expired || body !== undefined ||
+    const customerReport = file && /^customerReport/.test(params.kind);
+    if (name === 'tenantFile' && (!file || sample || !(V.app?.session?.activeTenantId || (V.app?.session && customerReport)) || V.app.expired || body !== undefined ||
         (file[0].includes('{id}') && !/^[a-z0-9_-]+$/i.test(params.id || '')) ||
         (file[0].includes('{generation}') && !/^[1-9]\d*$/.test(params.generation || ''))))
       throw new ApiError('This download is not available.', { status: 400 });
@@ -529,7 +542,11 @@ ${JSON.stringify(body)}`);
     if (name === 'switchTenant' && (!tenant || body?.tenantId === tenant || !shown.tenantIds?.includes(body?.tenantId)))
       throw new ApiError('Choose another available tenant.', { status: 400 });
     let url = template.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
-    if (file && /^(history|audit)/.test(params.kind)) {
+    if (customerReport && params.period) {
+      if (!/^\d{4}-(\d{2}|Q[1-4])$/.test(params.period)) throw new ApiError('Check the period.', { status: 400 });
+      url += '&period=' + params.period;
+    }
+    if (file && /^(history|audit|customerReport)/.test(params.kind)) {
       for (const key of ['from', 'to']) {
         if (!params[key]) continue;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(params[key])) throw new ApiError('Check the date range.', { status: 400 });

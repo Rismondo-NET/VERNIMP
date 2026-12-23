@@ -9205,6 +9205,183 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports:
+    get:
+      summary: List saved customer reports and the sender printed on them
+      operationId: list_customer_reports
+      x-role: viewer
+      responses:
+        '200':
+          description: Reports in order of customer name. Team-only accounts are refused.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, reports]
+                properties:
+                  provider: {$ref: '#/components/schemas/CustomerReportProvider'}
+                  reports:
+                    type: array
+                    items: {$ref: '#/components/schemas/CustomerReport'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Save a customer report. It is sent only on a delivery schedule.
+      operationId: create_customer_report
+      x-role: admin
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CustomerReportInput'}
+      responses:
+        '201':
+          description: Saved report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerReportDefinition'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports/provider:
+    put:
+      summary: Replace the sender printed on every customer report
+      operationId: update_customer_report_provider
+      x-setup-setting: true
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, name]
+              properties:
+                revision: {type: integer, minimum: 0, description: Revision last read. Zero before the first save.}
+                name: {type: string, minLength: 1, maxLength: 120}
+                contact: {type: string, maxLength: 120}
+                email: {type: string, maxLength: 120}
+                phone: {type: string, maxLength: 120}
+                website: {type: string, maxLength: 120, description: An https address or empty.}
+                logo:
+                  type: string
+                  description: |
+                    Base64 of a PNG, JPEG or SVG file up to 512 KB. Omit to keep the stored logo, send an empty string to
+                    remove it. Raster images up to 1600 by 1600 pixels are decoded and encoded again as PNG. SVG accepts
+                    shapes and gradients only. Scripts, text, styles, images and any reference outside the file are refused.
+      responses:
+        '200':
+          description: Saved sender
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerReportProvider'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports/{id}:
+    parameters: [{$ref: '#/components/parameters/NotificationID'}]
+    put:
+      summary: Replace a saved customer report
+      operationId: update_customer_report
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CustomerReportInput'}
+      responses:
+        '200':
+          description: Saved report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerReportDefinition'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Delete a saved customer report. Certificates are not affected.
+      operationId: delete_customer_report
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      responses:
+        '204': {description: Report deleted}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports/{id}/send-again:
+    parameters: [{$ref: '#/components/parameters/NotificationID'}]
+    post:
+      summary: Send the last scheduled email of a customer report once more
+      description: |
+        Allowed while the last email has the state unknown or parked and the report still uses the same channel, otherwise
+        409. The email goes to the saved recipients within a minute and carries the original message ID and period. The
+        report is written again from current data. After an unknown outcome the recipients can get it twice. Refused while
+        the instance is in restore quarantine.
+      operationId: send_customer_report_again
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      responses:
+        '204': {description: Email queued}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports/{id}/test:
+    parameters: [{$ref: '#/components/parameters/NotificationID'}]
+    post:
+      summary: Email the last completed month or quarter to one test address
+      description: The saved recipients receive nothing. Refused while the instance is in restore quarantine. The test is sent once and never repeated.
+      operationId: test_customer_report
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [channelId, recipient, frequency]
+              properties:
+                channelId: {type: string, description: An SMTP notification channel.}
+                recipient: {type: string}
+                frequency: {type: string, enum: [monthly, quarterly]}
+      responses:
+        '200':
+          description: Test attempted. Inspect state and steps for its outcome.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/customer-reports/{id}/document:
+    get:
+      summary: Create the customer document for one period
+      operationId: get_customer_report_document
+      x-role: viewer
+      parameters:
+        - {$ref: '#/components/parameters/NotificationID'}
+        - in: query
+          name: format
+          required: true
+          schema: {type: string, enum: [html, csv]}
+        - in: query
+          name: period
+          description: A month such as 2026-11 or a quarter such as 2026-Q4, in the report's time zone. Use it instead of from and to.
+          schema: {type: string}
+        - in: query
+          name: from
+          description: First day (YYYY-MM-DD) in the report's time zone.
+          schema: {type: string, format: date}
+        - in: query
+          name: to
+          description: Last day (YYYY-MM-DD), included in the period. Maximum range is 366 days.
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: |
+            Audited attachment. HTML is one self-contained file without scripts or remote content. The certificate
+            inventory shows the state at the data cut-off printed in the document. Activity covers the period. A report
+            for a team covers the time in which each certificate belonged to the team according to the audit log. A
+            certificate is called confirmed live only when every configured endpoint served it in a live check.
+          content:
+            text/html:
+              schema: {type: string}
+            text/csv: {}
+        default: {$ref: '#/components/responses/Error'}
   # M4-N: notifications
   /api/v1/notification-channel-kinds:
     get:
@@ -14195,6 +14372,94 @@ components:
         secret_set: {type: object, additionalProperties: {type: boolean}, description: Present keys are set. An absent key is unset.}
         private_addresses_pending: {type: boolean, description: True while the upgrade lookup holds delivery.}
         private_addresses_unusable: {type: boolean, description: True when a stored destination needs an administrator edit before delivery can resume.}
+    CustomerReportProvider:
+      type: object
+      additionalProperties: false
+      required: [revision, name, contact, email, phone, website, logoType, logo]
+      properties:
+        revision: {type: integer, minimum: 0, description: Zero while no sender is saved.}
+        name: {type: string}
+        contact: {type: string}
+        email: {type: string}
+        phone: {type: string}
+        website: {type: string}
+        logoType: {type: string, enum: ['', image/png, image/svg+xml]}
+        logo: {type: string, description: Base64 of the image as the server encoded it.}
+    CustomerReportInput:
+      type: object
+      additionalProperties: false
+      required: [customer, scope, language, timeZone]
+      properties:
+        revision: {type: integer, minimum: 0, description: Revision last read. Required when replacing a report.}
+        customer: {type: string, minLength: 1, maxLength: 120}
+        scope: {type: string, enum: [all, team, names], description: All covers every certificate of the installation or tenant.}
+        teamId: {type: string, description: Existing owner team ID. Required for scope team.}
+        domains: {type: array, maxItems: 50, items: {type: string}, description: Required for scope names. A certificate is included when each of its DNS names equals a domain or lies below one.}
+        language: {type: string, enum: [en, de]}
+        timeZone: {type: string, description: UTC or an IANA time zone such as Europe/Vienna.}
+        remarks: {type: string, maxLength: 2000, description: Message printed in the report.}
+        showTargets: {type: boolean, default: false, description: Name the systems a certificate was delivered to. A report for a team names only systems of that team.}
+        delivery: {$ref: '#/components/schemas/CustomerReportDelivery'}
+    CustomerReportDelivery:
+      type: object
+      additionalProperties: false
+      required: [frequency, day, channelId, recipients]
+      description: |
+        Sends the last completed month or quarter by email at 08:00 in the report's time zone. Omit it to send nothing,
+        which is the default. Replacing a report without it turns email off.
+      properties:
+        frequency: {type: string, enum: [monthly, quarterly]}
+        day: {type: integer, minimum: 1, maximum: 28, description: Day of the month after the period.}
+        channelId: {type: string, description: An SMTP notification channel. Its server and sender are used. Its own recipients are not.}
+        recipients: {type: array, minItems: 1, maxItems: 20, items: {type: string}, description: Plain email addresses. Every recipient sees the others.}
+    CustomerReportDefinition:
+      type: object
+      additionalProperties: false
+      required: [id, revision, customer, scope, domains, language, timeZone, remarks, showTargets]
+      properties:
+        id: {type: string}
+        revision: {type: integer, minimum: 1}
+        customer: {type: string}
+        scope: {type: string, enum: [all, team, names]}
+        teamId: {type: string}
+        domains: {type: array, items: {type: string}}
+        language: {type: string, enum: [en, de]}
+        timeZone: {type: string}
+        remarks: {type: string}
+        showTargets: {type: boolean}
+        delivery: {$ref: '#/components/schemas/CustomerReportDelivery'}
+        nextAt: {type: string, format: date-time, description: Next scheduled email. Absent while email is off.}
+    CustomerReport:
+      type: object
+      additionalProperties: false
+      required: [id, revision, customer, scope, domains, language, timeZone, remarks, showTargets, certificates, partial, teamMissing]
+      properties:
+        id: {type: string}
+        revision: {type: integer, minimum: 1}
+        customer: {type: string}
+        scope: {type: string, enum: [all, team, names]}
+        teamId: {type: string}
+        domains: {type: array, items: {type: string}}
+        language: {type: string, enum: [en, de]}
+        timeZone: {type: string}
+        remarks: {type: string}
+        showTargets: {type: boolean}
+        delivery: {$ref: '#/components/schemas/CustomerReportDelivery'}
+        nextAt: {type: string, format: date-time, description: Next scheduled email. Absent while email is off.}
+        lastEmail:
+          type: object
+          additionalProperties: false
+          required: [period, state, at]
+          description: Newest scheduled email. Tests are not included. An email with the state unknown is sent again only on request.
+          properties:
+            period: {type: string, description: A month such as 2026-11 or a quarter such as 2026-Q4.}
+            state: {$ref: '#/components/schemas/NotificationState'}
+            at: {type: string, format: date-time}
+            nextAt: {type: string, format: date-time, description: Next attempt.}
+            reason: {type: string}
+        certificates: {type: integer, minimum: 0, description: Certificates the report covers now.}
+        partial: {type: integer, minimum: 0, description: Certificates left out because only some of their names match the domains.}
+        teamMissing: {type: boolean, description: The selected team was deleted. The document is refused until the report is edited.}
     NotificationEvent:
       type: string
       enum: [failure, warning, approval_due, resolved, success, summary, expiry_digest, request_submitted, request_updated]
@@ -14281,7 +14546,7 @@ components:
         id: {type: string}
         channel_id: {type: string}
         channel_name: {type: string}
-        event: {type: string, enum: [failure, warning, approval_due, resolved, success, summary, expiry_digest, request_submitted, request_updated, test]}
+        event: {type: string, enum: [failure, warning, approval_due, resolved, success, summary, expiry_digest, request_submitted, request_updated, customer_report, test]}
         event_id: {type: string, description: 'A reminder is a new failure event with an ID beginning with "reminder:".'}
         state: {$ref: '#/components/schemas/NotificationState'}
         attempts: {type: integer, minimum: 0, description: At most twelve attempts for confirmed transient failures. Tests are single-shot. A channel can replay an unknown outcome only if the message still matches its recorded routing scope.}

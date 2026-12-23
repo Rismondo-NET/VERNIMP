@@ -1,0 +1,436 @@
+/* The customer report is a paper document in the provider's name: always light,
+   one ink for every chart, and readable on a black and white printer. The same
+   file is embedded in the downloaded document. */
+.customer-report {
+  --r-ink: #1b232c;
+  --r-soft: #55606c;
+  --r-line: #c9d0d8;
+  --r-fill: #f3f5f7;
+  --r-mark: #2c4a68;
+  color-scheme: light;
+  margin: 0;
+  background: #fff;
+  color: var(--r-ink);
+  font: 400 15px/1.5 'Segoe UI Variable', 'Segoe UI', system-ui, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.customer-report * {
+  box-sizing: border-box;
+}
+.customer-report main {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 40px 24px 64px;
+}
+.customer-report :is(h1, h2, h3, p, ul, dl, dd, figure) {
+  margin: 0;
+}
+.customer-report h1 {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.customer-report h2 {
+  margin: 44px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 2px solid var(--r-ink);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.customer-report h3 {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.customer-report section > p {
+  margin-bottom: 12px;
+  max-width: 78ch;
+}
+.customer-report small {
+  display: block;
+  color: var(--r-soft);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.customer-report .sender {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 48px;
+  margin-bottom: 36px;
+}
+.customer-report .sender p {
+  color: var(--r-soft);
+  text-align: end;
+  margin-inline-start: auto;
+}
+.customer-report .logo {
+  display: block;
+  flex: none;
+  max-width: 220px;
+  max-height: 64px;
+  width: auto;
+  height: auto;
+}
+.customer-report .logo > svg {
+  display: block;
+  width: 220px;
+  max-width: 100%;
+  height: 64px;
+}
+.customer-report .customer {
+  margin-top: 6px;
+  font-size: 22px;
+  line-height: 1.3;
+}
+.customer-report .period {
+  color: var(--r-soft);
+  font-size: 18px;
+}
+.customer-report .facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px 24px;
+  margin-top: 20px;
+}
+.customer-report dt {
+  color: var(--r-soft);
+  font-size: 13px;
+}
+.customer-report .facts span {
+  display: block;
+}
+.customer-report .summary h2 {
+  margin-top: 28px;
+}
+
+.customer-report .overall {
+  display: grid;
+  grid-template-columns: minmax(150px, max-content) 1fr;
+  align-items: baseline;
+  gap: 4px 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--r-ink);
+  border-radius: 6px;
+}
+.customer-report .overall strong {
+  font-size: 18px;
+  font-weight: 600;
+}
+.customer-report .overall-bad {
+  border-width: 3px;
+}
+.customer-report .figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+.customer-report .figures > div {
+  display: flex;
+  flex-direction: column;
+}
+.customer-report .figures dd {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.customer-report .figures small {
+  line-height: 1.35;
+}
+.customer-report ul {
+  padding-inline-start: 20px;
+}
+.customer-report li {
+  margin-bottom: 4px;
+}
+.customer-report .charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 32px;
+  margin-top: 24px;
+}
+.customer-report figcaption {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.customer-report figure p {
+  color: var(--r-soft);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.customer-report figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.customer-report figure rect {
+  fill: var(--r-mark);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+.customer-report figure line {
+  stroke: var(--r-ink);
+}
+.customer-report figure text {
+  fill: var(--r-soft);
+  font-size: 10px;
+}
+.customer-report figure .value {
+  fill: var(--r-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Shape and text say the result; no colour is needed. */
+.customer-report .mark {
+  display: block;
+  position: relative;
+  padding-inline-start: 1.4em;
+}
+.customer-report .mark::before {
+  position: absolute;
+  inset-inline-start: 0;
+  font-weight: 600;
+  content: '–';
+}
+.customer-report .mark-good::before {
+  content: '✓';
+}
+.customer-report .mark-warn::before {
+  content: '!';
+}
+.customer-report .mark-bad::before {
+  content: '✕';
+}
+.customer-report .block {
+  margin-bottom: 20px;
+}
+.customer-report .block p + p {
+  margin-top: 6px;
+}
+
+.customer-report table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.customer-report :is(th, td) {
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--r-line);
+  text-align: start;
+  vertical-align: top;
+  font-weight: 400;
+}
+.customer-report tbody th {
+  font-weight: 600;
+}
+.customer-report thead th {
+  border-bottom-color: var(--r-ink);
+  color: var(--r-soft);
+  font-size: 13px;
+  vertical-align: bottom;
+}
+.customer-report .code {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 13px;
+}
+.customer-report .issues th:nth-child(1),
+.customer-report .inventory th:nth-child(1) {
+  width: 28%;
+}
+.customer-report .issues th:nth-child(2) {
+  width: 21%;
+}
+.customer-report .issues th:nth-child(5) {
+  width: 23%;
+}
+.customer-report .deliveries th:nth-child(-n + 2) {
+  width: 25%;
+}
+.customer-report .deliveries th:nth-child(4),
+.customer-report .inventory th:nth-child(5) {
+  width: 22%;
+}
+.customer-report .inventory th:nth-child(3) {
+  width: 14%;
+}
+.customer-report .incidents th:nth-child(1) {
+  width: 42%;
+}
+.customer-report .incidents th:nth-child(4) {
+  width: 24%;
+}
+.customer-report .services th:nth-child(-n + 2) {
+  width: 33%;
+}
+.customer-report .about {
+  color: var(--r-soft);
+  font-size: 13px;
+}
+.customer-report .about h2 {
+  color: var(--r-ink);
+}
+.customer-report footer {
+  margin-top: 24px;
+  color: var(--r-soft);
+  font-size: 13px;
+}
+.customer-report .report-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--r-line);
+  background: var(--r-fill);
+}
+.customer-report .report-toolbar button {
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 1px solid var(--r-ink);
+  border-radius: 6px;
+  background: var(--r-ink);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.customer-report .report-toolbar button:focus-visible {
+  outline: 3px solid #2563a8;
+  outline-offset: 2px;
+}
+
+@media screen and (max-width: 640px) {
+  .customer-report main {
+    padding: 24px 16px 40px;
+  }
+  .customer-report .charts,
+  .customer-report .overall {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .customer-report :is(table, tbody, tr, th, td) {
+    display: block;
+    width: auto !important;
+  }
+  .customer-report thead {
+    display: none;
+  }
+  .customer-report tbody tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--r-line);
+  }
+  .customer-report tbody :is(th, td) {
+    padding: 2px 0;
+    border: 0;
+  }
+  .customer-report td[data-label]::before {
+    content: attr(data-label) ': ';
+    color: var(--r-soft);
+  }
+}
+@media (pointer: coarse) {
+  .customer-report .report-toolbar button {
+    min-height: 44px;
+  }
+}
+
+/* No fixed sheet size: the same document fits A4 and Letter. */
+@page {
+  margin: 15mm 15mm 16mm;
+  @bottom-right {
+    content: counter(page) ' / ' counter(pages);
+    font: 8pt 'Segoe UI', Arial, sans-serif;
+    color: #55606c;
+  }
+  @bottom-left {
+    font: 8pt 'Segoe UI', Arial, sans-serif;
+    color: #55606c;
+  }
+}
+@media print {
+  .customer-report {
+    font-size: 9.5pt;
+    line-height: 1.4;
+  }
+  .customer-report .report-toolbar {
+    display: none;
+  }
+  .customer-report main {
+    max-width: none;
+    padding: 0;
+  }
+  .customer-report .sender {
+    min-height: 0;
+    margin-bottom: 5mm;
+  }
+  .customer-report h1 {
+    font-size: 21pt;
+  }
+  .customer-report .customer {
+    font-size: 15pt;
+  }
+  .customer-report .period {
+    font-size: 12pt;
+  }
+  .customer-report .facts {
+    grid-template-columns: 1fr 1fr 1.3fr;
+    margin-top: 4mm;
+    gap: 2mm 6mm;
+  }
+  .customer-report h2 {
+    margin: 8mm 0 3mm;
+    font-size: 13pt;
+    break-after: avoid;
+  }
+  .customer-report .summary h2 {
+    margin-top: 5mm;
+  }
+  .customer-report h3 {
+    font-size: 9.5pt;
+    break-after: avoid;
+  }
+  .customer-report section > p {
+    break-after: avoid;
+  }
+  .customer-report :is(small, dt, .about, footer, figure p, .code, thead th) {
+    font-size: 8pt;
+  }
+  .customer-report .figures {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin: 4mm 0;
+    gap: 4mm;
+  }
+  .customer-report .figures dd {
+    font-size: 18pt;
+  }
+  .customer-report .charts {
+    gap: 4mm 8mm;
+    margin-top: 3mm;
+  }
+  .customer-report :is(figure, tr, li, .overall, .figures, .block > p) {
+    break-inside: avoid;
+  }
+  .customer-report thead {
+    display: table-header-group;
+  }
+  .customer-report :is(th, td) {
+    padding: 1.6mm 3mm 1.6mm 0;
+  }
+  .customer-report .summary + section {
+    break-before: page;
+  }
+  .customer-report .summary + section h2 {
+    margin-top: 0;
+  }
+  .customer-report .about {
+    break-inside: avoid;
+  }
+}

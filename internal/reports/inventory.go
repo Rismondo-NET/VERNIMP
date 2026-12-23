@@ -64,7 +64,13 @@ func RevokedFingerprints(ctx context.Context, q store.Querier) (map[string]bool,
 // still-paired place. Only stored live verification of that version counts.
 // Metrics passes a nil planner to group by operational state.
 func Inventory(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner, registry *adapters.Registry) ([]Certificate, error) {
-	entries, err := inventoryEntries(ctx, q, now, renewal)
+	return InventoryOf(ctx, q, now, renewal, registry, nil)
+}
+
+// InventoryOf limits the inventory to the certificates only names. Nil selects
+// all; an empty set selects none.
+func InventoryOf(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner, registry *adapters.Registry, only map[string]bool) ([]Certificate, error) {
+	entries, err := inventoryEntries(ctx, q, now, renewal, only)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +98,7 @@ type inventoryEntry struct {
 }
 
 // Both exports use the same scoped certificate selection, version and renewal plan.
-func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner) ([]inventoryEntry, error) {
+func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renewal RenewalPlanner, only map[string]bool) ([]inventoryEntry, error) {
 	teams, limited := authz.ReadableTeams(ctx)
 	ids, err := json.Marshal(teams)
 	if err != nil {
@@ -127,6 +133,9 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 			&e.cert.RenewBeforeDays, &e.cert.Paused, &d.Source, &d.ACMEProfileID, &d.ACMEAccountID, &d.SCEPProfileID, &versionID, &orderID, &notBefore, &notAfter, &created, &received,
 			&disagree, &setback, &e.revoked, &attention); err != nil {
 			return nil, err
+		}
+		if only != nil && !only[d.ID] {
+			continue
 		}
 		if err := json.Unmarshal([]byte(names), &d.Names); err != nil {
 			return nil, err

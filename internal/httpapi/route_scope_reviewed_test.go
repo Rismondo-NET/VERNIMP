@@ -18,6 +18,7 @@ DELETE /api/v1/connection-profiles/{id} tenant session
 DELETE /api/v1/connection-profiles/{id}/credential-certificate/prepared tenant session
 DELETE /api/v1/consumers/{id} tenant session
 DELETE /api/v1/consumers/{id}/bindings/{bindingId} tenant session
+DELETE /api/v1/customer-reports/{id} tenant session
 DELETE /api/v1/discovery/ct-watches/{id} tenant session
 DELETE /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement tenant session
 DELETE /api/v1/discovery/scan-jobs/{id} tenant session
@@ -75,6 +76,8 @@ GET /api/v1/consumers/{id}/bindings/{bindingId}/preflights/{jobId} tenant sessio
 GET /api/v1/consumers/{id}/delivery-window tenant session
 GET /api/v1/csr-requests/{id} tenant session
 GET /api/v1/csr-requests/{id}/certificate/{format} tenant session
+GET /api/v1/customer-reports tenant session
+GET /api/v1/customer-reports/{id}/document tenant session
 GET /api/v1/deployments tenant session
 GET /api/v1/deployments/{id} tenant session
 GET /api/v1/device-requests tenant session
@@ -253,6 +256,9 @@ POST /api/v1/consumers/{id}/redeploy tenant session
 POST /api/v1/consumers/{id}/rollback tenant session
 POST /api/v1/csr-requests tenant session
 POST /api/v1/csr-requests/{id}/sign tenant session
+POST /api/v1/customer-reports tenant session
+POST /api/v1/customer-reports/{id}/send-again tenant session
+POST /api/v1/customer-reports/{id}/test tenant session
 POST /api/v1/deployments/{id}/retire tenant session
 POST /api/v1/deployments/{id}/retry tenant session
 POST /api/v1/deployments/{id}/rollback tenant session
@@ -380,6 +386,8 @@ PUT /api/v1/consumers/{id}/delivery-window tenant session
 PUT /api/v1/consumers/{id}/name tenant session
 PUT /api/v1/consumers/{id}/owner-team tenant session
 PUT /api/v1/consumers/{id}/paused tenant session
+PUT /api/v1/customer-reports/provider tenant session
+PUT /api/v1/customer-reports/{id} tenant session
 PUT /api/v1/discovery/ct-sources/{id} tenant session
 PUT /api/v1/discovery/ct-watches/{id} tenant session
 PUT /api/v1/discovery/ct-watches/{id}/issuances/{sightingId}/acknowledgement tenant session

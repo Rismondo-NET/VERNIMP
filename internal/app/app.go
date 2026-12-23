@@ -509,6 +509,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	notifications.Adapters = opt.Adapters
 	svc.Notifications = notifications
+	notifications.Reports = lifecycle.CustomerReportMail{Service: svc, Style: httpapi.CustomerReportStyle}
 	aud.Observe(notifications.Observe)
 	// Reconcile before serving or running jobs, with the observer in place
 	// for both the opening of an alert and its resolution after repair.

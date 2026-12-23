@@ -156,6 +156,8 @@ var tableClasses = map[string]tableClass{
 	"discovery_scan_jobs":             tenantOnly,
 	"discovery_sightings":             tenantOnly,
 	"discovery_sources":               tenantOnly,
+	"report_provider":                 tenantOnly, // The sender a tenant prints on its own reports.
+	"customer_reports":                tenantOnly,
 	"monitor_policy":                  tenantOnly,
 	"monitored_endpoints":             tenantOnly,
 	"monitor_observations":            tenantOnly,

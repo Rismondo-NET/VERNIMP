@@ -24,6 +24,8 @@ type Message struct {
 	Summary        *Digest       `json:"summary,omitempty"`
 	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
 	Group          *AlertGroup   `json:"group,omitempty"`
+	Report         *ReportRef    `json:"customer_report,omitempty"`
+	mail           *ReportMail
 }
 
 // AlertGroup lists the alerts of one kind that share a message.

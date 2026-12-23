@@ -112,6 +112,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	w.exercised[expiredRoute] = exerciseExpiredKeyErasure(t).exercised[expiredRoute]
 	w.exercised[cleanupReauthRoute] = exerciseCleanupReauth(t).exercised[cleanupReauthRoute]
 
+	// An email is sent again only after an unknown or a failed outcome.
+	const sendAgain = "POST /api/v1/customer-reports/{id}/send-again"
+	w.exercised[sendAgain] = exerciseReportEmailRepeat(t).exercised[sendAgain]
+
 	switched := exerciseBindingSwitch(t)
 	for _, key := range []string{
 		"POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview",

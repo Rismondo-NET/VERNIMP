@@ -20,6 +20,8 @@ func notificationAnswer(status int, v any, err error) (int, any, error) {
 	switch {
 	case errors.Is(err, notify.ErrInvalid):
 		return failed(fmt.Errorf("%w: %s", lifecycle.ErrInvalid, err))
+	case errors.Is(err, notify.ErrInUse):
+		return failed(fmt.Errorf("%w: %w", lifecycle.ErrConflict, err))
 	case errors.Is(err, lifecycle.ErrConflict), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrConflict):
 		return failed(err)
 	default:

@@ -35,7 +35,7 @@ func TestStageSplitSAMLSettingsTarget(t *testing.T) {
 		"verification": splitUsersFixture + `; UPDATE users SET directory_verified_ms=1 WHERE id='a'`,
 		"audit":        splitUpdateAudit + `(1,'system','platform.preparing','instance','fixture','ok','{}','','fixture')`,
 		"registry": `INSERT INTO tenants(id,name,is_default,state,generation,schema_version,created_ms,state_ms)
-			VALUES('` + projectTenant + `','Default',1,'active',1,105,5,5)`,
+			VALUES('` + projectTenant + `','Default',1,'active',1,107,5,5)`,
 		"missing-ca":       `DELETE FROM internal_ca`,
 		"ca-binding":       `UPDATE internal_ca SET key_secret_id=(SELECT key_secret_id FROM console_certificate)`,
 		"console-envelope": `UPDATE secrets SET ciphertext=randomblob(45) WHERE purpose='console-key'`,

@@ -56,6 +56,31 @@
 .report-description {
   margin: calc(-1 * var(--space-2)) 0 var(--space-4);
 }
+.report-logo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-block-end: var(--space-2);
+}
+.report-logo > * {
+  margin: 0;
+}
+/* Logos are drawn for paper, so they are shown on paper in both appearances. */
+.report-logo .logo {
+  box-sizing: content-box;
+  max-inline-size: 220px;
+  max-block-size: 64px;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+}
+.report-logo .logo > svg {
+  display: block;
+  inline-size: 200px;
+  block-size: 56px;
+}
 .report-warning, .report-filter {
   display: flex;
   flex-wrap: wrap;
@@ -78,10 +103,21 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.reports-page .connection-row-actions {
+  overflow-wrap: normal;
+}
+@media (max-width: 800px) {
+  .reports-page td .row-actions.connection-row-actions {
+    flex-wrap: wrap;
+  }
+  .reports-page .connection-row-actions > :not([popover]) {
+    white-space: normal;
+  }
+}
 .reports-page .status-chip {
   line-height: var(--leading-body);
 }
-#report-detail td a, .report-week td a, .service-trust td a {
+#report-detail td a, .report-agenda td a, .service-trust td a {
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
@@ -116,13 +152,16 @@
 }
 .report-chart-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
   margin-block-end: var(--space-6);
 }
 @container (max-width: 53rem) {
   .report-chart-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-chart-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
 @container (max-width: 33rem) {
@@ -308,28 +347,16 @@
 .report-more-events {
   margin-block-start: var(--space-4);
 }
-.report-week + .report-week {
-  margin-block-start: var(--space-4);
-}
-.report-week h3 {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  background: var(--raised);
-  border-radius: var(--radius) var(--radius) 0 0;
-  color: var(--ink);
-  font-size: var(--type-supporting);
-  font-weight: var(--weight-semibold);
-}
 @media (min-width: 801px) {
   #report-detail td, .service-trust td {
     padding-block: var(--space-3);
   }
-  #report-detail table, .report-week table, .service-trust table {
+  #report-detail table, .report-agenda table, .service-trust table {
     table-layout: fixed;
   }
-  .report-week th:nth-child(1) { width: 23%; }
-  .report-week th:nth-child(2) { width: 27%; }
-  .report-week th:nth-child(3) { width: 20%; }
+  .report-agenda th:nth-child(1) { width: 23%; }
+  .report-agenda th:nth-child(2) { width: 27%; }
+  .report-agenda th:nth-child(3) { width: 20%; }
 }
 @media (max-width: 800px) {
   .reports-page table.stack td {
@@ -344,20 +371,20 @@
     min-width: min(44px, 100%);
   }
 }
-.report-week td time {
+.report-agenda td time {
   font-variant-numeric: tabular-nums;
 }
-.report-week td a {
+.report-agenda td a {
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
-.report-week .report-status-note {
+.report-agenda .report-status-note {
   display: block;
   inline-size: fit-content;
   max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
-.report-week a.report-status-note {
+.report-agenda a.report-status-note {
   font-weight: inherit;
 }
 .report-event-kind {

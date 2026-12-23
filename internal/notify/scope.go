@@ -256,9 +256,15 @@ func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel str
 	return id, err
 }
 
-func eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var rule, stamp, raw, eventID, channel string
-	err := tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel)
+	err := tx.QueryRowContext(ctx, `SELECT channel_id,coalesce(json_extract(payload,'$.customer_report.id'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&channel, &raw)
+	if err == nil {
+		return s.reportStillSends(ctx, tx, raw, channel)
+	} else if err != sql.ErrNoRows {
+		return false, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel)
 	if err == sql.ErrNoRows {
 		return true, nil
 	}
@@ -266,7 +272,7 @@ func eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 		return false, err
 	}
 	if strings.HasPrefix(eventID, groupPrefix) {
-		return groupEligible(ctx, tx, rule)
+		return s.groupEligible(ctx, tx, rule)
 	}
 	reminder := strings.HasPrefix(eventID, "reminder:")
 	if reminder {

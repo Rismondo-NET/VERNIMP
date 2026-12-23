@@ -14,7 +14,7 @@
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
-  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'address', 'devices', 'updates', 'mcp', 'cleanup'];
+  const SETTINGS = ['ca', 'acme', 'scep', 'dns', 'policy', 'users', 'teams', 'signin', 'trust', 'backup', 'monitoring', 'notifications', 'reports', 'address', 'devices', 'updates', 'mcp', 'cleanup'];
 
   const requestId = /^(?:drq|req)_[0-9a-f]{24}$/;
   const requestedDestination = /^[a-z_]{1,32}$/;
@@ -231,7 +231,7 @@
     approvals: 'Check permissions for production changes',
     requests: 'Certificate requests for your team',
     history: 'Audit events and operator activity',
-    reports: 'Renewal calendar, expiry dates and exports',
+    reports: 'Customer reports, renewal calendar and exports',
     settings: 'Certificate authorities and service configuration',
   };
   function taskRoutes() {
@@ -270,6 +270,7 @@
       ['DNS providers', 'Domain validation for ACME certificates', '#settings/dns'],
       ['Renewal policy', 'Automatic renewal and delivery settings', '#settings/policy'],
       ['Notifications', 'Microsoft Teams channels, email, webhooks and alert rules', '#settings/notifications'],
+      ['Customer report sender', 'Company name, contact and logo on customer reports', '#settings/reports'],
       ['Backup', 'Backup status and restore quarantine', '#settings/backup'],
       ['Platform updates', 'Console releases and agent versions', '#settings/updates'],
     );

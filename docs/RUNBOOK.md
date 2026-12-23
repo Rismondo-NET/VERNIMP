@@ -2,6 +2,37 @@
 
 [Operations](operations/README.md) · [Installation](installation/README.md) · [Host agents](agents/README.md)
 
+## Send a customer a certificate report
+
+The customer report is written for the recipient of the service. It carries your company name and logo, covers one customer and one period, and prints on A4 or Letter. The compliance and live check reports below are internal evidence and are not meant for customers.
+
+1. Open **Settings → Customer reports** and enter the company name, contact and logo printed on every report. Raster logos are encoded again on the server. An SVG must consist of shapes. A file with scripts, text elements, styles or links to other files is refused with the reason, and the stored logo stays.
+2. Open **Reports → Customer reports** and choose **Add customer report**. Enter the customer name, then choose the certificates: a team, certain domains, or everything on this server or in this tenant. There is no default on a server without tenants, because the wrong choice would show one customer the certificates of another.
+3. Choose **Create report…**, a month, a quarter or your own dates, and the format. The page opens in a new tab with **Print or save PDF…**. Turn off browser headers and footers. **HTML file** saves the same document as one file without scripts or remote content. **CSV file** lists every entry with its section.
+4. Read the report before you send it. Check **Open points**, the message to the customer and any incident without a recorded resolution.
+
+**Send it by email.** Email is off until you set it up for a report. It needs the sender from step 1 and an SMTP channel under **Settings → Notifications**. The report uses the server and From address of the channel. The rules and recipients of the channel do not apply.
+
+1. In the row of the report choose **More → Send test email…**. Enter your own address and a period. The complete email goes to that address only, once, with **TEST** in the subject. The dialog shows each step of the mail server's answer. To see only the document, use **Create report…**.
+2. Choose **More → Email schedule…**, every month or every quarter, the day, the channel and up to 20 recipients. From then on VERNIMP sends the last completed month or quarter at 08:00 in the report's time zone without another confirmation.
+3. The **Email** column shows the next date and the outcome of the last email. **Accepted** means that the mail server took the message, not that somebody received it.
+
+- The email contains the status and summary as text, the report as an HTML file and the CSV file. There is no PDF attachment, because the server has no PDF writer. Some mail gateways hold back HTML attachments. Check this with a test to an outside mailbox. Reports above 7 MB are refused.
+- The report is written when it is sent. A period is sent once, also if you change the channel or the day later. After an interruption only the newest missed period follows. Temporary failures are tried again up to twelve times.
+- **Outcome unknown** means that the mail server broke off after it had the message, or that VERNIMP stopped while it was sending. The customer may have the email, so VERNIMP does not repeat it. Ask the recipient or read the log of the mail server. If the email did not arrive, choose **More → Send last email again…**. The report is written again from current data and carries the same message ID and period.
+- A deleted team, a refused message or the last failed attempt stops the email, raises an alert for the channel and shows the reason in the **Email** column. After you correct it, choose **More → Send last email again…**. This works while the report uses the same channel. Otherwise create that report yourself. The next one is sent on schedule.
+- **Never** turns email off and cancels an email that is still waiting. A channel that a report uses cannot be deleted. A restore cancels waiting emails and pauses sending until you end the quarantine. If the backup is older than the last send date, that report can be sent again.
+- Sends record `notification.send.intended` and `notification.send.outcome` with the report and period. Sending again also records `customer_report.send_again`.
+
+- For **certain domains** a certificate is included only when each of its DNS names equals a listed domain or lies below one. The list shows how many certificates were left out because only some names match. Add the missing domain, use a team, or replace the certificate by one for each customer.
+- If the selected team was deleted, the report is refused with HTTP 409 until you edit it. It never falls back to a wider selection.
+- A report for **a team** covers the time in which each certificate belonged to the team. After a move the new team sees nothing from before it, and the old team's report for the earlier period keeps what happened until then. The audit log decides. If it does not show the team for the whole period, the unclear part is left out and stated under **About this report**.
+- The inventory, open points and upcoming expiries show the state at the data cut-off printed on the first page. Renewals, deliveries and incidents belong to the chosen period. For a past period the inventory is therefore newer than the period. Records that began later, deleted certificates and paused monitoring are stated under **About this report**. The same applies to expired versions that **Cleanup** deleted: a renewal is still counted, but the previous expiry is not known and earlier periods can be incomplete.
+- If you change the address or TLS name of a monitored service, its incidents from before the change are left out, because they belong to another service. Incidents of a removed installation target can be missing.
+- **Confirmed live** requires a live check of every configured address that found the delivered certificate. A delivery without a live check, a failed check and a restored earlier certificate are separate results. The report contains no availability figure.
+- Internal labels, host names of the management system, job errors and record IDs are not printed. An address outside the names of the certificate appears as an internal address. If only a wildcard covers a name, the report shows the wildcard. System names appear only with **Name the systems certificates were delivered to**, and a report for a team names only systems of that team.
+- Global readers can create reports. Administrators edit them and the sender. Accounts limited to teams have no access, because a report uses its own selection. Each document records `report.export.requested` with the report, format and period. Edits record `customer_report.created`, `customer_report.updated`, `customer_report.deleted` and `customer_report.provider.updated`. Reports are never stored on the server.
+
 ## Save a compliance or live check report as PDF
 
 In **Reports → Downloads**, choose **Print / PDF** for **Certificate compliance** or **Live check history**. The report opens in a new tab. Check the UTC snapshot or period and the totals. Select **Print or save PDF…** or use the browser’s Print command. Choose a local PDF destination, landscape orientation and all pages. Turn off browser headers and footers to keep the console URL out of the page margins. Check the preview for repeated column headings and **End of report** on the last page. If the report is incomplete, reopen it before printing. For a large history, try a shorter period.

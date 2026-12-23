@@ -507,6 +507,27 @@ setting:PUT /api/v1/cleanup#certificates
 	{step: "policies", mode: "linked", evidence: "['Cleanup', '#settings/cleanup']", items: `
 setting:PUT /api/v1/cleanup#historyDays
 `},
+	{step: "policies", mode: "linked", evidence: "['Customer report sender', '#settings/reports']", items: `
+api:GET /api/v1/customer-reports
+api:PUT /api/v1/customer-reports/provider
+setting:PUT /api/v1/customer-reports/provider#name
+setting:PUT /api/v1/customer-reports/provider#contact
+setting:PUT /api/v1/customer-reports/provider#email
+setting:PUT /api/v1/customer-reports/provider#phone
+setting:PUT /api/v1/customer-reports/provider#website
+setting:PUT /api/v1/customer-reports/provider#logo
+`},
+	{step: "excluded", reason: "The sender editor sends the revision it read to detect concurrent edits.", items: `
+setting:PUT /api/v1/customer-reports/provider#revision
+`},
+	{step: "excluded", reason: "A customer report needs managed certificates to show anything. The Reports page creates, changes and opens them once certificates exist.", items: `
+api:POST /api/v1/customer-reports
+api:PUT /api/v1/customer-reports/{id}
+api:DELETE /api/v1/customer-reports/{id}
+api:POST /api/v1/customer-reports/{id}/send-again
+api:POST /api/v1/customer-reports/{id}/test
+api:GET /api/v1/customer-reports/{id}/document
+`},
 	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
 api:GET /api/v1/policy
 api:PUT /api/v1/policy

@@ -43,7 +43,7 @@ func checkSplitProfile(ctx context.Context, tx *sql.Tx, role DatabaseRole, insta
 	}
 	// Freeze the reviewed profile: a future migration may change defaults or
 	// introduce a new source of work even without adding a table.
-	const latest = 105
+	const latest = 107
 	p, ok := splitOriginalProfile(ctx, tx, role.Role)
 	if !ok {
 		return ErrConflict

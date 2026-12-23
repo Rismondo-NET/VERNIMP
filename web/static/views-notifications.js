@@ -31,6 +31,9 @@
   const STEP_STATES = { ok: 'worked', failed: 'failed', signed: 'signed with the shared secret', supplied: 'credentials supplied', unknown: 'outcome unknown', not_required: 'not needed', not_encrypted: 'plain TCP' };
   const choiceLabels = { tls: 'TLS (encrypted)', tcp: 'TCP (not encrypted)', rfc5424: 'RFC 5424', cef: 'CEF (ArcSight)' };
 
+  const steps = (r) => html`<ul class="plain spaced">${r.steps.map((s) => html`<li>${STEP_WORDS[s.name] || s.name.replace(/_/g, ' ')}: ${STEP_STATES[s.state] || s.state.replace(/_/g, ' ')}</li>`)}</ul>`;
+  V.notificationResult = { state, steps };
+
   async function load() {
     const reads = ['notificationKinds', 'notificationChannels', 'notificationRules', 'notificationOutbox', 'certificates'];
     if (may('manage') && !api.isSample()) reads.push('teams');
@@ -60,7 +63,7 @@
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
             ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
         ${panel('Rules', rules.length ? table(['Rule', 'When and what', 'Channels', ''], rules.map((r) => [r.name, ruleLine(r, teams), r.channel_ids.map((id) => names.get(id) || id).join(', ') || 'None', html`<div class="row-actions">${ask('Edit…', 'edit-notification-rule', r.id)} ${ask('Delete…', 'delete-notification-rule', r.id)}</div>`]), 'Notification rules') : empty('No rules yet', 'The first channel gets rules for failures, approval reminders and a weekly summary.'), { actions: channels.length ? ask('Add a rule…', 'edit-notification-rule', '', 'primary') : '' })}
-        ${!embedded && panel('Recent messages', ordered.length ? table([fit('Time'), fit('Channel'), 'Event', 'Outcome', fit('Attempts')], ordered.map((m) => [when(m.created_at), m.channel_name, m.event_id?.startsWith('reminder:') ? 'Open error reminder' : events[m.event] || ({ test: 'Test', expiry_digest: 'Expiry digest' }[m.event] || m.event), html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}`, m.attempts]), 'Recent notification messages, failures first') : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
+        ${!embedded && panel('Recent messages', ordered.length ? table([fit('Time'), fit('Channel'), 'Event', 'Outcome', fit('Attempts')], ordered.map((m) => [when(m.created_at), m.channel_name, m.event_id?.startsWith('reminder:') ? 'Open error reminder' : events[m.event] || ({ test: 'Test', expiry_digest: 'Expiry digest', customer_report: 'Customer report' }[m.event] || m.event), html`${state(m.state, m.result)}${m.result?.cause && html`<small>${m.result.cause.summary}</small>`}`, m.attempts]), 'Recent notification messages, failures first') : empty('No messages sent yet', html`Test messages and messages sent by rules appear here. Certificate deliveries to consumers are listed under <a href="#deployments">Deliveries</a>.`))}`;
     },
     bindChannel(host, { kinds }, { labelledBy, onSaved }) {
       V.forms.mount(host, channelForm(kinds, null, { labelledBy, onSaved }));
@@ -140,7 +143,7 @@
           ? 'Workflows accepted the test. Confirm the card appeared in the Teams channel. If it is missing, check the flow run history.'
           : 'The receiver accepted the test. Check the destination for the message.'
       : r.state === 'unknown' ? 'The receiver may have accepted the test. Check there before sending another.' : 'The test was not accepted.'}</p>
-      ${r.cause && V.causes.block(r.cause, { step: false })}<ul class="plain spaced">${r.steps.map((s) => html`<li>${STEP_WORDS[s.name] || s.name.replace(/_/g, ' ')}: ${STEP_STATES[s.state] || s.state.replace(/_/g, ' ')}</li>`)}</ul>`,
+      ${r.cause && V.causes.block(r.cause, { step: false })}${steps(r)}`,
     after: () => { $('#modal').addEventListener('close', reload(el), { once: true }); },
   }));
 

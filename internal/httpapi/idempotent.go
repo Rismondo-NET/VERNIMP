@@ -22,6 +22,7 @@ var idempotentCreates = map[string]bool{
 	"POST /api/v1/connection-profiles":           true,
 	"POST /api/v1/certificates":                  true,
 	"POST /api/v1/consumers":                     true,
+	"POST /api/v1/customer-reports":              true,
 	"POST /api/v1/consumers/{id}/bindings":       true,
 	"POST /api/v1/consumers/{id}/move":           true,
 	"POST /api/v1/certificates/{id}/replacement": true,
