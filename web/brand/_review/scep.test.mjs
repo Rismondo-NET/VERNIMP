@@ -377,9 +377,9 @@ test('the form offers EST only with a listener and says how to get one', () => {
   const spec = form(true);
   assert.ok(spec.redrawOn.includes('protocol'));
   assert.deepEqual([...spec.fields({}).find((f) => f.name === 'protocol').options].map((o) => o.value), ['scep', 'est']);
-  assert.ok(names(spec.fields({})).includes('allowHttp'));
+  for (const name of ['allowHttp', 'allow3des']) assert.ok(names(spec.fields({})).includes(name), name);
   const est = spec.fields({ protocol: 'est' });
-  for (const name of ['authorization', 'tenantId', 'clientId', 'allowHttp']) assert.ok(!names(est).includes(name), name);
+  for (const name of ['authorization', 'tenantId', 'clientId', 'allowHttp', 'allow3des']) assert.ok(!names(est).includes(name), name);
   assert.deepEqual([...est.find((f) => f.name === 'estKeyTypes').value], ['rsa-2048', 'rsa-3072', 'rsa-4096', 'ecdsa-p256', 'ecdsa-p384']);
 });
 
@@ -387,8 +387,9 @@ test('an EST profile is sent with its own keys and without values typed for SCEP
   const sent = [];
   const { V, forms, handlers } = load({ overrides: { toast() {} }, api: { createSCEPProfile: ({ body }) => { sent.push(body); return estProfile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return estProfile; } } });
   V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable: true }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
-  await forms[0].onSubmit({ ...estValues, estKeyTypes: ['ecdsa-p256'], keyTypes: ['rsa-2048'], authorization: 'intune', ...intune, allowHttp: true }, { keyFor: () => 'k' });
+  await forms[0].onSubmit({ ...estValues, estKeyTypes: ['ecdsa-p256'], keyTypes: ['rsa-2048'], authorization: 'intune', ...intune, allowHttp: true, allow3des: true }, { keyFor: () => 'k' });
   const body = JSON.parse(JSON.stringify(sent[0]));
+  assert.equal(body.allow3des, undefined);
   assert.deepEqual([body.protocol, body.authorization, body.keyTypes, body.allowHttp, body.intune], ['est', 'one_time', ['ecdsa-p256'], false, undefined]);
   V.current.data = { profile: { ...estProfile, enabled: false }, ca: caProfiles[0] };
   await handlers.get('start-scep-profile')();
@@ -457,4 +458,35 @@ test('a secret for one device needs its names, a secret for several does not', a
   handlers.get('new-scep-challenge')();
   await forms[1].onSubmit({ names: ['printer01.example.test'], validMinutes: '60' }, { keyFor: () => 'k' });
   assert.equal(sent[1].maxUses, undefined, 'a SCEP challenge works once');
+});
+
+test('3DES is off, can be accepted for old devices, and stays when a profile is turned on', async () => {
+  const sent = [], scep = { ...profile, allow3des: true };
+  const { V, forms, handlers, render } = load({ overrides: { toast() {} }, api: { updateSCEPProfile: ({ body }) => { sent.push(body); return scep; } } });
+  V.views['settings-scep-new'].bind(null, { caProfiles, estAvailable: false }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
+  const field = forms.at(-1).fields({}).find((f) => f.name === 'allow3des');
+  assert.equal(field.value, false);
+  assert.match(field.hint, /a profile of their own/);
+  V.current.data = { profile: { ...scep, enabled: false }, ca: caProfiles[0] };
+  await handlers.get('start-scep-profile')();
+  assert.equal(sent[0].allow3des, true);
+});
+
+test('editing a profile turns 3DES on and off and leaves it alone otherwise', async () => {
+  const sent = [];
+  const { V, forms, handlers } = load({ api: { updateSCEPProfile: ({ body }) => { sent.push(body); return profile; } },
+    overrides: { toast() {}, openEditor: () => ({}), focusEditor() {}, $: () => ({ querySelector: () => null }) } });
+  for (const [before, after] of [[true, false], [undefined, true], [true, true], [undefined, false]]) {
+    V.current.data = { profile: { ...profile, allow3des: before }, ca: caProfiles[0], caProfiles, estAvailable: true };
+    handlers.get('edit-scep-profile')({});
+    const form = forms.at(-1);
+    const box = form.fields.find((f) => f.name === 'allow3des');
+    assert.equal(box.value, !!before);
+    await form.onSubmit({ name: 'Renamed', authorization: 'one_time', dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'], keyTypes: ['rsa-2048'], allow3des: after }, { keyFor: () => 'k' });
+    assert.equal(sent.at(-1).allow3des, after, `${before} to ${after}`);
+  }
+  V.current.data = { profile: estProfile, ca: caProfiles[0], caProfiles, estAvailable: true };
+  handlers.get('edit-scep-profile')({});
+  await forms.at(-1).onSubmit({ name: 'EST', estKeyTypes: ['ecdsa-p256'], dns: ['*.example.test'], keyUsage: 'digital_signature', extendedKeyUsages: ['client_auth'] }, { keyFor: () => 'k' });
+  assert.equal(sent.at(-1).allow3des, undefined);
 });

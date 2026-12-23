@@ -6,6 +6,7 @@ import "strings"
 // They name what was wrong, never the value that was wrong.
 const (
 	causeAlgorithm       = "algorithm"
+	causeTripleDES       = "triple_des"
 	causeSignature       = "signature"
 	causeClock           = "clock"
 	causeSignerKey       = "signer_key"
@@ -72,6 +73,8 @@ func causeText(cause string) string {
 		return ""
 	case causeAlgorithm:
 		return "The device used an algorithm that is not accepted. Set it to SHA-256, and for SCEP also to AES."
+	case causeTripleDES:
+		return "The device encrypted the request with 3DES. Set it to AES. If it has no such setting, edit the profile and turn on Accept 3DES from old devices."
 	case causeSignature:
 		return "A signature in the request could not be verified."
 	case causeClock:

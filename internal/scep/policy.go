@@ -84,7 +84,11 @@ type Settings struct {
 	RenewalDays   int      `json:"renewalDays"`
 	MaxPerHour    int      `json:"maxPerHour"`
 	AllowHTTP     bool     `json:"allowHttp"`
-	Intune        *Intune  `json:"intune,omitempty"`
+	// Allow3DES also opens requests that are encrypted with triple DES. The
+	// certificate in the reply is always encrypted with AES. It is left out when off, so that a review of the settings
+	// from an earlier version stays valid.
+	Allow3DES bool    `json:"allow3des,omitempty"`
+	Intune    *Intune `json:"intune,omitempty"`
 }
 
 // Names lists what a request may ask for. A kind with an empty list is refused.
@@ -232,6 +236,8 @@ func (s Settings) validate() error {
 		return errors.New("an EST profile authorizes new devices with enrollment secrets. Set authorization to one_time")
 	case s.Protocol == ProtocolEST && s.AllowHTTP:
 		return errors.New("EST only works over HTTPS. Turn allowHttp off")
+	case s.Protocol == ProtocolEST && s.Allow3DES:
+		return errors.New("EST encrypts nothing with 3DES. Turn allow3des off")
 	}
 	switch s.Authorization {
 	case AuthStatic, AuthOneTime, AuthManual:

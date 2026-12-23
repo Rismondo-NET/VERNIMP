@@ -15639,6 +15639,7 @@ components:
         renewalDays: {type: integer, minimum: 0, maximum: 1825, description: 'Days before expiry from which a renewal is accepted. 0 selects a fifth of the validity, or 30 days for an ACME CA, where 90 is the maximum, and for an AD CS CA.'}
         maxPerHour: {type: integer, minimum: 0, maximum: 10000, description: 0 selects 60.}
         allowHttp: {type: boolean, description: Also answer over plain HTTP. Refused for EST.}
+        allow3des: {type: boolean, description: 'Also accept requests encrypted with 3DES, for old devices that have no AES. The certificate in the reply is always encrypted with AES, so the device must be able to read AES. Signatures always need SHA-256 or better. Refused for EST.'}
         intune:
           type: object
           description: The Entra app registration that validates challenges. Required for the authorization intune.
