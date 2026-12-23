@@ -293,6 +293,11 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 		if conservative && p.State == store.BindRestoring {
 			return unobservedRestore()
 		}
+		if !again {
+			if err := checkChange(ctx, s.adapter, t, p, adapters.Change{From: s.dep.ObjectName, To: rollbackSelection(p), Planned: p.Previous, Restoring: true}); err != nil {
+				return fmt.Errorf("%s: %w", p.Key, err)
+			}
+		}
 		if !again && !st.Selects(p.Key, s.dep.ObjectName) {
 			return remote.Errorf(remote.Conflict, "%s was changed by someone else since; it is left as it is", p.Key)
 		}

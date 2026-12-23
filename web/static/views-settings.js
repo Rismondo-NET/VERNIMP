@@ -1643,7 +1643,7 @@
   };
   const isCertificateCredential = (adapter, config) => (config?.credential_kind || adapter?.connection?.credential_kind) === 'certificate_assertion';
   const setupHelp = (adapter) => adapter?.setup?.length && html`<h3>Before you connect</h3>
-    <ol class="spaced-list">${adapter.setup.map((step) => html`<li>${step}</li>`)}</ol>`;
+    <ol class="spaced-list">${adapter.setup.map((step) => html`<li>${step}</li>`)}</ol>${adapter.snippets && V.snippets.markup(adapter.snippets)}`;
   const identitySummary = (p) => p?.config?.tenant_id && html`<small class="break">Tenant · <code>${p.config.tenant_id}</code></small>
     <small class="break">Client · <code>${p.config.client_id}</code></small>`;
   const connectionAddress = (p, adapter) => adapter?.capabilities.async_external_actor ? 'Host asks for work'
@@ -1663,6 +1663,8 @@
           { action: 'retry-credential-delivery', data: { connection: p.id, consumer: d.consumerId, deployment: d.id, job: d.jobId, version: d.versionId } })}</div>
       </li>`)}</ul>
     </div>`;
+  // A target that lists places to choose from has no certificate of its own to report.
+  const tokenOnly = (adapter) => adapter.binding_kinds?.some((kind) => kind.listed);
   const connectionActions = (p, adapter, host, { row = false } = {}) => {
     if (!adapter || adapter.capabilities.in_process) return '';
     const manage = row && may('manage') && !api.isSample();
@@ -1686,7 +1688,7 @@
     const test = testDevice(p);
     // The console shows this date only on request: the system reports it, VERNIMP does not store it.
     const read = test && adapter.capabilities.reports_credential_expiry &&
-      button('Read certificate and token expiry…', { action: 'read-connection-expiry', data: { id: p.id, name: p.name } });
+      button(tokenOnly(adapter) ? 'Read token expiry…' : 'Read certificate and token expiry…', { action: 'read-connection-expiry', data: { id: p.id, name: p.name, token: tokenOnly(adapter) && 'only' } });
     if (!row) return html`${test}${read}${pins}${replace}`;
     return menu(replaceFirst ? replace : pins, html`${test}${replaceFirst ? pins : replace}`);
   };
@@ -2103,6 +2105,9 @@
   function deviceTrust(wrap, form, show, showFor) {
     const input = $('textarea', wrap);
     const roots = $('[data-field=trustedRootsPem]', form);
+    // Placed at the CA certificate itself, for a target that is verified by nothing else.
+    const caOnly = wrap === roots;
+    const accepted = `The management host was accepted. The ${caOnly ? 'CA certificate' : 'pins and CA certificates'} entered here ${caOnly ? 'is' : 'are'} kept.`;
     const panel = document.createElement('div');
     panel.className = 'device-trust';
     put(panel, html`<div class="row-actions">
@@ -2121,6 +2126,7 @@
     const review = $('[data-certificate-review]', panel);
     const server = $('[data-server-addresses]', panel);
     const addressButton = $('[data-check-device]', panel);
+    manualButton.hidden = caOnly;
     const target = () => ({
       adapter: form.elements.adapter.value, environment: form.elements.environment.value,
       host: form.elements.host.value.trim(), port: Number(form.elements.port.value),
@@ -2174,7 +2180,7 @@
     function mode(useManual) {
       manual = useManual;
       reset();
-      for (const el of [input, $('label', wrap), $('.hint', wrap), roots]) el.hidden = !manual;
+      for (const el of [input, $('label', wrap), $('.hint', wrap), roots]) if (el) el.hidden = !manual;
       inspect.hidden = manual;
       manualButton.textContent = manual ? 'Use the current certificate instead' : 'Enter pins or CA manually';
       if (!manual) {
@@ -2183,7 +2189,7 @@
         $('details', roots).open = false;
       }
     }
-    mode(!!(input.value.trim() || $('textarea', roots).value.trim()));
+    mode(caOnly || !!(input.value.trim() || $('textarea', roots).value.trim()));
     manualButton.onclick = () => {
       mode(!manual);
       (manual ? input : inspect).focus();
@@ -2232,7 +2238,7 @@
         if (!active()) return;
         showFor('host', '');
         if (asManual) {
-          note = 'The management host was accepted. The pins and CA certificates entered here are kept.';
+          note = accepted;
           return;
         }
         if (!/^[0-9a-f]{64}$/.test(r.spki) || !/^[0-9a-f]{64}$/.test(r.fingerprint)) {
@@ -2304,7 +2310,7 @@
         return false;
       }
       showFor('host', '');
-      status.textContent = manual ? 'The management host was accepted. The pins and CA certificates entered here are kept.' : 'Address allowed. Read the current certificate to continue.';
+      status.textContent = manual ? accepted : 'Address allowed. Read the current certificate to continue.';
       return true;
     }
     if (addressButton) addressButton.onclick = () => checkAddress();
@@ -2318,7 +2324,7 @@
         const address = here();
         if (r.code !== 'device_name_unresolved') reviewDeviceHost(server, body, () => manual ? checkAddress() : check(), () => request === revision && address === here());
       },
-      read: () => manual ? input.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : confirmed() ? [candidate.pin] : [],
+      read: () => caOnly ? input.value.trim() : manual ? input.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : confirmed() ? [candidate.pin] : [],
       // While the destination stands refused, the field to correct carries the
       // refusal and nothing here offers manual pins as a way around it.
       deferred: () => !!refusal(),
@@ -2357,10 +2363,11 @@
     }
     const environmentField = { ...V.settingsFields.environment(values.environment), hint: 'Production changes require a named approval.' };
     if (adapter.capabilities.in_process) return [environmentField];
-    return [
-      environmentField,
-      { name: 'host', label: 'Management host', type: 'text', required: true, placeholder: 'fw.example.net', half: true },
-      { name: 'port', label: 'Port', type: 'number', required: true, min: 1, max: 65535, value: 443, half: true },
+    const pem = (value) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(value) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.';
+    const trust = adapter.capabilities.requires_trusted_ca ? [
+      { name: 'trustedRootsPem', label: 'CA certificate', type: 'textarea', mono: true, rows: 5, column: 'right', required: true, transient: true, enhance: deviceTrust, validate: pem,
+        group: 'First connection', groupHint: 'Paste the CA certificate of the system in PEM format. VERNIMP sends the token only to a server whose certificate comes from this CA.' },
+    ] : [
       { name: 'pins', label: 'Public key pins', type: 'list', rows: 2, column: 'right', group: 'First connection', groupHint: 'Check the current certificate before VERNIMP sends the API token. Reading it makes no changes.', flag: false,
         enhance: deviceTrust, transient: true, hint: 'One SHA-256 public key fingerprint (SPKI) per line, up to 8.', live: true, validateWith: 'trustedRootsPem', validateEmpty: true,
         validate(list = [], all) {
@@ -2369,8 +2376,13 @@
           return list.every((p) => /^[0-9a-fA-F]{64}$/.test(p)) ? '' : 'A pin is 64 hexadecimal characters.';
         } },
       { name: 'trustedRootsPem', label: 'Trusted CA certificates', type: 'textarea', mono: true, rows: 2, column: 'right', group: 'First connection', flag: false, transient: true,
-        fold: 'No pin? Enter trusted CA certificates (PEM)', hint: 'PEM certificates for the management server.', live: true,
-        validate: (pem) => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(pem) ? '' : 'Paste the PEM certificate, including its BEGIN and END lines.' },
+        fold: 'No pin? Enter trusted CA certificates (PEM)', hint: 'PEM certificates for the management server.', live: true, validate: pem },
+    ];
+    return [
+      environmentField,
+      { name: 'host', label: 'Management host', type: 'text', required: true, placeholder: 'fw.example.net', half: true },
+      { name: 'port', label: 'Port', type: 'number', required: true, min: 1, max: 65535, value: 443, half: true },
+      ...trust,
       token('API token', 'Use a token scoped to certificate management. VERNIMP stores it encrypted.'),
       { name: 'allowLoopback', label: 'Allow a loopback address (lab only)', type: 'checkbox', column: 'right', showWhen: (v) => v.environment === 'lab', hint: 'For a local device, the loopback address must also be in lab_networks.' },
     ];
@@ -2384,8 +2396,9 @@
     } else {
       body.environment = v.environment;
       if (!adapter.capabilities.in_process) {
-        if (!v.pins.length && !v.trustedRootsPem) throw new api.ApiError('Enter a pinned key or a trusted chain.', { field: 'pins' });
-        Object.assign(body, { host: v.host, port: v.port, pins: v.pins.map((p) => p.toLowerCase()), trustedRootsPem: v.trustedRootsPem, allowLoopback: !!v.allowLoopback, token: v.token });
+        const pins = v.pins || []; // a target verified by its CA has no field for them
+        if (!pins.length && !v.trustedRootsPem) throw new api.ApiError('Enter a pinned key or a trusted chain.', { field: 'pins' });
+        Object.assign(body, { host: v.host, port: v.port, pins: pins.map((p) => p.toLowerCase()), trustedRootsPem: v.trustedRootsPem, allowLoopback: !!v.allowLoopback, token: v.token });
       }
     }
     const result = await api.call('createConnectionProfile', { body, idempotencyKey: keyFor(body, 'connection') })
@@ -2716,15 +2729,16 @@
 
   V.actions.register('read-connection-expiry', (el) => {
     const { id, name } = el.dataset;
+    const only = el.dataset.token === 'only';
     return V.approvals.perform({
-      heading: `Read certificate and token expiry of ${name}`, confirm: 'Read now', hasKey: false,
-      body: html`<p>VERNIMP signs in with the saved API token and reads the current certificate and the expiry date of the token. Nothing is changed.</p>`,
+      heading: `Read ${only ? '' : 'certificate and '}token expiry of ${name}`, confirm: 'Read now', hasKey: false,
+      body: html`<p>VERNIMP signs in with the saved API token and reads ${only ? '' : 'the current certificate and '}the expiry date of the token. Nothing is changed.</p>`,
       request: () => ['connectionInventory', { params: { id } }],
       showResult: ({ inventory, cause }) => html`${cause && V.causes.block(cause, { step: false })}
         <dl class="definition">
           <div><dt>API token expires</dt><dd id="connection-token-expires">${inventory.credential_expires_at
-            ? html`${V.ui.when(inventory.credential_expires_at)}<small>VERNIMP does not warn before this date. Replace the token earlier with Replace credential.</small>` : 'Not reported'}</dd></div>
-          ${(inventory.places || []).map((place) => html`<div><dt>${place.name}</dt><dd>${place.cause && V.causes.block(place.cause, { step: false })}
+            ? html`${V.ui.when(inventory.credential_expires_at)}<small>VERNIMP does not warn before this date. Replace the token earlier with Replace credential.</small>` : only ? 'The token names no expiry date.' : 'Not reported'}</dd></div>
+          ${(only ? [] : inventory.places || []).map((place) => html`<div><dt>${place.name}</dt><dd>${place.cause && V.causes.block(place.cause, { step: false })}
             ${(inventory.objects || []).filter((o) => o.fingerprint === place.thumbprint).map((o) => html`${o.dns_names?.join(', ') || 'No DNS names'}`)}
             <small>Expires ${V.ui.when(place.not_after)}</small><small>SHA-256: <code class="break">${place.thumbprint}</code></small></dd></div>`)}
         </dl>`,

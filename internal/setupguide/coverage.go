@@ -393,6 +393,7 @@ adapter:entra-appproxy
 adapter:f5_bigip
 adapter:flytimp
 adapter:fortios
+adapter:kubernetes
 adapter:netscaler
 adapter:opnsense
 adapter:packetfence

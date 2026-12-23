@@ -104,6 +104,8 @@ With both, either one is enough.
 4. If they match, select **I checked the fingerprint. Trust this public key for host:port.** VERNIMP pins the public key of that certificate.
 5. Enter the **API token** and save. VERNIMP stores credentials encrypted and never shows them again.
 
+Kubernetes is different: it asks for the CA certificate of the cluster and offers no pin, because a cluster replaces the certificate and key of its API server itself.
+
 You can choose **Enter pins or CA manually** instead if you already hold the pins or the issuing CA. Changing the address, port, kind or environment after reading clears the confirmation, so read again.
 
 ### Device identity
@@ -208,6 +210,7 @@ The last column says how far each kind has been exercised against the real produ
 | TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC) | Web UI and API over HTTPS | From the connection | Re-selects the previous certificate, which must still exist on the appliance | Simulated only |
 | TrueNAS CORE (REST v2) | Web UI and API over HTTPS | From the connection | As above | Simulated only |
 | FLYTIMP console (0.57.0 or later) | Console HTTPS certificate | From the connection | Installs the retained previous version again. The certificate that was there before VERNIMP cannot be restored by VERNIMP. | Simulated only |
+| Kubernetes (1.28 or later) | Certificate and key in one `kubernetes.io/tls` secret | Optional: the ingress, gateway or load balancer that serves it | Writes the retained previous version again. The certificate that was there before VERNIMP cannot be restored by VERNIMP, and a secret is never deleted. | Simulated only |
 | Proxmox VE | Node HTTPS certificate | From the connection | Re-uploads a retained version, or restores the node's factory certificate when it is known | Simulated only |
 | Proxmox Backup Server | Node HTTPS certificate | From the connection | Without the previous key: restore your own backup of the certificate and key | Simulated only |
 | Proxmox Mail Gateway | Node HTTPS (API) certificate | From the connection | As Backup Server | Simulated only |
@@ -387,6 +390,17 @@ The binding changes the HTTPS certificate of a FLYTIMP console through its autom
 - A lost answer never leads to a second installation. VERNIMP asks FLYTIMP for the result of the delivery by its ID.
 - The token expires. Preview says when it expires before the new certificate does. **Read certificate and token expiry…** on the connection shows the date at any time. VERNIMP does not send a warning before it. To replace the token, create a new credential in FLYTIMP, use **Replace credential…** on the connection, then revoke the old one.
 
+### Kubernetes TLS secret
+
+VERNIMP updates `tls.crt` and `tls.key` of one named secret through the API server. It installs nothing in the cluster.
+
+1. **Add connection** with **Kind of system: Kubernetes**. The form shows the service account to create and the commands that print the CA certificate and the token.
+2. Add a consumer, then **Add a binding** and enter the namespace and secret name. The form shows the role that allows exactly this secret.
+3. Enter the address of the ingress or gateway under **Endpoints to check**. Without it a delivery is never shown as verified.
+4. **Preview**, then **Deliver**.
+
+VERNIMP refuses secrets that cert-manager, Argo CD, Flux, Helm or another recognised tool manages, and never overwrites a concurrent change. The role, the signs of other tools and recovery are described in [Kubernetes TLS secret](../adapters/kubernetes.md).
+
 ### Windows (IIS, RD Gateway and other roles) and Linux services
 
 Windows and Linux hosts are reached through the VERNIMP agent. The agent polls the server over mutually authenticated TLS, so the server holds no host credential and needs no inbound access to the host. In outline:
@@ -428,7 +442,7 @@ Rollback is not always possible:
 
 | Situation | What happens |
 | --- | --- |
-| VERNIMP did not hold the previous certificate's key (it was installed by hand or by another tool) | Systems that need the key to restore, such as Entra, Proxmox, FLYTIMP, vCenter and Redfish, cannot be restored automatically. Preview says so, and some kinds ask you to acknowledge it before delivery. Keep your own backup of the certificate and key. |
+| VERNIMP did not hold the previous certificate's key (it was installed by hand or by another tool) | Systems that need the key to restore, such as Entra, Proxmox, Kubernetes, FLYTIMP, vCenter and Redfish, cannot be restored automatically. Preview says so, and some kinds ask you to acknowledge it before delivery. Keep your own backup of the certificate and key. |
 | The previous certificate was removed from the system, replaced or has expired | Systems that re-select a retained object, such as FortiGate, TrueNAS and OPNsense, cannot restore it. VERNIMP never deletes those objects itself unless you enable retention cleanup. |
 | First import into AWS Certificate Manager, first replacement on PacketFence | Cannot be undone by VERNIMP. Restore from your own backup. |
 | Proxmox Backup Server or Mail Gateway without the previous key | Restore your saved certificate and key on the node. |

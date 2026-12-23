@@ -269,6 +269,11 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 	if err := d.checkPriorAtomicWrite(ctx, s, selections(s.places), s.dep.ID, s.dep.ID); err != nil {
 		return err
 	}
+	for _, p := range s.places {
+		if err := checkChange(ctx, a, t, p, adapters.Change{From: p.Replaces, To: s.dep.ObjectName, Planned: p.Previous}); err != nil {
+			return err
+		}
+	}
 	// Validate the full set before the first upload. The per-place check
 	// remains necessary if an external writer changes a later selection.
 	lossy := slices.DeleteFunc(slices.Clone(s.places), func(p store.DeploymentBinding) bool { return p.LossyBaseline == nil })
@@ -310,7 +315,7 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 			// Do directly. The persisted intent still bars another upload.
 			return atomicUploadPending(a.Manifest().Capabilities.CanConfirmUploadNotApplied)
 		}
-		c := adapters.Change{From: p.Replaces, To: s.dep.ObjectName}
+		c := adapters.Change{From: p.Replaces, To: s.dep.ObjectName, Planned: p.Previous}
 		if p.LossyBaseline != nil {
 			c.FromFingerprint = *p.LossyBaseline
 			if err := checkLossyBaseline(p, s.dep.ObjectName, st); err != nil {
@@ -399,6 +404,13 @@ func (d *Deployer) atomicBind(ctx context.Context, job engine.Job) error {
 	}
 	if !done {
 		return unobservedUpload()
+	}
+	return nil
+}
+
+func checkChange(ctx context.Context, a adapters.Adapter, t adapters.Target, p store.DeploymentBinding, c adapters.Change) error {
+	if checker, ok := a.(adapters.ChangeCheck); ok {
+		return checker.CheckChange(ctx, t, selection(p), c)
 	}
 	return nil
 }
@@ -529,7 +541,7 @@ func (d *Deployer) restoreAtomic(ctx context.Context, s subject, t adapters.Targ
 		if err != nil {
 			return unavailable()
 		}
-		c.Restoring = true
+		c.Restoring, c.Planned = true, p.Previous
 		return a.Upload(ctx, t, selection(p), c, req)
 	}
 	return unavailable()

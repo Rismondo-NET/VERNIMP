@@ -616,6 +616,9 @@ func (l *listenWorld) turn() {
 	}
 	_ = clock.Real().Sleep(l.ctx, 2*time.Millisecond)
 	if l.app.Engine.Running() == 0 || l.meet.Load() {
+		// The CA works in real time. On a busy machine a faster clock would let
+		// a name expire while the CA still validates it.
+		_ = clock.Real().Sleep(l.ctx, 20*time.Millisecond)
 		l.clk.Advance(time.Second)
 	}
 }

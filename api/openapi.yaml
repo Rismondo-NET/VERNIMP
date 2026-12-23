@@ -17377,6 +17377,10 @@ components:
           type: array
           description: Ordered instructions for preparing the connection, shown before credentials are submitted.
           items: {type: string}
+        snippets:
+          type: array
+          description: Text to apply on the target before connecting.
+          items: {$ref: '#/components/schemas/SetupSnippet'}
         binding_kinds:
           type: array
           items:
@@ -17462,6 +17466,13 @@ components:
               read_back_only:
                 type: boolean
                 description: TLS probe endpoints are refused. Delivery ends at bound. This includes FortiGate SAML SP signing selections.
+              listed:
+                type: string
+                description: What one place of this kind is called, if the inventory of the connection lists them to choose from.
+              snippets:
+                type: array
+                description: Text that gives VERNIMP the access it needs at one place of this kind.
+                items: {$ref: '#/components/schemas/SetupSnippet'}
               initialization:
                 type: boolean
                 description: >-
@@ -17533,6 +17544,9 @@ components:
             reports_credential_expiry:
               type: boolean
               description: The connection inventory reports when the target stops accepting the saved credential.
+            requires_trusted_ca:
+              type: boolean
+              description: A new connection needs trustedRootsPem and takes no pins, because the target replaces its own server certificate and key.
             apply_observe_only:
               type: boolean
               description: The apply step only waits for and observes activation. It does not send an activation request.
@@ -17606,6 +17620,19 @@ components:
                 type: string
         rejected_credential_cause:
           type: string
+    SetupSnippet:
+      type: object
+      additionalProperties: false
+      description: Text the operator applies on the target. In a binding kind, {name} stands for the parameter of that name.
+      required: [title, text]
+      properties:
+        title: {type: string}
+        hint: {type: string}
+        text: {type: string}
+        when:
+          type: object
+          description: The binding options and values this text is for.
+          additionalProperties: {type: string}
     FixedConnectionInventory:
       type: object
       additionalProperties: false
@@ -17624,6 +17651,9 @@ components:
               type: string
               format: date-time
               description: When the target stops accepting the saved credential, if the target reports it.
+            notice:
+              description: Why the list of places is empty or incomplete.
+              allOf: [{$ref: '#/components/schemas/Cause'}]
             objects:
               type: array
               nullable: true
@@ -18015,6 +18045,11 @@ components:
           maximum: 3650
           default: 7
           description: Open a backup alert above this age. Zero disables the alert, and omission on a policy change preserves the current value.
+        renewalSharePercent:
+          type: integer
+          minimum: 0
+          maximum: 66
+          description: Optional, so that a client can send back what it read. A value other than the current one is refused. Change it through /api/v1/policy/renewal-default.
       required:
       - autoRollback
       - renewalAttempts
