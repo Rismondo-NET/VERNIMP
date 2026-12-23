@@ -415,7 +415,7 @@ func walkCellRoutes(t *testing.T, w *world, c cellClient, b *httpapi.Server, cal
 		tools++
 	}
 	before := *calls
-	for _, path := range []string{"/api/", "/brand/", "/cause-labels.js", "/.well-known/acme-challenge/token", "/"} {
+	for _, path := range []string{"/api/", "/brand/", "/legal/", "/cause-labels.js", "/.well-known/acme-challenge/token", "/"} {
 		r := c.request(t, "GET", path+"?id="+w.certID, nil)
 		u := c.request(t, "GET", path+"?id="+store.NewID("crt"), nil)
 		check(r.Body.String() + fmt.Sprint(r.Header()))
@@ -423,10 +423,10 @@ func walkCellRoutes(t *testing.T, w *world, c cellClient, b *httpapi.Server, cal
 			t.Errorf("unexpected split asset or fallback response for %s", path)
 		}
 	}
-	if tools == 0 || len(strings.Split(strings.TrimSpace(inventory), "\n")) != len(routes)+tools+11 {
+	if tools == 0 || len(strings.Split(strings.TrimSpace(inventory), "\n")) != len(routes)+tools+12 {
 		t.Fatal("reviewed list changed: check listener and tool coverage")
 	}
-	t.Logf("reviewed=%d tools=%d nonAPI=11", len(routes)+tools+11, tools)
+	t.Logf("reviewed=%d tools=%d nonAPI=12", len(routes)+tools+12, tools)
 	cellOK(t, b.Audit.Flush(w.ctx, true))
 	rows, err := b.Service.DB.SQL().QueryContext(w.ctx, `SELECT actor||action||object_type||object_id||outcome||detail FROM audit_log`)
 	cellOK(t, err)

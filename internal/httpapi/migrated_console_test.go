@@ -43,7 +43,7 @@ func TestMigratedConsole(t *testing.T) {
 			return w.Body.String()
 		}
 		if mode != "migrated" {
-			for _, name := range []string{"/", "/app.js", "/brand/favicon.svg", "/cause-labels.js"} {
+			for _, name := range []string{"/", "/app.js", "/brand/favicon.svg", "/legal/", "/cause-labels.js"} {
 				get(name, 404)
 			}
 			continue
