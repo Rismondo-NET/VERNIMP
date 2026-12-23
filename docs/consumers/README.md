@@ -112,7 +112,7 @@ At first contact VERNIMP records what the device reports about itself, for examp
 
 ### When the management certificate itself changes
 
-Some bindings change the certificate that VERNIMP uses to manage the system: a FortiGate admin listener, the Proxmox or TrueNAS web interface, a BMC, vCenter. For these, VERNIMP adds the new key as an accepted pin before the change and removes the replaced key once it sees the new certificate served. Pins that you added for other keys stay.
+Some bindings change the certificate that VERNIMP uses to manage the system: a FortiGate admin listener, the Proxmox or TrueNAS web interface, a FLYTIMP console, a BMC, vCenter. For these, VERNIMP adds the new key as an accepted pin before the change and removes the replaced key once it sees the new certificate served. Pins that you added for other keys stay.
 
 If the certificate changes outside VERNIMP, verify the new fingerprint out of band and replace the pins under **Pinned keys → Edit pinned keys…**. A production connection needs a single-use approval for this. Observing a new key never grants trust by itself.
 
@@ -178,7 +178,7 @@ How a binding gets its endpoint depends on the kind of system:
 | Binding gets its endpoint… | Examples | What you enter |
 | --- | --- | --- |
 | **From you** | FortiGate admin listener, IIS site bindings, Linux nginx, F5, NetScaler, PAN-OS, OPNsense services | **Endpoints to check**: **Host**, **Port** and an optional **Server name** (empty means *same as host*). Up to 8. |
-| **From the connection** | Proxmox, TrueNAS, vCenter, Redfish BMC | Nothing. VERNIMP checks the management address of the connection. |
+| **From the connection** | Proxmox, TrueNAS, FLYTIMP, vCenter, Redfish BMC | Nothing. VERNIMP checks the management address of the connection. |
 | **From the system** | Entra Application Proxy (the external URL of the application), Windows LDAPS (the domain controller name, port 636) | Nothing, or only the identifying parameter |
 | **Not checkable** | FortiGate SAML and inspection certificates, OPNsense OpenVPN, PacketFence RADIUS, RDS deployment roles, Linux files without a service, cloud stores without an endpoint | Optional or nothing. The binding ends at **bound, not probed (no endpoint)** and is never shown as verified. |
 
@@ -207,6 +207,7 @@ The last column says how far each kind has been exercised against the real produ
 | Host agent: Linux | PEM files · PKCS#12 file · PKCS#12 service · nginx · Apache · HAProxy · systemd service · OpenClaw Gateway | Endpoints you name. File-only kinds may have none. | The agent restores the previous file set. It keeps only the latest previous set for each path. | nginx in an isolated lab. Other profiles: simulated only. |
 | TrueNAS Community Edition / SCALE 25.04+ (JSON-RPC) | Web UI and API over HTTPS | From the connection | Re-selects the previous certificate, which must still exist on the appliance | Simulated only |
 | TrueNAS CORE (REST v2) | Web UI and API over HTTPS | From the connection | As above | Simulated only |
+| FLYTIMP console (0.57.0 or later) | Console HTTPS certificate | From the connection | Installs the retained previous version again. The certificate that was there before VERNIMP cannot be restored by VERNIMP. | Simulated only |
 | Proxmox VE | Node HTTPS certificate | From the connection | Re-uploads a retained version, or restores the node's factory certificate when it is known | Simulated only |
 | Proxmox Backup Server | Node HTTPS certificate | From the connection | Without the previous key: restore your own backup of the certificate and key | Simulated only |
 | Proxmox Mail Gateway | Node HTTPS (API) certificate | From the connection | As Backup Server | Simulated only |
@@ -360,6 +361,32 @@ VERNIMP never switches between the two on error. If you pick the wrong one, the 
 - If the restart result is unknown, VERNIMP reads the selection and the listener first. A read can confirm activation without another restart.
 - VERNIMP never deletes certificate objects on TrueNAS. Rollback needs the previous certificate to still exist there and to be valid.
 
+### FLYTIMP console
+
+The binding changes the HTTPS certificate of a FLYTIMP console through its automation API. No agent is needed on the FLYTIMP server. FLYTIMP changes the certificate while it runs, so sessions and running jobs continue.
+
+**What you need on FLYTIMP**
+
+- FLYTIMP 0.57.0 or later with its own HTTPS listener. If a proxy serves HTTPS in front of FLYTIMP, install the certificate on the proxy instead.
+- A **Console HTTPS address** in the FLYTIMP settings. The certificate must cover its host name.
+- An API credential that allows exactly two actions. In FLYTIMP, open **Automation → API access & reviews → Create credential** and select only **platform-certificate:read** and **platform-certificate:write**. These actions give no access to customers. Choose the expiry, at most 366 days ahead, and copy the token. FLYTIMP shows it once.
+
+**Connect, bind and deliver**
+
+1. **Add connection** with **Kind of system: FLYTIMP console**. Enter the address and port of the FLYTIMP listener itself, for example `packages.example.net` and 8443.
+2. **Read current certificate**. A new FLYTIMP serves a self-signed certificate, so the chain check fails. Compare the fingerprint with the certificate on the FLYTIMP server, confirm it, and enter the token. VERNIMP pins that key and follows every certificate it installs later.
+3. Add a consumer, then **Add a binding** and choose **Console HTTPS certificate**. There are no parameters, and the endpoint comes from the connection.
+4. **Preview**. It reports a missing host name, a certificate that does not cover it, a FLYTIMP that is too old and a proxy in front of the listener. For the first delivery it also says that VERNIMP cannot restore the present certificate, and asks you to acknowledge that. Keep a backup of that certificate and key if you need them.
+5. **Deliver**. FLYTIMP installs the certificate, checks it over a new connection and answers. VERNIMP then checks the listener itself.
+
+**Things to know**
+
+- While FLYTIMP runs an update, a restore or a storage operation, it refuses a delivery without a change. VERNIMP waits and tries again, up to 8 times.
+- If FLYTIMP cannot serve the new certificate, it puts the previous one back by itself. The delivery then stops and says so. It is not repeated until you retry it.
+- If FLYTIMP cannot say which certificate it uses, the delivery needs attention. Check the certificate on the FLYTIMP server before you retry.
+- A lost answer never leads to a second installation. VERNIMP asks FLYTIMP for the result of the delivery by its ID.
+- The token expires. Preview says when it expires before the new certificate does. **Read certificate and token expiry…** on the connection shows the date at any time. VERNIMP does not send a warning before it. To replace the token, create a new credential in FLYTIMP, use **Replace credential…** on the connection, then revoke the old one.
+
 ### Windows (IIS, RD Gateway and other roles) and Linux services
 
 Windows and Linux hosts are reached through the VERNIMP agent. The agent polls the server over mutually authenticated TLS, so the server holds no host credential and needs no inbound access to the host. In outline:
@@ -401,7 +428,7 @@ Rollback is not always possible:
 
 | Situation | What happens |
 | --- | --- |
-| VERNIMP did not hold the previous certificate's key (it was installed by hand or by another tool) | Systems that need the key to restore, such as Entra, Proxmox, vCenter and Redfish, cannot be restored automatically. Preview says so, and some kinds ask you to acknowledge it before delivery. Keep your own backup of the certificate and key. |
+| VERNIMP did not hold the previous certificate's key (it was installed by hand or by another tool) | Systems that need the key to restore, such as Entra, Proxmox, FLYTIMP, vCenter and Redfish, cannot be restored automatically. Preview says so, and some kinds ask you to acknowledge it before delivery. Keep your own backup of the certificate and key. |
 | The previous certificate was removed from the system, replaced or has expired | Systems that re-select a retained object, such as FortiGate, TrueNAS and OPNsense, cannot restore it. VERNIMP never deletes those objects itself unless you enable retention cleanup. |
 | First import into AWS Certificate Manager, first replacement on PacketFence | Cannot be undone by VERNIMP. Restore from your own backup. |
 | Proxmox Backup Server or Mail Gateway without the previous key | Restore your saved certificate and key on the node. |

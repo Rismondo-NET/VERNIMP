@@ -611,7 +611,8 @@ ${JSON.stringify(body)}`);
     if (!response.ok) {
       if (response.status === 409 && data?.code === 'tenant_changed') throw tenantChanged();
       const error = new ApiError(
-        (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
+        (name === 'preview' && typeof data?.cause?.summary === 'string' && data.cause.summary)
+          || (typeof data?.error === 'string' && data.error) || `The server answered ${response.status}.`,
         { status: response.status, retryAfter: retryAfterSeconds(response.headers.get('Retry-After')), cause: data?.cause && typeof data.cause === 'object' ? data.cause : null },
       );
       if (response.status === 409 && name === 'startTenantConversion' && typeof data?.reason === 'string')

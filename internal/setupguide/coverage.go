@@ -366,6 +366,7 @@ adapter:aws-acm
 adapter:azure-key-vault
 adapter:entra-appproxy
 adapter:f5_bigip
+adapter:flytimp
 adapter:fortios
 adapter:netscaler
 adapter:opnsense

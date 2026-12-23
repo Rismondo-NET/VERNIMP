@@ -204,17 +204,29 @@ func rollbackFactory(p store.DeploymentBinding) *adapters.FactoryCertificate {
 }
 
 func (r rollback) reconcileRestore(ctx context.Context, job engine.Job) (bool, error) {
-	s, t, _, err := r.d.connected(ctx, job)
+	s, t, req, err := r.d.connected(ctx, job)
 	if err != nil {
 		return false, err
 	}
 	places := pending(s)
+	outcomes, err := r.d.uploadOutcomes(ctx, s, t, job, places, s.back)
+	if err != nil {
+		return false, err
+	}
 	st, err := s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
 	if err != nil {
 		return false, err
 	}
 	if err := r.recordConfigured(ctx, s, places, st); err != nil {
 		return false, err
+	}
+	for _, p := range places {
+		// The delivered certificate is still selected there if the target
+		// undid the restore, so the place is bound to it as before.
+		if err := r.d.settleUpload(ctx, s, job, p, outcomes, restored(p, st, s.dep.ObjectName), store.BindBound,
+			newManagementPin(p, rollbackPin(s, p), pki.SPKIFingerprint(req.Bundle.Leaf))); err != nil {
+			return false, err
+		}
 	}
 	var refused []workerchan.BindOutcome
 	again, missing := false, false
@@ -250,7 +262,7 @@ func (r rollback) reconcileRestore(ctx context.Context, job engine.Job) (bool, e
 
 func (r rollback) restore(ctx context.Context, job engine.Job) error {
 	d := r.d
-	s, t, _, err := d.connected(ctx, job)
+	s, t, req, err := d.connected(ctx, job)
 	if err != nil {
 		return err
 	}
@@ -332,7 +344,15 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 			}
 		}
 		// Only now is the place marked: a check that refuses leaves it as it was.
-		if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindRestoring); err != nil {
+		_, keepsOutcome := s.adapter.(adapters.UploadOutcomeAdapter)
+		if keepsOutcome {
+			c := change[p.Key]
+			c.OperationID, err = d.beginUpload(ctx, job, p, store.BindRestoring)
+			change[p.Key] = c
+		} else {
+			err = d.mark(ctx, []store.DeploymentBinding{p}, store.BindRestoring)
+		}
+		if err != nil {
 			return err
 		}
 		if !p.ControlChannel {
@@ -346,7 +366,14 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 			}
 			continue
 		}
-		return d.controlWrite(ctx, s.conn.ID, pin, write)
+		err = d.controlWrite(ctx, s.conn.ID, pin, write)
+		if keepsOutcome {
+			if endErr := d.refusedUpload(ctx, s, job, p, store.BindBound,
+				newManagementPin(p, pin, pki.SPKIFingerprint(req.Bundle.Leaf)), err); endErr != nil {
+				return endErr
+			}
+		}
+		return err
 	}
 	st, err = s.adapter.ReadBack(ctx, t, s.dep.ObjectName, selections(places))
 	if err != nil {

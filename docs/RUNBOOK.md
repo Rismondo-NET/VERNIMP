@@ -1392,6 +1392,18 @@ The server log records `step will be retried` for each wait and `job finished` a
 journalctl -u vernimpd.service -o cat --no-pager | grep '"consumer_name":"Gateway 01"'
 ```
 
+## A FLYTIMP console did not take its certificate
+
+Open the delivery and read its cause. FLYTIMP says how each delivery ended, so do not send a second one before you know the result.
+
+- **FLYTIMP is busy or installs another certificate.** Nothing was changed. The delivery waits and tries again by itself.
+- **FLYTIMP put the previous certificate back.** It is served again. Check the FLYTIMP log, then choose **Retry delivery**.
+- **FLYTIMP could not confirm which certificate it uses.** Compare the certificate on the FLYTIMP server with the delivery. Then choose **Retry delivery**. VERNIMP reads the served certificate first.
+- **The credential does not allow an action.** Create a new credential in FLYTIMP with `platform-certificate:read` and `platform-certificate:write`, then use **Replace credential…** on the connection.
+- **The credential expired.** Do the same. **Read certificate and token expiry…** on the connection shows the date. VERNIMP sends no warning before it.
+
+Setup and the first delivery are described in [FLYTIMP console](adapters/flytimp.md).
+
 ## Confirming an approval
 
 Review the action and named objects each time. A confirmation proves who is at the console. It does not grant permission to act on a different certificate or host. The approval you create has its own scope, lifetime and usage rules.

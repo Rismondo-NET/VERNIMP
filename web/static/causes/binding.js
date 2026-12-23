@@ -72,6 +72,7 @@
     binding_not_bound: plain('alert', 'the delivery to this binding is not settled', 'Finish the delivery (retry or roll back), then probe again.'),
     binding_endpoints_changed: plain('swap', 'the endpoints changed during the probe', 'Probe again.'),
     delivery_needs_attention: plain('alert', 'the delivery still needs attention', 'Open the delivery and retry or roll it back; the probe only recorded what is served.'),
+    binding_upload_replaced_afterwards: serverSummary,
     binding_upload_read_back_pending: {
       ...serverSummary,
       step: (c) => c.evidence?.canConfirmUploadNotApplied
