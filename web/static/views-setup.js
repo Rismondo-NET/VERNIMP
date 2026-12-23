@@ -86,7 +86,7 @@
       ? ' · Test this DNS profile by issuing a certificate with a test CA.'
       : html` · <span data-dns-result="${p.id}" role="status">${dnsState(p, results)}</span>`}</p>
     ${values.dnsProviders?.providers.some((d) => d.id === p.provider && !d.journaledOnly) &&
-      actionButton('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' ') } })}`);
+      actionButton('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' '), challenge: p.challenge || '' } })}`);
   const issuingState = {
     active: 'Active', pending_activation: 'Awaiting activation', waiting_for_signed_certificate: 'Waiting for signed certificate',
   };
@@ -276,6 +276,7 @@
         <p>Have the server administrator review <code class="break">/etc/vernimp/vernimpd.json</code> before configuring a target. These settings require a service restart. Choose only the access you need.</p>
         <ul class="spaced-list">
           <li><strong>Agents</strong> need a private <code>worker_listen</code> address. It starts disabled.</li>
+          <li><strong>HTTP-01 and TLS-ALPN-01</strong> need <code>http_validation_listen</code> or <code>tls_validation_listen</code>, an address that the CA reaches on port 80 or 443. Both start disabled. DNS validation needs neither.</li>
           <li><strong>Staging DNS</strong> needs a test zone in <code>staging_zones</code>. No zones qualify by default.</li>
           <li><strong>Device access</strong> uses <code>lab_networks</code> or <code>staging_device_networks</code> for isolated targets. Empty lists allow no addresses. Production uses a separate approved scope.</li>
         </ul>

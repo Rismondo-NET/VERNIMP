@@ -374,14 +374,15 @@
         ${delegation && html`<p>Create this record in the zone: <code class="break">${delegation}</code> ${button('Copy CNAME', { action: 'copy-dns-cname', data: { record: delegation } })}</p>`}
         ${!plan.cnamesChecked && html`<p class="notice" id="dns-plan-unchecked"><strong>CNAMEs were not checked.</strong> The server has no DNS resolver to ask, so a delegated <code>_acme-challenge</code> name (a CNAME to another zone) would not have been followed. This plan is worked out from the zones of the DNS providers only.</p>`}
         ${plan.domains.length
-          ? table(['Name', 'Challenge record', 'Answered by', 'Before the CA is asked'],
+          ? table(['Name', 'Challenge', 'Answered by', 'Before the CA is asked'],
               plan.domains.map((d) => [
                 html`<strong>${d.domain}</strong>${d.names.length > 0 && html`<small>${d.names.join(', ')}</small>`}`,
-                html`<code class="break">${d.record || d.challenge}</code>${d.viaCname ? html`<small>${chip('info', 'Through a CNAME')} The name <code>${d.challenge}</code> is a CNAME to it.</small>` : plan.cnamesChecked ? '' : html`<small>${chip('neutral', 'Delegation not checked')}</small>`}
+                d.check === 'name' ? html`${d.method.toUpperCase()}<small>Under the name itself</small>` : html`<code class="break">${d.record || d.challenge}</code>${d.viaCname ? html`<small>${chip('info', 'Through a CNAME')} The name <code>${d.challenge}</code> is a CNAME to it.</small>` : plan.cnamesChecked ? '' : html`<small>${chip('neutral', 'Delegation not checked')}</small>`}
                   ${d.wildcardCname && html`<small>The zone has a wildcard record. VERNIMP writes the challenge at the name itself, not at the wildcard’s target <code class="break">${d.wildcardCname}</code>.</small>`}`,
-                d.profile ? html`${V.ui.role() === 'scoped' ? d.profile : html`<a href="#settings/dns">${d.profile}</a>`}${d.zone && html`<small>Zone ${d.zone}</small>`}${d.profileStatus === 'credential_rejected' && html`<small>The provider rejected the credential. ${may('manage') ? 'Replace it in DNS settings.' : 'Ask an administrator to replace it.'}</small>`}` : html`<span class="muted">Nobody</span>`,
+                d.profile ? html`${V.ui.role() === 'scoped' ? d.profile : html`<a href="#settings/dns">${d.profile}</a>`}${d.zone && html`<small>${d.check === 'name' ? 'Name' : 'Zone'} ${d.zone}</small>`}${d.profileStatus === 'credential_rejected' && html`<small>The provider rejected the credential. ${may('manage') ? 'Replace it in DNS settings.' : 'Ask an administrator to replace it.'}</small>`}` : html`<span class="muted">Nobody</span>`,
                 d.check === 'authoritative' ? html`Looks for the record at the zone’s name servers`
                   : d.check === 'resolvers' ? html`Finds the zone’s name servers, then looks for the record there`
+                  : d.check === 'name' ? html`Asks for a test answer under the name<small>Repeated every 6 hours after issuance</small>`
                   : d.check === 'delay' ? html`Waits ${d.delaySeconds} seconds<small>The record cannot be looked for from this server.</small>`
                   : '',
               ]), 'Which DNS provider answers each name of this certificate')
@@ -1340,7 +1341,8 @@
     for (const raw of names) {
       const base = raw.toLowerCase().replace(/\.$/, '').replace(/^\*\./, '');
       let best = null;
-      for (const p of profiles)
+      // A CA validates a wildcard through a DNS record only.
+      for (const p of raw.startsWith('*.') ? profiles.filter((p) => !p.challenge) : profiles)
         for (const zone of p.zones) {
           if (base !== zone && !base.endsWith('.' + zone)) continue;
           if (!best || zone.length > best.zone.length) best = { zone, profile: p };
@@ -1467,10 +1469,10 @@
               hint: 'All names and wildcards must still be validated on this CA account at renewal.',
               validate: (checked) => checked || dnsProfiles.length ? '' : 'Add a DNS provider or confirm that the CA already validated every name.' },
             { name: 'dnsProfileIds', column: 'right', label: 'DNS providers', type: 'choices', required: true, requiredText: 'Choose at least one DNS provider.',
-              options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${V.ui.ENVIRONMENTS[p.environment] || p.environment}; zones: ${p.zones.join(', ')}` })),
+              options: dnsProfiles.map((p) => ({ value: p.id, label: p.name, hint: `${V.ui.ENVIRONMENTS[p.environment] || p.environment}; ${p.challenge ? p.challenge.toUpperCase() + ', names' : 'zones'}: ${p.zones.join(', ')}` })),
               value: suggestedDnsProfileIds ?? (dnsProfiles.length === 1 ? [dnsProfiles[0].id] : []),
               showWhen: (v) => !!dnsProfiles.length && !withoutDNS(v),
-              hint: 'For each name, VERNIMP uses the selected provider with the closest matching zone.' },
+              hint: `For each name, VERNIMP uses the selected provider with the closest matching zone.${dnsProfiles.some((p) => p.challenge) ? ' Wildcards need a provider that writes DNS records.' : ''}` },
             { ...identity.key(v), column: 'right', section: 'Key and renewal', half: true },
             { name: 'renewalMode', column: 'right', label: 'When to renew', type: 'select', required: true, half: true, value: 'auto', noPlaceholder: true,
               options: RENEWAL_MODES,
@@ -1518,13 +1520,13 @@
       };
       const proofSummary = (domains) => domains.length ? html`<ul class="plain spaced">${domains.map((domain) => html`<li>
         <strong class="break">${domain.names.length ? domain.names.join(', ') : domain.domain}</strong>
-        <small>${domain.profile || 'No matching provider'}${domain.zone && html` · ${domain.zone}`}</small>
+        <small>${domain.profile || 'No matching provider'}${domain.method && domain.method !== 'dns-01' && ` · ${domain.method.toUpperCase()}`}${domain.zone && html` · ${domain.zone}`}</small>
       </li>`)}</ul>` : '';
       const liveSummary = (plan) => plan.acmePreauthorizedOnly ? dnsPlanPanel(plan) : html`
         ${plan.problem && html`<p class="error-text" role="alert">${plan.problem}</p>`}
         ${!plan.cnamesChecked && html`<p class="muted">CNAMEs were not checked. This plan uses the selected DNS zones.</p>`}
         ${proofSummary(plan.domains)}
-        <details class="form-advanced"><summary>DNS proof details</summary>${dnsPlanPanel(plan)}</details>`;
+        <details class="form-advanced"><summary>Proof details</summary>${dnsPlanPanel(plan)}</details>`;
       const drawPlan = (preview) => {
         const v = form.values();
         if (existingOnly(v)) {
@@ -1546,10 +1548,11 @@
         if (!names.length || !chosen.length) return put(preview, html`<p class="muted">The plan appears here once there is a name and a DNS provider.</p>`);
         const rows = expectedPlan(names, chosen);
         const lost = rows.filter((r) => !r.best);
-        const warning = lost.length ? html`<p class="error-text">${lost.length === 1 ? 'One name is' : lost.length + ' names are'} outside the zones of the chosen providers. The server may still accept ${lost.length === 1 ? 'it' : 'them'} if a CNAME delegates the challenge. Without a delegation, it refuses the request.</p>` : '';
+        const wildcard = lost.find((r) => r.name.startsWith('*.') && chosen.some((p) => p.challenge));
+        const warning = wildcard ? html`<p class="error-text">A CA validates the wildcard ${wildcard.name} through a DNS record only. Choose a DNS provider that covers it.</p>` : lost.length ? html`<p class="error-text">${lost.length === 1 ? 'One name is' : lost.length + ' names are'} outside the zones of the chosen providers. The server may still accept ${lost.length === 1 ? 'it' : 'them'} if a CNAME delegates the challenge. Without a delegation, it refuses the request.</p>` : '';
         const note = html`<p class="muted">Worked out from the zones only. The server follows CNAMEs when you save and shows its plan on the certificate page.</p>`;
         if (onCancel) {
-          const domains = rows.map((row) => ({ names: [row.name], profile: row.best?.profile.name, zone: row.best?.zone }));
+          const domains = rows.map((row) => ({ names: [row.name], profile: row.best?.profile.name, method: row.best?.profile.challenge, zone: row.best?.zone }));
           return put(preview, html`${warning}${proofSummary(domains)}${note}`);
         }
         put(preview, html`<h3 class="subheading">Who would answer each name</h3>

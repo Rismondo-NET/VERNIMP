@@ -22,6 +22,10 @@ type Profile struct {
 	// is a CNAME to a name of the profile's own (acme-dns): the name the CNAME at
 	// challenge has to point to, and false when the profile has nothing for it.
 	Delegation func(challenge string) (target string, ok bool)
+	// Method is the ACME challenge type of a profile whose answers come from a
+	// listener of this server; its zones are the names it answers for. Empty is
+	// dns-01.
+	Method string
 }
 
 // Assignment is the decision for one validated domain.
@@ -30,6 +34,9 @@ type Assignment struct {
 	Domain string
 	// Names are the certificate names that need this validation.
 	Names []string
+	// Method is the ACME challenge type when it is not dns-01. Challenge and
+	// Record are then the domain itself, and Names holds no wildcard.
+	Method string
 	// Challenge is the name the CA looks up: _acme-challenge.<domain>.
 	Challenge string
 	// Record is where the TXT record is written: Challenge, or the end of the
@@ -117,8 +124,30 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 		}
 	}
 	domains, byDomain := Domains(names)
+	var dns, listeners []Profile
+	for _, p := range profiles {
+		if p.Method == "" {
+			dns = append(dns, p)
+		} else {
+			listeners = append(listeners, p)
+		}
+	}
 	var out []Assignment
 	for _, d := range domains {
+		if len(listeners) != 0 {
+			a, ok, err := listening(d, byDomain[d], dns, listeners)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				out = append(out, a)
+				// A wildcard of the same domain is a validation of its own.
+				byDomain[d] = slices.DeleteFunc(byDomain[d], func(n string) bool { return !wildcardName(n) })
+				if len(byDomain[d]) == 0 {
+					continue
+				}
+			}
+		}
 		a := Assignment{Domain: d, Names: byDomain[d], Challenge: fqdn("_acme-challenge." + d)}
 		a.Record = a.Challenge
 		if cnames != nil && cnames.Configured() {
@@ -146,8 +175,8 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 				}
 			}
 		}
-		profilesForZone := profiles
-		if dp, target, ok := delegating(profiles, a.Challenge); ok {
+		profilesForZone := dns
+		if dp, target, ok := delegating(dns, a.Challenge); ok {
 			checked := cnames != nil && cnames.Configured()
 			switch {
 			case !checked:
@@ -168,7 +197,7 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 			// The CNAME is missing or leads elsewhere: another profile may answer
 			// there; otherwise the operator is told the record to create.
 			profilesForZone = nil
-			for _, p := range profiles {
+			for _, p := range dns {
 				if p.ID != dp.ID {
 					profilesForZone = append(profilesForZone, p)
 				}
@@ -211,6 +240,59 @@ func Resolve(ctx context.Context, names []string, profiles []Profile, cnames CNA
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+func wildcardName(n string) bool { return strings.HasPrefix(n, "*.") }
+
+// listening assigns a domain to a profile that answers on a listener of this
+// server. The entry that matches the name most exactly decides, also between a
+// listener and a DNS profile. A wildcard is never answered this way.
+func listening(domain string, names []string, dns, listeners []Profile) (a Assignment, ok bool, err error) {
+	wildcard := slices.IndexFunc(names, wildcardName)
+	zoneOf := func(ps []Profile) string {
+		var zones []string
+		for _, p := range ps {
+			zones = append(zones, p.Zones...)
+		}
+		return ZoneOf(domain, zones)
+	}
+	zone, other := zoneOf(listeners), zoneOf(dns)
+	if zone == "" {
+		return a, false, nil
+	}
+	if wildcard >= 0 && len(dns) == 0 {
+		return a, false, &Error{Msg: fmt.Sprintf("%s is a wildcard: a CA validates it through a DNS record only (DNS-01). Add a DNS provider that covers %s to the certificate", names[wildcard], domain)}
+	}
+	if len(other) > len(zone) || !slices.ContainsFunc(names, func(n string) bool { return !wildcardName(n) }) {
+		return a, false, nil
+	}
+	var owners []Profile
+	for _, p := range slices.Concat(listeners, dns) {
+		if ZoneOf(domain, p.Zones) == zone {
+			owners = append(owners, p)
+		}
+	}
+	if len(owners) > 1 {
+		var n []string
+		for _, o := range owners {
+			n = append(n, o.Name)
+		}
+		return a, false, &Error{Msg: fmt.Sprintf("%s could be validated through more than one of the profiles of this certificate (%s), which all list %s: remove all but one, or use a profile that lists %s itself", domain, strings.Join(n, ", "), zone, domain)}
+	}
+	return Assignment{Domain: domain, Names: []string{domain}, Method: owners[0].Method, Challenge: fqdn(domain), Record: fqdn(domain),
+		Profile: owners[0], Zone: zone}, true, nil
+}
+
+// For returns the assignment that answers one authorization of the CA. A domain
+// and its wildcard are two authorizations and can have different methods.
+func For(plan []Assignment, domain string, wildcard bool) (Assignment, bool) {
+	i := slices.IndexFunc(plan, func(a Assignment) bool {
+		return namepolicy.ASCII(domain) && strings.EqualFold(a.Domain, strings.TrimSuffix(domain, ".")) && (a.Method == "" || !wildcard)
+	})
+	if i < 0 {
+		return Assignment{}, false
+	}
+	return plan[i], true
 }
 
 func noProfile(a Assignment, profiles []Profile) string {

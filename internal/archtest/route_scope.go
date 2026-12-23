@@ -17,8 +17,9 @@ import (
 const muxFile = "internal/httpapi/server.go"
 
 // listenerFiles are the files that build the shipped HTTP servers. Each serves
-// a handler of internal/httpapi.
-var listenerFiles = []string{"internal/app/app.go", "internal/app/worker.go"}
+// a handler of internal/httpapi, except the HTTP-01 listener, whose one handler
+// (internal/challenge) answers a single path and routes nothing.
+var listenerFiles = []string{"internal/app/app.go", "internal/app/worker.go", "internal/app/validation_listener.go"}
 
 // classifiedTypes are the declarations that must carry scope and via.
 var classifiedTypes = []string{"route", "Route", "workerRoute", "mcpTool"}

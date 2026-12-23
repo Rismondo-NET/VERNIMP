@@ -268,7 +268,8 @@ func nonAPIRoutes() []Route {
 		{http.MethodHead, "/pki/ca_{id}-g{generation}.crl", scopeTenant, viaIssuingCA},
 		{http.MethodGet, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
 		{http.MethodHead, "/pki/ca_{id}-g{generation}.crt", scopeTenant, viaIssuingCA},
-		{"*", "/pki/", scopePublic, viaNone}, // plain listener: any other /pki/ path, 404 without a lookup
-		{"*", "/", scopePublic, viaNone},     // plain listener: everything else, redirect to HTTPS
+		{"*", "/.well-known/acme-challenge/", scopePublic, viaNone}, // HTTP-01 listener of internal/app (internal/challenge): answers held in memory, one 404 for the rest
+		{"*", "/pki/", scopePublic, viaNone},                        // plain listener: any other /pki/ path, 404 without a lookup
+		{"*", "/", scopePublic, viaNone},                            // plain listener: everything else, redirect to HTTPS
 	}
 }

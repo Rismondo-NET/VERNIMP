@@ -75,6 +75,36 @@ func DestinationPolicy(host string, private AddressList) Policy {
 	return Policy{Hosts: []string{host}, PrivateWithin: &private}
 }
 
+// only answers every lookup with one address.
+type only netip.Addr
+
+func (o only) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.Addr(o)}, nil
+}
+
+// AddressDialer reaches a host through one of its addresses.
+type AddressDialer struct {
+	Address netip.Addr
+	*Dialer
+}
+
+// PerAddress returns a dialer for each of the first limit addresses of host. A
+// CA may use any of them, so a proof has to be looked for at every one. The
+// policy is applied to each when it is dialled.
+func (g *Guard) PerAddress(ctx context.Context, host string, p Policy, limit int) ([]AddressDialer, error) {
+	addrs, err := g.Resolve(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var out []AddressDialer
+	for _, a := range addrs[:min(len(addrs), limit)] {
+		one := *g
+		one.Resolver = only(a.Unmap())
+		out = append(out, AddressDialer{a.Unmap(), one.Dialer(p)})
+	}
+	return out, nil
+}
+
 // SnapshotPrivateAddresses resolves an existing destination for migration.
 // It returns individual usable addresses, so a DNS change cannot widen the
 // saved exception. It does not open a connection to the destination.

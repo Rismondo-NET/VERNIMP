@@ -263,6 +263,19 @@ func (c *client) txtValue(token string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
 }
 
+// answer is what a challenge of the method has to be answered with: the key
+// authorization itself, or for DNS-01 ("") its digest as a TXT value.
+func (c *client) answer(method, token string) (string, error) {
+	if method == "" {
+		return c.txtValue(token)
+	}
+	ka, err := c.core.GetKeyAuthorization(token)
+	if err != nil {
+		return "", remote.New(remote.Terminal, "key authorization", err)
+	}
+	return ka, nil
+}
+
 func (c *client) accept(challengeURL string) error {
 	_, err := c.core.Challenges.New(challengeURL)
 	return c.classify("respond to challenge", err, true)

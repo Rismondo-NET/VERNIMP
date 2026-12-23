@@ -4,6 +4,7 @@
   const { register, plain } = V.causes;
 
   register({
+    name_validation_unreachable: plain('refused', 'a name does not lead to the validation listener', 'Correct what the cause names, then test the profile and try again.', '#settings/dns', 'Open DNS providers'),
     dns_server_not_authoritative: plain('refused', 'the DNS server is not authoritative for the zone', 'Check the zone name of the DNS profile against the zone the server hosts, or set the zone override.', '#settings/dns', 'Open DNS providers'),
     dns_update_refused: plain('refused', 'the DNS server refused the update', 'Check the TSIG key name, algorithm and secret. Then check that the update policy lets this key add and delete TXT records at the exact _acme-challenge name.', '#settings/dns', 'Open DNS providers'),
     dns_tsig_key_rejected: { icon: 'key', short: 'the DNS server did not accept the TSIG key', step: V.causes.profileStep },

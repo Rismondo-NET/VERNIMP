@@ -138,6 +138,8 @@ Never put a production address in the lab or staging list.
 
 **Agent listener.** Windows and Linux agents connect to a separate HTTPS listener, which is off by default. Set `worker_listen` in the same file, for example `"worker_listen": "10.0.0.10:8444"`. The agent name, such as `vernimp.corp.example`, must resolve to that address and be one of the console host names. An agent's source address normally falls inside one of the device networks above, which also decides its environment. A host from an address in no list can still request adoption without a code. It waits as **Unassigned** until an administrator chooses its environment under a named approval, unless `disable_unassigned_worker_adoption` is set. See [Choose how a host enrolls](../agents/README.md#choose-how-a-host-enrolls).
 
+**Validation listeners.** To validate names with HTTP-01 or TLS-ALPN-01 instead of DNS records, set `http_validation_listen` or `tls_validation_listen`, for example `"http_validation_listen": "0.0.0.0:8080"`, and forward public port 80 or 443 to it. Both are off by default. See [Validate names without DNS](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01) for proxies, firewalls and low ports.
+
 After editing the file, restart and repeat the health check.
 
 ```bash

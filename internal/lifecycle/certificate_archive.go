@@ -47,7 +47,7 @@ func (a Acting) SetCertificateArchived(ctx context.Context, id, confirmName stri
 			action = "certificate.archived"
 			for _, condition := range []string{
 				ConditionExpiring, ConditionApproval, ConditionApprovalDue, conditionRenewalTooSoon, conditionRenewalNotExtended, conditionClockSkew,
-				cause.ManualCSRReady, cause.IssuingCARetired, acme.ConditionIssuance,
+				cause.ManualCSRReady, cause.IssuingCARetired, cause.NameUnreachable, acme.ConditionIssuance,
 			} {
 				if err := a.s.Audit.CloseAlertWithReason(ctx, tx, "certificate", id, condition, "certificate archived"); err != nil {
 					return err

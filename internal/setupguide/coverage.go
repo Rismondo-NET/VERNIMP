@@ -310,6 +310,7 @@ dns:godaddy
 dns:google-cloud-dns
 dns:hetzner
 dns:hostinger
+dns:http-01
 dns:infoblox
 dns:infomaniak
 dns:inwx
@@ -326,6 +327,7 @@ dns:rfc2136
 dns:route53
 dns:scaleway
 dns:simply-com
+dns:tls-alpn-01
 dns:technitium
 dns:transip
 dns:vultr
@@ -789,10 +791,12 @@ host-config:brand_dir
 host-config:database
 host-config:disable_unassigned_worker_adoption
 host-config:disable_worker_adoption
+host-config:http_validation_listen
 host-config:listen
 host-config:service_user
 host-config:static_dir
 host-config:tick_seconds
+host-config:tls_validation_listen
 host-config:worker_listen
 `},
 	{step: "excluded", reason: "These are deployment trust and credential paths or key versions. Handle them through host provisioning and rotation.", items: `

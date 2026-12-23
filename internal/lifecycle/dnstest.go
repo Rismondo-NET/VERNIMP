@@ -15,8 +15,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnscheck"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -61,6 +63,9 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 	}
 	if zone == "" {
 		zone = p.Zones[0]
+	}
+	if d, err := s.DNS.Lookup(p.Provider); err == nil && d.Challenge != "" {
+		return s.testName(ctx, actor, p, d.Challenge, zone)
 	}
 	zone = strings.TrimSuffix(zone, ".")
 	if !slices.ContainsFunc(p.Zones, func(z string) bool { return dnsprovider.EqualDNSName(z, zone) }) {
@@ -177,6 +182,27 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 		out.CleanupPending = !s.cleanUp(ctx, p, prov, writeAt, value, step, true)
 	}
 	return s.finishDNSTest(ctx, actor, p, out), nil
+}
+
+// testName checks that a name of the profile leads to the validation listener.
+// Nothing outside this server is changed, so it needs no approval.
+func (s *Service) testName(ctx context.Context, actor string, p store.DNSProfile, method, name string) (DNSTestResult, error) {
+	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	if !namepolicy.ValidDNSName(name) || dnsplan.ZoneOf(name, p.Zones) == "" {
+		return DNSTestResult{}, invalid("enter a host name that this profile covers (%s)", strings.Join(p.Zones, ", "))
+	}
+	step := DNSTestStep{Name: "reach name", OK: true, Detail: "a test answer was found under " + name}
+	outcome := audit.OutcomeOK
+	if err := s.Issuer.ReachName(ctx, p, name); err != nil {
+		var wait *engine.Wait
+		if errors.As(err, &wait) {
+			return DNSTestResult{}, conflictf("%s", wait.Reason)
+		}
+		step.OK, step.Detail, outcome = false, errText(err), audit.OutcomeFailed
+	}
+	return DNSTestResult{Zone: name, Record: name, OK: step.OK, Steps: []DNSTestStep{step}},
+		s.Audit.Append(context.WithoutCancel(ctx), audit.Event{Actor: actor, Action: "dns_profile.name.checked", ObjectType: "dns_profile", ObjectID: p.ID,
+			Outcome: outcome, Detail: map[string]any{"name": name, "method": method}})
 }
 
 func checkTestRecord(prov dnsprovider.Provider, record, value string) string {

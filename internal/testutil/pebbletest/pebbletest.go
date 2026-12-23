@@ -122,6 +122,18 @@ func (s *Server) ExpireAuthorizations(t testing.TB, serial string) {
 	}
 }
 
+// AuthorizationName is the name that the authorization at url is for. Pebble
+// lists the authorizations of an order in random order.
+func (s *Server) AuthorizationName(url string) string {
+	a := s.orders.GetAuthorizationByID(url[strings.LastIndexByte(url, '/')+1:])
+	if a == nil {
+		return ""
+	}
+	a.RLock()
+	defer a.RUnlock()
+	return a.Identifier.Value
+}
+
 // SetDate makes the Date header of every response the CA's clock as now reports
 // it; without it the header carries the real time. Certificates are dated with
 // the real time either way.
@@ -184,7 +196,38 @@ func start(t testing.TB, validity time.Duration, eabKeys map[string]string, keyA
 	return startWith(t, validity, eabKeys, keyAlgorithm, "0")
 }
 
+// StartWithPorts launches a CA that asks for HTTP-01 and TLS-ALPN-01 answers on
+// these ports instead of 80 and 443. A name has no address until SetAddresses gives it one.
+func StartWithPorts(t testing.TB, httpPort, tlsPort int) *Server {
+	t.Helper()
+	s := startOn(t, 0, nil, "ecdsa", "0", httpPort, tlsPort)
+	s.dnsSrv.SetDefaultDNSIPv4("")
+	s.dnsSrv.SetDefaultDNSIPv6("")
+	return s
+}
+
+// SetAddresses gives a name exactly these A and AAAA records.
+func (s *Server) SetAddresses(name string, addresses ...string) {
+	var v4, v6 []string
+	for _, a := range addresses {
+		if strings.Contains(a, ":") {
+			v6 = append(v6, a)
+		} else {
+			v4 = append(v4, a)
+		}
+	}
+	s.dnsSrv.DeleteDNSARecord(name)
+	s.dnsSrv.DeleteDNSAAAARecord(name)
+	s.dnsSrv.AddDNSARecord(name, v4)
+	s.dnsSrv.AddDNSAAAARecord(name, v6)
+}
+
 func startWith(t testing.TB, validity time.Duration, eabKeys map[string]string, keyAlgorithm, authzReuse string) *Server {
+	t.Helper()
+	return startOn(t, validity, eabKeys, keyAlgorithm, authzReuse, 80, 443)
+}
+
+func startOn(t testing.TB, validity time.Duration, eabKeys map[string]string, keyAlgorithm, authzReuse string, httpPort, tlsPort int) *Server {
 	t.Helper()
 	// Pebble reads these at construction. They only remove random delays and
 	// random behaviour; validation itself stays real.
@@ -204,7 +247,7 @@ func startWith(t testing.TB, validity time.Duration, eabKeys map[string]string, 
 		profile.ValidityPeriod = uint64(validity/time.Second) + 1
 	}
 	authority := ca.New(quiet, store, "", keyAlgorithm, 0, 1, map[string]ca.Profile{"default": profile})
-	validator := va.New(quiet, 80, 443, false, s.DNSAddress, store)
+	validator := va.New(quiet, httpPort, tlsPort, false, s.DNSAddress, store)
 	for kid, key := range eabKeys {
 		if err := store.AddExternalAccountKeyByID(kid, key); err != nil {
 			t.Fatalf("pebbletest: EAB key: %v", err)

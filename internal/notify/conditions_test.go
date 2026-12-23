@@ -40,6 +40,8 @@ var raisedAlerts = map[string][]alertCase{
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
 	`app/consolehost.go | "system" | ConditionConsoleNames`:                                    {{"system", "console", "console_names"}},
 	`app/monitoring.go | "system" | condition`:                                                 {{"system", "destinations", cause.DestinationAddressesPending}, {"system", "destinations", cause.NotificationChannelUnusable}},
+	`lifecycle/namecheck.go | "certificate" | cause.NameUnreachable`:                           {{"certificate", "a", cause.NameUnreachable}},
+	`app/validation_listener.go | "system" | ConditionValidationListener`:                      {{"system", "http_validation", "validation_listener_closed"}, {"system", "tls_validation", "validation_listener_closed"}},
 	`app/tenant_restore.go | "tenant" | ConditionTenantAuditChain`:                             {{"tenant", "tenant-1", "tenant_audit_chain"}},
 	`approval/approver.go | "approval" | ConditionApproverDisabled`:                            {{"approval", "grant", "approver_disabled"}},
 	`authn/federation.go | signInObjectType | certificateAlert`:                                {{"sign_in", "sign-in", "sign_in_certificate_expiry"}},

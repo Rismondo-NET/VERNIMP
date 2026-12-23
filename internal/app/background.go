@@ -56,6 +56,15 @@ func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Sch
 			a.Log.Error("cleanup failed", "error", err)
 		}
 	})
+	// The first look asks nobody, so it does not wait for the listeners.
+	names := a.Service.NameChecks()
+	g.Add("names", 0, func(ctx context.Context) time.Duration {
+		if !a.enterBackground() {
+			return time.Minute
+		}
+		defer a.admission.leave()
+		return names(ctx)
+	})
 	// Audit quarantine must still retry its outstanding platform hold even
 	// when Available is false. Only a state transition blocks this lane.
 	g.Every("anchor", anchorEvery, anchorEvery, func(ctx context.Context) {

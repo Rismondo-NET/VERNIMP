@@ -763,7 +763,7 @@ func incidentKind(objectType, condition string) string {
 		}
 	case "discovery_weak_key", "discovery_weak_signature":
 		return "weak"
-	case "issuance_failed", "renewal_too_soon", "renewal_not_extended", "clock_skew":
+	case "issuance_failed", "name_validation_unreachable", "renewal_too_soon", "renewal_not_extended", "clock_skew":
 		return "issuance"
 	}
 	if objectType == "certificate" && strings.HasPrefix(code, "adcs_") {

@@ -5626,6 +5626,7 @@ paths:
       description: |
         Reports each step. A production profile needs a single-use dns_test approval naming the profile. A journaledOnly provider uses a certificate issuance job for its test.
         Route 53 puts a temporary marker in the same TXT set as the test value and removes both together. A partial pair is a conflict. After an uncertain write, a single empty read leaves cleanup pending.
+        For a provider with a challenge (http-01, tls-alpn-01), nothing is written and no approval is needed. One step, reach name, says whether a test answer of this server is found under the public name. If not, it says what answered instead, or that the listener is off or the address could not be looked up.
         A provider pause returns 409 before approval consumption. A credential replaced during the test gives ok=false with a check credential step. Inspect the lookup step separately for authoritative visibility.
         A failed, uncertain or deferred removal sets cleanupPending for this test. Review the oldest unresolved value in the profile's testCleanup field. A later successful test does not clear it.
       operationId: post_dns_profiles_id_test
@@ -5647,7 +5648,7 @@ paths:
               properties:
                 zone:
                   type: string
-                  description: A zone of the profile; the first one when omitted.
+                  description: A zone of the profile; the first one when omitted. For a provider with a challenge, any host name that the profile covers.
       responses:
         '200':
           description: Success
@@ -17107,6 +17108,10 @@ components:
           type: string
         provider:
           type: string
+        challenge:
+          type: string
+          enum: [http-01, tls-alpn-01]
+          description: Set when a listener of this server answers for the names in zones. Omitted for dns-01.
         environment:
           type: string
           enum:
@@ -19361,6 +19366,13 @@ components:
         journaledOnly:
           type: boolean
           description: The provider requires a certificate issuance job to test a write.
+        challenge:
+          type: string
+          enum: [http-01, tls-alpn-01]
+          description: Set when a listener of this server answers the CA instead of a TXT record. The zones of a profile are then the names it answers for, each with everything below it, and the credential is an empty object. Wildcards still need a DNS provider. Omitted for dns-01.
+        problem:
+          type: string
+          description: Why no profile can be made for the provider now, for example because its listener is off. Omitted when nothing is in the way.
         fields:
           type: array
           items:
@@ -19517,6 +19529,10 @@ components:
                 type: array
                 items:
                   type: string
+              method:
+                type: string
+                enum: [dns-01, http-01, tls-alpn-01]
+                description: How the CA validates the name. With http-01 and tls-alpn-01, a listener of this server answers under the name itself; challenge and record are then the name. A wildcard is always dns-01, so a name and its wildcard can be two entries.
               challenge:
                 type: string
               record:
@@ -19539,14 +19555,15 @@ components:
                 type: string
               check:
                 type: string
-                enum: [authoritative, resolvers, delay]
-                description: 'How issuance waits for the record before the CA is asked: authoritative (the name servers of the zone are known from the provider or pinned, and the record is looked for there), resolvers (the name servers are found through the configured resolvers, else the host''s, and the record is looked for there), delay (nothing can be looked for, so a fixed delay is waited; the same happens at run time when no name server could be asked).'
+                enum: [authoritative, resolvers, delay, name]
+                description: 'How issuance waits for the record before the CA is asked: name (http-01 and tls-alpn-01: a test answer is asked for through the public name before the order, and the real one before the CA is told), authoritative (the name servers of the zone are known from the provider or pinned, and the record is looked for there), resolvers (the name servers are found through the configured resolvers, else the host''s, and the record is looked for there), delay (nothing can be looked for, so a fixed delay is waited; the same happens at run time when no name server could be asked).'
               delaySeconds:
                 type: integer
                 description: The fixed delay in seconds when check is delay, else 0.
             required:
             - domain
             - names
+            - method
             - challenge
             - record
             - viaCname
