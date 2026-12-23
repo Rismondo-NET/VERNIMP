@@ -263,6 +263,11 @@ type answer struct {
 	cert   *x509.Certificate
 }
 
+// String avoids the names of the library, which panic for an empty code.
+func (a answer) String() string {
+	return "status " + string(a.status) + ", failure " + string(a.info)
+}
+
 func (d *client) read(raw []byte) answer {
 	d.w.t.Helper()
 	msg, err := wire.ParsePKIMessage(raw)
@@ -299,7 +304,7 @@ func (d *client) enroll() answer { return d.send(d.message(wire.PKCSReq, d.csr()
 func (d *client) wantRefusal(a answer, info wire.FailInfo, cause string) {
 	d.w.t.Helper()
 	if a.status != wire.FAILURE || a.info != info {
-		d.w.t.Fatalf("answer = %q %q, want a refusal with %q", a.status, a.info, info)
+		d.w.t.Fatalf("answer = %v, want a refusal with %s", a, string(info))
 	}
 	var stored string
 	if err := d.w.s.db().QueryRowContext(d.w.ctx, "SELECT cause FROM scep_requests WHERE profile_id=? AND state IN ('refused','denied') ORDER BY rowid DESC LIMIT 1", d.profile.ID).Scan(&stored); err != nil || stored != cause {

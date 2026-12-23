@@ -3,12 +3,14 @@ package approval
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -61,25 +63,43 @@ func (s *Service) CheckSCEPEnrollment(ctx context.Context, q store.Querier, id, 
 const SCEPProfileParam = "scep_profile"
 
 // checkSCEPOrder returns the grant an order at a public CA runs under. The order
-// must belong to a request of the profile and stay within its CA and DNS
-// profiles. A renewed grant of the same profile covers it as well.
+// must belong to an open request of the profile and stay within its CA, DNS
+// profiles, names and key types. All of these count as they are now: a renewed
+// grant covers the order as well, but only for what the profile still allows.
 func (s *Service) checkSCEPOrder(ctx context.Context, q store.Querier, job engine.Job, sc Scope) (string, error) {
 	profile := job.Params[SCEPProfileParam]
 	if sc.Action != ActionIssue || sc.Certificate == "" {
 		return "", ErrUnavailable
 	}
-	var grant, dns string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(p.grant_id,''),COALESCE(json_extract(p.policy,'$.dnsProfileIds'),'[]') FROM scep_profiles p
-		JOIN scep_requests r ON r.profile_id=p.id AND r.job_id=? AND r.certificate_id=? WHERE p.id=?`, job.ID, sc.Certificate, profile).Scan(&grant, &dns)
+	var grant, raw string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(p.grant_id,''),p.policy FROM scep_profiles p
+		JOIN scep_requests r ON r.profile_id=p.id AND r.job_id=? AND r.certificate_id=? AND r.state='issuing' WHERE p.id=? AND p.enabled=1`,
+		job.ID, sc.Certificate, profile).Scan(&grant, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnavailable
 	}
 	if err != nil {
 		return "", err
 	}
-	var allowed []string
-	store.DecodeJSON(dns, &allowed)
-	if slices.ContainsFunc(sc.DNSProfiles, func(id string) bool { return !slices.Contains(allowed, id) }) {
+	var policy struct {
+		DNSProfiles []string `json:"dnsProfileIds"`
+		KeyTypes    []string `json:"keyTypes"`
+		Names       struct {
+			DNS []string `json:"dns"`
+		} `json:"names"`
+	}
+	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+		return "", err
+	}
+	c, err := store.GetCertificate(ctx, q, sc.Certificate)
+	if err != nil {
+		return "", err
+	}
+	refused := func(name string) bool {
+		return !slices.ContainsFunc(policy.Names.DNS, func(pattern string) bool { return namepolicy.MatchesDNSPattern(name, pattern) })
+	}
+	if slices.ContainsFunc(sc.DNSProfiles, func(id string) bool { return !slices.Contains(policy.DNSProfiles, id) }) ||
+		len(c.Names) == 0 || slices.ContainsFunc(c.Names, refused) || !slices.Contains(policy.KeyTypes, c.KeyPolicy) {
 		return "", ErrUnavailable
 	}
 	err = s.CheckSCEPEnrollment(ctx, q, grant, profile, sc.CAProfile)

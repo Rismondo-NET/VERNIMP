@@ -27,6 +27,7 @@ const (
 	causeUnknownSigner   = "unknown_certificate"
 	causeRevoked         = "revoked"
 	causeExpired         = "expired"
+	causeReplaced        = "replaced"
 	causeRenewalOff      = "renewal_off"
 	causeTooEarly        = "renewal_early"
 	causeRenewalName     = "renewal_name"
@@ -97,6 +98,8 @@ func causeText(cause string) string {
 		return "The certificate or its key was revoked. The device needs a new key and a new enrollment."
 	case causeExpired:
 		return "The certificate to renew has expired. The device must enroll again."
+	case causeReplaced:
+		return "The device renewed with a certificate that was already renewed. It has to use the newer one. If the device lost that one, enroll it again like a new device."
 	case causeRenewalOff:
 		return "This profile does not allow renewal with an existing certificate."
 	case causeTooEarly:

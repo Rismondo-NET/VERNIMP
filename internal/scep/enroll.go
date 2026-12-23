@@ -73,7 +73,7 @@ type material struct {
 
 // operate answers one PKI message. An error other than the named ones is an
 // internal failure without an outcome: the client repeats the message.
-func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source string) ([]byte, error) {
+func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source string, t *turn) ([]byte, error) {
 	credentials, err := s.credentials(ctx, s.db(), p.ID)
 	if err != nil {
 		return nil, err
@@ -82,6 +82,7 @@ func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source stri
 	if m == nil {
 		return nil, errUnreadable
 	}
+	m.turn = t
 	var r reply
 	var req *request
 	if err == nil {
@@ -119,8 +120,14 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	switch m.kind {
 	case wire.CertPoll:
 		r, err := s.poll(ctx, p, m)
-		if err == nil && r.status == wire.PENDING && p.Authorization == AuthIntune && s.report(ctx, p, m.transaction) {
-			r, err = s.poll(ctx, p, m)
+		if err == nil && r.status == wire.PENDING && p.Authorization == AuthIntune {
+			var ended bool
+			if err := m.turn.outside(ctx, func() error { ended = s.report(ctx, p, m.transaction); return nil }); err != nil {
+				return reply{}, nil, err
+			}
+			if ended {
+				r, err = s.poll(ctx, p, m)
+			}
 		}
 		return r, nil, err
 	case wire.GetCert:
@@ -143,7 +150,7 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	}
 	r, err := enroll()
 	if p.Authorization == AuthIntune {
-		r, err = s.withIntune(ctx, p, m.transaction, req, r, err, enroll)
+		r, err = s.withIntune(ctx, p, m, req, r, err, enroll)
 	}
 	return r, req, err
 }
@@ -187,20 +194,13 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 			return reply{}, refuse(wire.BadMessageCheck, causeSignerMismatch)
 		}
 	}
-	// The key of a revoked certificate is never certified again.
-	var revoked bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests q JOIN versions v ON v.id=q.version_id
-		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR q.version_id=?3) AND (EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
-		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint)))`, p.ID, r.key, previous.version).Scan(&revoked); err != nil {
+	if err := s.checkRevoked(ctx, tx, p.ID, r.key, previous.key); err != nil {
 		return reply{}, err
-	}
-	if revoked {
-		return reply{}, refuse(wire.BadRequest, causeRevoked)
 	}
 
 	allowed := p.allow(r) // completes the identity, which the comparison below needs
 	replaces := previous.version
-	known, err := s.known(ctx, tx, p.ID, m.transaction, r, renewal, replaces)
+	known, err := s.known(ctx, tx, p, m.transaction, r, renewal, replaces)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return reply{}, err
 	}
@@ -235,11 +235,17 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	challenge := ""
 	if renewal {
 		row.kind = "17"
+		replaced, err := s.replaced(ctx, tx, p, previous.version)
+		if err != nil {
+			return reply{}, err
+		}
 		switch {
 		case !p.AllowRenewal:
 			return reply{}, refuse(wire.BadRequest, causeRenewalOff)
 		case !s.now().Before(previousEnd):
 			return reply{}, refuse(wire.BadCertID, causeExpired)
+		case replaced:
+			return reply{}, refuse(wire.BadRequest, causeReplaced)
 		case s.now().Before(previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)):
 			return reply{}, refuse(wire.BadTime, causeTooEarly)
 		case !previous.identity.equal(r.identity):
@@ -293,7 +299,7 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		}
 		return reply{}, errValidate
 	}
-	stored := material{PublicKey: r.csr.RawSubjectPublicKeyInfo, Subject: r.csr.RawSubject, SAN: r.san}
+	stored := material{PublicKey: r.csr.RawSubjectPublicKeyInfo, Subject: r.subject, SAN: r.san}
 	if p.Issuer == issuerACME {
 		stored = material{}
 	}
@@ -330,16 +336,48 @@ func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile,
 	return refuse(wire.BadRequest, causeChallengeUnused)
 }
 
+// checkRevoked refuses keys that belong to a revoked certificate of the
+// profile. Such a key is never certified again and authorizes nothing.
+func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key, signer string) error {
+	var revoked bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests q JOIN versions v ON v.id=q.version_id
+		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3)) AND (EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
+		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint)))`, profile, key, signer).Scan(&revoked); err != nil {
+		return err
+	}
+	if revoked {
+		return refuse(wire.BadRequest, causeRevoked)
+	}
+	return nil
+}
+
+// replaced says whether a certificate was already renewed or is being renewed.
+// It authorizes one successor only. Otherwise a device whose current certificate
+// was revoked could go on with the one before it, and could order any number of
+// certificates. With Intune every renewal has a challenge of its own.
+func (s *Server) replaced(ctx context.Context, q store.Querier, p Profile, version string) (found bool, err error) {
+	if p.Authorization == AuthIntune {
+		return false, nil
+	}
+	return found, q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND replaces=? AND message_type='17' AND state<>'refused')`,
+		p.ID, version).Scan(&found)
+}
+
 // known finds the request a repeated message belongs to. For a renewal that is
 // the request that follows the certificate which signed the message; the one
-// that produced this certificate is its predecessor, not a repetition.
-func (s *Server) known(ctx context.Context, q store.Querier, profile, transaction string, r *request, renewal bool, replaces string) (record, error) {
-	where, args := "", []any{profile, transaction, r.hash}
-	if renewal {
-		where, args = " AND replaces=?", append(args, replaces)
+// that produced this certificate is its predecessor, not a repetition. A device
+// that lost the answer may also ask for the same new key in a new message.
+func (s *Server) known(ctx context.Context, q store.Querier, p Profile, transaction string, r *request, renewal bool, replaces string) (record, error) {
+	match, args := "transaction_id=? OR request_hash=?", []any{p.ID, transaction, r.hash}
+	if renewal && p.Authorization != AuthIntune {
+		match, args = match+" OR key_hash=?", append(args, r.key)
 	}
-	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+` FROM scep_requests WHERE profile_id=? AND state<>'refused'
-		AND (transaction_id=? OR request_hash=?)`+where+" ORDER BY created_ms DESC,rowid DESC LIMIT 1", args...))
+	where := " AND (" + match + ")"
+	if renewal {
+		where, args = where+" AND replaces=?", append(args, replaces)
+	}
+	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND state<>'refused'"+
+		where+" ORDER BY created_ms DESC,rowid DESC LIMIT 1", args...))
 }
 
 // admit is the production gate of every issuance.
@@ -660,6 +698,9 @@ func (s *Server) Approve(ctx context.Context, actor, profile, id string) error {
 		}
 		grant, err := s.admit(ctx, tx, p)
 		if err != nil {
+			return err
+		}
+		if err := s.checkRevoked(ctx, tx, p.ID, row.key, ""); err != nil {
 			return err
 		}
 		// The profile may have changed since the request arrived.

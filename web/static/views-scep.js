@@ -43,7 +43,7 @@
     ['ipRanges', 'IP addresses', 'One address or CIDR range per line.'],
     ['emailDomains', 'Email domains', 'The part after the at sign, one domain per line.'],
     ['upnSuffixes', 'User principal name domains', 'The part after the at sign, one domain per line.'],
-    ['uriPrefixes', 'URI prefixes', 'The start of allowed URIs, for example IntuneDeviceId://.'],
+    ['uriPrefixes', 'URI prefixes', 'The start of allowed URIs, up to a whole host name or path segment. For example IntuneDeviceId:// or https://example.test/printers.'],
   ];
   const SUBJECT = ['O', 'OU', 'C', 'ST', 'L', 'SERIALNUMBER'];
   const subjectLines = (subject = {}) => Object.entries(subject).flatMap(([field, values]) => values.map((v) => field + '=' + v));

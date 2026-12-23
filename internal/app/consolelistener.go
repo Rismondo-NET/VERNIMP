@@ -11,14 +11,20 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 )
 
 // maxPlainHead bounds the request head read from a client that did not start a
 // TLS handshake.
 const maxPlainHead = 8 << 10
+
+// plainWait bounds each step with a client that did not start TLS: its request
+// head, its body and our answer.
+const plainWait = 10 * time.Second
 
 // tlsHandshakeRecord is the first byte of a TLS connection: the record type
 // "handshake".
@@ -97,7 +103,10 @@ func (c *sniffConn) answer(head []byte) {
 		}
 		defer g.leave()
 	}
-	for !bytes.Contains(head, []byte("\r\n\r\n")) {
+	// The first byte came from Read, under the deadline of the HTTP server.
+	c.extend()
+	buf, end := make([]byte, 4<<10), []byte("\r\n\r\n")
+	for complete := bytes.Contains(head, end); !complete; {
 		limit := maxPlainHead
 		if bytes.HasPrefix(head, []byte("GET /scep/")) {
 			limit = maxPlainEnrollment
@@ -105,9 +114,10 @@ func (c *sniffConn) answer(head []byte) {
 		if len(head) >= limit {
 			break
 		}
-		buf := make([]byte, limit-len(head))
-		n, err := c.Conn.Read(buf)
+		n, err := c.Conn.Read(buf[:min(len(buf), limit-len(head))])
+		seen := max(0, len(head)-len(end)+1)
 		head = append(head, buf[:n]...)
+		complete = bytes.Contains(head[seen:], end)
 		if err != nil {
 			break
 		}
@@ -162,6 +172,10 @@ func (c *sniffConn) answer(head []byte) {
 	_, _ = c.Conn.Write(b.Bytes())
 }
 
+func (c *sniffConn) extend() {
+	_ = c.Conn.SetDeadline(clock.Real().Now().Add(plainWait))
+}
+
 // enroll reads the request again, this time with its body, and says whether
 // it was answered.
 func (c *sniffConn) enroll(head []byte) bool {
@@ -171,12 +185,15 @@ func (c *sniffConn) enroll(head []byte) bool {
 		return false
 	}
 	req.RemoteAddr = c.RemoteAddr().String()
+	c.extend()
 	if strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
 		req.Body = &continued{ReadCloser: req.Body, conn: c.Conn}
 	}
 	scoped, finish := withTenantRequest(req)
 	defer finish()
 	response := c.l.enroll(scoped)
+	// Asking Intune may have taken longer than one step.
+	c.extend()
 	if response == nil {
 		return false
 	}

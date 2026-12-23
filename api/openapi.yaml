@@ -12076,7 +12076,7 @@ components:
         ipRanges: {type: array, items: {type: string}}
         emailDomains: {type: array, items: {type: string}}
         upnSuffixes: {type: array, items: {type: string}}
-        uriPrefixes: {type: array, items: {type: string}}
+        uriPrefixes: {type: array, items: {type: string}, description: 'The start of allowed URIs, up to a whole host name or path segment. Without user, query, fragment or dot segments. Only a scheme such as IntuneDeviceId:// allows every URI of it.'}
         subject:
           type: object
           description: Allowed values of O, OU, C, ST, L and SERIALNUMBER.

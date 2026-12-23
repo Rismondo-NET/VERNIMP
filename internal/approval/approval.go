@@ -1060,10 +1060,12 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 		return "", nil
 	}
 	if job.Params[SCEPProfileParam] != "" {
+		// No other approval stands in for the grant.
 		id, err := s.checkSCEPOrder(ctx, q, job, sc)
-		if err == nil || !errors.Is(err, ErrUnavailable) {
-			return id, err
+		if errors.Is(err, ErrUnavailable) {
+			return "", missing("the SCEP profile is off, has no enrollment grant or no longer allows this certificate")
 		}
+		return id, err
 	}
 	if job.ApprovalID != "" {
 		a, err := s.Get(ctx, q, job.ApprovalID)

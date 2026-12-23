@@ -45,6 +45,7 @@ var (
 	errMissing  = errors.New("no such enrollment service")
 	errHeld     = errors.New("enrollment is paused")
 	errLater    = errors.New("the request has to be repeated")
+	errBusy     = errors.New("too many requests wait for an answer")
 	errValidate = errors.New("Intune has to validate the challenge first")
 )
 
@@ -86,8 +87,9 @@ type Server struct {
 	sources  *ratelimit.Limiter
 	profiles *ratelimit.Limiter
 	busy     chan struct{}
-	// reporting lets one caller at a time send reports to Intune.
-	reporting sync.Mutex
+
+	mu     sync.Mutex
+	intune map[string]*intuneLane // by profile
 }
 
 func New(ca *issuingca.Authority, opt Options) (*Server, error) {
@@ -101,7 +103,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
-		busy:     make(chan struct{}, 8)}, nil
+		busy:     make(chan struct{}, 8), intune: map[string]*intuneLane{}}, nil
 }
 
 func origin(raw, scheme string) string {

@@ -78,7 +78,8 @@ type Names struct {
 	// EmailDomains and UPNSuffixes are the part after the at sign.
 	EmailDomains []string `json:"emailDomains"`
 	UPNSuffixes  []string `json:"upnSuffixes"`
-	// URIPrefixes match the start of a URI.
+	// URIPrefixes match the start of a URI. A prefix ends at a whole host name or
+	// path segment.
 	URIPrefixes []string `json:"uriPrefixes"`
 	// Subject lists the values allowed for further subject fields.
 	Subject map[string][]string `json:"subject"`
@@ -243,8 +244,12 @@ func (n Names) validate() error {
 		}
 	}
 	for _, p := range n.URIPrefixes {
-		if u, err := url.Parse(p); err != nil || u.Scheme == "" {
+		u, err := url.Parse(p)
+		if err != nil || u.Scheme == "" {
 			return fmt.Errorf("%q must start with a URI scheme", p)
+		}
+		if u.User != nil || strings.ContainsAny(p, "?#") || dotSegments(u) {
+			return fmt.Errorf("%q must be a scheme, a host and a path without user, query, fragment or dot segments", p)
 		}
 	}
 	for field, values := range n.Subject {
@@ -291,9 +296,47 @@ func matches(patterns []string, value string) bool {
 	return slices.ContainsFunc(patterns, func(p string) bool { return glob(p, value) })
 }
 
+// atDomain allows exactly one at sign. Programs disagree about which one of
+// several separates the domain.
 func atDomain(domains []string, value string) bool {
-	i := strings.LastIndex(value, "@")
-	return i > 0 && slices.Contains(domains, strings.ToLower(value[i+1:]))
+	local, domain, ok := strings.Cut(value, "@")
+	return ok && local != "" && !strings.ContainsAny(local, " \t<>()[],;:\\\"") && slices.Contains(domains, strings.ToLower(domain))
+}
+
+// uriWithin says whether value lies below prefix. A prefix that is only a scheme
+// allows every URI of that scheme.
+func uriWithin(prefix, value string) bool {
+	p, err := url.Parse(prefix)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.User != nil || u.Scheme != p.Scheme || dotSegments(u) {
+		return false
+	}
+	switch {
+	case p.Opaque != "":
+		return below(p.Opaque, u.Opaque)
+	case p.Host == "" && p.Path == "":
+		return true
+	default:
+		return u.Opaque == "" && strings.EqualFold(u.Host, p.Host) && below(p.EscapedPath(), u.EscapedPath())
+	}
+}
+
+// below compares whole parts, so that /printers does not allow /printers-2.
+func below(prefix, value string) bool {
+	rest, ok := strings.CutPrefix(value, prefix)
+	return ok && (prefix == "" || rest == "" || strings.ContainsAny(prefix[len(prefix)-1:], "/:") || rest[0] == '/' || rest[0] == ':')
+}
+
+// dotSegments finds parts that a reader of the URI may resolve to another path.
+func dotSegments(u *url.URL) bool {
+	path := u.Path + u.Opaque
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	return strings.Contains(path, "\\") || slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool { return part == "." || part == ".." })
 }
 
 func (n Names) allowsDNS(name string) bool {
@@ -327,7 +370,7 @@ func (s Settings) allow(r *request) error {
 		case pki.SANUPN:
 			ok = atDomain(s.Names.UPNSuffixes, san.Value)
 		case pki.SANURI:
-			ok = slices.ContainsFunc(s.Names.URIPrefixes, func(p string) bool { return strings.HasPrefix(san.Value, p) })
+			ok = slices.ContainsFunc(s.Names.URIPrefixes, func(p string) bool { return uriWithin(p, san.Value) })
 		}
 		if !ok {
 			return refuse(wire.BadRequest, causeName)

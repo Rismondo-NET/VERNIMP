@@ -1153,6 +1153,9 @@ func (s *Service) admitRetry(ctx context.Context, tx *sql.Tx, job engine.Job, sc
 		if !errors.As(err, &parked) {
 			return id, err
 		}
+		if job.Params[approval.SCEPProfileParam] != "" {
+			return "", conflictf("%s", parked.Reason) // a retry approval would not help
+		}
 	}
 	// A generic job retry cannot authorize removal. The replacement grant
 	// must name the same action and objects as the gate before removal.

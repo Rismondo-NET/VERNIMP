@@ -172,16 +172,16 @@ func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile,
 		return
 	}
 	// Decryption and signing are the expensive part of an anonymous request.
-	select {
-	case s.busy <- struct{}{}:
-		defer func() { <-s.busy }()
-	default:
-		w.Header().Set("Retry-After", "2")
-		fail(w, http.StatusServiceUnavailable, "busy")
+	t := s.enter()
+	if t == nil {
+		busy(w)
 		return
 	}
-	data, err := s.operate(r.Context(), p, raw, host)
+	defer t.leave()
+	data, err := s.operate(r.Context(), p, raw, host, t)
 	switch {
+	case errors.Is(err, errBusy):
+		busy(w)
 	case errors.Is(err, errUnreadable):
 		fail(w, http.StatusBadRequest, "the message is not a readable SCEP message")
 	case errors.Is(err, errMissing):
@@ -196,6 +196,49 @@ func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile,
 		s.internal(w, err)
 	default:
 		s.write(w, pkiType, data)
+	}
+}
+
+func busy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "2")
+	fail(w, http.StatusServiceUnavailable, "busy")
+}
+
+// turn is one of the few places for decrypting, signing and storing. Whoever
+// waits for Microsoft gives it back meanwhile. Otherwise a few requests to one
+// Intune profile would stop every other profile.
+type turn struct {
+	places chan struct{}
+	held   bool
+}
+
+// enter returns nil when every place is taken.
+func (s *Server) enter() *turn {
+	select {
+	case s.busy <- struct{}{}:
+		return &turn{s.busy, true}
+	default:
+		return nil
+	}
+}
+
+func (t *turn) leave() {
+	if t.held {
+		t.held = false
+		<-t.places
+	}
+}
+
+// outside runs work without the place and takes one again afterwards.
+func (t *turn) outside(ctx context.Context, work func() error) error {
+	t.leave()
+	err := work()
+	select {
+	case t.places <- struct{}{}:
+		t.held = true
+		return err
+	case <-ctx.Done():
+		return errors.Join(ctx.Err(), err)
 	}
 }
 

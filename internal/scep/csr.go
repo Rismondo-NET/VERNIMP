@@ -1,6 +1,7 @@
 package scep
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -107,7 +108,8 @@ type request struct {
 	csr       *x509.CertificateRequest
 	challenge string
 	identity  identity
-	san       []byte // the subject alternative names exactly as requested, nil when absent
+	subject   []byte // the checked subject, encoded here
+	san       []byte // the checked alternative names, encoded here, nil when absent
 	keyType   string
 	hash      string // of the request
 	key       string // of the public key
@@ -145,16 +147,17 @@ func parseCSR(der []byte) (*request, error) {
 	if r.challenge, err = x509util.ParseChallengePassword(der); err != nil || len(r.challenge) > maxCSR {
 		return nil, badCSR(causeCSR)
 	}
-	if r.identity.Subject, err = parseSubject(csr.RawSubject); err != nil {
+	if r.identity.Subject, r.subject, err = parseSubject(csr.RawSubject); err != nil {
 		return nil, err
 	}
+	var san []byte
 	for _, e := range csr.Extensions {
 		switch {
 		case e.Id.Equal(oidSAN):
-			if r.san != nil {
+			if san != nil {
 				return nil, badCSR(causeCSR)
 			}
-			r.san = e.Value
+			san = e.Value
 		case e.Id.Equal(oidBasicConstraints):
 			var fields []asn1.RawValue
 			if rest, err := asn1.Unmarshal(e.Value, &fields); err != nil || len(rest) != 0 {
@@ -172,9 +175,12 @@ func parseCSR(der []byte) (*request, error) {
 			// the certificate come from the profile and the CA.
 		}
 	}
-	if r.san != nil {
-		if r.identity.SANs, err = parseSANs(csr, r.san); err != nil {
+	if san != nil {
+		if r.identity.SANs, err = parseSANs(csr, san); err != nil {
 			return nil, err
+		}
+		if r.san, err = encodeSANs(r.identity.SANs); err != nil {
+			return nil, badCSR(causeSAN)
 		}
 	}
 	if len(r.identity.SANs) == 0 && r.identity.commonName() == "" {
@@ -188,10 +194,12 @@ func digestOf(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func parseSubject(raw []byte) ([]attribute, error) {
+// parseSubject also returns the subject encoded again from the values it has
+// read, so that the CA never signs bytes a device chose.
+func parseSubject(raw []byte) ([]attribute, []byte, error) {
 	var sequence pkix.RDNSequence
 	if rest, err := asn1.Unmarshal(raw, &sequence); err != nil || len(rest) != 0 {
-		return nil, badCSR(causeCSR)
+		return nil, nil, badCSR(causeCSR)
 	}
 	out := []attribute{}
 	for _, set := range sequence {
@@ -199,16 +207,20 @@ func parseSubject(raw []byte) ([]attribute, error) {
 			kind := subjectTypes[entry.Type.String()]
 			value, ok := entry.Value.(string)
 			if kind == "" {
-				return nil, badCSR(causeSubject)
+				return nil, nil, badCSR(causeSubject)
 			}
 			if !ok || !cleanText(value, 128) || (kind == "CN" && len([]rune(value)) > 64) ||
 				(kind == "CN" && slices.ContainsFunc(out, func(a attribute) bool { return a.Type == "CN" })) {
-				return nil, badCSR(causeSubject)
+				return nil, nil, badCSR(causeSubject)
 			}
 			out = append(out, attribute{kind, value})
 		}
 	}
-	return out, nil
+	encoded, err := asn1.Marshal(sequence)
+	if err != nil {
+		return nil, nil, badCSR(causeSubject)
+	}
+	return out, encoded, nil
 }
 
 // cleanText keeps control characters out of names, inventory and audit rows.
@@ -219,8 +231,52 @@ func cleanText(s string, limit int) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || (r >= 0x7f && r < 0xa0) || r == 0xfffd })
 }
 
-// parseSANs reads every alternative name. An unknown kind is refused, because
-// the extension is copied into the certificate as it was signed by the device.
+// otherName is an alternative name that holds a user principal name.
+type otherName struct {
+	Type  asn1.ObjectIdentifier
+	Value string `asn1:"explicit,tag:0,utf8"`
+}
+
+func encodeUPN(upn string) ([]byte, error) {
+	return asn1.MarshalWithParams(otherName{oidUPN, upn}, "tag:0")
+}
+
+// encodeSANs writes the extension from the checked names, so that the
+// certificate says exactly what the profile allowed and the operator sees.
+func encodeSANs(sans []pki.SAN) ([]byte, error) {
+	var out []asn1.RawValue
+	for _, san := range sans {
+		entry := asn1.RawValue{Class: asn1.ClassContextSpecific, Bytes: []byte(san.Value)}
+		switch san.Type {
+		case pki.SANEmail:
+			entry.Tag = 1
+		case pki.SANDNS:
+			entry.Tag = 2
+		case pki.SANURI:
+			entry.Tag = 6
+		case pki.SANIP:
+			ip := net.ParseIP(san.Value)
+			if four := ip.To4(); four != nil {
+				ip = four
+			}
+			entry.Tag, entry.Bytes = 7, ip
+		case pki.SANUPN:
+			der, err := encodeUPN(san.Value)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, asn1.RawValue{FullBytes: der})
+			continue
+		}
+		if entry.Tag == 0 || len(entry.Bytes) == 0 || (san.Type != pki.SANIP && !namepolicy.ASCII(san.Value)) {
+			return nil, badCSR(causeSAN)
+		}
+		out = append(out, entry)
+	}
+	return asn1.Marshal(out)
+}
+
+// parseSANs reads every alternative name and refuses an unknown kind.
 func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 	var entries []asn1.RawValue
 	if rest, err := asn1.Unmarshal(raw, &entries); err != nil || len(rest) != 0 || len(entries) == 0 || len(entries) > maxNames {
@@ -244,18 +300,15 @@ func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 		case 1, 2, 6, 7: // email, DNS, URI and IP address are parsed by crypto/x509
 			known++
 		case 0:
-			var other struct {
-				Type  asn1.ObjectIdentifier
-				Value asn1.RawValue `asn1:"explicit,tag:0"`
-			}
-			var upn string
-			if rest, err := asn1.UnmarshalWithParams(e.FullBytes, &other, "tag:0"); err != nil || len(rest) != 0 || !other.Type.Equal(oidUPN) {
+			var other otherName
+			if rest, err := asn1.UnmarshalWithParams(e.FullBytes, &other, "tag:0"); err != nil || len(rest) != 0 || !other.Type.Equal(oidUPN) || !strings.Contains(other.Value, "@") {
 				return nil, badCSR(causeSAN)
 			}
-			if rest, err := asn1.Unmarshal(other.Value.Bytes, &upn); err != nil || len(rest) != 0 || !strings.Contains(upn, "@") {
+			// The parser ignores further fields and accepts other string types.
+			if der, err := encodeUPN(other.Value); err != nil || !bytes.Equal(der, e.FullBytes) {
 				return nil, badCSR(causeSAN)
 			}
-			if err := add(pki.SANUPN, upn); err != nil {
+			if err := add(pki.SANUPN, other.Value); err != nil {
 				return nil, err
 			}
 		default:

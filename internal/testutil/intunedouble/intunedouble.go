@@ -64,6 +64,7 @@ type Double struct {
 	calls      map[string]int
 	reports    []Report
 	problems   []string
+	held       chan struct{}
 }
 
 // Start runs the double until the test ends. An unexpected request fails the
@@ -121,12 +122,27 @@ func (d *Double) Answer(operation, code string) {
 	d.answers[operation] = code
 }
 
-// Fail forces the HTTP status of an operation, of token or of endpoints. Zero
+// Fail forces the HTTP status of an operation, of token or of endpoints. An
+// operation followed by a space and a transaction ID fails only that one. Zero
 // ends that.
 func (d *Double) Fail(operation string, status int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.status[operation] = status
+}
+
+// Hold keeps every request waiting until release is called.
+func (d *Double) Hold() (release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	held := make(chan struct{})
+	d.held = held
+	return sync.OnceFunc(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.held = nil
+		close(held)
+	})
 }
 
 // Calls counts the requests to an operation.
@@ -150,6 +166,12 @@ func answer(w http.ResponseWriter, status int, v any) {
 }
 
 func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	held := d.held
+	d.mu.Unlock()
+	if held != nil {
+		<-held
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
@@ -249,6 +271,10 @@ func (d *Double) operation(w http.ResponseWriter, r *http.Request, operation str
 	if operation == "validateRequest" {
 		got = body.Request
 		code = d.validate(got.Request)
+	}
+	if status := d.status[operation+" "+got.Transaction]; status != 0 {
+		answer(w, status, nil)
+		return
 	}
 	if got.Transaction == "" || got.Caller == "" || got.Request == "" {
 		d.problems = append(d.problems, "incomplete body of "+operation)

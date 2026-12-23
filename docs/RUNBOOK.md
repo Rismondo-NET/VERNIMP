@@ -468,7 +468,7 @@ A SCEP profile gives printers, network devices and managed clients an address wh
    - **Shared challenge** — Every device uses the same password. Anyone who learns it can enroll every allowed name. Keep the allowed names narrow.
    - **Manual approval** — Each new request waits for an administrator. Up to 100 requests wait at a time, for up to 7 days.
    - **Microsoft Intune** — Intune gives each managed device its own challenge, and VERNIMP asks Intune about every request. See [Devices managed by Intune](#devices-managed-by-intune).
-3. Enter the allowed names. A kind of name with no entry is refused. `*.example.test` allows every name one level below. IP addresses, email domains, user principal name domains, URI prefixes and further subject fields are under **Advanced**. A certificate request with any name outside this list is refused as a whole.
+3. Enter the allowed names. A kind of name with no entry is refused. `*.example.test` allows every name one level below. IP addresses, email domains, user principal name domains, URI prefixes and further subject fields are under **Advanced**. A URI prefix covers whole parts only: `https://example.test/printers` allows `https://example.test/printers/7`, but neither `https://example.test/printers-2` nor another host. A certificate request with any name outside this list is refused as a whole.
 4. Check the certificate use, device keys, validity, hourly limit and renewal window. SCEP encrypts its replies to the device key, so only RSA keys from 2048 to 4096 bits work.
 5. For a shared challenge, copy the value when it is shown. It is stored encrypted and cannot be shown again. **Replace challenge…** ends the old one for new devices.
 
@@ -481,7 +481,7 @@ VERNIMP can take the request of a device and order the certificate from an ACME 
 - A public CA issues DNS names only, and only names under your own public domains. It does not issue user names, email addresses, IP addresses, internal names such as `printer.local`, or certificates only for client authentication. VERNIMP refuses a profile that asks for these. Use a VERNIMP CA for them.
 - Every allowed name must lie in a zone of a selected DNS provider. The CA decides the validity and the certificate use. It usually leaves out further subject fields.
 - A shared challenge is not offered, because the device sends it inside the request and the CA would receive it. A one-time challenge is spent before the order starts. If the order fails, create a new one.
-- The device waits while the order runs and asks again by itself. **Enrollments** shows **Waiting for the public CA**, and the certificate page shows the steps. If an order stops for a missing approval or a DNS problem, fix the cause and retry the job there. The device then receives the certificate of the same order. A failed order ends the request as **Refused**, and the device has to start again.
+- The device waits while the order runs and asks again by itself. **Enrollments** shows **Waiting for the public CA**, and the certificate page shows the steps. If an order stops for a missing approval or a DNS problem, fix the cause and retry the job there. A production order also stops when the profile is turned off or no longer allows its names or key type. No other approval replaces the grant. The device then receives the certificate of the same order. A failed order ends the request as **Refused**, and the device has to start again.
 - SCEP needs a certificate to encrypt requests to. A public CA provides none, so devices receive a registration certificate of VERNIMP as the CA certificate. Compare its fingerprint with **Registration certificate fingerprint (SHA-256)**. VERNIMP renews it, and devices that stored the old one have to fetch it again.
 - Revoke such a certificate on its own page, under **Versions**.
 
@@ -547,6 +547,7 @@ A profile answers over HTTPS only. If a device cannot validate the console certi
 ### Renew, replay and revoke
 
 - A device renews by signing with its current certificate. It needs no challenge, except with Intune. The names must be the same, the certificate must come from this profile, still be valid and be inside the renewal window. A revoked or expired certificate cannot renew.
+- A certificate can be renewed once. After that only the newer one renews, so revoking the current certificate of a device also stops it from going back to the one before. If a device lost its new certificate, enroll it again like a new device. With Intune the challenge decides about every renewal instead.
 - A device that repeats a request receives the same certificate again. The transaction ID and the request are recorded before anything is signed, so a lost reply never leads to a second certificate.
 - **Revoke…** under **Enrollments** opens the usual revocation of the issuing CA. For a public CA, **Open to revoke** leads to the certificate. The key of a revoked certificate cannot be certified again through the profile.
 - **Turn off…** stops enrollment and renewal at once. The address then answers like one that does not exist. A profile that issued certificates cannot be deleted.

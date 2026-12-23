@@ -243,3 +243,62 @@ func TestSCEPPublicCAOrderRunsUnderTheGrant(t *testing.T) {
 		t.Fatalf("under the new grant: %v\n%s", reply.PKIStatus, w.jobs())
 	}
 }
+
+// A grant covers what the profile allows now. An order from before a change
+// does not run under the next grant when the profile no longer allows it, and
+// no other approval helps it.
+func TestSCEPPublicCAOrderFollowsTheProfile(t *testing.T) {
+	w, admin := publicSCEP(t)
+	w.exec("UPDATE ca_profiles SET environment='production' WHERE id=?", w.caID)
+	body := publicBody(w, "Production", "manual")
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + created["id"].(string)
+	change := func(names []string, keys []string, enabled bool) {
+		t.Helper()
+		// The guard keeps production away from the loopback CA. The profile and the
+		// certificate of the order stay production.
+		w.exec("UPDATE ca_profiles SET environment='production' WHERE id=?", w.caID)
+		body["names"], body["keyTypes"], body["enabled"] = map[string]any{"dns": names}, keys, true
+		admin.must(200, "PUT", path, body)
+		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
+			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
+		if !enabled {
+			body["enabled"] = false
+			admin.must(200, "PUT", path, body)
+		}
+	}
+	all, rsa := []string{"*.lab.example.test"}, []string{"rsa-2048"}
+	change(all, rsa, true)
+	device := newSCEPDevice(w, created["url"].(string))
+	device.enroll("box.lab.example.test", "")
+	request := scepHistory(admin, path)[0]["id"].(string)
+	admin.must(204, "POST", path+"/requests/"+request+"/approve", nil)
+	job := w.newestJob()
+	for i, step := range []struct {
+		names, keys []string
+		enabled     bool
+	}{{[]string{"only.lab.example.test"}, rsa, true}, {all, []string{"rsa-4096"}, true}, {all, rsa, false}} {
+		change(step.names, step.keys, step.enabled)
+		if grant := admin.must(200, "GET", path, nil); grant["grantState"] != "active" {
+			t.Fatalf("step %d: profile = %v", i, grant)
+		}
+		w.exec("UPDATE ca_profiles SET environment='lab' WHERE id=?", w.caID)
+		if i > 0 {
+			if out := admin.must(409, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil); !strings.Contains(fmt.Sprint(out), "SCEP profile is off") {
+				t.Fatalf("step %d: %v", i, out)
+			}
+		}
+		w.drive()
+		if got := w.newestJob(); got.ID != job.ID || got.State != engine.JobNeedsAttention || got.CauseCode != "approval_missing" || w.ca.Requests(pebbletest.PathNewOrder) != 0 {
+			t.Fatalf("step %d: %d orders\n%s", i, w.ca.Requests(pebbletest.PathNewOrder), w.jobs())
+		}
+	}
+	change(all, rsa, true)
+	w.exec("UPDATE ca_profiles SET environment='lab' WHERE id=?", w.caID)
+	admin.must(http.StatusAccepted, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
+	w.drive()
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS {
+		t.Fatalf("with a profile that allows it again: %v\n%s", reply.PKIStatus, w.jobs())
+	}
+}

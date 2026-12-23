@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
@@ -20,9 +21,10 @@ import (
 // Enrolled is the identity of a device or user certificate whose names a SCEP
 // profile has already checked, together with the usages of that profile.
 type Enrolled struct {
+	// RawSubject is encoded from the checked values, never copied from a request.
 	RawSubject []byte
-	// SAN is the value of the subject alternative name extension, copied from
-	// the signed request. It is nil when CSRLeaf.DNSNames holds all names.
+	// SAN is the value of the subject alternative name extension, encoded from
+	// the checked names. It is nil when CSRLeaf.DNSNames holds all names.
 	SAN []byte
 	// OtherNames says that the identity has a part which is neither a DNS name
 	// nor an IP address, including a common name that repeats neither.
@@ -60,6 +62,9 @@ func checkChainConstraints(leaf *x509.Certificate, chain []*x509.Certificate, no
 	for _, c := range chain[:len(chain)-1] {
 		intermediates.AddCert(c)
 	}
+	// Without a subject the alternative names are critical, and crypto/x509 does
+	// not know a user principal name. The profile has checked it.
+	leaf.UnhandledCriticalExtensions = slices.DeleteFunc(leaf.UnhandledCriticalExtensions, subjectAltName.Equal)
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: now,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		return fmt.Errorf("%w: the certificate would not validate under the issuing chain", ErrCSRPolicy)

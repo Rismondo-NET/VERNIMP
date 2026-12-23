@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/des"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
@@ -44,6 +46,7 @@ type message struct {
 	nonce       []byte
 	signer      *x509.Certificate
 	envelope    []byte
+	turn        *turn
 }
 
 // refusal is a definite answer for the client. info goes on the wire, cause is
@@ -118,20 +121,22 @@ func printable(s string, limit int) bool {
 	return true
 }
 
-// raKey hides whether the RSA step failed. A wrong ciphertext yields a random
-// content key, so that every bad envelope fails in the same later step and the
-// endpoint is no padding oracle. Content keys that are not AES keys are replaced
-// too, which also refuses single and triple DES.
+// raKey hides whether the RSA step failed. A wrong ciphertext yields a content
+// key nobody can predict, so that every bad envelope fails in the same later
+// step and the endpoint is no padding oracle. The same ciphertext always yields
+// the same key, because a changing outcome would show that the step failed.
+// Content keys that are not AES keys are replaced too, which also refuses single
+// and triple DES.
 type raKey struct{ *rsa.PrivateKey }
 
 func (k raKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
-	random := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil {
-		return nil, err
-	}
+	seed := sha256.Sum256(k.D.Bytes())
+	mac := hmac.New(sha256.New, seed[:])
+	mac.Write(ciphertext)
+	replacement := mac.Sum(nil)[:16]
 	plain, err := k.PrivateKey.Decrypt(rand.Reader, ciphertext, opts)
 	if err != nil || (len(plain) != 16 && len(plain) != 32) {
-		return random, nil
+		return replacement, nil
 	}
 	return plain, nil
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	wire "github.com/smallstep/scep"
@@ -26,11 +27,33 @@ const (
 	intuneWarning   = 30 * 24 * time.Hour
 	intuneTimeout   = 25 * time.Second
 	reportLife      = 7 * 24 * time.Hour
+	// intuneCalls is how many devices of one profile wait for Intune at a time.
+	intuneCalls = 8
+	// reportFailures ends a round of reports when Microsoft answers none.
+	reportFailures = 3
 
 	reportPending = "pending"
 	reportSent    = "sent"
 	reportFailed  = "failed"
 )
+
+// intuneLane keeps the calls of one profile apart from those of the others.
+type intuneLane struct {
+	calls chan struct{}
+	// reporting lets one caller at a time send reports.
+	reporting sync.Mutex
+}
+
+func (s *Server) lane(profile string) *intuneLane {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.intune[profile]
+	if l == nil {
+		l = &intuneLane{calls: make(chan struct{}, intuneCalls)}
+		s.intune[profile] = l
+	}
+	return l
+}
 
 // IntuneCertificate is the public half of the credential an administrator adds
 // to the app registration.
@@ -219,12 +242,21 @@ var reportable = []string{causeKeyType, causeName, causeSubject, causeLimit, cau
 // withIntune finishes what enroll started. Intune is asked between two
 // transactions, never inside one: the first decides that everything else is in
 // order, the second decides again and issues.
-func (s *Server) withIntune(ctx context.Context, p Profile, transaction string, req *request, r reply, err error, enroll func() (reply, error)) (reply, error) {
+func (s *Server) withIntune(ctx context.Context, p Profile, m *message, req *request, r reply, err error, enroll func() (reply, error)) (reply, error) {
 	var no *refusal
 	refused := errors.As(err, &no) && req.challenge != "" && slices.Contains(reportable, no.cause)
 	if refused || errors.Is(err, errValidate) {
-		if e := s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
-			return s.opts.Intune.Validate(ctx, app, transaction, req.csr.Raw)
+		if e := m.turn.outside(ctx, func() error {
+			calls := s.lane(p.ID).calls
+			select {
+			case calls <- struct{}{}:
+				defer func() { <-calls }()
+			default:
+				return errBusy
+			}
+			return s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error {
+				return s.opts.Intune.Validate(ctx, app, m.transaction, req.csr.Raw)
+			})
 		}); e != nil {
 			if refused {
 				return r, err
@@ -240,10 +272,17 @@ func (s *Server) withIntune(ctx context.Context, p Profile, transaction string, 
 			no.report = true
 		}
 	}
-	if err == nil && r.status == wire.PENDING && s.report(ctx, p, transaction) {
+	if err != nil || r.status != wire.PENDING {
+		return r, err
+	}
+	var ended bool
+	if e := m.turn.outside(ctx, func() error { ended = s.report(ctx, p, m.transaction); return nil }); e != nil {
+		return reply{}, e
+	}
+	if ended {
 		return enroll()
 	}
-	return r, err
+	return r, nil
 }
 
 // intuneRefusal keeps a definite answer apart from a failure to get one. After
@@ -270,10 +309,11 @@ func (s *Server) intuneRefusal(err error) error {
 // after its report, as Microsoft requires of a third-party CA. A report whose
 // answer was lost is sent again with the same transaction ID.
 func (s *Server) report(ctx context.Context, p Profile, transaction string) bool {
-	if !s.reporting.TryLock() {
+	lane := s.lane(p.ID)
+	if !lane.reporting.TryLock() {
 		return false // the device asks again
 	}
-	defer s.reporting.Unlock()
+	defer lane.reporting.Unlock()
 	if s.requireWork(ctx, s.db()) != nil {
 		return false
 	}
@@ -299,7 +339,7 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
 		return false
 	}
-	ended := false
+	ended, failures := false, 0
 	for _, o := range waiting {
 		err := s.reportOne(ctx, p, o.record)
 		var no *intune.Rejected
@@ -311,7 +351,10 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			result, detail["answer"] = reportFailed, "unreachable"
 		case err != nil:
 			s.opts.Log.Warn("a report to Intune was not delivered", "request", o.id, "error", err.Error())
-			return ended
+			if failures++; failures == reportFailures {
+				return ended
+			}
+			continue
 		}
 		detail["report"] = result
 		if err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
