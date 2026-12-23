@@ -604,7 +604,7 @@ Public CAs limit how many certificates they issue for a domain. Set **Certificat
 5. Enter a name the profile allows and the challenge password. For manual approval leave the password empty.
 6. Start the enrollment and read the outcome under **Enrollments**. Every refused request states its cause. The device itself often shows only a general failure.
 
-Before approving a request by hand, open **Approve…** and compare the key fingerprint with the device when it shows one. A request proves possession of a key. It does not prove which device sent it. The dialog also shows every subject field of the request. **Deny…** refuses this one request and does not block the device. A new request with another transaction ID waits for a decision again. Many devices derive that ID from their key, so they need a new key first.
+Before approving a request by hand, open **Approve…** and compare the key fingerprint with the device when it shows one. A request proves possession of a key. It does not prove which device sent it. The dialog also shows every subject field of the request. **Deny…** refuses this one request and does not block the device. The identical request stays refused. A changed request with another transaction ID waits for a decision again. Many devices derive that ID from their key, so they need a new key first.
 
 ### Devices managed by Intune
 
