@@ -125,7 +125,8 @@ function Invoke-WorkerFastParallelSuite {
             }
         }
 
-        $deadlineMs = 600000
+        # A hang guard only. GitHub runs all shards of both shells on four cores.
+        $deadlineMs = 1080000
         foreach ($job in $jobs) {
             $remaining = [Math]::Max(1, $deadlineMs - [int]$suiteWatch.ElapsedMilliseconds)
             if (!$job.Process.WaitForExit($remaining)) {
