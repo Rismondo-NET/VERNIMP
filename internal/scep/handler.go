@@ -1,0 +1,239 @@
+package scep
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/smallstep/pkcs7"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+const (
+	prefix = "/scep/"
+	// maxQuery holds a message of maxMessage bytes in base64 with every
+	// character escaped as in practice.
+	maxQuery = 2 * maxMessage
+)
+
+// SplitPath returns the profile ID of an enrollment URL. Clients append the
+// name of the original CGI program to the address they were given.
+func SplitPath(u *url.URL) (string, bool) {
+	rest, ok := strings.CutPrefix(u.Path, prefix)
+	if !ok || u.RawPath != "" {
+		return "", false
+	}
+	id, tail, _ := strings.Cut(rest, "/")
+	switch tail {
+	case "", "pkiclient.exe", "cgi-bin/pkiclient.exe":
+	default:
+		return "", false
+	}
+	return id, id != "" && len(id) <= 64
+}
+
+// Missing is the answer for every address that is not in service. An unknown,
+// a disabled and another tenant's profile look the same.
+func Missing(w http.ResponseWriter) {
+	fail(w, http.StatusNotFound, "no enrollment service at this address")
+}
+
+func fail(w http.ResponseWriter, status int, text string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, text+"\n")
+}
+
+// ServeHTTP answers over TLS.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.serve(w, r) }
+
+// AllowsPlain says whether the profile answers without TLS. SCEP protects its
+// messages itself, but plain HTTP shows names and lets an attacker on the path
+// substitute the CA certificate for a device that does not compare fingerprints.
+func (s *Server) AllowsPlain(ctx context.Context, u *url.URL) bool {
+	id, ok := SplitPath(u)
+	if !ok {
+		return false
+	}
+	p, err := s.profile(ctx, s.db(), id)
+	return err == nil && p.Enabled && p.AllowHTTP
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	id, ok := SplitPath(r.URL)
+	if !ok {
+		Missing(w)
+		return
+	}
+	p, err := s.profile(r.Context(), s.db(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.internal(w, err)
+		return
+	}
+	if err != nil || !p.Enabled || p.RAExpiresAt == nil {
+		Missing(w)
+		return
+	}
+	// The limit comes after the lookup. Otherwise repeated requests would tell a
+	// disabled profile from an unknown one, which has no server to count them.
+	if ok, wait := s.sources.Allow(ratelimit.SourceKey(host)); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many requests")
+		return
+	}
+	if len(r.URL.RawQuery) > maxQuery {
+		fail(w, http.StatusRequestURITooLong, "the request is too large")
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["operation"]) != 1 || len(query["message"]) > 1 {
+		fail(w, http.StatusBadRequest, "one SCEP operation is required")
+		return
+	}
+	operation := query.Get("operation")
+	if r.Method != http.MethodGet && (r.Method != http.MethodPost || operation != "PKIOperation") {
+		w.Header().Set("Allow", "GET, POST")
+		fail(w, http.StatusMethodNotAllowed, "use GET, or POST for PKIOperation")
+		return
+	}
+	switch operation {
+	case "GetCACaps":
+		caps := []string{"AES", "POSTPKIOperation", "SCEPStandard", "SHA-256", "SHA-512"}
+		if p.AllowRenewal {
+			caps = append(caps, "Renewal")
+		}
+		s.write(w, "text/plain", []byte(strings.Join(caps, "\n")+"\n"))
+	case "GetCACert":
+		data, kind, err := s.caCertificates(r.Context(), p)
+		if errors.Is(err, errMissing) || errors.Is(err, store.ErrNotFound) {
+			Missing(w)
+			return
+		}
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		s.write(w, kind, data)
+	case "PKIOperation":
+		s.pkiOperation(w, r, p, query.Get("message"), host)
+	default:
+		fail(w, http.StatusBadRequest, "this SCEP operation is not supported")
+	}
+}
+
+func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile, message, host string) {
+	if ok, wait := s.profiles.Allow(p.ID); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many requests")
+		return
+	}
+	var raw []byte
+	var err error
+	if r.Method == http.MethodPost {
+		if r.Header.Get("Content-Encoding") != "" {
+			fail(w, http.StatusUnsupportedMediaType, "send the message without content encoding")
+			return
+		}
+		raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
+		var large *http.MaxBytesError
+		if errors.As(err, &large) {
+			fail(w, http.StatusRequestEntityTooLarge, "the message is too large")
+			return
+		}
+	} else {
+		// Some clients send base64 without escaping the plus sign, and some
+		// break it into lines.
+		clean := strings.NewReplacer(" ", "+", "\r", "", "\n", "").Replace(message)
+		if raw, err = base64.StdEncoding.DecodeString(clean); err != nil {
+			raw, err = base64.RawStdEncoding.DecodeString(clean)
+		}
+		if len(raw) > maxMessage {
+			fail(w, http.StatusRequestEntityTooLarge, "the message is too large")
+			return
+		}
+	}
+	if err != nil || len(raw) == 0 {
+		fail(w, http.StatusBadRequest, "the message could not be read")
+		return
+	}
+	// Decryption and signing are the expensive part of an anonymous request.
+	select {
+	case s.busy <- struct{}{}:
+		defer func() { <-s.busy }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	data, err := s.operate(r.Context(), p, raw, host)
+	switch {
+	case errors.Is(err, errUnreadable):
+		fail(w, http.StatusBadRequest, "the message is not a readable SCEP message")
+	case errors.Is(err, errMissing):
+		Missing(w)
+	case errors.Is(err, errHeld):
+		w.Header().Set("Retry-After", "60")
+		fail(w, http.StatusServiceUnavailable, "enrollment is paused")
+	case errors.Is(err, errLater):
+		w.Header().Set("Retry-After", "60")
+		fail(w, http.StatusServiceUnavailable, "the challenge could not be checked, try again later")
+	case err != nil:
+		s.internal(w, err)
+	default:
+		s.write(w, pkiType, data)
+	}
+}
+
+func (s *Server) write(w http.ResponseWriter, kind string, data []byte) {
+	h := w.Header()
+	h.Set("Content-Type", kind)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	s.opts.Log.Error("SCEP request failed", "error", err.Error())
+	w.Header().Set("Retry-After", "30")
+	fail(w, http.StatusInternalServerError, "the request could not be completed")
+}
+
+// caCertificates returns the registration authority followed by the issuing CA
+// and its parents. Behind a public CA there is only the registration authority.
+func (s *Server) caCertificates(ctx context.Context, p Profile) ([]byte, string, error) {
+	credentials, err := s.credentials(ctx, s.db(), p.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	ra := credentials[0].cert
+	if p.Issuer != issuerVernimp {
+		return ra.Raw, "application/x-x509-ca-cert", nil
+	}
+	chain, err := s.ca.Chain(ctx, s.db(), p.CAID)
+	if err != nil {
+		return nil, "", err
+	}
+	var ders bytes.Buffer
+	ders.Write(ra.Raw)
+	for _, c := range chain {
+		ders.Write(c.Raw)
+	}
+	data, err := pkcs7.DegenerateCertificate(ders.Bytes())
+	return data, "application/x-x509-ca-ra-cert", err
+}

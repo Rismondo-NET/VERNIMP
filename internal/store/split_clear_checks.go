@@ -75,7 +75,7 @@ expected(child,col) AS (VALUES ('notification_secrets','secret_id'),('pending_co
 	('platform_updates','token_id'),('worker_operations','password_secret_id'),('issuing_ca_requests','key_secret_id'),
 	('issuing_ca_root_drafts','key_secret_id'),('issuing_ca_generations','key_secret_id'),
 	('issuing_ca_crl_restore_margin','key_secret_id'),('issuing_ca_crl_failures','key_secret_id'),
-	('issuing_ca_versions','key_secret_id'),('discovery_sources','ct_token_secret_id'),('acmes_eab','secret_id'),
+	('issuing_ca_versions','key_secret_id'),('discovery_sources','ct_token_secret_id'),('acmes_eab','secret_id'),('scep_credentials','secret_id'),
 	('heartbeat_settings','url_secret_id'),('manual_certificate_requests','key_secret_id')),
 edges AS (
 	SELECT m.name AS child,f."from" AS col,f."table" AS parent,f."to" AS target,f.seq,f.on_delete,f.on_update

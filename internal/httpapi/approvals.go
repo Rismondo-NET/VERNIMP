@@ -48,7 +48,7 @@ func revokeApprovalName(a approval.Approval, names map[string]string) string {
 	if name := names[a.CertificateID]; name != "" {
 		return name
 	}
-	for _, kind := range []string{"certificate", "version", "acme_profile", "deployment", "job"} {
+	for _, kind := range []string{"certificate", "version", "acme_profile", "scep_profile", "deployment", "job"} {
 		for _, ref := range a.Objects {
 			if ref.Type == kind && names[ref.ID] != "" {
 				return names[ref.ID]
@@ -350,6 +350,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 		CAProfileID   string                       `json:"caProfileId"`
 		ACMEProfileID string                       `json:"acmeProfileId"`
 		ACMEAccountID string                       `json:"acmeAccountId"`
+		SCEPProfileID string                       `json:"scepProfileId"`
 		ReasonCode    *int                         `json:"reasonCode"`
 		CAFingerprint string                       `json:"caFingerprint"`
 		SignedCA      *issuingca.SignedCertificate `json:"signedCa"`
@@ -379,7 +380,7 @@ func (s *Server) previewApproval(c *call) (int, any, error) {
 	question := lifecycle.ApprovalQuestion{Action: in.Action, CertificateID: in.CertificateID, ConsumerID: in.ConsumerID,
 		BindingID: in.BindingID, DeploymentID: in.DeploymentID, ConnectionID: in.ConnectionID, DNSID: in.DNSProfileID, JobID: in.JobID, WorkerHostID: in.WorkerHostID,
 		AdoptionEnvironment: in.AdoptionEnvironment, AgentVersion: in.AgentVersion, AgentSHA256: in.AgentSHA256,
-		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
+		CAProfileID: in.CAProfileID, ACMEProfileID: in.ACMEProfileID, ACMEAccountID: in.ACMEAccountID, SCEPProfileID: in.SCEPProfileID, CAFingerprint: in.CAFingerprint, SignedCA: in.SignedCA,
 		RevocationReason: in.ReasonCode, VersionID: in.VersionID, BindingKind: in.BindingKind, BindingParams: in.BindingParams, MCPPreview: in.MCPPreview,
 		TemplateAssignment: in.TemplateAssignment}
 	if err := s.checkTeamApprovalQuestion(c, question); err != nil {

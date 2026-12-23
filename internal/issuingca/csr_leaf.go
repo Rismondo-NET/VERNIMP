@@ -29,6 +29,9 @@ type CSRLeaf struct {
 	Actor               string
 	RequestID           string
 	ApprovalID          string
+	// Enrolled replaces the subject and usages of a TLS server leaf. Only
+	// IssueEnrolled accepts it.
+	Enrolled *Enrolled
 }
 
 func (a *Authority) LeafPolicy(ctx context.Context, q store.Querier, caID string) (Policy, error) {
@@ -167,7 +170,11 @@ func (a *Authority) IssueCSR(ctx context.Context, tx *sql.Tx, orderID string, c 
 		!slices.EqualFunc(validated.IPAddresses, csr.IPAddresses, net.IP.Equal) {
 		return store.Version{}, fmt.Errorf("%w: the signed CSR names differ from the approved names", ErrCSRPolicy)
 	}
-	csr.Request = validated
+	csr.Request, csr.Enrolled = validated, nil
+	return a.issueCSR(ctx, tx, orderID, c, csr)
+}
+
+func (a *Authority) issueCSR(ctx context.Context, tx *sql.Tx, orderID string, c store.Certificate, csr CSRLeaf) (store.Version, error) {
 	if err := a.CheckCSRLeaf(ctx, tx, c.CAProfileID, csr); err != nil {
 		return store.Version{}, err
 	}

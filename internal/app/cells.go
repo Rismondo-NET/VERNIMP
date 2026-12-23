@@ -373,6 +373,9 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	b.Service.Notifications.SetMessageHint(hint)
 	// Inbound ACME owns a nonce key and validation queue in this cell only.
 	b.API.Enrollment = b.Service.EnableEnrollment(publicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
+	if err := a.enableCellSCEP(ctx, b, row.ID, publicURL, cfg.ACMEGrantWarningDays); err != nil {
+		return nil, err
+	}
 	if err := b.reconcileCell(ctx); err != nil {
 		return nil, err
 	}

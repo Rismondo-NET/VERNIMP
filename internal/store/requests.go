@@ -106,6 +106,14 @@ func SetCertificatePublicCSR(ctx context.Context, q Querier, certID string, der 
 	return err
 }
 
+// ReplaceCertificatePublicCSR is for a client that enrolls again with another
+// key. The caller has checked that no order can still use the previous CSR.
+func ReplaceCertificatePublicCSR(ctx context.Context, q Querier, certID string, der []byte) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO certificate_public_csrs(certificate_id,der) VALUES(?,?)
+		ON CONFLICT(certificate_id) DO UPDATE SET der=excluded.der`, certID, der)
+	return err
+}
+
 // HasCertificatePublicCSR checks custody before first issuance without reading the CSR.
 func HasCertificatePublicCSR(ctx context.Context, q Querier, certID string) (bool, error) {
 	var exists bool

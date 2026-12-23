@@ -2338,6 +2338,10 @@ textarea:not([hidden]) + .device-trust {
   align-items: center;
   min-height: 44px;
 }
+.radio-choices .check small {
+  display: block;
+  color: var(--muted);
+}
 td .row-actions.connection-row-actions {
   flex-wrap: nowrap;
 }

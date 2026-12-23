@@ -48,6 +48,7 @@ const (
 	viaDeviceCode        routeSource = "device-code"        // requests from the tray, without a session
 	viaMCPToken          routeSource = "mcp-token"
 	viaACMEProfile       routeSource = "acme-profile" // /acme/{profile}/
+	viaSCEPProfile       routeSource = "scep-profile" // /scep/{profile}
 	viaIssuingCA         routeSource = "issuing-ca"   // CA ID in the plain /pki/ file name
 )
 
@@ -62,6 +63,8 @@ type crossing struct {
 // Shared reasons, one per call path that several routes take.
 const (
 	profileLookup = "reads tenant_routes and active tenants for the ACME profile (serveEnrollment, public_entry.go)"
+	scepLookup    = "reads tenant_routes and active tenants for the SCEP profile (SCEPFor, public_entry.go)"
+	scepIndex     = "adds or removes the tenant_routes entry of the SCEP profile (enableCellSCEP, app/scep.go)"
 	issuerLookup  = "reads tenant_routes and active tenants for the publishing CA (plainPKI, app/issuingca.go)"
 	// reauthFlow: a tenant re-authentication route starts a directory
 	// confirmation, which is stored in the platform's sign-in flows.
@@ -120,6 +123,10 @@ var crossings = map[string]crossing{
 	"POST /acme/{profile}/order/{id}":       {scopePlatform, profileLookup},
 	"POST /acme/{profile}/orders/{id}":      {scopePlatform, profileLookup},
 	"POST /acme/{profile}/revoke-cert":      {scopePlatform, profileLookup},
+	"GET /scep/{profile}":                   {scopePlatform, scepLookup},
+	"POST /scep/{profile}":                  {scopePlatform, scepLookup},
+	"POST /api/v1/scep-profiles":            {scopePlatform, scepIndex},
+	"DELETE /api/v1/scep-profiles/{id}":     {scopePlatform, scepIndex},
 	"GET /pki/ca_{id}-g{generation}.crl":    {scopePlatform, issuerLookup},
 	"GET /pki/ca_{id}-g{generation}.crt":    {scopePlatform, issuerLookup},
 	"HEAD /pki/ca_{id}-g{generation}.crl":   {scopePlatform, issuerLookup},
@@ -201,7 +208,8 @@ var crossings = map[string]crossing{
 // nonAPIRoutes inventories what is served outside the API contract: the API's
 // not-found answer and the console files (Server.muxes), and the plain HTTP
 // listener of internal/app (consolelistener.go, issuingca.go plainPKI), which
-// answers /pki/ files and redirects everything else to HTTPS. The method "*"
+// answers /pki/ files and the /scep/ profiles that allow it (both listeners share
+// the entries in Routes), and redirects everything else to HTTPS. The method "*"
 // is a pattern without a method. GET patterns also answer HEAD.
 func nonAPIRoutes() []Route {
 	return []Route{

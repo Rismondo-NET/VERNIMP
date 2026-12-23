@@ -41,7 +41,7 @@ func checkSplitActive(ctx context.Context, tx *sql.Tx, installationID, attemptID
 
 	// Keep Q strict. Reuse its data predicates (including foreign_key_check)
 	// with preparing=false and check the third event separately.
-	const latest = 103
+	const latest = 104
 	const prefix = "$argon2id$v=19$m=65536,t=2,p=4$"
 	if !splitActiveInventory(ctx, tx) || !inactiveMigrations(ctx, tx, latest) ||
 		!inactiveCheck(ctx, tx, inactiveIdentity, "platform", false, "", "", installationID) ||

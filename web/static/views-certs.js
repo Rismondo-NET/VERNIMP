@@ -30,6 +30,7 @@
   const orderActive = (job) => ['queued', 'running'].includes(job?.state);
   function renewalTiming(c) {
     if (c.source === 'acme_server') return 'Renewed by the ACME client.';
+    if (c.source === 'scep') return 'Renewed by the device through SCEP.';
     if (c.source === 'csr') return 'Renew by submitting a CSR.';
     const mismatch = c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime. VERNIMP uses a share of the lifetime instead.</small>`;
     if (c.paused) return html`Automatic renewal and delivery are paused. Work already queued can continue.${mismatch}`;
@@ -56,7 +57,7 @@
     button(html`Rename…<span class="visually-hidden"> ${c.name}</span>`, { action: 'rename-certificate', data: { id: c.id } });
   function archiveAction(c, detail = false) {
     if (!managesInventory()) return '';
-    if (c.source) return detail ? '' : html`<small>${c.source === 'acme_server' ? 'ACME client' : 'External CSR'} · Cannot archive</small>`;
+    if (c.source) return detail ? '' : html`<small>${c.source === 'acme_server' ? 'ACME client' : c.source === 'scep' ? 'SCEP device' : 'External CSR'} · Cannot archive</small>`;
     const text = c.archived ? 'Restore paused…' : detail ? 'Remove from inventory…' : 'Remove…';
     const label = html`${text}<span class="visually-hidden"> ${c.name}</span>`;
     if (!c.archived && c.totalBindings > 0) return linkButton(label, `#certificates/${encodeURIComponent(c.id)}?remove=1`);
@@ -228,6 +229,7 @@
           <small class="break">${environment(c.environment)} CA profile · ${c.caProfile}</small>
           ${!limited && V.consoleTLS?.inventoryLink(c, consoleNames)}
           ${!limited && c.source === 'acme_server' && html`<small><a href="#settings/acme/${c.acmeProfileId}">ACME server</a></small>`}
+          ${!limited && c.source === 'scep' && html`<small><a href="#settings/scep/${c.scepProfileId}">SCEP</a></small>`}
           ${!limited && c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}`,
         html`${V.ui.certificateStatus(c)}${c.notAfter && html`<small>${date(c.notAfter)}</small>`}`,
         html`${V.ui.certificateSchedule(c)}${(c.source || manualSigning(c) || c.renewalProblem || c.renewalOverrideDoesNotFit) &&
@@ -1134,6 +1136,7 @@
     const restore = may('manage') ? await load('backupStatus') : null;
     return { ...c, issuingCa, revocations, restoreRevocation: !!restore?.revocationReconciliationRequired };
   }
+  V.revocableCertificate = archivedCertificate;
 
   views.certificate = {
     renewalTiming,
@@ -1225,7 +1228,8 @@
       return html`${title(c.name, c.names.join(', '), html`${act}${certificateRenameAction(c)}${V.replacements?.namesAction(c)}${archiveAction(c, true)}`)}
         ${c.revisionLinks?.map((link) => html`<p class="break">${link.original ? 'Original certificate' : 'Revision'} · <a href="#certificates/${encodeURIComponent(link.id)}">${link.name}</a>${link.archived && ' (archived)'}</p>`)}
         ${c.source && managesInventory() && html`<p class="muted">${c.source === 'acme_server'
-          ? 'An ACME client enrolled this certificate. Client enrollments cannot be archived here.'
+          ? 'An ACME client enrolled this certificate. Client enrollments cannot be archived here.' : c.source === 'scep'
+          ? 'A device enrolled this certificate through SCEP. Device enrollments cannot be archived here.'
           : 'This certificate was signed from an external CSR. It cannot be archived here.'}</p>`}
         ${withdrawal ? html`<p class="notice" role="status"><strong>Delivery blocked for version ${c.currentVersion}.</strong>
           ${acmeOutcomes[withdrawal.state]} Check installed copies and arrange replacement separately. Renewal settings are unchanged.</p>`
@@ -1279,6 +1283,7 @@
           <div><dt>CA profile</dt><dd>${c.issuingCa ? html`<a href="${V.issuingCA.href(c.issuingCa.id)}">${c.caProfile}</a>` : c.caProfile}</dd></div>
           ${V.templates.certificateTemplateDetail(c)}
           ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd><a href="#settings/acme/${c.acmeProfileId}">ACME server</a><small>Account ${c.acmeAccountId}</small></dd></div>`}
+          ${c.source === 'scep' && html`<div><dt>Source</dt><dd><a href="#settings/scep/${c.scepProfileId}">SCEP profile</a></dd></div>`}
           ${c.source === 'csr' && html`<div><dt>Source</dt><dd><a href="#certificates/sign-csr/${c.id}">CSR request and downloads</a></dd></div>`}
           ${!c.issuingCa && !manual && !c.adcsProfile && !c.acmePreauthorizedOnly && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
           <div><dt>Key</dt><dd>${c.keyPolicy}</dd></div>

@@ -1,0 +1,350 @@
+package scep
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
+	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/templates"
+)
+
+// How a first request is authorized. A profile uses exactly one method.
+const (
+	AuthStatic  = "static"
+	AuthOneTime = "one_time"
+	AuthManual  = "manual"
+	AuthIntune  = "intune"
+)
+
+// Profile is the policy behind one enrollment URL.
+type Profile struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	CAID        string `json:"caId"`
+	Environment string `json:"environment"`
+	Enabled     bool   `json:"enabled"`
+	Settings
+	// The rest is derived for the reader and never stored in the policy.
+	Issuer        string     `json:"issuer"` // vernimp or acme
+	URL           string     `json:"url,omitempty"`
+	HTTPURL       string     `json:"httpUrl,omitempty"`
+	Fingerprint   string     `json:"caFingerprint,omitempty"`
+	FingerprintOf string     `json:"caFingerprintOf,omitempty"`
+	RAExpiresAt   *time.Time `json:"raExpiresAt,omitempty"`
+	ChallengeSet  bool       `json:"challengeSet"`
+	Pending       int        `json:"pending"`
+	Status        string     `json:"status"`
+	// IntuneCertificate is only filled for a single profile.
+	IntuneCertificate *IntuneCertificate `json:"intuneCertificate,omitempty"`
+	GrantView
+	intuneEnd int64
+}
+
+// Settings are the parts of a profile an administrator edits.
+type Settings struct {
+	DNSProfileIDs []string `json:"dnsProfileIds,omitempty"`
+	Authorization string   `json:"authorization"`
+	Names         Names    `json:"names"`
+	KeyTypes      []string `json:"keyTypes"`
+	KeyUsages     []string `json:"keyUsages"`
+	ExtendedUsage []string `json:"extendedKeyUsages"`
+	ValidityDays  int      `json:"validityDays"`
+	AllowRenewal  bool     `json:"allowRenewal"`
+	RenewalDays   int      `json:"renewalDays"`
+	MaxPerHour    int      `json:"maxPerHour"`
+	AllowHTTP     bool     `json:"allowHttp"`
+	Intune        *Intune  `json:"intune,omitempty"`
+}
+
+// Names lists what a request may ask for. A kind with an empty list is refused.
+type Names struct {
+	// CommonNames apply to a common name that is not also a requested
+	// alternative name. An asterisk stands for any text.
+	CommonNames []string `json:"commonNames"`
+	// DNS holds exact names, or *.example.test for every name one level below.
+	DNS []string `json:"dns"`
+	// IPRanges are addresses or CIDR ranges.
+	IPRanges []string `json:"ipRanges"`
+	// EmailDomains and UPNSuffixes are the part after the at sign.
+	EmailDomains []string `json:"emailDomains"`
+	UPNSuffixes  []string `json:"upnSuffixes"`
+	// URIPrefixes match the start of a URI.
+	URIPrefixes []string `json:"uriPrefixes"`
+	// Subject lists the values allowed for further subject fields.
+	Subject map[string][]string `json:"subject"`
+}
+
+// Intune identifies the app registration that validates challenges.
+type Intune struct {
+	TenantID string `json:"tenantId"`
+	ClientID string `json:"clientId"`
+}
+
+var (
+	keyTypes      = []string{"rsa-2048", "rsa-3072", "rsa-4096"}
+	subjectFields = []string{"O", "OU", "C", "ST", "L", "SERIALNUMBER"}
+	uuid          = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+func (s *Settings) normalize() {
+	trim := func(list []string, lower bool) []string {
+		out := []string{}
+		for _, v := range list {
+			if v = strings.TrimSpace(v); lower {
+				v = strings.ToLower(v)
+			}
+			if v != "" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	n := &s.Names
+	n.CommonNames, n.DNS, n.IPRanges = trim(n.CommonNames, false), trim(n.DNS, true), trim(n.IPRanges, true)
+	n.URIPrefixes = trim(n.URIPrefixes, false)
+	for _, list := range []*[]string{&n.EmailDomains, &n.UPNSuffixes} {
+		*list = trim(*list, true)
+		for i, v := range *list {
+			(*list)[i] = strings.TrimPrefix(v, "@")
+		}
+	}
+	subject := map[string][]string{}
+	for field, values := range n.Subject {
+		if values = trim(values, false); len(values) != 0 {
+			subject[strings.ToUpper(field)] = values
+		}
+	}
+	n.Subject = subject
+	if s.Intune != nil {
+		s.Intune.TenantID = strings.ToLower(strings.TrimSpace(s.Intune.TenantID))
+		s.Intune.ClientID = strings.ToLower(strings.TrimSpace(s.Intune.ClientID))
+	}
+	if s.Authorization != AuthIntune {
+		s.Intune = nil
+	}
+	if len(s.KeyTypes) == 0 {
+		s.KeyTypes = slices.Clone(keyTypes)
+	}
+	if len(s.KeyUsages) == 0 {
+		s.KeyUsages = []string{"digital_signature", "key_encipherment"}
+	}
+	if s.MaxPerHour == 0 {
+		s.MaxPerHour = 60
+	}
+	if s.RenewalDays == 0 {
+		s.RenewalDays = max(1, s.ValidityDays/5)
+	}
+	if s.DNSProfileIDs = trim(s.DNSProfileIDs, false); len(s.DNSProfileIDs) == 0 {
+		s.DNSProfileIDs = nil
+	}
+}
+
+// publicOnly are the endings of names no public CA can validate.
+var publicOnly = []string{".local", ".localhost", ".internal", ".intranet", ".private", ".corp", ".home", ".lan", ".home.arpa"}
+
+// restrictToPublic refuses what a public CA would not issue, so that a device
+// learns it from the administrator and not from a failed order. The CA alone
+// decides about key usages and validity.
+func (s *Settings) restrictToPublic(internalNames bool, zones []string) error {
+	n := s.Names
+	switch {
+	case s.Authorization == AuthStatic:
+		return errors.New("a device sends its challenge inside the certificate request, which goes to the public CA. Use one-time challenges, Intune or manual approval instead of a shared challenge")
+	case len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes) != 0:
+		return errors.New("a public CA only issues DNS names here. Remove common names, IP addresses, email addresses, user names and URIs, or choose a VERNIMP CA")
+	case len(n.DNS) == 0:
+		return errors.New("allow at least one DNS name")
+	case s.ValidityDays != 0:
+		return errors.New("the public CA sets the validity. Leave validityDays empty")
+	case len(s.KeyUsages) != 0:
+		return errors.New("the public CA sets the key usages. Leave keyUsages empty")
+	case slices.ContainsFunc(s.ExtendedUsage, func(u string) bool { return u != "server_auth" }):
+		return errors.New("public CAs issue server certificates, not certificates for client authentication. Choose server_auth only, or a VERNIMP CA")
+	}
+	for _, name := range n.DNS {
+		base := strings.TrimPrefix(name, "*.")
+		if !internalNames && (!strings.Contains(base, ".") || slices.ContainsFunc(publicOnly, func(end string) bool { return strings.HasSuffix("."+base, end) })) {
+			return fmt.Errorf("%q is an internal name. Public CAs only issue names in the public DNS. Choose a VERNIMP CA", name)
+		}
+		if dnsplan.ZoneOf(base, zones) == "" {
+			return fmt.Errorf("%q is not in a zone of the chosen DNS profiles", name)
+		}
+	}
+	return nil
+}
+
+func (s Settings) validate() error {
+	switch s.Authorization {
+	case AuthStatic, AuthOneTime, AuthManual:
+	case AuthIntune:
+		if s.Intune == nil || !uuid.MatchString(s.Intune.TenantID) || !uuid.MatchString(s.Intune.ClientID) {
+			return errors.New("enter the directory (tenant) ID and the application (client) ID of the Entra app registration")
+		}
+	default:
+		return errors.New("authorization must be static, one_time, manual or intune")
+	}
+	if slices.ContainsFunc(s.KeyTypes, func(k string) bool { return !slices.Contains(keyTypes, k) }) {
+		return errors.New("keyTypes may contain rsa-2048, rsa-3072 and rsa-4096. SCEP replies can only be encrypted to RSA keys")
+	}
+	if !slices.Contains(s.KeyUsages, "digital_signature") ||
+		slices.ContainsFunc(s.KeyUsages, func(u string) bool { return u != "digital_signature" && u != "key_encipherment" }) {
+		return errors.New("keyUsages must contain digital_signature and may contain key_encipherment")
+	}
+	if len(s.ExtendedUsage) == 0 || slices.ContainsFunc(s.ExtendedUsage, func(u string) bool { return u != "server_auth" && u != "client_auth" }) {
+		return errors.New("choose server_auth, client_auth or both as extendedKeyUsages")
+	}
+	if s.ValidityDays < 1 || s.ValidityDays > 1825 {
+		return errors.New("validityDays must be between 1 and 1825")
+	}
+	if s.RenewalDays < 1 || s.RenewalDays > s.ValidityDays {
+		return errors.New("renewalDays must be between 1 and the validity")
+	}
+	if s.MaxPerHour < 1 || s.MaxPerHour > 10000 {
+		return errors.New("maxPerHour must be between 1 and 10000")
+	}
+	return s.Names.validate()
+}
+
+func (n Names) validate() error {
+	lists := [][]string{n.CommonNames, n.DNS, n.IPRanges, n.EmailDomains, n.UPNSuffixes, n.URIPrefixes}
+	any := false
+	for _, l := range lists {
+		any = any || len(l) != 0
+		if len(l) > 200 || slices.ContainsFunc(l, func(v string) bool { return !cleanText(v, 512) }) {
+			return errors.New("each list of allowed names holds up to 200 values without control characters")
+		}
+	}
+	if !any {
+		return errors.New("allow at least one kind of name")
+	}
+	for _, name := range n.DNS {
+		if !namepolicy.ValidDNSName(strings.TrimPrefix(name, "*.")) {
+			return fmt.Errorf("%q is not a DNS name or *.domain pattern", name)
+		}
+	}
+	for _, r := range n.IPRanges {
+		if _, err := parseRange(r); err != nil {
+			return fmt.Errorf("%q is not an IP address or CIDR range", r)
+		}
+	}
+	for _, d := range slices.Concat(n.EmailDomains, n.UPNSuffixes) {
+		if !namepolicy.ValidDNSName(d) {
+			return fmt.Errorf("%q is not a domain", d)
+		}
+	}
+	for _, p := range n.URIPrefixes {
+		if u, err := url.Parse(p); err != nil || u.Scheme == "" {
+			return fmt.Errorf("%q must start with a URI scheme", p)
+		}
+	}
+	for field, values := range n.Subject {
+		if !slices.Contains(subjectFields, field) {
+			return fmt.Errorf("subject field %q is not one of %s", field, strings.Join(subjectFields, ", "))
+		}
+		if len(values) > 200 || slices.ContainsFunc(values, func(v string) bool { return !cleanText(v, 128) }) {
+			return fmt.Errorf("the values of subject field %s are too long or too many", field)
+		}
+	}
+	return nil
+}
+
+func parseRange(s string) (netip.Prefix, error) {
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return netip.PrefixFrom(addr, addr.BitLen()), nil
+	}
+	p, err := netip.ParsePrefix(s)
+	return p.Masked(), err
+}
+
+// glob matches with an asterisk for any text, ignoring case.
+func glob(pattern, value string) bool {
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	value = strings.ToLower(value)
+	if len(parts) == 1 {
+		return parts[0] == value
+	}
+	if !strings.HasPrefix(value, parts[0]) {
+		return false
+	}
+	value = value[len(parts[0]):]
+	for _, part := range parts[1 : len(parts)-1] {
+		i := strings.Index(value, part)
+		if i < 0 {
+			return false
+		}
+		value = value[i+len(part):]
+	}
+	return strings.HasSuffix(value, parts[len(parts)-1])
+}
+
+func matches(patterns []string, value string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return glob(p, value) })
+}
+
+func atDomain(domains []string, value string) bool {
+	i := strings.LastIndex(value, "@")
+	return i > 0 && slices.Contains(domains, strings.ToLower(value[i+1:]))
+}
+
+func (n Names) allowsDNS(name string) bool {
+	return slices.ContainsFunc(n.DNS, func(p string) bool { return namepolicy.MatchesDNSPattern(name, p) })
+}
+
+// allow checks a request against the profile. A DNS common name without any
+// alternative name is added as one, because verifiers ignore the common name.
+func (s Settings) allow(r *request) error {
+	if !slices.Contains(s.KeyTypes, r.keyType) {
+		return refuse(wire.BadAlg, causeKeyType)
+	}
+	cn := r.identity.commonName()
+	if len(r.identity.SANs) == 0 && namepolicy.ValidDNSName(cn) && s.Names.allowsDNS(cn) {
+		r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: strings.ToLower(cn)}}
+	}
+	covered := cn == ""
+	for _, san := range r.identity.SANs {
+		ok := false
+		switch san.Type {
+		case pki.SANDNS:
+			ok = s.Names.allowsDNS(san.Value)
+		case pki.SANIP:
+			addr, err := netip.ParseAddr(san.Value)
+			ok = err == nil && slices.ContainsFunc(s.Names.IPRanges, func(r string) bool {
+				p, err := parseRange(r)
+				return err == nil && p.Contains(addr.Unmap())
+			})
+		case pki.SANEmail:
+			ok = atDomain(s.Names.EmailDomains, san.Value)
+		case pki.SANUPN:
+			ok = atDomain(s.Names.UPNSuffixes, san.Value)
+		case pki.SANURI:
+			ok = slices.ContainsFunc(s.Names.URIPrefixes, func(p string) bool { return strings.HasPrefix(san.Value, p) })
+		}
+		if !ok {
+			return refuse(wire.BadRequest, causeName)
+		}
+		covered = covered || strings.EqualFold(san.Value, cn)
+	}
+	if !covered && !matches(s.Names.CommonNames, cn) {
+		return refuse(wire.BadRequest, causeName)
+	}
+	for _, a := range r.identity.Subject {
+		if a.Type != "CN" && !matches(s.Names.Subject[a.Type], a.Value) {
+			return refuse(wire.BadRequest, causeSubject)
+		}
+	}
+	return nil
+}
+
+func (s Settings) usage() templates.Policy {
+	return templates.Policy{KeyUsages: s.KeyUsages, ExtendedKeyUsages: s.ExtendedUsage, ValidityDays: s.ValidityDays}
+}

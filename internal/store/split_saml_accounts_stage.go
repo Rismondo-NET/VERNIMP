@@ -97,7 +97,7 @@ const splitSAMLAccountIndex = `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
 const splitSAMLAccountTarget = `SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name COLLATE NOCASE='pragma_foreign_key_check')
 	AND NOT EXISTS(SELECT 1 FROM main.notification_outbox) AND NOT EXISTS(SELECT 1 FROM main.setup_guide WHERE updated_by IS NOT NULL)
 	AND NOT EXISTS(SELECT 1 FROM main.device_requests) AND NOT EXISTS(SELECT 1 FROM main.csr_enrollments)
-	AND NOT EXISTS(SELECT 1 FROM main.acmes_profiles)`
+	AND NOT EXISTS(SELECT 1 FROM main.acmes_profiles) AND NOT EXISTS(SELECT 1 FROM main.scep_profiles)`
 
 // No WHERE filter: extra rows, including local ones, are a conflict. Compare
 // generated names and empty slots in SQL without retrieving login data.

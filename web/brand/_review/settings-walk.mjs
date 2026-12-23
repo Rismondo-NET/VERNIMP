@@ -81,7 +81,7 @@ export async function settingsWalk(page, url, capture) {
         ? [{ id: 'standing', certificateId: cert.id, kind: 'standing', state: 'active', actions: ['renew'], bindingIds: bindings.map(b => b.id) }] : [] }), rule('GET', 'users', { users: [] }),
       rule('GET', 'consumers', { consumers: [] }), rule('GET', 'jobs', { jobs: [] }),
       rule('GET', 'ca-profiles', { caProfiles: [] }), rule('GET', 'dns-profiles', { dnsProfiles: [] }),
-      rule('GET', 'connection-profiles', { connectionProfiles: [] }), rule('GET', 'acme-profiles', { profiles: [] }),
+      rule('GET', 'connection-profiles', { connectionProfiles: [] }), rule('GET', 'acme-profiles', { profiles: [] }), rule('GET', 'scep-profiles', { profiles: [] }),
       rule('PUT', 'certificates/cert/archived', {}, 204),
       rule('POST', 'approvals/preview', standing ? grant : { required: 'single_use', production: true, action: renewal ? 'renew' : 'issue', named }),
       rule('POST', 'approvals', { id: 'approval' }, 201), rule('POST', 'certificates/cert/issue', { id: 'order' }, 202),

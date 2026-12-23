@@ -1,0 +1,287 @@
+// Package intunedouble plays the Entra ID token endpoint, the service discovery
+// of Microsoft Graph and the Intune SCEP validation service on one loopback
+// server. It follows the published validation library, not a live tenant.
+package intunedouble
+
+import (
+	"crypto"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/smallstep/scep/x509util"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/clientassert"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+)
+
+// IDs of the only app registration.
+const (
+	Tenant = "11111111-2222-4333-8444-555555555555"
+	Client = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+
+	base = "/StatelessScep/ScepRequestValidationFEService"
+)
+
+// Report is a notification the service received.
+type Report struct {
+	Success     bool
+	Transaction string `json:"transactionId"`
+	Request     string `json:"certificateRequest"`
+	Thumbprint  string `json:"certificateThumbprint"`
+	Serial      string `json:"certificateSerialNumber"`
+	Expires     string `json:"certificateExpirationDateUtc"`
+	Issuer      string `json:"issuingCertificateAuthority"`
+	Result      int64  `json:"hResult"`
+	Description string `json:"errorDescription"`
+	Caller      string `json:"callerInfo"`
+}
+
+// Double is the running service.
+type Double struct {
+	// Address is what Graph names for the validation service.
+	Address string
+
+	t      testing.TB
+	clk    clock.Clock
+	server *httptest.Server
+
+	mu         sync.Mutex
+	registered []*x509.Certificate
+	challenges map[string]string // challenge to common name
+	answers    map[string]string // forced code by operation
+	status     map[string]int    // forced HTTP status by operation
+	calls      map[string]int
+	reports    []Report
+	problems   []string
+}
+
+// Start runs the double until the test ends. An unexpected request fails the
+// test.
+func Start(t testing.TB, clk clock.Clock) *Double {
+	t.Helper()
+	d := &Double{t: t, clk: clk, Address: "https://fef.unit01.manage.microsoft.com" + base, challenges: map[string]string{},
+		answers: map[string]string{}, status: map[string]int{}, calls: map[string]int{}}
+	d.server = httptest.NewTLSServer(http.HandlerFunc(d.serve))
+	t.Cleanup(func() {
+		d.server.Close()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, p := range d.problems {
+			t.Errorf("intune double: %s", p)
+		}
+	})
+	return d
+}
+
+// Network is what the client gets instead of the public cloud.
+func (d *Double) Network() *intune.TestNetwork {
+	n := &intune.TestNetwork{Origin: d.server.URL, Roots: x509.NewCertPool()}
+	n.Roots.AddCert(d.server.Certificate())
+	return n
+}
+
+// Register makes certificates in PEM the only credentials of the app.
+func (d *Double) Register(certificates ...string) {
+	d.t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.registered = nil
+	for _, c := range certificates {
+		certs, err := pki.ParseCertificatesPEM([]byte(c))
+		if err != nil {
+			d.t.Fatal(err)
+		}
+		d.registered = append(d.registered, certs...)
+	}
+}
+
+// Issue makes a challenge for a device with this common name.
+func (d *Double) Issue(challenge, commonName string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.challenges[challenge] = commonName
+}
+
+// Answer forces the result code of an operation: validateRequest,
+// successNotification or failureNotification. An empty code ends that.
+func (d *Double) Answer(operation, code string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.answers[operation] = code
+}
+
+// Fail forces the HTTP status of an operation, of token or of endpoints. Zero
+// ends that.
+func (d *Double) Fail(operation string, status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status[operation] = status
+}
+
+// Calls counts the requests to an operation.
+func (d *Double) Calls(operation string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.calls[operation]
+}
+
+// Reports returns the accepted notifications.
+func (d *Double) Reports() []Report {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]Report(nil), d.reports...)
+}
+
+func answer(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/"+Tenant+"/oauth2/v2.0/token":
+		d.token(w, r)
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token"):
+		d.calls["other-tenant"]++
+		answer(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "AADSTS90002: the tenant does not exist"})
+	case r.Method == http.MethodGet && r.URL.Path == "/v1.0/servicePrincipals/appId=0000000a-0000-0000-c000-000000000000/endpoints":
+		if d.forced(w, "endpoints") || !d.bearer(w, r, "graph") {
+			return
+		}
+		answer(w, http.StatusOK, map[string]any{"value": []map[string]string{
+			{"providerName": "OtherService", "uri": "https://fef.unit01.manage.microsoft.com/other"},
+			{"providerName": "ScepRequestValidationFEService", "uri": d.Address}}})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, base+"/ScepActions/"):
+		operation := strings.TrimPrefix(r.URL.Path, base+"/ScepActions/")
+		if d.forced(w, operation) || !d.bearer(w, r, "intune") {
+			return
+		}
+		if r.Header.Get("api-version") != "2018-02-20" || len(r.Header.Get("client-request-id")) != 36 || r.Header.Get("Content-Type") != "application/json" {
+			d.problems = append(d.problems, "missing headers of "+operation)
+		}
+		d.operation(w, r, operation)
+	default:
+		d.problems = append(d.problems, "unexpected "+r.Method+" "+r.URL.Path)
+		answer(w, http.StatusNotFound, nil)
+	}
+}
+
+func (d *Double) forced(w http.ResponseWriter, operation string) bool {
+	d.calls[operation]++
+	status := d.status[operation]
+	if status != 0 {
+		answer(w, status, map[string]any{"error": "forced"})
+	}
+	return status != 0
+}
+
+func (d *Double) bearer(w http.ResponseWriter, r *http.Request, want string) bool {
+	if r.Header.Get("Authorization") == "Bearer token-for-"+want {
+		return true
+	}
+	answer(w, http.StatusUnauthorized, map[string]any{})
+	return false
+}
+
+func (d *Double) token(w http.ResponseWriter, r *http.Request) {
+	if d.forced(w, "token") {
+		return
+	}
+	if err := r.ParseForm(); err != nil || r.PostForm.Get("grant_type") != "client_credentials" || r.PostForm.Get("client_id") != Client || r.PostForm.Get("client_assertion_type") != clientassert.Type {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "AADSTS900144: malformed"})
+		return
+	}
+	if !d.accepts(r.PostForm.Get("client_assertion")) {
+		answer(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": "AADSTS700027: the certificate is not registered"})
+		return
+	}
+	names := map[string]string{"https://graph.microsoft.com/.default": "graph", "https://api.manage.microsoft.com//.default": "intune"}
+	name := names[r.PostForm.Get("scope")]
+	if name == "" {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "invalid_scope", "error_description": "AADSTS70011: scope"})
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{"token_type": "Bearer", "expires_in": 3599, "access_token": "token-for-" + name})
+}
+
+func (d *Double) accepts(raw string) bool {
+	signed, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.PS256})
+	if err != nil || len(signed.Headers) != 1 {
+		return false
+	}
+	for _, c := range d.registered {
+		thumb := sha256.Sum256(c.Raw)
+		var claims jwt.Claims
+		if signed.Headers[0].ExtraHeaders["x5t#S256"] != base64.RawURLEncoding.EncodeToString(thumb[:]) || signed.Claims(crypto.PublicKey(c.PublicKey), &claims) != nil {
+			continue
+		}
+		return claims.Validate(jwt.Expected{Issuer: Client, Subject: Client, Time: d.clk.Now(),
+			AnyAudience: jwt.Audience{"https://login.microsoftonline.com/" + Tenant + "/oauth2/v2.0/token"}}) == nil
+	}
+	return false
+}
+
+func (d *Double) operation(w http.ResponseWriter, r *http.Request, operation string) {
+	var body struct {
+		Request      Report `json:"request"`
+		Notification Report `json:"notification"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		answer(w, http.StatusBadRequest, nil)
+		return
+	}
+	code := "Success"
+	got := body.Notification
+	if operation == "validateRequest" {
+		got = body.Request
+		code = d.validate(got.Request)
+	}
+	if got.Transaction == "" || got.Caller == "" || got.Request == "" {
+		d.problems = append(d.problems, "incomplete body of "+operation)
+	}
+	if forced := d.answers[operation]; forced != "" {
+		code = forced
+	}
+	if operation != "validateRequest" && code == "Success" {
+		got.Success = operation == "successNotification"
+		d.reports = append(d.reports, got)
+	}
+	answer(w, http.StatusOK, map[string]string{"code": code, "errorDescription": "private detail"})
+}
+
+func (d *Double) validate(request string) string {
+	der, err := base64.StdEncoding.DecodeString(request)
+	if err != nil {
+		return "CertificateRequestDecodingFailed"
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return "CertificateRequestDecodingFailed"
+	}
+	challenge, err := x509util.ParseChallengePassword(der)
+	if err != nil || challenge == "" {
+		return "ChallengePasswordMissing"
+	}
+	name, ok := d.challenges[challenge]
+	switch {
+	case !ok:
+		return "ChallengeDecryptionError"
+	case name != csr.Subject.CommonName:
+		return "SubjectNameMismatch"
+	}
+	return "Success"
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -75,6 +76,7 @@ type Server struct {
 	Clock      clock.Clock
 	Limits     Limits
 	Enrollment http.Handler // RFC 8555 listener on the console TLS port
+	SCEP       *scep.Server // RFC 8894 on the same port
 	// InternalCA is the installation's own CA, when it has one: its certificate
 	// is public (GET /api/v1/internal-ca) and its fingerprint is in the health
 	// answer. Nothing of its key is reachable through this interface.
@@ -223,6 +225,9 @@ func Routes() []Route {
 	for _, path := range []string{"new-account", "account/{id}", "orders/{id}", "new-order", "order/{id}", "authz/{id}", "challenge/{id}", "finalize/{id}", "certificate/{id}", "revoke-cert", "key-change"} {
 		out = append(out, Route{http.MethodPost, acme + path, scopeTenant, viaACMEProfile})
 	}
+	out = append(out,
+		Route{http.MethodGet, "/scep/{profile}", scopeTenant, viaSCEPProfile},
+		Route{http.MethodPost, "/scep/{profile}", scopeTenant, viaSCEPProfile})
 	for _, d := range workerDownloads {
 		out = append(out, Route{http.MethodGet, workerPrefix + d.path + "{version}", d.route.scope, d.route.via})
 	}
@@ -484,7 +489,7 @@ func (s *Server) routes() []route {
 		{post, "/api/v1/updates/install", false, authz.Manage, s.updateRequest("install"), scopePlatform, viaNone},
 		{post, "/api/v1/updates/cancel", false, authz.Manage, s.updateRequest("cancel"), scopePlatform, viaNone},
 		{post, "/api/v1/restore/acknowledge", false, authz.Manage, s.acknowledgeRestore, scopeTenant, viaSession},
-	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes())...)
+	}, slices.Concat(s.workerAdminRoutes(), s.signInRoutes(), s.mcpAdminRoutes(), s.monitorRoutes(), s.enrollmentRoutes(), s.scepRoutes())...)
 }
 
 var causeBundle, causeBundleModified = web.MustCauseBundle()
@@ -529,6 +534,10 @@ func (s *Server) consoleHandler() http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/acme/") && (s.SessionCell != nil || s.Enrollment != nil) {
 			s.serveEnrollment(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/scep/") && (s.SessionCell != nil || s.SCEP != nil) {
+			s.serveSCEP(w, r)
 			return
 		}
 		if r.URL.Path == "/mcp" {

@@ -27,6 +27,9 @@ DELETE /api/v1/hosts/enrollment-codes/{id}/record tenant session
 DELETE /api/v1/mcp/tokens/{id} tenant session
 DELETE /api/v1/notification-channels/{id} tenant session
 DELETE /api/v1/notification-rules/{id} tenant session
+DELETE /api/v1/scep-profiles/{id} tenant session +platform
+DELETE /api/v1/scep-profiles/{id}/challenges/{challenge} tenant session
+DELETE /api/v1/scep-profiles/{id}/grant tenant session
 DELETE /api/v1/session platform none
 DELETE /api/v1/settings/metrics-token tenant session
 GET / public none
@@ -118,6 +121,10 @@ GET /api/v1/requests/options tenant session
 GET /api/v1/requests/{id} tenant session
 GET /api/v1/requests/{id}/certificate-chain tenant session
 GET /api/v1/retention tenant session
+GET /api/v1/scep-profiles tenant session
+GET /api/v1/scep-profiles/{id} tenant session
+GET /api/v1/scep-profiles/{id}/challenges tenant session
+GET /api/v1/scep-profiles/{id}/requests tenant session
 GET /api/v1/search tenant session
 GET /api/v1/session platform none
 GET /api/v1/settings/access-policy tenant session
@@ -143,6 +150,7 @@ GET /mcp tenant mcp-token
 GET /metrics platform none +tenant
 GET /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform
 GET /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
+GET /scep/{profile} tenant scep-profile +platform
 GET /worker/v1/agent-proof/{version} tenant agent-certificate +platform
 GET /worker/v1/agent/{version} tenant agent-certificate +platform
 HEAD /acme/{profile}/new-nonce tenant acme-profile +platform
@@ -295,6 +303,14 @@ POST /api/v1/requests tenant session
 POST /api/v1/requests/{id}/approve tenant session +platform
 POST /api/v1/requests/{id}/reject tenant session
 POST /api/v1/restore/acknowledge tenant session
+POST /api/v1/scep-profiles tenant session +platform
+POST /api/v1/scep-profiles/{id}/challenge tenant session
+POST /api/v1/scep-profiles/{id}/challenges tenant session
+POST /api/v1/scep-profiles/{id}/grant tenant session
+POST /api/v1/scep-profiles/{id}/intune-certificate tenant session
+POST /api/v1/scep-profiles/{id}/intune-check tenant session
+POST /api/v1/scep-profiles/{id}/requests/{request}/approve tenant session
+POST /api/v1/scep-profiles/{id}/requests/{request}/deny tenant session
 POST /api/v1/session platform none +tenant
 POST /api/v1/session/password platform none +tenant
 POST /api/v1/session/switch platform none
@@ -328,6 +344,7 @@ POST /api/v1/users/{id}/reset-password platform none +tenant
 POST /api/v1/users/{id}/retire platform none +tenant
 POST /api/v1/users/{id}/role platform none +tenant
 POST /mcp tenant mcp-token +platform
+POST /scep/{profile} tenant scep-profile +platform
 POST /worker/v1/artifact tenant agent-certificate +platform
 POST /worker/v1/certificate-requests tenant agent-certificate +platform
 POST /worker/v1/claim tenant enrollment-receipt
@@ -371,6 +388,7 @@ PUT /api/v1/notification-channels/{id} tenant session
 PUT /api/v1/notification-rules/{id} tenant session
 PUT /api/v1/policy tenant session
 PUT /api/v1/retention tenant session
+PUT /api/v1/scep-profiles/{id} tenant session
 PUT /api/v1/settings/access-policy tenant session +platform
 PUT /api/v1/settings/console-address platform none +tenant
 PUT /api/v1/settings/device-addresses tenant session +platform

@@ -1,0 +1,92 @@
+package e2e_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/intunedouble"
+)
+
+func TestSCEPThroughIntune(t *testing.T) { exerciseSCEPIntune(t) }
+
+func exerciseSCEPIntune(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
+	service := intunedouble.Start(t, w.clk)
+	w.app.Service.Intune = &intune.Client{Guard: &netguard.Guard{}, Clock: w.clk, Test: service.Network()}
+	enableSCEP(w)
+	admin, viewer := w.admin(), w.user("viewer")
+	ca := id(w, admin.must(201, "POST", issuingCAsPath, map[string]any{"name": "SCEP Lab CA", "environment": "lab",
+		"issuerUrl": "http://pki.example.test/scep.crt", "crlUrl": "http://pki.example.test/scep.crl"}))
+	body := scepBody(ca, "Managed laptops", "intune")
+	admin.must(400, "POST", scepProfiles, body)
+	body["intune"] = map[string]any{"tenantId": "common", "clientId": intunedouble.Client}
+	admin.must(400, "POST", scepProfiles, body)
+	body["intune"] = map[string]any{"tenantId": strings.ToUpper(intunedouble.Tenant), "clientId": intunedouble.Client}
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + created["id"].(string)
+	certificate := created["intuneCertificate"].(map[string]any)
+
+	viewer.must(403, "POST", path+"/intune-check", nil)
+	viewer.must(403, "POST", path+"/intune-certificate", nil)
+	if out := admin.must(200, "POST", path+"/intune-check", nil); out["ok"] != false || !strings.Contains(out["message"].(string), "Upload the current certificate") {
+		t.Fatalf("check before the upload = %v", out)
+	}
+	service.Register(certificate["pem"].(string))
+	if out := admin.must(200, "POST", path+"/intune-check", nil); out["ok"] != true {
+		t.Fatalf("check = %v", out)
+	}
+
+	service.Issue("intune-challenge", "laptop.lab.example.test")
+	device := newSCEPDevice(w, created["url"].(string))
+	if reply := device.enroll("laptop.lab.example.test", "invented"); reply.PKIStatus != wire.FAILURE {
+		t.Fatalf("an invented challenge answers %v", reply.PKIStatus)
+	}
+	service.Fail("successNotification", http.StatusServiceUnavailable)
+	if reply := device.enroll("laptop.lab.example.test", "intune-challenge"); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("without the report the device gets %v", reply.PKIStatus)
+	}
+	service.Fail("successNotification", 0)
+	if err := w.app.Service.SCEP.Sweep(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if reply := device.enroll("laptop.lab.example.test", "intune-challenge"); reply.PKIStatus != wire.SUCCESS || len(service.Reports()) != 1 {
+		t.Fatalf("after the report the device gets %v", reply.PKIStatus)
+	}
+	history := scepHistory(viewer, path)
+	if len(history) != 2 || history[0]["report"] != "sent" || history[1]["cause"] != "intune:ChallengeDecryptionError" {
+		t.Fatalf("history = %v", history)
+	}
+	// Neither the history nor the audit log repeats a challenge or a private detail.
+	rows, err := w.app.DB.SQL().QueryContext(w.ctx, "SELECT COALESCE(detail,'') FROM audit_log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	text := fmt.Sprint(history)
+	for rows.Next() {
+		var detail string
+		if err := rows.Scan(&detail); err != nil {
+			t.Fatal(err)
+		}
+		text += detail
+	}
+	for _, secret := range []string{"intune-challenge", "invented", "private detail", "token-for-"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("%q is recorded", secret)
+		}
+	}
+	replaced := admin.must(200, "POST", path+"/intune-certificate", nil)["intuneCertificate"].(map[string]any)
+	if replaced["replacing"] != true || replaced["sha256"] == certificate["sha256"] {
+		t.Fatalf("replaced certificate = %v", replaced)
+	}
+	return w
+}

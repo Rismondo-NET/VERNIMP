@@ -91,7 +91,8 @@ func GetCertificateUse(ctx context.Context, q Querier, id, deletion string, now 
 			AND CASE WHEN json_valid(input) THEN json_extract(input,'$.certificateId') END=?1),
 		(SELECT count(*) FROM manual_certificate_requests WHERE certificate_id=?1 AND version_id IS NULL),
 		(SELECT count(*) FROM csr_enrollments WHERE certificate_id=?1)
-			+(SELECT count(*) FROM certificate_public_csrs WHERE certificate_id=?1)`,
+			+(SELECT count(*) FROM certificate_public_csrs WHERE certificate_id=?1)
+			+(SELECT count(*) FROM scep_requests WHERE certificate_id=?1)`,
 		id, RequestSubmitted, RequestApproved, RequestRunning).
 		Scan(&u.Bindings, &u.Switches, &u.OpenJobs, &u.OpenOrders, &u.OpenRequests, &u.PendingCSRs, &u.Enrollments)
 	if err != nil {

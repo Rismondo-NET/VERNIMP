@@ -291,7 +291,10 @@ func (s *Server) startRestored(ctx context.Context) (string, error) {
 		_ = restored.Close()
 		return "", err
 	}
-	s.useDirectory(restored, listener.Addr().String())
+	if err := s.useDirectory(restored, listener.Addr().String()); err != nil {
+		_, _ = listener.Close(), restored.Close()
+		return "", err
+	}
 	run, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

@@ -706,6 +706,6 @@ export async function firstSetupWalk(page, url, capture, phase) {
     [`/api/v1/${resumeSetup}`], 'resume the same job once without a new approval or a delivery');
 
 
-  assert.deepEqual(unexpected.filter((p) => !/\/(notifications|reports|teams|users|discovery|acme)/.test(p)), [], 'the walk made no call outside the contract');
+  assert.deepEqual(unexpected.filter((p) => !/\/(notifications|reports|teams|users|discovery|acme|scep)/.test(p)), [], 'the walk made no call outside the contract');
   await page.rules([]);
 }

@@ -352,7 +352,7 @@
     </dl>
     <p>Generate the key on the machine. Its CSR needs one DNS subject alternative name. Omit the subject or use that name as the common name.</p>
     <p>Review saves an unsigned draft for 24 hours. ${ca.environment === 'production' && 'Signing in production requires single-use approval.'}</p>
-    <p class="muted">SCEP, EST and Intune enrollment are unsupported.</p>`;
+    <p class="muted">Devices that request certificates themselves use a <a href="#settings/scep">SCEP profile</a>. EST is unsupported.</p>`;
   }
 
   const csrTitle = ({ machine }) => machine ? 'Request machine certificate' : 'Sign a CSR';

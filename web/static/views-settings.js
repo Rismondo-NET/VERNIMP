@@ -35,6 +35,7 @@
       ['dns', 'DNS providers', 'DNS-01 challenges and zone access'],
       ['policy', 'Renewal policy', 'Renewal timing, retries and rollback'],
       ['acme', 'ACME enrollment', 'Client profiles, accounts and grants'],
+      ['scep', 'SCEP enrollment', 'Certificates for printers, network devices and managed clients'],
     ]],
     ['Access', [
       ['signin', 'Sign-in', 'Microsoft Entra ID, callback URL and directory login'],
@@ -909,7 +910,7 @@
           <p>Open a VERNIMP CA to check its client authentication policy and ACME enrollment profiles.
             For a dedicated staging CA, choose <strong>TLS client</strong> under <strong>Issued certificate use</strong> and limit the allowed DNS names.</p>
           <p>Microsoft AD CS always requires server authentication here. The template determines whether a certificate also includes client authentication.
-            VERNIMP does not support device enrollment through SCEP, EST or Intune.</p>
+            Devices that request certificates themselves use a <a href="#settings/scep">SCEP profile</a>. EST is unsupported.</p>
         </details>`;
     },
   };

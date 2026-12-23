@@ -49,13 +49,6 @@ type lab struct {
 	reply      []byte
 }
 
-// Smallstep has process-wide defaults. Only use in a dedicated lab process,
-// with no other users of these settings. Never toggle them per request.
-var configure = sync.OnceValue(func() error {
-	pkcs7.ContentEncryptionAlgorithm = pkcs7.EncryptionAlgorithmAES128CBC
-	return pkcs7.SetDefaultDigestAlgorithm(pkcs7.OIDDigestAlgorithmSHA256)
-})
-
 const messageUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
 
 // NewLab creates a fresh, memory-only RSA root. It accepts no existing

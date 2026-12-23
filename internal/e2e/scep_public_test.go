@@ -1,0 +1,245 @@
+package e2e_test
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
+)
+
+func publicSCEP(t *testing.T) (*world, *client) {
+	t.Helper()
+	w := newWorld(t)
+	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
+	w.configure(options{noBinding: true})
+	enableSCEP(w)
+	return w, w.admin()
+}
+
+func publicBody(w *world, name, authorization string) map[string]any {
+	return map[string]any{"name": name, "caId": w.caID, "dnsProfileIds": []string{w.dnsID}, "authorization": authorization,
+		"allowRenewal": true, "renewalDays": 90, "names": map[string]any{"dns": []string{"*.lab.example.test"}}}
+}
+
+func scepHistory(c *client, path string) []map[string]any {
+	return objects(c.must(200, "GET", path+"/requests", nil)["requests"])
+}
+
+func TestSCEPPublicCAIssuesForTheKeyOfTheDevice(t *testing.T) {
+	w, admin := publicSCEP(t)
+	created := admin.must(201, "POST", scepProfiles, publicBody(w, "Public printers", "one_time"))
+	path := scepProfiles + "/" + created["id"].(string)
+	if created["issuer"] != "acme" || created["status"] != "active" || created["caFingerprintOf"] != "registration_authority" || created["validityDays"] != 0.0 {
+		t.Fatalf("created profile = %v", created)
+	}
+	challenge := admin.must(201, "POST", path+"/challenges", map[string]any{"names": []string{"printer.lab.example.test"}})["challenge"].(string)
+	device := newSCEPDevice(w, created["url"].(string))
+	for range 2 { // a repeated request joins the open order
+		if reply := device.enroll("printer.lab.example.test", challenge); reply.PKIStatus != wire.PENDING {
+			t.Fatalf("enrollment answers %v %v", reply.PKIStatus, reply.FailInfo)
+		}
+	}
+	if h := scepHistory(admin, path); len(h) != 1 || h[0]["state"] != "issuing" {
+		t.Fatalf("history = %v", h)
+	}
+	admin.must(409, "DELETE", path, nil)
+	admin.must(409, "DELETE", "/api/v1/dns-profiles/"+w.dnsID, map[string]any{"confirmName": "lab dns"})
+	w.drive()
+	reply := device.enroll("printer.lab.example.test", challenge)
+	if reply.PKIStatus != wire.SUCCESS || !reply.Certificate.PublicKey.(*rsa.PublicKey).Equal(device.key.Public()) {
+		t.Fatalf("after the order: %v %v\n%s", reply.PKIStatus, reply.FailInfo, w.jobs())
+	}
+	if n := w.ca.Requests(pebbletest.PathFinalize); n != 1 {
+		t.Fatalf("%d certificates ordered", n)
+	}
+	h := scepHistory(admin, path)
+	certificate := h[0]["certificateId"].(string)
+	view := admin.must(200, "GET", "/api/v1/certificates/"+certificate, nil)
+	if h[0]["state"] != "issued" || view["source"] != "scep" || view["keyDeliveryRestricted"] != true {
+		t.Fatalf("history = %v, inventory = %v", h, view)
+	}
+	admin.must(409, "POST", "/api/v1/certificates/"+certificate+"/issue", nil)
+	admin.must(409, "POST", "/api/v1/certificates/"+certificate+"/force-renew", nil)
+
+	// The device renews with a new key, signed with its public certificate.
+	device.cert = reply.Certificate
+	next, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := admin.must(201, "POST", path+"/challenges", map[string]any{"names": []string{"printer.lab.example.test"}})["challenge"].(string)
+	if reply := device.send(wire.RenewalReq, next, "printer.lab.example.test", fresh); reply.PKIStatus != wire.FAILURE {
+		t.Fatal("an unused challenge was forwarded to the public CA")
+	}
+	if reply := device.send(wire.RenewalReq, next, "printer.lab.example.test", ""); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("renewal answers %v %v", reply.PKIStatus, reply.FailInfo)
+	}
+	w.drive()
+	renewed := device.send(wire.RenewalReq, next, "printer.lab.example.test", "")
+	if renewed.PKIStatus != wire.SUCCESS || !renewed.Certificate.PublicKey.(*rsa.PublicKey).Equal(next.Public()) {
+		t.Fatalf("after the renewal: %v %v\n%s", renewed.PKIStatus, renewed.FailInfo, w.jobs())
+	}
+	if h := scepHistory(admin, path); h[0]["certificateId"] != certificate || w.ca.Requests(pebbletest.PathFinalize) != 2 {
+		t.Fatalf("the renewal left the inventory entry: %v", h)
+	}
+
+	// The account that ordered a certificate revokes it. The key stays unknown.
+	detail := admin.must(200, "GET", "/api/v1/certificates/"+certificate, nil)
+	version := objects(detail["versions"])[0]
+	if version["ownedAcme"] != true {
+		t.Fatalf("version = %v", version)
+	}
+	revoke := "/api/v1/certificates/" + certificate + "/versions/" + version["id"].(string) + "/revoke-acme"
+	if got := admin.must(200, "POST", revoke, map[string]any{"typedName": detail["name"], "reasonCode": 1,
+		"fingerprint": version["fingerprint"], "caProfileId": w.caID}); got["state"] != "revoked" {
+		t.Fatalf("revocation = %v", got)
+	}
+	revoked := 0
+	for _, r := range scepHistory(admin, path) {
+		if r["versionId"] == version["id"] && r["revoked"] == true {
+			revoked++
+		}
+	}
+	if revoked != 1 {
+		t.Fatalf("history after the revocation = %v", scepHistory(admin, path))
+	}
+	last := renewed.Certificate
+	if last.SerialNumber.Cmp(reply.Certificate.SerialNumber) == 0 {
+		t.Fatal("the renewal returned the old certificate")
+	}
+	device.cert, device.key = last, next
+	third, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := device.send(wire.RenewalReq, third, "printer.lab.example.test", ""); reply.PKIStatus != wire.FAILURE {
+		t.Fatalf("a revoked certificate renews: %v", reply.PKIStatus)
+	}
+}
+
+func TestSCEPPublicCALostFinalizeIsNotRepeated(t *testing.T) {
+	w, admin := publicSCEP(t)
+	created := admin.must(201, "POST", scepProfiles, publicBody(w, "Public printers", "manual"))
+	path := scepProfiles + "/" + created["id"].(string)
+	device := newSCEPDevice(w, created["url"].(string))
+	if reply := device.enroll("box.lab.example.test", "secret of another system"); reply.PKIStatus != wire.FAILURE {
+		t.Fatal("a challenge would reach the public CA")
+	}
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.PENDING || len(w.jobsOfKind("issue")) != 0 {
+		t.Fatalf("a request without approval answers %v and has %d orders", reply.PKIStatus, len(w.jobsOfKind("issue")))
+	}
+	waiting := scepHistory(admin, path)[0]
+	w.ca.Inject(pebbletest.Fault{Path: pebbletest.PathFinalize, Mode: pebbletest.DropAfterServing})
+	admin.must(204, "POST", path+"/requests/"+waiting["id"].(string)+"/approve", nil)
+	w.drive()
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS || w.ca.Requests(pebbletest.PathFinalize) != 1 {
+		t.Fatalf("after a lost answer: %v, %d finalize requests\n%s", reply.PKIStatus, w.ca.Requests(pebbletest.PathFinalize), w.jobs())
+	}
+}
+
+func TestSCEPPublicCARefusalEndsTheRequest(t *testing.T) {
+	w, admin := publicSCEP(t)
+	created := admin.must(201, "POST", scepProfiles, publicBody(w, "Public printers", "manual"))
+	path := scepProfiles + "/" + created["id"].(string)
+	device := newSCEPDevice(w, created["url"].(string))
+	device.enroll("box.lab.example.test", "")
+	request := scepHistory(admin, path)[0]["id"].(string)
+	w.ca.Inject(pebbletest.Fault{Path: pebbletest.PathNewOrder, Mode: pebbletest.RespondWith, Status: 400,
+		Body: `{"type":"urn:ietf:params:acme:error:rejectedIdentifier","status":400,"detail":"policy forbids this name"}`})
+	admin.must(204, "POST", path+"/requests/"+request+"/approve", nil)
+	w.drive()
+	h := scepHistory(admin, path)
+	if h[0]["state"] != "refused" || h[0]["cause"] != "acme_order" {
+		t.Fatalf("history = %v\n%s", h, w.jobs())
+	}
+	job := w.newestJob()
+	if job.State != engine.JobCancelled {
+		t.Fatalf("the failed order is %s and could be taken up without the device", job.State)
+	}
+	// The device asks again and gets a new decision and a new order.
+	w.ca.ClearFaults()
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("the second request answers %v", reply.PKIStatus)
+	}
+	h = scepHistory(admin, path)
+	admin.must(204, "POST", path+"/requests/"+h[0]["id"].(string)+"/approve", nil)
+	w.drive()
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS {
+		t.Fatalf("the second order answers %v\n%s", reply.PKIStatus, w.jobs())
+	}
+}
+
+func TestSCEPPublicCARefusesWhatItCannotIssue(t *testing.T) {
+	w, admin := publicSCEP(t)
+	for text, change := range map[string]func(map[string]any){
+		"shared challenge":      func(b map[string]any) { b["authorization"] = "static" },
+		"client authentication": func(b map[string]any) { b["extendedKeyUsages"] = []string{"client_auth"} },
+		"only issues DNS names": func(b map[string]any) {
+			b["names"] = map[string]any{"dns": []string{"*.lab.example.test"}, "upnSuffixes": []string{"example.test"}}
+		},
+		"internal name":            func(b map[string]any) { b["names"] = map[string]any{"dns": []string{"printer.local"}} },
+		"not in a zone":            func(b map[string]any) { b["names"] = map[string]any{"dns": []string{"*.example.org"}} },
+		"between 1 and 10":         func(b map[string]any) { b["dnsProfileIds"] = []string{} },
+		"sets the validity":        func(b map[string]any) { b["validityDays"] = 30 },
+		"DNS profiles no longer":   func(b map[string]any) { b["dnsProfileIds"] = []string{"dns_unknown"} },
+		"at least one DNS name":    func(b map[string]any) { b["names"] = map[string]any{} },
+		"public CA sets the key u": func(b map[string]any) { b["keyUsages"] = []string{"digital_signature"} },
+	} {
+		body := publicBody(w, "Refused", "manual")
+		change(body)
+		if out := admin.must(400, "POST", scepProfiles, body); !strings.Contains(fmt.Sprint(out), text) {
+			t.Errorf("%s: %v", text, out)
+		}
+	}
+	if rows := objects(admin.must(200, "GET", scepProfiles, nil)["profiles"]); len(rows) != 0 {
+		t.Fatalf("a refused profile was stored: %v", rows)
+	}
+}
+
+// The order needs the grant of its profile at every step. Without it nothing
+// reaches the CA, and a new grant for the profile lets the same order go on.
+func TestSCEPPublicCAOrderRunsUnderTheGrant(t *testing.T) {
+	w, admin := publicSCEP(t)
+	w.exec("UPDATE ca_profiles SET environment='production' WHERE id=?", w.caID)
+	created := admin.must(201, "POST", scepProfiles, publicBody(w, "Production", "manual"))
+	path := scepProfiles + "/" + created["id"].(string)
+	if created["environment"] != "production" || created["status"] != "grant_needed" {
+		t.Fatalf("created profile = %v", created)
+	}
+	grant := func() {
+		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
+			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
+	}
+	grant()
+	device := newSCEPDevice(w, created["url"].(string))
+	device.enroll("box.lab.example.test", "")
+	request := scepHistory(admin, path)[0]["id"].(string)
+	admin.must(204, "POST", path+"/requests/"+request+"/approve", nil)
+	admin.must(204, "DELETE", path+"/grant", nil)
+	w.drive()
+	job := w.newestJob()
+	if job.State != engine.JobNeedsAttention || job.CauseCode != "approval_missing" || w.ca.Requests(pebbletest.PathNewOrder) != 0 {
+		t.Fatalf("without the grant: %d orders\n%s", w.ca.Requests(pebbletest.PathNewOrder), w.jobs())
+	}
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.PENDING {
+		t.Fatalf("the waiting device gets %v", reply.PKIStatus)
+	}
+	grant()
+	// The guard keeps production away from the loopback CA. The certificate of
+	// the order stays production, so its job still needs the grant.
+	w.exec("UPDATE ca_profiles SET environment='lab' WHERE id=?", w.caID)
+	admin.must(http.StatusAccepted, "POST", "/api/v1/jobs/"+job.ID+"/retry", nil)
+	w.drive()
+	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS {
+		t.Fatalf("under the new grant: %v\n%s", reply.PKIStatus, w.jobs())
+	}
+}

@@ -28,7 +28,7 @@ var scopeNames = []string{"scopePublic", "scopePlatform", "scopeTenant"}
 // viaNames are the sources a declaration may name (internal/httpapi
 // route_scope.go). Whether a pair is valid is the inventory test's question.
 var viaNames = []string{"viaNone", "viaSession", "viaAgentCertificate", "viaEnrollmentCode", "viaEnrollmentReceipt",
-	"viaDeviceCode", "viaMCPToken", "viaACMEProfile", "viaIssuingCA"}
+	"viaDeviceCode", "viaMCPToken", "viaACMEProfile", "viaSCEPProfile", "viaIssuingCA"}
 
 // serveFuncs are the net/http functions that serve without a classified
 // listener: the default mux or a handler passed directly.

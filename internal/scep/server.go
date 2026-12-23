@@ -1,0 +1,832 @@
+package scep
+
+import (
+	"context"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+// Purposes of the secrets a profile keeps in the vault.
+const (
+	purposeRA        = "scep-ra-key"
+	purposeChallenge = "scep-challenge"
+	purposeIntune    = "scep-intune-key"
+)
+
+const (
+	issuerVernimp = "vernimp"
+	issuerACME    = "acme"
+)
+
+var (
+	ErrInput    = errors.New("invalid SCEP configuration")
+	ErrConflict = errors.New("SCEP conflict")
+	errMissing  = errors.New("no such enrollment service")
+	errHeld     = errors.New("enrollment is paused")
+	errLater    = errors.New("the request has to be repeated")
+	errValidate = errors.New("Intune has to validate the challenge first")
+)
+
+type inputError struct{ detail string }
+
+func (e *inputError) Error() string { return e.detail }
+func (e *inputError) Unwrap() error { return ErrInput }
+
+func input(detail string) error { return &inputError{detail} }
+
+type conflictError struct{ detail string }
+
+func (e *conflictError) Error() string { return e.detail }
+func (e *conflictError) Unwrap() error { return ErrConflict }
+
+func conflict(detail string) error { return &conflictError{detail} }
+
+// Options are set at wiring time.
+type Options struct {
+	// Origin is the public HTTPS address of the console, HTTPOrigin the same
+	// address for profiles that allow plain HTTP.
+	Origin, HTTPOrigin string
+	WorkHeld           func() (bool, error)
+	Log                *slog.Logger
+	GrantWarningDays   func() int
+	// Publish and Withdraw maintain the platform route to this cell. They are
+	// nil on an installation without tenants.
+	Publish, Withdraw func(ctx context.Context, profile string) error
+	// Orders reaches public CAs. Without it only VERNIMP CAs can issue.
+	Orders Orders
+	// Intune validates the challenges of devices Intune manages.
+	Intune *intune.Client
+}
+
+// Server is the SCEP registration authority of one installation or tenant.
+type Server struct {
+	ca       *issuingca.Authority
+	opts     Options
+	sources  *ratelimit.Limiter
+	profiles *ratelimit.Limiter
+	busy     chan struct{}
+	// reporting lets one caller at a time send reports to Intune.
+	reporting sync.Mutex
+}
+
+func New(ca *issuingca.Authority, opt Options) (*Server, error) {
+	if err := configure(); err != nil {
+		return nil, err
+	}
+	if opt.Log == nil {
+		opt.Log = slog.Default()
+	}
+	opt.Origin, opt.HTTPOrigin = origin(opt.Origin, "https"), origin(opt.HTTPOrigin, "http")
+	return &Server{ca: ca, opts: opt,
+		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
+		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
+		busy:     make(chan struct{}, 8)}, nil
+}
+
+func origin(raw, scheme string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != scheme || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return ""
+	}
+	return strings.TrimRight(raw, "/")
+}
+
+func (s *Server) now() time.Time { return s.ca.Clock.Now() }
+func (s *Server) db() *sql.DB    { return s.ca.DB.SQL() }
+
+func (s *Server) event(ctx context.Context, tx *sql.Tx, actor, action, profile string, detail map[string]any) error {
+	return s.ca.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: "scep_profile", ObjectID: profile, Detail: detail})
+}
+
+// requireWork stops everything that would issue while a restored database is in
+// quarantine or an update holds work back.
+func (s *Server) requireWork(ctx context.Context, q store.Querier) error {
+	held, err := backup.Quarantined(ctx, q)
+	if err == nil && !held && s.opts.WorkHeld != nil {
+		held, err = s.opts.WorkHeld()
+	}
+	if err != nil {
+		return err
+	}
+	if held {
+		return errHeld
+	}
+	return nil
+}
+
+type GrantView struct {
+	GrantID        string     `json:"grantId,omitempty"`
+	GrantState     string     `json:"grantState,omitempty"`
+	GrantExpiresAt *time.Time `json:"grantExpiresAt,omitempty"`
+}
+
+const profileColumns = `p.id,p.name,p.ca_id,p.environment,p.policy,p.enabled,ca.source,
+	COALESCE(g.id,''),COALESCE(g.state,''),COALESCE(g.expires_ms,0),COALESCE(g.superseded_by,''),
+	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='ra' AND retired_ms IS NULL),0),
+	EXISTS(SELECT 1 FROM scep_credentials WHERE profile_id=p.id AND kind='challenge' AND retired_ms IS NULL),
+	COALESCE((SELECT not_after_ms FROM scep_credentials WHERE profile_id=p.id AND kind='intune' AND retired_ms IS NULL),0),
+	(SELECT count(*) FROM scep_requests WHERE profile_id=p.id AND state='pending')`
+
+const profileFrom = ` FROM scep_profiles p JOIN ca_profiles ca ON ca.id=p.ca_id LEFT JOIN approvals g ON g.id=p.grant_id`
+
+func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, error) {
+	var p Profile
+	var policy, source string
+	var grant approval.Approval
+	var expires, ra int64
+	err := row.Scan(&p.ID, &p.Name, &p.CAID, &p.Environment, &policy, &p.Enabled, &source,
+		&grant.ID, &grant.State, &expires, &grant.SupersededBy, &ra, &p.ChallengeSet, &p.intuneEnd, &p.Pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, store.ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal([]byte(policy), &p.Settings); err != nil {
+		return p, err
+	}
+	if p.Issuer = issuerVernimp; source != store.CASourceVernimp {
+		p.Issuer = issuerACME
+	}
+	if grant.ID != "" {
+		grant.Expires = store.T(expires)
+		p.GrantView = GrantView{grant.ID, grant.Status(s.now()), &grant.Expires}
+	}
+	if ra != 0 {
+		at := store.T(ra)
+		p.RAExpiresAt = &at
+	}
+	switch {
+	case !p.Enabled:
+		p.Status = "disabled"
+	case p.Environment == store.EnvProduction && p.GrantState != approval.StateActive:
+		p.Status = "grant_needed"
+	case p.Authorization == AuthStatic && !p.ChallengeSet:
+		p.Status = "challenge_needed"
+	case p.Authorization == AuthIntune && !s.now().Before(store.T(p.intuneEnd)):
+		p.Status = "credential_needed"
+	case p.RAExpiresAt == nil || !s.now().Before(*p.RAExpiresAt):
+		p.Status = "unavailable"
+	default:
+		p.Status = "active"
+	}
+	if s.opts.Origin != "" {
+		p.URL = s.opts.Origin + prefix + p.ID
+	}
+	if p.AllowHTTP && s.opts.HTTPOrigin != "" {
+		p.HTTPURL = s.opts.HTTPOrigin + prefix + p.ID
+	}
+	return p, nil
+}
+
+func (s *Server) profile(ctx context.Context, q store.Querier, id string) (Profile, error) {
+	return s.scanProfile(q.QueryRowContext(ctx, "SELECT "+profileColumns+profileFrom+" WHERE p.id=?", id))
+}
+
+// Profile returns one profile with the fingerprint a device operator compares.
+func (s *Server) Profile(ctx context.Context, id string) (Profile, error) {
+	p, err := s.profile(ctx, s.db(), id)
+	if err != nil {
+		return p, err
+	}
+	return p, errors.Join(s.fingerprint(ctx, &p), s.intuneCertificate(ctx, &p))
+}
+
+func (s *Server) fingerprint(ctx context.Context, p *Profile) error {
+	if p.Issuer == issuerVernimp {
+		chain, err := s.ca.Chain(ctx, s.db(), p.CAID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		p.Fingerprint, p.FingerprintOf = pki.Fingerprint(chain[0]), "issuing_ca"
+		return nil
+	}
+	var der []byte
+	err := s.db().QueryRowContext(ctx, `SELECT cert_der FROM scep_credentials WHERE profile_id=? AND kind='ra' AND retired_ms IS NULL`, p.ID).Scan(&der)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return err
+	}
+	p.Fingerprint, p.FingerprintOf = pki.Fingerprint(cert), "registration_authority"
+	return nil
+}
+
+func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
+	rows, err := s.db().QueryContext(ctx, "SELECT "+profileColumns+profileFrom+" ORDER BY p.name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Profile{}
+	for rows.Next() {
+		p, err := s.scanProfile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := s.fingerprint(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// ProfileInput is what an administrator submits. The CA of a profile is fixed:
+// its certificates and its registration authority belong to it.
+type ProfileInput struct {
+	Name    string `json:"name"`
+	CAID    string `json:"caId"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	Settings
+}
+
+func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (store.CAProfile, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	if !cleanText(in.Name, 120) {
+		return store.CAProfile{}, input("enter a profile name of up to 120 bytes")
+	}
+	ca, err := store.GetCAProfile(ctx, q, in.CAID)
+	if errors.Is(err, store.ErrNotFound) {
+		return ca, input("choose a CA")
+	}
+	if err != nil {
+		return ca, err
+	}
+	if err := s.ca.Environments.CheckCAProfile(ctx, q, ca); err != nil {
+		return ca, err
+	}
+	if ca.Source == store.CASourceACME && s.opts.Orders != nil {
+		return s.checkPublic(ctx, q, ca, in)
+	}
+	if ca.Source != store.CASourceVernimp {
+		return ca, input("choose an active VERNIMP issuing CA or an ACME CA")
+	}
+	policy, err := s.ca.LeafPolicy(ctx, q, ca.ID)
+	if err != nil {
+		return ca, err
+	}
+	// Without a choice the profile takes over what the CA issues.
+	if len(in.KeyUsages) == 0 {
+		in.KeyUsages = slices.Clone(policy.KeyUsages)
+	}
+	if len(in.ExtendedUsage) == 0 {
+		in.ExtendedUsage = map[string][]string{"tls_server": {"server_auth"}, "tls_client": {"client_auth"},
+			"tls_both": {"server_auth", "client_auth"}}[policy.EKUTemplate]
+	}
+	if in.ValidityDays == 0 {
+		in.ValidityDays = policy.LeafValidityDays
+	}
+	in.DNSProfileIDs = nil
+	in.normalize()
+	if err := in.validate(); err != nil {
+		return ca, input(err.Error())
+	}
+	if _, err := s.ca.Chain(ctx, q, ca.ID); errors.Is(err, store.ErrNotFound) {
+		return ca, input("choose an active VERNIMP issuing CA")
+	} else if err != nil {
+		return ca, err
+	}
+	if in.ValidityDays > policy.LeafValidityDays {
+		return ca, input("the validity exceeds what the CA allows")
+	}
+	if err := s.ca.CheckEnrollmentUsage(ctx, q, ca.ID, in.usage()); errors.Is(err, issuingca.ErrCSRPolicy) {
+		return ca, input("the CA does not allow the chosen key usages or extended key usages. Change the CA policy or the profile")
+	} else if err != nil {
+		return ca, err
+	}
+	n := in.Names
+	if len(policy.AllowedNamePatterns) > 0 && len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes) > 0 {
+		return ca, input("this CA only issues its configured DNS names. Remove the other kinds of names or choose another CA")
+	}
+	return ca, nil
+}
+
+// checkPublic checks a profile whose certificates an ACME CA issues. The
+// returned CA carries the environment of the profile, which is the higher one of
+// the CA and its DNS profiles.
+func (s *Server) checkPublic(ctx context.Context, q store.Querier, ca store.CAProfile, in *ProfileInput) (store.CAProfile, error) {
+	if len(in.ExtendedUsage) == 0 {
+		in.ExtendedUsage = []string{"server_auth"}
+	}
+	if in.RenewalDays == 0 {
+		in.RenewalDays = 30
+	}
+	usages, days := in.KeyUsages, in.ValidityDays
+	in.normalize()
+	slices.Sort(in.DNSProfileIDs)
+	in.KeyUsages = usages
+	if len(in.DNSProfileIDs) == 0 || len(in.DNSProfileIDs) > 10 {
+		return ca, input("choose between 1 and 10 DNS profiles. The CA validates every name through DNS")
+	}
+	environment, zones, err := s.publicEnvironment(ctx, q, ca, in.DNSProfileIDs)
+	if err != nil {
+		return ca, err
+	}
+	if err := in.restrictToPublic(ca.PrivateDirectory, zones); err != nil {
+		return ca, input(err.Error())
+	}
+	if in.RenewalDays > 90 {
+		return ca, input("renewalDays must be between 1 and 90 for a public CA")
+	}
+	// The remaining rules are those of every profile. Usages and validity are
+	// placeholders here and are not stored.
+	in.KeyUsages, in.ValidityDays = []string{"digital_signature"}, 90
+	err = in.validate()
+	in.KeyUsages, in.ValidityDays = []string{}, days
+	if err != nil {
+		return ca, input(err.Error())
+	}
+	ca.Environment = environment
+	return ca, nil
+}
+
+func (s *Server) publicEnvironment(ctx context.Context, q store.Querier, ca store.CAProfile, dns []string) (string, []string, error) {
+	order := []string{store.EnvLab, store.EnvStaging, store.EnvProduction}
+	environment := ca.Environment
+	var zones []string
+	for _, id := range dns {
+		p, err := store.GetDNSProfile(ctx, q, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil, input("one of the DNS profiles no longer exists")
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if slices.Index(order, p.Environment) > slices.Index(order, environment) {
+			environment = p.Environment
+		}
+		zones = append(zones, p.Zones...)
+	}
+	return environment, zones, nil
+}
+
+func uniqueName(ctx context.Context, tx *sql.Tx, id, name string) error {
+	var taken bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scep_profiles WHERE name=? AND id<>?)", name, id).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return conflict("another SCEP profile already has this name")
+	}
+	return nil
+}
+
+// CreateProfile returns the static challenge once, when the profile uses one.
+func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInput) (Profile, vault.Secret, error) {
+	var none vault.Secret
+	if s.opts.Origin == "" {
+		return Profile{}, none, input("configure the HTTPS public_url before creating a SCEP profile")
+	}
+	// Making the RSA key takes too long for the write transaction.
+	key, err := newRAKey()
+	if err != nil {
+		return Profile{}, none, err
+	}
+	var credential intuneCredential
+	if in.Authorization == AuthIntune {
+		if credential, err = s.newIntuneCredential(); err != nil {
+			return Profile{}, none, err
+		}
+		defer credential.key.Zero()
+	}
+	id := store.NewID("scp")
+	var challenge vault.Secret
+	// The route exists before the profile. A route without a profile answers
+	// like an unknown address.
+	if s.opts.Publish != nil {
+		if err := s.opts.Publish(ctx, id); err != nil {
+			return Profile{}, none, err
+		}
+	}
+	err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.requireWork(ctx, tx); err != nil {
+			return err
+		}
+		ca, err := s.check(ctx, tx, &in)
+		if err != nil {
+			return err
+		}
+		if err := uniqueName(ctx, tx, id, in.Name); err != nil {
+			return err
+		}
+		now := store.Ms(s.now())
+		if _, err := tx.ExecContext(ctx, `INSERT INTO scep_profiles(id,name,ca_id,environment,policy,enabled,created_by,created_ms,updated_ms)
+			VALUES(?,?,?,?,?,?,?,?,?)`, id, in.Name, ca.ID, ca.Environment, store.JSONString(in.Settings), in.Enabled == nil || *in.Enabled, actor, now, now); err != nil {
+			return err
+		}
+		if in.Authorization == AuthStatic {
+			if challenge, err = s.newStaticChallenge(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if in.Authorization == AuthIntune {
+			if err := s.installIntune(ctx, tx, actor, id, credential); err != nil {
+				return err
+			}
+		}
+		if ca.Environment != store.EnvProduction {
+			if err := s.installRA(ctx, tx, actor, id, ca, key); err != nil {
+				return err
+			}
+		}
+		return s.event(ctx, tx, actor, "scep.profile_created", id, map[string]any{"ca_profile": ca.ID, "environment": ca.Environment, "authorization": in.Authorization})
+	})
+	if err != nil {
+		challenge.Zero()
+		if s.opts.Withdraw != nil {
+			if e := s.opts.Withdraw(context.WithoutCancel(ctx), id); e != nil {
+				s.opts.Log.Warn("the route of an uncreated SCEP profile was not removed", "error", e.Error())
+			}
+		}
+		return Profile{}, none, err
+	}
+	p, err := s.Profile(ctx, id)
+	return p, challenge, err
+}
+
+// UpdateProfile replaces the settings. The grant of a production profile was
+// given for the reviewed settings, so any other change than the name or
+// switching the profile off ends it.
+func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in ProfileInput) (Profile, vault.Secret, error) {
+	var challenge vault.Secret
+	var credential intuneCredential
+	if in.Authorization == AuthIntune {
+		if p, err := s.profile(ctx, s.db(), id); err != nil {
+			return Profile{}, challenge, err
+		} else if p.intuneEnd == 0 {
+			if credential, err = s.newIntuneCredential(); err != nil {
+				return Profile{}, challenge, err
+			}
+			defer credential.key.Zero()
+		}
+	}
+	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if in.CAID == "" {
+			in.CAID = p.CAID
+		}
+		if in.CAID != p.CAID {
+			return input("the CA of a SCEP profile cannot be changed. Create another profile")
+		}
+		ca, err := s.check(ctx, tx, &in)
+		if err != nil {
+			return err
+		}
+		if ca.Environment != p.Environment {
+			return input("this change moves the profile to the " + ca.Environment + " environment. Create another profile")
+		}
+		if err := uniqueName(ctx, tx, id, in.Name); err != nil {
+			return err
+		}
+		enabled := p.Enabled
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
+		changed := store.JSONString(in.Settings) != store.JSONString(p.Settings)
+		if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET name=?,policy=?,enabled=?,updated_ms=? WHERE id=?",
+			in.Name, store.JSONString(in.Settings), enabled, store.Ms(s.now()), id); err != nil {
+			return err
+		}
+		if changed && p.GrantState == approval.StateActive {
+			if err := s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID); err != nil {
+				return err
+			}
+		}
+		if in.Authorization == AuthStatic && !p.ChallengeSet {
+			if challenge, err = s.newStaticChallenge(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if in.Authorization != AuthStatic {
+			if err := s.dropCredentials(ctx, tx, id, "challenge", purposeChallenge); err != nil {
+				return err
+			}
+		}
+		if p.Authorization == AuthIntune && (in.Authorization != AuthIntune || *in.Intune != *p.Intune) {
+			if err := s.leaveIntune(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		switch {
+		case in.Authorization != AuthIntune:
+			if err := s.dropIntune(ctx, tx, id, "TRUE"); err != nil {
+				return err
+			}
+			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, intuneCondition); err != nil {
+				return err
+			}
+		case p.intuneEnd == 0 && credential.certificate == nil:
+			return conflict("this profile was changed at the same time. Try again")
+		case p.intuneEnd == 0:
+			if err := s.installIntune(ctx, tx, actor, id, credential); err != nil {
+				return err
+			}
+		}
+		return s.event(ctx, tx, actor, "scep.profile_changed", id, map[string]any{"enabled": enabled, "settings_changed": changed, "authorization": in.Authorization})
+	})
+	if err != nil {
+		challenge.Zero()
+		return Profile{}, vault.Secret{}, err
+	}
+	p, err := s.Profile(ctx, id)
+	return p, challenge, err
+}
+
+// DeleteProfile removes a profile that never issued anything. Any other profile
+// can only be switched off, because its history prevents a second issuance.
+func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
+	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var used bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND (certificate_id IS NOT NULL OR state IN ('pending','issuing')))", id).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return conflict("this profile has issued certificates or has open requests. Switch it off instead")
+		}
+		if p.GrantState == approval.StateActive {
+			if err := s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID); err != nil {
+				return err
+			}
+		}
+		for kind, purpose := range map[string]string{"ra": purposeRA, "challenge": purposeChallenge, "intune": purposeIntune} {
+			if err := s.dropCredentials(ctx, tx, id, kind, purpose); err != nil {
+				return err
+			}
+		}
+		for _, table := range []string{"scep_requests", "scep_challenges"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE profile_id=?", id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM scep_profiles WHERE id=?", id); err != nil {
+			return err
+		}
+		for _, condition := range []string{grantCondition, intuneCondition} {
+			if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, condition); err != nil {
+				return err
+			}
+		}
+		return s.event(ctx, tx, actor, "scep.profile_deleted", id, map[string]any{"name": p.Name})
+	})
+	if err == nil && s.opts.Withdraw != nil {
+		err = s.opts.Withdraw(ctx, id)
+	}
+	return err
+}
+
+// GrantScope is what the single-use approval of a production profile covers.
+func (s *Server) GrantScope(ctx context.Context, q store.Querier, id string) (approval.Scope, error) {
+	p, err := s.profile(ctx, q, id)
+	if err != nil {
+		return approval.Scope{}, err
+	}
+	return grantScope(p), nil
+}
+
+func grantScope(p Profile) approval.Scope {
+	return approval.Scope{Action: approval.ActionSCEPGrant, SCEPProfile: p.ID, CAProfile: p.CAID, DNSProfiles: p.DNSProfileIDs}
+}
+
+// Grant spends one single-use approval and opens a production profile for at
+// most 90 days. It also creates the registration authority certificate, which
+// is the first thing the production CA signs for the profile.
+func (s *Server) Grant(ctx context.Context, actor, id string, days int) (Profile, error) {
+	key, err := newRAKey()
+	if err != nil {
+		return Profile{}, err
+	}
+	err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.requireWork(ctx, tx); err != nil {
+			return err
+		}
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.Environment != store.EnvProduction {
+			return input("only production profiles need an enrollment grant")
+		}
+		ca, err := s.issuer(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		grant, err := s.ca.Approvals.GrantSCEPEnrollment(ctx, tx, actor, id, grantScope(p), days)
+		if err != nil {
+			return err
+		}
+		if p.GrantState == approval.StateActive {
+			if err := s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET grant_id=?,updated_ms=? WHERE id=?", grant.ID, store.Ms(s.now()), id); err != nil {
+			return err
+		}
+		due, err := s.raDue(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if due {
+			if err := s.installRA(ctx, tx, actor, id, ca, key); err != nil {
+				return err
+			}
+		}
+		if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, grantCondition); err != nil {
+			return err
+		}
+		return s.event(ctx, tx, actor, "scep.grant_created", id, map[string]any{"approval": grant.ID, "expires": grant.Expires.UTC().Format(time.RFC3339), "previous_approval": p.GrantID})
+	})
+	if err != nil {
+		return Profile{}, err
+	}
+	return s.Profile(ctx, id)
+}
+
+// RevokeGrant closes a production profile at once.
+func (s *Server) RevokeGrant(ctx context.Context, actor, id string) error {
+	return s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.GrantState != approval.StateActive {
+			return conflict("this profile has no active enrollment grant")
+		}
+		return s.ca.Approvals.RevokeSCEPEnrollment(ctx, tx, actor, p.GrantID)
+	})
+}
+
+// issuer checks that the CA still is what the profile was created for.
+func (s *Server) issuer(ctx context.Context, q store.Querier, p Profile) (store.CAProfile, error) {
+	ca, err := store.GetCAProfile(ctx, q, p.CAID)
+	if err != nil {
+		return ca, err
+	}
+	if err := s.ca.Environments.CheckCAProfile(ctx, q, ca); err != nil {
+		return ca, err
+	}
+	if ca.Source == store.CASourceACME {
+		if s.opts.Orders == nil {
+			return ca, conflict("public CAs are not available")
+		}
+		environment, zones, err := s.publicEnvironment(ctx, q, ca, p.DNSProfileIDs)
+		if errors.Is(err, ErrInput) {
+			return ca, conflict(err.Error())
+		}
+		if err != nil {
+			return ca, err
+		}
+		if err := p.restrictToPublic(ca.PrivateDirectory, zones); err != nil {
+			return ca, conflict(err.Error())
+		}
+		ca.Environment = environment
+	}
+	if ca.Environment != p.Environment {
+		return ca, conflict("the environment of the CA or of a DNS profile changed. Create a new SCEP profile")
+	}
+	return ca, nil
+}
+
+// ---- credentials ----
+
+type raCredential struct {
+	id   string
+	cert *x509.Certificate
+	key  *rsa.PrivateKey
+}
+
+func (s *Server) dropCredentials(ctx context.Context, tx *sql.Tx, profile, kind, purpose string) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id,secret_id FROM scep_credentials WHERE profile_id=? AND kind=?", profile, kind)
+	if err != nil {
+		return err
+	}
+	return s.dropRows(ctx, tx, rows, purpose)
+}
+
+// dropRows deletes the credentials rows names with id and secret_id.
+func (s *Server) dropRows(ctx context.Context, tx *sql.Tx, rows *sql.Rows, purpose string) error {
+	var held [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			rows.Close()
+			return err
+		}
+		held = append(held, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, c := range held {
+		if err := s.dropCredential(ctx, tx, c[0], c[1], purpose); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) dropCredential(ctx context.Context, tx *sql.Tx, id, secret, purpose string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM scep_credentials WHERE id=?", id); err != nil {
+		return err
+	}
+	return s.ca.Keys.Delete(ctx, tx, secret, id, purpose)
+}
+
+func (s *Server) newStaticChallenge(ctx context.Context, tx *sql.Tx, profile string) (vault.Secret, error) {
+	if err := s.dropCredentials(ctx, tx, profile, "challenge", purposeChallenge); err != nil {
+		return vault.Secret{}, err
+	}
+	secret, err := newChallenge()
+	if err != nil {
+		return secret, err
+	}
+	id := store.NewID("scc")
+	ref, err := s.ca.Keys.Put(ctx, tx, id, purposeChallenge, secret)
+	if err != nil {
+		return secret, err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO scep_credentials(id,profile_id,kind,secret_id,created_ms) VALUES(?,?,'challenge',?,?)", id, profile, ref, store.Ms(s.now()))
+	return secret, err
+}
+
+// RotateChallenge replaces the static challenge. The old one stops at once.
+func (s *Server) RotateChallenge(ctx context.Context, actor, id string) (vault.Secret, error) {
+	var secret vault.Secret
+	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.Authorization != AuthStatic {
+			return input("this profile does not use a static challenge")
+		}
+		if secret, err = s.newStaticChallenge(ctx, tx, id); err != nil {
+			return err
+		}
+		return s.event(ctx, tx, actor, "scep.challenge_rotated", id, nil)
+	})
+	if err != nil {
+		secret.Zero()
+	}
+	return secret, err
+}
+
+func (s *Server) checkStatic(ctx context.Context, q store.Querier, profile, presented string) (bool, error) {
+	var id, ref string
+	err := q.QueryRowContext(ctx, "SELECT id,secret_id FROM scep_credentials WHERE profile_id=? AND kind='challenge' AND retired_ms IS NULL", profile).Scan(&id, &ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	want, err := s.ca.Keys.Get(ctx, q, ref, id, purposeChallenge)
+	if err != nil {
+		return false, err
+	}
+	defer want.Zero()
+	a, b := sha256.Sum256(want.Reveal()), sha256.Sum256([]byte(presented))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1, nil
+}

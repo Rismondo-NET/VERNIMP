@@ -14,6 +14,11 @@ type SANType string
 const (
 	SANDNS SANType = "dns"
 	SANIP  SANType = "ip"
+	// The remaining types only describe certificates enrolled by a device. No
+	// managed identity or template uses them.
+	SANEmail SANType = "email"
+	SANURI   SANType = "uri"
+	SANUPN   SANType = "upn"
 )
 
 type SAN struct {

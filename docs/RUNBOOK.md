@@ -423,7 +423,7 @@ Open **Settings → Certificate authorities**. Select a VERNIMP CA and read **Ma
    - **ACME client renewal** — Open a linked profile. Check the environment, directory URL, allowed identifiers, key types, validity and challenge methods. For example, a machine with an EAB-capable ACME client can request its exact staging DNS name using DNS-01 if it can complete the challenge. An explicit CA DNS allowlist excludes IP addresses even when the profile enables them. Register with a dedicated External Account Binding credential using a protected handoff. The client handles installation and renewal. For production, profile activation and creation of a standing enrollment grant require single-use approvals. Check the account and grant before each rollout. A grant lasts at most 90 days.
 4. Configure the receiving service to trust the intended issuer and authorize the exact machine identity. Check the issued Client Authentication usage, chain and revocation status. Test mutual TLS in staging with the intended machine, confirm rejection of an unauthorized identity and rehearse renewal. If a check fails, stop rollout and review the CA and profile before replacing any working identity.
 
-VERNIMP has no supported SCEP, EST or Intune enrollment endpoint. The isolated SCEP lab is separate from the server. Agent enrollment codes are for the VERNIMP worker channel. For devices limited to those enrollment protocols, keep the existing external enrollment service. On Microsoft AD CS profiles, **Allow client authentication** only permits that additional usage when the Windows template supplies it. VERNIMP still requires Server Authentication on that path.
+For printers and other devices that speak SCEP, use a [SCEP profile](#enroll-devices-through-scep). EST is unsupported. The isolated SCEP lab below is separate from the server. Agent enrollment codes are for the VERNIMP worker channel. For devices limited to EST, keep the existing external enrollment service. On Microsoft AD CS profiles, **Allow client authentication** only permits that additional usage when the Windows template supplies it. VERNIMP still requires Server Authentication on that path.
 
 ### Check a synthetic SCEP machine profile offline
 
@@ -454,7 +454,121 @@ go test -p=1 -count=1 -v ./internal/scep ./tools/scep-profile
 
 Expect both packages to pass. `TestLoopbackEnrollment` starts temporary HTTPS on loopback, reads capabilities and the CA, checks the CA fingerprint, reviews the signed CSR and requires a separate approval bound to that CA, CSR and exact POST. Before approval the lab returns HTTP 403. A second key for the same name cannot authorize the first request. The test checks the encrypted reply, chain, key, identity and client usage. An identical retry receives the same response within the five-minute approval window. The disposable CA expires after fifteen minutes. `TestSignedRefusal` checks that an out-of-scope name receives a signed SCEP failure even with HTTP 200. If a test fails, stop and inspect the failing check. Do not install the lab root or use its certificates.
 
-An eligible profile describes declared capabilities only. The checks cannot establish device ownership, key custody, interoperability, installation, renewal or live TLS status. **Intune** is a management integration. This lab has no Intune challenge validation, connector or result reporting. **EST** is a separate enrollment protocol with no implementation here. Neither is exercised by the SCEP test. Keep the existing enrollment service for real devices.
+An eligible profile describes declared capabilities only. The checks cannot establish device ownership, key custody, interoperability, installation, renewal or live TLS status. This lab has no challenge passwords, renewal or Intune validation. Those belong to the supported [SCEP profiles](#enroll-devices-through-scep). **EST** is a separate enrollment protocol with no implementation here.
+
+## Enroll devices through SCEP
+
+A SCEP profile gives printers, network devices and managed clients an address where they request their own certificate. The device keeps its private key. As a global administrator, open **Settings → SCEP enrollment**.
+
+### Create a profile
+
+1. Choose **New SCEP profile**. Select the issuing CA. An active VERNIMP CA issues at once and remains the outer limit with its policy and the name constraints of its chain. An ACME CA such as a public one is offered when a DNS provider exists, see [Certificates from a public CA](#certificates-from-a-public-ca). The CA sets the environment and stays fixed for this profile.
+2. Choose how a new device is authorized.
+   - **One-time challenge** — Create a password for each device. It works once, only for the names you enter, for one hour to 30 days.
+   - **Shared challenge** — Every device uses the same password. Anyone who learns it can enroll every allowed name. Keep the allowed names narrow.
+   - **Manual approval** — Each new request waits for an administrator. Up to 100 requests wait at a time, for up to 7 days.
+   - **Microsoft Intune** — Intune gives each managed device its own challenge, and VERNIMP asks Intune about every request. See [Devices managed by Intune](#devices-managed-by-intune).
+3. Enter the allowed names. A kind of name with no entry is refused. `*.example.test` allows every name one level below. IP addresses, email domains, user principal name domains, URI prefixes and further subject fields are under **Advanced**. A certificate request with any name outside this list is refused as a whole.
+4. Check the certificate use, device keys, validity, hourly limit and renewal window. SCEP encrypts its replies to the device key, so only RSA keys from 2048 to 4096 bits work.
+5. For a shared challenge, copy the value when it is shown. It is stored encrypted and cannot be shown again. **Replace challenge…** ends the old one for new devices.
+
+For a production profile, choose **Approve enrollment…**. This creates a standing grant for exactly this profile for at most 90 days through a single-use approval. Without an active grant the profile refuses every enrollment and renewal. Any change to the policy of the profile ends the grant. VERNIMP raises an alert before it expires. Extend it in time, because devices renew unattended under the same grant.
+
+### Certificates from a public CA
+
+VERNIMP can take the request of a device and order the certificate from an ACME CA. The device keeps its key, and its certificate request goes to the CA unchanged. VERNIMP proves each name with a DNS record through the DNS providers of the profile.
+
+- A public CA issues DNS names only, and only names under your own public domains. It does not issue user names, email addresses, IP addresses, internal names such as `printer.local`, or certificates only for client authentication. VERNIMP refuses a profile that asks for these. Use a VERNIMP CA for them.
+- Every allowed name must lie in a zone of a selected DNS provider. The CA decides the validity and the certificate use. It usually leaves out further subject fields.
+- A shared challenge is not offered, because the device sends it inside the request and the CA would receive it. A one-time challenge is spent before the order starts. If the order fails, create a new one.
+- The device waits while the order runs and asks again by itself. **Enrollments** shows **Waiting for the public CA**, and the certificate page shows the steps. If an order stops for a missing approval or a DNS problem, fix the cause and retry the job there. The device then receives the certificate of the same order. A failed order ends the request as **Refused**, and the device has to start again.
+- SCEP needs a certificate to encrypt requests to. A public CA provides none, so devices receive a registration certificate of VERNIMP as the CA certificate. Compare its fingerprint with **Registration certificate fingerprint (SHA-256)**. VERNIMP renews it, and devices that stored the old one have to fetch it again.
+- Revoke such a certificate on its own page, under **Versions**.
+
+Public CAs limit how many certificates they issue for a domain. Set **Certificates per hour** with that in mind.
+
+### Set up a printer or network device
+
+1. Set the clock or the time server of the device. A request signed outside the validity of its certificate is refused.
+2. Enter the **SCEP URL** from the profile. VERNIMP also accepts it with `/pkiclient.exe` or `/cgi-bin/pkiclient.exe` appended, which some devices do by themselves. Leave a CA name or identifier empty.
+3. Let the device fetch the CA certificate. Compare the fingerprint with the one on the profile page before accepting it.
+4. Choose an allowed RSA key, AES and SHA-256. DES, 3DES, MD5 and SHA-1 are refused.
+5. Enter a name the profile allows and the challenge password. For manual approval leave the password empty.
+6. Start the enrollment and read the outcome under **Enrollments**. Every refused request states its cause. The device itself often shows only a general failure.
+
+Before approving a request by hand, open **Approve…** and compare the key fingerprint with the device when it shows one. A request proves possession of a key. It does not prove which device sent it.
+
+### Devices managed by Intune
+
+VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested against a local double of Entra ID, Microsoft Graph and Intune, not against a live Intune tenant. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
+
+The server opens HTTPS connections to `login.microsoftonline.com`, `graph.microsoft.com` and an address below `manage.microsoft.com`.
+
+**Connect the Entra tenant**
+
+1. In the Microsoft Entra admin center of the tenant that manages the devices, create an app registration. Microsoft's guide selects **Accounts in any organizational directory**. A redirect URI and a client secret are not needed.
+2. In VERNIMP, create a SCEP profile with **Microsoft Intune**. Enter the **Directory (tenant) ID** and the **Application (client) ID** from the overview of the app registration. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it.
+3. On the profile page, choose **Download certificate**. Upload the file to the app registration under **Certificates & secrets**, **Certificates**. The private key stays in VERNIMP.
+4. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Intune** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
+5. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
+
+**Create the profiles in Intune**
+
+1. Create a **Trusted certificate** profile for each platform with the root certificate of the issuing CA, and another one for each CA between the root and the device certificate.
+2. Create a **SCEP certificate** profile for each platform and assign it to the same groups. Select the trusted certificate profile of the root under **Root certificate**.
+3. Subject, alternative names, key usage, key size and extended key usage must fit both profiles. Intune compares the request with its own profile, and VERNIMP with the SCEP profile. The page of the SCEP profile lists the matching values and the highest **Renewal threshold**.
+4. Enter the **SCEP URL** under **SCEP Server URLs**. Android accepts HTTPS only. The devices must trust the certificate of this address.
+
+**What happens for each request**
+
+- VERNIMP checks its own rules first and then asks Intune. If Microsoft cannot be reached, nothing is issued and the device can try again.
+- Every renewal needs a new challenge too. A device that has left Intune cannot renew.
+- VERNIMP reports each certificate to Intune before the device receives it, as Microsoft requires. **Reporting to Intune** means that the report is still open. VERNIMP repeats it for up to 7 days. **Issued, not delivered** means that Intune did not take the report. The device has no certificate then. Revoke the one that was issued.
+- VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
+
+The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…**, download it and upload it to the app registration. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
+
+### How SCEP tells tenants apart
+
+All tenants share one host name. The last part of the **SCEP URL** is the ID of the profile, and each profile belongs to exactly one tenant. The address therefore selects the tenant. Its own database, keys and CAs handle the request, and the certificate and the history stay there. The device sends no tenant name, and none is needed.
+
+- The address is not a secret. The authorization of the profile decides who gets a certificate. A device that knows only the address is refused, or waits when the profile uses manual approval.
+- A challenge works only on the profile it was created for. On a profile of another tenant it is refused, and the attempt appears in the history of that other tenant.
+- With Intune, each profile names the Entra tenant and the app registration of the customer. VERNIMP signs in to exactly that Entra tenant with a certificate that belongs to this profile alone, so Intune of one customer never decides about devices of another.
+- An unknown profile, a profile that is turned off and a profile of a suspended tenant give the same answer: 404 over HTTPS and the usual redirect over plain HTTP. If a device suddenly gets 404, check the profile first and the state of the tenant second.
+- A device with the wrong address reaches another profile, possibly of another tenant, and would trust its CA. Copy the address from the profile page and compare the **CA fingerprint** on the device.
+
+On plain HTTP the fingerprint is the only proof that the CA certificate came from the intended tenant and was not replaced on the way. Check three things on the printer: the whole address including the profile ID, the SHA-256 fingerprint of the CA certificate before accepting it, and after enrollment the issuer of the certificate it received. If the printer cannot show a fingerprint, use HTTPS or load the CA certificate onto it by hand.
+
+### Plain HTTP
+
+A profile answers over HTTPS only. If a device cannot validate the console certificate or has no TLS for SCEP, turn on **Accept plain HTTP** in that profile. VERNIMP then answers that one address without TLS on the same host and port as the console. All other plain HTTP requests are redirected to HTTPS as before. SCEP encrypts the certificate request and the challenge itself. Names in issued certificates are visible on the network, and someone on the path can replace the CA certificate the device fetches. Compare the fingerprint on the device, keep the device network separate, and turn the option off when the devices no longer need it.
+
+### Renew, replay and revoke
+
+- A device renews by signing with its current certificate. It needs no challenge, except with Intune. The names must be the same, the certificate must come from this profile, still be valid and be inside the renewal window. A revoked or expired certificate cannot renew.
+- A device that repeats a request receives the same certificate again. The transaction ID and the request are recorded before anything is signed, so a lost reply never leads to a second certificate.
+- **Revoke…** under **Enrollments** opens the usual revocation of the issuing CA. For a public CA, **Open to revoke** leads to the certificate. The key of a revoked certificate cannot be certified again through the profile.
+- **Turn off…** stops enrollment and renewal at once. The address then answers like one that does not exist. A profile that issued certificates cannot be deleted.
+
+### If a device does not get a certificate
+
+| What you see | What to check |
+| --- | --- |
+| No entry under **Enrollments** | The address, the network path and the console certificate as seen by the device. A profile that is turned off answers with 404. |
+| The request could not be decrypted | The device uses an old registration certificate. Let it fetch the CA certificate again. VERNIMP renews this certificate itself. |
+| The signing time lies outside the validity | The clock of the device. |
+| The production enrollment grant is missing, expired or revoked | Choose **Approve enrollment…** on the profile page. The device can then try again. |
+| A requested name is not allowed | Every common name and alternative name in the request must match the profile. |
+| Waiting for the public CA for more than a few minutes | Open the certificate and read the state of its job. Fix the cause and retry the job. |
+| The public CA did not issue the certificate | The job on the certificate page names the reason. Correct it, then let the device enroll again with a new challenge. |
+| Intune could not be reached | The connection from the server to the three Microsoft addresses. Choose **Check connection**. |
+| Microsoft refused the app registration | Choose **Check connection**. It names the missing permission, a wrong ID or a certificate that is not uploaded. |
+| The names, key size or key usage differ from the SCEP profile in Intune | Intune compares the request with its own profile. Correct the profile in Intune and synchronize the device. |
+| The Intune challenge has expired | Synchronize the device with Intune. It receives a new challenge. |
+| The hourly limit was reached | A device that repeats new requests, or a limit that is too low for a rollout. |
+
+VERNIMP limits requests for each source address and for each profile. One message is at most 64 KiB. During a restore quarantine or a held update no certificate is issued, and devices are asked to try again.
 
 ## Prepare cert-manager for a VERNIMP ACME directory
 

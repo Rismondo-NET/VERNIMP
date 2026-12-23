@@ -229,7 +229,7 @@
           ${profiles?.map((p) => profileRow(ca, p))}
         </dl>
         <p>This checks configuration only. Test mutual TLS with the receiving service before rollout.</p>`}
-      <p>Device enrollment through SCEP, EST and Intune is unsupported.</p>`);
+      <p>Printers and other devices can enroll through a <a href="#settings/scep">SCEP profile</a>. EST is unsupported.</p>`);
   }
 
   views['issuing-ca'] = {
@@ -508,6 +508,7 @@
 
   V.issuingCA = {
     href,
+    revokeVersion,
     machineTLSBlocker,
     machineUse,
     versionAction(c, version) {
@@ -518,9 +519,9 @@
     },
   };
 
-  V.actions.register('revoke-issuing-version', (el) => {
-    const c = V.current.data;
-    const version = c.versions.find((v) => v.id === el.dataset.id);
+  V.actions.register('revoke-issuing-version', (el) => revokeVersion(V.current.data, V.current.data.versions.find((v) => v.id === el.dataset.id)));
+
+  function revokeVersion(c, version) {
     const ca = c.issuingCa;
     if (!version || !ca) return;
     return V.approvals.perform({
@@ -543,5 +544,5 @@
         return V.app.reload();
       },
     });
-  });
+  }
 })();

@@ -1,0 +1,223 @@
+package httpapi
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/scep"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+)
+
+const scepProfilesPath = "/api/v1/scep-profiles"
+
+func (s *Server) scepRoutes() []route {
+	const profile = scepProfilesPath + "/{id}"
+	return []route{
+		{http.MethodGet, scepProfilesPath, false, authz.Read, s.scepProfiles, scopeTenant, viaSession},
+		{http.MethodPost, scepProfilesPath, false, authz.ManageEnrollment, s.createSCEPProfile, scopeTenant, viaSession},
+		{http.MethodGet, profile, false, authz.Read, s.scepProfile, scopeTenant, viaSession},
+		{http.MethodPut, profile, false, authz.ManageEnrollment, s.updateSCEPProfile, scopeTenant, viaSession},
+		{http.MethodDelete, profile, false, authz.ManageEnrollment, s.deleteSCEPProfile, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/grant", false, authz.ManageEnrollment, s.grantSCEPProfile, scopeTenant, viaSession},
+		{http.MethodDelete, profile + "/grant", false, authz.ManageEnrollment, s.revokeSCEPGrant, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/challenge", false, authz.ManageEnrollment, s.rotateSCEPChallenge, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/intune-certificate", false, authz.ManageEnrollment, s.replaceSCEPIntuneCertificate, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/intune-check", false, authz.ManageEnrollment, s.checkSCEPIntune, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/challenges", false, authz.ManageEnrollment, s.scepChallenges, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/challenges", false, authz.ManageEnrollment, s.createSCEPChallenge, scopeTenant, viaSession},
+		{http.MethodDelete, profile + "/challenges/{challenge}", false, authz.ManageEnrollment, s.revokeSCEPChallenge, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/requests", false, authz.Read, s.scepRequests, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/requests/{request}/approve", false, authz.ManageEnrollment, s.approveSCEPRequest, scopeTenant, viaSession},
+		{http.MethodPost, profile + "/requests/{request}/deny", false, authz.ManageEnrollment, s.denySCEPRequest, scopeTenant, viaSession},
+	}
+}
+
+// scepProfileResult carries a challenge only in the one answer that shows it.
+type scepProfileResult struct {
+	scep.Profile
+	Challenge string `json:"challenge,omitempty"`
+}
+
+func scepResult(c *call, p scep.Profile, secret vault.Secret) scepProfileResult {
+	defer secret.Zero()
+	c.w.Header().Set("Cache-Control", "no-store")
+	return scepProfileResult{p, string(secret.Reveal())}
+}
+
+func (s *Server) scepProfiles(c *call) (int, any, error) {
+	items, err := s.as(c).SCEPProfiles(c.r.Context())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"profiles": items})
+}
+
+func (s *Server) scepProfile(c *call) (int, any, error) {
+	p, err := s.as(c).SCEPProfile(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) createSCEPProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in scep.ProfileInput
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, secret, err := s.as(c).CreateSCEPProfile(c.r.Context(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return made(scepResult(c, p, secret))
+}
+
+func (s *Server) updateSCEPProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in scep.ProfileInput
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, secret, err := s.as(c).UpdateSCEPProfile(c.r.Context(), c.id(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(scepResult(c, p, secret))
+}
+
+func (s *Server) deleteSCEPProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	if err := s.as(c).DeleteSCEPProfile(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) grantSCEPProfile(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		GrantDays int `json:"grantDays"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, err := s.as(c).GrantSCEPProfile(c.r.Context(), c.id(), in.GrantDays)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) revokeSCEPGrant(c *call) (int, any, error) {
+	if err := s.as(c).RevokeSCEPGrant(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) rotateSCEPChallenge(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	secret, err := s.as(c).RotateSCEPChallenge(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	defer secret.Zero()
+	c.w.Header().Set("Cache-Control", "no-store")
+	return ok(map[string]string{"challenge": string(secret.Reveal())})
+}
+
+func (s *Server) replaceSCEPIntuneCertificate(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	p, err := s.as(c).ReplaceSCEPIntuneCertificate(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) checkSCEPIntune(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	result, err := s.as(c).CheckSCEPIntune(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(result)
+}
+
+func (s *Server) scepChallenges(c *call) (int, any, error) {
+	items, err := s.as(c).SCEPChallenges(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"challenges": items})
+}
+
+func (s *Server) createSCEPChallenge(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in struct {
+		Names        []string `json:"names"`
+		ValidMinutes int      `json:"validMinutes"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if in.ValidMinutes < 0 || in.ValidMinutes > 60*24*30 {
+		return failed(errBadRequest)
+	}
+	challenge, secret, err := s.as(c).CreateSCEPChallenge(c.r.Context(), c.id(), in.Names, time.Duration(in.ValidMinutes)*time.Minute)
+	if err != nil {
+		return failed(err)
+	}
+	defer secret.Zero()
+	c.w.Header().Set("Cache-Control", "no-store")
+	return made(struct {
+		scep.Challenge
+		Value string `json:"challenge"`
+	}{challenge, string(secret.Reveal())})
+}
+
+func (s *Server) revokeSCEPChallenge(c *call) (int, any, error) {
+	if err := s.as(c).RevokeSCEPChallenge(c.r.Context(), c.id(), c.r.PathValue("challenge")); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (s *Server) scepRequests(c *call) (int, any, error) {
+	items, err := s.as(c).SCEPRequests(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"requests": items})
+}
+
+func (s *Server) approveSCEPRequest(c *call) (int, any, error) { return s.decideSCEPRequest(c, true) }
+func (s *Server) denySCEPRequest(c *call) (int, any, error)    { return s.decideSCEPRequest(c, false) }
+
+func (s *Server) decideSCEPRequest(c *call, approve bool) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	if err := s.as(c).DecideSCEPRequest(c.r.Context(), c.id(), c.r.PathValue("request"), approve); err != nil {
+		return failed(err)
+	}
+	return http.StatusNoContent, nil, nil
+}

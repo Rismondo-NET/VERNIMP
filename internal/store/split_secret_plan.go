@@ -179,6 +179,9 @@ func splitSecretReference(table, column string) (string, bool) {
 		owner, purpose = "r.id", "'certificate-key'"
 	case "acmes_eab.secret_id":
 		owner, purpose = "r.id", "'acme-server-eab'"
+	case "scep_credentials.secret_id":
+		owner = "r.id"
+		purpose = `CASE r.kind WHEN 'ra' THEN 'scep-ra-key' WHEN 'challenge' THEN 'scep-challenge' WHEN 'intune' THEN 'scep-intune-key' END`
 	case "ca_profiles.account_key_secret_id":
 		owner, purpose, filter = `CASE WHEN r.source='acme' THEN r.id END`, "'acme-account-key'", present
 	case "ca_profiles.eab_hmac_secret_id":

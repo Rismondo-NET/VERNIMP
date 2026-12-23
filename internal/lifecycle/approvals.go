@@ -31,6 +31,7 @@ type ApprovalQuestion struct {
 	CAProfileID               string
 	ACMEProfileID             string
 	ACMEAccountID             string
+	SCEPProfileID             string
 	VersionID                 string
 	RevocationReason          *int
 	CAFingerprint             string
@@ -131,6 +132,15 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, store.ErrNotFound
 		}
 		return s.Enrollment.ProfileApprovalScope(ctx, s.DB.SQL(), q.Action, q.ACMEProfileID)
+	}
+	if q.Action == approval.ActionSCEPGrant {
+		if s.SCEP == nil {
+			return sc, store.ErrNotFound
+		}
+		if q.MCPPreview || approval.IsMCP(ctx) {
+			return sc, invalid("approve a SCEP enrollment grant from a console session")
+		}
+		return s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID)
 	}
 	if q.Action == approval.ActionImportExisting {
 		c, err := store.GetCertificate(ctx, s.DB.SQL(), q.CertificateID)

@@ -1279,6 +1279,9 @@ func (s *Service) Schedule(ctx context.Context) error {
 	if s.Enrollment != nil {
 		errs = append(errs, s.Enrollment.Sweep(ctx))
 	}
+	if s.SCEP != nil {
+		errs = append(errs, s.SCEP.Sweep(ctx))
+	}
 	if s.IssuingCA != nil {
 		errs = append(errs, s.IssuingCA.CheckExpiry(ctx), s.IssuingCA.RefreshCRLs(ctx))
 	}

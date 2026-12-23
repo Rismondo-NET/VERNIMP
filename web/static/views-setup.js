@@ -312,7 +312,10 @@
           ${testCertificates(data).length ? actionButton('Refresh issuance status', { action: 'setup-refresh' }) : ''}`)}
       ${V.views['settings-acme'] && section('4. Offer ACME enrollment',
         'If clients will request certificates from VERNIMP, configure an ACME server profile and its enrollment approvals.',
-        links(['ACME server profiles', '#settings/acme']))}`;
+        links(['ACME server profiles', '#settings/acme']))}
+      ${V.views['settings-scep'] && section('5. Offer SCEP enrollment',
+        'If printers, network devices or managed clients will request certificates through SCEP, create a profile for them. It issues from an active VERNIMP CA, or from an ACME CA through a DNS provider.',
+        links(['SCEP profiles', '#settings/scep']))}`;
   }
 
   function dns(values, results) {
