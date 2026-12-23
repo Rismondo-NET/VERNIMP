@@ -15,8 +15,7 @@ func (s *Server) convertedReady(ctx context.Context) bool {
 }
 
 // Only the two browser routes and the Microsoft confirmation of a tenant's
-// action open; the federation administration and
-// LDAP routes stay closed on the edge.
+// action open; the federation administration stays closed on the edge.
 func (s *Server) convertedRoute(ctx context.Context, rt route) bool {
 	if rt.scope != scopePlatform || rt.via != viaNone {
 		return false
@@ -27,9 +26,11 @@ func (s *Server) convertedRoute(ctx context.Context, rt route) bool {
 	return browserRoutes[rt.method+" "+rt.path] && s.convertedReady(ctx)
 }
 
-// A converted directory account signs in with a cookie session only, never
-// MCP, and never as a platform SAML guest or an LDAP account.
-func (s *Server) allowConverted(c *call) bool {
-	return c.token != "" && c.tenant.ActiveTenantID != "" && !authn.IsSplitSAMLUser(c.user) &&
-		authn.UserSource(c.user) == authn.SourceDirectory && s.convertedReady(c.r.Context())
+// An LDAP account and a converted directory account sign in with a cookie
+// session only, never MCP, and never as a platform SAML guest.
+func (s *Server) allowDirectory(c *call) bool {
+	if c.token == "" || c.tenant.ActiveTenantID == "" || authn.IsSplitSAMLUser(c.user) {
+		return false
+	}
+	return authn.UserSource(c.user) == authn.SourceLDAP || s.convertedReady(c.r.Context())
 }

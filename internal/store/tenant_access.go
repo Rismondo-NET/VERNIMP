@@ -48,13 +48,21 @@ type TenantRoleMapping struct {
 	Created                   time.Time
 }
 
-// Both limits include platform assignments. Test and insert under one write lock.
+// tenantDirectoryMapping holds for a mapping of a tenant's own LDAP directory
+// (ldapClaimPrefix). Its administrators fill that list, so it counts for itself.
+const tenantDirectoryMapping = `source='ldap' AND instr(value,'/')>0`
+
+// One directory maps at most 32 claims for one target, and all directories of
+// the installation at most 1024. What a tenant enters for its own directory
+// takes no room from the others. Test and insert under one write lock.
 func CreateTenantRoleMapping(ctx context.Context, q Querier, m TenantRoleMapping) error {
 	return platformChange(q.ExecContext(ctx, `INSERT INTO tenant_role_mappings(target,tenant_id,source,kind,value,display_name,role,created_ms)
-		SELECT ?,nullif(?,'platform'),?,?,?,?,?,? WHERE (SELECT count(*) FROM tenant_role_mappings)<1024
-		AND (?='platform' OR EXISTS(SELECT 1 FROM tenants WHERE id=? AND state<>'deleted'))
-		AND (SELECT count(*) FROM tenant_role_mappings WHERE target=?)<32`,
-		m.Target, m.Target, m.Source, m.Kind, m.Value, m.DisplayName, m.Role, Ms(m.Created), m.Target, m.Target, m.Target))
+		SELECT ?1,nullif(?1,'platform'),?2,?3,?4,?5,?6,?7
+		WHERE (?1='platform' OR EXISTS(SELECT 1 FROM tenants WHERE id=?1 AND state<>'deleted'))
+		AND (?2='ldap' AND instr(?4,'/')>0 OR (SELECT count(*) FROM tenant_role_mappings WHERE NOT (`+tenantDirectoryMapping+`))<1024)
+		AND (SELECT count(*) FROM tenant_role_mappings WHERE target=?1 AND source=?2
+			AND (source<>'ldap' OR substr(value,1,instr(value,'/'))=substr(?4,1,instr(?4,'/'))))<32`,
+		m.Target, m.Source, m.Kind, m.Value, m.DisplayName, m.Role, Ms(m.Created)))
 }
 
 // AccessTarget returns the single projection target during preparation. A

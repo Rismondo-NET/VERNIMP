@@ -11,8 +11,9 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// closedTenants returns why each closed tenant did not open. The start of the
-// service records a closed tenant as an open platform alert.
+// closedTenants returns why each closed tenant is not open. The start of the
+// service, and a tenant that cannot end withdrawn access (cannotFollow in
+// internal/app), record it as an open platform alert.
 func closedTenants(ctx context.Context, platform store.Querier) (map[string]string, error) {
 	alerts, err := store.ListAlertsByState(ctx, platform, "open")
 	if err != nil {
@@ -54,7 +55,7 @@ func (s *Server) tenantUnavailable(c *call, id string) (int, any, error) {
 		return http.StatusServiceUnavailable, map[string]string{"error": "This tenant is not available."}, nil
 	}
 	if !c.tenant.PlatformAdmin {
-		reason = "Its data could not be verified or opened. Contact a platform administrator."
+		reason = "Its data could not be verified, opened or changed. Contact a platform administrator."
 	}
 	return http.StatusServiceUnavailable, map[string]string{"code": "tenant_closed", "error": reason}, nil
 }

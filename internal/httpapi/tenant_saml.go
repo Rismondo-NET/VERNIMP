@@ -16,7 +16,7 @@ func (s *Server) splitSAMLReady() bool {
 }
 
 // Only the bound edge can opt into these routes. The ordinary federation,
-// credential management, confirmation and LDAP routes stay closed.
+// credential management and confirmation routes stay closed.
 func (s *Server) splitSAMLRoute(rt route) bool {
 	if !s.splitSAMLReady() || rt.scope != scopePlatform || rt.via != viaNone {
 		return false

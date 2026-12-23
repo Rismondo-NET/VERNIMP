@@ -115,6 +115,7 @@ func splitAuthorityOtherRefs() []struct{ table, column string } {
 		{"issuing_ca_versions", "key_secret_id"},
 		{"scep_credentials", "secret_id"},
 		{"ldap_sign_in", "bind_secret_id"},
+		{"tenant_ldap_sign_in", "bind_secret_id"},
 		{"manual_certificate_requests", "key_secret_id"},
 		{"notification_secrets", "secret_id"},
 		{"pending_connection_certificates", "secret_id"},

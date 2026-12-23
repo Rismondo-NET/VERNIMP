@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	protocol "github.com/go-ldap/ldap/v3"
@@ -34,13 +35,45 @@ const (
 	LookupFailed       Cause = "ldap_lookup_failed"
 	GroupIdentity      Cause = "ldap_group_identity"
 	NoRole             Cause = "ldap_no_mapped_group"
+	// AddressRefused is reported only where Policy limits a tenant. It does not
+	// tell a refused address from a name without one.
+	AddressRefused Cause = "ldap_address_refused"
 )
 
 type Client struct {
 	Guard netguard.Guard
 	Clock clock.Clock
+	// Policy limits the addresses further than to the configured servers.
+	Policy netguard.Policy
 	// timeout is the total I/O budget per server; tests can shorten it.
 	timeout time.Duration
+}
+
+// maxAnswers bounds what one connection to a directory server may send, TLS
+// included. A sign-in reads a few short entries. The room is for servers that
+// send long membership lists although nobody asked for them: a thousand groups
+// of a person and a full range of a group's members fit several times.
+//
+// The protocol library has no limit of its own and turns every element of an
+// answer into an object, at worst about a hundred bytes of memory for one byte
+// received. So this is also the limit for the memory of one connection.
+const maxAnswers = 1 << 20
+
+// limitedConn fails the connection of a server that sends more than maxAnswers.
+type limitedConn struct {
+	net.Conn
+	left     int // one goroutine reads at a time
+	exceeded atomic.Bool
+}
+
+func (c *limitedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		c.exceeded.Store(true)
+		return 0, errors.New("the directory server sent too much")
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
 }
 
 type Identity struct {
@@ -78,14 +111,16 @@ func (c Client) authenticate(ctx context.Context, cfg Config, username string, p
 		}
 		hostAllowlist = append(hostAllowlist, host)
 	}
-	dialer := c.Guard.Dialer(netguard.Policy{Hosts: hostAllowlist})
+	policy := c.Policy
+	policy.Hosts = hostAllowlist
+	dialer := c.Guard.Dialer(policy)
 	var last error = Unreachable
 	for i, address := range cfg.Servers {
 		who, err := c.verifyServer(ctx, dialer, address, hostAllowlist[i], rootCAs, cfg, login, password, credential, pinned, testing)
 		if ctx.Err() != nil {
 			return Identity{}, ctx.Err()
 		}
-		if err != Unreachable && err != Timeout && err != TLSFailure {
+		if err != Unreachable && err != Timeout && err != TLSFailure && err != AddressRefused {
 			return who, err
 		}
 		// Prefer a TLS or timeout diagnosis over a later connection refusal.
@@ -103,17 +138,21 @@ func (c Client) verifyServer(ctx context.Context, dialer *netguard.Dialer, addre
 	}
 	ctx, cancel := clock.WithTimeout(ctx, budget)
 	defer cancel()
-	raw, err := dialer.DialContext(ctx, "tcp", address)
+	dialed, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
+		if c.Policy.Tenant != nil && (netguard.Refusal(err) != nil || netguard.NoAddress(err)) {
+			return Identity{}, AddressRefused
+		}
 		return Identity{}, transportError(ctx, err, Unreachable)
 	}
+	raw := &limitedConn{Conn: dialed, left: maxAnswers}
 	defer raw.Close()
 	// Closing from the context callback makes the deadline observable before
 	// go-ldap turns a socket error into an untyped response error.
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
 	config := &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12, Time: c.Clock.Now}
-	wire := raw
+	var wire net.Conn = raw
 	if cfg.Transport != StartTLS {
 		secure := tls.Client(raw, config)
 		if err := secure.HandshakeContext(ctx); err != nil {
@@ -130,6 +169,9 @@ func (c Client) verifyServer(ctx context.Context, dialer *netguard.Dialer, addre
 		}
 	}
 	who, err := verifyBound(conn, cfg, login, password, credential, pinned, testing)
+	if raw.exceeded.Load() {
+		return Identity{}, LookupFailed // not a reason to ask the next server
+	}
 	if ctx.Err() != nil {
 		return Identity{}, Timeout
 	}
@@ -186,9 +228,9 @@ func search(conn *protocol.Conn, base string, scope int, filter string, attrs []
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Referrals) > 0 {
-		return nil, LookupFailed
-	}
+	// Active Directory adds a reference to its other partitions to every search
+	// from the domain down. They name other directories and are not followed. Only
+	// entries of this server count, and the callers refuse a search without one.
 	return result.Entries, nil
 }
 

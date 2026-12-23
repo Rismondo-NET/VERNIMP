@@ -204,10 +204,10 @@ func (s *Server) endpoint(rt route) http.Handler {
 					return
 				}
 			}
-			// A converted directory account is authorized like a local one:
-			// its role comes from the current verified snapshot and mappings.
-			converted := s.SessionCell != nil && c.user.External() && s.allowConverted(c)
-			external := s.SessionCell != nil && c.user.External() && !converted
+			// An LDAP account and a converted directory account are authorized
+			// like a local one: their role comes from the current verified
+			// groups and mappings.
+			external := s.SessionCell != nil && c.user.External() && !s.allowDirectory(c)
 			if external && !s.allowSplitSAML(c, rt) {
 				writeError(w, http.StatusForbidden, "your role does not allow this")
 				return

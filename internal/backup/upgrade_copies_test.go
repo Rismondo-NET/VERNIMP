@@ -2,7 +2,6 @@ package backup
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -51,9 +50,11 @@ func newUpgradeLab(t *testing.T, version int) upgradeLab {
 		case "deleted":
 			must(t, store.ChangeTenantState(ctx, db.SQL(), tn.id, "active", "suspended", clk.Now()))
 			must(t, store.ChangeTenantState(ctx, db.SQL(), tn.id, "suspended", "deleting", clk.Now()))
-			must(t, db.Tx(ctx, func(tx *sql.Tx) error {
-				return store.TombstoneTenant(ctx, tx, tn.id, clk.Now().Add(31*24*time.Hour))
-			}))
+			// As a server of that version left it. Today's store.TombstoneTenant
+			// also empties tables that such a database does not have yet.
+			_, err := db.SQL().ExecContext(ctx, `UPDATE tenants SET state='deleted',name=NULL,state_ms=? WHERE id=? AND state='deleting'`,
+				store.Ms(clk.Now().Add(31*24*time.Hour)), tn.id)
+			must(t, err)
 			continue
 		}
 		l.cells[tn.id] = filepath.Join(dir, tn.id+".db")

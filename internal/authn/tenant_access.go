@@ -94,7 +94,7 @@ func ldapClaims(s LDAPSettings, who ldap.Identity) ([]store.DirectoryClaim, erro
 		if id == "" {
 			return nil, ldap.GroupIdentity
 		}
-		facts = append(facts, store.DirectoryClaim{Source: SourceLDAP, Kind: "group", Value: id})
+		facts = append(facts, store.LDAPGroupClaim(s.Realm(), id))
 	}
 	return facts, nil
 }
@@ -146,11 +146,34 @@ func storedAccess(ctx context.Context, q store.Querier, u store.User) (directory
 		}
 		facts = append(facts, g.DirectoryClaim)
 	}
+	return directoryAccess(ctx, q, u.IDPTenant, facts)
+}
+
+// directoryAccess turns verified claims into roles. Every session, switch,
+// confirmation and account rule of a directory account reads its roles here.
+// The directory of a tenant grants roles in that tenant and nowhere else,
+// whatever mappings are stored: the tenant's administrators choose its
+// answers, so an entry for the platform or another tenant counts for nothing.
+func directoryAccess(ctx context.Context, q store.Querier, realm string, facts []store.DirectoryClaim) (directory.Targets, error) {
 	mappings, err := store.AllRoleMappings(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	return directory.MatchTargets(mappings, facts), nil
+	access := directory.MatchTargets(mappings, facts)
+	if _, own := store.TenantDirectoryID(realm); !own {
+		return access, nil
+	}
+	d, err := store.LDAPSignInOf(ctx, q, realm)
+	if errors.Is(err, store.ErrNotFound) {
+		return directory.Targets{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if role := access[d.TenantID]; d.TenantID != store.PlatformTarget && authz.ValidAccountRole(role) {
+		return directory.Targets{d.TenantID: role}, nil
+	}
+	return directory.Targets{}, nil
 }
 
 // In the prepared copy the old users.role column is only a projection. It

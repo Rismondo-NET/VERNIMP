@@ -40,6 +40,11 @@ const more = {
   installationChannelKinds: { kinds: [{ id: 'webhook', name: 'Webhook', fields: [] }] },
   installationChannels: { channels: [{ id: 'nch_1', name: 'Operations', kind: 'webhook', settings: {}, secret_set: {} }] },
   installationMessages: { messages: [] },
+  ldapConfig: { code: '', version: 3, active: true, canActivate: false, bindCredentialSet: true, testedAt: null, directorySessionMinutes: 60,
+    directory: { servers: ['dc1.example.test:636'], transport: 'ldaps', caPem: '', baseDn: 'DC=example,DC=test', mode: 'ad_upn', upnSuffix: 'example.test', userAttribute: '', groupAttribute: '',
+      groups: [{ group: 'CN=Admins,DC=example,DC=test', displayName: 'Admins', role: 'admin', target: 'platform' }] } },
+  tenantLDAPConfig: { code: 'k3vm-7q2x-h9wd', version: 2, active: false, canActivate: true, bindCredentialSet: false, testedAt: null, directorySessionMinutes: 60,
+    directory: { servers: ['dc1.example.test:636'], transport: 'ldaps', caPem: '', baseDn: 'DC=example,DC=test', mode: 'ad_upn', upnSuffix: 'example.test', userAttribute: '', groupAttribute: '', groups: [] } },
   productionAgentUpdates: { default: 'manual', parallel_limit: 1, slots: [], halted: [], in_use: 0, hosts: [] },
 };
 
@@ -51,7 +56,7 @@ async function tenantConsole({ tenant = 'north', role = 'admin', platformAdmin =
     if (!nodes.has(selector)) nodes.set(selector, {
       id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '', dataset: {}, style: {}, children: [],
       classList: { toggle() {}, remove() {}, add() {}, contains: () => false }, addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
-      getAttribute: () => null, focus() {}, remove() {}, prepend() {}, append() {}, matches: () => false, closest: () => null, contains: () => false,
+      getAttribute: () => null, focus() {}, remove() {}, prepend() {}, append() {}, after() {}, matches: () => false, closest: () => null, contains: () => false,
       showModal() { this.open = true; }, close() { this.open = false; }, querySelectorAll: () => [], querySelector: lookup,
     });
     return nodes.get(selector);
@@ -150,7 +155,7 @@ for (const [who, options] of [['a tenant administrator', {}], ['a platform admin
     for (const action of actions) assert.deepEqual(usesRefused(actionCode.get(action) || ''), [], action);
     // The walk is worth something only while it really gets everywhere.
     for (const page of ['overview', 'certificates', 'certificate', 'consumers', 'consumer', 'hosts', 'deployments', 'jobs', 'approvals', 'history', 'reports', 'discovery',
-      ...['ca', 'dns', 'policy', 'acme', 'trust', 'notifications', 'monitoring', 'updates', 'mcp', ...(options.role ? [] : ['users', 'teams', 'devices', 'setup'])].map((key) => 'settings-' + key)])
+      ...['ca', 'dns', 'policy', 'acme', 'trust', 'notifications', 'monitoring', 'updates', 'mcp', ...(options.role ? [] : ['users', 'teams', 'devices', 'setup', 'signin'])].map((key) => 'settings-' + key)])
       assert.ok(shown.has(page), page);
   });
 
@@ -159,7 +164,7 @@ test('the console does not even send a refused call for a tenant, and old addres
   const before = f.calls.length;
   for (const name of refused) await assert.rejects(f.V.api.call(name, { params: { id: 'x' }, body: {} }), { status: 403, message: /managed on the server|not available/ });
   assert.equal(f.calls.length, before);
-  for (const hash of ['#settings/address', '#settings/backup', '#settings/signin', '#settings/address/certificate/new?name=console.example.test'])
+  for (const hash of ['#settings/address', '#settings/backup', '#settings/address/certificate/new?name=console.example.test'])
     assert.equal(f.V.parseRoute(hash).redirect, '#settings');
   const settings = f.V.views.settings.render({}).text;
   assert.match(settings, /Managed on the server[^]*tenant-upgrade[^]*tenant-export-stop[^]*public_url/);
@@ -179,6 +184,7 @@ test('each step of the setup guide of a tenant opens without the platform settin
       const view = f.V.views['settings-setup'];
       const text = view.render(await view.load({})).text;
       assert.match(text, new RegExp(`data-setup-step="${step}"`));
+      if (step === 'signin') assert.match(text, /Assign local users permission[^<]*LDAP groups cannot give team access in a tenant\./);
       for (const m of text.matchAll(/href="(#[^"]*)"/g)) assert.equal(f.V.parseRoute(m[1]).redirect, undefined, `${step}: ${m[1]}`);
       assert.doesNotMatch(text, /Could not load the sign-in settings|Backup status unavailable|Sign-in address unavailable/);
     }
@@ -212,7 +218,62 @@ test('accounts show who manages them, and only offer what the server accepts in 
   assert.match(row('guest'), /Managed in the directory/);
   for (const name of ['elsewhere', 'guest']) assert.doesNotMatch(row(name), /data-action/);
   assert.match(page, /Role in this tenant/);
-  assert.doesNotMatch(page, /Global role|#settings\/signin|across the installation/);
+  assert.doesNotMatch(page, /Global role|role mappings under|across the installation/);
+});
+
+test('a tenant administrator sees the directory of the tenant only, a platform administrator also the one of the installation', async () => {
+  const registry = [{ id: 'north', name: 'North', state: 'active' }, { id: 'south', name: 'South', state: 'suspended' }, { id: 'old', name: '', state: 'deleted' }];
+  const open = async (options) => {
+    const f = await tenantConsole({ ...options, answers: { tenants: { tenants: registry } } });
+    const view = f.V.views['settings-signin'];
+    const data = await view.load({});
+    const forms = {};
+    f.V.forms.mount = (_host, form) => (forms[form.id] = form);
+    view.bind(f.node('main'), data, {}, {});
+    return { ...f, data, forms, text: view.render(data).text };
+  };
+  const own = await open({});
+  assert.match(own.text, /Directory of this tenant[^]*k3vm-7q2x-h9wd[^]*Copy sign-in link/);
+  assert.doesNotMatch(own.text, /Directory of the installation/);
+  assert.equal(own.calls.includes('ldapConfig') || own.calls.includes('tenants'), false);
+  assert.deepEqual(Object.keys(own.forms), ['tenant-ldap-form', 'tenant-ldap-test']);
+  const groups = (form) => form.fields.find((field) => field.name === 'groups');
+  const row = (more) => [{ group: 'CN=a', displayName: 'a', role: 'viewer', ...more }];
+  assert.equal(groups(own.forms['tenant-ldap-form']).targets, undefined);
+  assert.equal(groups(own.forms['tenant-ldap-form']).withoutTeams, true);
+  assert.equal(groups(own.forms['tenant-ldap-form']).validate(row()), '');
+
+  const both = await open({ platformAdmin: true });
+  assert.match(both.text, /Directory of this tenant[^]*Directory of the installation/);
+  const field = groups(both.forms['ldap-form']);
+  assert.deepEqual(JSON.parse(JSON.stringify(field.targets)), [['north', 'North'], ['south', 'South'], ['platform', 'Whole installation']]);
+  assert.match(field.validate(row()), /Choose a tenant/);
+  assert.match(field.validate(row({ target: 'old' })), /Choose a tenant/);
+  assert.match(field.validate(row({ target: 'platform' })), /role Administrator/);
+  assert.equal(field.validate(row({ target: 'platform', role: 'admin' })), '');
+  assert.equal(field.validate(row({ target: 'south' })), '');
+
+  // Each button and form acts on its own directory.
+  const { V } = both;
+  V.current = { data: both.data };
+  let asked;
+  V.confirm.dialog = (dialog) => { asked = dialog; };
+  V.confirm.proof = async ({ body }) => { asked = body; return { ownPassword: 'example' }; };
+  const sent = () => both.bodies.at(-1);
+  for (const [directory, call, flag, version] of [['tenant', 'TenantLDAP', true, 2], ['installation', 'LDAP', undefined, 3]]) {
+    for (const [action, name, kind] of [['ldap-activate', `activate${call}SignIn`, 'ldap.activate'], ['ldap-deactivate', `deactivate${call}SignIn`, 'ldap.deactivate'], ['ldap-remove', `remove${call}SignIn`, 'ldap.remove']]) {
+      V.actions.run(action, { dataset: { directory }, closest: () => null });
+      assert.deepEqual([asked.change.action, asked.change.tenantDirectory, asked.change.ldapVersion], [kind, flag, version]);
+      await asked.send({ ownPassword: 'example' }).catch(() => {});
+      assert.deepEqual(sent(), [name, { version, ownPassword: 'example' }]);
+    }
+    const form = both.forms[directory === 'tenant' ? 'tenant-ldap-form' : 'ldap-form'];
+    await form.onSubmit({ servers: ['dc1.example.test:636'], groups: row(), minutes: 60 }).catch(() => {});
+    assert.deepEqual([asked.action, asked.tenantDirectory, asked.ldapVersion], ['ldap.configure', flag, version]);
+    assert.deepEqual([sent()[0], sent()[1].version], [`save${call}Config`, version], 'the settings on this page, no later ones');
+    await both.forms[directory === 'tenant' ? 'tenant-ldap-test' : 'ldap-test'].onSubmit({ username: 'a', password: 'b' }).catch(() => {});
+    assert.equal(sent()[0], `test${call}SignIn`);
+  }
 });
 
 test('an account that a platform administrator disabled says who can enable it instead of failing after the click', async () => {

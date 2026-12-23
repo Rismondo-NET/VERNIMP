@@ -258,6 +258,29 @@ func TestTenantMappingLimits(t *testing.T) {
 		if !errors.Is(add("b", 1), ErrConflict) {
 			return errors.New("accepted mapping 1025")
 		}
+		// The directory of a tenant has its own list for that tenant. It neither
+		// needs nor takes room in the lists of others.
+		own := func(directory string, i int) error {
+			claim := LDAPGroupClaim(LDAPIdentityTenant+":"+directory, fmt.Sprint(i))
+			return CreateTenantRoleMapping(ctx, tx, TenantRoleMapping{claim, "a", fmt.Sprintf("Group %d", i), "admin", T(1)})
+		}
+		for i := range 32 {
+			if err := own("first", i); err != nil {
+				return fmt.Errorf("mapping %d of a tenant's own directory: %w", i+1, err)
+			}
+		}
+		if !errors.Is(own("first", 32), ErrConflict) {
+			return errors.New("accepted mapping 33 of a tenant's own directory")
+		}
+		if err := own("second", 0); err != nil {
+			return fmt.Errorf("another directory: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tenant_role_mappings WHERE target=? AND source='entra' AND value='0'`, targets[2]); err != nil {
+			return err
+		}
+		if err := add("b", 1); err != nil {
+			return fmt.Errorf("the lists of tenants took the room of the installation: %w", err)
+		}
 		return nil
 	}))
 }
@@ -354,5 +377,34 @@ func TestTenantNetworkConcurrentReservation(t *testing.T) {
 	a, b := <-done, <-done
 	if !(a == nil && errors.Is(b, ErrConflict) || b == nil && errors.Is(a, ErrConflict)) {
 		t.Fatalf("concurrent writes: %v, %v", a, b)
+	}
+}
+
+// A deleted tenant leaves no directory behind: no bind credential, no role
+// mapping and no group of its people. Another tenant keeps its own.
+func TestTombstoneRemovesTenantLDAP(t *testing.T) {
+	db := platformFixture(t)
+	ctx, q := t.Context(), db.SQL()
+	platformOK(t, CreateTenant(ctx, q, Tenant{ID: "c", Name: "sample-c", SchemaVersion: 94, Created: T(1)}))
+	for _, id := range []string{"b", "c"} {
+		_, err := q.ExecContext(ctx, `INSERT INTO secrets(id,key_version,wrapped_dek,ciphertext,purpose,object_id,created_ms) VALUES(?,1,x'00',x'00','ldap-bind',?,1)`, "sec_"+id, "ldap:"+id+"-directory")
+		platformOK(t, err)
+		s := LDAPSignIn{TenantID: id, DirectoryID: id + "-directory", Version: 1, Config: "{}", BindSecretID: "sec_" + id, SessionMinutes: 60, Active: true}
+		platformOK(t, PutLDAPSignIn(ctx, q, s))
+		platformOK(t, CreateUser(ctx, q, User{ID: "usr_" + id, Username: s.Realm() + ":person", Role: "viewer", IDPTenant: s.Realm(), IDPSubject: "person", Created: T(1)}))
+		claim := LDAPGroupClaim(s.Realm(), "group")
+		platformOK(t, CreateTenantRoleMapping(ctx, q, TenantRoleMapping{DirectoryClaim: claim, Target: id, DisplayName: "Group", Role: "viewer", Created: T(1)}))
+		platformOK(t, db.Tx(ctx, func(tx *sql.Tx) error {
+			return ReplacePlatformVerifiedGroups(ctx, tx, "usr_"+id, []DirectoryClaim{claim}, T(1))
+		}))
+	}
+	platformOK(t, ChangeTenantState(ctx, q, "b", "active", "suspended", T(2)))
+	platformOK(t, ChangeTenantState(ctx, q, "b", "suspended", "deleting", T(3)))
+	platformOK(t, db.Tx(ctx, func(tx *sql.Tx) error { return TombstoneTenant(ctx, tx, "b", T(3).Add(30*24*time.Hour)) }))
+	var left string
+	platformOK(t, q.QueryRowContext(ctx, `SELECT (SELECT group_concat(tenant_id) FROM tenant_ldap_sign_in)||(SELECT group_concat(id) FROM secrets WHERE purpose='ldap-bind')||
+		(SELECT group_concat(tenant_id) FROM tenant_role_mappings)||(SELECT group_concat(user_id) FROM platform_verified_groups)`).Scan(&left))
+	if left != "csec_ccusr_c" {
+		t.Fatalf("left after the deletion: %s", left)
 	}
 }

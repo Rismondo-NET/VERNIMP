@@ -144,6 +144,7 @@ func combinedTables() []projectionTable {
 		{"team_member_sources", "team_id:t source:t principal:t access:t", `s."team_id" COLLATE BINARY,s."source" COLLATE BINARY,s."principal" COLLATE BINARY`, -1},
 		{"teams", "id:t name:t allowed_name_patterns:t", `s."id" COLLATE BINARY`, -1},
 		{"tenant_keys", "tenant_id:t version:i wrapping_version:i wrapped_dek:b ciphertext:b state:t created_ms:i recovery_ms:i?", `s."tenant_id" COLLATE BINARY,s."version"`, -1},
+		{"tenant_ldap_sign_in", "tenant_id:t directory_id:t version:i config:t bind_secret_id:t active:i session_minutes:i tested_ms:i?", `s."tenant_id" COLLATE BINARY`, -1},
 		{"tenant_members", "user_id:t target:t tenant_id:t? role:t created_ms:i", `s."user_id" COLLATE BINARY,s."target" COLLATE BINARY`, -1},
 		{"tenant_networks", "tenant_id:t environment:t purpose:t prefix:t created_ms:i", `s."tenant_id" COLLATE BINARY,s."environment" COLLATE BINARY,s."purpose" COLLATE BINARY,s."prefix" COLLATE BINARY`, -1},
 		{"tenant_role_mappings", "target:t tenant_id:t? source:t kind:t value:t display_name:t role:t created_ms:i", `s."target" COLLATE BINARY,s."source" COLLATE BINARY,s."kind" COLLATE BINARY,s."value" COLLATE BINARY`, -1},

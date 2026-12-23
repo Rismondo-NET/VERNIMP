@@ -22,7 +22,8 @@ const (
 )
 
 // CheckTenantUser compares the copy with the account and its role in this
-// tenant. A copy of a different identity under the same ID is a conflict.
+// tenant. A copy of a different identity under the same ID is a conflict. The
+// name a directory account signs in with can change; its object ID cannot.
 func CheckTenantUser(ctx context.Context, q Querier, u User, role string) (TenantUserState, error) {
 	have, err := GetUser(ctx, q, u.ID)
 	if errors.Is(err, ErrNotFound) {
@@ -31,10 +32,10 @@ func CheckTenantUser(ctx context.Context, q Querier, u User, role string) (Tenan
 	if err != nil {
 		return TenantUserMissing, err
 	}
-	if have.Username != u.Username || have.IDPTenant != u.IDPTenant || have.IDPSubject != u.IDPSubject || have.IDPLogin != u.IDPLogin {
+	if have.Username != u.Username || have.IDPTenant != u.IDPTenant || have.IDPSubject != u.IDPSubject || u.IDPSubject == "" && have.IDPLogin != u.IDPLogin {
 		return TenantUserMissing, ErrConflict
 	}
-	if have.Role != role || have.Disabled != u.Disabled || have.Retired != u.Retired || have.DisplayName != u.DisplayName {
+	if have.Role != role || have.Disabled != u.Disabled || have.Retired != u.Retired || have.DisplayName != u.DisplayName || have.IDPLogin != u.IDPLogin {
 		return TenantUserStale, nil
 	}
 	return TenantUserCurrent, nil
@@ -57,8 +58,8 @@ func PutTenantUser(ctx context.Context, tx *sql.Tx, u User, role string) error {
 		}
 	}
 	stored, teamOnly, requestOnly := storedUserRole(role)
-	_, err = tx.ExecContext(ctx, `UPDATE users SET role=?,team_only=?,request_only=?,disabled=?,retired=?,display_name=? WHERE id=?`,
-		stored, teamOnly, requestOnly, b2i(u.Disabled), b2i(u.Retired), u.DisplayName, u.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE users SET role=?,team_only=?,request_only=?,disabled=?,retired=?,display_name=?,idp_login=? WHERE id=?`,
+		stored, teamOnly, requestOnly, b2i(u.Disabled), b2i(u.Retired), u.DisplayName, u.IDPLogin, u.ID)
 	return err
 }
 

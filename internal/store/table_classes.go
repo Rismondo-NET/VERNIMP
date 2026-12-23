@@ -15,6 +15,7 @@ var tableClasses = map[string]tableClass{
 	"sign_in_settings":         platformOnly,
 	"sign_in_flows":            platformOnly,
 	"ldap_sign_in":             platformOnly,
+	"tenant_ldap_sign_in":      platformOnly,
 	"bootstrap":                platformOnly,
 	"internal_ca":              platformOnly,
 	"console_certificate":      platformOnly,

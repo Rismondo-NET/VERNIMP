@@ -272,7 +272,7 @@ func splitSecretReference(table, column string) (string, bool) {
 		// Except the moved OIDC key (seeded separately) and SAML markers.
 		exempt, _ := splitDirectoryExempt(table + "." + column)
 		return `SELECT ` + sid + `,NULL,NULL` + from + present + ` AND ` + exempt + ` IS NOT 1`, true
-	case "sign_in_settings.pending_secret_id", "ldap_sign_in.bind_secret_id":
+	case "sign_in_settings.pending_secret_id", "ldap_sign_in.bind_secret_id", "tenant_ldap_sign_in.bind_secret_id":
 		return `SELECT ` + sid + `,NULL,NULL` + from + present, true
 	case "versions.key_secret_id":
 		owner, purpose, filter = "r.order_id", "'certificate-key'", present

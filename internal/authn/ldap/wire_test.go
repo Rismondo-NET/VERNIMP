@@ -55,7 +55,8 @@ func TestVerifiedDirectoryBinds(t *testing.T) {
 		{name: "missing user", mode: SearchBind, membership: "memberOf", opt: ldapdouble.Options{MissingUser: true}, want: LookupFailed},
 		{name: "duplicate user", mode: ADUPN, opt: ldapdouble.Options{DuplicateUser: true}, want: LookupFailed},
 		{name: "identity changed between lookup and bind", mode: SearchBind, membership: "memberOf", opt: ldapdouble.Options{IdentityChanged: true}, want: LookupFailed},
-		{name: "referral alongside an entry", mode: ADUPN, opt: ldapdouble.Options{Referral: true}, want: LookupFailed},
+		{name: "references to other partitions", mode: ADUPN, opt: ldapdouble.Options{Referral: true}},
+		{name: "references without an entry", mode: SearchBind, membership: "memberOf", opt: ldapdouble.Options{Referral: true, MissingUser: true}, want: LookupFailed},
 		{name: "service account cannot sign in", mode: SearchBind, membership: "memberOf", opt: ldapdouble.Options{ServiceAccountEntry: true}, want: AccountRestriction},
 		{name: "wrong hostname under the right CA", mode: ADUPN, opt: ldapdouble.Options{ServerName: "another.example.test"}, want: TLSFailure},
 		{name: "same account name in another domain from WhoAmI", mode: ADUPN, opt: ldapdouble.Options{WhoAmI: `u:OTHER\alice`}, want: AccountRestriction},
@@ -182,5 +183,51 @@ func TestTrustUploadRejectsOtherPEMBlocks(t *testing.T) {
 		Groups: []store.GroupRole{{Group: ldapdouble.GroupDN, DisplayName: "Operators", Role: "operator"}}}
 	if _, err := cfg.Normalize(); err == nil {
 		t.Fatal("a mixed CA and key upload was accepted as public settings")
+	}
+}
+
+// What a directory server sends costs memory here, and with tenants the server
+// is a customer's choice. An answer without an end stops the connection early,
+// over LDAPS and StartTLS, in every bind mode and for every kind of
+// installation. Long lists of a real directory still fit.
+func TestAnswersOfDirectoryAreBounded(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	client := Client{Guard: netguard.Guard{Resolver: ldapdouble.Resolver{}, LoopbackForTests: true}, Clock: clk}
+	password, dn, bindPassword := vault.SecretString(ldapdouble.Password), vault.SecretString(ldapdouble.BindDN), vault.SecretString(ldapdouble.BindPassword)
+	secret, err := ServiceCredential(dn, bindPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		mode string
+		opt  ldapdouble.Options
+	}{
+		{"endless packet", ADUPN, ldapdouble.Options{Flood: ldapdouble.FloodPacket}},
+		{"endless packet after StartTLS", ADUPN, ldapdouble.Options{Flood: ldapdouble.FloodPacket, StartTLS: true}},
+		{"endless entries", SearchBind, ldapdouble.Options{Flood: ldapdouble.FloodEntries}},
+		{"long lists", ADUPN, ldapdouble.Options{LongLists: true}},
+		{"long lists after StartTLS", SearchBind, ldapdouble.Options{LongLists: true, StartTLS: true}},
+		{"long lists with a service account", SearchBind, ldapdouble.Options{LongLists: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ldapdouble.Start(t, clk, tc.opt)
+			// A second server must not get its turn after the first one flooded.
+			cfg := Config{Servers: []string{s.Address, s.Address}, CAPEM: s.CAPEM, Transport: LDAPS, Mode: tc.mode, UPNSuffix: "example.test", BaseDN: ldapdouble.BaseDN,
+				UserAttribute: "uid", GroupAttribute: "memberOf", Groups: []store.GroupRole{{Group: ldapdouble.GroupDN, DisplayName: "Operators", Role: "operator"}}}
+			if tc.opt.StartTLS {
+				cfg.Transport = StartTLS
+			}
+			who, err := client.Test(t.Context(), cfg, ldapdouble.Login, password, secret, nil)
+			if tc.opt.Flood == "" {
+				if err != nil || who.Role != authz.Operator {
+					t.Fatalf("got %+v, %v", who, err)
+				}
+				return
+			}
+			if err != LookupFailed || s.Connections.Load() != 1 || s.Flooded.Load() >= ldapdouble.FloodLimit {
+				t.Fatalf("%v after %d bytes in %d connections", err, s.Flooded.Load(), s.Connections.Load())
+			}
+		})
 	}
 }

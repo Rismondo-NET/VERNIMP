@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/entraid"
+	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
@@ -292,10 +293,14 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	}
 	a.API.SessionCell = a.admitSession(edge.Sessions(a.registry))
 	a.API.PeerCell = a.admitPeer
+	guard := netguard.Guard{LoopbackForTests: opt.LoopbackForTests}
+	a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, Provider: &entraid.Client{Guard: &guard, Clock: opt.Clock},
+		LDAPClient: func(ctx context.Context, tenant string) (ldap.Client, error) {
+			return a.tenantLDAPClient(ctx, guard, tenant)
+		}, Tenant: a.signInTenant}
 	if a.initialPair != nil {
-		provider := &entraid.Client{Guard: &netguard.Guard{LoopbackForTests: opt.LoopbackForTests}, Clock: opt.Clock}
 		a.API.ConvertedSignIn = a.signInConverted
-		a.API.SignIn = &authn.Federation{Service: p.Auth, Keys: p.Keys, Provider: provider, RedirectURI: signInRedirect(publicURL, cfg)}
+		a.API.SignIn.RedirectURI = signInRedirect(publicURL, cfg)
 		if !a.API.SignIn.ConvertedDirectory(ctx) {
 			a.API.SplitSAML = a.signInPlatformSAML
 		}

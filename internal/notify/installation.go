@@ -40,8 +40,8 @@ const (
 
 var installationAlerts = map[string]InstallationAlert{
 	cause.TenantUnavailable: {Title: "Tenant is closed", Severity: "error",
-		Summary: "The tenant is closed because its data could not be verified or opened. The other tenants keep working.",
-		Next:    "Open Settings > Tenants for the reason. Correct it on the server as the runbook describes, then restart the service.", Page: pageTenants},
+		Summary: "The tenant is closed because its data could not be verified, opened or changed. The other tenants keep working.",
+		Next:    "Open Settings > Tenants for the reason. Correct it on the server as the runbook describes. Then restart the service, unless the reason says that the tenant opens by itself.", Page: pageTenants},
 	conditionTenantAudit: {Title: "Tenant audit log does not verify", Severity: "error",
 		Summary: "The stored audit history of the tenant does not match its recorded head. The tenant is closed.",
 		Next:    "Keep all files of this tenant unchanged. Follow the tenant recovery steps in the runbook.", Page: pageTenants},

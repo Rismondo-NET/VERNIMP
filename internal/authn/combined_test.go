@@ -41,8 +41,10 @@ func TestCombinedMutationsRefuseSplitHandles(t *testing.T) {
 		"signIn": func() error {
 			return f.signIn(ctx, store.SignInFlow{}, entraid.Identity{}, authz.Viewer, true, "fixture", &Arrival{})
 		},
-		"ConfigureLDAP":  func() error { return f.ConfigureLDAP(ctx, actor.ID, cfg, 30, vault.Secret{}, vault.Secret{}) },
-		"SetLDAPActive":  func() error { return f.SetLDAPActive(ctx, actor.ID, 1, true) },
+		"ConfigureLDAP": func() error {
+			return f.ConfigureLDAP(ctx, LDAPAdmin{Actor: actor.ID}, nil, cfg, 30, vault.Secret{}, vault.Secret{})
+		},
+		"SetLDAPActive":  func() error { return f.SetLDAPActive(ctx, LDAPAdmin{Actor: actor.ID}, 1, true) },
 		"dropLDAPAccess": func() error { return f.dropLDAPAccess(ctx, 1, "fixture") },
 		"openLDAPSession": func() error {
 			_, err := f.openLDAPSession(ctx, LDAPSettings{}, ldap.Identity{}, "fixture")

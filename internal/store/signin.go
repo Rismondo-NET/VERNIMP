@@ -92,7 +92,7 @@ func DeleteUserSessions(ctx context.Context, q Querier, userID string) error {
 
 // DeleteDirectorySessions ends sessions made by the Microsoft provider.
 func DeleteDirectorySessions(ctx context.Context, q Querier) error {
-	_, err := q.ExecContext(ctx, `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE idp_subject<>'' AND idp_tenant<>?)`, LDAPIdentityTenant)
+	_, err := q.ExecContext(ctx, `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE `+notLDAP+`)`)
 	return err
 }
 
