@@ -1,6 +1,7 @@
 openapi: 3.0.3
 info:
   title: VERNIMP API
+  license: {name: GNU Affero General Public License v3.0 only, url: "https://www.gnu.org/licenses/agpl-3.0.html"}
   version: 0.1.0
   description: 'HTTPS only. Sessions use the __Host-vernimp_session cookie; every state-changing request carries
     the X-CSRF-Token header with the value from the session. Roles: viewer reads, operator also delivers along existing
@@ -10794,7 +10795,7 @@ paths:
   /api/v1/agent-packages/{platform}:
     get:
       summary: Download an agent kit from the running release
-      description: Administrator only. In tenant mode, administrator of the active tenant. The packages are the same for every tenant. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and public root certificate and fingerprint. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
+      description: Administrator only. In tenant mode, administrator of the active tenant. The packages are the same for every tenant. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and public root certificate and fingerprint. Every ZIP also contains SOURCE-AND-LICENSES.txt with the address of the source code and the license texts. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
       x-role: admin
       parameters:
       - name: platform
@@ -10860,6 +10861,7 @@ paths:
                         binary: {type: string}
                         binary_sha256: {type: string}
                         setup_sha256: {type: string, description: SHA-256 of the matching Windows graphical installer when available.}
+                        source: {type: string, description: Address of the source code of this agent version. Missing for a development build that does not name its exact source.}
                   agent_updates: {$ref: '#/components/schemas/AgentUpdateStatus'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}:

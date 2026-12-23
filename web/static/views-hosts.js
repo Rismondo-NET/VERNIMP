@@ -666,6 +666,12 @@
   const packageLink = (label, platform, { format, workerName, className = '' } = {}) => V.app?.session?.activeTenantId
     ? V.fileButton(format === 'configured' ? 'agentConfigured' : format === 'exe' ? 'agentInstaller' : 'agentZip', label, { platform, workerName, primary: className.includes('primary') })
     : html`<a class="${className}" download href="/api/v1/agent-packages/${encodeURIComponent(platform)}${format && `?format=${format}`}${workerName && `&workerName=${encodeURIComponent(workerName)}`}">${label}</a>`;
+  // The license asks for the source next to every download of the agent (AGPL-3.0, section 6).
+  const packageSource = (list) => {
+    const sources = [...new Map(list.filter((p) => /^https:\/\//.test(p.source || '')).map((p) => [p.source, p])).values()];
+    return html`<p class="muted agent-source">The agent is free software. ${sources.map((p) =>
+      html`<a href="${p.source}" target="_blank" rel="noopener noreferrer">Source code of version ${p.version}</a> · `)}<a href="../legal/" target="_blank" rel="noopener">${sources.length ? 'License' : 'License and source'}</a></p>`;
+  };
   // The Windows wizard takes a code but does not require one. Without a code the host arrives as an
   // adoption request; either way it gets nothing until an administrator reviews it here.
   // Codes travel in files, never as arguments: process auditing and deployment tools can record command lines.
@@ -692,6 +698,7 @@
       return html`<h3>1. Download a configured installer</h3>
         <p>Ready for <strong class="break">${example}</strong>. Each ZIP includes the worker address and public root certificate. The one-use code stays separate.</p>
         <div class="actions">${downloads(named)}</div>
+        ${packageSource(configured)}
         ${names.length > 1 && html`<details><summary>Use another worker address</summary>${names.filter((n) => n !== named).map((n) =>
           html`<p class="break">https://${n}:${port}</p><div class="actions">${downloads(n)}</div>`)}</details>`}
         <h3>2. Connect this computer</h3>
@@ -718,6 +725,7 @@
           ${available.map((p) => html`<p>${platforms[p.platform]} · SHA-256<br><code class="break">${p.setup_sha256 || p.binary_sha256}</code><br>
             ${p.setup_sha256 && html`${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe' })} · `}
             ${packageLink(`${platforms[p.platform]} support ZIP`, p.platform)}</p>`)}
+          ${packageSource(available)}
           <a download="vernimp-internal-ca.pem" href="/api/v1/internal-ca">Download the internal root certificate</a>
         </details>`;
     }
@@ -736,6 +744,7 @@
         if (windows && p.setup_sha256) return html`<div class="destination">
           <h4>Windows x64 · ${p.version}</h4>
           <div class="actions">${packageLink('Download Windows installer (.exe)', 'windows-amd64', { format: 'exe', className: 'button primary' })}</div>
+          ${packageSource([p])}
           <ol class="spaced-list">
             <li>On a new host, verify the installer and run it as an administrator. Enter the worker HTTPS address, choose the root PEM and confirm its SHA-256.</li>
             <li>Check the proposed Windows DNS name. ${windowsCode}</li>
@@ -749,6 +758,7 @@
         return html`<details class="destination" name="agent-platform">
           <summary>${platforms[p.platform]}${p.version ? ' · ' + p.version : ''} — ${p.version ? 'Download and install' : 'Installation steps'}</summary>
           ${p.version && html`<div class="actions">${packageLink(`Download ${platforms[p.platform]} ZIP`, p.platform, { className: 'button' })}</div>
+            ${packageSource([p])}
             <p>${binary} · SHA-256<br><code class="break">${p.binary_sha256}</code></p>
             <p>Verify the executable against the matching private release manifest. Check scripts against that release’s source. SHA256SUMS in the ZIP detects damage but cannot prove who published it.</p>`}
           ${windows ? html`<ol class="spaced-list">

@@ -273,6 +273,7 @@ func nonAPIRoutes() []Route {
 		{"*", "/api/", scopePublic, viaNone},
 		{http.MethodGet, "/brand/", scopePublic, viaNone},
 		{http.MethodGet, "/cause-labels.js", scopePublic, viaNone},
+		{http.MethodGet, "/legal/", scopePublic, viaNone},
 		{http.MethodGet, "/", scopePublic, viaNone},
 		{http.MethodGet, "/pki/ca_{id}-g{generation}.crl", scopeTenant, viaIssuingCA},
 		{http.MethodHead, "/pki/ca_{id}-g{generation}.crl", scopeTenant, viaIssuingCA},

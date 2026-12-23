@@ -23,16 +23,19 @@ var refusalSource string
 var refusalTemplate = template.Must(template.New("refusal").Parse(refusalSource))
 
 // refusalStyleHash is the CSP hash of the page's one style element.
-var refusalStyleHash = func() string {
+var refusalStyleHash = styleHash(refusalSource)
+
+func styleHash(page string) string {
 	const open, closing = "<style>", "</style>"
-	i := strings.Index(refusalSource, open)
-	j := strings.Index(refusalSource, closing)
+	i := strings.Index(page, open)
+	j := strings.Index(page, closing)
 	if i < 0 || j < i {
-		panic("httpapi: refusal.html has no style element")
+		panic("httpapi: the page has no style element")
 	}
-	sum := sha256.Sum256([]byte(refusalSource[i+len(open) : j]))
+	// A browser reads CRLF as LF before it hashes the element.
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(page[i+len(open):j], "\r\n", "\n")))
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-}()
+}
 
 // refusalCSP lets the page style itself and nothing else.
 var refusalCSP = "default-src 'none'; style-src " + refusalStyleHash + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

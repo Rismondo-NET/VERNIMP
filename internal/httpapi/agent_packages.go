@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	vernimp "github.com/Rismondo-NET/VERNIMP"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/namepolicy"
@@ -65,6 +66,7 @@ type agentPackageInfo struct {
 	Binary      string `json:"binary"`
 	SHA256      string `json:"binary_sha256"`
 	SetupSHA256 string `json:"setup_sha256,omitempty"`
+	Source      string `json:"source,omitempty"`
 }
 
 var agentPlatforms = []struct{ slug, key, file string }{
@@ -81,11 +83,19 @@ func (s *Server) availablePackages(c *call) []agentPackageInfo {
 	}
 	for _, p := range agentPlatforms {
 		if a, err := catalog.LatestFor(p.key); err == nil {
-			out = append(out, agentPackageInfo{p.slug, a.Version, p.file, a.SHA256, setupKit.digest(a)})
+			source, exact := vernimp.SourceOf(a.Version)
+			if !exact {
+				source = "" // the console then links to /legal/, which says so
+			}
+			out = append(out, agentPackageInfo{p.slug, a.Version, p.file, a.SHA256, setupKit.digest(a), source})
 		}
 	}
 	return out
 }
+
+// sourceAndLicenses tells whoever receives an agent where its source is
+// (AGPL-3.0, section 6).
+const sourceAndLicenses = "SOURCE-AND-LICENSES.txt"
 
 const agentPackagePath = "/api/v1/agent-packages/{platform}"
 
@@ -213,6 +223,13 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 					}
 				}
 			}
+		}
+		var legal bytes.Buffer
+		if err := vernimp.WriteLicenses(&legal, a.Version); err != nil {
+			return failed(err)
+		}
+		if err := write(sourceAndLicenses, legal.Bytes()); err != nil {
+			return failed(err)
 		}
 		if err := write("SHA256SUMS", sums.Bytes()); err != nil {
 			return failed(err)

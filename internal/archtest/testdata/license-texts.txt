@@ -1,0 +1,44 @@
+# License texts of the dependencies that somebody has read and found compatible
+# with AGPL-3.0-only, those of the tests included. Read a text before adding it.
+# "notice" marks attributions and patent grants, which license nothing alone.
+# SHA-256 of the text with single spaces  license  one place where it is found
+b62d22a2821509f7cadea5042014a949478506f39d981ada5769222fe604a5ac  MIT  github.com/Azure/go-ntlmssp/LICENSE
+ae6097843214a04c2e1af18c2bc0b0a06083d8e6f443ad24d815b653b884cc53  BSD-2-Clause  github.com/beevik/etree/LICENSE
+20d73c763bbdbac95773544f707d9d0fa1dea89ae0413dc4b57228704438dd4a  MIT  github.com/cenkalti/backoff/v5/LICENSE
+f125737eb10521712c65c90524b586098da4f11032e097dc68d591283c58befe  ISC  github.com/coder/websocket/LICENSE.txt
+c58255670dc2f745fd192f08304e9bb2461ff7dd8404c75bdd9e8a9b480b503e  BSD-2-Clause  github.com/crewjam/saml/LICENSE
+751fc4ead75e6a5b7e7e1d7cca61d5159aea7769f11eef7c180d76828a4477b2  MIT  github.com/dustin/go-humanize/LICENSE
+1ee0c2a79b43b27c1e60f9a61b36b243da167427d6e32acde64da68facfec151  MIT  github.com/getkin/kin-openapi/LICENSE
+cf9e4f4a6518ebcb2c7b3b6823330b60bb05b663c7ac74e1d9b647bc3f77c8ef  MIT  github.com/go-acme/lego/v4/LICENSE
+7b8faf2304d4e28f45bac6304ccb114a1693e271125a930fc614632388c19ccc  MIT  github.com/go-asn1-ber/asn1-ber/LICENSE
+0ffddef9e48f8a09aed5caf2d44f7ba1c1be2d9b8e0a6f693b1635b2d5566645  Apache-2.0  github.com/go-jose/go-jose/v4/LICENSE
+e9f95572dbf106bc301dd913063f9d8d865cd63d44ece58bfb283f0fa9effed4  BSD-3-Clause  github.com/go-jose/go-jose/v4/json/LICENSE
+ab6efac093605af3ef197f64a66e2706a94ea5e3fe67382494c4001d0b42a6a7  MIT  github.com/go-ldap/ldap/v3/LICENSE
+5357af870c1977a2d3aad33a6bb6639dd59aa762d053f0522fb86945f133b038  notice  github.com/go-openapi/jsonpointer/NOTICE
+63e7cd1eaeac2c5ef828cf99c5502bf440271a013d63e43fb0275921efea87d7  BSD-3-Clause  github.com/google/uuid/LICENSE
+ce01f942aaf05fa5b495363bf80fcb0e7720ef0ec9f41029054a96ab9c58f4cd  BSD-3-Clause  github.com/gorilla/mux/LICENSE
+958e28cd3f37c23ec02881fe20cb82d4151668349e1c7beb2daea4ce2640dcf0  Apache-2.0  github.com/jonboulle/clockwork/LICENSE
+a7fae6cb34ec631564f892e475d03e5d8781b78949caf5c54d404d384e30fffe  MPL-2.0  github.com/letsencrypt/challtestsrv/LICENSE
+d74169fb78d79a798cf1f726d9d5c72685a6d15c7f5859a7ff33c0862d76ae51  MIT  github.com/mattn/go-isatty/LICENSE
+18cb87b127d8273bf5cd97ee8b27736955bda9274c20dc74e2ca142d251cb2bd  notice  github.com/miekg/dns/COPYRIGHT
+c6c3ff19d7d047c456ef75b908f9eebe8c950e5e1b46b6f2ccf1aaec3f9e526b  BSD-3-Clause  github.com/miekg/dns/LICENSE
+2f0761f900c31319fdc0a9904b4fbf87a425813d495b39e1be42607764d81774  MIT  github.com/ncruces/go-strftime/LICENSE
+09ae9bf1886f530f7338889ef805f37b288ec6adedd1e1e32058921acf05a782  Apache-2.0  github.com/russellhaering/goxmldsig/LICENSE
+4def418dfb730c179312a458c1298d8c9183950358fead7a5fb5ac75fb7c6d36  MIT  github.com/smallstep/pkcs7/LICENSE
+08c323783124ef61bfe5407c92aaf2a743a401593ea8d30acb2d215ee5b11777  BSD-3-Clause  github.com/smallstep/pkcs7/internal/cryptobyte/LICENSE
+f1a3af7e25702266bf76f8cbc0bdeeab2d46755944ace382db4aac52d2fe5f46  notice  github.com/smallstep/pkcs7/internal/cryptobyte/PATENTS
+be111b9b925e6e524c54f686ec4753592e422604cb3f7fc3b620105e31b2192f  MIT  github.com/smallstep/scep/LICENSE
+0b50b8abf9167871f55664e2de75fe72c8fdc5032cc8bca3b1d069ea2577ef09  Apache-2.0  go.yaml.in/yaml/v4/LICENSE
+b6a4d43e80fac3717b9c93aa9ade0ad690a3bfcd3f5abe95606a11802ef09332  notice  go.yaml.in/yaml/v4/NOTICE
+94ad5ce7e4dffb5d4af7a9b3ecb511c0524c3c52a5846f3447adff70ebd76ba7  BSD-3-Clause  modernc.org/libc/LICENSE
+18546134ad8704f789ac8c74c310ab7b4a2f627e67b86a5719c6e7315003e246  BSD-2-Clause+BSD-3-Clause+MIT  modernc.org/libc/LICENSE-3RD-PARTY.md
+6a3c1bf96f003297de1a13b950e0f38c7aa5a18506b505424678243aa98e06e1  BSD-3-Clause  modernc.org/mathutil/LICENSE
+f18d49c6efd1f32fa758b282d2576d99312c14b04b8df5f6a80289e7407f3e79  BSD-3-Clause  modernc.org/memory/LICENSE
+afe6db7ac9854eeca8785b7dcb8f606fa82597a9a22f465e7411f37080f66e07  BSD-3-Clause  modernc.org/memory/LICENSE-GO
+ce9c578c2968e316b80b180c3f5a5d70a8f32f37256c1bcf944a5de4f9f4eb59  notice  modernc.org/memory/LICENSE-LOGO
+ba6c7f78ea517715ad8e241666a5262d71c2af026bfe40d3a936fa6f22cb5d4b  BSD-3-Clause  modernc.org/memory/LICENSE-MMAP-GO
+cbc60701df86f58a18ff65e3017f6a8ac7e8a9c2d9133b55cb5139dba8fab1db  BSD-3-Clause  modernc.org/sqlite/LICENSE
+9767cde15943e58df4f834ed115862a0fd1f3af43fe313df3e1311d0663b9046  Apache-2.0+BSD-3-Clause+MIT+MPL-2.0+public-domain  modernc.org/sqlite/LICENSE-3RD-PARTY.md
+ec8ee45d62bce0b58001d41835f3d0cbdf13828bf57399758d3e67c072335e92  public-domain  modernc.org/sqlite/LICENSE-SQLITE
+18c3718b66df7735ddc31be50881644a9f6d9499ded635f20ef27e22b8acb24f  MIT  modernc.org/sqlite/LICENSE-SQLITE_VEC
+440fcb6947a3c02a2fe6b5d7b0e2df2d5a216ade1ae4b4891d3574c07a5964bd  BSD-3-Clause  software.sslmate.com/src/go-pkcs12/LICENSE

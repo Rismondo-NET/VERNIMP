@@ -1,5 +1,47 @@
 VERNIMP
 Copyright 2026 the VERNIMP authors
 
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3, as published by
+the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+You should have received a copy of the license with this program, in the file
+LICENSE. If not, see <https://www.gnu.org/licenses/>.
+
+SPDX-License-Identifier: AGPL-3.0-only
+
+Source code
+-----------
+
+The source code of each release is the tag of the same version at
+https://github.com/Rismondo-NET/VERNIMP. A running console links to it under
+"License and source".
+
+Earlier releases
+----------------
+
+Releases up to and including 0.1.42 were published under the Apache License,
+Version 2.0. Copies of those releases keep that license.
+
+Names and logos
+---------------
+
+The license covers the code and artwork as copyrighted works. It grants no
+rights in the VERNIMP name, wordmark or logo as trademarks (section 7(e)).
+A changed version may say that it is based on VERNIMP. It must not use the name
+or logo in a way that suggests it is VERNIMP or comes from its authors.
+
+Microsoft, Windows and Entra are trademarks of the Microsoft group of
+companies. All other product names belong to their owners. VERNIMP uses them
+only to say what it works with and is not affiliated with their owners.
+
+Third-party software
+--------------------
+
+Third-party components keep their own licenses, listed in THIRD-PARTY-NOTICES.
 The console includes styling from FLYTIMP, another project of the VERNIMP
-rights holder.
+rights holder, which is provided here under the license above.

@@ -164,6 +164,7 @@ GET /api/v1/users platform none
 GET /api/v1/users/{id}/approvals tenant session +platform
 GET /brand/ public none
 GET /cause-labels.js public none
+GET /legal/ public none
 GET /mcp tenant mcp-token
 GET /metrics platform none +tenant
 GET /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform

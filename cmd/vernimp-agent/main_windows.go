@@ -10,13 +10,14 @@ import (
 	"os"
 	"strings"
 
+	vernimp "github.com/Rismondo-NET/VERNIMP"
 	"github.com/Rismondo-NET/VERNIMP/internal/agent"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 var version = "0.0.0-dev"
 
-const usage = "usage: vernimp-agent.exe service|tray|install|uninstall|uninstall-interactive|status|diagnostics|request"
+const usage = "usage: vernimp-agent.exe service|tray|install|uninstall|uninstall-interactive|status|diagnostics|request|licenses"
 
 func main() {
 	// Installed apps runs this. It reports in dialogs and by exit code only.
@@ -42,6 +43,8 @@ func run(args []string) error {
 	}
 	c := clock.Real()
 	switch args[0] {
+	case "licenses":
+		return vernimp.WriteLicenses(os.Stdout, version)
 	case "service":
 		return agent.RunService(version, c)
 	case "watchdog":

@@ -640,6 +640,7 @@ func (s *Server) muxes(routes []route) (api, console *http.ServeMux) {
 		console.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeContent(w, r, name, causeBundleModified, bytes.NewReader(causeBundle))
 		})
+		console.Handle("GET /legal/", legalPages(s.Version))
 		console.Handle("GET /", files(static))
 	}
 	return api, console
