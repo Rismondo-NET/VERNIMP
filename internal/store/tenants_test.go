@@ -324,11 +324,11 @@ func TestTenantNetworkIsolation(t *testing.T) {
 
 func TestTenantNetworkEnvironments(t *testing.T) {
 	ctx, q := t.Context(), platformFixture(t).SQL()
-	for _, purpose := range []string{"device", "discovery", "notification", "heartbeat"} {
+	for _, purpose := range []string{"device", "agent", "discovery", "notification", "heartbeat", "resolver"} {
 		for _, env := range []any{nil, "", EnvLab, EnvStaging, EnvProduction, "other"} {
 			_, err := q.ExecContext(ctx, `INSERT INTO tenant_networks VALUES('a',?,?,'192.0.2.0/24',1)`, env, purpose)
 			valid := env == ""
-			if purpose == "device" {
+			if purpose == "device" || purpose == "agent" {
 				valid = env == EnvLab || env == EnvStaging || env == EnvProduction
 			}
 			if (err == nil) != valid {

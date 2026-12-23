@@ -366,7 +366,13 @@ func TestDeviceNetworksStayInsideTheTenant(t *testing.T) {
 		}
 		changeDevices(c, 409, "production", "allow", network)
 	}
-	changeDevices(c, 200, "production", "allow", "10.100.4.0/22")
+	// What the platform assigned is on the list already.
+	lineOf(t, reviewDevices(c, "production", "allow", "10.100.4.0/22"), "blocked", "already assigned 10.100.0.0/20 to this tenant in Production")
+	changeDevices(c, 409, "production", "allow", "10.100.4.0/22")
+	backupOK(t, w.app.Service.LoadDeviceAddresses(w.ctx))
+	if !w.deviceAllowed("production", "10.100.4.4") {
+		t.Fatal("an assigned network needs no entry of its own")
+	}
 	moveDevices(c, 409, "production", "lab", "10.100.4.0/22")
 }
 

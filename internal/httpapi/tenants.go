@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -18,6 +19,8 @@ const retentionTenantPath = tenantsPath + "/retention"
 var tenantRegistryID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
 var tenantDisplayName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._&'()-]{0,127}$`)
 
+const damagedNetworks = "The saved networks of this tenant are damaged, so none is in force. Assign its networks again. If the tenant is closed, restart the service afterwards."
+
 type tenantView struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
@@ -26,6 +29,13 @@ type tenantView struct {
 	IsDefault           bool   `json:"isDefault"`
 	// ClosedReason says why the service did not open the tenant's database.
 	ClosedReason string `json:"closedReason,omitempty"`
+	// Assigned is what the tenant may use at private addresses. The default
+	// tenant has none: it uses the addresses of the installation.
+	*tenantNetworks
+	// NetworksFault says that the saved networks are damaged. None is listed.
+	NetworksFault string `json:"networksFault,omitempty"`
+	// AssignmentRevision names these networks for the review of a change.
+	AssignmentRevision string `json:"assignmentRevision,omitempty"`
 }
 
 func (s *Server) listTenants(c *call) (int, any, error) {
@@ -45,7 +55,16 @@ func (s *Server) listTenants(c *call) (int, any, error) {
 	if err != nil {
 		return failed(errors.New("cannot read tenant registry"))
 	}
-	status, body, err := tenantRegistryResponse(rows, closed)
+	assigned := map[string]lifecycle.SavedTenantNetworks{}
+	for _, row := range rows {
+		if row.Default || row.State == "deleted" {
+			continue
+		}
+		if assigned[row.ID], err = lifecycle.ReadTenantNetworks(c.r.Context(), s.platformDB(), row.ID); err != nil {
+			return failed(errors.New("cannot read tenant registry"))
+		}
+	}
+	status, body, err := tenantRegistryResponse(rows, closed, assigned)
 	if err == nil && s.CheckpointStatus != nil {
 		body.(map[string]any)["recoveryCheckpoint"] = s.CheckpointStatus()
 	}
@@ -112,7 +131,7 @@ func (s *Server) changeTenantRetention(c *call) (int, any, error) {
 	return ok(map[string]any{"id": in.ID, "backupRetentionDays": *in.Days})
 }
 
-func tenantRegistryResponse(rows []store.Tenant, closed map[string]string) (int, any, error) {
+func tenantRegistryResponse(rows []store.Tenant, closed map[string]string, assigned map[string]lifecycle.SavedTenantNetworks) (int, any, error) {
 	out := make([]tenantView, 0, len(rows))
 	for _, row := range rows {
 		v := tenantView{ID: row.ID, State: row.State, BackupRetentionDays: row.BackupRetentionDays, IsDefault: row.Default}
@@ -123,6 +142,13 @@ func tenantRegistryResponse(rows []store.Tenant, closed map[string]string) (int,
 			}
 			v.Name = row.Name
 			v.ClosedReason = closed[row.ID]
+			if a, ok := assigned[row.ID]; ok {
+				view := networksView(a.TenantAssignment)
+				v.tenantNetworks, v.AssignmentRevision = &view, a.Revision
+				if a.Damaged {
+					v.NetworksFault = damagedNetworks
+				}
+			}
 		case "deleted": // Tombstones retain the ID, never the old name.
 		default:
 			return failed(errors.New("invalid tenant registry state"))

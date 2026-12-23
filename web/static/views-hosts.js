@@ -663,13 +663,15 @@
   // Codes travel in files, never as arguments: process auditing and deployment tools can record command lines.
   const codeFileWhy = 'Codes go in a protected file because the system and deployment tools can record command lines.';
   function setupHelp({ packages = [], workerPort, workerNames = [], adoptionDisabled = false } = {}) {
+    // The server can offer a host without a code to one tenant only.
+    const codeNeeded = V.ui.inTenant() ? ' A host in a network that several tenants use, or that is assigned to none, needs a code.' : '';
     const windowsCode = adoptionDisabled
       ? html`Adoption is disabled. Use a one-use code from <strong>Add a host</strong> or a bulk code.`
-      : html`An enrollment code is optional in the wizard. Enter a one-use code from <strong>Add a host</strong> or a bulk code if you have one. Without a code, the host arrives here as an adoption request.`;
+      : html`An enrollment code is optional in the wizard. Enter a one-use code from <strong>Add a host</strong> or a bulk code if you have one. Without a code, the host arrives here as an adoption request.${codeNeeded}`;
     const port = Number(workerPort);
     const linuxEnrollment = adoptionDisabled
       ? html`Adoption is disabled. Run <code>sudo vernimp-agent enroll</code> and enter a one-use or bulk code at the hidden prompt.`
-      : html`Run <code>sudo vernimp-agent enroll --adopt</code> to request adoption. If you have a code, run <code>sudo vernimp-agent enroll</code> and enter it at the hidden prompt.`;
+      : html`Run <code>sudo vernimp-agent enroll --adopt</code> to request adoption. If you have a code, run <code>sudo vernimp-agent enroll</code> and enter it at the hidden prompt.${codeNeeded}`;
     const names = (workerNames || []).filter((name) => typeof name === 'string' && hostNameOK(name));
     const named = names.find((name) => name === location.hostname) || names[0];
     const validPort = Number.isInteger(port) && port > 0 && port <= 65535;

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -240,6 +239,7 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		if err != nil {
 			return err
 		}
+		a.API.AgentIndex.AdoptionTenant = a.adoptionTenant
 	}
 	var cells []*tenancy.Cell
 	for _, row := range rows {
@@ -254,10 +254,14 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 		}
 		child, err := a.openCell(ctx, opt, cfg, instance, row, envs, scan, defaultURL, publicURL)
 		if err != nil {
-			if a.initialPair != nil && !a.closeTenant(ctx, row) {
+			reason := tenantStartFailed
+			if errors.Is(err, faultNetwork) {
+				reason = string(faultNetwork)
+			}
+			if a.initialPair != nil && !a.closeTenant(ctx, row, reason) {
 				return tenancy.ErrUnavailable
 			}
-			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, tenantStartFailed); err != nil {
+			if err := p.Audit.RaiseAlert(ctx, db.SQL(), "tenant", row.ID, cellUnavailable, reason); err != nil {
 				return err
 			}
 			continue
@@ -282,6 +286,7 @@ func (a *App) startSplit(ctx context.Context, opt Options, envs authz.Environmen
 	a.API.PrepareTenant = a.prepareTenant
 	a.API.SplitRequest = a.splitRequest
 	a.API.TenantTransition = a.tenantTransition
+	a.API.ReviewTenantNetworks, a.API.ChangeTenantNetworks = a.reviewTenantNetworks, a.changeTenantNetworks
 	if a.initialPair != nil && a.initialPair.live != nil {
 		a.API.TenantRestore = a.restoreTenant
 	}
@@ -326,6 +331,9 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 		return nil, tenancy.ErrUnavailable
 	}
 	networks, err := store.LoadTenantNetworks(ctx, p.DB.SQL(), row.ID)
+	if errors.Is(err, store.ErrDamagedNetworks) {
+		return nil, faultNetwork
+	}
 	if err != nil || networks.Unrestricted() != row.Default {
 		return nil, tenancy.ErrUnavailable
 	}
@@ -344,9 +352,10 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	cfg.Database = path
 	cfg.KEKFile, cfg.KEKSourceFile, cfg.BootstrapTokenFile = "", "", ""
 	if !row.Default {
-		// Until resolver grants exist, do not inherit private installation pins,
-		// validation servers or system resolver addresses.
-		cfg.DNSResolvers, cfg.DNSZoneServers, cfg.ACMEValidationResolvers = nil, nil, nil
+		// Never inherit private installation pins, validation servers or
+		// system resolver addresses. ACME validation asks the DNS servers
+		// that are assigned to the tenant.
+		cfg.DNSResolvers, cfg.DNSZoneServers, cfg.ACMEValidationResolvers = nil, nil, lifecycle.ValidationServers(networks)
 		opt.HostResolvers = func() []string { return nil }
 	}
 	c := &tenancy.Cell{ID: tenancy.TenantID(row.ID), Default: row.Default, Generation: row.Generation, DB: db, Keys: keys, Audit: audit.New(db, opt.Clock)}
@@ -379,12 +388,6 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	if err := b.wireCell(ctx, opt, envs, scan, defaultURL, publicURL); err != nil {
 		return nil, err
 	}
-	if err := b.Audit.ReplayExits(ctx, p.DB.SQL(), row.ID); err != nil {
-		return nil, err
-	}
-	if err := b.Audit.ReplayTenantStates(ctx, p.DB.SQL(), row.ID, row.Generation); err != nil {
-		return nil, err
-	}
 	if a.API.AgentIndex != nil {
 		if err := a.bindCellAgents(ctx, b, opt); err != nil {
 			return nil, err
@@ -397,26 +400,18 @@ func (a *App) openCell(ctx context.Context, opt Options, cfg Config, instance st
 	b.Service.Notifications.SetMessageHint(hint)
 	b.Service.Addresses = &store.TenantAddresses{Platform: p.DB, Cell: db, TenantID: row.ID, Available: c.Available, Now: opt.Clock.Now}
 	b.API.Addresses = b.Service.Addresses
-	if err := b.Service.Addresses.Repair(ctx); err != nil {
-		return nil, tenancy.ErrUnavailable
-	}
-	if err := p.Auth.ReconcileTenantUsers(ctx, authn.TenantDatabase{ID: row.ID, DB: db, Audit: b.Audit,
-		ApproverChanged: func(ctx context.Context, tx *sql.Tx, actor, user string, lost bool) error {
-			_, err := b.Approvals.ApproverChanged(ctx, tx, actor, user, lost)
-			return err
-		}}); err != nil {
-		return nil, tenancy.ErrUnavailable
-	}
 	// Inbound ACME owns a nonce key and validation queue in this cell only.
 	b.API.Enrollment = b.Service.EnableEnrollment(publicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
 	if err := a.enableCellSCEP(ctx, b, row.ID, publicURL, cfg.ACMEGrantWarningDays); err != nil {
 		return nil, err
 	}
-	if err := b.reconcileCell(ctx); err != nil {
-		return nil, err
-	}
 	if row.Default {
 		b.Deployer.Local, b.API.ConsoleNames = consoleHost{a, b}, a.ConsoleNames
+	}
+	// Only wiring stands above. A live restore opens the same runtime again
+	// and runs nothing but this.
+	if err := a.catchUpTenant(ctx, b); err != nil {
+		return nil, err
 	}
 	if err := b.writeAnchor(ctx); err != nil || !c.Available() {
 		return nil, tenancy.ErrUnavailable
@@ -430,14 +425,16 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 	svc, envs := b.Service, b.Service.Environments
 	_, b.API.WorkerPort, _ = net.SplitHostPort(a.Config.WorkerListen)
 	b.API.WorkerNames = a.workerNames
-	b.API.WorkerUnassignedAdoptionDisabled = true
-	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Started: opt.Clock.Now(), Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: true, DisableUnassignedAdoption: true}
+	// A host without a code reaches a tenant only by its address, so one in
+	// no assigned network cannot ask at all.
+	b.API.WorkerAdoptionDisabled, b.API.WorkerUnassignedAdoptionDisabled = b.Config.DisableWorkerAdoption, true
+	ch := &workerchan.Channel{DB: b.DB, Clock: opt.Clock, Started: opt.Clock.Now(), Audit: b.Audit, Keys: b.Keys, CA: a.Platform.InternalCA, Approvals: b.Approvals, AgentReleases: agentrelease.Running(), DisableAdoption: b.Config.DisableWorkerAdoption, DisableUnassignedAdoption: true}
 	ch.CheckAddress = func(environment, address string) error {
 		addr, err := netip.ParseAddr(address)
 		if err != nil || (!b.Default && !remoteAgent(addr)) {
 			return workerchan.ErrSource
 		}
-		return envs.DevicePolicy(environment, environment == store.EnvLab).Check(address, addr)
+		return envs.AgentPolicy(environment).Check(address, addr)
 	}
 	ch.CheckSource = func(environment, address, reviewed string) error {
 		if !b.Default && (reviewed != "" || ch.CheckAddress(environment, address) != nil) {
@@ -473,24 +470,7 @@ func (a *App) bindCellAgents(ctx context.Context, b *App, opt Options) error {
 // the observed peer with every local unicast address, not the claimed name.
 func remoteAgent(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	if !addr.IsPrivate() || addr.Zone() != "" {
-		return false
-	}
-	local, err := net.InterfaceAddrs()
-	if err != nil || len(local) == 0 {
-		return false
-	}
-	for _, item := range local {
-		n, ok := item.(*net.IPNet)
-		if !ok {
-			return false
-		}
-		ip, ok := netip.AddrFromSlice(n.IP)
-		if !ok || addr == ip.Unmap() {
-			return false
-		}
-	}
-	return true
+	return addr.IsPrivate() && addr.Zone() == "" && !netguard.ServerAddress(addr)
 }
 
 func deviceClaim(p *tenancy.Platform, id string) func(context.Context, string, string) error {
@@ -502,6 +482,8 @@ func deviceClaim(p *tenancy.Platform, id string) func(context.Context, string, s
 			if e := p.Audit.RaiseAlertWithEvidence(ctx, p.DB.SQL(), kind, obj, condition, message, evidence); e != nil {
 				return tenancy.ErrUnavailable
 			}
+			// The caller learns that the device is taken, never by whom.
+			return errors.Join(tenancy.ErrUnavailable, store.ErrConflict)
 		}
 		if err != nil {
 			return tenancy.ErrUnavailable

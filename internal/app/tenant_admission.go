@@ -110,7 +110,8 @@ func (a *App) splitRequest(next http.Handler) http.Handler {
 
 // admitPeer admits another tenant than the request's own, for account changes
 // that end access in every tenant an account can enter. A tenant that is not
-// open is nil: openCell catches up. The caller releases the admission.
+// open is nil: catchUpTenant runs before it opens. One that is being changed at
+// this moment is busy instead. The caller releases the admission.
 func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func(), error) {
 	for _, child := range a.splitCells {
 		if string(child.ID) != id {
@@ -122,6 +123,15 @@ func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func()
 			}
 			child.admission.leave()
 			return nil, nil, nil
+		}
+		// A failed restore keeps its tenant closed until the next start. While
+		// one runs, it holds stateChange and may have caught up already.
+		if child.stateChange.TryLock() {
+			failed := child.chainAlert.Load()
+			child.stateChange.Unlock()
+			if failed {
+				return nil, nil, nil
+			}
 		}
 		t, err := store.GetTenant(ctx, a.Platform.DB.SQL(), id)
 		if err != nil {

@@ -245,7 +245,7 @@ func networkResolve(file string, sel *ast.SelectorExpr, argc int, imports map[st
 		return argc == 2 && receiver.Name == "g" && (file == "internal/authz/authz.go" || file == "internal/netguard/destination.go")
 	case *ast.SelectorExpr:
 		switch file {
-		case "internal/lifecycle/binding_endpoints.go", "internal/lifecycle/device_addresses.go", "internal/lifecycle/objects.go":
+		case "internal/lifecycle/binding_endpoints.go", "internal/lifecycle/device_addresses.go", "internal/lifecycle/objects.go", "internal/lifecycle/tenant_networks.go":
 			s, ok := receiver.X.(*ast.Ident)
 			return argc == 2 && ok && s.Name == "s" && receiver.Sel.Name == "Guard"
 		}

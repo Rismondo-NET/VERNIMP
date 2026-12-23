@@ -347,6 +347,8 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Severity: "error", Summary: a.Message, Evidence: map[string]any{}}, "error", "Notification delivery failed"
 	case cause.DestinationAddressesPending:
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Delivery is on hold"
+	case cause.TenantNetworkMissing:
+		return &causeView{Code: kind, Severity: severity, Summary: a.Message, Evidence: map[string]any{}}, severity, title
 	case cause.NotificationChannelUnusable:
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Notification channel needs an edit"
 	case cause.ErasureLedgerInvalid, cause.ErasureWALUnconfirmed, cause.ErasuresAfterBackupUnknown:

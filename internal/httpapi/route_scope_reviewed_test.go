@@ -357,6 +357,8 @@ POST /api/v1/teams tenant session
 POST /api/v1/tenant-conversion platform none
 POST /api/v1/tenant-conversion/sign-out-others platform none
 POST /api/v1/tenants/create platform none
+POST /api/v1/tenants/networks platform none
+POST /api/v1/tenants/networks/review platform none
 POST /api/v1/tenants/rename platform none
 POST /api/v1/tenants/restore platform none +tenant
 POST /api/v1/tenants/retention platform none

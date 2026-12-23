@@ -173,6 +173,10 @@ func (c *Channel) Sweep(ctx context.Context) error {
 			}
 			message := "The host is not polling; deliveries wait for it to reconnect. Last seen: " + last + "."
 			evidence := map[string]any{"lastSeen": last}
+			if !c.addressAllowed(h.Host) {
+				message = "Requests of this host are refused because its address " + h.Address + " is in no network that is allowed for its environment. Deliveries wait. Last seen: " + last + "."
+				evidence["address"] = h.Address
+			}
 			if !c.Clock.Now().Before(h.NotAfter) {
 				message = cause.Sentence(cause.Cause{Code: cause.HostIdentityExpired}, false) + " Last seen: " + last + "."
 				evidence["cause"] = cause.HostIdentityExpired

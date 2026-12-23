@@ -373,7 +373,7 @@ const tenantStartFailed = "The tenant failed its startup checks. Check the datab
 // closeTenant keeps a tenant closed after its files verified but its services
 // could not be started. Only the supervised service isolates tenants. Every
 // other start still stops as a whole.
-func (a *App) closeTenant(ctx context.Context, row store.Tenant) bool {
+func (a *App) closeTenant(ctx context.Context, row store.Tenant, reason string) bool {
 	pair := a.initialPair
 	if pair == nil || pair.live == nil || pair.live.closed == nil || ctx.Err() != nil {
 		return false
@@ -387,6 +387,6 @@ func (a *App) closeTenant(ctx context.Context, row store.Tenant) bool {
 		}
 		last.Head, last.Created = pin.head, pin.created
 	}
-	pair.live.closed[row.ID] = closedTenant{reason: tenantStartFailed, last: last}
+	pair.live.closed[row.ID] = closedTenant{reason: reason, last: last}
 	return true
 }

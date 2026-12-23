@@ -127,8 +127,9 @@ type Environments struct {
 	// only the application's options carry it, and the repository rules forbid
 	// naming it outside tests and the code that wires it.
 	LoopbackForTests bool
-	// TenantNetworks limits device addresses to the device ranges of the
-	// cell's tenant, on top of the lists above. nil is the combined cell.
+	// TenantNetworks limits device addresses to the ranges of the cell's
+	// tenant. For every tenant but the default one, these ranges replace the
+	// private part of the lists above. nil is the combined cell.
 	TenantNetworks *netguard.TenantScope
 }
 
@@ -168,7 +169,24 @@ func (p Environments) Devices(environment string) *netguard.AddressList {
 	return p.InstalledDevices(environment)
 }
 
+// InstalledDevices is what nobody can change in the tenant's own console: the
+// lists of the installation or, for a tenant with assigned networks, those
+// networks. Such a tenant never sees the private networks of the provider.
 func (p Environments) InstalledDevices(environment string) *netguard.AddressList {
+	list := p.configuredDevices(environment)
+	if p.TenantNetworks == nil {
+		return list
+	}
+	networks := p.TenantNetworks.Networks()
+	if networks.Unrestricted() {
+		return list
+	}
+	own := list.PublicPart()
+	own.Prefixes = append(own.Prefixes, networks.Ranges(netguard.PurposeAgent, environment)...)
+	return &own
+}
+
+func (p Environments) configuredDevices(environment string) *netguard.AddressList {
 	switch environment {
 	case store.EnvLab:
 		return &p.LabDevices
@@ -187,6 +205,30 @@ func (p Environments) DevicePolicy(environment string, allowLoopback bool) netgu
 		policy.CurrentWithin = func() *netguard.AddressList { return p.Devices(environment) }
 	}
 	return policy
+}
+
+// AgentPolicy is where a host with an agent may report from. A tenant can have
+// networks for its agents only, which DevicePolicy refuses.
+func (p Environments) AgentPolicy(environment string) netguard.Policy {
+	policy := p.DevicePolicy(environment, environment == store.EnvLab)
+	policy.Purpose = netguard.PurposeAgent
+	return policy
+}
+
+// Restricted reports whether these are the environments of a tenant that has
+// only what a platform administrator assigned to it.
+func (p Environments) Restricted() bool {
+	return p.TenantNetworks != nil && !p.TenantNetworks.Networks().Unrestricted()
+}
+
+// AgentsOnly reports whether the tenant has addr for hosts with an agent, but
+// not for connections from this server.
+func (p Environments) AgentsOnly(environment string, addr netip.Addr) bool {
+	if !p.Restricted() {
+		return false
+	}
+	networks := p.TenantNetworks.Networks()
+	return networks.Allows(netguard.PurposeAgent, environment, addr) == nil && networks.Allows(netguard.PurposeDevice, environment, addr) != nil
 }
 
 // ClassifyDNS says which environment a DNS profile belongs to, and why. A
@@ -237,6 +279,9 @@ func (p Environments) CheckDevice(ctx context.Context, g *netguard.Guard, enviro
 func (p Environments) ResolveDevice(ctx context.Context, g *netguard.Guard, environment, host string, allowLoopback bool) ([]netip.Addr, error) {
 	addrs, err := g.Resolve(ctx, host)
 	if err != nil {
+		if p.Restricted() {
+			return nil, tenantNameRefusal()
+		}
 		return nil, deviceRefusal(cause.DeviceNameUnresolved, environment, "the management host did not resolve to an address on this server")
 	}
 	if err := p.checkDeviceAddresses(environment, host, addrs, allowLoopback); err != nil {
@@ -276,7 +321,17 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 	switch {
 	case tenant:
 		// A tenant learns neither the provider's ranges nor which address
-		// was refused. The lead may add a cause code for this rule.
+		// was refused, nor whether a name exists in the provider's DNS.
+		if !p.Restricted() {
+			return fmt.Errorf("%w: the network of the management host is not available to this tenant. Ask the platform administrator", ErrEnvironment)
+		}
+		literal, err := netip.ParseAddr(host)
+		if err != nil {
+			return tenantNameRefusal()
+		}
+		if err == nil && p.AgentsOnly(environment, literal) {
+			return fmt.Errorf("%w: the network of the management host is assigned to this tenant for hosts with an agent only. Ask the platform administrator to assign it for connections as well", ErrEnvironment)
+		}
 		return fmt.Errorf("%w: the management host is outside the networks of this tenant", ErrEnvironment)
 	case loopback:
 		return deviceRefusal(cause.DeviceAddressLoopback, environment, "the management host resolves to this server itself")
@@ -295,6 +350,14 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 		return fmt.Errorf("%w: the management host is not allowed for the %s environment", ErrEnvironment, environment)
 	}
 	return nil
+}
+
+func tenantNameRefusal() error {
+	return fmt.Errorf("%w: the management host did not resolve to an address in the networks of this tenant. Check the name, or enter the IP address", ErrEnvironment)
+}
+
+func tenantDirectoryRefusal() error {
+	return fmt.Errorf("%w: the CA directory did not resolve to a public address or to a lab network of this tenant", ErrEnvironment)
 }
 
 func deviceRefusal(code, environment, why string) error {
@@ -339,11 +402,14 @@ func (p Environments) classifyCA(ctx context.Context, g *netguard.Guard, directo
 	}
 	addrs, err := g.Resolve(ctx, u.Hostname())
 	if err != nil {
+		if p.Restricted() {
+			return "", tenantDirectoryRefusal()
+		}
 		return "", fmt.Errorf("%w: %v", ErrEnvironment, err)
 	}
-	lab := true
+	lab, devices := true, p.InstalledDevices(store.EnvLab)
 	for _, a := range addrs {
-		if !p.LabDevices.Allows(u.Hostname(), a) {
+		if !devices.Allows(u.Hostname(), a) {
 			lab = false
 		}
 	}
@@ -352,6 +418,9 @@ func (p Environments) classifyCA(ctx context.Context, g *netguard.Guard, directo
 	}
 	for _, a := range addrs {
 		if admission && a.Unmap().IsPrivate() {
+			if p.Restricted() {
+				return "", tenantDirectoryRefusal()
+			}
 			return "", fmt.Errorf("%w: a private CA requires an exact directory URL and IP in private_acme_directories", ErrEnvironment)
 		}
 	}

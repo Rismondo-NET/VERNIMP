@@ -2,6 +2,7 @@ package netguard
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"sync/atomic"
@@ -12,18 +13,30 @@ import (
 type Purpose string
 
 const (
-	PurposeDevice       Purpose = "device"
+	// PurposeDevice is a connection this server opens to a device, an endpoint
+	// or a name it validates.
+	PurposeDevice Purpose = "device"
+	// PurposeAgent is the source address of a host with an agent. The host is
+	// identified by its enrollment and certificate, so several tenants may
+	// use the same private range for it. This server never connects there
+	// for this purpose. A device range covers it too.
+	PurposeAgent        Purpose = "agent"
 	PurposeDiscovery    Purpose = "discovery"
 	PurposeNotification Purpose = "notification"
 	PurposeHeartbeat    Purpose = "heartbeat"
+	// PurposeResolver is a DNS server for the validation of ACME names.
+	PurposeResolver Purpose = "resolver"
 )
+
+// environment reports whether ranges of the purpose belong to one environment.
+func (p Purpose) environment() bool { return p == PurposeDevice || p == PurposeAgent }
 
 // ErrTenantNetwork refuses a private destination that is outside the ranges of
 // the tenant the object belongs to. It names neither the address nor a range.
 var ErrTenantNetwork = fmt.Errorf("%w: outside the networks of this tenant", ErrRefused)
 
 // TenantRange is one row of tenant_networks. Environment is set for device
-// ranges only.
+// and agent ranges only.
 type TenantRange struct {
 	Purpose     Purpose
 	Environment string
@@ -40,12 +53,25 @@ type tenantKey struct {
 // destination at all.
 type TenantNetworks struct {
 	unrestricted bool
-	ranges       map[tenantKey][]netip.Prefix
+	// excluded holds, for the default tenant, the ranges in which this server
+	// connects for another tenant. One route leads to one device.
+	excluded []netip.Prefix
+	ranges   map[tenantKey][]netip.Prefix
 }
 
 // UnrestrictedNetworks is the default tenant, and the combined installation:
 // the tenant check adds nothing to the rules of the policy.
 func UnrestrictedNetworks() TenantNetworks { return TenantNetworks{unrestricted: true} }
+
+// UnrestrictedExcept is the default tenant while other tenants have ranges for
+// connections from this server. Agents are not affected.
+func UnrestrictedExcept(ranges []netip.Prefix) TenantNetworks {
+	out := TenantNetworks{unrestricted: true}
+	for _, p := range ranges {
+		out.excluded = append(out.excluded, p.Masked())
+	}
+	return out
+}
 
 // RestrictedNetworks is every other tenant. A range with an unknown purpose, a
 // device range without an environment or another range with one is refused, so
@@ -54,15 +80,15 @@ func RestrictedNetworks(ranges []TenantRange) (TenantNetworks, error) {
 	out := TenantNetworks{ranges: map[tenantKey][]netip.Prefix{}}
 	for _, r := range ranges {
 		switch r.Purpose {
-		case PurposeDevice:
+		case PurposeDevice, PurposeAgent:
 			switch r.Environment {
 			case "lab", "staging", "production":
 			default:
-				return TenantNetworks{}, fmt.Errorf("netguard: a device range needs the environment lab, staging or production")
+				return TenantNetworks{}, fmt.Errorf("netguard: a device or agent range needs the environment lab, staging or production")
 			}
-		case PurposeDiscovery, PurposeNotification, PurposeHeartbeat:
+		case PurposeDiscovery, PurposeNotification, PurposeHeartbeat, PurposeResolver:
 			if r.Environment != "" {
-				return TenantNetworks{}, fmt.Errorf("netguard: only a device range has an environment")
+				return TenantNetworks{}, fmt.Errorf("netguard: only a device or agent range has an environment")
 			}
 		default:
 			return TenantNetworks{}, fmt.Errorf("netguard: unknown tenant range purpose")
@@ -93,32 +119,99 @@ func tenantPrivate(a netip.Addr) bool {
 // the purpose, and of the environment for devices. Public addresses are left to
 // the rest of the policy.
 func (t TenantNetworks) Allows(purpose Purpose, environment string, addr netip.Addr) error {
+	a := unwrap(addr)
 	if t.unrestricted {
+		if purpose != PurposeAgent && slices.ContainsFunc(t.excluded, func(p netip.Prefix) bool { return p.Contains(a) }) {
+			return ErrTenantNetwork
+		}
 		return nil
 	}
-	a := unwrap(addr)
 	if !a.IsValid() || addr.Zone() != "" || a.IsLoopback() {
 		return ErrTenantNetwork
 	}
 	if !tenantPrivate(a) {
 		return nil
 	}
-	if purpose == "" || (purpose == PurposeDevice) != (environment != "") {
+	if purpose == "" || purpose.environment() != (environment != "") {
 		return ErrTenantNetwork
 	}
-	for _, p := range t.ranges[tenantKey{purpose, environment}] {
-		if p.Contains(a) {
-			return nil
-		}
+	if slices.ContainsFunc(t.Ranges(purpose, environment), func(p netip.Prefix) bool { return p.Contains(a) }) {
+		return nil
 	}
 	return ErrTenantNetwork
+}
+
+// Ranges returns what a restricted tenant may use for one purpose. A device
+// range admits agents as well.
+func (t TenantNetworks) Ranges(purpose Purpose, environment string) []netip.Prefix {
+	out := slices.Clone(t.ranges[tenantKey{purpose, environment}])
+	if purpose == PurposeAgent {
+		out = append(out, t.ranges[tenantKey{PurposeDevice, environment}]...)
+	}
+	return out
 }
 
 // Covers reports whether the tenant may reach every address of the private
 // network p for one purpose. It is for reviewing a setting; Allows decides each
 // connection.
 func (t TenantNetworks) Covers(purpose Purpose, environment string, p netip.Prefix) bool {
-	return t.unrestricted || slices.ContainsFunc(t.ranges[tenantKey{purpose, environment}], func(r netip.Prefix) bool { return CoversNetwork(r, p) })
+	if t.unrestricted {
+		return purpose == PurposeAgent || !slices.ContainsFunc(t.excluded, p.Overlaps)
+	}
+	return slices.ContainsFunc(t.Ranges(purpose, environment), func(r netip.Prefix) bool { return CoversNetwork(r, p) })
+}
+
+// Loses reports whether a change from t to next takes any address of p that t
+// allowed for the purpose. It is for reviewing the effect of a change.
+func (t TenantNetworks) Loses(next TenantNetworks, purpose Purpose, environment string, p netip.Prefix) bool {
+	inside := func(a, b netip.Prefix) netip.Prefix {
+		if a.Bits() < b.Bits() {
+			return b
+		}
+		return a
+	}
+	if t.unrestricted {
+		return purpose != PurposeAgent && slices.ContainsFunc(next.excluded, func(e netip.Prefix) bool {
+			return e.Overlaps(p) && t.Covers(purpose, environment, inside(e, p))
+		})
+	}
+	return slices.ContainsFunc(t.Ranges(purpose, environment), func(r netip.Prefix) bool {
+		return r.Overlaps(p) && !next.Covers(purpose, environment, inside(r, p))
+	})
+}
+
+// Overlaps reports whether the tenant may reach any address of p.
+func (t TenantNetworks) Overlaps(purpose Purpose, environment string, p netip.Prefix) bool {
+	if t.unrestricted {
+		return purpose == PurposeAgent || !slices.ContainsFunc(t.excluded, func(e netip.Prefix) bool { return CoversNetwork(e, p) })
+	}
+	return slices.ContainsFunc(t.Ranges(purpose, environment), p.Overlaps)
+}
+
+// Empty reports a tenant that reaches no private address at all.
+func (t TenantNetworks) Empty() bool { return !t.unrestricted && len(t.ranges) == 0 }
+
+// Limited reports whether the tenant rules refuse any private address at all.
+func (t TenantNetworks) Limited() bool { return !t.unrestricted || len(t.excluded) > 0 }
+
+// ServerAddress reports whether addr is an address of this server. It belongs
+// to the platform, also inside a range that a tenant has. An unreadable
+// interface list counts as a match.
+func ServerAddress(addr netip.Addr) bool {
+	local, err := net.InterfaceAddrs()
+	if err != nil || len(local) == 0 {
+		return true
+	}
+	for _, item := range local {
+		n, ok := item.(*net.IPNet)
+		if !ok {
+			return true
+		}
+		if ip, ok := netip.AddrFromSlice(n.IP); !ok || ip.Unmap() == unwrap(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // TenantScope holds the current ranges of the tenant one cell serves. A cell
@@ -139,7 +232,7 @@ func NewTenantScope(n TenantNetworks) *TenantScope {
 
 // Set replaces the ranges. Dialers check the new ranges at their next use.
 func (s *TenantScope) Set(n TenantNetworks) {
-	c := TenantNetworks{unrestricted: n.unrestricted, ranges: make(map[tenantKey][]netip.Prefix, len(n.ranges))}
+	c := TenantNetworks{unrestricted: n.unrestricted, excluded: slices.Clone(n.excluded), ranges: make(map[tenantKey][]netip.Prefix, len(n.ranges))}
 	for k, v := range n.ranges {
 		c.ranges[k] = append([]netip.Prefix(nil), v...)
 	}
@@ -159,5 +252,12 @@ func (p Policy) tenantCheck(addr netip.Addr) error {
 	if p.Tenant == nil {
 		return nil
 	}
-	return p.Tenant.Networks().Allows(p.Purpose, p.Environment, addr)
+	networks := p.Tenant.Networks()
+	if err := networks.Allows(p.Purpose, p.Environment, addr); err != nil {
+		return err
+	}
+	if !networks.unrestricted && tenantPrivate(unwrap(addr)) && ServerAddress(addr) {
+		return ErrTenantNetwork
+	}
+	return nil
 }

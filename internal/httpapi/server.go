@@ -45,16 +45,20 @@ type Server struct {
 	PeerCell         func(context.Context, string) (*Server, func(), error)
 	PrepareTenant    authn.TenantPreparer
 	TenantTransition authn.TenantTransition
-	TenantRestore    func(context.Context, string, string, string, string, string) (string, error)
-	CheckpointStatus func() string // supervised service only, never authorizes recovery
-	SplitRequest     func(http.Handler) http.Handler
-	MessageHint      func(string) (string, error) // platform only; never a routing source
-	CellID           string
-	Addresses        *store.TenantAddresses // of the tenant CellID; nil in a combined installation
-	boundOnce        sync.Once
-	bound            map[string]route
-	UpdateDrained    func(context.Context) bool
-	Auth             *authn.Service
+	// ReviewTenantNetworks reads the effect of an assignment, for a new tenant
+	// without an ID. ChangeTenantNetworks commits and applies a reviewed one.
+	ReviewTenantNetworks func(ctx context.Context, id, base string, next store.TenantAssignment) (lifecycle.TenantNetworkReview, error)
+	ChangeTenantNetworks func(ctx context.Context, id, revision string, next store.TenantAssignment, commit func() error) (restart bool, err error)
+	TenantRestore        func(context.Context, string, string, string, string, string) (string, error)
+	CheckpointStatus     func() string // supervised service only, never authorizes recovery
+	SplitRequest         func(http.Handler) http.Handler
+	MessageHint          func(string) (string, error) // platform only; never a routing source
+	CellID               string
+	Addresses            *store.TenantAddresses // of the tenant CellID; nil in a combined installation
+	boundOnce            sync.Once
+	bound                map[string]route
+	UpdateDrained        func(context.Context) bool
+	Auth                 *authn.Service
 	// Installation answers for the platform database on the split edge: the
 	// alerts about the server and their channels (installation.go).
 	Installation *Server
@@ -274,6 +278,8 @@ func (s *Server) routes() []route {
 		{post, renameTenantPath, false, "", s.renameTenant, scopePlatform, viaNone},
 		{post, retentionTenantPath, false, "", s.changeTenantRetention, scopePlatform, viaNone},
 		{post, restoreTenantPath, false, "", s.restoreTenant, scopePlatform, viaNone},
+		{post, reviewNetworksTenantPath, false, "", s.reviewTenantNetworks, scopePlatform, viaNone},
+		{post, networksTenantPath, false, "", s.changeTenantNetworks, scopePlatform, viaNone},
 		{post, stateTenantPath, false, "", s.changeTenantState, scopePlatform, viaNone},
 		{post, "/api/v1/session/password", false, "", s.localChange(authn.ChangePassword), scopePlatform, viaNone},
 		{get, "/api/v1/setup-guide", false, authz.Manage, s.readSetupGuide, scopeTenant, viaSession},
@@ -546,7 +552,7 @@ func (s *Server) consoleHandler() http.Handler {
 	// unless this listener is the split platform edge.
 	if !s.splitEdge() {
 		routes = slices.DeleteFunc(routes, func(rt route) bool {
-			return installationRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == restoreTenantPath
+			return installationRoute(rt) || rt.path == tenantsPath || rt.path == tenantSAMLPath || rt.path == createTenantPath || rt.path == renameTenantPath || rt.path == retentionTenantPath || rt.path == stateTenantPath || rt.path == networksTenantPath || rt.path == reviewNetworksTenantPath || rt.path == restoreTenantPath
 		})
 	}
 	api, console := s.muxes(routes)

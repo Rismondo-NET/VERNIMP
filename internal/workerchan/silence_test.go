@@ -1,6 +1,7 @@
 package workerchan
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -43,5 +44,24 @@ func TestSilenceCountsFromTheServerStart(t *testing.T) {
 	clk.Advance(time.Second)
 	if n := sweep(); n != 1 {
 		t.Fatalf("%d silent hosts, want 1", n)
+	}
+}
+
+// A host whose network was removed keeps asking and is refused. The alert says
+// so instead of calling it silent.
+func TestSilenceNamesARefusedAddress(t *testing.T) {
+	c, clk, _ := newTestChannel(t)
+	if _, err := c.DB.SQL().ExecContext(t.Context(), `UPDATE worker_hosts SET state='active',last_seen_ms=?,expires_ms=?`,
+		store.Ms(clk.Now()), store.Ms(clk.Now().Add(28*24*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	c.CheckSource = func(string, string, string) error { return ErrSource }
+	clk.Advance(SilentAfter + time.Second)
+	if err := c.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var message string
+	if err := c.DB.SQL().QueryRowContext(t.Context(), `SELECT message FROM alerts WHERE condition=? AND state='open'`, SilentCondition).Scan(&message); err != nil || !strings.Contains(message, "is in no network that is allowed") {
+		t.Fatalf("%q %v", message, err)
 	}
 }

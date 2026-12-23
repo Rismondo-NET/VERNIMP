@@ -301,3 +301,55 @@ func TestScanDialerKeepsToTenantDiscoveryRanges(t *testing.T) {
 		t.Fatalf("combined scan refused: %v", err)
 	}
 }
+
+// An address of this server belongs to the platform, whatever a tenant was
+// assigned.
+func TestTenantNeverReachesTheServer(t *testing.T) {
+	local, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range local {
+		n, ok := item.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		addr, _ := netip.AddrFromSlice(n.IP)
+		addr = addr.Unmap()
+		if !ServerAddress(addr) {
+			t.Errorf("%s is not recognised", addr)
+		}
+		if !addr.IsPrivate() {
+			continue
+		}
+		own := mustRestricted(t, []TenantRange{{Purpose: PurposeDevice, Environment: "production", Prefix: netip.PrefixFrom(addr, addr.BitLen())}})
+		within := AddressList{Prefixes: []netip.Prefix{netip.PrefixFrom(addr, addr.BitLen())}}
+		for _, purpose := range []Purpose{PurposeDevice, PurposeAgent} {
+			p := Policy{Within: &within, Tenant: NewTenantScope(own), Purpose: purpose, Environment: "production"}
+			if err := p.Check(addr.String(), addr); !errors.Is(err, ErrTenantNetwork) {
+				t.Errorf("%s for %s: %v", addr, purpose, err)
+			}
+		}
+	}
+	if ServerAddress(netip.MustParseAddr(publicExample)) {
+		t.Error("a foreign address counts as this server")
+	}
+}
+
+func TestPublicPartDropsPrivateAddresses(t *testing.T) {
+	list, err := ParseAddressList([]string{"10.0.0.0/8", "203.0.113.0/24", "192.168.4.4", "0.0.0.0/0", "fd12::/16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := list.PublicPart()
+	for _, a := range []string{"10.1.1.1", "192.168.4.4", "172.16.3.3", "fd12::1"} {
+		if public.Allows("", netip.MustParseAddr(a)) {
+			t.Errorf("%s is still listed", a)
+		}
+	}
+	for _, a := range []string{publicExample, "198.51.100.7"} {
+		if !public.Allows("", netip.MustParseAddr(a)) {
+			t.Errorf("%s was dropped", a)
+		}
+	}
+}

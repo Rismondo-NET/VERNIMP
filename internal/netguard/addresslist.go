@@ -75,3 +75,17 @@ func (l AddressList) Allows(_ string, addr netip.Addr) bool {
 	}
 	return false
 }
+
+// PublicPart is the list without every private address, for a tenant whose own
+// private networks are assigned one by one.
+func (l AddressList) PublicPart() AddressList {
+	var out AddressList
+	for _, p := range l.Prefixes {
+		rest, err := WithoutNetworks(p, privateNetworks, 256)
+		if err != nil {
+			continue
+		}
+		out.Prefixes = append(out.Prefixes, rest...)
+	}
+	return out
+}

@@ -474,7 +474,12 @@ func (d *Deployer) checkIdentity(ctx context.Context, conn store.ConnectionProfi
 	if conn.DeviceIdentity == "" || conn.DeviceIdentity == identity {
 		// Recheck existing pins too: a pre-split pin is not a platform claim.
 		if ns, ok := d.Adapters.ClaimNamespace(conn.Adapter); ok && d.Environments.TenantNetworks != nil {
-			if d.ClaimDevice == nil || d.ClaimDevice(ctx, ns, said) != nil {
+			if d.ClaimDevice == nil {
+				return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
+			}
+			if err := d.ClaimDevice(ctx, ns, said); errors.Is(err, store.ErrConflict) {
+				return remote.Errorf(remote.Terminal, "this device already belongs to another tenant of this installation, so nothing was changed on it. Contact the platform administrator")
+			} else if err != nil {
 				return remote.Errorf(remote.Terminal, "the device claim could not be verified; contact the platform administrator")
 			}
 		}

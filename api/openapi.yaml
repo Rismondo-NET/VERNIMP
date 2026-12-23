@@ -3660,6 +3660,13 @@ paths:
                       required: [id, name, state, backupRetentionDays, isDefault]
                       properties:
                         isDefault: {type: boolean, description: The default tenant cannot be suspended or reactivated here.}
+                        networks:
+                          type: array
+                          description: Private networks assigned to the tenant. Absent for the first tenant, which uses the addresses of the installation, and for deleted tenants.
+                          items: {$ref: '#/components/schemas/TenantNetwork'}
+                        dnsServers: {type: array, items: {type: string}, description: Present together with networks.}
+                        assignmentRevision: {type: string, description: Present together with networks. Names the saved assignment. Send it with a review of a change.}
+                        networksFault: {type: string, minLength: 1, description: 'Present when the saved networks of the tenant are damaged. None is in force and the lists are empty. A new assignment replaces them.'}
                         closedReason: {type: string, minLength: 1, description: Present when the service did not open the tenant's database. Says why and what to do. Other tenants keep working.}
                         backupRetentionDays: {type: integer, minimum: 0, description: Zero disables automatic pruning.}
                         id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
@@ -3679,7 +3686,7 @@ paths:
     post:
       summary: Create a tenant as a local platform administrator in tenant mode
       operationId: post_tenants_create
-      description: Assign an existing enabled local administrator. No private networks are granted and none can be assigned yet, so hosts, connections to private addresses and ACME validation work only in the first tenant. Read the registry after an uncertain result; do not replay the request.
+      description: Assign an existing enabled local administrator. Networks are optional and can be assigned later. A tenant without networks reaches public addresses only. Review networks first with /api/v1/tenants/networks/review and send its revision. Read the registry after an uncertain result; do not replay the request.
       parameters:
       - $ref: '#/components/parameters/CSRF'
       - name: X-VERNIMP-Tenant
@@ -3698,6 +3705,12 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 128}
                 adminUsername: {type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'}
                 backupRetentionDays: {type: integer, minimum: 0, maximum: 36500, description: Zero disables automatic pruning.}
+                networksRevision: {type: string, description: Revision of the review. Required with networks.}
+                networks:
+                  type: array
+                  maxItems: 64
+                  items: {$ref: '#/components/schemas/TenantNetwork'}
+                dnsServers: {type: array, maxItems: 4, items: {type: string}, description: DNS servers for the validation of ACME names. Each must be inside a network with connections.}
       responses:
         '201':
           description: Registered. In the supervised fixture, restartRequired means the supervisor must reload the runtime in the same process before entry. Do not restart the service.
@@ -3966,6 +3979,135 @@ paths:
                   pointId: {type: string}
                   restored: {type: boolean}
                   warning: {type: string}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/networks/review:
+    post:
+      summary: Review the private networks of an added tenant without changing anything
+      operationId: post_tenants_networks_review
+      description: Platform administrators only. Counts what stops working in the tenant and never names its objects. Reads saved objects and asks DNS where their names lead; it contacts no device. Networks in which another tenant already connects, or in which the installation itself uses a server, are refused with 409 without naming that tenant. If the assignment changed since assignmentRevision was read, the answer is 409 with the code networks_changed and no revision. Read the registry again and review again.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: Active tenant of the rendered tab, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [networks, dnsServers]
+              properties:
+                id: {type: string, description: Omit it for a tenant that is about to be created.}
+                assignmentRevision: {type: string, minLength: 1, description: Required with id. The value of the registry row from which the entries started.}
+                networks:
+                  type: array
+                  maxItems: 64
+                  items: {$ref: '#/components/schemas/TenantNetwork'}
+                dnsServers: {type: array, maxItems: 4, items: {type: string}, description: DNS servers for the validation of ACME names. Each must be inside a network with connections.}
+      responses:
+        '200':
+          description: The effect of the assignment.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision, stops, narrows, unresolved, unchecked, othersNarrow, othersUnresolved, installation, removed]
+                properties:
+                  removed:
+                    type: object
+                    additionalProperties: false
+                    description: What the saved assignment has and the reviewed one lacks. A network with another environment or use counts.
+                    required: [networks, dnsServers]
+                    properties:
+                      networks:
+                        type: array
+                        items: {$ref: '#/components/schemas/TenantNetwork'}
+                      dnsServers: {type: array, items: {type: string}}
+                  revision: {type: string, description: Send it with the change. A different effect needs a new review.}
+                  stops: {type: string, description: 'Objects of the tenant that lose an address they use, such as "2 hosts, 1 target connection". Empty for none.'}
+                  narrows: {type: string, description: Saved address lists of the tenant that lose a part.}
+                  unresolved: {type: integer, minimum: 0, description: Objects of the tenant whose DNS name gave no answer.}
+                  unchecked: {type: boolean, description: 'The tenant is not open, so its objects could not be read.'}
+                  othersNarrow: {type: string, description: Saved address lists of other tenants that lose a part.}
+                  othersUnresolved: {type: integer, minimum: 0, description: Objects of other tenants whose DNS name gave no answer.}
+                  installation: {type: integer, minimum: 0, description: 'Channels for installation alerts that may lead into the networks: their DNS name gave no answer, or their allowed addresses overlap. A channel that certainly does is refused with 409.'}
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/tenants/networks:
+    post:
+      summary: Replace the private networks of an added tenant
+      operationId: post_tenants_networks
+      description: Platform administrators only. Applies at once to a running tenant and is recorded in the audit log of the platform and of the tenant. Objects that need a removed network stay saved and are refused; an alert in the tenant counts them.
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: X-VERNIMP-Tenant
+        in: header
+        required: true
+        description: Active tenant of the rendered tab, not the target.
+        schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, revision, networks, dnsServers]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,127}$'}
+                revision: {type: string, minLength: 1}
+                networks:
+                  type: array
+                  maxItems: 64
+                  items: {$ref: '#/components/schemas/TenantNetwork'}
+                dnsServers: {type: array, maxItems: 4, items: {type: string}, description: DNS servers for the validation of ACME names. Each must be inside a network with connections.}
+      responses:
+        '200':
+          description: Saved and applied. restartRequired means that a running tenant could not take the change completely.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, networks, dnsServers, restartRequired]
+                properties:
+                  id: {type: string}
+                  networks:
+                    type: array
+                    maxItems: 64
+                    items: {$ref: '#/components/schemas/TenantNetwork'}
+                  dnsServers: {type: array, maxItems: 4, items: {type: string}, description: DNS servers for the validation of ACME names. Each must be inside a network with connections.}
+                  restartRequired: {type: boolean}
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -13023,6 +13165,14 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/WorkerIdentity'}
   schemas:
+    TenantNetwork:
+      type: object
+      additionalProperties: false
+      required: [network, environment, connections]
+      properties:
+        network: {type: string, description: A private address or network such as 10.20.0.0/24.}
+        environment: {type: string, enum: [lab, staging, production]}
+        connections: {type: boolean, description: True when the server also connects there. Two tenants cannot have connections in the same network. False allows hosts with an agent only and may repeat.}
     ConversionBlocker:
       type: object
       description: One thing in the way of a conversion to tenants.
@@ -13965,7 +14115,8 @@ components:
             properties:
               address: {type: string, description: Address or network in CIDR form.}
               environment: {type: string, enum: [production, staging, lab]}
-              source: {type: string, enum: [installation, console]}
+              source: {type: string, enum: [installation, assigned, console], description: 'assigned is a network that the platform administrator assigned to this tenant.'}
+              agentsOnly: {type: boolean, description: Hosts with an agent may report from this network. The server does not connect to it.}
               state: {type: string, enum: [allowed, held, removed]}
               uses: {type: array, items: {$ref: '#/components/schemas/DeviceAddressUse'}}
         other: {type: array, description: Saved objects with a DNS name or an address that is not listed., items: {$ref: '#/components/schemas/DeviceAddressUse'}}

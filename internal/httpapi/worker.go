@@ -594,10 +594,12 @@ func (edge *Server) workerListener() http.Handler {
 					return
 				}
 				if in.Adoption {
-					s.workerRefused(w, r, src, route.action, http.StatusForbidden, "worker adoption is disabled")
-					return
-				}
-				if route.via == viaEnrollmentCode {
+					id = s.AgentIndex.Adoption(r.Context(), src)
+					if id == "" {
+						s.workerRefused(w, r, src, route.action, http.StatusForbidden, "worker adoption is disabled")
+						return
+					}
+				} else if route.via == viaEnrollmentCode {
 					id = s.AgentIndex.Bootstrap(r.Context(), in.Code, false)
 				} else {
 					id = s.AgentIndex.Bootstrap(r.Context(), in.Receipt, true)

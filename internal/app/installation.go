@@ -99,6 +99,7 @@ func (a *App) installationPass(ctx context.Context) {
 			a.Log.Error("the age of the installation backup could not be checked")
 		}
 	}
+	a.refuseDamagedNetworks(ctx)
 	if err := a.closeQuietClaims(ctx); err != nil && ctx.Err() == nil {
 		a.Log.Error("the alerts about refused devices could not be checked")
 	}

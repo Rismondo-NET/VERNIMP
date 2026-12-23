@@ -133,32 +133,132 @@
   const validTenantName = (name) => /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._&'()-]{0,127}$/u.test(name);
   const tenantNameHelp = "Start with a letter or number. Use up to 128 letters, numbers, spaces or these symbols: . _ & ' ( ) -";
   const retentionText = (days) => days === 0 ? 'No automatic cleanup' : `${days} ${days === 1 ? 'day' : 'days'}`;
+  const environmentName = (value) => V.ui.ENVIRONMENTS[value] || value;
+  const networkUse = (n) => n.connections ? 'Agents and connections' : 'Agents only';
+  // Only the server knows the networks of a row: the first tenant uses the addresses of the installation.
+  const validAssignment = (a) => Array.isArray(a?.networks) && Array.isArray(a.dnsServers) &&
+    a.networks.every((n) => typeof n?.network === 'string' && typeof n.environment === 'string' && typeof n.connections === 'boolean') &&
+    a.dnsServers.every((d) => typeof d === 'string');
+  const validNetworks = (row) => row.networks === undefined || (validAssignment(row) && typeof row.assignmentRevision === 'string' &&
+    (row.networksFault === undefined || typeof row.networksFault === 'string'));
+  const sameAssignment = (...rows) => new Set(rows.map((a) =>
+    JSON.stringify([a.networks.map((n) => [n.network, n.environment, n.connections]), a.dnsServers]))).size === 1;
+  const canAssignNetworks = (row) => editableTenant(row) && row.isDefault === false && Array.isArray(row.networks);
+  function networkCell(row) {
+    if (!row.networks) return row.isDefault && html`<span class="muted">Installation settings</span>`;
+    if (row.networksFault) return html`<strong>Damaged</strong><p class="break">${row.networksFault}</p>`;
+    if (!row.networks.length) return html`<span class="muted">None</span>`;
+    const more = row.networks.length - 3;
+    return html`${row.networks.slice(0, 3).map((n) => html`<div><code class="break">${n.network}</code>
+      <small>${environmentName(n.environment)}${!n.connections && ' · Agents only'}</small></div>`)}${more > 0 && html`<small>and ${more} more</small>`}`;
+  }
+  const networkList = (rows, dnsServers = []) => html`<ul class="plain">${rows.map((n) =>
+    html`<li><code class="break">${n.network}</code> · ${environmentName(n.environment)} · ${networkUse(n)}</li>`)}
+    ${dnsServers.length > 0 && html`<li>DNS for ACME validation · <code class="break">${dnsServers.join(', ')}</code></li>`}</ul>`;
+
+  /** The networks of one tenant as rows. The rows live here, so adding or removing one keeps the others. */
+  function networkEditor(host, draft = {}) {
+    const rows = (draft.networks || []).map((n) => ({ ...n }));
+    let dns = (draft.dnsServers || []).join(', ');
+    const focus = (selector) => $(selector, host)?.focus();
+    function show() {
+      put(host, html`${rows.map((n, i) => html`<fieldset class="tenant-network"><legend class="visually-hidden">Network ${i + 1}</legend>
+          <label>Network<input data-network-field="network" data-index="${i}" value="${n.network}" placeholder="10.20.0.0/24" required autocomplete="off" spellcheck="false" autocapitalize="none" /></label>
+          <label>Environment<select data-network-field="environment" data-index="${i}" required>
+            <option value="">Choose…</option>
+            ${['production', 'staging', 'lab'].map((env) => html`<option value="${env}" ${n.environment === env && html`selected`}>${environmentName(env)}</option>`)}</select></label>
+          <label>Used by<select data-network-field="connections" data-index="${i}">
+            <option value="yes" ${n.connections && html`selected`}>Agents and connections</option>
+            <option value="no" ${!n.connections && html`selected`}>Agents only</option></select></label>
+          <button type="button" data-remove-network="${i}" aria-label="Remove network ${i + 1}">Remove</button>
+        </fieldset>`)}
+        <button type="button" data-add-network>Add network</button>
+        ${rows.length > 0 && html`<label class="tenant-dns">DNS servers for ACME validation (optional)
+          <input data-network-dns value="${dns}" placeholder="10.20.0.53" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="network-dns-help" /></label>
+          <p class="hint" id="network-dns-help">Needed only if the tenant uses the ACME server. Enter up to 4 IP addresses inside the networks for connections, separated by commas.</p>`}`);
+    }
+    host.oninput = host.onchange = ({ target }) => {
+      const { networkField: field, index, networkDns } = target.dataset;
+      if (networkDns !== undefined) dns = target.value;
+      const row = rows[Number(index)];
+      if (field && row) row[field] = field === 'connections' ? target.value === 'yes' : target.value;
+    };
+    host.onclick = ({ target }) => {
+      const { addNetwork, removeNetwork } = target.dataset;
+      if (addNetwork !== undefined) {
+        rows.push({ network: '', environment: '', connections: true });
+        show();
+        focus(`[data-network-field="network"][data-index="${rows.length - 1}"]`);
+      } else if (removeNetwork !== undefined) {
+        rows.splice(Number(removeNetwork), 1);
+        show();
+        focus('[data-add-network]');
+      }
+    };
+    show();
+    return {
+      /** The entered assignment, or the first thing that is missing. */
+      read() {
+        for (const [i, n] of rows.entries())
+          for (const [field, message] of [['network', 'Enter an address or a network, such as 10.20.0.0/24.'], ['environment', 'Choose an environment for each network.']])
+            if (!n[field].trim()) {
+              focus(`[data-network-field="${field}"][data-index="${i}"]`);
+              return { problem: message };
+            }
+        return { networks: rows.map((n) => ({ network: n.network.trim(), environment: n.environment, connections: n.connections })),
+          dnsServers: rows.length ? dns.split(/[\s,;]+/).filter(Boolean) : [] };
+      },
+    };
+  }
+  const networkHelp = html`<p id="networks-help">Hosts with an agent report from these private networks. For connections, this server also reaches devices, monitored endpoints and scans there.
+    Two tenants can have the same network for agents. Their hosts then need an enrollment code. A network for connections belongs to one tenant.</p>`;
+
+  const validReview = (r) => typeof r?.revision === 'string' && r.revision && ['stops', 'narrows', 'othersNarrow'].every((k) => typeof r[k] === 'string') &&
+    ['unresolved', 'othersUnresolved', 'installation'].every((k) => Number.isSafeInteger(r[k])) && typeof r.unchecked === 'boolean' && validAssignment(r.removed);
+  /** What the server found, most serious first. It counts and never names the objects of a tenant. */
+  function networkEffect(r) {
+    const names = (n) => `${n} saved ${n === 1 ? 'name' : 'names'}`;
+    return html`${r.stops && html`<div class="notice"><p><strong>Stops working in this tenant: ${r.stops}</strong></p>
+        <p>They stay saved, but VERNIMP refuses them until their network is assigned again. Nothing is delivered to them, and checks and scans of them fail. An alert in the tenant reports it.</p></div>`}
+      ${r.narrows && html`<p>Lose some of their allowed addresses in this tenant: ${r.narrows}.</p>`}
+      ${r.unchecked && html`<p class="notice">This tenant isn’t open, so its hosts and connections could not be checked. Whatever is outside these networks stops working.</p>`}
+      ${r.unresolved > 0 && html`<p>${names(r.unresolved)} in this tenant gave no DNS answer. The effect on ${r.unresolved === 1 ? 'it' : 'them'} is unknown.</p>`}
+      ${r.othersNarrow && html`<p>Lose these networks from their allowed addresses in other tenants: ${r.othersNarrow}.</p>`}
+      ${r.othersUnresolved > 0 && html`<p>${names(r.othersUnresolved)} in other tenants gave no DNS answer. If one leads into these networks, it stops working there.</p>`}
+      ${r.installation > 0 && html`<p>${r.installation} ${r.installation === 1 ? 'channel' : 'channels'} for installation alerts may lead into these networks. Check Installation alerts before you save.</p>`}`;
+  }
+
   function stateAction(row) {
     if (!editableTenant(row) || row.isDefault !== false || row.id === V.app.session.activeTenantId) return '';
     return row.state === 'active' ? 'Suspend' : 'Reactivate';
   }
   function registryRows(rows) {
     if (!rows.length) return empty('No matching tenants', 'Try a different name, ID or status.');
-    return table(['Tenant', fit('Status'), 'Backup retention', ''], rows.map((row) => {
+    return table(['Tenant', fit('Status'), 'Networks', 'Backup retention', ''], rows.map((row) => {
       const days = row.backupRetentionDays;
       const action = stateAction(row);
+      const others = html`<button type="button" data-rename-tenant="${row.id}" aria-label="Rename ${row.name} (${row.id})">Rename</button>
+          <button type="button" data-retention-tenant="${row.id}" aria-label="Edit retention for ${row.name} (${row.id})">Edit retention</button>
+          ${action && html`<button type="button" data-state-tenant="${row.id}" aria-label="${action} ${row.name} (${row.id})">${action}</button>`}`;
       return [
         html`<strong class="break"><bdi>${row.state === 'deleted' ? 'Deleted tenant' : row.name}</bdi></strong>
           <small class="break"><bdi>${row.id}</bdi></small>
           ${row.closedReason && html`<p class="break">${row.closedReason}</p>`}`,
         row.closedReason ? html`<strong>Closed</strong>${row.state !== 'active' && html`<small>${registryStates[row.state]}</small>`}` : registryStates[row.state],
+        networkCell(row),
         retentionText(days),
-        editableTenant(row) && html`<div class="actions">
-          <button type="button" data-rename-tenant="${row.id}" aria-label="Rename ${row.name} (${row.id})">Rename</button>
-          <button type="button" data-retention-tenant="${row.id}" aria-label="Edit retention for ${row.name} (${row.id})">Edit retention</button>
-          ${action && html`<button type="button" data-state-tenant="${row.id}" aria-label="${action} ${row.name} (${row.id})">${action}</button>`}
-        </div>`,
+        editableTenant(row) && html`<div class="actions">${canAssignNetworks(row)
+          ? rowMenu(`tenant-actions-${row.id}`, row.name, html`<button type="button" data-networks-tenant="${row.id}" aria-label="Edit networks for ${row.name} (${row.id})">Edit networks</button>`, others)
+          : others}</div>`,
       ];
     }), 'Registered tenants');
   }
 
   // Even a new navigation must wait for an outstanding write before reading again.
   let pendingRegistryWrite;
+  // What was typed into a form the server refused. The next complete list opens the form again, once.
+  // It only fills the form: saving needs a new review.
+  let keptDraft = null;
   views['settings-tenants'] = {
     section: 'settings', title: 'Tenants', holdRefresh: () => true,
     async load() {
@@ -170,7 +270,7 @@
       const result = await load('tenants');
       if (!Array.isArray(result?.tenants) || !result.tenants.every((row) => row && typeof row.name === 'string' &&
           validTenantId(row.id) && typeof row.state === 'string' && Object.hasOwn(registryStates, row.state) &&
-          (row.closedReason === undefined || typeof row.closedReason === 'string') &&
+          (row.closedReason === undefined || typeof row.closedReason === 'string') && validNetworks(row) &&
           Number.isSafeInteger(row.backupRetentionDays) && row.backupRetentionDays >= 0) ||
           new Set(result.tenants.map((row) => row.id)).size !== result.tenants.length)
         throw new Error('The registry returned incomplete information. Reload the list.');
@@ -211,27 +311,67 @@
         notice.focus();
       }
       const activeForm = (form) => current() && !pendingRegistryWrite && form.isConnected && $('#modal').open;
-      function createForm(draft = {}) {
+      const words = (error) => V.forms.plain(error.message);
+      const keepDraft = (id, draft, message) => { keptDraft = { session, activeTenantId, id, draft, message }; };
+      /** Says why a form is open again, or puts the cursor into its first field. */
+      const startForm = (form, first, message) => {
+        const alert = $('[role=alert]', form);
+        alert.textContent = message;
+        (message ? alert : first)?.focus();
+      };
+      /** Asks the server for the effect and keeps the form open if it refuses. Only Cancel works meanwhile. */
+      async function checkNetworks(form, body, stale) {
+        const submit = $('[type=submit]', form);
+        const alert = $('[role=alert]', form);
+        const label = submit.textContent;
+        const controls = [submit, ...form.querySelectorAll('input, select, [data-add-network], [data-remove-network]')];
+        alert.textContent = '';
+        for (const control of controls) control.disabled = true;
+        submit.textContent = 'Checking…';
+        try {
+          const review = await api.call('reviewTenantNetworks', { body });
+          if (!activeForm(form)) return null;
+          if (!validReview(review)) throw new Error();
+          return review;
+        } catch (error) {
+          if (!activeForm(form)) return null;
+          if (stale && error.code === 'networks_changed') {
+            await stale(words(error));
+            return null;
+          }
+          alert.textContent = [400, 409].includes(error.status) ? words(error) : 'The networks could not be checked. Nothing was changed. Try again.';
+          alert.focus();
+          return null;
+        } finally {
+          for (const control of controls) control.disabled = false;
+          submit.textContent = label;
+        }
+      }
+      function createForm(draft = {}, message = '') {
         if (!current() || pendingRegistryWrite) return;
-        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant" aria-describedby="create-limits">
-          <h2 id="modal-title">Create tenant</h2>
-          <p class="notice" id="create-limits">Hosts, connections to private addresses and ACME validation work only in the first tenant. A new tenant has no networks, and none can be assigned yet.</p>
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="create-tenant">
+          <h2 id="modal-title">Create tenant<span data-installation></span></h2>
           <label>Display name<input id="create-name" required autofocus autocomplete="off" value="${draft.name ?? ''}" aria-describedby="create-name-help" /></label>
           <p id="create-name-help">${tenantNameHelp}</p>
           <label>Administrator login name<input id="create-admin" required autocomplete="off" spellcheck="false" autocapitalize="none" value="${draft.adminUsername ?? ''}" aria-describedby="create-admin-help" /></label>
           <p id="create-admin-help">Use an existing, enabled local administrator account. Directory accounts aren’t supported.</p>
           <label>Backup retention (days)<input id="create-days" required inputmode="numeric" value="${draft.backupRetentionDays ?? ''}" aria-describedby="create-days-help" /></label>
           <p id="create-days-help">Enter 1 to 36500 days, or 0 for no automatic cleanup.</p>
-          <p role="alert"></p>
+          <h3>Private networks</h3>
+          ${networkHelp}
+          <p>You can assign networks later. Without them, the tenant reaches public addresses only.</p>
+          <div class="tenant-networks" id="create-networks"></div>
+          <p role="alert" tabindex="-1"></p>
           <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button class="primary" type="submit">Review tenant</button></div></form>`);
+            <button class="primary" type="submit">Review tenant</button></div></form>`, { wide: true });
         const form = $('#create-tenant', root);
-        $('#create-name', form).focus();
+        const editor = networkEditor($('#create-networks', form), draft);
+        startForm(form, $('#create-name', form), message);
         const invalid = (selector, message) => {
           $('[role=alert]', form).textContent = message;
           $(selector, form).focus();
         };
-        form.onsubmit = (event) => {
+        form.onsubmit = async (event) => {
           event.preventDefault();
           if (!activeForm(form)) return;
           const name = $('#create-name', form).value.trim();
@@ -240,20 +380,28 @@
           if (!validTenantName(name)) return invalid('#create-name', 'Check the length and characters in the name.');
           if (!adminUsername) return invalid('#create-admin', 'Enter the login name of an enabled local administrator account.');
           if (!/^\d+$/.test(days) || Number(days) > 36500) return invalid('#create-days', 'Enter a whole number from 0 to 36500.');
-          reviewTenant({ name, adminUsername, backupRetentionDays: Number(days) });
+          const body = { name, adminUsername, backupRetentionDays: Number(days) };
+          const { problem, networks, dnsServers } = editor.read();
+          if (problem) {
+            $('[role=alert]', form).textContent = problem;
+            return;
+          }
+          if (!networks.length) return reviewTenant(body);
+          const review = await checkNetworks(form, { networks, dnsServers });
+          if (review) reviewTenant({ ...body, networks, dnsServers, networksRevision: review.revision }, review);
         };
       }
-      function reviewTenant(body) {
-        const { name, adminUsername, backupRetentionDays } = body;
+      function reviewTenant(body, review) {
+        const { name, adminUsername, backupRetentionDays, networks = [], dnsServers } = body;
         const root = V.ui.openModal(html`<form class="tenant-registry" id="confirm-tenant">
-          <h2 id="modal-title">Review tenant</h2>
+          <h2 id="modal-title">Review tenant<span data-installation></span></h2>
           <p>Create this tenant and grant the local account administrator access?</p>
           <p class="break">New tenant: <strong><bdi>${name}</bdi></strong></p>
           <p class="break">Administrator login: <strong><bdi>${adminUsername}</bdi></strong></p>
           <p>Backup retention: ${retentionText(backupRetentionDays)}</p>
+          ${networks.length ? html`<h3>Private networks</h3>${networkList(networks, dnsServers)}${networkEffect(review)}` : html`<p>Private networks: None. You can assign them later with Edit networks.</p>`}
           <p>The new tenant won’t be available immediately. ${supervisorReload} You’ll stay in your current tenant.</p>
-          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
-            <button type="button" id="edit-tenant" autofocus>Back</button>
+          <div class="dialog-footer"><button type="button" id="edit-tenant" autofocus>Back</button>
             <button class="primary" type="submit">Create tenant</button></div></form>`);
         const form = $('#confirm-tenant', root);
         const back = $('#edit-tenant', form);
@@ -274,8 +422,13 @@
                 answer.backupRetentionDays === backupRetentionDays && answer.restartRequired === true)
               message = `Created ${name} (${answer.id}) in the registry. ${supervisorReload} Check tenant access separately.`;
           } catch (error) {
-            if (error.status === 400) message = 'Creation rejected. Check the name, enabled local administrator account and backup retention.';
-            if (error.status === 409) message = 'Creation not confirmed. Check for a conflicting name and verify administrator access separately. Do not repeat the request.';
+            // Only an answer that rules the tenant out opens the form again. After a lost one it may exist.
+            if (error.status >= 400 && !error.outcomeUnknown) {
+              message = `The tenant was not created. ${words(error)}`;
+              if (error.status === 400 && !networks.length) message = 'Creation rejected. Check the name, enabled local administrator account and backup retention.';
+              if (error.status === 409 && !networks.length) message = 'The tenant was not created. Check for a conflicting name and the local administrator account.';
+              keepDraft('', body, message);
+            }
           } finally {
             pendingRegistryWrite = null;
           }
@@ -283,6 +436,15 @@
         };
       }
       $('#new-tenant', main).onclick = () => createForm();
+      if (keptDraft) {
+        const { id, draft, message, ...from } = keptDraft;
+        const row = id && data.tenants.find((item) => item.id === id);
+        keptDraft = null;
+        if (from.session === session && from.activeTenantId === activeTenantId) {
+          if (!id) createForm(draft, message);
+          else if (row && canAssignNetworks(row) && (row.networksFault || !sameAssignment(row, draft))) editNetworks(row, draft, message);
+        }
+      }
       if (!data.tenants.length) return;
       const search = $('#registry-search', main);
       const results = $('#registry-results', main);
@@ -334,6 +496,79 @@
           } finally {
             pendingRegistryWrite = null;
           }
+          await refreshRegistry(message);
+        };
+      }
+      function editNetworks(row, draft = row, message = '') {
+        if (!canAssignNetworks(row)) return;
+        const { id, name } = row;
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="tenant-networks" aria-describedby="networks-help">
+          <h2 class="break" id="modal-title">Private networks of <bdi>${name}</bdi><span data-installation></span></h2>
+          ${networkHelp}
+          ${row.networksFault && html`<p class="notice">${row.networksFault}</p>`}
+          ${draft !== row && !row.networksFault && html`<h3>Assigned now</h3>${row.networks.length ? networkList(row.networks, row.dnsServers) : html`<p>None</p>`}
+            <h3>Your entries</h3>`}
+          <div class="tenant-networks" id="edit-networks"></div>
+          <p role="alert" tabindex="-1"></p>
+          <div class="dialog-footer"><button type="button" data-action="cancel-editor">Cancel</button>
+            <button class="primary" type="submit">Review networks</button></div></form>`, { wide: true });
+        const form = $('#tenant-networks', root);
+        const host = $('#edit-networks', form);
+        const editor = networkEditor(host, draft);
+        startForm(form, $('input, [data-add-network]', host), message);
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (!activeForm(form) || !data.tenants.includes(row)) return;
+          const { problem, ...next } = editor.read();
+          if (problem || (!row.networksFault && sameAssignment(next, row))) {
+            $('[role=alert]', form).textContent = problem || 'Nothing changed yet.';
+            return;
+          }
+          const review = await checkNetworks(form, { id, assignmentRevision: row.assignmentRevision, ...next }, async (message) => {
+            keepDraft(id, next, message);
+            closeModal();
+            await refreshRegistry(message);
+          });
+          if (review) reviewNetworks(row, next, review);
+        };
+      }
+      function reviewNetworks(row, next, review) {
+        const { id, name } = row;
+        const { removed } = review; // Compared with the networks saved at the time of the review.
+        const root = V.ui.openModal(html`<form class="tenant-registry" id="confirm-networks">
+          <h2 class="break" id="modal-title">Save the networks of <bdi>${name}</bdi>?<span data-installation></span></h2>
+          <p class="break">Tenant ID: <bdi>${id}</bdi></p>
+          ${networkEffect(review)}
+          <h3>Assigned after saving</h3>
+          ${next.networks.length ? networkList(next.networks, next.dnsServers) : html`<p>None. The tenant reaches public addresses only.</p>`}
+          ${removed.networks.length + removed.dnsServers.length > 0 && html`<h3>Removed or changed</h3>${networkList(removed.networks, removed.dnsServers)}`}
+          <p>The change applies at once and is recorded in the history of the tenant.${removed.networks.some((n) => n.connections) && ' Devices that the tenant has connected to stay reserved for it.'}</p>
+          <div class="dialog-footer"><button type="button" id="back-networks" autofocus>Back</button>
+            <button class="primary" type="submit">Save networks</button></div></form>`, { wide: true });
+        const form = $('#confirm-networks', root);
+        const back = $('#back-networks', form);
+        back.onclick = () => { if (activeForm(form)) editNetworks(row, next); };
+        back.focus();
+        let sent = false;
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          if (sent || !activeForm(form) || !data.tenants.includes(row) || !canAssignNetworks(row)) return;
+          sent = true;
+          closeModal();
+          put(main, html`<p role="status">Saving networks…</p>`);
+          let message = `The networks of ${id} are not confirmed. Check the networks assigned now before making another change.`;
+          let saved = false;
+          try {
+            pendingRegistryWrite = api.call('setTenantNetworks', { body: { id, revision: review.revision, ...next } });
+            const answer = await pendingRegistryWrite;
+            saved = answer?.id === id && answer.networks?.length === next.networks.length && typeof answer.restartRequired === 'boolean';
+            if (saved) message = `Saved the networks of ${name}.${answer.restartRequired ? ' The running tenant could not take all of them. Restart the service.' : ''}`;
+          } catch (error) {
+            if (error.status >= 400 && !error.outcomeUnknown) message = `The networks were not saved. ${words(error)}`;
+          } finally {
+            pendingRegistryWrite = null;
+          }
+          if (!saved) keepDraft(id, next, message);
           await refreshRegistry(message);
         };
       }
@@ -394,13 +629,14 @@
         };
       }
       results.onclick = (event) => {
-        const target = event.target.closest('[data-rename-tenant], [data-state-tenant], [data-retention-tenant]');
+        const target = event.target.closest('[data-rename-tenant], [data-state-tenant], [data-retention-tenant], [data-networks-tenant]');
         if (!target || !current() || pendingRegistryWrite) return;
-        const { stateTenant, renameTenant, retentionTenant } = target.dataset;
-        const row = data.tenants.find((item) => item.id === (stateTenant ?? retentionTenant ?? renameTenant));
+        const { stateTenant, renameTenant, retentionTenant, networksTenant } = target.dataset;
+        const row = data.tenants.find((item) => item.id === (stateTenant ?? retentionTenant ?? networksTenant ?? renameTenant));
         if (!row || !editableTenant(row)) return;
         if (stateTenant !== undefined) return confirmState(row);
         if (retentionTenant !== undefined) return editRetention(row);
+        if (networksTenant !== undefined) return editNetworks(row);
         const root = V.ui.openModal(html`<form class="tenant-registry" id="rename-tenant">
           <h2 id="modal-title">Rename tenant</h2>
           <p class="break">Changing <strong><bdi>${row.name}</bdi></strong>. The tenant ID stays <bdi>${row.id}</bdi>.</p>
@@ -726,7 +962,8 @@
       zone, servers(`zone${i}`, `Name server for ${zone}`, installed.zoneServers[zone], current.zoneServers[zone], 'No server pinned.'),
     ]);
     const validation = servers('validation', 'ACME validation', installed.validation, current.validation,
-      'Enrollment checks need private DNS servers in acme_validation_resolvers on this host.');
+      V.app.session?.activeTenantId ? 'Enrollment checks need private DNS servers. The platform administrator assigns them to an added tenant. The first tenant uses acme_validation_resolvers on this host.'
+        : 'Enrollment checks need private DNS servers in acme_validation_resolvers on this host.');
     fields.push({ name: 'grantWarningDays', type: 'number', label: 'Warn before an enrollment grant expires (days)',
       min: 1, max: 90, required: true, value: current.grantWarningDays,
       hint: `Choose 1 to 90 days. The installation default is ${installed.grantWarningDays} days. This only changes reminders.` });

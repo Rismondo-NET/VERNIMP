@@ -136,8 +136,13 @@ func cellEnroll(t *testing.T, w *world, d *workerdouble.Double, code string, wan
 	}
 }
 
-func cellActivate(t *testing.T, w *world, c cellClient, d *workerdouble.Double) {
-	c.must(t, 200, "POST", "/api/v1/hosts/"+d.ID+"/confirm", map[string]string{"fingerprint": d.Fingerprint()})
+// environment is given for a host that asked without a code.
+func cellActivate(t *testing.T, w *world, c cellClient, d *workerdouble.Double, environment ...string) {
+	body := map[string]string{"fingerprint": d.Fingerprint()}
+	if len(environment) > 0 {
+		body["environment"] = environment[0]
+	}
+	c.must(t, 200, "POST", "/api/v1/hosts/"+d.ID+"/confirm", body)
 	resp := agentCall(t, w.app.API, d, "claim", map[string]string{"receipt": d.Receipt}, nil, 200)
 	var ans struct{ Certificate []byte }
 	cellOK(t, json.Unmarshal(resp.Body.Bytes(), &ans))
@@ -306,7 +311,8 @@ func TestSplitAgentIsolationAndRecovery(t *testing.T) {
 	code := beta.must(t, 201, "POST", "/api/v1/hosts/enrolments", map[string]string{"hostname": d.Name, "address": d.Source, "environment": "lab"})["code"].(string)
 	bulk := beta.must(t, 201, "POST", enrollmentCodes, map[string]string{"name": "batch", "environment": "lab"})["code"].(string)
 	other := cellDouble(t, w, "alpha.example.test", "127.0.0.1")
-	cellEnroll(t, w, other, "", 403)
+	cellEnroll(t, w, cellDouble(t, w, "nowhere.example.test", "10.99.0.5"), "", 403)
+	cellEnroll(t, w, cellDouble(t, w, "both.example.test", betaIP), "", 403) // both tenants have this range
 	cellEnroll(t, w, other, bulk, 401)
 	cellEnroll(t, w, d, code, 202)
 	claim := map[string]string{"receipt": d.Receipt}

@@ -139,6 +139,7 @@ func reviewedState(path, name string) bool {
 		"internal/lifecycle/device_addresses.go":        "deviceOrder deviceEnvironments",
 		"internal/lifecycle/device_requests.go":         "errRequestPending errDestinationUnavailable",
 		"internal/lifecycle/objects.go":                 "environmentOrder",
+		"internal/lifecycle/tenant_networks.go":         "useNames",
 		"internal/metrics/metrics.go":                   "labelEscape",
 		"internal/monitor/probe.go":                     "findingCodes",
 		"internal/httpapi/customer_reports.go":          "CustomerReportStyle",

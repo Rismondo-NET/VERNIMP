@@ -103,6 +103,15 @@ func init() {
 func endpointSentence(ev map[string]any) string {
 	list := "the device allowlist of this instance (" + text(ev, "setting") + ")"
 	switch text(ev, "reason") {
+	case "tenant":
+		return "The endpoint " + text(ev, "endpoint") + " is outside the networks of this tenant. Use a public address or a network assigned to the tenant."
+	case "tenant_name":
+		return "The name of the endpoint " + text(ev, "endpoint") + " does not lead to an address that this tenant can use. Check the name, or enter the IP address."
+	case "agents_only":
+		if text(ev, "endpoint") == "" {
+			return "The network of this host is assigned to the tenant for hosts with an agent only, so this server does not connect there."
+		}
+		return "The network of the endpoint " + text(ev, "endpoint") + " is assigned to this tenant for hosts with an agent only, so this server cannot check it. Use a binding without an endpoint."
 	case "unresolved":
 		return "The name of the endpoint " + text(ev, "endpoint") + " cannot be resolved, so it cannot be checked against " + list + "."
 	case "outside":

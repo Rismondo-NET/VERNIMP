@@ -68,7 +68,10 @@ func (s *Service) workerAddress(environment, address string) (string, error) {
 		return "", invalid("the expected worker address must be an IP literal")
 	}
 	addr = addr.Unmap()
-	if err := s.Environments.DevicePolicy(environment, environment == store.EnvLab).Check(addr.String(), addr); err != nil {
+	if err := s.Environments.AgentPolicy(environment).Check(addr.String(), addr); err != nil {
+		if s.Environments.Restricted() {
+			return "", fmt.Errorf("%w: the worker address is in no %s network assigned to this tenant. Ask the platform administrator to assign the network of the host", authz.ErrEnvironment, environment)
+		}
 		return "", fmt.Errorf("%w: the worker address must belong to the configured %s device addresses", authz.ErrEnvironment, environment)
 	}
 	return addr.String(), nil
@@ -152,6 +155,9 @@ func (a Acting) confirmWorkerHost(ctx context.Context, id, fp, environment strin
 		}
 		return h, conflictf("the host's source address now belongs to a configured environment. Refresh Hosts and review the request again")
 	}
+	if errors.Is(err, workerchan.ErrAdoption) {
+		return h, conflictf("this host can no longer be adopted without a code. Reject the request and enroll the host with a code")
+	}
 	if errors.Is(err, workerchan.ErrInvalid) {
 		return h, invalid("choose lab, staging or production")
 	}
@@ -215,7 +221,7 @@ func (s *Service) WorkerSourceAllowed(environment, address, reviewed string) err
 		}
 	}
 	envs := s.Environments
-	policy := envs.DevicePolicy(environment, environment == store.EnvLab)
+	policy := envs.AgentPolicy(environment)
 	var reserved netguard.AddressList
 	if envs.LiveDevices != nil {
 		// A grant (even a withdrawn one) owns the address. A host's
@@ -224,7 +230,7 @@ func (s *Service) WorkerSourceAllowed(environment, address, reviewed string) err
 		policy.Within = current.Addresses[environment]
 		reserved = current.Reserved
 	}
-	err = policy.CheckReviewed(addr.String(), addr, exact, &envs.LabDevices, &envs.StagingDevices, &envs.ProductionDevices, &reserved)
+	err = policy.CheckReviewed(addr.String(), addr, exact, envs.InstalledDevices(store.EnvLab), envs.InstalledDevices(store.EnvStaging), envs.InstalledDevices(store.EnvProduction), &reserved)
 	if err == nil {
 		return nil
 	}
@@ -262,7 +268,7 @@ func (s *Service) adoptionNetworkClaimed(h workerchan.Host) error {
 	}
 	var known []string
 	for _, env := range []string{store.EnvLab, store.EnvStaging, store.EnvProduction} {
-		if s.Environments.DevicePolicy(env, env == store.EnvLab).Check(h.Address, addr) == nil {
+		if s.Environments.AgentPolicy(env).Check(h.Address, addr) == nil {
 			known = append(known, env)
 		}
 	}
