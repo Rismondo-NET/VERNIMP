@@ -776,15 +776,16 @@ func (w *world) renew() {
 }
 
 func TestARenewalCompletesAtBoundForBindingsThatAreNotProbed(t *testing.T) {
+	const unprobedNext = "Check the services without a live check yourself, for example by connecting a client."
 	for _, tt := range []struct {
 		name                       string
 		probeAuth, withInspection  bool
-		code, says, summary        string
+		code, says, next, summary  string
 		verified, unprobed, places int
 	}{
-		{"all probed", true, false, "renewal_verified", "every required delivery was verified", "Renewed and required deliveries verified", 1, 0, 1},
-		{"none probed", false, false, "renewal_bound_not_probed", "Bound, not probed (no endpoint): 1 of 1 required deliveries.", "Renewed; bound, not probed (no endpoint)", 0, 1, 1},
-		{"one of two probed", true, true, "renewal_bound_not_probed", "Bound, not probed (no endpoint): 1 of 2 required deliveries. The rest were verified.", "Renewed; bound, not probed (no endpoint)", 1, 1, 2},
+		{"all probed", true, false, "renewal_verified", "every required delivery was verified", "No action is required.", "Renewed and required deliveries verified", 1, 0, 1},
+		{"none probed", false, false, "renewal_bound_not_probed", "Bound, not probed (no endpoint): 1 of 1 required deliveries.", unprobedNext, "Renewed; bound, not probed (no endpoint)", 0, 1, 1},
+		{"one of two probed", true, true, "renewal_bound_not_probed", "Bound, not probed (no endpoint): 1 of 2 required deliveries. The rest were verified.", unprobedNext, "Renewed; bound, not probed (no endpoint)", 1, 1, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := newWorldWith(t, worldOptions{loopback: true})
@@ -826,7 +827,7 @@ func TestARenewalCompletesAtBoundForBindingsThatAreNotProbed(t *testing.T) {
 			if err := json.Unmarshal(requests[0].Body, &m); err != nil {
 				t.Fatal(err)
 			}
-			if m.Event != notify.Success || m.Cause == nil || m.Cause.Code != tt.code || !strings.Contains(m.Cause.Summary, tt.says) {
+			if m.Event != notify.Success || m.Cause == nil || m.Cause.Code != tt.code || !strings.Contains(m.Cause.Summary, tt.says) || m.NextAction != tt.next {
 				t.Errorf("message: %+v %+v", m, m.Cause)
 			}
 

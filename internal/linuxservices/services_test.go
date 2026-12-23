@@ -41,6 +41,7 @@ type want struct {
 	leaf                            string // name of the generated certificate
 	dns                             string
 	port                            int
+	unit                            string
 }
 
 type issued struct{ cert, key []byte }
@@ -248,7 +249,18 @@ var fixtures = []fixture{
 	{id: "openldap", name: "cn=config with folded line", files: map[string]string{
 		"/etc/ldap/slapd.d/cn=config.ldif": "dn: cn=config\nobjectClass: olcGlobal\nolcTLSCertificateFile: /etc/tls-exam\n ple/a.crt\nolcTLSCertificateKeyFile: /etc/tls-example/a.key\n"}, want: []want{separate}},
 	{id: "openldap", name: "slapd.conf", files: map[string]string{"/etc/openldap/slapd.conf": "TLSCertificateFile /etc/tls-example/a.crt\nTLSCertificateKeyFile /etc/tls-example/a.key\n"}, want: []want{separate}},
-	{id: "389ds", name: "NSS database", files: map[string]string{"/etc/dirsrv/slapd-example/cert9.db": "db"}, want: []want{{cert: "/etc/dirsrv/slapd-example/cert9.db", layout: LayoutNSS, state: StateUnsupported}}},
+	{id: "389ds", name: "one database for each instance", files: map[string]string{
+		"/etc/dirsrv/slapd-example/dse.ldif": "dn: cn=config\nnsslapd-localhost: ldap.example.test\nnsslapd-secureport: 1636\nnsslapd-security: on\nnsslapd-rootpw: {PBKDF2}invented\n\n" +
+			"dn: cn=RSA,cn=encryption,cn=config\nnsSSLPersonalitySSL: Server-Cert\nnsSSLActivation: on\n",
+		"/etc/dirsrv/slapd-example/cert9.db":     "db",
+		"/etc/dirsrv/slapd-two/dse.ldif":         "dn: cn=config\nnsslapd-certdir: /srv/dirsrv/very-long\n -name\nnsslapd-localhost: two\nnsslapd-security: on\n",
+		"/etc/dirsrv/slapd-off/dse.ldif":         "dn: cn=config\nnsslapd-security: off\n",
+		"/etc/dirsrv/slapd-old.removed/dse.ldif": "dn: cn=config\nnsslapd-security: on\n",
+		"/etc/dirsrv/slapd-encoded/dse.ldif":     "dn: cn=config\nnsslapd-certdir:: L3Nydi9pbnZlbnRlZA==\nnsslapd-security: on\n",
+		"/etc/dirsrv/slapd-two-words/dse.ldif":   "dn: cn=config\nnsslapd-certdir: /srv/a nsslapd-rootpw: invented\nnsslapd-security: on\n",
+		"/etc/dirsrv/slapd-no-security/dse.ldif": "dn: cn=config\nnsslapd-port: 389\n",
+	}, want: []want{{cert: "/etc/dirsrv/slapd-example/cert9.db", layout: LayoutNSS, state: StateUnsupported, dns: "ldap.example.test", port: 1636, unit: "dirsrv@example.service"},
+		{cert: "/srv/dirsrv/very-long-name/cert9.db", layout: LayoutNSS, state: StateMissing, port: 636, unit: "dirsrv@two.service"}}, notes: []string{ReasonSyntax}},
 	{id: "samba", name: "named files", files: map[string]string{"/etc/samba/smb.conf": "[global]\n  tls enabled = yes\n  tls certfile = /etc/tls-example/a.crt\n  tls keyfile = /etc/tls-example/a.key\n[share]\n path = /srv\n"}, want: []want{separate}},
 	{id: "samba", name: "domain controller default", files: map[string]string{"/etc/samba/smb.conf": "[global]\nserver role = active directory domain controller\n",
 		"/var/lib/samba/private/tls/cert.pem": "@cert:a", "/var/lib/samba/private/tls/key.pem": "@key:a"},
@@ -261,12 +273,30 @@ var fixtures = []fixture{
 	{id: "packetfence", name: "portal and RADIUS files", files: map[string]string{"/usr/local/pf/conf/ssl/server.pem": "@cert:a+@key:a", "/usr/local/pf/raddb/certs/server.crt": "@cert:b", "/usr/local/pf/raddb/certs/server.key": "@key:b"},
 		want: []want{{cert: "/usr/local/pf/conf/ssl/server.pem", layout: LayoutCombined, state: StateRead, leaf: "a"},
 			{cert: "/usr/local/pf/raddb/certs/server.crt", key: "/usr/local/pf/raddb/certs/server.key", layout: LayoutPEM, state: StateRead, leaf: "b"}}},
-	{id: "openvpn", name: "relative files and inline certificate", files: map[string]string{"/etc/openvpn/server/a.conf": "port 1194\ncert a.crt # own\nkey a.key\n", "/etc/openvpn/server/b.conf": "<cert>\n-----BEGIN CERTIFICATE-----\n</cert>\n",
+	{id: "openvpn", name: "relative files and inline certificate", files: map[string]string{"/etc/openvpn/server/a.conf": "port 1194\nserver 192.0.2.0 255.255.255.0\ncert a.crt # own\nkey a.key\n", "/etc/openvpn/server/b.conf": "tls-server\n<cert>\n-----BEGIN CERTIFICATE-----\n</cert>\n",
 		"/etc/openvpn/server/a.crt": "@cert:a", "/etc/openvpn/server/a.key": "@key:a"},
-		want: []want{{cert: "/etc/openvpn/server/a.crt", key: "/etc/openvpn/server/a.key", layout: LayoutPEM, state: StateRead, leaf: "a"}}, notes: []string{ReasonSource}},
+		want: []want{{cert: "/etc/openvpn/server/a.crt", key: "/etc/openvpn/server/a.key", layout: LayoutPEM, state: StateRead, leaf: "a", unit: "openvpn-server@a.service"}}, notes: []string{ReasonSource}},
+	{id: "openvpn", name: "two instances with the same files and a client", files: map[string]string{
+		"/etc/openvpn/server/tcp.conf": "proto tcp-server\nmode server\ntls-server\ncert /etc/tls-example/a.crt\nkey /etc/tls-example/a.key\naskpass /etc/openvpn/invented\n",
+		"/etc/openvpn/server/udp.conf": "server-bridge\ncert /etc/tls-example/a.crt\nkey /etc/tls-example/a.key\nextra-certs /etc/tls-example/b.crt\n",
+		"/etc/openvpn/old.conf":        "server 198.51.100.0 255.255.255.0\npkcs12 old.p12\n", "/etc/openvpn/old.p12": "\x30\x82\x01\x00store",
+		"/etc/openvpn/branch.conf": "client\nremote vpn.example.test\ncert /etc/tls-example/b.crt\nkey /etc/tls-example/b.key\n"},
+		want: []want{{cert: c1, key: k1, layout: LayoutPEM, state: StateRead, leaf: "a", unit: "openvpn-server@tcp.service"},
+			{cert: c1, key: k1, chain: c2, layout: LayoutPEM, state: StateRead, leaf: "a", unit: "openvpn-server@udp.service"},
+			{cert: "/etc/openvpn/old.p12", layout: LayoutPKCS12, state: StatePassword, unit: "openvpn@old.service"}}},
+	{id: "openvpn", name: "options with dashes", files: map[string]string{
+		"/etc/openvpn/server/a.conf": "--server 192.0.2.0 255.255.255.0\n--cert /etc/tls-example/a.crt\n--key /etc/tls-example/a.key\n--extra-certs /etc/tls-example/b.crt\n",
+		"/etc/openvpn/server/b.conf": "--mode server\ntls-server\n--pkcs12 old.p12\n--config more.conf\n", "/etc/openvpn/server/old.p12": "\x30\x82\x01\x00store",
+		"/etc/openvpn/branch.conf": "--client\n--cert /etc/tls-example/b.crt\n--key /etc/tls-example/b.key\n"},
+		want: []want{{cert: c1, key: k1, chain: c2, layout: LayoutPEM, state: StateRead, leaf: "a", unit: "openvpn-server@a.service"},
+			{cert: "/etc/openvpn/server/old.p12", layout: LayoutPKCS12, state: StatePassword, unit: "openvpn-server@b.service"}}, notes: []string{ReasonOtherFormat}},
 	{id: "strongswan", name: "local certificate by name", files: map[string]string{"/etc/swanctl/swanctl.conf": "include conf.d/*.conf\n",
 		"/etc/swanctl/conf.d/a.conf": "connections {\n  site {\n    local {\n      certs = a.crt\n    }\n    remote {\n      certs = peer.crt\n    }\n  }\n}\n", "/etc/swanctl/x509/a.crt": "@cert:a"},
 		want: []want{{cert: "/etc/swanctl/x509/a.crt", layout: LayoutPEM, state: StateRead, leaf: "a"}}, notes: []string{ReasonKeyUnmatched}},
+	{id: "strongswan", name: "the only key next to shared secrets", files: map[string]string{
+		"/etc/swanctl/swanctl.conf": "connections {\n  a { local { certs = a.crt } }\n}\nsecrets { ike { secret = invented } }\n",
+		"/etc/swanctl/x509/a.crt":   "@cert:a", "/etc/swanctl/private/a.key": "@key:a"},
+		want: []want{{cert: "/etc/swanctl/x509/a.crt", key: "/etc/swanctl/private/a.key", layout: LayoutPEM, state: StateRead, leaf: "a"}}},
 	{id: "coturn", name: "configuration file", files: map[string]string{"/etc/turnserver.conf": "tls-listening-port=5349\ncert=/etc/tls-example/a.crt\npkey=/etc/tls-example/a.key\n"}, want: []want{at(separate, "", 5349)}},
 	{id: "asterisk", name: "PJSIP transport and HTTP", files: map[string]string{"/etc/asterisk/pjsip.conf": "#include pjsip_tls.conf\n", "/etc/asterisk/pjsip_tls.conf": "[transport-tls]\ntype=transport\ncert_file=/etc/tls-example/a.crt ; own\npriv_key_file=/etc/tls-example/a.key\n",
 		"/etc/asterisk/http.conf": "[general]\ntlscertfile = /etc/tls-example/b.crt\ntlsprivatekey => /etc/tls-example/b.key\n"}, want: []want{separate, {cert: c2, key: k2, layout: LayoutPEM, state: StateRead, leaf: "b"}}},
@@ -356,7 +386,7 @@ func TestCatalogueFixtures(t *testing.T) {
 			}
 			for i, w := range f.want {
 				u := got.Uses[i]
-				if u.Cert != w.cert || u.Key != w.key || u.Chain != w.chain || u.Layout != w.layout || u.State != w.state || u.Port != w.port {
+				if u.Cert != w.cert || u.Key != w.key || u.Chain != w.chain || u.Layout != w.layout || u.State != w.state || u.Port != w.port || u.Unit != w.unit {
 					t.Errorf("use %d: got %+v, want %+v", i, u, w)
 				}
 				if w.dns != "" && !slices.Contains(u.Names, w.dns) {
@@ -506,7 +536,7 @@ func TestOnlyFilePathsReachTheResult(t *testing.T) {
 		{"postfix", "/etc/postfix/main.cf", "smtpd_tls_cert_file = CERT\nsmtpd_tls_key_file = KEY\nsmtpd_tls_chain_files = /etc/tls-example/a.pem, CERT part, invented\n"},
 		{"dovecot", "/etc/dovecot/dovecot.conf", "ssl_cert = \"<CERT\"\nssl_key = \"<KEY\"\n"},
 		{"exim", "/etc/exim/exim.conf", "tls_certificate = CERT\ntls_privatekey = KEY\n"},
-		{"openvpn", "/etc/openvpn/server/a.conf", "cert \"CERT\"\nkey \"KEY\"\n"},
+		{"openvpn", "/etc/openvpn/server/a.conf", "server 192.0.2.0 255.255.255.0\ncert \"CERT\"\nkey \"KEY\"\nextra-certs \"CHAIN\"\n"},
 		{"strongswan", "/etc/swanctl/swanctl.conf", "connections {\n a {\n  local {\n   certs = \"CERT\", \"b.crt\"\n  }\n }\n}\n"},
 		{"strongswan", "/etc/swanctl/swanctl.conf", "connections {\n a {\n  local {\n   certs = b.crt, \"CERT\" part, invented\n  }\n }\n}\n"},
 		{"freeradius", "/etc/freeradius/radiusd.conf", "tls {\n certificate_file = \"CERT\"\n private_key_file = \"KEY\"\n}\n"},
@@ -552,6 +582,94 @@ func TestOnlyFilePathsReachTheResult(t *testing.T) {
 					t.Errorf("%s: %q was not marked as an unknown key", c.id, source)
 				}
 			}
+		}
+	}
+}
+
+// strongSwan finds the key by its content. A wrong file would receive the key
+// of another connection, so only a single candidate is named. The secrets of
+// the same file stay there, also on the line of a certificate.
+func TestStrongSwanNamesOnlyTheSingleKey(t *testing.T) {
+	t.Parallel()
+	m := &maker{t: t, made: map[string]issued{}}
+	const dir = "/etc/swanctl/"
+	local := "connections {\n a {\n  local {\n   certs = a.crt\n  }\n }\n}\n"
+	for name, c := range map[string]struct {
+		text  string
+		files map[string]string
+		key   string
+	}{
+		"one key":                {local, nil, "private/a.key"},
+		"key by type":            {local, map[string]string{"private/a.key": "", "ecdsa/a.key": "@key:a"}, "ecdsa/a.key"},
+		"section with a path":    {"connections { a { local { cert-1 { file = /etc/swanctl/x509/a.crt } } } }\n", nil, "private/a.key"},
+		"shared secrets":         {local + "secrets { ike-1 { secret = invented } eap-b { id = b\n secret = \"invented\" } }\n", nil, "private/a.key"},
+		"two connections":        {local + "connections { b { local { certs = a.crt } } }\n", nil, "private/a.key"},
+		"two keys":               {local, map[string]string{"rsa/b.key": "@key:b"}, ""},
+		"no key":                 {local, map[string]string{"private/a.key": ""}, ""},
+		"two certificates":       {local + "connections { b { local { certs = b.crt } } }\n", nil, ""},
+		"PKCS#12 as well":        {local, map[string]string{"pkcs12/a.p12": "store"}, ""},
+		"only PKCS#12":           {local, map[string]string{"private/a.key": "", "pkcs12/a.p12": "store"}, ""},
+		"password of the key":    {local + "secrets { private-a { file = a.key secret = invented } }\n", nil, ""},
+		"password on lines":      {local + "secrets {\n rsa {\n  file = a.key\n  secret = invented\n }\n}\n", nil, ""},
+		"key on a token":         {local + "secrets { token-1 { handle = 01 pin = invented } }\n", nil, ""},
+		"certificate on a token": {local + "connections { b { local { cert { handle = 02 module = invented } } } }\n", nil, ""},
+		"missing include":        {local + "include /etc/swanctl/secret.conf\nsecrets { include /none/*.conf }\n", nil, "private/a.key"},
+		"secret after the list":  {"connections { a { local { certs = a.crt, pkcs11:invented } } }\n", nil, ""},
+		"secret as an attribute": {"connections { a { local { certs = a.crt pin = invented } } }\n", nil, "*"},
+	} {
+		files := map[string]string{dir + "swanctl.conf": c.text, dir + "x509/a.crt": "@cert:a", dir + "x509/b.crt": "@cert:b", dir + "private/a.key": "@key:a"}
+		for file, content := range c.files {
+			if files[dir+file] = content; content == "" {
+				delete(files, dir+file)
+			}
+		}
+		found, _ := inspect(t.Context(), &Reader{Root: hostRoot(t, m, files)}, Lookup("strongswan"), nil)
+		result := fmt.Sprintf("%+v %v", found.Uses, found.Reasons)
+		if strings.Contains(result, "invented") {
+			t.Errorf("%s: a secret reached the result: %s", name, result)
+		}
+		if len(found.Uses) == 0 {
+			t.Errorf("%s: no certificate, reasons %v", name, found.Reasons)
+		}
+		for _, u := range found.Uses {
+			want := c.key
+			if want != "" {
+				want = dir + want
+			}
+			if c.key != "*" && u.Key != want {
+				t.Errorf("%s: key %q, want %q, reasons %v", name, u.Key, want, found.Reasons)
+			}
+		}
+	}
+}
+
+// The shared secrets of the clients and the password of the key are in the same
+// files as the paths, sometimes on the same line.
+func TestFreeRADIUSSecretsStayOnTheHost(t *testing.T) {
+	t.Parallel()
+	m := &maker{t: t, made: map[string]issued{}}
+	const eap = "/etc/freeradius/3.0/mods-enabled/eap"
+	for name, c := range map[string]struct {
+		text string
+		read bool
+	}{
+		"lines":                {"eap {\n tls-config tls-common {\n  private_key_password = invented\n  private_key_file = ${certdir}/a.key\n  certificate_file = ${certdir}/a.crt\n }\n}\n", true},
+		"password after":       {"eap {\n tls-config a {\n  certificate_file = ${certdir}/a.crt private_key_password = invented\n  private_key_file = ${certdir}/a.key\n }\n}\n", false},
+		"password after comma": {"eap {\n tls-config a {\n  certificate_file = ${certdir}/a.crt, private_key_password = \"invented\"\n  private_key_file = ${certdir}/a.key\n }\n}\n", false},
+		"password before":      {"eap {\n tls-config a {\n  private_key_password = invented certificate_file = ${certdir}/a.crt\n  private_key_file = ${certdir}/a.key\n }\n}\n", false},
+		"one line":             {"eap { tls-config a { private_key_password = invented, private_key_file = ${certdir}/a.key, certificate_file = ${certdir}/a.crt } }\n", false},
+		"open quote":           {"eap {\n tls-config a {\n  certificate_file = \"${certdir}/a.crt private_key_password = invented\n  private_key_file = ${certdir}/a.key\n }\n}\n", false},
+	} {
+		root := hostRoot(t, m, map[string]string{eap: c.text, "/etc/freeradius/3.0/certs/a.crt": "@cert:a", "/etc/freeradius/3.0/certs/a.key": "@key:a",
+			"/etc/freeradius/3.0/clients.conf": "client ap { ipaddr = 192.0.2.1 secret = invented }\nclient b {\n secret = invented\n}\n",
+			"/etc/freeradius/3.0/radiusd.conf": "confdir = /etc/freeradius/3.0\ncertdir = ${confdir}/certs\n$INCLUDE clients.conf\nmodules {\n $INCLUDE mods-enabled/\n}\n"})
+		found, _ := inspect(t.Context(), &Reader{Root: root}, Lookup("freeradius"), nil)
+		result := fmt.Sprintf("%+v %v", found.Uses, found.Reasons)
+		if strings.Contains(result, "invented") {
+			t.Errorf("%s: a secret reached the result: %s", name, result)
+		}
+		if c.read && (len(found.Uses) != 1 || found.Uses[0].State != StateRead || !strings.HasSuffix(found.Uses[0].Key, "/a.key")) {
+			t.Errorf("%s: %s", name, result)
 		}
 	}
 }
@@ -750,7 +868,7 @@ func TestDeliveryIsOfferedOnlyWithACheckAndKnownCommands(t *testing.T) {
 		{"nginx", "nginx.service", ""}, {"openresty", "openresty.service", ""}, {"angie", "angie.service", ""}, {"haproxy", "", ""},
 		{"haproxy", "haproxy.service", ""}, {"haproxy", "haproxy@web.service", BlockUnit}, {"caddy", "caddy-api.service", BlockUnit},
 		{"postfix", "postfix@-.service", BlockUnit}, {"prometheus", "node_exporter.service", BlockUnit}, {"cockpit", "cockpit.service", BlockUnit},
-		{"mysql", "mariadb.service", BlockCheck}, {"freeradius", "", BlockCheck}, {"openvpn", "", BlockCheck}, {"strongswan", "", BlockCheck},
+		{"mysql", "mariadb.service", BlockCheck}, {"freeradius", "", ""}, {"freeradius", "radiusd.service", ""}, {"openvpn", "", ""}, {"openvpn", "openvpn-server@a.service", ""}, {"strongswan", "", ""}, {"strongswan", "strongswan-swanctl.service", ""}, {"strongswan", "strongswan-starter.service", BlockUnit},
 		{"zabbix-server", "zabbix-server.service", ""}, {"zabbix-agent", "zabbix-agent.service", ""},
 		{"gitlab", "gitlab-runsvdir.service", ""}, {"harbor", "", BlockContainer}, {"containers", "", ""}, {"containers", "docker.service", BlockContainer}, {"containers", "podman.service", BlockContainer}, {"proxmox", "pveproxy.service", BlockAdapter},
 	} {
@@ -758,8 +876,10 @@ func TestDeliveryIsOfferedOnlyWithACheckAndKnownCommands(t *testing.T) {
 			t.Errorf("%s, %s: %q, want %q", c.id, c.unit, got, c.want)
 		}
 	}
-	if tests := Lookup("freeradius").Delivery.Tests; len(tests) != 0 {
-		t.Errorf("FreeRADIUS has no test without side effects: %v", tests)
+	for _, test := range Lookup("freeradius").Delivery.Tests {
+		if test[0] != "/usr/sbin/runuser" || test[1] != "-u" || test[2] == "root" {
+			t.Errorf("FreeRADIUS loads its modules as root: %v", test)
+		}
 	}
 	m := &maker{t: t, made: map[string]issued{}}
 	// Zabbix presents the certificate only where it listens and accepts one.

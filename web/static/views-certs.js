@@ -1975,9 +1975,9 @@
   // A form field name that is also a safe element id ("option.pfx_format" -> "choice-option-pfx_format").
   const choiceField = (opt) => 'choice-' + opt.name.replace(/[^A-Za-z0-9_-]/g, '-');
 
-  const linuxBindingKinds = new Set(['pem_files', 'pkcs12_file', 'pkcs12_unit', 'nginx', 'apache', 'haproxy', 'generic_unit', 'openclaw_gateway']);
-  const serviceAllowed = (kind, pkcs12, openclaw) =>
-    kind === 'openclaw_gateway' ? openclaw.length > 0 : kind !== 'pkcs12_unit' || pkcs12.length > 0;
+  const linuxBindingKinds = new Set(['pem_files', 'pkcs12_file', 'pkcs12_unit', 'nginx', 'apache', 'haproxy', 'generic_unit', 'openclaw_gateway', 'unchecked_unit']);
+  const serviceAllowed = (kind, pkcs12, openclaw, unchecked) =>
+    kind === 'openclaw_gateway' ? openclaw.length > 0 : kind === 'unchecked_unit' ? unchecked.length > 0 : kind !== 'pkcs12_unit' || pkcs12.length > 0;
   const allowedUnits = (linux, key) => linux?.[key]?.filter(unit => linux.units?.includes(unit)) || [];
   // Folded beside a new connection: those fields already need the height of the dialog.
   function serviceSuggestions(adapter, host, folded) {
@@ -1989,8 +1989,9 @@
     if (worker && !agentPlatform) return html`<p>Service suggestions will appear once the agent reports its operating system.</p>`;
     const pkcs12 = allowedUnits(linux, 'pkcs12_units');
     const gateways = allowedUnits(linux, 'openclaw_units');
+    const unchecked = allowedUnits(linux, 'unchecked_units');
     const kinds = model.bindingKinds({ agentPlatform }, adapter).filter(k => !worker ||
-      (serviceAllowed(k.kind, pkcs12, gateways) && (!linux || !k.params?.includes('unit') || linux.units?.length)));
+      (serviceAllowed(k.kind, pkcs12, gateways, unchecked) && (!linux || !k.params?.includes('unit') || linux.units?.length)));
     if (!kinds.length) return '';
     const list = html`<p>These are options for ${worker ? host.hostname : adapter.display_name}. Confirm the service is installed. Saving this consumer adds no bindings.</p>
       <ul class="spaced-list">${kinds.map(k => {
@@ -2145,9 +2146,9 @@
   }
 
   /** The places this consumer can offer, in the order shown, and the ones its host's inspection found missing. */
-  function bindingChoices({ consumer, adapters = [], serviceUnits = [], gatewayUnits = [], inspection = null }) {
+  function bindingChoices({ consumer, adapters = [], serviceUnits = [], gatewayUnits = [], uncheckedUnits = [], inspection = null }) {
     const adapter = adapters.find((a) => a.type === consumer.adapterType);
-    const kinds = model.bindingKinds(consumer, adapter).filter((k) => serviceAllowed(k.kind, serviceUnits, gatewayUnits));
+    const kinds = model.bindingKinds(consumer, adapter).filter((k) => serviceAllowed(k.kind, serviceUnits, gatewayUnits, uncheckedUnits));
     const { places, hidden } = model.bindingPlaces(kinds, inspection);
     return { adapter, places, hidden };
   }
@@ -2192,6 +2193,7 @@
       }
       let serviceUnits = [];
       let gatewayUnits = [];
+      let uncheckedUnits = [];
       let pemScope = null;
       let host = null;
       let agent = null;
@@ -2206,6 +2208,7 @@
         pemScope = active?.linux || null;
         serviceUnits = allowedUnits(active?.linux, 'pkcs12_units');
         gatewayUnits = allowedUnits(active?.linux, 'openclaw_units');
+        uncheckedUnits = allowedUnits(active?.linux, 'unchecked_units');
         // Windows services are offered from the inspection of the host that actually serves this consumer.
         const windowsKinds = model.bindingKinds(consumer, adapter).some((k) => k.agent_platform === 'windows' && !model.isStore(k));
         const windows = consumer.agentPlatform ? consumer.agentPlatform === 'windows' : !!active?.agent_version && !active.linux;
@@ -2222,10 +2225,10 @@
           }
         }
       }
-      const matches = draft?.mode === 'adapter' && serviceAllowed(draft.kind, serviceUnits, gatewayUnits) && draft.consumerId === consumer.id &&
+      const matches = draft?.mode === 'adapter' && serviceAllowed(draft.kind, serviceUnits, gatewayUnits, uncheckedUnits) && draft.consumerId === consumer.id &&
         observed.id === sighting && observed.claim.certificateId === certificate && certificates.some((c) => c.id === certificate) &&
         model.bindingKinds(consumer, adapter).some(k => k.kind === draft.kind);
-      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, pemScope, host, agent, inspection, inspectionJob, hostMissing, draft: matches ? draft : null };
+      return { consumer, certificates, ...adapters, serviceUnits, gatewayUnits, uncheckedUnits, pemScope, host, agent, inspection, inspectionJob, hostMissing, draft: matches ? draft : null };
     },
     render: (data, { sighting, certificate, kind, place, requested, connection, request } = {}) => {
       const { consumer, certificates, adapters, draft, local } = data;
@@ -2273,7 +2276,7 @@
         <div id="form-host"></div><div id="linux-binding-values"></div>`;
     },
     bind(root, data, route, { onCancel, onSaved, adoption, labelledBy } = {}) {
-      const { consumer, certificates, draft, local, serviceUnits = [], gatewayUnits = [], host: agentHost, inspection } = data;
+      const { consumer, certificates, draft, local, serviceUnits = [], gatewayUnits = [], uncheckedUnits = [], host: agentHost, inspection } = data;
       if (local) {
         if (local.name) views['console-certificate'].bind(root, local, { name: local.name, certificate: route.certificate });
         return;
@@ -2363,6 +2366,7 @@
         const params = creating ? [] : kind?.params || [];
         const linux = linuxBindingKinds.has(kind?.kind);
         const gateway = kind?.kind === 'openclaw_gateway';
+        const unchecked = model.isUnchecked(kind);
         const templates = kind && !creating && !draft && !adoption ? pemTemplates(kind, data.pemScope, adapter.capabilities) : [];
         const template = templates.find(t => t.unit === values.pemTemplate);
         const additional = linux && !creating ? params.filter((param) => !linuxBindingField(param)) : [];
@@ -2389,6 +2393,7 @@
             : template ? 'Confirm the generic_unit profile on the host. The host checks the configuration before reload or restart. A restart can interrupt connections.'
             : kind?.pem_templates?.length && !templates.length && !adoption && !draft
               ? 'No matching service template. Check the active host’s reported directories and allowed units in Hosts, then reopen this form. You can also enter the settings manually.'
+            : unchecked ? 'A delivery reloads or restarts the service, as allowed on the host. A restart ends its connections. VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified. To restart the service yourself, choose PEM certificate and key files instead.'
             : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the host briefly disconnects clients.'
             : kind?.endpoint_from_target && kind.affects_control_channel && !kind.read_back_only
               ? 'This changes the management certificate. VERNIMP checks the HTTPS endpoint from the connection after delivery.'
@@ -2405,13 +2410,13 @@
           ...setup,
           ...params.filter((param) => !additional.includes(param)).map((p) => {
             const required = !kind.optional_params?.includes(p) && !(adoption && kind.kind === 'iis' && p === 'hostname');
-            if ((kind.kind === 'pkcs12_unit' || gateway) && p === 'unit') {
-              const units = gateway ? gatewayUnits : serviceUnits;
+            if ((kind.kind === 'pkcs12_unit' || gateway || unchecked) && p === 'unit') {
+              const units = gateway ? gatewayUnits : unchecked ? uncheckedUnits : serviceUnits;
               const selected = values['param.unit'] ?? (kind === prefill ? prefillParams.get(p) : null) ??
                 (gateway && units.length === 1 ? units[0] : '');
               return { name: 'param.unit', label: 'Approved systemd unit', type: 'select', required: true,
                 value: units.includes(selected) ? selected : '', options: units.map((unit) => ({ value: unit, label: unit })),
-                hint: gateway ? 'Only gateways approved for TLS delivery on this host are listed.' : 'Only services explicitly allowed for PKCS#12 on this host are listed.' };
+                hint: gateway ? 'Only gateways approved for TLS delivery on this host are listed.' : unchecked ? 'Only services that this host allows without a live check are listed.' : 'Only services explicitly allowed for PKCS#12 on this host are listed.' };
             }
             const copy = linux ? linuxBindingField(p) : (kind.kind === 'http_sys_app' && httpSysFields[p]) || { label: p.replace(/_/g, ' ') };
             if (gateway && p === 'fullchain_path') copy.hint = 'Use the absolute path configured as gateway.tls.certPath.';
@@ -2607,6 +2612,7 @@
         ${b.placeProblem && V.causes.block(b.placeProblem, { key: b.id + '-place', tone: 'error' })}
         ${b.unresolvedImport ? V.causes.block(b.unresolvedImport, { key: b.id }) : next.note && html`<p class="next-step" role="status"><strong>${next.kind === 'none' ? 'Status.' : next.kind === 'wait' ? 'In progress.' : 'Next step.'}</strong> ${next.note}</p>`}
         ${d ? pieces.deliveryBody(d, { place, versions: b.versions, endpoints: b.endpoints, cause: !b.unresolvedImport && !waitingSetup, waiting: waitingSetup, worker: consumer.worker, propagation: consumer.manifest?.capabilities.verification_propagation_delay_ns, job: consumer.jobs?.find((j) => j.id === d.jobId) }) : b.endpoints?.length ? html`<p class="muted">Endpoints that will be checked after a delivery: ${b.endpoints.map((e) => html`<code>${e.host}:${e.port}</code> `)}</p>` : inStore ? html`<p class="muted">Each delivery installs the certificate with its private key in LocalMachine\\My. No service is changed. The agent reads the store back on the host; there is no live TLS check.</p>`
+          : model.isUnchecked(b) ? html`<p class="muted">After a delivery, the agent reads the files back on the host. VERNIMP cannot see over the network which certificate this service uses.</p>`
           : manifestKind?.read_back_only ? html`<p class="muted">VERNIMP checks the selection through the target API. A TLS check cannot confirm it.</p>`
           : html`<p class="muted">This binding names no endpoint, so a delivery to it ends at “bound, no endpoint to check”.</p>`}
         ${worker && html`<p class="muted">This host asks for work. Preview uses the latest host inspection.</p>`}

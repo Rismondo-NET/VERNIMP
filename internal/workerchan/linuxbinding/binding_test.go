@@ -186,3 +186,51 @@ func TestOpenClawScopeNeedsLocalProfileAndBothPaths(t *testing.T) {
 		t.Fatal("nil scope accepted")
 	}
 }
+
+// Nothing confirms the certificate of such a unit, so the host administrator
+// has to accept that with a grant of its own.
+func TestUncheckedScopeNeedsItsOwnGrant(t *testing.T) {
+	params := map[string]string{"unit": "vpn.service", "fullchain_path": "/srv/tls/vpn.pem", "key_path": "/srv/tls/vpn.key"}
+	if got, err := Parse(Unchecked, params); err != nil || !Kind(Unchecked) || FileOnly(Unchecked) || PKCS12(Unchecked) {
+		t.Fatalf("profile: %+v, %v", got, err)
+	}
+	probed := maps.Clone(params)
+	probed[ProbeOption] = SMTPStartTLS
+	if _, err := Parse(Unchecked, probed); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted a check for a service that has none: %v", err)
+	}
+	scope := HostScope{Arch: "amd64", Paths: []string{"/srv/tls"}, Units: []string{"vpn.service", "web.service"}}
+	if scope.Allows(Unchecked, params) {
+		t.Fatal("an ordinary grant was enough")
+	}
+	for _, bad := range [][]string{{"unlisted.service"}, {"web.service", "vpn.service"}, {"vpn.service", "vpn.service"}} {
+		if scope.UncheckedUnits = bad; scope.Valid() {
+			t.Errorf("accepted the grants %v", bad)
+		}
+	}
+	scope.UncheckedUnits = []string{"vpn.service"}
+	if !scope.Valid() || !scope.Allows(Unchecked, params) {
+		t.Fatal("the grant was refused")
+	}
+	for _, other := range []*[]string{&scope.PKCS12Units, &scope.OpenClawUnits} {
+		*other = scope.UncheckedUnits
+		if scope.Valid() {
+			t.Error("one unit with two profiles")
+		}
+		*other = nil
+	}
+	if scope.AllowsServiceFiles(params) || scope.Allows(OpenClaw, params) || scope.Allows(Generic, probed) {
+		t.Fatal("the grant counts for another profile")
+	}
+	for field, value := range map[string]string{"unit": "web.service", "key_path": "/srv/keys/vpn.key", "chain_path": "/srv/tlscopy/chain.pem"} {
+		bad := maps.Clone(params)
+		bad[field] = value
+		if scope.Allows(Unchecked, bad) {
+			t.Errorf("outside the local scope: %s = %s", field, value)
+		}
+	}
+	var none *HostScope
+	if none.Allows(Unchecked, params) {
+		t.Fatal("nil scope accepted")
+	}
+}

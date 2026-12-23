@@ -353,7 +353,7 @@ func linuxScopeServes(scope *linuxbinding.HostScope, destination string) bool {
 		return len(scope.OpenClawUnits) > 0
 	case "nginx":
 		return slices.ContainsFunc(scope.Units, func(u string) bool {
-			return !slices.Contains(scope.PKCS12Units, u) && !slices.Contains(scope.OpenClawUnits, u)
+			return !slices.Contains(scope.PKCS12Units, u) && !slices.Contains(scope.OpenClawUnits, u) && !slices.Contains(scope.UncheckedUnits, u)
 		})
 	}
 	return false

@@ -91,6 +91,7 @@
       case 'verified': {
         const endpoints = d.endpoints?.filter((e) => !place || e.bindingId === place.bindingId) || [];
         if (store) return 'A certificate store has no live check. The read-back on the host is the last step.';
+        if (model.isUnchecked(place)) return 'VERNIMP cannot see over the network which certificate this service uses. The agent read the files back on the host, which is the last step.';
         if (place?.readBackOnly) return 'VERNIMP confirms the selection through the target API. Wire verification is unavailable for this binding.';
         if (!endpoints.length) return place && place.verifiable === false ? 'This binding names no endpoint, so there is nothing to check on the wire.' : '';
         const checked = endpoints.filter((e) => e.checkedAt);
@@ -115,6 +116,8 @@
           ? ['○', 'Waiting for first setup', 'is-noendpoint']
           : row.state === 'noendpoint' && store
           ? ['○', 'No live check for a certificate store', 'is-noendpoint']
+          : row.state === 'noendpoint' && model.isUnchecked(place)
+            ? ['○', 'No live check for this service', 'is-noendpoint']
           : row.state === 'noendpoint' && place?.readBackOnly
             ? ['○', 'API read-back only', 'is-noendpoint']
             : STEP_WORDS[row.state];

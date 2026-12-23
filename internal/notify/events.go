@@ -116,8 +116,10 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 		return err
 	}
 	code, text := "renewal_verified", "The certificate was renewed and every required delivery was verified."
+	next := "No action is required."
 	if unprobed > 0 {
 		code = "renewal_bound_not_probed"
+		next = "Check the services without a live check yourself, for example by connecting a client."
 		text = fmt.Sprintf("The certificate was renewed. Bound, not probed (no endpoint): %d of %d required deliveries.", unprobed, total)
 		if unprobed < total {
 			text += " The rest were verified."
@@ -126,7 +128,7 @@ func (s *Service) completeRenewal(ctx context.Context, tx *sql.Tx, v string, at 
 	o := Object{Type: "certificate", ID: id, Name: display(name, 64)}
 	m := Message{Version: 1, Event: Success, EventID: "renewal:" + v, OccurredAt: at.UTC(), Object: &o, CertificateIDs: []string{id},
 		Subject: "Renewal complete: " + o.Name, URL: s.link(o), Cause: &MessageCause{Code: code, Severity: "info", Summary: text, Evidence: evidence(map[string]any{"version": v, "expectedFingerprint": fp})},
-		NextAction: "No action is required."}
+		NextAction: next}
 	return s.route(ctx, tx, m, nil)
 }
 

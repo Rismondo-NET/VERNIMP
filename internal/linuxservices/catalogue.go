@@ -25,6 +25,9 @@ type Rule struct {
 	// Presents reports from the other settings of the service whether its port
 	// presents the certificate. Nil means that it always does.
 	Presents func(setting func(string) string) bool
+	// Serves reports from the settings of one group whether it configures a
+	// server. The certificate of a client is left out. Nil means that it does.
+	Serves func(setting func(string) (string, bool)) bool
 }
 
 // Fixed is a documented location that needs no configuration entry.
@@ -53,7 +56,19 @@ type Delivery struct {
 	// Container says that a delivery restarts one container, never a unit of
 	// the row.
 	Container bool
+	// Confirm is what the action does to the users of the service. If it is set,
+	// the administrator has to name the action when allowing the unit.
+	Confirm string
 }
+
+// uncheckedUnit is the kind of a delivery that no probe can confirm. The
+// service shows its certificate only inside a protocol that needs a secret or
+// an account, so a binding ends at "bound".
+const uncheckedUnit = "unchecked_unit"
+
+// Unchecked reports whether a delivery is offered although VERNIMP cannot see
+// the certificate afterwards.
+func (d *Delivery) Unchecked() bool { return d != nil && d.Kind == uncheckedUnit }
 
 // Service is one row of the catalogue.
 type Service struct {
@@ -63,21 +78,25 @@ type Service struct {
 	Flags     []string // command line flags that name the main configuration
 	Args      bool     // certificates can be named on the command line
 	Format    format
-	Relative  string // "config", "file" or an absolute directory for relative paths
-	Base      string // setting that names the directory for relative paths
-	Defaults  map[string]string
-	Trim      string // characters in front of a path
-	Follow    []string
-	Unread    []string // files that also configure TLS and are not read
-	Rules     []Rule
-	Fixed     []Fixed
-	Dir       string
-	DirFlags  []string
-	Extract   func(*scan)
-	Delivery  *Delivery
-	KeyFirst  bool   // a combined file must start with the key
-	Blocker   string // why the agent never delivers to it, see blockers
-	Docs      string // upstream description of the settings
+	// Each says that every main configuration file is a server of its own with
+	// its own unit, and UnitOf names that unit.
+	Each     bool
+	UnitOf   func(config string) string
+	Relative string // "config", "file" or an absolute directory for relative paths
+	Base     string // setting that names the directory for relative paths
+	Defaults map[string]string
+	Trim     string // characters in front of a path
+	Follow   []string
+	Unread   []string // files that also configure TLS and are not read
+	Rules    []Rule
+	Fixed    []Fixed
+	Dir      string
+	DirFlags []string
+	Extract  func(*scan)
+	Delivery *Delivery
+	KeyFirst bool   // a combined file must start with the key
+	Blocker  string // why the agent never delivers to it, see blockers
+	Docs     string // upstream description of the settings
 	// Write is how the certificate, key and chain settings are written, with *
 	// for the path. It is set only if the service has one spelling for them.
 	Write []string
@@ -109,7 +128,7 @@ func (s *Service) Refusal(unit string) string {
 	switch {
 	case s.Delivery == nil:
 		return s.Blocker
-	case s.Delivery.Port == 0:
+	case s.Delivery.Port == 0 && !s.Delivery.Unchecked():
 		return BlockCheck
 	case unit != "" && s.Delivery.Container:
 		return BlockContainer
@@ -217,6 +236,46 @@ func rules(sets ...[]Rule) []Rule { return slices.Concat(sets...) }
 
 func unitDelivery(action string, port int, tests ...[]string) *Delivery {
 	return &Delivery{Kind: "generic_unit", Action: action, Port: port, Tests: tests}
+}
+
+// uncheckedDelivery is for a service whose certificate no probe can observe.
+func uncheckedDelivery(action string, tests ...[]string) *Delivery {
+	return &Delivery{Kind: uncheckedUnit, Action: action, Tests: tests}
+}
+
+// openvpnServer follows the directives that make an instance a TLS server.
+// "server" and "server-bridge" include tls-server.
+func openvpnServer(setting func(string) (string, bool)) bool {
+	for _, dashes := range []string{"", "--"} {
+		for _, name := range []string{"server", "server-bridge", "tls-server"} {
+			if _, ok := setting(dashes + name); ok {
+				return true
+			}
+		}
+		if mode, _ := setting(dashes + "mode"); mode == "server" {
+			return true
+		}
+	}
+	return false
+}
+
+// openvpnUnit names the instance of a configuration file: the units of
+// upstream read /etc/openvpn/server, the older template /etc/openvpn.
+func openvpnUnit(config string) string {
+	name := strings.TrimSuffix(path.Base(config), ".conf")
+	if path.Dir(config) == "/etc/openvpn/server" {
+		return "openvpn-server@" + name + ".service"
+	}
+	return "openvpn@" + name + ".service"
+}
+
+func dirsrvUnit(config string) string {
+	return "dirsrv@" + strings.TrimPrefix(path.Base(path.Dir(config)), "slapd-") + ".service"
+}
+
+func confirmed(d *Delivery, effect string) *Delivery {
+	d.Confirm = effect
+	return d
 }
 
 func probed(d *Delivery, protocol string) *Delivery {
@@ -393,8 +452,10 @@ func Catalogue() []Service {
 			Delivery: unitDelivery("restart", 636, command("/usr/sbin/slaptest -u")),
 			Docs:     "https://www.openldap.org/software/man.cgi?query=slapd-config&format=html"},
 		{ID: "389ds", Label: "389 Directory Server", Units: []string{"dirsrv@*.service"}, Blocker: BlockNSS,
-			Fixed: []Fixed{{Cert: "/etc/dirsrv/slapd-*/cert9.db", Layout: LayoutNSS}},
-			Docs:  "https://www.port389.org/docs/389ds/howto/howto-ssl.html"},
+			Configs: []string{"/etc/dirsrv/slapd-*/dse.ldif"},
+			Format:  format{syntax: syntaxLines, separator: ":", comments: "#", indent: true},
+			Each:    true, UnitOf: dirsrvUnit, Extract: dirsrvDatabase,
+			Docs: "https://www.port389.org/docs/389ds/howto/howto-ssl.html"},
 		{ID: "samba", Label: "Samba AD DC", Units: []string{"samba-ad-dc.service", "samba.service"}, Configs: []string{"/etc/samba/smb.conf"},
 			Format: with(iniFormat, map[string]include{"include": {}}), Relative: "/var/lib/samba/private",
 			Rules:    []Rule{{In: []string{"global"}, Cert: []string{"tls certfile"}, Key: []string{"tls keyfile"}, Last: true}},
@@ -406,25 +467,39 @@ func Catalogue() []Service {
 			Format: format{syntax: syntaxBlocks, newline: true, equals: true, comments: "#", expand: expandSettings,
 				includes: map[string]include{"$include": {}, "$-include": {optional: true}}},
 			Rules: []Rule{{In: []string{"tls-config", "tls"}, Cert: []string{"certificate_file"}, Key: []string{"private_key_file"}}},
-			// "freeradius -C" is no test: it starts every enabled module as root
-			// and can connect to databases (src/main/radiusd.c, modules_init).
-			Delivery: unitDelivery("restart", 0),
-			Docs:     "https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap"},
+			// -C loads every enabled module, with the certificates, and ends. The
+			// upstream units run it before each start as the user of the service.
+			// The test does that too, also where the unit of a distribution runs it
+			// as root, so that it never loads modules as root.
+			// The EAP module ignores a reload.
+			Delivery: confirmed(uncheckedDelivery("restart", command("/usr/sbin/runuser -u freerad -- /usr/sbin/freeradius -C -lstdout"),
+				command("/usr/sbin/runuser -u radiusd -- /usr/sbin/radiusd -C -lstdout")), "stops sign-ins to the network for a moment"),
+			Docs: "https://github.com/FreeRADIUS/freeradius-server/blob/v3.2.x/raddb/mods-available/eap"},
 		{ID: "packetfence", Label: "PacketFence", Units: []string{"packetfence-config.service", "packetfence-httpd.admin_dispatcher.service"}, Blocker: BlockAdapter,
 			Fixed: []Fixed{{Cert: "/usr/local/pf/conf/ssl/server.pem"}, {Cert: "/usr/local/pf/raddb/certs/server.crt", Key: "server.key"}},
 			Docs:  "https://www.packetfence.org/doc/PacketFence_Installation_Guide.html"},
 		{ID: "openvpn", Label: "OpenVPN", Units: []string{"openvpn-server@*.service", "openvpn@*.service"},
 			Configs: []string{"/etc/openvpn/server/*.conf", "/etc/openvpn/*.conf"},
 			Format:  format{syntax: syntaxLines, separator: " ", comments: "#;", inline: true}, Relative: relativeToFile,
-			Rules:    []Rule{{Cert: []string{"cert"}, Key: []string{"key"}, Last: true}, {Cert: []string{"pkcs12"}, Last: true}},
-			Extract:  openvpnInline,
-			Delivery: unitDelivery("restart", 0),
+			Each: true, UnitOf: openvpnUnit,
+			// A file can write an option as on the command line, with two dashes.
+			Rules: []Rule{{Cert: []string{"cert", "--cert"}, Key: []string{"key", "--key"}, Chain: []string{"extra-certs", "--extra-certs"}, Last: true, Serves: openvpnServer},
+				{Cert: []string{"pkcs12", "--pkcs12"}, Last: true, Serves: openvpnServer}},
+			Extract: openvpnNotes,
+			// OpenVPN has no command that tests a configuration. SIGHUP closes
+			// every connection too, and SIGUSR1 can run without the right to read
+			// the key, so only a restart is certain to load new files.
+			Delivery: confirmed(uncheckedDelivery("restart"), "ends the connections of all users"),
 			Docs:     "https://openvpn.net/community-resources/reference-manual-for-openvpn-2-6/"},
 		{ID: "strongswan", Label: "strongSwan", Units: []string{"strongswan.service", "strongswan-starter.service", "strongswan-swanctl.service"},
 			Configs: []string{"/etc/swanctl/swanctl.conf", "/etc/strongswan/swanctl/swanctl.conf"},
 			Format:  format{syntax: syntaxBlocks, newline: true, equals: true, comments: "#", relative: true, includes: map[string]include{"include": {optional: true}}},
 			Extract: swanctlCertificates, Unread: []string{"/etc/ipsec.d/certs/*"},
-			Delivery: unitDelivery("restart", 0),
+			// The unit loads the credentials and connections with swanctl on a
+			// reload and keeps the tunnels. swanctl has no test. It reports a
+			// connection it cannot load, but not a certificate or key. The other
+			// unit is the older ipsec tool, which does not read swanctl.conf.
+			Delivery: only(uncheckedDelivery("reload"), "strongswan.service", "strongswan-swanctl.service"),
 			Docs:     "https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html"},
 		{ID: "coturn", Label: "coturn", Units: []string{"coturn.service", "turnserver.service"}, Configs: []string{"/etc/turnserver.conf", "/etc/coturn/turnserver.conf"},
 			Flags: []string{"-c"}, Args: true, Format: plainFormat,

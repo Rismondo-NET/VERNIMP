@@ -291,6 +291,9 @@ func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding)
 		d.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/web-tls"}, Units: []string{}}
 		if unit := binding.Params["unit"]; unit != "" {
 			d.Linux.Units = []string{unit}
+			if binding.Kind == linuxbinding.Unchecked {
+				d.Linux.UncheckedUnits = d.Linux.Units
+			}
 		}
 		_, status, err := d.Poll(w.ctx)
 		wantWorkerStatus(t, 204, status, err)
@@ -329,7 +332,7 @@ func workerInspectSetup(t *testing.T, production bool, binding adapters.Binding)
 	p := approval.PairRef(binding.Kind, binding.Params)
 	endpoints := []map[string]any{{"host": d.Source, "port": port, "sni": "agent.lab.example.test"}}
 	kind, _ := hostagent.New().Manifest().BindingKind(binding.Kind)
-	if kind.EndpointFromTarget {
+	if kind.EndpointFromTarget || kind.ReadBackOnly {
 		endpoints = []map[string]any{}
 	}
 	body := map[string]any{"certificateId": w.certID, "kind": binding.Kind, "params": binding.Params, "endpoints": endpoints}

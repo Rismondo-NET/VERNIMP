@@ -57,6 +57,7 @@ type linuxTransport struct {
 	delivery         linuxDelivery
 	afterClaim       func(Reply) error
 	afterPoll        func(Reply) error
+	withheld         func() // the server does not know units that the host allows
 	receiptCursor    string
 	receiptRetention bool
 }
@@ -177,6 +178,28 @@ func linuxReply(r linuxResponse, err error) Reply {
 	return Reply{Status: r.status, RetryAfter: max(0, min(delay, 600))}
 }
 
+// observeFeatures leaves units without a live check out of the next polls while
+// the server does not name them among its features. VERNIMP names its features
+// in every response, also when it refuses a poll. A response without the list,
+// such as one of a proxy, says nothing about the server.
+func (t *linuxTransport) observeFeatures(header http.Header) {
+	names := strings.Join(header.Values("Vernimp-Worker-Features"), ",")
+	if names == "" {
+		return
+	}
+	before := t.config.withheld
+	t.config.withheld = false
+	if len(t.config.advertise(runtime.GOARCH).UncheckedUnits) == 0 {
+		return
+	}
+	t.config.withheld = !slices.ContainsFunc(strings.Split(names, ","), func(name string) bool {
+		return strings.TrimSpace(name) == workerchan.UncheckedUnitsFeature
+	})
+	if t.config.withheld && !before && t.withheld != nil {
+		t.withheld()
+	}
+}
+
 func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 	body := struct {
 		Version            string             `json:"agent_version"`
@@ -216,6 +239,7 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 	t.lease = linuxLease{}
 	r, err := t.request(ctx, http.MethodPost, "poll", body, headers, linuxWireLease)
 	defer clear(r.data)
+	t.observeFeatures(r.header)
 	answer := linuxReply(r, err)
 	if r.status == http.StatusOK || r.status == http.StatusNoContent {
 		if modes := r.header.Values("Vernimp-Worker-Mode"); len(modes) == 1 {

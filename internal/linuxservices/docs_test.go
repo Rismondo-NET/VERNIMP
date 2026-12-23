@@ -58,11 +58,18 @@ func documentRow(s Service) string {
 		if len(d.Activate) > 0 {
 			action += " of its nginx with `" + strings.Join(d.Activate, " ") + "`"
 		}
-		if d.Kind != "generic_unit" {
+		if d.Unchecked() {
+			action += ", never verified"
+			if d.Confirm != "" {
+				action += ". Must be named when it is allowed"
+			}
+		} else if d.Kind != "generic_unit" {
 			action += " (`" + d.Kind + "`)"
 			test = "Test of the profile"
 		}
 		switch {
+		case d.Unchecked():
+			check = "None"
 		case d.Port == 0:
 			action, test, check = "Reported only. No live check", "", "None"
 		case d.Probe == "":

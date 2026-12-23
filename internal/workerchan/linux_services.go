@@ -47,7 +47,8 @@ type LinuxService struct {
 	// configuration without starting it.
 	ConfigTest bool `json:"config_test,omitempty"`
 	// Check is how the console can verify the endpoint: tls, smtp_starttls,
-	// postgresql_starttls, ftp_starttls, zabbix_tls or unsupported.
+	// postgresql_starttls, ftp_starttls, zabbix_tls, none or unsupported. None
+	// means that a delivery is possible and never verified.
 	Check string            `json:"check,omitempty"`
 	Port  int               `json:"port,omitempty"` // the usual port
 	Uses  []LinuxServiceUse `json:"uses"`
@@ -67,7 +68,8 @@ type LinuxServiceUse struct {
 	Names       []string        `json:"names,omitempty"`
 	Port        int             `json:"port,omitempty"`
 	Container   string          `json:"container,omitempty"`
-	// Unit is what a binding names for this container.
+	// Unit is what a binding names for this container, or for this one of
+	// several configuration files that each have a unit.
 	Unit string `json:"unit,omitempty"`
 	// Kind is the binding kind that can deliver here, empty if none can.
 	Kind string `json:"kind,omitempty"`
@@ -116,7 +118,7 @@ func (u LinuxServiceUse) valid() bool {
 		optionalFingerprint(u.Fingerprint) && (u.Fingerprint == "" || u.Certificate != "") && u.CertFile.valid() && u.KeyFile.valid() &&
 		len(u.Names) <= MaxDetailDNSNames && !slices.ContainsFunc(u.Names, func(s string) bool { return !validDetailDNSName(s) }) &&
 		u.Port >= 0 && u.Port <= 65535 && (u.Container == "" || linuxContainer.MatchString(u.Container)) &&
-		(u.Unit == "" || u.Container != "" && linuxbinding.Unit(u.Unit)) &&
+		(u.Unit == "" || linuxbinding.Unit(u.Unit)) &&
 		(u.Kind == "" || linuxbinding.Kind(u.Kind)) && allMatch(u.Blockers, 12, linuxBlockerNames)
 }
 
@@ -157,7 +159,7 @@ func (s *LinuxServices) valid(offered bool) bool {
 			return false
 		}
 		switch x.Check {
-		case "", "tls", linuxbinding.SMTPStartTLS, linuxbinding.PostgreSQLStartTLS, linuxbinding.FTPStartTLS, linuxbinding.ZabbixTLS, "unsupported":
+		case "", "tls", linuxbinding.SMTPStartTLS, linuxbinding.PostgreSQLStartTLS, linuxbinding.FTPStartTLS, linuxbinding.ZabbixTLS, "none", "unsupported":
 		default:
 			return false
 		}

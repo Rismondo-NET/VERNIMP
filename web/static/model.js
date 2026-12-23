@@ -41,12 +41,15 @@
     haproxy: 'HAProxy',
     generic_unit: 'Other systemd service (PEM files)',
     openclaw_gateway: 'OpenClaw Gateway',
+    unchecked_unit: 'VPN or RADIUS service (no live check)',
   };
   const placeLabel = (kind) => PLACE_LABELS[kind?.kind] || kind?.description || kind?.kind || '';
   /** The Windows store only holds the certificate: no service, no endpoint, read back on the host. */
   const STORE_KIND = 'windows_store';
   // The manifest marks a store place; the kind name covers a server that predates the flag.
   const isStore = (kind) => !!kind && (kind.certificate_store === true || kind.kind === STORE_KIND);
+  /** A Linux service whose certificate no probe can see. The agent reads its files back on the host. */
+  const isUnchecked = (kind) => kind?.kind === 'unchecked_unit';
   // The inspection source that tells whether each Windows service exists on the host.
   const WINDOWS_SOURCES = { iis: 'iis', rdgw: 'rdgw', rdp_listener: 'rdp_listener', ldaps: 'ldaps', winrm_https: 'winrm_https', sstp: 'sstp', rds_role: 'rds_role' };
 
@@ -231,6 +234,7 @@
     if (isActive(d)) return ['info', 'In progress'];
     if (d.mode === 'import') return ['neutral', 'Imported, not selected'];
     if (place && isStore({ kind: place.kind }) && place.state === 'bound') return ['neutral', 'Installed (read-back only)'];
+    if (isUnchecked(place) && place.state === 'bound') return ['neutral', 'Delivered, never verified'];
     if (place?.readBackOnly && ['bound', 'verified'].includes(place.state)) return ['neutral', 'Bound, API read-back only'];
     if (hasNoEndpoint(place) && d.stage === 'bound') return ['neutral', 'Bound, not probed (no endpoint)'];
     const problem = liveProblem(d, place, endpoints);
@@ -553,6 +557,8 @@
       return { kind: 'review', note: 'Open the delivery to review its replacement.' };
     if (d.versionNumber < newest.number)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. The latest delivery used version ${d.versionNumber}.` };
+    if (isUnchecked(binding) && d.state === 'succeeded')
+      return { kind: 'none', note: 'The files are on the host, and the agent loaded them into the service. VERNIMP cannot see which certificate the service uses. Connect a client to check it.' };
     if (place?.readBackOnly && !isStore({ kind: binding.kind }) && d.state === 'succeeded')
       return { kind: 'none', note: 'VERNIMP read the selection back from the target. A TLS check cannot confirm this binding.' };
     if (isStore({ kind: binding.kind }) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this binding.` };
@@ -723,6 +729,6 @@
     return { steps, established, done: next === -1, doneCount: steps.filter((s) => s.done).length, next: next === -1 ? null : steps[next] };
   }
 
-  V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
+  V.model = { versionTargets, versionProgress, noLiveCheck, storeInstalled, deliveryHold, bindingKinds, PLACE_LABELS, STORE_KIND, isStore, isUnchecked, placeLabel, windowsInspection, placePresence, bindingPlaces, whyText, STAGES, ACTIVE, PARKED, placeOf, bindingDelivery, dependencyEvidence, bindingVerified, bindingLabel, afterReadBack, superseded, retryRestriction, nameBlockedBinding, issueRecovery, issueGuidance, canRetryJob, isActive, isParked, drifted, hasNoEndpoint, restoredUnverified, stages, deliveryLabel, nextStep, latestDeliveries, canonicalHash, addressOf, connectionFor, setupDelivery, setupSteps };
   V.model.versionRollback = versionRollback;
 })();

@@ -216,26 +216,144 @@ func sambaDefault(s *scan) {
 	s.finish(Use{Cert: "/var/lib/samba/private/tls/cert.pem", Key: "/var/lib/samba/private/tls/key.pem"})
 }
 
-// openvpnInline notes certificates written into the configuration itself.
-func openvpnInline(s *scan) {
-	if slices.ContainsFunc(s.doc.settings, func(x setting) bool { return x.name == "<cert>" }) {
-		s.note(ReasonSource)
+// openvpnNotes says what was not read: certificates written into the
+// configuration itself, further files, and a changed working directory.
+func openvpnNotes(s *scan) {
+	for _, x := range s.doc.settings {
+		switch strings.TrimPrefix(x.name, "--") {
+		case "<cert>", "<pkcs12>":
+			s.note(ReasonSource)
+		case "config":
+			s.note(ReasonOtherFormat)
+		case "cd":
+			s.note(ReasonRelative)
+		}
 	}
 }
 
-// swanctlCertificates resolves local certificate names. strongSwan finds the
-// key by content, so its file is not known here.
-func swanctlCertificates(s *scan) {
+// dirsrvDatabase reports the certificate database of every 389 Directory
+// Server instance that offers TLS, with the name and port for a live check. The
+// database itself is not read. The same file holds the password of the
+// directory manager, so nothing but these settings is used.
+func dirsrvDatabase(s *scan) {
+	type instance struct {
+		security             bool
+		line                 int
+		dir, localhost, port string
+	}
+	found := map[string]*instance{}
+	var order []string
 	for _, x := range s.doc.settings {
-		if x.name != "certs" || !strings.HasPrefix(s.doc.groups[x.group].name, "local") {
+		if len(x.values) != 1 || strings.HasSuffix(path.Dir(x.file), ".removed") { // dsctl keeps a removed instance
 			continue
 		}
-		for _, name := range s.items(x.values...) {
-			if name, ok := s.file(name, func() string { return path.Join(s.base, "x509") }); ok {
-				s.finish(Use{Config: x.file, Line: x.line, Cert: name})
+		d := found[x.file]
+		if d == nil {
+			d = &instance{dir: path.Dir(x.file), port: "636"}
+			found[x.file], order = d, append(order, x.file)
+		}
+		switch value := x.values[0]; strings.ToLower(x.name) {
+		case "nsslapd-security":
+			d.security, d.line = strings.EqualFold(value, "on"), x.line
+		case "nsslapd-secureport":
+			d.port = value
+		case "nsslapd-localhost":
+			d.localhost = value
+		case "nsslapd-certdir":
+			d.dir = value
+		}
+	}
+	for _, file := range order {
+		d := found[file]
+		if !d.security {
+			continue
+		}
+		if !path.IsAbs(d.dir) || strings.ContainsAny(d.dir, " \t") {
+			s.note(ReasonSyntax)
+			continue
+		}
+		u := Use{Config: file, Line: d.line, Cert: path.Join(d.dir, "cert9.db"), Layout: LayoutNSS, State: StateUnsupported, Port: lastPort(d.port)}
+		if name := strings.ToLower(d.localhost); validName(name) {
+			u.Names = []string{name}
+		}
+		info, err := s.files.resolve(u.Cert)
+		if err != nil {
+			u.State = failedState(err)
+		}
+		u.CertFile = info
+		s.append(u)
+	}
+}
+
+// swanctlCertificates resolves local certificate names. They stand in a list
+// or in a section of their own. No setting names the key.
+func swanctlCertificates(s *scan) {
+	var uses []Use
+	certs := map[string]bool{}
+	add := func(x setting, name string) {
+		if name, ok := s.file(name, func() string { return path.Join(s.base, "x509") }); ok {
+			uses, certs[name] = append(uses, Use{Config: x.file, Line: x.line, Cert: name}), true
+		}
+	}
+	for _, x := range s.doc.settings {
+		g := s.doc.groups[x.group]
+		section := g.parent >= 0 && strings.HasPrefix(g.name, "cert") && strings.HasPrefix(s.doc.groups[g.parent].name, "local")
+		switch {
+		case x.name == "certs" && strings.HasPrefix(g.name, "local"):
+			for _, name := range s.items(x.values...) {
+				add(x, name)
+			}
+		case x.name == "file" && section && len(x.values) == 1:
+			add(x, x.values[0])
+		case x.name == "handle" && section:
+			s.note(ReasonSource) // on a token
+		}
+	}
+	key := ""
+	if len(certs) == 1 {
+		key = s.swanctlKey()
+	}
+	for _, u := range uses {
+		u.Key = key
+		s.finish(u)
+	}
+}
+
+// swanctlKey names the key file if there is no doubt. strongSwan loads every
+// file of these directories and finds the key by its content, which is never
+// read here. A key with a password or on a token, and anything that was not
+// read, leaves it open.
+func (s *scan) swanctlKey() string {
+	if slices.ContainsFunc(s.reasons, func(reason string) bool { return reason != ReasonOtherFormat }) {
+		return ""
+	}
+	for _, g := range s.doc.groups {
+		if g.parent < 0 || s.doc.groups[g.parent].name != "secrets" {
+			continue
+		}
+		for _, kind := range []string{"token", "private", "rsa", "ecdsa", "pkcs8", "pkcs12"} {
+			if strings.HasPrefix(g.name, kind) {
+				return ""
 			}
 		}
 	}
+	var found []string
+	for _, dir := range []string{"private", "rsa", "ecdsa", "pkcs8", "pkcs12"} {
+		names, more, err := s.files.list(path.Join(s.base, dir))
+		if more || err != nil && !missing(err) {
+			return ""
+		}
+		for _, name := range names {
+			name = path.Join(s.base, dir, name)
+			if info, err := s.files.resolve(name); err != nil || !info.Dir {
+				found = append(found, name)
+			}
+		}
+	}
+	if len(found) != 1 || path.Base(path.Dir(found[0])) == "pkcs12" {
+		return ""
+	}
+	return found[0]
 }
 
 // miniservCertificate reads Webmin's own server. keyfile holds both parts

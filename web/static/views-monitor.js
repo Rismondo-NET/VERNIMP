@@ -174,7 +174,11 @@
       <p>Saving schedules read-only checks for addresses in the <a href="#discovery/sources">allowed ranges</a>. Monitoring never renews or installs certificates.</p>`);
   }
 
-  V.actions.register('monitor-add', () => editEndpoint());
+  // Another page can fill in the address of a service that it knows.
+  V.actions.register('monitor-add', (el) => {
+    const { address, protocol, name } = el?.dataset || {};
+    editEndpoint(address ? { address, protocol, name } : {});
+  });
   V.actions.register('monitor-edit', () => editEndpoint(V.current.data.endpoint));
   V.actions.register('monitor-claim', () => editEndpoint({}, V.current.data.sighting));
   V.actions.register('monitor-probe', async (el) => {

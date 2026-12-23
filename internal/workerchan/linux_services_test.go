@@ -38,6 +38,18 @@ func TestLinuxServicesReportValidation(t *testing.T) {
 		}
 	}
 	for name, change := range map[string][2]string{
+		"no live check":           {`"check":"postgresql_starttls","port":5432`, `"check":"none"`},
+		"unit of one instance":    {`"line":108`, `"line":108,"unit":"postgresql@16-main.service"`},
+		"profile without a check": {`"kind":"generic_unit"`, `"kind":"unchecked_unit"`},
+	} {
+		body := strings.Replace(linuxServicesSample, change[0], change[1], 1)
+		if _, err := resultForLease(inspection, linuxServicesReport(body), true); err != nil || body == linuxServicesSample {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, change := range map[string][2]string{
+		"unknown check":         {`"check":"postgresql_starttls"`, `"check":"maybe"`},
+		"unit of the use":       {`"line":108`, `"line":108,"unit":"a.service; id"`},
 		"unknown field":         {`"line":108`, `"line":108,"content":"x"`},
 		"unknown status":        {`"status":"partial"`, `"status":"fine"`},
 		"off with services":     {`"status":"partial"`, `"status":"off"`},

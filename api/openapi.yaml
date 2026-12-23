@@ -14385,6 +14385,7 @@ components:
         paths: {type: array, maxItems: 8, items: {type: string, maxLength: 253}}
         pkcs12_units: {type: array, maxItems: 16, items: {type: string, maxLength: 109}, description: Subset of allowed systemd units with local PKCS#12 service activation consent. Missing means none.}
         openclaw_units: {type: array, maxItems: 16, items: {type: string, maxLength: 109}, description: "Allowed OpenClaw Gateway TLS units. Missing means none. The openclaw_gateway binding requires unit, fullchain_path and key_path plus a live TLS endpoint. The host chooses automatic file watching or explicit restart. If all key permission overrides are omitted, the key uses the approved unit account and mode 0600."}
+        unchecked_units: {type: array, maxItems: 16, items: {type: string, maxLength: 109}, description: "Subset of allowed systemd units with the unchecked_unit profile, such as a VPN or RADIUS server. Missing means none. The unchecked_unit binding accepts no endpoint, because VERNIMP cannot see the certificate over the network. A delivery ends at bound and is never verified. After a restart, the agent only checks that the unit keeps running."}
         direct_paths: {type: array, maxItems: 8, items: {type: string, maxLength: 253}, description: Subset of paths limited to direct files.}
         units: {type: array, maxItems: 16, items: {type: string, maxLength: 109}}
     AgentUpdatePolicy: {type: string, enum: [off, manual, automatic], description: Effective host policy.}
@@ -14509,7 +14510,7 @@ components:
                 items: {type: string, enum: [variable, include_missing, file_unreadable, syntax, limit, relative_path, included_command, other_format, config_not_found, key_unmatched, home_directory, external_source, path_characters]}
               action: {type: string, enum: [reload, restart]}
               config_test: {type: boolean, description: Absent when no command tests the configuration without starting the service.}
-              check: {type: string, enum: [tls, smtp_starttls, postgresql_starttls, ftp_starttls, zabbix_tls, unsupported], description: How the server can observe the served certificate.}
+              check: {type: string, enum: [tls, smtp_starttls, postgresql_starttls, ftp_starttls, zabbix_tls, none, unsupported], description: "How the server can observe the served certificate. With none, a delivery is possible but never verified. With unsupported, VERNIMP offers no delivery that activates the service."}
               port: {type: integer, minimum: 1, maximum: 65535, description: The usual port.}
               uses:
                 type: array
@@ -14532,7 +14533,7 @@ components:
                     names: {type: array, maxItems: 4, items: {type: string, maxLength: 253}, description: DNS names in the service configuration.}
                     port: {type: integer, minimum: 1, maximum: 65535}
                     container: {type: string, maxLength: 128}
-                    unit: {type: string, description: 'What a binding names for this container. For Docker it stands for the container, for a Podman Quadlet it is the systemd unit. Present only with container.'}
+                    unit: {type: string, description: 'What a binding names for this container. For Docker it stands for the container, for a Podman Quadlet it is the systemd unit. Without container, the systemd unit of this configuration file, for a service such as OpenVPN that has one unit for each file.'}
                     kind: {type: string, description: Binding kind that can deliver here.}
                     blockers:
                       type: array
@@ -14712,7 +14713,7 @@ components:
       additionalProperties: false
       required: [kind, params]
       properties:
-        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway]}
+        kind: {type: string, enum: [rdgw, iis, rdp_listener, ldaps, winrm_https, sstp, rds_role, http_sys_app, pem_files, pkcs12_file, pkcs12_unit, nginx, apache, haproxy, generic_unit, openclaw_gateway, unchecked_unit]}
         params:
           type: object
           description: >-

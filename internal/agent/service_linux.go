@@ -62,12 +62,17 @@ type linuxConfig struct {
 	InstalledDigest  string                   `json:"installed_sha256,omitempty"`
 	InstalledVersion string                   `json:"installed_version,omitempty"`
 	ServicesOff      bool                     `json:"service_inspection_off,omitempty"`
+	// withheld leaves units without a live check out of the poll, because the
+	// server does not know them. It would refuse the whole poll, and the host
+	// would go offline. It is never stored, see linuxTransport.observeFeatures.
+	withheld bool
 }
 
 // linuxStoredConfig is the configuration file. Grants with a command of their
 // own have a key that an earlier agent ignores. It would otherwise read such
 // a grant without the command and reload or restart the unit itself, which for
-// GitLab is the whole package.
+// GitLab is the whole package. The same holds for a unit without a live check,
+// whose profile an earlier agent does not know.
 type linuxStoredConfig struct {
 	linuxPlainConfig
 	OwnUnits map[string]json.RawMessage `json:"own_units,omitempty"`
@@ -79,7 +84,7 @@ func (c linuxConfig) MarshalJSON() ([]byte, error) {
 	stored := linuxStoredConfig{linuxPlainConfig: linuxPlainConfig(c)}
 	stored.Units = make(map[string]linuxUnit)
 	for name, unit := range c.Units {
-		if !unit.own() {
+		if !unit.apart() {
 			stored.Units[name] = unit
 			continue
 		}
@@ -107,7 +112,7 @@ func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
 		var unit linuxUnit
 		decoder := json.NewDecoder(bytes.NewReader(entry))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&unit) != nil || !unit.own() || unit.ownFault(name) {
+		if decoder.Decode(&unit) != nil || !unit.apart() || unit.ownFault(name) {
 			delete(stored.Units, name)
 			continue
 		}
@@ -120,24 +125,43 @@ func (c *linuxConfig) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// ownFault reports a grant whose own command does not fit the unit.
+// ownFault reports a grant whose own command or action does not fit the unit.
 func (u linuxUnit) ownFault(name string) bool {
-	return u.Service != "" && len(u.activateArgs(name)) == 0 || u.Container != nil && !u.containerGrant(name)
+	return u.actionFault(name) != nil || u.Service != "" && len(u.activateArgs(name)) == 0 || u.Container != nil && !u.containerGrant(name)
+}
+
+// actionFault reports a grant without a live check whose action does not do for
+// a known service what the console says about it.
+func (u linuxUnit) actionFault(name string) error {
+	if u.Profile != linuxbinding.Unchecked {
+		return nil
+	}
+	for _, row := range linuxservices.Catalogue() {
+		if row.Delivery.Unchecked() && row.Matches(name) && row.Refusal(name) == "" {
+			return linuxUncheckedAction(&row, u.Action)
+		}
+	}
+	return nil
 }
 
 func (c linuxConfig) advertise(arch string) linuxAdvertisement {
 	units := make([]string, 0, len(c.Units))
-	for unit := range c.Units {
-		units = append(units, unit)
+	for name, unit := range c.Units {
+		if c.withheld && unit.Profile == linuxbinding.Unchecked {
+			continue
+		}
+		units = append(units, name)
 	}
 	slices.Sort(units)
-	var pkcs12Units, openClawUnits []string
+	var pkcs12Units, openClawUnits, uncheckedUnits []string
 	for _, name := range units {
 		switch c.Units[name].Profile {
 		case linuxbinding.PFXUnit:
 			pkcs12Units = append(pkcs12Units, name)
 		case linuxbinding.OpenClaw:
 			openClawUnits = append(openClawUnits, name)
+		case linuxbinding.Unchecked:
+			uncheckedUnits = append(uncheckedUnits, name)
 		}
 	}
 	var direct []string
@@ -147,7 +171,7 @@ func (c linuxConfig) advertise(arch string) linuxAdvertisement {
 		}
 	}
 	return linuxAdvertisement{Arch: arch, Paths: append([]string{}, c.Paths...), Units: units, DirectPaths: direct, PKCS12Units: pkcs12Units,
-		OpenClawUnits: openClawUnits}
+		OpenClawUnits: openClawUnits, UncheckedUnits: uncheckedUnits}
 }
 
 // linuxReserved keeps the service, config and identity, and directories that
@@ -184,6 +208,9 @@ func (c linuxConfig) validate() error {
 			(unit.Action != "reload" && unit.Action != "restart" && !(unit.Profile == linuxbinding.OpenClaw && unit.Action == "watch")) {
 			return errLinuxUnit
 		}
+		if err := unit.actionFault(name); err != nil {
+			return err
+		}
 		if unit.ownFault(name) || unit.Container == nil && strings.HasPrefix(name, linuxservices.ContainerUnitPrefix) {
 			return errLinuxUnit
 		}
@@ -196,7 +223,7 @@ func (c linuxConfig) validate() error {
 			if !linuxbinding.Path(unit.HAProxyConfig) {
 				return errLinuxUnit
 			}
-		case linuxbinding.Generic, linuxbinding.PFXUnit:
+		case linuxbinding.Generic, linuxbinding.PFXUnit, linuxbinding.Unchecked:
 			if len(unit.Test) == 0 || len(unit.Test) > 16 || !linuxbinding.Path(unit.Test[0]) {
 				return errLinuxUnit
 			}
@@ -339,6 +366,7 @@ type linuxStatus struct {
 	Units       []string                 `json:"allowed_units"`
 	PKCS12Units []string                 `json:"pkcs12_units,omitempty"`
 	OpenClaw    []string                 `json:"openclaw_units,omitempty"`
+	Unchecked   []string                 `json:"unchecked_units,omitempty"`
 	Arch        string                   `json:"arch"`
 	PathRules   map[string]linuxPathRule `json:"path_rules,omitempty"`
 }
@@ -369,7 +397,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 		return err
 	}
 	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, cacheChanged: make(chan struct{}, 1),
-		files: linuxFiles{scope: config.scope(), state: linuxState, run: linuxCommand, show: linuxUnitShow, units: config.Units}}
+		files: linuxFiles{clock: c, scope: config.scope(), state: linuxState, run: linuxCommand, show: linuxUnitShow, units: config.Units}}
 	if err := t.delivery.files.scope.cleanTemporaryFiles(); err != nil {
 		return err
 	}
@@ -396,6 +424,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	codes := linuxRequestCodeStore{path: linuxRequestCodePath(linuxState), log: refused}
 	codes.clear()
 	defer codes.clear()
+	t.withheld = func() { refused("unchecked_units_not_known_to_server") }
 	t.afterPoll = func(reply Reply) error {
 		codes.observe(reply, c.Now())
 		status.Mode, status.Condition = modeInspect, "disconnected"
@@ -522,7 +551,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 				},
 			})
 		}
-		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Arch: scope.Arch, PathRules: config.PathRules})
+		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Unchecked: scope.UncheckedUnits, Arch: scope.Arch, PathRules: config.PathRules})
 	default:
 		return errLinuxUsage
 	}

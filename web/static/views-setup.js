@@ -331,6 +331,7 @@
   }
 
   function verificationHint(kind) {
+    if (V.model.isUnchecked(kind)) return 'VERNIMP cannot see over the network which certificate this service uses. A delivery is never verified.';
     if (kind.read_back_only) return 'Configuration only. A live TLS check is unavailable.';
     const scope = kind.public_endpoint ? 'public endpoint' : 'endpoint';
     if (kind.endpoint_from_target) return `Target supplies the ${scope} for the live check.`;

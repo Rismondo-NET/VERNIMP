@@ -577,6 +577,97 @@ test('a Zabbix service uses its own check, or says why there is none', async () 
   assert.doesNotMatch(page, /allow --service zabbix/);
 });
 
+const openvpn = (...uses) => ({ id: 'openvpn', label: 'OpenVPN', state: 'running', action: 'restart', check: 'none', uses });
+const instance = (name, extra = {}) => site({ config: `/etc/openvpn/server/${name}.conf`, line: 4, unit: `openvpn-server@${name}.service`, port: undefined, names: [], kind: 'unchecked_unit', ...extra });
+function vpnFixture(...uses) {
+  const f = linuxFixture([openvpn(...uses)]);
+  const files = f.adapter.binding_kinds.find(k => k.kind === 'nginx').optional_params;
+  f.adapter.binding_kinds.push({ kind: 'unchecked_unit', agent_platform: 'linux', read_back_only: true, params: ['unit', ...files], optional_params: files });
+  f.host.linux.units = f.host.linux.unchecked_units = ['openvpn-server@tcp.service'];
+  return f;
+}
+
+test('OpenVPN names the restart in the command and says that nothing is verified', () => {
+  const page = vpnFixture(instance('tcp'), instance('udp', { blockers: ['unit_not_allowed'] })).hostPage();
+  assert.match(page, /A delivery restarts openvpn-server@tcp\.service, which ends the connections of all users\. openvpn-server@udp\.service reads the same file and must be restarted by hand\./);
+  assert.match(page, /cannot see over the network which certificate this service uses, so a delivery is never verified/);
+  assert.match(page, /sudo vernimp-agent allow --service openvpn --unit openvpn-server@udp\.service --action restart</);
+  assert.match(page, /Delivery without a live check allowed/);
+  assert.doesNotMatch(page, /No single unit|undefined/);
+});
+
+test('a restart that nobody can check names the way back, and a file without a unit names none', () => {
+  assert.match(vpnFixture(instance('tcp')).hostPage(), /If the service does not keep running for 8 seconds after that, the agent restores the previous files\./);
+  const f = vpnFixture(instance('my site', { unit: undefined, kind: undefined, blockers: ['unit_missing'] }));
+  f.host.observations.inventory.result.linux_services.services[0].unit = 'openvpn-server@other.service';
+  const page = f.hostPage();
+  assert.match(page, /No single unit/);
+  assert.doesNotMatch(page, /openvpn-server@other|allow --service openvpn/);
+});
+
+test('a binding for OpenVPN has no endpoint and only an approved unit', async () => {
+  const f = vpnFixture(instance('tcp'), instance('udp', { blockers: ['unit_not_allowed'] }));
+  await f.start();
+  assert.equal(f.boxes.length, 1);
+  assert.match(f.page, /ends the connections of all users/);
+  assert.deepEqual(filled(f), { unit: 'openvpn-server@tcp.service', fullchain_path: '/srv/tls/site.pem', key_path: '/srv/tls/site.key' });
+  const fields = f.form.fields({});
+  assert.ok(!fields.some(x => x.name === 'endpoints'));
+  assert.deepEqual(plain(fields.find(x => x.name === 'param.unit').options.map(o => o.value)), ['openvpn-server@tcp.service']);
+  assert.match(String(fields.find(x => x.name === 'kind').hint), /so a delivery is never verified\. To restart the service yourself, choose PEM certificate and key files instead/);
+  const values = Object.fromEntries(fields.map(x => [x.name, x.value]));
+  await f.form.onSubmit({ ...values, firstDelivery: 'hold' }, { keyFor: () => 'synthetic' });
+  assert.equal(f.pair.kind, 'unchecked_unit');
+  assert.deepEqual(plain(f.pair.endpoints), []);
+  const none = vpnFixture(instance('tcp'));
+  none.host.linux.unchecked_units = [];
+  await none.start();
+  assert.ok(!none.form?.fields({}).find(x => x.name === 'kind')?.options.some(o => o.value === 'unchecked_unit'));
+});
+
+test('389 Directory Server is watched on its LDAPS port, because its database is not read', () => {
+  const directory = (extra = {}) => ({ id: '389ds', label: '389 Directory Server', state: 'running', uses: [site({ config: '/etc/dirsrv/slapd-example/dse.ldif', line: 3, unit: 'dirsrv@example.service',
+    layout: 'nss', state: 'unsupported', certificate: '/etc/dirsrv/slapd-example/cert9.db', key: undefined, kind: undefined, fingerprint: undefined, names: ['ldap.example.test'], port: 1636, blockers: ['nss_database'], ...extra })] });
+  const page = linuxFixture([directory()]).hostPage();
+  assert.match(page, /neither reads nor changes\. Monitor the LDAPS port/);
+  assert.match(page, /data-action="monitor-add" data-address="ldap\.example\.test:1636" data-protocol="ldaps" data-name="389 Directory Server dirsrv@example\.service"/);
+  assert.doesNotMatch(page, /vernimp-agent allow --service 389ds|Steps for the host/);
+  assert.doesNotMatch(linuxFixture([directory({ port: undefined })]).hostPage(), /monitor-add/);
+  assert.doesNotMatch(linuxFixture([directory()], 'read', 'viewer').hostPage(), /monitor-add/);
+});
+
+test('FreeRADIUS names the restart and what a wrong certificate does', () => {
+  const radius = (extra = {}) => ({ id: 'freeradius', label: 'FreeRADIUS', state: 'running', unit: 'freeradius.service', action: 'restart', check: 'none', config_test: true,
+    uses: [site({ config: '/etc/freeradius/3.0/mods-enabled/eap', port: undefined, names: [], kind: 'unchecked_unit', ...extra })] });
+  const page = linuxFixture([radius()]).hostPage();
+  assert.match(page, /A delivery restarts freeradius\.service, which stops sign-ins to the network for a moment\. Devices check the issuer/);
+  assert.match(page, /never verified/);
+  assert.doesNotMatch(page, /cannot test this configuration/);
+  assert.match(linuxFixture([radius({ blockers: ['unit_not_allowed'] })]).hostPage(), /sudo vernimp-agent allow --service freeradius --unit freeradius\.service --action restart</);
+});
+
+test('strongSwan is reloaded, and an unknown key is explained', () => {
+  const swan = (extra = {}, row = {}) => ({ id: 'strongswan', label: 'strongSwan', state: 'running', unit: 'strongswan.service', action: 'reload', check: 'none',
+    uses: [site({ config: '/etc/swanctl/swanctl.conf', certificate: '/etc/swanctl/x509/vpn.pem', key: '/etc/swanctl/private/vpn.pem', port: undefined, names: [], kind: 'unchecked_unit', ...extra })], ...row });
+  const page = linuxFixture([swan()]).hostPage();
+  assert.match(page, /A delivery reloads strongswan\.service\. Existing tunnels keep running with the previous certificate until they authenticate again\./);
+  assert.match(page, /also succeeds if strongSwan cannot use the certificate or key\./);
+  assert.doesNotMatch(page, /keep running, the agent restores/);
+  assert.match(page, /never verified/);
+  assert.match(linuxFixture([swan({ blockers: ['unit_not_allowed'] })]).hostPage(), /sudo vernimp-agent allow --service strongswan --unit strongswan\.service</);
+  const unknown = linuxFixture([swan({ key: undefined, blockers: ['key_unknown'] })]).hostPage();
+  assert.match(unknown, /strongSwan finds the private key by its content/);
+  assert.doesNotMatch(unknown, /The configuration does not name a private key file/);
+});
+
+test('a delivery without a live check is never called verified', () => {
+  const { model } = vpnFixture(instance('tcp')).V;
+  const place = { bindingId: 'b', kind: 'unchecked_unit', state: 'bound', readBackOnly: true };
+  const d = { state: 'succeeded', stage: 'bound', bindings: [place], endpoints: [] };
+  assert.deepEqual(plain(model.deliveryLabel(d, place)), ['neutral', 'Delivered, never verified']);
+  assert.ok(model.noLiveCheck({ kind: 'unchecked_unit' }, { kind: 'unchecked_unit', read_back_only: true }));
+});
+
 test('GitLab says that only its nginx is reloaded', () => {
   const gitlab = (extra = {}) => nginx([site({ config: '/var/opt/gitlab/nginx/conf/gitlab-http.conf', certificate: '/etc/gitlab/ssl/git.example.test.crt', key: '/etc/gitlab/ssl/git.example.test.key', kind: 'generic_unit', ...extra })],
     { id: 'gitlab', label: 'GitLab (Linux package)', unit: 'gitlab-runsvdir.service' });

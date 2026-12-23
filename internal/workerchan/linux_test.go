@@ -253,6 +253,23 @@ func TestOpenClawOperationsRequireCurrentServiceAndBothPaths(t *testing.T) {
 	}
 }
 
+func TestUncheckedOperationsRequireTheCurrentGrant(t *testing.T) {
+	t.Parallel()
+	b := Binding{Kind: linuxbinding.Unchecked, Params: map[string]string{"unit": "vpn.service", "fullchain_path": "/etc/tls/vpn.pem", "key_path": "/etc/tls/vpn.key"}}
+	scope := &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/tls"}, Units: []string{"vpn.service"}}
+	host := identity{Host: Host{Linux: scope}}
+	for _, op := range []Operation{{Kind: Bind, Binding: &b}, {Kind: ReadBinding, Binding: &b}, {Kind: Inventory, Bindings: []Binding{b}}} {
+		scope.UncheckedUnits = scope.Units
+		if !host.acceptsBindings(op) || (identity{}).acceptsBindings(op) {
+			t.Fatalf("incorrect %s admission", op.Kind)
+		}
+		scope.UncheckedUnits = nil
+		if host.acceptsBindings(op) {
+			t.Fatalf("accepted %s after local removal", op.Kind)
+		}
+	}
+}
+
 func TestPKCS12UnitRequiresExplicitHostAdvertisement(t *testing.T) {
 	t.Parallel()
 	b := Binding{Kind: linuxbinding.PFXUnit, Params: map[string]string{
