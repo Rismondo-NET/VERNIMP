@@ -24,6 +24,9 @@ file. VERNIMP releases make no promise of one.
 | Language | English (United States), Unicode (`040904B0`) |
 | Icon | every image of `worker/windows/setup/installer.ico` (256 PNG, 64, 48, 32, 24, 16), unchanged |
 
+The EXE also contains the license texts. `vernimp-agent.exe licenses` prints
+the notice, the AGPL and the third-party notices.
+
 Each part of a release version must fit a Windows version field (0 to
 65535). A larger part stops the build instead of being truncated.
 

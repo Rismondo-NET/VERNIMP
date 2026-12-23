@@ -76,14 +76,15 @@ func TestAgentPackages(t *testing.T) {
 		}
 		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(body), entry.Name)
 	}
-	for _, name := range []string{"SHA256SUMS", "Setup-Agent.ps1", "Install-Worker.ps1", "Start-Worker.ps1", "Wire.ps1", "TlsValidation.cs", "Export-RoleInventory.ps1", agentrelease.Binary} {
+	for _, name := range []string{"SHA256SUMS", "Setup-Agent.ps1", "Install-Worker.ps1", "Start-Worker.ps1", "Wire.ps1", "TlsValidation.cs", "Export-RoleInventory.ps1", "SOURCE-AND-LICENSES.txt", agentrelease.Binary} {
 		file, err := z.Open(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(file)
 		file.Close()
-		if err != nil || len(body) == 0 || name == agentrelease.Binary && !bytes.Equal(body, binary) {
+		if err != nil || len(body) == 0 || name == agentrelease.Binary && !bytes.Equal(body, binary) ||
+			name == "SOURCE-AND-LICENSES.txt" && (!bytes.Contains(body, []byte("/tree/v")) || !bytes.Contains(body, []byte("GNU AFFERO GENERAL PUBLIC LICENSE"))) {
 			t.Fatalf("invalid %s", name)
 		}
 	}
@@ -106,7 +107,7 @@ func TestAgentPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 		z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil || len(z.File) != 2 || z.File[0].Name != name || z.File[1].Name != "SHA256SUMS" {
+		if err != nil || len(z.File) != 3 || z.File[0].Name != name || z.File[1].Name != "SOURCE-AND-LICENSES.txt" || z.File[2].Name != "SHA256SUMS" {
 			t.Fatalf("invalid Linux kit for %s", arch)
 		}
 		file, err := z.Open(name)
@@ -134,7 +135,7 @@ func TestAgentPackages(t *testing.T) {
 			t.Fatalf("configured kit: %d %v", resp.StatusCode, err)
 		}
 		z, err = zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil || len(z.File) != 3 || z.File[0].Name != "vernimp-setup.json" || z.File[1].Name != name || z.File[2].Name != "SHA256SUMS" {
+		if err != nil || len(z.File) != 4 || z.File[0].Name != "vernimp-setup.json" || z.File[1].Name != name || z.File[2].Name != "SOURCE-AND-LICENSES.txt" || z.File[3].Name != "SHA256SUMS" {
 			t.Fatalf("invalid configured kit for %s", arch)
 		}
 		file, err = z.Open("vernimp-setup.json")

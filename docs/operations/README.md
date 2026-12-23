@@ -94,6 +94,19 @@ The archive digest and tag commit identify the published build. Publisher authen
 
 For a signed deployment, configure matching publisher and recovery keys on the server and on the agents, then install a newer signed release. Reinstalling the same version does not backfill missing evidence. A pinned agent requires a valid signature over a manifest that names its exact version and platform digest before download. Review the [agent protocol](../WORKER-PROTOCOL.md) and [agent guide](../agents/README.md) before rollout. Windows Authenticode is a separate check.
 
+## License and source
+
+VERNIMP is under the AGPL-3.0. **License and source** at the end of the sidebar and on the sign-in page opens `/legal/`. The page names the running version, links to its source code and shows the license texts. It works without signing in and cannot be switched off, so it is not part of the setup guide.
+
+If you run a changed version for other people, the license asks you to offer them the source of that version. This includes commits you have not published and local edits. Do one of the following before others use it:
+
+- Set `SourceURL` in [legal.go](../../legal.go) to your repository and push the tag or commit you build from. The page links to that tag or commit.
+- Publish the complete source of the build as an archive or page and build all programs with `-ldflags "-X github.com/Rismondo-NET/VERNIMP.sourceAddress=https://…"`. The page then links to exactly this address.
+
+If the page says that the version does not name its exact source, do not offer that build to others.
+
+If you pass an agent on, pass on its source address too. The ZIP downloads contain it in `SOURCE-AND-LICENSES.txt`. For the Windows installer it is next to the download under **Hosts**, and `vernimp-agent licenses` prints it.
+
 ## Prepare for recovery
 
 Keep an off-host backup, the matching key and key version in separate custody, the original configuration, and the verified release needed to recover. Protect the backup as sensitive material. Record the last successful restore rehearsal and repeat it after a change to storage or key custody.

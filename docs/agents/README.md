@@ -857,6 +857,10 @@ sudo vernimp-agent allow --update-sha256 HEX --update-version 1.2.3
 
 **Release signing is optional.** It applies only if your server and hosts are configured with publisher pins and you install signed releases. In that case the agent checks the release signature for the exact version and SHA-256 before it downloads anything, and refuses on any mismatch. Without pins, the agent trusts the digest it receives from its pinned server over mutual TLS. The Windows executable has no Authenticode signature unless your publisher signs it.
 
+## License texts
+
+Every agent contains its license, the copyright notice and the licenses of the third-party components. Run `vernimp-agent licenses` on Linux or `vernimp-agent.exe licenses` on Windows to print them.
+
 ## Roll back safely
 
 - **A failed agent update** rolls back by itself, as described above. A digest that was rolled back is not offered again without a specific manual approval.

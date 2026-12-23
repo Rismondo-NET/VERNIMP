@@ -2,6 +2,16 @@
 
 Start with a small, reproducible case. Include the server and agent versions, operating system, integration, expected result and observed result. Use synthetic names and test data. Follow the [security reporting instructions](SECURITY.md) for sensitive findings.
 
+## License of contributions
+
+VERNIMP is licensed under `AGPL-3.0-only`. By contributing you agree that your contribution is published under the same license. You keep your copyright.
+
+Sign off every commit with `git commit -s`. The `Signed-off-by` line certifies the [Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the change or have the right to submit it under this license. If you wrote it for an employer, make sure the employer agrees.
+
+- **Do not paste code from elsewhere** unless its license can be combined with the AGPL. Say in the pull request where it comes from and keep its notice. Questions and answers on websites, vendor samples and generated code count too.
+- **Dependencies** may be under Apache-2.0, BSD, ISC, MIT or MPL-2.0. `go test ./internal/archtest` refuses license texts nobody has reviewed, missing entries in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), files with somebody else's notice and images of unknown origin. It needs a complete Git checkout. It cannot recognize copied code without a notice, so that remains your responsibility.
+- **A new or updated dependency** needs its license text in THIRD-PARTY-NOTICES under the heading `module@version — file`. The test names what is missing. Read a new or changed license text before you add its line to [license-texts.txt](internal/archtest/testdata/license-texts.txt).
+
 ## Build and test
 
 Use the Go version in [go.mod](go.mod) and PowerShell 7. The Windows checks additionally use Node.js, Microsoft Edge, Windows PowerShell 5.1 and Pester 5.9.1 for both PowerShell editions. Linux runs the race detector and needs a C compiler. Go's additional unsafe-pointer checks stay on except in the SQLite driver and its C runtime (the `modernc.org` modules), where they can more than double the run time of database tests.

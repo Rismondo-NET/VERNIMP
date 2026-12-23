@@ -85,6 +85,7 @@
           <p class="gate-note">Lost the administrator password? <a href="#" data-action="show-admin-recovery">Recover administrator access</a>.</p>
         </form>`}
       <p class="login-support">Issue, deliver, verify and renew certificates.</p>
+      <p class="gate-note"><a href="../legal/" target="_blank" rel="noopener">License and source</a></p>
     </section>`;
   };
 

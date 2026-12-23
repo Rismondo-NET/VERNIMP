@@ -12,7 +12,9 @@ Name "VERNIMP Windows agent ${VERSION}"
 Icon "installer.ico"
 OutFile "${OUTPUT}"
 SilentInstall silent
-SetCompressor /SOLID lzma
+; Not lzma: that module of NSIS is under the Common Public License, which does
+; not go together with the AGPL.
+SetCompressor /SOLID zlib
 SetDateSave off
 CRCCheck force
 VIProductVersion "0.0.0.0"
@@ -20,7 +22,7 @@ VIAddVersionKey "ProductName" "VERNIMP Windows agent"
 VIAddVersionKey "FileDescription" "VERNIMP Windows agent setup"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Rismondo NET"
+VIAddVersionKey "LegalCopyright" "Copyright 2026 the VERNIMP authors"
 !include x64.nsh
 !include "Arguments.nsh"
 

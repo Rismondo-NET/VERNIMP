@@ -1449,6 +1449,10 @@ Units without a live check, such as OpenVPN, strongSwan and FreeRADIUS, are an e
 
 To correct this, update the server. The units appear with the next polls of the agent, without a change on the host. If the server must stay on the older version, remove each grant with `sudo vernimp-agent allow --remove --unit UNIT`.
 
+## Run a changed version for other people
+
+The license asks you to offer the source of exactly the version you run to everyone who uses it over the network. Open **License and source** on the sign-in page and follow the source link without signing in. If the page says that the version does not name its exact source, or the link does not lead to your changes, correct this before others use the build. See [License and source](operations/README.md#license-and-source).
+
 ## Change the update source
 
 In **Settings → Platform updates**, expand **Technical details and update policy** to check the release source. If no source is configured, **Set a release source** explains the host steps. Finish recovery or resolve an outstanding preparation first. On a managed host, use `/opt/vernimp/current/vernimp-installer reconfigure` as root to keep the repository and installer record consistent. Enter the approved GitHub `owner/repository`, retain unrelated settings and review the restart. Leave publisher trust unchanged. Refresh status and check the new repository before configuring its access in **Edit update policy**. A token for the previous source cannot authorize the new one.

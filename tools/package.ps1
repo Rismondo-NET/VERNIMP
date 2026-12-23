@@ -81,8 +81,9 @@ try {
     $assetRoots = @('web/static','web/brand','deploy') + $legalFiles
     # The web package embeds the supervised console, cause fragments and Windows tray identity.
     # These inputs are compiled in as sources and also shipped as assets.
+    # legal.go embeds the license texts, which are therefore sources as well.
     # tools/winres writes the Windows agent's version and icon resources.
-    $sourceRoots = @('cmd','internal','worker/windows','web','tools/winres','go.mod','go.sum')
+    $sourceRoots = @('cmd','internal','worker/windows','web','tools/winres','legal.go','go.mod','go.sum')
     $buildRoots = $sourceRoots + $assetRoots
     if (-not $Development) {
         $dirty = @(Invoke-Native git @('status','--porcelain=v1','--untracked-files=all'))
@@ -145,7 +146,7 @@ try {
             $dirtyLines.Add("$state`t$file`t" + $(if ($present) { Get-Sha256 $bytes } else { '-' }))
         }
         if (-not $present) { continue }
-        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|tools/winres/[^/]+\.go$|web/[^/]+\.go$|web/static/(causes/[^/]+\.js|index\.html|[^/]+\.(css|js))$|web/brand/(brand\.json|icon-(192|512)\.png|favicon\.svg|favicon-32\.png|apple-touch-icon\.png|sign-in-art\.jpg|site\.webmanifest)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|go\.(mod|sum)$)') {
+        if ($file -ceq $agentConfigTestUnit -or $file -cmatch '^(cmd/|internal/|worker/windows/|tools/winres/[^/]+\.go$|web/[^/]+\.go$|web/static/(causes/[^/]+\.js|index\.html|[^/]+\.(css|js))$|web/brand/(brand\.json|icon-(192|512)\.png|favicon\.svg|favicon-32\.png|apple-touch-icon\.png|sign-in-art\.jpg|site\.webmanifest)$|deploy/(agent_linux\.go|vernimp-agent[-.][^/]+)$|legal\.go$|go\.(mod|sum)$)' -or $legalFiles -ccontains $file) {
             # Prebuilt objects are linked unseen; the build writes its own.
             if ($file -cmatch '\.syso$') { throw "Refusing to build with a prebuilt object in the source tree: $file" }
             $sources[$file] = $bytes

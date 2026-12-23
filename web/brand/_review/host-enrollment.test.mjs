@@ -504,6 +504,30 @@ test('the Hosts page reads bulk codes', async () => {
   assert.equal(data.enrollmentCodes.items.length, 4);
 });
 
+test('the source of the agent is next to every download', () => {
+  const source = 'https://source.example.test/tree/v1.2.3';
+  const link = `href="${source}" target="_blank" rel="noopener noreferrer">Source code of version 1.2.3</a>`;
+  const packages = [
+    { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3', source },
+    { platform: 'linux-amd64', binary_sha256: 'b'.repeat(64), version: '1.2.3', source },
+  ];
+  const shown = (data) => {
+    const V = hostsConsole('admin');
+    V.current.data = { packages, workerPort: 9443, ...data };
+    V.handlers.get('agent-downloads')();
+    return V.root.markup;
+  };
+  // With a configured installer: once at the installers and once at the manual downloads.
+  // Without one: once for each platform.
+  for (const workerNames of [['worker.example.test'], []]) {
+    assert.equal(shown({ workerNames }).split(link).length - 1, 2);
+  }
+  // A build that does not name its source leads to the page that says so.
+  const unnamed = shown({ workerNames: [], packages: packages.map((p) => ({ ...p, source: 'javascript:alert(1)' })) });
+  assert.doesNotMatch(unnamed, /javascript:|Source code of version/);
+  assert.match(unnamed, /href="\.\.\/legal\/" target="_blank" rel="noopener">License and source<\/a>/);
+});
+
 test('silent installation explains code files, omitting them for adoption, and the optional prompt', () => {
   const packages = [
     { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' },

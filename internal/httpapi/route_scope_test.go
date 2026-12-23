@@ -342,6 +342,7 @@ func TestRouteScopeCoversMuxes(t *testing.T) {
 	check(api, http.MethodGet, "/api/", "/api/v1/not-a-route")
 	check(console, http.MethodGet, "GET /brand/", "/brand/x.svg")
 	check(console, http.MethodGet, "GET /cause-labels.js", "/cause-labels.js")
+	check(console, http.MethodGet, "GET /legal/", "/legal/")
 	check(console, http.MethodGet, "GET /", "/x.html")
 }
 
