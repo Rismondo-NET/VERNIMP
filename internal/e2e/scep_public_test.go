@@ -11,6 +11,7 @@ import (
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
 )
@@ -242,6 +243,25 @@ func TestSCEPPublicCAOrderRunsUnderTheGrant(t *testing.T) {
 	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS {
 		t.Fatalf("under the new grant: %v\n%s", reply.PKIStatus, w.jobs())
 	}
+	// DNS records may remain after the order. Removing them needs the grant, but
+	// the profile may have changed since.
+	covered := func() error {
+		t.Helper()
+		job, err := w.app.Service.Engine.Job(w.ctx, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = w.app.Service.Approvals.Check(w.ctx, w.app.DB.SQL(), job, approval.Scope{Certificate: job.SubjectID, CAProfile: w.caID, DNSProfiles: []string{w.dnsID}})
+		return err
+	}
+	w.exec("UPDATE scep_profiles SET enabled=0,policy=json_set(policy,'$.names.dns',json('[]')) WHERE id=?", created["id"])
+	if err := covered(); err != nil {
+		t.Fatalf("cleaning up after the order: %v", err)
+	}
+	admin.must(204, "DELETE", path+"/grant", nil)
+	if covered() == nil {
+		t.Fatal("cleaning up needs no grant")
+	}
 }
 
 // A grant covers what the profile allows now. An order from before a change
@@ -300,5 +320,39 @@ func TestSCEPPublicCAOrderFollowsTheProfile(t *testing.T) {
 	w.drive()
 	if reply := device.enroll("box.lab.example.test", ""); reply.PKIStatus != wire.SUCCESS {
 		t.Fatalf("with a profile that allows it again: %v\n%s", reply.PKIStatus, w.jobs())
+	}
+}
+
+// Each order is judged by its own key. Another request for the same name does
+// not lend it a key type that the profile allows.
+func TestSCEPPublicCAOrderKeepsItsKeyType(t *testing.T) {
+	w, admin := publicSCEP(t)
+	w.exec("UPDATE ca_profiles SET environment='production' WHERE id=?", w.caID)
+	body := publicBody(w, "Production", "manual")
+	body["keyTypes"] = []string{"rsa-2048", "rsa-3072"}
+	created := admin.must(201, "POST", scepProfiles, body)
+	path := scepProfiles + "/" + created["id"].(string)
+	grant := func() {
+		t.Helper()
+		w.approve(admin, map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "public printers",
+			"objects": []map[string]any{{"type": "scep_profile", "id": created["id"]}}})
+		admin.must(200, "POST", path+"/grant", map[string]any{"grantDays": 30})
+	}
+	order := func(d *scepDevice) {
+		t.Helper()
+		d.enroll("box.lab.example.test", "")
+		admin.must(204, "POST", path+"/requests/"+scepHistory(admin, path)[0]["id"].(string)+"/approve", nil)
+	}
+	grant()
+	small, large := newSCEPDevice(w, created["url"].(string)), newSCEPDeviceWithKey(w, created["url"].(string), 3072)
+	order(small)
+	body["keyTypes"] = []string{"rsa-3072"}
+	admin.must(200, "PUT", path, body)
+	grant()
+	order(large)
+	w.exec("UPDATE ca_profiles SET environment='lab' WHERE id=?", w.caID)
+	w.drive()
+	if a, b := small.enroll("box.lab.example.test", ""), large.enroll("box.lab.example.test", ""); a.PKIStatus != wire.PENDING || b.PKIStatus != wire.SUCCESS || w.ca.Requests(pebbletest.PathFinalize) != 1 {
+		t.Fatalf("2048 bits: %v, 3072 bits: %v, %d certificates\n%s", a.PKIStatus, b.PKIStatus, w.ca.Requests(pebbletest.PathFinalize), w.jobs())
 	}
 }

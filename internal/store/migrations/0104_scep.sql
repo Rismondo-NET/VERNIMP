@@ -76,8 +76,8 @@ CREATE TABLE scep_requests (
   CHECK((state='issued') = (version_id IS NOT NULL)),
   CHECK(version_id IS NULL OR certificate_id IS NOT NULL)
 );
-CREATE UNIQUE INDEX scep_requests_transaction ON scep_requests(profile_id,transaction_id,replaces) WHERE state<>'refused';
-CREATE UNIQUE INDEX scep_requests_request ON scep_requests(profile_id,request_hash,replaces) WHERE state<>'refused';
+CREATE UNIQUE INDEX scep_requests_transaction ON scep_requests(profile_id,transaction_id,replaces,message_type) WHERE state<>'refused';
+CREATE UNIQUE INDEX scep_requests_request ON scep_requests(profile_id,request_hash,replaces,message_type) WHERE state<>'refused';
 CREATE INDEX scep_requests_time ON scep_requests(profile_id,created_ms);
 CREATE INDEX scep_requests_certificate ON scep_requests(certificate_id);
 CREATE UNIQUE INDEX scep_requests_job ON scep_requests(job_id) WHERE job_id<>'';

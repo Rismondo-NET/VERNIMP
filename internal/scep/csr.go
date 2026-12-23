@@ -11,6 +11,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"unicode"
 
 	wire "github.com/smallstep/scep"
 	"github.com/smallstep/scep/x509util"
@@ -203,6 +204,9 @@ func parseSubject(raw []byte) ([]attribute, []byte, error) {
 	}
 	out := []attribute{}
 	for _, set := range sequence {
+		if len(set) == 0 {
+			return nil, nil, badCSR(causeSubject)
+		}
 		for _, entry := range set {
 			kind := subjectTypes[entry.Type.String()]
 			value, ok := entry.Value.(string)
@@ -223,12 +227,15 @@ func parseSubject(raw []byte) ([]attribute, []byte, error) {
 	return out, encoded, nil
 }
 
-// cleanText keeps control characters out of names, inventory and audit rows.
+// cleanText keeps control and invisible characters out of names, inventory and
+// audit rows.
 func cleanText(s string, limit int) bool {
 	if s == "" || len(s) > limit || strings.TrimSpace(s) != s {
 		return false
 	}
-	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || (r >= 0x7f && r < 0xa0) || r == 0xfffd })
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return r < ' ' || (r >= 0x7f && r < 0xa0) || r == 0xfffd || unicode.Is(unicode.Cf, r)
+	})
 }
 
 // otherName is an alternative name that holds a user principal name.
@@ -292,6 +299,7 @@ func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 		return nil
 	}
 	known := 0
+	var uris []string
 	for _, e := range entries {
 		if e.Class != asn1.ClassContextSpecific {
 			return nil, badCSR(causeSAN)
@@ -299,6 +307,9 @@ func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 		switch e.Tag {
 		case 1, 2, 6, 7: // email, DNS, URI and IP address are parsed by crypto/x509
 			known++
+			if e.Tag == 6 {
+				uris = append(uris, string(e.Bytes))
+			}
 		case 0:
 			var other otherName
 			if rest, err := asn1.UnmarshalWithParams(e.FullBytes, &other, "tag:0"); err != nil || len(rest) != 0 || !other.Type.Equal(oidUPN) || !strings.Contains(other.Value, "@") {
@@ -337,8 +348,13 @@ func parseSANs(csr *x509.CertificateRequest, raw []byte) ([]pki.SAN, error) {
 			return nil, err
 		}
 	}
-	for _, uri := range csr.URIs {
-		if err := add(pki.SANURI, uri.String()); err != nil {
+	for i, uri := range uris {
+		// The text stays as requested, because programs compare it. It must be the
+		// usual form of the URI that the profile checks, apart from its case.
+		if i >= len(csr.URIs) || !strings.EqualFold(uri, csr.URIs[i].String()) {
+			return nil, badCSR(causeSAN)
+		}
+		if err := add(pki.SANURI, uri); err != nil {
 			return nil, err
 		}
 	}

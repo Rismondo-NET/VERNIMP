@@ -1,6 +1,7 @@
 package scep
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"database/sql"
@@ -31,6 +32,8 @@ const (
 	intuneCalls = 8
 	// reportFailures ends a round of reports when Microsoft answers none.
 	reportFailures = 3
+	// reportBatch limits how many reports one round sends.
+	reportBatch = 50
 
 	reportPending = "pending"
 	reportSent    = "sent"
@@ -40,8 +43,11 @@ const (
 // intuneLane keeps the calls of one profile apart from those of the others.
 type intuneLane struct {
 	calls chan struct{}
-	// reporting lets one caller at a time send reports.
+	// reporting lets one caller at a time send reports. It guards failed,
+	// which numbers the attempts by request. The longest untried report is next.
 	reporting sync.Mutex
+	attempts  int
+	failed    map[string]int
 }
 
 func (s *Server) lane(profile string) *intuneLane {
@@ -49,7 +55,7 @@ func (s *Server) lane(profile string) *intuneLane {
 	defer s.mu.Unlock()
 	l := s.intune[profile]
 	if l == nil {
-		l = &intuneLane{calls: make(chan struct{}, intuneCalls)}
+		l = &intuneLane{calls: make(chan struct{}, intuneCalls), failed: map[string]int{}}
 		s.intune[profile] = l
 	}
 	return l
@@ -318,7 +324,7 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 		return false
 	}
 	rows, err := s.db().QueryContext(ctx, "SELECT "+recordColumns+`,created_ms FROM scep_requests
-		WHERE profile_id=?1 AND report_state='pending' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 50`, p.ID, transaction)
+		WHERE profile_id=?1 AND report_state='pending' AND state IN ('issued','refused') AND (?2='' OR transaction_id=?2) ORDER BY created_ms LIMIT 1000`, p.ID, transaction)
 	if err != nil {
 		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
 		return false
@@ -339,6 +345,10 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 		s.opts.Log.Error("reports to Intune could not be read", "error", err.Error())
 		return false
 	}
+	slices.SortStableFunc(waiting, func(a, b open) int { return cmp.Compare(lane.failed[a.id], lane.failed[b.id]) })
+	if len(waiting) > reportBatch {
+		waiting = waiting[:reportBatch]
+	}
 	ended, failures := false, 0
 	for _, o := range waiting {
 		err := s.reportOne(ctx, p, o.record)
@@ -351,6 +361,8 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			result, detail["answer"] = reportFailed, "unreachable"
 		case err != nil:
 			s.opts.Log.Warn("a report to Intune was not delivered", "request", o.id, "error", err.Error())
+			lane.attempts++
+			lane.failed[o.id] = lane.attempts
 			if failures++; failures == reportFailures {
 				return ended
 			}
@@ -371,6 +383,7 @@ func (s *Server) report(ctx context.Context, p Profile, transaction string) bool
 			s.opts.Log.Error("the result of a report to Intune was not recorded", "request", o.id, "error", err.Error())
 			return ended
 		}
+		delete(lane.failed, o.id)
 		ended = true
 	}
 	return ended

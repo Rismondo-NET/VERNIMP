@@ -68,8 +68,11 @@ func (s *Server) orderedCertificate(ctx context.Context, tx *sql.Tx, p Profile, 
 	}
 	if found && slices.Equal(c.DNSProfileIDs, p.DNSProfileIDs) {
 		busy, err := s.opts.Orders.Busy(ctx, tx, c.ID)
-		if err != nil || !busy {
+		if err != nil {
 			return c, err
+		}
+		if !busy {
+			return c, s.setKeyType(ctx, tx, &c, row)
 		}
 	}
 	return s.newInventory(ctx, tx, p, row)

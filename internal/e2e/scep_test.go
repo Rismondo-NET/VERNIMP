@@ -31,7 +31,12 @@ type scepDevice struct {
 
 func newSCEPDevice(w *world, url string) *scepDevice {
 	w.t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	return newSCEPDeviceWithKey(w, url, 2048)
+}
+
+func newSCEPDeviceWithKey(w *world, url string, bits int) *scepDevice {
+	w.t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
 	if err != nil {
 		w.t.Fatal(err)
 	}

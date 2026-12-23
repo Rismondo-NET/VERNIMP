@@ -220,6 +220,12 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		}
 		// The same key asks again after its certificate expired or for other
 		// names. That is a new enrollment and needs a new authorization.
+		if renewal {
+			if !known.identity.equal(r.identity) {
+				return reply{}, refuse(wire.BadRequest, causeRenewalName)
+			}
+			return reply{}, refuse(wire.BadRequest, causeReplaced)
+		}
 		replaces = known.version
 	}
 
@@ -235,17 +241,18 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	challenge := ""
 	if renewal {
 		row.kind = "17"
-		replaced, err := s.replaced(ctx, tx, p, previous.version)
-		if err != nil {
-			return reply{}, err
+		replaced := s.checkSuccessors(ctx, tx, p, previous)
+		var no *refusal
+		if replaced != nil && !errors.As(replaced, &no) {
+			return reply{}, replaced
 		}
 		switch {
 		case !p.AllowRenewal:
 			return reply{}, refuse(wire.BadRequest, causeRenewalOff)
 		case !s.now().Before(previousEnd):
 			return reply{}, refuse(wire.BadCertID, causeExpired)
-		case replaced:
-			return reply{}, refuse(wire.BadRequest, causeReplaced)
+		case replaced != nil:
+			return reply{}, replaced
 		case s.now().Before(previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)):
 			return reply{}, refuse(wire.BadTime, causeTooEarly)
 		case !previous.identity.equal(r.identity):
@@ -336,13 +343,16 @@ func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile,
 	return refuse(wire.BadRequest, causeChallengeUnused)
 }
 
+// revokedVersion says whether the version v was revoked at its CA.
+const revokedVersion = `(EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
+	OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint))`
+
 // checkRevoked refuses keys that belong to a revoked certificate of the
 // profile. Such a key is never certified again and authorizes nothing.
 func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key, signer string) error {
 	var revoked bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests q JOIN versions v ON v.id=q.version_id
-		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3)) AND (EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
-		OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint)))`, profile, key, signer).Scan(&revoked); err != nil {
+		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3)) AND `+revokedVersion+`)`, profile, key, signer).Scan(&revoked); err != nil {
 		return err
 	}
 	if revoked {
@@ -351,16 +361,49 @@ func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key
 	return nil
 }
 
-// replaced says whether a certificate was already renewed or is being renewed.
-// It authorizes one successor only. Otherwise a device whose current certificate
-// was revoked could go on with the one before it, and could order any number of
-// certificates. With Intune every renewal has a challenge of its own.
-func (s *Server) replaced(ctx context.Context, q store.Querier, p Profile, version string) (found bool, err error) {
+// checkSuccessors refuses to renew a certificate that is no longer the one the
+// device uses. It authorizes one renewal only, and none once a newer certificate
+// of the same identity was revoked. Otherwise whoever holds an old key could go
+// on after the revocation, and could order any number of certificates. A device
+// that enrolled again after the revocation has the newer certificate and renews.
+// With Intune every renewal has a challenge of its own instead.
+func (s *Server) checkSuccessors(ctx context.Context, q store.Querier, p Profile, previous record) error {
 	if p.Authorization == AuthIntune {
-		return false, nil
+		return nil
 	}
-	return found, q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND replaces=? AND message_type='17' AND state<>'refused')`,
-		p.ID, version).Scan(&found)
+	var renewed bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND replaces=? AND message_type='17' AND state<>'refused')`,
+		p.ID, previous.version).Scan(&renewed); err != nil {
+		return err
+	}
+	if renewed {
+		return refuse(wire.BadRequest, causeReplaced)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT q.identity FROM scep_requests q JOIN versions v ON v.id=q.version_id
+		WHERE q.profile_id=? AND q.rowid>(SELECT rowid FROM scep_requests WHERE id=?) AND `+revokedVersion, p.ID, previous.id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	revoked := false
+	for rows.Next() {
+		var raw string
+		var who identity
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &who); err != nil {
+			return err
+		}
+		revoked = revoked || who.equal(previous.identity)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if revoked {
+		return refuse(wire.BadRequest, causeRevoked)
+	}
+	return nil
 }
 
 // known finds the request a repeated message belongs to. For a renewal that is
@@ -374,7 +417,7 @@ func (s *Server) known(ctx context.Context, q store.Querier, p Profile, transact
 	}
 	where := " AND (" + match + ")"
 	if renewal {
-		where, args = where+" AND replaces=?", append(args, replaces)
+		where, args = where+" AND replaces=? AND message_type='17'", append(args, replaces)
 	}
 	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND state<>'refused'"+
 		where+" ORDER BY created_ms DESC,rowid DESC LIMIT 1", args...))
@@ -455,10 +498,23 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 // certificate, the one this profile already keeps for the same identity, or a
 // new one.
 func (s *Server) inventory(ctx context.Context, tx *sql.Tx, p Profile, row record, certificate string) (store.Certificate, error) {
-	if c, found, err := s.existing(ctx, tx, p, row, certificate); err != nil || found {
+	c, found, err := s.existing(ctx, tx, p, row, certificate)
+	if err != nil {
 		return c, err
 	}
+	if found {
+		return c, s.setKeyType(ctx, tx, &c, row)
+	}
 	return s.newInventory(ctx, tx, p, row)
+}
+
+func (s *Server) setKeyType(ctx context.Context, tx *sql.Tx, c *store.Certificate, row record) error {
+	if c.KeyPolicy == row.keyType {
+		return nil
+	}
+	c.KeyPolicy = row.keyType
+	_, err := tx.ExecContext(ctx, "UPDATE certificates SET key_policy=? WHERE id=?", row.keyType, c.ID)
+	return err
 }
 
 func (s *Server) existing(ctx context.Context, tx *sql.Tx, p Profile, row record, certificate string) (store.Certificate, bool, error) {
@@ -473,16 +529,7 @@ func (s *Server) existing(ctx context.Context, tx *sql.Tx, p Profile, row record
 		}
 	}
 	c, err := store.GetCertificate(ctx, tx, certificate)
-	if err != nil {
-		return c, false, err
-	}
-	if c.KeyPolicy != row.keyType {
-		if _, err := tx.ExecContext(ctx, "UPDATE certificates SET key_policy=? WHERE id=?", row.keyType, c.ID); err != nil {
-			return c, false, err
-		}
-		c.KeyPolicy = row.keyType
-	}
-	return c, true, nil
+	return c, err == nil, err
 }
 
 func (s *Server) newInventory(ctx context.Context, tx *sql.Tx, p Profile, row record) (store.Certificate, error) {

@@ -105,6 +105,82 @@ func TestTheHolderOfARevokedKeyDoesNotRenew(t *testing.T) {
 	d.wantRefusal(d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})), wire.BadRequest, causeRevoked)
 }
 
+// A device that lost its certificate enrolls again, which is no renewal. Revoking
+// the certificate it has now must stop every older one of the same identity.
+func TestAnOlderCertificateStopsWithTheNewestOne(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 26, store.EnvLab, nil)
+	p, challenge := w.profile("Printers", AuthStatic, func(in *ProfileInput) { in.RenewalDays = 30 })
+	names := []string{"a.example.test", "b.example.test"}
+	enroll := func(slot int, names ...string) (*client, *x509.Certificate) {
+		t.Helper()
+		d := w.device(p, slot, challenge, names...)
+		d.template.Subject.CommonName, d.id = "a.example.test", fmt.Sprint("enrollment ", slot)
+		a := d.enroll()
+		if a.status != wire.SUCCESS {
+			t.Fatalf("enrollment %d = %v", slot, a)
+		}
+		return d, a.cert
+	}
+	renew := func(d *client, cert *x509.Certificate, slot int) answer {
+		t.Helper()
+		d.renewal(cert, slot)
+		d.challenge, d.id = "", fmt.Sprint("renewal ", slot)
+		return d.send(d.message(wire.RenewalReq, d.csr(), wrapping{}))
+	}
+	d, first := enroll(1, names...)
+	second := renew(d, first, 2)
+	if second.status != wire.SUCCESS {
+		t.Fatalf("renewal = %v", second)
+	}
+	slices.Reverse(names) // still the same identity
+	_, third := enroll(3, names...)
+	w.revoke(w.version(third).ID)
+	slices.Reverse(d.template.DNSNames)
+	d.wantRefusal(renew(d, second.cert, 4), wire.BadRequest, causeRevoked)
+	// Enrolled again after the revocation, the device renews.
+	back, fourth := enroll(5, names...)
+	if a := renew(back, fourth, 6); a.status != wire.SUCCESS {
+		t.Fatalf("renewal after a new enrollment = %v", a)
+	}
+}
+
+// Many clients derive the transaction ID from the key. A second name under the
+// same key then has the same ID, and must neither block nor multiply a renewal.
+func TestTwoNamesUnderOneKeyRenewOnceEach(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 26, store.EnvLab, nil)
+	p, challenge := w.profile("Printers", AuthStatic, func(in *ProfileInput) { in.RenewalDays = 30 })
+	d := w.device(p, 1, challenge, "one.example.test")
+	d.id = "from the key"
+	first := d.enroll()
+	other := w.device(p, 1, challenge, "two.example.test")
+	other.id = d.id
+	if second := other.enroll(); first.status != wire.SUCCESS || second.status != wire.SUCCESS {
+		t.Fatalf("enrollments = %v, %v", first, second)
+	}
+	d.renewal(first.cert, 1)
+	d.challenge = ""
+	raw := d.message(wire.RenewalReq, d.csr(), wrapping{})
+	next := d.send(raw)
+	if next.status != wire.SUCCESS || next.cert.Equal(first.cert) {
+		t.Fatalf("renewal = %v", next)
+	}
+	for i := range 3 {
+		if again := d.send(raw); again.cert == nil || !again.cert.Equal(next.cert) {
+			t.Fatalf("the repeated renewal = %v", again)
+		}
+		d.id = fmt.Sprint("another ", i)
+		raw = d.message(wire.RenewalReq, d.csr(), wrapping{})
+	}
+	d.renewal(first.cert, 2)
+	d.id = "another key"
+	d.wantRefusal(d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})), wire.BadRequest, causeReplaced)
+	if n := w.count("SELECT count(*) FROM versions"); n != 3 {
+		t.Fatalf("%d certificates", n)
+	}
+}
+
 func TestApprovalChecksTheKeyAgain(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)
@@ -171,7 +247,7 @@ func TestURIPrefixesEndAtAName(t *testing.T) {
 func TestAddressesHaveOneAtSign(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]bool{"alex@example.test": true, "Alex.O'Neil+1@EXAMPLE.test": true, "@example.test": false, "example.test": false,
-		"admin@evil.invalid@example.test": false, "admin @example.test": false, "<admin>@example.test": false, `"a"@example.test`: false,
+		"admin@evil.invalid@example.test": false, "admin @example.test": false, "admin\uff20evil.invalid@example.test": false, "<admin>@example.test": false, `"a"@example.test`: false,
 		"alex@example.test.": false, "alex@evil.invalid": false} {
 		if got := atDomain([]string{"example.test"}, value); got != want {
 			t.Errorf("%s = %v", value, got)
@@ -184,7 +260,7 @@ func TestTheCertificateHoldsOnlyWhatWasChecked(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)
 	p, challenge := w.profile("Users", AuthStatic, func(in *ProfileInput) {
-		in.Names = Names{CommonNames: []string{"*"}, UPNSuffixes: []string{"example.test"}, DNS: []string{"*.example.test"}, URIPrefixes: []string{"urn:device:"}}
+		in.Names = Names{CommonNames: []string{"*"}, UPNSuffixes: []string{"example.test"}, DNS: []string{"*.example.test"}, URIPrefixes: []string{"urn:device:", "IntuneDeviceId://"}}
 	})
 	type smuggled struct {
 		Type  asn1.ObjectIdentifier
@@ -211,6 +287,25 @@ func TestTheCertificateHoldsOnlyWhatWasChecked(t *testing.T) {
 		d.wantRefusal(d.enroll(), wire.BadRequest, causeSAN)
 	}
 
+	for i, change := range []func(*x509.CertificateRequest){
+		func(r *x509.CertificateRequest) {
+			r.ExtraExtensions = []pkix.Extension{userSAN(t, "al\u200bex@example.test")}
+		},
+		func(r *x509.CertificateRequest) {
+			r.ExtraExtensions = []pkix.Extension{userSAN(t, "\u202eal@example.test")}
+		},
+	} {
+		d := w.device(p, 1, challenge, "Alex")
+		d.id = fmt.Sprint("invisible ", i)
+		d.template = x509.CertificateRequest{Subject: pkix.Name{CommonName: "Alex"}}
+		change(&d.template)
+		d.wantRefusal(d.enroll(), wire.BadRequest, causeSAN)
+	}
+	hollow := w.device(p, 1, challenge, "Alex")
+	hollow.id = "empty part of a subject"
+	hollow.template = x509.CertificateRequest{RawSubject: []byte{0x30, 0x02, 0x31, 0x00}, DNSNames: []string{"pc.example.test"}}
+	hollow.wantRefusal(hollow.enroll(), wire.BadRequest, causeSubject)
+
 	// The old T61String type leaves the reader to guess the character set.
 	name := []byte{0x30, 0x0f, 0x31, 0x0d, 0x30, 0x0b, 0x06, 0x03, 0x55, 0x04, 0x03, 0x14, 0x04, 'A', 'l', 'e', 'x'}
 	d := w.device(p, 2, challenge, "Alex")
@@ -220,6 +315,15 @@ func TestTheCertificateHoldsOnlyWhatWasChecked(t *testing.T) {
 	w.ok(err)
 	if a.status != wire.SUCCESS || !bytes.Equal(a.cert.RawSubject, want) || !slices.Equal(a.cert.DNSNames, []string{"pc.example.test"}) || len(a.cert.URIs) != 1 {
 		t.Fatalf("answer = %+v", a)
+	}
+
+	// Programs compare the text of a URI, so its spelling stays.
+	uri, err := asn1.Marshal([]asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 6, Bytes: []byte("IntuneDeviceId://1234-5")}})
+	w.ok(err)
+	managed := w.device(p, 4, challenge, "Phone")
+	managed.template = x509.CertificateRequest{Subject: pkix.Name{CommonName: "Phone"}, ExtraExtensions: []pkix.Extension{{Id: oidSAN, Value: uri}}}
+	if c := managed.enroll(); c.status != wire.SUCCESS || !slices.ContainsFunc(c.cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidSAN) && bytes.Equal(e.Value, uri) }) {
+		t.Fatalf("a device ID = %v", c)
 	}
 
 	// Without a subject the alternative names are critical, and a user principal
@@ -303,21 +407,32 @@ func TestSlowIntuneDoesNotStopOtherProfiles(t *testing.T) {
 	}
 }
 
-// One report that Microsoft cannot process does not hold back the next ones.
-func TestAFailingReportDoesNotStopTheOthers(t *testing.T) {
+// Reports that Microsoft cannot process do not hold back the next ones.
+func TestFailingReportsDoNotStopTheOthers(t *testing.T) {
 	t.Parallel()
 	w, service, p := managed(t, 0)
 	service.Fail(succeeded, http.StatusBadGateway)
-	for i, name := range []string{"one.example.test", "two.example.test"} {
+	for i := range reportFailures + 1 {
+		name := fmt.Sprintf("device%d.example.test", i)
 		service.Issue(name, name)
 		if a := w.device(p, i+1, name, name).enroll(); a.status != wire.PENDING {
-			t.Fatalf("answer = %+v", a)
+			t.Fatalf("answer = %v", a)
+		}
+		if i < reportFailures {
+			service.Fail(succeeded+" txn-"+name, http.StatusBadGateway)
 		}
 	}
 	service.Fail(succeeded, 0)
-	service.Fail(succeeded+" txn-one.example.test", http.StatusBadGateway)
 	w.ok(w.s.Sweep(w.ctx))
-	if n := w.count("SELECT count(*) FROM scep_requests WHERE transaction_id='txn-two.example.test' AND report_state='sent'"); n != 1 {
-		t.Fatal("the second report waits for the first one")
+	w.ok(w.s.Sweep(w.ctx))
+	if n := w.count("SELECT count(*) FROM scep_requests WHERE report_state='sent'"); n != 1 {
+		t.Fatalf("%d reports arrived", n)
+	}
+	for i := range reportFailures {
+		service.Fail(fmt.Sprintf("%s txn-device%d.example.test", succeeded, i), 0)
+	}
+	w.ok(w.s.Sweep(w.ctx))
+	if n := w.count("SELECT count(*) FROM scep_requests WHERE report_state='sent'"); n != reportFailures+1 {
+		t.Fatalf("%d reports arrived in the end", n)
 	}
 }

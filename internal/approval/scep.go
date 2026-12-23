@@ -63,18 +63,21 @@ func (s *Service) CheckSCEPEnrollment(ctx context.Context, q store.Querier, id, 
 const SCEPProfileParam = "scep_profile"
 
 // checkSCEPOrder returns the grant an order at a public CA runs under. The order
-// must belong to an open request of the profile and stay within its CA, DNS
-// profiles, names and key types. All of these count as they are now: a renewed
-// grant covers the order as well, but only for what the profile still allows.
+// must belong to a request of the profile and stay within its CA, DNS profiles,
+// names and key types. All of these count as they are now: a renewed grant
+// covers the order as well, but only for what the profile still allows. Once the
+// request has ended only DNS records are left to remove, which needs the grant
+// but not the names.
 func (s *Service) checkSCEPOrder(ctx context.Context, q store.Querier, job engine.Job, sc Scope) (string, error) {
 	profile := job.Params[SCEPProfileParam]
 	if sc.Action != ActionIssue || sc.Certificate == "" {
 		return "", ErrUnavailable
 	}
-	var grant, raw string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(p.grant_id,''),p.policy FROM scep_profiles p
-		JOIN scep_requests r ON r.profile_id=p.id AND r.job_id=? AND r.certificate_id=? AND r.state='issuing' WHERE p.id=? AND p.enabled=1`,
-		job.ID, sc.Certificate, profile).Scan(&grant, &raw)
+	var grant, raw, state, keyType string
+	var enabled bool
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(p.grant_id,''),p.policy,p.enabled,r.state,r.key_type FROM scep_profiles p
+		JOIN scep_requests r ON r.profile_id=p.id AND r.job_id=? AND r.certificate_id=? WHERE p.id=?`,
+		job.ID, sc.Certificate, profile).Scan(&grant, &raw, &enabled, &state, &keyType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnavailable
 	}
@@ -98,8 +101,10 @@ func (s *Service) checkSCEPOrder(ctx context.Context, q store.Querier, job engin
 	refused := func(name string) bool {
 		return !slices.ContainsFunc(policy.Names.DNS, func(pattern string) bool { return namepolicy.MatchesDNSPattern(name, pattern) })
 	}
-	if slices.ContainsFunc(sc.DNSProfiles, func(id string) bool { return !slices.Contains(policy.DNSProfiles, id) }) ||
-		len(c.Names) == 0 || slices.ContainsFunc(c.Names, refused) || !slices.Contains(policy.KeyTypes, c.KeyPolicy) {
+	if slices.ContainsFunc(sc.DNSProfiles, func(id string) bool { return !slices.Contains(policy.DNSProfiles, id) }) {
+		return "", ErrUnavailable
+	}
+	if state == "issuing" && (!enabled || len(c.Names) == 0 || slices.ContainsFunc(c.Names, refused) || !slices.Contains(policy.KeyTypes, keyType)) {
 		return "", ErrUnavailable
 	}
 	err = s.CheckSCEPEnrollment(ctx, q, grant, profile, sc.CAProfile)

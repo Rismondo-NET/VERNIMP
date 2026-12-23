@@ -296,11 +296,11 @@ func matches(patterns []string, value string) bool {
 	return slices.ContainsFunc(patterns, func(p string) bool { return glob(p, value) })
 }
 
-// atDomain allows exactly one at sign. Programs disagree about which one of
-// several separates the domain.
+// atDomain allows exactly one at sign, and no other character that looks like
+// one. Programs disagree about which one of several separates the domain.
 func atDomain(domains []string, value string) bool {
 	local, domain, ok := strings.Cut(value, "@")
-	return ok && local != "" && !strings.ContainsAny(local, " \t<>()[],;:\\\"") && slices.Contains(domains, strings.ToLower(domain))
+	return ok && local != "" && !strings.ContainsAny(local, " \t<>()[],;:\\\"\uff20\ufe6b") && slices.Contains(domains, strings.ToLower(domain))
 }
 
 // uriWithin says whether value lies below prefix. A prefix that is only a scheme
