@@ -65,6 +65,23 @@ func (u Uses) Of(versionID, fingerprint string) string {
 	return u.fingerprints[fingerprint]
 }
 
+// settled says that an unknown result of the delivery d no longer matters.
+// Nothing repeats an ended job. A later delivery that succeeded says what the
+// target has: one of the same certificate, or one to each place, which can
+// have another certificate by now. A removed target has nothing to say.
+const settled = `(NOT EXISTS (SELECT 1 FROM active_consumers WHERE id=d.consumer_id)
+	OR EXISTS (SELECT 1 FROM deployments later WHERE later.consumer_id=d.consumer_id AND later.certificate_id=d.certificate_id
+		AND later.state='succeeded' AND later.mode='deploy' AND later.created_ms>d.created_ms)
+	OR (EXISTS (SELECT 1 FROM deployment_bindings WHERE deployment_id=d.id)
+		AND NOT EXISTS (SELECT 1 FROM deployment_bindings p WHERE p.deployment_id=d.id AND NOT EXISTS (
+			SELECT 1 FROM deployments later CROSS JOIN deployment_bindings now ON now.deployment_id=later.id AND now.binding_id=p.binding_id
+				WHERE later.consumer_id=d.consumer_id AND later.created_ms>d.created_ms AND later.state='succeeded' AND later.mode='deploy'))))`
+
+// deliveryJobs names the jobs of each delivery. A join with OR would compare
+// every row of the one table with every row of the other.
+const deliveryJobs = `WITH own(job_id,delivery_id) AS MATERIALIZED (SELECT job_id,id FROM deployments WHERE job_id<>''
+	UNION SELECT rollback_job_id,id FROM deployments WHERE rollback_job_id<>'') `
+
 // ReadUses collects every place where VERNIMP last saw or selected a
 // certificate. Evidence never ages out: the last sighting at a place counts
 // until something else is seen there.
@@ -94,17 +111,18 @@ func ReadUses(ctx context.Context, q store.Querier, now time.Time) (Uses, error)
 			UNION ALL SELECT d.version_id,0 FROM deployment_bindings p JOIN deployments d ON d.id=p.deployment_id WHERE p.state IN ('binding','restoring')
 			UNION ALL SELECT d.version_id,0 FROM jobs j JOIN deployments d ON (j.subject_type='deployment' AND j.subject_id=d.id)
 				OR j.id IN (d.job_id,d.rollback_job_id) OR j.idempotency_key='retire_import:'||d.id WHERE j.state NOT IN ('succeeded','failed','cancelled')`, nil},
-		{u.versions, "The result of an agent operation for it was never confirmed.", `SELECT d.version_id,0 FROM worker_operations o
-				JOIN deployments d ON o.delivery_id=d.id OR o.job_id IN (d.job_id,d.rollback_job_id)
-				WHERE o.state NOT IN ('reported','unknown') OR (o.state='unknown' AND o.lease<>'') OR o.artifact_digest IS NOT NULL OR o.password_secret_id IS NOT NULL
-			UNION ALL SELECT d.version_id,0 FROM service_apply_journal a JOIN deployments d ON a.job_id IN (d.job_id,d.rollback_job_id)
+		{u.versions, "The result of an agent operation for it was never confirmed.", deliveryJobs + `, open AS MATERIALIZED (SELECT delivery_id,job_id,state NOT IN ('reported','unknown') OR artifact_digest IS NOT NULL OR password_secret_id IS NOT NULL waits
+				FROM worker_operations WHERE state<>'reported' AND (state<>'unknown' OR lease<>'') OR artifact_digest IS NOT NULL OR password_secret_id IS NOT NULL),
+			found AS (SELECT delivery_id,max(waits) waits FROM (SELECT delivery_id,waits FROM open UNION ALL SELECT own.delivery_id,open.waits FROM open JOIN own ON own.job_id=open.job_id) GROUP BY delivery_id)
+			SELECT d.version_id,0 FROM found CROSS JOIN deployments d ON d.id=found.delivery_id WHERE found.waits OR (d.state<>'succeeded' AND NOT ` + settled + `)
+			UNION ALL SELECT d.version_id,0 FROM service_apply_journal a JOIN own ON own.job_id=a.job_id JOIN deployments d ON d.id=own.delivery_id
 				WHERE a.state NOT IN ('confirmed','superseded')`, nil},
-		// Nothing repeats an ended job. A later delivery that succeeded says
-		// what the target has, and a removed target has nothing to say.
-		{u.versions, "The result of a delivery step is unknown, and no later delivery to this target succeeded.", `SELECT d.version_id,0 FROM steps st JOIN jobs j ON j.id=st.job_id
-			JOIN deployments d ON (j.subject_type='deployment' AND j.subject_id=d.id) OR j.id IN (d.job_id,d.rollback_job_id)
-			JOIN active_consumers c ON c.id=d.consumer_id WHERE st.state IN ('intended','unknown') AND NOT EXISTS (SELECT 1 FROM deployments later
-				WHERE later.consumer_id=d.consumer_id AND later.certificate_id=d.certificate_id AND later.state='succeeded' AND later.created_ms>d.created_ms)`, nil},
+		// The named steps only read.
+		{u.versions, "The result of a delivery step is unknown, and no later delivery to this target succeeded.", deliveryJobs + `, open AS MATERIALIZED (SELECT DISTINCT job_id FROM steps
+				WHERE state IN ('intended','unknown') AND name NOT IN ('plan','verify','verify_control')),
+			found AS (SELECT own.delivery_id FROM open JOIN own ON own.job_id=open.job_id
+				UNION SELECT j.subject_id FROM open JOIN jobs j ON j.id=open.job_id WHERE j.subject_type='deployment')
+			SELECT d.version_id,0 FROM found CROSS JOIN deployments d ON d.id=found.delivery_id WHERE NOT ` + settled, nil},
 		{u.versions, "Another version uses the same key.", `SELECT id,0 FROM versions WHERE key_secret_id IN (
 			SELECT key_secret_id FROM versions WHERE key_secret_id<>'' GROUP BY key_secret_id HAVING count(*)>1)`, nil},
 		{u.versions, "An active approval names it.", `SELECT v.id,0 FROM versions v JOIN approvals a ON a.state='active' AND a.action<>?1

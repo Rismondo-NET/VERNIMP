@@ -1698,7 +1698,7 @@ While production keys are kept without limit, you can still erase them by hand. 
 - still served where a binding, a monitored endpoint, a discovery scan or a host agent last saw it. The last sighting counts until something else is seen there, however old it is. Certificate Transparency entries do not count.
 - used for the console
 - named by an active approval, or waiting for its revocation to be confirmed
-- part of a delivery, rollback, removal or agent operation that is not finished or was never confirmed. A step with an unknown result counts until a later delivery to the same target succeeds or the target is removed.
+- part of a delivery, rollback, removal or agent operation that is not finished or was never confirmed. A step or agent operation with an unknown result counts until a later delivery to the same places succeeds or the consumer is removed.
 
 An archived certificate also stays while any of its versions is in use.
 

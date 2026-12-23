@@ -472,15 +472,22 @@ func TestKeysOfUnsettledDeliveriesStay(t *testing.T) {
 	w.admin().must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
 	delivery, job := w.ids(`SELECT id FROM deployments WHERE version_id=?`, first)[0], w.ids(`SELECT job_id FROM deployments WHERE version_id=?`, first)[0]
 	w.exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr) VALUES('host','agent.example.test','192.0.2.1','lab','fp','active',1,X'')`)
-	step := `UPDATE steps SET state='%s' WHERE job_id='` + job + `' AND name=(SELECT max(name) FROM steps WHERE job_id='` + job + `')`
+	step := `UPDATE steps SET state='%s' WHERE job_id='` + job + `' AND name=(SELECT max(name) FROM steps WHERE job_id='` + job + `' AND name NOT LIKE 'verify%%' AND name<>'plan')`
+	const failed, succeeded = `UPDATE deployments SET state='failed' WHERE version_id<>(SELECT version_id FROM deployments ORDER BY created_ms LIMIT 1)`,
+		`UPDATE deployments SET state='succeeded' WHERE version_id<>(SELECT version_id FROM deployments ORDER BY created_ms LIMIT 1)`
+	operation := `INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms,lease) VALUES('op','call','host','` + job + `','` + delivery + `','unknown','{}',1,'held')`
+	w.exec(`CREATE TEMP TABLE other AS SELECT * FROM certificates; UPDATE other SET id='crt_other',name='Other'; INSERT INTO certificates SELECT * FROM other; DROP TABLE other`)
+	w.exec(`UPDATE deployments SET state='failed' WHERE id='` + delivery + `'`)
+	w.exec(failed)
 	for _, hold := range []struct{ reason, add, remove string }{
-		{"A delivery of it is not finished", `UPDATE deployments SET state='pending' WHERE id='` + delivery + `'`, `UPDATE deployments SET state='superseded' WHERE id='` + delivery + `'`},
-		{"never confirmed", `INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms,lease) VALUES('op','call','host','` + job + `','` + delivery + `','unknown','{}',1,'held')`,
-			`DELETE FROM worker_operations`},
+		{"A delivery of it is not finished", `UPDATE deployments SET state='pending' WHERE id='` + delivery + `'`, `UPDATE deployments SET state='failed' WHERE id='` + delivery + `'`},
 		{"never confirmed", `INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','applied',1)`, `DELETE FROM service_apply_journal`},
-		// A later delivery that succeeded settles what the target has.
-		{"result of a delivery step is unknown", fmt.Sprintf(step, "unknown") + `; UPDATE deployments SET state='failed' WHERE id<>'` + delivery + `'`,
-			`UPDATE deployments SET state='succeeded' WHERE id<>'` + delivery + `'`},
+		// A later delivery that succeeded settles what the target has, also if
+		// the place has another certificate by now.
+		{"never confirmed", operation, succeeded},
+		{"never confirmed", failed, `UPDATE deployments SET state='succeeded' WHERE id='` + delivery + `'`},
+		{"result of a delivery step is unknown", `DELETE FROM worker_operations; UPDATE deployments SET state='failed' WHERE id='` + delivery + `'; ` + fmt.Sprintf(step, "unknown"), succeeded},
+		{"result of a delivery step is unknown", failed, succeeded + `; UPDATE deployments SET certificate_id='crt_other' WHERE id<>'` + delivery + `'`},
 	} {
 		w.exec(hold.add)
 		if i := expiredItem(t, w.admin(), first); i["goes"] != "key" || i["state"] != "held" || !strings.Contains(i["reason"].(string), hold.reason) {
@@ -491,6 +498,9 @@ func TestKeysOfUnsettledDeliveriesStay(t *testing.T) {
 			t.Fatalf("%s: the key is gone", hold.reason)
 		}
 		w.exec(hold.remove)
+		if i := expiredItem(t, w.admin(), first); i["state"] != "due" {
+			t.Fatalf("%s: still held: %v", hold.reason, i)
+		}
 	}
 	backupOK(t, w.cleanupPass())
 	if w.keyOf(first) != 0 {
