@@ -145,7 +145,18 @@ func TestCAReissueWaitsForTheRateLimit(t *testing.T) {
 	}
 }
 
-func TestDirectoryAdministratorStartsCAReissue(t *testing.T) {
+var caReissueRoutes = []string{
+	"GET /api/v1/ca-profiles/{id}/reissue",
+	"POST /api/v1/ca-profiles/{id}/reissue",
+	"POST /api/v1/ca-profiles/{id}/reissue/review",
+	"POST /api/v1/ca-profiles/{id}/reissue/reauth",
+	"POST /api/v1/ca-reissues/{id}/state",
+}
+
+func TestDirectoryAdministratorStartsCAReissue(t *testing.T) { exerciseCAReissue(t) }
+
+func exerciseCAReissue(t *testing.T) *world {
+	t.Helper()
 	w := productionWorld(t, options{noBinding: true})
 	admin := w.admin()
 	w.singleUse(admin, "issue", [2]string{"certificate", w.certID})
@@ -163,6 +174,11 @@ func TestDirectoryAdministratorStartsCAReissue(t *testing.T) {
 	if w.count(`SELECT count(*) FROM approvals WHERE action='reissue_deliver' AND state='active'`) != 1 {
 		t.Fatal("no approval for the production certificate")
 	}
+	started := c.must(200, "GET", reissuePath(caID), nil)["reissue"].(map[string]any)
+	w.expect(started, "state", "running")
+	c.must(200, "POST", "/api/v1/ca-reissues/"+started["id"].(string)+"/state", map[string]any{"state": "stopped"})
+	w.expect(c.must(200, "GET", reissuePath(caID), nil)["reissue"].(map[string]any), "state", "stopped")
+	return w
 }
 
 func TestTenantCAReissue(t *testing.T) {

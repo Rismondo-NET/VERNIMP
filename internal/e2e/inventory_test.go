@@ -107,6 +107,12 @@ func TestEveryEndpointAnswers(t *testing.T) {
 		w.exercised[key] = deleted.exercised[key]
 	}
 
+	// Moving every certificate of a CA needs production ones and a directory.
+	reissued := exerciseCAReissue(t)
+	for _, key := range caReissueRoutes {
+		w.exercised[key] = reissued.exercised[key]
+	}
+
 	// So does erasing the keys of versions that expired long ago.
 	const expiredRoute = "POST /api/v1/certificates/{id}/expired-keys/erase"
 	w.exercised[expiredRoute] = exerciseExpiredKeyErasure(t).exercised[expiredRoute]

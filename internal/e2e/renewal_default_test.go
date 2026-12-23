@@ -9,6 +9,14 @@ import (
 
 const renewalDefaultPath = "/api/v1/policy/renewal-default"
 
+func init() {
+	registerEndpointChecks(beforeSignOut, "default renewal time", func(_ *world, c *client) {
+		c.must(200, "GET", renewalDefaultPath+"?sharePercent=50", nil)
+		c.must(200, "PUT", renewalDefaultPath, shareChange(0, 50))
+		c.must(200, "PUT", renewalDefaultPath, shareChange(50, 0))
+	})
+}
+
 func shareChange(current, next int) map[string]any {
 	return map[string]any{"currentSharePercent": current, "sharePercent": next}
 }
