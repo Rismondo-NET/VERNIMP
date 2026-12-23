@@ -144,7 +144,7 @@ func (s *Service) actionScope(ctx context.Context, q ApprovalQuestion) (approval
 			return sc, store.ErrNotFound
 		}
 		if q.MCPPreview || approval.IsMCP(ctx) {
-			return sc, invalid("approve a SCEP enrollment grant from a console session")
+			return sc, invalid("approve a SCEP or EST enrollment grant from a console session")
 		}
 		return s.SCEP.GrantScope(ctx, s.DB.SQL(), q.SCEPProfileID)
 	}

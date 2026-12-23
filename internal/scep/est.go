@@ -1,0 +1,318 @@
+package scep
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
+	"encoding/asn1"
+	"encoding/base64"
+	"errors"
+	"math"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/smallstep/pkcs7"
+	wire "github.com/smallstep/scep"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// EST (RFC 7030 with RFC 8951) is a second way into the profiles of this
+// package. It carries plain requests over TLS, so there is no registration
+// authority. Everything after the request is read is shared with SCEP.
+const (
+	estPrefix = "/.well-known/est/"
+	estCerts  = "application/pkcs7-mime"
+	// A request in base64 with line breaks.
+	maxESTBody = 2 * maxCSR
+)
+
+var (
+	oidRSA    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
+	oidEC     = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+	curveOIDs = map[string]asn1.ObjectIdentifier{string(pki.ECDSAP256): {1, 2, 840, 10045, 3, 1, 7}, string(pki.ECDSAP384): {1, 3, 132, 0, 34}}
+	rsaSizes  = map[string]int{"rsa-2048": 2048, "rsa-3072": 3072, "rsa-4096": 4096}
+)
+
+// SplitESTPath returns the profile ID, which is the label of the address, and
+// the operation.
+func SplitESTPath(u *url.URL) (id, operation string, ok bool) {
+	rest, ok := strings.CutPrefix(u.Path, estPrefix)
+	if !ok || u.RawPath != "" {
+		return "", "", false
+	}
+	id, operation, ok = strings.Cut(rest, "/")
+	return id, operation, ok && id != "" && len(id) <= 64
+}
+
+// ESTAddress is the address of a profile, or empty while the listener is off.
+func (s *Server) ESTAddress(id string) string {
+	if s.opts.ESTOrigin == "" {
+		return ""
+	}
+	return s.opts.ESTOrigin + estPrefix + id
+}
+
+// ServeEST answers a device. It must be reached over a TLS connection that ends
+// in this process, because the client certificate is taken from there and from
+// nowhere else.
+func (s *Server) ServeEST(w http.ResponseWriter, r *http.Request) {
+	id, operation, ok := SplitESTPath(r.URL)
+	if !ok || r.TLS == nil {
+		Missing(w)
+		return
+	}
+	method, serve := http.MethodGet, s.estEnroll
+	switch operation {
+	case "cacerts":
+		serve = s.estCACerts
+	case "csrattrs":
+		serve = s.estAttributes
+	case "simpleenroll", "simplereenroll":
+		method = http.MethodPost
+	default: // fullcmc and serverkeygen are optional and not offered
+		Missing(w)
+		return
+	}
+	p, source, ok := s.inService(w, r, ProtocolEST, id)
+	if !ok {
+		return
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		fail(w, http.StatusMethodNotAllowed, "use "+method+" for "+operation)
+		return
+	}
+	serve(w, r, p, source)
+}
+
+// estCACerts returns the issuing CA and its parents. A public CA is only known
+// from the certificates it has issued.
+func (s *Server) estCACerts(w http.ResponseWriter, r *http.Request, p Profile, _ string) {
+	chain, err := s.issuerChain(r.Context(), p)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && len(chain) == 0) {
+		fail(w, http.StatusNotFound, "no CA certificate is available yet")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	s.writeCertificates(w, estCerts, chain)
+}
+
+// issuerChain is the issuing CA and its parents, or ErrNotFound as long as a
+// public CA has issued nothing.
+func (s *Server) issuerChain(ctx context.Context, p Profile) ([]*x509.Certificate, error) {
+	if p.Issuer == issuerVernimp {
+		return s.ca.Chain(ctx, s.db(), p.CAID)
+	}
+	var chain string
+	err := s.db().QueryRowContext(ctx, `SELECT v.chain_pem FROM versions v JOIN certificates c ON c.id=v.certificate_id
+		WHERE c.ca_profile_id=? AND v.chain_pem<>'' ORDER BY v.created_ms DESC,v.rowid DESC LIMIT 1`, p.CAID).Scan(&chain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pki.ParseCertificatesPEM([]byte(chain))
+}
+
+// writeCertificates sends a certs-only PKCS #7 message in base64.
+func (s *Server) writeCertificates(w http.ResponseWriter, kind string, certs []*x509.Certificate) {
+	var ders bytes.Buffer
+	for _, c := range certs {
+		ders.Write(c.Raw)
+	}
+	data, err := pkcs7.DegenerateCertificate(ders.Bytes())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	s.writeBase64(w, kind, data)
+}
+
+// writeBase64 names the encoding as RFC 7030 did, because older clients look at
+// it. RFC 8951 lets every other client ignore it.
+func (s *Server) writeBase64(w http.ResponseWriter, kind string, data []byte) {
+	w.Header().Set("Content-Transfer-Encoding", "base64")
+	s.write(w, kind, []byte(base64.StdEncoding.EncodeToString(data)))
+}
+
+// estAttributes tells the device which keys the profile accepts, unless it
+// accepts all of them.
+func (s *Server) estAttributes(w http.ResponseWriter, _ *http.Request, p Profile, _ string) {
+	data, err := csrAttributes(p.KeyTypes)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if data == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.writeBase64(w, "application/csrattrs", data)
+}
+
+// csrAttributes encodes the CsrAttrs of RFC 8951 for a choice of key types: an
+// attribute with the curves, and one with the RSA size. The type has no way to
+// offer several sizes, so then it names only the algorithm.
+func csrAttributes(allowed []string) ([]byte, error) {
+	if !slices.ContainsFunc(slices.Concat(keyTypes, curveTypes), func(k string) bool { return !slices.Contains(allowed, k) }) {
+		return nil, nil
+	}
+	type attribute struct {
+		Type   asn1.ObjectIdentifier
+		Values any `asn1:"set"`
+	}
+	var out []any
+	var curves []asn1.ObjectIdentifier
+	var sizes []int
+	for _, k := range allowed {
+		if oid, ok := curveOIDs[k]; ok {
+			curves = append(curves, oid)
+		} else {
+			sizes = append(sizes, rsaSizes[k])
+		}
+	}
+	if len(curves) > 0 {
+		out = append(out, attribute{oidEC, curves})
+	}
+	switch len(sizes) {
+	case 0:
+	case 1:
+		out = append(out, attribute{oidRSA, sizes})
+	default:
+		out = append(out, oidRSA)
+	}
+	return asn1.Marshal(out)
+}
+
+// estEnroll answers simpleenroll, which needs an enrollment secret, and
+// simplereenroll, which needs the certificate being renewed.
+func (s *Server) estEnroll(w http.ResponseWriter, r *http.Request, p Profile, source string) {
+	m := &message{kind: wire.PKCSReq}
+	secret := ""
+	if strings.HasSuffix(r.URL.Path, "/simplereenroll") {
+		m.kind = wire.RenewalReq
+		if len(r.TLS.PeerCertificates) > 0 {
+			m.signer = r.TLS.PeerCertificates[0]
+		}
+	} else if _, secret, _ = r.BasicAuth(); secret == "" {
+		askSecret(w)
+		return
+	}
+	if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/pkcs10" {
+		fail(w, http.StatusUnsupportedMediaType, "send the certificate request as application/pkcs10")
+		return
+	}
+	if ok, wait := s.profiles.Allow(p.ID); !ok {
+		tooMany(w, wait)
+		return
+	}
+	body, answered, err := readBody(w, r, maxESTBody)
+	if answered {
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, "the request could not be read")
+		return
+	}
+	t := s.enter()
+	if t == nil {
+		busy(w)
+		return
+	}
+	defer t.leave()
+	answer, err := s.estDecide(r, p, m, body, secret, source)
+	var no *refusal
+	switch {
+	case errors.As(err, &no):
+		s.estRefuse(w, no)
+	case err != nil:
+		s.failed(w, err)
+	case answer.status == wire.PENDING:
+		w.Header().Set("Retry-After", "30")
+		fail(w, http.StatusAccepted, "the certificate is being issued, repeat the request")
+	default:
+		s.writeCertificates(w, estCerts+"; smime-type=certs-only", answer.certs[:1])
+	}
+}
+
+func (s *Server) estDecide(r *http.Request, p Profile, m *message, body []byte, secret, source string) (reply, error) {
+	req, err := parseEST(body, r.TLS)
+	var answer reply
+	if err == nil {
+		// EST has no transactions. A device repeats a request with the same key.
+		m.transaction, req.secret = req.key, secret
+		if p.Issuer == issuerACME {
+			err = s.settle(r.Context(), p.ID)
+		}
+		if err == nil {
+			answer, err = s.decide(r.Context(), p, m, req)
+		}
+	}
+	var no *refusal
+	if errors.As(err, &no) {
+		s.recordRefusal(r.Context(), p, m, req, no, source)
+	}
+	return answer, err
+}
+
+// parseEST reads the body of an enrollment. A challenge password in it is a
+// proof that the request was made for this connection (RFC 7030, section 3.5).
+func parseEST(body []byte, connection *tls.ConnectionState) (*request, error) {
+	clean := strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(string(body))
+	der, err := base64.StdEncoding.DecodeString(clean)
+	if err != nil {
+		return nil, badCSR(causeCSR)
+	}
+	req, err := parseCSR(der, true)
+	if err != nil || req.challenge == "" {
+		return req, err
+	}
+	binding := connection.TLSUnique
+	if connection.Version >= tls.VersionTLS13 { // RFC 9266
+		if binding, err = connection.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32); err != nil {
+			return nil, err
+		}
+	}
+	if len(binding) == 0 || subtle.ConstantTimeCompare([]byte(req.challenge), []byte(base64.StdEncoding.EncodeToString(binding))) != 1 {
+		return req, badCSR(causeBinding)
+	}
+	return req, nil
+}
+
+func askSecret(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="est", charset="UTF-8"`)
+	fail(w, http.StatusUnauthorized, "the enrollment secret is missing, wrong, used up or expired")
+}
+
+// estRefuse tells the device what it can correct in its request. Every other
+// reason is only in the enrollment history.
+func (s *Server) estRefuse(w http.ResponseWriter, no *refusal) {
+	switch causeKind(no.cause) {
+	case causeChallenge, causeChallengeUsed:
+		askSecret(w)
+	case causeAlgorithm, causeSignature, causeCSR, causeKeyType, causeCA, causeExtension, causeSubject, causeSubjectField, causeSAN, causeNoName, causeBinding, causeRenewalName, causeOpenName:
+		fail(w, http.StatusBadRequest, causeText(no.cause))
+	case causeOrder:
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(no.wait.Seconds()))))
+		fail(w, http.StatusForbidden, "the public CA did not issue the certificate, the reason is in the enrollment history of the profile")
+	case causeLimit:
+		w.Header().Set("Retry-After", "600")
+		fail(w, http.StatusTooManyRequests, "too many requests")
+	default:
+		fail(w, http.StatusForbidden, "the enrollment was refused, the reason is in the enrollment history of the profile")
+	}
+}

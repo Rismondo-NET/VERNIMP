@@ -42,7 +42,7 @@ func RecordHolds(ctx context.Context, q store.Querier, registry *adapters.Regist
 				AND (r.published_ms IS NULL OR g.id IS NULL OR g.crl_number<r.crl_number OR g.crl_this_update_ms<=v.not_after_ms)`},
 		{"An ACME client is recognized by it.",
 			`SELECT e.version_id FROM csr_enrollments e WHERE e.version_id IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (` + nextEnrolled + `)`},
-		{"It was revoked. The key of its SCEP device must not be certified again.",
+		{"It was revoked. The key of its device must not be certified again.",
 			`SELECT q.version_id FROM scep_requests q JOIN versions v ON v.id=q.version_id WHERE v.id IN (SELECT value FROM json_each(?1))
 				AND (EXISTS (SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
 					OR EXISTS (SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint))`},

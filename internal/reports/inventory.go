@@ -108,7 +108,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 	}
 	rows, err := q.QueryContext(ctx, `SELECT c.id,c.name,c.names,c.environment,issuer.name,COALESCE(v.key_policy,c.key_policy),
 		c.ca_profile_id,ca.source,c.renew_before_days,c.paused,
-		COALESCE(e.source,CASE WHEN sc.profile_id IS NOT NULL THEN 'scep' END,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),COALESCE(sc.profile_id,''),
+		COALESCE(e.source,json_extract(sp.policy,'$.protocol'),CASE WHEN sp.id IS NOT NULL THEN 'scep' END,''),COALESCE(e.profile_id,''),COALESCE(e.account_id,''),COALESCE(sp.id,''),
 		v.id,v.order_id,v.not_before_ms,v.not_after_ms,v.created_ms,v.received_ms,v.clock_disagreement_ms,v.clock_setback_ms,v.renewal_hold_ms,
 		COALESCE(v.fingerprint IN (`+revokedLeaves+`), 0),
 		EXISTS(SELECT 1 FROM alerts a WHERE a.object_type='certificate' AND a.object_id=c.id AND a.state='open')
@@ -117,6 +117,7 @@ func inventoryEntries(ctx context.Context, q store.Querier, now time.Time, renew
 	JOIN ca_profiles issuer ON issuer.id=COALESCE(v.ca_profile_id,c.ca_profile_id)
 	LEFT JOIN csr_enrollments e ON e.certificate_id=c.id
 	LEFT JOIN (SELECT certificate_id,min(profile_id) AS profile_id FROM scep_requests WHERE certificate_id IS NOT NULL GROUP BY certificate_id) sc ON sc.certificate_id=c.id
+	LEFT JOIN scep_profiles sp ON sp.id=sc.profile_id
 	WHERE c.archived=0 AND (NOT ? OR c.owner_team_id IN (SELECT value FROM json_each(?)))
 	ORDER BY c.name,c.id`, limited, string(ids))
 	if err != nil {

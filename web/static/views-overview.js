@@ -89,12 +89,12 @@
       scep_profile: `#settings/scep/${encodeURIComponent(a.objectId)}`,
       discovery_ct_watch: '#discovery/ct-watches',
       sign_in: '#settings/signin',
-      system: ['restored', 'backup_stale'].includes(a.condition) ? '#settings/backup' : /^update_/.test(a.condition) ? '#settings/updates' : '#alerts',
+      system: a.objectId === 'est' ? '#settings/scep' : ['restored', 'backup_stale'].includes(a.condition) ? '#settings/backup' : /^update_/.test(a.condition) ? '#settings/updates' : '#alerts',
     })[a.objectType] || '#alerts';
     return V.ui.hrefOpen(href) ? href : '#alerts';
   };
   V.alertHref = objectHref;
-  const OBJECT_WORDS = { certificate: 'certificate', consumer: 'consumer', ca_profile: 'CA profile', dns_profile: 'DNS provider', connection_profile: 'target connection', deployment: 'delivery', job: 'job', worker_host: 'host', agent_release: 'update settings', release: 'platform updates', sign_in: 'sign-in settings', acme_profile_account: 'ACME profile', scep_profile: 'SCEP profile' };
+  const OBJECT_WORDS = { certificate: 'certificate', consumer: 'consumer', ca_profile: 'CA profile', dns_profile: 'DNS provider', connection_profile: 'target connection', deployment: 'delivery', job: 'job', worker_host: 'host', agent_release: 'update settings', release: 'platform updates', sign_in: 'sign-in settings', acme_profile_account: 'ACME profile', scep_profile: 'enrollment profile' };
   /** Where the button of an alert leads, in words: the update alerts lead to the updates page, not to "it". */
   const objectWord = (a) => a.installation ? INSTALLATION_PAGES[installationPage(a)] :
     a.objectType === 'system' && ['backup_stale', 'restored'].includes(a.condition) ? 'backup' :

@@ -65,7 +65,7 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 		checks = append(checks,
 			check{`SELECT 1 FROM certificates c,json_each(c.dns_profile_ids) d WHERE d.value=?`, "a certificate still uses this DNS profile. Keep it for renewal and create a separate profile for other zones"},
 			check{`SELECT 1 FROM team_dns_profiles WHERE dns_profile_id=?`, "review this DNS profile in Settings → Teams and remove its assignment first"},
-			check{`SELECT 1 FROM scep_profiles p,json_each(p.policy,'$.dnsProfileIds') d WHERE d.value=?`, "a SCEP profile uses this DNS profile. Change it in Settings → SCEP first"},
+			check{`SELECT 1 FROM scep_profiles p,json_each(p.policy,'$.dnsProfileIds') d WHERE d.value=?`, "a SCEP or EST profile uses this DNS profile. Change it in Settings → SCEP and EST first"},
 			check{`SELECT 1 FROM dns_records WHERE dns_profile_id=?`, "DNS challenge history needs this profile. Keep it and create a separate profile"},
 		)
 	} else {
@@ -78,7 +78,7 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 			check{`SELECT 1 FROM certificates c WHERE c.ca_profile_id=? AND NOT (c.archived=1 AND c.name LIKE '% (deleted '||c.id||')')`, "a certificate still uses this CA. Keep its profile for renewal and history"},
 			check{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "the history of a deleted certificate needs this CA. Keep its profile"},
 			check{`SELECT 1 FROM team_ca_profiles WHERE ca_profile_id=?`, "review this CA in Settings → Teams and remove its assignment first"},
-			check{`SELECT 1 FROM scep_profiles WHERE ca_id=?`, "a SCEP profile issues from this CA. Delete it in Settings → SCEP first"},
+			check{`SELECT 1 FROM scep_profiles WHERE ca_id=?`, "a SCEP or EST profile issues from this CA. Delete it in Settings → SCEP and EST first"},
 			check{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "review the templates on this CA and remove unused templates first"},
 			check{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "order history needs this CA. Keep its profile"},
 			check{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1`, "certificates were reissued from or to this CA. Keep its profile for their history"},

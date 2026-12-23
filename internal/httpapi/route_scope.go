@@ -49,6 +49,7 @@ const (
 	viaMCPToken          routeSource = "mcp-token"
 	viaACMEProfile       routeSource = "acme-profile" // /acme/{profile}/
 	viaSCEPProfile       routeSource = "scep-profile" // /scep/{profile}
+	viaESTProfile        routeSource = "est-profile"  // /.well-known/est/{profile}/ on the EST listener
 	viaIssuingCA         routeSource = "issuing-ca"   // CA ID in the plain /pki/ file name
 )
 
@@ -108,29 +109,33 @@ const (
 // internal_ca, agent_console_address and platform_updates. A crossing that
 // reaches another platform table through those handlers is not excluded.
 var crossings = map[string]crossing{
-	"POST /api/v1/tenants/restore":          {scopeTenant, "the platform administrator fences and restores one linked cell (app/tenant_restore.go)"},
-	"GET /acme/{profile}/directory":         {scopePlatform, profileLookup},
-	"GET /acme/{profile}/new-nonce":         {scopePlatform, profileLookup},
-	"HEAD /acme/{profile}/new-nonce":        {scopePlatform, profileLookup},
-	"POST /acme/{profile}/account/{id}":     {scopePlatform, profileLookup},
-	"POST /acme/{profile}/authz/{id}":       {scopePlatform, profileLookup},
-	"POST /acme/{profile}/certificate/{id}": {scopePlatform, profileLookup},
-	"POST /acme/{profile}/challenge/{id}":   {scopePlatform, profileLookup},
-	"POST /acme/{profile}/finalize/{id}":    {scopePlatform, profileLookup},
-	"POST /acme/{profile}/key-change":       {scopePlatform, profileLookup},
-	"POST /acme/{profile}/new-account":      {scopePlatform, profileLookup},
-	"POST /acme/{profile}/new-order":        {scopePlatform, profileLookup},
-	"POST /acme/{profile}/order/{id}":       {scopePlatform, profileLookup},
-	"POST /acme/{profile}/orders/{id}":      {scopePlatform, profileLookup},
-	"POST /acme/{profile}/revoke-cert":      {scopePlatform, profileLookup},
-	"GET /scep/{profile}":                   {scopePlatform, scepLookup},
-	"POST /scep/{profile}":                  {scopePlatform, scepLookup},
-	"POST /api/v1/scep-profiles":            {scopePlatform, scepIndex},
-	"DELETE /api/v1/scep-profiles/{id}":     {scopePlatform, scepIndex},
-	"GET /pki/ca_{id}-g{generation}.crl":    {scopePlatform, issuerLookup},
-	"GET /pki/ca_{id}-g{generation}.crt":    {scopePlatform, issuerLookup},
-	"HEAD /pki/ca_{id}-g{generation}.crl":   {scopePlatform, issuerLookup},
-	"HEAD /pki/ca_{id}-g{generation}.crt":   {scopePlatform, issuerLookup},
+	"POST /api/v1/tenants/restore":                   {scopeTenant, "the platform administrator fences and restores one linked cell (app/tenant_restore.go)"},
+	"GET /acme/{profile}/directory":                  {scopePlatform, profileLookup},
+	"GET /acme/{profile}/new-nonce":                  {scopePlatform, profileLookup},
+	"HEAD /acme/{profile}/new-nonce":                 {scopePlatform, profileLookup},
+	"POST /acme/{profile}/account/{id}":              {scopePlatform, profileLookup},
+	"POST /acme/{profile}/authz/{id}":                {scopePlatform, profileLookup},
+	"POST /acme/{profile}/certificate/{id}":          {scopePlatform, profileLookup},
+	"POST /acme/{profile}/challenge/{id}":            {scopePlatform, profileLookup},
+	"POST /acme/{profile}/finalize/{id}":             {scopePlatform, profileLookup},
+	"POST /acme/{profile}/key-change":                {scopePlatform, profileLookup},
+	"POST /acme/{profile}/new-account":               {scopePlatform, profileLookup},
+	"POST /acme/{profile}/new-order":                 {scopePlatform, profileLookup},
+	"POST /acme/{profile}/order/{id}":                {scopePlatform, profileLookup},
+	"POST /acme/{profile}/orders/{id}":               {scopePlatform, profileLookup},
+	"POST /acme/{profile}/revoke-cert":               {scopePlatform, profileLookup},
+	"GET /scep/{profile}":                            {scopePlatform, scepLookup},
+	"POST /scep/{profile}":                           {scopePlatform, scepLookup},
+	"GET /.well-known/est/{profile}/cacerts":         {scopePlatform, scepLookup},
+	"GET /.well-known/est/{profile}/csrattrs":        {scopePlatform, scepLookup},
+	"POST /.well-known/est/{profile}/simpleenroll":   {scopePlatform, scepLookup},
+	"POST /.well-known/est/{profile}/simplereenroll": {scopePlatform, scepLookup},
+	"POST /api/v1/scep-profiles":                     {scopePlatform, scepIndex},
+	"DELETE /api/v1/scep-profiles/{id}":              {scopePlatform, scepIndex},
+	"GET /pki/ca_{id}-g{generation}.crl":             {scopePlatform, issuerLookup},
+	"GET /pki/ca_{id}-g{generation}.crt":             {scopePlatform, issuerLookup},
+	"HEAD /pki/ca_{id}-g{generation}.crl":            {scopePlatform, issuerLookup},
+	"HEAD /pki/ca_{id}-g{generation}.crt":            {scopePlatform, issuerLookup},
 	// Identities live in the platform file; changing one acts in the cell.
 	"POST /api/v1/session/recover":                   {scopeTenant, "revokes the user's MCP tokens (authn/recover.go)"},
 	"POST /api/v1/session/password":                  {scopeTenant, "revokes the user's MCP tokens (authn/accounts.go:134 via accounts.go:54)"},

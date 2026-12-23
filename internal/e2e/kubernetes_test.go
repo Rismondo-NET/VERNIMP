@@ -394,6 +394,21 @@ func TestKubernetesSecretReplacedDuringARenewal(t *testing.T) {
 	}
 }
 
+// Renewal failed until the certificate had expired. The new one is delivered
+// without a person, although the expired one cannot be restored.
+func TestKubernetesLateRenewalNeedsNobody(t *testing.T) {
+	w := newKubernetes(t, false, false)
+	w.deliver()
+	w.drive()
+	w.ended(deploy.StateSucceeded, "bound", "", w.fingerprint(), 1)
+	if _, err := w.app.DB.SQL().Exec("UPDATE versions SET not_after_ms=? WHERE certificate_id=?", store.Ms(w.clk.Now().Add(-time.Hour)), w.certID); err != nil {
+		t.Fatal(err)
+	}
+	renewForRotation(w.world)
+	w.drive()
+	w.ended(deploy.StateSucceeded, "bound", "", w.fingerprint(), 2)
+}
+
 func TestKubernetesLostAnswerAfterCreate(t *testing.T) {
 	w := newKubernetes(t, true, false)
 	w.d.SetFaults(kubernetesdouble.Faults{LostAnswer: 1})

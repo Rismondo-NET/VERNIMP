@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/smallstep/pkcs7"
 
@@ -70,30 +71,44 @@ func (s *Server) AllowsPlain(ctx context.Context, u *url.URL) bool {
 	return err == nil && p.Enabled && p.AllowHTTP
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+// inService finds the profile behind an address and applies the limit for the
+// source, which it returns. Without ok the request has been answered.
+func (s *Server) inService(w http.ResponseWriter, r *http.Request, protocol, id string) (p Profile, source string, ok bool) {
+	source, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		source = r.RemoteAddr
 	}
+	p, err = s.profile(r.Context(), s.db(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.internal(w, err)
+		return p, source, false
+	}
+	if err != nil || !p.Enabled || p.Protocol != protocol || (protocol == ProtocolSCEP && p.RAExpiresAt == nil) {
+		Missing(w)
+		return p, source, false
+	}
+	// The limit comes after the lookup. Otherwise repeated requests would tell a
+	// disabled profile from an unknown one, which has no server to count them.
+	allowed, wait := s.sources.Allow(ratelimit.SourceKey(source))
+	if !allowed {
+		tooMany(w, wait)
+	}
+	return p, source, allowed
+}
+
+func tooMany(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	fail(w, http.StatusTooManyRequests, "too many requests")
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	id, ok := SplitPath(r.URL)
 	if !ok {
 		Missing(w)
 		return
 	}
-	p, err := s.profile(r.Context(), s.db(), id)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.internal(w, err)
-		return
-	}
-	if err != nil || !p.Enabled || p.RAExpiresAt == nil {
-		Missing(w)
-		return
-	}
-	// The limit comes after the lookup. Otherwise repeated requests would tell a
-	// disabled profile from an unknown one, which has no server to count them.
-	if ok, wait := s.sources.Allow(ratelimit.SourceKey(host)); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		fail(w, http.StatusTooManyRequests, "too many requests")
+	p, host, ok := s.inService(w, r, ProtocolSCEP, id)
+	if !ok {
 		return
 	}
 	if len(r.URL.RawQuery) > maxQuery {
@@ -138,21 +153,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile, message, host string) {
 	if ok, wait := s.profiles.Allow(p.ID); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		fail(w, http.StatusTooManyRequests, "too many requests")
+		tooMany(w, wait)
 		return
 	}
 	var raw []byte
 	var err error
 	if r.Method == http.MethodPost {
-		if r.Header.Get("Content-Encoding") != "" {
-			fail(w, http.StatusUnsupportedMediaType, "send the message without content encoding")
-			return
-		}
-		raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxMessage))
-		var large *http.MaxBytesError
-		if errors.As(err, &large) {
-			fail(w, http.StatusRequestEntityTooLarge, "the message is too large")
+		var answered bool
+		if raw, answered, err = readBody(w, r, maxMessage); answered {
 			return
 		}
 	} else {
@@ -179,6 +187,31 @@ func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile,
 	}
 	defer t.leave()
 	data, err := s.operate(r.Context(), p, raw, host, t)
+	if err != nil {
+		s.failed(w, err)
+		return
+	}
+	s.write(w, pkiType, data)
+}
+
+// readBody reads a request body of at most limit bytes. answered says that it
+// was refused already.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) (raw []byte, answered bool, err error) {
+	if r.Header.Get("Content-Encoding") != "" {
+		fail(w, http.StatusUnsupportedMediaType, "send the message without content encoding")
+		return nil, true, nil
+	}
+	raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		fail(w, http.StatusRequestEntityTooLarge, "the message is too large")
+		return nil, true, nil
+	}
+	return raw, false, err
+}
+
+// failed answers a request that has no outcome.
+func (s *Server) failed(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errBusy):
 		busy(w)
@@ -192,10 +225,8 @@ func (s *Server) pkiOperation(w http.ResponseWriter, r *http.Request, p Profile,
 	case errors.Is(err, errLater):
 		w.Header().Set("Retry-After", "60")
 		fail(w, http.StatusServiceUnavailable, "the challenge could not be checked, try again later")
-	case err != nil:
-		s.internal(w, err)
 	default:
-		s.write(w, pkiType, data)
+		s.internal(w, err)
 	}
 }
 
@@ -252,25 +283,26 @@ func (s *Server) write(w http.ResponseWriter, kind string, data []byte) {
 }
 
 func (s *Server) internal(w http.ResponseWriter, err error) {
-	s.opts.Log.Error("SCEP request failed", "error", err.Error())
+	s.opts.Log.Error("an enrollment request failed", "error", err.Error())
 	w.Header().Set("Retry-After", "30")
 	fail(w, http.StatusInternalServerError, "the request could not be completed")
 }
 
 // caCertificates returns the registration authority followed by the issuing CA
-// and its parents. Behind a public CA there is only the registration authority.
+// and its parents. A public CA is only known from the certificates it has issued,
+// so before the first one there is only the registration authority.
 func (s *Server) caCertificates(ctx context.Context, p Profile) ([]byte, string, error) {
 	credentials, err := s.credentials(ctx, s.db(), p.ID)
 	if err != nil {
 		return nil, "", err
 	}
 	ra := credentials[0].cert
-	if p.Issuer != issuerVernimp {
-		return ra.Raw, "application/x-x509-ca-cert", nil
-	}
-	chain, err := s.ca.Chain(ctx, s.db(), p.CAID)
-	if err != nil {
+	chain, err := s.issuerChain(ctx, p)
+	if err != nil && !(p.Issuer == issuerACME && errors.Is(err, store.ErrNotFound)) {
 		return nil, "", err
+	}
+	if len(chain) == 0 {
+		return ra.Raw, "application/x-x509-ca-cert", nil
 	}
 	var ders bytes.Buffer
 	ders.Write(ra.Raw)

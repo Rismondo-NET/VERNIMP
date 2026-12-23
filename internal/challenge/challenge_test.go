@@ -598,24 +598,30 @@ func TestAnOrderHoldsAllOfItsTLSNamesOrNone(t *testing.T) {
 }
 
 func TestConnectionsAreBounded(t *testing.T) {
-	b := &bounded{sources: map[string]int{}}
-	for range maxPerSource {
-		if !b.enter("203.0.113.5") {
-			t.Fatal("refused too early")
+	b := Bounded(nil)
+	fill := func(source string, private bool) (n int) {
+		for b.enter(source, private) {
+			n++
 		}
+		return n
 	}
-	if b.enter("203.0.113.5") {
-		t.Error("one source got more than its share")
+	if n := fill("203.0.113.5", false); n != maxPerSource || b.Full() {
+		t.Errorf("a client on the internet got %d connections", n)
 	}
-	for b.enter("") { // a proxy in a private network
+	// A proxy in a private network gets more, but leaves room for others.
+	if n := fill("10.0.0.5", true); n != maxPerPrivateSource || !b.Full() || b.Full() {
+		t.Errorf("a private address got %d connections", n)
 	}
-	if b.open != maxConnections || b.enter("203.0.113.6") {
+	if n := fill("10.0.0.6", true); n != maxConnections-maxPerPrivateSource-maxPerSource || !b.Full() {
+		t.Errorf("a second private address got %d connections", n)
+	}
+	if b.open != maxConnections || b.enter("203.0.113.6", false) || !b.Full() {
 		t.Errorf("%d connections", b.open)
 	}
 	for range maxPerSource {
 		b.exit("203.0.113.5")
 	}
-	if len(b.sources) != 0 || !b.enter("203.0.113.6") {
+	if b.sources["203.0.113.5"] != 0 || !b.enter("203.0.113.6", false) {
 		t.Error("closed connections are still counted")
 	}
 }

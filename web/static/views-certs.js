@@ -28,9 +28,10 @@
   const RENEWAL_MODES = [{ value: 'auto', label: 'Use the default renewal time' }, { value: 'override', label: 'Choose days before expiry' }];
   const manualSigning = (c) => c.renewalSource === 'manual' || !!c.manual;
   const orderActive = (job) => ['queued', 'running'].includes(job?.state);
+  const enrolled = (c) => ['scep', 'est'].includes(c.source); // by a device, through an enrollment profile
   function renewalTiming(c) {
     if (c.source === 'acme_server') return 'Renewed by the ACME client.';
-    if (c.source === 'scep') return 'Renewed by the device through SCEP.';
+    if (enrolled(c)) return `Renewed by the device through ${c.source.toUpperCase()}.`;
     if (c.source === 'csr') return 'Renew by submitting a CSR.';
     const mismatch = c.renewalOverrideDoesNotFit && html`<small class="error-text">The chosen number of days does not fit this certificate’s lifetime. VERNIMP uses a share of the lifetime instead.</small>`;
     if (c.paused) return html`Automatic renewal and delivery are paused. Work already queued can continue.${mismatch}`;
@@ -59,7 +60,7 @@
     button(html`Rename…<span class="visually-hidden"> ${c.name}</span>`, { action: 'rename-certificate', data: { id: c.id } });
   function archiveAction(c, detail = false) {
     if (!managesInventory()) return '';
-    if (c.source) return detail ? '' : html`<small>${c.source === 'acme_server' ? 'ACME client' : c.source === 'scep' ? 'SCEP device' : 'External CSR'} · Cannot archive</small>`;
+    if (c.source) return detail ? '' : html`<small>${c.source === 'acme_server' ? 'ACME client' : enrolled(c) ? c.source.toUpperCase() + ' device' : 'External CSR'} · Cannot archive</small>`;
     const text = c.archived ? 'Restore paused…' : detail ? 'Remove from inventory…' : 'Remove…';
     const label = html`${text}<span class="visually-hidden"> ${c.name}</span>`;
     if (!c.archived && c.totalBindings > 0) return linkButton(label, `#certificates/${encodeURIComponent(c.id)}?remove=1`);
@@ -230,7 +231,7 @@
           <small class="break">${environment(c.environment)} CA profile · ${c.caProfile}</small>
           ${!limited && V.consoleTLS?.inventoryLink(c, consoleNames)}
           ${!limited && c.source === 'acme_server' && html`<small><a href="#settings/acme/${c.acmeProfileId}">ACME server</a></small>`}
-          ${!limited && c.source === 'scep' && html`<small><a href="#settings/scep/${c.scepProfileId}">SCEP</a></small>`}
+          ${!limited && enrolled(c) && html`<small><a href="#settings/scep/${c.scepProfileId}">${c.source.toUpperCase()}</a></small>`}
           ${!limited && c.source === 'csr' && html`<small><a href="#certificates/sign-csr/${c.id}">CSR</a></small>`}` },
         { id: 'state', label: 'Status', type: 'severity', value: (c) => urgency(V.ui.certificateState(c)[0]), cell: V.ui.certificateStatus },
         { id: 'expires', label: 'Expires', type: 'date', first: 'asc', fit: true, value: (c) => c.notAfter, cell: (c) => c.notAfter ? date(c.notAfter) : 'Not issued' },
@@ -1125,6 +1126,7 @@
       body: html`<p>Ask ${caName} to permanently revoke this version for “${acmeReasons[reasonCode]}”. Clients may reject it immediately.</p>
         <p>Serial <code class="break">${v.serial}</code><br>SHA-256 ${fingerprint(v.fingerprint)}</p>
         <p>Delivery of this leaf stops even if the request fails. Work already in progress may finish. Installed copies stay in place. Replace them separately and check the endpoints.</p>
+        ${V.model.deviceRevocation(c)}
         ${targets.length > 0 && html`<p>Check these bound systems for this version.</p><ul>${targets.map((name) => html`<li class="break">${name}</li>`)}</ul>`}
         <p>No replacement is ordered. ${c.paused || c.archived ? 'Renewal stays paused.' : 'The renewal schedule stays unchanged.'}</p>`,
       question: { action: 'acme_revoke_version', certificateId: c.id, versionId: v.id, caProfileId: caId, reasonCode },
@@ -1262,8 +1264,8 @@
       return html`${title(c.name, c.names.join(', '), html`${act}${certificateRenameAction(c)}${V.replacements?.namesAction(c)}${archiveAction(c, true)}`)}
         ${c.revisionLinks?.map((link) => html`<p class="break">${link.original ? 'Original certificate' : 'Revision'} · <a href="#certificates/${encodeURIComponent(link.id)}">${link.name}</a>${link.archived && ' (archived)'}</p>`)}
         ${c.source && managesInventory() && html`<p class="muted">${c.source === 'acme_server'
-          ? 'An ACME client enrolled this certificate. Client enrollments cannot be archived here.' : c.source === 'scep'
-          ? 'A device enrolled this certificate through SCEP. Device enrollments cannot be archived here.'
+          ? 'An ACME client enrolled this certificate. Client enrollments cannot be archived here.' : enrolled(c)
+          ? `A device enrolled this certificate through ${c.source.toUpperCase()}. Device enrollments cannot be archived here.`
           : 'This certificate was signed from an external CSR. It cannot be archived here.'}</p>`}
         ${withdrawal ? html`<p class="notice" role="status"><strong>Delivery blocked for version ${c.currentVersion}.</strong>
           ${acmeOutcomes[withdrawal.state]} Check installed copies and arrange replacement separately. Renewal settings are unchanged.</p>`
@@ -1317,7 +1319,7 @@
           <div><dt>CA profile</dt><dd>${c.issuingCa ? html`<a href="${V.issuingCA.href(c.issuingCa.id)}">${c.caProfile}</a>` : c.caProfile}</dd></div>
           ${V.templates.certificateTemplateDetail(c)}
           ${c.source === 'acme_server' && html`<div><dt>Source</dt><dd><a href="#settings/acme/${c.acmeProfileId}">ACME server</a><small>Account ${c.acmeAccountId}</small></dd></div>`}
-          ${c.source === 'scep' && html`<div><dt>Source</dt><dd><a href="#settings/scep/${c.scepProfileId}">SCEP profile</a></dd></div>`}
+          ${enrolled(c) && html`<div><dt>Source</dt><dd><a href="#settings/scep/${c.scepProfileId}">${c.source.toUpperCase()} profile</a></dd></div>`}
           ${c.source === 'csr' && html`<div><dt>Source</dt><dd><a href="#certificates/sign-csr/${c.id}">CSR request and downloads</a></dd></div>`}
           ${!c.issuingCa && !manual && !c.adcsProfile && !c.acmePreauthorizedOnly && html`<div><dt>DNS providers</dt><dd><ul class="plain">${c.dnsProfiles.map((p) => html`<li>${p.name}</li>`)}</ul></dd></div>`}
           <div><dt>Key</dt><dd>${c.keyPolicy}</dd></div>
@@ -3026,6 +3028,8 @@
       const kind = consumer.manifest?.binding_kinds?.find(k => k.kind === binding.kind);
       const receipts = Object.entries(p.lossyRollbackAcknowledgements || {});
       const notice = rollbackNotice(consumer);
+      // Without a receipt too: replacing an expired certificate needs no consent, but it cannot come back.
+      const lossy = receipts.length > 0 || !!notice && p.notes.some((n) => n.endsWith(notice));
       return html`<h4>What will change on ${consumer.name}</h4>
         ${p.observedAt && html`<p>Host inspection from ${when(p.observedAt)}. The agent checks again before writing.</p>`}
         ${changesTable(p, consumer)}
@@ -3036,7 +3040,7 @@
           <div><dt>Selected now</dt><dd>${change?.from ? html`The certificate with fingerprint <code>${shortFp(change.from)}…</code>` : p.notes.some((n) => /already selects/.test(n)) ? 'This version is already selected here.' : consumer.manifest?.capabilities.in_process ? 'Default console selection.' : 'Nothing is selected here.'}</dd></div>
           <div><dt>Selected afterwards</dt><dd>${newest ? `Version ${newest.number}` : 'The new version'} as <code>${p.objectName}</code>, ${p.objectExists ? 'which is already on the system' : 'which is put on the system first'}${change?.to ? html`; fingerprint <code>${shortFp(change.to)}…</code>` : ''}</dd></div>
           <div><dt>Checked afterwards</dt><dd>${!kind?.endpoint_from_target && binding.endpoints?.length ? html`${binding.endpoints.map((e) => html`<code>${e.host}:${e.port}</code> `)}<small>VERNIMP connects to each and sees which certificate it serves.</small>` : plannedCheck(binding, kind)}</dd></div>
-          <div><dt>Rollback</dt><dd>${!change ? 'No change to this binding. Review the other destinations above.' : receipts.length ? notice : change?.from
+          <div><dt>Rollback</dt><dd>${!change ? 'No change to this binding. Review the other destinations above.' : lossy ? notice : change?.from
             ? !policy ? 'Your team view does not include the automatic rollback policy. Confirm recovery options with an administrator.'
               : policy.autoRollback
                 ? html`If an endpoint does not serve the new certificate, VERNIMP puts the previous selection (<code>${shortFp(change.from)}…</code>) back by itself and checks again.`

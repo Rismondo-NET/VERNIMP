@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -288,6 +289,19 @@ func exerciseSCEPGrant(t *testing.T) *world {
 	question := admin.must(200, "POST", "/api/v1/approvals/preview", map[string]any{"action": "scep_grant_create", "scepProfileId": profile})
 	if question["production"] != true || question["required"] != "single_use" {
 		t.Fatalf("preview = %v", question)
+	}
+	// The console finds the profile by the words in front of its ID.
+	script, err := os.ReadFile("../../web/static/approvals.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := false
+	for _, object := range question["productionObjects"].([]any) {
+		label, found := strings.CutSuffix(object.(string), " "+profile)
+		named = named || found && strings.Contains(string(script), "['"+label+"', 'scep_profile']")
+	}
+	if !named {
+		t.Fatalf("the console has no label for %v", question["productionObjects"])
 	}
 	approval := map[string]any{"kind": "single_use", "action": "scep_grant_create", "reason": "printers of the test site",
 		"objects": []map[string]any{{"type": "scep_profile", "id": profile}}}

@@ -417,7 +417,7 @@ func (s *Service) certificateHolds(ctx context.Context, q store.Querier, c store
 	if err != nil {
 		return nil, err
 	}
-	add(HoldEnrollment, use.Enrollments, "An ACME or SCEP client or the owner of an external CSR can request it again. End that enrollment under Settings, ACME server or SCEP.",
+	add(HoldEnrollment, use.Enrollments, "An ACME, SCEP or EST client or the owner of an external CSR can request it again. End that enrollment under Settings, ACME server or SCEP and EST.",
 		"%d enrollments can request it again. End them under Settings, ACME server.")
 	add(HoldBinding, use.Bindings, "It has a binding. Remove it on the certificate or consumer page.", "It has %d bindings. Remove them on the certificate or consumer page.")
 	add(HoldSwitch, use.Switches, "A binding was switched to another certificate that is not delivered yet. Deliver it from the consumer page.",

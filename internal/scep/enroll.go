@@ -2,6 +2,7 @@ package scep
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
 	"encoding/asn1"
@@ -43,6 +44,7 @@ type record struct {
 	identity                                                     identity
 	material                                                     []byte
 	state, info, cause, certificate, version, job, report        string
+	challengeHash                                                string // only to write
 }
 
 const recordColumns = `id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,key_type,identity,material,state,fail_info,cause,COALESCE(certificate_id,''),COALESCE(version_id,''),job_id,report_state`
@@ -100,7 +102,11 @@ func (s *Server) operate(ctx context.Context, p Profile, raw []byte, source stri
 	if err != nil {
 		return nil, err
 	}
-	return m.answer(credentials[0], r)
+	ra := credentials[0]
+	if m.ra != nil {
+		ra = *m.ra
+	}
+	return m.answer(ra, r)
 }
 
 func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credentials []raCredential) (reply, *request, error) {
@@ -135,20 +141,11 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 		r, err := s.getCert(ctx, p, m, plain)
 		return r, nil, err
 	}
-	req, err := parseCSR(plain)
+	req, err := parseCSR(plain, false)
 	if err != nil {
 		return reply{}, nil, err
 	}
-	enroll := func() (r reply, err error) {
-		err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
-			r, err = s.enroll(ctx, tx, p, m, req)
-			return err
-		})
-		if errors.Is(err, issuingca.ErrCSRPolicy) {
-			err = refuse(wire.BadRequest, causeIssuer)
-		}
-		return r, err
-	}
+	enroll := func() (reply, error) { return s.decide(ctx, p, m, req) }
 	r, err := enroll()
 	if p.Authorization == AuthIntune {
 		r, err = s.withIntune(ctx, p, m, req, r, err, enroll)
@@ -156,8 +153,21 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	return r, req, err
 }
 
+// decide runs one enrollment in a transaction of its own.
+func (s *Server) decide(ctx context.Context, p Profile, m *message, req *request) (r reply, err error) {
+	err = s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		r, err = s.enroll(ctx, tx, p, m, req)
+		return err
+	})
+	if errors.Is(err, issuingca.ErrCSRPolicy) {
+		err = refuse(wire.BadRequest, causeIssuer)
+	}
+	return r, err
+}
+
 // signedBy finds the certificate of this profile that signed the message. The
-// CMS signature has already proven possession of its key.
+// CMS signature, or with EST the TLS handshake, has already proven possession of
+// its key.
 func (s *Server) signedBy(ctx context.Context, q store.Querier, p Profile, signer *x509.Certificate) (record, time.Time, error) {
 	var end int64
 	row := q.QueryRowContext(ctx, `SELECT q.id,v.not_after_ms FROM scep_requests q JOIN versions v ON v.id=q.version_id
@@ -182,16 +192,23 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	if !p.Enabled {
 		return reply{}, errMissing
 	}
-	previous, previousEnd, err := s.signedBy(ctx, tx, p, m.signer)
-	renewal := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return reply{}, err
+	// An EST device without a certificate has no signer. Its secret comes with
+	// the login.
+	var previous record
+	var previousEnd time.Time
+	renewal := false
+	if m.signer != nil {
+		previous, previousEnd, err = s.signedBy(ctx, tx, p, m.signer)
+		renewal = err == nil
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return reply{}, err
+		}
 	}
 	if !renewal {
 		if m.kind != wire.PKCSReq {
 			return reply{}, refuse(wire.BadCertID, causeUnknownSigner)
 		}
-		if digestOf(m.signer.RawSubjectPublicKeyInfo) != r.key {
+		if m.signer != nil && digestOf(m.signer.RawSubjectPublicKeyInfo) != r.key {
 			return reply{}, refuse(wire.BadMessageCheck, causeSignerMismatch)
 		}
 	}
@@ -199,8 +216,63 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		return reply{}, err
 	}
 
-	allowed := p.allow(r) // completes the identity, which the comparison below needs
-	replaces := previous.version
+	a := attempt{previous: previous, previousEnd: previousEnd, allowed: p.allow(r)} // allow completes the identity
+	if a.unused, a.unseen, err = s.newChallenge(ctx, tx, p, r); err != nil {
+		return reply{}, err
+	}
+	if renewal {
+		// A device can sign with the certificate it has and still enroll anew.
+		// Whoever created a challenge for it decided that.
+		anew := a.unused && p.Authorization == AuthOneTime
+		if anew {
+			// A challenge whose only order was refused can lie in the device for
+			// years. Once it is of no use, the device may still renew.
+			answer, err := s.attempt(ctx, tx, p, m, r, a)
+			var no *refusal
+			if !errors.As(err, &no) || no.cause != causeChallengeUsed {
+				return answer, err
+			}
+			anew, a.unused, a.unseen = false, false, false
+		} else {
+			if anew, err = s.enrolledAnew(ctx, tx, p, r, previous); err != nil {
+				return reply{}, err
+			}
+		}
+		if !anew {
+			a.renewal = true
+			answer, err := s.attempt(ctx, tx, p, m, r, a)
+			var no *refusal
+			if !errors.As(err, &no) {
+				return answer, err
+			}
+			ok, e := s.mayEnrollAnew(ctx, tx, p, r)
+			if e != nil {
+				return reply{}, e
+			}
+			if !ok {
+				return reply{}, err
+			}
+			a.renewal = false
+		}
+	}
+	return s.attempt(ctx, tx, p, m, r, a)
+}
+
+// attempt is one way to read a request: as the renewal of the certificate that
+// signed it, or as a new enrollment.
+type attempt struct {
+	renewal     bool
+	previous    record // what produced the certificate that signed the message
+	previousEnd time.Time
+	allowed     error
+	// unused says that the challenge has not led to a certificate or an open
+	// request yet, unseen that no order was placed for it either.
+	unused, unseen bool
+}
+
+func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message, r *request, a attempt) (reply, error) {
+	previous, renewal := a.previous, a.renewal
+	replaces := previous.version // a new enrollment keeps it too, so that the signer can poll
 	known, err := s.known(ctx, tx, p, m.transaction, r, renewal, replaces)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return reply{}, err
@@ -209,25 +281,47 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		if known.key != r.key {
 			return reply{}, refuse(wire.BadRequest, causeTransaction)
 		}
-		if known.state != stateIssued {
-			return s.outcome(ctx, tx, known)
+		rows := []record{known}
+		if !renewal {
+			// The same key can have a newer request for these names, and one for
+			// other names that is still open.
+			same, err := s.withKey(ctx, tx, p, r.key)
+			if err != nil {
+				return reply{}, err
+			}
+			if i := slices.IndexFunc(same, func(o record) bool { return o.identity.equal(r.identity) }); i >= 0 {
+				rows = append(rows, same[i])
+			}
+			if replaces = same[0].version; same[0].state != stateIssued {
+				rows = append(rows, same[0])
+			}
 		}
-		v, err := store.GetVersion(ctx, tx, known.version)
-		if err != nil && !errors.Is(err, store.ErrNotFound) { // retention deletes only expired versions
-			return reply{}, err
+		for _, row := range rows {
+			answers, err := s.answers(ctx, tx, row, r, a.unused)
+			if err != nil {
+				return reply{}, err
+			}
+			if !answers {
+				continue
+			}
+			if p.Protocol == ProtocolEST && !renewal {
+				if err := s.checkCollector(ctx, tx, p, row, r); err != nil {
+					return reply{}, err
+				}
+			}
+			if err := row.waitsFor(r, renewal); err != nil {
+				return reply{}, err
+			}
+			return s.outcome(ctx, tx, row)
 		}
-		if err == nil && s.now().Before(v.NotAfter) && known.identity.equal(r.identity) {
-			return s.outcome(ctx, tx, known)
-		}
-		// The same key asks again after its certificate expired or for other
-		// names. That is a new enrollment and needs a new authorization.
+		// The same key asks again after its certificate expired, for other names or
+		// with a new challenge. That is a new enrollment and needs an authorization.
 		if renewal {
 			if !known.identity.equal(r.identity) {
 				return reply{}, refuse(wire.BadRequest, causeRenewalName)
 			}
 			return reply{}, refuse(wire.BadRequest, causeReplaced)
 		}
-		replaces = known.version
 	}
 
 	if err := s.requireWork(ctx, tx); err != nil {
@@ -239,6 +333,10 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	}
 	row := record{id: store.NewID("scr"), profile: p.ID, transaction: m.transaction, kind: "19", hash: r.hash, key: r.key,
 		replaces: replaces, keyType: r.keyType, identity: r.identity, state: stateIssuing}
+	failed, err := s.failedOrder(ctx, tx, p, r.identity, previous.version)
+	if err != nil {
+		return reply{}, err
+	}
 	challenge := ""
 	if renewal {
 		row.kind = "17"
@@ -250,11 +348,11 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		switch {
 		case !p.AllowRenewal:
 			return reply{}, refuse(wire.BadRequest, causeRenewalOff)
-		case !s.now().Before(previousEnd):
+		case !s.now().Before(a.previousEnd):
 			return reply{}, refuse(wire.BadCertID, causeExpired)
 		case replaced != nil:
 			return reply{}, replaced
-		case s.now().Before(previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)):
+		case s.now().Before(a.previousEnd.Add(-time.Duration(p.RenewalDays) * 24 * time.Hour)):
 			return reply{}, refuse(wire.BadTime, causeTooEarly)
 		case !previous.identity.equal(r.identity):
 			return reply{}, refuse(wire.BadRequest, causeRenewalName)
@@ -270,10 +368,17 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 				return reply{}, refuse(wire.BadRequest, causeChallenge)
 			}
 		case AuthOneTime:
-			if challenge, err = s.useChallenge(ctx, tx, p.ID, r.challenge, r.identity); err != nil {
+			if challenge, err = s.resumeOrder(ctx, tx, failed, r); err == nil && challenge == "" {
+				challenge, err = s.useChallenge(ctx, tx, p.ID, r.secret, r.identity)
+			}
+			if err != nil {
 				return reply{}, err
 			}
+			if failed != nil && challenge != failed.challenge {
+				failed = nil // somebody created another secret for this device
+			}
 		case AuthManual:
+			failed = nil // somebody decides about each request
 			if p.Pending >= maxPending {
 				return reply{}, refuse(wire.BadRequest, causeQueue)
 			}
@@ -283,16 +388,25 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 			return reply{}, refuse(wire.BadRequest, causeChallenge)
 		}
 	}
-	if allowed != nil {
-		return reply{}, allowed
+	if p.Authorization == AuthIntune {
+		if row.challengeHash = digestOf([]byte(r.challenge)); a.unseen {
+			failed = nil // Intune is asked below whether it created this one
+		}
+	}
+	if a.allowed != nil {
+		return reply{}, a.allowed
 	}
 	if p.Issuer == issuerACME {
 		if err := s.checkForwarded(ctx, tx, p, r.challenge, challenge); err != nil {
 			return reply{}, err
 		}
 	}
+	if failed != nil && s.now().Before(failed.next) {
+		return reply{}, &refusal{info: wire.BadRequest, cause: causeOrder, wait: failed.next.Sub(s.now())}
+	}
+	// An order counts even if the public CA refused it.
 	var recent int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM scep_requests WHERE profile_id=? AND state<>'refused' AND created_ms>?",
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM scep_requests WHERE profile_id=? AND (state<>'refused' OR job_id<>'') AND created_ms>?",
 		p.ID, store.Ms(s.now().Add(-time.Hour))).Scan(&recent); err != nil {
 		return reply{}, err
 	}
@@ -316,24 +430,108 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 	}
 	row.material = []byte(store.JSONString(stored))
 	now := store.Ms(s.now())
-	if _, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,identity,key_type,material,state,challenge_id,created_ms,updated_ms)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?,?)`, row.id, p.ID, row.transaction, row.kind, row.hash, row.key, row.replaces, store.JSONString(row.identity),
-		row.keyType, row.material, row.state, challenge, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,identity,key_type,material,state,challenge_id,challenge_hash,created_ms,updated_ms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?)`, row.id, p.ID, row.transaction, row.kind, row.hash, row.key, row.replaces, store.JSONString(row.identity),
+		row.keyType, row.material, row.state, challenge, row.challengeHash, now, now); err != nil {
 		return reply{}, err
 	}
 	if row.state == statePending {
-		return reply{status: wire.PENDING}, s.event(ctx, tx, "scep:"+p.ID, "scep.request_waiting", p.ID, map[string]any{"request": row.id, "names": row.identity.names()})
+		return reply{status: wire.PENDING}, s.event(ctx, tx, p.actor(), "scep.request_waiting", p.ID, map[string]any{"request": row.id, "names": row.identity.names()})
 	}
-	if err := s.issue(ctx, tx, p, &row, previous.certificate, grant); err != nil {
+	certificate := ""
+	if renewal {
+		certificate = previous.certificate
+	}
+	if err := s.issue(ctx, tx, p, &row, certificate, grant); err != nil {
 		return reply{}, err
 	}
 	return s.outcome(ctx, tx, row)
 }
 
+// newChallenge says whether the challenge of a request is a new one. A request
+// that repeats an older one with the challenge it had is a repetition, and gets
+// what the older one got.
+func (s *Server) newChallenge(ctx context.Context, q store.Querier, p Profile, r *request) (unused, unseen bool, err error) {
+	if r.secret == "" {
+		return false, false, nil
+	}
+	var open bool
+	var row *sql.Row
+	switch p.Authorization {
+	case AuthOneTime:
+		_, _, err := s.openChallenge(ctx, q, p.ID, r.secret, r.identity)
+		var no *refusal
+		if err != nil && !errors.As(err, &no) {
+			return false, false, err
+		}
+		digest := sha256.Sum256([]byte(r.secret))
+		open, row = err == nil, q.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(q.state='refused'),0) FROM scep_requests q JOIN scep_challenges c ON c.id=q.challenge_id
+			WHERE q.profile_id=? AND q.key_hash=? AND c.digest=?`, p.ID, r.key, digest[:])
+	case AuthIntune:
+		// Intune alone knows whether it created the challenge. The hash of the
+		// request also finds those from before the challenge was kept.
+		open, row = true, q.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(state='refused'),0) FROM scep_requests
+			WHERE profile_id=?1 AND (request_hash=?2 OR challenge_hash=?3) AND (state<>'refused' OR job_id<>'')`, p.ID, r.hash, digestOf([]byte(r.challenge)))
+	default:
+		return false, false, nil
+	}
+	var all, refused int
+	if err := row.Scan(&all, &refused); err != nil {
+		return false, false, err
+	}
+	return all == refused && (open || all > 0), all == 0, nil
+}
+
+// enrolledAnew says whether this very request already counted as a new
+// enrollment after the certificate that signed it.
+func (s *Server) enrolledAnew(ctx context.Context, q store.Querier, p Profile, r *request, previous record) (known bool, err error) {
+	if r.challenge == "" {
+		return false, nil
+	}
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND request_hash=? AND message_type='19' AND state<>'refused'
+		AND rowid>(SELECT rowid FROM scep_requests WHERE id=?))`, p.ID, r.hash, previous.id).Scan(&known)
+	return known, err
+}
+
+// mayEnrollAnew says whether a request that is no renewal carries what a new
+// device needs. The holder of the challenge could as well sign with a key of its
+// own, so refusing the request would only stop honest devices.
+func (s *Server) mayEnrollAnew(ctx context.Context, q store.Querier, p Profile, r *request) (bool, error) {
+	switch p.Authorization {
+	case AuthStatic:
+		return s.checkStatic(ctx, q, p.ID, r.challenge)
+	case AuthIntune: // Intune is asked before anything is issued
+		return r.challenge != "", nil
+	}
+	return false, nil
+}
+
+// answers says whether the outcome of row is the answer to r: while row is
+// undecided, and as long as its certificate is valid and has the same names. A
+// new challenge asks for another certificate.
+func (s *Server) answers(ctx context.Context, q store.Querier, row record, r *request, unused bool) (bool, error) {
+	if row.state != stateIssued {
+		return true, nil
+	}
+	if unused || !row.identity.equal(r.identity) {
+		return false, nil
+	}
+	v, err := store.GetVersion(ctx, q, row.version)
+	if errors.Is(err, store.ErrNotFound) { // retention deletes only expired versions
+		return false, nil
+	}
+	if err != nil || !s.now().Before(v.NotAfter) {
+		return false, err
+	}
+	revoked, err := store.IsVersionRevoked(ctx, q, v.ID)
+	return !revoked, err
+}
+
 // checkForwarded keeps a challenge that still authorizes something out of the
 // CSR a public CA receives. used is the one-time challenge this request spent.
 func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile, sent, used string) error {
-	if sent == "" || used != "" || p.Authorization == AuthIntune {
+	// With EST the field only holds the value that binds it to a connection.
+	if sent == "" || used != "" || p.Authorization == AuthIntune || p.Protocol == ProtocolEST {
 		return nil
 	}
 	if p.Authorization == AuthOneTime { // a renewal
@@ -344,84 +542,141 @@ func (s *Server) checkForwarded(ctx context.Context, q store.Querier, p Profile,
 	return refuse(wire.BadRequest, causeChallengeUnused)
 }
 
-// revokedVersion says whether the version v was revoked at its CA.
-const revokedVersion = `(EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=v.id)
-	OR EXISTS(SELECT 1 FROM acme_revocations WHERE state='revoked' AND fingerprint=v.fingerprint))`
+// revocations are those of the version v: 2 for a certain one, 1 for one whose
+// outcome at a public CA is not known yet.
+const revocations = `(SELECT 2 AS level,reason_code AS reason FROM issuing_ca_revocations WHERE version_id=v.id
+	UNION ALL SELECT CASE state WHEN 'revoked' THEN 2 ELSE 1 END,reason FROM acme_revocations WHERE state IN ('unknown','revoked') AND fingerprint=v.fingerprint)`
 
-// checkRevoked refuses keys that belong to a revoked certificate of the
-// profile. Such a key is never certified again and authorizes nothing.
-func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key, signer string) error {
-	var revoked bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests q JOIN versions v ON v.id=q.version_id
-		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3)) AND `+revokedVersion+`)`, profile, key, signer).Scan(&revoked); err != nil {
-		return err
+func refuseRevoked(level int) error {
+	switch level {
+	case 0:
+		return nil
+	case 1:
+		return refuse(wire.BadRequest, causeRevocationOpen)
 	}
-	if revoked {
-		return refuse(wire.BadRequest, causeRevoked)
-	}
-	return nil
+	return refuse(wire.BadRequest, causeRevoked)
 }
 
-// checkSuccessors refuses to renew a certificate that is no longer the one the
-// device uses. It authorizes one renewal only, and none once a newer certificate
-// of the same identity was revoked. Otherwise whoever holds an old key could go
-// on after the revocation, and could order any number of certificates. A device
-// that enrolled again after the revocation has the newer certificate and renews.
-// With Intune every renewal has a challenge of its own instead.
-func (s *Server) checkSuccessors(ctx context.Context, q store.Querier, p Profile, previous record) error {
-	if p.Authorization == AuthIntune {
-		return nil
+// checkRevoked refuses keys that belong to a revoked certificate of the
+// profile. Such a key is never certified again and authorizes nothing. The
+// reason superseded (4) says nothing against the key: the device went on to its
+// next certificate, and many devices keep the key for it.
+func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key, signer string) error {
+	var level int
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(max((SELECT max(level) FROM `+revocations+` WHERE reason<>4)),0) FROM scep_requests q JOIN versions v ON v.id=q.version_id
+		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3))`, profile, key, signer).Scan(&level); err != nil {
+		return err
 	}
+	return refuseRevoked(level)
+}
+
+// checkSuccessors refuses to renew a certificate that no longer authorizes
+// anything. It authorizes one renewal only. Otherwise whoever holds an old key
+// could order any number of certificates. A certificate obtained with one that
+// was revoked later does not renew, because whoever held the revoked key may
+// have ordered it. Neither does one that is older than a revoked certificate of
+// the same identity. Several devices may share their names, so a newer valid
+// certificate alone ends nothing. With Intune every renewal has a challenge of
+// its own instead, so there only the certificate itself counts.
+func (s *Server) checkSuccessors(ctx context.Context, q store.Querier, p Profile, previous record) error {
+	intune := p.Authorization == AuthIntune
 	var renewed bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE profile_id=? AND replaces=? AND message_type='17' AND state<>'refused')`,
 		p.ID, previous.version).Scan(&renewed); err != nil {
 		return err
 	}
-	if renewed {
+	if renewed && !intune {
 		return refuse(wire.BadRequest, causeReplaced)
 	}
-	rows, err := q.QueryContext(ctx, `SELECT q.identity FROM scep_requests q JOIN versions v ON v.id=q.version_id
-		WHERE q.profile_id=? AND q.rowid>(SELECT rowid FROM scep_requests WHERE id=?) AND `+revokedVersion, p.ID, previous.id)
+	// Superseded (4) stops only the certificate itself.
+	var level int
+	if err := q.QueryRowContext(ctx, `WITH RECURSIVE line(version) AS (SELECT ?2 UNION
+			SELECT q.replaces FROM line JOIN scep_requests q ON q.version_id=line.version WHERE q.profile_id=?1 AND q.message_type='17' AND NOT ?3)
+		SELECT COALESCE(max((SELECT max(level) FROM `+revocations+` WHERE reason<>4 OR v.id=?2)),0) FROM line JOIN versions v ON v.id=line.version`,
+		p.ID, previous.version, intune).Scan(&level); err != nil {
+		return err
+	}
+	if err := refuseRevoked(level); err != nil || intune {
+		return err
+	}
+	// The order of the versions counts, because a request can wait for a person
+	// or for a public CA.
+	rows, err := q.QueryContext(ctx, `SELECT q.identity,COALESCE((SELECT max(level) FROM `+revocations+` WHERE reason<>4),0) FROM versions v JOIN scep_requests q ON q.version_id=v.id
+		WHERE q.profile_id=? AND v.rowid>(SELECT rowid FROM versions WHERE id=?)`, p.ID, previous.version)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	revoked := false
 	for rows.Next() {
 		var raw string
 		var who identity
-		if err := rows.Scan(&raw); err != nil {
+		var one int
+		if err := rows.Scan(&raw, &one); err != nil {
 			return err
 		}
 		if err := json.Unmarshal([]byte(raw), &who); err != nil {
 			return err
 		}
-		revoked = revoked || who.equal(previous.identity)
+		if who.equal(previous.identity) {
+			level = max(level, one)
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if revoked {
-		return refuse(wire.BadRequest, causeRevoked)
-	}
-	return nil
+	return refuseRevoked(level)
 }
 
 // known finds the request a repeated message belongs to. For a renewal that is
 // the request that follows the certificate which signed the message; the one
 // that produced this certificate is its predecessor, not a repetition. A device
-// that lost the answer may also ask for the same new key in a new message.
+// that lost the answer may also ask for the same new key in a new message. One
+// key can have requests for several names, so the identical request comes first,
+// then one for the same names, then the newest.
 func (s *Server) known(ctx context.Context, q store.Querier, p Profile, transaction string, r *request, renewal bool, replaces string) (record, error) {
 	match, args := "transaction_id=? OR request_hash=?", []any{p.ID, transaction, r.hash}
 	if renewal && p.Authorization != AuthIntune {
 		match, args = match+" OR key_hash=?", append(args, r.key)
 	}
-	where := " AND (" + match + ")"
+	where, kind := " AND ("+match+")", "19"
 	if renewal {
+		kind = "17"
 		where, args = where+" AND replaces=? AND message_type='17'", append(args, replaces)
 	}
 	return scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND state<>'refused'"+
-		where+" ORDER BY created_ms DESC,rowid DESC LIMIT 1", args...))
+		where+" ORDER BY request_hash=? AND message_type=? DESC,identity=? DESC,created_ms DESC,rowid DESC LIMIT 1",
+		append(args, r.hash, kind, store.JSONString(r.identity))...))
+}
+
+// withKey lists the requests for a key, the newest first, whatever names they had.
+func (s *Server) withKey(ctx context.Context, q store.Querier, p Profile, key string) ([]record, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+recordColumns+" FROM scep_requests WHERE profile_id=? AND key_hash=? AND state<>'refused' ORDER BY created_ms DESC,rowid DESC", p.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []record
+	for rows.Next() {
+		row, err := scanRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// waitsFor refuses a request for other names than the open one with the same
+// key. The device would otherwise wait for a certificate it did not ask for.
+func (row record) waitsFor(r *request, renewal bool) error {
+	switch {
+	case (row.state != statePending && row.state != stateIssuing) || row.identity.equal(r.identity):
+		return nil
+	case renewal:
+		return refuse(wire.BadRequest, causeRenewalName)
+	default:
+		return refuse(wire.BadRequest, causeOpenName)
+	}
 }
 
 // admit is the production gate of every issuance.
@@ -461,7 +716,7 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 		return err
 	}
 	leaf := issuingca.CSRLeaf{Request: &x509.CertificateRequest{PublicKey: public}, ValidityDays: p.ValidityDays,
-		Actor: "scep:" + p.ID, RequestID: row.id, ApprovalID: grant,
+		Actor: p.actor(), RequestID: row.id, ApprovalID: grant,
 		Enrolled: &issuingca.Enrolled{RawSubject: stored.Subject, SAN: stored.SAN, Usage: p.usage()}}
 	cn := row.identity.commonName()
 	named := cn == ""
@@ -490,7 +745,7 @@ func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, 
 		return err
 	}
 	if grant != "" {
-		return s.ca.Approvals.RecordSCEPEnrollment(ctx, tx, grant, p.ID, row.id, c.ID)
+		return s.ca.Approvals.RecordSCEPEnrollment(ctx, tx, p.actor(), grant, p.ID, row.id, c.ID)
 	}
 	return nil
 }
@@ -580,7 +835,10 @@ func (s *Server) outcome(ctx context.Context, q store.Querier, row record) (repl
 }
 
 // poll answers CertPoll. The transaction belongs to whoever holds the key of
-// the request or, for a renewal, of the certificate being renewed.
+// the request or of the certificate that signed it. A request that ended without
+// a certificate, at the public CA or because nobody decided, has that as its
+// outcome. One that was refused at once is no request to ask about, so an older
+// one of the same transaction still answers.
 func (s *Server) poll(ctx context.Context, p Profile, m *message) (reply, error) {
 	q := s.db()
 	previous, _, err := s.signedBy(ctx, q, p, m.signer)
@@ -588,13 +846,23 @@ func (s *Server) poll(ctx context.Context, p Profile, m *message) (reply, error)
 		return reply{}, err
 	}
 	row, err := scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+` FROM scep_requests WHERE profile_id=?1 AND transaction_id=?2
-		AND (key_hash=?3 OR (?4<>'' AND replaces=?4)) ORDER BY state='refused',created_ms DESC,rowid DESC LIMIT 1`,
-		p.ID, m.transaction, digestOf(m.signer.RawSubjectPublicKeyInfo), previous.version))
+		AND (key_hash=?3 OR (?4<>'' AND replaces=?4)) ORDER BY state='refused' AND job_id='' AND cause<>?5,created_ms DESC,rowid DESC LIMIT 1`,
+		p.ID, m.transaction, digestOf(m.signer.RawSubjectPublicKeyInfo), previous.version, causeAbandoned))
 	if errors.Is(err, store.ErrNotFound) {
 		return reply{}, refuse(wire.BadCertID, causeUnknownRequest)
 	}
 	if err != nil {
 		return reply{}, err
+	}
+	if row.state == stateIssued {
+		// An expired certificate never answers a device that waits for a new one.
+		v, err := store.GetVersion(ctx, q, row.version)
+		if errors.Is(err, store.ErrNotFound) || err == nil && !s.now().Before(v.NotAfter) {
+			return reply{}, refuse(wire.BadCertID, causeUnknownRequest)
+		}
+		if err != nil {
+			return reply{}, err
+		}
 	}
 	return s.outcome(ctx, q, row)
 }
@@ -628,11 +896,11 @@ func (s *Server) getCert(ctx context.Context, p Profile, m *message, plain []byt
 // client fill the database: past the hourly limit only the aggregated audit
 // row remains.
 func (s *Server) recordRefusal(ctx context.Context, p Profile, m *message, r *request, no *refusal, source string) {
-	if err := s.ca.Audit.Aggregate(ctx, audit.Event{Actor: "anonymous", Action: "scep.request_refused", ObjectType: "scep_profile", ObjectID: p.ID,
+	if err := s.ca.Audit.Aggregate(ctx, audit.Event{Actor: "anonymous", Action: p.Protocol + ".request_refused", ObjectType: "scep_profile", ObjectID: p.ID,
 		Outcome: audit.OutcomeDenied, Detail: map[string]any{"source": source, "cause": no.cause}}); err != nil {
-		s.opts.Log.Error("audit of a refused SCEP request failed", "error", err.Error())
+		s.opts.Log.Error("audit of a refused enrollment failed", "error", err.Error())
 	}
-	if m.kind == wire.CertPoll || m.kind == wire.GetCert {
+	if m.kind == wire.CertPoll || m.kind == wire.GetCert || no.wait > 0 { // the refused order is in the history already
 		return
 	}
 	row := record{hash: "", key: digestOf(m.signerKey()), identity: identity{Subject: []attribute{}}}
@@ -656,7 +924,7 @@ func (s *Server) recordRefusal(ctx context.Context, p Profile, m *message, r *re
 			store.Ms(now), store.Ms(now.Add(-time.Hour)), refusalsHour, row.report, csr)
 		return err
 	}); err != nil {
-		s.opts.Log.Error("a refused SCEP request was not recorded", "error", err.Error())
+		s.opts.Log.Error("a refused enrollment was not recorded", "error", err.Error())
 	}
 }
 
@@ -674,6 +942,7 @@ type Request struct {
 	Renewal       bool         `json:"renewal"`
 	Names         []string     `json:"names"`
 	Identity      pki.Identity `json:"identity"`
+	Subject       []attribute  `json:"subject"`
 	KeyType       string       `json:"keyType"`
 	KeyHash       string       `json:"keySha256"`
 	State         string       `json:"state"`
@@ -720,6 +989,9 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		}
 		r.Names = slices.DeleteFunc(who.names(), func(n string) bool { return n == "" })
 		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", causeText(r.Cause)
+		if r.Subject = who.Subject; r.Subject == nil {
+			r.Subject = []attribute{}
+		}
 		if r.Identity.SANs == nil {
 			r.Identity.SANs = []pki.SAN{}
 		}
@@ -747,7 +1019,7 @@ func (s *Server) Approve(ctx context.Context, actor, profile, id string) error {
 			return err
 		}
 		if !p.Enabled {
-			return conflict("this SCEP profile is switched off")
+			return conflict("this profile is switched off")
 		}
 		grant, err := s.admit(ctx, tx, p)
 		if err != nil {

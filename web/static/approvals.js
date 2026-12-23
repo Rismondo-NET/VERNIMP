@@ -55,8 +55,8 @@
     acme_eab_create: 'Create a production EAB credential',
     acme_grant_renew: 'Renew an ACME enrollment grant',
     acme_enroll: 'Enroll and renew through ACME',
-    scep_grant_create: 'Approve enrollment through a SCEP profile',
-    scep_enroll: 'Enroll and renew through SCEP',
+    scep_grant_create: 'Approve enrollment through a SCEP or EST profile',
+    scep_enroll: 'Enroll and renew through SCEP or EST',
     export_key: 'Download the private key for this certificate version',
   };
   /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
@@ -77,7 +77,7 @@
     certificate_template_version: 'Template version',
     ca_certificate: 'CA certificate',
     acme_profile: 'ACME profile',
-    scep_profile: 'SCEP profile',
+    scep_profile: 'SCEP or EST profile',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
   };
@@ -95,7 +95,7 @@
     return params === '{}' ? kind : `${kind} ${params}`;
   };
   /** How the server writes the production objects of a need ("certificate crt_x") mapped to a type. */
-  const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['SCEP profile', 'scep_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
+  const PRODUCTION_LABELS = [['CA profile', 'ca_profile'], ['ACME profile', 'acme_profile'], ['SCEP or EST profile', 'scep_profile'], ['connection profile', 'connection_profile'], ['DNS profile', 'dns_profile'], ['certificate', 'certificate'], ['consumer', 'consumer']];
   const parseProduction = (text) => {
     for (const [label, type] of PRODUCTION_LABELS) if (String(text).startsWith(label + ' ')) return { type, id: String(text).slice(label.length + 1) };
     return null;
@@ -1455,7 +1455,7 @@
         ${a.objects.map((o) => html`<small>After expiry: ${o.id}</small>`)}<small><a href="#settings/cleanup">Certificate retention</a></small>`;
     if (a.action === 'scep_enroll') {
       const profile = a.objects.find((o) => o.type === 'scep_profile');
-      return html`<strong>SCEP enrollment grant</strong>
+      return html`<strong>Device enrollment grant</strong>
         ${profile && html`<small><a href="#settings/scep/${encodeURIComponent(profile.id)}">${displayName(map, profile.type, profile.id)}</a></small>`}`;
     }
     if (a.kind === 'standing' && a.action === 'agent_update')
@@ -1491,7 +1491,7 @@
   function approvalActions(a, map) {
     if (a.usedAt || !['active', 'scope_changed'].includes(a.state)) return '';
     const renewal = a.kind === 'standing' && !a.action;
-    const label = a.action === 'acme_enroll' ? 'the ACME enrollment grant' : a.action === 'scep_enroll' ? 'the SCEP enrollment grant'
+    const label = a.action === 'acme_enroll' ? 'the ACME enrollment grant' : a.action === 'scep_enroll' ? 'the device enrollment grant'
       : renewal ? `the standing approval of ${displayName(map, 'certificate', a.certificateId)}`
       : lcFirst(ACTION_WORDS[a.action] || a.action);
     return html`<div class="actions">

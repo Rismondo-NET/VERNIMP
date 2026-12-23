@@ -25,7 +25,6 @@ import (
 const (
 	SourceACME = "acme_server"
 	SourceCSR  = "csr"
-	SourceSCEP = "scep"
 )
 
 type InventorySource struct {
@@ -40,7 +39,7 @@ type InventorySource struct {
 func CertificateSource(ctx context.Context, q store.Querier, id string) (InventorySource, error) {
 	var src InventorySource
 	err := q.QueryRowContext(ctx, `SELECT source,COALESCE(profile_id,''),COALESCE(account_id,''),'' FROM csr_enrollments WHERE certificate_id=?1
-		UNION ALL SELECT ?2,'','',profile_id FROM scep_requests WHERE certificate_id=?1 LIMIT 1`, id, SourceSCEP).
+		UNION ALL SELECT COALESCE(json_extract(p.policy,'$.protocol'),'scep'),'','',p.id FROM scep_requests q JOIN scep_profiles p ON p.id=q.profile_id WHERE q.certificate_id=?1 LIMIT 1`, id).
 		Scan(&src.Source, &src.ACMEProfileID, &src.ACMEAccountID, &src.SCEPProfileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil

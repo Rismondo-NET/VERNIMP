@@ -274,6 +274,12 @@ test('preview must agree, rollback acknowledgements stay with the reviewed job a
   assert.match(page(), /Review east &lt;proxy&gt;…/);
   let body;
   V.approvals.perform = async spec => {
+    // An expired certificate needs no acknowledgement, and it does not come back either.
+    V.api.call = async name => name === 'policy' ? { autoRollback: true } : { change: { from: 'a'.repeat(64), to: versions[0].fingerprint },
+      changes: [{ to: versions[0].fingerprint }], notes: ['place: Check the previous selection'] };
+    const expired = await spec.details();
+    assert.match(expired.text, /<dt>Rollback<\/dt><dd>Check the previous selection/);
+    assert.doesNotMatch(expired.text, /data-lossy-rollback|back by itself/);
     V.api.call = async name => name === 'policy' ? {} : { changes: [{ to: versions[0].fingerprint }], notes: [],
       lossyRollbackAcknowledgements: { two: 'receipt' } };
     const markup = await spec.details();

@@ -276,8 +276,8 @@ func (d *client) read(raw []byte) answer {
 	}
 	cms, err := pkcs7.Parse(raw)
 	d.w.ok(err)
-	if signer := cms.GetOnlySigner(); signer == nil || !signer.Equal(d.w.caCerts(d.profile)[0]) {
-		d.w.t.Fatal("the reply is not signed by the registration authority")
+	if signer := cms.GetOnlySigner(); signer == nil || !signer.Equal(d.ra[0]) {
+		d.w.t.Fatal("the reply is not signed by the registration authority the device knows")
 	}
 	if string(msg.TransactionID) != d.id || string(msg.RecipientNonce) != "0123456789abcdef" {
 		d.w.t.Fatal("the reply belongs to another request")
@@ -393,9 +393,15 @@ func TestRefusedRequestsNameTheCause(t *testing.T) {
 		{"wildcard", func(d *client) { d.template.DNSNames = []string{"*.example.test"} }, wire.BadRequest, causeSAN},
 		{"address", func(d *client) { d.template.IPAddresses = []net.IP{net.IPv4(192, 0, 2, 1)} }, wire.BadRequest, causeName},
 		{"email", func(d *client) { d.template.EmailAddresses = []string{"user@example.test"} }, wire.BadRequest, causeName},
-		{"organization", func(d *client) { d.template.Subject.Organization = []string{"Another"} }, wire.BadRequest, causeSubject},
+		{"organization", func(d *client) { d.template.Subject.Organization = []string{"Another"} }, wire.BadRequest, "subject:O"},
 		{"unknown subject field", func(d *client) {
 			d.template.Subject.ExtraNames = []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 12}, Value: "Director"}}
+		}, wire.BadRequest, causeSubjectField},
+		{"Cisco name", func(d *client) {
+			d.template.Subject.ExtraNames = []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 2}, Value: "router.example.test"}}
+		}, wire.BadRequest, "subject:UNSTRUCTUREDNAME"},
+		{"malformed email address", func(d *client) {
+			d.template.Subject.ExtraNames = []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 1}, Value: "a@example.invalid@example.test"}}
 		}, wire.BadRequest, causeSubject},
 		{"no name", func(d *client) { d.template = x509.CertificateRequest{} }, wire.BadRequest, causeNoName},
 		{"CA", func(d *client) {
@@ -479,11 +485,11 @@ func TestOneTimeChallenge(t *testing.T) {
 		t.Fatal("a one-time profile has no static challenge")
 	}
 	create := func(life time.Duration, names ...string) (Challenge, string) {
-		c, secret, err := w.s.CreateChallenge(w.ctx, "admin", p.ID, names, life)
+		c, secret, err := w.s.CreateChallenge(w.ctx, "admin", p.ID, names, 0, life)
 		w.ok(err)
 		return c, string(secret.Reveal())
 	}
-	if _, _, err := w.s.CreateChallenge(w.ctx, "admin", p.ID, nil, 0); !errors.Is(err, ErrInput) {
+	if _, _, err := w.s.CreateChallenge(w.ctx, "admin", p.ID, nil, 0, 0); !errors.Is(err, ErrInput) {
 		t.Fatalf("a challenge without a name: %v", err)
 	}
 	_, value := create(0, "a.example.test")

@@ -81,7 +81,7 @@ func listenerWithoutItsPort(t *testing.T, split bool) {
 			if open == want {
 				return
 			}
-			s.clk.Advance(validationRetry)
+			s.clk.Advance(listenerRetry)
 			_ = clock.Real().Sleep(ctx, 5*time.Millisecond)
 		}
 	}

@@ -35,6 +35,9 @@ test('ACME revocation reviews a single version with its reason and consequences'
   assert.match(spec.body.text, /Portal gateway/);
   assert.match(spec.body.text, /Superseded/);
   assert.match(spec.body.text, /No replacement is ordered/);
+  assert.doesNotMatch(spec.body.text, /enrolled this certificate/);
+  data.scepProfileId = 'est_1';
+  assert.match(start().body.text, /cannot renew again unless you choose “Superseded”/, 'the certificates of a device that follow this one');
   assert.match(spec.body.text, /renewal schedule stays unchanged/);
   const [name, { params, body }] = spec.request();
   assert.equal(name, 'revokeACMEVersion');

@@ -36,6 +36,8 @@ DELETE /api/v1/scep-profiles/{id}/grant tenant session
 DELETE /api/v1/session platform none
 DELETE /api/v1/settings/metrics-token tenant session
 GET / public none
+GET /.well-known/est/{profile}/cacerts tenant est-profile +platform
+GET /.well-known/est/{profile}/csrattrs tenant est-profile +platform
 GET /acme/{profile}/directory tenant acme-profile +platform
 GET /acme/{profile}/new-nonce tenant acme-profile +platform
 GET /api/v1/acme-profiles tenant session
@@ -182,6 +184,8 @@ MCP tool=list_jobs tenant mcp-token -> GET /api/v1/jobs
 MCP tool=renew_certificate tenant mcp-token -> POST /api/v1/certificates/{id}/force-renew
 MCP tool=retry_job tenant mcp-token -> POST /api/v1/jobs/{id}/retry
 PATCH /api/v1/connection-profiles/{id} tenant session
+POST /.well-known/est/{profile}/simpleenroll tenant est-profile +platform
+POST /.well-known/est/{profile}/simplereenroll tenant est-profile +platform
 POST /acme/{profile}/account/{id} tenant acme-profile +platform
 POST /acme/{profile}/authz/{id} tenant acme-profile +platform
 POST /acme/{profile}/certificate/{id} tenant acme-profile +platform

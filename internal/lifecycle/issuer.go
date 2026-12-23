@@ -118,7 +118,7 @@ func (s *Service) issueParams(ctx context.Context, c store.Certificate, action s
 		return nil, err
 	}
 	if source.Source != "" {
-		return nil, conflictf("renew this certificate through its ACME or SCEP client or by signing a new CSR")
+		return nil, conflictf("renew this certificate through its ACME, SCEP or EST client or by signing a new CSR")
 	}
 	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
 	if err != nil {

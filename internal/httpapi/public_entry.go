@@ -27,7 +27,7 @@ func (s *Server) serveEnrollment(w http.ResponseWriter, r *http.Request) {
 	cell.Enrollment.ServeHTTP(w, r)
 }
 
-// SCEPFor returns the SCEP server that owns the profile in the address, or nil.
+// SCEPFor returns the server that owns the SCEP or EST profile in the address, or nil.
 // Whether the profile exists and is in service is decided there.
 func (s *Server) SCEPFor(r *http.Request) *scep.Server {
 	if s.SessionCell == nil {
@@ -37,6 +37,9 @@ func (s *Server) SCEPFor(r *http.Request) *scep.Server {
 		return s.SCEP
 	}
 	profile, ok := scep.SplitPath(r.URL)
+	if !ok {
+		profile, _, ok = scep.SplitESTPath(r.URL)
+	}
 	if !ok {
 		return nil
 	}

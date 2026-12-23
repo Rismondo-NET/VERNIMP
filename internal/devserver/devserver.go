@@ -98,6 +98,7 @@ type Info struct {
 	TLSSPKI string `json:"tlsSpkiSha256"`
 	// TLSCertPEM is the console certificate itself (public material).
 	TLSCertPEM     string `json:"tlsCertPem"`
+	ESTURL         string `json:"estUrl"`
 	BootstrapToken string `json:"bootstrapToken"`
 	AdapterType    string `json:"adapterType"`
 	DNSProviderID  string `json:"dnsProviderId"`
@@ -322,7 +323,12 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 			return nil, err
 		}
 	}
+	est, err := freeLoopbackAddress()
+	if err != nil {
+		return nil, err
+	}
 	cfg := app.Config{
+		ESTListen:          est,
 		Database:           filepath.Join(tmp, "vernimp.db"),
 		KEKFile:            filepath.Join(tmp, "kek"),
 		BootstrapTokenFile: filepath.Join(tmp, "bootstrap"),
@@ -397,7 +403,7 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 	i := &s.Info
 	i.URL = "https://" + web.Addr().String()
 	i.ControlURL = "http://" + ctl.Addr().String()
-	i.TLSSPKI, i.BootstrapToken = spki, token
+	i.TLSSPKI, i.BootstrapToken, i.ESTURL = spki, token, s.app.Service.ESTOrigin
 	if pemBytes, readErr := os.ReadFile(certPath); readErr == nil {
 		i.TLSCertPEM = string(pemBytes)
 	}

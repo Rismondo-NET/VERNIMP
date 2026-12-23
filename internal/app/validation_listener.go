@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/challenge"
@@ -18,18 +19,31 @@ import (
 // (HTTP-01 or TLS-ALPN-01) that this server cannot open.
 const ConditionValidationListener = "validation_listener_closed"
 
-// validationRetry is how often a listener that could not be opened is tried.
-const validationRetry = 30 * time.Second
+// ConditionListenerFull is the alert of an open listener that had to close new
+// connections, because too many were open.
+const ConditionListenerFull = "listener_full"
 
-// validationIndex holds the answers for CAs of the whole process. The addresses
-// are public on purpose, so they are not held to the rule for the console's.
+const (
+	// listenerRetry is how often a listener that could not be opened is tried,
+	// and how often one that is open is looked at.
+	listenerRetry = 30 * time.Second
+	// listenerQuiet is how long no connection was closed before the alert ends.
+	listenerQuiet = 10 * time.Minute
+)
+
+// validationIndex holds the answers for CAs of the whole process and checks the
+// optional listeners. Those for validation are public on purpose, so they are not
+// held to the rule for the console's.
 func validationIndex(cfg Config, opt Options) (*challenge.Index, error) {
 	used := map[string]string{cfg.Listen: "listen", cfg.WorkerListen: "worker_listen"}
-	for _, l := range []struct{ key, address string }{{"http_validation_listen", cfg.HTTPValidationListen}, {"tls_validation_listen", cfg.TLSValidationListen}} {
+	for _, l := range []struct {
+		key, address string
+		public       bool
+	}{{"est_listen", cfg.ESTListen, cfg.AllowPublicListen}, {"http_validation_listen", cfg.HTTPValidationListen, true}, {"tls_validation_listen", cfg.TLSValidationListen, true}} {
 		if l.address == "" {
 			continue
 		}
-		if err := CheckListenAddress(l.address, true); err != nil {
+		if err := CheckListenAddress(l.address, l.public); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", l.key, err)
 		}
 		if other := used[l.address]; other != "" {
@@ -64,32 +78,74 @@ func (a *App) serveValidation(ctx context.Context) {
 }
 
 func (a *App) keepValidation(ctx context.Context, object, address string, serve func(context.Context, net.Listener) error) {
-	closeAlert := func() {
-		if err := a.Audit.CloseAlert(ctx, a.DB.SQL(), "system", object, ConditionValidationListener); err != nil && ctx.Err() == nil {
-			a.Log.Error("closing the validation listener alert failed", "error", err.Error())
+	a.keepListener(ctx, object, address,
+		func() error {
+			return a.Audit.CloseAlert(ctx, a.DB.SQL(), "system", object, ConditionValidationListener)
+		},
+		func() error {
+			return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", object, ConditionValidationListener,
+				"The validation listener on "+address+" ("+object+"_listen) is not open, so a CA cannot check names through it. Certificates that depend on it are not renewed.")
+		}, serve)
+}
+
+// keepListener opens an optional listener and tries again when that fails or
+// serving ends: the console and everything else keep running meanwhile.
+func (a *App) keepListener(ctx context.Context, object, address string, closeAlert, raiseAlert func() error, serve func(context.Context, net.Listener) error) {
+	setting := object + "_listen"
+	alert := func(change func() error) {
+		if err := change(); err != nil && ctx.Err() == nil {
+			a.Log.Error("the alert of a listener was not updated", "setting", setting, "error", err.Error())
 		}
 	}
+	notFull := func() error {
+		return a.Audit.CloseAlert(ctx, a.DB.SQL(), "system", object, ConditionListenerFull)
+	}
 	if address == "" {
-		closeAlert()
+		alert(closeAlert)
+		alert(notFull)
 		return
+	}
+	// watch raises an alert while l turns connections away.
+	watch := func(served context.Context, l *challenge.BoundedListener) {
+		last, open := a.Service.Clock.Now(), true // possibly since before a restart
+		for {
+			select {
+			case <-served.Done():
+				return
+			case <-a.Service.Clock.After(listenerRetry):
+			}
+			if l.Full() {
+				last, open = a.Service.Clock.Now(), true
+				alert(func() error {
+					return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", object, ConditionListenerFull,
+						"The listener on "+address+" ("+setting+") closed new connections, because too many were open in total or from one private address. Some devices or CAs have to try again.")
+				})
+			} else if open && a.Service.Clock.Now().Sub(last) >= listenerQuiet {
+				alert(notFull)
+				open = false
+			}
+		}
 	}
 	for ctx.Err() == nil {
 		l, err := net.Listen("tcp", address)
 		if err == nil {
-			closeAlert()
-			err = serve(ctx, challenge.Bounded(l))
+			alert(closeAlert)
+			bounded := challenge.Bounded(l)
+			served, stop := context.WithCancel(ctx)
+			var watching sync.WaitGroup
+			watching.Go(func() { watch(served, bounded) })
+			err = serve(ctx, bounded)
+			stop()
+			watching.Wait()
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		a.Log.Error("the validation listener is not open", "setting", object+"_listen", "address", address, "error", err.Error())
-		if err := a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", object, ConditionValidationListener,
-			"The validation listener on "+address+" ("+object+"_listen) is not open, so a CA cannot check names through it. Certificates that depend on it are not renewed."); err != nil && ctx.Err() == nil {
-			a.Log.Error("opening the validation listener alert failed", "error", err.Error())
-		}
+		a.Log.Error("a listener is not open", "setting", setting, "address", address, "error", err.Error())
+		alert(raiseAlert)
 		select {
 		case <-ctx.Done():
-		case <-a.Service.Clock.After(validationRetry):
+		case <-a.Service.Clock.After(listenerRetry):
 		}
 	}
 }

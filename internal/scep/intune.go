@@ -250,7 +250,7 @@ var reportable = []string{causeKeyType, causeName, causeSubject, causeLimit, cau
 // order, the second decides again and issues.
 func (s *Server) withIntune(ctx context.Context, p Profile, m *message, req *request, r reply, err error, enroll func() (reply, error)) (reply, error) {
 	var no *refusal
-	refused := errors.As(err, &no) && req.challenge != "" && slices.Contains(reportable, no.cause)
+	refused := errors.As(err, &no) && req.challenge != "" && slices.Contains(reportable, causeKind(no.cause))
 	if refused || errors.Is(err, errValidate) {
 		if e := m.turn.outside(ctx, func() error {
 			calls := s.lane(p.ID).calls

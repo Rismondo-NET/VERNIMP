@@ -240,7 +240,7 @@
           ${profiles?.map((p) => profileRow(ca, p))}
         </dl>
         <p>This checks configuration only. Test mutual TLS with the receiving service before rollout.</p>`}
-      <p>Printers and other devices can enroll through a <a href="#settings/scep">SCEP profile</a>. EST is unsupported.</p>`);
+      <p>Printers and other devices can enroll through a <a href="#settings/scep">SCEP or EST profile</a>.</p>`);
   }
 
   views['issuing-ca'] = {
@@ -538,7 +538,7 @@
     if (!ca) return;
     return V.approvals.perform({
       heading: (c.restoreRevocation ? 'Record missing revocation for version ' : 'Revoke version ') + version.number + ' of ' + c.name,
-      body: html`${c.restoreRevocation && html`<p class="notice">Use only for an existing revocation missing from this backup. Check the original serial, version and reason. Publication stays on hold until restore acknowledgement.</p>`}<p>Revocation is permanent. Clients that check this CA’s CRL can reject the certificate after publication. Replace the version on systems that still serve it.</p>
+      body: html`${c.restoreRevocation && html`<p class="notice">Use only for an existing revocation missing from this backup. Check the original serial, version and reason. Publication stays on hold until restore acknowledgement.</p>`}<p>Revocation is permanent. Clients that check this CA’s CRL can reject the certificate after publication. Replace the version on systems that still serve it.</p>${V.model.deviceRevocation(c)}
         <div class="field"><label for="ca-revocation-reason">Reason</label><select id="ca-revocation-reason">
           ${Object.entries(reasons).map(([code, label]) => html`<option value="${code}">${label}</option>`)}
         </select></div>`,

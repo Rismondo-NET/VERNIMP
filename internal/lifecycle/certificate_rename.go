@@ -125,7 +125,7 @@ func checkRename(ctx context.Context, q store.Querier, in CertificateRename) (st
 		return c, err
 	}
 	if source.Source != "" {
-		return c, conflictf("VERNIMP generates the name for ACME and SCEP client enrollments and external CSR certificates. This name cannot be changed")
+		return c, conflictf("VERNIMP generates the name for ACME, SCEP and EST client enrollments and external CSR certificates. This name cannot be changed")
 	}
 	if c.Name != in.Current {
 		return c, conflictf("another administrator renamed this certificate to %q. Review the new name and try again", c.Name)

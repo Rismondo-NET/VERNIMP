@@ -66,11 +66,12 @@ func conflict(detail string) error { return &conflictError{detail} }
 // Options are set at wiring time.
 type Options struct {
 	// Origin is the public HTTPS address of the console, HTTPOrigin the same
-	// address for profiles that allow plain HTTP.
-	Origin, HTTPOrigin string
-	WorkHeld           func() (bool, error)
-	Log                *slog.Logger
-	GrantWarningDays   func() int
+	// address for profiles that allow plain HTTP. ESTOrigin is the address of the
+	// EST listener, empty when it is off.
+	Origin, HTTPOrigin, ESTOrigin string
+	WorkHeld                      func() (bool, error)
+	Log                           *slog.Logger
+	GrantWarningDays              func() int
 	// Publish and Withdraw maintain the platform route to this cell. They are
 	// nil on an installation without tenants.
 	Publish, Withdraw func(ctx context.Context, profile string) error
@@ -80,7 +81,8 @@ type Options struct {
 	Intune *intune.Client
 }
 
-// Server is the SCEP registration authority of one installation or tenant.
+// Server answers the devices of one installation or tenant that enroll through
+// SCEP and EST profiles.
 type Server struct {
 	ca       *issuingca.Authority
 	opts     Options
@@ -99,7 +101,7 @@ func New(ca *issuingca.Authority, opt Options) (*Server, error) {
 	if opt.Log == nil {
 		opt.Log = slog.Default()
 	}
-	opt.Origin, opt.HTTPOrigin = origin(opt.Origin, "https"), origin(opt.HTTPOrigin, "http")
+	opt.Origin, opt.HTTPOrigin, opt.ESTOrigin = origin(opt.Origin, "https"), origin(opt.HTTPOrigin, "http"), origin(opt.ESTOrigin, "https")
 	return &Server{ca: ca, opts: opt,
 		sources:  &ratelimit.Limiter{Clock: ca.Clock, Burst: 60, Every: 500 * time.Millisecond, MaxKeys: 4096},
 		profiles: &ratelimit.Limiter{Clock: ca.Clock, Burst: 600, Every: 100 * time.Millisecond, MaxKeys: 4096},
@@ -168,6 +170,9 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	if err := json.Unmarshal([]byte(policy), &p.Settings); err != nil {
 		return p, err
 	}
+	if p.Protocol == "" { // stored before EST existed
+		p.Protocol = ProtocolSCEP
+	}
 	if p.Issuer = issuerVernimp; source != store.CASourceVernimp {
 		p.Issuer = issuerACME
 	}
@@ -188,12 +193,17 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 		p.Status = "challenge_needed"
 	case p.Authorization == AuthIntune && !s.now().Before(store.T(p.intuneEnd)):
 		p.Status = "credential_needed"
-	case p.RAExpiresAt == nil || !s.now().Before(*p.RAExpiresAt):
+	case p.Protocol == ProtocolEST && s.opts.ESTOrigin == "":
+		p.Status = "listener_needed"
+	case p.Protocol == ProtocolSCEP && (p.RAExpiresAt == nil || !s.now().Before(*p.RAExpiresAt)):
 		p.Status = "unavailable"
 	default:
 		p.Status = "active"
 	}
-	if s.opts.Origin != "" {
+	switch {
+	case p.Protocol == ProtocolEST:
+		p.URL = s.ESTAddress(p.ID)
+	case s.opts.Origin != "":
 		p.URL = s.opts.Origin + prefix + p.ID
 	}
 	if p.AllowHTTP && s.opts.HTTPOrigin != "" {
@@ -201,6 +211,9 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 	}
 	return p, nil
 }
+
+// actor is the name of the profile in the audit log.
+func (p Profile) actor() string { return p.Protocol + ":" + p.ID }
 
 func (s *Server) profile(ctx context.Context, q store.Querier, id string) (Profile, error) {
 	return s.scanProfile(q.QueryRowContext(ctx, "SELECT "+profileColumns+profileFrom+" WHERE p.id=?", id))
@@ -225,6 +238,9 @@ func (s *Server) fingerprint(ctx context.Context, p *Profile) error {
 			return err
 		}
 		p.Fingerprint, p.FingerprintOf = pki.Fingerprint(chain[0]), "issuing_ca"
+		return nil
+	}
+	if p.Protocol == ProtocolEST { // the public CA has its own certificates, and there is no registration authority
 		return nil
 	}
 	var der []byte
@@ -332,7 +348,7 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 		return ca, err
 	}
 	n := in.Names
-	if len(policy.AllowedNamePatterns) > 0 && len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes) > 0 {
+	if len(policy.AllowedNamePatterns) > 0 && len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes)+len(n.Subject[fieldEmail]) > 0 {
 		return ca, input("this CA only issues its configured DNS names. Remove the other kinds of names or choose another CA")
 	}
 	return ca, nil
@@ -403,7 +419,7 @@ func uniqueName(ctx context.Context, tx *sql.Tx, id, name string) error {
 		return err
 	}
 	if taken {
-		return conflict("another SCEP profile already has this name")
+		return conflict("another SCEP or EST profile already has this name")
 	}
 	return nil
 }
@@ -412,10 +428,16 @@ func uniqueName(ctx context.Context, tx *sql.Tx, id, name string) error {
 func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInput) (Profile, vault.Secret, error) {
 	var none vault.Secret
 	if s.opts.Origin == "" {
-		return Profile{}, none, input("configure the HTTPS public_url before creating a SCEP profile")
+		return Profile{}, none, input("configure the HTTPS public_url before creating a profile")
 	}
-	// Making the RSA key takes too long for the write transaction.
-	key, err := newRAKey()
+	id := store.NewID("scp")
+	if in.Protocol == ProtocolEST {
+		if s.opts.ESTOrigin == "" {
+			return Profile{}, none, input("the EST listener of this server is off. Set est_listen in the server configuration and restart the service")
+		}
+		id = store.NewID("est")
+	}
+	key, err := s.prepareRA(in.Protocol)
 	if err != nil {
 		return Profile{}, none, err
 	}
@@ -426,7 +448,6 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 		}
 		defer credential.key.Zero()
 	}
-	id := store.NewID("scp")
 	var challenge vault.Secret
 	// The route exists before the profile. A route without a profile answers
 	// like an unknown address.
@@ -461,18 +482,18 @@ func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInpu
 				return err
 			}
 		}
-		if ca.Environment != store.EnvProduction {
+		if ca.Environment != store.EnvProduction && key != nil {
 			if err := s.installRA(ctx, tx, actor, id, ca, key); err != nil {
 				return err
 			}
 		}
-		return s.event(ctx, tx, actor, "scep.profile_created", id, map[string]any{"ca_profile": ca.ID, "environment": ca.Environment, "authorization": in.Authorization})
+		return s.event(ctx, tx, actor, in.Protocol+".profile_created", id, map[string]any{"ca_profile": ca.ID, "environment": ca.Environment, "authorization": in.Authorization})
 	})
 	if err != nil {
 		challenge.Zero()
 		if s.opts.Withdraw != nil {
 			if e := s.opts.Withdraw(context.WithoutCancel(ctx), id); e != nil {
-				s.opts.Log.Warn("the route of an uncreated SCEP profile was not removed", "error", e.Error())
+				s.opts.Log.Warn("the route of an uncreated enrollment profile was not removed", "error", e.Error())
 			}
 		}
 		return Profile{}, none, err
@@ -506,7 +527,13 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 			in.CAID = p.CAID
 		}
 		if in.CAID != p.CAID {
-			return input("the CA of a SCEP profile cannot be changed. Create another profile")
+			return input("the CA of a profile cannot be changed. Create another profile")
+		}
+		if in.Protocol == "" {
+			in.Protocol = p.Protocol
+		}
+		if in.Protocol != p.Protocol {
+			return input("the protocol of a profile cannot be changed. Create another profile")
 		}
 		ca, err := s.check(ctx, tx, &in)
 		if err != nil {
@@ -562,7 +589,7 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 				return err
 			}
 		}
-		return s.event(ctx, tx, actor, "scep.profile_changed", id, map[string]any{"enabled": enabled, "settings_changed": changed, "authorization": in.Authorization})
+		return s.event(ctx, tx, actor, p.Protocol+".profile_changed", id, map[string]any{"enabled": enabled, "settings_changed": changed, "authorization": in.Authorization})
 	})
 	if err != nil {
 		challenge.Zero()
@@ -610,7 +637,7 @@ func (s *Server) DeleteProfile(ctx context.Context, actor, id string) error {
 				return err
 			}
 		}
-		return s.event(ctx, tx, actor, "scep.profile_deleted", id, map[string]any{"name": p.Name})
+		return s.event(ctx, tx, actor, p.Protocol+".profile_deleted", id, map[string]any{"name": p.Name})
 	})
 	if err == nil && s.opts.Withdraw != nil {
 		err = s.opts.Withdraw(ctx, id)
@@ -635,7 +662,11 @@ func grantScope(p Profile) approval.Scope {
 // most 90 days. It also creates the registration authority certificate, which
 // is the first thing the production CA signs for the profile.
 func (s *Server) Grant(ctx context.Context, actor, id string, days int) (Profile, error) {
-	key, err := newRAKey()
+	seen, err := s.profile(ctx, s.db(), id)
+	if err != nil {
+		return Profile{}, err
+	}
+	key, err := s.prepareRA(seen.Protocol)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -666,19 +697,21 @@ func (s *Server) Grant(ctx context.Context, actor, id string, days int) (Profile
 		if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET grant_id=?,updated_ms=? WHERE id=?", grant.ID, store.Ms(s.now()), id); err != nil {
 			return err
 		}
-		due, err := s.raDue(ctx, tx, p)
-		if err != nil {
-			return err
-		}
-		if due {
-			if err := s.installRA(ctx, tx, actor, id, ca, key); err != nil {
+		if key != nil {
+			due, err := s.raDue(ctx, tx, p)
+			if err != nil {
 				return err
+			}
+			if due {
+				if err := s.installRA(ctx, tx, actor, id, ca, key); err != nil {
+					return err
+				}
 			}
 		}
 		if err := s.ca.Audit.CloseAlert(ctx, tx, "scep_profile", id, grantCondition); err != nil {
 			return err
 		}
-		return s.event(ctx, tx, actor, "scep.grant_created", id, map[string]any{"approval": grant.ID, "expires": grant.Expires.UTC().Format(time.RFC3339), "previous_approval": p.GrantID})
+		return s.event(ctx, tx, actor, p.Protocol+".grant_created", id, map[string]any{"approval": grant.ID, "expires": grant.Expires.UTC().Format(time.RFC3339), "previous_approval": p.GrantID})
 	})
 	if err != nil {
 		return Profile{}, err
@@ -726,7 +759,7 @@ func (s *Server) issuer(ctx context.Context, q store.Querier, p Profile) (store.
 		ca.Environment = environment
 	}
 	if ca.Environment != p.Environment {
-		return ca, conflict("the environment of the CA or of a DNS profile changed. Create a new SCEP profile")
+		return ca, conflict("the environment of the CA or of a DNS profile changed. Create a new profile")
 	}
 	return ca, nil
 }
@@ -807,7 +840,7 @@ func (s *Server) RotateChallenge(ctx context.Context, actor, id string) (vault.S
 		if secret, err = s.newStaticChallenge(ctx, tx, id); err != nil {
 			return err
 		}
-		return s.event(ctx, tx, actor, "scep.challenge_rotated", id, nil)
+		return s.event(ctx, tx, actor, p.Protocol+".challenge_rotated", id, nil)
 	})
 	if err != nil {
 		secret.Zero()

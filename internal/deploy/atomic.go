@@ -94,10 +94,21 @@ func (d *Deployer) atomicRollbackPlan(ctx context.Context, s subject, plan *adap
 		// The receipt is bound to the exact place, certificate version and live
 		// selection shown in preview, including its expected fallback.
 		raw := store.JSONString([]any{s.conn.ID, s.consumer.ID, s.ver.ID, id, p.Key, current, p.Replaces, observed, p.Factory, notice})
-		acks[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+		if !d.expiredVersion(versions, observed) {
+			acks[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+		}
 		plan.Changes = append(plan.Changes, p.Key+": "+notice)
 	}
 	return acks
+}
+
+// expiredVersion says whether the certificate in a place is an expired one from
+// VERNIMP. Replacing it loses nothing, and an unattended renewal that comes late
+// must not wait for a person while the expired certificate is served.
+func (d *Deployer) expiredVersion(versions []store.Version, fingerprint string) bool {
+	return fingerprint != "" && slices.ContainsFunc(versions, func(v store.Version) bool {
+		return v.Fingerprint == fingerprint && !d.Clock.Now().Before(v.NotAfter)
+	})
 }
 
 // checkedFactory derives the trust material from the actual certificate.

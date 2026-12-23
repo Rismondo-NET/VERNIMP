@@ -1225,7 +1225,7 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 		}
 	} else if v.Source != "" {
 		for _, action := range []string{"issue", "forceRenew"} {
-			out.Actions[action] = allowed(false, "Renew this certificate through its ACME or SCEP client or by submitting a new CSR.")
+			out.Actions[action] = allowed(false, "Renew this certificate through its ACME, SCEP or EST client or by submitting a new CSR.")
 		}
 	}
 	return ok(out)
@@ -2581,7 +2581,7 @@ func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[str
 
 var alertTitles = map[string]string{
 	"acme_grant_expiring":          "ACME enrollment grant needs renewal",
-	"scep_grant_expiring":          "SCEP enrollment grant needs renewal",
+	"scep_grant_expiring":          "SCEP or EST enrollment grant needs renewal",
 	"scep_intune_certificate":      "Intune app certificate needs replacement",
 	"deploy_failed":                "Delivery failed",
 	"not_serving":                  "Endpoint does not serve the certificate",
@@ -2593,6 +2593,8 @@ var alertTitles = map[string]string{
 	"console_names":                "Console names without a certificate",
 	"console_certificate":          "Console certificate needs attention",
 	"validation_listener_closed":   "Validation listener is closed",
+	"est_listener_closed":          "EST listener is closed",
+	"listener_full":                "Listener is full",
 	"audit_chain":                  "Audit log does not verify",
 	cause.DiskSpace:                "Server disk space is low",
 	cause.TenantUnavailable:        "Tenant is closed",
