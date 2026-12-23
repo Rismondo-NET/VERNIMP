@@ -26,6 +26,18 @@ namespace Vernimp.Tests {
     $script:realRow = ${function:Write-WorkerJournalRow}
     $script:realStop = ${function:Request-WorkerServiceStop}
 
+    # The host answers through plain functions with the parameters of the real ones. A mock costs about
+    # 65 times as much for each call, and the matrices below make very many. A test can still mock them.
+    # Called with a dot: the function then belongs to the test, and other groups use the real one.
+    $script:hostFunctions = @{}
+    function Set-HostFunction([string] $HostFunctionName, [scriptblock] $HostFunctionBody) {
+        if (!$script:hostFunctions.ContainsKey($HostFunctionName)) {
+            $HostFunctionAst = (Get-Command $HostFunctionName -CommandType Function -ErrorAction Stop).ScriptBlock.Ast
+            $HostFunctionParameters = @(if ($HostFunctionAst.Parameters) { $HostFunctionAst.Parameters } elseif ($HostFunctionAst.Body.ParamBlock) { $HostFunctionAst.Body.ParamBlock.Parameters })
+            $script:hostFunctions[$HostFunctionName] = [scriptblock]::Create('param(' + (@($HostFunctionParameters | ForEach-Object { $_.Extent.Text }) -join ', ') + ")`n" + $HostFunctionBody.ToString())
+        }
+        Set-Item -LiteralPath "function:local:$HostFunctionName" -Value $script:hostFunctions[$HostFunctionName]
+    }
     function New-TargetLeaf([byte] $Number) {
         $hash = [byte[]]::new(20)
         $hash[0] = $Number
@@ -176,35 +188,35 @@ Describe 'Services with their own certificate selection' {
         $oldRight, $newRight, $foreignRight = foreach ($leaf in @($script:old, $script:new, $script:foreign)) { 'key-of-' + $leaf.Thumbprint + ' S-1-5-80-1' }
         $script:lost = 0
         New-FakeHost
-        Mock New-WorkerClock { @{ Elapsed = { $script:elapsed }; Utc = { [datetime]'2026-12-10T00:00:00Z' }; Wait = { param([double] $Seconds) $script:elapsed += $Seconds; . $script:onWait } } }
+        . Set-HostFunction New-WorkerClock { @{ Elapsed = { $script:elapsed }; Utc = { [datetime]'2026-12-10T00:00:00Z' }; Wait = { param([double] $Seconds) $script:elapsed += $Seconds; . $script:onWait } } }
         $ctx = New-TargetContext $directory
         $journal = Open-WorkerJournal $directory
         $journal.Imported[$newFp] = @{ Key = 'test-key' }
-        Mock Write-WorkerJournalRow {
+        . Set-HostFunction Write-WorkerJournalRow {
             Use-Host
             & $script:realRow $Journal $Row
             if ($Row.phase -ceq 'service_intent') { . $script:onIntent }
             if ($Row.phase -clike 'service_*') { Add-Step ($Row.phase.Substring(8) + (@($Row['outcome'], $Row['reason'], $Row['name']) | ForEach-Object { if ($_) { ' ' + $_ } })) }
         }
-        Mock Get-WorkerCertificates { $script:old; $script:new; $script:foreign }
-        Mock Get-WorkerLoggingPolicy { @{} }
-        Mock Get-WorkerLoggingRefusal { '' }
-        Mock Test-WorkerDeliveryKey { $true }
-        Mock Assert-WorkerServingCertificate {}
-        Mock Assert-WorkerCertificateValidity {}
-        Mock Assert-WorkerKeyMatch {}
-        Mock Test-WorkerClassicKey { Test-WorkerLegacyKeyLink $script:link }
+        . Set-HostFunction Get-WorkerCertificates { $script:old; $script:new; $script:foreign }
+        . Set-HostFunction Get-WorkerLoggingPolicy { @{} }
+        . Set-HostFunction Get-WorkerLoggingRefusal { '' }
+        . Set-HostFunction Test-WorkerDeliveryKey { $true }
+        . Set-HostFunction Assert-WorkerServingCertificate {}
+        . Set-HostFunction Assert-WorkerCertificateValidity {}
+        . Set-HostFunction Assert-WorkerKeyMatch {}
+        . Set-HostFunction Test-WorkerClassicKey { Test-WorkerLegacyKeyLink $script:link }
         # Key rights
-        Mock Get-WorkerServiceSid { 'S-1-5-80-1' }
-        Mock Get-WorkerKeyFile { 'key-of-' + $Certificate.Thumbprint }
-        Mock Get-WorkerKeyFileRules { Use-Host; if ("$Path $Sid" -cin $script:rights) { @{ Sid = $Sid } } }
-        Mock Grant-WorkerKeyRead { Use-Host; $right = 'key-of-' + $Certificate.Thumbprint + ' ' + $Sid; if ($right -cnotin $script:rights) { $script:rights.Add($right); Add-Step 'grant' } }
-        Mock Remove-WorkerKeyFileRead { Use-Host; if ($script:rights.Remove("$Path $Sid")) { Add-Step 'revoke' }; $true }
+        . Set-HostFunction Get-WorkerServiceSid { 'S-1-5-80-1' }
+        . Set-HostFunction Get-WorkerKeyFile { 'key-of-' + $Certificate.Thumbprint }
+        . Set-HostFunction Get-WorkerKeyFileRules { Use-Host; if ("$Path $Sid" -cin $script:rights) { @{ Sid = $Sid } } }
+        . Set-HostFunction Grant-WorkerKeyRead { Use-Host; $right = 'key-of-' + $Certificate.Thumbprint + ' ' + $Sid; if ($right -cnotin $script:rights) { $script:rights.Add($right); Add-Step 'grant' } }
+        . Set-HostFunction Remove-WorkerKeyFileRead { Use-Host; if ($script:rights.Remove("$Path $Sid")) { Add-Step 'revoke' }; $true }
         # Registry
-        Mock Get-WorkerRegistryNames { foreach ($key in $script:registry.Keys) { $p, $n = $key.Split('|'); if ($p -ceq $Path) { $n } } }
-        Mock Get-WorkerRegistryValue { Use-Host; ,$script:registry[$Path + '|' + $Name] }
-        Mock Get-WorkerRegistryStamp { Use-Host; $script:registry.Stamp($Path) }
-        Mock Set-WorkerRegistryValue {
+        . Set-HostFunction Get-WorkerRegistryNames { foreach ($key in $script:registry.Keys) { $p, $n = $key.Split('|'); if ($p -ceq $Path) { $n } } }
+        . Set-HostFunction Get-WorkerRegistryValue { Use-Host; ,$script:registry[$Path + '|' + $Name] }
+        . Set-HostFunction Get-WorkerRegistryStamp { Use-Host; $script:registry.Stamp($Path) }
+        . Set-HostFunction Set-WorkerRegistryValue {
             Use-Host
             . $script:onWrite $Name
             # RegistryKey.SetValue takes only byte[] for Binary and refuses Object[].
@@ -212,19 +224,19 @@ Describe 'Services with their own certificate selection' {
             if ($null -eq $Value) { $script:registry.Remove($Path + '|' + $Name) } else { $script:registry[$Path + '|' + $Name] = $Value }
             Add-Step 'registry'
         }
-        Mock Get-WorkerSqlClustered { if ($null -eq $script:clustered) { throw 'operation_failed' }; $script:clustered }
+        . Set-HostFunction Get-WorkerSqlClustered { if ($null -eq $script:clustered) { throw 'operation_failed' }; $script:clustered }
         # Service control
-        Mock Get-WorkerServiceRun { Use-Host; if ($script:services.ContainsKey($Name)) { $script:services[$Name].Clone() } }
-        Mock Get-WorkerServiceDependents { foreach ($d in $script:services[$Name].Dependents) { if ($script:services[$d].State -cne 'Stopped') { $d } } }
-        Mock Get-WorkerServiceNeeds { foreach ($next in $script:services.Keys) { if ($Name -cin $script:services[$next].Dependents -and $script:services[$next].State -cne 'Running') { $next } } }
-        Mock Request-WorkerServiceStop {
+        . Set-HostFunction Get-WorkerServiceRun { Use-Host; if ($script:services.ContainsKey($Name)) { $script:services[$Name].Clone() } }
+        . Set-HostFunction Get-WorkerServiceDependents { foreach ($d in $script:services[$Name].Dependents) { if ($script:services[$d].State -cne 'Stopped') { $d } } }
+        . Set-HostFunction Get-WorkerServiceNeeds { foreach ($next in $script:services.Keys) { if ($Name -cin $script:services[$next].Dependents -and $script:services[$next].State -cne 'Running') { $next } } }
+        . Set-HostFunction Request-WorkerServiceStop {
             Use-Host
             . $script:onStop $Name
             foreach ($d in $script:services[$Name].Dependents) { if ($script:services[$d].State -ceq 'Running') { throw 'a dependent service still runs' } }
             $script:services[$Name].State = 'Stopped'; $script:services[$Name].Process = 0
             Add-Step "stop $Name"
         }
-        Mock Request-WorkerServiceStart {
+        . Set-HostFunction Request-WorkerServiceStart {
             Use-Host
             . $script:beforeStart $Name
             # Windows starts a stopped service that this one depends on.
@@ -235,12 +247,12 @@ Describe 'Services with their own certificate selection' {
             . $script:onStart $Name
             Add-Step "start $Name"
         }
-        Mock Get-WorkerLocalService { if ($script:installed.ContainsKey($Name)) { @{ Status = $script:installed[$Name] } } }
+        . Set-HostFunction Get-WorkerLocalService { if ($script:installed.ContainsKey($Name)) { @{ Status = $script:installed[$Name] } } }
         # HTTP.sys
-        Mock Get-WorkerHttpSysPortEntries { Use-Host; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq $Port) { $entry.Clone() } } }
-        Mock Get-WorkerHttpSysUrls { Use-Host; foreach ($url in $script:urls) { if ($url.Port -eq $Port) { $url } } }
-        Mock Read-WorkerHttpSysExtended { $script:entries["$Mode|$Name|$Port"].Extended }
-        Mock Set-WorkerServiceHttpSysEntry {
+        . Set-HostFunction Get-WorkerHttpSysPortEntries { Use-Host; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq $Port) { $entry.Clone() } } }
+        . Set-HostFunction Get-WorkerHttpSysUrls { Use-Host; foreach ($url in $script:urls) { if ($url.Port -eq $Port) { $url } } }
+        . Set-HostFunction Read-WorkerHttpSysExtended { $script:entries["$Mode|$Name|$Port"].Extended }
+        . Set-HostFunction Set-WorkerServiceHttpSysEntry {
             Use-Host
             . $script:onWrite $Entry.Name
             $now = $script:entries[$Entry.Mode + '|' + $Entry.Name + '|' + $Entry.Port]
@@ -248,13 +260,13 @@ Describe 'Services with their own certificate selection' {
             $now.Hash = $Hash
             Add-Step ('http ' + $Entry.Name)
         }
-        Mock Get-WorkerGatewayPortRefusal { '' }
-        Mock Test-WorkerWinRMPort { $false }
-        Mock Test-WorkerHttpsEndpointShared { $false }
+        . Set-HostFunction Get-WorkerGatewayPortRefusal { '' }
+        . Set-HostFunction Test-WorkerWinRMPort { $false }
+        . Set-HostFunction Test-WorkerHttpsEndpointShared { $false }
         # Report server
-        Mock Test-WorkerReportServer { $true }
-        Mock Get-WorkerReportServerConfigs { @{ Instance = 'SSRS'; Config = 'ssrs' }; @{ Instance = 'PBIRS'; Config = 'pbirs' } }
-        Mock Invoke-WorkerReportServerMethod {
+        . Set-HostFunction Test-WorkerReportServer { $true }
+        . Set-HostFunction Get-WorkerReportServerConfigs { @{ Instance = 'SSRS'; Config = 'ssrs' }; @{ Instance = 'PBIRS'; Config = 'pbirs' } }
+        . Set-HostFunction Invoke-WorkerReportServerMethod {
             Use-Host
             $a = $Arguments
             $found = @($script:rows | Where-Object { $Server.Config -ceq 'ssrs' })
@@ -276,8 +288,8 @@ Describe 'Services with their own certificate selection' {
             } else { throw 'unexpected method' }
         }
         # Web Application Proxy
-        Mock Get-WorkerProxyBindings { Use-Host; foreach ($place in $script:places) { $name, $port = $place.Split(':'); [pscustomobject]@{ HostName = $name; PortNumber = [int]$port; CertificateHash = $script:proxy } } }
-        Mock Get-WorkerSystemCommand {
+        . Set-HostFunction Get-WorkerProxyBindings { Use-Host; foreach ($place in $script:places) { $name, $port = $place.Split(':'); [pscustomobject]@{ HostName = $name; PortNumber = [int]$port; CertificateHash = $script:proxy } } }
+        . Set-HostFunction Get-WorkerSystemCommand {
             if ($ModuleName -cne 'WebApplicationProxy' -or $Name -cne 'Set-WebApplicationProxySslCertificate') { throw 'unexpected command' }
             return {
                 param($Thumbprint, $Confirm, $ErrorAction, $WarningAction)
@@ -288,7 +300,7 @@ Describe 'Services with their own certificate selection' {
                 Add-Step 'proxy'
             }
         }
-        Mock Get-WorkerSanDnsNames { $script:names[$Certificate.Thumbprint] }
+        . Set-HostFunction Get-WorkerSanDnsNames { $script:names[$Certificate.Thumbprint] }
         $bindings = @{
             sql_server = @{ kind = 'sql_server'; params = @{ instance = 'PROD01' } }
             reporting_services = @{ kind = 'reporting_services'; params = @{ instance = 'SSRS' } }
