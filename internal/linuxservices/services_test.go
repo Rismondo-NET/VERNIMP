@@ -557,6 +557,21 @@ func TestOnlyFilePathsReachTheResult(t *testing.T) {
 }
 
 // A password can stand on the same line as the path of the keystore.
+// A quoted value can hold line breaks. An item made only of them was empty
+// after trimming and stopped the agent.
+func TestLineBreaksEndAList(t *testing.T) {
+	t.Parallel()
+	m := &maker{t: t, made: map[string]issued{}}
+	for value, want := range map[string]int{"a.crt": 1, "a.crt, \n": 1, "a.crt \r\n, b.crt": 1, "a.crt,\nb.crt": 1, "\n": 0, ",": 0, "": 0} {
+		root := hostRoot(t, m, map[string]string{"/etc/swanctl/x509/a.crt": "@cert:a", "/etc/swanctl/x509/b.crt": "@cert:b",
+			"/etc/swanctl/swanctl.conf": "connections {\n a {\n  local {\n   certs = \"" + value + "\"\n  }\n }\n}\n"})
+		found, _ := inspect(t.Context(), &Reader{Root: root}, Lookup("strongswan"), nil)
+		if len(found.Uses) != want {
+			t.Errorf("%q: %+v", value, found.Uses)
+		}
+	}
+}
+
 func TestJenkinsPasswordStaysInTheFile(t *testing.T) {
 	t.Parallel()
 	m := &maker{t: t, made: map[string]issued{}}

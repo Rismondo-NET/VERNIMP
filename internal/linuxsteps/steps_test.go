@@ -437,4 +437,10 @@ func TestHarborStepsForAPerson(t *testing.T) {
 			t.Errorf("%s: %+v", want, p)
 		}
 	}
+	// A host must not choose the directory of a script that root runs.
+	for _, name := range []string{"/var/lib/vernimp-agent/harbor.yml", "/harbor.yml", "/opt/harbor/harbor.yml/harbor.yml"} {
+		if p := harbor(func(u *workerchan.LinuxServiceUse) { u.Config = name }); p.Unavailable == "" || len(p.Steps) != 0 {
+			t.Errorf("steps for %s: %+v", name, p)
+		}
+	}
 }

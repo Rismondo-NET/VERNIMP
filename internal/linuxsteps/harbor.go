@@ -15,7 +15,9 @@ const harborID = "harbor"
 func (j *job) harborRefusal() string {
 	u := j.use
 	switch {
-	case path.Base(u.Config) != "harbor.yml":
+	// The commands run a script beside this file as root. The path comes from
+	// the host, so only the installation directory in the catalogue is accepted.
+	case !slices.Contains(j.service.Configs, u.Config):
 		return "The place of harbor.yml is not known, so the steps are not known."
 	case u.Layout != linuxservices.LayoutPEM || u.Key == "" || u.Key == u.Certificate || u.Chain != "":
 		return "Harbor needs a PEM file with the certificate and its chain, and a separate file with the key. Set them in harbor.yml, then inspect the host again."

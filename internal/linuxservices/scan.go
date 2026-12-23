@@ -606,8 +606,11 @@ func (s *scan) file(value string, base func() string) (string, bool) {
 func (s *scan) items(values ...string) []string {
 	names := strings.FieldsFunc(strings.Join(values, " "), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 	if at := slices.IndexFunc(names, func(name string) bool {
+		if notFile(name) { // before the trim, which removes a line break
+			return true
+		}
 		name = fileScheme(name)
-		return notFile(name) || name[0] != '/' && name[0] != '$' && !plainName(name)
+		return name == "" || notFile(name) || name[0] != '/' && name[0] != '$' && !plainName(name)
 	}); at >= 0 {
 		s.note(ReasonSource)
 		names = names[:at]
