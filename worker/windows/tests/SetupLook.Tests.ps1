@@ -513,6 +513,51 @@ if ($bad.Count) { throw "$($bad.Count): $($bad -join '; ')" }
 '@ | Should -BeExactly 'success'
     }
 
+    It 'goes on by itself from the page that waits, when the agent has written its identity' {
+        Invoke-Wizard -Shown @'
+$steps = [IO.Path]::Combine($PSScriptRoot, 'Steps.ps1'); $next = [IO.Path]::Combine($PSScriptRoot, 'next.ps1'); $file = [IO.Path]::Combine($PSScriptRoot, 'identity.json')
+[IO.File]::WriteAllText($steps, 'param($Phase) & "$PSScriptRoot/next.ps1"')
+$ran = [Collections.Generic.List[string]]::new(); $step = ${function:Start-SetupStep}
+function Start-SetupStep([string] $Phase) { $ran.Add($Phase); & $step $Phase; $keys.Add([string]$state.Fields['Key']) }
+$keys = [Collections.Generic.List[string]]::new()
+$watch.Interval = [TimeSpan]::FromMilliseconds(20)
+$day = [datetime]::new(2026, 12, 24, 9, 0, 0, [DateTimeKind]::Utc)
+function Set-Identity([int] $Hour) { [IO.File]::WriteAllText($file, 'x'); [IO.File]::SetLastWriteTimeUtc($file, $day.AddHours($Hour)) }
+function Get-Watch([int] $Hour) { return @{ File = $file; Time = $day.AddHours($Hour) } }
+function Wait-Page([scriptblock] $Until) { for ($i = 0; $i -lt 3000 -and !(. $Until); $i++) { Wait-Window; [Threading.Thread]::Sleep(10) }; if (!(. $Until)) { throw "waited for $Until, ran $ran, busy $($state.Busy), $($controls.Heading.Text), $($controls.Intro.Inlines | ForEach-Object Text), watch $($watch.IsEnabled) $($state.Watch.Time.Ticks) $([IO.File]::GetLastWriteTimeUtc($file).Ticks)" } }
+function Wait-Quiet { for ($i = 0; $i -lt 20; $i++) { Wait-Window; [Threading.Thread]::Sleep(10) } }
+$tray = 'Setup started the VERNIMP tray.'
+Set-Identity 0
+# No answer yet, then taken by the server, then confirmed. What was said about the tray stays.
+Set-SetupResult (@{ Step = 'Submitted'; Sent = $false; Tray = 'Started'; Watch = (Get-Watch 0) } + $agent)
+Wait-Quiet
+if ($ran.Count) { throw "looked without a reason: $ran" }
+$who = "Name = '$($agent.Name)'; Address = '$($agent.Address)'; Key = '$($agent.Key)'; DomainController = `$false"
+[IO.File]::WriteAllText($next, "@{ Step = 'Waiting'; $who; Watch = @{ File = '$file'; Time = [datetime]::new(2026, 12, 24, 10, 0, 0, [DateTimeKind]::Utc) } }")
+Set-Identity 1
+Wait-Page { $controls.State.Text -ceq 'Waiting for approval' }
+Wait-Quiet
+if (($ran -join ' ') -cne 'Look' -or $controls.Tray.Visibility -ne 'Visible' -or !$controls.TrayNote.Text.StartsWith($tray)) { throw "taken: $ran" }
+[IO.File]::WriteAllText($next, "@{ Step = 'Done'; Known = `$true; Delivery = '' }")
+Set-Identity 2
+Wait-Page { $controls.Heading.Text -ceq 'The agent is installed' }
+Set-Identity 3; Wait-Quiet
+if (($ran -join ' ') -cne 'Look Look' -or $state.ExitCode -ne 0 -or $controls.State.Text -cne 'Installed' -or !$controls.TrayNote.Text.StartsWith($tray)) { throw "confirmed: $ran" }
+# The step is about the agent on the page.
+if (@($keys | Where-Object { $_ -cne $agent.Key }).Count) { throw "keys: $keys" }
+# A file whose time can't be read ends the waiting, and the step says why.
+[IO.File]::WriteAllText($next, "@{ Step = 'Failure'; Message = 'Not readable.' }")
+Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = @{ File = 'C:\no<such>|name'; Time = $day } } + $agent)
+Wait-Page { $ran.Count -eq 3 -and !$state.Busy }
+Wait-Quiet
+if ($ran.Count -ne 3 -or $controls.State.Text -ceq 'Waiting for approval') { throw "unreadable: $ran, $($controls.State.Text)" }
+# Another page, or a closed window, looks no more.
+Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = (Get-Watch 3) } + $agent); & $pages.Connect; Set-Identity 4; Wait-Quiet
+Set-SetupResult (@{ Step = 'Waiting'; DomainController = $false; Watch = (Get-Watch 4) } + $agent); $window.Close(); Set-Identity 5; Wait-Quiet
+if ($ran.Count -ne 3) { throw "looked again: $ran" }
+'@ | Should -BeExactly 'success'
+    }
+
     It 'changes nothing when Enter is pressed again and again while a step runs and after it' {
         Invoke-Wizard -Shown @'
 $steps = [IO.Path]::Combine($PSScriptRoot, 'Steps.ps1'); $next = [IO.Path]::Combine($PSScriptRoot, 'next.ps1')
@@ -653,7 +698,9 @@ foreach ($height in 660, 630, 610) {
         try { [void](Invoke-OnOwnDesktop "$TestDrive/endless.ps1" 2) } catch { $said = [string]$_ }
         $said | Should -Match 'did not finish in 2 seconds.*process (\d+) was stopped'
         [void]($said -match 'process (\d+) was stopped')
-        Get-Process -Id $Matches[1] -ErrorAction Ignore | Should -BeNullOrEmpty
+        # Windows lists an ended process for as long as any program still has it open.
+        $left = Get-Process -Id $Matches[1] -ErrorAction Ignore
+        ($null -eq $left -or $left.HasExited) | Should -BeTrue
     }
 
     It 'shows a fingerprint in groups and copies it without them' {

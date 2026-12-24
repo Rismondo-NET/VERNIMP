@@ -2,7 +2,7 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Update', 'SetAside', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'AllowDelivery', 'RevokeDelivery', 'ShowLdaps', 'ShowAdcs', 'ShowDelivery', 'Define')][string] $Phase)
+param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Look', 'Update', 'SetAside', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'AllowDelivery', 'RevokeDelivery', 'ShowLdaps', 'ShowAdcs', 'ShowDelivery', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -194,15 +194,23 @@ function Submit-SetupEnrolment($Fields, $Options, [hashtable] $Result = @{}) {
     if ($LASTEXITCODE -ne 0 -or $null -ne $Fields.Code) { throw 'enrolment_incomplete' }
 }
 
+# The agent writes its identity again only when the server has taken the request and when it was confirmed. The page
+# that waits looks at the time of the file, so this is read before the file: a change in between is never missed.
+function Get-SetupWatch([string] $Directory) {
+    $file = Join-Path $Directory 'identity.json'
+    return @{ File = $file; Time = [IO.File]::GetLastWriteTimeUtc($file) }
+}
+
 function Get-SetupIdentity([string] $Directory) {
     Assert-WorkerStateTree $Directory
     if ((Get-WorkerModeName $Directory) -cne 'read-only' -or !(Get-OwnedWorkerTask $Directory)) { throw 'other_installation' }
+    $watch = Get-SetupWatch $Directory
     $identity = Read-WorkerIdentityState $Directory
     try {
         Assert-WorkerFingerprint $identity.public_key
         # Sent: the server answered 202 and named the pending host. Otherwise the outcome is unknown
         # and the worker keeps claiming with its saved receipt.
-        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Ready = [bool]$identity.client; Sent = $identity.id -cne '' }
+        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Ready = [bool]$identity.client; Sent = $identity.id -cne ''; Watch = $watch }
     } finally { $identity.receipt.Dispose() }
 }
 
@@ -215,11 +223,12 @@ function Test-SetupTransition($Identity, [string] $PendingKey, [string] $Reviewe
 # only public facts so the fingerprint can be compared on this computer. Never changes anything.
 function Get-SetupServiceIdentity([string] $Directory) {
     Assert-WorkerStateTree $Directory -ServiceInstalled
+    $watch = Get-SetupWatch $Directory
     $identity = Read-WorkerIdentityState $Directory
     try {
         Assert-WorkerFingerprint $identity.public_key
         if ($identity.client -cne '' -or $identity.receipt.IsEmpty) { throw 'service_identity_active' }
-        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin }
+        return @{ Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Watch = $watch }
     } finally { $identity.receipt.Dispose() }
 }
 
@@ -457,7 +466,7 @@ function Get-SetupKept([string] $Directory) {
     if (![IO.File]::Exists((Join-Path $Directory 'identity.json'))) { return $null }
     Initialize-WorkerTls
     try { $identity = Read-WorkerIdentityState $Directory } catch { return $null }
-    try { return @{ Name = $identity.hostname; Address = $identity.origin; Key = $identity.public_key; Roots = @(Get-WorkerRootFingerprints $identity) } }
+    try { return @{ Name = $identity.hostname; Address = $identity.origin; Key = $identity.public_key; Confirmed = $identity.client -cne ''; Roots = @(Get-WorkerRootFingerprints $identity) } }
     finally { $identity.receipt.Dispose() }
 }
 
@@ -988,6 +997,11 @@ try {
             return $result
         } finally { $lock.Dispose() }
     }
+    if ($Phase -ceq 'Look') {
+        # The page is about one agent. What another one says is not its answer.
+        $failure = 'Another agent took the place of this one while this page was open. Nothing was changed. Run setup again.'
+        if (!$kept -or $kept.Key -cne $WizardData.Key) { throw 'identity_changed' }
+    }
     if ($service) {
         $failure = "The service already exists. $recovery"
         $updated = ''
@@ -1003,8 +1017,9 @@ try {
             }
             $Phase = 'Check'
         }
-        if ($Phase -eq 'Check') {
+        if ($Phase -cin @('Check', 'Look')) {
             # After unattended setup: show the fingerprint while the host waits in Agents.
+            if ($Phase -ceq 'Look') { $failure = 'Setup could not read whether this computer was confirmed. Look for it in VERNIMP under Systems, Agents. If it isn''t connected there, check in Windows Services that VERNIMP Agent is running.' }
             Initialize-WorkerTls
             try { $waiting = Get-SetupServiceIdentity $directory }
             catch {
@@ -1012,6 +1027,13 @@ try {
                 # setup on a domain controller, and certificate requests to AD CS on every computer.
                 # Every other service state keeps the failure above.
                 if ([string]$_.Exception.Message -cne 'service_identity_active') { throw }
+                # Confirmed while the page was open.
+                if ($Phase -ceq 'Look') {
+                    $done = Get-SetupDone $directory
+                    $now = Get-SetupKept $directory
+                    if (!$now -or $now.Key -cne $WizardData.Key -or !$now.Confirmed) { throw 'identity_changed' }
+                    return $done
+                }
                 $ldaps = Get-SetupLdapsConsent $directory
                 if ($null -ne $ldaps) { $ldaps.Updated = $updated; return $ldaps }
                 $adcs = Get-SetupAdcsConsent $directory
@@ -1019,6 +1041,7 @@ try {
                 $adcs.Updated = $updated
                 return $adcs
             }
+            if ($Phase -ceq 'Look' -and $waiting.Key -cne $WizardData.Key) { throw 'identity_changed' }
             $waiting.Step = 'Waiting'
             $waiting.Updated = $updated
             $waiting.DomainController = Test-SetupDomainController
@@ -1057,7 +1080,18 @@ try {
     if ($Phase -cnotin @('Check', 'Enrol', 'Install', 'Return')) { throw 'unexpected_phase' }
     # Uninstalling keeps the identity. Without an enrollment task, only the service is missing.
     if ($kept -and $Phase -cin @('Check', 'Return') -and !(Get-OwnedWorkerTask $directory)) {
-        if ($Phase -ceq 'Check') { return @{ Step = 'Return'; Name = $kept.Name; Address = $kept.Address } }
+        if ($Phase -ceq 'Check') {
+            $failure = 'Setup can''t read the records of the agent in {0}. Nothing was changed. If another program has one of them open, for example a backup or an editor, close it and run setup again. Otherwise one of the .jsonl files there is damaged: restore it from a backup, or connect this computer as a new one. The agent guide (docs/agents/README.md) says how under "Windows: remove the agent completely".' -f $directory
+            Initialize-WorkerTls
+            $journal = Open-WorkerJournal $directory
+            # The agent would refuse this every time. Only a person can tell whether the certificate is in use by now.
+            $cut = @(if ($null -ne $journal.Import) { 'a certificate import' }; if ([IO.File]::Exists((Join-Path $directory 'upgrade.pending'))) { 'an upgrade of the agent (upgrade.pending)' }) -join ' and '
+            if ($cut) {
+                $failure = 'The agent on this computer was uninstalled while it had not finished {0}. Setup can''t install it again. Nothing was changed. Connect this computer as a new one. The agent guide (docs/agents/README.md) says how under "Windows: remove the agent completely".' -f $cut
+                throw 'agent_unfinished'
+            }
+            return @{ Step = 'Return'; Name = $kept.Name; Address = $kept.Address }
+        }
         $failure = 'The Windows service could not be installed. This computer keeps its identity. Run setup again.'
         Install-SetupService
         return (Add-SetupTrayResult (Get-SetupDone $directory))

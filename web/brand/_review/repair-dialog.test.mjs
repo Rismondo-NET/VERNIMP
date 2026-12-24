@@ -489,6 +489,16 @@ test('keyboard alone is enough, and the focus returns to the button', async () =
   await page.clickText('Keep editing', '#modal');
   await page.eval(`document.querySelector('#repair-form-token').focus()`);
   await page.key('Enter', 13, '\r');
+  // An attempt that VERNIMP began by itself can still run with the old token. The dialog asks again when that one stopped.
+  await page.wait(`/seen live$/.test(document.querySelector('#modal-title').textContent) || document.querySelector('#repair-go')?.getClientRects().length`, 'the end or the next question', 20000);
+  if (await page.exists('#repair-go')) {
+    // Exactly this question, and reached by keyboard: the focus must still be in the dialog.
+    assert.equal(await page.eval(`document.querySelector('#repair-go').textContent.trim()`), 'Check and continue');
+    assert.equal(await page.eval(`document.querySelector('#modal').contains(document.activeElement)`), true, 'the focus stays in the dialog when it asks again');
+    for (let i = 0; i < 8 && await page.eval('document.activeElement.id') !== 'repair-go'; i++) await page.key('Tab', 9);
+    assert.equal(await page.eval('document.activeElement.id'), 'repair-go', 'Tab reaches the button');
+    await page.key('Enter', 13, '\r');
+  }
   await titled(/seen live$/, 20000);
   assert.equal(await page.eval(`document.querySelector('#modal').contains(document.activeElement)`), true, 'the focus stays in the dialog');
   await page.key('Enter', 13, '\r');

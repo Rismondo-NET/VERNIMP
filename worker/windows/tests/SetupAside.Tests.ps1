@@ -312,6 +312,26 @@ function New-WorkerClock {
         (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly $(if ($what -ceq 'nothing') { 'Connect' } else { 'Again' })
     }
 
+    It 'offers to install a kept agent again only when that can work, and says why not' {
+        [IO.File]::Delete("$folder/service")
+        Set-Flag 'accepted'
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Return'
+        $held = Open-Alone 'journal.jsonl'
+        try { $result = Invoke-Phase 'Check' } finally { $held.Dispose() }
+        "$($result.Step) $($result.Message)" | Should -BeLike "Failure Setup can't read the records of the agent in *VERNIMP-Worker. Nothing was changed.*close it and run setup again.*"
+        (Invoke-Phase 'Check').Step | Should -BeExactly 'Return'
+        # What the agent would refuse every time is said before it is installed. The certificate stays as it is.
+        [IO.File]::WriteAllText((Join-Path $state 'upgrade.pending'), 'x')
+        (Invoke-Phase 'Check').Message | Should -BeLike '*had not finished an upgrade of the agent (upgrade.pending). Setup can''t install it again. Nothing was changed.*"Windows: remove the agent completely".'
+        Add-WorkerJournal $journal @{ phase = 'import_intent'; id = (Start-Operation $journal); fingerprint = $new; key = 'VernimpDelivery-' + '0' * 32; had_leaf = $false; prior_key = $null; intermediates = @() }
+        (Invoke-Phase 'Check').Message | Should -BeLike '*had not finished a certificate import and an upgrade of the agent (upgrade.pending). Setup*'
+        [IO.File]::Delete((Join-Path $state 'upgrade.pending'))
+        (Invoke-Phase 'Check').Message | Should -BeLike '*had not finished a certificate import. Setup*'
+        [IO.File]::AppendAllText($journal.Path, '{"id":')
+        (Invoke-Phase 'Check').Message | Should -BeLike '*restore it from a backup, or connect this computer as a new one.*"Windows: remove the agent completely".'
+        $script:Calls | Should -BeExactly ''
+    }
+
     It 'touches nothing in a folder that others can change, and says what to correct' {
         $page = Invoke-Phase 'Check'
         # Left by an uninstall that was cut off: known, so no reason to stop.
