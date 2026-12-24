@@ -72,8 +72,8 @@ test('the certificate page says that allowing delivery can start the ready versi
     state: 'valid', environment: 'lab', rows: [{ binding, consumer, next: V.model.nextStep(binding) }] };
   V.current.data = data;
   const page = V.views.certificate.render(data).text.replace(/\s+/g, ' ');
-  assert.match(page, /Version 1 is ready, but app01\.unassigned\.test is in inspect-only mode\. Once delivery is allowed on the host, this version can start delivering right away\./);
-  assert.doesNotMatch(page, /Allow delivery on the host before delivering/);
+  assert.match(page, /Version 1 is ready, but app01\.unassigned\.test is in inspect-only mode\. Once delivery is allowed on the computer, this version can start delivering right away\./);
+  assert.doesNotMatch(page, /Allow delivery on the computer before delivering/);
 });
 
 test('a delivery stays readable without job details and restores actions only after a successful reload', async () => {
@@ -166,9 +166,9 @@ test('a delivery to a certificate store promises no selection, no target API and
   assert.match(list, />Installed</);
   assert.match(page, /Windows Certificate Store \(Local Computer → Personal\)/, 'the place is named, not its kind');
   assert.match(page, /Installed and read back/);
-  assert.match(page, /Installed with its private key and read back on the host\. No service was changed\./);
+  assert.match(page, /Installed with its private key and read back on the computer\. No service was changed\./);
   assert.match(page, /No live check for a certificate store/);
-  assert.match(page, /A certificate store has no live check\. The read-back on the host is the last step\./);
+  assert.match(page, /A certificate store has no live check\. The read-back on the computer is the last step\./);
   assert.doesNotMatch(page, /Every check made/, 'no empty panel');
   assert.match(page, />Installed</);
   for (const promise of [/Put into use/, /Selected in/, /windows_store/, /confirms the selection through the target API/, /checked live after the certificate is selected/,
@@ -181,8 +181,8 @@ test('a delivery to a store and a service keeps both descriptions apart', () => 
   assert.match(page, /Put into use \(certificate store: install only\)/);
   // The service is selected and checked live; the store is installed and read back.
   assert.match(page, /Selected in <code>Default Web Site:443<\/code>/);
-  assert.match(page, /Installed with its private key and read back on the host/);
-  assert.match(page, /A certificate store has no live check\. The read-back on the host is the last step\./);
+  assert.match(page, /Installed with its private key and read back on the computer/);
+  assert.match(page, /A certificate store has no live check\. The read-back on the computer is the last step\./);
   const { page: services } = deploymentPage([sitePlace]);
   assert.match(services, /Version 1, Put into use/);
   assert.doesNotMatch(services, /certificate store/i);

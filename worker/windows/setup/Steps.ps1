@@ -10,22 +10,25 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/State.ps1"
 . "$PSScriptRoot/Clock.ps1"
 
-function Get-SetupInput($Fields) {
-    try { $origin = ConvertTo-WorkerOrigin $Fields.Address.Trim().ToLowerInvariant() }
-    catch { throw 'Enter the worker HTTPS address, including its port. Omit paths and query strings.' }
+function Get-SetupInput($Fields, [string] $Folder) {
+    $address = $Fields.Address.Trim().ToLowerInvariant()
+    if (!$address.Contains('://')) { $address = 'https://' + $address }
+    try { $origin = ConvertTo-WorkerOrigin $address }
+    catch { throw 'Enter the address that VERNIMP shows for this setup, for example https://agents.example.com:9443.' }
     $name = $Fields.Name.Trim().ToLowerInvariant()
     try { Assert-WorkerDNS $name }
     catch { throw 'Enter the DNS name shown under Agents in the console, including the suffix. Use letters, digits, hyphens and dots.' }
     $fingerprint = ($Fields.Fingerprint -replace '[ :\-]', '').ToLowerInvariant()
-    try {
-        if ($Fields.File -cnotmatch '\A[A-Za-z]:\\') { throw 'local_file_required' }
-        $root = Read-WorkerRoot $Fields.File $fingerprint
-        $root.Dispose()
-    } catch {
-        if ($Fields['Configured']) { throw 'The packaged root could not be verified. Download a new setup ZIP from Agents and extract it again.' }
-        throw 'Choose the local internal root certificate and enter its SHA-256 fingerprint from a trusted source. They must match.'
+    if ($fingerprint -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Enter the SHA-256 of the root certificate that VERNIMP shows for this setup. It has 64 digits, 0 to 9 and a to f.' }
+    if (!$Fields['Configured']) {
+        try { [void](Get-SetupSettings $origin.AbsoluteUri $fingerprint $Folder) }
+        catch { throw (Get-SetupLoadFailure $origin.AbsoluteUri $_.Exception.Message) }
     }
-    return @{ ServerUrl = $origin.AbsoluteUri; HostName = $name; RootFile = $Fields.File; RootFingerprint = $fingerprint }
+    # Only the root that this setup wrote to its protected folder.
+    $file = Join-Path $Folder 'vernimp-root.pem'
+    try { $root = Read-WorkerRoot $file $fingerprint; $root.Dispose() }
+    catch { throw 'The root certificate in this setup could not be verified. Download the setup again under Agents in VERNIMP.' }
+    return @{ ServerUrl = $origin.AbsoluteUri; HostName = $name; RootFile = $file; RootFingerprint = $fingerprint }
 }
 
 # The package configuration is untrusted data from the folder that holds the
@@ -73,6 +76,60 @@ function Read-SetupConfiguration([string] $Path, [string] $Folder) {
     try { $root = Read-WorkerRoot $target $data.rootSha256; $root.Dispose() }
     catch { [IO.File]::Delete($target); throw 'setup_root' }
     return @{ ServerUrl = $origin.AbsoluteUri; Fingerprint = $data.rootSha256 }
+}
+
+# The console names its download after the server: VERNIMP-Setup_HOST_PORT_ROOT.exe, with the first 16 digits
+# of the SHA-256 of the root (setupName in internal/httpapi/agent_setup.go). Browsers and Explorer add " (1)" or
+# " - Copy" when that name is taken. Returns $null for every other name.
+function Read-SetupName([string] $Program) {
+    if ([IO.Path]::GetFileName($Program).ToLowerInvariant() -cmatch '\Avernimp-setup_([a-z0-9.-]{1,253})_([0-9]{1,5})_([0-9a-f]{16})(?: ?\([0-9]{1,3}\)| - \p{L}[\p{L} ]{0,30})*\.exe\z') {
+        $name, $port, $root = $Matches[1], $Matches[2], $Matches[3]
+        # The Windows form of an IPv6 address: a file name cannot hold colons.
+        if ($name.EndsWith('.ipv6-literal.net')) { $name = '[' + $name.Substring(0, $name.Length - 17).Replace('-', ':') + ']' }
+        try { return @{ ServerUrl = (ConvertTo-WorkerOrigin "https://${name}:$port").AbsoluteUri; Fingerprint = $root } } catch { }
+    }
+    return $null
+}
+
+# A download of the console: with a name for Read-SetupName, a damaged one, or VERNIMP-Setup-Manual.exe when the
+# address is too long. A file vernimp-setup.json beside it can be left from another server, so it does not count.
+function Test-SetupDownload([string] $Program) {
+    $name = [IO.Path]::GetFileName($Program)
+    return $name -like 'VERNIMP-Setup_*' -or $name -like 'VERNIMP-Setup-Manual*'
+}
+
+# Loads vernimp-setup.json from the server. The certificate of the server proves nothing here, and nothing is
+# trusted because of it: address and root must be the ones asked for, and the whole SHA-256 of the root is
+# compared by a person or given with /ROOTSHA256=. Every later request is pinned to that root.
+function Get-SetupSettings([string] $ServerUrl, [string] $Root, [string] $Folder) {
+    Initialize-WorkerTls
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $client = [Net.Http.HttpClient]::new($handler)
+    try {
+        $handler.AllowAutoRedirect = $false
+        $handler.UseProxy = $false
+        $handler.UseCookies = $false
+        $handler.SslProtocols = [Security.Authentication.SslProtocols]::Tls12
+        $handler.ServerCertificateCustomValidationCallback = [Net.Http.HttpClientHandler]::DangerousAcceptAnyServerCertificateValidator
+        $client.Timeout = [TimeSpan]::FromSeconds(20)
+        $client.MaxResponseContentBufferSize = 32768
+        try {
+            $answer = $client.GetAsync([Uri]::new([Uri]$ServerUrl, '/worker/v1/setup/' + $Root.Substring(0, 16) + '.json')).GetAwaiter().GetResult()
+            $bytes = $answer.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        } catch { throw 'setup_unreachable' }
+        if ([int]$answer.StatusCode -in @(404, 421)) { throw 'setup_unknown' }
+        if ([int]$answer.StatusCode -ne 200) { throw 'setup_unreachable' }
+    } finally { $client.Dispose() }
+    $file = Join-Path $Folder 'vernimp-setup.json'
+    [IO.File]::WriteAllBytes($file, $bytes)
+    [IO.File]::Delete((Join-Path $Folder 'vernimp-root.pem')) # of an attempt before
+    $configured = Read-SetupConfiguration $file $Folder
+    if ($configured.ServerUrl -cne $ServerUrl -or !$configured.Fingerprint.StartsWith($Root, [StringComparison]::Ordinal)) { throw 'setup_unknown' }
+    return $configured
+}
+function Get-SetupLoadFailure([string] $ServerUrl, [string] $Reason) {
+    if ($Reason -ceq 'setup_unreachable') { return "This computer can't reach the VERNIMP server at $ServerUrl. Check the network, the name in DNS and the firewalls between them. Nothing was changed on this computer." }
+    return "The server at $ServerUrl answers, but not with the root certificate that this setup expects. Compare the address and the SHA-256 with VERNIMP, or download the setup there again. Nothing was changed on this computer."
 }
 
 # Only locally defined outcomes and numeric statuses may reach the wizard.
@@ -282,12 +339,21 @@ function Install-SetupService {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'vernimp-agent.exe'), 'install')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    $process = [Diagnostics.Process]::Start($start)
+    # Access denied (5) for an administrator: Windows blocks this program, here or when its service starts.
+    try { $process = [Diagnostics.Process]::Start($start) }
+    catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 5) { throw 'service_blocked' }
+        throw
+    }
     try {
         $process.WaitForExit()
+        if ($process.ExitCode -eq 5) { throw 'service_blocked' }
         if ($process.ExitCode -ne 0) { throw 'service_setup_failed' }
     } finally { $process.Dispose() }
 }
+
+$blocked = 'Windows refused to start the VERNIMP Agent: access denied. Microsoft Defender can be the reason: some of its rules block programs that are not signed and not widely known. If so, ask its administrator to allow the agent. VERNIMP says how under Agents, Install an agent, Nothing arrives.'
 
 # What uninstalling the service keeps, or an installed service uses. Returns $null without a readable
 # identity. Roots: every root that the agent's server can be known by. Reads only.
@@ -304,6 +370,13 @@ function Get-SetupKept([string] $Directory) {
 function Test-SetupOtherServer($Kept, $Configured) {
     return $null -ne $Kept -and $null -ne $Configured -and $Configured.Fingerprint -cnotin $Kept.Roots -and
         ([Uri]$Configured.ServerUrl).Authority -cne ([Uri]$Kept.Address).Authority
+}
+
+# The name of a setup selects a root, by its first digits. When it is another one than this agent trusts now, setup
+# cannot know why: it is of another server or customer, or the agent has not taken the new root of its own yet. It
+# does that by itself, never from a setup.
+function Test-SetupOtherRoot($Kept, [string] $Root) {
+    return $null -ne $Kept -and !$Kept.Roots[-1].StartsWith($Root, [StringComparison]::Ordinal)
 }
 
 # Asks the server of this agent once whether it still accepts the key. $true only for its clear no: the
@@ -622,15 +695,26 @@ try {
     Assert-WorkerAdmin
     Assert-WorkerRuntime
     Assert-WorkerInstallationPolicy
+    # The name comes first: a file vernimp-setup.json beside this setup can be left from an older download.
+    $named = if ($Phase -ceq 'Check' -and $WizardData['Program']) { Read-SetupName $WizardData.Program }
+    $download = $Phase -ceq 'Check' -and (Test-SetupDownload $WizardData['Program'])
+    $beside = if ($Phase -ceq 'Check' -and !$download) { $WizardData['SetupFile'] }
     $directory = Get-WorkerDirectory
     $failure = 'An installation already exists or could not be verified. Use Agents to check the agent or review recovery in the Windows agent guide.'
     $recovery = 'Check Windows Services and the identity in Agents. If service or tray setup was interrupted, use the matching support ZIP and follow Windows agent recovery. Do not enroll again.'
+    # A download that does not know its server only sets up a computer that never had an agent.
+    if ($download -and !$named -and ((Get-WorkerLocalService 'VERNIMPAgent') -or (Test-Path -LiteralPath $directory -ErrorAction Stop) -or (Get-OwnedWorkerTask $directory))) {
+        return @{ Step = 'Failure'; Message = "This computer has or had a VERNIMP agent. The name of this setup does not say which server it is for, so nothing was changed.`r`n`r`nTo update the agent, open this computer in VERNIMP under Systems, Agents.`r`n`r`nTo connect it anew, use the setup that has the address of the server in its name, or VERNIMP-Setup.exe with the file vernimp-setup.json of the server beside it." }
+    }
     if ($Phase -cin @('Check', 'Move') -and ($kept = Get-SetupKept $directory)) {
         # The package can name another server, for example after the former one was replaced.
         $configured = $WizardData['Configured']
-        if ($Phase -ceq 'Check' -and $WizardData['SetupFile']) {
-            # Without a usable package file, setup shows this computer's own agent.
-            try { $configured = Read-SetupConfiguration $WizardData.SetupFile $PSScriptRoot } catch { $configured = $null }
+        # Without usable settings of its own server, setup shows this computer's own agent.
+        if ($named) {
+            if (Test-SetupOtherRoot $kept $named.Fingerprint) { return @{ Step = 'Other'; Address = $kept.Address; Root = $kept.Roots[-1]; Server = $named.ServerUrl; SetupRoot = $named.Fingerprint } }
+            try { $configured = Get-SetupSettings $named.ServerUrl $named.Fingerprint $PSScriptRoot } catch { $configured = $null }
+        } elseif ($beside) {
+            try { $configured = Read-SetupConfiguration $beside $PSScriptRoot } catch { $configured = $null }
         }
         $other = Test-SetupOtherServer $kept $configured
         if ($Phase -ceq 'Move') {
@@ -707,22 +791,21 @@ try {
     if (!$existing -and $Phase -eq 'Check') {
         if (Get-OwnedWorkerTask $directory) { throw 'existing_task' }
         $result = @{ Step = 'Connect'; Name = Get-WorkerLocalFqdn }
-        if ($WizardData['SetupFile']) {
-            # A package file was found. Never fall back to manual entry when it is unusable.
-            $failure = 'The setup file next to the installer could not be used. Download the package from Agents again, or remove vernimp-setup.json and enter the worker details manually.'
-            $result.Configured = Read-SetupConfiguration $WizardData.SetupFile $PSScriptRoot
+        if ($named) {
+            try { $result.Configured = Get-SetupSettings $named.ServerUrl $named.Fingerprint $PSScriptRoot }
+            catch { return @{ Step = 'Unreachable'; Message = Get-SetupLoadFailure $named.ServerUrl $_.Exception.Message } }
+        } elseif ($beside) {
+            # Setup has settings. Never fall back to manual entry when it is unusable.
+            $failure = 'The server settings of this setup could not be used. Download the setup again under Agents in VERNIMP. If a file vernimp-setup.json is beside it, delete that file first.'
+            $result.Configured = Read-SetupConfiguration $beside $PSScriptRoot
         }
         return $result
     }
     Initialize-WorkerTls
     if ($Phase -eq 'Enrol') {
         if ($existing) { throw 'existing_worker' }
-        if ($WizardData['Configured']) {
-            # Only the root this wizard wrote to its protected folder, never a path from the UI.
-            if ($WizardData['RootConfirmed'] -ne $true) { return @{ Step = 'Correct'; Message = 'Confirm that the root fingerprint matches the one from a trusted source. No request was sent.' } }
-            $WizardData.File = Join-Path $PSScriptRoot 'vernimp-root.pem'
-        }
-        try { $options = Get-SetupInput $WizardData }
+        if ($WizardData['Configured'] -and $WizardData['RootConfirmed'] -ne $true) { return @{ Step = 'Correct'; Message = 'Confirm that the root fingerprint matches the one from a trusted source. No request was sent.' } }
+        try { $options = Get-SetupInput $WizardData $PSScriptRoot }
         catch { return @{ Step = 'Correct'; Message = $_.Exception.Message } }
         # A blank code is an adoption request. A typed code must be complete before anything is sent.
         $adoption = $WizardData.Code.Length -eq 0
@@ -745,7 +828,8 @@ try {
             try { Install-SetupService }
             catch {
                 $identity.Step = 'Review'
-                $identity.ServiceFailed = $true
+                $identity.ServiceFailed = if ($_.Exception.Message -ceq 'service_blocked') { $blocked + ' Then choose Install service. Do not send a second request.' }
+                    else { 'The Windows service could not be installed. Choose Install service to try again. Do not send a second request.' }
                 return $identity
             }
             try { Clear-SetupMarker } catch { }
@@ -774,4 +858,7 @@ try {
     }
     $identity.Step = 'Review'
     return $identity
-} catch { return @{ Step = 'Failure'; Message = $failure } }
+} catch {
+    if ($_.Exception.Message -ceq 'service_blocked') { $failure = $blocked + ' Then run setup again. It goes on from here.' }
+    return @{ Step = 'Failure'; Message = $failure }
+}

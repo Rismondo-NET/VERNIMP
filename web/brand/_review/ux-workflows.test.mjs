@@ -130,7 +130,7 @@ test('Issue says plainly what happens to held, mixed and absent bindings', () =>
     const open = heldCertificate(V, 'deliver', [undelivered('mail')]);
     open.rows[0].consumer = { ...open.rows[0].consumer, id: 'mail', worker: host('deliver', { id: 'h2', hostname: 'mail.example.test' }) };
     return { ...held, rows: [...held.rows, ...open.rows] };
-  }), /Bindings on inspect-only hosts \(web01\.example\.test\) wait until delivery is allowed\./);
+  }), /Bindings on inspect-only computers \(web01\.example\.test\) wait until delivery is allowed\./);
   assert.match(issueText((V) => heldCertificate(V, 'deliver', [])), /Add a binding to deliver it\./);
 });
 
@@ -264,7 +264,7 @@ test('approvals name a host by its host name, label the adoption environment, an
   assert.doesNotMatch(objects.map((o) => o.name).join(' '), /wrk_/);
   assert.match(V.approvals.objectList(objects).text, /Environment on adoption/);
   const unknown = V.approvals.objectsOf({ named: [{ type: 'worker_host', id: 'wrk_ffffffffffffffff' }] }, [], map);
-  assert.equal(unknown[0].name, 'Host (name not available)');
+  assert.equal(unknown[0].name, 'Computer (name not available)');
   // The console's own statement when the preview does not know the action: never less than the server enforces.
   lists.approvals = { approvals: [] };
   const need = (h) => V.hostApprovalNeed(h, 'confirm_worker')();
@@ -307,7 +307,7 @@ test('a requested destination is kept, preselected only when confirmed, and neve
   assert.equal(selected(available.page), 'iis');
 
   const unconfirmed = await requestPage('sstp');
-  assert.match(unconfirmed.page, /isn’t confirmed\. Inspect the host to confirm it/);
+  assert.match(unconfirmed.page, /isn’t confirmed\. Inspect the computer to confirm it/);
   assert.match(unconfirmed.page, /<option value="sstp" >[^<]*· not confirmed<\/option>/);
   assert.equal(selected(unconfirmed.page), '', 'an unconfirmed service is listed but not chosen for the person');
 
@@ -317,7 +317,7 @@ test('a requested destination is kept, preselected only when confirmed, and neve
   assert.equal(selected(absent.page), '', 'the store is not silently put in place of LDAPS');
 
   const auto = await requestPage('auto');
-  assert.match(auto.page, /Choose the destination below, or inspect the host first/);
+  assert.match(auto.page, /Choose the destination below, or inspect the computer first/);
   assert.equal(selected(auto.page), '', '"auto" is a choice the administrator makes, not the store');
 
   const linuxOnly = await requestPage('pkcs12_unit');

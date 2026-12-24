@@ -39,15 +39,15 @@ func init() {
 		DeliveryOutcomeUnknown:               "The result of the change on the system is unknown. Automatic rollback was held back.",
 		ServiceApplyNotActivated:             "The certificate change did not take effect. Roll back or preview a new delivery.",
 		ServiceApplyWaitStopped:              "An administrator stopped waiting for certificate activation. Roll back or preview a new delivery.",
-		BindingReadBackOnly:                  "This binding supports API read-back only. Remove its TLS probe endpoints.",
-		BindingNeedsOwnConsumer:              "This service cannot share a consumer with another binding, because a change that the agent holds would stop the other deliveries too. Add another consumer for this host and create the binding there.",
-		BindingWithoutEndpoint:               "This binding names no endpoint, so there is nothing to probe; it ends at bound.",
-		BindingNotDelivered:                  "No delivery has reached this binding, so there is no version to compare with what its endpoint serves.",
-		BindingNotBound:                      "What the endpoint serves was recorded, but the delivery to this binding is not settled at bound, so it is not marked verified.",
-		BindingEndpointsChanged:              "The endpoints were changed while they were being probed, so the binding is not marked verified; probe again.",
-		DeliveryNeedsAttention:               "The delivery's job did not finish and still needs attention: a probe records what the binding serves and does not close the job.",
+		BindingReadBackOnly:                  "This place supports API read-back only. Remove its TLS probe endpoints.",
+		BindingNeedsOwnConsumer:              "This service cannot share a system with another place, because a change that the agent holds would stop the other deliveries too. Add another system for this computer and create the place there.",
+		BindingWithoutEndpoint:               "This place names no endpoint, so there is nothing to probe; it ends at bound.",
+		BindingNotDelivered:                  "No delivery has reached this place, so there is no version to compare with what its endpoint serves.",
+		BindingNotBound:                      "What the endpoint serves was recorded, but the delivery to this place is not settled at bound, so it is not marked verified.",
+		BindingEndpointsChanged:              "The endpoints were changed while they were being probed, so the place is not marked verified; probe again.",
+		DeliveryNeedsAttention:               "The delivery's job did not finish and still needs attention: a probe records what the place serves and does not close the job.",
 		ServedChangedOutside:                 "The certificate selection on the system was changed outside VERNIMP after the last rollback. Nothing was written. Check who changed it, then deliver again.",
-		DeliveryReviewChanged:                "The destinations changed after review. No target was written. Review the current certificate bindings before planning another delivery.",
+		DeliveryReviewChanged:                "The destinations changed after review. No target was written. Review where the certificate is used before planning another delivery.",
 		RollbackPreviousNotRetained:          "Restore the previous certificate and private key on the system using your backup, then check what the system serves.",
 		LossyRollbackAcknowledgementRequired: "The certificate used there now cannot be brought back, and nobody agreed to replace it. Nothing was changed.",
 		BindingEndpointChanged:               "The identity or published endpoint does not match the expected target, so nothing was written.",
@@ -55,7 +55,7 @@ func init() {
 		BindingUploadReadBackPending:         "The upload outcome is unknown. VERNIMP checks the selected certificate without sending another upload.",
 		BindingChainUnconfirmed:              "The system uses the right certificate, but does not show its complete chain. VERNIMP sent the certificate with its chain again and got no confirmation, so the result is unknown.",
 		UploadReplacedAfterwards:             "The system installed the certificate, but uses a different one now. It was not overwritten. Check who changed it, then deliver again.",
-		AtomicUploadIncomplete:               "Read-back settled the upload. The delivery did not select the certificate on every binding.",
+		AtomicUploadIncomplete:               "Read-back settled the upload. The delivery did not select the certificate on every place.",
 		RollbackVersionKeyUnavailable:        "The matching, retained private key is not available; no certificate was uploaded.",
 		VersionKeyUnavailable:                "The matching, retained private key is not available; no certificate was uploaded.",
 	})
@@ -75,13 +75,13 @@ func init() {
 		BindingEndpointRequired: func(c Cause, _ bool) string {
 			ev := c.Evidence
 			if ev["controlChannel"] == true {
-				return "This binding changes the certificate of the management connection, and that handover is verified on its endpoint, so it keeps at least one."
+				return "This place changes the certificate of the management connection, and that handover is verified on its endpoint, so it keeps at least one."
 			}
-			return "This binding kind needs an endpoint, so that what it serves can be verified; it keeps at least one."
+			return "This type of place needs an endpoint, so that what it serves can be verified; it keeps at least one."
 		},
 		ServiceApplyBlocked: func(c Cause, _ bool) string {
 			ev := c.Evidence
-			return "Resolve the service restart in job " + text(ev, "jobId") + " before changing this binding."
+			return "Resolve the service restart in job " + text(ev, "jobId") + " before changing this place."
 		},
 		RollbackOutcomeUnknown: func(c Cause, _ bool) string {
 			return "The restore in rollback job " + text(c.Evidence, "jobId") + " is still unconfirmed. Retry that job before retrying the delivery."
@@ -128,9 +128,9 @@ func endpointSentence(ev map[string]any) string {
 		return "The name of the endpoint " + text(ev, "endpoint") + " does not lead to an address that this tenant can use. Check the name, or enter the IP address."
 	case "agents_only":
 		if text(ev, "endpoint") == "" {
-			return "The network of this host is assigned to the tenant for hosts with an agent only, so this server does not connect there."
+			return "The network of this computer is assigned to the tenant for computers with an agent only, so this server does not connect there."
 		}
-		return "The network of the endpoint " + text(ev, "endpoint") + " is assigned to this tenant for hosts with an agent only, so this server cannot check it. Use a binding without an endpoint."
+		return "The network of the endpoint " + text(ev, "endpoint") + " is assigned to this tenant for computers with an agent only, so this server cannot check it. Use a place without an endpoint."
 	case "unresolved":
 		return "The name of the endpoint " + text(ev, "endpoint") + " cannot be resolved, so it cannot be checked against " + list + "."
 	case "outside":

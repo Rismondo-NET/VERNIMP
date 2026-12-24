@@ -73,13 +73,13 @@ func RedeliveryNote(state, reason string) string {
 	case "held/approval":
 		return "The next automatic attempt waits for an approval that covers this delivery."
 	case "held/host_identity":
-		return "The agent of the host cannot connect or is paused. Automatic delivery continues when it has a valid identity again."
+		return "The agent of the computer cannot connect or is paused. Automatic delivery continues when it has a valid identity again."
 	case "held/inspect_only":
-		return "The host allows inspection only. Automatic delivery continues after you allow delivery."
+		return "The computer allows inspection only. Automatic delivery continues after you allow delivery."
 	case "stopped/revoked":
 		return "This version is revoked or its private key leaked, so it is not delivered again. Reissue the certificate."
 	case "stopped/bindings_changed":
-		return "The bindings changed after this delivery was approved. Review them, then choose Retry delivery."
+		return "The places changed after this delivery was approved. Review them, then choose Retry delivery."
 	case "stopped/expired":
 		return "This version has expired and is not delivered again. Reissue the certificate."
 	case "stopped/cause":
@@ -87,7 +87,7 @@ func RedeliveryNote(state, reason string) string {
 	case "stopped/not_automatic":
 		return "This delivery is not repeated automatically. Correct the cause, then choose Deliver again."
 	case "stopped/switch_pending":
-		return "The certificate of this binding was changed. Review the binding and deliver it yourself."
+		return "The certificate of this place was changed. Review the place and deliver it yourself."
 	case "stopped/changed_outside":
 		return "The certificate selection was changed outside VERNIMP after the rollback. " +
 			"Check who changed it, then choose Deliver again."

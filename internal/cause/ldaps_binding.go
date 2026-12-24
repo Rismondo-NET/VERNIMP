@@ -19,23 +19,23 @@ const (
 func init() {
 	registerSentences(map[string]func(Cause, bool) string{
 		BindingReviewChanged: func(Cause, bool) string {
-			return "The bindings changed after review. Nothing was written. Check LDAPS again and review all destinations before resuming delivery."
+			return "The places changed after review. Nothing was written. Check LDAPS again and review all destinations before resuming delivery."
 		},
 		LDAPSHostMismatch: func(c Cause, _ bool) string {
-			return "This LDAPS binding names the domain controller " + text(c.Evidence, "dcFqdn") + ", but its consumer delivers to the enrolled host " +
-				text(c.Evidence, "enrolledHost") + ". A domain controller can only receive its own LDAPS certificate, so nothing was sent to the host. " +
-				"Remove this binding and add LDAPS again on the consumer of the intended domain controller."
+			return "This LDAPS place names the domain controller " + text(c.Evidence, "dcFqdn") + ", but its system delivers to the computer " +
+				text(c.Evidence, "enrolledHost") + ". A domain controller can only receive its own LDAPS certificate, so nothing was sent to the computer. " +
+				"Remove this place and add LDAPS again on the system of the intended domain controller."
 		},
 		LDAPSHostNameUnknown: func(c Cause, _ bool) string {
-			return "The enrolled host " + text(c.Evidence, "enrolledHost") + " has no full DNS name, so VERNIMP cannot confirm that it is the domain controller " +
-				text(c.Evidence, "dcFqdn") + ". Nothing was sent to the host. Enroll the domain controller with its full DNS name, then add LDAPS on its consumer."
+			return "The computer " + text(c.Evidence, "enrolledHost") + " has no full DNS name, so VERNIMP cannot confirm that it is the domain controller " +
+				text(c.Evidence, "dcFqdn") + ". Nothing was sent to the computer. Enroll the domain controller with its full DNS name, then add LDAPS on its system."
 		},
 		LDAPSCertificateName: func(c Cause, _ bool) string {
 			s := "The certificate does not contain the exact DNS name " + text(c.Evidence, "dcFqdn") + ", which Windows requires to use it for LDAPS."
 			if wildcard, _ := c.Evidence["wildcardOnly"].(bool); wildcard {
 				s += " A wildcard name alone is not enough."
 			}
-			return s + " Nothing was sent to the host. Add the exact name to the certificate, or choose a certificate that has it."
+			return s + " Nothing was sent to the computer. Add the exact name to the certificate, or choose a certificate that has it."
 		},
 	})
 }

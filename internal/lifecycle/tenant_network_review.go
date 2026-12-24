@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -90,10 +91,11 @@ func TenantNetworkError(err error) error {
 
 // ReviewTenantNetworks compares an assignment for tenant id, or for a new
 // tenant when id is empty, with what is saved. target and first are the
-// running services of that tenant and of the default tenant, or nil. base is
+// running services of that tenant and of the default tenant, or nil.
+// installation sends the alerts of the installation. base is
 // the revision of the saved networks the entries started from. Only a save leaves it
 // empty: the revision of its review covers the saved assignment.
-func ReviewTenantNetworks(ctx context.Context, platform store.Querier, id, base string, next store.TenantAssignment, target, first *Service) (TenantNetworkReview, error) {
+func ReviewTenantNetworks(ctx context.Context, platform store.Querier, id, base string, next store.TenantAssignment, installation *notify.Service, target, first *Service) (TenantNetworkReview, error) {
 	var out TenantNetworkReview
 	if err := next.Validate(); err != nil {
 		return out, invalid("%v", err)
@@ -121,7 +123,7 @@ func ReviewTenantNetworks(ctx context.Context, platform store.Querier, id, base 
 	if err := store.CheckTenantAssignmentFree(ctx, platform, id, next); err != nil {
 		return out, TenantNetworkError(err)
 	}
-	if err := out.others(ctx, platform, current.TenantAssignment, next, first); err != nil {
+	if err := out.others(ctx, platform, current.TenantAssignment, next, installation, first); err != nil {
 		return out, err
 	}
 	switch {
@@ -172,8 +174,8 @@ func installationUses(p netip.Prefix) error {
 
 // installationTargets compares the networks with the channels that the
 // platform itself sends to. No tenant sees them.
-func (out *TenantNetworkReview) installationTargets(ctx context.Context, platform store.Querier, first *Service, added []netip.Prefix) error {
-	uses, err := messageUses(ctx, platform)
+func (out *TenantNetworkReview) installationTargets(ctx context.Context, installation *notify.Service, first *Service, added []netip.Prefix) error {
+	uses, err := channelUses(ctx, installation)
 	if err != nil {
 		return err
 	}
@@ -197,7 +199,7 @@ func (out *TenantNetworkReview) installationTargets(ctx context.Context, platfor
 
 // others checks the default tenant and the installation. They have no assigned
 // networks: only what they have saved says which private addresses they use.
-func (out *TenantNetworkReview) others(ctx context.Context, platform store.Querier, current, next store.TenantAssignment, first *Service) error {
+func (out *TenantNetworkReview) others(ctx context.Context, platform store.Querier, current, next store.TenantAssignment, installation *notify.Service, first *Service) error {
 	had := current.ConnectionPrefixes()
 	added := slices.DeleteFunc(next.ConnectionPrefixes(), func(p netip.Prefix) bool {
 		return slices.ContainsFunc(had, func(h netip.Prefix) bool { return netguard.CoversNetwork(h, p) })
@@ -224,5 +226,5 @@ func (out *TenantNetworkReview) others(ctx context.Context, platform store.Queri
 	}
 	_, narrows, unresolved := effect(uses, before, netguard.UnrestrictedExcept(added))
 	out.OthersNarrow, out.OthersUnresolved = CountUses(narrows), unresolved
-	return out.installationTargets(ctx, platform, first, added)
+	return out.installationTargets(ctx, installation, first, added)
 }

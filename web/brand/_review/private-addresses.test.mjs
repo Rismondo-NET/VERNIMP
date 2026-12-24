@@ -40,26 +40,17 @@ test('private address validation names the line and accepts CIDRs with host bits
   }
 });
 
-test('Slack and Teams hide the private address input', () => {
-  const { V, mounted } = consoleForms();
-  for (const kind of ['smtp', 'teams', 'slack']) {
-    V.views['settings-notifications'].bindChannel({}, {
-      kinds: [{ id: kind, fields: [{ id: 'private_addresses', type: 'strings' }] }],
-    }, {});
-    const field = mounted().fields({}).find((f) => f.name.endsWith('private_addresses'));
-    assert.equal(Boolean(field), kind === 'smtp');
-    if (field) assert.equal(field.validate, V.forms.validatePrivateAddresses);
-  }
+test('a channel asks for its server only, never for a list of allowed addresses', () => {
+  const { editChannel } = consoleForms();
+  const kind = { id: 'smtp', fields: [{ id: 'host', type: 'string', required: true }, { id: 'port', type: 'integer', required: true }] };
+  const fields = editChannel({ id: 'example', name: 'Mail', kind: 'smtp', settings: { host: '10.20.0.6', port: 25 }, secret_set: {} }, kind);
+  assert.deepEqual([...fields].map((f) => f.name), ['name', 'smtp_host', 'smtp_port']);
 });
 
-test('editing an unusable channel requires a replacement URL', () => {
+test('a stored URL stays unless a new one is entered', () => {
   const { editChannel } = consoleForms();
   const kind = { id: 'webhook', fields: [{ id: 'url', type: 'string', required: true, secret: true }] };
-  const channel = { id: 'example', name: 'Webhook', kind: 'webhook', settings: {}, secret_set: { url: true } };
-  const saved = editChannel(channel, kind).find((f) => f.name === 'webhook_url');
+  const saved = editChannel({ id: 'example', name: 'Webhook', kind: 'webhook', settings: {}, secret_set: { url: true } }, kind).find((f) => f.name === 'webhook_url');
   assert.equal(saved.required, false);
   assert.match(saved.hint, /keep the stored value/);
-  const unusable = editChannel({ ...channel, private_addresses_unusable: true }, kind).find((f) => f.name === 'webhook_url');
-  assert.equal(unusable.required, true);
-  assert.match(unusable.hint, /replacement HTTPS URL/);
 });

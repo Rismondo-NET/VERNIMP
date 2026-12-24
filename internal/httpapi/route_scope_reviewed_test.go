@@ -139,6 +139,7 @@ GET /api/v1/notification-channels/{id} tenant session
 GET /api/v1/notification-outbox tenant session
 GET /api/v1/notification-rules tenant session
 GET /api/v1/notification-rules/{id} tenant session
+GET /api/v1/overview-mail tenant session
 GET /api/v1/policy tenant session
 GET /api/v1/policy/renewal-default tenant session
 GET /api/v1/repairs tenant session
@@ -190,6 +191,7 @@ GET /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
 GET /scep/{profile} tenant scep-profile +platform
 GET /worker/v1/agent-proof/{version} tenant agent-certificate +platform
 GET /worker/v1/agent/{version} tenant agent-certificate +platform
+GET /worker/v1/setup/{root} tenant agent-root
 HEAD /acme/{profile}/new-nonce tenant acme-profile +platform
 HEAD /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform
 HEAD /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
@@ -370,6 +372,7 @@ POST /api/v1/mcp/tokens/{id}/delete tenant session
 POST /api/v1/notification-channels tenant session
 POST /api/v1/notification-channels/{id}/test tenant session
 POST /api/v1/notification-rules tenant session
+POST /api/v1/overview-mail/send tenant session
 POST /api/v1/repairs tenant session
 POST /api/v1/requests tenant session
 POST /api/v1/requests/{id}/approve tenant session +platform

@@ -8,26 +8,28 @@
 #      Agents. Also: the agent was uninstalled here before and is installed again with the identity it kept.
 #   1  Unexpected failure, or setup could not start. Check Agents and the local state before retrying.
 #  10  Invalid command line. 11 Requirements not met (x64, administrator, Windows PowerShell 5.1,
-#      .NET Framework 4.8, language mode or policy). 12 vernimp-setup.json missing or invalid.
-#  13  /ROOTSHA256= missing or not the package root. 14 Code file refused. 15 No usable DNS name.
+#      .NET Framework 4.8, language mode or policy). 12 No server: neither /SERVER=, nor the name of the download,
+#      nor a valid vernimp-setup.json beside it. Or the server does not know the root.
+#  13  /ROOTSHA256= missing or not the root of this setup. 14 Code file refused. 15 No usable DNS name.
 #  16  An agent service, worker task or state already exists, belongs to another server, or its server no
-#      longer accepts it. Run the setup interactively to connect the computer anew. 10 to 16 change nothing.
+#      longer accepts it. Run the setup interactively to connect the computer anew.
+#  17  The server could not be reached for its settings. 10 to 17 change nothing.
 #  20  Enrollment not sent (TLS or connection). 21 Refused by the server. Local state was removed.
 #  22  Request accepted but the service was not installed. The worker task keeps claiming with the
 #      saved receipt; run the setup EXE interactively to finish. Do not enroll again.
 #  23  Outcome unknown. Service installed and claiming with the saved receipt. Check Agents; do not
 #      enroll again or reuse a one-use code.
-param([Parameter(Mandatory)][string] $ArgumentFile, [string] $SetupFile)
+param([Parameter(Mandatory)][string] $ArgumentFile, [string] $SetupFile, [string] $Program)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 
 $script:SetupExit = @{
     Pending = 0; Failed = 1; Arguments = 10; Requirements = 11; Package = 12; Root = 13; CodeFile = 14
-    Name = 15; Existing = 16; NotSent = 20; Refused = 21; Service = 22; Unknown = 23
+    Name = 15; Existing = 16; Unreachable = 17; NotSent = 20; Refused = 21; Service = 22; Unknown = 23
 }
 
 # Splits the parameter text on spaces outside double quotes. Quotes only group; they are not kept.
-# Accepts /S, /ROOTSHA256=<64 hex>, /CODEFILE=<local path> and /HOSTNAME=<DNS name>, each once.
+# Accepts /S, /SERVER=<https address>, /ROOTSHA256=<64 hex>, /CODEFILE=<local path> and /HOSTNAME=<DNS name>, each once.
 function ConvertFrom-SetupArguments([string] $Text) {
     if ($Text.Length -gt 2048 -or $Text -cmatch '[\x00-\x1f]') { throw 'setup_arguments' }
     $tokens = [Collections.Generic.List[string]]::new()
@@ -43,16 +45,17 @@ function ConvertFrom-SetupArguments([string] $Text) {
     }
     if ($quoted) { throw 'setup_arguments' }
     if ($started) { $tokens.Add($current.ToString()) }
-    $result = @{ Silent = $false; RootSha256 = ''; CodeFile = ''; HostName = '' }
+    $result = @{ Silent = $false; Server = ''; RootSha256 = ''; CodeFile = ''; HostName = '' }
     $seen = @{}
     foreach ($token in $tokens) {
         if ($token -ceq '/S') { $name = 'S'; $value = '' }
-        elseif ($token -cmatch '\A/(ROOTSHA256|CODEFILE|HOSTNAME)=(.+)\z') { $name = $Matches[1]; $value = $Matches[2] }
+        elseif ($token -cmatch '\A/(SERVER|ROOTSHA256|CODEFILE|HOSTNAME)=(.+)\z') { $name = $Matches[1]; $value = $Matches[2] }
         else { throw 'setup_arguments' }
         if ($seen.ContainsKey($name)) { throw 'setup_arguments' }
         $seen[$name] = $true
         switch -CaseSensitive ($name) {
             'S' { $result.Silent = $true }
+            'SERVER' { $result.Server = (ConvertTo-WorkerOrigin $value.ToLowerInvariant()).AbsoluteUri }
             'ROOTSHA256' {
                 if ($value -cnotmatch '\A[0-9A-Fa-f]{64}\z') { throw 'setup_arguments' }
                 $result.RootSha256 = $value.ToLowerInvariant()
@@ -109,11 +112,25 @@ function Invoke-SetupUnattended {
         $kept = Get-SetupKept $directory
         if ($null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)) { return $script:SetupExit.Existing }
     } catch { return $script:SetupExit.Existing }
-    # The package names the worker and its root. Its root must match the hash given separately.
-    if (!$SetupFile) { return $script:SetupExit.Package }
-    try { $configured = Read-SetupConfiguration $SetupFile $PSScriptRoot }
-    catch { return $script:SetupExit.Package }
-    if (!$arguments.RootSha256 -or $configured.Fingerprint -cne $arguments.RootSha256) { return $script:SetupExit.Root }
+    try { Initialize-WorkerTls } catch { return $script:SetupExit.Requirements }
+    # Where the settings come from does not matter: the hash given separately decides about the root.
+    $named = if ($arguments.Server) { @{ ServerUrl = $arguments.Server; Fingerprint = '' } } elseif ($Program) { Read-SetupName $Program }
+    $beside = if (!(Test-SetupDownload $Program)) { $SetupFile }
+    if (!$named -and !$beside) { return $script:SetupExit.Package }
+    if (!$arguments.RootSha256) { return $script:SetupExit.Root }
+    if ($named) {
+        if (!$arguments.RootSha256.StartsWith($named.Fingerprint, [StringComparison]::Ordinal)) { return $script:SetupExit.Root }
+        # An agent of another server stays as it is. No server is asked about that.
+        if (Test-SetupOtherRoot $kept $arguments.RootSha256.Substring(0, 16)) { return $script:SetupExit.Existing }
+    }
+    try {
+        if (!$named) { $configured = Read-SetupConfiguration $beside $PSScriptRoot }
+        else { $configured = Get-SetupSettings $named.ServerUrl $arguments.RootSha256.Substring(0, 16) $PSScriptRoot } # the rest is compared below
+    } catch {
+        if ($_.Exception.Message -ceq 'setup_unreachable') { return $script:SetupExit.Unreachable }
+        return $script:SetupExit.Package
+    }
+    if ($configured.Fingerprint -cne $arguments.RootSha256) { return $script:SetupExit.Root }
     if ($null -ne $kept) {
         if ($configured.Fingerprint -cnotin $kept.Roots -or (Test-SetupKeyRefused $directory)) { return $script:SetupExit.Existing }
         try { Install-SetupService } catch { return $script:SetupExit.Service }
@@ -122,7 +139,6 @@ function Invoke-SetupUnattended {
     $name = $arguments.HostName
     if (!$name) { $name = try { Get-WorkerLocalFqdn } catch { '' } }
     if (!$name) { return $script:SetupExit.Name }
-    try { Initialize-WorkerTls } catch { return $script:SetupExit.Requirements }
 
     $options = @{
         ServerUrl = $configured.ServerUrl; HostName = $name

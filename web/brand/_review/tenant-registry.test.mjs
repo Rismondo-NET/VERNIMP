@@ -161,7 +161,7 @@ on('deleting needs a suspended tenant, its exact name and the own password, and 
   await t.menu('Birchwood Clinic', 'Delete tenant');
   await t.dialogSays('48 certificates with their private keys, 12 hosts, 21 systems, 4 connections, 1 issuing authority and 2 enrollment profiles');
   const text = await t.dialog();
-  for (const words of ['You can restore Birchwood Clinic until', 'Remove the agents from its 12 hosts first. Afterwards this server no longer answers them, and those that still run keep trusting the old root.', 'None is revoked', 'Nothing is removed from hosts and devices', 'The devices stay reserved', 'backup archives', 'Archives made for an update go with later updates', 'have not been published since the suspension'])
+  for (const words of ['You can restore Birchwood Clinic until', 'Remove the agents from its 12 hosts first. Afterwards this server no longer answers them, and those that still run keep trusting the old root.', 'None is revoked', 'Nothing is removed from computers and devices', 'The devices stay reserved', 'backup archives', 'Archives made for an update go with later updates', 'have not been published since the suspension'])
     assert.ok(text.includes(words), words);
   const fill = async (name, password) => {
     await t.page.fill('#modal input[name="name"]', name);

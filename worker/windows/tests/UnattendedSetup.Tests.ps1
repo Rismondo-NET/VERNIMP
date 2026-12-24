@@ -19,6 +19,10 @@ Describe 'Unattended Windows setup' {
         foreach ($fn in $unattended.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $false)) {
             [void]$definitions.AppendLine($fn.Extent.Text)
         }
+        # What the name of the setup says is read as in the wizard.
+        $steps = [Management.Automation.Language.Parser]::ParseFile("$setup/Steps.ps1", [ref]$tokens, [ref]$errors)
+        [void]$definitions.AppendLine($steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Read-SetupName'}, $false).Extent.Text)
+        foreach ($name in @('Test-SetupDownload', 'Test-SetupOtherRoot')) { [void]$definitions.AppendLine($steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $false).Extent.Text) }
         $script:UnattendedText = $definitions.ToString()
         $reader = $installer.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Read-WorkerCodeFile'}, $false)
         . ([scriptblock]::Create($reader.Extent.Text))
@@ -68,12 +72,14 @@ Describe 'Unattended Windows setup' {
             $minimal = ConvertFrom-SetupArguments "  /ROOTSHA256=$root   /S "
             $minimal.CodeFile | Should -BeExactly ''
             $minimal.HostName | Should -BeExactly ''
+            $minimal.Server | Should -BeExactly ''
+            (ConvertFrom-SetupArguments '/SERVER=https://Agents.example.test:9443 /S').Server | Should -BeExactly 'https://agents.example.test:9443/'
             (ConvertFrom-SetupArguments '/S').RootSha256 | Should -BeExactly ''
             foreach ($bad in @('', ' ', '/s', "/ROOTSHA256=$root", '/S /S', "/S /ROOTSHA256=$root /ROOTSHA256=$root",
                 '/S /ROOTSHA256=abc', "/S /ROOTSHA256=$($root)00", "/S /rootsha256=$root", '/S /D=C:\Other', '/S /NCRC', '/S /CODE=x',
                 '/S /CODEFILE=code.txt', '/S /CODEFILE=\\server\share\code.txt', '/S /CODEFILE=\\?\C:\code.txt', '/S /CODEFILE=C:\a\b:stream',
                 '/S /CODEFILE="C:\unterminated', '/S /HOSTNAME=bad_name.test', '/S /HOSTNAME=-bad.test', '/S /HOSTNAME=bad..test',
-                "/S /HOSTNAME=a`nb", "/S`t/ROOTSHA256=$root", ('/S /HOSTNAME=' + ('a' * 2100)), '/S /HOSTNAME=', '/S /CODEFILE=', '/SOMETHING')) {
+                "/S /HOSTNAME=a`nb", "/S`t/ROOTSHA256=$root", ('/S /HOSTNAME=' + ('a' * 2100)), '/S /HOSTNAME=', '/S /CODEFILE=', '/S /SERVER=', '/S /SERVER=agents.example.test', '/S /SERVER=http://agents.example.test', '/S /SERVER=https://agents.example.test/a', '/SOMETHING')) {
                 { ConvertFrom-SetupArguments $bad } | Should -Throw -Because $bad
             }
         }
@@ -220,6 +226,13 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
                 if ($script:Fake.BadPackage) { throw 'setup_schema' }
                 return @{ ServerUrl = 'https://worker.example.test:8444/'; Fingerprint = $script:Root }
             }
+            function Get-SetupSettings([string] $ServerUrl, [string] $Root, [string] $Folder) {
+                $script:Fake.Calls.Add("load $ServerUrl")
+                if ($script:Fake['Load']) { throw $script:Fake.Load }
+                # As the real one: the server finds a root by its start, and the settings have to match what was asked for.
+                if (!$script:Root.StartsWith($Root, [StringComparison]::Ordinal)) { throw 'setup_unknown' }
+                return @{ ServerUrl = $ServerUrl; Fingerprint = $script:Root }
+            }
             function Get-WorkerLocalFqdn { return $script:Fake.Fqdn }
             function Get-SetupKept([string] $Directory) { return $script:Fake['Kept'] }
             function Test-SetupKeyRefused([string] $Directory) { return $script:Fake['Refused'] -eq $true }
@@ -228,7 +241,7 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             function Set-SetupMarker([string] $Key, [bool] $Adoption) { $script:Fake.Calls.Add("marker:${Key}:$Adoption") }
             function Install-SetupService { $script:Fake.Calls.Add('service'); if ($script:Fake.ServiceFails) { throw 'service_setup_failed' } }
             function Clear-SetupMarker { $script:Fake.Calls.Add('clear') }
-            function Invoke-Case([string] $Arguments, [hashtable] $Change = @{}, [int] $InstallerExit = 0, [switch] $NoPackage) {
+            function Invoke-Case([string] $Arguments, [hashtable] $Change = @{}, [int] $InstallerExit = 0, [switch] $NoPackage, [string] $Program) {
                 $script:Fake = @{ Service = $null; Fqdn = 'web01.example.test'; Sent = $true; ServiceFails = $false; BadPackage = $false; NotAdmin = $false
                     Calls = [Collections.Generic.List[string]]::new() }
                 foreach ($k in $Change.Keys) { $script:Fake[$k] = $Change[$k] }
@@ -248,6 +261,37 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             }
         }
 
+        It 'finds its server in /SERVER, its name or the file beside it, and says when it is not there' {
+            $name = 'C:\Setup\VERNIMP-Setup_named.example.test_8444_' + ('c' * 16) + '.exe'
+            foreach ($case in @(@('/SERVER=https://Given.example.test:9443', $name, 'load https://given.example.test:9443/'), @('', $name, 'load https://named.example.test:8444/'), @('', 'C:\Setup\VERNIMP-Setup.exe', 'configuration'))) {
+                Invoke-Case "/S $($case[0]) /ROOTSHA256=$script:Root" -Program $case[1] | Should -Be 0
+                $script:Fake.Calls[0] | Should -BeExactly $case[2]
+            }
+            Invoke-Case "/S /ROOTSHA256=$script:Root" -Program 'C:\Setup\VERNIMP-Setup.exe' -NoPackage | Should -Be 12
+            foreach ($case in @(@('setup_unreachable', 17), @('setup_unknown', 12), @('setup_schema', 12))) {
+                Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Load = $case[0] } -Program $name | Should -Be $case[1]
+                Get-InstallerCall | Should -BeExactly ''
+            }
+            # The right start and another end: the server has settings, but not of this root.
+            $close = 'c' * 63 + '0'
+            foreach ($server in @('', '/SERVER=https://given.example.test:9443 ')) {
+                Invoke-Case "/S $server/ROOTSHA256=$close" -Program $name | Should -Be 13
+                Get-InstallerCall | Should -BeExactly ''
+                $script:Fake.Calls | Should -Not -Contain 'service'
+            }
+            # Neither the name for a long address nor a damaged one falls back to a file that can be left from before. /SERVER still helps.
+            foreach ($damaged in @('C:\Setup\VERNIMP-Setup-Manual.exe', 'C:\Setup\VERNIMP-Setup-Manual (1).exe', $name.Replace('cccc.exe', 'ccc.exe'), 'C:\Setup\VERNIMP-Setup_named.example.test.exe')) {
+                Invoke-Case "/S /ROOTSHA256=$script:Root" -Program $damaged | Should -Be 12
+                $script:Fake.Calls.Count | Should -Be 0
+                Invoke-Case "/S /SERVER=https://given.example.test:9443 /ROOTSHA256=$script:Root" -Program $damaged | Should -Be 0
+            }
+            # The whole SHA-256 decides: without it, or with another one, nobody is asked.
+            foreach ($line in @('/S', '/S /SERVER=https://given.example.test:9443', "/S /ROOTSHA256=$('e' * 64)")) {
+                Invoke-Case $line -Program $name | Should -Be 13
+                $script:Fake.Calls.Count | Should -Be 0
+            }
+        }
+
         It 'sends an adoption request without a code file and installs the service' {
             Invoke-Case "/S /ROOTSHA256=$script:Root" | Should -Be 0
             $rootFile = Join-Path $script:Flow 'vernimp-root.pem'
@@ -264,6 +308,17 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             # Its server removed the computer: the installed agent would never work.
             Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Kept = @{ Roots = @($script:Root) }; Refused = $true } | Should -Be 16
             ($script:Fake.Calls -join ';') | Should -BeExactly 'configuration'
+            # The server comes from the name or the line: only the root that the agent trusts now counts, and no server is asked about another one.
+            $named = "C:\Setup\VERNIMP-Setup_named.example.test_9443_$('c' * 16).exe"
+            foreach ($server in @('', '/SERVER=https://named.example.test:9443 ')) {
+                foreach ($roots in @(@('e' * 64), @($script:Root, ('e' * 64)))) {
+                    Invoke-Case "/S $server/ROOTSHA256=$script:Root" @{ Kept = @{ Roots = $roots }; Load = 'setup_unknown' } -Program $named | Should -Be 16
+                    $script:Fake.Calls.Count | Should -Be 0
+                    Get-InstallerCall | Should -BeExactly ''
+                }
+                Invoke-Case "/S $server/ROOTSHA256=$script:Root" @{ Kept = @{ Roots = @($script:Root) } } -Program $named | Should -Be 0
+                Invoke-Case "/S $server/ROOTSHA256=$('c' * 63 + '0')" @{ Kept = @{ Roots = @($script:Root) } } -Program $named | Should -Be 13
+            }
         }
 
         It 'passes only the code file path to the installer and uses an explicit host name' {
@@ -325,7 +380,7 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
                 $text.Contains('!include "Arguments.nsh"') | Should -BeTrue
                 $text.Contains('!insertmacro VernimpDetectUnattended $Arguments $Unattended') | Should -BeTrue
             }
-            $include.Contains('${GetOptionsS} ${ARGUMENTS} "/S" $R0') | Should -BeTrue
+            $include.Contains('${AndIf} $R0 S== " /S "') | Should -BeTrue
             $include.Contains('FileWriteUTF16LE $R0 ${ARGUMENTS}') | Should -BeTrue
             $nsi | Should -Match 'nsExec::Exec ''"\$WINDIR\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoLogo -NoProfile -NonInteractive -File "\$INSTDIR\\Unattended\.ps1"'
             $nsi.Contains('File "Unattended.ps1"') | Should -BeTrue

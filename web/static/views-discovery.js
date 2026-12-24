@@ -28,6 +28,7 @@
     unmanaged: 'Not managed',
     candidate: 'Possible match',
     matched: 'In VERNIMP',
+    expired: 'Expired, still in use',
   };
   const MATCH_RULE = {
     fingerprint: 'Leaf fingerprint',
@@ -103,7 +104,7 @@
   V.discovery = {
     heading,
     scanRestriction,
-    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {} }) : load('discoverySummary'),
+    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {}, expiredInUse: 0 }) : load('discoverySummary'),
   };
 
   views['discovery-managed'] = {
@@ -112,22 +113,22 @@
     load: () => list('discoveryManaged', {}),
     render({ items }) {
       const { plain } = V.tables;
-      return html`${heading('managed', 'Findings for the newest version of each active certificate. Check a binding to see what the service is using.')}
+      return html`${heading('managed', 'Problems in the newest version of each certificate. Open the system to see which version it uses.')}
         ${items.length ? V.tables.list('managed', items, {
           caption: 'Latest managed certificate versions', noun: 'certificates', placeholder: 'Search name, issuer or serial number', sort: '-findings',
-          search: (x) => [x.names, x.issuer, x.serial, (x.findings || []).map((f) => findingName(f.code))], ids: (x) => [x.fingerprint],
+          search: (x) => [x.name, x.names, x.issuer, x.serial, (x.findings || []).map((f) => findingName(f.code))], ids: (x) => [x.fingerprint],
           filters: [{ id: 'finding', label: 'Filter by finding', all: 'All findings', match: (x, code) => !!x.findings?.some((f) => f.code === code),
             options: (all) => Object.entries(FINDINGS).filter(([code]) => all.some((x) => x.findings?.some((f) => f.code === code))) }],
           columns: [
-            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.names?.[0], cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.names?.[0] || 'Open certificate'}</strong></a>
-              ${x.names?.length > 1 && html`<small class="break">${x.names.slice(1).join(', ')}</small>`}
-              <details><summary>SHA-256</summary>${fingerprint(x.fingerprint)}</details>` },
-            { id: 'issuer', label: 'Issuer', value: (x) => x.issuer, cell: (x) => html`<span class="break">${x.issuer || 'Unknown'}</span>` },
+            { id: 'name', label: 'Certificate', locked: true, value: (x) => x.name, cell: (x) => html`<a class="break" href="${certPath(x.certificateId)}"><strong>${x.name}</strong></a>
+              ${x.names?.length > 0 && x.names.join() !== x.name && html`<small class="break">${x.names.join(', ')}</small>`}` },
+            V.tables.issuerColumn(items, (x) => x.issuer),
             { id: 'expires', label: 'Expires', fit: true, type: 'date', first: 'asc', value: (x) => x.notAfter, cell: (x) => date(x.notAfter) },
             { id: 'findings', label: 'Findings', type: 'number', first: 'desc', words: ['fewest first', 'most first'], value: (x) => x.findings?.length || 0,
               cell: (x) => x.findings?.length ? html`<ul class="plain">${x.findings.map(f => html`<li>${findingName(f.code)}</li>`)}</ul>` : 'None' },
             plain('key', 'Key', (x) => x.keyType),
             plain('serial', 'Serial number', (x) => x.serial),
+            plain('fingerprint', 'SHA-256 fingerprint', (x) => x.fingerprint, { cell: (x) => fingerprint(x.fingerprint) }),
           ],
         })
           : empty('No managed versions', 'Certificates appear here after their first version is issued.', linkButton('Open certificates', '#certificates'))}`;
@@ -140,6 +141,7 @@
       const { sort, ...asked } = V.tables.params('discovery', sightingSpec());
       return sightingPath(x.id, { ...asked, sort: sort === '-seen' ? '' : sort });
     };
+    const issuer = V.ui.issuers(items.map((x) => x.issuer));
     return {
       caption: 'Found certificates', noun: 'certificates', placeholder: 'Name, place, issuer or serial number', sort: '-seen',
       filters: [
@@ -155,7 +157,7 @@
         { id: 'match', label: 'State', sort: true, type: 'severity', words: ['managed first', 'not managed first'], cell: (x) => html`<div class="two-lines">${matchState(x.match.status)}${x.findings.length > 0 && html`<div class="muted">${sightingFinding(x)}${x.findings.length > 1 && ` and ${x.findings.length - 1} more`}</div>`}</div>` },
         { id: 'next', label: 'Next', cell: (x) => V.parts.next(V.takeover.canManage(x) && may('manage') ? { words: 'Let VERNIMP manage it…', href: path(x) } : {}) },
         { id: 'findings', label: 'Problems', sort: true, optional: true, type: 'number', words: ['fewest first', 'most first'], first: 'desc', cell: (x) => (x.findings.length ? html`<ul class="plain">${x.findings.map((f) => html`<li>${findingName(f.code)}</li>`)}</ul>` : V.parts.none) },
-        { id: 'issuer', label: 'Issuer', sort: true, optional: true, cell: (x) => html`<span class="break">${x.issuer || 'Unknown'}</span>` },
+        { id: 'issuer', label: 'Issuer', sort: true, optional: true, cell: (x) => issuer(x.issuer) },
         { id: 'key', label: 'Key', sort: true, optional: true, cell: (x) => `${x.keyType || 'Unknown'}${x.keyBits ? ` · ${x.keyBits} bits` : ''}${x.curve ? ` · ${x.curve}` : ''}` },
         { id: 'serial', label: 'Serial number', optional: true, cell: (x) => html`<code class="break">${x.serial || 'Unknown'}</code>` },
         { id: 'sans', label: 'Names', optional: true, cell: (x) => html`<span class="break">${x.names?.join(', ') || 'None recorded'}</span>` },
@@ -434,8 +436,8 @@
           ],
         })
           : empty('No scans', restriction ? 'Administrators can save job settings for later.'
-            : manage ? 'Start with one host and service. Save a manual job, then choose Run now when the range is allowed.'
-              : 'Ask an administrator to set up a job for the hosts and services you need to check.'),
+            : manage ? 'Start with one computer and service. Save a manual job, then choose Run now when the range is allowed.'
+              : 'Ask an administrator to set up a job for the computers and services you need to check.'),
         { actions: manage && restriction && action('Prepare a scan…', 'discovery-edit-scan') })}`;
     },
   };
@@ -466,7 +468,7 @@
     if (!matches.length) return html`<p role="status">No results match. Change the outcome or clear the search.</p>`;
     const start = Math.min(route.offset || 0, Math.floor((matches.length - 1) / pageSize) * pageSize);
     const end = Math.min(start + pageSize, matches.length);
-    const allCerts = filter === 'observed';
+    const allCerts = filter === 'observed', showIssuer = V.ui.issuers(items.map((x) => x.certificate?.issuer));
     return html`${table(['Endpoint', allCerts ? 'Certificate' : 'Result', allCerts ? 'Issuer' : 'Details',
       ...(allCerts ? [fit('Expires')] : []), fit('Checked')],
       matches.slice(start, end).map((x) => {
@@ -482,7 +484,7 @@
           html`<strong class="break">${scanAddress(x)}</strong> <small class="scan-protocol">${PROTOCOLS[x.protocol] || x.protocol}</small>`,
           observed && x.sightingId ? html`<a class="break" href="${sightingPath(x.sightingId)}">${name}</a>
             ${names.length > 1 && html`<small>+${names.length - 1} more</small>`}` : x.cause?.code === 'discovery_scan_internal_error' ? 'Not checked' : scanOutcome(x.outcome, active),
-          observed ? html`<span class="break">${issuer || '—'}</span>${!allCerts && expires && html`<small>Expires ${expires}</small>`}`
+          observed ? html`${showIssuer(issuer, '—')}${!allCerts && expires && html`<small>Expires ${expires}</small>`}`
             : html`<span class="break">${evidence || '—'}</span>`,
           ...(allCerts ? [expires || '—'] : []),
           html`${!x.outcomeAt && 'Started '}${when(x.outcomeAt || x.intentAt)}
@@ -697,6 +699,7 @@
     render({ watch, items, updatedAt, job, source, sources = [] }) {
       const batch = may('manage') && !api.isSample() && items.some(selectableCT);
       const chosen = ctSelected();
+      const showIssuer = V.ui.issuers(items.map((row) => row.issuer));
       const actions = batch && html`<div class="filter-row"><span id="ct-selection" role="status">0 selected</span>
             <button type="button" id="ct-clear" hidden>Clear selection</button>
             <button type="button" id="ct-review" disabled aria-describedby="ct-selection">Review selected…</button>
@@ -719,8 +722,8 @@
             { id: 'names', label: 'Names', locked: true, value: (row) => row.names?.[0], cell: (row) => row.problem ? html`<span>${ctProblems[row.problem]}</span><small class="break">Issuance ${row.issuanceId}</small>
               ${row.fingerprint && html`<small><code class="break">${row.fingerprint}</code></small>`}`
               : html`<a class="break" href="${discovery}/sightings/${encodeURIComponent(row.sighting)}">${row.names.join(', ')}</a>` },
-            { id: 'issuer', label: 'Issuer', value: (row) => row.issuer, cell: (row) => html`<span class="break">${row.issuer || '—'}</span>
-              ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}` },
+            V.tables.issuerColumn(items, (row) => row.issuer, { cell: (row) => html`${showIssuer(row.issuer, '—')}
+              ${row.sourceId && html`<small class="break">Reported by ${(row.sourceIds || [row.sourceId]).map((id) => ctSourceName(sources, id)).join(', ')}</small>`}` }),
             { id: 'before', label: 'Not before', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notBefore, cell: (row) => row.problem ? '—' : V.ui.date(row.notBefore) },
             { id: 'after', label: 'Not after', fit: true, type: 'date', value: (row) => row.problem ? '' : row.notAfter, cell: (row) => row.problem ? '—' : V.ui.date(row.notAfter) },
             { id: 'class', label: 'Class', fit: true, type: 'severity', words: ['known first', 'unknown first'], value: (row) => ['ours', 'acknowledged', 'unknown'].indexOf(row.class),

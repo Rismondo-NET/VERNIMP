@@ -76,6 +76,9 @@ type agentUpdateRecord struct {
 const agentUpdateCols = `id,version,state,updated_ms,release,sha256,previous_version,approval_id,lease,automatic,deadline_ms,cause_code,slot_released`
 const activeAgentUpdate = `state IN ('queued','leased','downloaded')`
 
+// Releases are the agents that this server ships. A catalog only reads.
+func (c *Channel) Releases() agentrelease.Catalog { return c.AgentReleases }
+
 func readAgentUpdate(row interface{ Scan(...any) error }) (agentUpdateRecord, error) {
 	var r agentUpdateRecord
 	var changed int64

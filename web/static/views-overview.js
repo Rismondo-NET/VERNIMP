@@ -178,6 +178,10 @@
     return html`<ul class="work-rows alert-rows">
       ${alerts.map((a) => {
         const open = a.state === 'open';
+        if (a.together) {
+          const i = a.together, act = repairOf(i);
+          return row(a, { level: i.level, title: i.title, text: i.summary, action: act && html`<a class="next" href="${act.href}">${act.label}</a>`, more: causeDetails(i, act, clock.now()), key: i.id });
+        }
         if (waiting.has(a.id)) {
           const of = waiting.cause(a.id);
           return row(a, { level: 'waiting', title: alertTitle(a, subjectOf(a, certificates, extras.deployments)), text: `Waits for “${alertTitle(of)}”.`,
@@ -279,6 +283,20 @@
     }
   }
 
+  /** Computers that went silent together are one item here as well, found by the name of each and by each of their alerts. */
+  const silentTogether = (i) => i.cause?.code === 'computers_silent';
+  const togetherOf = (incidents = []) => new Map(incidents.filter(silentTogether).flatMap((i) => i.alerts.map((a) => [a.id, i])));
+  function joinSilent(alerts, incidents) {
+    const of = togetherOf(incidents), drawn = new Set();
+    return alerts.flatMap((a) => {
+      const i = a.state === 'open' && of.get(a.id);
+      if (!i) return [a];
+      if (drawn.has(i)) return [];
+      drawn.add(i);
+      return [{ ...a, id: i.alerts[0].id, together: i, title: i.title, objectName: '', message: i.summary, openedAt: i.since || a.openedAt, occurrences: 1 }];
+    });
+  }
+
   let focusedAlertNavigation;
   views.alerts = {
     section: 'alerts',
@@ -301,9 +319,12 @@
         }),
         ...names.map((n) => load(n)),
       ]);
-      return Object.assign({ ...read, backup, connectionProfiles: [] }, ...data);
+      // Only the server knows which of many silent computers belong together.
+      const many = read.alerts.filter((a) => a.state === 'open' && a.condition === 'host_silent').length > 3;
+      return Object.assign({ ...read, backup, connectionProfiles: [] }, ...data, many ? await load('incidents') : {});
     },
-    render({ alerts, missing, certificates, connectionProfiles, deployments, hosts, backup, jobs }) {
+    render({ alerts: read, missing, certificates, connectionProfiles, deployments, hosts, backup, jobs, incidents }) {
+      const alerts = joinSilent(read, incidents);
       const extras = { connectionProfiles, deployments, hosts, backup, jobs, certificates };
       const groups = (shown, filtered) => {
         const open = shown.filter((a) => a.state === 'open'), closed = shown.filter((a) => a.state !== 'open');
@@ -317,7 +338,7 @@
       };
       const spec = {
         caption: 'Alerts', noun: 'alerts', placeholder: 'Problem, name or cause', sort: '-updated', pageSize: Infinity, layout: groups,
-        search: (a) => [a.title, alertObject(a), a.message, a.cause?.summary, a.severity], ids: (a) => [a.objectId, a.id],
+        search: (a) => [a.title, alertObject(a), a.message, a.cause?.summary, a.severity, a.together?.systems.map((s) => s.name)], ids: (a) => a.together ? a.together.alerts.flatMap((x) => [x.objectId, x.id]) : [a.objectId, a.id],
         filters: [
           { id: 'state', label: 'Show', all: 'All', value: (a) => a.state === 'open' ? 'open' : 'closed', options: [['open', 'Open'], ['closed', 'Closed']], scope: true },
           { id: 'severity', label: 'Filter by severity', all: 'All severities', value: (a) => a.severity, words: (s) => s === 'error' ? 'Error' : 'Warning' },
@@ -336,7 +357,8 @@
     bind(main) {
       if (focusedAlertNavigation === V.current.token) return;
       const params = new URLSearchParams(location.hash.split('?', 2)[1]);
-      const id = params.get('alert');
+      const asked = params.get('alert');
+      const id = togetherOf(V.current.data?.incidents).get(asked)?.alerts[0].id || asked;
       const ca = params.get('ca');
       if (!id && !ca) return;
       const row = [...main.querySelectorAll('[data-alert-id]')].find((item) =>
@@ -457,17 +479,18 @@
     const link = (href, name) => fresh(href) ? html`<a href="${href}">${name}</a>` : name;
     const line = (label, value) => value && html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
     // One thing that the button already opens needs no line of its own.
-    const list = (label, items, href, draw) => items.length > 0 && !(items.length === 1 && linked.has(target(i, href(items[0])))) &&
-      line(label + (items.length === 1 ? '' : 's'), listOf(items.map(draw), `#${label.toLowerCase()}s`));
+    const list = (label, items, href, draw, all = `#${label.toLowerCase()}s`) => items.length > 0 && !(items.length === 1 && linked.has(target(i, href(items[0])))) &&
+      line(label + (items.length === 1 ? '' : 's'), listOf(items.map(draw), all));
     // The page of one system comes with views-systems.js.
     const systemLink = (s) => s.id && V.systems ? '#systems/' + encodeURIComponent(s.id) : '';
     const certificates = list('Certificate', i.certificates, (c) => certificateLink(c.id), (c) => html`${link(certificateLink(c.id), c.name)}${c.endsAt && i.certificates.length > 1 && ` (${endWords(c.endsAt, now)})`}`);
-    const systems = list('System', i.systems, systemLink, (s) => link(systemLink(s), s.name));
+    const systems = silentTogether(i) ? list('Computer', i.systems, systemLink, (s) => link(systemLink(s), s.name), '#systems?show=agents&state=Silent')
+      : list('System', i.systems, systemLink, (s) => link(systemLink(s), s.name));
     const page = pageHref(i), { clearToken } = i;
     return html`${i.nextStep && page && html`<p class="cause-do">${i.nextStep}</p>`}
       <dl class="cause-facts">${certificates}${systems}
         ${V.causes.facts(i.cause).map(([label, value]) => line(label, value))}
-        ${line('Since', i.since && when(i.since))}
+        ${line('Since', !silentTogether(i) && i.since && when(i.since))}
       </dl>
       ${fresh(page || alertHref(i)) && html`<p><a href="${page || alertHref(i)}">Open ${page ? i.pageName || 'it' : 'alert'}</a></p>`}
       ${i.installation && html`<p class="muted">This is about the whole installation, not about one tenant.</p>`}
@@ -491,7 +514,7 @@
     const act = repairOf(i);
     return { key: i.id, level: i.level, failed: i.failed, end: i.firstEnd, hidden: i.hidden, restored: i.cause.code === 'restored',
       title: i.installation ? html`${title} ${installationMark()}` : title,
-      text: [!said && own, !pageHref(i) && i.nextStep, atStake(i, title, now), i.nextAttemptAt && !past(i.nextAttemptAt, now) && `VERNIMP tries again on ${dateTime(i.nextAttemptAt)}.`].filter(Boolean).join(' '),
+      text: [!said && own, silentTogether(i) && i.since && `No contact since ${dateTime(i.since)}.`, !pageHref(i) && i.nextStep, atStake(i, title, now), i.nextAttemptAt && !past(i.nextAttemptAt, now) && `VERNIMP tries again on ${dateTime(i.nextAttemptAt)}.`].filter(Boolean).join(' '),
       act, more: causeDetails(i, act, now) };
   });
 
@@ -606,6 +629,7 @@
       told(installation?.channels, 'Alerts about the server', '#settings/installation'),
       told(channels, 'Alerts', '#settings/notifications'),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
+      discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
     return parts.length > 0 && panel('Good to know', html`<ul class="feed is-note">${parts.map((part) => html`<li>${part}</li>`)}</ul>`, { id: 'panel-note', flush: true });
   }

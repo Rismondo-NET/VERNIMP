@@ -708,7 +708,7 @@ func TestHostClock(t *testing.T) {
 	check(t, h.c.Sweep(t.Context()))
 	var message string
 	check(t, h.c.DB.SQL().QueryRow(`SELECT message FROM alerts WHERE state='open' AND condition=?`, SilentCondition).Scan(&message))
-	if !strings.Contains(message, "clock of the host is 3 hours behind") {
+	if !strings.Contains(message, "clock of the computer is 3 hours behind") {
 		t.Fatalf("alert %q", message)
 	}
 }

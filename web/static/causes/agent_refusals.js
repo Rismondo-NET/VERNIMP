@@ -8,7 +8,7 @@
     retryable,
     step(cause, ctx) {
       return {
-        text: holds(cause) ? 'Check IIS and HTTP.sys, then have the host administrator release the IIS hold before retrying.' : '',
+        text: holds(cause) ? 'Check IIS and HTTP.sys, then have the administrator of the computer release the IIS hold before retrying.' : '',
         want: retryable && ctx.retry ? 'retry' : '',
       };
     },
@@ -23,7 +23,7 @@
     binding_invalid_hash: label("Windows returned an invalid certificate thumbprint"),
     binding_other_store: label("the IIS binding selects a certificate outside the Personal store"),
     binding_place_missing_or_ambiguous: label("the IIS binding selector is missing or ambiguous"),
-    binding_previous_mismatch: label("the binding no longer holds the certificate VERNIMP expected"),
+    binding_previous_mismatch: label("the place no longer holds the certificate VERNIMP expected"),
     binding_rdp_custom_account: label("Remote Desktop Services uses an unsupported service account"),
     binding_rdp_key_access_denied: label("an ACL denies the Remote Desktop listener access to the private key"),
     binding_rdp_key_acl_read_not_found: label("Windows could not find the Remote Desktop key file while reading its permissions"),
@@ -40,7 +40,7 @@
     binding_role_state_unknown: label("the Windows role state could not be established"),
     binding_site_missing: label("the IIS site is missing or ambiguous"),
     binding_ssl_flags: label("the IIS SSL flags are unsupported"),
-    binding_unknown: label("the Windows binding type is unsupported", false),
+    binding_unknown: label("this type of Windows place is unsupported", false),
     hold_state_unreadable: label("the Windows agent could not read holds.json"),
     identity_required: label("the Windows agent lacks a client identity"),
     inventory_certificate_expiry: label("the Windows inventory contains a certificate with an unsupported expiry date"),

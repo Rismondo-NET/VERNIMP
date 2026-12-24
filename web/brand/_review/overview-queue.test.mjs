@@ -105,6 +105,18 @@ test('a restore comes before everything, and nothing renews by itself until it i
   assert.ok(page.indexOf('Restore quarantine') < page.indexOf('class="ways"'), 'the restore comes before the ways to begin');
 });
 
+test('expired certificates outside VERNIMP are one quiet row, and only if there are some', () => {
+  const note = (discovery) => draw({ discovery });
+  let page = note({ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 3 });
+  assert.match(text(card(page, 'panel-note')), /3 certificates outside VERNIMP have expired and are still in use/);
+  assert.match(card(page, 'panel-note'), /href="#discovery\?match=expired"/);
+  assert.equal(heading(page), 'Nothing needs you', 'it is no matter of VERNIMP');
+  assert.equal(rows(page).length, 0);
+  assert.match(text(card(note({ total: 1, byFinding: {}, expiredInUse: 1 }), 'panel-note')), /1 certificate outside VERNIMP has expired and is still in use/);
+  // Replaced ones have expired too. Discovery may be off, or not for this person.
+  for (const discovery of [{ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 0 }, { total: 0, byFinding: {}, expiredInUse: 0 }, null]) assert.doesNotMatch(note(discovery), /expired/);
+});
+
 test('the renewal figures add up for every inventory, and each reason has a name and a link', () => {
   const kinds = ['renew', 'approve', 'by_client', 'by_hand', 'paused', 'none', 'on_hold', 'something_new'];
   for (const total of [0, 1, 2, 60, 500]) for (let shift = 0; shift < kinds.length; shift++) {
@@ -368,4 +380,41 @@ test('the sample shows its one failure once and adds up', () => {
   assert.match(text(rows(page)[0]), /^vpn\.example\.test was not delivered to VPN gateway/);
   assert.match(text(card(page, 'panel-renews')), /^1 of 4 renews by itself .*The other 3: 1 in the list above, 1 after an approval, 1 without a planned renewal/);
   assert.match(text(card(page, 'panel-done')), /fw\.example\.test was delivered to Edge firewall, seen live/);
+});
+
+const crowd = (n, fields = {}) => incident('crowd', { id: 'computers:silent:1', level: 'amber', failed: false, title: `${n} computers do not contact VERNIMP`,
+  summary: 'They stopped at about the same time. No other computer has contact either, so the cause is probably at this server or in front of it.',
+  cause: { code: 'computers_silent', summary: 'They stopped at about the same time. No other computer has contact either, so the cause is probably at this server or in front of it.', severity: 'warning', evidence: {} },
+  nextStep: 'Open Settings, Server settings and check the address and port for agents.', page: 'settings/server/listeners?setting=worker_listen', pageName: 'server settings',
+  object: { type: 'system', id: 'computers', name: '' }, since: '2026-12-13T09:40:00Z', systems: Array.from({ length: n }, (_, k) => ({ id: 'c' + k, name: `web-${k}.example.test` })),
+  alerts: Array.from({ length: n }, (_, k) => ({ id: 'silent-' + k, condition: 'host_silent', title: 'Agent does not contact VERNIMP', objectType: 'worker_host', objectId: 'c' + k })), ...fields });
+
+test('computers that went silent together are one row with their number, the time, the likely cause and the way there', () => {
+  const page = draw({ incidents: [crowd(300)] }), list = rows(page);
+  assert.equal(list.length, 1);
+  const said = text(list[0]);
+  assert.match(said, /300 computers do not contact VERNIMP/);
+  assert.match(said, /probably at this server or in front of it\. No contact since 13 Dec 2026, 10:40/);
+  assert.match(list[0], /href="#settings\/server\/listeners\?setting=worker_listen">Open server settings/);
+  assert.match(list[0], /href="#systems\?show=agents&(amp;)?state=Silent">290 more</);
+  assert.equal(said.match(/web-\d+\.example\.test/g).length, 10);
+});
+
+test('the alerts page shows the same row once, and every alert of it leads there', async () => {
+  const incidents = [crowd(300)];
+  const alerts = [...incidents[0].alerts.map((a) => ({ ...a, state: 'open', severity: 'error', objectName: `web-${a.objectId.slice(1)}.example.test`, openedAt: '2026-12-13T09:45:00Z', updatedAt: '2026-12-13T09:45:00Z', message: 'No contact.', occurrences: 1 })),
+    { id: 'old', state: 'open', severity: 'error', condition: 'host_silent', title: 'Agent does not contact VERNIMP', objectType: 'worker_host', objectId: 'old', objectName: 'old.example.test', openedAt: '2026-11-01T09:45:00Z', updatedAt: '2026-11-01T09:45:00Z', message: 'No contact.', occurrences: 1 }];
+  const { V, calls } = overviewConsole('admin', { answers: { incidents: { incidents, count: 1 }, certificates: { certificates: [] }, deployments: { deployments: [] }, jobs: { jobs: [] }, hosts: { hosts: [] }, connectionProfiles: { connectionProfiles: [] }, backupStatus: { lastBackup: null } } });
+  let read = alerts;
+  V.readAlerts = async () => ({ alerts: read });
+  const page = V.views.alerts.render(await V.views.alerts.load()).text;
+  assert.equal(rows(page).length, 2);
+  assert.equal(page.match(/300 computers do not contact VERNIMP/g).length, 1);
+  assert.match(page, /old\.example\.test/);
+  assert.match(page, /data-alert-id="silent-0"/);
+  // Three are three rows, and the page then asks for nothing more.
+  calls.length = 0;
+  read = alerts.slice(0, 3);
+  assert.equal(rows(V.views.alerts.render(await V.views.alerts.load()).text).length, 3);
+  assert.ok(!calls.includes('incidents'));
 });

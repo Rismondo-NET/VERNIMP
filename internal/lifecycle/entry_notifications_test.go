@@ -9,5 +9,6 @@ func init() {
 		"SaveNotificationRule":      authz.Manage,
 		"DeleteNotificationRule":    authz.Manage,
 		"TestNotificationChannel":   authz.Manage,
+		"SendOverviewMail":          authz.Manage,
 	})
 }

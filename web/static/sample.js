@@ -289,7 +289,7 @@
       approvals: { approvals, limits, objectLabels: { 'certificate:crt_prod': 'shop.example.test', 'ca_profile:ca_s1': 'Staging CA (sample)' } },
       hosts: { hosts: [] },
       updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
-      notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] },
+      notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] }, overviewMail: { sends: [], mail: null },
       customerReports: { provider: { revision: 1, name: 'Example Services', contact: 'Service desk', email: 'service@example.test', phone: '', website: 'https://example.test', logoType: '', logo: '' },
         reports: [{ id: 'crp_sample', revision: 1, customer: 'Example Customer', scope: 'names', domains: ['example.test'], language: 'en', timeZone: 'Europe/Vienna', showTargets: false, own: false, paper: 'a4', annex: false,
           delivery: { frequency: 'monthly', day: 1, channelId: 'nch_sample', recipients: ['it@example.test'], sendUnexplained: false },

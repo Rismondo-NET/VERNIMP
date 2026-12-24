@@ -139,12 +139,14 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 	}
 	var names []string
 	var root string
+	var linuxSetups, windowsSetups map[string]string
 	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		if s.WorkerNames != nil {
 			names = s.WorkerNames()
 		}
 		if ca := s.agentCA(); ca != nil {
 			root = ca.Fingerprint()
+			linuxSetups, windowsSetups = s.linuxSetups(names, ca), s.setupNames(names, ca)
 		}
 	}
 	hosts := make([]consoleWorkerHost, len(h))
@@ -163,11 +165,13 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 		WorkerPort       string                       `json:"worker_port,omitempty"`
 		WorkerNames      []string                     `json:"worker_names,omitempty"`
 		RootSHA256       string                       `json:"agent_root_sha256,omitempty"`
+		LinuxSetups      map[string]string            `json:"agent_linux_setup_sha256,omitempty"`
+		WindowsSetups    map[string]string            `json:"agent_windows_setup_file,omitempty"`
 		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
 		// UnassignedAdoptionDisabled: requests from networks in no configured
 		// environment are refused, and pending ones cannot be adopted.
 		UnassignedAdoptionDisabled bool `json:"unassignedAdoptionDisabled,omitempty"`
-	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, root, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
+	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, root, linuxSetups, windowsSetups, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
 }
 
 func (s *Server) workerHost(c *call) (int, any, error) {
@@ -489,17 +493,19 @@ var workerRoutes = []workerRoute{
 	{"renew", 1024, scopeTenant, viaAgentCertificate},
 }
 
-// workerDownload is a versioned download: a GET whose last path segment is
-// the version, unlike the POST actions above. Routes and WorkerHandler both
+// workerDownload is a GET whose last path segment names what to send, unlike
+// the POST actions above. Routes and WorkerHandler both
 // read workerDownloads, so the inventory and the listener cannot drift.
 type workerDownload struct {
 	path  string // after workerPrefix, ending in "/"
+	last  string // what the last segment names
 	route workerRoute
 }
 
 var workerDownloads = []workerDownload{
-	{workerAgentPath, workerRoute{action: "agent", scope: scopeTenant, via: viaAgentCertificate}},
-	{workerAgentProofPath, workerRoute{action: "agent_proof", scope: scopeTenant, via: viaAgentCertificate}},
+	{workerAgentPath, "version", workerRoute{action: "agent", scope: scopeTenant, via: viaAgentCertificate}},
+	{workerAgentProofPath, "version", workerRoute{action: "agent_proof", scope: scopeTenant, via: viaAgentCertificate}},
+	{workerSetupPath, "root", workerRoute{action: "setup", scope: scopeTenant, via: viaAgentRoot}},
 }
 
 // WorkerHandler runs only on the separate TLS listener. Do not serve a console
@@ -550,7 +556,8 @@ func (edge *Server) workerListener() http.Handler {
 			writeError(w, http.StatusMisdirectedRequest, "this host name is not served here")
 			return
 		}
-		if r.Header.Get("Vernimp-Worker-Version") != workerchan.Version {
+		// Setup loads the agent, so it does not speak its protocol yet.
+		if r.Header.Get("Vernimp-Worker-Version") != workerchan.Version && route.action != "setup" {
 			writeError(w, http.StatusUpgradeRequired, "unsupported worker protocol version")
 			return
 		}
@@ -567,6 +574,10 @@ func (edge *Server) workerListener() http.Handler {
 		if ok, wait := limiter.Allow(key); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 			s.workerRefused(w, r, src, route.action, http.StatusTooManyRequests, "too many worker requests")
+			return
+		}
+		if route.action == "setup" {
+			s.serveSetup(w, r, agentVersion)
 			return
 		}
 		// Consume bounded bytes before checking media type or identity, but do
