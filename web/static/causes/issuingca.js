@@ -7,9 +7,9 @@
     ca_environment_required: plain('certificate', 'the CA belongs to another environment', 'Choose the environment of its root certificate or Production.'),
     ca_reissue_waits: {
       icon: 'approval',
-      short: 'a CA reissue waits for an administrator',
-      step: (c) => ({ text: 'Open the reissue. It says what it needs and then goes on by itself.', want: 'link',
-        href: '#settings/ca/reissue/' + encodeURIComponent(c.evidence.caProfileId), label: 'Open the reissue' }),
+      short: 'a replacement of certificates waits for an administrator',
+      step: (c) => ({ text: 'Open the replacement. It says what it needs and then goes on by itself.', want: 'link',
+        href: c.evidence.reissueId ? '#certificates/replace/' + encodeURIComponent(c.evidence.reissueId) : '#settings/ca/reissue/' + encodeURIComponent(c.evidence.caProfileId), label: 'Open the replacement' }),
     },
     issuing_ca_trust_changed: {
       icon: 'certificate',

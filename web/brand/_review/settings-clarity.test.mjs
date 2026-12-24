@@ -64,7 +64,7 @@ test('CA rows keep the next step visible and put the rare actions behind More', 
     V.adcs = { availability: () => '' };
     V.issuingCA = { href: (id) => `#settings/ca/${id}` };
     V.templates = { templateButton: (p) => V.ui.button('Templates…', { action: 'certificate-templates', data: { id: p.id } }) };
-    V.caReissue = { button: (p) => role === 'admin' && V.ui.linkButton('Reissue certificates…', `#settings/ca/${p.id}/reissue`) };
+    V.caReissue = { button: (p) => role === 'admin' && V.ui.linkButton('Replace certificates…', `#settings/ca/${p.id}/reissue`) };
     const text = V.views['settings-ca'].render({ caProfiles, entries }).text;
     return (id) => rowOf(text, `CA ${id}<`);
   };

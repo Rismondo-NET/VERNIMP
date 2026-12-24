@@ -112,6 +112,13 @@ func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, names []
 	return id, nil
 }
 
+// NamesReplaced says whether the next order for these names will name v as the
+// certificate it replaces, at a CA that supports it.
+func (s *Issuer) NamesReplaced(ctx context.Context, ca store.CAProfile, names []string, v store.Version) (bool, error) {
+	id, err := s.replacementID(ctx, ca, names, v)
+	return id != "", err
+}
+
 // RenewalInfoDue says whether RefreshRenewalInfo would read now. It holds up no
 // writer; the reservation still decides.
 func (s *Issuer) RenewalInfoDue(ctx context.Context, versionID string) (due bool, err error) {

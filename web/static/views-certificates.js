@@ -160,7 +160,7 @@
   const wrapped = (name) => String(name).split(/(?<=[.-])/).map((part, i) => html`${i > 0 && html`<wbr>`}${part}`);
 
   Object.assign(views.certificates, {
-    render({ certificates, teams = [], archived = [], consoleNames = [] }) {
+    render({ certificates, teams = [], archived = [], consoleNames = [], reissues }) {
       const manage = may('manage');
       const secure = manage || teams.some((team) => team.access === 'manage');
       const add = (tone) => secure && linkButton('Add a certificate…', '#secure', tone);
@@ -168,10 +168,10 @@
       const create = manage ? linkButton('Certificate without a system…', '#certificates/new')
         : teams.some((team) => team.canCreateCertificate) && button(secure ? 'Certificate without a system…' : 'New certificate…', { action: 'team-certificate-new', tone: secure ? '' : 'primary' });
       const rare = filled([secure && create, manage && linkButton('Create a manual CSR…', V.monitor.manualHref()), may('sign_csr') && linkButton('Sign a CSR…', '#certificates/sign-csr'),
-        actions.managesInventory() && some && linkButton('Replace many at once…', '#certificates/incident')]);
+        actions.managesInventory() && some && button('Replace certificates…', { action: 'replace-certificates' })]);
       const more = rare.length > 0 && rowMenu('certificates-more', 'certificates', '', rare);
       const heading = title('Certificates', readOnly() ? 'Read only' : V.ui.role() === 'scoped' ? 'Certificates of your teams' : '', some && (secure || create || more) && html`${more}${secure ? add('primary') : create}`);
-      return html`${heading}
+      return html`${heading}${V.caReissue?.line(reissues)}
       ${some ? html`<section class="panel certificate-list" aria-label="Certificates">${listOf(certificates, consoleNames)}</section>`
         : html`<section class="panel">${empty('No certificates yet', secure ? 'Choose a system: VERNIMP reads what it serves today, or orders a new certificate, and renews it from then on.' : 'Nobody has given you access to a certificate yet.',
           (secure || create || more) && html`<div class="actions">${secure ? add('primary') : create}${more}</div>`)}</section>`}
@@ -188,6 +188,14 @@
           ],
         })}</details>`}`;
     },
+  });
+
+  // What the search and the filters leave is what the person means to replace.
+  V.actions.register('replace-certificates', () => {
+    const shown = tables.matching('certificate');
+    if (!shown.length) return V.ui.toast('The list shows no certificate to replace. Change the search or the filters first.');
+    V.caReissue.choose(tables.searched('certificate') ? shown.map((c) => c.id) : null);
+    return undefined;
   });
 
   // ---- one certificate: the answer ------------------------------------------------------------

@@ -316,8 +316,8 @@ for (const [what, [data, words]] of Object.entries(FACTS)) test(`the page still 
 test('the list still leads to everything', () => {
   const archived = [listed(certificate({ ...SPARE, archived: true }))];
   const { text } = listOf([certificate(), { ...listed(certificate(SPARE)), id: 'c9' }], {}, V, { archived });
-  for (const target of ['#secure', '#certificates/new', V.monitor.manualHref(), '#certificates/sign-csr', '#certificates/incident', '#secure?certificate=c1', '#certificates/c1?remove=1']) assert.ok(text.includes(`href="${target}"`), target);
-  for (const action of ['archive-certificate', 'delete-certificate']) assert.ok(text.includes(`data-action="${action}"`), action);
+  for (const target of ['#secure', '#certificates/new', V.monitor.manualHref(), '#certificates/sign-csr', '#secure?certificate=c1', '#certificates/c1?remove=1']) assert.ok(text.includes(`href="${target}"`), target);
+  for (const action of ['replace-certificates', 'archive-certificate', 'delete-certificate']) assert.ok(text.includes(`data-action="${action}"`), action);
   for (const column of ['bindings', 'team', 'key', 'serial', 'sans', 'template', 'dns']) assert.ok(text.includes(`data-table-column="${column}"`), column);
 });
 

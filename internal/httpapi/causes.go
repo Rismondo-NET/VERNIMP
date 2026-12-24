@@ -357,7 +357,11 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		ev["detail"] = a.Message
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case cause.CAReissueWaits:
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}}, "warning", title
+		reissueKey := "caProfileId"
+		if a.ObjectType == "ca_reissue" {
+			reissueKey = "reissueId"
+		}
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{reissueKey: a.ObjectID}}, "warning", title
 	case cause.SetupWaits:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"setupId": a.ObjectID}}, "warning", title
 	case cause.RevokedInUse, cause.LeakedKey:

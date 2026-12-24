@@ -267,7 +267,7 @@ api:PUT /api/v1/issuing-cas/{id}/signed-certificate
 	{step: "sources", mode: "linked", evidence: "['Manage External Account Binding credentials', '#settings/ca']", items: `
 api:PUT /api/v1/ca-profiles/{id}/eab
 `},
-	{step: "excluded", reason: "Replacing the certificates of a CA needs certificates that were already issued. Start it in Settings > Certificate authorities.", items: `
+	{step: "excluded", reason: "Replacing many certificates needs certificates that were already issued. Start it under Certificates or in Settings > Certificate authorities.", items: `
 api:GET /api/v1/ca-profiles/{id}/reissue
 api:POST /api/v1/ca-profiles/{id}/reissue
 api:POST /api/v1/ca-profiles/{id}/reissue/reauth

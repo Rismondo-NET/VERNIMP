@@ -65,6 +65,13 @@ test('the address restores search, filter, period and order, and wrong values fa
   assert.equal(names(fixture({ hash: '#things?other.q=red' }).tables.list('thing', things, { ...spec, prefix: 'other' })), 'b');
 });
 
+test('a list knows that it was searched or filtered, also when every row matches', () => {
+  const ask = (hash) => { const { tables } = fixture({ hash }); tables.list('thing', [things[0]], spec); return [tables.searched('thing'), tables.matching('thing').length]; };
+  assert.deepEqual(ask('#things?sort=-name'), [false, 1], 'an order leaves nothing out');
+  for (const hash of ['#things?q=red', '#things?state=on', '#things?period=7']) assert.deepEqual(ask(hash), [true, 1], hash);
+  assert.deepEqual(ask('#things?q=nothing'), [true, 0]);
+});
+
 test('columns and order are kept per tenant, user and table, and a browser without storage still works', () => {
   const storage = { 'vernimp-table:t1:usr_1:thing': JSON.stringify({ columns: { note: true, at: false, name: false, unknown: true }, sort: '-name' }) };
   const mine = fixture({ storage, tenant: 't1' }).tables.list('thing', things, spec);

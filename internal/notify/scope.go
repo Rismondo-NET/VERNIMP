@@ -141,7 +141,7 @@ func (r Rule) limit(ctx context.Context, q store.Querier, m Message) (Message, b
 var sharedObjects = map[string]bool{
 	"acme_profile_account": true, "agent_release": true, "ca_profile": true, "connection_profile": true, "customer_report": true, "discovery_ct_watch": true,
 	"discovery_scan_job": true, "dns_profile": true, "dns_record": true, "found_certificate": true, "job": true, "monitored_endpoint": true, "notification_channel": true,
-	"release": true, "scep_profile": true, "sign_in": true, "system": true, "tenant": true, "worker_host": true,
+	"ca_reissue": true, "release": true, "scep_profile": true, "sign_in": true, "system": true, "tenant": true, "worker_host": true,
 }
 
 // hasEnvironment is true for the shared objects that belong to an environment

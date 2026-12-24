@@ -229,16 +229,17 @@ func (s *Service) FirstDeliveryStep(ctx context.Context, b store.Binding) (*Setu
 		setupJob(st, job)
 		return st, nil
 	}
-	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, st)
+	return st, s.firstDeliveryStep(ctx, cert, consumer, b, version, b.Created, false, st)
 }
 
 // firstDeliveryStep looks at a certificate that can be delivered. since is when
-// the wait began, if nothing else is later. What holds it is decided where it is
-// for a repeated delivery.
-func (s *Service) firstDeliveryStep(ctx context.Context, cert store.Certificate, consumer store.Consumer, b store.Binding, version store.Version, since time.Time, st *SetupStep) error {
+// the wait began, if nothing else is later. admitted says that the approval of
+// the order covers the delivery. What holds it is decided where it is for a
+// repeated delivery.
+func (s *Service) firstDeliveryStep(ctx context.Context, cert store.Certificate, consumer store.Consumer, b store.Binding, version store.Version, since time.Time, admitted bool, st *SetupStep) error {
 	q, now := s.DB.SQL(), s.Clock.Now()
 	at := map[string]any{"consumerId": consumer.ID, "certificateId": cert.ID, "connectionProfileId": consumer.ConnectionProfileID}
-	r := &Redelivery{State: RedeliveryScheduled, Places: []string{b.ID}}
+	r := &Redelivery{State: RedeliveryScheduled, Places: []string{b.ID}, admitted: admitted}
 	if err := s.planRedelivery(ctx, q, consumer, version, r, now); err != nil {
 		return err
 	}

@@ -2550,6 +2550,10 @@ textarea:not([hidden]) + .device-trust {
   margin-bottom: var(--space-4);
   accent-color: var(--accent-indicator);
 }
+.reissue-summary > .facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+}
 .reissue-pick {
   margin: 0;
 }

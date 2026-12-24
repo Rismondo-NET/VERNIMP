@@ -46,7 +46,7 @@ func GetProfileUse(ctx context.Context, q Querier, typ, id string) (ProfileUse, 
 		}
 	}
 	if typ == "ca_profile" {
-		names, err := profileNames(ctx, q, `SELECT p.name FROM ca_reissues r JOIN ca_profiles p
+		names, err := profileNames(ctx, q, `SELECT COALESCE(p.name,'a selection of certificates') FROM ca_reissues r LEFT JOIN ca_profiles p
 			ON p.id=CASE WHEN r.ca_profile_id=?1 THEN r.target_ca_profile_id ELSE r.ca_profile_id END
 			WHERE r.state IN ('running','paused') AND ?1 IN (r.ca_profile_id,r.target_ca_profile_id)`, id)
 		if err != nil {

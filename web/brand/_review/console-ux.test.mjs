@@ -73,7 +73,7 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
       'notification-channels': { channels: [] }, 'notification-rules': { rules: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
       'hosts/enrollment-codes': { items: [] },
       'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
-      adapters: { adapters: [] }, 'team-access': { teams: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
+      adapters: { adapters: [] }, 'team-access': { teams: [] }, 'ca-reissues': { reissues: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
       search: { searched: [], groups: [] },
     };
     if (role === 'admin') await deviceRequestWalk(page, dev.info.url, setAnswers, answers);

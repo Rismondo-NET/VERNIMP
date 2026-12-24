@@ -1,7 +1,7 @@
 package cause
 
 const (
-	// CAReissueWaits is the alert of a CA reissue that needs a person.
+	// CAReissueWaits is the alert of a replacement of many certificates that needs a person.
 	CAReissueWaits             = "ca_reissue_waits"
 	CAEnvironmentRequired      = "ca_environment_required"
 	CRLPublicationFailed       = "crl_publication_failed"
@@ -25,7 +25,11 @@ func init() {
 			if text(c.Evidence, "reissueState") == "paused" {
 				state = " is paused. "
 			}
-			return "The reissue of the certificates of " + text(c.Evidence, "caProfile") + state + text(c.Evidence, "waits")
+			what := "The replacement of selected certificates"
+			if ca := text(c.Evidence, "caProfile"); ca != "" {
+				what = "The replacement of the certificates of " + ca
+			}
+			return what + state + text(c.Evidence, "waits")
 		},
 		IssuingCAExpiring: func(c Cause, _ bool) string {
 			ev := c.Evidence

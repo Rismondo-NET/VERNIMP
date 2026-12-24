@@ -231,10 +231,11 @@
       const { teams } = limited ? { teams: [] } : await V.teamAccess();
       if (!limited && V.ui.role() === 'scoped' && !teams.length) return { certificates: [], teams };
       const manage = managesInventory();
-      const [{ certificates }, consoleNames] = await Promise.all([
+      const [{ certificates }, consoleNames, { reissues }] = await Promise.all([
         load(manage ? 'certificateInventory' : 'certificates'), manage && !V.ui.inTenant() ? V.consoleTLS.suggestions() : [],
+        may('read') && !limited && !api.isSample() ? api.call('caReissues').catch(() => ({ reissues: [] })) : { reissues: [] },
       ]);
-      return { certificates: certificates.filter(c => !c.archived), archived: certificates.filter(c => c.archived), teams, consoleNames };
+      return { certificates: certificates.filter(c => !c.archived), archived: certificates.filter(c => c.archived), teams, consoleNames, reissues };
     },
   };
 

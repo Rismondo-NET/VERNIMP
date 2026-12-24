@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -32,6 +33,36 @@ func ACMERevocations(ctx context.Context, q Querier) (map[string]ACMERevocation,
 		result[fp] = r
 	}
 	return result, rows.Err()
+}
+
+// ACMERevocationState is what became of the request to revoke a certificate, or
+// empty without one.
+func ACMERevocationState(ctx context.Context, q Querier, fingerprint string) (string, error) {
+	var state string
+	err := q.QueryRowContext(ctx, `SELECT state FROM acme_revocations WHERE fingerprint=?`, fingerprint).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return state, err
+}
+
+// LeavesOrderedAt are the certificates that VERNIMP ordered from an ACME
+// directory with any account.
+func LeavesOrderedAt(ctx context.Context, q Querier, directoryURL string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT v.leaf_pem FROM acme_orders o JOIN versions v ON v.order_id=o.id WHERE o.state='valid' AND o.directory_url=?`, directoryURL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var pem string
+		if err := rows.Scan(&pem); err != nil {
+			return nil, err
+		}
+		out = append(out, pem)
+	}
+	return out, rows.Err()
 }
 
 // An imported leaf, an order without its original account snapshot, or a

@@ -10,7 +10,7 @@
   function wayOut(found, kind, id) {
     const first = found.certificates[0];
     if (found.jobId) return ['Open the job', `#jobs/${found.jobId}`];
-    if (['certificates', 'reissue'].includes(found.need) && kind === 'ca') return [found.need === 'reissue' ? 'Open the reissue' : 'Reissue certificates…', V.caReissue.href(id)];
+    if (['certificates', 'reissue'].includes(found.need) && kind === 'ca') return [found.need === 'reissue' ? 'Open the replacement' : 'Replace certificates…', V.caReissue.href(id)];
     const kept = found.replacements?.kept || [];
     if (kept.some((c) => c.need === 'provider')) return ['Add a DNS provider', '#settings/dns/new?' + new URLSearchParams({ for: 'retire', profile: id })];
     if (kept.some((c) => c.need === 'team')) return ['Open teams', '#settings/teams'];

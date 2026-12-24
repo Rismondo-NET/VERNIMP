@@ -115,6 +115,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	for _, key := range caReissueRoutes {
 		w.exercised[key] = reissued.exercised[key]
 	}
+	replaced := exerciseReplacement(t)
+	for _, key := range replacementRoutes {
+		w.exercised[key] = replaced.exercised[key]
+	}
 
 	// So does erasing the keys of versions that expired long ago.
 	const expiredRoute = "POST /api/v1/certificates/{id}/expired-keys/erase"

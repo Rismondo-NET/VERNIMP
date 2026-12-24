@@ -59,7 +59,7 @@
     const [path, query] = hash.replace(/^#\/?/, '').split('?', 2);
     if (V.ui.tenantDirectoryReadOnly?.()) {
       const id = /^certificates\/([a-z0-9_-]+)$/i.exec(path)?.[1];
-      if (!query && id && !['new', 'incident', 'sign-csr'].includes(id))
+      if (!query && id && !['new', 'incident', 'replace', 'sign-csr'].includes(id))
         return { name: 'certificate', params: { id } };
       // The query of the list itself only holds its search, filters and order.
       return { name: 'certificates', params: {}, ...(path !== 'certificates' && { redirect: '#certificates' }) };
@@ -144,6 +144,10 @@
       if (b === 'system' && c && !d) return { name: 'secure-system', params: { ...params, connection: c } };
       if (b === 'host' && c && !d) return { name: 'secure-system', params: { ...params, host: c } };
       return c ? { name: 'not-found', params: {} } : { name: 'secure-setup', params: { id: b } };
+    }
+    if (a === 'certificates' && b === 'replace' && !d) {
+      if (c) return { name: V.ui.may('read') && !api.isSample() ? 'certificates-replacement' : 'not-found', params: { id: c } };
+      return V.ui.may('manage') && !api.isSample() ? { name: 'certificates-replace', params: {} } : { name: 'certificates', params: {}, redirect: '#certificates' };
     }
     if (a === 'certificates' && b === 'incident' && !c)
       return V.ui.may('manage') && !api.isSample() ? { name: 'incident', params: {} } : { name: 'certificates', params: {}, redirect: '#certificates' };

@@ -178,7 +178,7 @@ var notSettings = map[string]string{
 	"team-access":       "The current operator's effective scope and available profile choices.",
 	"alerts":            "Attention and resolution for existing work.",
 	"audit":             "History of recorded actions.",
-	"ca-reissues":       "Pause, resume and stop of a running reissue. The reissue itself is started from its CA.",
+	"ca-reissues":       "Replaces certificates that were already issued. Started under Certificates or from a CA.",
 	"certificates":      "Issuance and lifecycle operations for individual certificates. The guide's test issuance uses the existing editor.",
 	"deployments":       "Delivery state and follow-up actions on existing bindings.",
 	"dns-plan":          "A diagnostic preview for the names and providers in a draft certificate.",

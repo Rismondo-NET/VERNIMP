@@ -20,7 +20,7 @@ const more = {
   mcpTokens: { tokens: [] }, teams: { teams: [] }, teamAccess: { teams: [] }, hosts: { hosts: [], workerPort: '', workerNames: [] },
   accessPolicy: { revision: 1, requests: { enabled: true }, windowsDestinations: { enabled: true }, preauthorization: { enabled: false },
     adoption: { enabled: true }, unassigned: { enabled: false }, windowsHosts: [], windowsGroups: [], rules: [] },
-  acmeProfiles: { profiles: [] }, scepProfiles: { profiles: [] }, caReissue: { reissue: null },
+  acmeProfiles: { profiles: [] }, scepProfiles: { profiles: [] }, caReissue: { reissue: null }, caReissues: { reissues: [] }, reviewCAReissue: { items: [], systems: {}, limits: {} },
   cleanup: { history: { days: 90, stored: 0 }, certificates: { policy: Object.fromEntries(['lab', 'staging', 'production'].map((env) => [env, { keyDays: null, recordDays: null }])), counts: {}, items: [], keptWithoutLimit: {} } }, tenants: { tenants: [] }, approvals: { approvals: [] },
   deviceAddresses: { limit: 256, revision: 1, entries: [], other: [], environments: Object.fromEntries(['production', 'lab', 'staging'].map((env) => [env, { installed: [], allowed: [], held: [], uses: [] }])) },
   setupGuide: { step: 'platform', steps: {}, version: 1, fresh: false, finished: false, autoOpen: false },

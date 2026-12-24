@@ -197,7 +197,7 @@ test('dead ends', () => runConsoleWalk('dead ends', async ({ page, dev, capture,
   await must('PUT', `certificates/${left[0].certificateId}/paused`, { paused: true });
   await must('POST', `ca-reissues/${reissue.id}/state`, { state: 'running' });
   await go(`settings/ca/reissue/${old.id}`);
-  await says('main', `/Waits for you.*${left.length} of 7 certificates\\./`, 'the reissue that waits');
+  await says('main', `/Needs you.*${left.length} need you/`, 'the reissue that waits');
   await says('main', '/are paused\\. Resume them first\\..*Open the certificate/', 'the paused certificate', 20000);
   const n = left.length - 1;
   await looks('reissue-waits');
@@ -209,13 +209,15 @@ test('dead ends', () => runConsoleWalk('dead ends', async ({ page, dev, capture,
   await seen(`!document.querySelector('#modal').open`, 'the approval');
   await says('main', `/${7 - 1} of 7/`, 'the others are replaced', 60000);
   await go('alerts');
-  await says('main', '/The reissue of the certificates of Old CA waits for an administrator\\. 1 certificate cannot be ordered at the moment/', 'its one alert');
-  await page.clickText('Open reissue', 'main');
-  await says('main', '/Reissue certificates of Old CA/', 'the page of the reissue');
+  await says('main', '/The replacement of the certificates of Old CA waits for an administrator\\. 1 certificate cannot be ordered at the moment/', 'its one alert');
+  await page.clickText('Open replacement', 'main');
+  await says('main', '/Replacement of the certificates of Old CA|Replace certificates of Old CA/', 'the page of the reissue');
   await go('alerts');
   await looks('reissue-alert');
   await must('PUT', `certificates/${left[0].certificateId}/paused`, { paused: false });
   await go(`settings/ca/reissue/${old.id}`);
-  await says('main', '/All ordered/', 'the end', 30000);
+  await says('main', '/The last replacement started/', 'the end', 30000);
+  await page.clickText('Open the last replacement', 'main');
+  await says('main', '/All replaced.*7 of 7 replaced/', 'its result');
   assert.deepEqual((await must('GET', 'alerts')).alerts.filter((a) => a.condition === 'ca_reissue_waits' && a.state === 'open'), []);
 }));

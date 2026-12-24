@@ -84,7 +84,7 @@ export async function settingsWalk(page, url, capture) {
         { type: 'agent', capabilities: { async_external_actor: true }, binding_kinds: agentKinds },
         { type: 'cloud', capabilities: {}, binding_kinds: [{ kind: 'app_proxy_custom_domain' }] }] }), rule('GET', 'certificates/cert', inspectCertificate ? issued : renewal ? { ...cert, latestIssueJob: parked, currentVersion: 1, state: 'renewal_due',
         versions: [{ number: 1, notAfter: '2026-12-19T10:00:00Z' }], renewalSource: 'fraction' } : cert), rule('GET', 'certificates', { certificates: inventory }),
-      rule('GET', 'team-access', { teams: [] }), rule('GET', 'approvals', { approvals: inspectCertificate
+      rule('GET', 'team-access', { teams: [] }), rule('GET', 'ca-reissues', { reissues: [] }), rule('GET', 'approvals', { approvals: inspectCertificate
         ? [{ id: 'standing', certificateId: cert.id, kind: 'standing', state: 'active', actions: ['renew'], bindingIds: bindings.map(b => b.id) }] : [] }), rule('GET', 'users', { users: [] }),
       rule('GET', 'consumers', { consumers: [] }), rule('GET', 'jobs', { jobs: [] }),
       rule('GET', 'ca-profiles', { caProfiles: [] }), rule('GET', 'dns-profiles', { dnsProfiles: [] }),

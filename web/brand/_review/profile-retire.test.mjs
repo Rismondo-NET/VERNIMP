@@ -34,8 +34,8 @@ function setup(answer) {
 test('what still needs a profile is named, and the way out is the main button', async () => {
   const cert = { id: 'crt_1', name: 'web.example.test' };
   for (const [kind, found, label, href] of [
-    ['ca', { need: 'certificates', certificates: [cert] }, 'Reissue certificates…', '#settings/ca/reissue/one'],
-    ['ca', { need: 'reissue' }, 'Open the reissue', '#settings/ca/reissue/one'],
+    ['ca', { need: 'certificates', certificates: [cert] }, 'Replace certificates…', '#settings/ca/reissue/one'],
+    ['ca', { need: 'reissue' }, 'Open the replacement', '#settings/ca/reissue/one'],
     ['ca', { need: 'revocation', certificates: [cert, { ...cert, id: 'crt_2', validUntil: '2027-03-01T00:00:00Z' }] }, 'Open web.example.test', '#certificates/crt_1'],
     ['dns', { need: 'certificates', certificates: [cert], replacements: { providers: [], kept: [{ ...cert, need: 'order', reason: 'An order runs.' }] } }, 'Open web.example.test', '#certificates/crt_1'],
     ['dns', { need: 'certificates', certificates: [cert], replacements: { providers: [], kept: [{ ...cert, need: 'team', reason: 'Not assigned.' }] } }, 'Open teams', '#settings/teams'],

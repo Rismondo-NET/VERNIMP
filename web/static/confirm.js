@@ -220,7 +220,7 @@
    * A dialog that names one change of who may do what and asks the person to confirm it.
    * @param {object} spec heading, body (markup or a promise of it), confirm (button), danger,
    *   change (what is confirmed), action (its name, when change has none), route (the call that starts the sign-in for it, as in proof),
-   *   send(proof) -> Promise, done(result)
+   *   send(proof) -> Promise, done(result), mainLast (Cancel stands before the button)
    */
   async function dialog(spec) {
     const root = openModal(html`<h2 id="modal-title">${spec.heading}</h2><p class="muted" role="status">Reading what this would change…</p>`);
@@ -260,7 +260,8 @@
     cancel.type = 'button';
     cancel.textContent = 'Cancel';
     cancel.onclick = closeModal;
-    $('#confirm-form .form-actions', host).append(cancel);
+    if (spec.mainLast) submit.before(cancel);
+    else $('#confirm-form .form-actions', host).append(cancel);
     ($('input', host) || submit).focus();
   }
 

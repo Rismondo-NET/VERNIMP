@@ -101,7 +101,7 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/approval_parking.go | kind | condition`:                                         {{"certificate", "a", ApprovalDue}, {"certificate", "a", cause.ApprovalMissing}, {"consumer", "target", cause.ApprovalMissing}},
 	`lifecycle/customer_reports.go | notify.CustomerReport | condition + x.Period`:             {{"customer_report", "report", "report_held:2026-11"}, {"customer_report", "report", "report_not_sent:2026-11"}},
 	`notify/report.go | CustomerReport | ConditionReportNotSent + ref.Period`:                  {{"customer_report", "report", "report_not_sent:2026-11"}},
-	`lifecycle/ca_reissue.go | "ca_profile" | cause.CAReissueWaits`:                            {{"ca_profile", "ca", cause.CAReissueWaits}},
+	`lifecycle/ca_reissue.go | typ | cause.CAReissueWaits`:                                     {{"ca_profile", "ca", cause.CAReissueWaits}, {"ca_reissue", "replacement", cause.CAReissueWaits}},
 	`lifecycle/system_setup_alerts.go | "system_setup" | causes.SetupWaits`:                    {{"system_setup", "setup", cause.SetupWaits}},
 	`lifecycle/clock.go | "ca_profile" | ConditionClockOffset`:                                 {{"ca_profile", "ca", cause.ClockOffset}},
 	`lifecycle/connection_certificate.go | "connection_profile" | connectionCertificateExpiry`: {{"connection_profile", "p", "connection_certificate_expiry"}},
@@ -147,7 +147,7 @@ var raisedAlerts = map[string][]alertCase{
 // alertLinks is the page of each object type. An object needs its own page,
 // or the page on which its state is shown.
 var alertLinks = map[string]string{
-	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca", "ca_profile issuing": "settings/ca/vernimp/issuing",
+	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca", "ca_profile issuing": "settings/ca/vernimp/issuing", "ca_reissue": "certificates/replace/replacement",
 	"certificate": "certificates/a", "connection_profile": "consumers/connections/p", "consumer": "consumers/target", "customer_report": "reports/report/2026-11", "discovery_ct_watch": "discovery/ct-watches/watch",
 	"discovery_scan_job": "discovery/scan-jobs", "dns_profile": "settings/dns?profile=dns", "dns_record": "settings/dns?profile=dns", "found_certificate": "discovery/sightings/sight_1", "job": "jobs/issue-a",
 	"monitored_endpoint": "discovery/monitored-endpoints/endpoint", "notification_channel": "settings/notifications", "release": "settings/updates", "scep_profile": "settings/scep/scep", "sign_in": "settings/signin", "system_setup": "secure/setup",
@@ -211,6 +211,7 @@ func alertFixture(t *testing.T) *Service {
 	s, _, _ := routingFixture(t)
 	s.publicURL = "https://console.example.test"
 	_, err := s.db.SQL().ExecContext(t.Context(), `
+ INSERT INTO ca_reissues(id,key_policy,state,actor,created_ms) VALUES('replacement','','running','admin',0);
  INSERT INTO system_setups(id,author_id,connection_profile_id,plan,state,created_ms,updated_ms) VALUES('setup','requester','p','{}','open',0,0);
  INSERT INTO worker_hosts(id,hostname,display_name,address,environment,fingerprint,state,created_ms,csr) VALUES('host-1','web-01.example.test','Web 01','192.0.2.10','lab','f1','active',0,'');
  INSERT INTO dns_profiles(id,name,provider,credential_secret_id,environment,created_ms) VALUES('dns','Example zone','test','','lab',0);
@@ -283,7 +284,7 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 			if own := alertLinks[c.kind+" "+c.id]; own != "" {
 				want = own
 			}
-			if elsewhere := conditionPages[code]; elsewhere != "" {
+			if elsewhere := conditionPages[code]; elsewhere != "" && c.kind != "ca_reissue" {
 				want = elsewhere
 			}
 			if want == "" || !strings.HasPrefix(m.URL, "https://console.example.test/#"+want) {

@@ -1,4 +1,5 @@
-// Settings › Certificate authorities › Reissue: new certificates for those of one CA, a few at a time.
+// Replace certificates: new ones for many at once, chosen in the certificate list or on the page of a CA. The page
+// shows what happens before the start and how far it is afterwards.
 (() => {
   'use strict';
   const V = window.Vernimp;
@@ -6,121 +7,225 @@
   const api = V.api;
   const KEYS = ['ecdsa-p256', 'ecdsa-p384', 'rsa-3072', 'rsa-4096'];
   const keyName = (key) => key ? V.ui.keyName(key) : 'as before';
-  const count = (n) => `${n} certificate${n === 1 ? '' : 's'}`;
+  const count = (n, what = 'certificate') => `${n} ${what}${n === 1 ? '' : 's'}`;
   const href = (id) => '#settings/ca/reissue/' + encodeURIComponent(id);
+  const CHOOSE = '#certificates/replace';
+  const progressHref = (id) => `${CHOOSE}/${encodeURIComponent(id)}`;
   const allowed = () => may('manage') && !api.isSample();
-  const link = (item) => html`<a class="break" href="#certificates/${encodeURIComponent(item.certificateId)}">${item.name}</a>`;
-  /** Waiting certificates that need a person: another approval, or a change at the certificate. */
-  const needing = (r, what) => r.items.filter((i) => what ? i.needs === what : i.needs);
+  const certificateHref = (item) => '#certificates/' + encodeURIComponent(item.certificateId);
+  const link = (item) => html`<a class="break" href="${certificateHref(item)}">${item.name}</a> ${V.parts.tag(item.environment)}`;
   const isOpen = (r) => r?.state === 'running' || r?.state === 'paused';
+
+  /** The calls for the certificates of one CA, or without one for a selection from any CA. */
+  const callsOf = (ca) => ca
+    ? { params: { id: ca }, review: 'reviewCAReissue', start: 'startCAReissue', reauth: 'reauthCAReissue' }
+    : { params: {}, review: 'reviewReplacement', start: 'startReplacement', reauth: 'reauthReplacement' };
 
   // The list under review and its selection. It survives a look at another page. The start refuses what changed since.
   let review = null;
-  const reviewed = (ca) => review?.ca === ca.id && review.user === V.app.session.user.id ? review : null;
+  // The certificates that the certificate list showed when the person came from there.
+  let picked = null;
+  const person = () => `${V.app.session.user.id} ${V.app.session.activeTenantId || ''}`;
+  const reviewed = (ca) => review?.ca === (ca?.id || '') && review.person === person() ? review : null;
+  const pickedNow = () => picked?.person === person() ? picked.ids : null;
 
   const STATES = {
-    needs: ['warning', 'Waits for you'],
+    needs: ['warning', 'Needs you'],
     waiting: ['neutral', 'Waiting'], ordering: ['info', 'Ordering'], attention: ['warning', 'Needs attention'], failed: ['error', 'Order failed'],
-    delivering: ['info', 'Delivering'], done: ['success', 'Replaced'], superseded: ['neutral', 'Superseded'], renewed: ['success', 'Already renewed'], skipped: ['warning', 'Left out'], stopped: ['neutral', 'Not reissued'],
+    window: ['neutral', 'Waiting for its window'], delivering: ['info', 'Delivering'], done: ['success', 'Replaced'], superseded: ['neutral', 'Superseded'], renewed: ['success', 'Already renewed'],
+    skipped: ['warning', 'Left out'], stopped: ['neutral', 'Not replaced'],
   };
-  const ORDER = ['needs', 'failed', 'attention', 'skipped', 'delivering', 'ordering', 'waiting', 'stopped', 'superseded', 'renewed', 'done'];
-  const REISSUE = { running: ['info', 'Running'], paused: ['warning', 'Paused'], stopped: ['neutral', 'Stopped'], finished: ['success', 'All ordered'] };
+  const ORDER = ['needs', 'failed', 'attention', 'skipped', 'delivering', 'ordering', 'window', 'waiting', 'stopped', 'superseded', 'renewed', 'done'];
+  // What the list can be narrowed to, in the order a person asks for it. The server says which one a certificate belongs to.
+  const GROUPS = [['needs', 'Needs you'], ['running', 'Running'], ['waiting', 'Waiting'], ['done', 'Replaced'], ['left', 'Not replaced']];
+  /** How a replacement stands. It is green only when every certificate is replaced and on its systems. */
+  function standing({ state, counts: c }) {
+    if (state === 'paused') return ['warning', 'Paused'];
+    if (state === 'stopped') return ['neutral', 'Stopped'];
+    if (c.needs) return STATES.needs;
+    if (state === 'running') return ['info', 'Running'];
+    if (c.running + c.waiting) return ['info', 'Delivering'];
+    return c.left ? ['neutral', 'Finished'] : ['success', 'All replaced'];
+  }
+  /** How far it is, in the same words everywhere. */
+  const tally = (c) => [`${c.done} of ${c.total} replaced`, c.needs > 0 && `${c.needs} need${c.needs === 1 ? 's' : ''} you`, c.left > 0 && `${c.left} not replaced`,
+    c.running + c.waiting > 0 && `${c.running + c.waiting} still open`].filter(Boolean).join(', ');
+
+  const stateOf = (item) => item.needs ? 'needs' : item.state === 'delivering' && item.opensAt ? 'window' : item.state;
 
   function detail(item) {
-    if (item.state === 'delivering') return html`${item.verifiedBindings} of ${item.bindings} places verified. Maintenance windows and approvals apply.`;
-    if (item.state === 'done') return item.bindings ? 'Verified on every place.' : 'Issued. It has no place.';
-    return html`<span class="break">${item.reason}</span>${item.needs === 'certificate' && html`<small><a href="#certificates/${encodeURIComponent(item.certificateId)}" aria-label="Open ${item.name}">Open the certificate</a></small>`}`;
+    const reason = item.reason && html`<span class="break">${item.reason}</span>`;
+    const open = (label) => html`<small><a href="${certificateHref(item)}" aria-label="Open ${item.name}">${label}</a></small>`;
+    if (['certificate', 'delivery'].includes(item.needs)) return html`${reason}${open('Open the certificate')}`;
+    if (item.needs) return reason;
+    if (item.state === 'delivering') return html`${item.verifiedBindings} of ${count(item.bindings, 'place')} verified.${item.opensAt && html` Next window: ${V.ui.when(item.opensAt)}`}`;
+    if (item.state === 'done') return reason || (item.bindings ? 'Verified on every place.' : 'Issued. It is on no system.');
+    return reason;
   }
-
-  const stateOf = (item) => item.needs ? 'needs' : item.state;
-
-  function progress(ca, r) {
-    const n = (...states) => r.items.filter((i) => states.includes(i.state)).length;
-    const settled = n('done', 'superseded', 'renewed', 'skipped', 'stopped');
-    const problems = n('failed', 'attention');
-    const open = isOpen(r);
-    const waits = needing(r).length, approvals = needing(r, 'approval').length;
-    const actions = open && html`${approvals > 0 && button(approvals === 1 ? 'Approve the remaining certificate…' : `Approve the remaining ${approvals}…`, { action: 'ca-reissue-approve', tone: 'primary' })}
-      ${r.state === 'running' ? button('Pause', { action: 'ca-reissue-state', data: { state: 'paused' } })
-      : button('Resume', { action: 'ca-reissue-state', data: { state: 'running' }, tone: approvals ? undefined : 'primary' })}
-      ${button('Stop…', { action: 'ca-reissue-stop' })}`;
-    return panel(open ? 'Progress' : 'Last reissue', html`
+  function progress(r) {
+    const n = (...states) => r.items.filter((i) => states.includes(stateOf(i))).length;
+    const { counts } = r, open = isOpen(r), settled = counts.done + counts.left;
+    const needs = (what) => r.items.filter((i) => i.needs === what).length;
+    const approvals = needs('approval'), refused = needs('source');
+    const act = allowed();
+    const actions = act && (open ? html`${button('Stop…', { action: 'ca-reissue-stop' })}
+        ${r.state === 'running' ? button('Pause', { action: 'ca-reissue-state', data: { state: 'paused' } }) : button('Resume', { action: 'ca-reissue-state', data: { state: 'running' }, tone: approvals ? '' : 'primary' })}
+        ${r.state === 'running' && refused > 0 && button('Try again', { action: 'ca-reissue-state', data: { state: 'running', again: 'yes' }, tone: approvals ? '' : 'primary' })}
+        ${approvals > 0 && button(approvals === 1 ? 'Approve the remaining certificate…' : `Approve the remaining ${approvals}…`, { action: 'ca-reissue-approve', tone: 'primary' })}` : '');
+    const said = r.state === 'running' ? counts.needs ? counts.running + counts.waiting ? 'The others go on.' : '' : `${r.atOnce} orders at a time for each CA profile, the soonest risk first`
+      : r.state === 'paused' ? 'No new orders. Orders already placed go on.' : counts.running + counts.waiting ? 'No more orders. Those already placed go on.' : '';
+    return html`${panel(open ? 'Progress' : 'Result', html`
       ${r.note && html`<p class="notice" role="status">${r.note}</p>`}
       ${facts([
-        ['State', chip(...(r.state === 'running' && waits ? STATES.needs : REISSUE[r.state])), r.state === 'running' ? waits ? `${waits} of ${count(r.items.length)}.${r.items.some((i) => !i.needs && ['waiting', 'ordering', 'delivering'].includes(i.state)) ? ' The others go on.' : ''}` : `${r.atOnce} orders at a time` : r.state === 'paused' ? 'No new orders. Orders already placed go on.' : ''],
-        ['Replaced', `${n('done', 'superseded', 'renewed')} of ${r.items.length}`, problems ? `${problems} with a problem` : ''],
-        ['New certificates from', r.targetName, `Key type: ${keyName(r.keyPolicy)}`],
+        ['State', chip(...standing(r)), said],
+        ['Certificates', tally(counts)],
+        ['New certificates from', r.targetName || 'The CA of each certificate', `Key type: ${keyName(r.keyPolicy)}`],
         ['Started', V.ui.when(r.startedAt)],
       ])}
-      <progress class="reissue-progress" max="${r.items.length}" value="${settled}" aria-label="${settled} of ${r.items.length} certificates finished"></progress>
-      ${problems > 0 && html`<p>Open the order of a failed certificate to see the cause and to retry it. A retry continues the same order.</p>`}
-      <p>Replaced certificates stay valid. If they must no longer be trusted, revoke them ${ca.source === 'vernimp' ? html`on the <a href="${V.issuingCA.href(ca.id)}">page of ${ca.name}</a>`
-        : ca.source === 'acme' ? 'under Versions on the page of each certificate' : `at ${ca.name}`}, once the new ones are verified.</p>
-      ${V.tables.list('ca-reissue', r.items, {
-        caption: 'Certificates of this reissue', noun: 'certificates', placeholder: 'Search name', sort: 'state', quiet: true,
-        search: (i) => [i.name, i.reason], ids: (i) => [i.certificateId, i.jobId],
-        filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: stateOf, words: (s) => STATES[s][1] }, V.tables.environmentFilter],
+      <progress class="reissue-progress" max="${counts.total}" value="${settled}" aria-label="${settled} of ${count(counts.total)} finished"></progress>
+      ${counts.done > 0 && html`<p>The replacement revokes nothing. An old certificate that is not revoked stays valid until it ends.${act && html` To revoke one, open its certificate and use <strong>Versions</strong>.`}</p>`}
+      ${n('failed', 'attention') > 0 && html`<p>Open the order of a failed certificate to see the cause and to retry it. A retry continues the same order.</p>`}`, { actions })}
+      ${panel('Certificates', V.tables.list('ca-reissue', r.items, {
+        caption: 'Certificates to replace', noun: 'certificates', placeholder: 'Name or CA', sort: 'state', quiet: true,
+        search: (i) => [i.name, i.caName, i.reason], ids: (i) => [i.certificateId, i.jobId],
+        filters: [{ id: 'state', label: 'Show', all: 'All', match: (i, group) => i.group === group, options: GROUPS, scope: true }, V.tables.environmentFilter],
         columns: [
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: link },
-          V.tables.environmentColumn(),
+          { id: 'ca', label: 'CA', optional: true, value: (i) => i.caName, cell: (i) => html`<span class="break">${i.caName}</span>` },
           { id: 'state', label: 'State', fit: true, type: 'number', words: ['problems first', 'problems last'], value: (i) => ORDER.indexOf(stateOf(i)), cell: (i) => chip(...STATES[stateOf(i)]) },
           { id: 'detail', label: 'Details', cell: detail },
           { id: 'job', label: 'Order', fit: true, cell: (i) => i.jobId && html`<a href="#jobs/${encodeURIComponent(i.jobId)}" aria-label="Order of ${i.name}">Open</a>` },
         ],
-      })}`, { actions });
+      }))}`;
   }
 
-  function targets(item) {
+  /** The systems of a certificate and when each takes the new one. */
+  function targets(item, r) {
     if (!item.targets.length) return html`<span class="muted">None</span>`;
-    return html`${item.targets.map((t) => html`<span class="break reissue-target">${t.consumerName}</span>`)}`;
+    return html`${item.targets.map((t) => {
+      const system = r.systems[t.consumerId] || {};
+      return html`<span class="break reissue-target">${t.consumerName}${!item.blocker && system.paused ? html`<small>Paused: waits until it is resumed</small>`
+        : !item.blocker && system.opensAt && html`<small>From ${V.ui.when(system.opensAt)}</small>`}</span>`;
+    })}`;
   }
 
-  function choose(r) {
-    const free = r.items.filter((i) => !i.blocker);
-    if (!r.items.length) return panel('Certificates', html`<p>This CA has no certificate in use.</p>`);
-    const actions = free.length > 0 && html`<div class="filter-row"><span id="reissue-count" role="status"></span>
+  /** How long the published limits of each CA hold up these certificates at least, the longest first: { name, seconds, what }. */
+  function limited(r, items) {
+    const late = (n, allowance) => Math.max(0, n - allowance.atOnce) * allowance.seconds;
+    const most = (map) => [...map].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0]);
+    const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+    const byCA = new Map();
+    for (const i of items) if (i.limit.counts === 'yes') byCA.set(i.targetCaProfileId, [...(byCA.get(i.targetCaProfileId) || []), i]);
+    return [...byCA].map(([ca, some]) => {
+      // Exactly the same names count together. Only the first order for them is new to the CA, and only if it never issued them before.
+      const sets = new Map(), fresh = new Map(), domains = new Map();
+      for (const i of some) {
+        const names = [...new Set(i.names.map((name) => name.toLowerCase()))].sort().join(' ');
+        add(sets, names);
+        if (!i.limit.again) fresh.set(names, i.limit.domains);
+      }
+      for (const domain of [...fresh.values()].flat()) add(domains, domain);
+      const [domain, sameDomain] = most(domains), sameNames = most(sets)[1], limits = r.limits[ca];
+      return [
+        { seconds: late(sameNames, limits.exact), what: `new certificates for exactly the same names, and ${sameNames} have them` },
+        { seconds: late(sameDomain, limits.domain), what: `new certificates for ${domain}, and ${sameDomain} are for it` },
+        { seconds: late(fresh.size, limits.orders), what: 'new orders' },
+      ].map((l) => ({ ...l, name: r.names[ca] || 'the CA' })).reduce((a, b) => (b.seconds > a.seconds ? b : a));
+    }).sort((a, b) => b.seconds - a.seconds);
+  }
+  /** The waiting time at the CAs. A number only where a published limit gives one, and "no wait" only where VERNIMP signs itself. */
+  function limitWords(r, items) {
+    const [slow] = limited(r, items);
+    if (slow?.seconds) return [`At least ${V.ui.span(slow.seconds * 1000)}`, `${slow.name} publishes a limit for ${slow.what}. The rest waits and goes on by itself.`];
+    const name = (i) => r.names[i.targetCaProfileId] || 'the CA';
+    const unknown = items.find((i) => i.limit.counts === 'unknown'), counted = items.find((i) => i.limit.counts === 'yes');
+    if (unknown) return ['Can take longer', `VERNIMP does not know the limits of ${name(unknown)}. Orders it slows down wait and go on by themselves.`];
+    if (counted) return ['Can take longer', `Earlier orders count against the limits of ${name(counted)} too. Orders it slows down wait and go on by themselves.`];
+    const renewed = items.find((i) => r.limits[i.targetCaProfileId]);
+    return renewed ? ['Probably no wait', `Each order can name the certificate it replaces. ${name(renewed)} does not count such orders against its limits. Whether it accepts the name shows when the order is placed.`]
+      : ['No wait expected', 'VERNIMP signs them itself.'];
+  }
+  function systemWords(r, items) {
+    const ids = [...new Set(items.flatMap((i) => i.targets.map((t) => t.consumerId)))];
+    const later = ids.map((id) => r.systems[id]).filter((s) => s && !s.paused && s.opensAt).map((s) => s.opensAt).sort();
+    const paused = ids.filter((id) => r.systems[id]?.paused).length;
+    const parts = [ids.length - later.length - paused > 0 && `${ids.length - later.length - paused} at once`, later.length > 0 && html`${later.length} in their maintenance window, the last on ${date(later.at(-1))}`,
+      paused > 0 && `${paused} paused`].filter(Boolean);
+    return [String(ids.length), html`${parts.map((part, i) => html`${i > 0 && ', '}${part}`)}`];
+  }
+  /** What the start means for the chosen certificates. It is drawn again with every change of the selection. */
+  function summary(r) {
+    const items = chosenOf(r), production = items.filter((i) => i.production).length;
+    if (!items.length) return html`<p>Choose the certificates to replace.</p>`;
+    return facts([
+      ['Certificates', String(items.length), 'The soonest risk first'],
+      ['Systems', ...systemWords(r, items)],
+      ['Waiting time at the CA', ...limitWords(r, items)],
+      ['Your approval', production ? count(production) : 'Not needed', production > 1 ? 'One decision for all of them' : ''],
+    ]);
+  }
+  // What was chosen but cannot be replaced by this CA stays chosen for another one.
+  const chosenOf = (r) => r.items.filter((i) => !i.blocker && r.chosen.has(i.certificateId));
+  const REVOCATION = { revoked: ['error', 'Revoked'], unknown: ['warning', 'Revocation not confirmed'], refused: ['warning', 'Not revoked by the CA'] };
+
+  function choose(ca, r) {
+    const free = r.items.filter((i) => !i.blocker).length, blocked = r.items.length - free;
+    const all = r.only && html`<p>${r.items.length ? 'These are the certificates the list showed.' : 'The certificates the list showed are no longer in use.'} <button type="button" class="link-button" id="reissue-every">Choose from all certificates</button></p>`;
+    if (!r.items.length) return panel('Certificates', all || html`<p>${ca ? 'This CA has no certificate in use.' : 'There is no certificate to replace.'}</p>`);
+    const actions = free > 0 && html`<span id="reissue-count" role="status"></span>
       <button type="button" id="reissue-all">Select all</button><button type="button" id="reissue-none">Clear selection</button>
-      <button type="button" class="primary" id="reissue-start" aria-describedby="reissue-count">Review and start…</button></div>`;
+      <button type="button" class="primary" id="reissue-start" aria-describedby="reissue-count">Review and start…</button>`;
     return panel('Certificates', html`
-      <p>New certificates from ${r.targetName}. Key type: ${keyName(r.keyPolicy)}.
-        ${free.length < r.items.length && `${count(r.items.length - free.length)} cannot be reissued here. The list says why.`}</p>
+      ${all}
+      ${blocked > 0 && html`<p>${count(blocked)} cannot be replaced here. The list says why.</p>`}
+      <div id="reissue-summary" class="reissue-summary">${free > 0 && summary(r)}</div>
       ${V.tables.list('ca-reissue-choice', r.items, {
-        caption: 'Certificates of this CA', noun: 'certificates', placeholder: 'Search name or target', quiet: true,
-        search: (i) => [i.name, i.names, i.blocker, i.targets.map((t) => t.consumerName)], ids: (i) => [i.certificateId],
-        filters: [V.tables.environmentFilter, { id: 'possible', label: 'Filter by result', all: 'All certificates', value: (i) => i.blocker ? 'no' : 'yes', options: [['yes', 'Can be reissued'], ['no', 'Cannot be reissued']] }],
+        caption: 'Certificates to choose from', noun: 'certificates', placeholder: 'Name, system or CA', quiet: true,
+        search: (i) => [i.name, i.names, i.caName, i.blocker, i.targets.map((t) => t.consumerName)], ids: (i) => [i.certificateId],
+        filters: [{ id: 'ca', label: 'Filter by CA', all: 'All CAs', value: (i) => i.caName }, V.tables.environmentFilter,
+          { id: 'possible', label: 'Filter by result', all: 'All results', value: (i) => i.blocker ? 'no' : 'yes', options: [['yes', 'Can be replaced'], ['no', 'Cannot be replaced']] }],
         columns: [
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: (i) => {
-            const names = html`<small class="break">${i.names.slice(0, 4).join(', ')}${i.names.length > 4 && ` and ${i.names.length - 4} more`}</small>`;
-            return i.blocker ? html`<strong class="break">${i.name}</strong>${names}`
+            const others = i.names.filter((name) => name !== i.name);
+            const names = html` ${V.parts.tag(i.environment)}${others.length > 0 && html`<small class="break">${others.slice(0, 3).join(', ')}${others.length > 3 && ` and ${others.length - 3} more`}</small>`}`;
+            return i.blocker ? html`<span class="break">${i.name}</span>${names}`
               : html`<label class="check reissue-pick"><input type="checkbox" data-reissue value="${i.certificateId}" autocomplete="off" ${r.chosen.has(i.certificateId) && html`checked`}><span class="break">${i.name}${names}</span></label>`;
           } },
-          V.tables.environmentColumn(),
-          { id: 'targets', label: 'Delivered to', cell: targets },
-          { id: 'expires', label: 'Expires', fit: true, type: 'date', value: (i) => i.notAfter, cell: (i) => i.notAfter ? date(i.notAfter) : '—' },
+          ...(ca ? [] : [{ id: 'ca', label: 'CA now', value: (i) => i.caName, cell: (i) => html`<span class="break">${i.caName}</span>` }]),
+          { id: 'targets', label: 'Systems', cell: (i) => targets(i, r) },
+          { id: 'expires', label: 'Until', fit: true, type: 'date', value: (i) => i.notAfter, cell: (i) => {
+            const until = i.notAfter ? date(i.notAfter) : '—';
+            return i.revocation ? html`${chip(...REVOCATION[i.revocation])}${i.revocation !== 'revoked' && html`<small>${until}</small>`}` : until;
+          } },
           { id: 'result', label: 'What happens', value: (i) => i.blocker ? 1 : 0, type: 'number', words: ['possible first', 'not possible first'], cell: (i) => i.blocker
             ? html`${chip('warning', 'Not possible')}<small class="break">${i.blocker}</small>`
-            : html`${i.production ? 'Your start approves this order and its delivery.' : 'Needs no approval.'}${i.notes.map((note) => html`<small class="break">${note}</small>`)}` },
+            : html`${i.production ? 'Needs your approval' : 'Needs no approval'}${i.notes.map((note) => html`<small class="break">${note}</small>`)}` },
         ],
       })}`, { count: r.items.length, actions });
   }
 
+  const source = (r) => r.target ? r.targetName : 'The CA of each certificate';
   function startBody(r, items) {
-    const production = items.filter((i) => i.production);
+    const production = items.filter((i) => i.production), others = items.filter((i) => !i.production);
     return html`${facts([
-        ['Certificates', String(items.length)],
-        ['New certificates from', r.targetName, `Key type: ${keyName(r.keyPolicy)}`],
+        ['New certificates from', source(r), `Key type: ${keyName(r.keyPolicy)}`],
+        ['Systems', ...systemWords(r, items)],
+        ['Waiting time at the CA', ...limitWords(r, items)],
       ])}
-      <p>VERNIMP orders three at a time and delivers them like any renewal, within their maintenance windows. The current certificates stay in use until the new ones are verified. Nothing is revoked.</p>
-      ${production.length > 0 && html`<p>With your confirmation you approve the order and the delivery of ${production.length === 1 ? 'this production certificate' : `these ${production.length} production certificates`}. Each approval holds until its order is placed or you stop the reissue.</p>
-        ${names(production)}`}`;
+      <p>VERNIMP orders three at a time for each CA profile and delivers like any renewal. Each system keeps its current certificate until it takes the new one. VERNIMP checks the new one live where it can. The replacement revokes nothing.</p>
+      ${production.length > 0 && html`<p>With your confirmation you approve the order and the delivery of ${production.length === 1 ? 'this production certificate' : `these ${production.length} production certificates`}. Each approval holds until its order is placed or you stop the replacement.</p>
+        ${names(production, 'Production certificates')}`}
+      ${others.length > 0 && html`${production.length > 0 && html`<p>${others.length === 1 ? 'This one needs' : `These ${others.length} need`} no approval:</p>`}${names(others, production.length ? 'Certificates without an approval' : 'Certificates to replace')}`}`;
   }
 
-  /** The certificates that are approved and where each of them is delivered. */
-  const names = (items) => html`<ul class="retention-names" tabindex="0" aria-label="Production certificates">${items.map((i) => html`<li class="break">${i.name}${i.targets.length > 0 && html`<small>${i.targets.map((t) => t.consumerName).join(', ')}</small>`}</li>`)}</ul>`;
+  /** The certificates of a decision and where each of them is delivered. */
+  const names = (items, label) => html`<ul aria-label="${label}">${items.map((i) => html`<li class="break">${i.name}${i.targets.length > 0
+    && html` <small>on ${i.targets.map((t) => t.consumerName + (t.bindingIds.length > 1 ? ` (${t.bindingIds.length} places)` : '')).join(', ')}</small>`}</li>`)}</ul>`;
 
-  /** Gives the approvals of the open reissue that ended again. The server says which ones and where they are delivered. */
-  async function approve({ ca, reissue: r }) {
-    const { items } = await api.call('reviewCAReissue', { params: { id: ca.id }, body: { reissueId: r.id } });
+  /** Gives the approvals of the open replacement that ended again. The server says which ones and where they are delivered. */
+  async function approve(r) {
+    const calls = callsOf(r.caProfileId);
+    const { items } = await api.call(calls.review, { params: calls.params, body: { reissueId: r.id } });
     const ready = items.filter((i) => !i.blocker);
     if (!ready.length) {
       toast('These certificates changed in the meantime.');
@@ -128,28 +233,35 @@
     }
     const change = { reissueId: r.id, certificates: ready.map((i) => ({ certificateId: i.certificateId, review: i.review })) };
     return V.confirm.dialog({
-      heading: ready.length === 1 ? 'Approve the remaining certificate?' : `Approve the remaining ${count(ready.length)}?`, confirm: 'Approve', change, action: 'ca_reissue.start', route: 'reauthCAReissue', params: { id: ca.id },
-      body: html`<p>Their approvals ended before they were ordered. With your confirmation you approve the order from ${r.targetName} and the delivery of ${ready.length === 1 ? 'this production certificate' : 'these production certificates'}. Each approval holds until its order is placed or the reissue is stopped.</p>
-        ${names(ready)}`,
-      send: (proof) => api.call('startCAReissue', { params: { id: ca.id }, body: { ...change, ...proof } }),
-      done: ({ reissue }) => { toast(reissue.state === 'paused' ? 'Approved. Resume the reissue to continue.' : 'Approved. The reissue goes on.', { tone: 'success' }); return V.app.reload(); },
+      heading: ready.length === 1 ? 'Approve the remaining certificate?' : `Approve the remaining ${count(ready.length)}?`, confirm: 'Approve', change, action: 'ca_reissue.start', route: calls.reauth, params: calls.params,
+      body: html`<p>Their approvals ended before they were ordered. With your confirmation you approve the order from ${r.targetName || 'the CA of each certificate'} and the delivery of ${ready.length === 1 ? 'this production certificate' : 'these production certificates'}. Each approval holds until its order is placed or the replacement is stopped.</p>
+        ${names(ready, 'Production certificates')}`, mainLast: true,
+      send: (proof) => api.call(calls.start, { params: calls.params, body: { ...change, ...proof } }),
+      done: ({ reissue }) => { toast(reissue.state === 'paused' ? 'Approved. Resume the replacement to continue.' : 'Approved. The replacement goes on.', { tone: 'success' }); return V.app.reload(); },
     });
   }
 
-  async function start(ca, r) {
-    const items = r.items.filter((i) => !i.blocker && r.chosen.has(i.certificateId));
+  async function start(ca, r, changed) {
+    const items = chosenOf(r), calls = callsOf(ca?.id);
     if (!allowed() || !items.length) return;
     const change = { targetCaProfileId: r.target, keyPolicy: r.keyPolicy, certificates: items.map((i) => ({ certificateId: i.certificateId, review: i.review })) };
-    const heading = `Reissue ${count(items.length)}?`;
+    const heading = `Replace ${count(items.length)}?`;
     const body = startBody(r, items);
-    const send = (proof) => api.call('startCAReissue', { params: { id: ca.id }, body: { ...change, ...proof } });
-    const done = () => {
-      review = null;
-      toast('Reissue started.', { tone: 'success' });
-      return V.app.reload();
+    const send = async (proof) => {
+      try {
+        return await api.call(calls.start, { params: calls.params, body: { ...change, ...proof } });
+      } catch (error) {
+        if (error.status === 409) changed(); // behind the dialog, which says what changed
+        throw error;
+      }
+    };
+    const done = ({ reissue }) => {
+      review = picked = null;
+      toast('Replacement started.', { tone: 'success' });
+      location.hash = progressHref(reissue.id);
     };
     if (items.some((i) => i.production))
-      return V.confirm.dialog({ heading, confirm: 'Approve and start', change, action: 'ca_reissue.start', route: 'reauthCAReissue', params: { id: ca.id }, body, send, done });
+      return V.confirm.dialog({ heading, confirm: 'Approve and start', change, action: 'ca_reissue.start', route: calls.reauth, params: calls.params, body, send, done, mainLast: true });
     return plainDialog({ heading, body, confirm: 'Start', send: () => send({}), done });
   }
 
@@ -164,9 +276,9 @@
     go.onclick = async () => {
       go.disabled = true;
       try {
-        await send();
+        const result = await send();
         closeModal();
-        await done();
+        await done(result);
       } catch (error) {
         go.disabled = false;
         put($('#reissue-error', root), V.forms.explain(error));
@@ -174,103 +286,191 @@
     };
   }
 
+  /** Asks the server what a replacement would mean. A selection from the certificate list starts chosen, all certificates of all CAs do not.
+   *  When the server refuses the CA, the answer is its reason, and the choice of the CA stays. */
+  async function ask(ca, caProfiles, { target = '', keyPolicy = '', only = ca ? null : pickedNow(), chosen } = {}) {
+    const calls = callsOf(ca?.id);
+    const asked = { ca: ca?.id || '', person: person(), target, targetName: caProfiles.find((p) => p.id === target)?.name || '', keyPolicy, only, chosen,
+      names: Object.fromEntries(caProfiles.map((p) => [p.id, p.name])), items: [], systems: {}, limits: {}, refusal: '' };
+    try {
+      const { items, systems = {}, limits = {} } = await api.call(calls.review, { params: calls.params, body: { targetCaProfileId: target, keyPolicy, ...(only && { certificateIds: only }) } });
+      const mine = only ? items.filter((i) => only.includes(i.certificateId)) : items;
+      return { ...asked, items: mine, systems, limits, chosen: chosen || new Set(ca || only ? mine.map((i) => i.certificateId) : []) };
+    } catch (error) {
+      if (error.status !== 400 && error.status !== 409) throw error;
+      return { ...asked, refusal: V.forms.explain(error, { write: false }) };
+    }
+  }
+
   V.caReissue = {
-    href,
+    href, progressHref,
     /** The link on the pages of a CA. Certificates signed by hand are not ordered by VERNIMP. */
-    button: (ca) => allowed() && ca.source !== 'manual' && linkButton('Reissue certificates…', href(ca.id)),
+    button: (ca) => allowed() && ca.source !== 'manual' && linkButton('Replace certificates…', href(ca.id)),
+    /** Opens the page for the certificates that a list shows. Without a search or a filter it offers all of them. */
+    choose(ids) {
+      review = null;
+      picked = ids && { person: person(), ids };
+      location.hash = CHOOSE;
+    },
+    /** One line for each open replacement, above the certificate list. */
+    line: (reissues = []) => reissues.filter(isOpen).map((r) => html`<p class="notice">${r.state === 'paused' ? 'Paused. ' : ''}${r.caName ? `Certificates of ${r.caName}: ` : ''}${tally(r.counts)}.
+      <a href="${progressHref(r.id)}">Open the replacement</a></p>`),
   };
 
+  /** One of the two choices that the list follows. */
+  const pick = (name, label, value, options, hint) => html`<div class="field"><label for="reissue-${name}">${label}</label>
+    <select id="reissue-${name}" autocomplete="off" aria-describedby="reissue-${name}-hint">${options.map(([id, text]) => html`<option value="${id}" ${id === value && html`selected`}>${text}</option>`)}</select>
+    <p class="hint" id="reissue-${name}-hint">${hint}</p></div>`;
+  /** What issues the new certificates, and the list that belongs to it, for the certificates of one CA or for a selection. */
+  function choice(ca, caProfiles) {
+    const r = reviewed(ca);
+    if (!r) return '';
+    const usable = caProfiles.filter((p) => p.source !== 'manual' && p.id !== ca?.id);
+    return html`${panel('New certificates', html`<div class="form">
+        ${pick('target', 'Issued by', r.target, [[ca?.id || '', ca ? `${ca.name} (same CA)` : 'The CA each certificate has now'], ...usable.map((p) => [p.id, `${p.name} (${V.ui.ENVIRONMENTS[p.environment]})`])],
+          'With another CA, each certificate changes its CA together with its order. Later renewals use the new CA.')}
+        ${pick('key', 'Key type', r.keyPolicy, [['', 'Keep the key type of each certificate'], ...KEYS.map((value) => [value, keyName(value)])], 'VERNIMP creates a new key for every certificate in either case.')}
+      </div><p class="form-error" id="reissue-refusal" role="alert">${refusal(r)}</p><p class="muted" id="reissue-status" role="status"></p>`)}
+      <div id="reissue-list">${r.refusal ? '' : choose(ca, r)}</div>`;
+  }
+  const refusal = (r) => r.refusal && html`${r.refusal}${r.retry && html` <button type="button" id="reissue-retry">Try again</button>`}`;
+
+  // Only the newest question may answer.
+  let asking = 0;
+  function bindChoice(root, ca, caProfiles) {
+    if (!reviewed(ca)) return;
+    const target = $('#reissue-target', root), key = $('#reissue-key', root), list = $('#reissue-list', root), status = $('#reissue-status', root);
+    /** Draws the list for what the two choices say now. The certificates that were chosen stay chosen. */
+    async function follow(change = {}) {
+      const mine = ++asking, page = V.current.token, before = review;
+      const next = { target: target.value, keyPolicy: key.value, only: before.only, chosen: before.chosen, ...change };
+      status.textContent = 'Updating the list…';
+      list.inert = true; // nothing starts from a list that belongs to another CA or key type
+      let answer;
+      try {
+        answer = await ask(ca, caProfiles, next);
+      } catch (error) {
+        answer = { ...before, ...next, items: [], refusal: V.forms.explain(error, { write: false }), retry: true };
+      }
+      if (mine !== asking || page !== V.current.token) return;
+      review = answer;
+      if (!answer.only) picked = null;
+      put($('#reissue-refusal', root), refusal(answer));
+      put(list, answer.refusal ? '' : choose(ca, answer));
+      list.inert = false;
+      status.textContent = answer.refusal ? '' : `${count(answer.items.filter((i) => !i.blocker).length)} can be replaced.`;
+      V.tables.bind(list);
+      bindList();
+      if (answer.retry) $('#reissue-retry', root).onclick = () => { target.focus(); return follow(); };
+    }
+    function bindList() {
+      const r = review;
+      if (r.refusal) return;
+      const every = $('#reissue-every', root);
+      if (every) every.onclick = () => { target.focus(); return follow({ only: null }); };
+      if (!$('#reissue-start', root)) return;
+      // A search or a sort draws the rows again. The selection is kept here.
+      const update = () => {
+        const n = chosenOf(r).length;
+        for (const box of root.querySelectorAll('[data-reissue]')) box.checked = r.chosen.has(box.value);
+        $('#reissue-count', root).textContent = `${n} selected`;
+        $('#reissue-start', root).disabled = !n;
+        put($('#reissue-summary', root), summary(r));
+      };
+      $('#ca-reissue-choice-rows', root).addEventListener('change', ({ target: box }) => {
+        if (!box.matches('[data-reissue]')) return;
+        r.chosen[box.checked ? 'add' : 'delete'](box.value);
+        update();
+      });
+      $('#reissue-all', root).onclick = () => { for (const i of V.tables.matching('ca-reissue-choice')) if (!i.blocker) r.chosen.add(i.certificateId); update(); };
+      $('#reissue-none', root).onclick = () => { r.chosen.clear(); update(); };
+      $('#reissue-start', root).onclick = () => start(ca, r, follow);
+      update();
+    }
+    target.onchange = key.onchange = () => follow();
+    bindList();
+  }
+  /** The list as it was left. A refusal can be over by now, so it is asked again. */
+  async function prepare(ca, caProfiles) {
+    const r = reviewed(ca);
+    if (!r) review = await ask(ca, caProfiles, { target: ca?.id || '' });
+    else if (r.refusal) review = await ask(ca, caProfiles, r);
+  }
+  const busy = (reissue) => reissue?.state === 'running' || !!reissue?.items.some((i) => ['ordering', 'delivering'].includes(i.state));
+
+  // The certificates of one CA.
   V.views['settings-ca-reissue'] = {
-    section: 'settings', parent: ['settings/ca', 'Certificate authorities'], title: ({ ca }) => `Reissue certificates of ${ca.name}`,
+    section: 'settings', parent: ['settings/ca', 'Certificate authorities'], title: ({ ca }) => `Replace certificates of ${ca.name}`,
     async load({ id }) {
       const [{ caProfiles }, { reissue }] = await Promise.all([api.call('caProfiles'), api.call('caReissue', { params: { id } })]);
       const ca = caProfiles.find((p) => p.id === id);
       if (!ca) throw new api.ApiError('This CA could not be found.', { status: 404 });
+      if (!isOpen(reissue)) await prepare(ca, caProfiles);
       return { ca, caProfiles, reissue };
     },
-    busy: ({ reissue }) => reissue?.state === 'running' || !!reissue?.items.some((i) => ['ordering', 'delivering'].includes(i.state)),
-    holdRefresh: () => !!reviewed(V.current.data.ca),
-    render({ ca, reissue }) {
-      const r = reviewed(ca);
-      return html`${title(`Reissue certificates of ${ca.name}`, 'Replace the certificates of this CA, for example when it loses trust, its chain changes or a key type has to go.')}
-        ${isOpen(reissue) ? progress(ca, reissue) : html`${panel('New certificates', html`<div id="reissue-form"></div>`)}
-          ${r ? choose(r) : reissue && progress(ca, reissue)}`}`;
-    },
-    bind(root, { ca, caProfiles, reissue }) {
-      const host = $('#reissue-form', root);
-      if (!host || isOpen(reissue)) return;
-      const r = reviewed(ca);
-      const usable = caProfiles.filter((p) => p.source !== 'manual' && p.id !== ca.id);
-      const page = V.current.token;
-      // The list belongs to the CA and key type it was made for. While the form says something else, nothing starts.
-      let matches = true, update = () => {};
-      V.forms.mount(host, {
-        id: 'reissue', labelledBy: 'panel-new-certificates', submit: r ? 'Update list' : 'Show certificates',
-        fields: [
-          { name: 'target', label: 'Issued by', type: 'select', required: true, noPlaceholder: true, value: r?.target || ca.id,
-            options: [{ value: ca.id, label: `${ca.name} (same CA)` }, ...usable.map((p) => ({ value: p.id, label: `${p.name} (${V.ui.ENVIRONMENTS[p.environment]})` }))],
-            hint: 'With another CA, each certificate changes its CA together with its order. Later renewals use the new CA.' },
-          { name: 'keyPolicy', label: 'Key type', type: 'select', noPlaceholder: true, value: r?.keyPolicy || '',
-            options: [{ value: '', label: 'Keep the key type of each certificate' }, ...KEYS.map((value) => ({ value, label: keyName(value) }))],
-            hint: 'VERNIMP creates a new key for every certificate in either case.' },
-        ],
-        onChange: (v) => {
-          matches = !r || (v.target === r.target && (v.keyPolicy || '') === r.keyPolicy);
-          update();
-        },
-        onSubmit: async (v) => {
-          const { items } = await api.call('reviewCAReissue', { params: { id: ca.id }, body: { targetCaProfileId: v.target, keyPolicy: v.keyPolicy || '' } });
-          return { ca: ca.id, user: V.app.session.user.id, target: v.target, targetName: caProfiles.find((p) => p.id === v.target).name, keyPolicy: v.keyPolicy || '', items,
-            chosen: new Set(items.filter((i) => !i.blocker).map((i) => i.certificateId)) };
-        },
-        onSuccess: (next) => {
-          if (page !== V.current.token) return undefined;
-          review = next;
-          return V.app.redraw();
-        },
-      });
-      if (!r || !$('#reissue-start', root)) return;
-      // The start is now the main action of the page.
-      $('#reissue-submit', root).classList.remove('primary');
-      // A search or a sort draws the rows again. The selection is kept here.
-      update = () => {
-        for (const box of root.querySelectorAll('[data-reissue]')) box.checked = r.chosen.has(box.value);
-        $('#reissue-count', root).textContent = matches ? `${r.chosen.size} selected` : 'The choices above changed. Update the list first.';
-        $('#reissue-start', root).disabled = !matches || !r.chosen.size;
-      };
-      $('#ca-reissue-choice-rows', root).addEventListener('change', ({ target }) => {
-        if (!target.matches('[data-reissue]')) return;
-        r.chosen[target.checked ? 'add' : 'delete'](target.value);
-        update();
-      });
-      $('#reissue-all', root).onclick = () => { for (const i of r.items) if (!i.blocker) r.chosen.add(i.certificateId); update(); };
-      $('#reissue-none', root).onclick = () => { r.chosen.clear(); update(); };
-      $('#reissue-start', root).onclick = () => start(ca, r);
-      update();
-    },
+    busy: ({ reissue }) => busy(reissue),
+    holdRefresh: () => !isOpen(V.current.data.reissue) && !!reviewed(V.current.data.ca),
+    render: ({ ca, caProfiles, reissue }) => html`${title(`Replace certificates of ${ca.name}`, 'For example when this CA loses trust, its chain changes or keys leaked.')}
+      ${isOpen(reissue) ? progress(reissue) : html`${choice(ca, caProfiles)}${reissue && html`<p>The last replacement started ${V.ui.when(reissue.startedAt)}. <a href="${progressHref(reissue.id)}">Open the last replacement</a></p>`}`}`,
+    bind(root, { ca, caProfiles, reissue }) { if (!isOpen(reissue)) bindChoice(root, ca, caProfiles); },
   };
 
-  const setState = (state) => api.call('setCAReissueState', { params: { id: V.current.data.reissue.id }, body: { state } });
+  // A selection from any CA.
+  V.views['certificates-replace'] = {
+    section: 'certificates', parent: ['certificates', 'Certificates'], title: 'Replace certificates',
+    async load() {
+      const [{ caProfiles }, { reissues }] = await Promise.all([api.call('caProfiles'), api.call('caReissues')]);
+      await prepare(null, caProfiles);
+      return { caProfiles, reissues };
+    },
+    holdRefresh: () => !!reviewed(),
+    render: ({ caProfiles, reissues }) => html`${title('Replace certificates', 'For example when a CA loses trust or keys leaked. New keys for all of them, from the same CA or another one.')}
+      ${V.caReissue.line(reissues)}
+      ${choice(null, caProfiles)}
+      ${reissues.some((r) => !isOpen(r)) && panel('Earlier replacements', V.tables.list('ca-reissue-earlier', reissues.filter((r) => !isOpen(r)), {
+        caption: 'Earlier replacements', noun: 'replacements', placeholder: 'CA', quiet: true, sort: '-started', prefix: 'earlier',
+        search: (r) => [r.caName, r.targetName],
+        columns: [
+          { id: 'started', label: 'Started', locked: true, type: 'date', value: (r) => r.startedAt, cell: (r) => html`<a href="${progressHref(r.id)}">${V.ui.when(r.startedAt)}</a>` },
+          { id: 'what', label: 'Certificates', cell: (r) => html`${tally(r.counts)}${r.caName && html`<small class="break">From ${r.caName}</small>`}` },
+          { id: 'target', label: 'New certificates from', cell: (r) => html`<span class="break">${r.targetName || 'The CA of each certificate'}</span>` },
+          { id: 'state', label: 'State', fit: true, cell: (r) => chip(...standing(r)) },
+        ],
+      }))}
+      <p>To change one certificate first and go on only after you checked it, use the <a href="#certificates/incident">step-by-step checklist</a>.</p>`,
+    bind(root, { caProfiles }) { bindChoice(root, null, caProfiles); },
+  };
+
+  // One replacement, whoever started it from where. Viewers see it without the buttons.
+  V.views['certificates-replacement'] = {
+    section: 'certificates', parent: ['certificates', 'Certificates'], title: ({ reissue: r }) => r.caName ? `Replacement of the certificates of ${r.caName}` : `Replacement of ${count(r.items.length)}`,
+    load: ({ id }) => api.call('replacement', { params: { id } }),
+    busy: ({ reissue }) => busy(reissue),
+    render: ({ reissue: r }) => html`${title(V.views['certificates-replacement'].title({ reissue: r }), r.state === 'running' ? 'It goes on by itself. You can leave this page.' : '')}${progress(r)}`,
+  };
+
+  const setState = (state, more) => api.call('setCAReissueState', { params: { id: V.current.data.reissue.id }, body: { state, ...more } });
+  const current = () => allowed() && isOpen(V.current.data.reissue);
 
   V.actions.register('ca-reissue-state', async (el) => {
-    if (!allowed() || !isOpen(V.current.data.reissue)) return;
-    await setState(el.dataset.state);
-    toast(el.dataset.state === 'paused' ? 'Reissue paused.' : 'Reissue resumed.');
+    if (!current()) return;
+    await setState(el.dataset.state, el.dataset.again && { tryAgain: true });
+    toast(el.dataset.again ? 'VERNIMP orders there again.' : el.dataset.state === 'paused' ? 'Replacement paused.' : 'Replacement resumed.');
     await V.app.reload();
   });
 
-  V.actions.register('ca-reissue-approve', () => allowed() && isOpen(V.current.data.reissue) ? approve(V.current.data) : undefined);
+  V.actions.register('ca-reissue-approve', () => current() ? approve(V.current.data.reissue) : undefined);
 
   V.actions.register('ca-reissue-stop', () => {
     const { reissue } = V.current.data;
-    if (!allowed() || !isOpen(reissue)) return;
+    if (!current()) return;
     const left = reissue.items.filter((i) => i.state === 'waiting').length;
     plainDialog({
-      heading: 'Stop this reissue?', confirm: 'Stop reissue', tone: 'danger',
-      body: html`<p>${left === 1 ? '1 waiting certificate keeps its CA and key type.' : `${left} waiting certificates keep their CA and key type.`} Orders already placed go on. Unused approvals of this reissue are withdrawn.</p>
-        <p>A stopped reissue cannot be resumed. You can start another one for the remaining certificates.</p>`,
+      heading: 'Stop this replacement?', confirm: 'Stop replacement', tone: 'danger',
+      body: html`<p>${left === 1 ? '1 waiting certificate stays as it is.' : `${left} waiting certificates stay as they are.`} Orders already placed go on. Unused approvals of this replacement are withdrawn.</p>
+        <p>A stopped replacement cannot be resumed. You can start another one for the remaining certificates.</p>`,
       send: () => setState('stopped'),
-      done: () => { toast('Reissue stopped.'); return V.app.reload(); },
+      done: () => { toast('Replacement stopped.'); return V.app.reload(); },
     });
   });
 })();
