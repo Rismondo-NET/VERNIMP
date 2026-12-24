@@ -410,7 +410,7 @@
   function acceptButton(c, { code, place }) {
     const row = c.rows?.find(({ binding }) => binding.id === place.bindingId);
     if (code === 'untrusted') return may('manage') && linkButton('Open the CA settings', '#settings/ca', 'primary');
-    if (code === 'name') return html`${row && linkButton('Open the binding', actions.bindingHref(row.consumer, row.binding))}${V.replacements?.changeAction(c, 'primary')}`;
+    if (code === 'name') return html`${row && linkButton('Open the system', actions.bindingHref(row.consumer, row.binding))}${V.replacements?.changeAction(c, 'primary')}`;
     return code === 'incomplete' && row && redeliverButton(row, 'Deliver again…', 'primary');
   }
 

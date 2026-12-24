@@ -244,6 +244,7 @@ label.dependent small {
 #adoption-count {
   overflow-wrap: anywhere;
 }
+#manual-csr-form,
 #adoption-step .form:has(.editor-columns) {
   max-width: none;
 }

@@ -117,7 +117,8 @@ func TestManyAgentsBehindOneAddress(t *testing.T) {
 		{"does not answer for 3 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 3 * time.Minute, 0},
 		{"hangs for 3 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 3 * time.Minute, requestBudget},
 		{"does not answer for 4 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 4 * time.Minute, 0},
-		{"hangs for 4 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 4 * time.Minute, requestBudget},
+		// 35 s idle before it and 25 s until the return: a whole four minutes would be the limit itself.
+		{"hangs for 3 minutes and 45 seconds", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 225 * time.Second, requestBudget},
 		{"does not answer for 5 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 5 * time.Minute, 0},
 		{"hangs for 5 minutes", Reply{Failure: "transport"}, Reply{Failure: "transport"}, 0, 5 * time.Minute, requestBudget},
 		{"refuses half of them", Reply{Status: 401}, Reply{Status: 401}, agents / 2, time.Hour, 0},

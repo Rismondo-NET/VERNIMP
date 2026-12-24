@@ -362,14 +362,15 @@
     render(e) {
       if (e.unavailable) return html`${title('Console name unavailable')}<p>Review the available HTTPS names in <a href="#settings/address">Console address</a>.</p>`;
       return html`${title('Create a manual CSR', e.id ? e.name : 'Create a request to send to your signing CA.')}
-        ${may('manage') ? html`<div id="manual-csr-form-host"></div>` : html`<p>Only administrators can start a manual CSR.</p>`}`;
+        ${ui.panel('Certificate request', may('manage') ? html`<div id="manual-csr-form-host"></div>` : html`<p>Only administrators can start a manual CSR.</p>`)}`;
     },
     bind(root, e, route = {}, { onCancel, onSaved, beforeSave, suggestedNames, labelledBy } = {}) {
       const host = $('#manual-csr-form-host', root);
       if (!host) return;
       forms.mount(host, {
         id: 'manual-csr-form', labelledBy, submit: 'Generate CSR',
-        intro: e.consoleName && html`<p>For console HTTPS on <strong>${e.consoleName}</strong>. Return the signed certificate and issuer chain before reviewing the binding.</p>`,
+        intro: e.consoleName && html`<p>For console HTTPS on <strong>${e.consoleName}</strong>. Return the signed certificate and issuer chain before you choose the certificate for the console.</p>`,
+        columns: !onCancel, // the page has room for two, a dialog has not
         onCancel,
         cancel: onCancel ? undefined : { href: e.id ? endpointHref(e.id) : e.consoleName ? V.consoleTLS.choose(e.consoleName, '', route.consumer) : '#certificates', label: 'Cancel' },
         fields: [
@@ -380,7 +381,7 @@
           { name: 'environment', label: 'Environment', type: 'select', required: true, value: 'staging', options: choices(ui.ENVIRONMENTS),
             hint: 'For lab or staging, upload the chain including a root trusted for that environment.' },
           { name: 'renewBeforeDays', label: 'Prepare renewal this many days before expiry', type: 'number', required: true, value: 30 },
-          ...Object.entries(subjectFields).map(([name, label]) => ({ name, label })),
+          ...Object.entries(subjectFields).map(([name, label], i) => ({ name, label, column: 'right', section: i === 0 && 'Subject' })),
         ],
         async onSubmit(values) {
           if (beforeSave) await beforeSave();
