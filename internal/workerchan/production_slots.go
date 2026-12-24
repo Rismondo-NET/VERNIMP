@@ -132,9 +132,9 @@ func (c *Channel) alertStalledProductionSlots(ctx context.Context, tx *sql.Tx) e
 		return err
 	}
 	for _, s := range stalled {
-		message := "An unknown agent update has held this production slot for an hour. Check the host before releasing its production update slot."
+		message := "An unknown agent update has held this production slot for an hour. Check the computer before releasing its production update slot."
 		if s.legacy {
-			message = "The server upgraded with an unknown agent update still holding this production slot. Check the host before releasing its production update slot."
+			message = "The server upgraded with an unknown agent update still holding this production slot. Check the computer before releasing its production update slot."
 		}
 		if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", s.host, cause.AgentUpdateSlotStalled,
 			message, map[string]any{"update": s.update}); err != nil {

@@ -84,7 +84,7 @@ func (v AccessPolicyView) validateWindowsGroup(c *AccessChange) error {
 		return invalid("provide a Windows host group without a server or host setting")
 	}
 	if !v.Requests.Enabled {
-		return conflictf("enable certificate requests before changing host groups")
+		return conflictf("enable certificate requests before changing groups of computers")
 	}
 	var old *WindowsDestinationGroup
 	assigned := map[string]string{}
@@ -127,10 +127,10 @@ func (v AccessPolicyView) validateWindowsGroup(c *AccessChange) error {
 		seen[id] = true
 		if owner := assigned[id]; owner != "" {
 			if owner != g.ID {
-				return conflictf("use Move host in the current group to change groups")
+				return conflictf("use Move computer in the current group to change groups")
 			}
 		} else if !eligible[id] {
-			return conflictf("only active Windows hosts with an unexpired enrollment can join a group. Refresh the host list")
+			return conflictf("only active Windows computers with an unexpired enrollment can join a group. Refresh the list of computers")
 		}
 	}
 	if old != nil && g.Name == old.Name && g.Choice == old.Choice && len(old.HostIDs) == len(g.HostIDs) {

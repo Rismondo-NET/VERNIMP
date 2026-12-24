@@ -40,10 +40,10 @@
     pin_change: 'Replace the pinned keys or CA certificate of a connection',
     credential_replace: 'Replace the credential of a connection',
     device_replace: 'Connect this device in place of the recorded one',
-    confirm_worker: 'Confirm or reinstate the identity of a host',
-    enable_worker_delivery: 'Allow certificate delivery to a host',
-    initialize_binding: 'Set up one binding for the first time',
-    agent_update: 'Install the reviewed agent release on a host',
+    confirm_worker: 'Confirm or reinstate the identity of a computer',
+    enable_worker_delivery: 'Allow certificate delivery to a computer',
+    initialize_binding: 'Set up one place for the first time',
+    agent_update: 'Install the reviewed agent release on a computer',
     dns_test: 'Test a DNS provider',
     ca_activate: 'Activate a VERNIMP CA certificate',
     acme_revoke_version: 'Revoke an ACME certificate version',
@@ -75,7 +75,7 @@
   const TYPE_WORDS = {
     agent_release: 'Agent release', device: 'Device', device_key: 'Key of the device', device_ca: 'CA certificate the device is trusted by',
     certificate: 'Certificate', consumer: 'System', binding: 'Place', job: 'Job', connection_profile: 'Target connection',
-    dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place', worker_host: 'Host', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
+    dns_profile: 'DNS provider', ca_profile: 'Certificate authority', deployment: 'Delivery', binding_place: 'Place', worker_host: 'Computer', renewal_job: 'Scheduled renewal', job_attempt: 'Job attempt',
     adoption_environment: 'Environment on adoption',
     windows_role: 'New Windows service role',
     binding_initialization: 'First setup',
@@ -398,7 +398,7 @@
             : need.action === 'enable_worker_delivery'
               ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Allowing delivery lets ${target} receive certificates and their private keys, so VERNIMP requires a named approval.</p>`
               : need.action === 'confirm_worker' && unassigned
-                ? html`<p class="approval-lead"><strong>Named approval required.</strong> This host comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
+                ? html`<p class="approval-lead"><strong>Named approval required.</strong> This computer comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
                 : html`<p class="approval-lead"><strong>Named approval required.</strong> This action decides where a private key may go, so it needs a named approval in every environment.</p>`;
         const technical = html`<details class="destination approval-technical" data-detail="approval-technical"><summary>Technical details</summary>
           ${need.message && html`<p class="muted">The server’s reason: ${need.message}</p>`}
@@ -914,12 +914,12 @@
           ${current.approverDisabled && html`<p class="notice">The approver no longer has global administrator access. Another global administrator can re-confirm this approval without changing its scope or end date.</p>`}
           ${!expiryWarning && html`<p class="muted">Anything outside this scope still needs a single-use approval.</p>`}`
       : html`<p class="approval-state" id="standing-state"><strong>${awaiting ? 'Approved once. Waiting for the scheduler to resume this renewal.' : admitted ? 'This order used a one-time approval. Future renewals still need approval.' : 'No standing approval. Unattended renewals and deliveries may wait for approval.'}</strong></p>
-          <p class="muted">A standing approval lets VERNIMP renew this certificate and deliver it to the bindings you choose without an administrator present.</p>`;
+          <p class="muted">A standing approval lets VERNIMP renew this certificate and deliver it to the places you choose without an administrator present.</p>`;
     const compact = current && !gap && !expiryWarning && !soon(current) && !current.approverDisabled && !admitted;
     const controls = panel(
       'Unattended renewal',
       html`${body}
-        ${admitted && c.totalBindings > 0 && html`<p class="notice">The one-time grant covers this renewal only. Check delivery approvals for the configured bindings.</p>`}
+        ${admitted && c.totalBindings > 0 && html`<p class="notice">The one-time grant covers this renewal only. Check delivery approvals for the configured places.</p>`}
         ${!admitted && !expiryWarning && c.renewalStartsAt && !c.paused && (gap || current) && html`<p id="next-renewal-coverage">${gap
           ? html`${c.approvalGap === 'deliver' ? 'Renewal is covered. Automatic delivery still needs approval.' : 'The next renewal is not covered.'} ${overdue ? 'The approval deadline was' : 'Review standing approval before'} ${when(gap)}.`
           : 'The next renewal is covered.'}</p>`}
@@ -1108,8 +1108,8 @@
       const endDate = end ? new Date(end.getTime() - end.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
       const selected = rows.filter((row) => review ? review.bindingIds.includes(row.id) : delivers || previous.bindingIds.includes(row.id)).map((row) => row.id);
       put(root, html`<h2 id="modal-title" tabindex="-1">${replacement ? heading : `Approve ${gap ? 'delivery' : 'renewal'} of ${preview.certificateName}`}</h2>
-        ${review && html`<p class="notice" role="status">The approval scope changed. Review the current certificate and bindings before confirming again.</p>`}
-        ${replacement ? html`<p>Binding created. Review the bindings and actions this approval will cover.</p>`
+        ${review && html`<p class="notice" role="status">The approval scope changed. Review the current certificate and places before confirming again.</p>`}
+        ${replacement ? html`<p>Place created. Review the places and actions this approval will cover.</p>`
           : html`<p class="approval-lead">Choose which actions can run automatically. Other actions still need a single-use approval.</p>`}
         <dl class="definition">
           <div><dt>Certificate</dt><dd><strong>${preview.certificateName}</strong> ${environment(preview.environment)}<small>${preview.certificateNames.join(', ')}</small></dd></div>
@@ -1237,7 +1237,7 @@
             ${added.map((id) => html`<div>Add · ${describe(id)}</div>`)}
             ${removed.map((id) => html`<div>Remove · ${describe(id)}</div>`)}
             ${unavailable.length > 0 && html`<p>${unavailable.length === 1 ? 'One previous destination is' : unavailable.length + ' previous destinations are'} no longer available. Approval does not carry over to new destinations.</p>
-              <details><summary>Show previous binding IDs</summary>${unavailable.map((id) => html`<div><code class="break">${id}</code></div>`)}</details>`}
+              <details><summary>Show the IDs of previous places</summary>${unavailable.map((id) => html`<div><code class="break">${id}</code></div>`)}</details>`}
             ${lost.map((a) => html`<p>Stop · ${STANDING_WORDS[a]?.[0] || a}</p>`)}
             ${shortens && html`<p>The new approval ends sooner.</p>`}`);
         }
@@ -1293,7 +1293,7 @@
         <p>The approval names this certificate. The current one ends and an identical one replaces it in the same step, so what it covers does not change. You become the administrator responsible for it.</p>
         <dl class="definition">
           <div><dt>Allowed actions</dt><dd>${actionList(previous.actions)}</dd></div>
-          <div><dt>May be delivered to</dt><dd>${previous.bindingIds.length ? html`<ul class="plain">${previous.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No bindings'}</dd></div>
+          <div><dt>May be delivered to</dt><dd>${previous.bindingIds.length ? html`<ul class="plain">${previous.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No places'}</dd></div>
           <div><dt>End date</dt><dd>${previous.expiresAt ? `${V.ui.dateTime(previous.expiresAt)}, unchanged` : 'No end date'}</dd></div>
         </dl>
       </section>`,
@@ -1330,7 +1330,7 @@
             <div><dt>Certificate</dt><dd><strong>${c.name}</strong> ${environment(c.environment)}<small>${c.names.join(', ')}</small></dd></div>
             <div><dt>Certificate authority</dt><dd>${nameOf(map, 'ca_profile', a.caProfileId)}</dd></div>
             ${agentsRow(a.enrollmentAgentIds?.map((id) => ({ name: nameOf(map, 'worker_host', id) })))}
-            <div><dt>May be delivered to</dt><dd>${a.bindingIds.length ? html`<ul class="plain">${a.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No bindings'}</dd></div>
+            <div><dt>May be delivered to</dt><dd>${a.bindingIds.length ? html`<ul class="plain">${a.bindingIds.map((id) => html`<li>${nameOf(map, 'binding', id)}</li>`)}</ul>` : 'No places'}</dd></div>
             <div><dt>Allowed actions</dt><dd>${actionList(a.actions)}</dd></div>
           </dl>`;
       })(),
@@ -1444,7 +1444,7 @@
     // The profile page shows the settings. A later change makes this approval useless.
     if (type === 'scep_settings') return `as of the approval (${String(id).slice(0, 8)})`;
     if (type === 'binding_place') return placeName(id, map?.get(type + ':' + id)?.name);
-    return map?.get(type + ':' + id)?.name || (type === 'worker_host' ? 'Host (name not available)' : id);
+    return map?.get(type + ':' + id)?.name || (type === 'worker_host' ? 'Computer (name not available)' : id);
   }
 
   /** The first few names of a list. The rest is under "Details". */

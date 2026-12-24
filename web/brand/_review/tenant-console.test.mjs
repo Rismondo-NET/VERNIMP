@@ -17,7 +17,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   const node = (selector) => {
     if (!nodes.has(selector)) nodes.set(selector, {
       id: selector.slice(1), isConnected: true, open: false, innerHTML: '', textContent: '', value: '',
-      classList: { toggle() {}, remove() {} }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
+      classList: { toggle() {}, remove() {} }, parentElement: { classList: { add() {} } }, addEventListener() {}, setAttribute() {}, focus() {}, remove() {},
       showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false, closest: () => null,
       append(text) { this.textContent += text; }, querySelectorAll: () => [], querySelector: lookup,
     });
@@ -47,7 +47,7 @@ async function consoleFor(initial, hash = '#overview', resolveHint, certificate)
   };
   const files = [], revoked = [];
   const urls = { createObjectURL(blob) { files.push(blob); return 'blob:example'; }, revokeObjectURL(url) { revoked.push(url); } };
-  const ctx = vm.createContext({ window, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
+  const ctx = vm.createContext({ window, ResizeObserver: class { observe() {} }, document, location, history, fetch, crypto: webcrypto, AbortSignal, Intl, URLSearchParams, clearTimeout, clearInterval, Blob, URL: urls });
   const scripts = ['api', 'ui', 'model', 'app'];
   if (certificate) {
     scripts.push('tables', 'parts', 'pieces', 'causes', 'views-monitor', 'views-templates', 'views-certs', 'views-certificates');
@@ -87,7 +87,7 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   assert.equal(f.V.ui.canManageTenants(), false);
   assert.match(main(), /Read only/);
   assert.match(main(), /href="#certificates\/crt_example"/);
-  assert.doesNotMatch(main(), /New certificate|Create manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
+  assert.doesNotMatch(main(), /New certificate|Create a manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
   assert.deepEqual(f.calls.map(c => c.url), ['/api/v1/session', '/api/v1/certificates']);
   f.transport.reply = () => answer(guestCertificate);
   f.location.hash = '#certificates/crt_example';

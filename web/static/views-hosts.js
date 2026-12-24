@@ -148,7 +148,7 @@
     const state = p.locked ? 'Paused' : effective === 'host' ? 'Tray suggestions allowed' : labels.admin;
     return html`<details class="destination" id="host-request-policy">
       <summary>Certificate requests · ${state}</summary>
-      ${p.groupId && html`<p>Windows host group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
+      ${p.groupId && html`<p>Windows computer group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
       <p>Use the current Windows service and tray for suggestions. Scheduled tasks cannot offer this choice. If a service is missing, choose Inspect now. A console administrator still reviews each request and authorizes delivery separately.</p>
       ${p.locked ? html`<p>Certificate requests are off. Saved setting · ${labels[p.choice]}</p>`
         : html`<fieldset><legend>Destination for new requests on ${h.hostname}</legend>
@@ -157,7 +157,7 @@
           </label>`)}
           ${button('Review setting…', { action: 'host-destination-policy', data: { id: h.id } })}
         </fieldset>`}
-      <p><a href="#settings/users">Manage Windows host groups and system settings</a></p>
+      <p><a href="#settings/users">Manage Windows computer groups and system settings</a></p>
     </details>`;
   }
 
@@ -1120,6 +1120,7 @@
   function installedCertificates(h, inventory, certs, knownVersions) {
     const discovery = inventory.result?.discovery;
     const reported = certs.map((c) => ({ c, d: reportedDetails(c) }));
+    const issuer = ui.issuers(reported.map(({ d }) => d?.issuer));
     const noneNamed = reported.length > 0 && reported.every(({ d }) => d === null);
     const rows = [...reported].sort((x, y) => byExpiry(x.c, y.c)).map(({ c, d }) => {
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
@@ -1137,7 +1138,7 @@
           ? html`<span class="muted">No name to show</span><small>The computer found no name it may show for this certificate.</small>`
           : html`${d.friendly && html`<strong class="break">${d.friendly}</strong><small>Windows friendly name</small>`}
             ${d.cn ? html`<div class="break">CN ${d.cn}</div>` : d.name ? html`<strong class="break">${d.name}</strong>` : html`<span class="muted">No subject name</span>`}
-            ${d.issuer && html`<small class="break">Issuer: ${d.issuer}</small>`}
+            ${d.issuer && html`<small>Issuer: ${issuer(d.issuer)}</small>`}
             ${d.dns.length > 0 && html`<small class="break">DNS: ${d.dns.join(', ')}${d.more && html` <span title="The certificate has more DNS names than the computer reports.">+ more</span>`}</small>`}`;
       const record = known
         ? html`<small class="installed-record">VERNIMP certificate: <a href="#certificates/${encodeURIComponent(known.id)}">${known.name}</a>, version ${known.number}</small>`
@@ -1817,7 +1818,7 @@
       return html`${title(admin ? 'Manage with VERNIMP' : 'Certificate dependencies', h.hostname, back)}
         <p>Inspected ${when(inventory.observed_at)} · <a href="#jobs/${encodeURIComponent(inventory.job_id)}">Inspection job</a></p>
         <p class="break"><strong>${details?.cn || details?.name || details?.friendly || 'Installed certificate'}</strong>
-          ${details?.issuer && html` · Issued by ${details.issuer}`}
+          ${details?.issuer && html` · Issued by ${ui.issuer(details.issuer)}`}
           ${details?.dns.length > 0 && html`<br>DNS names · ${details.dns.join(', ')}${details.more && ' · More names omitted'}`}
           <br>SHA-256 ${ui.fingerprint(leaf.fingerprint)}
           ${leaf.paths?.map((path) => html`<br><code>${path}</code>`)}</p>

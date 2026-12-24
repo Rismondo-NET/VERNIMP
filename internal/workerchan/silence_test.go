@@ -64,4 +64,18 @@ func TestSilenceNamesARefusedAddress(t *testing.T) {
 	if err := c.DB.SQL().QueryRowContext(t.Context(), `SELECT message FROM alerts WHERE condition=? AND state='open'`, SilentCondition).Scan(&message); err != nil || !strings.Contains(message, "is in no network that is allowed") {
 		t.Fatalf("%q %v", message, err)
 	}
+	// What many silent computers have in common is read from this.
+	refused := func() (n int) {
+		if err := c.DB.SQL().QueryRowContext(t.Context(), `SELECT count(*) FROM alerts WHERE condition=? AND json_extract(renewal_evidence,'$.address')<>''`, SilentCondition).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if refused() != 1 {
+		t.Fatal("the alert does not keep the refused address")
+	}
+	c.CheckSource = nil
+	if err := c.Sweep(t.Context()); err != nil || refused() != 0 {
+		t.Fatalf("the address is allowed again, and %d alerts still say it is refused: %v", refused(), err)
+	}
 }

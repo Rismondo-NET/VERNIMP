@@ -294,7 +294,7 @@
     const candidates = usable(hosts);
     let ids = [...chosen];
     const hostOf = (id) => hosts.find((h) => h.id === id);
-    const nameOf = (id) => { const h = hostOf(id); return h ? h.display_name || h.hostname : known.find((a) => a.id === id)?.name || 'Removed host'; };
+    const nameOf = (id) => { const h = hostOf(id); return h ? h.display_name || h.hostname : known.find((a) => a.id === id)?.name || 'Removed computer'; };
     const agents = () => ids.map((id) => ({ id, name: nameOf(id) }));
 
     function enhance(wrap, form, show) {
@@ -308,7 +308,7 @@
         const [tone, permission] = PERMISSION[h?.adcs_permission || ''] || [];
         const move = (to, label) => html`<button type="button" id="${base}-${label}-${i}" data-adcs-move="${to}" data-id="${id}" aria-label="Move ${name} ${label}">${label === 'up' ? '↑' : '↓'}</button>`;
         return html`<li><div><strong>${name}</strong>
-            <small>${h ? html`${V.ui.ENVIRONMENTS[h.environment] || h.environment} · last contact ${when(h.last_seen, { none: 'never' })}` : 'This host no longer exists.'}</small>
+            <small>${h ? html`${V.ui.ENVIRONMENTS[h.environment] || h.environment} · last contact ${when(h.last_seen, { none: 'never' })}` : 'This computer no longer exists.'}</small>
             ${mismatch(id) ? html`<small class="adcs-warning">It belongs to another environment than this CA.</small>` : saved?.cause && html`<small class="adcs-warning">Not available now: ${saved.text}</small>`}
             ${h && permission && html`<small class="${tone && 'adcs-warning'}">${permission}</small>`}</div>
           <div class="actions">${i > 0 && move(i - 1, 'up')}${i < ids.length - 1 && move(i + 1, 'down')}
@@ -387,7 +387,7 @@
       const settings = profile?.adcs || {};
       const active = usable(hosts);
       if (!active.length && !profile) {
-        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the host, allow delivery and wait for its first check-in.</p>
+        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the computer, allow delivery and wait for its first check-in.</p>
           <div class="actions">${linkButton('Open Agents', '#agents')}</div>`);
         return;
       }

@@ -1,8 +1,8 @@
 // The one table with controls: search, filters, sortable headers and a choice of columns.
 //
 // A view describes its columns once and gets the markup. What is searched, filtered and sorted is part
-// of the address, so a link and the back button show the same rows. Which columns are shown and the
-// last sort are remembered per table and user in this browser. Nothing else is stored there.
+// of the address, so a link and the back button show the same rows. Which columns are shown, how wide they
+// are and the last sort are remembered per table and user in this browser. Nothing else is stored there.
 //
 // A list the server pages gets `remote`: then search, filters and order are the server's work over all
 // rows, and this file only sends the question and shows how much of the answer is on the page.
@@ -61,8 +61,9 @@
     const type = TYPES[column?.type || 'text'];
     if (!column?.value) return [...items];
     const sign = direction === 'desc' ? -1 : 1;
+    const then = column.then || (() => '');
     return items.map((item, at) => ({ item, at, key: type.key(column.value(item)) }))
-      .sort((a, b) => (a.key === null || b.key === null ? (a.key === null) - (b.key === null) : sign * type.compare(a.key, b.key)) || a.at - b.at)
+      .sort((a, b) => (a.key === null || b.key === null ? (a.key === null) - (b.key === null) : sign * (type.compare(a.key, b.key) || collator.compare(then(a.item) || '', then(b.item) || ''))) || a.at - b.at)
       .map(({ item }) => item);
   }
 
@@ -76,6 +77,11 @@
     words: (e) => V.ui.ENVIRONMENTS[e] || e };
   const plain = (id, label, value, more = {}) => ({ id, label, optional: true, value,
     cell: (x) => { const v = value(x); return missing(v) ? html`<span class="muted">—</span>` : html`<span class="break">${v}</span>`; }, ...more });
+  /** The issuer of each row. `read(item)` is its full text, which orders issuers with the same short name. */
+  const issuerColumn = (items, read, more = {}) => {
+    const issuer = V.ui.issuers(items.map(read));
+    return { id: 'issuer', label: 'Issuer', value: (x) => V.ui.issuerName(read(x)), then: read, cell: (x) => issuer(read(x)), ...more };
+  };
   const time = (id, label, value, none = 'Never', more = {}) => ({ id, label, optional: true, type: 'date', value, cell: (x) => V.ui.when(value(x), { none }), ...more });
 
   // ---- what the reader chose ------------------------------------------------------------------
@@ -102,7 +108,7 @@
       else localStorage.removeItem(store() + key);
       unsaved.delete(store() + key);
     } catch {
-      unsaved.set(store() + key, { columns: undefined, sort: undefined, ...next });
+      unsaved.set(store() + key, { columns: undefined, sort: undefined, widths: undefined, over: undefined, ...next });
     }
   }
 
@@ -158,6 +164,133 @@
       history.replaceState(null, '', hash);
       if (V.current) V.current.hash = address();
     } catch { /* A browser that limits address changes keeps the view for this visit. */ }
+  }
+
+  // ---- column widths --------------------------------------------------------------------------
+  // The browser divides the width by itself until somebody moves the edge of a heading. From then on each column has
+  // a share of the box. Shares fit every window, and a hidden or an added column only makes the others give way.
+  const STEP = 16;
+  const WIDEST = 4; // The widest table, in boxes.
+  const sum = (list) => list.reduce((a, b) => a + b, 0);
+  /** `wanted` in proportion, together `total` wide, but none below its `least`. */
+  function spread(wanted, least, total) {
+    const held = new Set();
+    for (;;) {
+      const scale = (total - sum(least.filter((_, i) => held.has(i)))) / sum(wanted.filter((_, i) => !held.has(i)));
+      const short = wanted.flatMap((w, i) => (!held.has(i) && w * scale < least[i] ? [i] : []));
+      if (!short.length) return wanted.map((w, i) => (held.has(i) ? least[i] : w * scale));
+      for (const i of short) held.add(i);
+    }
+  }
+  /**
+   * The widths after the right edge of column `at` moved by `by`. What the column gains comes from the ones after it, the
+   * nearest first. The table gets wider than its box only when they have no more to give. What it loses goes to the next one.
+   */
+  function moveEdge(from, least, at, by, box) {
+    const widths = [...from];
+    const room = sum(from.map((w, i) => (i > at ? Math.max(0, w - least[i]) : 0))) + Math.max(0, WIDEST * box - sum(from));
+    widths[at] = Math.min(Math.max(from[at] + by, least[at]), Math.max(box, from[at]), from[at] + room);
+    let gain = widths[at] - from[at];
+    if (gain < 0) widths[at + 1] += Math.max(0, -gain - Math.max(0, sum(from) - box));
+    for (let i = at + 1; gain > 0 && i < widths.length; i++) {
+      const given = Math.min(gain, Math.max(0, widths[i] - least[i]));
+      widths[i] -= given;
+      gain -= given;
+    }
+    return widths;
+  }
+  /**
+   * What the browser remembers: { widths: { column: share of the box }, over }, where `over` is how much wider than necessary
+   * the person made the table, in boxes. This is the only place that reads it. Anything unsound counts as not stored.
+   */
+  function keptWidths(key) {
+    const { widths, over = 0 } = preference(key);
+    const sound = (n, least, most) => typeof n === 'number' && n >= least && n <= most;
+    return widths && typeof widths === 'object' && !Array.isArray(widths) && Object.values(widths).every((w) => sound(w, 0.001, WIDEST)) && sound(over, 0, WIDEST - 1)
+      ? { widths, over } : { widths: {}, over: 0 };
+  }
+  /** The table in `rows` with the least and the natural width of each column, or null where it is not drawn as a table. */
+  function gauge(rows) {
+    const wrap = rows.querySelector('.table-wrap'), table = wrap?.firstElementChild;
+    if (!table || !wrap.clientWidth || getComputedStyle(table).display !== 'table') return null;
+    const heads = [...table.tHead.rows[0].cells];
+    const widths = () => heads.map((head) => head.getBoundingClientRect().width);
+    const now = widths(), sized = table.classList.contains('is-sized'), before = heads.map((head) => head.style.width), left = wrap.scrollLeft;
+    const measured = (wraps, width) => {
+      table.classList.toggle('is-sized', wraps);
+      Object.assign(table.style, { tableLayout: 'auto', width });
+      return widths();
+    };
+    // The box keeps its height meanwhile, so the page does not scroll.
+    wrap.style.height = wrap.offsetHeight + 'px';
+    for (const head of heads) head.style.width = '';
+    const line = measured(false, '1px'), least = measured(true, '1px'), natural = measured(true, 'max-content').map(Math.ceil);
+    Object.assign(table.style, { tableLayout: '', width: '' });
+    table.classList.toggle('is-sized', sized);
+    heads.forEach((head, i) => { head.style.width = before[i]; });
+    wrap.style.height = '';
+    wrap.scrollLeft = left;
+    // A date or a state stays on one line. Only a long one may be wrapped by a narrow column.
+    const most = 10 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const named = heads.flatMap((head, i) => (head.textContent ? [i] : [])), pick = (list) => named.map((i) => list[i]);
+    const end = sum(natural.filter((_, i) => !named.includes(i)));
+    return { table, heads, named, natural, end, box: Math.floor(wrap.getBoundingClientRect().width) - end, now: pick(now),
+      least: pick(least.map((w, i) => Math.max(w, Math.min(line[i], most)))), wide: pick(natural) };
+  }
+  /** Tells a screen reader the width at each edge and how far the edge can move. */
+  function say({ heads, named, least, box }, widths) {
+    const lowest = widths.map((w, i) => Math.min(w, least[i]));
+    widths.forEach((width, i) => {
+      const edge = heads[named[i]].querySelector('[data-table-width]');
+      if (!edge) return;
+      const end = (by) => Math.round(moveEdge(widths, lowest, i, by, box)[i]);
+      edge.setAttribute('aria-valuemin', end(-Infinity));
+      edge.setAttribute('aria-valuemax', end(Infinity));
+      edge.setAttribute('aria-valuenow', Math.round(width));
+      edge.setAttribute('aria-valuetext', `${Math.round(width)} pixels`);
+    });
+  }
+  function setWidths(g, widths) {
+    const { table, heads, named, natural, end } = g;
+    heads.forEach((head, i) => { head.style.width = (named.includes(i) ? widths[named.indexOf(i)] : natural[i]) + 'px'; });
+    table.style.setProperty('--table-width', sum(widths) + end + 'px');
+    table.classList.add('is-sized');
+    say(g, widths);
+  }
+  const labelled = (key, spec) => shownColumns(key, spec).filter((c) => c.label);
+  /** The remembered widths in the box of `g`. The columns that are shown share it out; it gets wider only for `over` or their least widths. */
+  function arranged(key, spec, g) {
+    const kept = keptWidths(key), columns = labelled(key, spec);
+    const shares = columns.map((c) => kept.widths[c.id] || 0);
+    const over = Math.min(kept.over, Math.max(0, sum(shares) - 1)); // Less when a column of the wide table is hidden.
+    return { over, widths: spread(shares.map((s, i) => s * g.box || Math.min(g.wide[i], g.box / columns.length)), g.least, Math.max(g.box, sum(g.least)) + over * g.box) };
+  }
+  /** Gives the table on the page the remembered widths, or leaves them to the browser. */
+  function drawWidths(key, spec, rows) {
+    const table = rows.querySelector('table');
+    if (!table) return;
+    const { widths } = keptWidths(key), sized = labelled(key, spec).some((c) => widths[c.id]);
+    if (!sized) {
+      table.classList.remove('is-sized');
+      for (const head of table.tHead.rows[0].cells) head.style.width = '';
+    }
+    const g = gauge(rows);
+    if (!g) return;
+    if (sized) setWidths(g, arranged(key, spec, g).widths);
+    else say(g, g.now);
+  }
+
+  // The edge of a heading that is being moved: { edge, rows, store, stop, x, g?, widths?, resized? }.
+  let drag = null;
+  function endDrag() {
+    drag?.stop.abort();
+    drag?.edge.classList.remove('is-moving');
+    drag = null;
+  }
+  /** The drag, as long as its heading is on the page and the same person works in the same tenant. */
+  function dragging() {
+    if (drag && !(drag.edge.isConnected && drag.store === store())) endDrag();
+    return drag;
   }
 
   // ---- drawing --------------------------------------------------------------------------------
@@ -218,11 +351,15 @@
       ? `${some ? `${shown.length} of ` : ''}${matching} matching${all === undefined ? '' : `, ${all} in total`}`
       : some ? `${shown.length} of ${matching}` : `${matching} in total`;
     const caption = spec.caption + (by ? `, sorted by ${by.label.toLowerCase()}, ${directionWords(by, state.sort.direction)}` : '');
+    // The last heading has no edge to move: that column takes what the others leave.
+    const last = columns.findLast((c) => c.label);
     const heads = columns.map((c) => {
-      const can = c.value || c.sort;
-      if (!can) return c.fit || !c.label ? fit(c.label) : c.label;
+      if (!c.label) return fit('');
+      const edge = c !== last && html`<span class="table-edge" id="${key}-width-${c.id}" data-table-width="${c.id}" role="separator" tabindex="0" aria-orientation="vertical"
+        aria-label="Width of ${c.label}" title="Drag or use the arrow keys. Double-click or Enter fits the content."></span>`;
+      if (!c.value && !c.sort) return { label: c.label, fit: c.fit, head: c.label, edge };
       const on = c.id === state.sort.by;
-      return { label: c.label, fit: c.fit, sort: on ? (state.sort.direction === 'desc' ? 'descending' : 'ascending') : 'none',
+      return { label: c.label, fit: c.fit, edge, sort: on ? (state.sort.direction === 'desc' ? 'descending' : 'ascending') : 'none',
         head: html`<button type="button" class="table-sort" id="${key}-sort-${c.id}" data-table-sort="${c.id}"
           >${c.label}<span class="table-sort-mark" aria-hidden="true">${on ? (state.sort.direction === 'desc' ? '↓' : '↑') : '↕'}</span></button>` };
     });
@@ -233,13 +370,15 @@
     };
   }
 
-  const isDefault = (key) => !Object.keys(preference(key).columns || {}).length;
+  const isDefault = (key) => { return !Object.keys({ ...preference(key).columns, ...keptWidths(key).widths }).length; };
   const columnsMenu = (key, spec) => {
     const shown = new Set(shownColumns(key, spec).map((c) => c.id));
-    return choosable(spec).length > 0 && html`<button type="button" id="${key}-columns" popovertarget="${key}-columns-menu" aria-haspopup="dialog">Columns</button>
+    // A list whose columns are all fixed has only widths to reset, so the button appears with the first of them.
+    const some = choosable(spec).length > 0;
+    return !spec.layout && html`<button type="button" id="${key}-columns" ${!some && isDefault(key) && html`hidden`} popovertarget="${key}-columns-menu" aria-haspopup="dialog">Columns</button>
       <div id="${key}-columns-menu" class="connection-more table-columns" popover role="dialog" aria-label="Columns of ${spec.caption}">
-        <fieldset><legend>Show columns</legend>${choosable(spec).map((c) => html`<label class="check"><input type="checkbox" id="${key}-column-${c.id}" data-table-column="${c.id}"
-          ${shown.has(c.id) && html`checked`} /> <span>${c.label}</span></label>`)}</fieldset>
+        ${some && html`<fieldset><legend>Show columns</legend>${choosable(spec).map((c) => html`<label class="check"><input type="checkbox" id="${key}-column-${c.id}" data-table-column="${c.id}"
+          ${shown.has(c.id) && html`checked`} /> <span>${c.label}</span></label>`)}</fieldset>`}
         <button type="button" data-table-columns-reset aria-disabled="${String(isDefault(key))}">Reset columns</button>
       </div>`;
   };
@@ -251,7 +390,7 @@
    * @param {object} spec
    *   caption, noun (plural, for the empty state), placeholder,
    *   columns: [{ id, label, cell(item), value(item)?, sort?, type?, words?, optional?, locked?, fit? }]
-   *     value makes a column sortable, sort does so for a remote table; optional columns start hidden; locked ones cannot be hidden,
+   *     value makes a column sortable, then(item) is a text that orders rows with an equal value, sort does so for a remote table; optional columns start hidden; locked ones cannot be hidden,
    *   sort: 'column' or '-column', the standard order,
    *   search(item): the values the search reads, ids(item): identifiers it finds by six or more characters,
    *   filters: [{ id, label, all, value(item), options?, words?, match?, scope? }]. The one with `scope` is drawn as a
@@ -279,7 +418,7 @@
       return value && !options.some(([v]) => v === value) ? [...options, [value, f.words?.(value) || value]] : options;
     };
     const scope = scopeOf(spec);
-    return html`<div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
+    return html`<div class="table-list"><div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && isDefault(key) && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
       ${scope && html`<div class="table-scope"><div class="segmented" id="${key}-scope" role="group" aria-label="${scope.label}">${[['', scope.all], ...choices(scope)].map(([value, words]) => {
         const chosen = value === state.filters[scope.id];
         return html`<button type="button" id="${key}-scope-${value || 'all'}" data-table-scope="${value}" aria-pressed="${String(chosen)}" aria-controls="${key}-rows"
@@ -302,7 +441,7 @@
     </div>
     <p class="error-text table-error" role="alert" id="${key}-error" hidden></p>
     <div class="inventory-rows" id="${key}-rows">${body}</div>
-    <button type="button" id="${key}-more" ${remaining <= 0 && html`hidden`}>Show more</button>`;
+    <button type="button" id="${key}-more" ${remaining <= 0 && html`hidden`}>Show more</button></div>`;
   }
 
   // ---- behaviour ------------------------------------------------------------------------------
@@ -310,6 +449,7 @@
   let questions = 0; // Changes when a server list is asked something new. A page read begun before is out of date.
   /** Called by the shell after each drawing of a page. */
   function bind(main) {
+    dragging(); // A drag on the page before ends here.
     for (const [key, given] of pending) {
       const root = main.querySelector(`[data-table="${key}"]`);
       if (root) attach(main, root, key, given);
@@ -325,15 +465,24 @@
     const more = get('more');
     const error = get('error');
     const state = query(key, spec);
+    // A list always lies on a surface. Where its page gives it none, it is a panel of its own.
+    if (!root.closest('.panel, dialog')) root.parentElement.classList.add('panel');
     // A link to a view of a list that is folded away opens it.
     const fold = root.closest('details');
     if (fold && (state.q || state.period || Object.values(state.filters).some(Boolean))) fold.open = true;
     writeAddress(state, spec); // A remembered order belongs in a link too.
 
+    /** The rows are about to be replaced. What was measured or is being moved in them ends. */
+    function leaveRows() {
+      held = null;
+      if (dragging()?.rows === rows) endDrag();
+    }
     function update() {
+      leaveRows();
       const { count, body, remaining } = result(key, items, spec);
       const focused = rows.contains(document.activeElement) ? document.activeElement.id : '';
       put(rows, body);
+      drawWidths(key, spec, rows);
       if (focused) main.querySelector('#' + CSS.escape(focused))?.focus({ preventScroll: true });
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
       more.hidden = remaining <= 0;
@@ -371,6 +520,7 @@
       } catch (failure) {
         if (!current() || failure.status === 401) return;
         // The rows on the page answer an older question. They must not pass for this one's result.
+        leaveRows();
         put(rows, '');
         more.hidden = true;
         get('filter-count').textContent = '';
@@ -423,6 +573,87 @@
       const first = column.first || TYPES[column.type || 'text'].first || 'asc';
       sortBy({ by: id, direction: state.sort.by !== id ? first : state.sort.direction === 'asc' ? 'desc' : 'asc' });
     });
+    // ---- the edges of the headings
+    const edgeOf = (event) => event.target.closest?.('[data-table-width]');
+    let held = null; // What was measured for a key that is held down.
+    /** Measures for one drag or one press of a key. */
+    const begin = (edge) => {
+      const g = gauge(rows);
+      const at = g?.named.indexOf(g.heads.indexOf(edge.parentElement));
+      return g && { ...g, edge, at, over: arranged(key, spec, g).over };
+    };
+    // What the browser made narrower than the least width stays as it is.
+    const move = (g, by) => moveEdge(g.now, g.least.map((w, i) => Math.min(w, g.now[i])), g.at, by, g.box);
+    const keepWidths = (g, widths) => {
+      const round = (n) => Math.round(n * 1e5) / 1e5;
+      const over = Math.min(Math.max(round(g.over + (sum(widths) - sum(g.now)) / g.box), 0), WIDEST - 1);
+      const shares = labelled(key, spec).map((c, i) => [c.id, Math.min(round(widths[i] / g.box), WIDEST)]);
+      remember(key, { widths: { ...keptWidths(key).widths, ...Object.fromEntries(shares) }, over: over || undefined });
+      // The same widths as after the next redraw. The next step of a held key goes on from them.
+      const next = arranged(key, spec, g);
+      setWidths(g, next.widths);
+      Object.assign(g, { now: next.widths, over: next.over });
+      // Now there is something to reset, so the way to it is shown.
+      root.hidden = false;
+      get('columns').hidden = false;
+      menu.querySelector('[data-table-columns-reset]').setAttribute('aria-disabled', 'false');
+    };
+    const fitColumn = (edge) => {
+      const g = begin(edge);
+      if (g) keepWidths(g, move(g, g.wide[g.at] - g.now[g.at]));
+    };
+    const drop = (keep) => {
+      const { g, widths, resized } = drag;
+      endDrag();
+      if (keep && widths) keepWidths(g, widths);
+      if (resized || (!keep && widths)) drawWidths(key, spec, rows);
+    };
+    rows.addEventListener('pointerdown', (event) => {
+      const edge = edgeOf(event);
+      if (!edge || event.button || !event.isPrimary || dragging()) return;
+      edge.setPointerCapture(event.pointerId);
+      const mine = drag = { edge, rows, store: store(), stop: new AbortController(), x: event.clientX };
+      // On the document, because the pointer can be let go anywhere once the heading is gone.
+      const on = (type, act) => document.addEventListener(type, (e) => { if (e.pointerId === event.pointerId && dragging() === mine) act(e); }, { signal: mine.stop.signal });
+      on('pointermove', (e) => {
+        const by = e.clientX - mine.x;
+        if (!mine.widths && !by) return;
+        mine.g ??= begin(edge);
+        if (!mine.g) return;
+        edge.classList.add('is-moving');
+        setWidths(mine.g, mine.widths = move(mine.g, by));
+      });
+      on('pointerup', () => drop(true));
+      // A touch that the system takes over, or a lost pointer, puts the widths back. So does Escape.
+      on('pointercancel', () => drop(false));
+      on('lostpointercapture', () => drop(false));
+    });
+    rows.addEventListener('dblclick', (event) => edgeOf(event) && fitColumn(edgeOf(event)));
+    rows.addEventListener('keydown', (event) => {
+      const edge = edgeOf(event), by = { ArrowLeft: -STEP, ArrowRight: STEP }[event.key];
+      if (!edge || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.key === 'Escape' && dragging()?.rows === rows) drop(false);
+      else if (event.key === 'Enter') fitColumn(edge);
+      else if (by) {
+        if (!event.repeat || held?.edge !== edge) held = begin(edge);
+        if (held) keepWidths(held, move(held, by));
+      } else return;
+      event.preventDefault();
+    });
+    // The window, the menu at the side or a fold gave the table another box.
+    let width;
+    new ResizeObserver(([{ contentRect }]) => {
+      if (contentRect.width === width) return;
+      width = contentRect.width;
+      held = null;
+      if (dragging()?.rows === rows) drag.resized = true;
+      else drawWidths(key, spec, rows);
+    }).observe(rows);
+    // An automatic redraw keeps a table that was scrolled sideways where it is.
+    const wrap = () => rows.querySelector('.table-wrap');
+    if (state.left && wrap()) wrap().scrollLeft = state.left;
+    rows.addEventListener('scroll', (event) => { if (event.target === wrap()) state.left = event.target.scrollLeft; }, true);
+
     get('reset').addEventListener('click', () => {
       input.value = state.q = '';
       state.period = '';
@@ -461,15 +692,15 @@
       update();
     });
     menu?.querySelector('[data-table-columns-reset]').addEventListener('click', (event) => {
-      remember(key, { columns: undefined });
+      remember(key, { columns: undefined, widths: undefined, over: undefined });
       for (const box of menu.querySelectorAll('[data-table-column]')) box.checked = !spec.columns.find((c) => c.id === box.dataset.tableColumn).optional;
       event.currentTarget.setAttribute('aria-disabled', 'true');
       update();
     });
   }
 
-  /** While the column menu is open, an automatic redraw would close it. */
-  const menuOpen = () => !!window.CSS?.supports?.('selector(:popover-open)') && !!document.querySelector('#main .table-columns:popover-open');
+  /** While the column menu is open or an edge is being moved, an automatic redraw would end it. */
+  const menuOpen = () => !!dragging() || !!window.CSS?.supports?.('selector(:popover-open)') && !!document.querySelector('#main .table-columns:popover-open');
 
   /**
    * The state as parameters of a server list (GET ...?q=&sort=&since=&limit=), without the empty ones.
@@ -497,5 +728,5 @@
     }
   }
 
-  V.tables = { list, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, addressKey, urgency, environmentColumn, environmentFilter, plain, time, PERIODS };
+  V.tables = { list, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, spread, moveEdge, addressKey, urgency, environmentColumn, environmentFilter, plain, issuerColumn, time, PERIODS };
 })();

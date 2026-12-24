@@ -29,7 +29,7 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		evidence    map[string]any
 	}{
 		{AgentBindingSSLFlags, "Inspect sslFlags in IIS", nil},
-		{AgentBindingPreviousMismatch, "Read the host again before retrying", nil},
+		{AgentBindingPreviousMismatch, "Read the computer again before retrying", nil},
 		{AgentHoldStateUnreadable, "could not read holds.json", nil},
 		{AgentBindingReadbackMismatch, "certificate served on the wire", nil},
 		{AgentBindingClearRequiresOperator, "could not restore the previous certificate", map[string]any{"restore": true}},

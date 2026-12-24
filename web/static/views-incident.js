@@ -201,7 +201,7 @@
       if (!manifest?.capabilities) return blocked('Adapter unavailable. Check the system.');
       if (manifest.capabilities.async_external_actor) {
         if (!worker?.id || worker.state !== 'active' || (step.workerId && worker.id !== step.workerId))
-          return blocked('Could not confirm an active host. Check Agents and review the connection.');
+          return blocked('Could not confirm an active computer. Check Agents and review the connection.');
         if (model.deliveryHold(group.consumer))
           return blocked(worker.mode === 'inspect' ? worker.hostname + ' is in Inspect only mode. Check Agents before continuing.'
             : 'Delivery mode unknown. Check Agents before continuing.');

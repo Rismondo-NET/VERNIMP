@@ -326,7 +326,7 @@
     <summary>${s.repository ? 'Change the release source' : 'Set a release source'}</summary>
     ${s.hold?.active || UNDER_WAY[s.state] || s.state === 'Recovery required' || s.state === 'Ready to install'
       ? html`<p>Finish recovery or complete the current update first. You can cancel a prepared release before installation.</p>`
-      : html`<p>Choose the public VERNIMP releases under <a href="#settings/server/updates">Server settings</a>. A repository of your own can only be entered on the server, because updates run with full rights there: the host administrator runs <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root and enters it as <code>owner/repository</code>.</p>
+      : html`<p>Choose the public VERNIMP releases under <a href="#settings/server/updates">Server settings</a>. A repository of your own can only be entered on the server, because updates run with full rights there: the administrator of the server runs <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root and enters it as <code>owner/repository</code>.</p>
         <p>Leave publisher trust in place. Refresh status here and check the repository name. For a private source, review the release token in the update policy before checking for updates.</p>`}
   </details>`;
 
@@ -635,7 +635,7 @@
         <div><dt>Concurrent production updates</dt><dd>${rollout.parallel_limit}<small role="status">${count} in flight${count > rollout.parallel_limit ? ', above the limit' : ''}</small></dd></div>
         ${rollout.last_change && html`<div><dt>Policy last changed</dt><dd>${rollout.last_change.source === 'restore' ? 'Backup restore' : 'Console'}<small>${when(rollout.last_change.at)}</small></dd></div>`}
       </dl>
-      ${count > 0 && html`<h3>Production update slots</h3>${table(['Host', fit('Version'), 'State', fit('Since'), fit('Action')], slots.map((s) => [
+      ${count > 0 && html`<h3>Production update slots</h3>${table(['Computer', fit('Version'), 'State', fit('Since'), fit('Action')], slots.map((s) => [
         html`<a href="#hosts/${encodeURIComponent(s.host_id)}">${s.hostname}</a>`,
         html`<code class="break" title="${s.update_id}">${s.version}</code>`, SLOT_STATE[s.state], when(s.since),
         s.state === 'unknown' ? button('Release slot…', { action: 'release-production-agent-slot',
@@ -644,7 +644,7 @@
       ${rollout.halted.length > 0 && html`<h3>Halted releases</h3><ul class="approval-objects">
         ${rollout.halted.map((r) => html`<li>
           <strong>Version ${r.version}</strong><small>SHA-256 <code class="break">${r.sha256}</code></small>
-          <small>${when(r.halted_at)} · <a href="#hosts/${encodeURIComponent(r.host_id)}">Host that rolled back</a>${r.backfilled ? ' · From an earlier rollback' : ''}</small>
+          <small>${when(r.halted_at)} · <a href="#hosts/${encodeURIComponent(r.host_id)}">Computer that rolled back</a>${r.backfilled ? ' · From an earlier rollback' : ''}</small>
           ${button('Clear halt…', { action: 'clear-production-agent-halt', data: { version: r.version, sha256: r.sha256 }, allowed: may('manage'), reason: roleReason('manage') })}
         </li>`)}
       </ul>`}`, {
@@ -660,9 +660,9 @@
       id: 'production-agent-policy', labelledBy: 'modal-title',
       submit: 'Save policy',
       fields: [
-        { name: 'default', label: 'Default for production hosts', type: 'select', required: true, noPlaceholder: true, value: policy.default,
+        { name: 'default', label: 'Default for production computers', type: 'select', required: true, noPlaceholder: true, value: policy.default,
           options: Object.entries(PRODUCTION_POLICY).map(([value, label]) => ({ value, label })),
-          hint: 'Applies to hosts using the server default. Manual cancels waiting automatic updates. Off cancels all offers still waiting to download.' },
+          hint: 'Applies to computers using the server default. Manual cancels waiting automatic updates. Off cancels all offers still waiting to download.' },
         { name: 'parallel_limit', label: 'Maximum concurrent production updates', type: 'number', required: true, min: 1, value: policy.parallel_limit },
       ],
       onSubmit: ({ default: mode, parallel_limit }) => api.call('setProductionAgentUpdates', { body: { default: mode, parallel_limit: Number(parallel_limit) } }),
@@ -692,7 +692,7 @@
     const { version, sha256 } = el.dataset;
     V.approvals.perform({
       heading: `Clear the rollout halt for ${version}`, confirm: 'Clear halt', hasKey: false,
-      body: html`<p>Production hosts can receive this exact release again under their update policy.</p><p>SHA-256 <code class="break">${sha256}</code></p>`,
+      body: html`<p>Production computers can receive this exact release again under their update policy.</p><p>SHA-256 <code class="break">${sha256}</code></p>`,
       request: () => ['clearProductionAgentUpdateHalt', { body: { version, sha256 } }],
       done: 'Production agent rollout halt cleared.', after: () => V.app.reload(),
     });
@@ -716,8 +716,8 @@
     },
     busy: ({ status }) => status?.hold?.active || ['Preparing', 'Installing'].includes(status?.state),
     render({ status: s, alerts, agentRollout, tenant }) {
-      if (tenant) return html`${V.settingsTitle('updates', 'Decide when production hosts take a new agent. Console releases are installed on the server.')}
-        ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'A platform administrator turns it on under Server settings before hosts can enroll.')}`;
+      if (tenant) return html`${V.settingsTitle('updates', 'Decide when production computers take a new agent. Console releases are installed on the server.')}
+        ${agentRollout ? productionAgentPanel(agentRollout) : V.ui.empty('No agent listener', 'A platform administrator turns it on under Server settings before computers can enroll.')}`;
       // The version at page load, not at the first visit here: this page may be opened only after the update.
       if (!loadedVersion) loadedVersion = V.app?.pageVersion || s.installedVersion;
       const open = alerts.filter((a) => a.state === 'open' && /^update_/.test(a.condition));

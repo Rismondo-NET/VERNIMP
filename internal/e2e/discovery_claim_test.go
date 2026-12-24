@@ -449,7 +449,7 @@ func TestDiscoveryRestrictedImportBlocksMCPDelivery(t *testing.T) {
 		"consumerId": w.consumerID, "certificateId": w.certID, "bindingId": other, "versionNumber": 1,
 		"idempotencyKey": "restricted-discovery-import",
 	})
-	if !denied || out["code"] != "conflict" || !strings.Contains(store.JSONString(out), "original observed binding") ||
+	if !denied || out["code"] != "conflict" || !strings.Contains(store.JSONString(out), "original observed place") ||
 		w.count("SELECT count(*) FROM deployments") != before || len(w.dev.Writes()) != writes {
 		t.Fatalf("MCP deliver bypassed the imported version restriction: %v", out)
 	}

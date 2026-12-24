@@ -18,8 +18,8 @@ Change these settings under **Settings → Server settings** in the console. The
 | **Listeners → Agents** | Enable a separate HTTPS listener if you use agents. Include the listener name in the server certificate. |
 | **Listeners → EST** | Let devices enroll and renew through EST on this address. Empty is off. Devices must reach it without a proxy that ends TLS. See the [runbook](../RUNBOOK.md#enroll-devices-through-est). |
 | **Listeners → HTTP-01 checks**, **TLS-ALPN-01 checks** | Let this server answer a CA for HTTP-01 (port 80) or TLS-ALPN-01 (port 443). Empty is off. These addresses are public and serve validation answers only. See the [runbook](../RUNBOOK.md#validate-names-without-dns-http-01-and-tls-alpn-01). |
-| **Host enrollment → Enrollment without a code** | Turn it off if every new host must present an enrollment code. |
-| **Host enrollment → Hosts outside known networks** | Turn it off to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |
+| **Computer enrollment → Enrollment without a code** | Turn it off if every new host must present an enrollment code. |
+| **Computer enrollment → Computers outside known networks** | Turn it off to refuse code-free requests from source addresses that belong to no configured environment. Adoption from configured device networks is unaffected. An adopted unassigned address admits only that host's worker channel. It never extends what the server may probe. |
 | **Certificate requests** | Turn it off to stop certificate requests from people and from enrolled computers. Agents then receive no request codes. Requests already waiting can still be reviewed and declined. |
 
 Keep production outside the test ranges. An operation involving a production object needs a production approval, even when other objects belong to a test environment.
