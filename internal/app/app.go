@@ -713,9 +713,6 @@ func (a *App) reconcileCell(ctx context.Context) error {
 	if err := a.Service.LoadDeviceAddresses(ctx); err != nil {
 		return fmt.Errorf("device addresses: %w", err)
 	}
-	if err := a.backfillDestinationAddresses(ctx); err != nil {
-		return fmt.Errorf("private destination addresses: %w", err)
-	}
 	if err := a.Deployer.BackfillSupersessions(ctx); err != nil {
 		return fmt.Errorf("delivery supersession: %w", err)
 	}

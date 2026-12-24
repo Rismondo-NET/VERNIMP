@@ -13,7 +13,6 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
-	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -371,14 +370,6 @@ func (s *Service) test(ctx context.Context, actor, id string, message func(conte
 		if err != nil {
 			return err
 		}
-		if c.PrivateAddressesUnusable {
-			local = Result{}.failed(Parked, "configuration", cause.NotificationChannelUnusable, "Edit the channel. Correct the host or replace the HTTPS URL.")
-			return nil
-		}
-		if c.PrivateAddressesPending {
-			local = Result{}.failed(Parked, "configuration", "notification_addresses_pending", "Delivery is on hold. Add the allowed private addresses or wait for DNS to recover.")
-			return nil
-		}
 		m, err := message(ctx, tx, c)
 		if err != nil {
 			return err
@@ -477,7 +468,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	var batch []work
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clk.Now()
-		// A channel change or an address hold can end a group between ticks.
+		// A channel change can end a group between ticks.
 		if err := s.settleGroups(ctx, tx); err != nil {
 			return err
 		}
@@ -491,10 +482,8 @@ func (s *Service) Tick(ctx context.Context) error {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT min(n.rowid) AS oldest FROM notification_outbox n WHERE n.next_ms<=?
-   AND EXISTS(SELECT 1 FROM notification_channels c WHERE c.id=n.channel_id AND c.deleted=0 AND c.private_addresses_pending=0)
+   AND EXISTS(SELECT 1 FROM notification_channels c WHERE c.id=n.channel_id AND c.deleted=0)
    AND NOT EXISTS(SELECT 1 FROM notification_outbox a WHERE a.channel_id=n.channel_id AND a.state='sending')
-   AND NOT EXISTS(SELECT 1 FROM notification_outbox a WHERE a.channel_id=n.channel_id
-     AND a.released_from_address_hold=1 AND a.next_ms IS NOT NULL AND a.rowid<n.rowid)
    GROUP BY n.channel_id ORDER BY oldest LIMIT ?`, store.Ms(s.clk.Now()), deliveryBatch)
 		if err != nil {
 			return err

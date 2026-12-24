@@ -6,9 +6,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
-
-	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 // ParsePrivateAddresses accepts IPv4 private addresses and IPv6 unique local
@@ -75,6 +72,14 @@ func DestinationPolicy(host string, private AddressList) Policy {
 	return Policy{Hosts: []string{host}, PrivateWithin: &private}
 }
 
+// ReceiverPolicy is for a server that an administrator entered to receive
+// messages. It may be in any private network that the tenant may use.
+func ReceiverPolicy(host string, tenant *TenantScope, purpose Purpose) Policy {
+	p := DestinationPolicy(host, AddressList{Prefixes: privateNetworks})
+	p.Tenant, p.Purpose = tenant, purpose
+	return p
+}
+
 // only answers every lookup with one address.
 type only netip.Addr
 
@@ -103,30 +108,4 @@ func (g *Guard) PerAddress(ctx context.Context, host string, p Policy, limit int
 		out = append(out, AddressDialer{a.Unmap(), one.Dialer(p)})
 	}
 	return out, nil
-}
-
-// SnapshotPrivateAddresses resolves an existing destination for migration.
-// It returns individual usable addresses, so a DNS change cannot widen the
-// saved exception. It does not open a connection to the destination.
-func (g *Guard) SnapshotPrivateAddresses(ctx context.Context, host string) ([]string, error) {
-	lookup, cancel := clock.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	answers, err := g.Resolve(lookup, host)
-	if err != nil {
-		return nil, err
-	}
-	list := []string{}
-	// Permit ordinary private answers long enough to snapshot them. Check all
-	// others against the same exclusions as an actual send.
-	legacy := DestinationPolicy(host, AddressList{Prefixes: privateNetworks})
-	for _, a := range answers {
-		if err := legacy.Check(host, a); err != nil {
-			return nil, err
-		}
-		if ip := unwrap(a); ip.IsPrivate() {
-			list = append(list, ip.String())
-		}
-	}
-	slices.Sort(list)
-	return slices.Compact(list), nil
 }

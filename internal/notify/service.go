@@ -1,12 +1,12 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
-	"slices"
 	"sync"
 	"time"
 
@@ -54,13 +54,13 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer, keys *keystore.Keysto
 
 // LimitToTenant hands the service the ranges of the tenant its cell serves.
 // Call it during construction, before the service sends anything. Without it
-// (the combined cell) private destinations follow the channel's own list.
+// (the combined cell) a channel reaches every private network.
 func (s *Service) LimitToTenant(scope *netguard.TenantScope) { s.wire.tenant = scope }
 
 func (s *Service) Definitions() []Definition {
 	out := make([]Definition, 0, len(s.kinds))
 	for _, k := range s.kinds {
-		out = append(out, channelDefinition(k))
+		out = append(out, k.Definition())
 	}
 	return out
 }
@@ -93,7 +93,7 @@ type rowScanner interface{ Scan(...any) error }
 func channelRow(row rowScanner) (Channel, error) {
 	var c Channel
 	var settings, secretSet string
-	if err := row.Scan(&c.ID, &c.Name, &c.Kind, &settings, &secretSet, &c.PrivateAddressesPending, &c.PrivateAddressesUnusable); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &c.Kind, &settings, &secretSet); err != nil {
 		return c, notFound(err)
 	}
 	if err := json.Unmarshal([]byte(settings), &c.Settings); err != nil {
@@ -105,8 +105,7 @@ func channelRow(row rowScanner) (Channel, error) {
 }
 
 const selectChannel = `SELECT c.id,c.name,c.kind,c.settings,
- (SELECT json_group_object(field,json('true')) FROM notification_secrets WHERE channel_id=c.id),
- c.private_addresses_pending,c.private_addresses_unusable
+ (SELECT json_group_object(field,json('true')) FROM notification_secrets WHERE channel_id=c.id)
  FROM notification_channels c WHERE c.deleted=0`
 
 func listRows[T any](rows *sql.Rows, scan func(rowScanner) (T, error)) ([]T, error) {
@@ -138,6 +137,34 @@ func (s *Service) channel(ctx context.Context, q store.Querier, id string) (Chan
 	return channelRow(q.QueryRowContext(ctx, selectChannel+` AND c.id=?`, id))
 }
 
+func unreadableSecret(err error) bool {
+	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrNotFound) || errors.Is(err, vault.ErrOpen)
+}
+
+// Receiver is the server that a channel sends to. Host is empty if the stored
+// URL cannot be read: such a channel sends nothing.
+type Receiver struct{ Channel, Host string }
+
+func (s *Service) Receivers(ctx context.Context) ([]Receiver, error) {
+	channels, err := s.Channels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Receiver
+	for _, c := range channels {
+		p, err := s.loadProfile(ctx, s.db.SQL(), c.ID, nil)
+		if err != nil && !unreadableSecret(err) && !errors.Is(err, ErrInvalid) {
+			return nil, err
+		}
+		host := setting[string](p, "host")
+		if u, err := httpsURL(cmp.Or(p.secret("url"), setting[string](p, "url"))); err == nil && host == "" {
+			host = u.Hostname()
+		}
+		out = append(out, Receiver{c.Name, host})
+	}
+	return out, nil
+}
+
 func (s *Service) loadProfile(ctx context.Context, q store.Querier, id string, replacements map[string]vault.Secret) (profile, error) {
 	c, err := s.channel(ctx, q, id)
 	p := profile{c, map[string]vault.Secret{}}
@@ -151,7 +178,7 @@ func (s *Service) loadProfile(ctx context.Context, q store.Querier, id string, r
 		}
 		sec, err := s.keys.Get(ctx, q, secretID, id, "notification_"+field)
 		if err != nil {
-			if c.PrivateAddressesUnusable && unavailableChannelSecret(err) {
+			if unreadableSecret(err) {
 				if _, supplied := replacements[field]; supplied {
 					continue
 				}
@@ -210,18 +237,6 @@ func (s *Service) SaveChannel(ctx context.Context, actor, id string, in ChannelI
 		if err := validateProfile(p, k); err != nil {
 			return err
 		}
-		if _, ok := p.Settings[privateAddresses]; ok {
-			list, err := netguard.ParsePrivateAddresses(setting[[]string](p, privateAddresses))
-			if err != nil {
-				return invalid(privateAddresses, err.Error())
-			}
-			normalized, err := json.Marshal(list.Strings())
-			if err != nil {
-				return err
-			}
-			p.Settings = maps.Clone(p.Settings)
-			p.Settings[privateAddresses] = normalized
-		}
 		body, err := jsonText(p.Settings)
 		if err != nil {
 			return err
@@ -231,19 +246,13 @@ func (s *Service) SaveChannel(ctx context.Context, actor, id string, in ChannelI
 			action = "notification.channel.created"
 			_, err = tx.ExecContext(ctx, `INSERT INTO notification_channels(id,name,kind,settings) VALUES(?,?,?,?)`, p.ID, p.Name, p.Kind, body)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE notification_channels SET name=?,settings=?,
-				private_addresses_pending=0,private_addresses_unusable=0 WHERE id=?`, p.Name, body, p.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE notification_channels SET name=?,settings=? WHERE id=?`, p.Name, body, p.ID)
 		}
 		if err != nil {
 			return conflict(err)
 		}
 		for field, sec := range in.Secrets {
 			if err := s.replaceSecret(ctx, tx, p.ID, field, sec); err != nil {
-				return err
-			}
-		}
-		if previous.PrivateAddressesPending {
-			if err := s.releaseAddressHold(ctx, tx, actor, p.ID); err != nil {
 				return err
 			}
 		}
@@ -271,9 +280,6 @@ func (s *Service) SaveChannel(ctx context.Context, actor, id string, in ChannelI
 
 func (s *Service) auditChannelSettings(ctx context.Context, tx *sql.Tx, k Kind, old, next profile, actor, action string) error {
 	detail := map[string]any{"kind": next.Kind}
-	if addresses := setting[[]string](next, privateAddresses); !slices.Equal(addresses, setting[[]string](old, privateAddresses)) {
-		detail[privateAddresses] = append([]string{}, addresses...)
-	}
 	for _, field := range []string{"host", "port", "format", "transport", "plaintext_ack"} {
 		if value, ok := next.Settings[field]; ok {
 			detail[field] = value

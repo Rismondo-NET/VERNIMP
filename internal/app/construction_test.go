@@ -142,7 +142,6 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 		{"load CA", "context canceled", true, true},
 		{"anchor", "audit anchor", true, true},
 		{"devices", "device addresses", true, true},
-		{"destinations", "private destination addresses", true, true},
 		{"supersessions", "delivery supersession", true, true},
 		{"bindings", "binding alerts", true, true},
 		{"anchor head", "audit anchor", true, true},
@@ -214,12 +213,12 @@ func TestFailedConstructionReleasesResources(t *testing.T) {
 					a.Service.DB = other.DB
 					return dnsprovider.Definition{ID: "fixture"}
 				}
-			case "destinations", "supersessions", "bindings", "anchor head":
+			case "supersessions", "bindings", "anchor head":
 				// On an empty site the erasure reconcile commits first; the next
-				// four commits are device policy, destination alerts, delivery
-				// supersession and binding alerts.
+				// three commits are device policy, delivery supersession and
+				// binding alerts.
 				// Cancel *after* the preceding commit and assert the named error.
-				remaining := map[string]int{"destinations": 2, "supersessions": 3, "bindings": 4, "anchor head": 5}[tc.step]
+				remaining := map[string]int{"supersessions": 2, "bindings": 3, "anchor head": 4}[tc.step]
 				opt.Adapters = adapters.NewRegistry()
 				opt.PersistentAdapters = []func(*store.DB) adapters.Adapter{func(db *store.DB) adapters.Adapter {
 					db.AfterCommit(func(context.Context) {

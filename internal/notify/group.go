@@ -40,7 +40,7 @@ func groupable(m Message) bool {
 // group replaces the waiting alerts of the same kind as the given message by
 // one message. It returns the message to send: the group or the given one.
 func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, error) {
-	const waiting = `state='pending' AND next_ms<=? AND route_rule<>'' AND released_from_address_hold=0`
+	const waiting = `state='pending' AND next_ms<=? AND route_rule<>''`
 	now := s.clk.Now()
 	var channel, event, eventID, raw string
 	var attempts int

@@ -15,7 +15,7 @@ func TestBackgroundPlansCleanup(t *testing.T) {
 	planned := func() (days int) {
 		t.Helper()
 		a := site.open()
-		defer func() { requireDestination(t, a.Close()) }()
+		defer func() { noError(t, a.Close()) }()
 		ctx, cancel := context.WithCancel(t.Context())
 		s := processwork.NewScheduler(site.clk)
 		stop := a.registerBackground(ctx, s, time.Minute)

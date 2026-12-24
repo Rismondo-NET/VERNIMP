@@ -6,9 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -30,7 +28,6 @@ const objectID = "heartbeat"
 const purpose = "heartbeat-url"
 
 var ErrInvalid = errors.New("invalid heartbeat settings")
-var ErrPrivateAddresses = errors.New("privateAddresses")
 
 type Service struct {
 	DB    *store.DB
@@ -45,21 +42,19 @@ type Service struct {
 }
 
 type Settings struct {
-	Enabled          bool     `json:"enabled"`
-	IntervalMinutes  int      `json:"intervalMinutes"`
-	FailureSuffix    string   `json:"failureSuffix"`
-	PrivateAddresses []string `json:"privateAddresses"`
+	Enabled         bool   `json:"enabled"`
+	IntervalMinutes int    `json:"intervalMinutes"`
+	FailureSuffix   string `json:"failureSuffix"`
 }
 
 type Status struct {
 	Settings
-	PrivateAddressesPending bool       `json:"privateAddressesPending,omitempty"`
-	URLConfigured           bool       `json:"urlConfigured"`
-	LastAttempt             *time.Time `json:"lastAttempt,omitempty"`
-	LastSuccess             *time.Time `json:"lastSuccess,omitempty"`
-	Result                  string     `json:"result"`
-	Cause                   string     `json:"cause,omitempty"`
-	HTTPStatus              int        `json:"httpStatus,omitempty"`
+	URLConfigured bool       `json:"urlConfigured"`
+	LastAttempt   *time.Time `json:"lastAttempt,omitempty"`
+	LastSuccess   *time.Time `json:"lastSuccess,omitempty"`
+	Result        string     `json:"result"`
+	Cause         string     `json:"cause,omitempty"`
+	HTTPStatus    int        `json:"httpStatus,omitempty"`
 }
 
 var validSuffix = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
@@ -88,19 +83,6 @@ func (s *Service) Configure(ctx context.Context, actor string, cfg Settings, end
 	if cfg.IntervalMinutes < 1 || cfg.IntervalMinutes > 1440 || !ValidFailureSuffix(cfg.FailureSuffix) {
 		return ErrInvalid
 	}
-	var addresses sql.NullString
-	if cfg.PrivateAddresses != nil {
-		list, err := netguard.ParsePrivateAddresses(cfg.PrivateAddresses)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrPrivateAddresses, err)
-		}
-		cfg.PrivateAddresses = list.Strings()
-		encoded, err := json.Marshal(cfg.PrivateAddresses)
-		if err != nil {
-			return err
-		}
-		addresses = sql.NullString{String: string(encoded), Valid: true}
-	}
 	if !endpoint.IsZero() {
 		if _, err := parseURL(string(endpoint.Reveal())); err != nil {
 			return err
@@ -124,11 +106,9 @@ func (s *Service) Configure(ctx context.Context, actor string, cfg Settings, end
 			return ErrInvalid
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE heartbeat_settings SET enabled=?,interval_minutes=?,failure_suffix=?,
-            private_addresses=COALESCE(?,private_addresses),
-            private_addresses_pending=CASE WHEN ? OR ? THEN 0 ELSE private_addresses_pending END,
             url_secret_id=?,generation=generation+1,next_attempt_ms=0,last_attempt_ms=NULL,result='',cause='',http_status=0,
             last_success_ms=CASE WHEN ? THEN NULL ELSE last_success_ms END WHERE id=1`,
-			cfg.Enabled, cfg.IntervalMinutes, cfg.FailureSuffix, addresses, addresses.Valid, changed, id, changed); err != nil {
+			cfg.Enabled, cfg.IntervalMinutes, cfg.FailureSuffix, id, changed); err != nil {
 			return err
 		}
 		if changed && old.Valid {
@@ -137,9 +117,6 @@ func (s *Service) Configure(ctx context.Context, actor string, cfg Settings, end
 			}
 		}
 		detail := map[string]any{"enabled": cfg.Enabled, "interval_minutes": cfg.IntervalMinutes, "failure_signal": cfg.FailureSuffix != "", "url_replaced": changed}
-		if addresses.Valid {
-			detail["private_addresses"] = cfg.PrivateAddresses
-		}
 		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "heartbeat.configured", ObjectType: "system", ObjectID: objectID, Detail: detail})
 	})
 }
@@ -147,14 +124,10 @@ func (s *Service) Configure(ctx context.Context, actor string, cfg Settings, end
 func (s *Service) Status(ctx context.Context) (Status, error) {
 	var out Status
 	var attempt, success sql.NullInt64
-	var addresses string
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT enabled,interval_minutes,failure_suffix,private_addresses,private_addresses_pending,url_secret_id IS NOT NULL,
+	err := s.DB.SQL().QueryRowContext(ctx, `SELECT enabled,interval_minutes,failure_suffix,url_secret_id IS NOT NULL,
         last_attempt_ms,last_success_ms,result,cause,http_status FROM heartbeat_settings WHERE id=1`).Scan(
-		&out.Enabled, &out.IntervalMinutes, &out.FailureSuffix, &addresses, &out.PrivateAddressesPending, &out.URLConfigured, &attempt, &success, &out.Result, &out.Cause, &out.HTTPStatus)
+		&out.Enabled, &out.IntervalMinutes, &out.FailureSuffix, &out.URLConfigured, &attempt, &success, &out.Result, &out.Cause, &out.HTTPStatus)
 	if err != nil {
-		return out, err
-	}
-	if err := json.Unmarshal([]byte(addresses), &out.PrivateAddresses); err != nil {
 		return out, err
 	}
 	if attempt.Valid {
@@ -178,12 +151,12 @@ type Health func(context.Context) (healthy, ready bool)
 func (s *Service) Tick(ctx context.Context, health Health) error {
 	started := s.Clock.Now()
 	var slot struct {
-		secret, suffix, addresses string
+		secret, suffix            string
 		minutes, generation, next int64
 	}
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT url_secret_id,failure_suffix,private_addresses,interval_minutes,generation,next_attempt_ms
-        FROM heartbeat_settings WHERE id=1 AND enabled=1 AND private_addresses_pending=0 AND next_attempt_ms<=?`, store.Ms(started)).Scan(
-		&slot.secret, &slot.suffix, &slot.addresses, &slot.minutes, &slot.generation, &slot.next)
+	err := s.DB.SQL().QueryRowContext(ctx, `SELECT url_secret_id,failure_suffix,interval_minutes,generation,next_attempt_ms
+        FROM heartbeat_settings WHERE id=1 AND enabled=1 AND next_attempt_ms<=?`, store.Ms(started)).Scan(
+		&slot.secret, &slot.suffix, &slot.minutes, &slot.generation, &slot.next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -223,11 +196,7 @@ func (s *Service) Tick(ctx context.Context, health Health) error {
 	if err != nil || n == 0 || endpoint == nil {
 		return err
 	}
-	var addresses []string
-	code, cause := 0, "heartbeat_policy_refused"
-	if err := json.Unmarshal([]byte(slot.addresses), &addresses); err == nil {
-		code, cause = s.ping(ctx, endpoint, addresses)
-	}
+	code, cause := s.ping(ctx, endpoint)
 	switch {
 	case cause == "heartbeat_outcome_unknown":
 		result = "unknown"
@@ -247,23 +216,17 @@ func (s *Service) Tick(ctx context.Context, health Health) error {
 	return err
 }
 
-func (s *Service) ping(ctx context.Context, endpoint *url.URL, addresses []string) (int, string) {
+func (s *Service) ping(ctx context.Context, endpoint *url.URL) (int, string) {
 	const timeout = 10 * time.Second
 	ctx, cancel := clock.WithTimeout(ctx, timeout)
 	defer cancel()
-	private, err := netguard.ParsePrivateAddresses(addresses)
-	if err != nil {
-		return 0, "heartbeat_policy_refused"
-	}
-	policy := netguard.DestinationPolicy(endpoint.Hostname(), private)
-	policy.Tenant, policy.Purpose = s.TenantNetworks, netguard.PurposeHeartbeat
-	dialer := s.Guard.Dialer(policy)
+	dialer := s.Guard.Dialer(netguard.ReceiverPolicy(endpoint.Hostname(), s.TenantNetworks, netguard.PurposeHeartbeat))
 	if err := dialer.Pin(ctx, endpoint.Hostname()); err != nil {
-		if errors.Is(err, netguard.ErrBlockedAddress) {
-			return 0, "heartbeat_address_blocked"
+		if errors.Is(err, netguard.ErrTenantNetwork) {
+			return 0, "heartbeat_policy_refused"
 		}
 		if errors.Is(err, netguard.ErrRefused) {
-			return 0, "heartbeat_policy_refused"
+			return 0, "heartbeat_address_blocked"
 		}
 		return 0, "heartbeat_dns_failed"
 	}
@@ -307,4 +270,30 @@ func (s *Service) ping(ctx context.Context, endpoint *url.URL, addresses []strin
 	}
 	resp.Body.Close()
 	return resp.StatusCode, ""
+}
+
+// Host is the server that receives the heartbeat, or empty while it is off or
+// its stored URL cannot be read.
+func (s *Service) Host(ctx context.Context) (string, error) {
+	var id string
+	err := s.DB.SQL().QueryRowContext(ctx, `SELECT url_secret_id FROM heartbeat_settings WHERE id=1 AND enabled=1 AND url_secret_id IS NOT NULL`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	secret, err := s.Keys.Get(ctx, s.DB.SQL(), id, objectID, purpose)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrNotFound) || errors.Is(err, vault.ErrOpen) {
+		return "", nil // a heartbeat without a readable URL is sent nowhere
+	}
+	if err != nil {
+		return "", err
+	}
+	defer secret.Zero()
+	endpoint, err := parseURL(string(secret.Reveal()))
+	if err != nil {
+		return "", nil
+	}
+	return endpoint.Hostname(), nil
 }

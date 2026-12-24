@@ -77,15 +77,12 @@
         ${panel('Channels', channels.length ? html`<ul class="worklist">${[...channels].sort((a, b) => Number(b.id === id) - Number(a.id === id)).map((c) => {
           const latest = messages.find((m) => m.channel_id === c.id && (embedded ? m.event === 'test' : (m.state === 'sent' || failed(m))));
           const routes = rules.filter((r) => r.channel_ids.includes(c.id));
-          const status = c.private_addresses_pending ? chip('warning', c.private_addresses_unusable ? 'Edit needed' : 'On hold')
-            : latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested');
+          const status = latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested');
           return html`<li class="worklist-row" id="channel-${c.id}">${status}
             <div class="worklist-body"><div class="worklist-title">${c.name}</div><p>${kinds.find((k) => k.id === c.kind)?.name || `Channel type “${c.kind}”, which this server does not list`}.</p>
               <p>${routes.length ? `${routes.map((r) => ruleLine(r, teams)).join('; ')}.` : 'No rules send to this channel.'}</p>
-              ${c.private_addresses_unusable && html`<p>Edit the channel. Correct the host or replace the HTTPS URL.</p>`}
-              ${c.private_addresses_pending && !c.private_addresses_unusable && html`<p>Add the allowed private addresses or wait for DNS to recover.</p>`}
-              ${!c.private_addresses_pending && latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}</div>
-            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, !embedded || (c === channels[0] && latest?.state !== 'sent') ? 'primary' : '')}${V.ui.rowMore(`channel-actions-${c.id}`, c.name, html`${ask('Edit…', 'edit-notification', c.id)}${ask('Delete…', 'delete-notification', c.id)}`)}</div></li>`;
+              ${latest?.result?.cause && V.causes.block(latest.result.cause, { step: false, key: latest.id })}</div>
+            <div class="worklist-buttons">${ask('Send a test message', 'test-notification', c.id, embedded && c === channels[0] && latest?.state !== 'sent' ? 'primary' : '')}${V.ui.rowMore(`channel-actions-${c.id}`, c.name, html`${ask('Edit…', 'edit-notification', c.id)}${ask('Delete…', 'delete-notification', c.id)}`)}</div></li>`;
         })}</ul>${rest}` : empty('No channels yet', 'Add a channel and send it a test before relying on it.'), { actions: !embedded && html`${may('manage') && kinds.some((kind) => kind.id === 'teams') &&
             html`<button type="button" data-action="edit-notification" data-channel-kind="teams">Connect Microsoft Teams…</button>`}
             ${ask('Add a channel…', 'edit-notification', '', 'primary')}` })}
@@ -95,14 +92,12 @@
     bindChannel(host, { kinds }, { labelledBy, onSaved, brief, taken }) {
       const spec = channelForm(kinds, null, { labelledBy, onSaved });
       if (!spec || !brief) return spec && V.forms.mount(host, spec);
-      // The kind already names a first channel. Addresses and roots are for private servers only.
+      // The kind already names a first channel. Roots are for private servers only.
       const nameOf = (id) => (kinds.find((k) => k.id === id) || kinds[0]).name;
-      // What most mail servers ask for. A person changes it only where theirs differs.
-      const proposed = { smtp_port: { value: 587 }, smtp_tls_mode: { value: 'starttls' }, smtp_to: { rows: 2, hint: 'One address per line.' } };
       V.forms.mount(host, {
         ...spec,
-        fields: (v) => spec.fields(v).map((f) => f.name === 'name' ? { ...f, value: nameOf(v.kind) } : { ...f, ...proposed[f.name] }),
-        brief: ['kind', ...kinds.flatMap((k) => k.fields.filter((f) => f.type !== 'pem' && f.id !== 'private_addresses').map((f) => `${k.id}_${f.id}`))],
+        fields: (v) => spec.fields(v).map((f) => f.name === 'name' ? { ...f, value: nameOf(v.kind) } : f),
+        brief: ['kind', ...kinds.flatMap((k) => k.fields.filter((f) => f.type !== 'pem').map((f) => `${k.id}_${f.id}`))],
         propose: { name: (v) => nameOf(v.kind) },
         taken,
       });
@@ -117,15 +112,14 @@
     V.forms.mount($('#notification-form-host', root), { ...spec, labelledBy: 'modal-title', onCancel: closeModal });
   }
 
+  // What most mail servers ask for. A person changes it only where theirs differs.
+  const proposed = { smtp_port: { value: 587 }, smtp_tls_mode: { value: 'starttls' }, smtp_to: { rows: 2, hint: 'One address per line.' } };
   const tenantCalls = { create: 'createNotificationChannel', update: 'updateNotificationChannel' };
   function channelForm(kinds, current, { labelledBy, onSaved, id = 'notification-channel-form', selected, calls = tenantCalls }) {
     const initial = current?.kind || kinds.find((k) => k.id === selected)?.id || kinds[0]?.id;
     if (!initial) return;
-    const showsPrivateAddresses = (kind) => kind !== 'slack' && kind !== 'teams';
-    const fieldsFor = (kind) => (kinds.find((k) => k.id === kind)?.fields || [])
-      .filter((f) => f.id !== 'private_addresses' || showsPrivateAddresses(kind));
-    const urlNeedsReplacement = (f) => f.secret && f.id === 'url' && current?.private_addresses_unusable;
-    const canKeepSecret = (f) => f.secret && current?.secret_set[f.id] && !urlNeedsReplacement(f);
+    const fieldsFor = (kind) => kinds.find((k) => k.id === kind)?.fields || [];
+    const canKeepSecret = (f) => f.secret && current?.secret_set[f.id];
     return {
       id, labelledBy, submit: 'Save channel', redrawOn: ['kind'],
       clearAfterAttempt: kinds.flatMap((k) => k.fields.filter((f) => f.secret).map((f) => `${k.id}_${f.id}`)),
@@ -141,19 +135,16 @@
             value: f.secret ? undefined : (current?.settings[f.id] ?? (!f.required && f.type === 'select' ? f.choices?.[0] : undefined)),
             required: f.required && !canKeepSecret(f),
             showWhen: f.show_when ? (values) => Object.entries(f.show_when).every(([key, value]) => values[`${kind}_${key}`] === value) : undefined,
-            validate: f.id === 'private_addresses' ? V.forms.validatePrivateAddresses
-              : f.type === 'boolean' && f.show_when ? (value) => value ? '' : 'Acknowledge this setting before saving.' : undefined,
-            hint: [f.hint, urlNeedsReplacement(f) ? 'Enter a replacement HTTPS URL.' : canKeepSecret(f) ? 'Leave blank to keep the stored value.' : ''].filter(Boolean).join(' '),
-            state: f.secret ? { stored: !!current?.secret_set[f.id], text: urlNeedsReplacement(f) ? 'Replacement required.' : 'Cannot be read back.' } : undefined },
+            validate: f.type === 'boolean' && f.show_when ? (value) => value ? '' : 'Acknowledge this setting before saving.' : undefined,
+            hint: [f.hint, canKeepSecret(f) ? 'Leave blank to keep the stored value.' : ''].filter(Boolean).join(' '),
+            state: canKeepSecret(f) ? { stored: true, text: 'Cannot be read back.' } : undefined,
+            ...(!current && proposed[`${kind}_${f.id}`]) },
             ...(f.secret && !f.required && current?.secret_set[f.id] ? [{ name: `clear_${f.id}`, label: `Remove stored ${f.label.toLowerCase()}`, type: 'checkbox' }] : [])]),
         ];
       },
       onSubmit(v) {
         const kind = current?.kind || v.kind;
         const body = { name: v.name, kind, settings: {}, secrets: {} };
-        if (!showsPrivateAddresses(kind) && current?.settings.private_addresses) {
-          body.settings.private_addresses = current.settings.private_addresses;
-        }
         for (const f of fieldsFor(kind)) {
           const value = v[`${kind}_${f.id}`];
           if (f.secret && (value || v[`clear_${f.id}`])) body.secrets[f.id] = v[`clear_${f.id}`] ? '' : value;

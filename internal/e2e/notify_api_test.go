@@ -71,20 +71,9 @@ func TestNotificationRolesAndSecretSurfaces(t *testing.T) {
 	})
 	input := webhookInput("Signed channel", wh, secret)
 	input["secrets"].(map[string]any)["url"] = wh.URL + "/" + urlToken
-	settings := input["settings"].(map[string]any)
-	settings["private_addresses"] = []string{"0.0.0.0/0"}
-	refused := admin.must(400, "POST", channelPath, input)["error"].(string)
-	if !strings.Contains(refused, "private_addresses") || !strings.Contains(refused, "entry 1") {
-		t.Fatal("address refusal did not identify the field and bad entry")
-	}
-	settings["private_addresses"] = []string{"10.2.3.4/8"}
 	created := admin.must(201, "POST", channelPath, input)
-	if got, _ := created["settings"].(map[string]any)["private_addresses"].([]any); len(got) != 1 || got[0] != "10.0.0.0/8" {
-		t.Fatal("notification CIDR was not normalized on save")
-	}
 	ch := id(w, created)
 	delete(input, "secrets")
-	delete(settings, "private_addresses")
 	if s := admin.must(200, "PUT", channelPath+"/"+ch, input)["secret_set"].(map[string]any); s["secret"] != true || s["url"] != true {
 		t.Fatal("omitted secrets were not retained")
 	}
@@ -122,29 +111,16 @@ func TestNotificationRolesAndSecretSurfaces(t *testing.T) {
 		t.Fatal("SMTP double did not accept one authenticated test message")
 	}
 	out := w.answers.String() + w.logs.String() + strings.Join(mails, "")
-	var addressesAdded, addressesCleared bool
 	for _, r := range wh.Requests() {
 		out += string(r.Body)
 	}
 	for _, r := range auditRows {
-		if r.ObjectID == ch {
-			entries, ok := r.Detail["private_addresses"].([]any)
-			if ok && r.Action == "notification.channel.created" && len(entries) == 1 && entries[0] == "10.0.0.0/8" {
-				addressesAdded = true
-			}
-			if ok && r.Action == "notification.channel.updated" && len(entries) == 0 {
-				addressesCleared = true
-			}
-		}
 		out += r.Action + r.ObjectID
 		for _, v := range r.Detail {
 			if value, ok := v.(string); ok {
 				out += value
 			}
 		}
-	}
-	if !addressesAdded || !addressesCleared {
-		t.Fatal("adding and removing allowed private addresses must be audited")
 	}
 	for _, secret := range []string{secret, urlToken, password} {
 		if strings.Contains(out, secret) {

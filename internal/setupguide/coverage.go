@@ -88,7 +88,6 @@ api:PUT /api/v1/settings/heartbeat
 setting:PUT /api/v1/settings/heartbeat#enabled
 setting:PUT /api/v1/settings/heartbeat#intervalMinutes
 setting:PUT /api/v1/settings/heartbeat#failureSuffix
-setting:PUT /api/v1/settings/heartbeat#privateAddresses
 setting:PUT /api/v1/settings/heartbeat#url
 api:PUT /api/v1/settings/metrics
 setting:PUT /api/v1/settings/metrics#includeCertificateNames
