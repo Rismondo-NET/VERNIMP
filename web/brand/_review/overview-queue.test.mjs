@@ -105,6 +105,18 @@ test('a restore comes before everything, and nothing renews by itself until it i
   assert.ok(page.indexOf('Restore quarantine') < page.indexOf('class="ways"'), 'the restore comes before the ways to begin');
 });
 
+test('expired certificates outside VERNIMP are one quiet row, and only if there are some', () => {
+  const note = (discovery) => draw({ discovery });
+  let page = note({ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 3 });
+  assert.match(text(card(page, 'panel-note')), /3 certificates outside VERNIMP have expired and are still in use/);
+  assert.match(card(page, 'panel-note'), /href="#discovery\?match=expired"/);
+  assert.equal(heading(page), 'Nothing needs you', 'it is no matter of VERNIMP');
+  assert.equal(rows(page).length, 0);
+  assert.match(text(card(note({ total: 1, byFinding: {}, expiredInUse: 1 }), 'panel-note')), /1 certificate outside VERNIMP has expired and is still in use/);
+  // Replaced ones have expired too. Discovery may be off, or not for this person.
+  for (const discovery of [{ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 0 }, { total: 0, byFinding: {}, expiredInUse: 0 }, null]) assert.doesNotMatch(note(discovery), /expired/);
+});
+
 test('the renewal figures add up for every inventory, and each reason has a name and a link', () => {
   const kinds = ['renew', 'approve', 'by_client', 'by_hand', 'paused', 'none', 'on_hold', 'something_new'];
   for (const total of [0, 1, 2, 60, 500]) for (let shift = 0; shift < kinds.length; shift++) {

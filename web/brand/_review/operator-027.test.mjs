@@ -541,7 +541,7 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   assert.deepEqual([changed.want, changed.href, changed.label], ['link', '#consumers/c?binding=b&setup=1', 'Check LDAPS setup']);
   const unknown = CODES[code].step(cause('unknown'), {});
   assert.match(unknown.text, /what port 636 serves could not be read afterwards/);
-  assert.match(unknown.text, /Open the binding to check its LDAPS setup\.$/, 'without the binding, the way there is named');
+  assert.match(unknown.text, /Open the place to check its LDAPS setup\.$/, 'without the binding, the way there is named');
   assert.doesNotMatch(changed.text + unknown.text, /verified|try again later|retry the job/i);
   // The earlier unfinished setup names the administrator's way out once its job has ended.
   assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);

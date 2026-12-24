@@ -603,12 +603,12 @@ Combined installations keep their current listener, enrollment codes, installed 
 
 ## Pause requests or enrollment without a code
 
-Open **Settings → Users → Requests and host enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
+Open **Settings → Users → Requests and computer enrollment** as a global administrator. Confirm each change separately. The server applies the restriction immediately and keeps it across restarts. If another administrator changes a setting while you review it, reload Users first.
 
 - **Certificate requests** controls portal and agent submissions, request codes and approvals. While paused, **Requests** still lets you **Decline** a computer request or **Reject** a portal request with a reason. A pause or inactive host can prevent approval while the request stays pending. Check the host in **Agents** or resume requests and refresh the list before approving.
 - **Windows tray suggestions** sets the default for new requests from Windows computers. It starts on, so a local Windows administrator can suggest a destination in the tray. When it is off, a console administrator chooses unless the computer or its group allows suggestions. Every request still needs review. See [Windows request destinations](#windows-request-destinations).
 - **Automatic review** only permits the exact nonproduction rules listed under **Settings → Server settings → Certificate requests**. Turning it off requires a person to review new requests. A previously approved request that loses its required authorization before execution can fail. Check the request status before resubmitting.
-- **Enrollment without a code** controls both new and pending adoptions. **Hosts outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
+- **Enrollment without a code** controls both new and pending adoptions. **Computers outside known networks** also requires enrollment without a code to be on. These settings leave existing enrolled agents and code-based enrollment alone.
 
 Turn the same setting back on to restore access. Reopening a parent restores its previous subordinate choice within server limits. What is off under [Server settings](#change-server-settings) (certificate requests, enrollment without a code, hosts outside known networks or the agent listener) cannot be turned on here. The exact rules for automatic review with requester, reviewer, team, template, destination and name are also changed there. Production approvals always apply separately.
 
@@ -1059,7 +1059,7 @@ Add trusted DNS servers, name servers of a zone and staging zones under [Server 
 
 ## A previous destination is no longer available
 
-When replacing a standing approval, compare the current destinations and actions. **Show previous binding IDs** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
+When replacing a standing approval, compare the current destinations and actions. **Show the IDs of previous places** lists old entries that are no longer available to select. Recreating a binding gives it a new ID even when its host and service look the same. The old permission cannot transfer to it. Select the new destination only if you intend to authorize it. If the approval allows delivery, check which systems will receive the private key.
 
 The confirmation box lists current destinations or actions you are removing and any earlier end date. A historical ID alone needs no removal confirmation. If some destinations on a system remain unchecked, the dialog explains that automatic delivery to that system still needs approval. An approval that allows delivery needs at least one destination. A standing approval cannot authorize first-time LDAPS setup or unblock a platform update.
 
@@ -1078,7 +1078,7 @@ Servers running 0.1.26 or 0.1.27 can report all of these conditions as a leased 
 ## The host does not appear after setup
 
 1. Open **Systems → Agents** and look for the computer before sending a second request. If it is pending, compare its public key fingerprint with setup and review it there. Do not enroll it again.
-2. If the Windows wizard reports **HTTP 403**, check the source address in **History** for the refused enrollment. Adoption refuses an address that matches more than one environment, and an address in no environment while **Hosts outside known networks** is not allowed under [Server settings](#change-server-settings). While it is allowed, such a request appears as **Unassigned**; a refused one may also hit the limit of 4 outstanding unassigned requests per address (HTTP 409). A source on a loopback address or in the shared address space (100.64.0.0/10) that matches no environment is refused before it is recorded, so it never appears as a waiting **Unassigned** request. Enroll such a host from an address in its environment's network list. A one-use code requires the specified address. A bulk code requires the address to belong to the code's environment. A missing address assignment prevents a pending host from appearing. In tenant mode, see also [Networks of added tenants](#networks-of-added-tenants).
+2. If the Windows wizard reports **HTTP 403**, check the source address in **History** for the refused enrollment. Adoption refuses an address that matches more than one environment, and an address in no environment while **Computers outside known networks** is not allowed under [Server settings](#change-server-settings). While it is allowed, such a request appears as **Unassigned**; a refused one may also hit the limit of 4 outstanding unassigned requests per address (HTTP 409). A source on a loopback address or in the shared address space (100.64.0.0/10) that matches no environment is refused before it is recorded, so it never appears as a waiting **Unassigned** request. Enroll such a host from an address in its environment's network list. A one-use code requires the specified address. A bulk code requires the address to belong to the code's environment. A missing address assignment prevents a pending host from appearing. In tenant mode, see also [Networks of added tenants](#networks-of-added-tenants).
 3. Review the production, staging and lab networks under [Server settings](#change-server-settings) → **Device networks**. Preserve existing entries and add only the intended addresses. Saving restarts the service. For **HTTP 401**, check whether adoption is enabled or the supplied code is still valid.
 4. Retry after a definite refusal and successful cleanup. If the outcome is uncertain or state remains, use [agent recovery](agents/README.md) before retrying. Never paste the code into a command line or support message.
 
@@ -1174,8 +1174,8 @@ Opening the review only reads saved information. It does not retrieve the instal
 
 An explicit host choice takes precedence over its group. The group takes precedence over the system default. Pausing certificate requests suspends all three settings. Resuming restores the saved choices.
 
-1. **Windows tray suggestions** starts on for new installations: local Windows administrators can suggest a destination in the tray. On upgrade, an audited choice of the system default, a host override, a group membership or even an empty destination group preserves the previous default. To change the default, open **Settings → Users → Requests and host enrollment** as a global administrator, set **Windows tray suggestions** and confirm.
-2. To set a default for several computers, go to **Windows host groups** on the same page. Choose **Add group…**, enter a unique name, choose who selects the destination and select the computers. Choose **Review group…** and compare the enrollment IDs and individual exceptions. Even in the same environment, two computers can have the same hostname. Confirm your identity and choose **Save group**. Groups are configured after setup and have no connection to user teams.
+1. **Windows tray suggestions** starts on for new installations: local Windows administrators can suggest a destination in the tray. On upgrade, an audited choice of the system default, a host override, a group membership or even an empty destination group preserves the previous default. To change the default, open **Settings → Users → Requests and computer enrollment** as a global administrator, set **Windows tray suggestions** and confirm.
+2. To set a default for several computers, go to **Windows computer groups** on the same page. Choose **Add group…**, enter a unique name, choose who selects the destination and select the computers. Choose **Review group…** and compare the enrollment IDs and individual exceptions. Even in the same environment, two computers can have the same hostname. Confirm your identity and choose **Save group**. Groups are configured after setup and have no connection to user teams.
 3. To make an exception, open **Systems**, choose an active Windows computer and expand **The agent on this computer → Technical details**. Under **This host**, expand **Certificate requests**. Choose **Console administrator chooses** or **Local Windows administrator can suggest a destination**. To remove an exception, choose **Use group default** or **Use system default**. Check the displayed default, choose **Review setting…**, confirm your identity and choose **Save setting**.
 4. At the next successful check-in, a compatible tray lists the services the latest inspection could read, marked **found here**, then the Windows certificate store, then **An administrator chooses**. Nothing is chosen in advance, and **Send request** stays unavailable until the person chooses. If no destination or no service is listed, the tray says why and what helps. Use **Inspect now** to refresh that list. A stale selection can be refused, so check the current setting and inspection before trying again. A Windows browser code always leaves the destination to the console administrator. Linux scope and signed-in console permissions are unchanged.
 
@@ -1183,7 +1183,7 @@ Only active Windows hosts that have checked in and whose enrollment is still val
 
 Choose **Edit…** to rename a group, change its default or update membership. A host can belong to one group. Delete a group only after removing all members. Membership follows the enrollment ID. A new enrollment with the same hostname starts without a group.
 
-To move an active member, enable certificate requests and make sure both groups exist. Under **Settings → Users → Windows host groups**, expand the current group's host count. Check the enrollment ID and choose **Move host…** beside that computer. Select **New group** and choose **Review move…**. Compare **Before** and **After** for new tray requests. An individual setting stays in effect even if the group defaults differ. Confirm your identity and choose **Move host**. The server changes membership in one transaction without falling back to the system default. Other members stay in place.
+To move an active member, enable certificate requests and make sure both groups exist. Under **Settings → Users → Windows computer groups**, expand the current group's host count. Check the enrollment ID and choose **Move computer…** beside that computer. Select **New group** and choose **Review move…**. Compare **Before** and **After** for new tray requests. An individual setting stays in effect even if the group defaults differ. Confirm your identity and choose **Move computer**. The server changes membership in one transaction without falling back to the system default. Other members stay in place.
 
 If the selection is stale, refresh the page and review the current membership and settings again. If the result is uncertain, check both groups and the host's `access.configure` audit event (`moveWindowsHost`, source and destination IDs, revision) before retrying. To undo a move, review and confirm a move back to the original group while it still exists.
 
@@ -1270,6 +1270,8 @@ Credential, identity, address and trust change in one step. For a connection wit
 - **Certificates that cannot be brought back.** An agreement to replace one counted for the old device only. If the new device holds such a certificate, its first delivery asks again.
 - **Copies on the old device.** VERNIMP does not reach them any more. Versions that were delivered to the old device are not cleaned up automatically on the new one.
 - **Tenants.** The new device is claimed for this tenant, and the claim of the old one stays.
+
+If the old device is back at its address instead, for example after a wrong cable or address was corrected, open the stopped delivery and choose **Check again**. VERNIMP reads the identity first and delivers only to the recorded device.
 
 If the recorded device itself answers at the new address, the dialog says **This is the same device at a new address**. Then only its address, credential and trust change. Deliveries, approvals and rollbacks stay, nothing is delivered again, and only production needs the approval.
 
@@ -2072,6 +2074,8 @@ For watches with more than 20 unknown issuances, use **Discovery → Public logs
 
 ### Review a discovery result
 
+**Expired, still in use** under **Show** lists certificates that a network scan still found at a server or device after their end. While there are some, Overview has a quiet line that leads there. Certificates that were replaced since, entries of public logs and an installation without an active scan do not count. VERNIMP does not manage these certificates, so nothing is renewed: replace them, or choose **Let VERNIMP manage it…**.
+
 An inventory match identifies a certificate. An IP check separately tests whether the certificate covers that address. For a service used by DNS name, check the intended name under **Watched services**.
 
 On **Discovery → Public logs**, choose **New log source** for crt.sh or Cert Spotter. An administrator selects a saved **Primary log source** for each domain. **Fallback log source** defaults to **Off**, including on existing watches. To allow automatic fallback, save a second source, check its HTTPS endpoint and select it on that watch. Only choose providers authorized to receive the domain. This choice belongs to the individual watch after setup because every additional recipient needs authorization.
@@ -2254,7 +2258,7 @@ VERNIMP always asks again, whatever you chose, for these actions:
 | Sign out everybody else | Everybody who is signed in loses unsaved work. |
 | Add or enable a user, change a role, reset or change a password | It gives access that lasts longer than the session. |
 | Retire or delete a user | A retired account never comes back. |
-| Change **Requests and host enrollment** or the Windows request destinations under **Settings → Users** | It decides who can send requests and which hosts can ask to join. |
+| Change **Requests and computer enrollment** or the Windows request destinations under **Settings → Users** | It decides who can send requests and which hosts can ask to join. |
 | Switch on an ACME profile, create an EAB credential, renew an ACME grant, approve enrollment for SCEP or EST | Devices get certificates with it long after your session. |
 | Allow a certificate template for Windows logon | Whoever gets such a certificate can sign in to Windows with it. |
 | In **Server settings**: allow public addresses, hosts without a code or hosts outside known networks, add rules for certificate requests, add something as staging or lab, change the source of updates | It lets somebody in for good, or VERNIMP then acts without a person who approves. Other server settings, and taking one of these back, need no new confirmation. |
@@ -2629,7 +2633,7 @@ VERNIMP can take over the renewal of a certificate that a server already uses. I
 3. Choose **Set up certificate**. The dialog then leads to the system that receives the new certificate. The address and port where the old one was found are filled in on the new connection and as the address to check after delivery.
 4. Issue the certificate and deliver it. **Verified** appears only after VERNIMP has seen the new certificate on that address.
 
-The environment follows the CA, the DNS providers and the system, and can be raised but not lowered. For a CA that VERNIMP cannot reach, choose **Create manual CSR** on the monitored endpoint.
+The environment follows the CA, the DNS providers and the system, and can be raised but not lowered. For a CA that VERNIMP cannot reach, choose **Create a manual CSR** on the monitored endpoint.
 
 **Drop a plan.** If a system was chosen in the dialog, the certificate has a draft of the delivery. The draft keeps that system from being removed. Choose **Remove draft…** on the certificate in **Discovery**. The certificate itself stays. To start over, remove it from inventory. The one found on the server can then be taken over again.
 

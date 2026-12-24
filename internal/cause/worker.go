@@ -113,7 +113,7 @@ func init() {
 			if restore, _ := ev["restore"].(bool); restore {
 				return "The agent could not restore the previous certificate. Check the current selection and the previous certificate's key before retrying." + hostReported(ev)
 			}
-			return "The agent reported that binding did not complete; check local read-only mode, whether the agent imported the certificate, shared addresses and the actual previous selection before retrying." + hostReported(ev)
+			return "The agent reported that it could not select the certificate; check local read-only mode, whether the agent imported the certificate, shared addresses and the actual previous selection before retrying." + hostReported(ev)
 		},
 		WorkerBindSideEffect: func(c Cause, _ bool) string {
 			ev := c.Evidence
@@ -145,34 +145,34 @@ func farmNotRestored(evidence map[string]any) string {
 
 // The refusals of the agent: what it refused and what to do about it.
 var hostRefusals = map[string]struct{ what, next string }{
-	"path_not_allowed":                    {"a certificate path is outside the Linux host's configured scope or cannot be opened safely", "Check the path and its parent permissions on the computer."},
-	"unit_not_allowed":                    {"the service unit or profile is outside the Linux host's configured scope", "Check the configured unit and profile on the computer."},
+	"path_not_allowed":                    {"a certificate path is outside the Linux computer's configured scope or cannot be opened safely", "Check the path and its parent permissions on the computer."},
+	"unit_not_allowed":                    {"the service unit or profile is outside the Linux computer's configured scope", "Check the configured unit and profile on the computer."},
 	"linux_config_test_failed":            {"the Linux service configuration test failed and the previous files were restored", "Run the service's configuration test on the computer and correct its configuration before retrying."},
 	"linux_activation_failed":             {"the service did not reload, restart or keep running, so the agent restored the previous files and tried to activate them again", "Check the service's journal on the computer and correct the cause before retrying."},
 	"linux_container_not_ready":           {"the container is not ready for a restart, so the agent restored the previous files and did not restart it", "Run sudo journalctl -u 'vernimp-config-test@*' -n 20 on the computer. It names the cause: another container under the same name, a container that does not run, or files that it does not read from a bind mount."},
 	"linux_file_set_changed":              {"the Linux certificate files do not match the previous selection or the agent's delivery record", "Review the current files and previous delivery on the computer."},
-	"linux_file_owner_not_allowed":        {"a file owner or group is outside the Linux host's delivery scope", "Check the file's numeric UID and GID against the binding and the computer's scope."},
-	"linux_chain_not_allowed":             {"the certificate chain is unsuitable for delivery to the Linux host", "Check that the chain contains only the issuing intermediates, in order, and leave the root out."},
-	"linux_password_unavailable":          {"the computer's PKCS#12 password is unavailable", "Check the password reference on this computer's binding."},
+	"linux_file_owner_not_allowed":        {"a file owner or group is outside the Linux computer's delivery scope", "Check the file's numeric UID and GID against the place and the computer's scope."},
+	"linux_chain_not_allowed":             {"the certificate chain is unsuitable for delivery to the Linux computer", "Check that the chain contains only the issuing intermediates, in order, and leave the root out."},
+	"linux_password_unavailable":          {"the computer's PKCS#12 password is unavailable", "Check the password reference on this computer's place."},
 	"worker_read_only":                    {"the computer is set to read-only, so it imports and binds nothing", "An administrator of the computer turns delivery on by running the installer again with -EnableDelivery; then retry."},
 	"powershell_logging_active":           {"PowerShell Module Logging or Transcription is on there, or whether it is cannot be read", "Turn it off for that computer by policy, or leave the computer read-only; then retry."},
 	"import_leaf_foreign_key":             {"the certificate is already installed with a key VERNIMP did not deliver", "Check what uses it and remove it on the computer, or deliver a new certificate."},
 	"import_leaf_selected":                {"the RDP listener or RD Gateway uses the installed certificate, and importing would replace its key", "Select another certificate there by hand, then retry."},
 	"adcs_directory_unavailable":          {"the agent could not read the certificate authorities in Active Directory", "Check that the computer is joined to the domain and reaches a domain controller, then detect again. You can also enter the CA and the template name."},
 	"import_selection_unreadable":         {"the RDP listener or RD Gateway selection cannot be read, so whether the installed certificate is in use is unknown", "Check those roles on the computer, then retry."},
-	"binding_http_sys_rdgw":               {"RD Gateway uses this HTTPS port, so it is not bound through IIS", "Set the gateway's certificate with an rdgw binding."},
+	"binding_http_sys_rdgw":               {"RD Gateway uses this HTTPS port, so it is not bound through IIS", "Set the gateway's certificate with an RD Gateway place."},
 	"binding_http_sys_foreign_owner":      {"the HTTP.sys entry of this endpoint belongs to another application than IIS", "Find its owner with netsh http show sslcert; deliver to that application, or move the IIS binding to another port."},
 	"binding_http_sys_absent_specific_ip": {"this address has no HTTP.sys entry yet, and creating one would take precedence over other users of the port", "Assign the first certificate by hand, then retry."},
 	"binding_http_sys_absent_sni":         {"HTTP.sys has no entry for this host name and port", "Check what else uses the port and assign the first certificate by hand, then retry."},
 	"binding_http_sys_sni_shadows":        {"another application owns the 0.0.0.0 or [::] entry of this port, and clients that send this host name would get the IIS certificate instead", "Check netsh http show sslcert; this host name cannot be delivered on that port while that entry exists."},
 	"binding_http_sys_unreadable":         {"the HTTP.sys entry or the RD Gateway configuration cannot be read", "Check both on the computer, then retry."},
-	"binding_http_sys_rdgw_unconfigured":  {"RD Gateway is installed but not configured, so an IIS binding on its port (443 unless changed) is refused", "Configure the gateway and set its certificate with an rdgw binding, or remove the role and retry."},
+	"binding_http_sys_rdgw_unconfigured":  {"RD Gateway is installed but not configured, so an IIS binding on its port (443 unless changed) is refused", "Configure the gateway and set its certificate with an RD Gateway place, or remove the role and retry."},
 	"binding_iis_write_held":              {"an earlier write to this address and port did not pass its checks and is on hold", "On the computer, check netsh http show sslcert and the IIS bindings, release the hold with Clear-WorkerHold.ps1, then retry."},
 	"binding_iis_tls_flags_unsupported":   {"the IIS binding has TLS settings that this delivery cannot keep", "Assign the first certificate in IIS by hand, then deliver again. An agent before 1.1.40 refuses every binding with these settings. Update it first."},
 	"binding_certificate_not_delivered":   {"the certificate was not delivered by this agent, or its key link has changed", "Deliver the certificate again; if it was installed by hand, remove it first."},
 	"binding_certificate_validity":        {"the certificate is not valid at the computer's time", "Check the computer's clock and the certificate's dates, then retry."},
 	"binding_certificate_usage":           {"the certificate is not usable for server authentication", "Issue a certificate for server authentication."},
-	"binding_shared_iis_endpoint":         {"another IIS binding shares this HTTP.sys entry, so the change would also change it", "Give the binding its own address, port or SNI host name, or assign the certificate by hand."},
+	"binding_shared_iis_endpoint":         {"another IIS binding shares this HTTP.sys entry, so the change would also change it", "Give the place its own address, port or SNI host name, or assign the certificate by hand."},
 
 	"binding_http_sys_extended_unreadable": {"extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, cannot be read, so whether a change keeps them cannot be checked", "Check netsh http show sslcert on the computer, then retry or assign the certificate by hand."},
 }

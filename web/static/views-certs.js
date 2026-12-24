@@ -249,14 +249,13 @@
   const secureButton = (label, consumer, certificateId, tone, teamManaged = consumer.teamManaged) => button(label, { action: 'secure-place', data: { consumer: consumer.id, certificate: certificateId }, tone,
     allowed: may('manage') || !!teamManaged, reason: roleReason('manage') });
 
+  /** The next scheduler pass delivers the version that was issued a moment ago to this place. */
+  const followsRenewal = (c, { binding: b, consumer }) => !c.paused && !c.reissueDelivery && !b.waiting &&
+    c.issueJob?.state === 'succeeded' && V.ui.clock.now() - Date.parse(c.versions[0]?.issuedAt) < 120000 &&
+    b.versions?.length > 0 && !b.approvalNeeded && !b.switchPending && b.firstDelivery !== 'hold' && model.bindingDelivery(b)?.versionNumber < c.currentVersion &&
+    !consumer.paused && !consumer.deliveryWindow && !model.deliveryHold(consumer);
   /** The next scheduler pass starts a delivery: a requested first one, or that of a version issued a moment ago. */
-  function deliveryDue(c) {
-    if (c.paused || c.reissueDelivery) return false;
-    const fresh = c.issueJob?.state === 'succeeded' && V.ui.clock.now() - Date.parse(c.versions[0]?.issuedAt) < 120000;
-    return c.rows.some(({ binding: b, consumer }) => b.waiting ? model.startsSoon(b)
-      : fresh && b.versions?.length > 0 && !b.approvalNeeded && b.firstDelivery !== 'hold' && model.bindingDelivery(b)?.versionNumber < c.currentVersion &&
-        !consumer.paused && !consumer.deliveryWindow && !model.deliveryHold(consumer));
-  }
+  const deliveryDue = (c) => c.rows.some((row) => row.next.follows || followsRenewal(c, row) || (!c.paused && !c.reissueDelivery && model.startsSoon(row.binding)));
 
   function certificatePrimary(c, rows, job, recovery) {
     if (c.source) return { kind: 'none' };
@@ -317,10 +316,10 @@
       const name = hold.host.hostname;
       return { kind: 'allow-delivery', row: todo, host: hold.host,
         note: hold.mode === 'unknown'
-          ? `Version ${c.currentVersion || todo.next.version} is ready. The server did not report whether ${name} accepts deliveries. Open the host to check its mode.`
+          ? `Version ${c.currentVersion || todo.next.version} is ready. The server did not report whether ${name} accepts deliveries. Open the computer to check its mode.`
           : may('manage')
-            ? `Version ${c.currentVersion || todo.next.version} is ready, but ${name} is in inspect-only mode. Once delivery is allowed on the host, this version can start delivering right away.`
-            : `Version ${c.currentVersion || todo.next.version} is ready, but ${name} is in inspect-only mode. An administrator must allow delivery on the host first.` };
+            ? `Version ${c.currentVersion || todo.next.version} is ready, but ${name} is in inspect-only mode. Once delivery is allowed on the computer, this version can start delivering right away.`
+            : `Version ${c.currentVersion || todo.next.version} is ready, but ${name} is in inspect-only mode. An administrator must allow delivery on the computer first.` };
     }
     if (todo) {
       const retry = todo.next.kind === 'retry';
@@ -330,7 +329,7 @@
     }
     const review = rows.find((r) => ['review', 'recover', 'switch'].includes(r.next.kind));
     if (review) return { kind: 'review', row: review, note: review.next.note };
-    const first = rows.find((r) => r.binding.waiting && r.next.kind === 'wait');
+    const first = rows.find((r) => (r.binding.waiting || r.next.follows) && r.next.kind === 'wait');
     if (first) return { kind: 'wait', row: first, note: first.next.note };
     const waiting = rows.find((r) => r.next.kind === 'deliver' && r.binding.redelivery);
     return waiting ? { kind: 'review', row: waiting, lead: 'Not in use yet.', note: waiting.next.note } : null;
@@ -671,7 +670,7 @@
     if (checkFirst && hold.mode === 'inspect') return html`<p class="notice" role="status"><strong>Inspect-only mode.</strong>
       You can check LDAPS now. Before installing, <a href="${hostHref(hold.host)}">review delivery on ${name}</a>.</p>`;
     if (hold.mode === 'unknown') return html`<div class="notice" role="status"><p><strong>Delivery mode unknown.</strong>
-      The server did not report whether ${name} accepts deliveries. Open the host to check before delivering.</p>
+      The server did not report whether ${name} accepts deliveries. Open the computer to check before delivering.</p>
       <div class="actions">${linkButton(`Open ${name}`, hostHref(hold.host))}</div></div>`;
     return html`<div class="notice" role="status" ${id && html`id="${id}"`}><p><strong>${name} is in inspect-only mode.</strong>
       ${may('manage') ? 'VERNIMP only reads from it and cannot deliver certificates yet.'
@@ -831,7 +830,7 @@
     const count = progress.filter(p => p.done).length;
     return panel(`Change to version ${plan.version.number}`, html`
       <p role="status" id="change-progress" tabindex="-1"><strong>${count} of ${progress.length} systems verified.</strong>
-        ${plan.busy ? 'Reviewing the selected consumer…' : plan.error || (!next ? 'All selected services passed their checks.'
+        ${plan.busy ? 'Reviewing the selected system…' : plan.error || (!next ? 'All selected services passed their checks.'
           : next.ready ? 'Review and confirm one system at a time.' : 'Stopped here. Check the result before continuing.')}</p>
       ${table(['System and services', 'Previous delivery → target', 'Result', 'Actions'], progress.map(p => {
         const { group, step, status } = p;
@@ -1236,6 +1235,9 @@
   V.certificateNext = (c, showLeaked) => {
     const recovery = c.issueJob ? model.issueRecovery(c.issueJob, c.adcsRequest) : c.adcsRequest?.canRecover ? 'adcs_recover' : '';
     const leaked = V.leakedKey?.steps(c, showLeaked);
+    // Nobody has to start what starts by itself. If it does not, the next reading of the page offers it.
+    for (const row of c.rows) if (row.next.kind === 'deliver' && followsRenewal(c, row))
+      row.next = { kind: 'wait', follows: true, note: `Version ${c.currentVersion} is on its way. Its delivery starts by itself in a moment.` };
     // The next step for a leaked key is in its panel.
     const primary = leaked?.leads ? { kind: 'none' } : certificatePrimary(c, c.rows, c.issueJob, recovery);
     const markup = (tone) => primary.kind === 'review' && primary.row?.next.href ? linkButton(primary.row.next.label, primary.row.next.href, tone)
@@ -1491,7 +1493,7 @@
       return resume.toString();
     },
     unavailable({ caProfiles, dnsProfiles, missingAgent }, route = {}) {
-      if (missingAgent) return html`<p role="alert">This host and service are no longer available together. <a href="#hosts">Review the enrolled host</a> before creating a certificate.</p>`;
+      if (missingAgent) return html`<p role="alert">This computer and service are no longer available together. <a href="#hosts">Review the computer</a> before creating a certificate.</p>`;
       const issuers = caProfiles.filter((p) => p.source !== 'manual');
       if (issuers.some((p) => p.source !== 'acme' || dnsProfiles.length || V.ui.role() === 'admin')) return '';
       const resume = views['certificate-new'].setupQuery(route);
@@ -1870,7 +1872,7 @@
           return api.call('createConsumer', { body, idempotencyKey: keyFor(body, 'consumer') });
         },
         onSuccess(r) {
-          V.forms.created(r, 'Consumer added. The next step is to bind a certificate to it.');
+          V.forms.created(r, 'System added. Next, choose a certificate for it.');
           return onSaved(r);
         },
       });
@@ -1888,7 +1890,7 @@
   function serviceSuggestions(adapter, host) {
     if (!adapter?.binding_kinds?.length) return '';
     const worker = adapter.capabilities.async_external_actor;
-    if (worker && !host) return html`<p>Choose an enrolled host to see service suggestions.</p>`;
+    if (worker && !host) return html`<p>Choose a computer to see service suggestions.</p>`;
     const linux = worker && host.linux;
     const agentPlatform = linux ? 'linux' : worker && host.agent_version ? 'windows' : '';
     if (worker && !agentPlatform) return html`<p>Service suggestions will appear once the agent reports its operating system.</p>`;
@@ -1933,7 +1935,7 @@
           !/\.(pem|crt|cer|cert|key)$/i.test(value)) return 'Enter an absolute file path ending in .pem, .crt, .cer, .cert or .key. Avoid empty, . and .. path segments.';
       const root = scope.paths.filter(dir => value.startsWith(dir + '/')).sort((a, b) => b.length - a.length)[0];
       if (!root || (scope.direct_paths?.includes(root) && value.slice(root.length + 1).includes('/')))
-        return 'Choose a file in a directory allowed by this host. Check the directory scope under Agents.';
+        return 'Choose a file in a directory allowed by this computer. Check the directory scope under Agents.';
       return '';
     };
     const fields = [
@@ -1945,7 +1947,7 @@
     ];
     if (template.key_owner === 'service') fields.push({
       name: prefix + 'key_uid', label: 'Service account UID', type: 'text', required: true,
-      hint: 'Enter the numeric UID of the dedicated service account allowed on this host.',
+      hint: 'Enter the numeric UID of the dedicated service account allowed on this computer.',
       validate: value => /^[1-9][0-9]*$/.test(value) && Number(value) <= 2147483647 ? '' : 'Enter a positive service UID up to 2147483647.',
     });
     const params = { unit: template.unit, fullchain_path: values[prefix + 'fullchain_path'], key_path: values[prefix + 'key_path'] };
@@ -1957,7 +1959,7 @@
       value: [{ host: '', port: template.port }],
       hint: template.proxy_listener
         ? 'Use the proxy’s client-facing address and direct TLS port. Enter the site name clients request (SNI). Avoid the backend and admin port. Only a live check by VERNIMP can verify this binding.'
-        : `Enter the host and TLS server name for ${protocol} on port ${template.port}. Only a live check by VERNIMP can verify this binding.`,
+        : `Enter the host name and TLS server name for ${protocol} on port ${template.port}. Only a live check by VERNIMP can verify this binding.`,
       validate: rows => !template.proxy_listener && rows.some(row => Number(row.port) !== template.port)
         ? `Use ${protocol} on port ${template.port} for this template.` : '' });
     return { fields, params, endpoints: values[prefix + 'endpoints'] };
@@ -1965,14 +1967,14 @@
 
   const linuxFileRoles = { certificate: 'Certificate', fullchain: 'Full chain', combined: 'Combined PEM', chain: 'Chain', key: 'Private key', pkcs12: 'PKCS#12 file' };
   const linuxBindingField = (param) => {
-    if (param === 'unit') return { label: 'Systemd unit', hint: 'Use a unit allowed on the host, such as nginx.service. A name that starts with vernimp-container@ is one Docker container. A delivery restarts it, so it is unavailable for a short time.' };
-    if (param === 'password_secret_id') return { label: 'Password reference', hint: 'Use the reference from Store PKCS#12 password on this host’s page.' };
+    if (param === 'unit') return { label: 'Systemd unit', hint: 'Use a unit allowed on the computer, such as nginx.service. A name that starts with vernimp-container@ is one Docker container. A delivery restarts it, so it is unavailable for a short time.' };
+    if (param === 'password_secret_id') return { label: 'Password reference', hint: 'Use the reference from Store PKCS#12 password on this computer’s page.' };
     const match = /^([a-z0-9]+)_(path|uid|gid|mode)$/.exec(param);
     if (!match || !Object.hasOwn(linuxFileRoles, match[1])) return null;
     const [, role, field] = match;
     const privateFile = ['key', 'combined', 'pkcs12'].includes(role);
     const fields = {
-      path: ['path', 'Enter an absolute path in a directory allowed on the host.'],
+      path: ['path', 'Enter an absolute path in a directory allowed on the computer.'],
       uid: ['owner UID', 'Defaults to 0 (root).'],
       gid: ['group GID', 'Defaults to 0 (root).'],
       mode: ['mode', privateFile ? 'Use 0600 (default) or 0640.' : 'Use a four-digit octal mode such as 0644 (default).'],
@@ -2043,7 +2045,7 @@
   const httpSysFields = {
     address: { label: 'IP address or host name', hint: 'The address of the registration. 0.0.0.0 and :: are separate registrations. Enter IPv6 without brackets.' },
     port: { label: 'Port' },
-    app_id: { label: 'Application ID', hint: 'Shown by netsh http show sslcert on the host. IIS and other Windows roles have their own binding types.' },
+    app_id: { label: 'Application ID', hint: 'Shown by netsh http show sslcert on the computer. IIS and other Windows roles have their own binding types.' },
   };
   // What the fields and the live check of a Windows service need to say.
   const serviceFields = { http_sys_app: httpSysFields,
@@ -2068,7 +2070,7 @@
   }
   const storeKind = model.STORE_KIND;
   const presenceWords = {
-    found: ' · found on this host',
+    found: ' · found on this computer',
     idle: ' · no certificate in use yet',
     unknown: ' · not confirmed',
   };
@@ -2097,7 +2099,7 @@
 
   /** Where the host's own report comes from, said plainly, with the way to inspect it. */
   function inspectionNote({ host, inspection, hostMissing }, hidden, places) {
-    if (hostMissing) return html`<p class="notice" role="status"><strong>No active host is linked to this system.</strong>
+    if (hostMissing) return html`<p class="notice" role="status"><strong>No active computer is linked to this system.</strong>
       VERNIMP cannot tell which Windows services are installed, so every supported service is listed. <a href="#agents">Open Agents</a> to check the agent.</p>`;
     if (!host || !inspection) return '';
     const open = may('deploy') ? button('Inspect now', { action: 'inspect-host', data: { id: host.id } }) : html`<a href="#hosts/${encodeURIComponent(host.id)}">Open ${host.hostname}</a>`;
@@ -2111,7 +2113,7 @@
     const unconfirmed = places.filter((p) => p.presence === 'unknown' && p.agent_platform === 'windows');
     return html`<p class="hint" role="status">Services come from the inspection of <a href="#hosts/${encodeURIComponent(host.id)}">${host.hostname}</a> ${when(inspection.at)}. This is what the agent reported, not a live check.
       ${hidden.length > 0 && html` Not listed, because the inspection found them missing: ${hidden.map((k) => model.placeLabel(k)).join(', ')}.`}
-      ${unconfirmed.length > 0 && html` Services marked “not confirmed” could not be read. Check them on the host or inspect it again.`}</p>`;
+      ${unconfirmed.length > 0 && html` Services marked “not confirmed” could not be read. Check them on the computer or inspect it again.`}</p>`;
   }
 
   views['binding-new'] = {
@@ -2206,7 +2208,7 @@
           query.set('place', place);
         } else if (requested) query.set('requested', requested);
         return html`${title('New binding')}${panel('There is no certificate to bind', html`<p>Define the certificate first. You’ll come back here to review the binding for ${consumer.name}.</p><div class="actions">${linkButton('New certificate', '#certificates/new?' + query, 'primary')}
-            ${linkButton('Create manual CSR', '#certificates/manual/new?' + query)}</div>
+            ${linkButton('Create a manual CSR', '#certificates/manual/new?' + query)}</div>
           <p class="hint">With a manual CSR, you obtain the signature and return the certificate at each renewal.</p>`)}`;
       }
       const automatic = places.length === 1 && places[0].endpoint_from_target;
@@ -2219,7 +2221,7 @@
         ${requested && !kind && html`<p class="next-step" id="requested-destination"><strong>Requested: ${V.requestDestinationName?.(requested) || requested}.</strong>
           ${places.some((p) => p.kind === ({ windows_ldaps: 'ldaps', files: 'pem_files', openclaw: 'openclaw_gateway', tomcat: 'pkcs12_unit' }[requested] || requested))
             ? 'Choose it under Where on the system, or another destination if the requester agrees.'
-            : 'It is not offered for this host. Confirm with the requester before choosing another destination.'}</p>`}
+            : 'It is not offered for this computer. Confirm with the requester before choosing another destination.'}</p>`}
         ${inspectionNote(data, hidden, places)}
         ${elsewhere.length > 0 && html`<p class="hint">${elsewhere.length === 1 ? `${model.ownConsumerName(elsewhere[0])} is not listed, because it needs a system of its own.`
           : `Not listed, because each needs a system of its own: ${elsewhere.map(model.ownConsumerName).join(', ')}.`} ${another(elsewhere.length === 1 ? elsewhere[0] : null)}</p>`}
@@ -2248,7 +2250,7 @@
       const agentHint = (consumer.agentPlatform === 'windows' || windowsHost) && kinds.some(model.isStore)
         ? 'The Windows Certificate Store only installs the certificate. Every other choice also switches that service to it.'
         : consumer.agentPlatform === 'windows' || windowsHost ? 'Choose the Windows service that will use this certificate.'
-        : consumer.agentPlatform === 'linux' ? 'Showing Linux services. Check that the service is installed on this host.'
+        : consumer.agentPlatform === 'linux' ? 'Showing Linux services. Check that the service is installed on this computer.'
           : adapter?.capabilities?.async_external_actor ? 'The agent has not reported its operating system yet. Both Windows and Linux services are listed.'
             : 'Choose the service that will use this certificate.';
       const [placeKind, encodedParams] = (route.place || '').split('?', 2);
@@ -2261,11 +2263,11 @@
       const stored = (consumer.bindings || []).filter((b) => storeKinds.has(b.kind));
       const presenceHint = (kind) => {
         if (!windowsHost || kind.agent_platform !== 'windows' || model.isStore(kind)) return '';
-        const name = agentHost?.hostname || 'this host';
+        const name = agentHost?.hostname || 'this computer';
         if (kind.presence === 'found') return ` The last inspection of ${name} found this service.`;
         if (kind.presence === 'idle') return ` The last inspection of ${name} read this service but reported no certificate in use.`;
         return inspection.state === 'reported'
-          ? ` The last inspection of ${name} could not confirm that this service is installed. Check it on the host before delivery.`
+          ? ` The last inspection of ${name} could not confirm that this service is installed. Check it on the computer before delivery.`
           : ` VERNIMP has no inspection result for this service. Check that it is installed on ${name}.`;
       };
       const optionLabel = (k) => model.placeLabel(k) +
@@ -2292,7 +2294,7 @@
         const here = stored.find((b) => b.certificateId === certificateId);
         const others = stored.filter((b) => b.certificateId !== certificateId).map((b) => b.certificateName).filter(Boolean);
         return html`Installs the certificate and its private key in the certificate store of this computer: Local Computer → Personal.
-          No service is changed or restarted. After each delivery the agent reads the store back on the host. There is no live check, so this binding is never shown as verified.
+          No service is changed or restarted. After each delivery the agent reads the store back on the computer. There is no live check, so this binding is never shown as verified.
           ${here ? html` <strong>This certificate is already in this store.</strong> <a href="${bindingHref(consumer, here)}">Open its binding</a> to deliver or review it.`
             : others.length ? ` Already in this store: ${others.join(', ')}. Each certificate is its own binding and renews on its own.` : ''}`;
       };
@@ -2301,11 +2303,11 @@
       // The server checks the same before pairing and before every delivery.
       const controller = agentHost?.hostname || '';
       const controllerProblem = !controller
-        ? html`LDAPS needs the active enrolled host of ${consumer.name}, and none is available. <a href="#agents">Open Agents</a> to check that the domain controller is enrolled and active, then add the binding again.`
-        : !controller.includes('.') ? html`The enrolled host ${controller} has no full DNS name, so it cannot be confirmed as a domain controller. Enroll it with its full DNS name, then add LDAPS.` : '';
+        ? html`LDAPS needs the active computer of ${consumer.name}, and none is available. <a href="#agents">Open Agents</a> to check that the domain controller is enrolled and active, then add the binding again.`
+        : !controller.includes('.') ? html`The computer ${controller} has no full DNS name, so it cannot be confirmed as a domain controller. Enroll it with its full DNS name, then add LDAPS.` : '';
       const domainControllerField = () => ({ name: 'param.dc_fqdn', label: 'Domain controller DNS name', type: 'text', required: true,
         value: controllerProblem ? '' : controller, derivedValue: true, readOnly: true,
-        hint: controllerProblem || 'Set from the enrolled host. VERNIMP checks LDAPS on port 636.',
+        hint: controllerProblem || 'Taken from the computer. VERNIMP checks LDAPS on port 636.',
         requiredText: controllerProblem ? 'LDAPS is not available for this system. See the note above.' : undefined });
       const namesController = (certificate) => !certificate?.names?.length ||
         certificate.names.some((name) => name.toLowerCase() === controller.toLowerCase());
@@ -2372,11 +2374,11 @@
           options: kinds.map((k) => ({ value: k.kind, label: optionLabel(k) })),
           hint: creating ? 'You can choose this now. It is kept while you define the certificate.'
             : model.isStore(kind) ? storeHint(certificateId)
-            : template ? 'Confirm the generic_unit profile on the host. The host checks the configuration before reload or restart. A restart can interrupt connections.'
+            : template ? 'Confirm the generic_unit profile on the computer. The computer checks the configuration before reload or restart. A restart can interrupt connections.'
             : kind?.pem_templates?.length && !templates.length && !adoption && !draft
-              ? 'No matching service template. Check the active host’s reported directories and allowed units under Agents, then reopen this form. You can also enter the settings manually.'
-            : unchecked ? 'A delivery reloads or restarts the service, as allowed on the host. A restart ends its connections. VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified. To restart the service yourself, choose PEM certificate and key files instead.'
-            : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the host briefly disconnects clients.'
+              ? 'No matching service template. Check the active computer’s reported directories and allowed units under Agents, then reopen this form. You can also enter the settings manually.'
+            : unchecked ? 'A delivery reloads or restarts the service, as allowed on the computer. A restart ends its connections. VERNIMP cannot see over the network which certificate this service uses, so a delivery is never verified. To restart the service yourself, choose PEM certificate and key files instead.'
+            : gateway ? 'Use the two PEM files configured in OpenClaw. The gateway normally picks up changes automatically. A restart configured on the computer briefly disconnects clients.'
             : kind?.endpoint_from_target && kind.affects_control_channel && !kind.read_back_only
               ? 'This changes the management certificate. VERNIMP checks the HTTPS endpoint from the connection after delivery.'
             : kind ? html`${description}${model.ownConsumer(kind) ? ' This system then takes no other binding.' : ''}${presenceHint(kind)}${kind.agent_platform && V.evidence?.service.has(kind.kind) ? " " + V.evidence.service.get(kind.kind) : ""}${kind.affects_control_channel ? html` <strong>This changes the certificate of the connection VERNIMP uses to manage the system.</strong>` : ''}${kind.read_back_only ? ' VERNIMP reads back the selection after delivery. A TLS check cannot confirm it.' : ''}${kind.kind === 'pkcs12_unit' ? ' The agent checks the new file and activates the approved service. A restart can interrupt connections.' : linux && kind.kind !== 'pkcs12_file' ? ' Enter at least one certificate, full chain, or combined PEM path.' : ''}` : agentHint };
@@ -2393,7 +2395,7 @@
         } } : {};
         const setup = templates.length ? [{ name: 'pemTemplate', type: 'select', label: 'Service template', placeholder: 'Enter settings manually',
           options: templates.map(t => ({ value: t.unit, label: `${t.label} (${t.unit})` })),
-          hint: template ? template.guidance : 'These units appear in the host’s last report. Confirm the generic_unit profile and configuration test on the host.' }] : [];
+          hint: template ? template.guidance : 'These units appear in the computer’s last report. Confirm the generic_unit profile and configuration test on the computer.' }] : [];
         if (template) return [certificateField, kindField, ...setup, ...pemSetup(template, data.pemScope, values).fields];
         return [
           certificateField,
@@ -2408,7 +2410,7 @@
                 (gateway && units.length === 1 ? units[0] : '');
               return { name: 'param.unit', label: 'Approved systemd unit', type: 'select', required: true,
                 value: units.includes(selected) ? selected : '', options: units.map((unit) => ({ value: unit, label: unit })),
-                hint: gateway ? 'Only gateways approved for TLS delivery on this host are listed.' : unchecked ? 'Only services that this host allows without a live check are listed.' : 'Only services explicitly allowed for PKCS#12 on this host are listed.' };
+                hint: gateway ? 'Only gateways approved for TLS delivery on this computer are listed.' : unchecked ? 'Only services that this computer allows without a live check are listed.' : 'Only services explicitly allowed for PKCS#12 on this computer are listed.' };
             }
             const copy = linux ? linuxBindingField(p) : serviceFields[kind.kind]?.[p] || (way ? { label: `${way.label}: ${way.field}`, hint: way.hint } : { label: p.replace(/_/g, ' ') });
             if (gateway && p === 'fullchain_path') copy.hint = 'Use the absolute path configured as gateway.tls.certPath.';
@@ -2466,11 +2468,11 @@
             return V.forms.CANCELLED;
           }
           const kind = kinds.find(k => k.kind === v.kind);
-          if (!kind) throw new api.ApiError('Choose an available service on this host.');
+          if (!kind) throw new api.ApiError('Choose an available service on this computer.');
           if (model.isStore(kind) && stored.some((b) => b.certificateId === v.certificateId))
-            throw new api.ApiError('This certificate is already in the Windows Certificate Store on this host. Open its binding to deliver or review it.');
+            throw new api.ApiError('This certificate is already in the Windows Certificate Store on this computer. Open its binding to deliver or review it.');
           const template = v.pemTemplate && !draft && !adoption && pemTemplates(kind, data.pemScope, adapter.capabilities).find(t => t.unit === v.pemTemplate);
-          if (v.pemTemplate && !template) throw new api.ApiError('This service template is unavailable. Check the host and choose a service again.');
+          if (v.pemTemplate && !template) throw new api.ApiError('This service template is unavailable. Check the computer and choose a service again.');
           const setup = template && pemSetup(template, data.pemScope, v);
           const params = setup ? setup.params : {};
           if (!setup) {
@@ -2515,7 +2517,7 @@
           const proxy = kind?.pem_templates?.some(t => t.unit === values.pemTemplate && t.proxy_listener);
           const next = !unissued && kind?.initialization
             ? consumer.worker?.supportsBindingInitialization === false ? 'Review the LDAPS binding before delivery.' : 'Choose Check LDAPS setup to see what the domain controller serves.'
-            : !unissued && proxy ? 'Inspect the host and preview delivery. After delivery, choose Check live and compare the served fingerprint, name and trust results.'
+            : !unissued && proxy ? 'Inspect the computer and preview delivery. After delivery, choose Check live and compare the served fingerprint, name and trust results.'
             : !unissued ? 'Review the certificate version and delivery status.'
             : certificate.renewalSource === 'manual' ? 'Have your CA sign the CSR, then upload the certificate and issuer chain.'
               : 'Review the certificate and choose Issue.';
@@ -2557,7 +2559,7 @@
         name: 'endpoints', label: 'Endpoints to check', type: 'endpoints', required: !optional,
         requiredText: 'Enter at least one endpoint for this binding.',
         value: b.endpoints.map(({ host, port, sni }) => ({ host, port, sni: sni === host ? '' : sni })),
-        hint: 'Enter up to eight endpoints. A blank server name uses the host. ' + (smtp
+        hint: 'Enter up to eight endpoints. A blank server name uses the host name. ' + (smtp
           ? 'Use SMTP STARTTLS on port 25.' : optional
           ? 'Remove all endpoints to turn off live checks for this binding.' : 'This binding needs at least one endpoint.'),
         validate: (rows) => rows.length > 8 ? 'Keep up to eight endpoints.' :
@@ -2684,7 +2686,7 @@
     return html`${V.connections.identitySummary(consumer.profile)}
       ${destinations.some(b => b.firstDelivery === 'hold') && html`<p class="notice">Confirming delivery releases the first delivery hold for every listed binding. Preview leaves the holds in place.</p>`}
       ${destinations.length === 1 ? html`<p>Applies to ${destinationReview(binding, consumer.manifest)}</p>`
-        : html`<p class="notice"><strong>One delivery covers all ${destinations.length} bindings of this certificate on ${consumer.name}.</strong> Start it once. Services sharing a host may change together.</p>
+        : html`<p class="notice"><strong>One delivery covers all ${destinations.length} bindings of this certificate on ${consumer.name}.</strong> Start it once. Services on the same computer may change together.</p>
           <ul class="spaced-list">${destinations.map((b) => html`<li class="break">${destinationReview(b, consumer.manifest)}</li>`)}</ul>`}`;
   };
   const changesTable = (preview, consumer) => preview.changes?.length ? table(['Location', 'Current fingerprint', 'New fingerprint'],
@@ -2774,7 +2776,7 @@
       // Without a receipt too: replacing an expired certificate needs no consent, but it cannot come back.
       const lossy = receipts.length > 0 || !!notice && p.notes.some((n) => n.endsWith(notice));
       return html`<h4>What will change on ${consumer.name}</h4>
-        ${p.observedAt && html`<p>Host inspection from ${when(p.observedAt)}. The agent checks again before writing.</p>`}
+        ${p.observedAt && html`<p>Inspection of the computer from ${when(p.observedAt)}. The agent checks again before writing.</p>`}
         ${changesTable(p, consumer)}
         ${coverageReview(p.coverage, consumer, binding)}
         <h4>Details for ${binding.label}</h4>
@@ -2807,7 +2809,7 @@
     if (rows.length && held.length && rows.every((r) => model.deliveryHold(r.consumer)?.mode === 'inspect'))
       return `Version ${next} will be stored in VERNIMP. Delivery waits until ${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} switched from inspect only to delivery mode.`;
     if (held.length)
-      return `After issuance, VERNIMP schedules delivery to eligible bindings. Bindings on inspect-only hosts (${held.join(', ')}) wait until delivery is allowed.`;
+      return `After issuance, VERNIMP schedules delivery to eligible bindings. Bindings on inspect-only computers (${held.join(', ')}) wait until delivery is allowed.`;
     if (!rows.length) return 'The new version is stored in VERNIMP. Add a binding to deliver it.';
     return 'After issuance, VERNIMP schedules delivery to eligible bindings. Follow delivery and live checks on the page of the system.';
   }
@@ -3559,7 +3561,7 @@
         <p class="notice">Removing this binding can prevent rollback of a previous delivery, including changes to its other bindings.</p>
         ${model.isActive(deployment) && html`<p>VERNIMP can withdraw a planned change. If the delivery is already running, wait for it to finish. ${deliveryLinks(deployment)}</p>`}
         ${model.isParked(deployment) && (model.nameBlockedBinding(deployment, b)
-          ? html`<p>The version missing the domain controller’s DNS name stopped before it reached the host. You can remove this binding without retrying.</p>`
+          ? html`<p>The version missing the domain controller’s DNS name stopped before it reached the computer. You can remove this binding without retrying.</p>`
           : html`<p class="notice">If this delivery already changed the binding, resolve it before removing the binding. ${deliveryLinks(deployment)}</p>`)}
         <p>To manage this service again, add a new binding and review its delivery approval.</p>`,
       confirm: 'Remove binding', tone: 'danger', hasKey: false,
@@ -3596,7 +3598,7 @@
     const worker = consumer.manifest?.capabilities.async_external_actor;
     const root = openModal(
       html`<h2 id="modal-title">Preview on ${consumer.name}</h2>
-        <p>${worker ? 'Uses the latest host inspection' : 'Reads the system'} to show what a delivery of version ${binding.versions[0]?.number} would change. Nothing is written.</p>
+        <p>${worker ? 'Uses the latest inspection of the computer' : 'Reads the system'} to show what a delivery of version ${binding.versions[0]?.number} would change. Nothing is written.</p>
         ${deliveryScope(consumer, binding)}
         <div id="preview-result" aria-live="polite"><p class="muted">${worker ? 'Loading the inspection…' : 'Reading the system…'}</p></div>
         <div class="dialog-footer"><button type="button" id="action-cancel">Close</button></div>`,
@@ -3609,7 +3611,7 @@
       const object = r.observedAt
         ? (r.objectExists ? 'appeared in the inspection inventory.' : 'was absent from the inspection inventory.')
         : (r.objectExists ? 'already exists on the system.' : 'would be created on the system.');
-      put(target, html`${r.observedAt && html`<p>Host inventory read ${when(r.observedAt)}. The delivery reads the host again before writing.</p>`}
+      put(target, html`${r.observedAt && html`<p>Inventory of the computer read ${when(r.observedAt)}. The delivery reads the computer again before writing.</p>`}
         <dl class="definition">
           <div><dt>Certificate object</dt><dd><code>${r.objectName}</code> ${object}</dd></div>
         </dl>

@@ -14,7 +14,7 @@
     consumer: ['Systems', r => `#consumers/${r.id}`],
     service: ['Services', r => `#consumers/${r.consumerId}?binding=${r.id}`],
     monitored_endpoint: ['Watched services', r => `#discovery/monitored-endpoints/${r.id}`],
-    host: ['Hosts', r => (V.ui.role() === 'scoped' ? '#hosts?host=' : '#hosts/') + r.id],
+    host: ['Computers', r => (V.ui.role() === 'scoped' ? '#hosts?host=' : '#hosts/') + r.id],
     connection: ['Connections', r => `#consumers/connections/${r.id}`],
     request: ['Requests', () => '#requests', r => [plain(r.state), r.detail]],
     job: ['Jobs', r => `#jobs/${r.id}`, r => [V.jobWords(r.type), V.jobWords.state(r.state)]],

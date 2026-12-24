@@ -14585,9 +14585,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [total, byFinding]
+                required: [total, byFinding, expiredInUse]
                 properties:
                   total: {type: integer, minimum: 0}
+                  expiredInUse:
+                    type: integer
+                    minimum: 0
+                    description: Unmanaged and candidate certificates that a network scan last saw at their place after they had ended. Replaced certificates and public logs do not count. 0 while no scan is active.
                   byFinding:
                     type: object
                     additionalProperties: {type: integer, minimum: 1}
@@ -14609,8 +14613,8 @@ paths:
       parameters:
       - name: match
         in: query
-        description: Outside includes unmanaged and candidate sightings.
-        schema: {type: string, enum: [outside, unmanaged, candidate, matched]}
+        description: Outside includes unmanaged and candidate sightings. Expired is the part of them that a network scan still saw in use after their end.
+        schema: {type: string, enum: [outside, unmanaged, candidate, matched, expired]}
       - name: finding
         in: query
         schema: {type: string}

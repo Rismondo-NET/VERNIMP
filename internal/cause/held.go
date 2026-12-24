@@ -15,7 +15,7 @@ func init() {
 			opens, _ := c.Evidence["opensAt"].(string)
 			at, err := time.Parse(time.RFC3339, opens)
 			if err != nil {
-				return "The maintenance window of the consumer is closed, and VERNIMP cannot tell when it opens. Nothing was changed. Correct the window on the consumer."
+				return "The maintenance window of the system is closed, and VERNIMP cannot tell when it opens. Nothing was changed. Correct the window on the system."
 			}
 			return "The maintenance window closed before the service was changed. Nothing was changed. The delivery continues when the window opens at " + at.UTC().Format(time.RFC3339) + "."
 		},
@@ -26,9 +26,9 @@ func init() {
 // VERNIMP asks the host again by itself.
 func HeldNext(continues bool) string {
 	if continues {
-		return "Repair the service on the host as the cause says. VERNIMP asks the host again and continues the delivery by itself."
+		return "Repair the service on the computer as the cause says. VERNIMP asks the computer again and continues the delivery by itself."
 	}
-	return "Repair the service on the host as the cause says. Then open the delivery and choose Check again."
+	return "Repair the service on the computer as the cause says. Then open the delivery and choose Check again."
 }
 
 // HeldServices are the causes with which a host holds one service, or waits for

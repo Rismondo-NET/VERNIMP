@@ -28,6 +28,7 @@
     unmanaged: 'Not managed',
     candidate: 'Possible match',
     matched: 'In VERNIMP',
+    expired: 'Expired, still in use',
   };
   const MATCH_RULE = {
     fingerprint: 'Leaf fingerprint',
@@ -103,7 +104,7 @@
   V.discovery = {
     heading,
     scanRestriction,
-    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {} }) : load('discoverySummary'),
+    summary: () => api.isSample() ? Promise.resolve({ total: 0, byFinding: {}, expiredInUse: 0 }) : load('discoverySummary'),
   };
 
   views['discovery-managed'] = {
@@ -434,8 +435,8 @@
           ],
         })
           : empty('No scans', restriction ? 'Administrators can save job settings for later.'
-            : manage ? 'Start with one host and service. Save a manual job, then choose Run now when the range is allowed.'
-              : 'Ask an administrator to set up a job for the hosts and services you need to check.'),
+            : manage ? 'Start with one computer and service. Save a manual job, then choose Run now when the range is allowed.'
+              : 'Ask an administrator to set up a job for the computers and services you need to check.'),
         { actions: manage && restriction && action('Prepare a scan…', 'discovery-edit-scan') })}`;
     },
   };

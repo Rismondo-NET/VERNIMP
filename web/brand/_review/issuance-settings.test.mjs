@@ -111,3 +111,30 @@ test('server choices keep their scope and revision, without sending trust data',
     ...current, recursive: ['192.0.2.2:53'], grantWarningDays: 28, revision: 'previous',
   } }]);
 });
+
+test('the list of CAs has one main button, and the rest is behind More', () => {
+  const head = (role) => { const page = consoleFor(role).render('ca'); return page.slice(0, page.indexOf('<section')).replace(/<nav[^]*?<\/nav>/, ''); };
+  const admin = head('admin'), shown = admin.replace(/<div id="ca-more"[^]*?<\/div>/, '');
+  assert.deepEqual([...shown.matchAll(/<(?:a|button)[^>]*>([^<]+)</g)].map((m) => m[1]), ['More', 'Add an ACME CA']);
+  const menu = admin.match(/<div id="ca-more"[^]*?<\/div>/)[0];
+  assert.deepEqual([...menu.matchAll(/<(?:a|button)[^>]*>([^<]+)</g)].map((m) => m[1]), ['Create VERNIMP CA', 'Add Microsoft AD CS', 'DNS and issuance settings…']);
+  assert.doesNotMatch(head('viewer'), /<button|class="button/, 'nobody gets an empty menu');
+});
+
+test('a new CA asks for what differs from CA to CA; the rest is closed', () => {
+  const { V } = consoleFor('admin');
+  const context = vm.createContext({ window: { Vernimp: V }, location: {}, URL, Intl });
+  vm.runInContext(readFileSync(new URL('../../static/views-issuingca.js', import.meta.url), 'utf8'), context);
+  V.settingsFields = { environment: () => ({ name: 'environment', required: true, value: 'production' }) };
+  const fields = (publicationOrigin, values) => {
+    V.views['issuing-ca-new'].bind(null, { publicationOrigin }, {}, { host: {}, onCancel: () => {} });
+    return V.form.fields({ kind: 'root', ...values });
+  };
+  const open = (list) => [...list.filter((f) => !f.advanced)].map((f) => f.name);
+  const usual = ['kind', 'environment', 'name', 'ekuTemplate', 'leafValidityDays', 'allowedNamePatterns'];
+  assert.deepEqual(open(fields('https://pki.example.test')), usual);
+  // Without an address of its own the CA cannot be created before both are typed: they must not hide.
+  assert.deepEqual(open(fields('')), [...usual, 'issuerUrl', 'crlUrl']);
+  // What stays closed has a value that works.
+  for (const f of fields('https://pki.example.test').filter((f) => f.advanced && f.required)) assert.ok(f.value !== undefined && f.value !== '', f.name);
+});

@@ -929,7 +929,7 @@ test('proxy templates preserve the chosen TLS listeners and SNI without copying 
     let confirmation;
     V.forms.created = (_, message) => { confirmation = message; };
     form.onSuccess({ id: 'binding' }, v);
-    assert.match(confirmation, /Inspect the host.*preview.*Check live.*fingerprint.*trust/);
+    assert.match(confirmation, /Inspect the computer.*preview.*Check live.*fingerprint.*trust/);
   }
   scope.units = [];
   await assert.rejects(form.onSubmit(v), /unavailable/);

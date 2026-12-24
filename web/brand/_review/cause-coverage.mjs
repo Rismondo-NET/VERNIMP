@@ -131,7 +131,7 @@ export async function causeCoverage(c) {
   check('causes: manual-only IIS rollback has no Retry on the job, delivery or binding', !retry.clearJob && !retry.wrappedJob && !retry.wrappedDeployment && !retry.clearDelivery && retry.clearBinding === 'review', JSON.stringify(retry));
   check('causes: a previous-selection mismatch still offers Retry after the operator checks the host', retry.staleJob && retry.staleDelivery, JSON.stringify(retry));
   check('causes: a superseded binding suppresses delivery Retry even with a retryable failure', !retry.supersededDelivery, JSON.stringify(retry));
-  check('causes: exception types use a neutral host detail label', retry.detailLabel === 'Host detail', retry.detailLabel);
+  check('causes: exception types use a neutral label', retry.detailLabel === 'Detail from the computer', retry.detailLabel);
   // The host's detail is a known cause: it is said in words, never as its code.
   check('causes: an unknown delivery outcome explains held rollback, names both actions and shows read-back evidence in words',
     ['Automatic rollback was held back', 'Retry delivery', 'Roll back delivery', 'Read-back reported', 'IIS and HTTP.sys did not confirm the certificate selection']

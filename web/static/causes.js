@@ -89,9 +89,9 @@
     why: 'Why',
     requestedBy: 'Asked for by',
     detail: 'What the server noted',
-    hostReason: 'The host’s code',
-    hostDetail: 'Host detail',
-    hostAlso: 'The host also reported',
+    hostReason: 'The computer’s code',
+    hostDetail: 'Detail from the computer',
+    hostAlso: 'The computer also reported',
     reports: 'Failed reports',
     difference: 'Difference to the CA',
     pausedCertificates: 'Certificates paused',
@@ -104,8 +104,8 @@
     currentApprovalExpiresAt: 'The current approval ends',
     missing: 'Not yet covered',
     propagationDeadline: 'Waits until',
-    dcFqdn: 'Domain controller in the binding',
-    enrolledHost: 'Enrolled host',
+    dcFqdn: 'Domain controller in the place',
+    enrolledHost: 'Enrolled computer',
     servers: 'Servers',
     certificateNames: 'DNS names in the certificate',
     baseline: 'Served on port 636',
@@ -173,7 +173,7 @@
     }
     // The server's sentence usually says it; the fact is for the causes whose sentence does not.
     if (typeof value === 'boolean' && key !== 'held') return null; // the sentence says it
-    if (key === 'held') return value === true && !/holds further IIS writes/.test(ctx.summary) ? ['Hold on the host', 'Further IIS writes to this address and port are refused there'] : null;
+    if (key === 'held') return value === true && !/holds further IIS writes/.test(ctx.summary) ? ['Hold on the computer', 'Further IIS writes to this address and port are refused there'] : null;
     // Yes or no is for the sentences and buttons of a cause, never a fact of its own.
     if (typeof value === 'boolean') return null;
     if (ctx.code === 'clock_offset' && CLOCK_SAID.has(key)) return null;
@@ -181,7 +181,7 @@
     // A binding named by its ID (the first-setup causes) is shown by name where the page knows it, else not at all.
     if (key === 'binding' && typeof value === 'string' && /^[a-z]+_[A-Za-z0-9]+$/.test(value)) {
       const name = ctx.nameOf ? ctx.nameOf(value) : '';
-      return name && name !== value ? ['Binding', name] : null;
+      return name && name !== value ? ['Place', name] : null;
     }
     if (key === 'binding' && typeof value === 'string') return [LABELS.binding || 'Place', placeWords(value)];
     // A SHA-256 fingerprint under any name (baseline, target, selected) is shown as a fingerprint.
@@ -348,7 +348,7 @@
       else if (next.want === 'approve') button = ctx.approve || (next.href ? linkButton(next.label, next.href) : '');
       else if (next.want === 'link' && next.href && next.href !== ctx.here && !ctx.repair)
         button = html`${stepButton(next, (next.direct || next.primary || ctx.lead) && ctx.prominent !== false ? 'primary' : '')}${next.second && stepButton(next.second)}`;
-      if (next.main) button = ctx.rebind || (ctx.consumerHref && ctx.consumerHref !== ctx.here ? linkButton('Open binding', ctx.consumerHref, ctx.prominent !== false ? 'primary' : '') : '');
+      if (next.main) button = ctx.rebind || (ctx.consumerHref && ctx.consumerHref !== ctx.here ? linkButton('Open place', ctx.consumerHref, ctx.prominent !== false ? 'primary' : '') : '');
     }
     const again = next && entry?.again && !ctx.queued ? ctx.again || '' : '';
     // The old text stays one click away, for the person who needs the system's own words.

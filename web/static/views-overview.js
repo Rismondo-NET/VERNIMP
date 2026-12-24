@@ -606,6 +606,7 @@
       told(installation?.channels, 'Alerts about the server', '#settings/installation'),
       told(channels, 'Alerts', '#settings/notifications'),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
+      discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
     return parts.length > 0 && panel('Good to know', html`<ul class="feed is-note">${parts.map((part) => html`<li>${part}</li>`)}</ul>`, { id: 'panel-note', flush: true });
   }

@@ -135,8 +135,8 @@
       },
     };
   }
-  const networkHelp = html`<p id="networks-help">Hosts with an agent report from these private networks. For connections, this server also reaches devices, watched services and scans there.</p>
-    <details><summary>Two tenants with the same network</summary><p>They can share a network for agents. Their hosts then need an enrollment code. A network for connections belongs to one tenant.</p></details>`;
+  const networkHelp = html`<p id="networks-help">Computers with an agent report from these private networks. For connections, this server also reaches devices, watched services and scans there.</p>
+    <details><summary>Two tenants with the same network</summary><p>They can share a network for agents. Their computers then need an enrollment code. A network for connections belongs to one tenant.</p></details>`;
 
   const validReview = (r) => typeof r?.revision === 'string' && r.revision && ['stops', 'narrows', 'othersNarrow'].every((k) => typeof r[k] === 'string') &&
     ['unresolved', 'othersUnresolved', 'installation'].every((k) => Number.isSafeInteger(r[k])) && typeof r.unchecked === 'boolean' && validAssignment(r.removed);
@@ -146,7 +146,7 @@
     return html`${r.stops && html`<div class="notice"><p><strong>Stops working in this tenant: ${r.stops}</strong></p>
         <p>They stay saved, but VERNIMP refuses them until their network is assigned again. Nothing is delivered to them, and checks and scans of them fail. An alert in the tenant reports it.</p></div>`}
       ${r.narrows && html`<p>Lose some of their allowed addresses in this tenant: ${r.narrows}.</p>`}
-      ${r.unchecked && html`<p class="notice">This tenant isn’t open, so its hosts and connections could not be checked. Whatever is outside these networks stops working.</p>`}
+      ${r.unchecked && html`<p class="notice">This tenant isn’t open, so its computers and connections could not be checked. Whatever is outside these networks stops working.</p>`}
       ${r.unresolved > 0 && html`<p>${names(r.unresolved)} in this tenant gave no DNS answer. The effect on ${r.unresolved === 1 ? 'it' : 'them'} is unknown.</p>`}
       ${r.othersNarrow && html`<p>Lose these networks from their allowed addresses in other tenants: ${r.othersNarrow}.</p>`}
       ${r.othersUnresolved > 0 && html`<p>${names(r.othersUnresolved)} in other tenants gave no DNS answer. If one leads into these networks, it stops working there.</p>`}
@@ -353,7 +353,7 @@
         <h3>What does not change</h3>
         <ul class="tenant-effects">
           <li>Certificates in use keep working until they expire. None is revoked. To revoke some, reactivate ${row.name} and do it there first.</li>
-          <li>Nothing is removed from hosts and devices. The devices stay reserved and cannot be used by another tenant.</li>
+          <li>Nothing is removed from computers and devices. The devices stay reserved and cannot be used by another tenant.</li>
           <li>${row.backupArchives > 0 ? row.backupRetentionDays > 0
             ? `${plural(row.backupArchives, 'backup archive')} (${size(row.backupBytes)}) with its encrypted keys ${row.backupArchives === 1 ? 'stays' : 'stay'} until ${row.backupArchives === 1 ? 'it is' : 'they are'} ${plural(row.backupRetentionDays, 'day')} old.`
             : `${plural(row.backupArchives, 'backup archive')} (${size(row.backupBytes)}) with its encrypted keys ${row.backupArchives === 1 ? 'stays' : 'stay'} on this server until you set a backup retention. You can also do that after the deletion.`

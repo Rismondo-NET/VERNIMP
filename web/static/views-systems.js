@@ -376,7 +376,7 @@
     if (next.kind === 'probe') return as('The certificate was delivered, but the check afterwards got no answer.', checkLive(data, b, { primary: !!tone }));
     if (next.kind === 'setup') return as(next.note, V.firstSetup.control(data, b, !!tone));
     if (next.kind === 'recover' && next.again) {
-      const step = V.causes.nextOf(d.failure, { consumerHref: consumerHref(data.id), host: data.worker && { href: href(data.worker.id), hostname: data.worker.hostname } });
+      const step = V.causes.nextOf(d.failure, { again: true, consumerHref: consumerHref(data.id), host: data.worker && { href: href(data.worker.id), hostname: data.worker.hostname } });
       return as(html`${step?.text || 'Repair the cause on the system.'} ${step?.after || 'Then check again.'}`, html`${linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id))}${button('Check again', { action: 'retry-delivery', data: { ...base, again: 'yes' }, tone })}`);
     }
     if (['recover', 'review'].includes(next.kind) && d && model.isParked(d)) return as('The delivery stopped and needs a decision.', linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id), tone));
@@ -840,7 +840,9 @@
       if (data.unresolved) return empty('Choose the computer', `No single active computer has the name ${data.unresolved}.`, linkButton('Open systems', '#systems?type=agent'));
       const { system: s, parts: { connection, agent } } = data;
       const about = [typeOf({ ...s, host: data.host }), s.address, s.environment === 'production' && 'production'].filter(Boolean).join(', ');
-      const end = s.incidents.filter((i) => !i.nextAttemptAt || (i.nextAttemptOf?.system && i.nextAttemptOf.system.id !== s.id)).map((i) => i.firstEnd).filter(Boolean).sort()[0];
+      // One cause can reach certificates of many systems. Only those that are used here end here.
+      const end = s.incidents.filter((i) => !i.nextAttemptAt || (i.nextAttemptOf?.system && i.nextAttemptOf.system.id !== s.id))
+        .flatMap((i) => i.certificates).filter((c) => c.endsAt && s.places.some((p) => p.certificate.id === c.id)).map((c) => c.endsAt).sort()[0];
       const said = truth(s, bindingsOf(data));
       const settings = settingsPart(data), todo = whatToDo(data, said);
       // Once on the page: as the main button where looking is what helps, otherwise beside the time of the last check.

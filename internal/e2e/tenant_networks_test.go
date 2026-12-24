@@ -392,7 +392,7 @@ func TestTenantsWithEqualRanges(t *testing.T) {
 	// A network for agents gives no connection from this server.
 	code, out := gamma.status(t, "POST", "/api/v1/connection-profiles", map[string]any{"name": "firewall", "adapter": "fortios", "host": "10.87.2.9", "port": 443, "environment": "lab",
 		"pins": []string{s.dev.FactoryPin()}, "token": s.dev.Token})
-	if code != 403 || !strings.Contains(out, "for hosts with an agent only") {
+	if code != 403 || !strings.Contains(out, "for computers with an agent only") {
 		t.Fatalf("connection into an agent network: %d %s", code, out)
 	}
 
@@ -581,7 +581,7 @@ func TestTenantCannotReadForeignNames(t *testing.T) {
 	if code, out := check("inside.example.test"); code != 200 || !strings.Contains(out, "10.87.2.9") {
 		t.Fatalf("own name: %d %s", code, out)
 	}
-	if code, out := check("agents.example.test"); code != 200 || !strings.Contains(out, "for hosts with an agent only") {
+	if code, out := check("agents.example.test"); code != 200 || !strings.Contains(out, "for computers with an agent only") {
 		t.Fatalf("name in a network for agents: %d %s", code, out)
 	}
 	profile := func(host string) string {

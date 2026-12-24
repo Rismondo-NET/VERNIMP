@@ -170,7 +170,7 @@
   /** How the served certificate can be renewed: by VERNIMP, or by hand. */
   function renewal(e, served, x) {
     const manage = may('manage');
-    const byHand = manage && linkButton('Create manual CSR', manualHref(e.id));
+    const byHand = manage && linkButton('Create a manual CSR', manualHref(e.id));
     const claim = x?.claim && !x.claim.archived ? x.claim : null;
     const certificateLink = (id, name) => html`<a class="break" href="#certificates/${encodeURIComponent(id)}">${name}</a>`;
     if (!served) return html`<p>After the first successful check, VERNIMP can take over the renewal of the certificate it finds here.</p>

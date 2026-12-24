@@ -148,7 +148,7 @@
     const state = p.locked ? 'Paused' : effective === 'host' ? 'Tray suggestions allowed' : labels.admin;
     return html`<details class="destination" id="host-request-policy">
       <summary>Certificate requests · ${state}</summary>
-      ${p.groupId && html`<p>Windows host group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
+      ${p.groupId && html`<p>Windows computer group · <strong>${p.groupName}</strong>. ${p.choice === 'inherit' ? 'This computer follows the group.' : 'The setting of this computer takes precedence.'}</p>`}
       <p>Use the current Windows service and tray for suggestions. Scheduled tasks cannot offer this choice. If a service is missing, choose Inspect now. A console administrator still reviews each request and authorizes delivery separately.</p>
       ${p.locked ? html`<p>Certificate requests are off. Saved setting · ${labels[p.choice]}</p>`
         : html`<fieldset><legend>Destination for new requests on ${h.hostname}</legend>
@@ -157,7 +157,7 @@
           </label>`)}
           ${button('Review setting…', { action: 'host-destination-policy', data: { id: h.id } })}
         </fieldset>`}
-      <p><a href="#settings/users">Manage Windows host groups and system settings</a></p>
+      <p><a href="#settings/users">Manage Windows computer groups and system settings</a></p>
     </details>`;
   }
 

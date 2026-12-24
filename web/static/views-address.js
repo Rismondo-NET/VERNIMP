@@ -29,7 +29,7 @@
           ${publicUrl ? html`<p>Agents use the server address below.${selectedUrl && html` The saved preference ${address(selectedUrl)} is inactive.`}</p>`
             : html`${stale && html`<p class="notice">The saved address ${address(selectedUrl)} is no longer covered by an allowed name and a valid console certificate.</p>`}
               ${blockedIn === 'agent' ? noEligible()
-                : html`<p>Choose an HTTPS address that Windows hosts can reach and trust. Changes take effect on the next successful agent check-in without restarting the server.</p>`}`}`,
+                : html`<p>Choose an HTTPS address that Windows computers can reach and trust. Changes take effect on the next successful agent check-in without restarting the server.</p>`}`}`,
           { actions: admin() && (canChoose || selectedUrl) && button(canChoose ? 'Choose agent address…' : 'Clear saved preference…',
             { action: 'choose-agent-url', tone: canChoose ? 'primary' : '' }) })}
         ${panel('Server address', html`<p>${address(publicUrl)}</p>

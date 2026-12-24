@@ -87,7 +87,7 @@ for (const admin of [false, true]) test(`directory ${admin ? 'administrator' : '
   assert.equal(f.V.ui.canManageTenants(), false);
   assert.match(main(), /Read only/);
   assert.match(main(), /href="#certificates\/crt_example"/);
-  assert.doesNotMatch(main(), /New certificate|Create manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
+  assert.doesNotMatch(main(), /New certificate|Create a manual CSR|Sign a CSR|#settings|#certificates\/sign-csr|Actions/);
   assert.deepEqual(f.calls.map(c => c.url), ['/api/v1/session', '/api/v1/certificates']);
   f.transport.reply = () => answer(guestCertificate);
   f.location.hash = '#certificates/crt_example';

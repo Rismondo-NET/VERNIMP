@@ -41,7 +41,7 @@
       <h1>${taglineFirst}<br />${taglineSecond}</h1>
       ${expired && html`<h2>Your session ended</h2>
         <p>Sign in again to carry on. Whatever you typed on the page is still there and nothing was sent.</p>`}
-      ${!expired && requestFor && html`<p class="login-context" id="sign-in-context">Sign in to set up a certificate for <strong class="break">${requestFor}</strong>. You return to this host after signing in.</p>`}
+      ${!expired && requestFor && html`<p class="login-context" id="sign-in-context">Sign in to set up a certificate for <strong class="break">${requestFor}</strong>. You return to this computer after signing in.</p>`}
       ${loading ? html`<p class="muted" role="status">Loading…</p>` : html`
         ${options?.problem && html`<p class="notice" id="sign-in-problem" role="alert">${options.problem.message}</p>`}
         ${directory && options.unreachable && options.problem?.code !== 'provider_unreachable' && html`<p class="notice" id="sign-in-unreachable">This server cannot reach Microsoft at the moment. A local administrator can still sign in below.</p>`}

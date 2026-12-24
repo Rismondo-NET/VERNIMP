@@ -315,7 +315,7 @@
         ['Add a certificate…', 'Choose a server or firewall and let VERNIMP renew its certificate', '#secure'],
         ['New certificate…', 'Choose names and a certificate authority', '#certificates/new'],
         ['Add connection…', 'Set up FortiGate or Microsoft Entra Application Proxy', '#consumers/connections/new'],
-        ['Create manual CSR…', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
+        ['Create a manual CSR…', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
       ] : []),
       ...(V.ui.may('sign_csr') ? [['Sign a CSR…', 'Review a certificate signing request', '#certificates/sign-csr']] : []),
       ...(manages && !api.isSample() ? [
