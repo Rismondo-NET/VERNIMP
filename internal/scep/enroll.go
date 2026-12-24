@@ -147,6 +147,9 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	if err != nil {
 		return reply{}, nil, err
 	}
+	if p.unconnected() { // like a refused sign-in, the device repeats the request later
+		return reply{}, req, &refusal{info: wire.BadRequest, cause: causeIntuneConnect, retry: true}
+	}
 	enroll := func() (reply, error) { return s.decide(ctx, p, m, req) }
 	r, err := enroll()
 	if p.Authorization == AuthIntune {

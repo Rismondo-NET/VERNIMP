@@ -24,6 +24,8 @@ func (s *Server) scepRoutes() []route {
 		{http.MethodPost, profile + "/resume", false, authz.ManageEnrollment, s.resumeSCEPProfile, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenge", false, authz.ManageEnrollment, s.rotateSCEPChallenge, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-certificate", false, authz.ManageEnrollment, s.replaceSCEPIntuneCertificate, scopeTenant, viaSession},
+		{http.MethodGet, profile + "/intune-script", false, authz.ManageEnrollment, s.scepIntuneScript, scopeTenant, viaSession},
+		{http.MethodPut, profile + "/intune-connection", false, authz.ManageEnrollment, s.connectSCEPIntune, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/intune-check", false, authz.ManageEnrollment, s.checkSCEPIntune, scopeTenant, viaSession},
 		{http.MethodGet, profile + "/challenges", false, authz.ManageEnrollment, s.scepChallenges, scopeTenant, viaSession},
 		{http.MethodPost, profile + "/challenges", false, authz.ManageEnrollment, s.createSCEPChallenge, scopeTenant, viaSession},
@@ -171,6 +173,29 @@ func (s *Server) checkSCEPIntune(c *call) (int, any, error) {
 		return failed(err)
 	}
 	return ok(result)
+}
+
+func (s *Server) connectSCEPIntune(c *call) (int, any, error) {
+	if c.token == "" {
+		return failed(errForbidden)
+	}
+	var in scep.Intune
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	p, err := s.as(c).ConnectSCEPIntune(c.r.Context(), c.id(), in)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(p)
+}
+
+func (s *Server) scepIntuneScript(c *call) (int, any, error) {
+	script, err := s.as(c).SCEPIntuneScript(c.r.Context(), c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(script)
 }
 
 func (s *Server) scepChallenges(c *call) (int, any, error) {

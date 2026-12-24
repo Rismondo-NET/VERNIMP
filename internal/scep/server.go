@@ -200,12 +200,14 @@ func (s *Server) scanProfile(row interface{ Scan(...any) error }) (Profile, erro
 		p.Status = "disabled"
 	case p.stopped != 0:
 		p.Status = "stopped"
+	case p.Authorization == AuthIntune && !s.now().Before(store.T(p.intuneEnd)):
+		p.Status = "credential_needed"
+	case p.unconnected(): // before the grant, which connecting would end
+		p.Status = "connect_needed"
 	case p.Environment == store.EnvProduction && p.GrantState != approval.StateActive:
 		p.Status = "grant_needed"
 	case p.Authorization == AuthStatic && !p.ChallengeSet:
 		p.Status = "challenge_needed"
-	case p.Authorization == AuthIntune && !s.now().Before(store.T(p.intuneEnd)):
-		p.Status = "credential_needed"
 	case p.Protocol == ProtocolEST && s.opts.ESTOrigin == "":
 		p.Status = "listener_needed"
 	case p.Protocol == ProtocolSCEP && p.RegistrationCertificateID == "" && (p.RAExpiresAt == nil || !s.now().Before(*p.RAExpiresAt)):
@@ -598,6 +600,11 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if err != nil {
 			return err
 		}
+		// Open reports and answers belong to the app registration. A profile
+		// that lost it would hand out certificates Intune does not know.
+		if p.Intune != nil && in.unconnected() {
+			return input("a connected profile needs both IDs. Enter those of another app registration, or turn the profile off")
+		}
 		if ca.Environment != p.Environment {
 			return input("this change moves the profile to the " + ca.Environment + " environment. Create another profile")
 		}
@@ -651,7 +658,7 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 				return err
 			}
 		}
-		if p.Authorization == AuthIntune && (in.Authorization != AuthIntune || *in.Intune != *p.Intune) {
+		if p.Intune != nil && (in.Intune == nil || *in.Intune != *p.Intune) {
 			if err := s.leaveIntune(ctx, tx, id); err != nil {
 				return err
 			}
@@ -680,6 +687,37 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 	}
 	p, err := s.Profile(ctx, id)
 	return p, challenge, err
+}
+
+// ConnectIntune saves the app registration of a profile that has none yet, and
+// nothing else. Such a profile has issued nothing through Intune, so there is
+// no report or answer that belongs to another one.
+func (s *Server) ConnectIntune(ctx context.Context, actor, id string, app Intune) (Profile, error) {
+	app.normalize()
+	err := s.ca.DB.Tx(ctx, func(tx *sql.Tx) error {
+		p, err := s.profile(ctx, tx, id)
+		switch {
+		case err != nil:
+			return err
+		case p.Authorization != AuthIntune:
+			return conflict("this profile does not use Intune")
+		case app.validate() != nil:
+			return input(app.validate().Error())
+		case p.Intune != nil && *p.Intune == app:
+			return nil
+		case p.Intune != nil:
+			return conflict("this profile is already connected to another app registration. Edit the profile to change it")
+		}
+		p.Intune = &app
+		if _, err := tx.ExecContext(ctx, "UPDATE scep_profiles SET policy=?,updated_ms=? WHERE id=?", store.JSONString(p.Settings), store.Ms(s.now()), id); err != nil {
+			return err
+		}
+		return s.event(ctx, tx, actor, p.Protocol+".profile_changed", id, map[string]any{"enabled": p.Enabled, "settings_changed": true, "authorization": p.Authorization})
+	})
+	if err != nil {
+		return Profile{}, err
+	}
+	return s.Profile(ctx, id)
 }
 
 // DeleteProfile removes a profile that never issued anything. Any other profile
@@ -782,6 +820,9 @@ func (s *Server) Grant(ctx context.Context, actor, id string, days int) (Profile
 		}
 		if p.Environment != store.EnvProduction {
 			return input("only production profiles need an enrollment grant")
+		}
+		if p.unconnected() {
+			return conflict("connect this profile to Intune first. Saving the two IDs would end the grant")
 		}
 		ca, err := s.issuer(ctx, tx, p)
 		if err != nil {

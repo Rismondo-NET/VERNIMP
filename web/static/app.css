@@ -11,6 +11,7 @@
   font-weight: 600;
 }
 .destination[open] > summary { padding-bottom: 0.4rem; }
+.destination li > .actions { margin-bottom: 0.75rem; }
 @media (max-width: 800px) {
   .ca-change :is(a, summary, button) {
     min-height: 44px;
@@ -2126,6 +2127,7 @@ body:has(#stale-banner) #update-banner {
   margin: 0;
 }
 .host-steps p + p,
+.host-steps ul + p,
 .host-steps .host-command ~ p,
 .host-steps .table-wrap,
 .host-steps details {

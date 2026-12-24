@@ -336,6 +336,70 @@ test('an Intune profile gives the certificate, the permissions and the settings 
   assert.doesNotMatch(page(viewer.V, { profile: intuneProfile }), /scep-intune/);
 });
 
+const script = { script: '# script', appName: 'VERNIMP <Clients>', certificateProfiles: ['VERNIMP <Clients>, issuing CA', 'VERNIMP <Clients>, root CA'], scepProfile: 'VERNIMP <Clients>, device certificate', subject: 'CN={{AAD_Device_ID}}' };
+const unconnected = { ...intuneProfile, intune: undefined, status: 'connect_needed' };
+
+test('a profile without IDs offers the script first and names everything it changes', () => {
+  const { V } = load();
+  const out = page(V, { profile: unconnected, script });
+  assert.match(out, /Connect to Intune/);
+  assert.match(out, /not connected to Intune yet, so devices cannot enroll/);
+  assert.equal(out.match(/class="[^"]*primary/g).length, 1, 'one primary action');
+  assert.match(out, /class="primary"[^>]*data-action="copy-scep-intune-script"|data-action="copy-scep-intune-script"[^>]*class="primary"/);
+  assert.ok(out.indexOf('copy-scep-intune-script') < out.indexOf('What the script needs and changes'), 'the button comes before the details');
+  assert.ok(out.indexOf('copy-scep-intune-script') < out.indexOf('Set up by hand') && out.indexOf('Set up by hand') < out.indexOf('CA fingerprint'), 'what is left to do comes first');
+  for (const part of ['PowerShell 7', 'Global Administrator', 'Intune Administrator', 'VERNIMP &lt;Clients&gt;</strong>, without a password', 'What the script needs and changes', 'scep_challenge_provider', 'Application.Read.All', 'issuing CA', 'root CA', 'device certificate', 'CN={{AAD_Device_ID}}', 'assigned to nobody', 'macOS, iOS and Android by hand'])
+    assert.ok(out.includes(part), part);
+  assert.doesNotMatch(out, /check-scep-intune"|undefined|\[object|<Clients>/);
+
+  const limited = /leaves out client authentication\. .*before you run the script/;
+  assert.match(page(V, { profile: { ...unconnected, extendedKeyUsages: ['server_auth'] }, script }), limited);
+  assert.doesNotMatch(page(V, { profile: { ...unconnected, extendedKeyUsages: ['client_auth', 'server_auth'] }, script }), limited);
+
+  const byHand = page(V, { profile: unconnected, script: { script: '#', appName: 'A', missing: 'Allow a common name.' } });
+  assert.match(byHand, /creates no profiles in Intune\.<\/strong> Allow a common name\./);
+  assert.doesNotMatch(byHand, /Intune Administrator/);
+  assert.match(page(V, { profile: unconnected, script: { ...script, verify: 'The template decides.' } }), /<p>The template decides\.<\/p>/);
+  assert.match(page(V, { profile: unconnected, script: { problem: 'No answer from the server.' } }), /could not be created\. No answer/);
+
+  const again = page(V, { profile: { ...intuneProfile, keyTypes: ['rsa-2048', 'rsa-3072'] }, script });
+  assert.match(again, /Set up again with a script/);
+  assert.doesNotMatch(again, /id="scep-intune-connect"/, 'the IDs are saved already');
+  assert.match(again, /Check the connection/);
+  assert.match(again, /Key size<\/strong> to 2048 and/, 'Intune has no 3072');
+  assert.doesNotMatch(again, /undefined/);
+
+  const viewer = page(load({ role: 'viewer' }).V, { profile: unconnected, script: null });
+  assert.match(viewer, /An administrator connects it on this page/);
+  assert.doesNotMatch(viewer, /scep-intune|undefined/);
+});
+
+test('the result of the script fills both IDs and checks the connection, and a wrong line changes nothing', async () => {
+  const calls = [];
+  let answer = { ok: true, message: 'Fine.' };
+  const dialogs = [];
+  const { V, forms } = load({ overrides: { toast() {}, openModal: (body) => { dialogs.push(body.text); return { querySelector: () => ({ focus() {} }) }; } },
+    api: { connectSCEPIntune: ({ params, body }) => { assert.equal(params.id, 'scp_1'); calls.push(body); return intuneProfile; }, checkSCEPIntune: () => { calls.push('check'); return answer; } } });
+  V.app.reload = async () => { calls.push('reload'); };
+  const data = { profile: unconnected, script };
+  V.current.data = data;
+  V.views['settings-scep-profile'].bind({ querySelector: () => ({ querySelector: () => null }) }, data);
+  const [form] = forms;
+  const problem = form.fields[0].validate;
+  const line = `VERNIMP-INTUNE:scp_1:${intune.tenantId}:${intune.clientId}`;
+  for (const wrong of ['', 'Done. Next:', intune.tenantId, line.slice(0, -1), `VERNIMP-INTUNE:scp_1:${intune.tenantId}`, "Write-Host \"VERNIMP-INTUNE:$($v.ProfileId):$($tenant.id):$($app.appId)\""]) assert.match(problem(wrong), /not the result of the script/, wrong);
+  assert.match(problem(line.replace('scp_1', 'scp_2')), /belongs to another profile/);
+  for (const right of [line, `  ${line}\r\n`, line.slice(0, 40) + '\r\n' + line.slice(40), 'Done. Next:\n\n' + line.toUpperCase().replace('SCP_1', 'scp_1')]) assert.equal(problem(right), '', right);
+  await form.onSuccess(await form.onSubmit({ result: line }));
+  assert.deepEqual(plain(calls), [intune, 'check', 'reload']);
+  assert.match(dialogs[0], /VERNIMP can sign in.*in Intune, assign the profiles that the script named to the same group/s);
+  await form.onSuccess({ ...intuneProfile, status: 'grant_needed' });
+  assert.match(dialogs[1], /approve the enrollment on this page.*Then assign the profiles that the script named in Intune/s);
+  answer = { ok: false, message: 'Unknown app.' };
+  await form.onSuccess(intuneProfile);
+  assert.match(dialogs[2], /does not work yet.*IDs are saved.*few minutes/s);
+});
+
 test('the history says when Intune has no report and the device has no certificate', () => {
   const { V } = load();
   const out = page(V, { profile: intuneProfile, requests: [{ ...request, report: 'pending' }, { ...request, id: 'q_5', report: 'failed', message: 'Revoke the certificate.' }, { ...request, id: 'q_6', report: 'sent' }] });
@@ -344,21 +408,28 @@ test('the history says when Intune has no report and the device has no certifica
   assert.equal(out.match(/revoke-scep-certificate/g).length, 3);
 });
 
-test('the form asks for both Entra IDs with Intune only, and turning a profile off keeps them', async () => {
+test('the form asks for the Entra IDs only if there is an app registration already, and turning a profile off keeps them', async () => {
   const sent = [];
   const { V, forms, handlers } = load({ overrides: { toast() {} }, api: { createSCEPProfile: ({ body }) => { sent.push(body); return intuneProfile; }, updateSCEPProfile: ({ body }) => { sent.push(body); return intuneProfile; } } });
   V.views['settings-scep-new'].bind(null, { caProfiles }, {}, { host: {}, onSaved: async () => {}, onCancel() {} });
-  const tenant = forms[0].fields({}).find((f) => f.name === 'tenantId');
-  assert.equal(tenant.showWhen({ authorization: 'intune' }), true);
-  assert.equal(tenant.showWhen({ authorization: 'one_time' }), false);
+  const field = (name) => forms[0].fields({}).find((f) => f.name === name);
+  const choice = field('appRegistration');
+  assert.equal(choice.value, 'script');
+  assert.equal(choice.showWhen({ authorization: 'one_time' }), false);
+  const tenant = field('tenantId');
+  assert.equal(tenant.showWhen({ authorization: 'intune', appRegistration: 'script' }), false);
+  assert.equal(tenant.showWhen({ authorization: 'intune', appRegistration: 'existing' }), true);
+  assert.equal(tenant.showWhen({ authorization: 'one_time', appRegistration: 'existing' }), false);
+  assert.ok(tenant.required);
   assert.match(tenant.validate('example.test'), /Enter the ID/);
   assert.equal(tenant.validate(' ' + intune.tenantId + ' '), '');
   const values = { name: 'Clients', caId: 'ca_1', ...intune, commonNames: ['*'], keyTypes: ['rsa-2048'], keyUsage: 'ca', extendedKeyUsages: [], maxPerHour: 60, allowRenewal: true };
-  await forms[0].onSubmit({ ...values, authorization: 'intune' }, { keyFor: () => 'k' });
-  await forms[0].onSubmit({ ...values, authorization: 'one_time' }, { keyFor: () => 'k' });
+  await forms[0].onSubmit({ ...values, authorization: 'intune', appRegistration: 'existing' }, { keyFor: () => 'k' });
+  await forms[0].onSubmit({ ...values, authorization: 'intune', appRegistration: 'script' }, { keyFor: () => 'k' });
+  await forms[0].onSubmit({ ...values, authorization: 'one_time', appRegistration: 'existing' }, { keyFor: () => 'k' });
   V.current.data = { profile: { ...intuneProfile, enabled: false }, ca: caProfiles[0] };
   await handlers.get('start-scep-profile')();
-  assert.deepEqual(JSON.parse(JSON.stringify(sent.map((b) => b.intune || null))), [intune, null, intune]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.map((b) => b.intune || null))), [intune, null, null, intune]);
 });
 
 const estProfile = { ...profile, id: 'est_1', protocol: 'est', keyTypes: ['rsa-2048', 'ecdsa-p256'], url: 'https://pki.example.test:8444/.well-known/est/est_1' };

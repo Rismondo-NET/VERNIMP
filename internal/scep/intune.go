@@ -190,6 +190,9 @@ func (s *Server) askIntune(ctx context.Context, p Profile, ask func(context.Cont
 	if s.opts.Intune == nil {
 		return &intune.Unavailable{Step: intune.StepSignIn}
 	}
+	if p.Intune == nil {
+		return &intune.Unavailable{Step: intune.StepSignIn, Setup: true}
+	}
 	rows, err := s.db().QueryContext(ctx, `SELECT id,secret_id,cert_der,retired_ms IS NOT NULL FROM scep_credentials
 		WHERE profile_id=? AND kind='intune' AND not_after_ms>? ORDER BY retired_ms IS NOT NULL,created_ms DESC`, p.ID, store.Ms(s.now()))
 	if err != nil {
@@ -439,6 +442,9 @@ func (s *Server) CheckIntune(ctx context.Context, actor, id string) (IntuneCheck
 	}
 	if p.Authorization != AuthIntune {
 		return IntuneCheck{}, input("this profile does not use Intune")
+	}
+	if p.Intune == nil {
+		return IntuneCheck{}, conflict("this profile is not connected to Intune yet. Run the script on the profile page, or enter the two IDs")
 	}
 	err = s.askIntune(ctx, p, func(ctx context.Context, app intune.App) error { return s.opts.Intune.Check(ctx, app) })
 	var down *intune.Unavailable

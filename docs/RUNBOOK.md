@@ -822,20 +822,38 @@ Before approving a request by hand, open **Approve…** and compare the key fing
 
 ### Devices managed by Intune
 
-VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested with a live Intune tenant and one Windows 11 computer: the first certificate from a VERNIMP CA, and its report to Intune. Renewal and the other platforms were only tested against a local double. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
+VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested with a live Intune tenant and one Windows 11 computer: the first certificate from a VERNIMP CA, and its report to Intune. Renewal and the other platforms were only tested against a local double. The setup script as a whole was only tested against a copy of Microsoft Graph in memory. Its calls for the certificate, the permissions and the Intune profiles were used in that live tenant before. Creating and finding the app registration by its unique name follows Microsoft's documentation and has not run in a live tenant. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
 
 The server opens HTTPS connections to `login.microsoftonline.com`, `graph.microsoft.com` and an address below `manage.microsoft.com`.
 
-**Connect the Entra tenant**
+**Connect with the script**
+
+1. Create a SCEP profile with **Microsoft Intune** and leave **Create with a script** selected. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it. Allow a name that every device can have, for example the common name `Device-*` or the DNS name `*.devices.example.test`. The script puts the device ID of Entra ID in place of the asterisk, because the user of a device cannot choose it. The profile has the status **Connect to Intune** and takes no enrollment until it is connected. Devices that ask earlier get the answer to try again later.
+2. If the issuing CA is Microsoft AD CS, choose a **Registration certificate** in the profile first. Without one, Windows devices cannot enroll, see [Registration certificate for Windows and Intune](#registration-certificate-for-windows-and-intune). A VERNIMP CA needs none. Windows devices cannot use a profile with a public CA.
+3. On the profile page, choose **Copy script** and paste it into PowerShell 7 on your computer. It needs the module `Microsoft.Graph.Authentication`. Install it with `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`. Windows can block a downloaded script. Read it, then start it with `pwsh -ExecutionPolicy Bypass -File vernimp-intune.ps1`, or copy it instead.
+4. Sign in as a Global Administrator of the tenant that manages the devices. Privileged Role Administrator, Cloud Application Administrator and Intune Administrator together are enough too. The sign-in ends with the script.
+5. Check the tenant name and answer `yes`. The script creates the app registration without a password, uploads the public certificate of the profile and grants admin consent for `scep_challenge_provider` and `Application.Read.All`. It creates a **Trusted certificate** profile for each CA certificate and a **SCEP certificate** profile for Windows devices. It assigns them to nobody and names them with their IDs at the end. With Microsoft AD CS the template sets the validity, and the script assumes one year. If the template has another one, correct the validity period and the renewal threshold in the SCEP profile before you assign it.
+6. Paste the last line of the script under **Result of the script**. VERNIMP saves the two IDs, leaves all other settings as they are and checks the connection. For a new app registration Entra ID can need a few minutes. Then choose **Check connection** again.
+7. A production profile needs its approval now. An approval before the connection is refused, because saving the IDs would end it.
+8. In Intune, assign the new profiles to the same group. Start with one device. The certificate can take some minutes: a sync on the device right after the assignment can end without it, and Intune then starts the next one by itself.
+
+The script holds no secret. Run it again after an interruption, or when a certificate was replaced. It adds what is missing. It knows the app registration by its unique name and its Intune profiles by the profile ID in their description, so keep that text. If the connection breaks while an Intune profile is being created, wait some minutes before you run it again. Intune could otherwise end up with two of them. The script then stops and names both. It never changes an Intune profile that exists. To get one with changed values, delete it in Intune and run the script again.
+
+For a profile that already has both IDs, the page offers **Set up again with a script**. It works on the app registration with that client ID and keeps its other certificates and permissions. If somebody deleted the app registration, the script changes nothing. Restore it in Entra ID under **Deleted applications**, or edit the profile and enter the IDs of another one. It creates Intune profiles of its own next to profiles made by hand, so delete the ones you do not need.
+
+The page says so if the profile does not fit Windows devices, for example because no allowed name has an asterisk. The script then only sets up the app registration.
+
+**Set up by hand**
+
+The script covers Windows devices. Profiles for macOS, iOS and Android, and certificates for users, have to be created by hand. For the app registration:
 
 1. In the Microsoft Entra admin center of the tenant that manages the devices, create an app registration. Microsoft's guide selects **Accounts in any organizational directory**, but an app registration for this directory alone works too. A redirect URI and a client secret are not needed.
-2. In VERNIMP, create a SCEP profile with **Microsoft Intune**. Enter the **Directory (tenant) ID** and the **Application (client) ID** from the overview of the app registration. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it.
-3. On the profile page, choose **Download certificate**. Upload the file to the app registration under **Certificates & secrets**, **Certificates**. The private key stays in VERNIMP.
-4. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Microsoft Intune API** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
-5. If the issuing CA is Microsoft AD CS, choose a **Registration certificate** in the profile. Without one, Windows devices cannot enroll, see [Registration certificate for Windows and Intune](#registration-certificate-for-windows-and-intune). A VERNIMP CA needs none. Windows devices cannot use a profile with a public CA.
-6. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
+2. On the profile page, open **Set up by hand** and choose **Download certificate**. Upload the file to the app registration under **Certificates & secrets**, **Certificates**. The private key stays in VERNIMP.
+3. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Microsoft Intune API** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
+4. Edit the profile, choose **Use an existing one** and enter the **Directory (tenant) ID** and the **Application (client) ID** from the overview of the app registration.
+5. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
 
-**Create the profiles in Intune**
+For the profiles in Intune:
 
 1. Create a **Trusted certificate** profile for each platform with the root certificate of the issuing CA, and another one for each CA between the root and the device certificate.
 2. Create a **SCEP certificate** profile for each platform and assign it to the same groups. Select the trusted certificate profile of the root under **Root certificate**.
@@ -849,7 +867,7 @@ The server opens HTTPS connections to `login.microsoftonline.com`, `graph.micros
 - VERNIMP reports each certificate to Intune before the device receives it, as Microsoft requires. **Reporting to Intune** means that the report is still open. VERNIMP repeats it for up to 7 days. **Issued, not delivered** means that Intune did not take the report. The device has no certificate then. Revoke the one that was issued.
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
-The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…**, download it and upload it to the app registration. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
+The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…** and run the script on the profile page again, or upload the certificate by hand. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.
 
 ### How SCEP tells tenants apart
 

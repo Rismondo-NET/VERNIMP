@@ -367,6 +367,10 @@ var walkFields = map[string]string{
 // walkNoReference are fields that end like a reference and are none.
 var walkNoReference = map[string]bool{"clientId": true} // of an application in the directory
 
+// walkEntraTenant are the routes whose tenantId is a tenant of Entra ID, not one
+// of this server.
+var walkEntraTenant = map[string]bool{"/api/v1/scep-profiles/{id}/intune-connection": true}
+
 // walkParents says which objects are asked for below another one: the table and
 // column with the child, and the column of the same row with its parent.
 var walkParents = map[string]struct{ marker, parent, child, column string }{

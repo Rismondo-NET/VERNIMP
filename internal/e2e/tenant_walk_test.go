@@ -89,7 +89,7 @@ func (r walkRoute) requests(id func(column string) string, unknown func(field st
 		if column := walkFields[name]; column != "" {
 			return id(column)
 		}
-		if required && (strings.HasSuffix(name, "Id") || strings.HasSuffix(name, "Ids")) && !walkNoReference[name] {
+		if required && (strings.HasSuffix(name, "Id") || strings.HasSuffix(name, "Ids")) && !walkNoReference[name] && !(name == "tenantId" && walkEntraTenant[r.path]) {
 			unknown(name)
 		}
 		return ""
