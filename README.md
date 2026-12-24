@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/Rismondo-NET/VERNIMP/main/deploy/ge
 ## Where it fits
 
 - **Issuance** · Use ACME with DNS-01, Microsoft AD CS or a VERNIMP issuing CA. Import existing certificates or handle a manual CSR. The [issuer guide](docs/issuers/README.md) walks through Let's Encrypt staging with Cloudflare and explains which sources renew automatically.
-- **Appliances and cloud services** · Connect directly to systems such as FortiGate, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
+- **Appliances and cloud services** · Connect directly to systems such as FortiGate, MikroTik RouterOS, TrueNAS, Proxmox, Kubernetes, FLYTIMP and Microsoft Entra Application Proxy. The [consumer matrix](docs/consumers/README.md) lists supported operations, verification, rollback limits and which integrations have only been exercised with simulators.
 - **Windows and Linux** · Download a configured [host agent](docs/agents/README.md). A computer can ask to join, use a one-time code or join with its whole fleet. Confirmed hosts start in inspection mode. Grant delivery separately.
 - **Operations** · See [what needs attention](docs/operations/README.md), review production changes and retry a failed delivery using the same certificate version. A failed destination can be handled independently of the others.
 

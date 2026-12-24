@@ -100,6 +100,37 @@ func MarshalRSAPKCS1(key *rsa.PrivateKey) vault.Secret {
 	return vault.NewSecret(encoded)
 }
 
+// EncryptTraditionalPEM returns the key as an RSA or EC PRIVATE KEY PEM encrypted
+// with AES-256, the form that Go can write and appliances read. Go calls it
+// legacy for two reasons: it hashes a password only once, so the password must be
+// random and long, and it does not notice a change, so use it for transport only.
+func EncryptTraditionalPEM(key crypto.Signer, password []byte) ([]byte, error) {
+	if len(password) < 32 {
+		return nil, errors.New("pki: the password for an encrypted key is too short")
+	}
+	var kind string
+	var der []byte
+	var err error
+	switch k := key.(type) {
+	case *rsa.PrivateKey:
+		kind, der = "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(k)
+	case *ecdsa.PrivateKey:
+		kind = "EC PRIVATE KEY"
+		der, err = x509.MarshalECPrivateKey(k)
+	default:
+		err = errors.New("unsupported private key type")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("pki: marshal key: %w", err)
+	}
+	defer clear(der)
+	block, err := x509.EncryptPEMBlock(rand.Reader, kind, der, password, x509.PEMCipherAES256)
+	if err != nil {
+		return nil, fmt.Errorf("pki: encrypt key: %w", err)
+	}
+	return pem.EncodeToMemory(block), nil
+}
+
 // ParsePKCS8 parses a PKCS#8 PEM private key.
 func ParsePKCS8(s vault.Secret) (crypto.Signer, error) {
 	blk, _ := pem.Decode(s.Reveal())

@@ -1,7 +1,9 @@
 package pki
 
 import (
+	"bytes"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -40,6 +42,47 @@ func TestMarshalRSAPKCS1(t *testing.T) {
 	encoded, err := x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil || !encoded.Equal(key) {
 		t.Fatal("PKCS#1 key did not match the PKCS#8 source")
+	}
+}
+
+func TestEncryptTraditionalPEM(t *testing.T) {
+	password := bytes.Repeat([]byte("k"), 64)
+	for _, policy := range []KeyPolicy{RSA2048, ECDSAP256} {
+		key, err := GenerateKey(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EncryptTraditionalPEM(key, password[:31]); err == nil {
+			t.Fatal("a short password was accepted")
+		}
+		encrypted, err := EncryptTraditionalPEM(key, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, rest := pem.Decode(encrypted)
+		if block == nil || len(rest) != 0 || !strings.HasPrefix(block.Headers["DEK-Info"], "AES-256-CBC,") {
+			t.Fatal("not an AES-256 encrypted PEM block")
+		}
+		der, err := x509.DecryptPEMBlock(block, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back interface{ Equal(crypto.PrivateKey) bool }
+		if policy == RSA2048 {
+			back, err = x509.ParsePKCS1PrivateKey(der)
+		} else {
+			back, err = x509.ParseECPrivateKey(der)
+		}
+		if err != nil || !back.Equal(key) {
+			t.Fatalf("%s: the key did not come back: %v", policy, err)
+		}
+	}
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EncryptTraditionalPEM(ed, password); err == nil {
+		t.Fatal("an Ed25519 key has no such form")
 	}
 }
 

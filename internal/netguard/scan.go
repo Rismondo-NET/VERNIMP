@@ -56,22 +56,29 @@ type TLSObservation struct {
 	Weak                 bool
 }
 
+// ObservationCipherSuites are all suites that this program can speak. Go leaves out
+// the older ones by default, and some devices offer nothing else, for example a
+// key exchange with RSA. They are only for looking at a certificate: nothing is
+// sent over such a connection.
+func ObservationCipherSuites() []uint16 {
+	var suites []uint16
+	for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		suites = append(suites, suite.ID)
+	}
+	return suites
+}
+
 // ObserveTLS records the peer's chain and negotiated TLS without returning
 // the unverified channel. The caller owns raw and verifies the chain separately.
 func ObserveTLS(ctx context.Context, raw net.Conn, name string, now func() time.Time) (TLSObservation, error) {
-	var suites []uint16
-	legacy := tls.InsecureCipherSuites()
-	for _, suite := range append(tls.CipherSuites(), legacy...) {
-		suites = append(suites, suite.ID)
-	}
 	conn := tls.Client(raw, &tls.Config{ServerName: name, MinVersion: tls.VersionTLS10,
-		CipherSuites: suites, InsecureSkipVerify: true, Time: now})
+		CipherSuites: ObservationCipherSuites(), InsecureSkipVerify: true, Time: now})
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return TLSObservation{}, err
 	}
 	state := conn.ConnectionState()
 	weak := state.Version < tls.VersionTLS12
-	for _, suite := range legacy {
+	for _, suite := range tls.InsecureCipherSuites() {
 		weak = weak || suite.ID == state.CipherSuite
 	}
 	return TLSObservation{Certificates: state.PeerCertificates, Version: tls.VersionName(state.Version),

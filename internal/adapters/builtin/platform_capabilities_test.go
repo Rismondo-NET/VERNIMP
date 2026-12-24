@@ -75,7 +75,7 @@ func TestClaimableIdentitiesAreTheReviewedOnes(t *testing.T) {
 	}
 	// Both TrueNAS types read the same host ID and share one namespace.
 	want := []string{"f5_bigip=f5_bigip", "flytimp=flytimp", "fortios=fortios", "netscaler=netscaler", "packetfence=packetfence", "panos=panos",
-		"redfish=redfish", "truenas=truenas", "truenas-core=truenas", "vcenter=vcenter"}
+		"redfish=redfish", "routeros=routeros", "truenas=truenas", "truenas-core=truenas", "vcenter=vcenter"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("claimable: %v, reviewed: %v", got, want)
 	}

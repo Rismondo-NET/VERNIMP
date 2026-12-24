@@ -273,3 +273,17 @@ func (c *oneRead) Read(b []byte) (int, error) {
 	}
 	return c.Conn.Read(b)
 }
+
+// RouterOS offers nothing but this for SSTP by default. Go leaves it out unless
+// it is asked for.
+func TestServerWithoutForwardSecrecyIsObserved(t *testing.T) {
+	t.Parallel()
+	cert, leaf := testIdentity(t)
+	port := serveOnce(t, func(conn net.Conn) {
+		_ = tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12,
+			CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_256_GCM_SHA384}}).HandshakeContext(t.Context())
+	})
+	if got := observe(t.Context(), "", port, leaf); !observed(got, leaf) {
+		t.Fatalf("%+v", got)
+	}
+}
