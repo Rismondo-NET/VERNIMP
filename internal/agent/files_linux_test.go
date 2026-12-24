@@ -29,8 +29,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2982,6 +2984,7 @@ func testLinuxHost(t *testing.T, systemd *systemdLog) linuxHost {
 		return nil
 	}
 	return linuxHost{paths: p, manage: systemd.manage, directory: directory,
+		mounts:   func() ([]byte, error) { return os.ReadFile("/proc/self/mountinfo") },
 		image:    func() ([]byte, error) { return []byte("agent image"), nil },
 		hostname: func() (string, error) { return "linux.lab.test", nil }}
 }
@@ -3795,6 +3798,12 @@ func TestLinuxUninstallDetachesOnlyOwnedFiles(t *testing.T) {
 	codePath := linuxRequestCodePath(h.paths.state)
 	if err := linuxWriteJSON(codePath, linuxRequestCode{Code: "ABCDEFGHJK", Expires: c.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
+	}
+	systemd.hook = func(args []string) error {
+		if args[0] == "daemon-reload" && !linuxMissing(codePath) {
+			t.Error("the request code outlives the programs")
+		}
+		return nil
 	}
 	var out bytes.Buffer
 	if err := h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, &out); err != nil {
@@ -6519,7 +6528,7 @@ func TestLinuxContainerGrantsAreExact(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--container", "-web"}, {"--container", "a/b"}, {"--container", "web;id"}, {"--container", strings.Repeat("a", 84)}, {"--container", "web", "--action", "reload"},
 		{"--container", "web", "--quadlet", "web.service"}, {"--container", "web", "--unit", "web.service"}, {"--container", "web", "/bin/sh"}, {"--quadlet", "web@1.service"}, {"--quadlet", "../web.service"}, {"--container", "web", "--uids", "5"}} {
-		if err := linuxAllow(t.Context(), clock.Real(), args, io.Discard); err == nil || errors.Is(err, os.ErrNotExist) {
+		if err := linuxSystemHost.allow(t.Context(), clock.Real(), args, io.Discard); err == nil || errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%q: %v", args, err)
 		}
 	}
@@ -7209,41 +7218,23 @@ func TestLinuxSetupLeavesTheAgentOfAnotherServer(t *testing.T) {
 			for _, unit := range h.paths.units() {
 				check(os.Remove(unit))
 			}
-			if said, err = setup(b, foreign, ""); err == nil || strings.Contains(said, "The agent was uninstalled.") || !strings.Contains(said, "by itself") {
+			if said, err = setup(b, foreign, ""); err == nil || strings.Contains(said, "not installed any more") || !strings.Contains(said, "by itself") {
 				t.Fatal(said)
 			}
-			// The way in the guide: uninstall, which keeps the identity, then delete both directories.
+			// An uninstall keeps the identity.
 			check(h.uninstall(ctx, c, []string{"--silent"}, refuseRead{t}, io.Discard))
-			// Only the program is gone. Then nothing may be deleted.
-			for want, leave := range map[string]func() func(){
-				"It still runs": func() func() {
-					unlock, err := linuxTryLock(filepath.Join(h.paths.state, "service.lock"))
-					check(err)
-					return unlock
-				},
-				"unfinished work": func() func() {
-					path := filepath.Join(h.paths.state, "files-pending.json")
-					check(os.WriteFile(path, []byte("{}"), 0600))
-					return func() { check(os.Remove(path)) }
-				},
-				"Its units": func() func() {
-					check(os.WriteFile(h.paths.units()[0], nil, 0644))
-					return func() { check(os.Remove(h.paths.units()[0])) }
-				},
-			} {
-				undo := leave()
-				if said, err = setup(b, foreign, ""); err == nil || !strings.Contains(said, want) || !strings.Contains(said, "Do not delete its files") || strings.Contains(said, "first has to be released") || strings.Contains(said, "The agent was uninstalled.") {
-					t.Fatalf("%s: %s", want, said)
-				}
-				undo()
-			}
-			said, err = setup(b, foreign, "")
-			if err == nil || !strings.Contains(said, linuxOtherRoot) || !strings.Contains(said, "The agent was uninstalled.") || !strings.Contains(said, "first has to be released") || strings.Contains(said, "by itself") {
+			if said, err = setup(b, foreign, ""); err == nil || !strings.Contains(said, linuxOtherRoot) || !strings.Contains(said, "The program of the agent is not installed any more") || !strings.Contains(said, linuxReleaseStep(true)) {
 				t.Fatal(said)
 			}
-			check(errors.Join(os.RemoveAll(h.paths.state), os.RemoveAll(h.paths.configDir)))
+			// The two steps: release, then the setup again.
+			check(h.release(ctx, c, []string{"--key", h.keyDigest()}, refuseRead{t}, io.Discard))
 			if said, err := setup(b, foreign, ""); err != nil {
 				t.Fatal(said)
+			}
+			joined, _, err := linuxLoadIdentity(h.paths.state)
+			check(err)
+			if joined.Public().(*ecdsa.PublicKey).Equal(key.Public()) {
+				t.Fatal("kept the key of the other server")
 			}
 			works("claim")
 		})
@@ -7307,7 +7298,7 @@ func TestLinuxSetupStopsWhenTheAgentChangesDuringItsQuestion(t *testing.T) {
 // Several customers share one address, and each has its own root. The setup of
 // one never touches the agent of another, whether the listener proves both
 // roots or not. It asks nobody. An agent that has not taken the root of its own
-// customer yet looks the same, so the setup sends nobody to delete an identity.
+// customer yet looks the same, so the setup first says how it goes on by itself.
 func TestLinuxSetupLeavesTheAgentOfAnotherTenant(t *testing.T) {
 	t.Parallel()
 	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
@@ -7366,7 +7357,7 @@ func TestLinuxSetupLeavesTheAgentOfAnotherTenant(t *testing.T) {
 			err := h.install(t.Context(), c, "1.3.0", o, refuseRead{t}, io.Discard)
 			said := fmt.Sprint(err)
 			for _, want := range []string{linuxOtherRoot + " Nothing was changed.", "The agent:  " + server.URL + ", root SHA-256 " + pki.Fingerprint(x.own.cert), "This setup: " + server.URL + ", root SHA-256 " + pin,
-				"it takes the new root by itself while it runs and has contact", "first has to be released from the other server", "\"Linux: remove the agent completely\""} {
+				"it takes the new root by itself while it runs and has contact", "first has to be released from the other server", linuxReleaseStep(true)} {
 				if !strings.Contains(said, want) {
 					t.Errorf("%s, suspended %v: says no %q in\n%s", name, suspended, want, said)
 				}
@@ -7387,5 +7378,766 @@ func TestLinuxSetupLeavesTheAgentOfAnotherTenant(t *testing.T) {
 		if n := asked.Load(); n != 0 {
 			t.Errorf("suspended %v: asked the server %d times", suspended, n)
 		}
+	}
+}
+
+const releaseServer = "https://127.0.0.1:1" // where nobody answers
+
+// releaseTest is a host with an agent that has everything an agent can have.
+type releaseTest struct {
+	h       linuxHost
+	systemd *systemdLog
+	c       *clock.Fake
+	key     string
+	rootPEM string
+	data    map[string]string // what must never be lost, by its place below etc or var/lib
+}
+
+func newReleaseTest(t *testing.T) *releaseTest {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &releaseTest{systemd: &systemdLog{}, c: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+	r.h = testLinuxHost(t, r.systemd)
+	p := r.h.paths
+	_, r.rootPEM = setupTestRoot(t)
+	for _, dir := range []string{p.state, p.configDir, filepath.Dir(p.launcher), filepath.Dir(p.scopeDropIn), r.delivered()} {
+		check(os.MkdirAll(dir, 0700))
+	}
+	signer, err := pki.GenerateKey(pki.ECDSAP256)
+	check(err)
+	secret, err := pki.MarshalPKCS8(signer)
+	check(err)
+	defer secret.Zero()
+	x := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "wrk_test"}, NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<32, 0)}
+	leaf, err := x509.CreateCertificate(rand.Reader, x, x, signer.Public(), signer.(crypto.Signer))
+	check(err)
+	check(linuxWriteJSON(filepath.Join(p.state, "identity.json"), linuxIdentity{ID: "wrk_test", Certificate: leaf, Expiry: x.NotAfter}))
+	check(linuxWriteJSON(p.config, linuxConfig{Server: releaseServer, Hostname: "web01.example.test", Paths: []string{"/etc/web-tls"},
+		Units: map[string]linuxUnit{}, InstalledDigest: linuxDigest([]byte("agent image")), InstalledVersion: "1.2.3"}))
+	files := map[string]string{filepath.Join(p.state, "identity.pem"): string(secret.Reveal()), p.root: r.rootPEM, filepath.Join(r.delivered(), "privkey.pem"): "delivered"}
+	for _, name := range []string{"cache.key", "status.json", publisherRotationFile, linuxRequestCodeFile, "files-" + linuxDigest([]byte("x")) + ".json", "notes of somebody.txt"} {
+		files[filepath.Join(p.state, name)] = "old " + name
+	}
+	files[filepath.Join(p.configDir, publisherPinsFile)] = "old pins"
+	for _, path := range append([]string{p.launcher, p.adminImage, p.serviceImage, p.scopeDropIn}, p.units()...) {
+		files[path] = "program"
+	}
+	for path, text := range files {
+		check(os.WriteFile(path, []byte(text), 0600))
+	}
+	check(os.Symlink(p.adminImage, p.cli))
+	r.key = r.h.keyDigest()
+	r.data = r.kept(t)
+	r.systemd.hook = r.known
+	return r
+}
+
+// known refuses a unit that is not there, as systemctl does.
+func (r *releaseTest) known(args []string) error {
+	for _, unit := range args[1:] {
+		if linuxMissing(filepath.Join(r.h.paths.unitDir, unit)) {
+			return fmt.Errorf("unit %s not loaded", unit)
+		}
+	}
+	return nil
+}
+
+func (r *releaseTest) delivered() string {
+	return filepath.Join(filepath.Dir(r.h.paths.configDir), "web-tls")
+}
+
+// tree is every file of the host without the locks, which hold nothing.
+func (r *releaseTest) tree(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	base := filepath.Dir(filepath.Dir(r.h.paths.configDir))
+	if err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, ".lock") {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			files[path], err = os.Readlink(path)
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		files[path] = string(raw)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// kept is the data of the agent and what it delivered, wherever a release put it.
+func (r *releaseTest) kept(t *testing.T) map[string]string {
+	t.Helper()
+	p, kept := r.h.paths, map[string]string{}
+	for path, text := range r.tree(t) {
+		for _, dir := range []string{p.state, p.configDir, r.delivered()} {
+			if rest, in := strings.CutPrefix(path, dir); in {
+				name := rest[strings.Index(rest, "/")+1:]
+				kept[filepath.Base(filepath.Dir(dir))+"/"+name+"\n"+text] = path
+			}
+		}
+	}
+	return kept
+}
+
+// checkKept finds every byte of the old agent.
+func (r *releaseTest) checkKept(t *testing.T) {
+	t.Helper()
+	now := r.kept(t)
+	for what, path := range r.data {
+		if _, ok := now[what]; !ok {
+			t.Errorf("lost %s", path)
+		}
+	}
+}
+
+func (r *releaseTest) asides(t *testing.T) []string {
+	t.Helper()
+	config, err := filepath.Glob(r.h.paths.configDir + ".released-*")
+	state, err2 := filepath.Glob(r.h.paths.state + ".released-*")
+	if err := errors.Join(err, err2); err != nil {
+		t.Fatal(err)
+	}
+	return append(config, state...)
+}
+
+func (r *releaseTest) run(input string, args ...string) (string, error) {
+	return r.runFrom(strings.NewReader(input), args...)
+}
+
+func (r *releaseTest) runFrom(input io.Reader, args ...string) (string, error) {
+	r.systemd.calls = nil
+	var out bytes.Buffer
+	err := r.h.release(context.Background(), r.c, args, input, &out)
+	return out.String() + fmt.Sprint(err), err
+}
+
+// setup runs the setup of a server that does not answer, by hand or silent.
+func (r *releaseTest) setup(t *testing.T, address, rootPEM, answers string) (string, error) {
+	t.Helper()
+	certs, err := pki.ParseCertificatesPEM([]byte(rootPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := pki.Fingerprint(certs[0])
+	o := linuxInstallOptions{rootSHA256: pin, hostname: "web01.example.test", silent: answers == "",
+		setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": address, "rootPem": rootPEM, "rootSha256": pin}))}
+	r.systemd.calls = nil
+	var out bytes.Buffer
+	err = r.h.install(t.Context(), r.c, "1.2.3", o, strings.NewReader(answers), &out)
+	return out.String() + fmt.Sprint(err), err
+}
+
+// checkFresh proves that the agent here has nothing of the old one.
+func (r *releaseTest) checkFresh(t *testing.T, address string) {
+	t.Helper()
+	p := r.h.paths
+	config, err := r.h.config()
+	if err != nil || config.Server != address || len(config.Paths) != 0 {
+		t.Errorf("configuration %+v: %v", config, err)
+	}
+	for _, path := range []string{filepath.Join(p.configDir, publisherPinsFile), filepath.Join(p.state, publisherRotationFile), filepath.Join(p.state, "cache.key"), p.scopeDropIn} {
+		if !linuxMissing(path) {
+			t.Errorf("the new agent has %s of the old one", path)
+		}
+	}
+	var id linuxIdentity
+	if err := linuxLoadJSON(filepath.Join(p.state, "identity.json"), &id); r.h.keyDigest() == r.key || err == nil && len(id.Certificate) != 0 {
+		t.Error("the new agent has the old identity")
+	}
+}
+
+// Every place where a release can stop, and everything that somebody can run
+// then. Nothing of the old agent is ever lost, and no other server gets it.
+func TestLinuxReleaseSetsTheAgentAside(t *testing.T) {
+	t.Parallel()
+	const other = "https://127.0.0.1:2"
+	uninstalled := func(t *testing.T, r *releaseTest) {
+		if err := r.h.detach(t.Context(), "", func() error { return nil }, func(err error) error { return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, x := range map[string]struct {
+		reach        func(t *testing.T, r *releaseTest)
+		moved        int // directories that are set aside
+		again        string
+		same, others string // what the setups say, "" if they connect this computer
+		uninstall    string
+	}{
+		"before it begins": {reach: func(*testing.T, *releaseTest) {}, again: "Released", others: linuxOtherRoot},
+		"some units are left": {reach: func(t *testing.T, r *releaseTest) {
+			for _, unit := range r.h.paths.units()[:2] {
+				if err := os.Remove(unit); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, again: "Released", others: linuxOtherRoot},
+		"before the settings": {reach: uninstalled, again: "Released", others: linuxOtherRoot},
+		"between the two": {reach: func(t *testing.T, r *releaseTest) {
+			// Something in the way of the second rename appears after the check.
+			block := r.h.paths.state + ".released-20260101T000000Z"
+			r.systemd.hook = func(args []string) error {
+				if args[0] == "daemon-reload" {
+					return os.MkdirAll(filepath.Join(block, "in the way"), 0700)
+				}
+				return r.known(args)
+			}
+			said, err := r.run("yes\n")
+			if err == nil || !strings.Contains(said, "not released") || !linuxMissing(r.h.paths.configDir) || linuxMissing(r.h.paths.state) {
+				t.Fatalf("the settings do not go first: %s", said)
+			}
+			if err := os.RemoveAll(block); err != nil {
+				t.Fatal(err)
+			}
+			r.systemd.hook = r.known
+		}, moved: 1, again: "Released", same: "did not come to its end", others: "did not come to its end", uninstall: "did not come to its end"},
+		"after it": {reach: func(t *testing.T, r *releaseTest) {
+			if said, err := r.run("yes\n"); err != nil {
+				t.Fatal(said)
+			}
+		}, moved: 2, again: "There is no agent", uninstall: "no agent installation found"},
+	} {
+		start := func(t *testing.T) *releaseTest {
+			r := newReleaseTest(t)
+			x.reach(t, r)
+			if moved := r.asides(t); len(moved) != x.moved {
+				t.Fatalf("set aside %v", moved)
+			}
+			r.checkKept(t)
+			r.c.Advance(time.Minute)
+			return r
+		}
+		t.Run(name+"/release again", func(t *testing.T) {
+			t.Parallel()
+			r := start(t)
+			if said, err := r.run("", "--key", strings.ToUpper(r.key)); err != nil || !strings.Contains(said, x.again) {
+				t.Fatal(said)
+			}
+			p := r.h.paths
+			for _, path := range append(p.installed(), p.state, p.configDir, filepath.Dir(p.launcher), filepath.Dir(p.scopeDropIn)) {
+				if !linuxMissing(path) {
+					t.Errorf("left %s", path)
+				}
+			}
+			for _, dir := range r.asides(t) {
+				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0700 {
+					t.Errorf("%s: %v %v", dir, info.Mode(), err)
+				}
+			}
+			r.checkKept(t)
+			if said, err := r.setup(t, other, setupOtherRoot(t), "yes\n"); err != nil {
+				t.Fatal(said)
+			}
+			r.checkFresh(t, other)
+			r.checkKept(t)
+		})
+		for setup, says := range map[string]string{"same": x.same, "other": x.others} {
+			t.Run(name+"/setup of the "+setup+" server", func(t *testing.T) {
+				t.Parallel()
+				r := start(t)
+				address, rootPEM := releaseServer, r.rootPEM
+				if setup == "other" {
+					address, rootPEM = other, setupOtherRoot(t)
+				}
+				before := r.tree(t)
+				if says != "" {
+					for _, answers := range []string{"", "yes\nyes\n"} {
+						said, err := r.setup(t, address, rootPEM, answers)
+						if err == nil || !strings.Contains(said, says) || !strings.Contains(said, linuxReleaseStep(answers == "")) || len(r.systemd.calls) != 0 || !maps.Equal(before, r.tree(t)) {
+							t.Fatalf("%q: %s %v", answers, said, r.systemd.calls)
+						}
+					}
+					return
+				}
+				for _, answers := range []string{"", "yes\n"} {
+					r := start(t)
+					if setup == "same" {
+						rootPEM = r.rootPEM
+					}
+					said, err := r.setup(t, address, rootPEM, answers)
+					if fresh := answers == "" && x.moved != 0; fresh && !strings.Contains(said, "the agent is installed, but it has not joined") || !fresh && err != nil {
+						t.Fatal(said) // nobody answers here, so a new one cannot join
+					}
+					if x.moved != 0 {
+						r.checkFresh(t, address)
+					} else if config, err := r.h.config(); err != nil || len(config.Paths) != 1 || r.h.keyDigest() != r.key || content(filepath.Join(r.h.paths.configDir, publisherPinsFile)) != "old pins" {
+						t.Errorf("the agent does not go on: %+v %v", config, err)
+					}
+					now := r.kept(t) // a setup that goes on writes the settings again
+					for what, path := range r.data {
+						if _, ok := now[what]; !ok && (x.moved != 0 || filepath.Base(path) != "config.json") {
+							t.Errorf("lost %s", path)
+						}
+					}
+				}
+			})
+		}
+		t.Run(name+"/status and uninstall", func(t *testing.T) {
+			t.Parallel()
+			r := start(t)
+			if half := r.h.halfReleased(); (half != nil) != (x.moved == 1) {
+				t.Errorf("status takes it for half released: %v", half)
+			}
+			before := r.tree(t)
+			err := r.h.uninstall(t.Context(), r.c, []string{"--silent"}, refuseRead{t}, io.Discard)
+			if x.uninstall != "" && (err == nil || !strings.Contains(err.Error(), x.uninstall) || !maps.Equal(before, r.tree(t))) || x.uninstall == "" && err != nil {
+				t.Fatal(err)
+			}
+			for what, path := range r.data {
+				if _, ok := r.kept(t)[what]; !ok && filepath.Base(path) != linuxRequestCodeFile {
+					t.Errorf("lost %s", path)
+				}
+			}
+		})
+	}
+}
+
+func setupOtherRoot(t *testing.T) string {
+	t.Helper()
+	_, rootPEM := setupTestRoot(t)
+	return rootPEM
+}
+
+func content(path string) string {
+	raw, _ := os.ReadFile(path)
+	return string(raw)
+}
+
+func TestLinuxReleaseRefuses(t *testing.T) {
+	t.Parallel()
+	at := func(r *releaseTest, name string) string { return filepath.Join(r.h.paths.state, name) }
+	delivery := func(phase string) func(r *releaseTest) error {
+		return func(r *releaseTest) error { return releaseDelivery(r.h.paths.state, phase) }
+	}
+	otherKey := func(r *releaseTest) error {
+		signer, err := pki.GenerateKey(pki.ECDSAP256)
+		if err != nil {
+			return err
+		}
+		secret, err := pki.MarshalPKCS8(signer)
+		if err != nil {
+			return err
+		}
+		defer secret.Zero()
+		return os.WriteFile(at(r, "identity.pem"), secret.Reveal(), 0600)
+	}
+	mount := func(path func(p linuxPaths) string) func(r *releaseTest) error {
+		return func(r *releaseTest) error {
+			r.h.mounts = func() ([]byte, error) {
+				return []byte("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n36 22 8:1 /srv " + path(r.h.paths) + " rw,relatime shared:1 - ext4 /dev/sda1 rw\n"), nil
+			}
+			return nil
+		}
+	}
+	wrong := strings.Repeat("0", 64)
+	for name, x := range map[string]struct {
+		input, says string
+		args        []string
+		change      func(r *releaseTest) error
+		stopped     func(r *releaseTest) error // a change that comes with the stop
+	}{
+		"no answer":                       {says: "cancelled"},
+		"another answer":                  {input: "y\n", says: "cancelled"},
+		"another key":                     {says: "not the one with this key", args: []string{"--key", wrong}},
+		"a key that nobody can read":      {says: "not the one with this key", args: []string{"--key", wrong}, change: func(r *releaseTest) error { return os.WriteFile(at(r, "identity.pem"), nil, 0600) }},
+		"another key after the stop":      {input: "yes\n", says: "not the one with this key", stopped: otherKey},
+		"a delivery that writes":          {input: "yes\n", says: "recover-files", change: delivery("writing")},
+		"a delivery that activates":       {input: "yes\n", says: "recover-files", change: delivery("activating")},
+		"a delivery that nobody can read": {input: "yes\n", says: "recover-files", change: func(r *releaseTest) error { return os.WriteFile(at(r, "files-pending.json"), []byte("{}"), 0600) }},
+		"a delivery that the stop leaves": {input: "yes\n", says: "recover-files", stopped: delivery("activating")},
+		"the state is a mount point":      {input: "yes\n", says: "is a mount point", change: mount(func(p linuxPaths) string { return p.state })},
+		"the settings are a mount point":  {input: "yes\n", says: "is a mount point", change: mount(func(p linuxPaths) string { return p.configDir })},
+		"a mount point below the state":   {input: "yes\n", says: "is a mount point", change: mount(func(p linuxPaths) string { return p.state + "/data" })},
+		"no list of mounts": {input: "yes\n", says: "could not read the mounts", change: func(r *releaseTest) error {
+			r.h.mounts = func() ([]byte, error) { return nil, errors.New("refused") }
+			return nil
+		}},
+		"a name that exists": {input: "yes\n", says: "exists already", change: func(r *releaseTest) error { return os.Mkdir(r.h.paths.state+".released-20260101T000000Z", 0700) }},
+		"a link instead of the state": {input: "yes\n", says: "must be protected", change: func(r *releaseTest) error {
+			return errors.Join(os.Rename(r.h.paths.state, r.h.paths.state+".other"), os.Symlink(r.h.paths.state+".other", r.h.paths.state))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newReleaseTest(t)
+			if x.change != nil {
+				if err := x.change(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, verbs := r.tree(t), []string{}
+			if x.stopped != nil {
+				verbs = []string{"stop", "start"}
+				r.systemd.hook = func(args []string) error {
+					if args[0] == "stop" {
+						err := x.stopped(r)
+						before = r.tree(t)
+						return err
+					}
+					return r.known(args)
+				}
+			}
+			said, err := r.run(x.input, x.args...)
+			if err == nil || !strings.Contains(said, x.says) || !strings.Contains(said, "Nothing was") {
+				t.Fatal(said)
+			}
+			if !slices.Equal(r.systemd.verbs(), verbs) || !maps.Equal(before, r.tree(t)) {
+				t.Fatalf("changed something: %v %s", r.systemd.calls, said)
+			}
+		})
+	}
+	t.Run("an agent that still runs", func(t *testing.T) {
+		t.Parallel()
+		r := newReleaseTest(t)
+		unlock, err := linuxTryLock(at(r, "service.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := r.tree(t)
+		if said, err := r.run("", "--key", r.key); err == nil || !strings.Contains(said, "still running") || !slices.Equal(r.systemd.verbs(), []string{"stop", "start"}) || !maps.Equal(before, r.tree(t)) {
+			t.Fatal(said)
+		}
+		unlock()
+		if said, err := r.run("", "--key", r.key); err != nil {
+			t.Fatal(said)
+		}
+		r.checkKept(t)
+	})
+	// The program folder is empty then, but the data waits until the name is free.
+	t.Run("a command of somebody else", func(t *testing.T) {
+		t.Parallel()
+		r := newReleaseTest(t)
+		cli := r.h.paths.cli
+		if err := errors.Join(os.Remove(cli), os.WriteFile(cli, []byte("mine"), 0755)); err != nil {
+			t.Fatal(err)
+		}
+		if said, err := r.run("yes\n"); err == nil || !strings.Contains(said, "does not point to the installed agent") || len(r.asides(t)) != 0 || content(cli) != "mine" {
+			t.Fatal(said)
+		}
+		if err := os.Rename(cli, cli+".mine"); err != nil {
+			t.Fatal(err)
+		}
+		if said, err := r.run("yes\n"); err != nil || len(r.asides(t)) != 2 {
+			t.Fatal(said)
+		}
+		r.checkKept(t)
+	})
+	t.Run("usage", func(t *testing.T) {
+		t.Parallel()
+		r := newReleaseTest(t)
+		for _, args := range [][]string{{"--key", ""}, {"--key", "abc"}, {"--force"}, {r.key}} {
+			if _, err := r.run("yes\n", args...); !errors.Is(err, errLinuxReleaseUsage) {
+				t.Fatalf("%q: %v", args, err)
+			}
+		}
+	})
+}
+
+func releaseDelivery(state, phase string) error {
+	return linuxWriteJSON(filepath.Join(state, "files-pending.json"), linuxTransaction{Binding: "test", Phase: phase,
+		Changes: []linuxChange{{Path: "/etc/web-tls/privkey.pem", Before: linuxTestSnapshot("old"), After: linuxTestSnapshot("new")}}})
+}
+
+// Reports that no server will ever take, and files that nobody can read, move
+// along. The way back brings the same agent back, with all it was allowed.
+func TestLinuxReleaseCanBeUndone(t *testing.T) {
+	t.Parallel()
+	const other = "https://127.0.0.1:2"
+	r := newReleaseTest(t)
+	p := r.h.paths
+	at := func(name string) string { return filepath.Join(p.state, name) }
+	open := map[string]string{"update-ready": "", "update-plan.json": "{}", "update-ack": "wau_1", "update-refusal-id": "?", "refused-" + linuxDigest([]byte("x")) + ".json": "?", "refused-" + linuxDigest([]byte("y")) + ".json": "?"}
+	for name, text := range open {
+		if err := os.WriteFile(at(name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := releaseDelivery(p.state, "applied"); err != nil {
+		t.Fatal(err)
+	}
+	r.data = r.kept(t)
+	late := "refused-" + linuxDigest([]byte("left by the stop")) + ".json"
+	r.systemd.hook = func(args []string) error {
+		if args[0] == "stop" {
+			return os.WriteFile(at(late), nil, 0600)
+		}
+		return r.known(args)
+	}
+	said, err := r.run("yes\n")
+	if err != nil {
+		t.Fatal(said)
+	}
+	open[late] = ""
+	r.systemd.hook = r.known
+	for _, want := range append(slices.Collect(maps.Keys(open)), "files-pending.json", "web01.example.test", releaseServer, r.key, p.configDir+".released-20260101T000000Z", p.state+".released-20260101T000000Z", "certificates that it delivered stay") {
+		if !strings.Contains(said, want) {
+			t.Errorf("says no %q in\n%s", want, said)
+		}
+	}
+	r.checkKept(t)
+	first := r.asides(t)
+
+	// The other server, and back.
+	if said, err := r.setup(t, other, setupOtherRoot(t), "yes\n"); err != nil {
+		t.Fatal(said)
+	}
+	r.checkFresh(t, other)
+	if said, err := r.run("yes\n"); err == nil || !strings.Contains(said, "exists already") { // in the same second
+		t.Fatal(said)
+	}
+	r.c.Advance(time.Second)
+	if said, err := r.run("yes\n"); err != nil || !strings.Contains(said, "unknown, it is missing") {
+		t.Fatal(said)
+	}
+	r.checkKept(t)
+	// In the order of the guide. Between the two, no setup may go on.
+	if err := os.Rename(first[1], p.state); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := r.setup(t, releaseServer, r.rootPEM, "yes\nyes\n"); err == nil || !strings.Contains(said, "did not come to its end") {
+		t.Fatal(said)
+	}
+	if err := os.Rename(first[0], p.configDir); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := r.setup(t, releaseServer, r.rootPEM, ""); err != nil {
+		t.Fatal(said)
+	}
+	config, err := r.h.config()
+	if err != nil || config.Server != releaseServer || !slices.Equal(config.Paths, []string{"/etc/web-tls"}) || r.h.keyDigest() != r.key || content(filepath.Join(p.configDir, publisherPinsFile)) != "old pins" {
+		t.Fatalf("the agent is not back: %+v %v", config, err)
+	}
+	if !linuxMissing(at("update-ready")) {
+		t.Error("the watchdog would start for an update that nobody runs")
+	}
+	if tx, err := linuxReadTransaction(at("files-pending.json")); err != nil || tx.Phase != "applied" {
+		t.Errorf("lost the delivery: %v", err)
+	}
+}
+
+// Without a key that can be read, a yes is enough: nothing is lost.
+func TestLinuxReleaseWithoutAReadableIdentity(t *testing.T) {
+	t.Parallel()
+	r := newReleaseTest(t)
+	p := r.h.paths
+	for _, path := range []string{filepath.Join(p.state, "identity.json"), filepath.Join(p.state, "identity.pem"), p.config} {
+		if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.data = r.kept(t)
+	if said, err := r.setup(t, releaseServer, r.rootPEM, ""); err == nil || !strings.Contains(said, linuxReleaseStep(true)) {
+		t.Fatal(said)
+	}
+	if said, err := r.run("yes\n"); err != nil || !strings.Contains(said, "unknown, the settings are missing or cannot be read") || len(r.asides(t)) != 2 {
+		t.Fatal(said)
+	}
+	r.checkKept(t)
+}
+
+// The yes was about what the question showed. Nothing else may be released.
+func TestLinuxReleaseForgetsAStaleQuestion(t *testing.T) {
+	t.Parallel()
+	const other = "https://127.0.0.1:2"
+	finish := func(t *testing.T, r *releaseTest) {
+		r.c.Advance(time.Minute)
+		if said, err := r.run("yes\n"); err != nil {
+			t.Fatal(said)
+		}
+	}
+	for name, x := range map[string]struct {
+		before, during func(t *testing.T, r *releaseTest)
+	}{
+		"a new agent without a key, after half a release": {
+			before: func(t *testing.T, r *releaseTest) {
+				if err := os.Rename(r.h.paths.configDir, r.h.paths.configDir+".released-20251231T000000Z"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			during: func(t *testing.T, r *releaseTest) {
+				finish(t, r)
+				if said, err := r.setup(t, other, setupOtherRoot(t), "yes\n"); err != nil {
+					t.Fatal(said)
+				}
+			}},
+		"a new agent without a key": {
+			during: func(t *testing.T, r *releaseTest) {
+				finish(t, r)
+				if said, err := r.setup(t, other, setupOtherRoot(t), "yes\n"); err != nil {
+					t.Fatal(said)
+				}
+			}},
+		"released by somebody else": {during: finish},
+		"an agent in the folders of an interrupted setup": {
+			before: func(t *testing.T, r *releaseTest) {
+				p := r.h.paths
+				for _, path := range append(p.installed(), p.state) {
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Mkdir(p.state, 0700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			during: func(t *testing.T, r *releaseTest) {
+				if said, err := r.setup(t, other, setupOtherRoot(t), "yes\n"); err != nil {
+					t.Fatal(said)
+				}
+			}},
+		"the settings came back": {
+			before: func(t *testing.T, r *releaseTest) {
+				if err := os.Rename(r.h.paths.configDir, r.h.paths.configDir+".moved"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			during: func(t *testing.T, r *releaseTest) {
+				if err := os.Rename(r.h.paths.configDir+".moved", r.h.paths.configDir); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newReleaseTest(t)
+			if err := os.WriteFile(filepath.Join(r.h.paths.state, "identity.pem"), nil, 0600); err != nil { // both keys are unknown then
+				t.Fatal(err)
+			}
+			if x.before != nil {
+				x.before(t, r)
+			}
+			var after map[string]string
+			said, err := r.runFrom(readerFunc(func(p []byte) (int, error) {
+				x.during(t, r)
+				after = r.tree(t)
+				r.systemd.calls = nil
+				return copy(p, "yes\n"), nil
+			}))
+			if err == nil || !strings.Contains(said, "changed meanwhile") || len(r.systemd.calls) != 0 || !maps.Equal(after, r.tree(t)) {
+				t.Fatalf("%v %s", r.systemd.calls, said)
+			}
+		})
+	}
+}
+
+// Whatever is left of an agent goes, and only then there is none.
+func TestLinuxReleaseTakesWhatIsLeft(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct {
+		keep  func(p linuxPaths) []string // what is left, with all below it
+		moved int
+	}{
+		"only pins":         {func(p linuxPaths) []string { return []string{filepath.Join(p.configDir, publisherPinsFile)} }, 1},
+		"only the settings": {func(p linuxPaths) []string { return []string{p.configDir} }, 1},
+		"only the state":    {func(p linuxPaths) []string { return []string{p.state} }, 1},
+		"only programs":     {func(p linuxPaths) []string { return []string{filepath.Dir(p.launcher)} }, 0},
+		"only units":        {func(p linuxPaths) []string { return p.units() }, 0},
+		"only the command":  {func(p linuxPaths) []string { return []string{p.cli} }, 0},
+		"nothing":           {func(p linuxPaths) []string { return nil }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newReleaseTest(t)
+			p, keep := r.h.paths, x.keep(r.h.paths)
+			for path := range r.tree(t) {
+				if !strings.HasPrefix(path, r.delivered()) && !slices.ContainsFunc(keep, func(k string) bool { return path == k || linuxWithin(path, k) }) {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, dir := range []string{p.state, p.configDir, filepath.Dir(p.launcher), filepath.Dir(p.scopeDropIn)} {
+				_ = os.Remove(dir) // only when empty
+			}
+			r.data = r.kept(t)
+			said, err := r.run("yes\n")
+			if err != nil || strings.Contains(said, "There is no agent") != (name == "nothing") || len(r.asides(t)) != x.moved {
+				t.Fatalf("%v %s", r.asides(t), said)
+			}
+			r.checkKept(t)
+			for _, path := range append(p.installed(), p.state, p.configDir) {
+				if !linuxMissing(path) {
+					t.Errorf("left %s", path)
+				}
+			}
+			if said, err := r.run("yes\n"); err != nil || !strings.Contains(said, "There is no agent") {
+				t.Fatal(said)
+			}
+		})
+	}
+}
+
+// A grant that an earlier version accepted stays valid, or the setup would take
+// the settings for damaged and forget whose agent this is. A new grant for an
+// agent that was set aside is refused.
+func TestLinuxGrantBesideTheAgent(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/etc/vernimp-agent.d", "/var/lib/vernimp-agent.before-20260101T000000Z"} {
+		for _, answers := range []string{"", "yes\nyes\n"} {
+			r := newReleaseTest(t)
+			raw := strings.Replace(content(r.h.paths.config), "/etc/web-tls", path, 1)
+			if err := os.WriteFile(r.h.paths.config, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if config, err := r.h.config(); err != nil || !slices.Equal(config.Paths, []string{path}) {
+				t.Fatalf("%s: the update invalidates the settings: %v", path, err)
+			}
+			before := r.tree(t)
+			if said, err := r.setup(t, "https://127.0.0.1:2", setupOtherRoot(t), answers); err == nil || !strings.Contains(said, linuxOtherRoot) || len(r.systemd.calls) != 0 || !maps.Equal(before, r.tree(t)) {
+				t.Fatalf("%s %q: %s", path, answers, said)
+			}
+			if said, err := r.setup(t, releaseServer, r.rootPEM, answers); err != nil || r.h.keyDigest() != r.key {
+				t.Fatalf("%s %q: %s", path, answers, said)
+			}
+			if err := r.h.allow(t.Context(), r.c, []string{"--path", path, "--remove"}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if config, err := r.h.config(); err != nil || len(config.Paths) != 0 || strings.Contains(content(r.h.paths.scopeDropIn), path) {
+				t.Fatalf("%s is still allowed: %v %v", path, config.Paths, err)
+			}
+		}
+	}
+	h := newReleaseTest(t).h
+	for path, aside := range map[string]bool{
+		"/etc/vernimp-agent.released-20260101T000000Z": true, "/var/lib/vernimp-agent.released-20260101T000000Z": true, "/var/lib/vernimp-agent.before-20260101T000000Z/x": true,
+		"/etc/vernimp-agent.d": false, "/etc/vernimp-agent.released-notes": false, "/etc/vernimp-agent.released-20260101T000000Z.d": false, "/srv/etc/vernimp-agent.released-20260101T000000Z": false,
+	} {
+		if linuxAsideName.MatchString(path) != aside {
+			t.Errorf("%s: set aside is not %v", path, aside)
+		}
+		if !aside {
+			continue // this would look at the real path
+		}
+		if err := h.allow(t.Context(), clock.NewFake(time.Unix(0, 0)), []string{"--path", path}, io.Discard); err == nil || !strings.Contains(err.Error(), "set aside") {
+			t.Errorf("allowed %s: %v", path, err)
+		}
+	}
+}
+
+// The command works in a shell. A program that a release removed is not named.
+func TestLinuxNamesAProgramThatIsThere(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "admin's $(id) agent")
+	if err := os.WriteFile(path, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	command, ok := strings.CutPrefix(linuxRunRelease(path), "run\n  sudo ")
+	out, err := exec.Command("/bin/sh", "-c", "printf '%s ' "+command).Output()
+	if !ok || err != nil || string(out) != path+" release " {
+		t.Fatalf("the shell reads %q: %v", out, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if said := linuxRunRelease(path); strings.Contains(said, "$(id)") || !strings.Contains(said, "sudo ./vernimp-agent-linux-"+runtime.GOARCH+" release") {
+		t.Fatal(said)
 	}
 }

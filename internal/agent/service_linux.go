@@ -308,6 +308,13 @@ func linuxTryLock(path string) (func(), error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
+	// A release moves the lock that it holds away with its directory. Whoever
+	// opened it before that has to look again.
+	var held, now unix.Stat_t
+	if unix.Fstat(fd, &held) != nil || unix.Lstat(path, &now) != nil || held.Dev != now.Dev || held.Ino != now.Ino {
+		linuxUnlock(fd)
+		return nil, unix.EWOULDBLOCK
+	}
 	return func() { linuxUnlock(fd) }, nil
 }
 
@@ -335,13 +342,16 @@ func linuxAdminLock(ctx context.Context, c clock.Clock, path string) (func(), er
 	}
 }
 
-func linuxConfigLoad() (linuxConfig, error) {
-	for _, dir := range []string{linuxState, linuxConfigDir} {
-		if err := linuxDirectory(dir, true, false); err != nil {
+func (h linuxHost) load() (linuxConfig, error) {
+	if err := h.halfReleased(); err != nil {
+		return linuxConfig{}, err
+	}
+	for _, dir := range []string{h.paths.state, h.paths.configDir} {
+		if err := h.directory(dir, true, false); err != nil {
 			return linuxConfig{}, err
 		}
 	}
-	return linuxSystemHost.config()
+	return h.config()
 }
 
 func (h linuxHost) config() (linuxConfig, error) {
@@ -504,7 +514,7 @@ func linuxPublishIdentity(path string, status *Status, reply Reply, log func(str
 	return linuxWriteJSON(path, status)
 }
 
-var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|allow|services|enroll|status|diagnostics|request")
+var errLinuxUsage = errors.New("usage: vernimp-agent install|uninstall|release|allow|services|enroll|status|diagnostics|request")
 
 // LinuxMain is the root-only entry point used by the Linux command and service.
 func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string, input *os.File, out io.Writer) error {
@@ -523,8 +533,10 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 	case "uninstall":
 		// Detaching must work even when the configuration no longer loads.
 		return linuxSystemHost.uninstall(ctx, c, args[1:], input, out)
+	case "release":
+		return linuxSystemHost.release(ctx, c, args[1:], input, out)
 	}
-	config, err := linuxConfigLoad()
+	config, err := linuxSystemHost.load()
 	if err != nil {
 		return err
 	}
@@ -559,7 +571,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 		e := linuxEnrolment{state: linuxState, rootPath: linuxRootPath, manage: linuxSystemd}
 		return e.run(ctx, c, config, input, out, args[1:]...)
 	case "allow":
-		return linuxAllow(ctx, c, args[1:], out)
+		return linuxSystemHost.allow(ctx, c, args[1:], out)
 	case "services":
 		d := linuxDelivery{clock: c, units: config.Units, files: linuxFiles{scope: config.scope(), state: linuxState, show: linuxUnitShow, units: config.Units}}
 		return linuxServicesCommand(ctx, d, args[1:], out)
