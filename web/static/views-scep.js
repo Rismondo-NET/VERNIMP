@@ -406,7 +406,7 @@
       <ol>
         <li>Set the clock of the device, or its time server.</li>
         <li>Let the device trust the certificate of this address. EST sends the secret over this connection.</li>
-        <li>Enter the EST URL. If the device asks for a host, a port and a label, take them from the URL. The label is <code class="break">${p.id}</code>.</li>
+        <li>Enter the EST URL. If the device asks for a host, a port and a label, take them from the URL. The label is <code class="break">${p.id}</code>. Aruba Instant access points need it with a slash in front, <code class="break">/${p.id}</code>, in all three label fields: for the CA certificates, enrollment and re-enrollment.</li>
         <li>Choose one of these keys: ${labels(keyChoices, p.keyTypes)}.</li>
         <li>Enter the name of the device. This profile allows ${allowedText(p.names)}.</li>
         <li>Create an enrollment secret and enter it as the password. The user name can be anything.</li>

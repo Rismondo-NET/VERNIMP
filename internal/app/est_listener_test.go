@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/smallstep/pkcs7"
+	"github.com/smallstep/scep/x509util"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
@@ -100,16 +101,15 @@ func (d *estTestDevice) send(address, operation, secret string) (int, *x509.Cert
 	return code, estTestCertificates(d.t, body)[0]
 }
 
-// do trusts the internal CA and reaches the listener under the console's name.
-func (d *estTestDevice) do(r *http.Request) (int, []byte) {
-	d.t.Helper()
+// transport trusts the internal CA and reaches the listener under the console's name.
+func (d *estTestDevice) transport() *http.Transport {
 	roots := x509.NewCertPool()
 	roots.AddCert(d.a.CA.Certificate())
 	config := &tls.Config{RootCAs: roots, Time: d.a.Service.Clock.Now}
 	if d.cert != nil {
 		config.Certificates = []tls.Certificate{*d.cert}
 	}
-	transport := &http.Transport{TLSClientConfig: config, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var dialer net.Dialer
 		for {
 			c, err := dialer.DialContext(ctx, "tcp", d.a.Config.ESTListen)
@@ -119,6 +119,12 @@ func (d *estTestDevice) do(r *http.Request) (int, []byte) {
 			_ = clock.Real().Sleep(ctx, 5*time.Millisecond) // the listener is still opening
 		}
 	}}
+}
+
+func (d *estTestDevice) do(r *http.Request) (int, []byte) {
+	d.t.Helper()
+	transport := d.transport()
+	transport.DisableKeepAlives = true
 	resp, err := transport.RoundTrip(r)
 	splitCheck(d.t, err)
 	defer resp.Body.Close()
@@ -174,6 +180,53 @@ func TestAnESTAnswerArrivesInOneRecord(t *testing.T) {
 	splitCheck(t, err)
 	if !strings.HasSuffix(string(buf[:n]), strings.Repeat("x", 3000)) {
 		t.Fatalf("the first record ends after %d bytes", n)
+	}
+}
+
+// A device puts the value of its connection into the request (RFC 7030, section
+// 3.5). It is defined up to TLS 1.2, so a device that also speaks TLS 1.3 must
+// not end up there.
+func TestAnESTRequestCanNameItsConnection(t *testing.T) {
+	t.Parallel()
+	s, opt := splitSite(t, 2)
+	s.cfg.PublicURL, s.cfg.ESTListen = "https://console.lab.test:8443", freeaddress.New(t)
+	a, err := New(t.Context(), s.cfg, opt)
+	splitCheck(t, err)
+	defer func() { splitCheck(t, a.Close()) }()
+	defer runEST(t, a)()
+	cell := a.splitCells[1]
+	p, _, err := cell.Service.SCEP.CreateProfile(t.Context(), "admin", scep.ProfileInput{Name: "Bound EST", CAID: scepTestProfile(t, cell, "Bound", false).CAID,
+		Settings: scep.Settings{Protocol: scep.ProtocolEST, ValidityDays: 30, Names: scep.Names{DNS: []string{"*.example.test"}}}})
+	splitCheck(t, err)
+	_, secret, err := cell.Service.SCEP.CreateChallenge(t.Context(), "admin", p.ID, nil, 2, 0)
+	splitCheck(t, err)
+
+	d := newESTDevice(t, a, "device.example.test")
+	client := &http.Client{Transport: d.transport()}
+	defer client.CloseIdleConnections()
+	send := func(r *http.Request, err error) *http.Response {
+		t.Helper()
+		splitCheck(t, err)
+		resp, err := client.Do(r)
+		splitCheck(t, err)
+		_, err = io.Copy(io.Discard, resp.Body)
+		splitCheck(t, err)
+		splitCheck(t, resp.Body.Close())
+		return resp
+	}
+	state := send(http.NewRequestWithContext(t.Context(), http.MethodGet, p.URL+"/cacerts", nil)).TLS
+	if state.Version != tls.VersionTLS12 || len(state.TLSUnique) == 0 {
+		t.Fatalf("TLS %x with a value of %d bytes", state.Version, len(state.TLSUnique))
+	}
+	der, err := x509util.CreateCertificateRequest(rand.Reader, &x509util.CertificateRequest{ChallengePassword: base64.StdEncoding.EncodeToString(state.TLSUnique),
+		CertificateRequest: x509.CertificateRequest{Subject: pkix.Name{CommonName: d.name}, DNSNames: []string{d.name}}}, d.key)
+	splitCheck(t, err)
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, p.URL+"/simpleenroll", strings.NewReader(base64.StdEncoding.EncodeToString(der)))
+	splitCheck(t, err)
+	r.Header.Set("Content-Type", "application/pkcs10")
+	r.SetBasicAuth("", string(secret.Reveal()))
+	if resp := send(r, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("simpleenroll = %d", resp.StatusCode)
 	}
 }
 

@@ -31,7 +31,7 @@ func estWorld(t *testing.T, days int, environment string) *world {
 	t.Helper()
 	w := newWorldAt(t, days, environment, nil)
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(w.s.ServeEST))
-	ts.TLS = &tls.Config{ClientAuth: tls.RequestClientCert, SessionTicketsDisabled: true}
+	ts.TLS = &tls.Config{ClientAuth: tls.RequestClientCert, SessionTicketsDisabled: true, MaxVersion: tls.VersionTLS12} // as the listener in internal/app
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	w.s.opts.ESTOrigin = ts.URL
@@ -67,7 +67,6 @@ type estDevice struct {
 	template x509.CertificateRequest
 	cert     *x509.Certificate // presented with the TLS handshake
 	certKey  crypto.Signer
-	version  uint16
 }
 
 func (w *world) estDevice(p Profile, name string) *estDevice {
@@ -78,7 +77,7 @@ func (w *world) estDevice(p Profile, name string) *estDevice {
 }
 
 func (d *estDevice) client() *http.Client {
-	config := &tls.Config{RootCAs: d.w.http.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, MaxVersion: d.version} // both test servers have the same certificate
+	config := &tls.Config{RootCAs: d.w.http.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs} // both test servers have the same certificate
 	if d.cert != nil {
 		config.Certificates = []tls.Certificate{{Certificate: [][]byte{d.cert.Raw}, PrivateKey: d.certKey}}
 	}
@@ -424,24 +423,16 @@ func TestESTRefusesOtherAddressesAndRequests(t *testing.T) {
 
 	// The CSR may name the TLS connection it was made for, but no other one.
 	d.want(d.send(d.client(), "simpleenroll", secret, d.csr("printer")), http.StatusBadRequest, causeBinding)
-	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
-		bound := w.estDevice(p, "bound.example.test")
-		bound.version = version
-		client := bound.client()
-		resp, err := client.Get(p.URL + "/cacerts")
-		w.ok(err)
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		value := resp.TLS.TLSUnique
-		if version == tls.VersionTLS13 {
-			value, err = resp.TLS.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)
-			w.ok(err)
-		}
-		csr := bound.csr(base64.StdEncoding.EncodeToString(value))
-		bound.want(bound.send(bound.client(), "simpleenroll", secret, csr), http.StatusBadRequest, causeBinding)
-		if a := bound.send(client, "simpleenroll", secret, csr); a.cert == nil {
-			t.Errorf("TLS %x: a request bound to its connection = %d %s", version, a.status, a.text)
-		}
+	bound := w.estDevice(p, "bound.example.test")
+	client := bound.client()
+	resp, err := client.Get(p.URL + "/cacerts")
+	w.ok(err)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	csr := bound.csr(base64.StdEncoding.EncodeToString(resp.TLS.TLSUnique))
+	bound.want(bound.send(bound.client(), "simpleenroll", secret, csr), http.StatusBadRequest, causeBinding)
+	if a := bound.send(client, "simpleenroll", secret, csr); a.cert == nil {
+		t.Errorf("a request bound to its connection = %d %s", a.status, a.text)
 	}
 }
 

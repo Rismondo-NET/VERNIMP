@@ -65,7 +65,11 @@ func (a *App) estServer() *http.Server {
 		handler = a.updateGate.handler(handler, false)
 	}
 	return &http.Server{Handler: handler, TLSConfig: &tls.Config{
-		MinVersion: tls.VersionTLS12, Time: a.Service.Clock.Now, GetCertificate: a.consoleCertificateFor,
+		// A request can name the connection it was made for (RFC 7030, section 3.5).
+		// The value is only defined up to TLS 1.2. Devices with OpenSSL, for example
+		// Aruba access points, send it over TLS 1.3 too, where nobody can check it.
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+		Time: a.Service.Clock.Now, GetCertificate: a.consoleCertificateFor,
 		ClientAuth: tls.RequestClientCert, SessionTicketsDisabled: true,
 		// Some clients, strongSwan among them, read an answer with a fixed number of
 		// reads. Small first records would cut the certificate off.
