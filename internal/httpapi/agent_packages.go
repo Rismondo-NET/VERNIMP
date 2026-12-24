@@ -161,7 +161,10 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 		query := c.r.URL.Query()
 		var config []byte
 		switch query.Get("format") {
-		case "configured":
+		case "configured", "setup":
+			if query.Get("format") == "setup" && p.key != "" {
+				return failed(fmt.Errorf("%w: a setup program exists for Windows only", errBadRequest))
+			}
 			if p.key == "" && setupKit.digest(a) == "" {
 				return failed(store.ErrNotFound)
 			}
@@ -172,6 +175,11 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 			if err != nil {
 				return failed(err)
 			}
+			if query.Get("format") == "setup" {
+				c.w.Header().Set("Content-Disposition", `attachment; filename="`+setupName(query.Get("workerName"), s.WorkerPort, ca.Fingerprint())+`"`)
+				c.w.Header().Set("Cache-Control", "private, no-store")
+				return http.StatusOK, rawBody{contentType: "application/octet-stream", data: setupKit.program}, nil
+			}
 		case "exe":
 			if setupKit.digest(a) == "" {
 				return failed(store.ErrNotFound)
@@ -181,7 +189,7 @@ func (s *Server) agentPackage(c *call) (int, any, error) {
 			return http.StatusOK, rawBody{contentType: "application/octet-stream", data: setupKit.program}, nil
 		case "", "zip":
 		default:
-			return failed(fmt.Errorf("%w: choose zip, exe or root", errBadRequest))
+			return failed(fmt.Errorf("%w: choose zip, exe, setup, configured or root", errBadRequest))
 		}
 		var buf, sums bytes.Buffer
 		z := zip.NewWriter(&buf)

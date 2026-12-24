@@ -102,7 +102,7 @@ test('one host per progress count, precise routes, no automatic operations and n
   const { calls, show } = consoleFor([a, b, c, d, linux, removed]);
   const { text, groups } = await show();
   assert.deepEqual(groups, { 1: 'setup', 2: 'setup', 3: 'setup', 4: 'done' });
-  assert.match(text, /1 of 4 LDAPS hosts/);
+  assert.match(text, /1 of 4 LDAPS computers/);
   assert.match(text, /#secure\/system\/p1\?place=ldaps/);
   assert.match(text, /#consumers\/c2\/bind\?kind=ldaps&amp;place=ldaps/);
   assert.match(text, /#consumers\/c3\?binding=b3&amp;setup=1/);
@@ -126,7 +126,7 @@ test('newest check is tied to host, job, binding, target and version, and never 
   assert.match(text, /#consumers\/c1\?binding=b1&amp;setup=1&amp;check=job1/);
   assert.doesNotMatch(text, /check=job[2345]|Served 2/);
   assert.match(text, /NTDS private key link/);
-  assert.match(text, /0 of 6 LDAPS hosts/);
+  assert.match(text, /0 of 6 LDAPS computers/);
   assert.ok(!calls.some(x => x.params?.jobId === 'older'));
 });
 
@@ -192,7 +192,7 @@ test('role blocks, absence, incomplete inventory and unknowns stay distinct', as
   rows[5].host.state = 'suspended';
   const { groups, text } = await consoleFor(rows).show();
   assert.deepEqual(groups, { 1: 'fix', 2: 'fix', 3: 'fix', 4: 'unknown', 6: 'fix' });
-  assert.match(text, /0 of 4 LDAPS hosts/);
+  assert.match(text, /0 of 4 LDAPS computers/);
   assert.match(text, /blocked locally/);
   assert.match(text, /Out of date/);
   assert.doesNotMatch(text, /Add a system/);
@@ -216,11 +216,11 @@ test('one controller with two bindings keeps both links, a filtered empty group 
   const { show } = consoleFor([a]);
   const { text, groups } = await show('running');
   assert.deepEqual(groups, { 1: 'running' });
-  assert.match(text, /0 of 1 LDAPS hosts/);
+  assert.match(text, /0 of 1 LDAPS computers/);
   assert.match(text, /#consumers\/c1\?binding=b1/);
   assert.match(text, /#consumers\/c1\?binding=b2/);
   assert.match(text, /#jobs\/selection/);
-  assert.match((await show('done')).text, /No hosts in this group/);
+  assert.match((await show('done')).text, /No computers in this group/);
   assert.match((await show('constructor')).text, /#jobs\/selection/);
 });
 
@@ -270,7 +270,7 @@ test('limited concurrency, no background overlap, empty inventory and partial jo
   assert.equal(peak, 4);
   assert.match(text, /Could not load recent jobs/);
   assert.doesNotMatch(text, /internal detail/);
-  assert.match((await consoleFor([]).show()).text, /No LDAPS hosts to show/);
+  assert.match((await consoleFor([]).show()).text, /No LDAPS computers to show/);
 });
 
 test('a later saved read of the exact selector can contradict, but never verify, a listener', async () => {

@@ -247,14 +247,14 @@
     </section>`;
   };
   /**
-   * A column that is only as wide as its content and keeps its first line on one line: dates, states,
-   * environments, counts. The remaining width goes to the columns that carry names and text.
+   * A column that keeps its first line on one line: dates, states, environments, counts. All columns share the
+   * free width by the length of their content; only the one with the row actions stays as narrow as it can.
    */
   const fit = (label) => ({ label, fit: true });
   /**
    * A table whose rows become labelled blocks on narrow screens. A column is a label, or fit(label).
-   * An unlabelled column holds row actions and always fits. { label, head, sort } gives a heading its own
-   * content and says how the rows are ordered by it: tables.js builds sortable headings that way.
+   * An unlabelled column holds row actions and always fits. { label, head, sort, edge } gives a heading its own
+   * content, says how the rows are ordered by it and adds the edge that changes its width: tables.js builds them.
    */
   const table = (columns, rows, caption) => {
     const cols = columns.map((c) => (typeof c === 'object' && c ? c : { label: c, fit: c === '' }));
@@ -265,7 +265,7 @@
         </caption>
         <thead role="rowgroup">
           <tr role="row">
-            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}</th>`)}
+            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
           </tr>
         </thead>
         <tbody role="rowgroup">
@@ -579,9 +579,49 @@
   const KEYS = { 'ecdsa-p256': 'ECDSA P-256', 'ecdsa-p384': 'ECDSA P-384', 'rsa-2048': 'RSA 2048', 'rsa-3072': 'RSA 3072', 'rsa-4096': 'RSA 4096' };
   /** The name of a key type, as the forms offer it. */
   const keyName = (key) => KEYS[key] || key;
+  /** The attributes of a distinguished name, as [[type, value], ...], or null when the text cannot be read with certainty. */
+  function nameParts(text) {
+    const part = /\s*([a-z][a-z\d-]*|(?:oid\.)?\d+(?:\.\d+)+)\s*=(?:\s*"((?:[^"\\]|""|\\.)*)"\s*|((?:[^"\\,+;]|\\[ "#+,;<=>\\])*))([,+;]|$)/iy;
+    const parts = [];
+    for (;;) {
+      const [, type, quoted, plain, more] = part.exec(text) || [];
+      if (!type) return null;
+      parts.push([type.toLowerCase(), quoted === undefined ? plain.trim().replace(/\\(.)/g, '$1') : quoted.replace(/""/g, '"').replace(/\\(.)/g, '$1')]);
+      if (!more) return parts;
+    }
+  }
+  /** An issuer: { text, name, same, owner, unit }. `same` is equal for two spellings of one name. A text without one clear CN or O is its own name. */
+  function readIssuer(text) {
+    const parts = nameParts(text), all = (type) => (parts || []).filter(([t]) => t === type).map(([, value]) => value);
+    const cn = all('cn'), o = all('o'), clear = [cn, o].every((list) => list.length < 2 && list.every((v) => v && !v.startsWith('#')));
+    if (!clear || !(cn.length + o.length)) return { text, name: text, same: text, owner: '', unit: '' };
+    const [name = ''] = cn, [owner = ''] = o;
+    const said = !owner || name.toLowerCase().includes(owner.split(/[\s,]/)[0].toLowerCase());
+    return { text, name: name && !said ? `${owner} ${name}` : name || owner, same: JSON.stringify(parts.map((p) => p.join('=')).sort()), owner, unit: all('ou').join(', ') };
+  }
+  /** "Let's Encrypt YR1" for "CN=YR1,O=Let's Encrypt,C=US". A name that already says whose it is stands alone, and any other text stays as it is. */
+  const issuerName = (text) => readIssuer(text || '').name;
+  /**
+   * How a list shows its issuers. `texts` are all of them. Different issuers with the same short name get their organization,
+   * their unit or else the full text. Returns a function (text, none) for one cell; the full text is its tooltip.
+   */
+  function issuers(texts) {
+    const read = [...new Set(texts)].filter(Boolean).map(readIssuer), labels = new Map();
+    const distinct = (list, words) => new Set(list.map(words)).size === new Set(list.map((x) => x.same)).size;
+    const behind = (...more) => (x) => { const said = more.map((m) => x[m]).filter(Boolean).join(', '); return said ? `${x.name} (${said})` : x.name; };
+    for (const group of Map.groupBy(read, (x) => x.name).values()) {
+      const words = [behind(), behind('owner'), behind('unit'), behind('owner', 'unit')].find((w) => distinct(group, w)) || ((x) => x.text);
+      for (const x of group) labels.set(x.text, words(x));
+    }
+    // A name can look like another one with its organization behind it.
+    for (const group of Map.groupBy(read, (x) => labels.get(x.text)).values()) if (!distinct(group, (x) => labels.get(x.text))) for (const x of group) labels.set(x.text, x.text);
+    return (text, none = 'Unknown') => html`<span class="break" title="${text}">${labels.get(text) || issuerName(text) || none}</span>`;
+  }
+  /** One issuer that stands alone. */
+  const issuer = (text, none) => issuers([])(text, none);
 
   V.ui = {
-    keyName,
+    keyName, issuerName, issuer, issuers,
     $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,

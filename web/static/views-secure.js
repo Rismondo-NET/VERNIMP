@@ -210,11 +210,11 @@
     const left = Date.parse(notAfter) - clock.now();
     return html`<span title="${date(notAfter)}">${left <= 0 ? html`${chip('error', state.label)} ${state.text}` : left < SOON ? html`${chip('warning', 'Expires soon')} ${state.text}` : `Expires ${state.text}`}</span>`;
   }
-  const certificateToday = (p) => {
+  const certificateToday = (p, issuer) => {
     const c = p.certificate;
     if (!c) return html`<span class="muted">${p.read ? 'No certificate selected' : 'Not read'}</span>`;
     return html`<span class="break">${c.certificateName || c.title || 'Certificate without a name'}${c.names.length > 1 && !c.certificateName && html` <span class="muted">+${c.names.length - 1}</span>`}</span>
-      <small class="break">${c.selfSigned ? 'Self-signed' : c.issuer || ''}</small>`;
+      <small class="break">${c.selfSigned ? 'Self-signed' : issuer(c.issuer, '')}</small>`;
   };
   const CHECKS = {
     target: 'Checked at the address of the connection.',
@@ -234,7 +234,7 @@
       ${V.snippets.markup(allow, p.key)}`;
   }
 
-  function placeRow(draft, p, names) {
+  function placeRow(draft, p, names, issuer) {
     const on = draft.chosen.has(p.key);
     const id = 'place-' + draft.places.indexOf(p);
     const problem = draft.placeErrors[p.key];
@@ -242,7 +242,7 @@
     return html`<li class="secure-place ${on ? 'is-on' : ''}">
       <label class="secure-pick"><input type="checkbox" id="${id}" data-place="${p.key}" ${on && html`checked`} />
         <span class="secure-name">${placeName(p)}</span>
-        <span class="secure-now">${certificateToday(p)}</span>
+        <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
       ${on && html`<div class="secure-check">${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
@@ -281,6 +281,7 @@
     if (isReading(draft)) return html`<p class="secure-wait" role="status">${read.state === 'asking' ? html`Waiting for ${data.name} to report its services. This can take a minute.${data.host?.last_seen && html` It last reported ${when(data.host.last_seen)}.`}` : html`Reading which certificates ${data.name} uses…`}</p>`;
     const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
     const managed = draft.places.filter((p) => p.managed && !p.managed.unfinished);
+    const issuer = V.ui.issuers(open.map((p) => p.certificate?.issuer));
     const unfinished = draft.places.filter((p) => p.managed?.unfinished);
     const blocked = draft.places.filter((p) => !p.managed && (p.reason || !p.kind));
     const kinds = read.state === 'failed' && read.cause && !draft.manual ? [] : logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
@@ -298,7 +299,7 @@
       ${(!failed || draft.manual) && html`
         ${unfinished.length > 0 && html`<p class="secure-label">Not finished</p><ul class="secure-list">${unfinished.map((p) => { const s = p.managed.unfinished; return html`<li><a class="secure-row" href="${s.id ? setupHref(s.id) : '#certificates/' + encodeURIComponent(p.managed.certificateId)}">
           <span class="secure-name">${placeName(p)}<small>${p.managed.certificateName} was not delivered here yet</small></span><span class="secure-tail">${s.id && chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`; })}</ul>`}
-        ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names))}</ul>`
+        ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names, issuer))}</ul>`
           : !unfinished.length && (!kinds.length || managed.length) ? html`<p class="secure-note"><strong>${managed.length ? 'VERNIMP already renews every certificate it found here.' : 'No place for a certificate was found.'}</strong></p>` : ''}
         ${kinds.length > 0 && typedPlaceMarkup(data, draft, kinds, open.length === 0)}
         ${managed.length > 0 && html`<details class="secure-more" data-detail="secure-managed"><summary>${count(managed.length, 'place')} VERNIMP already renews</summary>

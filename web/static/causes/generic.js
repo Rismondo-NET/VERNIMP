@@ -80,8 +80,11 @@
     device_identity_changed: {
       icon: 'swap',
       short: 'the address answers as another device',
+      // Reading comes first, so the stopped delivery can go on by itself once the right device is back.
+      retry: false, again: true,
       step: (c, ctx) => ({
-        text: `If the device was replaced, ${repairs(c) ? 'connect the new one' : 'an administrator connects the new one on the page of the system'}. If the address was wrong, the alert closes when the expected device answers there again.`,
+        text: `If the device was replaced, ${repairs(c) ? 'connect the new one' : 'an administrator connects the new one on the page of the system'}.${ctx.again ? '' : ' If the address was wrong, the alert closes when the expected device answers there again.'}`,
+        after: 'If the expected device answers there again, choose Check again. VERNIMP reads the device first, then continues this delivery.',
         want: 'link',
         ...(repairs(c) && { direct: true, action: 'change-management-address', data: { id: c.evidence.connectionProfileId } }),
         href: connectionHref(c, ctx),
@@ -161,8 +164,6 @@
       }),
     },
     notification_failed: plain('alert', 'a notification could not be delivered', 'Open the notification settings, look at the channel’s last result and send a test message.', '#settings/notifications', 'Open notifications'),
-    destination_addresses_pending: serverSummary,
-    notification_channel_unusable: serverSummary,
     audit_chain: serverSummary,
   });
 })();

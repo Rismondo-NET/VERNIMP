@@ -70,7 +70,7 @@ func init() {
 				". Add the right " + verb + " for secrets to its role in that namespace, then try again. Nothing was changed."
 		},
 		KubernetesNamespaceMissing: func(c Cause, _ bool) string {
-			return "The namespace " + text(c.Evidence, "namespace") + " does not exist in this cluster. Create it or correct the binding. Nothing was changed."
+			return "The namespace " + text(c.Evidence, "namespace") + " does not exist in this cluster. Create it or correct the place. Nothing was changed."
 		},
 		KubernetesSecretMissing:   about(" does not exist. Create it, or let VERNIMP create it. Nothing was changed."),
 		KubernetesSecretImmutable: about(" is immutable, so Kubernetes accepts no new certificate for it. Replace it with a secret that can be changed."),

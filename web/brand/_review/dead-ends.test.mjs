@@ -177,8 +177,15 @@ await runConsoleWalk('dead ends', async ({ page, dev, capture, phase }) => {
   for (let n = 0; n < 240 && (await must('GET', 'certificates')).certificates.filter((c) => certs.includes(c.id) && c.notAfter).length < certs.length; n++) await new Promise((r) => setTimeout(r, 500));
   phase('certificates of the old CA');
   const path = `ca-profiles/${old.id}/reissue`;
-  const review = await must('POST', path + '/review', { targetCaProfileId: target.id });
-  const { reissue } = await must('POST', path, { targetCaProfileId: target.id, certificates: review.items.map((i) => ({ certificateId: i.certificateId, review: i.review })), ownPassword: admin.password });
+  // The last order can still be finishing. VERNIMP then refuses the older review, so this reads it again.
+  let reissue;
+  for (let n = 0; !reissue; n++) {
+    const review = await must('POST', path + '/review', { targetCaProfileId: target.id });
+    const answer = await client.call('POST', '/api/v1/' + path, { targetCaProfileId: target.id, certificates: review.items.map((i) => ({ certificateId: i.certificateId, review: i.review })), ownPassword: admin.password });
+    if (answer.status === 409 && n < 60) { await new Promise((r) => setTimeout(r, 500)); continue; }
+    assert.ok(answer.status < 300, `reissue: ${answer.status} ${JSON.stringify(answer.body)}`);
+    reissue = answer.body.reissue;
+  }
   await must('POST', `ca-reissues/${reissue.id}/state`, { state: 'paused' });
   const left = (await must('GET', path)).reissue.items.filter((i) => i.state === 'waiting');
   assert.ok(left.length >= 3, `${left.length} still wait`);

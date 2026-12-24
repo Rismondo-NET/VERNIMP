@@ -51,7 +51,7 @@ func (a *App) reviewTenantNetworks(ctx context.Context, id, base string, next st
 	defer release()
 	first, release := openService(a.child(isDefault))
 	defer release()
-	return lifecycle.ReviewTenantNetworks(ctx, a.Platform.DB.SQL(), id, base, next, target, first)
+	return lifecycle.ReviewTenantNetworks(ctx, a.Platform.DB.SQL(), id, base, next, a.API.Installation.Service.Notifications, target, first)
 }
 
 // changeTenantNetworks commits a reviewed assignment and puts it into force at

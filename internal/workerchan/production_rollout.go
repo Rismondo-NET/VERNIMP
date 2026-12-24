@@ -159,7 +159,7 @@ func (c *Channel) haltProductionAgentRelease(ctx context.Context, tx *sql.Tx, ho
 		return err
 	}
 	return c.Audit.RaiseAlert(ctx, tx, key.Type, key.ID, cause.AgentUpdateReleaseHalted,
-		fmt.Sprintf("Production agent release %s is halted after a host rolled it back. Review the failed update before clearing the halt under Settings, Agent updates.", r.Version))
+		fmt.Sprintf("Production agent release %s is halted after a computer rolled it back. Review the failed update before clearing the halt under Settings, Agent updates.", r.Version))
 }
 
 func (c *Channel) ClearProductionAgentReleaseHalt(ctx context.Context, actor string, target AgentUpdateTarget) error {

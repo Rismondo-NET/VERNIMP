@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -166,41 +167,29 @@ func readUses(ctx context.Context, q store.Querier, query string, args []any, ea
 	return rows.Err()
 }
 
-// messageUses are the private destinations of notifications and heartbeats in
-// the database of a tenant or of the platform.
-func messageUses(ctx context.Context, q store.Querier) ([]NetworkUse, error) {
+// channelUses are the servers that notification channels send to.
+func channelUses(ctx context.Context, n *notify.Service) ([]NetworkUse, error) {
+	if n == nil {
+		return nil, nil
+	}
+	receivers, err := n.Receivers(ctx)
 	var out []NetworkUse
-	err := errors.Join(
-		readUses(ctx, q, `SELECT name,settings,'','' FROM notification_channels WHERE deleted=0 ORDER BY name,id`, nil, func(name, settings, _, _ string) error {
-			var in struct {
-				Host    string   `json:"host"`
-				URL     string   `json:"url"`
-				Private []string `json:"private_addresses"`
-			}
-			if err := json.Unmarshal([]byte(settings), &in); err != nil || len(in.Private) == 0 {
-				return err
-			}
-			if u, err := url.Parse(in.URL); err == nil && in.Host == "" {
-				in.Host = u.Hostname()
-			}
-			u := NetworkUse{Kind: UseChannel, Purpose: netguard.PurposeNotification, Name: name, host: in.Host}
-			if in.Host == "" {
-				u.list(in.Private)
-			}
-			out = append(out, u)
-			return nil
-		}),
-		readUses(ctx, q, `SELECT private_addresses,'','','' FROM heartbeat_settings WHERE enabled=1`, nil, func(private, _, _, _ string) error {
-			var entries []string
-			if err := json.Unmarshal([]byte(private), &entries); err != nil || len(entries) == 0 {
-				return err
-			}
-			u := NetworkUse{Kind: UseHeartbeat, Purpose: netguard.PurposeHeartbeat}
-			u.list(entries)
-			out = append(out, u)
-			return nil
-		}),
-	)
+	for _, r := range receivers {
+		out = append(out, NetworkUse{Kind: UseChannel, Purpose: netguard.PurposeNotification, Name: r.Channel, host: r.Host})
+	}
+	return out, err
+}
+
+// messageUses are the servers of notifications and of the heartbeat.
+func (s *Service) messageUses(ctx context.Context) ([]NetworkUse, error) {
+	out, err := channelUses(ctx, s.Notifications)
+	if err != nil || s.Heartbeat == nil {
+		return out, err
+	}
+	host, err := s.Heartbeat.Host(ctx)
+	if host != "" {
+		out = append(out, NetworkUse{Kind: UseHeartbeat, Purpose: netguard.PurposeHeartbeat, host: host})
+	}
 	return out, err
 }
 
@@ -216,7 +205,7 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 	read := func(query string, args []any, each func(a, b, c, d string) error) error {
 		return readUses(ctx, q, query, args, each)
 	}
-	messages, messagesErr := messageUses(ctx, q)
+	messages, messagesErr := s.messageUses(ctx)
 	now := store.Ms(s.Clock.Now())
 	// A connection of an agent, of the console itself or of a cloud service
 	// has no management address that this server connects to.

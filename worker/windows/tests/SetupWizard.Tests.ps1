@@ -16,21 +16,78 @@ Describe 'Windows setup wizard' {
         if ($errors) { throw 'Malformed wizard' }
     }
 
-    It 'validates the HTTPS origin, DNS name and independent fingerprint before sending' {
+    It 'reads the server from the name of the setup, with what browsers and Explorer add' {
+        $root = '0123456789abcdef'
+        # The same names as in TestSetupNamesItsServer (internal/httpapi).
+        foreach ($case in @(@('agents.example.test', 'https://agents.example.test:9443/'), @('192.0.2.10', 'https://192.0.2.10:9443/'), @('fd00--1.ipv6-literal.net', 'https://[fd00::1]:9443/'))) {
+            foreach ($added in @('', ' (1)', '(2)', ' - Copy', ' - Copy (3)', ' (1) - Copy', (' - c' + [char]0x00F3 + 'pia de'))) {
+                $named = Read-SetupName "C:\Users\a b\VERNIMP-Setup_$($case[0])_9443_$root$added.exe"
+                $named.ServerUrl | Should -BeExactly ([Uri]$case[1]).AbsoluteUri -Because $added
+                $named.Fingerprint | Should -BeExactly $root
+            }
+        }
+        (Read-SetupName "vernimp-setup_agents.example.test_443_$($root.ToUpperInvariant()).EXE").ServerUrl | Should -BeExactly 'https://agents.example.test/'
+        foreach ($other in @('VERNIMP-Setup.exe', 'VERNIMP-Setup-Manual.exe', 'setup.exe', 'VERNIMP-Setup (1).exe', "VERNIMP-Setup_agents.example.test_$root.exe", "VERNIMP-Setup_agents.example.test_0_$root.exe",
+            "VERNIMP-Setup_agents.example.test_99999_$root.exe", 'VERNIMP-Setup_agents.example.test_9443_0123456789abcde.exe', "VERNIMP-Setup_agents.example.test_9443_${root}0.exe",
+            "VERNIMP-Setup_agents.example.test_9443_$root.exe.exe", "VERNIMP-Setup_agents.example.test_9443_$root - 1.exe", "xVERNIMP-Setup_agents.example.test_9443_$root.exe",
+            "VERNIMP-Setup_user@agents.example.test_9443_$root.exe", "VERNIMP-Setup_a_b.example.test_9443_$root.exe", "VERNIMP-Setup__9443_$root.exe", "VERNIMP-Setup_fd00--g.ipv6-literal.net_9443_$root.exe", '')) {
+            Read-SetupName $other | Should -BeNullOrEmpty -Because $other
+        }
+    }
+
+    It 'validates address, DNS name and SHA-256 before it asks a server or sends anything' {
+        $folder = Join-Path $TestDrive 'input'
         function Read-WorkerRoot([string] $File, [string] $Fingerprint) {
-            if ($File -cne 'C:\CA.pem' -or $Fingerprint -cne ('a' * 64)) { throw 'untrusted' }
+            if ($File -cne (Join-Path $folder 'vernimp-root.pem') -or $Fingerprint -cne ('a' * 64)) { throw 'untrusted' }
             return [IO.MemoryStream]::new()
         }
-        $fields = @{ Name = 'Worker.Example.test'; Address = 'https://worker.example.test:8444'; File = 'C:\CA.pem'; Fingerprint = 'AA:' * 31 + 'AA' }
-        $result = Get-SetupInput $fields
-        $result.ServerUrl | Should -BeExactly 'https://worker.example.test:8444/'
-        $result.HostName | Should -BeExactly 'worker.example.test'
-        foreach ($bad in @(@{ Address = 'http://worker.example.test' }, @{ Address = 'https://worker.example.test/?a' },
-            @{ Name = 'wrong..example' }, @{ File = '\\server\root.pem' }, @{ Fingerprint = '0' * 64 })) {
+        $script:asked = @()
+        function Get-SetupSettings([string] $ServerUrl, [string] $Root, [string] $Folder) { $script:asked += "$ServerUrl $Root"; if ($script:answer) { throw $script:answer } }
+        $script:answer = ''
+        $fields = @{ Name = 'Worker.Example.test'; Address = ' https://worker.example.test:8444'; Fingerprint = 'AA:' * 31 + 'AA' }
+        foreach ($address in @($fields.Address, 'Worker.example.test:8444')) {
+            $values = $fields.Clone(); $values.Address = $address
+            $result = Get-SetupInput $values $folder
+            $result.ServerUrl | Should -BeExactly 'https://worker.example.test:8444/'
+            $result.HostName | Should -BeExactly 'worker.example.test'
+            $result.RootFile | Should -BeExactly (Join-Path $folder 'vernimp-root.pem')
+        }
+        $script:asked | Should -BeExactly @("https://worker.example.test:8444/ $('a' * 64)", "https://worker.example.test:8444/ $('a' * 64)")
+        $script:asked = @()
+        foreach ($bad in @(@{ Address = 'http://worker.example.test' }, @{ Address = 'https://worker.example.test/?a' }, @{ Address = '' },
+            @{ Name = 'wrong..example' }, @{ Fingerprint = '0' * 63 }, @{ Fingerprint = '0' * 63 + 'g' }, @{ Fingerprint = '' })) {
             $values = $fields.Clone()
             foreach ($key in $bad.Keys) { $values[$key] = $bad[$key] }
-            { Get-SetupInput $values } | Should -Throw
+            { Get-SetupInput $values $folder } | Should -Throw
         }
+        $script:asked.Count | Should -Be 0
+        # Known settings are not asked for again. A server that is not there or is another one says so.
+        [void](Get-SetupInput ($fields + @{ Configured = $true }) $folder)
+        $script:asked.Count | Should -Be 0
+        $script:answer = 'setup_unreachable'
+        { Get-SetupInput $fields $folder } | Should -Throw "*can't reach the VERNIMP server at https://worker.example.test:8444/*Nothing was changed*"
+        $script:answer = 'setup_unknown'
+        { Get-SetupInput $fields $folder } | Should -Throw '*answers, but not with the root certificate*'
+    }
+
+    It 'says when Windows blocks the agent, and nothing else is taken for that' {
+        $folder = Join-Path $TestDrive 'blocked'; [void](New-Item -ItemType Directory $folder)
+        $install = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-SetupService'}, $false).Extent.Text
+        [IO.File]::WriteAllText("$folder/run.ps1", $install + [Environment]::NewLine + 'Install-SetupService')
+        $exe = "$folder/vernimp-agent.exe"
+        foreach ($case in @(@(0, ''), @(5, 'service_blocked'), @(1, 'service_setup_failed'))) {
+            [IO.File]::Delete($exe)
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Add-Type -TypeDefinition 'class P { static int Main() { return $($case[0]); } }' -OutputAssembly '$exe' -OutputType ConsoleApplication"
+            if ($case[1]) { { & "$folder/run.ps1" } | Should -Throw $case[1] } else { & "$folder/run.ps1" }
+        }
+        # Windows answers the same way when a rule of Defender refuses the start.
+        $acl = Get-Acl -LiteralPath $exe
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'ExecuteFile', 'Deny'))
+        Set-Acl -LiteralPath $exe -AclObject $acl
+        { & "$folder/run.ps1" } | Should -Throw 'service_blocked'
+        [IO.File]::Delete($exe)
+        $other = try { & "$folder/run.ps1"; 'started' } catch { $_.Exception.Message }
+        $other | Should -Not -BeIn @('started', 'service_blocked')
     }
 
     It 'accepts only an exact, bounded package file and confirms its root through Read-WorkerRoot' {
@@ -103,9 +160,8 @@ Describe 'Windows setup wizard' {
 
     It 'keeps configured package failures visible instead of switching to manual entry' {
         $text = $steps.Extent.Text
-        $text.IndexOf("if (`$WizardData['SetupFile'])") | Should -BeGreaterThan 0
-        $text.IndexOf('$failure = ''The setup file next to the installer') | Should -BeLessThan $text.LastIndexOf('Read-SetupConfiguration $WizardData.SetupFile')
-        $text.IndexOf("`$WizardData.File = Join-Path `$PSScriptRoot 'vernimp-root.pem'") | Should -BeGreaterThan 0
+        $text.IndexOf('} elseif ($beside) {') | Should -BeGreaterThan 0
+        $text.IndexOf('$failure = ''The server settings of this setup could not be used') | Should -BeLessThan $text.LastIndexOf('Read-SetupConfiguration $beside')
         $text.IndexOf("`$WizardData['RootConfirmed'] -ne `$true") | Should -BeGreaterThan 0
     }
 
@@ -327,7 +383,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$TestDrive/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$TestDrive/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {
@@ -386,7 +442,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        $prefix = '$SetupFile = ''C:\Setup\vernimp-setup.json''' + [Environment]::NewLine
+        $prefix = '$Program = $null; $SetupFile = ''C:\Setup\vernimp-setup.json''' + [Environment]::NewLine
         [IO.File]::WriteAllText("$folder/UI.ps1", $prefix + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
@@ -442,7 +498,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {
@@ -466,7 +522,7 @@ switch ($Phase) {
     'Check' { return @{ Step = 'Connect'; Name = 'server.example.test' } }
     'Enrol' {
         if ($WizardData.Name -ceq 'unknown.example.test') { return @{ Step = 'Submitted'; Key = ('c' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $false } }
-        return @{ Step = 'Review'; Key = ('d' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; ServiceFailed = $true }
+        return @{ Step = 'Review'; Key = ('d' * 64); Name = $WizardData.Name; Address = 'https://worker.example.test:8444/'; Adoption = $true; ServiceFailed = 'The Windows service could not be installed. Do not send a second request.' }
     }
     'Install' {
         if ($WizardData.Key -cne ('d' * 64)) { throw 'reviewed_key' }
@@ -512,7 +568,7 @@ try {
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
         foreach ($script in @($exercises, $retry)) {
-            [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $script)
+            [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $script)
             $rs = [RunspaceFactory]::CreateRunspace()
             $ps = [PowerShell]::Create()
             try {
@@ -533,7 +589,7 @@ try {
         # Marker first, then the service, then the marker is cleared. A failed install keeps the marker.
         $marker = $enrol.IndexOf('Set-SetupMarker'); $service = $enrol.IndexOf('Install-SetupService'); $clear = $enrol.IndexOf('Clear-SetupMarker')
         ($marker -lt $service -and $service -lt $clear) | Should -BeTrue
-        $enrol | Should -Match ([regex]::Escape("`$identity.ServiceFailed = `$true"))
+        $enrol | Should -Match ([regex]::Escape("`$identity.ServiceFailed = if (`$_.Exception.Message -ceq 'service_blocked')"))
         $enrol | Should -Match ([regex]::Escape("`$identity.Step = 'Submitted'"))
         # The install step never sends a request; an adoption may install while still pending.
         $text | Should -Match ([regex]::Escape('if (!$ready -and !$identity.Adoption) { return @{ Step = ''Pending'' } }'))
@@ -567,7 +623,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {
@@ -631,7 +687,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {
@@ -653,6 +709,15 @@ try {
         Test-SetupOtherServer $kept (& $package 'https://old.example.test:8444/' ('c' * 64)) | Should -BeFalse
         Test-SetupOtherServer $kept $null | Should -BeFalse
         Test-SetupOtherServer $null (& $package 'https://new.example.test:8444/' ('c' * 64)) | Should -BeFalse
+    }
+
+    It 'knows another root by its first digits, at every address' {
+        $kept = @{ Address = 'https://old.example.test:8444/'; Roots = @(('a' * 64), ('b' * 64)) }
+        Test-SetupOtherRoot $kept ('b' * 16) | Should -BeFalse
+        # Neither the root that this agent had before nor one of another customer is its own.
+        Test-SetupOtherRoot $kept ('a' * 16) | Should -BeTrue
+        Test-SetupOtherRoot $kept ('b' * 15 + 'c') | Should -BeTrue
+        Test-SetupOtherRoot $null ('c' * 16) | Should -BeFalse
     }
 
     It 'takes only a clear refusal of the server for a computer that has to start again' {
@@ -699,13 +764,17 @@ function Get-OwnedWorkerTask { if (Test-Flag 'task') { return @{} } }
 function Get-WorkerSystemFolder { return $PSScriptRoot }
 function Get-WorkerLocalFqdn { return 'server.example.test' }
 function Initialize-WorkerTls {}
-function Get-SetupKept { if (Test-Flag 'state\identity.json') { return @{ Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Roots = @('a' * 64) } } }
+function Get-SetupKept { if (Test-Flag 'damaged') { return $null }; if (Test-Flag 'state\identity.json') { return @{ Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Roots = @('a' * 64) } } }
 function Read-SetupConfiguration { if (Test-Flag 'broken') { throw 'setup_file' }; return @{ ServerUrl = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'url')); Fingerprint = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'root')) } }
+function Get-SetupSettings([string] $ServerUrl) { Note "load $ServerUrl"; if (Test-Flag 'load') { throw [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'load')) }; return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
 function Test-SetupKeyRefused { return (Test-Flag 'refused') }
 function Remove-SetupWorker { Note 'remove'; if (Test-Flag 'stuck') { throw 'worker_removal_failed' }; return 'One change was not settled.' }
-function Install-SetupService { Note 'install' }
+function Install-SetupService { Note 'install'; if (Test-Flag 'blocked') { throw 'service_blocked' } }
 function Add-SetupTrayResult($Result) { return $Result }
 function Get-SetupUpdate { return @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } }
+foreach ($name in @('Submit-SetupEnrolment','Set-SetupMarker','Clear-SetupMarker','Set-SetupLdapsConsent','Set-SetupAdcsConsent','Stop-WorkerTask','Suspend-WorkerTask','Unregister-WorkerTask','Remove-WorkerIdentity','Save-WorkerPending')) {
+    Set-Item "function:$name" ([scriptblock]::Create("Note '$name'"))
+}
 '@ + [Environment]::NewLine + $define))
         foreach ($name in @('Windows','Wire','State','Clock')) { [IO.File]::WriteAllText("$folder/$name.ps1", '') }
         [void](New-Item -ItemType Directory "$folder/state")
@@ -721,6 +790,78 @@ function Get-SetupUpdate { return @{ Step = 'Update'; From = '1.1.42'; To = '1.1
         & $set 'url' 'https://new.example.test:8444/'
         & $set 'root' ('b' * 64)
         $package = @{ SetupFile = 'C:\Setup\vernimp-setup.json' }
+
+        # The name of the setup decides, also when an old file is beside it. An agent of another server or of another
+        # customer at the same address stays as it is, and no server is asked, so it does not matter what one says.
+        $byName = @{ Program = 'C:\Setup\VERNIMP-Setup_new.example.test_8444_' + ('b' * 16) + '.exe'; SetupFile = $package.SetupFile }
+        $shared = @{ Program = 'C:\Setup\VERNIMP-Setup_old.example.test_8444_' + ('b' * 16) + '.exe'; SetupFile = $package.SetupFile }
+        & $set 'refused' ''
+        foreach ($service in @($true, $false)) {
+            if ($service) { & $set 'service' '' } else { [IO.File]::Delete("$folder/service") }
+            foreach ($data in @($byName, $shared)) {
+                $result = & $run 'Check' $data
+                $result.Step | Should -BeExactly 'Other'
+                $result.Address | Should -BeExactly 'https://old.example.test:8444/'
+                $result.Root | Should -BeExactly ('a' * 64)
+                $result.ContainsKey('Configured') | Should -BeFalse
+                & $calls | Should -BeExactly ''
+            }
+            $result.Server | Should -BeExactly $result.Address
+            $result.SetupRoot | Should -BeExactly ('b' * 16)
+        }
+        [IO.File]::Delete("$folder/refused")
+        # The agent here belongs to that server: it is shown as before, also when the server is not there.
+        & $set 'load' 'setup_unreachable'
+        foreach ($service in @($true, $false)) {
+            if ($service) { & $set 'service' '' } else { [IO.File]::Delete("$folder/service") }
+            (& $run 'Check' @{ Program = 'C:\Setup\VERNIMP-Setup_new.example.test_8444_' + ('a' * 16) + '.exe' }).Step | Should -BeExactly $(if ($service) { 'Update' } else { 'Return' })
+        }
+        [IO.File]::Delete("$folder/load")
+        & $set 'broken' ''
+        [IO.File]::Delete("$folder/broken")
+        # On a new computer, and after the server is there again.
+        [IO.Directory]::Move("$folder/state", "$folder/away")
+        & $set 'load' 'setup_unreachable'
+        (& $run 'Check' $byName).Step | Should -BeExactly 'Unreachable'
+        [IO.File]::Delete("$folder/load")
+        $result = & $run 'Check' $byName
+        $result.Step | Should -BeExactly 'Connect'
+        $result.Configured.ServerUrl | Should -BeExactly 'https://new.example.test:8444/'
+        # Another name: the file beside it, or both values from the person.
+        (& $run 'Check' @{ Program = 'C:\Setup\VERNIMP-Setup.exe'; SetupFile = $package.SetupFile }).Configured.ServerUrl | Should -BeExactly 'https://new.example.test:8444/'
+        $result = & $run 'Check' @{ Program = 'C:\Setup\VERNIMP-Setup.exe' }
+        $result.Step | Should -BeExactly 'Connect'
+        $result['Configured'] | Should -BeNullOrEmpty
+        # A damaged name is no deliberate one: setup asks instead of taking a file that can be left from before.
+        foreach ($damaged in @(('VERNIMP-Setup_new.example.test_8444_' + 'b' * 15), 'VERNIMP-Setup_new.example.test', 'vernimp-setup_')) {
+            $result = & $run 'Check' @{ Program = "C:\Setup\$damaged.exe"; SetupFile = $package.SetupFile }
+            $result.Step | Should -BeExactly 'Connect'
+            $result['Configured'] | Should -BeNullOrEmpty
+        }
+        # The download for an address that is too long for a name, on a new computer: setup asks for both values.
+        $unknown = @('VERNIMP-Setup-Manual.exe', 'VERNIMP-Setup-Manual (1).exe', 'vernimp-setup-manual - Copy.exe', ('VERNIMP-Setup_new.example.test_8444_' + 'b' * 15 + '.exe'), 'VERNIMP-Setup_new.example.test.exe')
+        foreach ($download in $unknown) {
+            $result = & $run 'Check' @{ Program = "C:\Setup\$download"; SetupFile = $package.SetupFile }
+            $result.Step | Should -BeExactly 'Connect'
+            $result['Configured'] | Should -BeNullOrEmpty
+        }
+        [IO.Directory]::Move("$folder/away", "$folder/state")
+        # Such a setup does not know its server. Whatever is left of an agent here, it says so and only closes.
+        foreach ($here in @('service', 'service refused', 'service damaged', 'task', 'task kept', 'kept', 'kept refused', 'damaged', 'service task kept refused')) {
+            $has = $here -split ' '
+            foreach ($flag in @('service', 'task', 'refused', 'damaged')) { if ($flag -cin $has) { & $set $flag '' } else { [IO.File]::Delete("$folder/$flag") } }
+            $gone = $here -ceq 'service' -or $here -ceq 'task' # without any state
+            if ($gone) { [IO.Directory]::Move("$folder/state", "$folder/away") }
+            foreach ($download in $unknown) {
+                foreach ($file in @($package.SetupFile, $null)) {
+                    $result = & $run 'Check' @{ Program = "C:\Setup\$download"; SetupFile = $file }
+                    "$here, $download`: $($result.Step) $(@($result.Keys | Sort-Object) -join ',') $(& $calls)" | Should -BeExactly "$here, $download`: Failure Message,Step "
+                    $result.Message | Should -Match 'has or had a VERNIMP agent\..*nothing was changed\.'
+                }
+            }
+            if ($gone) { [IO.Directory]::Move("$folder/away", "$folder/state") }
+        }
+        foreach ($flag in @('service', 'task', 'refused', 'damaged')) { [IO.File]::Delete("$folder/$flag") }
 
         # A package of another server asks first, with and without the service, before any update.
         foreach ($service in @($true, $false)) {
@@ -761,6 +902,9 @@ function Get-SetupUpdate { return @{ Step = 'Update'; From = '1.1.42'; To = '1.1
         }
         (& $run 'Return' @{}).Step | Should -BeExactly 'Done'
         & $calls | Should -BeExactly 'install;'
+        & $set 'blocked' ''
+        (& $run 'Return' @{}).Message | Should -Match 'refused to start the VERNIMP Agent: access denied.*Microsoft Defender can be the reason.*Then run setup again'
+        [IO.File]::Delete("$folder/blocked")
         & $set 'service' ''
         (& $run 'Check' $package).Step | Should -BeExactly 'Update'
         # A damaged package next to a working agent still shows that agent.
@@ -804,6 +948,19 @@ try {
     if ($controls.Status.Text -cne 'One change was not settled.') { throw 'open change' }
     Set-SetupResult @{ Step = 'Again'; Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Configured = $null }
     if ($state.Next -cne 'Move' -or $controls.Action.Content -cne 'Connect again' -or $controls.Action.IsDefault -or $null -ne $state.Moving) { throw 'again page' }
+    Set-SetupResult @{ Step = 'Unreachable'; Message = 'No server.' }
+    if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Try again' -or !$controls.Action.IsEnabled -or $controls.Intro.Text -cne 'No server.' -or $state.ExitCode -eq 0) { throw 'unreachable page' }
+    Invoke-Stage $state.Next
+    if ($controls.Move.Visibility -ne 'Visible' -or $controls.Status.Text) { throw 'tried again' }
+    Set-SetupResult @{ Step = 'Other'; Address = 'https://old.example.test:8444/'; Root = ('a' * 64); Server = 'https://new.example.test:8444/'; SetupRoot = ('b' * 16) }
+    # Only Close is left: no comparison and no way to remove the agent from here.
+    foreach ($name in @('Action','Move','Connect','Review','Ldaps','Adcs')) { if ($controls[$name].Visibility -ne 'Collapsed') { throw "other page: $name" } }
+    foreach ($word in @('https://old.example.test:8444/', ('a' * 64), 'https://new.example.test:8444/', ('b' * 16), 'The agent on this computer trusts another root certificate than this setup. Nothing was changed.', 'it takes the new root by itself after contact', 'run this setup again later', '"Windows: remove the agent completely"')) { if (!$controls.Intro.Text.Contains($word)) { throw "other text: $word" } }
+    # A new root of its own server looks the same: setup claims nothing about the owner and names no way to delete before the harmless one.
+    foreach ($word in @('Uninstall', 'belongs to another', 'agent of another', 'another customer of')) { if (($controls.Heading.Text + $controls.Intro.Text).Contains($word)) { throw "other claim: $word" } }
+    if ($controls.Intro.Text.IndexOf('by itself') -gt $controls.Intro.Text.IndexOf('remove the agent')) { throw 'other order' }
+    if ($state.ExitCode -ne 2 -or $controls.CloseSetup.Content -cne 'Close') { throw 'other end' }
+    $controls.Action.Visibility = 'Visible'
     Set-SetupResult @{ Step = 'Return'; Name = 'server.example.test'; Address = 'https://old.example.test:8444/' }
     if ($state.Next -cne 'Return' -or $controls.Action.Content -cne 'Install agent') { throw 'return page' }
     if ($controls.Intro.Text -cnotlike '*server.example.test kept its access to https://old.example.test:8444/*') { throw 'return text' }
@@ -814,7 +971,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = ''C:\Setup\vernimp-setup.json''' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = ''C:\Setup\vernimp-setup.json''' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {
@@ -843,14 +1000,16 @@ try {
         $nsi.Contains('Icon "installer.ico"') | Should -BeTrue
         Test-Path -LiteralPath "$setup/installer.ico" -PathType Leaf | Should -BeTrue
         $nsi.Contains('IfFileExists "$EXEDIR\vernimp-setup.json"') | Should -BeTrue
-        $nsi.Contains('StrCpy $R1 '' -SetupFile "$EXEDIR\vernimp-setup.json"''') | Should -BeTrue
+        # The program always names itself: Read-SetupName reads the server from it.
+        $nsi.Contains('StrCpy $R1 '' -Program "$EXEPATH"''') | Should -BeTrue
+        $nsi.Contains('StrCpy $R1 ''$R1 -SetupFile "$EXEDIR\vernimp-setup.json"''') | Should -BeTrue
         $nsi.Contains('-File "$INSTDIR\Wizard.ps1"$R1''') | Should -BeTrue
         $nsi | Should -Not -Match '\$CMDLINE'
         # The caller's parameters are read once and only written to a file as data.
         @([regex]::Matches($nsi, '\$Arguments')).Count | Should -Be 4
         foreach ($line in ($nsi -split "`n" | Where-Object { $_ -match 'ExecWait|nsExec::' })) { $line | Should -Not -Match '\$Arguments' }
         $nsi.Contains('-File "$INSTDIR\Unattended.ps1" -ArgumentFile "$INSTDIR\arguments.txt"$R1''') | Should -BeTrue
-        $gui.Contains('param([string] $SetupFile)') | Should -BeTrue
+        $gui.Contains('param([string] $SetupFile, [string] $Program)') | Should -BeTrue
     }
 
     It 'keeps every NSIS message box off the unattended path' {
@@ -1003,7 +1162,7 @@ try {
         $enrol = $body.Substring($body.IndexOf('Set-SetupMarker $identity.Key $adoption'))
         $enrol = $enrol.Substring(0, $enrol.IndexOf('} else {'))
         # A failed service install returns before any tray start.
-        $enrol.IndexOf('$identity.ServiceFailed = $true') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
+        $enrol.IndexOf('$identity.ServiceFailed = ') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
         $enrol.IndexOf('Clear-SetupMarker') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
         $install = $body.Substring($body.IndexOf("if (`$Phase -eq 'Install') {"))
         $install.IndexOf('Clear-SetupMarker') | Should -BeLessThan $install.IndexOf('Add-SetupTrayResult')
@@ -1050,7 +1209,7 @@ try {
 '@
         $start = $gui.IndexOf('$ErrorActionPreference')
         $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $exercises)
         $rs = [RunspaceFactory]::CreateRunspace()
         $ps = [PowerShell]::Create()
         try {

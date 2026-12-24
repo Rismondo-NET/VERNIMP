@@ -51,6 +51,7 @@ type fleet struct {
 	work         []activeWork
 	changes      map[string]bool // certificates whose last order was to change them and stopped, if they renew without it
 	incidents    []*incidentView
+	single       []*incidentView // the same, with a row for each computer that is silent, see joinSilent
 	held         bool            // a restore waits for its review, and nothing renews until then
 	barred       map[string]bool // CA profiles that fail the check of the scheduler, which then passes their certificates over
 }
@@ -68,6 +69,7 @@ type fleetHost struct {
 	seen                     time.Time
 	environment, address     string
 	connection               string
+	trouble                  string // see workerchan.Channel.Trouble
 }
 
 // activeWork is an order, a delivery or a roll back that is not finished.
@@ -350,7 +352,7 @@ func (s *Server) nameSystems(c *call, f *fleet, consumers []store.Consumer) erro
 		if h.State == "revoked" && len(f.members[id]) == 0 {
 			continue
 		}
-		f.host[id] = fleetHost{h.ID, cmp.Or(h.DisplayName, h.Hostname), h.State, h.AgentVersion, h.LastSeen, h.Environment, h.Address, h.ConnectionID}
+		f.host[id] = fleetHost{h.ID, cmp.Or(h.DisplayName, h.Hostname), h.State, h.AgentVersion, h.LastSeen, h.Environment, h.Address, h.ConnectionID, s.Service.Workers.Trouble(h)}
 	}
 	for _, p := range connections {
 		f.connection[p.ID] = p

@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -3488,8 +3489,8 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 	check(err)
 	check(ch.Disable(ctx, "admin", hosts[0].ID, false)) // removed there
 	for name, damage := range map[string]func(){
-		"this host was removed there. If only its tenant is suspended, stop here": func() {},
-		"its name is linux.lab.test, not other.lab.test":                          func() { o.hostname = "other.lab.test" },
+		"this computer was removed there. If only its tenant is suspended, stop here": func() {},
+		"its name is linux.lab.test, not other.lab.test":                              func() { o.hostname = "other.lab.test" },
 		"cannot be read":               func() { check(os.Remove(filepath.Join(h.paths.state, "identity.pem"))) },
 		"its configuration is missing": func() { check(os.WriteFile(h.paths.config, []byte("{"), 0600)) },
 	} {
@@ -3652,7 +3653,7 @@ func TestLinuxSilentInstallRequestsAdoption(t *testing.T) {
 				t.Fatal("output exposed the receipt")
 			}
 			if status != http.StatusAccepted {
-				if installErr == nil || !strings.Contains(installErr.Error(), "installed") || !strings.Contains(installErr.Error(), "adoption was refused") {
+				if installErr == nil || !strings.Contains(installErr.Error(), "installed") || !strings.Contains(installErr.Error(), "request to join was refused") {
 					t.Fatalf("unclear refusal: %v", installErr)
 				}
 				for _, name := range []string{"identity.json", "identity.pem"} {
@@ -3677,7 +3678,7 @@ func TestLinuxSilentInstallRequestsAdoption(t *testing.T) {
 				t.Fatal("adoption CSR does not use the saved key")
 			}
 			der, err := x509.MarshalPKIXPublicKey(key.Public())
-			if err != nil || !strings.Contains(out.String(), linuxDigest(der)) || !strings.Contains(out.String(), "Adoption requested") {
+			if err != nil || !strings.Contains(out.String(), linuxDigest(der)) || !strings.Contains(out.String(), "asked to join. An administrator confirms it under Agents") {
 				t.Fatal("output omits the key fingerprint to compare")
 			}
 			// The short match code the console shows beside the pending request.
@@ -7030,5 +7031,283 @@ func TestLinuxAgentChangesItsRoot(t *testing.T) {
 	check(os.WriteFile(filepath.Join(state, "identity.json"), []byte(`{"id":"wrk_test","root":"AAAA"}`), 0600))
 	if _, err := openLinuxTransport(t.Context(), c, linuxConfig{Server: server.URL}, state, pinned, key, load()); err == nil {
 		t.Fatal("a damaged root was replaced by the pinned one")
+	}
+}
+
+// The setup of another server or address leaves the agent of a host as it is,
+// unless a server there proves to be the one the agent belongs to.
+func TestLinuxSetupLeavesTheAgentOfAnotherServer(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"pending", "active"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, c, server, _ := testLinuxWorkerListener(t)
+			b, _, foreign, _ := testLinuxWorkerListener(t)
+			var systemd systemdLog
+			h := testLinuxHost(t, &systemd)
+			version := "1.2.3"
+			setup := func(ca *app.App, address, answers string) (string, error) {
+				t.Helper()
+				pin := pki.Fingerprint(ca.CA.Certificate())
+				o := linuxInstallOptions{silent: answers == "", rootSHA256: pin, setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": address,
+					"rootPem": string(ca.CA.CertificatePEM()), "rootSha256": pin}))}
+				in, out := io.Reader(refuseRead{t}), bytes.Buffer{}
+				if answers != "" {
+					in = strings.NewReader(answers)
+				}
+				systemd.calls = nil
+				err := h.install(ctx, c, version, o, in, &out)
+				return out.String() + fmt.Sprint(err), err
+			}
+			said, err := setup(a, server, "")
+			if err != nil {
+				t.Fatal(said)
+			}
+			admin := a.Service.As(lifecycle.Actor{ID: "admin", Role: authz.Admin})
+			// works drives what the service does with the files of this host.
+			works := func(action string) {
+				t.Helper()
+				c.Advance(time.Minute) // of the limit for one address
+				config, err := h.config()
+				check(err)
+				key, id, err := linuxLoadIdentity(h.paths.state)
+				check(err)
+				root, err := os.ReadFile(h.paths.root)
+				check(err)
+				wire, err := openLinuxTransport(ctx, c, config, h.paths.state, root, key, id)
+				check(err)
+				defer wire.client.CloseIdleConnections()
+				if action == "claim" && id.pending() {
+					check(wire.checkReceipt(ctx, false))
+					return
+				}
+				if r, err := wire.receiveIdentity(ctx, action); err != nil || r.Status != http.StatusOK {
+					t.Fatalf("%s: %d %v", action, r.Status, err)
+				}
+			}
+			adopt := func() {
+				t.Helper()
+				hosts, err := admin.ListWorkerHosts(ctx)
+				check(err)
+				_, err = admin.AdoptWorkerHost(ctx, hosts[0].ID, hosts[0].Fingerprint, "lab")
+				check(err)
+				config, err := h.config()
+				check(err)
+				key, id, err := linuxLoadIdentity(h.paths.state)
+				check(err)
+				wire, err := openLinuxTransport(ctx, c, config, h.paths.state, a.CA.CertificatePEM(), key, id)
+				check(err)
+				defer wire.client.CloseIdleConnections()
+				if r, err := wire.receiveIdentity(ctx, "claim"); err != nil || r.Status != http.StatusOK {
+					t.Fatalf("claim: %d %v", r.Status, err)
+				}
+			}
+			action := "claim"
+			if state == "active" {
+				adopt()
+				action = "renew"
+			}
+			files := func() map[string]string {
+				t.Helper()
+				out := map[string]string{}
+				for _, dir := range []string{h.paths.state, h.paths.configDir, filepath.Dir(h.paths.launcher), h.paths.unitDir} {
+					check(filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+						if err != nil || !d.Type().IsRegular() {
+							return err
+						}
+						info, err := d.Info()
+						if err != nil {
+							return err
+						}
+						raw, err := os.ReadFile(path)
+						out[path] = info.ModTime().String() + string(raw)
+						return err
+					}))
+				}
+				return out
+			}
+			closed := httptest.NewServer(nil)
+			nobody := "https://" + closed.Listener.Addr().String()
+			closed.Close()
+
+			// A newer agent, so that anything written shows.
+			version = "1.3.0"
+			h.image = func() ([]byte, error) { return []byte("agent 1.3.0"), nil }
+			before := files()
+			differs := []string{linuxOtherRoot + " Nothing was changed.", "The agent:  " + server + ","}
+			for _, x := range []struct {
+				name    string
+				ca      *app.App
+				address string
+				says    []string
+			}{
+				{"another customer at the same address", b, server, differs},
+				{"another server", b, foreign, differs},
+				{"another server that does not answer", b, nobody, differs},
+				{"the same root and an address that does not answer", a, nobody, []string{server, "does not answer as the server of this agent", nobody}},
+				{"the same root and the address of another server", a, foreign, []string{server, "does not answer as the server of this agent", foreign}},
+			} {
+				said, err := setup(x.ca, x.address, "")
+				if err == nil || len(systemd.calls) != 0 || strings.Contains(said, "rm -rf") || !strings.Contains(said, "Nothing was changed") {
+					t.Fatalf("%s: %s %v", x.name, said, systemd.calls)
+				}
+				for _, want := range x.says {
+					if !strings.Contains(said, want) {
+						t.Errorf("%s: says no %q in\n%s", x.name, want, said)
+					}
+				}
+				if !maps.Equal(before, files()) {
+					t.Fatalf("%s: something changed", x.name)
+				}
+			}
+			works(action)
+
+			// The same server under a second address.
+			leaf, err := a.CA.IssueServer([]string{"127.0.0.1"}, c.Now(), 48*time.Hour)
+			check(err)
+			defer leaf.Key.Zero()
+			pair, err := tls.X509KeyPair(leaf.CertPEM, leaf.Key.Reveal())
+			check(err)
+			second := httptest.NewUnstartedServer(a.API.WorkerHandler())
+			second.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequestClientCert, Time: c.Now}
+			second.StartTLS()
+			t.Cleanup(second.Close)
+			key, _, err := linuxLoadIdentity(h.paths.state)
+			check(err)
+			if said, err = setup(a, second.URL, ""); err != nil {
+				t.Fatal(said)
+			}
+			config, err := h.config()
+			check(err)
+			same, _, err := linuxLoadIdentity(h.paths.state)
+			check(err)
+			if config.Server != second.URL || config.InstalledVersion != version || !same.Public().(*ecdsa.PublicKey).Equal(key.Public()) {
+				t.Fatalf("did not go on at the new address: %+v", config)
+			}
+			works(action)
+
+			// On purpose: by hand and after a yes, with a new key and the previous state kept.
+			said, err = setup(b, foreign, "yes\nno\n")
+			if err == nil || !strings.Contains(said, "The agent:  "+second.URL+",") || !strings.Contains(said, "it takes the new root by itself") {
+				t.Fatal(said)
+			}
+			works(action)
+			if said, err = setup(b, foreign, "yes\nyes\n"); err != nil {
+				t.Fatal(said)
+			}
+			config, err = h.config()
+			check(err)
+			root, err := os.ReadFile(h.paths.root)
+			check(err)
+			if left, _ := filepath.Glob(h.paths.state + ".before-*"); len(left) != 1 || config.Server != foreign || !bytes.Equal(root, b.CA.CertificatePEM()) {
+				t.Fatalf("not at the other server: %v %+v", left, config)
+			}
+			e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: systemd.manage}
+			check(e.run(ctx, c, config, nil, io.Discard, "--adopt"))
+
+			// Or removed as the guide says. Then the line works as on a new host.
+			check(h.uninstall(ctx, c, []string{"--silent"}, refuseRead{t}, io.Discard))
+			if said, err := setup(a, server, ""); err == nil || !strings.Contains(said, linuxOtherRoot) {
+				t.Fatal(said)
+			}
+			check(errors.Join(os.RemoveAll(h.paths.state), os.RemoveAll(h.paths.configDir)))
+			if said, err := setup(a, server, ""); err != nil {
+				t.Fatal(said)
+			}
+			works("claim")
+		})
+	}
+}
+
+// Several customers share one address, and each has its own root. The setup of
+// one never touches the agent of another, whether the listener proves both
+// roots or not. It asks nobody. An agent that has not taken the root of its own
+// customer yet looks the same, so the setup sends nobody to delete an identity.
+func TestLinuxSetupLeavesTheAgentOfAnotherTenant(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFake(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+	const hostA, hostB = "a0123456789abcdef0123456789abcdef.agents.vernimp.invalid", "b0123456789abcdef0123456789abcdef.agents.vernimp.invalid"
+	installation, a, b := newTestRoot(t, "installation", c.Now()), newTestRoot(t, hostA, c.Now()), newTestRoot(t, hostB, c.Now())
+	leaf := func(root testRoot, name string) *tls.Certificate {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := &x509.Certificate{NotBefore: c.Now().Add(-time.Minute), NotAfter: c.Now().AddDate(1, 0, 0), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: []string{name},
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		return &tls.Certificate{Certificate: [][]byte{testCertificate(t, x, root, k).Raw}, PrivateKey: k}
+	}
+	for _, suspended := range []bool{false, true} {
+		leaves := map[string]*tls.Certificate{"": leaf(installation, "installation.test"), hostA: leaf(a, hostA)}
+		if !suspended {
+			leaves[hostB] = leaf(b, hostB)
+		}
+		var asked atomic.Int32
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Add(1); http.NotFound(w, r) }))
+		server.TLS = &tls.Config{Time: c.Now, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if leaf := leaves[hello.ServerName]; leaf != nil {
+				return leaf, nil
+			}
+			return leaves[""], nil
+		}}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		for name, x := range map[string]struct {
+			pinned, own testRoot // own: the agent changed to it by itself
+			id          linuxIdentity
+			setup       testRoot
+		}{
+			"waiting":                               {pinned: a, own: a, id: linuxIdentity{Receipt: "receipt"}, setup: b},
+			"active":                                {pinned: a, own: a, id: linuxIdentity{ID: "wrk_test"}, setup: b},
+			"active, changed to its root":           {pinned: installation, own: a, id: linuxIdentity{ID: "wrk_test", Root: a.cert.Raw}, setup: b},
+			"changed, the root of the installation": {pinned: installation, own: a, id: linuxIdentity{ID: "wrk_test", Root: a.cert.Raw}, setup: installation},
+			"never changed":                         {pinned: installation, own: installation, id: linuxIdentity{ID: "wrk_test"}, setup: b},
+		} {
+			var systemd systemdLog
+			h := testLinuxHost(t, &systemd)
+			for _, dir := range []string{h.paths.state, h.paths.configDir} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			config := linuxConfig{Server: server.URL, Hostname: "linux.lab.test", Paths: []string{}, Units: map[string]linuxUnit{}, InstalledVersion: "1.2.3", InstalledDigest: linuxDigest([]byte("agent image"))}
+			if err := errors.Join(linuxWriteJSON(h.paths.config, config), linuxWriteJSON(filepath.Join(h.paths.state, "identity.json"), x.id),
+				os.WriteFile(h.paths.root, pki.EncodeCertificatesPEM(x.pinned.cert), 0600), os.WriteFile(h.paths.cli, nil, 0700)); err != nil {
+				t.Fatal(err)
+			}
+			pin := pki.Fingerprint(x.setup.cert)
+			o := linuxInstallOptions{silent: true, rootSHA256: pin, setup: writeSetup(t, setupJSON(t, map[string]any{"version": 1, "serverUrl": server.URL,
+				"rootPem": string(pki.EncodeCertificatesPEM(x.setup.cert)), "rootSha256": pin}))}
+			err := h.install(t.Context(), c, "1.3.0", o, refuseRead{t}, io.Discard)
+			said := fmt.Sprint(err)
+			for _, want := range []string{linuxOtherRoot + " Nothing was changed.", "The agent:  " + server.URL + ", root SHA-256 " + pki.Fingerprint(x.own.cert), "This setup: " + server.URL + ", root SHA-256 " + pin,
+				"it takes the new root by itself after contact", "\"Linux: remove the agent completely\""} {
+				if !strings.Contains(said, want) {
+					t.Errorf("%s, suspended %v: says no %q in\n%s", name, suspended, want, said)
+				}
+			}
+			for _, never := range []string{"rm -rf", "vernimp-agent uninstall", h.paths.state, "belongs to another", "belongs to the server at"} {
+				if strings.Contains(said, never) {
+					t.Errorf("%s, suspended %v: says %q in\n%s", name, suspended, never, said)
+				}
+			}
+			if strings.Index(said, "by itself") > strings.Index(said, "remove the agent") {
+				t.Errorf("%s: the removal comes first in\n%s", name, said)
+			}
+			root, _ := os.ReadFile(h.paths.root)
+			if stored, err := h.config(); err != nil || stored.InstalledVersion != "1.2.3" || len(systemd.calls) != 0 || !bytes.Equal(root, pki.EncodeCertificatesPEM(x.pinned.cert)) {
+				t.Errorf("%s, suspended %v: the agent changed: %v %+v %v", name, suspended, err, stored, systemd.calls)
+			}
+		}
+		if n := asked.Load(); n != 0 {
+			t.Errorf("suspended %v: asked the server %d times", suspended, n)
+		}
 	}
 }

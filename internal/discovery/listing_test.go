@@ -1,9 +1,16 @@
 package discovery
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -113,5 +120,45 @@ func TestSightingPageCoversEverySighting(t *testing.T) {
 		if _, err := ParseSightings(values); !errors.Is(err, listing.ErrQuery) {
 			t.Errorf("%s: %v", bad, err)
 		}
+	}
+}
+
+// Two certificates can have the same first DNS name, so the list says which one it means by its name in VERNIMP.
+func TestManagedCertificateHasItsName(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "discovery.db")
+	dbfixture.Seed(t, path)
+	db, err := store.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "*.example.test"}, DNSNames: []string{"*.example.test"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(60 * 24 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	if _, err := db.SQL().ExecContext(ctx, `INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca','ca','https://ca.example.test','lab',?1);
+		INSERT INTO certificates(id,name,names,ca_profile_id,key_policy,environment,created_ms) VALUES
+			('crt_1','wildcard for the branch','["*.example.test"]','ca','{}','lab',?1),('crt_2','wildcard','["*.example.test"]','ca','{}','lab',?1);
+		INSERT INTO versions(id,certificate_id,order_id,leaf_pem,chain_pem,key_secret_id,fingerprint,not_before_ms,not_after_ms,serial,created_ms) VALUES
+			('ver_1','crt_1','o1',?2,'','','f1',?1,?1,'1',?1),('ver_2','crt_2','o2',?2,'','','f2',?1,?1,'1',?1)`, store.Ms(now), leaf); err != nil {
+		t.Fatal(err)
+	}
+	s := Service{DB: db, Clock: clock.NewFake(now)}
+	got, err := s.Managed(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "wildcard" || got[0].CertificateID != "crt_2" || got[1].Name != "wildcard for the branch" || got[1].Names[0] != "*.example.test" {
+		t.Fatalf("managed: %+v", got)
 	}
 }

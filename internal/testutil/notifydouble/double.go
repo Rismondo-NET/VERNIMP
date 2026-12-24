@@ -103,6 +103,7 @@ type SMTP struct {
 	mu            sync.Mutex
 	connections   int
 	messages      []string
+	recipients    [][]string // of the envelope, one list for each message
 	authenticated int
 }
 
@@ -157,6 +158,7 @@ func (s *SMTP) handle(conn net.Conn, conf *tls.Config, o SMTPOptions) {
 		return
 	}
 	authed := o.Username == ""
+	var to []string
 	for {
 		line, err := p.ReadLine()
 		if err != nil {
@@ -202,6 +204,12 @@ func (s *SMTP) handle(conn net.Conn, conf *tls.Config, o SMTPOptions) {
 				_ = p.PrintfLine("530 TLS and authentication required")
 				continue
 			}
+			if command == "MAIL" {
+				to = nil
+			} else if _, address, ok := strings.Cut(arg, "<"); ok {
+				address, _, _ = strings.Cut(address, ">")
+				to = append(to, address)
+			}
 			_ = p.PrintfLine("250 accepted")
 		case "DATA":
 			if !secure || !authed {
@@ -221,6 +229,7 @@ func (s *SMTP) handle(conn net.Conn, conf *tls.Config, o SMTPOptions) {
 			}
 			s.mu.Lock()
 			s.messages = append(s.messages, string(b))
+			s.recipients = append(s.recipients, to)
 			n := len(s.messages)
 			s.mu.Unlock()
 			if o.DropFirst && n == 1 {
@@ -240,4 +249,11 @@ func (s *SMTP) Snapshot() (connections, authenticated int, messages []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.connections, s.authenticated, append([]string(nil), s.messages...)
+}
+
+// Recipients of the envelope, one list for each accepted message.
+func (s *SMTP) Recipients() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]string(nil), s.recipients...)
 }

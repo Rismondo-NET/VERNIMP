@@ -26,7 +26,7 @@ func TestCauseViewsAlwaysSerializeEvidenceObject(t *testing.T) {
 		}
 	}
 	for _, code := range []string{
-		cause.DestinationAddressesPending, cause.ManualCSRReady, cause.AgentUpdateReleaseHalted,
+		cause.ManualCSRReady, cause.AgentUpdateReleaseHalted,
 		cause.AgentUpdateSlotStalled, cause.AgentUpdateRetriesExhausted,
 	} {
 		v, _, _ := s.alertCause(t.Context(), nil, store.Alert{Condition: code, Message: "Operator note."})

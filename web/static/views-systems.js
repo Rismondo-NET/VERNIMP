@@ -38,8 +38,8 @@
   const ORDER = ['ended', 'revoked', 'failed', 'ends_soon', 'not_right', 'not_accepted', 'act', 'stale', 'never', 'unused', 'running', 'cannot_see', 'ok', 'paused'];
   const FAR = 1e13;
   const rank = (s) => ORDER.indexOf(s.status.code !== 'not_seen' ? s.status.code : s.status.level === 'amber' ? 'act' : s.seen) * FAR + (Date.parse(s.servedNotAfter) || FAR - 1);
-  const SHOWN = [['open', parts.NEEDS_YOU], ['unknown', 'Not seen'], ['unused', 'Without certificate']];
-  const group = (s) => parts.needsYou(s.status) ? 'open' : s.status.code === 'unused' ? 'unused' : ['not_seen', 'cannot_see', 'undelivered'].includes(s.status.code) ? 'unknown' : '';
+  const SHOWN = [['open', parts.NEEDS_YOU], ['ok', 'Checked and right'], ['unknown', 'Not seen'], ['unused', 'Without certificate']];
+  const group = (s) => parts.needsYou(s.status) ? 'open' : ['ok', 'unused'].includes(s.status.code) ? s.status.code : ['not_seen', 'cannot_see', 'undelivered'].includes(s.status.code) ? 'unknown' : '';
   const seenLive = (seen) => ['right', 'old', 'other'].includes(seen);
   const ending = (s) => ['ended', 'ends_soon'].includes(s.status.code);
   /** The end that makes the state red was seen too long ago. Nothing is known about now, so nobody can say that it needs a renewal. */
@@ -376,7 +376,7 @@
     if (next.kind === 'probe') return as('The certificate was delivered, but the check afterwards got no answer.', checkLive(data, b, { primary: !!tone }));
     if (next.kind === 'setup') return as(next.note, V.firstSetup.control(data, b, !!tone));
     if (next.kind === 'recover' && next.again) {
-      const step = V.causes.nextOf(d.failure, { consumerHref: consumerHref(data.id), host: data.worker && { href: href(data.worker.id), hostname: data.worker.hostname } });
+      const step = V.causes.nextOf(d.failure, { again: true, consumerHref: consumerHref(data.id), host: data.worker && { href: href(data.worker.id), hostname: data.worker.hostname } });
       return as(html`${step?.text || 'Repair the cause on the system.'} ${step?.after || 'Then check again.'}`, html`${linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id))}${button('Check again', { action: 'retry-delivery', data: { ...base, again: 'yes' }, tone })}`);
     }
     if (['recover', 'review'].includes(next.kind) && d && model.isParked(d)) return as('The delivery stopped and needs a decision.', linkButton('Open the delivery', '#deployments/' + encodeURIComponent(d.id), tone));
@@ -496,13 +496,14 @@
   const PROBES = { tls: 'Direct TLS', smtp_starttls: 'SMTP STARTTLS', postgresql_starttls: 'PostgreSQL', ftp_starttls: 'FTP with TLS', zabbix_tls: 'Zabbix TLS' };
   function placeFacts(p, b, d, kind, worker) {
     const leaf = (fp, e, none) => ui.leafIdentity(fp, b.versions, e, worker, none, d);
+    const issuer = ui.issuers((b.endpoints || []).map((e) => e.servedIssuer));
     const options = kind?.options || [], utc = (iso) => iso && html`<small>${ui.utcText(iso)}</small>`;
     return details([
       ['Place on the system', html`${p.label}<small><code>${b.kind}</code></small>${Object.entries(b.params || {}).filter(([key]) => key !== 'password_secret_id' && !options.some((o) => o.name === key)).map(([key, value]) => html`<small class="break">${key}: ${value}</small>`)}`],
       ...options.map((o) => [o.label, PROBES[b.params?.[o.name] ?? o.default] ?? b.params?.[o.name] ?? o.default]),
       ['Should be served', b.versions?.[0]?.fingerprint && leaf(b.versions[0].fingerprint, b.endpoints?.[0])],
       ...(b.endpoints || []).flatMap((e) => [
-        [`Served at ${model.addressOf(e)}`, html`${e.sni && html`<small>Server name ${e.sni}</small>`}${leaf(e.servedFingerprint, e, 'Nothing seen')}${e.servedIssuer && html`<small class="break">Issued by ${e.servedIssuer}</small>`}${utc(e.checkedAt)}`],
+        [`Served at ${model.addressOf(e)}`, html`${e.sni && html`<small>Server name ${e.sni}</small>`}${leaf(e.servedFingerprint, e, 'Nothing seen')}${e.servedIssuer && html`<small>Issued by ${issuer(e.servedIssuer)}</small>`}${utc(e.checkedAt)}`],
         ['Selected on the system', e.configuredFingerprint && html`${leaf(e.configuredFingerprint, e)}${utc(e.configuredReadAt)}`],
       ]),
       ['Addresses that are not checked', b.inactiveEndpoints?.length > 0 && b.inactiveEndpoints.map((e) => html`<small class="break">${model.addressOf(e)}${e.sni && `, server name ${e.sni}`}</small>`)],
@@ -840,7 +841,9 @@
       if (data.unresolved) return empty('Choose the computer', `No single active computer has the name ${data.unresolved}.`, linkButton('Open systems', '#systems?type=agent'));
       const { system: s, parts: { connection, agent } } = data;
       const about = [typeOf({ ...s, host: data.host }), s.address, s.environment === 'production' && 'production'].filter(Boolean).join(', ');
-      const end = s.incidents.filter((i) => !i.nextAttemptAt || (i.nextAttemptOf?.system && i.nextAttemptOf.system.id !== s.id)).map((i) => i.firstEnd).filter(Boolean).sort()[0];
+      // One cause can reach certificates of many systems. Only those that are used here end here.
+      const end = s.incidents.filter((i) => !i.nextAttemptAt || (i.nextAttemptOf?.system && i.nextAttemptOf.system.id !== s.id))
+        .flatMap((i) => i.certificates).filter((c) => c.endsAt && s.places.some((p) => p.certificate.id === c.id)).map((c) => c.endsAt).sort()[0];
       const said = truth(s, bindingsOf(data));
       const settings = settingsPart(data), todo = whatToDo(data, said);
       // Once on the page: as the main button where looking is what helps, otherwise beside the time of the last check.
@@ -923,7 +926,7 @@
       const hosts = all.filter((h) => h.state !== 'revoked'), removed = all.filter((h) => h.state === 'revoked');
       const paused = hosts.filter((h) => h.state === 'suspended').length, live = codes?.items?.filter((c) => !c.revokedAt && !(Date.parse(c.expiresAt) <= ui.clock.now())).length;
       const add = manages() && button('Install an agent…', { action: 'agent-downloads', tone: 'primary' });
-      const more = rowMenu('agents-more', 'agents', '', [manages() && button('Code for one computer…', { action: 'add-host' }), linkButton('LDAPS overview', '#hosts?show=ldaps'),
+      const more = rowMenu('agents-more', 'agents', '', [linkButton('LDAPS overview', '#hosts?show=ldaps'),
         manages() && ui.settingOpen('address') && linkButton('Address that agents connect to', '#settings/address')].filter(Boolean));
       return html`${title('Agents', 'The agent is a program on a Windows or Linux computer. It reads and changes certificates there.', html`${may('read') && more}${add}`)}
         ${manages() && (!workerPort ? html`<p class="notice">Agents cannot connect yet: no port is set for them. ${ui.settingLink('#settings/server/listeners?setting=worker_listen', 'Turn it on', 'Ask a platform administrator to turn it on')}.</p>`
@@ -931,8 +934,8 @@
         ${paused > 0 && V.backup?.restoreIsOpen(data.alerts) && html`<p class="notice">A backup was restored. ${ui.settingLink('#settings/backup', 'Review the restore', '')} before you resume the computers.</p>`}
         <section class="panel systems compact-list" aria-label="Agents">${hosts.length ? V.tables.list('agent', hosts, agentSpec(data))
           : empty('No agent yet', 'Install the agent on a Windows or Linux computer whose certificates VERNIMP should renew.', add)}</section>
-        ${manages() && html`<ul class="panel system-settings">
-          <li><div><strong>Codes for many computers</strong><p>${codes?.error ? `They could not be read. ${codes.error}` : live ? `${count(live, 'code is', 'codes are')} valid.` : 'None. One code lets several computers ask for access. You still confirm each of them.'}</p></div>${button('Manage…', { action: 'agent-codes' })}</li>
+        ${manages() && (updates || codes?.error || codes?.items?.length > 0) && html`<ul class="panel system-settings">
+          ${(codes?.error || codes?.items?.length > 0) && html`<li><div><strong>Codes for many computers</strong><p>${codes.error ? `They could not be read. ${codes.error}` : live ? `${count(live, 'code is', 'codes are')} valid.` : 'None is valid now.'}</p></div>${button('Manage…', { action: 'agent-codes' })}</li>`}
           ${updates && html`<li><div><strong>Updates in lab and staging</strong><p>${updates.automatic_updates ? 'On' : 'Off'}. ${updates.available_version ? `This server ships version ${updates.available_version}.` : 'This server ships no agent.'} Agents in production are updated one by one.</p></div>${(updates.available_version || updates.automatic_updates) && button(updates.automatic_updates ? 'Turn off…' : 'Turn on…', { action: 'automatic-agent-updates' })}</li>`}</ul>`}
         ${removed.length > 0 && html`<section class="panel panel-flush">${parts.fold('agents-removed', 'Removed computers', removed.length, html`<p>Their access has ended. To use one again, install the agent anew.</p>
           ${V.tables.list('removed-host', removed, {

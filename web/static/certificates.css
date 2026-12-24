@@ -2,8 +2,6 @@
 
 .certificate-list td { font-variant-numeric: tabular-nums; }
 @media (min-width: 1081px) {
-  .certificate-list td { padding-block: 9px; }
-  .certificate-list td:has(.icon-button) { padding-block: 0; }
   .certificate-list td:first-child[data-label='Certificate'] { min-width: 13.5rem; }
   .certificate-list td[data-label='System'] { min-width: 11rem; }
   .certificate-list td[data-label='Next'] { min-width: 11.5rem; }

@@ -343,7 +343,7 @@ test('a platform administrator sees the alerts of the installation in every tena
     const overview = await page(f, 'overview');
     // Its rows about the installation come from the server with all others (matters_test.go, overview-queue).
     assert.ok(!f.calls.slice(before).includes('installationAlerts'));
-    assert.match(overview, /Alerts about the server go to <a href="#settings\/installation">1 channel/);
+    assert.match(overview, /Backup copy is \d+ days old<\/a><span class="standing-proof">Failures appear only here/);
     await f.V.app.refreshAlerts();
     assert.equal(f.node('#alert-count').hidden, false, 'the bell tells of them');
     assert.equal(f.node('#open-alerts').hidden, false);

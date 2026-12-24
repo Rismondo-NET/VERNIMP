@@ -248,3 +248,320 @@ test('a slow or failed server list shows neither old rows nor an old answer', as
   assert.ok(await page.eval("document.querySelector('#thing-error').hidden"));
   assert.deepEqual(page.problems, []);
 });
+
+test('widths fill the box, an edge takes from the next columns first, and nothing gets narrower than it may', () => {
+  const { spread, moveEdge } = fixture().tables, whole = (list) => [...list].map(Math.round), total = (list) => list.reduce((a, b) => a + b, 0);
+  assert.deepEqual(whole(spread([100, 200, 100], [50, 50, 50], 800)), [200, 400, 200]);
+  assert.deepEqual(whole(spread([100, 200, 100], [90, 50, 50], 200)), [90, 60, 50], 'the others give way to a column at its least');
+  assert.deepEqual(whole(spread([100, 200], [90, 80], 100)), [90, 80], 'a small box is scrolled');
+  const from = [200, 200, 200], least = [80, 80, 80];
+  const move = (at, by, box = 600, start = from) => whole(moveEdge(start, least, at, by, box));
+  assert.deepEqual(move(0, 50), [250, 150, 200]);
+  assert.deepEqual(move(0, 200), [400, 80, 120], 'the nearest gives first');
+  assert.deepEqual(move(0, 300), [500, 80, 80], 'then the table gets wider than its box');
+  assert.deepEqual(move(0, 5000), [600, 80, 80], 'and a column at most as wide as the box');
+  assert.deepEqual(move(1, -50), [200, 150, 250]);
+  assert.deepEqual(move(1, -500), [200, 80, 320]);
+  assert.deepEqual(move(0, -100, 600, [400, 200, 200]), [300, 200, 200], 'a table that is too wide shrinks first');
+  assert.deepEqual(move(0, -300, 600, [400, 200, 200]), [100, 300, 200]);
+  for (const by of [-300, -7, 0, 90, 230]) assert.equal(total(move(0, by)), 600, 'the edge follows and the table keeps its width: ' + by);
+  assert.deepEqual(from, [200, 200, 200]);
+});
+
+test('a heading has an edge to move, except the last one, and a list without a choice of columns can still be reset', () => {
+  const edges = (markup) => [...markup.text.matchAll(/data-table-width="([^"]*)" role="separator" tabindex="0"[^>]*aria-label="([^"]*)"/g)].map((m) => m[1] + ': ' + m[2]);
+  const shown = fixture().tables.list('thing', things, { ...spec, columns: [...spec.columns, { id: 'actions', label: '', locked: true, cell: () => 'x' }] });
+  assert.deepEqual(edges(shown), ['name: Width of Name'], 'the last named column takes the rest');
+  assert.match(shown.text, /aria-label="Name" aria-sort="ascending"/, 'the edge is not a part of the name of the heading');
+  const fixed = { ...spec, quiet: true, columns: spec.columns.slice(0, 2).map((c) => ({ ...c, locked: true, optional: false })) };
+  const button = /id="thing-columns" (hidden)?/, bar = /class="inventory-controls" (hidden)?/;
+  const before = fixture().tables.list('thing', things, fixed).text;
+  assert.equal(button.exec(before)[1], 'hidden');
+  assert.equal(bar.exec(before)[1], 'hidden');
+  const after = fixture({ storage: { 'vernimp-table::usr_1:thing': '{"widths":{"name":0.5}}' } }).tables.list('thing', things, fixed).text;
+  assert.equal(button.exec(after)[1], undefined);
+  assert.equal(bar.exec(after)[1], undefined);
+  assert.match(after, /data-table-columns-reset aria-disabled="false"/);
+  assert.doesNotMatch(after, /<fieldset>/);
+});
+
+test('the issuer reads as a name and any other text stays', () => {
+  const { issuerName, issuer } = fixture().ui;
+  for (const [text, name] of [["CN=YR1,O=Let's Encrypt,C=US", "Let's Encrypt YR1"], ['CN=Example Issuing CA 2,O=Example GmbH,C=AT', 'Example Issuing CA 2'],
+    ['O=Example\\, Inc.,C=US', 'Example, Inc.'], ['C=US, O=Other, CN=R3', 'Other R3'], ['OU=x,C=US', 'OU=x,C=US'], ['Test CA', 'Test CA'], ['', ''], [undefined, '']])
+    assert.equal(issuerName(text), name);
+  assert.match(issuer('CN=<b>,O=Other').text, /title="CN=&lt;b&gt;,O=Other">Other &lt;b&gt;</);
+  assert.match(issuer('').text, />Unknown</);
+});
+
+test('an issuer is read only when its text is clear, and one list tells different issuers apart', () => {
+  const V = fixture(), { issuerName, issuers } = V.ui;
+  for (const text of ['OU=Ops\\,CN=Example Root,O=Vendor,CN=A,CN=B', 'CN=A,CN=B,O=C', 'O=One,O=Two', 'CN=a\\2Cb,O=C', 'CN=A,O=Example, Inc.', 'CN="open,O=C', 'CN=,O=C', '/CN=A/O=B', 'L=x,CN'])
+    assert.equal(issuerName(text), text, 'the full text');
+  assert.equal(issuerName('OU=Ops\\,CN=Example Root,O=Vendor'), 'Vendor');
+  assert.equal(issuerName('CN=Issuing 1, O="Example, ""Inc"""'), 'Example, "Inc" Issuing 1');
+  const shown = (...texts) => { const cell = issuers(texts); return texts.map((text) => />([^<]*)</.exec(cell(text).text)[1]); };
+  assert.deepEqual(shown('CN=Example CA,O=Example East', 'CN=Example CA,O=Example West', 'CN=R3,O=Other'), ['Example CA (Example East)', 'Example CA (Example West)', 'Other R3']);
+  assert.deepEqual(shown('OU=East,O=Example', 'OU=West,O=Example'), ['Example (East)', 'Example (West)']);
+  assert.deepEqual(shown('CN=Example CA,O=Example,C=AT', 'CN=Example CA,O=Example,C=DE'), ['CN=Example CA,O=Example,C=AT', 'CN=Example CA,O=Example,C=DE']);
+  assert.deepEqual(shown('CN=Example CA,O=Example', 'O=Example, CN=Example CA'), ['Example CA', 'Example CA'], 'one issuer in two spellings');
+  assert.deepEqual(shown('CN=Ex (Ex B),O=Ex', 'CN=Ex,O=Ex B', 'CN=Ex,O=Ex C'), ['CN=Ex (Ex B),O=Ex', 'CN=Ex,O=Ex B', 'Ex (Ex C)'], 'a name that looks like another one');
+  // By the short name, then by the full text. Without an issuer comes last.
+  const rows = ['CN=Example CA,O=Example West', 'CN=Zeta CA', '', 'CN=Example CA,O=Example East', 'CN=Alpha CA'].map((issuer) => ({ issuer }));
+  const order = (direction) => V.tables.sorted(rows, V.tables.issuerColumn(rows, (x) => x.issuer), direction).map((x) => rows.indexOf(x)).join('');
+  assert.equal(order('asc'), '43012');
+  assert.equal(order('desc'), '10342');
+});
+
+test('the edge of a heading: mouse, keys, double-click, reload and reset', async (t) => {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ width: 1600 });
+  const open = async () => {
+    await page.goto(new URL('../../static/index.html?sample#certificates', import.meta.url).href);
+    await page.wait("document.querySelector('#certificate-width-name[aria-valuenow]')", 'certificates', 8000);
+  };
+  await open();
+  const widths = () => page.eval("[...document.querySelectorAll('#certificate-rows thead th')].map((h) => h.getBoundingClientRect().width)");
+  const near = (a, b, what, by = 1.5) => assert.ok(a.length === b.length && a.every((w, i) => Math.abs(w - b[i]) <= by), `${what}: ${a.map(Math.round)} / ${b.map(Math.round)}`);
+  const height = () => page.eval("document.querySelector('#certificate-rows table').offsetHeight");
+  const over = () => page.eval("(() => { const w = document.querySelector('#certificate-rows .table-wrap'); return w.scrollWidth - w.clientWidth; })()");
+  const place = () => page.eval("(() => { const r = document.querySelector('#certificate-width-name').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height }; })()");
+  const mouse = (type, at, more = {}) => page.cdp('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...more });
+  const hash = await page.eval('location.hash');
+  const start = await widths(), tall = await height(), at = await place();
+  assert.ok(at.width >= 24 && at.height >= 24, 'the target is large enough');
+  assert.equal(await page.eval(`document.elementFromPoint(${at.x}, ${at.y}).id`), 'certificate-width-name');
+
+  // Taking hold of the edge changes nothing. It follows the pointer, and a refresh waits meanwhile.
+  await mouse('mousePressed', at);
+  near(await widths(), start, 'no jump at the start');
+  await mouse('mouseMoved', { x: at.x + 1, y: at.y });
+  near(await widths(), start, 'no jump with the first step');
+  assert.equal(await height(), tall);
+  assert.equal(await page.eval('Vernimp.tables.menuOpen()'), true, 'an automatic refresh waits');
+  await mouse('mouseMoved', { x: at.x - 60, y: at.y });
+  near(await widths(), start.map((w, i) => (i === 0 ? w - 60 : i === 1 ? w + 60 : w)), 'the edge is below the pointer');
+  // Escape puts the widths back.
+  await page.key('Escape', 27);
+  near(await widths(), start, 'as before the drag');
+  await mouse('mouseReleased', { x: at.x - 60, y: at.y });
+  assert.equal(await page.eval("Object.keys(localStorage).some((k) => k.startsWith('vernimp-table:'))"), false);
+
+  await mouse('mousePressed', at);
+  await mouse('mouseMoved', { x: at.x - 80, y: at.y });
+  await mouse('mouseReleased', { x: at.x - 80, y: at.y });
+  const dragged = await widths();
+  near(dragged, start.map((w, i) => (i === 0 ? w - 80 : i === 1 ? w + 80 : w)), 'dragged');
+  assert.equal(await page.eval('Vernimp.tables.menuOpen()'), false);
+  assert.equal(await page.eval('location.hash'), hash, 'letting go of the edge does not sort');
+  assert.equal(await over(), 0);
+
+  // The arrow keys, and what a screen reader says.
+  const said = () => page.eval("(() => { const e = document.querySelector('#certificate-width-name'); return [e.role, e.ariaLabel, e.ariaOrientation, Number(e.ariaValueNow), e.ariaValueText]; })()");
+  await page.eval("document.querySelector('#certificate-width-name').focus()");
+  await page.key('ArrowRight', 39);
+  near(await widths(), dragged.map((w, i) => (i === 0 ? w + 16 : i === 1 ? w - 16 : w)), 'one step');
+  const now = Math.round((await widths())[0]);
+  assert.deepEqual(await said(), ['separator', 'Width of Certificate', 'vertical', now, now + ' pixels']);
+
+  // They are kept for the next visit and through a redraw, which also keeps the focus.
+  const kept = await widths();
+  await page.eval('Vernimp.app.redraw()');
+  await page.wait("document.querySelector('#certificate-rows table.is-sized')", 'the redrawn list', 5000);
+  near(await widths(), kept, 'redrawn');
+  await open();
+  near(await widths(), kept, 'after a reload');
+
+  // Another window: the same shares. Cards have no widths and no edges.
+  await page.size(1300, 900);
+  await page.wait("document.querySelector('#certificate-rows table').getBoundingClientRect().width < 1100", 'the narrow table', 5000);
+  assert.equal(await over(), 0);
+  for (const width of [1000, 390]) {
+    await page.size(width, 900);
+    assert.equal(await page.visible('#certificate-width-name'), false);
+    assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), 'fits at ' + width);
+  }
+  await page.size(1600, 900);
+  await page.wait("document.querySelector('#certificate-rows table').getBoundingClientRect().width > 1200", 'the wide table', 5000);
+  near(await widths(), kept, 'back in the first window');
+
+  // A column more: the others give way, and the table still fills its box.
+  await page.click('#certificate-columns');
+  await page.click('#certificate-column-serial');
+  assert.equal((await widths()).length, kept.length + 1);
+  assert.equal(await over(), 0);
+  await page.click('#certificate-column-serial');
+  near(await widths(), kept, 'without it as before');
+  await page.key('Escape', 27);
+
+  // To the least width: nothing lies over the next column. A double-click then fits the content on one line.
+  await page.eval("document.querySelector('#certificate-width-name').focus()");
+  for (let i = 0; i < 60; i++) await page.eval("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))");
+  const cut = "[...document.querySelectorAll('#certificate-rows :is(th, td)')].filter((c) => { const r = document.createRange(); r.selectNodeContents(c); const box = c.getBoundingClientRect(); return [...c.querySelectorAll('a, button, .state, .tag')].some((e) => e.getClientRects().length && e.getBoundingClientRect().right > box.right + 1); }).length";
+  assert.equal(await page.eval(cut), 0, 'nothing is wider than its column');
+  assert.ok((await widths())[0] < kept[0]);
+  const edge = await place();
+  for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await mouse(type, edge, { clickCount });
+  const fitted = (await widths())[0];
+  assert.ok(await page.eval("[...document.querySelectorAll('#certificate-rows tbody td:first-child')].every((td) => [...td.querySelectorAll('a, .tag')].every((e) => e.getBoundingClientRect().height < 30 && Math.abs(e.getBoundingClientRect().top - td.querySelector('a').getBoundingClientRect().top) < 12))"), 'name and environment are on one line');
+  await page.eval("document.querySelector('#certificate-width-name').focus()");
+  await page.key('ArrowRight', 39);
+  await page.key('Enter', 13, '\r');
+  assert.ok(Math.abs((await widths())[0] - fitted) <= 1.5, 'Enter does the same');
+
+  // One button brings back the standard, columns and widths.
+  await page.click('#certificate-columns');
+  await page.click('#certificate-columns-menu [data-table-columns-reset]');
+  near(await widths(), start, 'the standard widths');
+  assert.equal(await page.eval("Object.keys(localStorage).some((k) => k.startsWith('vernimp-table:'))"), false);
+  assert.deepEqual(page.problems, []);
+});
+
+/** The sample certificates in a browser, with helpers for the first edge. `kept` is what the browser remembered. */
+async function edges(t) {
+  const browser = await launch({ spki: '', shots: tmpdir() });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ width: 1600 });
+  const address = new URL('../../static/index.html?sample#certificates', import.meta.url).href;
+  const key = "('vernimp-table:' + (Vernimp.app.session.activeTenantId || '') + ':' + Vernimp.app.session.user.id + ':certificate')";
+  const at = async () => JSON.parse(await page.eval("(() => { const r = document.querySelector('#certificate-width-name').getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()"));
+  const f = {
+    page,
+    async open(kept) {
+      await page.goto(address);
+      await page.wait("document.querySelector('#certificate-width-name[aria-valuenow]')", 'certificates', 8000);
+      if (kept === undefined) return;
+      await page.eval(`localStorage.setItem(${key}, ${JSON.stringify(kept)})`);
+      await f.redraw();
+    },
+    async redraw() {
+      await page.eval("document.querySelector('#certificate-rows').dataset.old = '1'; Vernimp.app.redraw()");
+      await page.wait("document.querySelector('#certificate-rows:not([data-old]) #certificate-width-name[aria-valuenow]')", 'the redrawn list', 8000);
+    },
+    kept: () => page.eval(`JSON.parse(localStorage.getItem(${key}))`),
+    anyWidths: () => page.eval("Object.entries(localStorage).some(([k, v]) => k.startsWith('vernimp-table:') && v.includes('widths'))"),
+    widths: () => page.eval("[...document.querySelectorAll('#certificate-rows thead th')].map((h) => Math.round(h.getBoundingClientRect().width))"),
+    over: () => page.eval("(() => { const w = document.querySelector('#certificate-rows .table-wrap'); return w.scrollWidth - w.clientWidth; })()"),
+    limits: () => page.eval("(() => { const e = document.querySelector('#certificate-width-name'); return [e.ariaValueMin, e.ariaValueNow, e.ariaValueMax].map(Number); })()"),
+    press: (key, times = 1, held = false) => page.eval(`for (let i = 0; i < ${times}; i++) document.getElementById('certificate-width-name').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', repeat: ${held} && i > 0, bubbles: true, cancelable: true }))`),
+    async column(id) { await page.click('#certificate-columns'); await page.click('#certificate-column-' + id); await page.key('Escape', 27); },
+    mouse: (type, p) => page.cdp('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }),
+    async drag(by) {
+      const p = await at(), to = { x: p.x + by, y: p.y };
+      await f.mouse('mousePressed', p);
+      await f.mouse('mouseMoved', to);
+      return to;
+    },
+  };
+  await f.open();
+  return f;
+}
+
+test('a drag ends without saving when its table, its pointer or its session is gone', async (t) => {
+  const f = await edges(t), { page } = f;
+  const moving = () => page.eval('Vernimp.tables.menuOpen()');
+  const start = await f.widths();
+
+  // The rows are replaced below the pointer, as by the answer of a server list.
+  let to = await f.drag(-60);
+  assert.equal(await moving(), true);
+  await page.eval("document.querySelector('#certificate-filter').value = 'e'; document.querySelector('#certificate-filter').dispatchEvent(new Event('input'))");
+  assert.equal(await moving(), false, 'replaced');
+  await f.mouse('mouseMoved', { x: to.x - 40, y: to.y });
+  await f.mouse('mouseReleased', to);
+  assert.equal(await f.anyWidths(), false, 'nothing is saved');
+  await page.click('#certificate-reset');
+  assert.deepEqual(await f.widths(), start);
+
+  // The browser takes the pointer away.
+  to = await f.drag(-60);
+  await page.eval(`window.lost = new Promise((done) => document.addEventListener('lostpointercapture', () => setTimeout(done), { once: true }));
+    { const edge = document.querySelector('#certificate-width-name'); for (let id = 0; id < 50; id++) if (edge.hasPointerCapture(id)) edge.releasePointerCapture(id); }`);
+  await f.mouse('mouseMoved', { x: to.x - 5, y: to.y });
+  await page.eval('window.lost');
+  assert.equal(await moving(), false, 'lost');
+  assert.deepEqual(await f.widths(), start);
+  await f.mouse('mouseReleased', to);
+  assert.equal(await f.anyWidths(), false);
+
+  // Another pointer does not end it. Another session does.
+  to = await f.drag(-60);
+  await page.eval("document.querySelector('#certificate-rows td').dispatchEvent(new PointerEvent('pointerup', { pointerId: 4711, bubbles: true }))");
+  assert.equal(await moving(), true, 'another pointer');
+  await page.eval("window.before = Vernimp.app.session.activeTenantId; Vernimp.app.session.activeTenantId = 'other'");
+  await f.mouse('mouseReleased', to);
+  assert.equal(await f.anyWidths(), false, 'another session');
+  await page.eval('Vernimp.app.session.activeTenantId = window.before');
+
+  // The next page measures its lists, and letting go there saves nothing.
+  await f.open();
+  to = await f.drag(-60);
+  await page.eval("location.hash = '#systems'");
+  await page.wait("document.querySelector('#system-width-name[aria-valuenow]')", 'the edges of the next page', 8000);
+  assert.equal(await moving(), false, 'left');
+  await f.mouse('mouseReleased', to);
+  assert.equal(await f.anyWidths(), false);
+  assert.deepEqual(page.problems, []);
+});
+
+test('a column that comes back shares the box, and only the person makes a table wider than it', async (t) => {
+  const f = await edges(t);
+  await f.press('ArrowLeft', 2);
+  await f.column('system');
+  await f.press('ArrowRight', 3);
+  assert.equal(await f.over(), 0);
+  await f.column('system');
+  assert.equal(await f.over(), 0, 'the hidden column is back');
+  await f.column('state');
+  await f.press('ArrowRight');
+  await f.column('state');
+  assert.equal(await f.over(), 0, 'and once more');
+
+  // As wide as the person makes it, also after a redraw and with a column less for a while.
+  await f.press('ArrowRight', 60);
+  const wide = await f.over();
+  assert.ok(wide > 100, 'wider than its box: ' + wide);
+  await f.redraw();
+  assert.ok(Math.abs(await f.over() - wide) <= 2);
+  await f.column('system');
+  assert.ok(await f.over() < wide);
+  await f.column('system');
+  assert.ok(Math.abs(await f.over() - wide) <= 2, 'as before');
+});
+
+test('stored widths that make no sense count as not stored', async (t) => {
+  const f = await edges(t), start = await f.widths();
+  const damaged = ['{"widths":{"name":"1","system":"2"}}', '{"widths":{"name":"0.5","system":"0.x"}}', '{"widths":{"name":99}}', '{"widths":{"name":1e999}}', '{"widths":{"name":-1,"system":0.5}}',
+    '{"widths":{"name":{"toString":1},"system":0.5}}', '{"widths":[0.5,0.5]}', '{"widths":"0.5"}', '{"widths":{"name":0.5,"system":null}}', '{"widths":{"name":0.5},"over":50}', '{"widths":{"name":0.5},"over":"1"}'];
+  for (const kept of damaged) {
+    await f.open(kept);
+    assert.deepEqual(await f.widths(), start, kept);
+    assert.equal(await f.page.eval("document.querySelector('#certificate-columns-menu [data-table-columns-reset]').getAttribute('aria-disabled')"), 'true', kept);
+  }
+  await f.open('{"widths":{"name":0.2,"system":0.6}}');
+  assert.ok((await f.widths())[0] < start[0] - 50, 'sound ones are used');
+  // The next change writes sound numbers again.
+  await f.open(damaged[0]);
+  await f.press('ArrowLeft');
+  const { widths } = await f.kept();
+  assert.ok(Object.values(widths).every((w) => typeof w === 'number' && w > 0 && w <= 1), JSON.stringify(widths));
+  assert.deepEqual(f.page.problems, []);
+});
+
+test('an edge says how far it can move, and a held key measures once', async (t) => {
+  const f = await edges(t);
+  const [least, now, most] = await f.limits();
+  assert.ok(least > 0 && least < now && now < most, [least, now, most].join());
+  await f.press('ArrowLeft', 80);
+  assert.deepEqual((await f.limits()).slice(0, 2), [least, least], 'the least width');
+  assert.ok(Math.abs((await f.widths())[0] - least) <= 1);
+  await f.press('ArrowRight', 120);
+  const [, reached, end] = await f.limits();
+  assert.equal(reached, end, 'the greatest width');
+  assert.ok(Math.abs(end - most) <= 1);
+  // Each measurement asks for the style of the table.
+  await f.page.eval("window.asked = 0; { const style = window.getComputedStyle; window.getComputedStyle = (...a) => { if (a[0].matches('table')) window.asked++; return style(...a); }; }");
+  await f.press('ArrowLeft', 30, true);
+  assert.equal(await f.page.eval('window.asked'), 1);
+});

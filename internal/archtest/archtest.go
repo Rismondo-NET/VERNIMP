@@ -95,9 +95,10 @@ var handlerReads = map[string][]string{
 	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
 	// EnrollmentBlock answers why an agent cannot take a certificate request,
 	// RootCA gives the public part of the agents' root, and Trouble says what
-	// stands between a host and its work.
-	"Workers":       {"EnrollmentBlock", "AgentRootCounts", "RootCA", "Trouble"},
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain"},
+	// stands between a host and its work. Releases is the catalog of the agents
+	// this server ships, which only reads.
+	"Workers":       {"EnrollmentBlock", "AgentRootCounts", "RootCA", "Trouble", "Releases"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain", "Silence", "SummaryStates", "OverviewNow", "PreviewOverview"},
 }
 
 // storeWrite is how a store function that changes something is named.
@@ -447,6 +448,8 @@ func checkGo(path string, src []byte) []Violation {
 			// The worker-windows job runs the Win32 probes explicitly.
 		case "internal/agent/files_linux_test.go", "internal/updates/trust_linux_test.go":
 			// The Linux race job runs the Linux file transaction and trust probes.
+		case "internal/httpapi/agent_setup_linux_test.go":
+			// The Linux race job runs the setup script in a shell.
 		default:
 			add(RuleSkip, file.Pos(), "file name excludes the test on some platforms")
 		}

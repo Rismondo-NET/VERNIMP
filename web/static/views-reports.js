@@ -633,14 +633,15 @@
     return { row, checked, missing, chain };
   }
 
-  function trustCells({ row, checked, missing, chain }, now) {
+  const observedIssuer = ({ row: { e, deliveryId }, missing }) => (missing ? '' : deliveryId ? e.servedIssuer : e.lastTrust?.issuer);
+  function trustCells(item, now, issuer) {
+    const { row, checked, missing, chain } = item;
     const { e, c, deliveryId, consumer, version, conflict } = row;
     const service = deliveryId
       ? html`<a href="#deployments/${encodeURIComponent(deliveryId)}"><strong>${V.model.addressOf(e)}</strong></a>
           <small>${consumer} · Version ${version}</small>`
       : html`<a href="#discovery/monitored-endpoints/${encodeURIComponent(e.id)}"><strong>${e.name}</strong></a>
           <small>${e.address} · ${e.protocol}</small>`;
-    const issuer = deliveryId ? e.servedIssuer : e.lastTrust?.issuer;
     const roots = !deliveryId && e.lastTrust?.trustRoots;
     const name = deliveryId ? e.nameMatch : e.lastTrust?.nameMatches;
     const comparison = !deliveryId ? (e.certificateId ? 'See endpoint' : 'No linked certificate')
@@ -650,7 +651,7 @@
       html`${service}${e.sni && e.sni !== e.host && html`<small>TLS name ${e.sni}</small>`}
         ${missing && html`<small>${chip('neutral', missing)}</small>`}
         ${validTime(checked) && html`<small>Checked ${when(checked)}</small>`}`,
-      html`<span class="break">${missing || !issuer ? 'Unknown' : issuer}</span>
+      html`${issuer(observedIssuer(item))}
         ${c?.caProfile && html`<small>Configured CA · ${c.caProfile}</small>`}`,
       missing ? 'Unknown' : observedExpiry(row.expiry, now),
       missing ? 'Unknown' : html`${chain ? chip(...V.pieces.CHAIN[chain]) : 'Unknown'}
@@ -663,13 +664,13 @@
   function trustPanel(heading, rows, description, emptyText, now) {
     if (!rows) return panel(heading, html`<p role="status">Results unavailable. ${V.ui.button('Try again', { action: 'reload-view' })}</p>`);
     if (!rows.length) return panel(heading, html`<p>${emptyText}</p>`);
-    const evidence = rows.map(trustEvidence);
+    const evidence = rows.map(trustEvidence), issuer = V.ui.issuers(evidence.map(observedIssuer));
     const trusted = evidence.filter((x) => x.chain === 'trusted').length;
     const unknown = evidence.filter((x) => !x.chain).length;
     return panel(heading, html`<p class="muted report-description">${description}</p>
       <p><strong>Chain checks</strong> · ${trusted} trusted · ${rows.length - trusted - unknown} failed · ${unknown} unknown</p>
       ${table(['Service', 'Observed issuer', 'Served expiry', 'Chain at check', 'TLS name', 'Fingerprint'],
-        evidence.map((item) => trustCells(item, now)), heading + ' · VERNIMP probe results')}`, { count: rows.length });
+        evidence.map((item) => trustCells(item, now, issuer)), heading + ' · VERNIMP probe results')}`, { count: rows.length });
   }
 
   V.views['service-trust'] = {

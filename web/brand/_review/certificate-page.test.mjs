@@ -571,3 +571,40 @@ test('the check asks for every place and tells how many passed', async () => {
   assert.deepEqual(asked, [['probeBinding', 'b1'], ['probeBinding', 'b2']]);
   assert.deepEqual(told, [['1 of 2 places passed the check.', 'error'], 'reload']);
 });
+
+test('a version that was just renewed is on its way: no page asks for a delivery that starts by itself', () => {
+  const issued = (minutes) => version(3, -minutes / 1440, 90);
+  const renewed = (minutes, binding = {}, consumer = {}, o = {}) => certificate({ currentVersion: 3, versions: [issued(minutes), version(2, -30, 60)], issueJob: order({ state: 'succeeded', error: '' }),
+    rows: [row({ binding: { versions: [issued(minutes), version(2, -30, 60)], ...binding }, consumer })], ...o });
+  const p = pageOf(renewed(0.1));
+  assert.deepEqual(p.primary.map((x) => x.words), []);
+  assert.match(p.next, /Version 3 is on its way\. Its delivery starts by itself in a moment\./);
+  assert.doesNotMatch(p.words, /is available/);
+  assert.ok(V.views.certificate.busy(renewed(0.1)), 'the page follows it');
+  // What does not start by itself still asks for a person.
+  for (const [what, c] of Object.entries({
+    'an approval is missing': renewed(0.1, { approvalNeeded: true }), 'the certificate is paused': renewed(0.1, {}, {}, { paused: true }), 'it was issued for later': renewed(0.1, {}, {}, { reissueDelivery: 'later' }),
+    'deliveries are paused': renewed(0.1, {}, { paused: true }), 'nothing came of it for two minutes': renewed(3), 'another certificate waits for its first delivery': renewed(0.1, { switchPending: true }) }))
+    assert.doesNotMatch(pageOf(c).words, /is on its way/, what);
+  assert.deepEqual(pageOf(renewed(3)).primary.map((x) => x.words), ['Deliver']);
+  // Two systems: the second one says the same once, and not that it waits for somebody.
+  const two = renewed(0.1);
+  two.rows.push(row({ binding: { id: 'b2', versions: [issued(0.1), version(2, -30, 60)], deployment: { ...row().binding.deployment, bindings: [{ bindingId: 'b2' }] } }, consumer: { id: 's2', name: 'Branch firewall' } }));
+  assert.doesNotMatch(pageOf(two).words, /is available/);
+});
+
+test('a delivery that stopped at another device can go on when the right one is back, beside the repair', () => {
+  const stopped = (o = {}) => ({ ...row().binding.deployment, state: 'needs_attention', stage: 'staged', certificateName: 'shop.example.test', consumerName: 'Load balancer', teamManaged: false, versions: [version(2, -30, 60)], observations: [], actions: {}, successorNames: {},
+    failure: cause('device_identity_changed', { endpoint: '192.0.2.9:443', device: 'SN-2', recordedDevice: 'SN-1', connectionProfileId: 's1' }), ...o });
+  const look = (console_, d) => {
+    const { text } = console_.views.deployment.render(d);
+    return [plain(text), [...text.matchAll(/<(?:button|a)\b([^>]*)>(.*?)<\/(?:button|a)>/gs)].filter(([, a]) => /data-action="(change-management-address|retry-delivery)"/.test(a) && !/ disabled/.test(a)).map(([, a, words]) => (/\bprimary\b/.test(a) ? '*' : '') + plain(words))];
+  };
+  const [words, buttons] = look(V, stopped());
+  assert.deepEqual(buttons, ['*This is the replacement…', 'Check again']);
+  assert.match(words, /If the expected device answers there again, choose Check again\. VERNIMP reads the device first, then continues this delivery\./);
+  assert.ok(!look(V, stopped({ state: 'binding' }))[1].includes('Check again'), 'nothing to repeat while it runs');
+  const [seen, none] = look(consoleOf('viewer'), stopped({ failure: cause('device_identity_changed', {}) }));
+  assert.deepEqual(none, [], 'who only reads cannot start it');
+  assert.match(seen, /Only an operator or an administrator can do this/);
+});

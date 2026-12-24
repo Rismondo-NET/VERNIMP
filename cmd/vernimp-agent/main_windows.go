@@ -26,6 +26,9 @@ func main() {
 	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, agent.ErrStartRefused) {
+			os.Exit(5) // the code that Windows has for it. Install-SetupService in Steps.ps1 reads it.
+		}
 		os.Exit(1)
 	}
 }

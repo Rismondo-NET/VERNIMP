@@ -15,7 +15,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   const calls = [];
   const elements = new Map();
   const element = (key) => {
-    if (!elements.has(key)) elements.set(key, { value: '', textContent: '', disabled: false, focus() {}, append() {} });
+    if (!elements.has(key)) elements.set(key, { value: '', textContent: '', disabled: false, focus() {}, append() {}, setAttribute() {} });
     return elements.get(key);
   };
   const dialog = { open: true, listeners: [], addEventListener(type, fn) { this.listeners.push(fn); } };
@@ -23,7 +23,7 @@ function hostsConsole(role = 'admin', { sample = false, answers = {} } = {}) {
   const V = {
     views: {}, current: { data: {} }, handlers, calls, element, dialog, root, toasts: [], performed: [],
     api: { isSample: () => sample, keyed: () => () => '' },
-    actions: { register: (key, fn) => handlers.set(key, fn) },
+    actions: { register: (key, fn) => handlers.set(key, fn), scope() {} },
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '',
     approvals: { perform: (spec) => V.performed.push(spec) },
     settingsFields: { environment: () => ({ name: 'environment', label: 'Environment', type: 'select', value: 'staging' }) },
@@ -244,25 +244,66 @@ test('the page of a computer says how it asked to join', () => {
   assert.doesNotMatch(active, /adopt-host|Asked without a code/);
 });
 
-test('Windows setup says that a code is optional', () => {
-  const V = hostsConsole('admin');
-  V.current.data = { workerPort: '9443', workerNames: ['worker.lab.test'], packages: [
-    { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' }] };
-  V.handlers.get('agent-downloads')();
-  assert.match(V.root.markup, /A code is optional in the wizard/);
-  assert.match(V.root.markup, /asks to join and waits here for you/);
-  assert.doesNotMatch(V.root.markup, /Use <strong>Code for one computer<\/strong> to create the code and enter it in the wizard/);
-  // An installation made with an address alone offers the same ready download.
-  for (const [name, origin] of [['192.0.2.10', 'https://192.0.2.10:9443'], ['2001:db8::10', 'https://[2001:db8::10]:9443']]) {
-    V.current.data.workerNames = [name];
-    V.handlers.get('agent-downloads')();
-    assert.ok(V.root.markup.includes(`Ready for <strong class="break">${origin}</strong>`));
-    assert.match(V.root.markup, /format=configured/);
+const ROOT = 'c'.repeat(64);
+const WINDOWS = { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' };
+const LINUX = { platform: 'linux-amd64', binary_sha256: 'b'.repeat(64), version: '1.2.3' };
+const SETUP = `VERNIMP-Setup_worker.lab.test_9443_${ROOT.slice(0, 16)}.exe`;
+/** The dialog that installs an agent: its parts in one text. `computer` is the page of a computer it was opened from. */
+async function setupDialog(data = {}, { computer, V = hostsConsole('admin') } = {}) {
+  const offered = { hosts: [], packages: [WINDOWS, LINUX], linuxSetup: { 'worker.lab.test': 'd'.repeat(64) }, setupFiles: { 'worker.lab.test': SETUP }, workerPort: '9443', workerNames: ['worker.lab.test'], rootSha256: ROOT, ...data };
+  V.current.data = computer ? { ...offered, host: computer } : offered;
+  await V.handlers.get('agent-downloads')(computer && { dataset: { id: computer.id } });
+  return { V, steps: V.element('#setup-steps').markup, all: [V.root.markup, ...['steps', 'trouble', 'more'].map((part) => V.element(`#setup-${part}`).markup)].join('\n') };
+}
+
+test('Windows: one download that knows the server, for each kind of address', async () => {
+  for (const [name, origin, query] of [['worker.lab.test', 'https://worker.lab.test:9443', 'worker.lab.test'], ['192.0.2.10', 'https://192.0.2.10:9443', '192.0.2.10'],
+    ['2001:db8::10', 'https://[2001:db8::10]:9443', '2001%3Adb8%3A%3A10']]) {
+    // The name comes from the server: TestSetupNamesItsServer.
+    const { steps } = await setupDialog({ workerNames: [name], setupFiles: { other: 'no.exe', [name]: 'VERNIMP-Setup_as-the-server-says.exe' } });
+    assert.ok(steps.includes(`<dd>${origin}</dd>`), origin);
+    assert.ok(steps.includes(`href="/api/v1/agent-packages/windows-amd64?format=setup&amp;workerName=${query}"`), steps);
+    assert.equal(steps.match(/<a [^>]*download/g).length, 1, 'one file');
+    assert.match(steps, /Keep the name of the file\..*>VERNIMP-Setup_as-the-server-says\.exe</s);
+    assert.ok(steps.includes(ROOT));
+    assert.match(steps, /proves that the computer joins this server and no other/);
+    assert.match(steps, /Ask to join/);
+    assert.doesNotMatch(steps.replace(/<\/?code[^>]*>|Source code/g, ''), /code/i, 'no word about codes where none is needed');
   }
-  V.current.data.workerNames = [];
-  V.handlers.get('agent-downloads')();
-  assert.match(V.root.markup, /A code is optional in the wizard/);
+  // Without an address or a port there is nothing to download, only what is missing.
+  for (const missing of [{ workerNames: [] }, { workerPort: '' }]) {
+    const { all } = await setupDialog(missing);
+    assert.match(all, /class="notice"/);
+    assert.doesNotMatch(all, /<a [^>]*download/);
+  }
+  assert.match((await setupDialog({ packages: [] })).all, /no agent for Windows/);
 });
+
+test('an address that is too long for a file name is typed or copied', async () => {
+  const name = `${`${'a'.repeat(60)}.`.repeat(4)}test`, origin = `https://${name}:9443`;
+  const { steps, all } = await setupDialog({ workerNames: [name], setupFiles: { [name]: 'VERNIMP-Setup-Manual.exe' } });
+  assert.ok(steps.includes('<code class="break">VERNIMP-Setup-Manual.exe</code>'), steps);
+  assert.doesNotMatch(all, /VERNIMP-Setup_|Keep the name of the file/);
+  assert.match(steps, /too long for the name of a file\. Setup asks for/);
+  for (const value of [origin, ROOT]) assert.ok(steps.includes(`<pre class="update-command">${value}</pre>`), `${value} to copy`);
+  assert.ok(all.includes(`<pre class="update-command">VERNIMP-Setup-Manual.exe /S /SERVER=${origin} /ROOTSHA256=${ROOT}</pre>`), all);
+  // Another root can be the new one of the same server. The page sends nobody to remove an agent for it.
+  assert.match(all, /trusts another root certificate, setup changes nothing\. An agent of this server takes the new root by itself/);
+  // This setup changes nothing where an agent is, so the page of a computer does not offer it.
+  const update = (await setupDialog({ workerNames: [name], setupFiles: { [name]: 'VERNIMP-Setup-Manual.exe' } }, { computer: pendingHost({ state: 'active' }) })).steps;
+  assert.match(update, /class="notice".*changes nothing on a computer that has an agent.*Windows: remove the agent completely/s);
+  assert.doesNotMatch(update, /<a [^>]*download|VERNIMP-Setup-Manual/);
+});
+
+test('a build without a setup program for Windows still leads to an agent', async () => {
+  const { steps } = await setupDialog({ packages: [{ ...WINDOWS, setup_sha256: undefined }] });
+  assert.match(steps, /href="\/api\/v1\/agent-packages\/windows-amd64"/);
+  assert.match(steps, /windows-amd64\?format=root"/);
+  assert.ok(steps.includes(`.\\Setup-Agent.ps1 -ServerUrl `), steps);
+  assert.ok(steps.includes(ROOT));
+  assert.match(steps, /data-action="add-host"/);
+});
+
 
 test('only an agent that works is green: list, filter and page say what is wrong and what to do', () => {
   const V = hostsConsole('admin');
@@ -335,15 +376,28 @@ test('the page says who starts the update that changes the root', () => {
   assert.doesNotMatch(page({ agent_root_left: undefined }), /Agent trusts/);
 });
 
-test('the agent download opens from the page of a host as well', async () => {
-  const V = hostsConsole('admin', { answers: { hosts: { hosts: [], worker_port: '9443', worker_names: [], agent_root_sha256: 'c'.repeat(64),
-    agent_packages: [{ platform: 'linux-amd64', binary_sha256: 'a'.repeat(64), version: '1.2.3' }] } } });
-  V.current.data = { host: pendingHost({ state: 'active', trouble: 'setup', identity_ended: true }) };
-  await V.handlers.get('agent-downloads')();
-  assert.match(V.root.markup, /c{64}/);
-  assert.match(V.root.markup, /compare the SHA-256 of vernimp-agent-linux-amd64 with the value above: <code>sha256sum/);
-  assert.doesNotMatch(V.root.markup, /private release manifest/);
+test('from the page of a computer the dialog is about this computer and its update', async () => {
+  const lost = { state: 'active', trouble: 'setup', identity_ended: true, last_seen: '2026-12-01T08:00:00Z' };
+  const windows = await setupDialog({}, { computer: pendingHost(lost) });
+  assert.match(windows.all, /Install an agent on app01\.example\.test/);
+  assert.match(windows.steps, /It updates the agent\. The key of the agent stays\./);
+  assert.doesNotMatch(windows.all, /data-setup-platform|Ask to join|Many computers|Other ways/);
+  const linux = await setupDialog({}, { computer: pendingHost({ ...lost, linux: { arch: 'amd64' } }) });
+  assert.match(linux.steps, /curl -fsSk https:\/\/worker\.lab\.test:9443\/worker\/v1\/setup\/c{64}/);
+  // That page has no list of the packages: the dialog asks the server for it.
+  const V = hostsConsole('admin', { answers: { hosts: { hosts: [], worker_port: '9443', worker_names: ['worker.lab.test'], agent_root_sha256: ROOT, agent_packages: [WINDOWS], agent_windows_setup_file: { 'worker.lab.test': SETUP } } } });
+  V.current.data = { host: pendingHost(lost) };
+  await V.handlers.get('agent-downloads')({ dataset: { id: 'h1' } });
+  assert.match(V.element('#setup-steps').markup, /format=setup/);
 });
+
+test('nobody but an administrator opens the setup of an agent', async () => {
+  for (const [role, sample] of [['viewer', false], ['operator', false], ['admin', true]]) {
+    const { V } = await setupDialog({}, { V: hostsConsole(role, { sample }) });
+    assert.equal(V.root.markup, '', role);
+  }
+});
+
 
 test('a removed host can be deleted for good, a host in use cannot', () => {
   const removed = pendingHost({ state: 'revoked' });
@@ -489,8 +543,8 @@ test('with requests without a code switched off, rejection stays and offers only
   const page = V.views.agents.render(data).text;
   assert.match(page, /<a class="next" href="#systems\/h1"/);
   assert.doesNotMatch(page, /data-action="adopt-host"|Compare and confirm/);
-  V.handlers.get('agent-downloads')();
-  assert.doesNotMatch(V.root.markup, /enroll --adopt|code is optional/);
+  await V.handlers.get('agent-downloads')();
+  assert.doesNotMatch(V.element('#setup-steps').markup, /Ask to join/);
 });
 
 test('creating and revoking bulk codes is for administrators outside sample mode only', () => {
@@ -632,55 +686,31 @@ test('the page Agents reads the codes for many computers', async () => {
   assert.equal(data.enrollmentCodes.items.length, 4);
 });
 
-test('the source of the agent is next to every download', () => {
+test('the source of the agent is next to every download', async () => {
   const source = 'https://source.example.test/tree/v1.2.3';
   const link = `href="${source}" target="_blank" rel="noopener noreferrer">Source code of version 1.2.3</a>`;
-  const packages = [
-    { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3', source },
-    { platform: 'linux-amd64', binary_sha256: 'b'.repeat(64), version: '1.2.3', source },
-  ];
-  const shown = (data) => {
-    const V = hostsConsole('admin');
-    V.current.data = { packages, workerPort: 9443, ...data };
-    V.handlers.get('agent-downloads')();
-    return V.root.markup;
-  };
-  // With a configured installer: once at the installers and once at the manual downloads.
-  // Without one: once for each platform.
-  for (const workerNames of [['worker.example.test'], []]) {
-    assert.equal(shown({ workerNames }).split(link).length - 1, 2);
+  for (const packages of [[{ ...WINDOWS, source }], [{ ...WINDOWS, source, setup_sha256: undefined }]]) {
+    assert.equal((await setupDialog({ packages })).steps.split(link).length - 1, 1);
   }
+  assert.equal((await setupDialog({ packages: [{ ...LINUX, source }] }, { computer: pendingHost({ linux: {}, state: 'active' }) })).steps.split(link).length - 1, 1);
   // A build that does not name its source leads to the page that says so.
-  const unnamed = shown({ workerNames: [], packages: packages.map((p) => ({ ...p, source: 'javascript:alert(1)' })) });
+  const unnamed = (await setupDialog({ packages: [{ ...WINDOWS, source: 'javascript:alert(1)' }] })).steps;
   assert.doesNotMatch(unnamed, /javascript:|Source code of version/);
   assert.match(unnamed, /href="\.\.\/legal\/" target="_blank" rel="noopener">License and source<\/a>/);
 });
 
-test('silent installation explains code files, omitting them for adoption, and the optional prompt', () => {
-  const packages = [
-    { platform: 'windows-amd64', binary_sha256: 'a'.repeat(64), setup_sha256: 'f'.repeat(64), version: '1.2.3' },
-    { platform: 'linux-amd64', binary_sha256: 'b'.repeat(64), version: '1.2.3' },
-  ];
+
+test('many computers: one complete line, and a code only in a file', async () => {
   for (const adoptionDisabled of [false, true]) {
-    const V = hostsConsole('admin');
-    V.app.internalCaFingerprint = '';
-    V.current.data = { packages, workerPort: 9443, workerNames: ['worker.example.test'], adoptionDisabled };
-    V.handlers.get('agent-downloads')();
-    const m = V.root.markup;
-    assert.match(m, /Codes go in a protected file because the system and deployment tools can record command lines\./);
-    assert.match(m, /\/CODEFILE/);
-    assert.match(m, /--code-file PATH/);
-    if (adoptionDisabled) {
-      assert.doesNotMatch(m, /To ask without a code, omit/);
-      assert.doesNotMatch(m, /prompt is optional|a code is optional/);
-    } else {
-      assert.match(m, /To ask without a code, omit <code>\/CODEFILE<\/code>/);
-      assert.match(m, /To ask without a code, omit <code>--code-file<\/code>/);
-      assert.match(m, /In the interactive wizard, the code prompt is optional\./);
-      assert.match(m, /By hand, a code is optional\./);
-    }
+    const { all, steps } = await setupDialog({ adoptionDisabled });
+    assert.ok(all.includes(`${SETUP} /S /ROOTSHA256=${ROOT}${adoptionDisabled ? ' /CODEFILE=' : '</pre>'}`), all);
+    assert.equal(/a code never belongs in the line/.test(all), adoptionDisabled);
+    assert.equal(/Create a code…/.test(steps), adoptionDisabled);
+    assert.equal(/Ask to join/.test(steps), !adoptionDisabled);
+    assert.doesNotMatch(all, /<details[^>]* open/);
   }
 });
+
 
 const linuxHost = (blockers, extra = {}) => ({ id: 'h7', hostname: 'web01.example.test', state: 'active', mode: 'inspect', linux: { arch: 'amd64', units: [], paths: [] },
   observations: { host_id: 'h7', bindings: [], inventory: { job_id: 'j', observed_at: '2026-12-13T08:00:00Z', result: { certificates: [], linux_services: { status: 'read', services: [

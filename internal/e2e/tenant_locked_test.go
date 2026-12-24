@@ -69,7 +69,8 @@ func TestTenantLockedStopsNobodyElse(t *testing.T) {
 	t.Cleanup(release)
 	quick := func(what string, extra time.Duration, f func()) {
 		t.Helper()
-		if d := took(f); d > 200*time.Millisecond+extra {
+		// Whoever waits for the lock waits ten seconds. A busy computer needs more than the usual few milliseconds.
+		if d := took(f); d > time.Second+extra {
 			t.Errorf("%s took %v while another tenant's file is locked", what, d)
 		}
 	}

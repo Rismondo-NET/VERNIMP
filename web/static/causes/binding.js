@@ -30,7 +30,7 @@
       'Set up the agent again so that the domain controller joins with its full DNS name. Then add LDAPS there. Nothing was sent to the computer.', '#hosts', 'Open Agents'), retry: false },
     binding_ldaps_certificate_name_missing: { ...plain('certificate', 'the certificate lacks the domain controller’s exact DNS name',
       'Add the exact domain controller name to the certificate, or remove this place and choose a certificate that has it. A wildcard name alone is not enough.'), retry: false },
-    binding_upload_confirmed_incomplete: plain('alert', 'the earlier delivery is incomplete', 'Preview a new delivery to select the certificate on the intended bindings.'),
+    binding_upload_confirmed_incomplete: plain('alert', 'the earlier delivery is incomplete', 'Preview a new delivery to select the certificate on the intended places.'),
     change_observed_incomplete: serverSummary,
     verification_propagation_pending: { waits: true, ...plain('clock', 'the address has not served the new certificate yet', 'Nothing to do yet: VERNIMP keeps looking until the deadline in the facts.') },
     delivery_outcome_unknown: {

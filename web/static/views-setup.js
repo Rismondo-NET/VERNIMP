@@ -375,7 +375,8 @@
     return html`${!channels ? html`<p>Could not load the notification settings.</p>` : !channels.length && html`<p>The first channel also gets rules for failures, approvals and a weekly summary.</p>`}
       ${channels?.length > 0 && listHost('notifications', notificationsList(values))}
       ${kinds ? now(editor('channel', 'Add a notification channel'), channels?.length === 0) : html`<p>No notification channel types are available.</p>`}
-      ${more([['Configure monitoring', '#settings/monitoring'], 'Be told when VERNIMP itself stops.'])}`;
+      ${more([['Weekly mail', '#reports/weekly'], 'One mail that says whether anything needs you. Read it, send one to yourself, or turn it off.'],
+        [['Configure monitoring', '#settings/monitoring'], 'Be told when VERNIMP itself stops.'])}`;
   }
 
   function policies(state, values) {

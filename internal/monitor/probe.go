@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -306,7 +307,33 @@ func (s *Service) unreachable(ctx context.Context, tx *sql.Tx, j engine.Job, e E
 		"status": status, "certificate": e.CertificateID}); err != nil {
 		return err
 	}
+	if err := s.endedUnseen(ctx, tx, e); err != nil {
+		return err
+	}
 	return s.reschedule(ctx, tx, e, j.ID, failures, wait)
+}
+
+// endedUnseen corrects the alert that the certificate expires soon when it has
+// ended while the service does not answer.
+func (s *Service) endedUnseen(ctx context.Context, tx *sql.Tx, e Endpoint) error {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT o.facts FROM monitor_observations o JOIN alerts a ON a.object_type=? AND a.object_id=o.endpoint_id AND a.condition=? AND a.state='open'
+		WHERE o.endpoint_id=? AND o.revision=? AND o.status='observed' ORDER BY o.observation_id DESC LIMIT 1`, ObjectType, cause.DiscoveryExpiring, e.ID, e.revision).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var facts discovery.Facts
+	if err := json.Unmarshal([]byte(raw), &facts); err != nil || facts.NotAfter.After(s.Clock.Now()) {
+		return err
+	}
+	if err := s.Audit.CloseAlert(ctx, tx, ObjectType, e.ID, cause.DiscoveryExpiring); err != nil {
+		return err
+	}
+	return s.Audit.RaiseAlertWithEvidence(ctx, tx, ObjectType, e.ID, cause.DiscoveryExpired, cause.Sentence(cause.Cause{Code: cause.DiscoveryExpired}, false),
+		map[string]any{"notAfter": facts.NotAfter, "endpoint": e.Address, "certificate": e.CertificateID})
 }
 
 func (s *Service) observed(ctx context.Context, tx *sql.Tx, j engine.Job, e Endpoint, expected any, fp, chain string, facts discovery.Facts) error {
@@ -373,7 +400,12 @@ func (s *Service) observed(ctx context.Context, tx *sql.Tx, j engine.Job, e Endp
 		e.ID, e.ID, recentSamples, e.ID, store.Ms(now.Add(-weeklyFor)), (7 * 24 * time.Hour).Milliseconds()); err != nil {
 		return err
 	}
-	return s.reschedule(ctx, tx, e, j.ID, 0, time.Duration(e.IntervalSeconds)*time.Second)
+	wait := time.Duration(e.IntervalSeconds) * time.Second
+	if left := facts.NotAfter.Sub(now); left > 0 {
+		// Look again when it ends, so that no alert says "soon" from then on.
+		wait = min(wait, left)
+	}
+	return s.reschedule(ctx, tx, e, j.ID, 0, wait)
 }
 
 func alternatingFingerprints(ctx context.Context, tx *sql.Tx, e Endpoint) (bool, error) {

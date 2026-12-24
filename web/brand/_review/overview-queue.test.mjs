@@ -33,7 +33,8 @@ const certificate = (id, fields = {}) => ({ id, name: id + '.example.test', envi
   seen: 'right', servedNotAfter: '2027-03-01T00:00:00Z', lastCheckedAt: '2026-12-13T09:00:00Z', renewalProblem: '', systems: [{ id: 's-' + id, name: 'System ' + id }], status: { level: 'green', code: 'ok' }, renewal: 'renew', next: { kind: 'renew', at: '2027-01-30T00:00:00Z' }, ...fields });
 const incident = (id, fields = {}) => ({ id, level: 'red', failed: true, urgent: false, title: 'Something failed', summary: 'It failed.', cause: { code: 'unknown_' + id, summary: 'It failed.', severity: 'error', evidence: {} }, nextStep: 'Open the system and look.',
   page: 'consumers/x', pageName: 'system', object: { type: 'consumer', id: 'x', name: 'Gateway X' }, certificates: [], systems: [{ id: 'x', name: 'Gateway X' }], hidden: false, installation: false, firstEnd: null, since: null, nextAttemptAt: null, alerts: [{ id: 'al-' + id, condition: 'deploy_failed' }], jobs: [], ...fields });
-const data = (fields = {}) => ({ certificates: [certificate('fine')], incidents: [], count: (fields.incidents || []).filter((i) => !i.hidden).length, jobs: [], silent: [], notificationChannels: [{ id: 'mail', name: 'Mail' }], ...fields });
+const rule = (fields = {}) => ({ id: 'all', events: ['failure', 'approval_due'], certificate_ids: [], channel_ids: ['mail'], delivery: 'immediately', ...fields });
+const data = (fields = {}) => ({ certificates: [certificate('fine')], incidents: [], count: (fields.incidents || []).filter((i) => !i.hidden).length, jobs: [], silent: [], notificationChannels: [{ id: 'mail', name: 'Mail' }], notificationRules: [rule()], ...fields });
 const draw = (fields, { role = 'admin', ...options } = {}) => overviewConsole(role, options).V.views.overview.render(data(fields)).text;
 const text = (markup) => markup.replace(/^ is-\w+">/, '').replace(/<[^>]+>/g, ' ').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').replace(/ ([.,])/g, '$1').trim();
 const rows = (page) => page.split('<li class="work-row').slice(1).map((row) => row.split('</li>')[0]);
@@ -63,18 +64,18 @@ test('the rows are those of the server, in its order', () => {
     cause: { code: 'certificate_ended', summary: 'Clients no longer trust it.', severity: 'error', evidence: {} }, certificates: [{ id: 'ended', name: 'ended.example.test', endsAt: '2026-12-10T10:00:00Z' }], firstEnd: '2026-12-10T10:00:00Z' });
   const requests = incident('requests', { level: 'amber', failed: false, title: '2 requests wait for a decision', summary: 'Nothing is issued before somebody decides.', cause: { code: 'requests_waiting', summary: 'Nothing is issued before somebody decides.', severity: 'warning', evidence: {} },
     page: 'requests', pageName: 'requests', object: { type: 'system', id: '', name: '' }, systems: [], alerts: [] });
-  const page = draw({ certificates: [certificate('ended'), certificate('clock', { renewal: 'on_hold' }), certificate('fine')], incidents: [incident('urgent'), dated, requests, incident('hidden', { hidden: true })] });
+  const page = draw({ certificates: [certificate('ended', { next: { kind: 'repair', at: null } }), certificate('clock', { renewal: 'on_hold' }), certificate('fine')], incidents: [incident('urgent'), dated, requests, incident('hidden', { hidden: true })] });
   assert.deepEqual(rows(page).map((row) => row.match(/data-detail="([^"]+)"/)?.[1]), ['urgent', 'certificate:ended:ended', 'requests', 'hidden']);
   assert.match(text(rows(page)[1]), /^ended\.example\.test has ended Clients no longer trust it\. It ended on 10 Dec 2026\..*Open certificate$/);
   assert.match(text(rows(page)[2]), /^2 requests wait for a decision Nothing is issued before somebody decides\..*Open requests$/);
   assert.equal(heading(page), '3 things need you');
   assert.match(page, /<summary>1 hidden by you<\/summary>/);
-  assert.match(text(card(page, 'panel-renews')), /^1 of 3 renews by itself .*The other 2: 1 in the list above, 1 on hold/);
+  assert.match(text(card(page, 'panel-renews')), /^Coming up .*1 of 3 renews by itself\. The other 2: 1 in the list above, 1 on hold/);
 });
 
 test('a page never says that nothing is wrong while a source it may read is silent', async () => {
-  const answers = { certificates: { certificates: [certificate('a')] }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{}] },
-    backupStatus: { lastBackup: { authenticated: true, createdAt: iso(NOW) } }, installationChannels: { channels: [{}] }, installationBackup: { lastCopyAt: iso(NOW) } };
+  const answers = { certificates: { certificates: [certificate('a')] }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{}] }, notificationRules: { rules: [] },
+    backupStatus: { lastBackup: { authenticated: true, createdAt: iso(NOW) } }, installationChannels: { channels: [{}] }, installationBackup: { lastCopyAt: iso(NOW) }, systems: { systems: [] } };
   const open = async (changed, options) => { const { V } = overviewConsole('admin', { answers: { ...answers, ...changed }, platform: true, ...options }); return V.views.overview.render(await V.views.overview.load()).text; };
   assert.equal(heading(await open({})), 'Nothing needs you');
   for (const name of Object.keys(answers).slice(2)) {
@@ -98,11 +99,23 @@ test('a restore comes before everything, and nothing renews by itself until it i
   const held = (id) => certificate(id, { renewal: 'on_hold' });
   let page = draw({ incidents: [restored], certificates: [held('a'), held('b')] });
   const said = text(card(page, 'panel-renews'));
-  assert.match(said, /^None of 2 renews by itself .*2 on hold\./);
-  assert.doesNotMatch(said, /2027/, 'no date is promised');
+  assert.match(said, /^Coming up .*None of 2 renews by itself\. 2 on hold\..*its renewal is on hold/);
+  assert.doesNotMatch(said, /Renews/, 'no renewal is promised');
   page = draw({ incidents: [restored], certificates: [] });
   assert.equal(heading(page), '1 thing needs you');
   assert.ok(page.indexOf('Restore quarantine') < page.indexOf('class="ways"'), 'the restore comes before the ways to begin');
+});
+
+test('expired certificates outside VERNIMP are one quiet row, and only if there are some', () => {
+  const note = (discovery) => draw({ discovery });
+  let page = note({ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 3 });
+  assert.match(text(card(page, 'panel-note')), /3 certificates outside VERNIMP have expired and are still in use/);
+  assert.match(card(page, 'panel-note'), /href="#discovery\?match=expired"/);
+  assert.equal(heading(page), 'Nothing needs you', 'it is no matter of VERNIMP');
+  assert.equal(rows(page).length, 0);
+  assert.match(text(card(note({ total: 1, byFinding: {}, expiredInUse: 1 }), 'panel-note')), /1 certificate outside VERNIMP has expired and is still in use/);
+  // Replaced ones have expired too. Discovery may be off, or not for this person.
+  for (const discovery of [{ total: 12, byFinding: { discovery_expired: 7 }, expiredInUse: 0 }, { total: 0, byFinding: {}, expiredInUse: 0 }, null]) assert.doesNotMatch(note(discovery), /expired/);
 });
 
 test('the renewal figures add up for every inventory, and each reason has a name and a link', () => {
@@ -115,10 +128,10 @@ test('the renewal figures add up for every inventory, and each reason has a name
     const inRow = certificates.slice(0, Math.floor(total / 7)).map((c) => ({ id: c.id, name: c.name, endsAt: c.notAfter, failed: false }));
     const page = draw({ certificates, incidents: inRow.length ? [incident('many', { certificates: inRow })] : [] });
     if (!total) { assert.equal(card(page, 'panel-renews'), ''); continue; }
-    const said = card(page, 'panel-renews'), head = text(said.match(/<h2[^]*?<\/h2>/)[0]);
-    const itself = head === 'It renews by itself' ? 1 : /^All (\d+) renew by themselves$/.test(head) ? Number(head.match(/\d+/)[0]) : head === 'It does not renew by itself' ? 0 : Number(head.match(/^(\d+|None) of/)[1].replace('None', 0));
+    const said = card(page, 'panel-renews'), head = text(said.match(/<span id="renews-itself">[^]*?<\/span>/)[0]);
+    const itself = head === 'The one certificate renews by itself' ? 1 : /^All (\d+) renew by themselves$/.test(head) ? Number(head.match(/\d+/)[0]) : head === 'The one certificate does not renew by itself' ? 0 : Number(head.match(/^(\d+|None) of/)[1].replace('None', 0));
     const lead = said.match(/<p class="feed-lead">([^]*?)<\/p>/)?.[1] || '';
-    const parts = itself === total ? [] : text(lead).replace(/^The other (one|\d+): /, '').replace(/ \(the first by [^)]*\)/g, '').replace(/\.$/, '').split(', ');
+    const parts = itself === total ? [] : text(lead.replace(/^[^]*?<\/span>\./, '')).replace(/^The other (one|\d+): /, '').replace(/ \(the first by [^)]*\)/g, '').replace(/\.$/, '').split(', ');
     const sum = parts.reduce((n, part) => n + Number(part.match(/^\d+/)[0]), 0);
     assert.equal(itself + sum, total, `${total}/${shift}: ${head} ${text(lead)}`);
     if (/The other \d+/.test(text(lead))) assert.equal(Number(text(lead).match(/The other (\d+)/)[1]), sum);
@@ -224,16 +237,164 @@ test('the repair dialog takes over as soon as it is there, and only for those wh
   }
 });
 
-test('what is good to know and needs nobody stands at the end, and is not counted', () => {
-  const foot = (fields, options) => text(draw(fields, options).match(/<ul class="feed is-note">[^]*?<\/ul>/)?.[0] || '');
-  const backup = { lastBackup: null };
-  assert.equal(heading(draw({ backup, notificationChannels: [], installation: { channels: [] } })), 'Nothing needs you');
-  assert.equal(foot({ backup, notificationChannels: [], installation: { channels: [] } }),
-    'Alerts about the server appear only in this console. Add a channel Alerts appear only in this console. Add a channel');
-  assert.equal(foot({ notificationChannels: [] }, { role: 'viewer' }), 'Alerts appear only in this console');
-  assert.equal(foot({ notificationChannels: null, backup: null }), '');
-  assert.match(foot({ backup: { lastBackup: { authenticated: true, createdAt: iso(NOW) } } }), /^Last verified backup 13 Dec 2026, 11:00 CET.*Alerts go to 1 channel$/);
-  assert.doesNotMatch(draw({}), /server-about|development/, 'the version stands in the menu');
+// The strip above the list. A cell is { level, topic, claim, proof, href }.
+const strip = (page) => Object.fromEntries([...(page.match(/<ul class="standing"[^]*?<\/ul>/)?.[0] || '').matchAll(/<li>([^]*?)<\/li>/g)].map(([, cell]) => {
+  const topic = text(cell.match(/<span class="standing-topic"[^>]*>([^]*?)<\/span>/)[1]);
+  return [topic, { level: cell.match(/state is-(\w+)/)[1], claim: text(cell.match(/<(?:a|strong)[^>]*>([^]*?)<\/(?:a|strong)>/)[1]).replace(topic + ': ', ''), proof: text(cell.match(/<span class="standing-proof">([^]*)<\/span>/)[1]), href: cell.match(/href="([^"]+)"/)?.[1].replace('&amp;', '&') }];
+}));
+const system = (id, fields = {}) => ({ id, name: 'System ' + id, via: 'direct', certificates: 1, seen: 'right', status: { level: 'green', code: 'ok' }, lastCheckedAt: iso(NOW - 4 * 60e3), ...fields });
+const computer = (id, fields = {}) => system(id, { hostId: 'h' + id, via: 'agent', agent: { state: 'active', lastSeenAt: iso(NOW - 20e3) }, ...fields });
+const backup = { lastBackup: { authenticated: true, createdAt: iso(NOW - 2 * 3600e3) } };
+const good = () => ({ certificates: [certificate('a'), certificate('b')], systems: [computer('1'), system('2')], backup });
+const alarm = (condition, objectType, objectId, fields = {}) => incident(condition, { level: 'amber', failed: false, title: 'Title ' + condition, object: { type: 'system', id: '', name: '' }, systems: [], alerts: [{ id: 'al', condition, objectType, objectId }], ...fields });
+
+test('the strip says of each part one claim, its proof and the page behind it', () => {
+  assert.deepEqual(Object.entries(strip(draw(good()))).map(([topic, c]) => [topic, c.level, c.claim, c.proof, c.href]), [
+    ['Certificates', 'green', 'Both are valid and seen live', 'The next one renews on 30 Jan 2027', '#certificates?state=ok'],
+    ['Systems', 'green', 'Both are checked and right', 'Last checked 4 min ago', '#systems?state=ok'],
+    ['Computers', 'green', 'The only one reports in', 'Last contact less than a minute ago', '#systems?type=agent'],
+    ['Safety', 'green', 'Backup is 2 hours old', 'Failures go to 1 channel', '#settings/backup'],
+  ]);
+  assert.equal(draw({ certificates: [] }).includes('class="standing"'), false, 'no strip of zeros');
+});
+
+// Every status that the server gives (places.go), and what an agent or a backup can be. Only the first of each is good.
+const STATUS = [['green', 'ok'], ['red', 'ended'], ['grey', 'ended'], ['red', 'failed'], ['red', 'leaked'], ['red', 'revoked'], ['grey', 'revoked'], ['red', 'ends_soon'], ['amber', 'not_right'], ['amber', 'not_accepted'], ['amber', 'not_seen'], ['grey', 'not_seen'],
+  ['amber', 'act'], ['running', 'running'], ['grey', 'paused'], ['amber', 'undelivered'], ['grey', 'undelivered'], ['grey', 'cannot_see'], ['grey', 'unused'], ['grey', 'archived'], ['grey', 'not_issued'], ['grey', 'something_new']].map(([level, code]) => ({ level, code }));
+const PARTS = {
+  Certificates: { items: STATUS.map((status) => ({ certificates: [certificate('a'), certificate('x', { status })] })), row: { certificates: [{ id: 'x', name: 'x', endsAt: null }] } },
+  Systems: { items: STATUS.map((status) => ({ systems: [system('a'), system('x', { status })] })), row: { systems: [{ id: 'x', name: 'x' }] } },
+  Computers: { items: [{}, { agent: { state: 'active', lastSeenAt: null } }, ...['pending', 'suspended', 'revoked'].map((state) => ({ agent: { state, lastSeenAt: iso(NOW) } })), { agent: null }].map((x) => ({ systems: [computer('a'), computer('x', x)] })), row: { alerts: [{ id: 'q', condition: 'host_silent', objectType: 'host', objectId: 'hx' }] } },
+  Safety: { items: [{ backup }, { backup: { lastBackup: null } }, { backup: { lastBackup: { authenticated: false, createdAt: iso(NOW) } } }, { backup: { lastBackup: { authenticated: true, createdAt: iso(NOW - 8 * DAY) } } }, { notificationChannels: [] }, { notificationRules: [] }, { silent: ['the backup'] }, { installation: { channels: [], backup: { lastCopyAt: iso(NOW) } } }, { installation: { channels: [{ id: 'o' }], backup: { lastCopyAt: null } } }],
+    row: { alerts: [{ id: 'q', condition: 'backup_stale', objectType: 'backup', objectId: 'b' }] } },
+};
+
+test('a sign is red or amber only with a row about it, never worse than that row, and green only when all is good', () => {
+  for (const [topic, { items, row }] of Object.entries(PARTS)) for (const [k, fields] of items.entries()) {
+    const signed = (...incidents) => strip(draw({ backup, ...fields, incidents }))[topic]?.level;
+    const says = `${topic} ${JSON.stringify(fields[Object.keys(fields)[0]])}`;
+    assert.equal(signed(), k ? 'grey' : 'green', says);
+    assert.equal(signed(incident('elsewhere', { systems: [{ id: 'other', name: 'Other' }] })), signed(), says + ', a row about something else');
+    assert.equal(signed(incident('r', { systems: [], ...row, level: 'amber' })), 'amber', says);
+    assert.equal(signed(incident('r', { systems: [], ...row, level: 'amber' }), incident('s', { systems: [], ...row, level: 'red' })), 'red', says);
+    assert.equal(signed(incident('r', { systems: [], ...row, level: 'red', hidden: true })), signed(), says + ', a row that this person hides');
+  }
+});
+
+test('the claim is the number behind the link, and the proof names the first row', () => {
+  const bad = [['red', 'failed'], ['red', 'revoked'], ['grey', 'paused'], ['grey', 'not_seen']].map(([level, code], i) => certificate('x' + i, { status: { level, code } }));
+  const cell = (fields) => strip(draw(fields));
+  assert.deepEqual([cell({ certificates: [certificate('a'), ...bad] }).Certificates.claim, cell({ certificates: bad }).Certificates.claim], ['1 of 5 is valid and seen live', '0 of 4 are valid and seen live']);
+  assert.equal(cell({ certificates: bad }).Certificates.href, '#certificates');
+  // The lists filter by the same word: a status code there, and the group of that name here.
+  const read = (name) => readFileSync(new URL(`../../static/${name}.js`, import.meta.url), 'utf8');
+  assert.match(read('views-certificates'), /: \[c\.next\?\.kind, c\.status\?\.code, .+\]\.includes\(wanted\)/);
+  assert.match(read('views-systems'), /\['ok', 'unused'\]\.includes\(s\.status\.code\) \? s\.status\.code/);
+  const rows = [alarm('first', 'x', 'x', { systems: [{ id: '1', name: 'x' }] }), alarm('second', 'x', 'x', { systems: [{ id: '2', name: 'y' }] }), alarm('third', 'x', 'x', { systems: [{ id: '2', name: 'y' }] })];
+  assert.equal(cell({ systems: [system('1'), system('2')], incidents: rows }).Systems.proof, 'Title first, and 2 more');
+  // One without a certificate shows nothing, right or wrong. An old version whose key leaked is still valid.
+  assert.equal(cell({ systems: [system('1'), system('new', { certificates: 0, status: { level: 'grey', code: 'unused' } })] }).Systems.claim, 'The only one is checked and right');
+  assert.equal(cell({ certificates: [certificate('a', { leakedKeyValid: true })] }).Certificates.level, 'grey');
+  // A reader of single teams gets no word about the agents, and no cell.
+  assert.equal(cell({ systems: [computer('1', { agent: undefined })] }).Computers, undefined);
+  assert.equal(cell({ systems: [computer('1'), computer('2')], incidents: [alarm('host_silent', 'host', 'h2')] }).Computers.claim, '1 of 2 reports in');
+});
+
+test('an alert has a recipient only if a rule without limits sends it to a channel that works', () => {
+  const cell = (fields) => { const { level, claim, proof, href } = strip(draw({ backup: null, ...fields })).Safety || {}; return [level, claim, proof, href]; };
+  assert.deepEqual(cell({}), ['green', 'Failures go to 1 channel', '', '#settings/notifications']);
+  const none = ['grey', 'No rule sends every failure', '', '#settings/notifications'];
+  for (const notificationRules of [[], [rule({ channel_ids: [] })], [rule({ events: ['success', 'summary'] })], [rule({ team_id: 't' })], [rule({ environment: 'lab' })], [rule({ certificate_ids: ['a'] })], [rule({ channel_ids: ['gone'] })]])
+    assert.deepEqual(cell({ notificationRules }), none, JSON.stringify(notificationRules));
+  assert.deepEqual(cell({ notificationChannels: [{ id: 'mail', private_addresses_pending: true }] }), none);
+  assert.deepEqual(cell({ notificationChannels: [], notificationRules: [] }), ['grey', 'Failures appear only here', '', '#settings/notifications']);
+  assert.deepEqual(cell({ installation: { channels: [], backup: { lastCopyAt: iso(NOW - 3 * DAY) } } }), ['grey', 'Server alerts appear only here', 'Backup copy is 3 days old', '#settings/installation']);
+  assert.deepEqual(cell({ notificationChannels: null, notificationRules: undefined }), [undefined, undefined, undefined, undefined], 'a role that may not read it gets no cell');
+});
+
+test('a source that does not answer has a cell without a sign, and one that is not for this person has none', async () => {
+  const { certificates, systems } = good();
+  const answers = { certificates: { certificates }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{ id: 'mail' }] }, notificationRules: { rules: [rule()] }, backupStatus: backup, systems: { systems } };
+  const open = async (changed) => { const { V } = overviewConsole('admin', { answers: { ...answers, ...changed } }); return strip(V.views.overview.render(await V.views.overview.load()).text); };
+  assert.deepEqual(Object.values(await open({})).map((cell) => cell.level), ['green', 'green', 'green', 'green']);
+  for (const [topic, changed] of [['Systems', { systems: 503 }], ['Safety', { backupStatus: 503 }], ['Safety', { notificationChannels: 503 }], ['Safety', { notificationRules: 503 }]]) {
+    const cell = (await open(changed))[topic];
+    assert.equal(cell.level, 'grey', topic);
+    assert.match(cell.claim, /^(Did not answer|Not everything answered)$/, topic);
+  }
+  assert.equal((await open({ systems: 403 })).Systems, undefined);
+  assert.equal((await open({ backupStatus: 403, notificationChannels: 403 })).Safety, undefined);
+});
+
+const events = (page) => [...card(page, 'panel-renews').matchAll(/<li>([^]*?)<\/li>/g)].map(([, row]) => ({ words: text(row), kind: row.match(/<circle class="is-(\w+)"/)[1], href: row.match(/href="([^"]+)"/)[1] }));
+const at = (days) => iso(NOW + days * DAY);
+
+test('what comes next is one list by date, in the words of the server, and only a renewal by itself is green', () => {
+  const page = draw({ certificates: [certificate('late', { next: { kind: 'renew', at: at(48) } }), certificate('ask', { renewal: 'approve', approvalNeededBy: at(20), next: { kind: 'approve', at: at(20), about: 'order' } }), certificate('give', { renewal: 'approve', approvalNeededBy: at(21), next: { kind: 'approve', at: at(21), about: 'delivery' } }),
+    certificate('hand', { renewal: 'by_hand', next: { kind: 'by_hand', at: at(30) } }), certificate('off', { renewal: 'paused', next: { kind: 'paused', at: null } }), certificate('held', { renewal: 'on_hold', next: { kind: 'renew', at: at(3) } }), certificate('client', { renewal: 'by_client', next: { kind: 'by_client', at: null } }), certificate('gone', { renewal: 'none', notAfter: at(-1), servedNotAfter: at(-1), next: { kind: 'none', at: null } })] });
+  assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [
+    ['wait', 'ask.example.test System ask Needs an approval for its renewal, by 2 Jan 2027'],
+    ['wait', 'give.example.test System give Needs an approval for its delivery, by 3 Jan 2027'],
+    ['wait', 'hand.example.test System hand Renew it by hand from 12 Jan 2027'],
+    ['own', 'late.example.test System late Renews 30 Jan 2027 would end 1 Mar 2027'],
+    ['wait', 'held.example.test System held Ends 1 Mar 2027 its renewal is on hold'],
+    ['wait', 'off.example.test System off Ends 1 Mar 2027 its renewal is paused'],
+  ]);
+  assert.equal(events(page)[0].href, '#certificates/ask');
+  assert.doesNotMatch(card(page, 'panel-renews'), / style=/, 'the console forbids styles in the markup');
+});
+
+test('a delivery or an order under way is never called a renewal by itself, whoever renews the certificate', () => {
+  for (const renewal of ['renew', 'approve', 'by_hand', 'paused', 'on_hold', 'by_client', 'none'])
+    for (const [next, says] of [[{ kind: 'running', at: null, about: 'delivery' }, 'Now is being delivered'], [{ kind: 'running', at: null, about: 'order' }, 'Now a new version is on order'],
+      [{ kind: 'attempt', at: at(1), about: 'delivery' }, 'Tries again 14 Dec 2026 to deliver it'], [{ kind: 'attempt', at: at(-1), about: 'order' }, 'Tries again now to get a new version']]) {
+      const page = draw({ certificates: [certificate('a', { renewal, next })] });
+      assert.deepEqual(events(page).map((e) => [e.kind, e.words]), [['work', 'a.example.test System a ' + says]], renewal);
+      assert.doesNotMatch(card(page, 'panel-renews'), /VERNIMP renews it by itself/, renewal);
+    }
+});
+
+test('an incident takes away only what it stops', () => {
+  const row = incident('change', { certificates: [{ id: 'a', name: 'a.example.test', endsAt: null }] });
+  // The change of the certificate failed, and the server renews it all the same.
+  const page = draw({ certificates: [certificate('a', { status: { level: 'red', code: 'failed' }, trouble: { kind: 'change' } })], incidents: [row] });
+  assert.deepEqual(events(page).map((e) => e.words), ['a.example.test System a Renews 30 Jan 2027 would end 1 Mar 2027']);
+  assert.match(page, /The one certificate renews by itself/);
+  const stopped = draw({ certificates: [certificate('a', { next: { kind: 'repair', at: null, about: 'order' } }), certificate('b')], incidents: [row] });
+  assert.deepEqual(events(stopped).map((e) => e.words), ['b.example.test System b Renews 30 Jan 2027 would end 1 Mar 2027']);
+  assert.match(text(card(stopped, 'panel-renews')), /1 of 2 renews by itself\. The other one: 1 in the list above\./);
+});
+
+test('the marks of the axis stand at fixed months and name the year where a month comes twice', () => {
+  const marks = (days, now) => [...card(draw({ certificates: [certificate('a', { next: { kind: 'renew', at: iso(now + days * DAY) }, notAfter: iso(now + (days + 30) * DAY), servedNotAfter: iso(now + (days + 30) * DAY) })] }, { now }), 'panel-renews').matchAll(/<text x="[^"]+%"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]).filter(Boolean);
+  const eve = Date.parse('2026-12-31T12:00:00Z'), day = eve + DAY;
+  assert.deepEqual(marks(3650, eve), ['2028', '2030', '2032', '2034', '2036']);
+  assert.deepEqual(marks(3650, day), marks(3650, eve), 'a new year moves no mark');
+  assert.deepEqual(marks(90, NOW), ['Jan', 'Feb', 'Mar', 'Apr']);
+  const two = marks(700, NOW);
+  assert.equal(new Set(two).size, two.length, two.join());
+  assert.ok(two.length > 2 && two.every((words) => /^[A-Z][a-z]{2} 20\d\d$/.test(words)), two.join());
+});
+
+test('ten events are shown, and the number of the others is exact', () => {
+  const list = (n, first) => Array.from({ length: n }, (_, i) => certificate('c' + String(i).padStart(3, '0'), { next: { kind: 'renew', at: at(first + i / 10) } }));
+  const more = (fields) => text(card(draw(fields), 'panel-renews').match(/<p class="feed-lead coming-more">[^]*?<\/p>/)?.[0] || '');
+  assert.equal(more({ certificates: list(10, 1) }), '');
+  assert.equal(more({ certificates: list(300, 1) }), '281 more in the next 30 days.');
+  assert.equal(more({ certificates: list(12, 40) }), 'Nothing else in the next 30 days.');
+  assert.equal(events(draw({ certificates: list(300, 1) })).length, 10);
+});
+
+test('the last line counts what was found outside, also before the first certificate, and claims nothing else', () => {
+  const line = (total, fields) => text(card(draw({ discovery: total === null ? null : { total, byFinding: {} }, ...fields }), 'panel-note'));
+  for (const fields of [{}, { certificates: [] }]) {
+    assert.equal(line(2, fields), 'Good to know 2 certificates found outside VERNIMP');
+    assert.equal(line(1, fields), 'Good to know 1 certificate found outside VERNIMP');
+    for (const none of [0, null]) assert.equal(line(none, fields), '');
+    const page = draw({ discovery: { total: 2, byFinding: {} }, ...fields });
+    assert.match(card(page, 'panel-note'), /<a href="#discovery\?match=outside">/);
+    assert.ok(page.lastIndexOf('<section') === page.lastIndexOf('<section', page.indexOf('id="panel-note"')), 'it is the end of the page');
+  }
 });
 
 test('alerts about the installation are marked and offer no repair of this tenant', () => {
@@ -258,6 +419,8 @@ test('what was done says when in short, with the full date behind it', () => {
   const done = card(draw({ jobs }), 'panel-done');
   assert.match(done, /<time datetime="2026-12-13T04:22:00Z" title="13 Dec 2026, 05:22 CET">05:22<\/time>/);
   assert.match(done, /title="12 Dec 2026, 22:10 CET">yesterday, 22:10<\/time>/);
+  assert.match(text(done), /^Done in the last 7 days/);
+  assert.match(doneRows([job('c', '2026-12-08T03:10:00Z')])[0], / 8 Dec, 04:10$/);
   assert.deepEqual(doneRows(jobs).map((row) => row.replace(/ [\d:]+$/, '')), ['a.example.test was renewed and delivered to Gateway, seen live', 'b.example.test was delivered to Gateway yesterday,']);
   assert.match(card(draw({ jobs: undefined }), 'panel-done'), /could not be read/);
   assert.match(text(card(draw({ jobs: [] }), 'panel-done')), /No renewal or delivery finished by itself\./);
@@ -277,7 +440,7 @@ test('one sentence is about one version, and says only what was recorded for it'
 
 test('what runs now is what comes next, not something done', () => {
   const page = draw({ certificates: [certificate('a', { renewal: 'by_hand', next: { kind: 'running', at: null } }), certificate('b')] });
-  assert.match(text(card(page, 'panel-renews')), /^1 of 2 renews by itself .*1 renewed by hand\. Now a\.example\.test in progress 30 Jan 2027 b\.example\.test/);
+  assert.match(text(card(page, 'panel-renews')), /^Coming up .*1 of 2 renews by itself\. The other one: 1 renewed by hand\..* a\.example\.test System a Now a new version is on order b\.example\.test System b Renews 30 Jan 2027 would end 1 Mar 2027/);
   assert.doesNotMatch(card(page, 'panel-done'), /a\.example/);
 });
 
@@ -300,11 +463,11 @@ test('an empty console offers the ways to begin, by role and by the state of the
 });
 
 test('the page reads the installation only for its administrators, and leaves counting to the server', async () => {
-  const answers = { certificates: { certificates: [certificate('a'), certificate('old', { archived: true })] }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{}] } };
+  const answers = { certificates: { certificates: [certificate('a'), certificate('old', { archived: true })] }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{}] }, notificationRules: { rules: [] } };
   const own = overviewConsole('admin', { answers });
   const loaded = await own.V.views.overview.load();
   assert.equal(loaded.certificates.length, 1, 'an archived certificate is not managed any more');
-  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'certificates', 'finishedJobs', 'incidents', 'notificationChannels']);
+  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'certificates', 'finishedJobs', 'incidents', 'notificationChannels', 'notificationRules', 'systems']);
   // Without the certificates or the incidents there is no answer to give.
   for (const name of ['certificates', 'incidents']) await assert.rejects(overviewConsole('admin', { answers: { ...answers, [name]: undefined } }).V.views.overview.load(), { status: 503 });
 });
@@ -351,11 +514,11 @@ test('the same data is drawn again when a day begins or a date in it passes', as
 test('the links from the overview and the filter of the certificates use the same words', () => {
   const page = draw({ certificates: ['approve', 'by_client', 'by_hand', 'paused', 'none', 'on_hold', 'renew'].map((renewal) => certificate(renewal, { renewal })) });
   const asked = [...page.matchAll(/#certificates\?state=([a-z_]+)/g)].map(([, word]) => word);
-  assert.deepEqual([...asked].sort(), ['approve', 'by_client', 'by_hand', 'none', 'on_hold', 'paused']);
+  assert.deepEqual([...asked].sort(), ['approve', 'by_client', 'by_hand', 'none', 'ok', 'on_hold', 'paused']);
   // "Paused" is one of the groups that the list offers itself, for the same certificates.
   const list = readFileSync(new URL('../../static/views-certificates.js', import.meta.url), 'utf8');
   const rules = list.match(/const RULES = \{([^\n]*)\};/)[1];
-  for (const word of asked) assert.ok(word === 'paused' ? /\['paused', 'Paused', isPaused\]/.test(list) : rules.includes(`${word}: '`), word);
+  for (const word of asked) assert.ok(word === 'ok' ? list.includes('c.status?.code') : word === 'paused' ? /\['paused', 'Paused', isPaused\]/.test(list) : rules.includes(`${word}: '`), word);
   assert.match(list, /RULES\[wanted\] \? c\.renewal === wanted/);
 });
 
@@ -366,6 +529,43 @@ test('the sample shows its one failure once and adds up', () => {
   assert.equal(rows(page).filter((row) => row.includes('vpn.example.test')).length, 1);
   assert.match(text(rows(page)[1]), /^portal\.example\.test is not issued yet Its first certificate is missing\. .*Open certificate$/);
   assert.match(text(rows(page)[0]), /^vpn\.example\.test was not delivered to VPN gateway/);
-  assert.match(text(card(page, 'panel-renews')), /^1 of 4 renews by itself .*The other 3: 1 in the list above, 1 after an approval, 1 without a planned renewal/);
+  assert.match(text(card(page, 'panel-renews')), /^Coming up .*1 of 4 renews by itself\. The other 3: 1 in the list above, 1 after an approval, 1 without a planned renewal/);
   assert.match(text(card(page, 'panel-done')), /fw\.example\.test was delivered to Edge firewall, seen live/);
+});
+
+const crowd = (n, fields = {}) => incident('crowd', { id: 'computers:silent:1', level: 'amber', failed: false, title: `${n} computers do not contact VERNIMP`,
+  summary: 'They stopped at about the same time. No other computer has contact either, so the cause is probably at this server or in front of it.',
+  cause: { code: 'computers_silent', summary: 'They stopped at about the same time. No other computer has contact either, so the cause is probably at this server or in front of it.', severity: 'warning', evidence: {} },
+  nextStep: 'Open Settings, Server settings and check the address and port for agents.', page: 'settings/server/listeners?setting=worker_listen', pageName: 'server settings',
+  object: { type: 'system', id: 'computers', name: '' }, since: '2026-12-13T09:40:00Z', systems: Array.from({ length: n }, (_, k) => ({ id: 'c' + k, name: `web-${k}.example.test` })),
+  alerts: Array.from({ length: n }, (_, k) => ({ id: 'silent-' + k, condition: 'host_silent', title: 'Agent does not contact VERNIMP', objectType: 'worker_host', objectId: 'c' + k })), ...fields });
+
+test('computers that went silent together are one row with their number, the time, the likely cause and the way there', () => {
+  const page = draw({ incidents: [crowd(300)] }), list = rows(page);
+  assert.equal(list.length, 1);
+  const said = text(list[0]);
+  assert.match(said, /300 computers do not contact VERNIMP/);
+  assert.match(said, /probably at this server or in front of it\. No contact since 13 Dec 2026, 10:40/);
+  assert.match(list[0], /href="#settings\/server\/listeners\?setting=worker_listen">Open server settings/);
+  assert.match(list[0], /href="#systems\?show=agents&(amp;)?state=Silent">290 more</);
+  assert.equal(said.match(/web-\d+\.example\.test/g).length, 10);
+});
+
+test('the alerts page shows the same row once, and every alert of it leads there', async () => {
+  const incidents = [crowd(300)];
+  const alerts = [...incidents[0].alerts.map((a) => ({ ...a, state: 'open', severity: 'error', objectName: `web-${a.objectId.slice(1)}.example.test`, openedAt: '2026-12-13T09:45:00Z', updatedAt: '2026-12-13T09:45:00Z', message: 'No contact.', occurrences: 1 })),
+    { id: 'old', state: 'open', severity: 'error', condition: 'host_silent', title: 'Agent does not contact VERNIMP', objectType: 'worker_host', objectId: 'old', objectName: 'old.example.test', openedAt: '2026-11-01T09:45:00Z', updatedAt: '2026-11-01T09:45:00Z', message: 'No contact.', occurrences: 1 }];
+  const { V, calls } = overviewConsole('admin', { answers: { incidents: { incidents, count: 1 }, certificates: { certificates: [] }, deployments: { deployments: [] }, jobs: { jobs: [] }, hosts: { hosts: [] }, connectionProfiles: { connectionProfiles: [] }, backupStatus: { lastBackup: null } } });
+  let read = alerts;
+  V.readAlerts = async () => ({ alerts: read });
+  const page = V.views.alerts.render(await V.views.alerts.load()).text;
+  assert.equal(rows(page).length, 2);
+  assert.equal(page.match(/300 computers do not contact VERNIMP/g).length, 1);
+  assert.match(page, /old\.example\.test/);
+  assert.match(page, /data-alert-id="silent-0"/);
+  // Three are three rows, and the page then asks for nothing more.
+  calls.length = 0;
+  read = alerts.slice(0, 3);
+  assert.equal(rows(V.views.alerts.render(await V.views.alerts.load()).text).length, 3);
+  assert.ok(!calls.includes('incidents'));
 });

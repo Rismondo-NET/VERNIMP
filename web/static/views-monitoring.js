@@ -16,8 +16,8 @@
   };
   const causes = {
     heartbeat_url_unavailable: 'The stored URL could not be opened. Enter it again in heartbeat settings.',
-    heartbeat_policy_refused: 'The receiver address was blocked. Check the URL and allowed private addresses.',
-    heartbeat_address_blocked: 'The receiver uses a blocked address. The allowed private addresses list cannot allow it.',
+    heartbeat_policy_refused: 'The server in the URL is in a network that is not assigned to this tenant. Enter another URL, or ask the platform administrator to assign the network for heartbeats.',
+    heartbeat_address_blocked: 'The server in the URL has an address that VERNIMP never connects to, such as its own or a link-local address. Enter another URL.',
     heartbeat_dns_failed: 'DNS lookup failed. Check the hostname in the heartbeat URL.',
     heartbeat_connect_failed: 'Connection failed. Check that the receiver is reachable from VERNIMP.',
     heartbeat_tls_failed: 'The HTTPS handshake failed. Check the receiver’s TLS configuration and certificate trust.',
@@ -35,7 +35,6 @@
       const result = resultLabels[heartbeat.result];
       return html`${V.settingsTitle('monitoring', ui.inTenant() ? 'Connect an external uptime monitor for this tenant.' : 'Connect an external uptime monitor or Prometheus-compatible scraper.')}
         ${panel('External heartbeat', html`
-          ${heartbeat.privateAddressesPending && html`<p class="notice">Heartbeat is on hold. Edit the heartbeat to correct the HTTPS URL or add the allowed private addresses.</p>`}
           <dl class="definition">
             <div><dt>Status</dt><dd>${displayState(heartbeat.enabled)}</dd></div>
             <div><dt>Last attempt</dt><dd>${heartbeat.lastAttempt ? dateTime(heartbeat.lastAttempt) : 'None'} ${result && chip(...result)}
@@ -80,16 +79,13 @@
         { name: 'enabled', label: 'Send heartbeat pings', type: 'checkbox', value: current.enabled },
         { name: 'url', label: 'Heartbeat HTTPS URL', type: 'secret',
           hint: current.urlConfigured ? 'Leave blank to keep the stored URL.' : 'Enter the full URL from your monitoring tool.' },
-        { name: 'privateAddresses', label: 'Allowed private addresses', type: 'list', value: current.privateAddresses,
-          validate: V.forms.validatePrivateAddresses,
-          hint: 'Leave blank for a public receiver. For a private receiver, enter one IP address or range per line, such as 10.1.2.3 or 10.1.2.0/24.' },
         { name: 'intervalMinutes', label: 'Send every (minutes)', type: 'number', required: true,
           min: 1, max: 1440, value: current.intervalMinutes },
         { name: 'failureSuffix', label: 'Failure path suffix', type: 'text', value: current.failureSuffix,
           hint: 'Use /fail when the monitor supports it. Leave blank for missed pings only.' },
       ],
-      onSubmit: ({ enabled, url, intervalMinutes, failureSuffix, privateAddresses }) => api.call('setHeartbeat', {
-        body: { enabled: !!enabled, intervalMinutes, failureSuffix, privateAddresses, ...(url ? { url } : {}) },
+      onSubmit: ({ enabled, url, intervalMinutes, failureSuffix }) => api.call('setHeartbeat', {
+        body: { enabled: !!enabled, intervalMinutes, failureSuffix, ...(url ? { url } : {}) },
       }),
       onSuccess() {
         closeModal();

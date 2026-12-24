@@ -128,8 +128,8 @@ export async function firstSetupWalk(page, url, capture, phase) {
   assert.deepEqual(body(`${base}/initialization/preview`), { preflight: 'op_preflight0001', versionId: 'ver_served000001', mode: 'adopt_served', baseline: fp('b') });
   const blocked = await modalText();
   assert.match(blocked, /2 things stand in the way/);
-  assert.match(blocked, /dc01\.lab\.example\.test is in inspect-only mode\. Allow delivery on the host first\./);
-  assert.match(blocked, /This check is out of date or no longer matches the binding\. Check again\./);
+  assert.match(blocked, /dc01\.lab\.example\.test is in inspect-only mode\. Allow delivery on the computer first\./);
+  assert.match(blocked, /This check is out of date or no longer matches the place\. Check again\./);
   assert.match(blocked, /A first setup has no rollback\./);
   assert.match(blocked, /Effect on clients: none expected/);
   assert.doesNotMatch(blocked.replace(/The server’s plan in full.*$/s, ''), IDS, 'no raw ID outside the collapsed server plan');
@@ -202,7 +202,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
   assert.match(done, /Not verified yet/);
   assert.match(done, /this server has not yet seen port 636 on dc01\.lab\.example\.test serve the certificate/);
   assert.doesNotMatch(done, /\bVerified\b/, 'a finished job alone is never called verified');
-  assert.match(done, /Next step\. Close this window\. The binding shows what this server observes next\./, 'no Check live where the binding has none');
+  assert.match(done, /Next step\. Close this window\. The place shows what this server observes next\./, 'no Check live where the binding has none');
   assert.ok(await page.exists('#modal .dialog-footer button.primary'), 'Done is the single default once the job settled');
   assert.equal(await page.text('#modal .dialog-footer button.primary'), 'Done');
   assert.ok(await page.exists('#modal a[href="#jobs/job_initialize01"]'));
@@ -268,7 +268,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
   live.previewAnswer = running;
   await page.clickText('Review adoption…', '#modal');
   await wait("document.querySelector('#modal [data-first-setup-running]')", 'the running job instead of a review');
-  assert.match(await modalText(), /No second setup was started\. A first setup of this binding is already running as its own job\. Open that job to follow its progress\./);
+  assert.match(await modalText(), /No second setup was started\. A first setup of this place is already running as its own job\. Open that job to follow its progress\./);
   assert.ok(await page.exists('#modal .dialog-footer a.primary[href="#jobs/job_initialize01"]'), 'Open job is the way on');
   assert.equal(await page.exists('#modal [data-role=check-again]'), false, 'no new check is suggested');
   assert.doesNotMatch(await modalText(), IDS, 'the job is linked, not named by its ID');

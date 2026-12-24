@@ -63,7 +63,7 @@ export async function settingsWalk(page, url, capture) {
       rule('GET', 'hosts/active', worker),
       rule('GET', 'hosts/enrollment-codes', { items: [] }),
       rule('GET', 'hosts', { hosts: [worker, { ...worker, id: 'old', state: 'revoked' }],
-        worker_names: ['worker.example.test'], worker_port: '9443',
+        worker_names: ['worker.example.test'], worker_port: '9443', agent_windows_setup_file: { 'worker.example.test': 'VERNIMP-Setup_worker.example.test_9443_0123456789abcdef.exe' },
         agent_packages: [{ platform: 'windows-amd64', version: '1.2.3', setup_sha256: 'd'.repeat(64) }] }),
       rule('GET', 'console/names', { names: [{ name: 'console.lab.example', certificate: 'internal_ca' }] }),
       rule('GET', 'session', loggedIn || {}, loggedIn ? 200 : 401),
@@ -296,10 +296,9 @@ export async function settingsWalk(page, url, capture) {
   assert.ok(await page.exists('details:not([open]) a[href="#systems/old"]'));
   assert.equal(await page.eval(`document.querySelectorAll('a[href="#systems/old"]').length`), 1);
   await page.click('[data-action=agent-downloads]');
-  await wait('a[href*="windows-amd64?format=configured"]');
-  assert.match(await page.text('#modal-body'), /VERNIMP-Setup\.exe/);
+  await wait('a[href*="windows-amd64?format=setup"]');
+  assert.match(await page.text('#modal-body'), /VERNIMP-Setup_/);
   assert.ok(await page.exists('a[href*="windows-amd64?format=exe"]'));
-  assert.match(await page.text('#modal-body'), /Download Windows installer/);
   assert.doesNotMatch(await page.text('#modal-body'), /Setup-Agent.ps1/);
   await page.key('Escape', 27);
   await close();

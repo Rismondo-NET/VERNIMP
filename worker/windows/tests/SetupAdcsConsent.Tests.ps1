@@ -82,7 +82,7 @@ switch ($Phase) {
 }
 '@)
         $start = $gui.IndexOf('$ErrorActionPreference'); $end = $gui.IndexOf('[void]$window.ShowDialog()')
-        [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + @'
+        [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + @'
 function Invoke-Stage($phase) {
     Start-SetupStep $phase
     if (!$state.Handle.AsyncWaitHandle.WaitOne(15000)) { throw 'runspace timeout' }

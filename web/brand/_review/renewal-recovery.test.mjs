@@ -267,7 +267,7 @@ test('the overview shows the renewal and leads to its certificate', async () => 
   await go('#overview');
   await page.wait(`/fw certificate was (renewed and )?delivered to .*, seen live/.test(document.querySelector('#panel-done')?.closest('section').textContent.replace(/\\s+/g, ' '))`, 'the renewal in what was done');
   await shot('07-overview-renewed');
-  await page.click('.feed.is-done a');
+  await page.click('.feed a');
   await says('#main h1', /fw certificate/);
 });
 

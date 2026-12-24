@@ -9,15 +9,6 @@
   const device = (a) => a && !a.connection && !a.capabilities.async_external_actor && !a.capabilities.in_process;
   const nameFor = (name) => `${name.slice(0, 52).trimEnd()} replacement`;
 
-  function connectionActions(p, adapter, consumer) {
-    if (!admin() || !adapter || adapter.capabilities.in_process) return '';
-    return html`${consumer && button('Move consumer…', { action: 'move-consumer', data: { id: consumer.id } })}
-      ${device(adapter) && p.deviceIdentity && button('Change port…', { action: 'replace-connection', data: { id: p.id, name: p.name, format: 'token', port: p.port, host: p.host } })}
-      ${device(adapter) && !p.anotherDeviceAnswers && button(p.deviceIdentity ? 'Change address or device…' : 'Change address…', { action: 'change-management-address', data: { id: p.id } })}`;
-  }
-  /** The repair of a connection whose address answers as another device. */
-  const connectDevice = (p, adapter) => admin() && device(adapter) && html`<div class="actions">${button('This is the replacement…',
-    { action: 'change-management-address', data: { id: p.id }, tone: 'primary' })}</div>`;
   const managed = (c) => !c.archived && !c.source && c.renewalSource !== 'manual' && !c.manual;
   const CHANGE = 'Change certificate…';
   /** Changes names, CA, DNS providers or key of a certificate where it is. */
@@ -282,7 +273,7 @@
     const scope = html`<p>${saved && html`<strong>${saved.name} saved.</strong> `}${c.name} uses <strong>${original?.name || c.connection}</strong> · ${environment(c.environment)}</p>`;
     if (!options.length || (target && !options.some(o => o.value === target))) {
       put(host, html`${scope}<p role="status">${worker
-        ? 'Choose an active host on the same platform in this environment. Check enrollment and inventory under Agents.'
+        ? 'Choose an active computer on the same platform in this environment. Check enrollment and inventory under Agents.'
         : 'No matching destination is ready. Check the system type, environment and connection status.'}</p>
         <p>${c.ownerTeamId ? 'The owner team needs access to the destination.' : 'For a system without an owner team, choose a connection without team grants.'}</p>
         <div class="actions">${c.ownerTeamId && linkButton('Review team access', '#settings/teams')}
@@ -463,5 +454,5 @@
     ui.focusEditor(root);
   });
 
-  V.replacements = { connectionActions, connectDevice, changeAction, pendingChange };
+  V.replacements = { changeAction, pendingChange };
 })();

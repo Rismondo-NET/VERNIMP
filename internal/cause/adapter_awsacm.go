@@ -25,7 +25,7 @@ func init() {
 		ACMPermissionDenied:       "AWS refused access. Check the certificate permissions and the STS role trust policy.",
 		ACMSlotAmbiguous:          "ACM showed conflicting evidence for the pending import. Review the tagged certificates in AWS.",
 		ACMSlotUnavailable:        "VERNIMP could not confirm the stored ACM slot and ARN. Inspect the slot before attempting another delivery.",
-		ACMARNMissing:             "ACM could not find the recorded ARN. Review it in AWS before changing the binding.",
+		ACMARNMissing:             "ACM could not find the recorded ARN. Review it in AWS before changing the place.",
 		ACMARNOwnedBySlot:         "This ARN belongs to a VERNIMP slot. Use the slot so delivery cannot bypass the original place.",
 		ACMAccountChanged:         "The AWS account or region differs from the profile. Check the credential, role and certificate ARN.",
 		ACMCertificateNotImported: "The ARN must name an imported ACM certificate before VERNIMP can replace it.",

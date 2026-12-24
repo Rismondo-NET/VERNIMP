@@ -467,7 +467,7 @@ func (s *Service) outsideTenant(env string, network netip.Prefix) bool {
 
 func (s *Service) outsideReason(env string, network netip.Prefix) string {
 	if s.Environments.Restricted() && s.Environments.TenantNetworks.Networks().Covers(netguard.PurposeAgent, env, network) {
-		return "This network is assigned to the tenant for hosts with an agent only. The server does not connect to it."
+		return "This network is assigned to the tenant for computers with an agent only. The server does not connect to it."
 	}
 	if !s.Environments.Restricted() {
 		return "This network is not available to this tenant. Ask the platform administrator."

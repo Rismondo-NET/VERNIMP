@@ -8,7 +8,6 @@
 import { X509Certificate } from 'node:crypto';
 import { sleep } from './browser.mjs';
 import { openReissue } from './renewal-dialog.mjs';
-import { placeAction } from './system-page.mjs';
 
 /** @param {object} c everything check.mjs hands over (see walkContext there), with one delivered certificate (lab-seed.mjs) */
 export async function causesWalk(c) {
@@ -94,11 +93,16 @@ export async function causesWalk(c) {
   check('system: its page leads with the other device and one way to go on', await page.eval(`document.querySelector('#main .answer').matches('.is-red, .is-amber') && document.querySelectorAll('#main .answer-next .primary').length === 1`) && /another device/i.test(await text('#main .answer')), await text('#main .answer'));
   await shots('system-identity');
 
-  // The way out the console does offer: put the device back, retry from the menu of the place, the alert closes.
+  // The device is back: the page of the delivery offers the check beside the repair, and the alert closes.
   await control('healthy');
-  await hash(page, `consumers/${consumerId}`);
-  await placeAction(page, 'retry-delivery');
-  await confirmDialog(page, 'Retry the delivery');
+  await hash(page, `deployments/${stopped.id}`);
+  check('another device: the delivery offers the repair first and the check beside it', await page.eval(`(() => {
+    const buttons = [...document.querySelectorAll('#main .cause button, #main .cause a.button')];
+    return buttons.filter((b) => b.matches('.primary')).length === 1 && buttons.some((b) => b.textContent.trim() === 'Check again' && !b.disabled && !b.matches('.primary'));
+  })()`), await text('#main .cause'));
+  await shots('deployment-identity-again');
+  await page.clickText('Check again', '#main');
+  await page.wait(`document.querySelector('#modal')?.open`, 'the dialog of the check');
   await submitDialog(page);
   await page.wait(`document.querySelector('#modal')?.open===false`, 'the dialog to close');
   await wait(async () => (await newestDeployment()).state === 'succeeded' && (await newestDeployment()).stage === 'verified', 'the retried delivery to be verified', 120000);
