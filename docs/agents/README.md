@@ -93,10 +93,10 @@ A local administrator can instead tick **Host adoption and confirmation** under 
 ### Install with the wizard
 
 1. Open the downloaded setup and approve elevation. Its name says which server it asks, so keep it. If the address of your server is too long for a file name, the file is called `VERNIMP-Setup-Manual.exe`: the dialog then shows the address and the root SHA-256 to copy. Setup asks for both before it looks at the computer, and so does every setup whose name does not say its server. If Windows warns about an unknown publisher, choose **More info** and **Run anyway** for a file that you downloaded from your console. Setup has no publisher signature. If Windows says **Access is denied**, see [Microsoft Defender blocks the setup or the agent](#microsoft-defender-blocks-the-setup-or-the-agent).
-2. Compare the agent HTTPS address and root SHA-256 with **Agents → Install an agent…** in your trusted console. Confirm only if both match. If setup cannot reach the server, it names the address and offers **Try again**. Nothing has changed on the computer then.
+2. Compare **Address** and **Root certificate SHA-256** with **Systems → Agents → Install an agent…** in your trusted console. Tick **Both values match the ones in VERNIMP** only if they do. The box starts empty, and nothing can be sent before. If setup cannot reach the server, it names the address and offers **Try again**. Nothing has changed on the computer then.
 3. Check the proposed DNS name.
-   - Without a code, leave **Enrollment code** blank and choose **Ask to join**. Setup sends the request, installs the Windows service and shows **Request sent** with the match code. You can close setup at once. The service finishes in the background after you confirm the computer in **Agents**. If the wizard says the request **may have been sent**, check **Agents** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
-   - To use a code, enter a one-use or bulk code and choose **Connect with code**.
+   - Without a code, choose **Ask to join**. Setup sends the request, installs the Windows service and shows **Waiting for approval** with the match code. You can close setup at once. The service finishes in the background after you confirm the computer in **Agents**. If the wizard says the request **may have been sent**, check **Agents** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
+   - To use a code, open **Enrollment code and certificate requests**, enter a one-use or bulk code and choose **Connect with code**.
 4. In the console, the open dialog shows the computer. Otherwise open the computer under **Agents** and choose **Compare and confirm…**. For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
 5. With a code, return to the wizard to finish installing the Windows service. Wait for the first contact in **Agents**.
 
@@ -877,7 +877,7 @@ A Windows agent on a domain-joined computer can request certificates from Micros
 
 **Allow it on the computer.** Without this step the agent refuses every request, whatever the server sends. Only a local administrator can allow it:
 
-- In the setup wizard, select **Allow certificate requests to Microsoft AD CS through this computer**. It is off by default. Silent setup never turns it on.
+- In the setup wizard, open **Enrollment code and certificate requests** and select **Allow certificate requests to Microsoft AD CS through this computer**. It is off by default. Silent setup never turns it on.
 - On an installed agent, run `VERNIMP-Setup.exe` again and choose **Allow requests**. **Stop allowing** withdraws it.
 - On a domain controller, setup opens with the LDAPS page. Choose **Certificate requests…** there first.
 

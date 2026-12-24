@@ -1,120 +1,588 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="VERNIMP Windows agent" WindowStartupLocation="CenterScreen"
-        Width="640" Height="740" MinWidth="500" MinHeight="360"
-        FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True"
-        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
-        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        Width="640" Height="660" MinWidth="420" MinHeight="360"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="{DynamicResource TextSize}" UseLayoutRounding="True"
+        Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}">
+  <!-- Colours, text sizes and the side of the labels come from Wizard.ps1: they follow Windows and the size of the window. -->
   <Window.Resources>
+    <Style x:Key="FocusRing">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Rectangle Margin="-5" RadiusX="10" RadiusY="10" StrokeThickness="2" Stroke="{DynamicResource Focus}"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="DisclosureRing">
+      <Setter Property="Control.Template">
+        <Setter.Value><ControlTemplate><Rectangle Margin="-8,0" RadiusX="9" RadiusY="9" StrokeThickness="2" Stroke="{DynamicResource Focus}"/></ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="LineHeight" Value="{DynamicResource TextLine}"/>
     </Style>
-    <Style TargetType="TextBox">
-      <Setter Property="Padding" Value="6,4"/>
+    <Style x:Key="Small" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="{DynamicResource SmallSize}"/>
+      <Setter Property="LineHeight" Value="{DynamicResource SmallLine}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
     </Style>
-    <Style TargetType="Button">
-      <Setter Property="Padding" Value="15,6"/>
-      <Setter Property="MinWidth" Value="86"/>
-      <Setter Property="Margin" Value="8,0,0,0"/>
+    <Style x:Key="Section" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="{DynamicResource SectionSize}"/>
+      <Setter Property="LineHeight" Value="{DynamicResource SectionLine}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
     </Style>
     <Style TargetType="Label">
-      <Setter Property="Margin" Value="0,10,0,4"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+    </Style>
+
+    <Style x:Key="Secondary" TargetType="Button">
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="MinWidth" Value="72"/>
+      <Setter Property="Padding" Value="13,4"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource ButtonInk}"/>
+      <Setter Property="Background" Value="{DynamicResource Button}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="{DynamicResource Hover}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource HoverLine}"/>
+          <Setter Property="Foreground" Value="{DynamicResource HoverInk}"/>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Setter Property="Background" Value="{DynamicResource Pressed}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Ink}"/>
+          <Setter Property="BorderThickness" Value="2"/>
+          <Setter Property="Padding" Value="12,3"/>
+          <Setter Property="Foreground" Value="{DynamicResource HoverInk}"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="{DynamicResource Raised}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource DisabledLine}"/>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
+          <Setter Property="Opacity" Value="{DynamicResource DisabledOpacity}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="Button" BasedOn="{StaticResource Secondary}"/>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Secondary}">
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="Background" Value="{DynamicResource Accent}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="{DynamicResource AccentHover}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource AccentHoverLine}"/>
+          <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Setter Property="Background" Value="{DynamicResource Accent}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Ink}"/>
+          <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="{DynamicResource Raised}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource DisabledLine}"/>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <!-- What a person types. -->
+    <ControlTemplate x:Key="Field" TargetType="Control">
+      <Grid>
+        <Border Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
+          <ScrollViewer Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False"/>
+        </Border>
+        <Border Name="Ring" Margin="-5" BorderThickness="2" CornerRadius="10" BorderBrush="{DynamicResource Focus}" Visibility="Collapsed" IsHitTestVisible="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource HoverLine}"/>
+        </Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Raised}"/>
+          <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource DisabledLine}"/>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
+        </Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
+    <Style x:Key="Input" TargetType="Control">
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Padding" Value="9,8"/>
+      <Setter Property="Margin" Value="0,0,0,16"/>
+      <Setter Property="Background" Value="{DynamicResource Field}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlLine}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template" Value="{StaticResource Field}"/>
+    </Style>
+    <Style TargetType="TextBox" BasedOn="{StaticResource Input}">
+      <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/>
+    </Style>
+    <Style TargetType="PasswordBox" BasedOn="{StaticResource Input}">
+      <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/>
+    </Style>
+
+    <Style x:Key="FactRing">
+      <Setter Property="Control.Template">
+        <Setter.Value><ControlTemplate><Rectangle Margin="-6,-4" RadiusX="6" RadiusY="6" StrokeThickness="2" Stroke="{DynamicResource Focus}"/></ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
+    <!-- A fact: the label left, the value right, a hairline below. The value is text to select and copy. -->
+    <Style x:Key="Row" TargetType="Border">
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSoft}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+      <Setter Property="Padding" Value="0,9"/>
+    </Style>
+    <Style x:Key="Term" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+      <Setter Property="DockPanel.Dock" Value="{DynamicResource TermSide}"/>
+      <Setter Property="Width" Value="{DynamicResource TermWidth}"/>
+    </Style>
+    <Style x:Key="Value" TargetType="TextBox">
+      <Setter Property="IsReadOnly" Value="True"/>
+      <Setter Property="IsReadOnlyCaretVisible" Value="True"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/>
+      <Setter Property="TextBlock.LineHeight" Value="{DynamicResource TextLine}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FactRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border Background="{TemplateBinding Background}"><ScrollViewer Name="PART_ContentHost" Margin="-2,0" Focusable="False"/></Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Code" TargetType="TextBox" BasedOn="{StaticResource Value}">
+      <Setter Property="FontFamily" Value="Consolas"/>
+    </Style>
+    <Style x:Key="Box" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Raised}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Padding" Value="16,12"/>
+    </Style>
+
+    <!-- A state has a shape and a word. This is the shape: Tag is Ok, Wait, Off or Error. -->
+    <Style x:Key="Shape" TargetType="ContentControl">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="DockPanel.Dock" Value="Left"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ContentControl">
+            <Grid Height="{DynamicResource TextLine}">
+              <Viewbox Width="{DynamicResource IconSize}" Height="{DynamicResource IconSize}">
+                <Grid Width="16" Height="16">
+                  <Path Name="Ok" Visibility="Collapsed" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6" Data="M1,8 A7,7 0 1 1 15,8 A7,7 0 1 1 1,8 M4.8,8.2 L7,10.4 L11.2,5.8"/>
+                  <Path Name="Wait" Visibility="Collapsed" Fill="{TemplateBinding Foreground}" Data="M8,1.2 L14.8,8 L8,14.8 L1.2,8 Z"/>
+                  <Ellipse Name="Off" Visibility="Collapsed" Width="13" Height="13" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"/>
+                  <Path Name="Error" Visibility="Collapsed" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6" StrokeLineJoin="Round" Data="M8,1.6 L15,14 L1,14 Z M8,6 L8,9.6 M8,11.2 L8,12.4"/>
+                </Grid>
+              </Viewbox>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="Ok"><Setter TargetName="Ok" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="Tag" Value="Wait"><Setter TargetName="Wait" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="Tag" Value="Off"><Setter TargetName="Off" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="Tag" Value="Error"><Setter TargetName="Error" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="Tag" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="CheckBox">
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <DockPanel Background="Transparent">
+              <Viewbox DockPanel.Dock="Left" Width="{DynamicResource BoxSize}" Height="{DynamicResource BoxSize}" Margin="0,4,10,4" VerticalAlignment="Top">
+                <Border Name="Box" Width="20" Height="20" CornerRadius="4" Background="{DynamicResource Field}" BorderBrush="{DynamicResource ControlLine}" BorderThickness="1">
+                  <Path Name="Tick" Visibility="Collapsed" Stroke="{DynamicResource AccentInk}" StrokeThickness="2" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M0,4 L3.6,7.6 L10.2,0"/>
+                </Border>
+              </Viewbox>
+              <ContentPresenter Margin="0,4" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource HoverLine}"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions><Condition Property="IsChecked" Value="True"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentHover}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentHoverLine}"/>
+              </MultiTrigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+                <Setter TargetName="Box" Property="BorderThickness" Value="2"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource Raised}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource DisabledLine}"/>
+                <Setter TargetName="Tick" Property="Stroke" Value="{DynamicResource DisabledInk}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Disclosure" TargetType="ToggleButton">
+      <Setter Property="MinHeight" Value="44"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource DisclosureRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border Name="Frame" Margin="-4,4" Padding="3,5" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+              <DockPanel>
+                <Viewbox Width="{DynamicResource IconSize}" Height="{DynamicResource IconSize}" Margin="0,0,8,0" DockPanel.Dock="Left">
+                  <Path Name="Arrow" Width="16" Height="16" Data="M5.5,3.5 L10,8 L5.5,12.5" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" RenderTransformOrigin="0.5,0.5"/>
+                </Viewbox>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Hover}"/>
+                <Setter Property="Foreground" Value="{DynamicResource HoverInk}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Pressed}"/>
+                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+                <Setter Property="Foreground" Value="{DynamicResource HoverInk}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Expander">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+              <StackPanel>
+                <ToggleButton Name="HeaderSite" Style="{StaticResource Disclosure}" Content="{TemplateBinding Header}"
+                              AutomationProperties.Name="{TemplateBinding AutomationProperties.Name}"
+                              IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                <ContentPresenter Name="Body" Margin="0,4,0,12" Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- Something is going on. Tag is Moving, or Still when Windows shows no animations. -->
+    <Style TargetType="ProgressBar">
+      <Setter Property="Height" Value="4"/>
+      <Setter Property="IsIndeterminate" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Grid Background="{DynamicResource Track}">
+              <Rectangle Name="Part" Fill="{DynamicResource Progress}">
+                <Rectangle.OpacityMask>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                    <LinearGradientBrush.RelativeTransform><TranslateTransform X="0.35"/></LinearGradientBrush.RelativeTransform>
+                    <GradientStop Offset="0" Color="Transparent"/><GradientStop Offset="0" Color="Black"/>
+                    <GradientStop Offset="0.3" Color="Black"/><GradientStop Offset="0.3" Color="Transparent"/>
+                  </LinearGradientBrush>
+                </Rectangle.OpacityMask>
+              </Rectangle>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="Moving">
+                <Trigger.EnterActions>
+                  <BeginStoryboard Name="Move">
+                    <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="30">
+                      <DoubleAnimation Storyboard.TargetName="Part" Storyboard.TargetProperty="(UIElement.OpacityMask).(Brush.RelativeTransform).(TranslateTransform.X)" From="-0.3" To="1" Duration="0:0:1.6"/>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions><RemoveStoryboard BeginStoryboardName="Move"/></Trigger.ExitActions>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- With the keyboard, text without a control of its own can be scrolled too. -->
+    <Style x:Key="Scroll" TargetType="ScrollViewer">
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="FocusVisualStyle">
+        <Setter.Value>
+          <Style><Setter Property="Control.Template"><Setter.Value><ControlTemplate><Rectangle Margin="2" StrokeThickness="2" Stroke="{DynamicResource Focus}"/></ControlTemplate></Setter.Value></Setter></Style>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible"><Setter Property="Focusable" Value="True"/><Setter Property="IsTabStop" Value="True"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Track" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="14"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Track}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+              <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Track}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border Background="Transparent"><Border Margin="4,2" CornerRadius="3" Background="{DynamicResource ControlLine}"/></Border></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </Window.Resources>
-  <DockPanel>
-    <Border DockPanel.Dock="Top" Background="#11161D" BorderThickness="0,0,0,3" BorderBrush="#B9474F" Padding="24,15">
+
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Name="Band" Background="{DynamicResource Header}" BorderBrush="{DynamicResource HeaderLine}" BorderThickness="0,0,0,1" Padding="24,12">
       <StackPanel Orientation="Horizontal">
-        <Image Name="Mark" Width="36" Height="36" Margin="0,0,12,0"/>
-        <TextBlock VerticalAlignment="Center" FontSize="19" Foreground="#F5F7FA"><Bold>VERNIMP</Bold> Windows agent</TextBlock>
+        <Viewbox Width="32" Height="32" Margin="0,0,12,0">
+          <Canvas Width="128" Height="128">
+            <Path Fill="{DynamicResource HeaderInk}" Data="M18 2L38 32L64 58L90 32L110 2L122 36L64 84L6 36ZM4 46L16 56L64 104L112 56L124 46L64 126Z"/>
+            <Path Fill="{DynamicResource HeaderMark}" Data="M27 58L57 83L61 96L38 73ZM90 73L67 96L71 83L101 58Z"/>
+          </Canvas>
+        </Viewbox>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock FontSize="{DynamicResource BrandSize}" LineHeight="{DynamicResource BrandLine}" FontWeight="Bold" Foreground="{DynamicResource HeaderInk}">VERNIMP</TextBlock>
+          <TextBlock FontSize="{DynamicResource CaptionSize}" LineHeight="{DynamicResource CaptionLine}" Foreground="{DynamicResource HeaderMuted}">Windows agent</TextBlock>
+        </StackPanel>
       </StackPanel>
     </Border>
-    <StackPanel DockPanel.Dock="Bottom" Margin="24,8,24,20">
-      <TextBlock Name="Status" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite"/>
-      <DockPanel LastChildFill="False">
-        <Button Name="Other" DockPanel.Dock="Left" Margin="0" Visibility="Collapsed"/>
-        <Button Name="Action" DockPanel.Dock="Right" Content="Ask to join" IsDefault="True" IsEnabled="False" TabIndex="2"/>
-        <Button Name="CloseSetup" DockPanel.Dock="Right" Content="Cancel" IsCancel="True" TabIndex="1"/>
-      </DockPanel>
-    </StackPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="24,15,24,8">
-        <TextBlock Name="Heading" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,8">Checking this computer</TextBlock>
-        <TextBlock Name="Intro">Checking Windows requirements and any existing installation.</TextBlock>
-        <StackPanel Name="Tray" Visibility="Collapsed" Margin="0,12,0,0">
-          <TextBlock Name="TrayNote"/>
-          <TextBox Name="TrayCommand" Visibility="Collapsed" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that starts the VERNIMP tray"/>
-        </StackPanel>
+
+    <ScrollViewer Name="Page" Grid.Row="1" Style="{StaticResource Scroll}" AutomationProperties.Name="Setup page">
+      <StackPanel Margin="24,22,24,8">
+        <TextBlock Name="Heading" FontSize="{DynamicResource TitleSize}" LineHeight="{DynamicResource TitleLine}" FontWeight="SemiBold" Margin="0,0,0,8" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">Checking this computer</TextBlock>
+        <DockPanel Name="StateRow" Margin="0,0,0,10" Visibility="Collapsed"><ContentControl Name="StateShape" Style="{StaticResource Shape}"/><TextBlock Name="State" FontWeight="SemiBold"/></DockPanel>
+        <TextBlock Name="Intro" Margin="0,0,0,12">Checking Windows requirements and any existing installation.</TextBlock>
+
         <StackPanel Name="Ask" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=Address}">_Address of the VERNIMP server for agents</Label>
-          <TextBox Name="Address" MaxLength="512" AutomationProperties.Name="Address of the VERNIMP server for agents"/>
+          <Label Target="{Binding ElementName=Address}">_Address</Label>
+          <TextBox Name="Address" MaxLength="512" AutomationProperties.Name="Address"/>
           <Label Target="{Binding ElementName=Fingerprint}">Root certificate _SHA-256</Label>
           <TextBox Name="Fingerprint" MaxLength="128" FontFamily="Consolas" TextWrapping="Wrap" AutomationProperties.Name="Root certificate SHA-256"/>
         </StackPanel>
+
         <StackPanel Name="Connect" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=ConfiguredUrl}">Address of the VERNIMP server</Label>
-          <TextBox Name="ConfiguredUrl" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Address of the VERNIMP server"/>
-          <Label Target="{Binding ElementName=ConfiguredRoot}">Internal root certificate SHA-256</Label>
-          <TextBox Name="ConfiguredRoot" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Internal root certificate SHA-256 of the VERNIMP server"/>
-          <CheckBox Name="RootConfirmed" Margin="0,12,0,0">
-            <TextBlock TextWrapping="Wrap">I compared this fingerprint with the one in VERNIMP under Agents, or an administrator confirmed it.</TextBlock>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Address</TextBlock>
+            <TextBox Name="ConfiguredUrl" Style="{StaticResource Value}" AutomationProperties.Name="Address"/>
+          </DockPanel></Border>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Root certificate SHA-256</TextBlock>
+            <TextBox Name="ConfiguredRoot" Style="{StaticResource Code}" AutomationProperties.Name="Root certificate SHA-256"/>
+          </DockPanel></Border>
+          <CheckBox Name="RootConfirmed" Margin="0,10,0,12" AutomationProperties.Name="Both values match the ones in VERNIMP">
+            <AccessText TextWrapping="Wrap">_Both values match the ones in VERNIMP</AccessText>
           </CheckBox>
           <Label Target="{Binding ElementName=ServerName}">_DNS name of this computer</Label>
           <TextBox Name="ServerName" MaxLength="253" AutomationProperties.Name="DNS name of this computer"/>
-          <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
-          <PasswordBox Name="Code" Padding="6,4" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to ask without a code"/>
-          <TextBlock Name="CodeHint" Margin="0,4,0,0" FontSize="14">Without a code, this computer asks to join and an administrator confirms it in VERNIMP under Agents.</TextBlock>
-          <CheckBox Name="CertificateRequests" Margin="0,8,0,0" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
-            <TextBlock TextWrapping="Wrap">Allow certificate requests to Microsoft AD CS through this computer</TextBlock>
-          </CheckBox>
-          <TextBlock Margin="24,4,0,0" FontSize="14">Only needed if VERNIMP uses this computer for an AD CS CA. You can change it later by running this setup again.</TextBlock>
+          <Expander Name="Optional" Margin="0,4,0,0" AutomationProperties.Name="Enrollment code and certificate requests, optional">
+            <Expander.Header>
+              <WrapPanel>
+                <AccessText FontWeight="SemiBold" Margin="0,0,10,0" TextWrapping="Wrap">_Enrollment code and certificate requests</AccessText>
+                <TextBlock VerticalAlignment="Center">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource Small}">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="True"><Setter Property="Foreground" Value="{DynamicResource HoverInk}"/></DataTrigger>
+                        <DataTrigger Binding="{Binding IsPressed, RelativeSource={RelativeSource AncestorType=ToggleButton}}" Value="True"><Setter Property="Foreground" Value="{DynamicResource HoverInk}"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>Optional</TextBlock>
+              </WrapPanel>
+            </Expander.Header>
+            <StackPanel>
+              <Label Target="{Binding ElementName=Code}">Enrollment _code (optional)</Label>
+              <PasswordBox Name="Code" Margin="0,0,0,6" AutomationProperties.Name="Enrollment code, optional" AutomationProperties.HelpText="Leave blank to ask without a code"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,12">Leave it blank to ask without a code. An administrator confirms this computer in VERNIMP in both cases.</TextBlock>
+              <CheckBox Name="CertificateRequests" AutomationProperties.Name="Allow certificate requests to Microsoft AD CS through this computer" AutomationProperties.HelpText="Off unless selected. Run this setup again to change it.">
+                <AccessText TextWrapping="Wrap">Allow certificate _requests to Microsoft AD CS through this computer</AccessText>
+              </CheckBox>
+              <TextBlock Style="{StaticResource Small}" Margin="30,0,0,0">Only needed if VERNIMP uses this computer for an AD CS CA. You can change it later by running this setup again.</TextBlock>
+            </StackPanel>
+          </Expander>
         </StackPanel>
-        <StackPanel Name="Review" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=HostDetails}">Computer and server</Label>
-          <TextBox Name="HostDetails" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and server"/>
-          <Label Target="{Binding ElementName=MatchCode}">Match code</Label>
-          <TextBox Name="MatchCode" FontFamily="Consolas" FontSize="24" FontWeight="SemiBold" IsReadOnly="True" BorderThickness="0" Padding="0,2" AutomationProperties.Name="Match code" AutomationProperties.HelpText="The first sixteen characters of the public key fingerprint. VERNIMP shows the same code beside the request."/>
-          <TextBlock FontSize="14" Margin="0,0,0,4">VERNIMP shows the same code beside this computer's request.</TextBlock>
-          <Label Target="{Binding ElementName=Key}">This computer's public key SHA-256</Label>
-          <TextBox Name="Key" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Public key SHA-256"/>
-          <Label Target="{Binding ElementName=Mode}">Mode</Label>
-          <TextBox Name="Mode" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Mode" Text="Inspect only. Delivery stays off until an administrator allows it in VERNIMP."/>
+
+        <Border Name="Match" Style="{StaticResource Box}" Margin="0,0,0,8" Visibility="Collapsed">
+          <StackPanel>
+            <TextBlock Style="{StaticResource Small}">Match code</TextBlock>
+            <TextBox Name="MatchCode" Style="{StaticResource Code}" FontSize="{DynamicResource MatchSize}" FontWeight="Bold" TextBlock.LineHeight="{DynamicResource MatchLine}" AutomationProperties.Name="Match code" AutomationProperties.HelpText="The first sixteen characters of the public key fingerprint. VERNIMP shows the same code beside the request."/>
+          </StackPanel>
+        </Border>
+
+        <StackPanel Name="Facts" Visibility="Collapsed">
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Computer</TextBlock>
+            <TextBox Name="FactComputer" Style="{StaticResource Value}" AutomationProperties.Name="Computer"/>
+          </DockPanel></Border>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Address</TextBlock>
+            <TextBox Name="FactAddress" Style="{StaticResource Value}" AutomationProperties.Name="Address"/>
+          </DockPanel></Border>
+          <Border Name="AccessRow" Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Access</TextBlock>
+            <TextBox Name="Access" Style="{StaticResource Value}" AutomationProperties.Name="Access" Text="Reads certificates only, until an administrator allows delivery"/>
+          </DockPanel></Border>
+        </StackPanel>
+
+        <StackPanel Name="Review" Visibility="Collapsed" Margin="0,14,0,0">
+          <Expander Name="FullKey" AutomationProperties.Name="Full fingerprint of this computer">
+            <Expander.Header><AccessText FontWeight="SemiBold" TextWrapping="Wrap">_Full fingerprint of this computer</AccessText></Expander.Header>
+            <StackPanel Margin="24,0,0,0">
+              <TextBlock Style="{StaticResource Small}" Margin="0,0,0,4">Public key SHA-256</TextBlock>
+              <TextBox Name="Key" Style="{StaticResource Code}" AutomationProperties.Name="Public key SHA-256"/>
+            </StackPanel>
+          </Expander>
           <StackPanel Name="ServiceStep">
-            <CheckBox Name="Checked" Margin="0,22,0,8">
-              <TextBlock Name="CheckedText" TextWrapping="Wrap">I checked this fingerprint and confirmed this computer in VERNIMP.</TextBlock>
+            <CheckBox Name="Checked" Margin="0,0,0,8" AutomationProperties.Name="I compared the fingerprint and confirmed this computer in VERNIMP">
+              <AccessText TextWrapping="Wrap">_I compared the fingerprint and confirmed this computer in VERNIMP</AccessText>
             </CheckBox>
-            <TextBlock>Setup will install the Windows service. To finish later, reopen this installer.</TextBlock>
+            <TextBlock Style="{StaticResource Small}">Setup then installs the Windows service. To finish later, open this setup again.</TextBlock>
           </StackPanel>
         </StackPanel>
-        <StackPanel Name="Ldaps" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=LdapsHost}">Computer and server</Label>
-          <TextBox Name="LdapsHost" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and server"/>
-          <Label Target="{Binding ElementName=LdapsState}">Local consent</Label>
-          <TextBox Name="LdapsState" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="0,2" FontWeight="SemiBold" AutomationProperties.Name="Local consent to the first LDAPS setup"/>
-          <TextBlock Name="LdapsWhen" Margin="0,12,0,0"/>
-          <TextBlock Name="LdapsWhat" Margin="0,12,0,0" FontSize="14"/>
-          <StackPanel Name="LdapsConfirm" Visibility="Collapsed">
+
+        <StackPanel Name="Roots" Visibility="Collapsed">
+          <TextBlock Style="{StaticResource Section}" Margin="0,4,0,0">The agent on this computer</TextBlock>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Address</TextBlock>
+            <TextBox Name="AgentAddress" Style="{StaticResource Value}" AutomationProperties.Name="Address of the agent on this computer"/>
+          </DockPanel></Border>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Root certificate SHA-256</TextBlock>
+            <TextBox Name="AgentRoot" Style="{StaticResource Code}" AutomationProperties.Name="Root certificate SHA-256 of the agent on this computer"/>
+          </DockPanel></Border>
+          <TextBlock Style="{StaticResource Section}" Margin="0,16,0,0">This setup</TextBlock>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Address</TextBlock>
+            <TextBox Name="SetupAddress" Style="{StaticResource Value}" AutomationProperties.Name="Address of this setup"/>
+          </DockPanel></Border>
+          <Border Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}">Root certificate SHA-256</TextBlock>
+            <TextBox Name="SetupRoot" Style="{StaticResource Code}" AutomationProperties.Name="Root certificate SHA-256 of this setup"/>
+          </DockPanel></Border>
+        </StackPanel>
+        <Border Name="FileRow" Style="{StaticResource Row}" Visibility="Collapsed"><DockPanel>
+          <TextBlock Style="{StaticResource Term}">File</TextBlock>
+          <TextBox Name="File" Style="{StaticResource Value}" AutomationProperties.Name="File"/>
+        </DockPanel></Border>
+        <TextBlock Name="Advice" Margin="0,16,0,12" Visibility="Collapsed"/>
+
+        <StackPanel Name="Ldaps" Visibility="Collapsed" Margin="0,16,0,0">
+          <StackPanel Name="LdapsConsent">
+            <TextBlock Name="LdapsWhen">Allow it only when the first LDAPS setup is ready for approval in the VERNIMP console and this computer is in delivery mode there. In inspection mode the agent writes nothing. It ends after 24 hours or after the first setup that completes, whichever comes first.</TextBlock>
+            <Border Style="{StaticResource Box}" Margin="0,12,0,0"><TextBlock Name="LdapsWhat"/></Border>
+          </StackPanel>
+          <StackPanel Name="LdapsConfirm" Visibility="Collapsed" Margin="0,8,0,8">
             <Label Target="{Binding ElementName=LdapsConfirmation}">_Type INITIALIZE to allow it for 24 hours</Label>
             <TextBox Name="LdapsConfirmation" MaxLength="16" FontFamily="Consolas" AutomationProperties.Name="Type INITIALIZE to allow the first LDAPS setup for 24 hours"/>
           </StackPanel>
-          <StackPanel Name="LdapsDelivery" Visibility="Collapsed" Margin="0,12,0,0">
-            <TextBlock Name="LdapsDeliveryNote"/>
-            <TextBox Name="LdapsDeliveryCommand" Margin="0,8,0,0" FontFamily="Consolas" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Command that allows delivery on this computer"/>
+          <StackPanel Name="LdapsDelivery" Visibility="Collapsed">
+            <TextBlock Name="LdapsDeliveryNote" Margin="0,0,0,12"/>
+            <Border Style="{StaticResource Box}"><TextBox Name="LdapsDeliveryCommand" Style="{StaticResource Code}" AutomationProperties.Name="Command that allows delivery on this computer"/></Border>
           </StackPanel>
         </StackPanel>
-        <StackPanel Name="Adcs" Visibility="Collapsed">
-          <Label Target="{Binding ElementName=AdcsHost}">Computer and server</Label>
-          <TextBox Name="AdcsHost" IsReadOnly="True" TextWrapping="Wrap" AutomationProperties.Name="Computer and server"/>
-          <Label Target="{Binding ElementName=AdcsState}">Certificate requests</Label>
-          <TextBox Name="AdcsState" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="0,2" FontWeight="SemiBold" AutomationProperties.Name="Certificate requests to Microsoft AD CS"/>
-          <TextBlock Name="AdcsWhat" Margin="0,12,0,0"/>
+        <StackPanel Name="Adcs" Visibility="Collapsed" Margin="0,16,0,0">
+          <TextBlock Name="AdcsFile" Margin="0,0,0,12" Visibility="Collapsed"/>
+          <Border Style="{StaticResource Box}"><TextBlock Name="AdcsWhat"/></Border>
         </StackPanel>
-        <StackPanel Name="DcNote" Visibility="Collapsed" Margin="0,18,0,0">
-          <TextBlock FontWeight="SemiBold">First LDAPS setup on this domain controller</TextBlock>
-          <TextBlock Name="DcNoteText" Margin="0,4,0,0" FontSize="14"/>
+
+        <StackPanel Name="Tray" Visibility="Collapsed" Margin="0,8,0,8">
+          <TextBlock Name="TrayNote"/>
+          <Border Name="TrayCommandBox" Style="{StaticResource Box}" Margin="0,8,0,0" Visibility="Collapsed"><TextBox Name="TrayCommand" Style="{StaticResource Code}" AutomationProperties.Name="Command that starts the VERNIMP tray"/></Border>
+        </StackPanel>
+        <StackPanel Name="DcNote" Visibility="Collapsed" Margin="0,8,0,8">
+          <TextBlock Style="{StaticResource Section}">First LDAPS setup on this domain controller</TextBlock>
+          <TextBlock Name="DcNoteText" Margin="0,2,0,0"/>
         </StackPanel>
       </StackPanel>
     </ScrollViewer>
-  </DockPanel>
+
+    <ProgressBar Name="Progress" Grid.Row="1" VerticalAlignment="Top" Visibility="Collapsed" AutomationProperties.Name="Setup is working"/>
+
+    <StackPanel Grid.Row="2" Margin="24,14,24,20">
+      <ScrollViewer Name="StatusRow" Style="{StaticResource Scroll}" Margin="0,0,0,12" Visibility="Collapsed" AutomationProperties.Name="Message">
+        <DockPanel><ContentControl Name="StatusShape" Style="{StaticResource Shape}"/><TextBlock Name="Status" AutomationProperties.LiveSetting="Polite" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}"/></DockPanel>
+      </ScrollViewer>
+      <DockPanel>
+        <Button Name="Other" DockPanel.Dock="{DynamicResource OtherSide}" Margin="{DynamicResource OtherMargin}" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
+        <WrapPanel DockPanel.Dock="{DynamicResource ButtonSide}" HorizontalAlignment="Right" Margin="-8,-8,0,0">
+          <!-- The main button is always the last one. A button for a permission is named after the only step it can start, and
+               Enter never presses it. -->
+          <Button Name="RevokeLdaps" Margin="8,8,0,0" Visibility="Collapsed">Revoke consent</Button>
+          <Button Name="RevokeAdcs" Margin="8,8,0,0" Visibility="Collapsed">Stop allowing</Button>
+          <Button Name="CloseSetup" Content="Cancel" IsCancel="True" Margin="8,8,0,0"/>
+          <Button Name="Action" Style="{StaticResource Primary}" Margin="8,8,0,0" IsDefault="True" IsEnabled="False" Visibility="Collapsed"/>
+          <Button Name="AllowLdaps" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow for 24 hours</Button>
+          <Button Name="AllowAdcs" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow requests</Button>
+        </WrapPanel>
+        <TextBlock Name="Reason" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="{DynamicResource ReasonMargin}" Visibility="Collapsed"/>
+      </DockPanel>
+    </StackPanel>
+  </Grid>
 </Window>

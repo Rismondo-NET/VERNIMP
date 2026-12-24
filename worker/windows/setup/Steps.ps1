@@ -138,7 +138,7 @@ function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
             if ($Result.ContainsKey('Cleaned')) { return "$hint $retry" }
             return $hint
         }
-        'connection' { return "No request was sent. Check the worker HTTPS address, port and network connection. $retry" }
+        'connection' { return "No request was sent. Check the agent address, port and network connection. $retry" }
         'clock' { return "No request was sent. The clock of this computer is behind the server's. Correct the time. $retry" }
         'tls' { return "No request was sent. Check the server name, certificate validity and root fingerprint against the package from Agents. $retry" }
         'accepted' { return "The server accepted the $request, but local setup did not finish. Check Agents and follow Windows agent recovery. Do not enroll again." }
@@ -155,10 +155,10 @@ function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
                     else { 'Check that the source IP seen by the server matches the address or environment assigned to this code.' }
                 }
                 409 { 'Check Agents for existing or pending requests for this computer.' }
-                421 { 'Check the worker address against the package from Agents.' }
+                421 { 'Check the agent address against the one in VERNIMP.' }
                 429 { 'Wait a few minutes before trying again.' }
-                503 { 'Check that the worker service is available.' }
-                default { 'Check the worker connection and server history.' }
+                503 { 'Check that the server is available.' }
+                default { 'Check the connection of the agent and the history in VERNIMP.' }
             }
             if ($status -ge 500) {
                 return "The server returned HTTP $status for the $request. $hint Check Agents before trying again. Do not send a duplicate request."
@@ -167,7 +167,7 @@ function Get-SetupEnrollmentFailure([hashtable] $Result, [bool] $Adoption) {
         }
         default {
             if ($Adoption) { return 'Setup could not confirm the request to join. Check Agents before trying again. Do not send a second request if this computer is already pending.' }
-            return 'Setup could not confirm enrollment. Check Agents and the worker connection before trying again. Do not reuse the code if the request may have been sent.'
+            return 'Setup could not confirm enrollment. Check Agents and the connection of the agent before trying again. Do not reuse the code if the request may have been sent.'
         }
     }
 }
@@ -679,7 +679,7 @@ try {
     if ($Phase -ceq 'Server') {
         # Setup knows its server before it looks at this computer.
         if ($WizardData.ContainsKey('Address')) {
-            try { return @{ Step = 'Server'; Server = Read-SetupInput $WizardData } } catch { return @{ Step = 'Ask'; Message = $_.Exception.Message } }
+            try { return @{ Step = 'Server'; Server = Read-SetupInput $WizardData } } catch { return @{ Step = 'Ask'; Message = $_.Exception.Message; Field = $(if ($_.Exception.Message -clike 'Enter the SHA-256*') { 'Fingerprint' } else { 'Address' }) } }
         }
         $server = Read-SetupName $WizardData['Program']
         if (!$server -and $WizardData['SetupFile'] -and !(Test-SetupDownload $WizardData['Program'])) {
@@ -795,18 +795,18 @@ try {
     Initialize-WorkerTls
     if ($Phase -eq 'Enrol') {
         if ($existing) { throw 'existing_worker' }
-        if ($WizardData['RootConfirmed'] -ne $true) { return @{ Step = 'Correct'; Message = 'Confirm that the root fingerprint matches the one from a trusted source. No request was sent.' } }
+        if ($WizardData['RootConfirmed'] -ne $true) { return @{ Step = 'Correct'; Message = 'Compare the two values with the ones in VERNIMP first. No request was sent.' } }
         # Only the root that this setup wrote to its protected folder.
         $options = @{ ServerUrl = $server.ServerUrl; HostName = $WizardData.Name.Trim().ToLowerInvariant(); RootFile = Join-Path $PSScriptRoot 'vernimp-root.pem'; RootFingerprint = $server.Fingerprint }
         try { Assert-WorkerDNS $options.HostName }
-        catch { return @{ Step = 'Correct'; Message = 'Enter the DNS name shown under Agents in the console, including the suffix. Use letters, digits, hyphens and dots.' } }
+        catch { return @{ Step = 'Correct'; Field = 'ServerName'; Message = 'Enter the DNS name shown under Agents in the console, including the suffix. Use letters, digits, hyphens and dots.' } }
         try { (Read-WorkerRoot $options.RootFile $options.RootFingerprint).Dispose() }
         catch { return @{ Step = 'Correct'; Message = 'The root certificate in this setup could not be verified. Download the setup again under Agents in VERNIMP.' } }
         # A blank code is an adoption request. A typed code must be complete before anything is sent.
         $adoption = $WizardData.Code.Length -eq 0
         if (!$adoption) {
             try { $validated = [Vernimp.Windows.Secret]::FromSecureString($WizardData.Code); $validated.Dispose() }
-            catch { return @{ Step = 'Correct'; Message = 'Enter the complete code from Agents, or clear the field to ask without a code. No request was sent.' } }
+            catch { return @{ Step = 'Correct'; Field = 'Code'; Message = 'Enter the complete code from Agents, or clear the field to ask without a code. No request was sent.' } }
         }
         $progress = @{}
         try { Submit-SetupEnrolment $WizardData $options $progress }
@@ -837,7 +837,7 @@ try {
         $pending = $saved.Key
         $identity.Adoption = $saved.Adoption
         $reviewed = if ($Phase -eq 'Install') { $WizardData.Key } else { $identity.Key }
-        $failure = 'This worker is not linked to this setup. Check its fingerprint in Agents. For an interrupted setup, follow Windows agent recovery with the matching support ZIP. Do not enroll again.'
+        $failure = 'This agent is not linked to this setup. Check its fingerprint in Agents. For an interrupted setup, follow Windows agent recovery with the matching support ZIP. Do not enroll again.'
         $ready = Test-SetupTransition $identity $pending $reviewed
         if ($Phase -eq 'Install') {
             # A code enrollment installs the service after confirmation. An adoption request

@@ -92,16 +92,22 @@ try {
     if ($controls.CertificateRequests.IsChecked) { throw 'preselected' }
     Invoke-Stage 'Check'
     if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Connect.Visibility -ne 'Collapsed' -or $controls.Ldaps.Visibility -ne 'Collapsed') { throw 'view' }
-    if ($controls.AdcsState.Text -cne 'Not allowed.' -or $controls.AdcsWhat.Text -cne 'WARNING TEXT') { throw 'text' }
-    if ($controls.Action.Content -cne 'Allow requests' -or $controls.Action.IsDefault -or !$controls.Action.IsEnabled -or $state.ExitCode -ne 0) { throw 'action' }
-    Invoke-Stage $state.Next
-    if ($controls.AdcsState.Text -cne 'Allowed.' -or $controls.Action.Content -cne 'Stop allowing' -or $controls.Status.Text -notlike 'Certificate requests allowed.*') { throw 'allowed' }
-    Invoke-Stage $state.Next
-    if ($controls.AdcsState.Text -cne 'Not allowed.' -or $controls.Status.Text -cne 'Certificate requests are no longer allowed.') { throw 'revoked' }
+    if ($controls.Heading.Text -cne 'Certificate requests on this computer' -or $controls.FactComputer.Text -cne 'app01.example.test' -or $controls.FactAddress.Text -cne 'https://worker.example.test:8444') { throw 'facts' }
+    if ($controls.State.Text -cne 'Not allowed' -or $controls.StateShape.Tag -cne 'Off' -or $controls.AdcsWhat.Text -cne 'WARNING TEXT') { throw 'text' }
+    if ($state.Permission -cne 'AllowAdcs' -or $controls.AllowAdcs.Content -cne 'Allow requests' -or $controls.AllowAdcs.IsDefault -or !$controls.AllowAdcs.IsEnabled -or $state.ExitCode -ne 0) { throw 'action' }
+    # One button for the permission, and nothing for LDAPS on a computer that is no domain controller.
+    foreach ($name in 'Action', 'Other', 'RevokeAdcs', 'AllowLdaps', 'RevokeLdaps') { if ($controls[$name].Visibility -ne 'Collapsed') { throw "also offers $name" } }
+    Invoke-Stage $state.Permission
+    if ($controls.State.Text -cne 'Allowed' -or $controls.StateShape.Tag -cne 'Ok' -or $controls.RevokeAdcs.Content -cne 'Stop allowing' -or $controls.Status.Text -notlike 'Certificate requests allowed.*') { throw 'allowed' }
+    if ($state.Permission -cne 'RevokeAdcs' -or $controls.RevokeAdcs.Visibility -ne 'Visible' -or $controls.AllowAdcs.Visibility -ne 'Collapsed' -or $controls.AllowAdcs.IsEnabled) { throw 'withdraw' }
+    Invoke-Stage $state.Permission
+    if ($controls.State.Text -cne 'Not allowed' -or $controls.Status.Text -cne 'Certificate requests are no longer allowed.') { throw 'revoked' }
     Set-SetupResult @{ Step = 'Adcs'; Name = 'a'; Address = 'b'; Allowed = $false; LocalFile = $true; Warning = 'W' }
-    if ($controls.AdcsState.Text -notlike 'Limited to the CAs and templates in adcs-operations.json*') { throw 'file' }
+    if ($controls.State.Text -cne 'Limited by a local file' -or $controls.AdcsFile.Visibility -ne 'Visible' -or $controls.AdcsFile.Text -notlike 'Only the CAs and templates in adcs-operations.json*: not allowed.') { throw 'file' }
+    Set-SetupResult @{ Step = 'Adcs'; Name = 'a'; Address = 'b'; Allowed = $false; LocalFile = $false; Warning = 'W'; Message = 'The agent is busy. Nothing was changed.' }
+    if ($controls.Status.Text -cne 'The agent is busy. Nothing was changed.' -or $controls.StatusShape.Tag -cne 'Error' -or $controls.AdcsFile.Visibility -ne 'Collapsed') { throw 'refused' }
     Set-SetupResult @{ Step = 'Failure'; Message = 'no' }
-    if ($controls.Adcs.Visibility -ne 'Collapsed') { throw 'failure view' }
+    if ($controls.Adcs.Visibility -ne 'Collapsed' -or $state.Permission -or $controls.AllowAdcs.IsEnabled) { throw 'failure view' }
     'success'
 } finally { $window.Close() }
 '@)

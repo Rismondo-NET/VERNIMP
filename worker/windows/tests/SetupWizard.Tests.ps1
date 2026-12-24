@@ -432,16 +432,21 @@ try {
     Wait-Stage
     if ($controls.Connect.Visibility -ne 'Visible' -or $controls.Ask.Visibility -ne 'Collapsed') { throw 'configured layout' }
     if (!$controls.ConfiguredUrl.IsReadOnly -or !$controls.ConfiguredRoot.IsReadOnly) { throw 'editable configuration' }
-    if ($controls.ConfiguredUrl.Text -cne 'https://worker.example.test:8444/' -or $controls.ConfiguredRoot.Text -cne ('b' * 64)) { throw 'configured values' }
-    if ($controls.Action.IsEnabled) { throw 'enroll before confirmation' }
+    if ($controls.ConfiguredUrl.Text -cne 'https://worker.example.test:8444' -or ($controls.ConfiguredRoot.Text -replace '\s') -cne ('b' * 64)) { throw 'configured values' }
+    # The comparison is never made in advance, and the reason stands beside the button that waits for it.
+    if ($controls.RootConfirmed.IsChecked -or $controls.Action.IsEnabled -or $controls.Reason.Text -cne 'Compare the two values first.' -or $controls.Reason.Visibility -ne 'Visible') { throw 'enroll before confirmation' }
     $controls.RootConfirmed.IsChecked = $true
-    if (!$controls.Action.IsEnabled) { throw 'confirmation ignored' }
+    if (!$controls.Action.IsEnabled -or $controls.Reason.Text -or $controls.Reason.Visibility -ne 'Collapsed') { throw 'confirmation ignored' }
+    $controls.ServerName.Text = ' '
+    if ($controls.Action.IsEnabled -or $controls.Reason.Text -cne 'Enter the DNS name of this computer first.') { throw 'enroll without a name' }
+    $controls.ServerName.Text = 'server.example.test'
     $controls.RootConfirmed.IsChecked = $false
-    if ($controls.Action.IsEnabled) { throw 'unconfirmed enroll' }
+    if ($controls.Action.IsEnabled -or !$controls.Reason.Text) { throw 'unconfirmed enroll' }
     $controls.RootConfirmed.IsChecked = $true
     $controls.Address.Text = 'https://attacker.example.test'
     Invoke-Stage 'Enrol'
-    if ($controls.Review.Visibility -ne 'Visible' -or $controls.Action.IsEnabled) { throw 'host review gate' }
+    # After a code the whole fingerprint is compared, so it is open.
+    if ($controls.Review.Visibility -ne 'Visible' -or $controls.Action.IsEnabled -or !$controls.FullKey.IsExpanded -or $controls.Reason.Text -cne 'Compare the fingerprint first.') { throw 'host review gate' }
     'success'
 } finally { $window.Close() }
 '@
@@ -492,11 +497,11 @@ try {
     if ($controls.Action.Content -cne 'Ask to join') { throw 'cleared label' }
     Invoke-Stage 'Enrol'
     # Submitted: the service is installed and claims in the background. Nothing waits in setup.
-    if ($controls.Heading.Text -cne 'Request sent' -or $controls.Key.Text -cne ('a' * 64)) { throw 'adoption submitted' }
+    if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $controls.State.Text -cne 'Waiting for approval' -or $controls.StateShape.Tag -cne 'Wait' -or ($controls.Key.Text -replace '\s') -cne ('a' * 64)) { throw 'adoption submitted' }
     if ($controls.MatchCode.Text -cne 'AAAA AAAA AAAA AAAA' -or !$controls.MatchCode.IsReadOnly) { throw 'match code' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.ServiceStep.Visibility -ne 'Collapsed') { throw 'nothing left to do' }
     if ($state.ExitCode -ne 0 -or !$controls.CloseSetup.IsEnabled -or $controls.CloseSetup.Content -cne 'Close' -or $state.Busy) { throw 'close at once' }
-    if ($controls.Mode.Text -notlike 'Inspect only.*') { throw 'mode' }
+    if ($controls.Access.Text -notlike 'Reads certificates only, *' -or $controls.AccessRow.Visibility -ne 'Visible') { throw 'mode' }
     'success'
 } finally { $window.Close() }
 '@
@@ -535,6 +540,7 @@ switch ($Phase) {
 }
 '@)
         $exercises = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 function Invoke-Stage($phase) {
     Start-SetupStep $phase
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
@@ -544,7 +550,7 @@ try {
     Invoke-Stage 'Check'
     $controls.ServerName.Text = 'unknown.example.test'
     Invoke-Stage 'Enrol'
-    if ($controls.Heading.Text -cne 'The request may have been sent' -or $controls.Intro.Text -notmatch 'Do not run setup again or send a second request') { throw 'unknown outcome' }
+    if ($controls.Heading.Text -cne 'The request may have been sent' -or (Read-Block $controls.Intro) -notmatch 'Do not run setup again or send a second request') { throw 'unknown outcome' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'unknown outcome actions' }
     'success'
 } finally { $window.Close() }
@@ -563,7 +569,7 @@ try {
     if ($controls.Action.Content -cne 'Install service' -or !$controls.Action.IsEnabled -or $controls.Checked.Visibility -ne 'Collapsed') { throw 'retry offered' }
     if ($state.Next -cne 'Install' -or $controls.MatchCode.Text -cne 'DDDD DDDD DDDD DDDD') { throw 'retry state' }
     Invoke-Stage 'Install'
-    if ($controls.Heading.Text -cne 'Request sent' -or $controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'retry submitted' }
+    if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $controls.Action.Visibility -ne 'Collapsed' -or $state.ExitCode -ne 0) { throw 'retry submitted' }
     'success'
 } finally { $window.Close() }
 '@
@@ -611,14 +617,16 @@ if ($Phase -ne 'Check') { throw 'unexpected_phase' }
 return @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true }
 '@)
         $exercises = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 try {
     Start-SetupStep 'Check'
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
     Complete-SetupStep
-    if ($controls.Heading.Text -cne 'Waiting for approval in Agents' -or $controls.Key.Text -cne ('b' * 64)) { throw 'waiting view' }
+    if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $controls.State.Text -cne 'Waiting for approval' -or ($controls.Key.Text -replace '\s') -cne ('b' * 64)) { throw 'waiting view' }
+    if ((Read-Block $controls.Intro) -cnotlike '*open Systems, Agents and choose Compare and confirm*You can close this window, the installed service keeps waiting.') { throw 'waiting text' }
     if ($controls.MatchCode.Text -cne 'BBBB BBBB BBBB BBBB') { throw 'waiting match code' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.ServiceStep.Visibility -ne 'Collapsed' -or $controls.Connect.Visibility -ne 'Collapsed') { throw 'waiting actions' }
-    if ($controls.Review.Visibility -ne 'Visible' -or $controls.Mode.Text -notlike 'Inspect only.*' -or !$controls.Key.IsReadOnly) { throw 'waiting details' }
+    if ($controls.Review.Visibility -ne 'Visible' -or $controls.Access.Text -notlike 'Reads certificates only, *' -or $controls.FullKey.IsExpanded -or !$controls.Key.IsReadOnly) { throw 'waiting details' }
     if ($state.ExitCode -ne 0 -or $controls.CloseSetup.Content -cne 'Close') { throw 'waiting close' }
     'success'
 } finally { $window.Close() }
@@ -670,20 +678,21 @@ if ($Phase -ne 'Update') { throw 'unexpected_phase' }
 return @{ Step = 'Adcs'; Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Allowed = $false; LocalFile = $false; Warning = 'w'; Updated = '1.1.43' }
 '@)
         $exercises = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 try {
     Start-SetupStep 'Check'
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
     Complete-SetupStep
-    if ($controls.Heading.Text -cne 'Update the agent on this computer' -or $controls.Intro.Text -notlike '*1.1.42*1.1.43*') { throw 'update view' }
+    if ($controls.Heading.Text -cne 'Update the agent on this computer' -or (Read-Block $controls.Intro) -notlike '*1.1.42*1.1.43*') { throw 'update view' }
     if ($controls.Action.Content -cne 'Update agent' -or !$controls.Action.IsEnabled -or $controls.Action.Visibility -ne 'Visible') { throw 'update action' }
     if ($controls.Connect.Visibility -ne 'Collapsed' -or $state.ExitCode -eq 0) { throw 'update not done yet' }
     Set-SetupResult @{ Step = 'Update'; From = ''; To = '1.1.43' }
-    if ($controls.Intro.Text -notlike 'An older version of the VERNIMP Agent is installed.*1.1.43*') { throw 'update without a version' }
+    if ((Read-Block $controls.Intro) -notlike 'An older version of the VERNIMP Agent is installed.*1.1.43*') { throw 'update without a version' }
     Start-SetupStep $state.Next
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
     Complete-SetupStep
     if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Status.Text -cne 'The agent was updated to version 1.1.43.') { throw 'updated view' }
-    if ($state.Next -cne 'AllowAdcs' -or $state.ExitCode -ne 0) { throw 'updated state' }
+    if ($state.Permission -cne 'AllowAdcs' -or $state.ExitCode -ne 0) { throw 'updated state' }
     'success'
 } finally { $window.Close() }
 '@
@@ -976,14 +985,16 @@ switch ($Phase) {
 }
 '@)
         $exercises = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 function Wait-Stage {
     if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
     Complete-SetupStep
 }
 function Invoke-Stage($phase) { Start-SetupStep $phase; Wait-Stage }
-function Assert-Page([string] $Panel) {
-    foreach ($name in $panels) { if ($controls[$name].Visibility -ne $(if ($name -ceq $Panel) { 'Visible' } else { 'Collapsed' })) { throw "page $Panel`: $name" } }
+function Assert-Page([string[]] $Shown) {
+    foreach ($name in $panels) { if ($controls[$name].Visibility -ne $(if ($name -cin $Shown) { 'Visible' } else { 'Collapsed' })) { throw "page $Shown`: $name" } }
 }
+function Read-Page { return (@($controls.State.Text, (Read-Block $controls.Intro)) + @('AgentAddress', 'AgentRoot', 'SetupAddress', 'SetupRoot', 'File' | ForEach-Object { $controls[$_].Text }) + @(Read-Block $controls.Advice)) -join ' ' }
 try {
     Assert-Page ''
     Invoke-Stage $state.Next
@@ -999,24 +1010,26 @@ try {
     # The answer starts the next step by itself.
     if (!$state.Busy -or $controls.Action.IsEnabled -or $controls.Ask.IsEnabled) { throw 'check did not start' }
     Wait-Stage
-    Assert-Page ''
+    Assert-Page 'Facts', 'Advice'
+    if ((Read-Page) -cnotmatch 'delete the old key.*If only its customer is suspended in VERNIMP, choose Cancel') { throw 'again text' }
     if ($state.Next -cne 'Remove' -or $controls.Action.Content -cne 'Connect again' -or $controls.Action.IsDefault) { throw 'again page' }
     Invoke-Stage $state.Next
     Assert-Page 'Connect'
-    if ($controls.ConfiguredUrl.Text -cne 'https://new.example.test:8444/' -or $controls.ConfiguredRoot.Text -cne ('b' * 64) -or $state.Next -cne 'Enrol') { throw 'connect values' }
+    if ($controls.ConfiguredUrl.Text -cne 'https://new.example.test:8444' -or ($controls.ConfiguredRoot.Text -replace '\s') -cne ('b' * 64) -or $state.Next -cne 'Enrol') { throw 'connect values' }
     if ($controls.Action.Content -cne 'Ask to join' -or $controls.Action.IsEnabled) { throw 'root not confirmed' }
     if ($controls.Status.Text -cne 'One change was not settled.') { throw 'open change' }
     Set-SetupResult @{ Step = 'Unreachable'; Message = 'No server.' }
     Assert-Page ''
-    if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Try again' -or !$controls.Action.IsEnabled -or $controls.Intro.Text -cne 'No server.' -or $state.ExitCode -eq 0) { throw 'unreachable page' }
+    if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Try again' -or !$controls.Action.IsEnabled -or (Read-Block $controls.Intro) -cne 'No server.' -or $state.ExitCode -eq 0) { throw 'unreachable page' }
     # Each kind of agent has its own way that keeps it, and no page names the way of another.
     $advice = [ordered]@{ Service = 'takes the new root by itself'; Task = 'confirm this computer there under Agents'; Uninstalled = 'The agent was uninstalled.' }
     foreach ($agent in $advice.Keys) {
         foreach ($root in @(('b' * 16), ('b' * 64))) {
             Set-SetupResult @{ Step = 'Other'; Address = 'https://old.example.test:8444/'; Root = ('a' * 64); Server = @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = $root }; Agent = $agent }
-            Assert-Page ''
-            $all = $controls.Intro.Text
-            foreach ($word in @('Nothing was changed.', "https://old.example.test:8444/, root certificate SHA-256 $('a' * 64)", "https://new.example.test:8444/, root certificate SHA-256 $(if ($root.Length -lt 64) { 'starting with ' })$root")) { if (!$all.Contains($word)) { throw "other text: $word" } }
+            Assert-Page 'Roots', 'Advice'
+            $all = Read-Page
+            if ($controls.State.Text -cne 'Nothing was changed' -or $controls.AgentAddress.Text -cne 'https://old.example.test:8444' -or $controls.SetupAddress.Text -cne 'https://new.example.test:8444') { throw 'other addresses' }
+            if (($controls.AgentRoot.Text -replace '\s') -cne ('a' * 64) -or ($controls.SetupRoot.Text -replace '\s') -cne ($(if ($root.Length -lt 64) { 'startswith' }) + $root)) { throw 'other roots' }
             foreach ($kind in $advice.Keys) { if ($all.Contains($advice[$kind]) -ne ($kind -ceq $agent)) { throw "other advice: $agent, $kind" } }
             # Setup knows only that the root is another one. It claims nothing about the owner.
             foreach ($word in @('belongs to another', 'agent of another', 'another customer of')) { if (($controls.Heading.Text + $all).Contains($word)) { throw "other claim: $word" } }
@@ -1027,14 +1040,14 @@ try {
     }
     # Without a readable identity: a second try, then a backup. Nothing tells a person to delete the folder.
     Set-SetupResult @{ Step = 'Unreadable'; File = 'C:\ProgramData\Example\identity.json' }
-    Assert-Page ''
-    foreach ($word in @('Nothing was changed.', 'C:\ProgramData\Example\identity.json', 'choose Check again first', 'from a backup', '"Troubleshooting"')) { if (!$controls.Intro.Text.Contains($word)) { throw "unreadable text: $word" } }
-    if ($controls.Intro.Text -match 'delete|Uninstall-Worker') { throw 'unreadable by hand' }
+    Assert-Page 'FileRow', 'Advice'
+    foreach ($word in @('Nothing was changed', 'C:\ProgramData\Example\identity.json', 'choose Check again first', 'from a backup', '"Troubleshooting"')) { if (!(Read-Page).Contains($word)) { throw "unreadable text: $word" } }
+    if ((Read-Page) -match 'delete|Uninstall-Worker') { throw 'unreadable by hand' }
     if ($state.Next -cne 'Check' -or $controls.Action.Content -cne 'Check again' -or $state.ExitCode -ne 2) { throw 'unreadable end' }
     Set-SetupResult @{ Step = 'Return'; Name = 'server.example.test'; Address = 'https://old.example.test:8444/' }
-    Assert-Page ''
-    if ($state.Next -cne 'Return' -or $controls.Action.Content -cne 'Install agent' -or $controls.Action.Visibility -ne 'Visible' -or !$controls.Action.IsDefault -or $state.ExitCode -ne 1602) { throw 'return page' }
-    if ($controls.Intro.Text -cnotlike '*server.example.test kept its access to https://old.example.test:8444/*') { throw 'return text' }
+    Assert-Page 'Facts'
+    if ($state.Next -cne 'Return' -or $controls.Action.Content -cne 'Install agent' -or $controls.Action.Visibility -ne 'Visible' -or $controls.Action.IsDefault -or $state.ExitCode -ne 1602) { throw 'return page' }
+    if ((Read-Block $controls.Intro) -cnotlike '*kept its access to the server.*' -or $controls.FactComputer.Text -cne 'server.example.test' -or $controls.FactAddress.Text -cne 'https://old.example.test:8444') { throw 'return text' }
     Invoke-Stage $state.Next
     if ($state.ExitCode -ne 0 -or $controls.Heading.Text -cne 'Windows service installed') { throw 'installed again' }
     'success'
@@ -1337,26 +1350,27 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         Copy-Item -LiteralPath "$worker/../../web/brand/icon-192.png" -Destination $folder
         [IO.File]::WriteAllText("$folder/Steps.ps1", "param(`$Phase)`nthrow 'not_used'")
         $exercises = @'
+function Read-Block($Block) { return [Windows.Documents.TextRange]::new($Block.ContentStart, $Block.ContentEnd).Text }
 $command = '"C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe" tray'
 function Assert-Tray($Result, [string] $Note, [bool] $Offered) {
     Set-SetupResult $Result
     if ($state.ExitCode -ne 0 -or $controls.Tray.Visibility -ne 'Visible') { throw "outcome $($Result.Tray)" }
     if (!$controls.TrayNote.Text.StartsWith($Note)) { throw "note $($Result.Tray): $($controls.TrayNote.Text)" }
     if ($Offered) {
-        if ($controls.TrayCommand.Visibility -ne 'Visible' -or $controls.TrayCommand.Text -cne $command -or !$controls.TrayCommand.IsReadOnly) { throw "command $($Result.Tray)" }
+        if ($controls.TrayCommandBox.Visibility -ne 'Visible' -or $controls.TrayCommand.Text -cne $command -or !$controls.TrayCommand.IsReadOnly) { throw "command $($Result.Tray)" }
         if ($controls.TrayNote.Text -notmatch 'press Windows\+R, enter this command and choose OK\.$') { throw "command hint $($Result.Tray)" }
-    } elseif ($controls.TrayCommand.Visibility -ne 'Collapsed' -or $controls.TrayCommand.Text -cne '' -or $controls.TrayNote.Text -match 'Windows\+R') { throw "no command $($Result.Tray)" }
+    } elseif ($controls.TrayCommandBox.Visibility -ne 'Collapsed' -or $controls.TrayCommand.Text -cne '' -or $controls.TrayNote.Text -match 'Windows\+R') { throw "no command $($Result.Tray)" }
 }
 try {
     if ($controls.Tray.Visibility -ne 'Collapsed') { throw 'tray note before install' }
     Assert-Tray @{ Step = 'Done'; Tray = 'Started' } 'Setup started the VERNIMP tray. Its icon is in the notification area' $false
-    if ($controls.Intro.Text -match 'sign-in' -or $controls.Heading.Text -cne 'Windows service installed') { throw 'done text' }
+    if ((Read-Block $controls.Intro) -match 'sign-in' -or $controls.Heading.Text -cne 'Windows service installed') { throw 'done text' }
     Assert-Tray @{ Step = 'Done'; Tray = 'Running' } 'The VERNIMP tray is already running.' $false
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed'; TrayCommand = $command } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $true
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed' } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $false
     Assert-Tray @{ Step = 'Done' } 'The tray starts at the next Windows sign-in.' $false
     Assert-Tray @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; Tray = 'Unconfirmed'; TrayCommand = $command } 'Setup asked Windows to start the VERNIMP tray but could not confirm that it is running.' $true
-    if ($controls.Heading.Text -cne 'Request sent' -or $controls.MatchCode.Text -cne 'EEEE EEEE EEEE EEEE') { throw 'submitted identity' }
+    if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $controls.MatchCode.Text -cne 'EEEE EEEE EEEE EEEE') { throw 'submitted identity' }
     Assert-Tray @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; Tray = 'NoDesktop'; TrayCommand = $command } 'Setup did not start the VERNIMP tray, because this session has no Windows desktop that runs without administrator rights.' $false
     'success'
 } finally { $window.Close() }

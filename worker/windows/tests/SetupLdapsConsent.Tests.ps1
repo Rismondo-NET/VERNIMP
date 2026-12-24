@@ -192,32 +192,37 @@ try {
     Invoke-Stage 'Check'
     if ($controls.Heading.Text -cne 'First LDAPS setup on this domain controller' -or $controls.Ldaps.Visibility -ne 'Visible') { throw 'ldaps view' }
     if ($controls.Connect.Visibility -ne 'Collapsed' -or $controls.Review.Visibility -ne 'Collapsed') { throw 'other views' }
-    if ($controls.LdapsState.Text -cne 'Not allowed.' -or $controls.LdapsWhat.Text -cne 'WARNING TEXT') { throw 'state text' }
+    if ($controls.State.Text -cne 'Not allowed' -or $controls.StateShape.Tag -cne 'Off' -or $controls.LdapsWhat.Text -cne 'WARNING TEXT') { throw 'state text' }
     if ($controls.LdapsWhen.Text -notmatch 'ready for approval in the VERNIMP console' -or $controls.LdapsWhen.Text -notmatch '24 hours') { throw 'when text' }
-    if ($controls.Action.Content -cne 'Allow for 24 hours' -or $controls.Action.IsEnabled -or $controls.Action.IsDefault) { throw 'allow gate' }
+    if ($state.Permission -cne 'AllowLdaps' -or $controls.AllowLdaps.Content -cne 'Allow for 24 hours' -or $controls.AllowLdaps.IsEnabled -or $controls.AllowLdaps.IsDefault -or $controls.Reason.Text -cne 'Type INITIALIZE first.') { throw 'allow gate' }
     if ($controls.LdapsConfirm.Visibility -ne 'Visible' -or $controls.LdapsDelivery.Visibility -ne 'Collapsed') { throw 'confirm field' }
-    $controls.LdapsConfirmation.Text = 'initialize'
-    if ($controls.Action.IsEnabled) { throw 'case-insensitive word accepted' }
+    foreach ($typed in @('initialize', 'INITIALIZ', 'INITIALIZE ', 'ENABLE')) {
+        $controls.LdapsConfirmation.Text = $typed
+        if ($controls.AllowLdaps.IsEnabled) { throw "accepted: $typed" }
+    }
     $controls.LdapsConfirmation.Text = 'INITIALIZE'
-    if (!$controls.Action.IsEnabled) { throw 'exact word refused' }
+    if (!$controls.AllowLdaps.IsEnabled -or $controls.Reason.Text) { throw 'exact word refused' }
     if ($state.ExitCode -ne 0 -or $controls.CloseSetup.Content -cne 'Close') { throw 'close' }
     Invoke-Stage 'AllowLdaps'
     if ($controls.LdapsConfirmation.Text -cne '') { throw 'word kept' }
-    if ($controls.LdapsState.Text -notlike 'Allowed until * (2026-12-15 09:00 UTC).') { throw "allowed state: $($controls.LdapsState.Text)" }
-    if ($controls.Status.Text -notlike 'First LDAPS setup allowed until *. It still needs its approval in the VERNIMP console.') { throw 'allowed status' }
-    if ($controls.Action.Content -cne 'Revoke consent' -or !$controls.Action.IsEnabled -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'revoke offer' }
+    if ($controls.State.Text -notlike 'Allowed until * (2026-12-15 09:00 UTC)') { throw "allowed state: $($controls.State.Text)" }
+    if ($controls.Status.Text -cne 'It still needs its approval in the VERNIMP console.') { throw 'allowed status' }
+    if ($state.Permission -cne 'RevokeLdaps' -or $controls.RevokeLdaps.Content -cne 'Revoke consent' -or !$controls.RevokeLdaps.IsEnabled -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'revoke offer' }
+    # While it is in force the word opens nothing: it is never extended.
+    $controls.LdapsConfirmation.Text = 'INITIALIZE'
+    if ($controls.AllowLdaps.IsEnabled -or $controls.AllowLdaps.Visibility -ne 'Collapsed') { throw 'extended' }
     Invoke-Stage 'RevokeLdaps'
-    if ($controls.LdapsState.Text -cne 'Not allowed.' -or $controls.Status.Text -cne 'Consent revoked. A first LDAPS setup is refused until you allow it again.') { throw 'revoked' }
-    if ($controls.Action.Content -cne 'Allow for 24 hours' -or $controls.Action.IsEnabled) { throw 'allow again gate' }
+    if ($controls.State.Text -cne 'Not allowed' -or $controls.Status.Text -cne 'Consent revoked. A first LDAPS setup is refused until you allow it again.') { throw 'revoked' }
+    if ($state.Permission -cne 'AllowLdaps' -or $controls.LdapsConfirmation.Text -cne '' -or $controls.AllowLdaps.IsEnabled) { throw 'allow again gate' }
     # A domain controller that is also the CA: each page leads to the other one.
     if ($controls.Other.Visibility -ne 'Visible' -or $controls.Other.Content -cne 'Certificate requests...' -or $state.Other -cne 'ShowAdcs') { throw 'way to requests' }
     Invoke-Stage $state.Other
-    if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Ldaps.Visibility -ne 'Collapsed' -or $controls.AdcsWhat.Text -cne 'ADCS TEXT' -or $controls.Action.Content -cne 'Allow requests') { throw 'requests page' }
-    if ($controls.Other.Content -cne 'First LDAPS setup...' -or $state.Next -cne 'AllowAdcs' -or !$controls.Other.IsEnabled) { throw 'way back' }
+    if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Ldaps.Visibility -ne 'Collapsed' -or $controls.AdcsWhat.Text -cne 'ADCS TEXT' -or $controls.AllowAdcs.Visibility -ne 'Visible' -or $controls.AllowLdaps.Visibility -ne 'Collapsed') { throw 'requests page' }
+    if ($controls.Other.Content -cne 'First LDAPS setup...' -or $state.Permission -cne 'AllowAdcs' -or !$controls.Other.IsEnabled) { throw 'way back' }
     Invoke-Stage $state.Other
-    if ($controls.Ldaps.Visibility -ne 'Visible' -or $controls.Adcs.Visibility -ne 'Collapsed' -or $state.Next -cne 'AllowLdaps') { throw 'back' }
+    if ($controls.Ldaps.Visibility -ne 'Visible' -or $controls.Adcs.Visibility -ne 'Collapsed' -or $state.Permission -cne 'AllowLdaps') { throw 'back' }
     Set-SetupResult @{ Step = 'Failure'; Message = 'no' }
-    if ($controls.Other.Visibility -ne 'Collapsed') { throw 'way kept on a failure' }
+    if ($controls.Other.Visibility -ne 'Collapsed' -or $state.Other -or $state.Permission) { throw 'way kept on a failure' }
     'success'
 } finally { $window.Close() }
 '@
@@ -233,10 +238,11 @@ return @{ Step = 'Ldaps'; Key = ('a' * 64); Name = 'dc01.example.test'; Address 
             $exercises = @'
 try {
     Invoke-Stage 'Check'
-    if ($controls.LdapsState.Text -notlike 'Not available: delivery to LDAPS is not allowed on this computer*') { throw 'state' }
+    if ($controls.State.Text -cne 'Not available' -or $controls.StateShape.Tag -cne 'Off') { throw 'state' }
     if ($controls.LdapsDelivery.Visibility -ne 'Visible' -or $controls.LdapsDeliveryCommand.Text -cne '.\Install-Worker.ps1 -EnableDelivery' -or !$controls.LdapsDeliveryCommand.IsReadOnly) { throw 'command' }
-    if ($controls.LdapsDeliveryNote.Text -notmatch 'Windows agent ZIP from Agents' -or $controls.LdapsDeliveryNote.Text -notmatch 'type ENABLE') { throw 'note' }
-    if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'no action' }
+    $note = [Windows.Documents.TextRange]::new($controls.LdapsDeliveryNote.ContentStart, $controls.LdapsDeliveryNote.ContentEnd).Text
+    if ($note -notmatch 'Delivery to LDAPS is not allowed on this computer' -or $note -notmatch 'Windows agent ZIP from Agents' -or $note -notmatch 'type ENABLE') { throw 'note' }
+    if ($state.Permission -or $controls.AllowLdaps.Visibility -ne 'Collapsed' -or $controls.RevokeLdaps.Visibility -ne 'Collapsed' -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'no action' }
     if ($state.ExitCode -ne 0) { throw 'exit' }
     'success'
 } finally { $window.Close() }
@@ -271,7 +277,7 @@ try {
     Set-SetupResult @{ Step = 'Done'; DomainController = $false }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note on member server' }
     Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; DomainController = $true }
-    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Waiting for approval in Agents') { throw 'waiting note' }
+    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Confirm this computer in VERNIMP') { throw 'waiting note' }
     Set-SetupResult @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note without flag' }
     'success'
