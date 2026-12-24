@@ -822,16 +822,16 @@ Before approving a request by hand, open **Approve…** and compare the key fing
 
 ### Devices managed by Intune
 
-VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested against a local double of Entra ID, Microsoft Graph and Intune, not against a live Intune tenant. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
+VERNIMP uses the interface Microsoft documents for third-party certification authorities. It was tested with a live Intune tenant and one Windows 11 computer: the first certificate from a VERNIMP CA, and its report to Intune. Renewal and the other platforms were only tested against a local double. Try one device per platform before a rollout. Only the public Microsoft cloud is supported.
 
 The server opens HTTPS connections to `login.microsoftonline.com`, `graph.microsoft.com` and an address below `manage.microsoft.com`.
 
 **Connect the Entra tenant**
 
-1. In the Microsoft Entra admin center of the tenant that manages the devices, create an app registration. Microsoft's guide selects **Accounts in any organizational directory**. A redirect URI and a client secret are not needed.
+1. In the Microsoft Entra admin center of the tenant that manages the devices, create an app registration. Microsoft's guide selects **Accounts in any organizational directory**, but an app registration for this directory alone works too. A redirect URI and a client secret are not needed.
 2. In VERNIMP, create a SCEP profile with **Microsoft Intune**. Enter the **Directory (tenant) ID** and the **Application (client) ID** from the overview of the app registration. Most Intune profiles ask for client authentication, so select it under **Certificate use** if the issuing CA allows it.
 3. On the profile page, choose **Download certificate**. Upload the file to the app registration under **Certificates & secrets**, **Certificates**. The private key stays in VERNIMP.
-4. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Intune** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
+4. Under **API permissions**, add two application permissions: `scep_challenge_provider` of **Microsoft Intune API** and `Application.Read.All` of **Microsoft Graph**. Grant admin consent.
 5. If the issuing CA is Microsoft AD CS, choose a **Registration certificate** in the profile. Without one, Windows devices cannot enroll, see [Registration certificate for Windows and Intune](#registration-certificate-for-windows-and-intune). A VERNIMP CA needs none. Windows devices cannot use a profile with a public CA.
 6. Choose **Check connection**. It proves the sign-in and finds the validation service. Whether Intune accepts `scep_challenge_provider` shows only with the first device.
 

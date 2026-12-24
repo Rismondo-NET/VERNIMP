@@ -80,6 +80,33 @@ func TestEnrollmentCSRClientCompatibility(t *testing.T) {
 	}
 }
 
+func TestEndEntityConstraints(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		der  []byte
+		want bool
+	}{
+		{"empty", []byte{0x30, 0}, true},
+		{"no CA", []byte{0x30, 3, 1, 1, 0}, true},
+		{"path length only, as Windows sends it", []byte{0x30, 3, 2, 1, 0}, true},
+		{"CA", []byte{0x30, 3, 1, 1, 0xff}, false},
+		{"CA with a path length", []byte{0x30, 6, 1, 1, 0xff, 2, 1, 0}, false},
+		{"CA after a path length", []byte{0x30, 6, 2, 1, 0, 1, 1, 0xff}, false},
+		{"no CA with a path length", []byte{0x30, 6, 1, 1, 0, 2, 1, 0}, true},
+		{"unknown field", []byte{0x30, 2, 5, 0}, false},
+		{"two path lengths", []byte{0x30, 6, 2, 1, 0, 2, 1, 0}, false},
+		{"empty path length", []byte{0x30, 2, 2, 0}, false},
+		{"negative path length", []byte{0x30, 3, 2, 1, 0xff}, false},
+		{"no CA twice", []byte{0x30, 6, 1, 1, 0, 1, 1, 0}, false},
+		{"data after the end", []byte{0x30, 0, 5, 0}, false},
+		{"nothing", nil, false},
+	} {
+		if got := EndEntityConstraints(test.der); got != test.want {
+			t.Errorf("%s: %v", test.name, got)
+		}
+	}
+}
+
 func TestEnrollmentCSRRefusesCriticalAndCAExtensions(t *testing.T) {
 	signer, err := GenerateKey(ECDSAP256)
 	if err != nil {

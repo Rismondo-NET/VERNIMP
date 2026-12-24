@@ -46,7 +46,7 @@ type record struct {
 	identity                                                     identity
 	material                                                     []byte
 	state, info, cause, certificate, version, job, report        string
-	challengeHash                                                string // only to write
+	challengeHash, signerHash                                    string // only to write
 }
 
 const recordColumns = `id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,key_type,identity,material,state,fail_info,cause,COALESCE(certificate_id,''),COALESCE(version_id,''),job_id,report_state`
@@ -210,9 +210,6 @@ func (s *Server) enroll(ctx context.Context, tx *sql.Tx, seen Profile, m *messag
 		if m.kind != wire.PKCSReq {
 			return reply{}, refuse(wire.BadCertID, causeUnknownSigner)
 		}
-		if m.signer != nil && digestOf(m.signer.RawSubjectPublicKeyInfo) != r.key {
-			return reply{}, refuse(wire.BadMessageCheck, causeSignerMismatch)
-		}
 	}
 	if err := s.checkRevoked(ctx, tx, p.ID, r.key, previous.key); err != nil {
 		return reply{}, err
@@ -275,6 +272,12 @@ type attempt struct {
 func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message, r *request, a attempt) (reply, error) {
 	previous, renewal := a.previous, a.renewal
 	replaces := previous.version // a new enrollment keeps it too, so that the signer can poll
+	// The CSR has a signature of its own, made with the key it names. A device may
+	// sign the message with another one (RFC 8894, section 2.3), as Windows does.
+	signer := ""
+	if hash := digestOf(m.signerKey()); !renewal && m.signer != nil && hash != r.key {
+		signer = hash
+	}
 	known, err := s.known(ctx, tx, p, m.transaction, r, renewal, replaces)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return reply{}, err
@@ -314,7 +317,13 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 			if err := row.waitsFor(r, renewal); err != nil {
 				return reply{}, err
 			}
-			return s.outcome(ctx, tx, row)
+			out, err := s.outcome(ctx, tx, row)
+			// Whoever repeats the request signs with the key it has now, and polls
+			// with that one.
+			if err == nil && out.status == wire.PENDING && signer != "" {
+				_, err = tx.ExecContext(ctx, "UPDATE scep_requests SET signer_hash=? WHERE id=?", signer, row.id)
+			}
+			return out, err
 		}
 		// The same key asks again after its certificate expired, for other names or
 		// with a new challenge. That is a new enrollment and needs an authorization.
@@ -340,7 +349,7 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 		return reply{}, err
 	}
 	row := record{id: store.NewID("scr"), profile: p.ID, transaction: m.transaction, kind: "19", hash: r.hash, key: r.key,
-		replaces: replaces, keyType: r.keyType, identity: r.identity, state: stateIssuing}
+		replaces: replaces, keyType: r.keyType, identity: r.identity, state: stateIssuing, signerHash: signer}
 	failed, err := s.failedOrder(ctx, tx, p, r.identity, previous.version)
 	if err != nil {
 		return reply{}, err
@@ -438,9 +447,9 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	}
 	row.material = []byte(store.JSONString(stored))
 	now := store.Ms(s.now())
-	if _, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,identity,key_type,material,state,challenge_id,challenge_hash,created_ms,updated_ms)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?)`, row.id, p.ID, row.transaction, row.kind, row.hash, row.key, row.replaces, store.JSONString(row.identity),
-		row.keyType, row.material, row.state, challenge, row.challengeHash, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,identity,key_type,material,state,challenge_id,challenge_hash,signer_hash,created_ms,updated_ms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?,?,?,?)`, row.id, p.ID, row.transaction, row.kind, row.hash, row.key, row.replaces, store.JSONString(row.identity),
+		row.keyType, row.material, row.state, challenge, row.challengeHash, row.signerHash, now, now); err != nil {
 		return reply{}, err
 	}
 	if row.state == statePending {
@@ -890,7 +899,7 @@ func (s *Server) checkPredecessors(ctx context.Context, q store.Querier, row rec
 }
 
 // poll answers CertPoll. The transaction belongs to whoever holds the key of
-// the request or of the certificate that signed it. A request that ended without
+// the request, or the key or the certificate that signed it. A request that ended without
 // a certificate, at the public CA or because nobody decided, has that as its
 // outcome. One that was refused at once is no request to ask about, so an older
 // one of the same transaction still answers.
@@ -901,7 +910,7 @@ func (s *Server) poll(ctx context.Context, p Profile, m *message) (reply, error)
 		return reply{}, err
 	}
 	row, err := scanRecord(q.QueryRowContext(ctx, "SELECT "+recordColumns+` FROM scep_requests WHERE profile_id=?1 AND transaction_id=?2
-		AND (key_hash=?3 OR (?4<>'' AND replaces=?4)) ORDER BY state='refused' AND job_id='' AND cause<>?5,created_ms DESC,rowid DESC LIMIT 1`,
+		AND (?3 IN (key_hash,signer_hash) OR (?4<>'' AND replaces=?4)) ORDER BY state='refused' AND job_id='' AND cause<>?5,created_ms DESC,rowid DESC LIMIT 1`,
 		p.ID, m.transaction, digestOf(m.signer.RawSubjectPublicKeyInfo), previous.version, causeAbandoned))
 	if errors.Is(err, store.ErrNotFound) {
 		return reply{}, refuse(wire.BadCertID, causeUnknownRequest)

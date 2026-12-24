@@ -176,7 +176,7 @@ func csrSAN(extensions []pkix.Extension, enrollment bool) ([]byte, error) {
 		case extension.Critical:
 			return nil, errors.New("the CSR contains an unsupported critical extension")
 		case extension.Id.Equal(requestBasicConstraints):
-			if !endEntityConstraints(extension.Value) {
+			if !EndEntityConstraints(extension.Value) {
 				return nil, errors.New("the CSR basic constraints must describe an end-entity certificate")
 			}
 		case slices.ContainsFunc(enrollmentIgnoredExtensions, extension.Id.Equal):
@@ -188,18 +188,26 @@ func csrSAN(extensions []pkix.Extension, enrollment bool) ([]byte, error) {
 	return san, nil
 }
 
-func endEntityConstraints(der []byte) bool {
+// EndEntityConstraints reports whether the basic constraints of a request do not
+// ask for a CA. A path length alone does not: Windows sends one for a device.
+func EndEntityConstraints(der []byte) bool {
 	var fields []asn1.RawValue
-	rest, err := asn1.Unmarshal(der, &fields)
-	if err != nil || len(rest) != 0 || len(fields) > 1 {
+	if rest, err := asn1.Unmarshal(der, &fields); err != nil || len(rest) != 0 {
 		return false
 	}
-	if len(fields) == 0 {
-		return true // The DER default for cA is false.
+	if len(fields) != 0 && fields[0].Tag == asn1.TagBoolean {
+		var isCA bool
+		if _, err := asn1.Unmarshal(fields[0].FullBytes, &isCA); err != nil || isCA {
+			return false
+		}
+		fields = fields[1:]
 	}
-	var isCA bool
-	rest, err = asn1.Unmarshal(fields[0].FullBytes, &isCA)
-	return err == nil && len(rest) == 0 && !isCA
+	if len(fields) == 1 {
+		var length int
+		_, err := asn1.Unmarshal(fields[0].FullBytes, &length)
+		return err == nil && length >= 0
+	}
+	return len(fields) == 0
 }
 
 // RequestCSR validates a portal CSR against the reviewed DNS names and key policy.

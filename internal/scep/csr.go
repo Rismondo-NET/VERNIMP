@@ -180,15 +180,8 @@ func parseCSR(der []byte, curves bool) (*request, error) {
 			}
 			san = e.Value
 		case e.Id.Equal(oidBasicConstraints):
-			var fields []asn1.RawValue
-			if rest, err := asn1.Unmarshal(e.Value, &fields); err != nil || len(rest) != 0 {
-				return nil, badCSR(causeCSR)
-			}
-			var ca bool
-			if len(fields) != 0 {
-				if _, err := asn1.Unmarshal(fields[0].FullBytes, &ca); err != nil || ca {
-					return nil, badCSR(causeCA)
-				}
+			if !pki.EndEntityConstraints(e.Value) {
+				return nil, badCSR(causeCA)
 			}
 		case e.Critical && !e.Id.Equal(oidKeyUsage): // Windows marks the key usage
 			return nil, badCSR(causeExtension)
