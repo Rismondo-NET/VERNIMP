@@ -36,7 +36,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
  JOIN alerts a USING(object_type,object_id,condition)
  JOIN notification_outbox o ON o.id=n.message_id
  WHERE n.due_ms<=? AND a.state='open' AND f.severity='error' AND o.state='sent'
- ORDER BY n.due_ms,n.rowid LIMIT ?`, store.Ms(now), maintenanceBatch)
+ ORDER BY n.due_ms,n.rowid LIMIT ?`, store.Ms(now), crowdLimit)
 	if err != nil {
 		return err
 	}

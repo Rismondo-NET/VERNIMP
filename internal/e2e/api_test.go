@@ -281,6 +281,8 @@ var minimumRole = map[string]string{
 	"DELETE /api/v1/notification-rules/{id}":            "admin",
 	"GET /api/v1/notification-outbox":                   "viewer",
 	"GET /api/v1/alerts":                                "viewer",
+	"GET /api/v1/overview-mail":                         "viewer",
+	"POST /api/v1/overview-mail/send":                   "admin",
 	"GET /api/v1/incidents":                             "viewer",
 	"GET /api/v1/repairs":                               "viewer",
 	"GET /api/v1/systems":                               "viewer",

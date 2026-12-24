@@ -40,7 +40,7 @@ func groupable(m Message) bool {
 // group replaces the waiting alerts of the same kind as the given message by
 // one message. It returns the message to send: the group or the given one.
 func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, error) {
-	const waiting = `state='pending' AND next_ms<=? AND route_rule<>'' AND released_from_address_hold=0`
+	const waiting = `state='pending' AND next_ms<=? AND route_rule<>''`
 	now := s.clk.Now()
 	var channel, event, eventID, raw string
 	var attempts int
@@ -59,40 +59,57 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 		return id, nil
 	}
 	reminder := strings.HasPrefix(eventID, "reminder:")
+	from, limit, silence, wait := groupFrom, groupLimit, aboutSilence(first), silenceWait(first)
+	if silence {
+		limit = crowdLimit
+		if event == Resolved {
+			from = 2
+		}
+	}
+	// One that is due, and still true, takes along those that only wait for
+	// others, but none that waits for the end of its hour.
 	// Messages of an earlier group that was split keep its attempts. They share
 	// a message again, but not with those that have not been tried yet.
-	rows, err := tx.QueryContext(ctx, `SELECT id,payload FROM notification_outbox WHERE channel_id=? AND event=? AND `+waiting+` AND attempts=?
+	rows, err := tx.QueryContext(ctx, `SELECT id,payload,route_rule,next_ms<=? FROM notification_outbox WHERE channel_id=? AND event=? AND `+waiting+` AND next_ms<=max(?,created_ms+?) AND attempts=?
  AND (instr(event_id,'reminder:')=1)=? AND json_extract(payload,'$.object.type')=? AND json_extract(payload,'$.cause.code')=?
- ORDER BY rowid LIMIT ?`, channel, event, store.Ms(now), attempts, reminder, first.Object.Type, first.Cause.Code, groupLimit)
+ ORDER BY rowid LIMIT ?`, store.Ms(now), channel, event, store.Ms(now.Add(wait)), store.Ms(now), wait.Milliseconds(), attempts, reminder, first.Object.Type, first.Cause.Code, limit)
 	if err != nil {
 		return "", err
 	}
 	type member struct {
-		id string
-		m  Message
+		id  string
+		m   Message
+		r   Rule
+		due bool
 	}
 	list, err := listRows(rows, func(r rowScanner) (v member, err error) {
-		var body string
-		if err = r.Scan(&v.id, &body); err == nil {
-			err = json.Unmarshal([]byte(body), &v.m)
+		var body, route string
+		if err = r.Scan(&v.id, &body, &route, &v.due); err == nil {
+			if err = json.Unmarshal([]byte(body), &v.m); err == nil {
+				err = json.Unmarshal([]byte(route), &v.r)
+			}
 		}
 		return
 	})
-	if err != nil || len(list) < groupFrom {
+	if err != nil || len(list) < from {
 		return id, err
 	}
-	members := list[:0]
+	members, due := list[:0], false
 	for _, v := range list {
-		// A message that no longer qualifies is cancelled on its own turn.
-		ok, err := s.eligible(ctx, tx, v.id)
+		// A message that no longer qualifies is cancelled on its own turn. Those
+		// about silent computers can be thousands and end here, except the given one.
+		ok, err := s.eligible(ctx, tx, v.id, false)
+		if err == nil && !ok && silence && v.id != id {
+			err = s.withdraw(ctx, tx, v.id)
+		}
 		if err != nil {
 			return "", err
 		}
 		if ok {
-			members = append(members, v)
+			members, due = append(members, v), due || v.due
 		}
 	}
-	if len(members) < groupFrom {
+	if len(members) < from || !due {
 		return id, nil
 	}
 	first = members[0].m // the oldest message may no longer qualify
@@ -102,9 +119,10 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 		URL: s.consoleLink("alerts"), Cause: &c, Group: &g}
 	verb, _, _ := strings.Cut(first.Subject, ": ")
 	m.Subject = fmt.Sprintf("%s: %d %s", verb, len(members), objectWords[first.Object.Type].many())
-	var ids []string
+	var ids, objects []string
+	limited := false
 	for i, v := range members {
-		ids = append(ids, v.id)
+		ids, objects, limited = append(ids, v.id), append(objects, v.m.Object.ID), limited || v.r.limited()
 		if v.m.Cause.Summary != c.Summary {
 			// The details differ. They follow for each object.
 			if event == Resolved {
@@ -124,6 +142,11 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 			g.Alerts = append(g.Alerts, DigestItem{Object: *v.m.Object, Detail: v.m.Cause.Summary, At: v.m.OccurredAt, URL: v.m.URL, Cause: v.m.Cause})
 		}
 	}
+	if silence {
+		if err := s.sayTogether(ctx, tx, &m, objects, limited); err != nil {
+			return "", err
+		}
+	}
 	lead, err := s.queue(ctx, tx, channel, "system", m)
 	if err != nil {
 		return "", err
@@ -141,13 +164,13 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 }
 
 // groupEligible rechecks every message of a group before each attempt.
-func (s *Service) groupEligible(ctx context.Context, tx *sql.Tx, route string) (bool, error) {
+func (s *Service) groupEligible(ctx context.Context, tx *sql.Tx, route string, repeat bool) (bool, error) {
 	var g groupRoute
 	if err := json.Unmarshal([]byte(route), &g); err != nil {
 		return false, err
 	}
 	for _, id := range g.Members {
-		if ok, err := s.eligible(ctx, tx, id); err != nil || !ok {
+		if ok, err := s.eligible(ctx, tx, id, repeat); err != nil || !ok {
 			return false, err
 		}
 	}

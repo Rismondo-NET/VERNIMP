@@ -109,15 +109,15 @@ func TestTheNamesAreLookedAtWhenTheServiceStarts(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
 	a := s.open()
-	defer func() { requireDestination(t, a.Close()) }()
+	defer func() { noError(t, a.Close()) }()
 	for _, stmt := range []string{
 		`INSERT INTO ca_profiles(id,name,directory_url,environment,created_ms) VALUES('ca','Check','https://ca.example.test','lab',1)`,
 		`INSERT INTO certificates(id,name,names,ca_profile_id,key_policy,environment,created_ms,paused) VALUES('crt','Check','["www.example.test"]','ca','{}','lab',1,1)`,
 	} {
 		_, err := a.DB.SQL().ExecContext(t.Context(), stmt)
-		requireDestination(t, err)
+		noError(t, err)
 	}
-	requireDestination(t, a.Audit.RaiseAlert(t.Context(), a.DB.SQL(), "certificate", "crt", cause.NameUnreachable, "is off"))
+	noError(t, a.Audit.RaiseAlert(t.Context(), a.DB.SQL(), "certificate", "crt", cause.NameUnreachable, "is off"))
 	ctx, cancel := context.WithCancel(t.Context())
 	scheduler := processwork.NewScheduler(s.clk)
 	stop := a.registerBackground(ctx, scheduler, time.Minute)

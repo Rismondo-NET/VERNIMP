@@ -16,6 +16,9 @@ import (
 
 func (r Rule) scoped() bool { return r.TeamID != "" || r.Environment != "" }
 
+// limited is true for a rule that may not name every object.
+func (r Rule) limited() bool { return r.scoped() || len(r.CertificateIDs) > 0 }
+
 // A notification can name several certificates (e.g. a shared consumer).
 // Never authorize the full payload from just one matching certificate.
 func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, error) {
@@ -251,31 +254,37 @@ func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel str
 		}
 	}
 	// Retain the original restrictions even when the rule is later removed.
-	route, err := jsonText(Rule{ID: r.ID, RuleInput: RuleInput{CertificateIDs: r.CertificateIDs, TeamID: r.TeamID, Environment: r.Environment, InstallationWide: r.InstallationWide}})
+	route, err := jsonText(Rule{ID: r.ID, RuleInput: RuleInput{Events: r.Events, CertificateIDs: r.CertificateIDs, TeamID: r.TeamID, Environment: r.Environment, InstallationWide: r.InstallationWide}})
 	if err != nil {
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE notification_outbox SET route_rule=?,digest_scope=? WHERE id=?`, route, stamp, id)
+	if err == nil && silenceWait(m) > 0 {
+		err = holdSilence(ctx, tx, channel, id, m)
+	}
 	return id, err
 }
 
-func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	var rule, stamp, raw, eventID, channel string
+// eligible rechecks a message before each attempt. A repeat is one whose last
+// outcome is unknown.
+func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string, repeat bool) (bool, error) {
+	var rule, stamp, raw, eventID, channel, state string
 	err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(payload,'$.customer_report.send'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&raw)
 	if err == nil {
 		return customer.StillSends(ctx, tx, raw)
 	} else if err != sql.ErrNoRows {
 		return false, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel)
+	err = tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id,state FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel, &state)
 	if err == sql.ErrNoRows {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	repeat = repeat || state == Unknown
 	if strings.HasPrefix(eventID, groupPrefix) {
-		return s.groupEligible(ctx, tx, rule)
+		return s.groupEligible(ctx, tx, rule, repeat)
 	}
 	reminder := strings.HasPrefix(eventID, "reminder:")
 	if reminder {
@@ -293,7 +302,7 @@ func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, er
 	r, err := ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, original.ID))
 	if err == store.ErrNotFound {
 		// Deleting a rule leaves previously queued ordinary sends intact.
-		if reminder {
+		if reminder || strings.HasPrefix(eventID, "summary:") || strings.HasPrefix(eventID, ExpiryDigest+":") {
 			return false, nil
 		}
 		r = original
@@ -314,5 +323,16 @@ func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, er
 	if m.Summary != nil || m.ExpiryWindow != nil {
 		return !r.scoped(), nil
 	}
-	return r.covers(ctx, tx, m)
+	if aboutSilence(m) {
+		if ok, err := silenceStands(ctx, tx, channel, original, m, repeat); !ok || err != nil {
+			return false, err
+		}
+	}
+	ok, err := r.covers(ctx, tx, m)
+	if !ok && err == nil && m.Event == Resolved && aboutSilence(m) {
+		// A computer that was removed has no environment any more. The rule
+		// covered it when its alert ended.
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM worker_hosts WHERE id=?)`, m.Object.ID).Scan(&ok)
+	}
+	return ok, err
 }

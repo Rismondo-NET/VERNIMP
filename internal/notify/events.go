@@ -262,6 +262,17 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 	if err != nil || len(rs) == 0 {
 		return err
 	}
+	if m.Event == Resolved && aboutSilence(m) {
+		slices.SortStableFunc(rs, func(a, b Rule) int {
+			switch {
+			case a.endAlone() == b.endAlone():
+				return 0
+			case a.endAlone():
+				return -1
+			}
+			return 1
+		})
+	}
 	var throttled bool
 	sent := map[string]bool{}
 	for _, r := range rs {
@@ -275,7 +286,10 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 		if !ok {
 			continue
 		}
-		if condition != nil && !throttled {
+		// The record of each channel limits the messages about silent computers.
+		// Summaries have none and keep the hourly limit.
+		recorded := aboutSilence(m) && r.Delivery != Collected
+		if condition != nil && !throttled && !recorded {
 			key := *condition
 			if m.Event == Resolved {
 				key += ":resolved" // keep one resolution without consuming the opening allowance
@@ -283,6 +297,9 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 			allowed, err := s.throttle(ctx, tx, *m.Object, key, m.OccurredAt)
 			if err != nil {
 				return err
+			}
+			if !allowed && aboutSilence(m) {
+				continue
 			}
 			if !allowed {
 				if m.Event == Resolved {

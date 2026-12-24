@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,22 +45,6 @@ type Definition struct {
 	Fields []Field `json:"fields"`
 }
 
-const privateAddresses = "private_addresses"
-
-func channelDefinition(k Kind) Definition {
-	d := k.Definition()
-	for i, f := range d.Fields {
-		if f.ID == "host" || f.ID == "url" {
-			d.Fields = slices.Insert(d.Fields, i+1, Field{
-				ID: privateAddresses, Label: "Allowed private addresses", Type: "strings",
-				Hint: "Leave blank for a public destination. For a private destination, enter one IP address or range per line, such as 10.1.2.3 or 10.1.2.0/24.",
-			})
-			break
-		}
-	}
-	return d
-}
-
 type ChannelInput struct {
 	Name     string
 	Kind     string
@@ -71,13 +54,11 @@ type ChannelInput struct {
 
 // Channel is safe to return to every signed-in role. It cannot carry secret values.
 type Channel struct {
-	ID                       string                     `json:"id"`
-	Name                     string                     `json:"name"`
-	Kind                     string                     `json:"kind"`
-	Settings                 map[string]json.RawMessage `json:"settings"`
-	SecretSet                map[string]bool            `json:"secret_set"`
-	PrivateAddressesPending  bool                       `json:"private_addresses_pending,omitempty"`
-	PrivateAddressesUnusable bool                       `json:"private_addresses_unusable,omitempty"`
+	ID        string                     `json:"id"`
+	Name      string                     `json:"name"`
+	Kind      string                     `json:"kind"`
+	Settings  map[string]json.RawMessage `json:"settings"`
+	SecretSet map[string]bool            `json:"secret_set"`
 }
 
 type profile struct {
@@ -205,7 +186,7 @@ func validateProfile(p profile, k Kind) error {
 		return invalid("name", "must be a short object name")
 	}
 	fields := map[string]Field{}
-	definition := channelDefinition(k)
+	definition := k.Definition()
 	for _, f := range definition.Fields {
 		fields[f.ID] = f
 	}
@@ -259,20 +240,11 @@ func validateProfile(p profile, k Kind) error {
 			return invalid(f.ID, "has an invalid value")
 		}
 	}
-	if _, err := netguard.ParsePrivateAddresses(setting[[]string](p, privateAddresses)); err != nil {
-		return invalid(privateAddresses, err.Error())
-	}
 	return k.validate(p)
 }
 
-func (t transport) destination(ctx context.Context, host string, p profile) (*netguard.Dialer, error) {
-	private, err := netguard.ParsePrivateAddresses(setting[[]string](p, privateAddresses))
-	if err != nil {
-		return nil, netguard.ErrRefused
-	}
-	policy := netguard.DestinationPolicy(host, private)
-	policy.Tenant, policy.Purpose = t.tenant, netguard.PurposeNotification
-	d := t.guard.Dialer(policy)
+func (t transport) destination(ctx context.Context, host string) (*netguard.Dialer, error) {
+	d := t.guard.Dialer(netguard.ReceiverPolicy(host, t.tenant, netguard.PurposeNotification))
 	return d, d.Pin(ctx, host)
 }
 

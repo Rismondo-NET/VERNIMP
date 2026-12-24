@@ -24,20 +24,27 @@ type jobResult struct {
 	SeenAt *string `json:"seenAt,omitempty"`
 }
 
+// systemNames is the system that each consumer is part of.
+func (s *Server) systemNames(c *call) (map[string]nameRef, error) {
+	f := &fleet{limited: !authz.VisibleOwner(c.r.Context(), ""), consumers: map[string]store.Consumer{}}
+	consumers, err := store.ListConsumers(c.r.Context(), s.db())
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range consumers {
+		f.consumers[v.ID] = v
+	}
+	err = s.nameSystems(c, f, consumers)
+	return f.system, err
+}
+
 func (s *Server) addJobResults(c *call, views []jobView) error {
 	ids := make([]string, len(views))
 	for i, v := range views {
 		ids[i] = v.ID
 	}
-	f := &fleet{limited: !authz.VisibleOwner(c.r.Context(), ""), consumers: map[string]store.Consumer{}}
-	consumers, err := store.ListConsumers(c.r.Context(), s.db())
+	systems, err := s.systemNames(c)
 	if err != nil {
-		return err
-	}
-	for _, v := range consumers {
-		f.consumers[v.ID] = v
-	}
-	if err := s.nameSystems(c, f, consumers); err != nil {
 		return err
 	}
 	rows, err := s.db().QueryContext(c.r.Context(), `SELECT j.id,c.id,c.name,COALESCE(d.consumer_id,''),
@@ -60,7 +67,7 @@ func (s *Server) addJobResults(c *call, views []jobView) error {
 		}
 		certificate.Name = store.CertificateDisplayName(certificate.ID, certificate.Name)
 		out := &jobResult{Certificate: &certificate, VersionID: version, SeenAt: stamp(store.FromNullMs(seen))}
-		if ref, ok := f.system[consumer]; ok {
+		if ref, ok := systems[consumer]; ok {
 			out.System = &ref
 		}
 		results[id] = out

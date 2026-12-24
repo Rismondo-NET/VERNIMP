@@ -63,6 +63,7 @@ var tableClasses = map[string]tableClass{
 	"notification_rule_channels":     everyFile,
 	"notification_rules":             everyFile,
 	"notification_secrets":           everyFile,
+	"notification_silence":           everyFile,
 	"heartbeat_settings":             everyFile,
 	"metrics_access":                 everyFile,
 	"setup_guide":                    everyFile,
