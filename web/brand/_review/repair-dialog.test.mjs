@@ -135,6 +135,11 @@ const bind = async (at, certificate, sni, kind = ADMIN, port = at.info.port) => 
   await request('approvals', { kind: 'single_use', action: 'pair', password: admin.password, objects: [{ type: 'certificate', id: certificate }, { type: 'consumer', id: at.consumer }, { type: 'binding_place', id: `${kind} {}` }] });
   return request(`consumers/${at.consumer}/bindings`, { certificateId: certificate, kind, params: {}, endpoints: [{ host: at.info.host, port, sni }] });
 };
+/** The stopped delivery holds the connection for a moment after it shows that it stopped. Until then the server asks to wait. */
+const testConnection = (at) => until('the test of the connection', () => client.call('POST', `/api/v1/connection-profiles/${at.connection}/test-connection`), ({ status, body }) => {
+  assert.ok(status < 300 || status === 409 && /current operation/.test(body.error), `the test returned ${status}: ${js(body)}`);
+  return status < 300;
+});
 /** A delivery that stops because the device rejects the stored token. */
 const rejectedDelivery = async (certificate, at) => {
   await request(`connection-profiles/${at.connection}/credential`, { token: randomUUID() }, 'PUT');
@@ -291,7 +296,7 @@ test('what another person stored is not asked twice, and a place that changed is
   const at = lab.firewall;
   const d = await rejectedDelivery(at.certificate, at);
   await request(`connection-profiles/${at.connection}/credential`, { token: s.device.token }, 'PUT');
-  await request(`connection-profiles/${at.connection}/test-connection`);
+  await testConnection(at);
   await go('#deployments/' + d.id, /./);
   await primaryIs('Continue delivery…');
   await page.click('#main [data-action=open-repair]');
@@ -378,7 +383,7 @@ test('solved elsewhere meanwhile: the dialog says so and starts nothing', async 
   await go('#deployments/' + d.id, /./);
   await primaryIs('Replace credential…');
   await request(`connection-profiles/${at.connection}/credential`, { token: s.device.token }, 'PUT');
-  await request(`connection-profiles/${at.connection}/test-connection`);
+  await testConnection(at);
   await request(`deployments/${d.id}/retry`);
   await until('the other person', () => binding(at.consumer), (b) => b.deployment?.stage === 'verified');
   page.clear();
