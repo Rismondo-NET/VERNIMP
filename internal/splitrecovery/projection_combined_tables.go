@@ -125,6 +125,7 @@ func combinedTables() []projectionTable {
 		{"notification_rule_channels", "rule_id:t channel_id:t summary_through_ms:i?", `s."rule_id" COLLATE BINARY,s."channel_id" COLLATE BINARY`, -1},
 		{"notification_rules", "id:t name:t spec:t next_ms:i? since_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"notification_secrets", "channel_id:t field:t secret_id:t", `s."channel_id" COLLATE BINARY,s."field" COLLATE BINARY`, -1},
+		{"notification_silence", "channel_id:t host_id:t told_ms:i ended_ms:i open:i", `s."channel_id" COLLATE BINARY,s."host_id" COLLATE BINARY`, -1},
 		{"observations", "id:t deployment_id:t binding_id:t host:t port:i sni:t checked_ms:i served_leaf_fp:t fingerprint_match:i chain_result:t name_match:i presented_certs:i error:t purpose:t expected_fp:t served_not_after_ms:i? served_names:t", `s."id" COLLATE BINARY`, -1},
 		{"pending_connection_certificates", "connection_id:t secret_id:t certificate_pem:t", `s."connection_id" COLLATE BINARY`, -1},
 		{"platform_updates", "one:i daily:i token_id:t? candidate:t checked_ms:i next_ms:i failure:t request_id:t request_action:t request_ms:i observed_request:t request_version:t request_resolution:t request_installed_version:t request_resolved_ms:i policy_revision:t check_repository:t", `s."one"`, -1},

@@ -71,5 +71,9 @@ func unmanagedSummary(ev map[string]any, host, otherwise string) string {
 	if service == "" || name == "" || err != nil {
 		return otherwise
 	}
-	return fmt.Sprintf("%s on %s uses the certificate %s, which ends on %s. VERNIMP does not manage it.", service, host, name, date(end))
+	verb := "ends"
+	if ev["ended"] == true {
+		verb = "ended"
+	}
+	return fmt.Sprintf("%s on %s uses the certificate %s, which %s on %s. VERNIMP does not manage it.", service, host, name, verb, date(end))
 }

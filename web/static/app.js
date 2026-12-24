@@ -211,6 +211,7 @@
     if (a === 'reports' && b === 'inventory' && !c) return { name: 'reports-inventory', params: {} };
     // Team members see their certificates here. The reports of an installation cover more than one team.
     if (a === 'reports' && !V.ui.may('read')) return { name: 'reports-inventory', params: {}, ...(b && { redirect: '#reports' }) };
+    if (a === 'reports' && b === 'weekly' && !c) return { name: 'weekly-mail', params: {} };
     if (a === 'reports' && (!b || /^[A-Za-z0-9_]{1,64}$/.test(b)) && (!c || /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/.test(c)) && !d) {
       const month = selected.get('month') || '';
       return { name: 'reports', params: { id: b || '', period: c || '', month: /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : '' } };

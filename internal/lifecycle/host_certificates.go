@@ -107,10 +107,10 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 		return err
 	}
 	type key struct{ host, condition string }
-	open := map[key]string{}
+	open := map[key]store.Alert{}
 	for _, a := range alerts {
 		if a.ObjectType == "worker_host" && strings.HasPrefix(a.Condition, unmanagedExpiring) {
-			open[key{a.ObjectID, a.Condition}] = a.Message
+			open[key{a.ObjectID, a.Condition}] = a
 		}
 	}
 	type warning struct {
@@ -150,28 +150,31 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 			}
 			count++
 			services := placeLabels(places)
-			verb := "expires"
-			if !u.NotAfter.After(now) {
+			verb, ended := "expires", !u.NotAfter.After(now)
+			if ended {
 				verb = "expired"
 			}
 			name := cmp.Or(u.Name, u.Fingerprint[:16]+"…")
 			warnings[key{h.id, unmanagedExpiring + u.Fingerprint}] = warning{
 				fmt.Sprintf("%s on %s uses the certificate %s, which %s on %s. VERNIMP does not manage it.", services, h.hostname, name, verb, u.NotAfter.UTC().Format(time.RFC3339)),
-				map[string]any{"service": services, "certificateName": name, "expires_at": u.NotAfter.UTC().Format(time.RFC3339)},
+				map[string]any{"service": services, "certificateName": name, "expires_at": u.NotAfter.UTC().Format(time.RFC3339), "ended": ended},
 			}
 		}
 	}
-	for k, message := range open {
+	for k, a := range open {
 		if w, ok := warnings[k]; !ok {
 			if err := s.Audit.CloseAlert(ctx, tx, "worker_host", k.host, k.condition); err != nil {
 				return err
 			}
-		} else if w.message == message {
+		} else if w.message == a.Message && (a.RenewalEvidence["ended"] == true) == w.evidence["ended"] {
 			delete(warnings, k)
 		}
 	}
 	for k, w := range warnings {
 		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "worker_host", k.host, k.condition, w.message, w.evidence); err != nil {
+			return err
+		}
+		if err := store.SetAlertEvidence(ctx, tx, "worker_host", k.host, k.condition, w.evidence); err != nil {
 			return err
 		}
 	}

@@ -25,19 +25,15 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
-func TestHeartbeatPrivateAnswerNeedsExplicitRange(t *testing.T) {
+func TestHeartbeatReachesAPrivateServerButNeverItself(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	s := &Service{Clock: clock.Real(), Guard: &netguard.Guard{
-		LoopbackForTests: true,
-		Resolver:         heartbeatAnswers{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.99.0.5")},
-	}}
 	target := &url.URL{Scheme: "https", Host: "monitor.example.test"}
-	if _, cause := s.ping(ctx, target, nil); cause != "heartbeat_policy_refused" {
-		t.Fatalf("want private-address refusal, got %q", cause)
-	}
-	if _, cause := s.ping(ctx, target, []string{"10.99.0.5"}); cause != "heartbeat_connect_failed" {
-		t.Fatalf("expected the explicit address to pass the policy, got %q", cause)
+	for address, want := range map[string]string{"10.99.0.5": "heartbeat_connect_failed", "127.0.0.1": "heartbeat_address_blocked", "169.254.169.254": "heartbeat_address_blocked"} {
+		s := &Service{Clock: clock.Real(), Guard: &netguard.Guard{Resolver: heartbeatAnswers{netip.MustParseAddr(address)}}}
+		if _, cause := s.ping(ctx, target); cause != want {
+			t.Errorf("%s: got %q, want %q", address, cause, want)
+		}
 	}
 }
 
@@ -202,7 +198,7 @@ func TestHeartbeatNamesDNSFailureWithoutSending(t *testing.T) {
 	s := &Service{Guard: &netguard.Guard{Resolver: missingDNS{}}}
 	u, err := parseURL("https://monitor.example.test/ping")
 	check(t, err)
-	if code, cause := s.ping(t.Context(), u, nil); code != 0 || cause != "heartbeat_dns_failed" {
+	if code, cause := s.ping(t.Context(), u); code != 0 || cause != "heartbeat_dns_failed" {
 		t.Fatalf("DNS failure status %d, cause %q", code, cause)
 	}
 }

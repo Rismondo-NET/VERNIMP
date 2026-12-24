@@ -24,9 +24,10 @@ func trackFailure(ctx context.Context, tx *sql.Tx, m Message, condition, channel
 	return err
 }
 
-// scheduleReminder starts the interval of an accepted failure.
-func scheduleReminder(ctx context.Context, tx *sql.Tx, message string, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE message_id=?`, store.Ms(now.Add(time.Hour)), message)
+// scheduleReminders starts the interval of accepted failures. messages is a
+// placeholder or a query written in the source.
+func scheduleReminders(ctx context.Context, tx *sql.Tx, now time.Time, messages string, arg any) error {
+	_, err := tx.ExecContext(ctx, `UPDATE notification_reminders SET due_ms=? WHERE message_id IN (`+messages+`)`, store.Ms(now.Add(time.Hour)), arg)
 	return err
 }
 
@@ -36,7 +37,7 @@ func (s *Service) releaseReminders(ctx context.Context, tx *sql.Tx, now time.Tim
  JOIN alerts a USING(object_type,object_id,condition)
  JOIN notification_outbox o ON o.id=n.message_id
  WHERE n.due_ms<=? AND a.state='open' AND f.severity='error' AND o.state='sent'
- ORDER BY n.due_ms,n.rowid LIMIT ?`, store.Ms(now), maintenanceBatch)
+ ORDER BY n.due_ms,n.rowid LIMIT ?`, store.Ms(now), crowdLimit)
 	if err != nil {
 		return err
 	}

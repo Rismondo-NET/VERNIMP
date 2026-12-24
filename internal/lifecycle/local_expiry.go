@@ -104,11 +104,15 @@ func (s *Service) heldCertificateExpiry(ctx context.Context, tx *sql.Tx, policy 
 			return err
 		}
 		if near {
-			message := "the newest version expires " + end.Format(time.RFC3339)
+			ended := !end.After(at)
+			message := newestExpiryMessage(end, ended)
 			if v.open.String == message {
 				continue
 			}
-			err = s.Audit.RaiseAlertEpisode(ctx, tx, "certificate", v.id, ConditionExpiring, message, nil)
+			err = s.Audit.RaiseAlertEpisode(ctx, tx, "certificate", v.id, ConditionExpiring, message, expiryEvidence(ended))
+			if err == nil {
+				err = store.SetAlertEvidence(ctx, tx, "certificate", v.id, ConditionExpiring, expiryEvidence(ended))
+			}
 		} else if v.open.Valid {
 			err = s.Audit.CloseAlert(ctx, tx, "certificate", v.id, ConditionExpiring)
 		}
@@ -255,6 +259,7 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	}
 	windows := map[string]time.Time{}
 	warnings := map[expiryKey]string{}
+	ended := map[expiryKey]bool{}
 	// Resuming work does not by itself make a reading current. Keep an
 	// existing stale warning until a successful check or endpoint removal.
 	stillStale := map[expiryKey]string{}
@@ -278,7 +283,9 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 			}
 		}
 		if !b.expiring.IsZero() {
-			warnings[expiryKey{b.consumer, liveExpiring + b.id}] = servedExpiryMessage(b.expiringEndpoint, b.expiring)
+			key := expiryKey{b.consumer, liveExpiring + b.id}
+			ended[key] = !b.expiring.After(now)
+			warnings[key] = servedExpiryMessage(b.expiringEndpoint, b.expiring, ended[key])
 		}
 		end, what := b.newest, "The newest certificate"
 		if !b.served.IsZero() && (end.IsZero() || !b.served.After(end)) {
@@ -313,8 +320,18 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 		}
 	}
 	for key, message := range warnings {
-		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "consumer", key.consumer, key.condition, message, nil); err != nil {
+		over, live := ended[key]
+		var evidence map[string]any
+		if live {
+			evidence = expiryEvidence(over)
+		}
+		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "consumer", key.consumer, key.condition, message, evidence); err != nil {
 			return err
+		}
+		if live {
+			if err := store.SetAlertEvidence(ctx, tx, "consumer", key.consumer, key.condition, evidence); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

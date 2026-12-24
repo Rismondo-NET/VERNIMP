@@ -12,30 +12,37 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 )
 
+func noError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestListenerStopKeepsCellAdmission(t *testing.T) {
 	a := newInitializedSite(t).open()
 	closed := false
 	defer func() {
 		if !closed {
-			requireDestination(t, a.Close())
+			noError(t, a.Close())
 		}
 	}()
 	run := func(what string, observed func() bool) {
 		t.Helper()
 		l, err := net.Listen("tcp", "127.0.0.1:0")
-		requireDestination(t, err)
+		noError(t, err)
 		defer l.Close()
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- a.Run(ctx, l) }()
-		defer func() { cancel(); requireDestination(t, <-done) }()
+		defer func() { cancel(); noError(t, <-done) }()
 		eventually(t, what, observed)
 	}
 	// Unknown jobs finish locally as failed; no external calls are needed.
 	submit := func(key string) {
 		t.Helper()
 		_, _, err := a.Engine.Submit(t.Context(), engine.JobSpec{Kind: "test-unknown", IdempotencyKey: key})
-		requireDestination(t, err)
+		noError(t, err)
 	}
 	submit("held")
 	canRun := a.Engine.CanRun
@@ -79,7 +86,7 @@ func TestListenerStopKeepsCellAdmission(t *testing.T) {
 	}
 	checkShare()
 	closed = true
-	requireDestination(t, a.Close())
+	noError(t, a.Close())
 	peer := a.budget.Register()
 	defer peer.Close()
 	checkShare()
@@ -88,10 +95,10 @@ func TestListenerStopKeepsCellAdmission(t *testing.T) {
 func TestCombinedBackgroundLogs(t *testing.T) {
 	site := newInitializedSite(t)
 	a := site.open()
-	defer func() { requireDestination(t, a.Close()) }()
+	defer func() { noError(t, a.Close()) }()
 	// An unregistered job exercises the engine's failure log without any I/O to a target.
 	_, _, err := a.Engine.Submit(t.Context(), engine.JobSpec{Kind: "test-unknown", IdempotencyKey: "unregistered"})
-	requireDestination(t, err)
+	noError(t, err)
 	if n, err := a.Engine.Tick(t.Context()); n != 1 || err != nil {
 		t.Fatalf("job: %d %v", n, err)
 	}
@@ -114,24 +121,6 @@ func TestCombinedBackgroundLogs(t *testing.T) {
 		}
 		return job && schedule
 	})
-}
-
-// Run each registration alone on the real scheduler for the clock-boundary tests.
-func (a *App) retryDestinationBackfill(parent context.Context) {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	s := processwork.NewScheduler(a.Service.Clock)
-	g := s.Group(ctx)
-	defer g.Stop()
-	pass := a.destinationPass()
-	g.Add("destinations", 0, func(ctx context.Context) time.Duration {
-		d := pass(ctx)
-		if d == 0 {
-			cancel()
-		}
-		return d
-	})
-	s.Run(ctx)
 }
 
 func (a *App) monitorScheduler(ctx context.Context, interval time.Duration) func() {

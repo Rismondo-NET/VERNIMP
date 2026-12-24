@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
@@ -201,7 +203,14 @@ func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
 	if e.Latest.Completeness != "incomplete" || e.Latest.Facts.ChainResult != tlsprobe.ChainIncomplete {
 		t.Fatal("missing served intermediate was not detected")
 	}
+	// The next look is at its end, however long the interval is.
+	if _, err := s.DB.SQL().ExecContext(ctx, `UPDATE monitored_endpoints SET interval_seconds=?`, 30*24*3600); err != nil {
+		t.Fatal(err)
+	}
 	e = probeNow(t, s, e.ID)
+	if e.NextProbeAt.Before(short.NotAfter) || e.NextProbeAt.After(short.NotAfter.Add(24*time.Hour)) {
+		t.Fatalf("it ends %v, the next look is %v", short.NotAfter, e.NextProbeAt)
+	}
 	var open int
 	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM alerts WHERE object_id=? AND condition=?`, e.ID, cause.DiscoveryExpiring).Scan(&open); err != nil || open != 1 {
 		t.Fatalf("expiry alert count = %d, err = %v", open, err)
@@ -219,6 +228,110 @@ func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
 	summaries, err := s.List(ctx)
 	if err != nil || len(summaries) != 1 || summaries[0].LastStatus != "observed" || summaries[0].LastExpiry == "" {
 		t.Fatalf("missing endpoint summary: %v %v", summaries, err)
+	}
+}
+
+// Nothing answers while the certificate ends. "Expires soon" would be wrong then.
+func TestCertificateEndsWhileTheServiceIsAway(t *testing.T) {
+	t.Parallel()
+	s, _ := testService(t)
+	ctx, now := t.Context(), s.Clock.Now()
+	root, rootKey := caCert(t, now, 1, nil, nil)
+	key := newTestKey(t)
+	leaf := leafCert(t, now, now.Add(3*24*time.Hour), []string{"printer.example"}, 2, key.Public(), root, rootKey)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}}
+	server.StartTLS()
+	defer server.Close()
+	e, err := s.Save(ctx, "test", "", EndpointInput{Address: server.Listener.Addr().String(), SNI: "printer.example"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DiscoveryChainUntrusted, cause.DiscoveryExpiring)
+	server.Close()
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DeviceUnreachable, cause.DiscoveryChainUntrusted, cause.DiscoveryExpiring)
+	s.Clock.(*clock.Fake).Set(leaf.NotAfter.Add(time.Hour))
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DeviceUnreachable, cause.DiscoveryChainUntrusted, cause.DiscoveryExpired)
+}
+
+// An endpoint is looked at when its certificate ends, also if an older version
+// planned the next look for later. "Expires soon" becomes "expired", which is no
+// resolution, whether the service answers or not.
+func TestAlertFollowsTheEndOfTheCertificate(t *testing.T) {
+	t.Parallel()
+	for _, answers := range []bool{true, false} {
+		t.Run(fmt.Sprintf("answers %v", answers), func(t *testing.T) {
+			t.Parallel()
+			s, _ := testService(t)
+			ctx, now := t.Context(), s.Clock.Now()
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := s.DB.SQL().ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n, err := notify.New(s.DB, s.Clock, s.Audit, nil, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Audit.Observe(n.Observe)
+			exec(`INSERT INTO notification_channels(id,name,kind,settings) VALUES ('ch','Synthetic','webhook','{}')`)
+			exec(`INSERT INTO notification_rules(id,name,spec,since_ms) VALUES ('rule','Every change','{"events":["failure","warning","resolved"],"delivery":"immediately"}',0)`)
+			exec(`INSERT INTO notification_rule_channels(rule_id,channel_id) VALUES ('rule','ch')`)
+			root, rootKey := caCert(t, now, 1, nil, nil)
+			key := newTestKey(t)
+			leaf := leafCert(t, now, now.Add(3*24*time.Hour), []string{"printer.example"}, 2, key.Public(), root, rootKey)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			e, err := s.Save(ctx, "test", "", EndpointInput{Address: server.Listener.Addr().String(), SNI: "printer.example"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			probeNow(t, s, e.ID)
+			exec(`UPDATE monitored_endpoints SET next_probe_ms=?`, store.Ms(leaf.NotAfter.Add(20*24*time.Hour)))
+			if !answers {
+				server.Close()
+			}
+			told := func(code string) (events string) {
+				t.Helper()
+				if err := s.DB.SQL().QueryRowContext(ctx, `SELECT coalesce(group_concat(event,' '),'') FROM (SELECT event FROM notification_outbox WHERE json_extract(payload,'$.cause.code')=? ORDER BY rowid)`, code).Scan(&events); err != nil {
+					t.Fatal(err)
+				}
+				return events
+			}
+			look := func() {
+				t.Helper()
+				if err := s.Schedule(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Engine.Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clk := s.Clock.(*clock.Fake)
+			clk.Set(leaf.NotAfter.Add(-time.Minute))
+			look()
+			if told(cause.DiscoveryExpired) != "" || told(cause.DeviceUnreachable) != "" {
+				t.Fatal("it was looked at before its certificate has ended")
+			}
+			clk.Set(leaf.NotAfter.Add(time.Minute))
+			look()
+			if got := told(cause.DiscoveryExpiring); got != "warning" {
+				t.Errorf("about the coming end: %q, want one warning", got)
+			}
+			if got := told(cause.DiscoveryExpired); got != "failure" {
+				t.Errorf("about the end: %q, want one failure", got)
+			}
+			var next int64
+			if err := s.DB.SQL().QueryRowContext(ctx, `SELECT next_probe_ms FROM monitored_endpoints`).Scan(&next); err != nil || next <= store.Ms(clk.Now()) {
+				t.Errorf("the next look is due at once: %d %v", next, err)
+			}
+		})
 	}
 }
 

@@ -327,6 +327,8 @@
     notificationRules: ['GET', '/api/v1/notification-rules'],
     createNotificationRule: ['POST', '/api/v1/notification-rules'],
     updateNotificationRule: ['PUT', '/api/v1/notification-rules/{id}'],
+    overviewMail: ['GET', '/api/v1/overview-mail'],
+    sendOverviewMail: ['POST', '/api/v1/overview-mail/send'],
     customerReports: ['GET', '/api/v1/customer-reports'],
     createCustomerReport: ['POST', '/api/v1/customer-reports'],
     updateCustomerReport: ['PUT', '/api/v1/customer-reports/{id}'],

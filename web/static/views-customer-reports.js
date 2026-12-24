@@ -282,6 +282,7 @@
   /** The kinds of report. */
   const tabs = (active) => V.ui.tabs('Kinds of report', [
     { href: '#reports', label: 'Reports to send', current: active === 'reports' },
+    { href: '#reports/weekly', label: 'Weekly mail', current: active === 'weekly' },
     { href: '#reports/inventory', label: 'All certificates', current: active === 'inventory' }]);
 
   // ---- dialogs --------------------------------------------------------------------------------
@@ -375,15 +376,15 @@
     value: channels.some((c) => c.id === value) ? value : channels[0].id, options: channels.map((c) => ({ value: c.id, label: c.name })) };
 
   /** Continues with the mail servers. Without one, it is set up here first. */
-  async function withMailServer(address, then) {
+  async function withMailServer(address, then, { submit = 'Save and continue', ...to } = { label: 'Recipients of alerts', hint: 'Only for alerts that you send through this server. Each report has its own recipients.' }) {
     const channels = (await api.call('notificationChannels')).channels.filter((c) => c.kind === 'smtp');
     if (channels.length) return then(channels);
     const { kinds } = await api.call('notificationKinds');
     const form = V.notificationPieces.channelForm(kinds.filter((k) => k.id === 'smtp'), null, { labelledBy: 'modal-title', onSaved: async (channel) => { closeModal(); await then([channel]); } });
     const preset = { name: 'Mail server', smtp_port: 587, smtp_tls_mode: 'starttls', smtp_to: address ? [address] : undefined };
-    dialog('How VERNIMP sends mail', { ...form, id: 'report-form', submit: 'Save and continue',
+    dialog('How VERNIMP sends mail', { ...form, id: 'report-form', submit,
       fields: (v) => form.fields({ ...v, kind: 'smtp' }).filter((f) => f.name !== 'kind').map((f) => ({ ...f, value: f.value ?? preset[f.name],
-        ...(f.name === 'smtp_to' && { label: 'Recipients of alerts', hint: 'Only for alerts that you send through this server. Each report has its own recipients.' }) })),
+        ...(f.name === 'smtp_to' && to) })),
       onSubmit: (v, tools) => form.onSubmit({ ...v, kind: 'smtp' }, tools) }, { description: 'Needed once, for reports and alerts.' });
   }
 
@@ -482,8 +483,8 @@
   });
 
   /** Everything after an answer of the mail server that is not a plain yes. */
-  function refusal(result) {
-    const error = new api.ApiError(result.cause?.summary || 'The mail server did not accept the report.', { status: 400 });
+  function refusal(result, otherwise = 'The mail server did not accept the report.') {
+    const error = new api.ApiError(result.cause?.summary || otherwise, { status: 400 });
     if (result.refused) Object.assign(error, { field: 'recipients', fieldMessage: `The mail server refused ${result.refused}.` });
     return error;
   }
@@ -790,5 +791,5 @@
     },
   };
 
-  V.customerReports = { tabs };
+  V.customerReports = { tabs, icon, dialog, done, addresses, checkAddresses, withMailServer, refusal, browserZone };
 })();

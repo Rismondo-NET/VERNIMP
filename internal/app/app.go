@@ -613,6 +613,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 	}
 	a.API = &httpapi.Server{Auth: platform.Auth, Service: svc, Audit: aud, Log: log, AllowedHosts: cfg.AllowedHosts, Version: opt.Version, PreparingTenants: cfg.PreparingTenants, RequestDigest: requestDigest,
 		Static: dirFS(cfg.StaticDir), Brand: dirFS(cfg.BrandDir), Clock: clk, PublicURL: publicURL, ConsoleNames: a.ConsoleNames}
+	notifications.Overview = a.API
 	a.API.RecoverAdmin = a.recoverer(keys.Vault, clk, platform.Auth).recover
 	svc.ConsoleDefaultURL, svc.ConsolePublicURL, svc.AgentConsoleOptions = defaultURL, publicURL, a.agentConsoleOptions
 	svc.ESTOrigin = estOrigin(cfg, publicURL)
@@ -712,9 +713,6 @@ func (a *App) reconcileStart(ctx context.Context) error {
 func (a *App) reconcileCell(ctx context.Context) error {
 	if err := a.Service.LoadDeviceAddresses(ctx); err != nil {
 		return fmt.Errorf("device addresses: %w", err)
-	}
-	if err := a.backfillDestinationAddresses(ctx); err != nil {
-		return fmt.Errorf("private destination addresses: %w", err)
 	}
 	if err := a.Deployer.BackfillSupersessions(ctx); err != nil {
 		return fmt.Errorf("delivery supersession: %w", err)

@@ -74,13 +74,8 @@ func TestConsoleMonitoringAndRestore(t *testing.T) {
 	call("POST", tokenRoute, "", "", session, false, 403)
 	call("POST", tokenRoute, "", "", viewer, true, 403)
 	call("PUT", heartbeatRoute, `{"enabled":true,"intervalMinutes":5,"failureSuffix":"/fail","url":"http://monitor.example/canary"}`, "", session, true, 400)
-	refused := call("PUT", heartbeatRoute, `{"enabled":false,"intervalMinutes":5,"failureSuffix":"/fail","privateAddresses":["::/0"]}`, "", session, true, 400)
-	if !strings.Contains(refused, "privateAddresses") || !strings.Contains(refused, "entry 1") {
-		t.Fatal("heartbeat refusal did not identify the field and bad entry")
-	}
-	status := call("PUT", heartbeatRoute, `{"enabled":true,"intervalMinutes":5,"failureSuffix":"/fail","privateAddresses":["192.168.241.9/24"],"url":"https://monitor.example/heartbeat-canary"}`, "", session, true, 200)
-	if strings.Contains(status, "heartbeat-canary") || !strings.Contains(status, `"urlConfigured":true`) ||
-		!strings.Contains(status, `"privateAddresses":["192.168.241.0/24"]`) {
+	status := call("PUT", heartbeatRoute, `{"enabled":true,"intervalMinutes":5,"failureSuffix":"/fail","url":"https://monitor.example/heartbeat-canary"}`, "", session, true, 200)
+	if strings.Contains(status, "heartbeat-canary") || !strings.Contains(status, `"urlConfigured":true`) {
 		t.Fatal("heartbeat settings response revealed the URL or omitted the configured settings")
 	}
 	var token struct{ Token string }

@@ -11,7 +11,7 @@ import (
 )
 
 // A private heartbeat destination of a second tenant must be inside its
-// heartbeat ranges, even when the settings list it. Addresses are invented.
+// heartbeat ranges. Addresses are invented.
 func TestHeartbeatPrivateDestinationStaysInTenantRanges(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -23,12 +23,12 @@ func TestHeartbeatPrivateDestinationStaysInTenantRanges(t *testing.T) {
 	for answer, want := range map[string]string{"10.10.5.5": "heartbeat_policy_refused", "10.50.0.7": "heartbeat_connect_failed"} {
 		s := &Service{Clock: clock.Real(), TenantNetworks: netguard.NewTenantScope(ranges),
 			Guard: &netguard.Guard{Resolver: heartbeatAnswers{netip.MustParseAddr(answer)}}}
-		if _, cause := s.ping(ctx, target, []string{"10.0.0.0/8"}); cause != want {
+		if _, cause := s.ping(ctx, target); cause != want {
 			t.Errorf("%s: got %q, want %q", answer, cause, want)
 		}
-		// Without a scope (the combined cell) the settings decide as before.
+		// Without a scope (the combined cell) every private network works.
 		s.TenantNetworks = nil
-		if _, cause := s.ping(ctx, target, []string{"10.0.0.0/8"}); cause != "heartbeat_connect_failed" {
+		if _, cause := s.ping(ctx, target); cause != "heartbeat_connect_failed" {
 			t.Errorf("%s: combined cell got %q", answer, cause)
 		}
 	}

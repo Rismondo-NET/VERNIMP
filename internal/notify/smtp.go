@@ -126,8 +126,8 @@ func mailHead(b *bytes.Buffer, id string, from *mail.Address, to []*mail.Address
 	}
 }
 
-// reportBytes writes a text part and the report files. Replies go to the
-// provider's contact address, not to the channel's sender.
+// reportBytes writes the text and the files, if there are any. Replies to a
+// report go to the provider's contact address, not to the channel's sender.
 func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
 	if strings.ContainsAny(m.mail.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
 		return nil, ErrInvalid
@@ -141,8 +141,7 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 		}
 		fmt.Fprintf(&b, "\r\nReply-To: %s", reply)
 	}
-	parts := multipart.NewWriter(&b)
-	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject), parts.Boundary())
+	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject))
 	// The same text twice: a mail program shows the last form it knows.
 	var both bytes.Buffer
 	forms := multipart.NewWriter(&both)
@@ -162,7 +161,15 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 	if err := forms.Close(); err != nil {
 		return nil, err
 	}
-	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())}})
+	kind := fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())
+	if len(m.mail.Files) == 0 {
+		fmt.Fprintf(&b, "Content-Type: %s\r\n\r\n", kind)
+		_, err := b.Write(both.Bytes())
+		return b.Bytes(), err
+	}
+	parts := multipart.NewWriter(&b)
+	fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", parts.Boundary())
+	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}})
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +217,7 @@ func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Res
 	if err != nil {
 		return r.failed(Parked, "message", "notification_message_invalid", "The email has invalid headers and was not sent.")
 	}
-	d, err := t.destination(ctx, host, p)
+	d, err := t.destination(ctx, host)
 	if err != nil {
 		return resolutionFailure(r, err)
 	}
@@ -304,11 +311,11 @@ func tlsFailure(r Result) Result {
 }
 
 func resolutionFailure(r Result, err error) Result {
-	if errors.Is(err, netguard.ErrBlockedAddress) {
-		return r.failed(Parked, "resolved", "notification_address_blocked", "The receiver uses a blocked address. The allowed private addresses list cannot allow it.")
+	if errors.Is(err, netguard.ErrTenantNetwork) {
+		return r.failed(Parked, "resolved", "notification_address_refused", "The server of this channel is in a network that is not assigned to this tenant. Enter another server, or ask the platform administrator to assign the network for notifications.")
 	}
 	if errors.Is(err, netguard.ErrRefused) {
-		return r.failed(Parked, "resolved", "notification_address_refused", "The receiver address was blocked. Check the destination and its allowed private addresses.")
+		return r.failed(Parked, "resolved", "notification_address_blocked", "The server of this channel has an address that VERNIMP never connects to, such as its own or a link-local address. Enter another server.")
 	}
 	return r.failed(Retrying, "resolved", "notification_resolution_failed", "The channel server name could not be resolved.")
 }

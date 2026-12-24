@@ -92,7 +92,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			return SplitAlerts, true
 		case "notification_alert_state", "notification_alert_throttle", "notification_channels",
 			"notification_collected", "notification_deferred_alerts", "notification_outbox",
-			"notification_reminders", "notification_rule_channels", "notification_rules", "notification_secrets":
+			"notification_reminders", "notification_rule_channels", "notification_rules", "notification_secrets", "notification_silence":
 			return SplitNotifications, true
 		case "heartbeat_settings":
 			return SplitHeartbeat, true
