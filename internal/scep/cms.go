@@ -138,7 +138,8 @@ type raKey struct {
 	lengths []int // the replacement has the first one
 }
 
-var aesLengths, tripleDESLengths = []int{16, 32}, []int{24}
+func aesLengths() []int       { return []int{16, 32} }
+func tripleDESLengths() []int { return []int{24} }
 
 func (k raKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	seed := sha256.Sum256(k.D.Bytes())
@@ -167,11 +168,11 @@ func (m *message) open(credentials []raCredential, allow3DES bool) (plain []byte
 	}
 	for _, c := range credentials {
 		var weak des.KeySizeError
-		plain, err := envelope.Decrypt(c.cert, raKey{c.key, aesLengths})
+		plain, err := envelope.Decrypt(c.cert, raKey{c.key, aesLengths()})
 		if errors.As(err, &weak) {
 			// An AES key never fits DES, whether or not the RSA step failed. If a
 			// key for triple DES fits, the device used that.
-			plain, err = envelope.Decrypt(c.cert, raKey{c.key, tripleDESLengths})
+			plain, err = envelope.Decrypt(c.cert, raKey{c.key, tripleDESLengths()})
 			if !allow3DES && !errors.As(err, &weak) {
 				return nil, refuse(wire.BadAlg, causeTripleDES)
 			}

@@ -347,7 +347,7 @@ func TestTheCertificateHoldsOnlyWhatWasChecked(t *testing.T) {
 // A repeated envelope that cannot be decrypted fails the same way each time.
 func TestADamagedEnvelopeAlwaysLooksTheSame(t *testing.T) {
 	t.Parallel()
-	for _, lengths := range [][]int{aesLengths, tripleDESLengths} {
+	for _, lengths := range [][]int{aesLengths(), tripleDESLengths()} {
 		key := raKey{deviceKey(t, 1), lengths}
 		broken := bytes.Repeat([]byte{7}, 256)
 		first, err := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
