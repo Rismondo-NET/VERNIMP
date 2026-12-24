@@ -25,6 +25,8 @@ function page(reissue, { role = 'admin', items = [], sample = false, name = 'set
     api: { isSample: () => sample, call: async (...args) => { calls.push(plain(args)); if (V.fail) throw V.fail; return { items, systems, limits, caProfiles: CAS, reissue: V.current.data.reissue || { id: 'new-one', state: 'running' }, reissues }; } },
     confirm: { dialog: async (spec) => { dialogs.push(spec); } },
     forms: { explain: (error) => error.message },
+    certificateParts: { acmeOutcomes: { unknown: 'No clear answer.', rejected: 'The CA refused.', not_sent: 'It was not sent.' } },
+    issuingCA: { href: (id) => `#settings/ca/vernimp/${id}` },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location, URL, URLSearchParams, Intl, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
   const run = (file) => vm.runInContext(readFileSync(new URL(`../../static/${file}.js`, import.meta.url), 'utf8'), ctx);
@@ -174,7 +176,7 @@ test('the progress says what is done, what failed and where, and offers pause an
   assert.match(p.text(), /1 of 2 places verified/);
   assert.equal(p.view.busy(p.V.current.data), true);
   assert.doesNotMatch(p.text(), /reissue-target/, 'no second one while one is open');
-  assert.match(p.text(), /The replacement revokes nothing\. An old certificate that is not revoked stays valid until it ends\.[^]*open its certificate and use <strong>Versions/);
+  assert.doesNotMatch(p.text(), /Old certificate/, 'nothing about old certificates before one is known');
   await p.handlers.get('ca-reissue-state')({ dataset: { state: 'paused' } });
   assert.deepEqual(p.calls[0], ['setCAReissueState', { params: { id: 'rei' }, body: { state: 'paused' } }]);
   p.handlers.get('ca-reissue-stop')();
@@ -182,6 +184,35 @@ test('the progress says what is done, what failed and where, and offers pause an
   assert.equal(p.calls.filter(([name]) => name === 'setCAReissueState').length, 1, 'the dialog alone stops nothing');
   await p.node('#reissue-confirm').onclick();
   assert.deepEqual(p.calls.at(-2)[1].body, { state: 'stopped' });
+});
+
+const old = (state, fields = {}) => ({ versionId: `v ${state}`, state, notAfter: state === 'deleted' ? null : '2027-03-01T08:00:00Z', revocable: false, unpublishedCaId: '', ...fields });
+const replaced = () => running({ items: [
+  step('valid', 'done', { old: old('valid', { revocable: true }) }), step('foreign', 'done', { old: old('valid') }), step('revoked', 'done', { old: old('revoked') }),
+  step('fresh', 'done', { old: old('revoked', { unpublishedCaId: 'own ca' }) }), step('unknown', 'done', { old: old('unknown') }), step('rejected', 'done', { old: old('rejected') }),
+  step('unsent', 'done', { old: old('not_sent') }), step('ended', 'done', { old: old('ended') }), step('deleted', 'done', { old: old('deleted') }), step('skipped', 'skipped', { old: null })] });
+
+test('the old certificates show what is recorded, counted only where there is something', () => {
+  const p = page(replaced()), text = p.text();
+  assert.match(text, /An old certificate stays valid until it ends or is revoked, and VERNIMP cannot see every system that uses it\./);
+  const facts = text.slice(0, text.indexOf('The replacement revokes nothing'));
+  for (const [label, n] of [['Not revoked', 2], ['Outcome unknown', 1], ['Not published yet', 1], ['Valid', 2], ['Revoked', 1], ['Ended', 1], ['Deleted', 1]]) assert.match(facts, new RegExp(`<dt>${label}</dt> ?<dd>${n}\\b`), label);
+  const row = (id) => text.split('<tr').find((r) => r.includes(`#certificates/${id}"`));
+  for (const [id, words] of [['valid', /Valid<[^]*Ends [^]*2027/], ['foreign', /Valid<[^]*VERNIMP cannot revoke it\. Revoke it at its CA\./], ['revoked', /Revoked</], ['fresh', /Not published yet<[^]*href="#settings\/ca\/vernimp\/own ca" aria-label="Open the CA of the old certificate of fresh"/],
+    ['unknown', /Outcome unknown<[^]*No clear answer\./], ['rejected', /Not revoked<[^]*The CA refused\./], ['unsent', /Not revoked<[^]*It was not sent\./], ['ended', /Ended<[^]*On [^]*2027/], ['deleted', /Deleted</]]) assert.match(row(id), words, id);
+  for (const id of ['deleted', 'revoked']) assert.doesNotMatch(row(id), /Ends|Never/, `${id}: no date that says nothing`);
+
+  const one = page(running({ items: [step('a', 'done', { old: old('valid') })] })).text();
+  assert.doesNotMatch(one, /<dt>(Revoked|Ended|Deleted|Not revoked|Outcome unknown|Not published yet)</);
+});
+
+test('only who may revoke gets the link, and it leads to exactly this version', () => {
+  const links = (options) => [...page(replaced(), options).text().matchAll(/<a href="([^"]*)" aria-label="Revoke the old certificate of ([^"]*)">Revoke…</g)].map((m) => m.slice(1));
+  assert.deepEqual(links(), [['#certificates/valid?version=v%20valid', 'valid']]);
+  for (const options of [{ role: 'viewer' }, { role: 'operator' }, { sample: true }]) {
+    assert.deepEqual(links(options), []);
+    assert.match(page(replaced(), options).text(), /Outcome unknown</, 'the states are for everyone who sees the page');
+  }
 });
 
 test('a reissue that needs a person says so, and its ended approvals are given inside it', async () => {

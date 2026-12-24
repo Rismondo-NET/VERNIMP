@@ -115,6 +115,48 @@ func CAReissueStandings(ctx context.Context, q Querier, id string) (map[string]C
 	return out, rows.Err()
 }
 
+// ReplacedVersion is what is recorded about the version that a replacement
+// replaces.
+type ReplacedVersion struct {
+	ID string
+	// NotAfter is zero if the version is deleted.
+	NotAfter time.Time
+	// Revocation is empty without a request, or revoked, unknown, rejected or
+	// not_sent.
+	Revocation string
+	// UnpublishedCAID is the VERNIMP CA whose published list lacks the revocation.
+	UnpublishedCAID string
+	// Revocable versions come from a VERNIMP CA or an ACME order of VERNIMP.
+	Revocable bool
+}
+
+// ReplacedVersions reads them for a replacement by the ID of the certificate.
+func ReplacedVersions(ctx context.Context, q Querier, id string) (map[string]ReplacedVersion, error) {
+	rows, err := q.QueryContext(ctx, `WITH own AS MATERIALIZED (
+		SELECT v.fingerprint,CASE WHEN r.published_ms IS NULL THEN g.ca_profile_id ELSE '' END unpublished FROM issuing_ca_revocations r
+		JOIN issuing_ca_versions s ON s.version_id=r.version_id JOIN issuing_ca_generations g ON g.id=s.generation_id JOIN versions v ON v.id=r.version_id)
+		SELECT i.certificate_id,i.version_id,v.not_after_ms,COALESCE(a.state,CASE WHEN own.fingerprint IS NULL THEN '' ELSE 'revoked' END),COALESCE(own.unpublished,''),
+			EXISTS(SELECT 1 FROM issuing_ca_versions s WHERE s.version_id=i.version_id) OR i.version_id IN (`+ownedACMEOrders+`)
+		FROM ca_reissue_items i LEFT JOIN versions v ON v.id=i.version_id LEFT JOIN acme_revocations a ON a.fingerprint=v.fingerprint
+		LEFT JOIN own ON own.fingerprint=v.fingerprint WHERE i.reissue_id=? AND i.version_id<>''`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ReplacedVersion{}
+	for rows.Next() {
+		var certificate string
+		var v ReplacedVersion
+		var end sql.NullInt64
+		if err := rows.Scan(&certificate, &v.ID, &end, &v.Revocation, &v.UnpublishedCAID, &v.Revocable); err != nil {
+			return nil, err
+		}
+		v.NotAfter = FromNullMs(end)
+		out[certificate] = v
+	}
+	return out, rows.Err()
+}
+
 // CAReissueCAs is the CA of each certificate of a replacement now.
 func CAReissueCAs(ctx context.Context, q Querier, id string) (map[string]string, error) {
 	return pairsOf[string](ctx, q, `SELECT c.id,c.ca_profile_id FROM ca_reissue_items i JOIN certificates c ON c.id=i.certificate_id WHERE i.reissue_id=?`, id)
