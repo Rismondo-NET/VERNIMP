@@ -201,6 +201,14 @@ func (c *Channel) Sweep(ctx context.Context) error {
 			if err := c.Audit.RaiseAlertWithEvidence(ctx, tx, "worker_host", h.ID, SilentCondition, message, evidence); err != nil {
 				return err
 			}
+			// What many silent computers have in common is read from their alerts.
+			facts := map[string]any{}
+			if address := evidence["address"]; address != nil {
+				facts["address"] = address
+			}
+			if err := store.SetAlertEvidence(ctx, tx, "worker_host", h.ID, SilentCondition, facts); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
