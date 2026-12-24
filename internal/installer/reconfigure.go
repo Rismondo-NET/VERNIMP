@@ -128,14 +128,33 @@ func (c *command) retainedConfig() (serverConfig, error) {
 	return cfg, nil
 }
 
-// sameIdentity compares everything that identifies the installation. The
-// console's names are deliberately not part of it.
-func sameIdentity(cfg app.Config, a Answers) bool {
+// checkIdentity compares everything that identifies the installation and names
+// each line that differs with the value it needs. The console's names are
+// deliberately not part of it.
+func checkIdentity(cfg app.Config, a Answers) error {
 	want := a.config()
-	return cfg.Listen == want.Listen && cfg.Database == want.Database && cfg.KEKSourceFile == keyPath && cfg.KEKFile == want.KEKFile && cfg.TLSCert == "" && cfg.TLSKey == ""
+	var lines []string
+	for _, v := range []struct{ key, is, want string }{
+		{"listen", cfg.Listen, want.Listen},
+		{"database", cfg.Database, want.Database},
+		{"kek_source_file", cfg.KEKSourceFile, keyPath},
+		{"kek_file", cfg.KEKFile, want.KEKFile},
+		{"tls_cert", cfg.TLSCert, ""},
+		{"tls_key", cfg.TLSKey, ""},
+	} {
+		if v.is != v.want {
+			lines = append(lines, fmt.Sprintf("%q: %q", v.key, v.want))
+		}
+	}
+	if lines == nil {
+		return nil
+	}
+	advice := ""
+	if cfg.TLSCert != "" || cfg.TLSKey != "" {
+		advice = ". From its next start, the server uses a certificate of VERNIMP for the console. You can choose another one in the console's settings"
+	}
+	return fmt.Errorf("%s was edited by hand and no longer fits this installation. Put back %s and run the command again%s", configPath, strings.Join(lines, ", "), advice)
 }
-
-var errIdentityChanged = errors.New("retained configuration changes the listener, identity paths or TLS; inspect the configuration and use manual service recovery")
 
 // validateNames applies the rules of install to allowed_hosts and the server's
 // own rule to public_url, and returns both as they are to be written.
@@ -489,8 +508,8 @@ func (c *command) reconfigure(ctx context.Context, r reconfigureRequest) error {
 	if err != nil {
 		return err
 	}
-	if !sameIdentity(cfg.Config, s.Answers) {
-		return errIdentityChanged
+	if err := checkIdentity(cfg.Config, s.Answers); err != nil {
+		return err
 	}
 	if r.adopt {
 		return c.adopt(r, s, rec, cfg)
@@ -823,8 +842,8 @@ func (c *command) applyNames(ctx context.Context, s *installState, rec namesReco
 	if err != nil {
 		return err
 	}
-	if !sameIdentity(cfg.Config, s.Answers) {
-		return errIdentityChanged
+	if err := checkIdentity(cfg.Config, s.Answers); err != nil {
+		return err
 	}
 	// Both parts are written together, so each is either still the old value or
 	// already the new one; anything else is a later edit.

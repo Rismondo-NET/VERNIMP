@@ -1002,8 +1002,8 @@ func (c *command) checkRetained(a Answers) error {
 		// The record decides about the address, and readdress writes it.
 		cfg.Listen, cfg.AllowedHosts = a.Listen, a.AllowedHosts
 	}
-	if !sameIdentity(cfg.Config, a) {
-		return errIdentityChanged
+	if err := checkIdentity(cfg.Config, a); err != nil {
+		return err
 	}
 	if !slices.Equal(cfg.AllowedHosts, a.AllowedHosts) {
 		return fmt.Errorf("retained configuration has allowed_hosts %q, recorded %q; to record what is in the file run `vernimp-installer reconfigure --adopt`", cfg.AllowedHosts, a.AllowedHosts)

@@ -194,6 +194,28 @@ func TestInstallOnATerminalAsksAboutANameFirst(t *testing.T) {
 	}
 }
 
+// reconfigure refuses beside an update already begun, so the refusal has to name
+// the way that works in both cases.
+func TestUpdaterNamesTheRecordedHosts(t *testing.T) {
+	t.Parallel()
+	for name, journal := range map[string]string{"idle": `{"phase":""}`, "begun": `{"phase":"commit"}`} {
+		t.Run(name, func(t *testing.T) {
+			h := namedHost(t)
+			h.files[UpdaterJournal] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: []byte(journal)}
+			editConfig(t, h, installedHosts, `"allowed_hosts": ["127.0.0.1", "console.example.net"]`)
+			writes := len(h.writes)
+			_, err := openUpdateHost(t.Context(), fakeClock(), h)
+			if err == nil || !strings.Contains(err.Error(), `Put back "allowed_hosts": ["127.0.0.1"] and`) || len(h.writes) != writes {
+				t.Fatal(err)
+			}
+			editConfig(t, h, `"allowed_hosts": ["127.0.0.1", "console.example.net"]`, `"allowed_hosts": ["127.0.0.1"]`)
+			u, err := openUpdateHost(t.Context(), fakeClock(), h)
+			require(t, err)
+			require(t, u.Close())
+		})
+	}
+}
+
 func TestUpdaterDoesNotStartBesideAnUnfinishedReconfigure(t *testing.T) {
 	t.Parallel()
 	open := func(h *fakeHost) error {

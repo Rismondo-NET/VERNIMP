@@ -201,13 +201,13 @@ func TestReconfigureRefusesWithoutWriting(t *testing.T) {
 		"not json":         {`hunter2`, nil, "JSON object"},
 		"listen edited": {newAnswers, func(t *testing.T, h *fakeHost) {
 			editConfig(t, h, `"listen": "127.0.0.1:8443"`, `"listen": "127.0.0.1:9443"`)
-		}, "listener, identity paths or TLS"},
+		}, `Put back "listen": "127.0.0.1:8443" and`},
 		"tls configured": {newAnswers, func(t *testing.T, h *fakeHost) {
 			editConfig(t, h, `"tls_cert": ""`, `"tls_cert": "/x"`, `"tls_key": ""`, `"tls_key": "/y"`)
-		}, "listener, identity paths or TLS"},
+		}, `Put back "tls_cert": "", "tls_key": "" and run the command again. From its next start, the server uses a certificate of VERNIMP`},
 		"database edited": {newAnswers, func(t *testing.T, h *fakeHost) {
 			editConfig(t, h, `/var/lib/vernimp/vernimp.db`, `/var/lib/vernimp/other.db`)
-		}, "listener, identity paths or TLS"},
+		}, `Put back "database": "/var/lib/vernimp/vernimp.db" and`},
 		"key twice":       {newAnswers, func(t *testing.T, h *fakeHost) { editConfig(t, h, noPublicURL, noPublicURL+`, "Public_URL": ""`) }, "twice"},
 		"unknown key":     {newAnswers, func(t *testing.T, h *fakeHost) { editConfig(t, h, noPublicURL, noPublicURL+`, "surprise": 1`) }, "not a server configuration"},
 		"config writable": {newAnswers, func(t *testing.T, h *fakeHost) { f := h.files[configPath]; f.mode = 0o660; h.files[configPath] = f }, "missing or unsafe"},
@@ -535,7 +535,7 @@ func TestAdoptRefusesWithoutRecording(t *testing.T) {
 		"foreign public host": {noPublicURL, `"public_url": "https://other.example.net"`, "do not pass validation"},
 		"bad host":            {installedHosts, `"allowed_hosts": ["bad name"]`, "do not pass validation"},
 		"not canonical":       {installedHosts, `"allowed_hosts": ["Console.Example.net"]`, `must be written as ["console.example.net"]`},
-		"listen":              {`"listen": "127.0.0.1:8443"`, `"listen": "127.0.0.1:9443"`, "listener, identity paths or TLS"},
+		"listen":              {`"listen": "127.0.0.1:8443"`, `"listen": "127.0.0.1:9443"`, `Put back "listen": "127.0.0.1:8443" and`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := namedHost(t)
@@ -692,9 +692,9 @@ func TestSetNames(t *testing.T) {
 func TestReinstallRefusesAnEditedIdentity(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string][]string{
-		"database": {`/var/lib/vernimp/vernimp.db`, `/var/lib/vernimp/other.db`},
-		"key":      {`/etc/vernimp/kek`, `/etc/vernimp/other`},
-		"tls":      {`"tls_cert": ""`, `"tls_cert": "/x"`},
+		"database":        {`/var/lib/vernimp/vernimp.db`, `/var/lib/vernimp/other.db`},
+		"kek_source_file": {`/etc/vernimp/kek`, `/etc/vernimp/other`},
+		"tls_cert":        {`"tls_cert": ""`, `"tls_cert": "/x"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := namedHost(t)
@@ -703,7 +703,7 @@ func TestReinstallRefusesAnEditedIdentity(t *testing.T) {
 			editConfig(t, h, edit...)
 			writes := len(h.writes)
 			out, err := runHost(h, "", "install", "--release", releaseVersion(t, "1.2.4", ""))
-			if err == nil || !strings.Contains(out, "listener, identity paths or TLS") || len(h.writes) != writes {
+			if err == nil || !strings.Contains(out, "Put back \""+name+"\": ") || len(h.writes) != writes {
 				t.Fatal("installed over an edited identity", err, out)
 			}
 		})
