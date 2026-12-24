@@ -161,12 +161,12 @@ test('an exchanged device is connected in place, and the same device gets a new 
     await page.wait(`document.body.textContent.includes(${JSON.stringify(`${CONNECTION} now uses ${other}.`)})`, 'what is true after the lost answer', 15000);
     assert.equal((await profile()).deviceIdentity.split(':').pop(), other);
     // VERNIMP delivers by itself: the page says so and has no main button for it. It stands still for the pictures.
-    await page.eval("(() => { const api = Vernimp.api; window.realCall = api.call; api.call = () => new Promise(() => {}); })()");
-    const after = await page.text('#main');
-    assert.match(after, /The delivery starts by itself in a moment/, after);
+    await page.wait(`(() => { if (!/The delivery starts by itself in a moment/.test(document.querySelector('#main').innerText)) return false;
+      const api = Vernimp.api, call = window.realCall = api.call; window.held = [];
+      api.call = (...request) => new Promise((done) => window.held.push(() => done(call(...request)))); return true; })()`, 'the page with the new device', 15000);
     assert.equal(await page.eval("document.querySelectorAll('#main .primary').length"), 0, 'nothing is asked for');
     await look('4-connected');
-    await page.eval('Vernimp.api.call = window.realCall; Vernimp.app.reload()');
+    await page.eval('Vernimp.api.call = window.realCall; window.held.forEach((go) => go()); Vernimp.app.reload()');
     const next = await until('the delivery to the new device', async () => (await deliveries()).find((d) => d.id !== first.id && d.state === 'succeeded'));
     assert.equal(next.bindings.length, 1);
     await page.wait("!/answers as another device/.test(document.querySelector('#main').textContent) && /Right certificate/.test(document.querySelector('#main').textContent)", 'the certificate seen live, without a reload by the person', 30000);
