@@ -26,9 +26,9 @@ Run the full checks for the platforms your change affects. Keep all tests enable
 
 ### Running the parallel checks
 
-On pull requests to `main`, GitHub Actions runs the package and end-to-end jobs concurrently on standard Ubuntu runners. Four packages have dedicated jobs. The remaining packages run together. Each end-to-end job verifies the full assignment before running its two workers. Windows runners test the console, agent and worker. All jobs must pass. The local command above still runs the complete suite for the current platform.
+On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard runners, and a last one that needs all of them. One job does what needs no test suite: formatting, module tidiness, build, vet, the controls of the test split, the history scan and the Windows setup. The large packages `app`, `authn`, `backup`, `splitrecovery` and `store` are divided into groups, which four jobs share. One job tests all other packages. Each end-to-end job verifies the full assignment before running its two workers. Windows runners test the console, agent and worker. All jobs must pass: `tools/test-ci-gate.ps1` proves that a missing, skipped or cancelled job fails the run. No job uses a cache. The local command above still runs the complete suite for the current platform.
 
-Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
+Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
 
 On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
 
@@ -44,19 +44,25 @@ node --test --test-timeout=180000 web/brand/_review/first-delivery.test.mjs
 
 This uses the same file and timeout as the console suite. Run the full checks before submitting.
 
-### Measuring E2E balance
+### Balancing the CI jobs
 
-Collect two independent, complete verbose Go runs on the same revision with synthetic fixtures and the same race settings. Keep the logs outside the source tree. In PowerShell, replay the second run before and after updating the weights from the first.
+The split follows measured seconds. The numbers decide only where a test runs: a new test without a number joins by itself, and every job checks that each test runs exactly once. Renew them when one job takes several minutes longer than the others. Every job prints its times as `Phase compile and list`, `Phase tests` and `CPU busy`.
+
+For the end-to-end jobs, save the logs of all jobs of one green run and print new weights from them:
 
 ```powershell
-./tools/e2e-shards.ps1 -ReplayLog ../validation.log -ShardCount 3 -WorkersPerShard 2
-./tools/e2e-shards.ps1 -TimingLog ../training.log | Set-Content -LiteralPath ./tools/e2e-weights.json -Encoding utf8NoBOM
-./tools/e2e-shards.ps1 -ReplayLog ../validation.log -ShardCount 3 -WorkersPerShard 2
+$run = 123456789
+$jobs = (gh api "repos/{owner}/{repo}/actions/runs/$run/jobs?per_page=60" | ConvertFrom-Json).jobs | Where-Object name -Like 'E2E / *'
+$logs = foreach ($job in $jobs) { gh api "repos/{owner}/{repo}/actions/jobs/$($job.id)/logs" > "../e2e-$($job.id).log"; "../e2e-$($job.id).log" }
+$weights = ./tools/e2e-shards.ps1 -TimingLog $logs
+$weights | Set-Content -LiteralPath ./tools/e2e-weights.json -Encoding utf8NoBOM
 ```
 
-Both options read unprefixed `go test -count=1 -v` output. For sharded logs, pass the files of one run as an array. Each listed top-level test must pass exactly once. The slowest tenth receive weights relative to the mean of the other tests. Unlisted weights default to one.
+The checkout must have the same tests as the run. Each must have passed exactly once. The slowest tenth receive weights relative to the mean of the others. Compare the old and new balance with the logs of a second green run and `-ReplayLog $logs -ShardCount 5 -WorkersPerShard 2`: the largest `RecordedSeconds` should fall.
 
-Compare the largest `RecordedSeconds` value and the spread across workers. Replay sums test durations under the proposed assignment. It cannot predict changes in contention, compilation or queue time. For a live comparison, record the package and longest worker times separately, account for overlap, and measure total time through the final status.
+For the package jobs, the logs contain lines such as `store group 4/4 passed, 168 including subtests in 318601 ms.` Enter the median of several green runs in `$groupSeconds` in [check.ps1](tools/check.ps1). Split a group that takes longer than about ten minutes: its log lists the slowest tests.
+
+Measured times cannot predict contention, compilation or waiting for a runner. Judge a change by the total time of the run.
 
 ## What to include
 
