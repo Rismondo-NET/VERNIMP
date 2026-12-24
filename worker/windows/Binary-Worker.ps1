@@ -243,6 +243,7 @@ try {
                     Assert-WorkerSystem
                     Initialize-WorkerTls
                     $lock = Open-WorkerLock $directory
+                    Clear-WorkerNpsFiles $directory (New-WorkerClock)
                     $identity = Read-WorkerIdentityState $directory
                     $root = Read-WorkerPinnedRoot $directory $identity
                     $context = New-WorkerContext $directory (ConvertTo-WorkerOrigin $identity.origin) $root $clock
@@ -489,6 +490,7 @@ try {
                                 $context.CertificateDetails = $answer['CertificateDetails'] -eq $true
                                 $context.CertificateLabels = $answer['CertificateLabels'] -eq $true
                                 $context.ServiceCatalogue = $answer['ServiceCatalogue'] -eq $true
+                                $context.PolicyNames = $answer['PolicyNames'] -eq $true
                                 $context.BindingInitialization = $answer['BindingInitialization'] -eq $true
                                 $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
                                 $context.LdapsSelectServed = $answer['LdapsSelectServed'] -eq $true

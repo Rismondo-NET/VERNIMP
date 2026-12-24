@@ -45,7 +45,7 @@ try {
             foreach ($line in @(Get-WorkerServiceHoldLines $intent)) { Write-Host ('  ' + $line) }
             Write-Host 'The next start of the agent or the next delivery checks again. To release it after your own check, run Clear-WorkerHold.ps1 -ServiceChange.'
         }
-        if (Test-WorkerSecondJournalLost $journal) { Write-Host ('AD FS: ' + (Get-WorkerEventText 'binding_adfs_record_missing')) }
+        foreach ($record in @(Get-WorkerLostRecords $journal)) { Write-Host ($record.Label + ': ' + (Get-WorkerEventText $record.Lost)) }
         foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind app)) {
             Write-Host ('HTTP.sys application, unfinished certificate change: ' + (Format-WorkerServiceIntent $intent))
             Write-Host 'The next read or delivery settles it if the port is otherwise unchanged. If not, check netsh http show sslcert and run Clear-WorkerHold.ps1 -HttpSysApp.'

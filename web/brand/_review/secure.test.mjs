@@ -101,6 +101,36 @@ test('a Windows server is read although some of its services name no place that 
     ['Shop, port 8443', false, null], ['Token-Signing primary', true, null], ['ip 0.0.0.0:5986', true, null]]);
 });
 
+test('network policies are chosen by name, and those with the same certificate belong together', () => {
+  const { logic } = flow({ scripts: ['parts', 'views-hosts'] });
+  const [radius, other] = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const agent = { type: 'agent', capabilities: {}, binding_kinds: [{ kind: 'nps', description: 'NPS', agent_platform: 'windows', params: ['policy'], own_consumer: true, read_back_only: true }] };
+  const uses = [['Network policy B_ro _ Gast', radius, 'Büro & Gast'], ['Network policy B_ro _ Gast (2)', radius, 'büro & Gast'], ['Network policy Guests', other, 'Guests'],
+    ['Policy Machines', radius, 'Machines', 'form'], ['Network policy Wi_Fi', radius, undefined, 'name'], ['Network policy Wi_Fi (2)', radius, undefined, 'name']]
+    .map(([place, fingerprint, policy, manual]) => ({ place, fingerprint, policy, manual }));
+  const host = (version) => ({ hostname: 'radius1.example.test', windows_payload_version: version, windows_role_report: 'managed:nps', observations: { inventory: { result: {
+    certificates: [radius, other].map((fingerprint) => ({ fingerprint, not_after: at(90), details: { dns_names: ['radius.example.test'] } })),
+    discovery: { coverage: {}, uses: [], services: [{ service: 'nps', state: 'read', uses }] } } } } });
+  const places = plain(logic.hostPlaces({ host: host('1.1.46'), adapter: agent }));
+  assert.deepEqual(places.map((p) => [p.label, p.detail, p.check, !!p.reason]), [['Network Policy Server', 'Büro & Gast', 'readback', false], ['Network Policy Server', 'büro & Gast', 'readback', false],
+    ['Network Policy Server', 'Policy Machines', 'readback', true], ['Network Policy Server', 'Network policy Wi_Fi', 'readback', true], ['Network Policy Server', 'Network policy Wi_Fi (2)', 'readback', true], ['Network Policy Server', 'Guests', 'readback', false]]);
+  assert.match(places[2].reason, /Protected EAP \(PEAP\)[^]*nps\.msc/);
+  assert.match(places[3].reason, /cannot use the name of this policy[^]*Rename the policy in nps\.msc/, 'a name that cannot be used does not vanish');
+  assert.deepEqual(places[1].params, { policy: 'büro & Gast' });
+  assert.deepEqual(plain(logic.parseKey(places[0].key)), { kind: 'nps', params: { policy: 'Büro & Gast' } });
+  const same = (p, list = places) => plain(logic.samePolicies(list, p)).map((x) => x.detail);
+  assert.deepEqual([same(places[0]), same(places[5])], [['Büro & Gast', 'büro & Gast'], ['Guests']], 'one that cannot be changed is never ticked');
+  assert.deepEqual(same(places[0], places.map((p, i) => i === 1 ? { ...p, managed: { certificateId: 'c' } } : p)), ['Büro & Gast'], 'one that VERNIMP renews already stays');
+  assert.deepEqual([same({ ...places[0], kind: 'iis' }), same(undefined)], [['Büro & Gast'], []], 'no other service is ticked by itself');
+  const seen = [{ issuer: 'CA 1' }, { issuer: 'CA 1' }, { issuer: 'CA 2' }, { issuer: 'own.example.test', selfSigned: true }, { issuer: '' }];
+  assert.deepEqual([logic.otherIssuers(seen, 'CA 2'), logic.otherIssuers(seen, 'CA 3'), logic.otherIssuers(seen, undefined)].map(plain), [['CA 1'], ['CA 1', 'CA 2'], []], 'a changed issuer is named, an unknown one is not guessed');
+  // A report without the exact name is from an older agent, also after the agent was updated.
+  uses.forEach((u) => { delete u.policy; delete u.manual; });
+  assert.match(plain(logic.hostPlaces({ host: host('1.1.46'), adapter: agent }))[0].reason, /does not have the exact name of this policy\. Inspect the computer again/);
+  const old = plain(logic.hostPlaces({ host: host('1.1.44'), adapter: agent }));
+  assert.ok(old.every((p) => /Update the Windows agent to 1\.1\.46/.test(p.reason)), JSON.stringify(old));
+});
+
 test('expired comes first, then self-signed, then the next to expire, and what was not read last', () => {
   const { logic } = flow();
   const place = (label, certificate, read = true) => ({ label, detail: '', certificate, read });

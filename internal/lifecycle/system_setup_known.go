@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -53,11 +54,7 @@ func (a Acting) KnownCertificates(ctx context.Context, fingerprints []string) (m
 			continue // an old record that cannot be read tells nothing
 		}
 		c := certs[0]
-		issuer := c.Issuer.CommonName
-		if issuer == "" && len(c.Issuer.Organization) != 0 {
-			issuer = c.Issuer.Organization[0]
-		}
-		known := KnownCertificate{Names: append([]string{}, c.DNSNames...), Issuer: issuer, SelfSigned: string(c.RawSubject) == string(c.RawIssuer), CertificateID: leaf.CertificateID}
+		known := KnownCertificate{Names: append([]string{}, c.DNSNames...), Issuer: adapters.IssuerName(c), SelfSigned: string(c.RawSubject) == string(c.RawIssuer), CertificateID: leaf.CertificateID}
 		if leaf.CertificateID != "" {
 			cert, err := store.GetCertificate(ctx, db, leaf.CertificateID)
 			if err != nil {

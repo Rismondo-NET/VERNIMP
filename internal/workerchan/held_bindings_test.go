@@ -89,7 +89,9 @@ func TestCertificatesInUse(t *testing.T) {
 				{Provider: "iis", Place: "Default Web Site *:443:", Fingerprint: fp("b")}, {Provider: "http_sys", Place: "ip 0.0.0.0:443", Fingerprint: fp("b")},
 				{Provider: "adfs", Place: "Token-Signing primary", Fingerprint: fp("c")}, {Provider: "adfs", Place: "Token-Signing secondary", Fingerprint: fp("d")}},
 			Services: []ServiceCertificates{
-				{Service: "nps", Uses: []ServiceUseSeen{{Place: "Policy 1", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Policy 2", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Policy 3", Note: "missing"}}},
+				{Service: "nps", Uses: []ServiceUseSeen{{Place: "Policy 1", Policy: "1", Manual: "form", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 2", Fingerprint: fp("a"), NotAfter: &end},
+					{Place: "Network policy B_ro _ TLS a:443", Policy: "Büro & TLS a:443", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Network policy 4", Policy: "4", Manual: "form", Fingerprint: fp("a"), NotAfter: &end},
+					{Place: "Network policy 5", Manual: "name", Fingerprint: fp("a"), NotAfter: &end}, {Place: "Policy 3", Note: "missing"}}},
 				{Service: "wsus", Uses: []ServiceUseSeen{{Place: "WSUS Administration *:8531:", Fingerprint: fp("b"), NotAfter: &end}}},
 				{Service: "sql_server", Uses: []ServiceUseSeen{{Place: "Instance PROD01", Fingerprint: fp("e"), NotAfter: &end}, {Place: "Instance OLD", Fingerprint: fp("f")}}},
 				{Service: "web_hosting_store", Uses: []ServiceUseSeen{{Place: "Web Hosting", Fingerprint: fp("d"), NotAfter: &end}}}},
@@ -104,10 +106,14 @@ func TestCertificatesInUse(t *testing.T) {
 		seen = append(seen, fmt.Sprintf("%s %t %q %s", c.Fingerprint[:1], c.Installed, c.Name, strings.Join(places, ",")))
 	}
 	// A replaced token certificate, a certificate that only lies in a store and
-	// one whose end nobody reported are not in the list.
-	want := []string{`a true "radius.example.test" nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/`, `e false "" sql_server/sql_server`}
+	// one whose end nobody reported are not in the list. A network policy can be
+	// changed only if the agent gave its exact name and no reason against it.
+	want := []string{`a true "radius.example.test" nps/,nps/,nps/nps,nps/,nps/`, `b true "" iis/iis,http_sys/,wsus/`, `c true "" adfs/`, `e false "" sql_server/sql_server`}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("got  %q\nwant %q", seen, want)
+	}
+	if at := got[0].Places[2]; at.Place != "Network policy Büro & TLS a:443" || at.listener(nil) != "" {
+		t.Fatalf("the place of a policy: %+v", at)
 	}
 }
 
@@ -143,6 +149,9 @@ func TestUnreadPlacesStayInUse(t *testing.T) {
 	dc := func(uses ...CertificateUse) InventoryResult {
 		return windows("partial", append(uses, use("ldaps", "NTDS candidate", old), use("ldaps", "NTDS candidate", fresh))...)
 	}
+	named := func(place, name, fp, note string) ServiceUseSeen {
+		return ServiceUseSeen{Place: place, Policy: name, Fingerprint: fp, Note: note}
+	}
 	policies := func(a, b ServiceUseSeen) InventoryResult { return catalogue("nps", "read", a, b) }
 	for name, c := range map[string]struct {
 		last, now InventoryResult
@@ -163,6 +172,8 @@ func TestUnreadPlacesStayInUse(t *testing.T) {
 		"NPS policy A replaced":          {policies(seen("Network policy A", old, ""), seen("Network policy B", fresh, "")), policies(seen("Network policy A", fresh, ""), seen("Network policy B", "", "missing")), false},
 		"NPS policy B without a key":     {policies(seen("Network policy A", fresh, ""), seen("Network policy B", old, "")), policies(seen("Network policy A", fresh, ""), seen("Network policy B", "", "missing")), true},
 		"NPS policy removed":             {policies(seen("Network policy A", old, ""), seen("Network policy B", fresh, "")), policies(seen("Network policy B", "", "missing"), seen("Network policy C", fresh, "")), false},
+		"NPS policy with this name kept": {policies(named("Network policy B_ro", "Büro", old, ""), seen("Network policy C", fresh, "")), policies(named("Network policy B_ro", "Büro", "", "missing"), named("Network policy B_ro (2)", "Bäro", fresh, "")), true},
+		"NPS policy with a similar name": {policies(named("Network policy B_ro", "Büro", old, ""), seen("Network policy C", fresh, "")), policies(named("Network policy B_ro", "Bäro", "", "missing"), seen("Network policy C", fresh, "")), false},
 		"NPS replaced":                   {nps, catalogue("nps", "partial", seen(eap, fresh, "")), true},
 		"NPS partial, nothing found":     {nps, catalogue("nps", "partial"), true},
 		"NPS unavailable":                {nps, catalogue("nps", "unavailable"), true},
@@ -239,6 +250,7 @@ func TestUnmanagedPlaces(t *testing.T) {
 		"deployment role":                {[]PlaceInUse{place("rds_role", "RDS RDWebAccess deployment"), place("rds_role", "RDS RDPublishing deployment")}, []Binding{{Kind: RDSRoleBinding, Params: map[string]string{"role": "RDWebAccess"}}}, "rds_role"},
 		"AD FS tokens":                   {[]PlaceInUse{place(FederationBinding, "TLS sts.example.test:443"), {Service: FederationBinding, Place: "Token-Signing primary"}}, []Binding{{Kind: FederationBinding}}, FederationBinding},
 		"Linux file":                     {[]PlaceInUse{{Service: "nginx", Place: "/etc/tls/a.pem", Kind: "nginx"}, {Service: "nginx", Place: "/etc/tls/b.pem", Kind: "nginx"}}, []Binding{{Kind: "nginx", Params: map[string]string{"fullchain_path": "/etc/tls/a.pem"}}}, "nginx"},
+		"managed network policy":         {[]PlaceInUse{place("nps", "Network policy Büro & Gast"), place("nps", "Network policy büro & gast"), place("nps", "Network policy Bäro & Gast")}, []Binding{{Kind: NPSBinding, Params: map[string]string{"policy": "Büro & Gast"}}}, "nps,nps"},
 	} {
 		var got []string
 		for _, p := range UnmanagedPlaces(c.places, c.managed) {

@@ -17,7 +17,7 @@
 
   const providerLabels = { personal_store: 'Machine personal store', iis: 'IIS', http_sys: 'HTTP.sys', rdgw: 'RD Gateway',
     rdp_listener: 'RDP listener', winrm_https: 'WinRM HTTPS', sstp: 'SSTP', ldaps: 'LDAPS', rds_role: 'RDS deployment roles',
-    http_sys_app: 'HTTP.sys application', reporting_services: 'Report server', sql_server: 'SQL Server', sql_server_restart: 'Restart SQL Server', wmsvc: 'IIS Management Service', wap: 'Web Application Proxy', tomcat: 'Tomcat snapshot', exchange: 'Exchange', adfs: 'AD FS' };
+    http_sys_app: 'HTTP.sys application', reporting_services: 'Report server', sql_server: 'SQL Server', sql_server_restart: 'Restart SQL Server', wmsvc: 'IIS Management Service', wap: 'Web Application Proxy', tomcat: 'Tomcat snapshot', exchange: 'Exchange', nps: 'Network Policy Server', adfs: 'AD FS' };
   // The Windows service catalogue: a name, and how its certificate is renewed. The keys are the ones
   // the agent reports (worker/windows/Services.ps1). iis: the site's own IIS binding carries it.
   const throughIIS = 'Renews with the IIS binding of the same site.';
@@ -35,7 +35,7 @@
     wap: ['Web Application Proxy', 'The sign-in certificate renews when every proxy server has a place for Web Application Proxy. Published applications keep their own selection: assign the new certificate with Set-WebApplicationProxyApplication.'],
     direct_access: ['DirectAccess (IP-HTTPS)', storeThen('select it in the Remote Access Management console.')],
     http_sys_app: ['HTTP.sys application', 'Renews when this registration is a place in VERNIMP. If the application sets its certificate again when it starts, change it there too.'],
-    nps: ['Network Policy Server', storeThen('select it in the EAP settings of each network policy and restart the service.')],
+    nps: ['Network Policy Server', 'A network policy with Protected EAP (PEAP) renews when it is a place in VERNIMP. For any other policy, select the certificate in nps.msc.'],
     sql_server: ['SQL Server', 'Renews when this instance is a place in VERNIMP. The instance serves the new certificate after a restart.'],
     hyperv_replica: ['Hyper-V Replica', storeThen('select it in the replication settings of the computer and of each replicated virtual machine.')],
     smb_quic: ['SMB over QUIC', storeThen('map it to the server name with Set-SmbServerCertificateMapping.')],
@@ -54,7 +54,15 @@
     no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
   /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
   const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
-    .filter((u) => u.fingerprint && sameFingerprint(u.fingerprint, fp)).map((u) => ({ provider: s.service, place: u.place })));
+    .filter((u) => u.fingerprint && sameFingerprint(u.fingerprint, fp)).map((u) => ({ ...u, provider: s.service, place: usePlace(u), label: u.place })));
+  /** A place as a person knows it. The agent gives the exact name of a network policy beside a label, in which different names can look the same. */
+  const usePlace = (u) => u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
+  const NETWORK_POLICY = /^Network policy /;
+  /** Why the certificate of a policy of Network Policy Server cannot be changed, or ''. */
+  const policyReason = (h, u) => !knowsRole(h, 'nps') ? 'Update the Windows agent to 1.1.46 or later and inspect the computer again. VERNIMP can then renew this certificate.'
+    : u.manual === 'name' ? 'VERNIMP cannot use the name of this policy: it is longer than 256 characters, has hidden characters or ends with a space. Rename the policy in nps.msc, then inspect the computer again.'
+      : u.manual || !NETWORK_POLICY.test(u.label || u.place) ? 'VERNIMP can change a network policy with one certificate for Protected EAP (PEAP). Select the certificate of this policy in nps.msc.'
+        : !u.policy ? 'The last inspection does not have the exact name of this policy. Inspect the computer again.' : '';
   V.hostServiceRenewal = (key) => catalogue[key]?.[1] || '';
   const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
   // Warnings about certificates that services use and VERNIMP does not manage.
@@ -145,12 +153,14 @@
     const states = { present: 'Installed · certificate not read', unavailable: 'Could not read', partial: 'Partly read', truncated: 'More entries than shown' };
     const rows = discovery.services.flatMap((s) => {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
-      const renewal = catalogue[s.service]?.[1] || 'Detected only.';
+      const words = catalogue[s.service]?.[1] || 'Detected only.';
+      const renews = (u) => s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
-      if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, renewal] }];
+      if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, words] }];
       return s.uses.map((u) => {
+        const renewal = renews(u);
         const replaced = u.place === REPLACED && NOT_USED;
-        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
+        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${u.policy ? usePlace(u) : String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
           u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
           u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
@@ -160,16 +170,17 @@
         ${table(['Service', 'Location', 'Certificate', fit('Expires'), 'Renewal'], rows.map((r) => r.cells), 'Other services with certificates')}`
         : html`<p>The agent found none of the other services it knows.</p>`}`;
   }
-  const roleKeys = ['adfs', 'http_sys_app', 'iis', 'ldaps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
+  const roleKeys = ['adfs', 'http_sys_app', 'iis', 'ldaps', 'nps', 'rdgw', 'rdp_listener', 'rds_role', 'reporting_services', 'sql_server', 'sql_server_restart', 'sstp', 'wap', 'winrm_https', 'wmsvc'];
   // A restart is allowed separately from the change of the certificate. What it does to users is said where it is chosen.
   const restartNotes = { sql_server_restart: 'Lets the agent restart the instance after it changed the certificate. Every connection to its databases ends.' };
   // What a role reaches beyond this computer.
-  const roleNotes = { ...restartNotes, adfs: 'Lets the agent on the primary server change the certificate on every server of the farm. The settings of each place name them.' };
+  const roleNotes = { ...restartNotes, adfs: 'Lets the agent on the primary server change the certificate on every server of the farm. The settings of each place name them.',
+    nps: 'Lets the agent change the certificate of network policies. Windows can only export and import the whole configuration for that, with the shared secrets of the RADIUS clients. The agent keeps the export where only SYSTEM can read it and deletes it at once.' };
   // The agent has to know a role before it can be allowed. Older agents do not know these.
-  const roleVersions = { adfs: '1.1.43', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
+  const roleVersions = { adfs: '1.1.43', nps: '1.1.46', wap: '1.1.41', http_sys_app: '1.1.40', reporting_services: '1.1.41', sql_server: '1.1.41', sql_server_restart: '1.1.41', wmsvc: '1.1.41' };
   // The settings on the computer never allow these. The agent refuses them without a choice made here.
   const consoleOnly = roleKeys.filter((k) => roleVersions[k] && k !== 'http_sys_app' && !restartNotes[k]);
-  const newServices = (h) => ['1.1.41', '1.1.43'].map((version) => {
+  const newServices = (h) => ['1.1.41', '1.1.43', '1.1.46'].map((version) => {
     const names = consoleOnly.filter((k) => roleVersions[k] === version && !knowsRole(h, k)).map((k) => providerLabels[k]).join(', ');
     return names && ` Windows agent ${version} or later is needed for: ${names}.`;
   }).join('');
@@ -621,11 +632,13 @@
   const manageHref = (h, at) => h.connection_profile_id ? V.secure.href(h.connection_profile_id, { place: at && V.secureModel.placeKey(at.kind, at.params) })
     : '#secure/host/' + encodeURIComponent(h.id);
   const windowsPlace = (h, u) => {
+    if (u.provider === 'nps' && policyReason(h, u)) return null;
     const found = !h.linux && roleKeys.includes(u.provider) && windowsSuggestion(u, h);
     return found ? { kind: u.provider, params: found.params } : null;
   };
   const linuxPlace = (s, u) => u.kind && u.certificate && linuxUnit(s, u) ? { kind: u.kind, params: linuxSuggestion(s, u).params } : null;
   function serviceActions(h, use, services) {
+    if (use.provider === 'nps' && !windowsPlace(h, use)) return '';
     const inventory = h?.observations?.inventory;
     if (h?.id && inventory?.job_id && may('manage') && !api.isSample() && /^[a-f0-9]{64}$/i.test(use.fingerprint) &&
         inventory.result?.certificates?.some(c => sameFingerprint(c.fingerprint, use.fingerprint)))
@@ -1477,6 +1490,7 @@
         const m = /^TLS ([a-zA-Z\d.-]+):(\d+)$/.exec(place);
         return m && portOK(m[2]) && hostNameOK(m[1].toLowerCase()) ? { params: {}, port: m[2], sni: m[1].toLowerCase() } : undefined;
       }
+      case 'nps': return policyReason(host, use) ? undefined : { params: { policy: use.policy } };
       case 'sstp': return { params: {}, port: '443' };
       case 'wmsvc': return { params: {}, port: /^Port (\d{1,5})$/.exec(place)?.[1] };
       case 'rdp_listener': return { params: {} };
@@ -1486,9 +1500,9 @@
   // Delivery options, secret references and key paths don't identify a
   // listener. Never put them into a proposed binding or navigation state.
   function serviceKey({ kind, params = {} }) {
-    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'], http_sys_app: ['address', 'port', 'app_id'], sql_server: ['instance'], reporting_services: ['instance'] };
+    const fields = { iis: ['site', 'ip', 'port', 'hostname'], winrm_https: ['address'], rds_role: ['role'], http_sys_app: ['address', 'port', 'app_id'], sql_server: ['instance'], reporting_services: ['instance'], nps: ['policy'] };
     const parts = roleKeys.includes(kind)
-      ? (fields[kind] || []).map(k => text(params?.[k]).toLowerCase())
+      ? (fields[kind] || []).map(k => k === 'policy' ? params?.[k] : text(params?.[k]).toLowerCase())
       : [params?.unit || '', certificatePath(params)];
     return JSON.stringify([kind, ...parts]);
   }
@@ -1504,7 +1518,7 @@
       if (!manifest) reason = 'VERNIMP cannot deliver to this service on this computer.';
       else if (!linux && host.windows_role_report === 'blocked') reason = 'Blocked on this computer by local policy.';
       const params = suggestion?.params || {};
-      const key = suggestion ? serviceKey({ kind, params }) : JSON.stringify([kind, label, reason]);
+      const key = suggestion ? serviceKey({ kind, params }) : JSON.stringify([kind, label, reason, more.seen]);
       const paired = suggestion ? local.find(({ b }) => serviceKey(b) === key) : undefined;
       const previous = rows.get(key);
       if (previous) {
@@ -1536,13 +1550,14 @@
       // The service list names the same connector with its unit.
       if (use.provider === 'tomcat' && configured.some(({ s }) => s.id === 'tomcat')) continue;
       const kind = use.provider;
+      const policy = kind === 'nps' && policyReason(host, use);
       const suggested = !linux && roleKeys.includes(kind) && windowsSuggestion(use, host);
       const reason = !apps.includes(use) && !['read', 'partial', 'truncated'].includes(discovery.coverage?.[kind])
         ? 'Inspection incomplete. Inspect the computer again.'
         : !suggested ? kind === 'ldaps' ? /:3269$/.test(text(use.place)) ? 'The global catalog uses the certificate of LDAPS on port 636.' : 'Only an identified local listener on port 636 can be selected.'
           : kind === 'adfs' ? 'AD FS manages its token certificates itself. The service communications certificate follows the TLS certificate if both are the same one.'
-          : 'The exact destination is unknown. Check the configuration on the computer.' : '';
-      add(kind, use.place, suggested, reason, use.shared, suggested?.sni ? { sni: suggested.sni } : {});
+          : policy || 'The exact destination is unknown. Check the configuration on the computer.' : '';
+      add(kind, use.place, suggested, reason, use.shared, { ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
     }
     for (const read of bindings || []) {
       if (read.kind !== 'read_binding' || read.job_id !== inventory.job_id || !read.binding ||
@@ -1555,7 +1570,7 @@
         (kind !== 'openclaw_gateway' || linux.openclaw_units?.includes(params.unit)) &&
         (kind !== 'unchecked_unit' || linux.unchecked_units?.includes(params.unit)));
       const keys = linux ? ['unit', 'certificate_path', 'fullchain_path', 'combined_path', 'pkcs12_path']
-        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'app_id', 'dc_fqdn', 'instance', 'nodes'];
+        : ['site', 'ip', 'port', 'hostname', 'role', 'address', 'app_id', 'dc_fqdn', 'instance', 'nodes', 'policy'];
       const safe = Object.fromEntries(keys.filter(k => typeof params?.[k] === 'string').map(k => [k, params[k]]));
       const fields = adapter.binding_kinds?.find(k => k.kind === kind)?.params || [];
       const reason = !allowed ? 'The unit is outside the computer’s allowed services.'

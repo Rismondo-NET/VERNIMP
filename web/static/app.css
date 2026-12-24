@@ -214,7 +214,7 @@ label.check {
 label.dependent {
   margin-inline-start: calc(18px + var(--space-2));
 }
-label.dependent small {
+label.check:has(> [name=service-role]) small {
   display: block;
   color: var(--muted);
 }

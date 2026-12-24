@@ -535,8 +535,8 @@ func ParsePreflightResult(raw string, o Operation) (PreflightResult, error) {
 	return p, err
 }
 
-// settledReads are failure reasons of a read of an LDAPS or AD FS binding that
-// the same read gives again until a person changes the host, or an unfinished
+// settledReads are failure reasons of a read of a binding that the same read
+// gives again until a person changes the host, or an unfinished
 // initialization is resumed. Every other read failure can pass on its own: a
 // server of a farm that does not answer, or one that still has another
 // certificate while somebody changes the farm.
@@ -556,6 +556,7 @@ var settledReads = map[string]bool{
 	"binding_adfs_farm_differs":         true,
 	"binding_adfs_mode_unclear":         true,
 	"binding_adfs_record_missing":       true,
+	"binding_nps_record_missing":        true,
 }
 
 // SettledReadReason reports whether a failed read_binding, inventory or

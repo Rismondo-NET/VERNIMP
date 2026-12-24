@@ -362,7 +362,7 @@ function New-WorkerClock {
         "$($second.Step) $script:Calls" | Should -BeExactly 'Again '
         $second.Open | Should -BeExactly $page.Open
         # So does each other record that the page was read from, also one that only its name tells apart.
-        foreach ($name in @('role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'service-changes-2.jsonl', 'ldaps-initialize.jsonl', 'holds.json', 'adcs-intent_1.json')) {
+        foreach ($name in @('role-bindings.jsonl', 'service-bindings.jsonl', 'service-changes.jsonl', 'service-changes-2.jsonl', 'service-changes-3.jsonl', 'ldaps-initialize.jsonl', 'holds.json', 'adcs-intent_1.json')) {
             $seen = Invoke-Phase 'Check'
             [IO.File]::AppendAllText((Join-Path $state $name), '')
             (Invoke-Phase 'SetAside' $seen).Step | Should -BeExactly 'Again' -Because $name
@@ -409,9 +409,13 @@ function New-WorkerClock {
             Add-WorkerRoleEvent $journal @{ phase = 'bind_intent'; id = (Start-Operation $journal); binding = @{ kind = 'http_sys_app'; params = @{ address = '192.0.2.10'; port = '8443'; app_id = '00000000-0000-0000-0000-000000000001' } }; previous = $old; written = $new; scope = '6' * 64 } } }
         @{ what = 'a change of SQL Server'; says = '*of a service is unfinished. Check its certificate, and that it runs: SQL Server LAB1  new certificate*'; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql } }
         @{ what = 'a change of AD FS'; says = '*of a service is unfinished.*AD FS  new certificate*'; make = {
-            Register-WorkerSecondJournal $journal; Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'adfs'; params = @{ nodes = 'fs1.lab.example' } } } }
+            Register-WorkerServiceRecord $journal 'adfs'; Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'adfs'; params = @{ nodes = 'fs1.lab.example' } } } }
         @{ what = 'a lost record of AD FS changes'; says = 'The record of AD FS certificate changes (service-changes-2.jsonl) is missing*'; make = {
-            Register-WorkerSecondJournal $journal; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete($journal.SecondChangePath) } }
+            Register-WorkerServiceRecord $journal 'adfs'; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete((Get-WorkerChangePath $journal 'adfs')) } }
+        @{ what = 'a change of Network Policy Server'; says = '*of a service is unfinished.*Network Policy Server, policy Wi-Fi & LAN  new certificate*'; make = {
+            Register-WorkerServiceRecord $journal 'nps'; Add-ServiceIntent $journal (Start-Operation $journal) @{ kind = 'nps'; params = @{ policy = 'Wi-Fi & LAN' } } } }
+        @{ what = 'a lost record of changes to Network Policy Server'; says = 'The record of Network Policy Server certificate changes (service-changes-3.jsonl) is missing*nps.msc*'; make = {
+            Register-WorkerServiceRecord $journal 'nps'; Stop-Operation $journal (Start-Operation $journal); [IO.File]::Delete((Get-WorkerChangePath $journal 'nps')) } }
         @{ what = 'an old change under a later finished operation'; says = '*of a service is unfinished.*SQL Server LAB1*'; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql; Stop-Operation $journal (Start-Operation $journal) } }
         @{ what = 'a right that was not taken back'; says = "A service can still read the key*SQL Server LAB1  account S-1-5-80-1  certificate SHA-256 $('2' * 64)"; make = {
             $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id
@@ -448,7 +452,8 @@ function New-WorkerClock {
     }
 
     It 'names everything that is open together, and nothing where nothing is' {
-        Register-WorkerSecondJournal $journal
+        Register-WorkerServiceRecord $journal 'adfs'
+        Register-WorkerServiceRecord $journal 'nps'
         Stop-Operation $journal (Start-Operation $journal)
         # Read access that the service uses, the permission file of an administrator and an empty list of holds are not open work.
         $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id

@@ -62,6 +62,9 @@ func (c *Channel) readServices(ctx context.Context, connection string, services 
 		why := coded.Cause()
 		if reason, _ := why.Evidence["hostReason"].(string); reason != why.Code || reason == cause.AgentLeaseExpired {
 			return err
+		} else if reason == cause.NetworkPolicyServerNotRunning {
+			// The inventory has read its places. The host page says that it does not run.
+			continue
 		} else if SettledReadReason(reason) {
 			err = &engine.Parked{Code: why.Code, Evidence: why.Evidence, Reason: cause.Sentence(why, false)}
 		}

@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -61,13 +63,15 @@ type SetupCA struct {
 // SetupCertificate is a certificate of a setup or one that would fit. ID is
 // empty for one that is not made yet.
 type SetupCertificate struct {
-	ID                string    `json:"id"`
-	Name              string    `json:"name"`
-	Names             []string  `json:"names"`
-	Environment       string    `json:"environment"`
-	Issuer            string    `json:"issuer"`
-	IssuerEnvironment string    `json:"issuerEnvironment"`
-	NotAfter          time.Time `json:"notAfter,omitzero"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Names             []string `json:"names"`
+	Environment       string   `json:"environment"`
+	Issuer            string   `json:"issuer"`
+	IssuerEnvironment string   `json:"issuerEnvironment"`
+	// IssuerName is the issuer in the current version, only for one that would fit.
+	IssuerName string    `json:"issuerName,omitempty"`
+	NotAfter   time.Time `json:"notAfter,omitzero"`
 	// SignedByHand means that a person requests and uploads every new version.
 	SignedByHand bool `json:"signedByHand"`
 }
@@ -425,7 +429,11 @@ func (s *Service) setupExisting(ctx context.Context, owner string, conn store.Co
 				continue
 			}
 		}
-		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual})
+		var issuerName string
+		if leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM)); err == nil && len(leaf) != 0 {
+			issuerName = adapters.IssuerName(leaf[0])
+		}
+		out = append(out, SetupCertificate{ID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, Issuer: ca.Name, IssuerEnvironment: ca.Environment, IssuerName: issuerName, NotAfter: v.NotAfter, SignedByHand: ca.Source == store.CASourceManual})
 	}
 	// One that renews by itself first, then the environment of the system, then
 	// the one with just these names.

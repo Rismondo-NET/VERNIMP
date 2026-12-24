@@ -1487,16 +1487,19 @@ func (d *Deployer) reconcileBind(ctx context.Context, job engine.Job, control bo
 		return false, err
 	}
 	places := s.phase(control)
+	step := stepBind
+	if control {
+		step = stepBindControl
+	}
+	if err := d.refusedAfterWrite(ctx, s, job, step, places); err != nil {
+		return false, err
+	}
 	st, stuck, err := d.readPlaces(ctx, s, t, places)
 	if err != nil {
 		return false, err
 	}
 	if err := d.recordConfigured(ctx, s.dep.ID, places, st); err != nil {
 		return false, err
-	}
-	step := stepBind
-	if control {
-		step = stepBindControl
 	}
 	// What the host reported counts beside what it shows as selected.
 	var refused []workerchan.BindOutcome
@@ -1598,6 +1601,8 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err 
 			}
 			// The selection is in place but the host did not report that bind done.
 			// Asking again writes nothing; a host that holds the binding refuses.
+		} else if err := d.writtenOnce(ctx, s, job, step, p, s.dep.ObjectName); err != nil {
+			return err
 		}
 		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName, FromFingerprint: p.ReplacesFingerprint, ToFingerprint: s.ver.Fingerprint}
 		err := checkWrite(ctx, s.adapter, t, p, change)

@@ -6,6 +6,25 @@ import "regexp"
 // reported it failed afterwards. The evidence carries the host's own code.
 const WorkerBindSideEffect = "worker_bind_written_with_side_effect"
 
+// NetworkPolicyServerStopped: the certificate is selected, but the service that
+// should use it does not run.
+const NetworkPolicyServerStopped = "binding_nps_stopped"
+
+// NetworkPolicyServerNotRunning: the service does not run, so what a policy has
+// is neither confirmed nor changed.
+const NetworkPolicyServerNotRunning = "binding_nps_not_running"
+
+// NetworkPolicyServerReplaced: the change was made, and the policy has another
+// certificate since.
+const NetworkPolicyServerReplaced = "binding_nps_replaced"
+
+// SaysWritten reports whether the cause means that the write is in place, though
+// the host reported it failed. A reason of a host among them says itself what is
+// left to do, so it replaces the general cause.
+func SaysWritten(code string) bool {
+	return code == WorkerBindSideEffect || code == NetworkPolicyServerStopped
+}
+
 // WorkerRefusedByHost: the host refused a change for a reason it names. Nothing
 // was written.
 const WorkerRefusedByHost = "worker_refused_by_host"

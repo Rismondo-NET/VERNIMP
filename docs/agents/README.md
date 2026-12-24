@@ -393,6 +393,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with the service of Windows Server 2025. | Both are read back and must agree. The previous certificate is restored. |
 | AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | `Set-AdfsSslCertificate` or `Set-AdfsAlternateTlsClientBinding` on the primary server, for every server of the farm, without a restart. The service communications certificate follows if it is the same one. Needs agent 1.1.43 or later. Tested with stand-ins only. | Bindings of every server read back and compared. The previous certificate is restored. |
 | Web Application Proxy | HTTP.sys registrations of the proxy | `Set-WebApplicationProxySslCertificate` on this proxy, without a restart. Published applications keep their own selection. Needs agent 1.1.41 or later. Tested with stand-ins only. | Bindings read back, previous certificate restored |
+| Network Policy Server | EAP settings of each policy in `ias.xml`. Shared secrets in the same file are not kept or reported. Microsoft does not document the file. | One place for each network policy with Protected EAP (PEAP). The configuration is exported, changed in 20 bytes and imported, without a restart. Needs agent 1.1.46 or later. Delivery, renewal and roll back were tried on Windows Server 2025. | Configuration read back and compared after 20 seconds, then the service checked. If it does not run, the delivery says so and nothing is undone. No check of a sign-in. |
 | Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
 
 **Services VERNIMP only reports.** For most of them, add a **Windows Certificate Store** binding to renew and install the certificate, then select it in the service yourself.
@@ -404,7 +405,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | IIS central certificate store | Registry, only whether it is on | The certificates are files on a share with its own account | Stand-in |
 | AD FS token signing and token decryption | `Get-AdfsCertificate` | AD FS renews them itself unless somebody turned that off. A change also changes what every partner trusts. | Stand-in |
 | Exchange | IIS applications and the Exchange snapshot | Service assignment covers SMTP, IMAP, POP and connectors. Needs an Exchange server. | Stand-in |
-| Network Policy Server | Name of each local policy and the server certificate in its EAP settings. Shared secrets in the same file are not kept or reported. The file location is not documented by Microsoft. | A wrong certificate locks out Wi-Fi, VPN and wired clients, and the change needs a restart. Needs an NPS server and a client that authenticates. | Stand-in |
+| Network Policy Server: policies with smart card or certificate sign-in (EAP-TLS), with several certificates, and connection request policies | EAP settings of each policy | The form of these settings has not been measured, and NPS takes a wrong one without an error. Needs an NPS server and a client that authenticates. | Stand-in |
 | Hyper-V Replica | WMI replication settings | The host and each replicated machine select the certificate, and the partner must accept it. Needs two hosts. | Stand-in |
 | SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
 | DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
@@ -618,7 +619,7 @@ Do this before installing an agent older than 1.1.40 or removing the agent. Whil
 
 ### Services with their own certificate selection
 
-These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later, AD FS needs 1.1.43. **Apart from the IIS Management Service they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
+These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later, AD FS needs 1.1.43, Network Policy Server 1.1.46. **Apart from the IIS Management Service and Network Policy Server they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
 
 1. On the page of the computer, under **The agent on this computer → Services the agent may change**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
 2. Choose **Inspect now**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
@@ -736,6 +737,47 @@ If both or neither are there, nothing is changed and the delivery needs attentio
 - A server enrolled with a short name such as `fs2` counts as the farm server `fs2.example.com`, and the change is refused (`binding_adfs_node_short_name`). Enroll that host again with its complete name.
 - It cannot know the settings of a server that is not enrolled. The preview and the approval name each of them.
 - If another server becomes the primary one, move the AD FS binding to it.
+
+#### Network Policy Server
+
+Network policies that use **Protected EAP (PEAP)** for Wi-Fi, VPN or wired sign-in. Delivery, unattended renewal, roll back and an agent that ended during the export were tried on one server with Windows Server 2025. Versions before it were not. Go through [the checklist](#first-test-on-a-real-network-policy-server) before you rely on it.
+
+1. On the page of the computer allow **Network Policy Server** under **Services the agent may change**.
+2. Choose **Add a certificate…**, the certificate and the computer. The agent lists the policies with the certificate each one has now. Tick one, and the others with the same certificate are ticked too. Clear those that you want to leave.
+3. Review and approve. Renewals then go to the same policies without asking.
+
+What to know:
+
+- **Devices decide whether they accept the new certificate.** They have to trust its issuer, and those that expect a certain server name need the same name. Set this first with your device management or Group Policy, above all if the issuer changes. Before a delivery VERNIMP names both issuers if they differ. For a new certificate **Add a certificate…** shows only the present issuer, because the new one is not known before it is issued.
+- **VERNIMP does not check a sign-in.** The agent reads the setting back after 20 seconds and looks whether the service still runs. Connect one device after the first delivery.
+- **The service is not restarted.** It uses the new certificate for new sign-ins within about 15 seconds. A restart would also stop Remote Desktop Gateway on the same computer.
+- **If the service does not run after a change,** the policy keeps the new certificate and the delivery says so. The agent never starts the service. Start it with `Start-Service -Name IAS`, and read its event log if it does not keep running. Then open the delivery and choose **Check again**. The delivery needs attention as soon as the agent has said so. VERNIMP never continues a delivery or a roll back to this service by itself, and it confirms no certificate while the service does not run.
+- **If you selected the former certificate in `nps.msc`,** the policy keeps it. Each delivery and each roll back changes the policy once. If it has another certificate after that, VERNIMP stops with **Somebody else changed the network policy afterwards** and waits for you. **Check again** reads the policy and, if it has the former certificate, selects the new one once more, because you asked for it. To keep the former one, choose **Roll back**, or leave the delivery as it is. To keep it at the next renewal too, roll back first and then choose **Remove this place…** on the page of the system. Otherwise the renewal selects its new certificate. **Check again** on a roll back selects the former certificate once more. The agent refuses that if VERNIMP never delivered it. Select it in `nps.msc` then.
+- **If the agent or the computer stops during the import,** and you select the former certificate by hand before the agent runs again, the agent cannot tell this from an import that never happened. The delivery can then select the new certificate. Check the policy after such a stop.
+- **Shared secrets.** Windows can only export and import the whole configuration, with the shared secrets of all RADIUS clients in clear text. The agent keeps this file for moments in a new folder in `C:\Windows\System32\config\systemprofile` and deletes it after each step, at every start and when it is removed. The name of the folder is `VERNIMP-Worker-NPS-` and 32 hexadecimal digits, and it holds only `configuration.xml`. Only SYSTEM can read that file. An administrator can list and delete the folder. If something else lies in such a folder, the agent leaves it there and the delivery says so. Look at it before you remove it. If you do not want that, leave the role **Network Policy Server** off and select the certificate in `nps.msc`.
+- **Do not edit in `nps.msc` during a delivery.** The agent reads the configuration directly before it writes, but an edit in that moment is lost: Windows cannot lock it. Wait until the delivery is done, which takes about a minute. If the configuration is another one afterwards than the agent wrote, even by a harmless edit, it holds the change and says what to compare. Until you release it, the agent changes no policy on this server, because each import replaces the configuration of all of them. Every delivery then names the policy with the open change (`binding_nps_held`). `Status-Worker.ps1` on the server shows that change, and `Clear-WorkerHold.ps1 -ServiceChange` releases it after you have compared the policy. A console that was open before shows the old state until you refresh it.
+- **Logging to SQL Server** is not part of the export. Check that setting after the first delivery.
+- **Several servers.** Each Network Policy Server has its own agent and gets its own delivery. If you copy the configuration from one server to another, the copy names a certificate that has to be there too.
+- The certificate needs the usage server authentication and a common name. Policies with smart card or certificate sign-in (EAP-TLS), with several certificates and connection request policies with their own EAP settings are listed, but not changed.
+- **Names.** A policy can have any name of up to 256 characters, and VERNIMP uses it exactly: `Büro` and `büro` are two policies. A name with a control or hidden character or a space at the end cannot be used. The policy stays in the list with this reason. Rename it in `nps.msc` and read the computer again. Policies that an older agent reported can be chosen after the agent is updated and the computer is read again.
+- A place keeps the name of its policy. After renaming the policy, add the new name and remove the old place.
+
+##### First test on a real Network Policy Server
+
+Use a server that no user needs, with one client that can sign in with PEAP. If Remote Desktop Gateway runs there, note its state too.
+
+1. Before: `Get-Service IAS,TSGateway`, `netsh nps show np`, the certificate of each policy in `nps.msc`, and the settings under **Accounting**. Keep a backup with `Export-NpsConfiguration` in a protected folder and delete it at the end: it holds the shared secrets.
+2. **Inspect now**: every PEAP policy appears as **Network policy …** with its exact name and the right certificate. Policies with smart card sign-in cannot be ticked and say why, and neither can connection request policies, which appear as **Policy …**. The service runs as LocalSystem: `(Get-CimInstance Win32_Service -Filter "Name='IAS'").StartName`.
+3. Without the role the delivery is refused and says that the service is not allowed.
+4. Deliver to one of two policies with the same certificate. Only this one changes in `nps.msc` after a refresh. The next inspection shows it. `IAS` and `TSGateway` have the same process as before.
+5. The client signs in and sees the new certificate, about 15 seconds after the change. Every other policy, RADIUS client, shared secret and the settings under **Accounting** are as before.
+6. During a delivery watch the folder `VERNIMP-Worker-NPS-…` in `C:\Windows\System32\config\systemprofile`: an administrator cannot read a file in it, and it is gone afterwards. No log of the agent or Windows has a shared secret: search for one, also in the event log **PowerShell/Operational** if script block or module logging is on.
+7. End the agent process between export and import. After its start the folder is gone, and the policy has the old or the new certificate. If the delivery needs attention, choose **Check again**.
+8. Change a policy in `nps.msc` while a delivery waits, then let it go on. Both changes are there.
+9. Roll back. The client sees the previous certificate again.
+10. Stop `IAS` and deliver. Nothing changes. Start it and choose **Check again**: the delivery goes on. Then stop it within 20 seconds after a change: the new certificate stays, and the delivery says that the service does not run. Select the former certificate in `nps.msc`, start the service and wait half an hour: the policy keeps it. **Check again** then selects the new one. Do the same with a roll back. At last deliver without stopping the service and select the former certificate directly after the change: the policy keeps it too.
+11. A policy name with an umlaut and `&`, such as `Büro & Gast`, beside one that differs only there, such as `Bäro & Gast`: both appear with their exact names, and a delivery changes only the chosen one.
+12. Let one renewal run unattended.
 
 #### Web Application Proxy
 

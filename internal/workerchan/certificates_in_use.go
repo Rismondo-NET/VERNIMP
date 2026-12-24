@@ -176,8 +176,8 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 					replacedBy[u.Fingerprint] = s.Service
 					continue
 				}
-				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: u.Place}
-				if windowsPlace(s.Service) {
+				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: PolicyPlace(u.Place, u.Policy)}
+				if windowsPlace(s.Service) && (s.Service != NPSBinding || u.changeable()) {
 					p.Kind = s.Service
 				}
 				use(u.Fingerprint, u.NotAfter, p)
@@ -307,7 +307,9 @@ func (r InventoryResult) reading(p PlaceInUse) string {
 		return "absent"
 	}
 	// The service names a certificate at this place that the host does not have.
-	if slices.Contains(d.Services[i].Uses, ServiceUseSeen{Place: p.Place, Note: "missing"}) {
+	if slices.ContainsFunc(d.Services[i].Uses, func(u ServiceUseSeen) bool {
+		return u.Note == "missing" && PolicyPlace(u.Place, u.Policy) == p.Place
+	}) {
 		return "partial"
 	}
 	return d.Services[i].State
@@ -362,6 +364,8 @@ func (b Binding) changes(p PlaceInUse) bool {
 		return strings.EqualFold(rest, b.Params["instance"])
 	case ReportingServicesBinding:
 		return strings.EqualFold(first, b.Params["instance"])
+	case NPSBinding:
+		return p.Place == npsPolicyPlace+b.Params[NPSPolicyParam]
 	}
 	return true
 }
@@ -405,6 +409,8 @@ func (b Binding) listener() string {
 // tell whether an IIS site with a host name has one of its own.
 func (p PlaceInUse) listener(registered []string) string {
 	switch {
+	case p.Service == NPSBinding:
+		// The name of a policy is free text and can read like an address.
 	case p.Service == "iis" || ThroughIIS(p.Service):
 		if m := iisPlace.FindStringSubmatch(p.Place); m != nil {
 			if name := listenerOf(m[4], m[3]); slices.Contains(registered, name) {
@@ -499,7 +505,7 @@ func ServiceLabel(service string) string {
 		return "Citrix StoreFront"
 	case "direct_access":
 		return "DirectAccess"
-	case "nps":
+	case NPSBinding:
 		return "Network Policy Server"
 	case "hyperv_replica":
 		return "Hyper-V Replica"

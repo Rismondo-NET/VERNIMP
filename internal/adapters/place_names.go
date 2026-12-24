@@ -46,3 +46,15 @@ func LeafNames(leaf *x509.Certificate) []string {
 	}
 	return []string{}
 }
+
+// IssuerName is the name of the issuer as a person knows it: the common name,
+// or without one the organizational unit or organization. Windows picks the name
+// in the same order, so it can be compared with what an agent reports.
+func IssuerName(c *x509.Certificate) string {
+	for _, names := range [][]string{{c.Issuer.CommonName}, c.Issuer.OrganizationalUnit, c.Issuer.Organization} {
+		if len(names) != 0 && names[0] != "" {
+			return names[0]
+		}
+	}
+	return ""
+}

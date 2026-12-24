@@ -201,6 +201,29 @@ test('a refused Windows service is named with its server, and the repair or the 
   assert.match(causeBlock('worker_role_consent_required', { role: 'operator' }), /Ask an administrator to allow the role/);
 });
 
+test('Network Policy Server says what stops a change, and never restarts the service', () => {
+  const said = (code, more) => causeBlock(code, { ...more, service: 'Network policy “Büro & Gast”', policy: 'Büro & Gast', kind: 'nps', host: { hostname: 'radius1.example.test', href: '#hosts/h1' } });
+  assert.match(said('binding_nps_not_running'), /Start-Service -Name (?:'|&#39;)IAS/);
+  assert.match(said('binding_nps_policy_missing'), /Network policy “Büro &amp; Gast” on [\s\S]*renamed or deleted “Büro &amp; Gast”[\s\S]*add the present policy/);
+  // Only a command that lists the folders, and what in them is the agent's.
+  assert.match(said('binding_nps_files'), /VERNIMP-Worker-NPS- and 32 hexadecimal digits[\s\S]*configuration\.xml[\s\S]*shared secrets[\s\S]*Look at anything else before you remove it[\s\S]*Only SYSTEM can read the file[\s\S]*Get-ChildItem[\s\S]*VERNIMP-Worker-NPS-\*/);
+  assert.match(said('binding_nps_stopped'), /the agent selected the certificate, but then the service did not run[\s\S]*Start-Service/);
+  // Where somebody can have selected the former certificate: what Check again does with it, and how to keep it.
+  for (const code of ['not_running', 'stopped', 'replaced', 'differs']) {
+    assert.match(said('binding_nps_' + code), /Check again selects the new one\. To keep the former one, choose Roll back\.[\s\S]*Remove this place…/, code);
+    for (const evidence of [{ restore: true }, { deliveryCode: '' }]) assert.doesNotMatch(said('binding_nps_' + code, { evidence }), /choose Roll back/, code + ': this is the roll back');
+  }
+  assert.match(said('binding_nps_held', { evidence: { hostDetail: 'Wi-Fi + <LAN>' } }), /the change of “Wi-Fi \+ &lt;LAN&gt;” is not settled[\s\S]*Status-Worker\.ps1[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
+  // It can be the open change of this very policy.
+  assert.doesNotMatch(said('binding_nps_held', { evidence: { hostDetail: 'Büro & Gast' } }), /Open the delivery/);
+  assert.match(said('binding_nps_differs'), /RADIUS clients and connection request policies[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
+  assert.match(said('binding_nps_record_missing'), /service-changes-3\.jsonl[\s\S]*Clear-WorkerHold\.ps1 -ServiceChange/);
+  assert.match(said('binding_service_payload_required'), /Update the agent to 1\.1\.46 or later/);
+  for (const code of ['binding_nps_missing', 'binding_nps_subject']) assert.doesNotMatch(said(code), /Check again/, code);
+  for (const code of ['missing', 'not_running', 'policy_missing', 'unsupported', 'unreadable', 'files', 'subject', 'not_applied', 'stopped', 'replaced', 'differs', 'changed', 'held', 'record_missing'])
+    assert.doesNotMatch(said('binding_nps_' + code), /Restart-Service|Stop-Service|Remove-Item|by itself/, code);
+});
+
 test('AD FS with two sign-in places: both are compared, and one is recommended only where the facts agree', () => {
   const mode = (detail) => causeBlock('binding_adfs_mode_unclear', { detail });
   const remove = (page) => [...page.matchAll(/<pre class="update-command">netsh http delete sslcert hostnameport=([^<]*)</g)].map((m) => m[1]);

@@ -184,8 +184,8 @@ test('SQL Server is offered only in a system of its own', async () => {
 });
 
 test('every service that the agent can hold gets a system of its own', async () => {
-  const own = ['reporting_services', 'wmsvc', 'adfs', 'wap'].map((kind) => ({ kind, agent_platform: 'windows', params: [], own_consumer: true }));
-  const names = 'Report server, IIS Management Service, AD FS, Web Application Proxy';
+  const own = ['reporting_services', 'wmsvc', 'adfs', 'wap', 'nps'].map((kind) => ({ kind, agent_platform: 'windows', params: [], own_consumer: true }));
+  const names = 'Report server, IIS Management Service, AD FS, Web Application Proxy, Network Policy Server';
   const { V } = consoleFor('admin');
   const replies = (bindings) => answers({ kinds: [...windowsKinds, ...own], detail: activeHost, consumer: { bindings } });
   const shared = await bindingPage(V, replies([{ id: 'b', kind: 'iis' }]));

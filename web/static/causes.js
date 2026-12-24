@@ -56,6 +56,7 @@
   /** The service of a binding on a Windows host, by the name an administrator knows; '' for any other binding. */
   function serviceName(kind, params) {
     if (!WORKER_KINDS[kind] || kind === 'iis') return '';
+    if (params?.policy) return `Network policy “${params.policy}”`;
     if (kind === 'http_sys_app' || !params?.instance) return WORKER_KINDS[kind];
     return `${WORKER_KINDS[kind]} ${params.instance}`;
   }
@@ -116,7 +117,7 @@
   };
   /** Whether the host said that it holds the place: further IIS writes there are refused until released on the host. */
   const holds = (cause) => cause?.evidence?.held === true || cause?.evidence?.hostReason === 'binding_iis_write_held';
-  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy' };
+  const WORKER_KINDS = { iis: 'IIS', rdgw: 'Remote Desktop Gateway', rdp_listener: 'Remote Desktop listener', http_sys_app: 'HTTP.sys application', sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server' };
   /** The server's name for a place on a worker host (kind?name=value&…), as words; any other name as it is. */
   const placeWords = (key) => {
     const [kind, query] = String(key).split('?');
@@ -373,7 +374,7 @@
         ${ctx.extra}
         ${!named && details(system, ctx.key)}
         ${(next?.text || button) && html`<div class="cause-step">${next?.text && html`<p><strong>${waits ? 'Waiting.' : 'Next step.'}</strong> ${ctx.repair || next.text}</p>`}
-          ${waits && waitLine(ctx)}${compared(next.compare)}${next.advice && html`<p><strong>${next.advice.title}</strong> ${next.advice.text}</p><p>${next.advice.open}</p>`}${commands(next.commands, ctx.key)}${next.after && again && html`<p>${next.after}</p>`}${(button || again) && html`<div class="actions">${button}${again}</div>`}</div>`}
+          ${waits && waitLine(ctx)}${compared(next.compare)}${next.advice && html`<p><strong>${next.advice.title}</strong> ${next.advice.text}</p><p>${next.advice.open}</p>`}${commands(next.commands, ctx.key)}${next.after && again && html`<p>${next.after}</p>`}${next.keep && again && html`<p>${next.keep}</p>`}${(button || again) && html`<div class="actions">${button}${again}</div>`}</div>`}
         ${named && details(system, ctx.key)}
       </div>
     </div>`;

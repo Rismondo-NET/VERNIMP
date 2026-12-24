@@ -266,14 +266,14 @@ func TestBindingInitializationSupportAndFeature(t *testing.T) {
 		}
 	}
 	if (Lease{}).Features() != WorkerFeatures || (Lease{BindingInitialization: true}).Features() != WorkerFeatures+", binding-initialization" ||
-		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-labels, service-catalogue, certificate-details, binding-initialization" {
+		(Lease{CertificateDetails: true, BindingInitialization: true}).Features() != WorkerFeatures+", certificate-labels, service-catalogue, service-policy-names, certificate-details, binding-initialization" {
 		t.Fatal("features")
 	}
 	for code, settled := range map[string]bool{
 		"binding_ldaps_store_empty": true, "binding_ldaps_initialize_pending": true, "binding_ldaps_dc_unavailable": false,
 		"binding_ldaps_probe_unavailable": false, "binding_ldaps_store_unavailable": false, "lease_expired": false, "binding_ldaps_initialize_reverted": false,
 		"binding_adfs_mode_unclear": true, "binding_adfs_record_missing": true, "binding_adfs_farm_differs": true, "binding_adfs_not_primary": true,
-		"binding_adfs_farm_unreadable": false, "binding_adfs_node_differs": false,
+		"binding_adfs_farm_unreadable": false, "binding_adfs_node_differs": false, "binding_nps_record_missing": true, "binding_nps_differs": false,
 	} {
 		if SettledReadReason(code) != settled {
 			t.Errorf("SettledReadReason(%s) != %v", code, settled)

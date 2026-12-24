@@ -563,6 +563,8 @@ func namesOf[T any](all []T, name func(T) string) []string {
 // freeName is the wanted name in the form names have here, or the first numbered
 // one that is not taken. Creation still refuses a name somebody took in between.
 func freeName(want string, used []string) string {
+	// German letters are written out, as in a host name.
+	want = strings.NewReplacer("ä", "ae", "ö", "oe", "ü", "ue", "Ä", "Ae", "Ö", "Oe", "Ü", "Ue", "ß", "ss").Replace(want)
 	want = strings.Trim(notInName.ReplaceAllString(want, " "), " ._-")
 	if want == "" {
 		want = "System"

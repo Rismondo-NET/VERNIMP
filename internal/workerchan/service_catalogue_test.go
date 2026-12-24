@@ -86,6 +86,54 @@ func TestServiceCatalogueReport(t *testing.T) {
 	}
 }
 
+// The exact name of a policy is kept as the agent sent it. A name that cannot be
+// used costs neither the report nor the policy: the row stays with its reason.
+func TestPolicyNamesInTheReport(t *testing.T) {
+	t.Parallel()
+	report := func(service string, u ServiceUseSeen) (ServiceUseSeen, error) {
+		got, err := resultForLease(Operation{Kind: Inventory}, catalogueReport(t, []ServiceCertificates{{Service: service, State: "read", Uses: []ServiceUseSeen{u}}}), true)
+		if err != nil {
+			return u, err
+		}
+		var saved InventoryResult
+		if err := json.Unmarshal([]byte(got), &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved.Discovery.Services[0].Uses[0], nil
+	}
+	const label = "Network policy B_ro _ Gast"
+	for name, c := range map[string]struct{ sent, want ServiceUseSeen }{
+		"exact name":       {ServiceUseSeen{Place: label, Policy: "Büro & Gast"}, ServiceUseSeen{Place: label, Policy: "Büro & Gast"}},
+		"another form":     {ServiceUseSeen{Place: label, Policy: "Büro & Gast", Manual: "form"}, ServiceUseSeen{Place: label, Policy: "Büro & Gast", Manual: "form"}},
+		"unusable name":    {ServiceUseSeen{Place: label, Manual: "name"}, ServiceUseSeen{Place: label, Manual: "name"}},
+		"hidden character": {ServiceUseSeen{Place: label, Policy: "B\u200bro"}, ServiceUseSeen{Place: label, Manual: "name"}},
+		"older agent":      {ServiceUseSeen{Place: label}, ServiceUseSeen{Place: label}},
+	} {
+		if got, err := report(NPSBinding, c.sent); err != nil || got != c.want {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+	for name, u := range map[string]ServiceUseSeen{
+		"free text reason": {Place: label, Manual: "see log"},
+		"another service":  {Place: label, Policy: "Büro"},
+	} {
+		service := NPSBinding
+		if name == "another service" {
+			service = SQLServerBinding
+		}
+		if _, err := report(service, u); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// An agent before this field, and a server before it, use the same report.
+	if raw := string(catalogueReport(t, []ServiceCertificates{{Service: NPSBinding, State: "read", Uses: []ServiceUseSeen{{Place: label}}}}).Result); strings.Contains(raw, "policy\"") || strings.Contains(raw, "manual") {
+		t.Errorf("report without the exact name: %s", raw)
+	}
+	if !strings.Contains(Lease{CertificateDetails: true}.Features(), PolicyNamesFeature) || strings.Contains(Lease{}.Features(), PolicyNamesFeature) {
+		t.Error("only an inspection asks for the names")
+	}
+}
+
 // The agent and the server hold the catalogue separately. An entry known to one
 // side only would refuse the whole inspection of a host that has the service.
 func TestServiceCatalogueMatchesTheAgent(t *testing.T) {

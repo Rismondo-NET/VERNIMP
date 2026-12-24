@@ -43,6 +43,7 @@
     wmsvc: 'IIS Management Service (Web Deploy)',
     adfs: 'AD FS farm',
     wap: 'Web Application Proxy',
+    nps: 'Network Policy Server',
     pem_files: 'PEM certificate and key files',
     pkcs12_file: 'PKCS#12 file',
     pkcs12_unit: 'Service that reads a PKCS#12 file',
@@ -62,7 +63,7 @@
   const isUnchecked = (kind) => kind?.kind === 'unchecked_unit';
   // The agent can hold a change of these services, which would stop a delivery to their neighbours.
   // A binding carries no flag, so its kind decides, for each kind with own_consumer in the manifest.
-  const OWN_CONSUMER = { sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy' };
+  const OWN_CONSUMER = { sql_server: 'SQL Server', reporting_services: 'Report server', wmsvc: 'IIS Management Service', adfs: 'AD FS', wap: 'Web Application Proxy', nps: 'Network Policy Server' };
   const ownConsumer = (kind) => !!kind && (kind.own_consumer === true || !!OWN_CONSUMER[kind.kind]);
   const ownConsumerName = (kind) => OWN_CONSUMER[kind?.kind] || placeLabel(kind);
   /** Why this consumer cannot take a binding of the kind: reserved | shared | '' */
@@ -83,7 +84,7 @@
     return beside.length > 1 ? [...new Set(beside.filter(ownConsumer).map(ownConsumerName))] : [];
   }
   // Services that the inspection reports in its service catalogue, under the name of their binding kind.
-  const CATALOGUE_KINDS = ['http_sys_app', 'reporting_services', 'sql_server', 'wap', 'wmsvc'];
+  const CATALOGUE_KINDS = ['http_sys_app', 'nps', 'reporting_services', 'sql_server', 'wap', 'wmsvc'];
   // The inspection source that tells whether each Windows service exists on the host.
   const WINDOWS_SOURCES = { iis: 'iis', rdgw: 'rdgw', rdp_listener: 'rdp_listener', ldaps: 'ldaps', winrm_https: 'winrm_https', sstp: 'sstp', rds_role: 'rds_role', adfs: 'adfs' };
 

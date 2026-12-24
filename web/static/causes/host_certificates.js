@@ -23,7 +23,7 @@
       <li>On the computer, run <code>nps.msc</code>. Open Policies, then Network Policies.</li>
       <li>In each policy with the old certificate, open Constraints, then Authentication Methods. Select Microsoft: Protected EAP (PEAP) or Microsoft: Smart Card or other certificate, choose Edit and pick the new certificate.</li>
       <li>Do the same in Connection Request Policies if a policy there sets its own authentication.</li>
-      <li>Restart the service: <code>Restart-Service -Name IAS</code></li>
+      <li>Test a sign-in. If it still shows the old certificate, restart the service IAS when nobody needs it. That also stops Remote Desktop Gateway on the same computer.</li>
       <li>Choose Inspect now in VERNIMP. The warning closes when the old certificate is no longer in use.</li>
     </ol>`,
   };

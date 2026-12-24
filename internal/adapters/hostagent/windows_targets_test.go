@@ -1,6 +1,10 @@
 package hostagent
 
 import (
+	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
 	"strings"
 	"testing"
 
@@ -167,6 +171,73 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	}
 	if got := note(host); got != "" {
 		t.Errorf("no change, but a note: %q", got)
+	}
+}
+
+type issuers map[string]string
+
+func (i issuers) IssuerInUse(_ context.Context, _ workerchan.Host, fingerprint string) (string, error) {
+	return i[fingerprint], nil
+}
+
+func TestNetworkPolicies(t *testing.T) {
+	t.Parallel()
+	a := New()
+	policy := func(name string) adapters.Binding {
+		return adapters.Binding{Kind: workerchan.NPSBinding, Params: map[string]string{"policy": name}}
+	}
+	b := policy("Büro & Gast")
+	if err := a.CheckBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	if a.BindingOverlap(b, policy("Büro & Gast")) == "" || a.BindingOverlap(b, policy("B_ro _ Gast")) != "" || a.BindingOverlap(b, policy("büro & gast")) != "" {
+		t.Error("each policy is a place of its own")
+	}
+	if a.PreviousStillServedCause(b) != "" || a.CheckPlaceKey(b, pki.ECDSAP256) != nil {
+		t.Error("no restart, and no classic key")
+	}
+	kind, _ := a.Manifest().BindingKind(workerchan.NPSBinding)
+	if !kind.ReadBackOnly || !kind.OwnConsumer {
+		t.Errorf("a sign-in cannot be checked over the network: %+v", kind)
+	}
+	leaf := func(issuer string) *x509.Certificate {
+		return &x509.Certificate{Issuer: pkix.Name{CommonName: issuer}}
+	}
+	unnamed := func(unit []string, organization string) *x509.Certificate {
+		return &x509.Certificate{Issuer: pkix.Name{OrganizationalUnit: unit, Organization: []string{organization}}}
+	}
+	for name, c := range map[string]struct {
+		leaf    *x509.Certificate
+		seen    issuers
+		changes bool
+		warns   bool
+	}{
+		"another issuer":              {leaf("Example CA 2"), issuers{"old": "Example CA 1"}, true, true},
+		"the same issuer":             {leaf("Example CA 1"), issuers{"old": "Example CA 1"}, true, false},
+		"no inspection named it":      {leaf("Example CA 2"), issuers{}, true, false},
+		"nothing changes":             {leaf("Example CA 2"), issuers{"old": "Example CA 1"}, false, false},
+		"an issuer without a name":    {leaf(""), issuers{"old": "Example CA 1"}, true, false},
+		"another, organization only":  {unnamed(nil, "Example CA 2"), issuers{"old": "Example CA 1"}, true, true},
+		"the same, organization only": {unnamed(nil, "Example CA 1"), issuers{"old": "Example CA 1"}, true, false},
+		"the same, named by its unit": {unnamed([]string{"Example CA 1"}, "Example Ltd"), issuers{"old": "Example CA 1"}, true, false},
+		"no certificate to compare":   {nil, issuers{"old": "Example CA 1"}, true, false},
+	} {
+		p := adapters.Plan{Places: []adapters.Place{{Key: b.Key(), ReplacesFingerprint: "old"}}}
+		if c.changes {
+			p.Changes = []string{b.Key()}
+		}
+		if err := errors.Join(nameServiceEffects(t.Context(), c.seen, &p, workerchan.Host{}, []adapters.Binding{b}), nameNewIssuer(t.Context(), c.seen, &p, workerchan.Host{}, c.leaf, []adapters.Binding{b})); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(p.Changes, "\n")
+		if strings.Contains(got, "The issuer changes from Example CA 1 to Example CA 2") != c.warns {
+			t.Errorf("%s: %q", name, got)
+		}
+		for _, words := range []string{"network policy Büro & Gast", "is not restarted", "must accept the new certificate", "cannot check a sign-in", "SQL Server"} {
+			if strings.Contains(got, words) != c.changes {
+				t.Errorf("%s: %q, %q", name, words, got)
+			}
+		}
 	}
 }
 

@@ -135,17 +135,17 @@ Describe 'Windows service catalogue' {
         $root = 'AB' * 20
         $eap = { '<Properties><msEAPConfiguration xmlns:dt="x" dt:dt="bin.hex">' + (-join $args) + '</msEAPConfiguration></Properties>' }
         $own = '0d00000014000000' + $script:web.Thumbprint.ToLowerInvariant() + '0000'
-        $text = '<Client name="ap" Shared_Secret="do-not-read"/><x>14000000' + ('CD' * 20) + '</x>' +
+        $text = '<Root><Client name="ap" Shared_Secret="do-not-read"/><x>14000000' + ('CD' * 20) + '</x>' +
             '<Wi-Fi name="Wi-Fi &amp; LAN">' + (& $eap $own '14000000' $root) + '</Wi-Fi><VPN name="VPN">' + (& $eap '14000000' $root) + '</VPN>' +
-            '<Plain name="Plain">' + (& $eap '1a000000') + '</Plain>'
-        $script:policies = Find-WorkerNpsPolicies $text
-        @($script:policies.Keys) | Should -Be @('Wi-Fi & LAN', 'VPN')
+            '<Plain name="Plain">' + (& $eap '1a000000') + '</Plain></Root>'
+        $script:policies = Find-WorkerNpsPolicies @{ Text = $text }
+        @($script:policies | ForEach-Object { $_.name }) | Should -Be @('Wi-Fi & LAN', 'VPN', 'Plain')
         Mock Get-WorkerNpsPolicies { return $script:policies }
         $found = (Get-TestCatalogue).nps
         $found.uses.Count | Should -Be 2
-        $found.uses[0].place | Should -BeExactly 'Network policy Wi-Fi _ LAN'
+        $found.uses[0].place | Should -BeExactly 'Policy Wi-Fi _ LAN'
         $found.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:web.RawData)
-        $found.uses[1].place | Should -BeExactly 'Network policy VPN'
+        $found.uses[1].place | Should -BeExactly 'Policy VPN'
         $found.uses[1].note | Should -BeExactly 'missing'
         $found.uses[1].Contains('fingerprint') | Should -BeFalse
         $found.state | Should -BeExactly 'read'

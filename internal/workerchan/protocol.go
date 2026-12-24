@@ -120,6 +120,10 @@ func (b Binding) Validate() error {
 		if len(b.Params) == 1 && reportServer.MatchString(b.Params["instance"]) {
 			return nil
 		}
+	case NPSBinding:
+		if len(b.Params) == 1 && policyName(b.Params[NPSPolicyParam]) {
+			return nil
+		}
 	case HTTPSysAppBinding:
 		address := b.Params["address"]
 		if len(b.Params) == 3 && canonicalPort(b.Params["port"]) && applicationID.MatchString(b.Params["app_id"]) &&

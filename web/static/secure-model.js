@@ -203,7 +203,7 @@
         const params = { ...r.params, ...r.fill };
         const row = kind ? place(kind, params, checkOf(kind, connection, { port: r.port, sni: r.sni || (r.kind === 'iis' ? r.params?.hostname : '') }))
           : { key: r.key, kind: '', params: {}, certificate: null, managed: null, effect: '', check: 'readback', endpoint: null, read: true };
-        Object.assign(row, { key: kind ? row.key : id, label: r.service || (kind ? placeWords(kind).label : r.kind === 'http_sys' ? 'Another application' : ''), detail: listener(r), certificate: cert,
+        Object.assign(row, { key: kind ? row.key : id, label: r.service || (kind ? placeWords(kind).label : r.kind === 'http_sys' ? 'Another application' : ''), detail: row.kind === 'nps' && row.detail || listener(r), certificate: cert,
           reason: kind ? r.reason || '' : r.kind === 'http_sys' ? 'Windows does not name the application. If you know it, choose HTTP.sys application under “The place is not listed”.' : r.kind ? 'VERNIMP cannot change the certificate of this service.' : r.reason, note: r.note || '',
           bindingId: r.paired?.b.id, managed: (r.paired ? managed.find((m) => m.bindingId === r.paired.b.id) : managedAt(managed, row.key)) || null });
         rows.set(id, row);
@@ -211,6 +211,16 @@
     }
     return [...rows.values()];
   }
+
+  /**
+   * The network policies that use the same certificate as this place, itself included. They are renewed together:
+   * whoever signs in through one of them checks the same certificate as before.
+   */
+  const samePolicies = (places, place) => place?.kind === 'nps' && place.certificate?.fingerprint
+    ? places.filter((p) => p.kind === 'nps' && !p.managed && !p.reason && p.certificate?.fingerprint === place.certificate.fingerprint) : place ? [place] : [];
+
+  /** The issuers in use now that did not issue the chosen certificate. Empty if VERNIMP does not know its issuer yet. */
+  const otherIssuers = (seen, next) => next ? [...new Set(seen.filter((c) => c.issuer && !c.selfSigned && c.issuer !== next).map((c) => c.issuer))] : [];
 
   /** What deserves attention first: expired, then self-signed, then by expiry, then what was not read. */
   function order(places, now) {
@@ -304,5 +314,5 @@
     };
   }
 
-  V.secureModel = { placeWords, placeText, rowNames, placeKey, parseKey, linkedPlace, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
+  V.secureModel = { placeWords, placeText, rowNames, placeKey, parseKey, linkedPlace, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, samePolicies, otherIssuers, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
 })();

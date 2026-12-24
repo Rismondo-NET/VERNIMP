@@ -78,11 +78,27 @@ test('a host offers SQL Server only for a system that takes it', () => {
   assert.match(offer({ id: 'other', name: 'Other', bindings: [{ id: 'b', kind: 'sql_server' }] }), add, 'a second instance needs another one');
 });
 
+test('a network policy is offered only when the agent can change it', () => {
+  const services = [{ service: 'nps', state: 'read', uses: [
+    { place: 'Network policy B_ro _ Gast:443:', policy: 'Büro & Gast:443:', fingerprint: sql }, { place: 'Network policy Smart card VPN', policy: 'Smart card VPN', manual: 'form', fingerprint: ftp },
+    { place: 'Network policy Wi_Fi', manual: 'name', note: 'missing' }] }];
+  const offer = (version) => V.hostInventory.usageReport({ ...base, services }, { id: 'h', state: 'active', connection_profile_id: 'p', windows_payload_version: version }).text;
+  const now = offer('1.1.46');
+  assert.match(now, /Network policy Büro &amp; Gast:443:[\s\S]*Renews when this policy is a place in VERNIMP\.[\s\S]*place=nps[\s\S]*Smart card VPN/);
+  assert.match(now, /Smart card VPN[\s\S]*Select the certificate of this policy in nps\.msc\./);
+  assert.match(now, /Wi_Fi[\s\S]*cannot use the name of this policy/, 'a name that cannot be used does not vanish');
+  assert.equal(now.match(/place=nps/g).length, 1);
+  const older = offer('1.1.44');
+  assert.match(older, /Update the Windows agent to 1\.1\.46 or later/);
+  assert.doesNotMatch(older, /place=nps/);
+});
+
 test('a restart is chosen separately and says what it does', () => {
   const page = (version, report) => V.views.host.render({ host: { id: 'h', hostname: 'server.example.test', state: 'active', mode: 'deliver', agent_version: '0.1.32',
     windows_payload_version: version, windows_role_report: report, windows_roles: report.split(':')[1], observations: { bindings: [] } }, services: [], alerts: [], connectionProfiles: [], consumers: [] }).text;
   const current = page('1.1.41', 'managed:sql_server');
   assert.match(current, /Windows agent 1\.1\.43 or later is needed for: AD FS\./);
+  assert.match(current, /Windows agent 1\.1\.46 or later is needed for: Network Policy Server\./);
   assert.doesNotMatch(current, /value="adfs"/);
   assert.match(current, /value="sql_server" checked/);
   assert.match(current, /<label class="check dependent"><input type="checkbox" name="service-role" value="sql_server_restart"\s*\/>/);
@@ -94,7 +110,11 @@ test('a restart is chosen separately and says what it does', () => {
   const farm = page('1.1.43', 'managed:adfs');
   assert.match(farm, /value="adfs" checked[^>]*><span>AD FS<small>Lets the agent on the primary server change the certificate on every server of the farm/);
   assert.match(farm, /Only this selection can allow AD FS, Report server/);
-  assert.doesNotMatch(farm, /or later is needed for/);
+  assert.match(farm, /Windows agent 1\.1\.46 or later is needed for: Network Policy Server\./);
+  const radius = page('1.1.46', 'managed:adfs');
+  assert.doesNotMatch(radius, /or later is needed for/);
+  assert.match(radius, /value="nps"\s*\/><span>Network Policy Server<small>[^<]*shared secrets of the RADIUS clients[^<]*only SYSTEM can read it/);
+  assert.doesNotMatch(radius, /nps_restart/, 'the agent never restarts this service');
 });
 
 test('the role is offered only for an agent that knows it', () => {
