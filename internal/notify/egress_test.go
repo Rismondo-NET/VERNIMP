@@ -16,16 +16,11 @@ func (r receiverAnswers) LookupNetIP(context.Context, string, string) ([]netip.A
 	return r, nil
 }
 
-func TestNotificationPrivateAnswerNeedsExplicitRange(t *testing.T) {
+func TestNotificationReachesAPrivateServerButNeverItself(t *testing.T) {
 	t.Parallel()
-	// The only possible socket destination is loopback, and cancellation
-	// stops I/O even when running this assertion on older code.
+	// Cancellation stops every connection attempt.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	wire := transport{clk: clock.Real(), guard: &netguard.Guard{
-		LoopbackForTests: true,
-		Resolver:         receiverAnswers{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.99.0.5")},
-	}}
 	p := profile{Channel: Channel{Settings: map[string]json.RawMessage{
 		"host": json.RawMessage(`"relay.example.test"`),
 		"port": json.RawMessage(`443`),
@@ -33,24 +28,29 @@ func TestNotificationPrivateAnswerNeedsExplicitRange(t *testing.T) {
 		"to":   json.RawMessage(`["receiver@example.test"]`),
 	}}}
 	m := Message{ID: "test-message"}
-	sends := map[string]func(profile) Result{
-		"HTTPS": func(p profile) Result {
-			return wire.post(ctx, p, m.ID, "https://relay.example.test", nil, map[string][]string{}, "not_required")
+	sends := map[string]func(transport) Result{
+		"HTTPS": func(w transport) Result {
+			return w.post(ctx, p, m.ID, "https://relay.example.test", nil, map[string][]string{}, "not_required")
 		},
-		"SMTP":   func(p profile) Result { return (smtpKind{}).send(ctx, wire, p, m) },
-		"Syslog": func(p profile) Result { return (syslogKind{}).send(ctx, wire, p, m) },
+		"SMTP":   func(w transport) Result { return (smtpKind{}).send(ctx, w, p, m) },
+		"Syslog": func(w transport) Result { return (syslogKind{}).send(ctx, w, p, m) },
 	}
 	for name, send := range sends {
-		t.Run(name, func(t *testing.T) {
-			delete(p.Settings, "private_addresses")
-			if got := send(p); got.State != Parked || got.Cause == nil || got.Cause.Code != "notification_address_refused" {
-				t.Fatalf("want private-address refusal, got %+v", got)
+		to := func(addresses ...string) Result {
+			var answers receiverAnswers
+			for _, a := range addresses {
+				answers = append(answers, netip.MustParseAddr(a))
 			}
-			p.Settings["private_addresses"] = json.RawMessage(`["10.99.0.0/16"]`)
-			if got := send(p); len(got.Steps) == 0 || got.Steps[0] != (Step{"resolved", "ok"}) {
-				t.Fatalf("explicit range did not permit resolution, got %+v", got)
+			return send(transport{clk: clock.Real(), guard: &netguard.Guard{Resolver: answers}})
+		}
+		if got := to("10.99.0.5"); len(got.Steps) == 0 || got.Steps[0] != (Step{"resolved", "ok"}) {
+			t.Errorf("%s: a private server was refused: %+v", name, got)
+		}
+		for _, refused := range [][]string{{"127.0.0.1"}, {"169.254.169.254"}, {"10.99.0.5", "::1"}} {
+			if got := to(refused...); got.State != Parked || got.Cause == nil || got.Cause.Code != "notification_address_blocked" {
+				t.Errorf("%s: %v: %+v", name, refused, got)
 			}
-		})
+		}
 	}
 }
 

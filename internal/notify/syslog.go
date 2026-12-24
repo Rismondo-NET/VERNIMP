@@ -96,7 +96,7 @@ func (syslogKind) validate(p profile) error {
 func (syslogKind) send(ctx context.Context, t transport, p profile, m Message) Result {
 	var r Result
 	host, port := setting[string](p, "host"), setting[int](p, "port")
-	d, err := t.destination(ctx, host, p)
+	d, err := t.destination(ctx, host)
 	if err != nil {
 		return resolutionFailure(r, err)
 	}

@@ -49,7 +49,7 @@ func (t transport) post(ctx context.Context, p profile, messageID, raw string, b
 	if err != nil {
 		return r.failed(Parked, "request", "notification_message_invalid", "The channel address is invalid.")
 	}
-	d, err := t.destination(ctx, u.Hostname(), p)
+	d, err := t.destination(ctx, u.Hostname())
 	if err != nil {
 		return resolutionFailure(r, err)
 	}

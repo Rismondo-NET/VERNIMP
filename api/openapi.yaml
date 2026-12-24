@@ -1885,10 +1885,6 @@ paths:
                   type: string
                   maxLength: 128
                   description: Path suffix such as /fail. Empty sends healthy heartbeats only.
-                privateAddresses:
-                  allOf:
-                  - $ref: '#/components/schemas/PrivateDestinationAddresses'
-                  description: Omit to keep the current list. Send an empty array to allow only public addresses.
                 url:
                   type: string
                   maxLength: 4096
@@ -15908,13 +15904,11 @@ components:
       properties:
         heartbeat:
           type: object
-          required: [enabled, intervalMinutes, failureSuffix, privateAddresses, urlConfigured, result]
+          required: [enabled, intervalMinutes, failureSuffix, urlConfigured, result]
           properties:
             enabled: {type: boolean}
             intervalMinutes: {type: integer}
             failureSuffix: {type: string}
-            privateAddresses: {$ref: '#/components/schemas/PrivateDestinationAddresses'}
-            privateAddressesPending: {type: boolean, description: True while the upgrade lookup holds heartbeat sends.}
             urlConfigured: {type: boolean}
             lastAttempt: {type: string, format: date-time}
             lastSuccess: {type: string, format: date-time}
@@ -17655,23 +17649,12 @@ components:
         bindings_failed: {type: integer, minimum: 0}
         bindings_in_progress: {type: integer, minimum: 0}
         bindings_not_verified: {type: integer, minimum: 0}
-    PrivateDestinationAddresses:
-      type: array
-      items: {type: string}
-      description: >
-        RFC 1918 IPv4 or unique local IPv6 addresses and CIDR ranges. Zone IDs are refused and CIDRs are masked on save.
-        An empty list permits public addresses, which here excludes private ranges and unusable, broadcast, multicast,
-        loopback, link-local and metadata addresses, 100.64.0.0/10, 198.18.0.0/15, 240.0.0.0/4, 192.0.0.0/24,
-        fec0::/10, 2001:db8::/32, and local-use NAT64 64:ff9b:1::/48.
-        The guard checks embedded IPv4 addresses in standard forms including SIIT. Local-use NAT64 needs
-        a deployment-specific prefix to interpret. Entries cannot override a blocked address.
     NotificationSettings:
       type: object
       description: Non-secret fields declared by the selected kind. Replace this object on update.
       additionalProperties: false
       properties:
         host: {type: string}
-        private_addresses: {$ref: '#/components/schemas/PrivateDestinationAddresses'}
         port: {type: integer, minimum: 1, maximum: 65535}
         tls_mode: {type: string, enum: [starttls, implicit]}
         username: {type: string, description: Optional SMTP login; requires password when set.}
@@ -17713,8 +17696,6 @@ components:
         kind: {type: string}
         settings: {$ref: '#/components/schemas/NotificationSettings'}
         secret_set: {type: object, additionalProperties: {type: boolean}, description: Present keys are set. An absent key is unset.}
-        private_addresses_pending: {type: boolean, description: True while the upgrade lookup holds delivery.}
-        private_addresses_unusable: {type: boolean, description: True when a stored destination needs an administrator edit before delivery can resume.}
     CustomerReportProvider:
       type: object
       additionalProperties: false

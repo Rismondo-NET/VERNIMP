@@ -45,7 +45,6 @@ var raisedAlerts = map[string][]alertCase{
 	`app/cells.go | kind | condition`:                                                          {{"tenant", "tenant-1", "device_claimed_by_other_tenant"}},
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
 	`app/consolehost.go | "system" | ConditionConsoleNames`:                                    {{"system", "console", "console_names"}},
-	`app/monitoring.go | "system" | condition`:                                                 {{"system", "destinations", cause.DestinationAddressesPending}, {"system", "destinations", cause.NotificationChannelUnusable}},
 	`lifecycle/revoked_in_use.go | "certificate" | cause.RevokedInUse`:                         {{"certificate", "a", cause.RevokedInUse}},
 	`lifecycle/leaked_key.go | "certificate" | cause.LeakedKey`:                                {{"certificate", "a", cause.LeakedKey}},
 	`lifecycle/redelivery.go | "consumer" | condition`:                                         {{"consumer", "target", "deploy_failed:b"}},

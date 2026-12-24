@@ -226,7 +226,7 @@ var walkBodies = map[string][]func(walkIDs) any{
 		return walkObject("revision", "none", "environment", "lab", "action", "allow", "addresses", []string{"10.99.0.1"}, "ownPassword", adminPassword)
 	}},
 	"PUT /api/v1/settings/heartbeat": {func(id walkIDs) any {
-		return walkObject("enabled", false, "intervalMinutes", 5, "failureSuffix", "", "privateAddresses", []string{})
+		return walkObject("enabled", false, "intervalMinutes", 5, "failureSuffix", "")
 	}},
 }
 

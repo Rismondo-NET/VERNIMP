@@ -16,15 +16,14 @@ import (
 // processwork.Contain or a recover, or it runs under App.keep. The others are
 // here with the reason. "file function" names all goroutines of the function.
 var bareGoroutines = map[string]string{
-	"internal/app/app.go RunUntilReload":                            "the scheduler recovers every task, net/http every request; draining only closes listeners",
-	"internal/app/est_listener.go serveEST":                         "net/http recovers every request",
-	"internal/app/worker.go startWorker":                            "net/http recovers every request",
-	"internal/app/split_serve.go serve":                             "watches only the state of this process",
-	"internal/processwork/scheduler.go dispatch":                    "Scheduler.run recovers the task",
-	"internal/engine/engine.go Tick":                                "Engine.runSafely recovers the job",
-	"internal/audit/tenant_session.go followSessions":               "waits for the copies, which recover themselves",
-	"internal/installer/command.go input":                           "the installer is a program of its own; a contained panic would leave its question open",
-	"internal/notify/address_migration.go BackfillPrivateAddresses": "recovers for each channel, so that the next one is still done",
+	"internal/app/app.go RunUntilReload":              "the scheduler recovers every task, net/http every request; draining only closes listeners",
+	"internal/app/est_listener.go serveEST":           "net/http recovers every request",
+	"internal/app/worker.go startWorker":              "net/http recovers every request",
+	"internal/app/split_serve.go serve":               "watches only the state of this process",
+	"internal/processwork/scheduler.go dispatch":      "Scheduler.run recovers the task",
+	"internal/engine/engine.go Tick":                  "Engine.runSafely recovers the job",
+	"internal/audit/tenant_session.go followSessions": "waits for the copies, which recover themselves",
+	"internal/installer/command.go input":             "the installer is a program of its own; a contained panic would leave its question open",
 }
 
 // Not part of the server: the agent serves one computer, the others are tools.

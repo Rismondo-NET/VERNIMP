@@ -210,7 +210,7 @@ func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Res
 	if err != nil {
 		return r.failed(Parked, "message", "notification_message_invalid", "The email has invalid headers and was not sent.")
 	}
-	d, err := t.destination(ctx, host, p)
+	d, err := t.destination(ctx, host)
 	if err != nil {
 		return resolutionFailure(r, err)
 	}
@@ -304,11 +304,11 @@ func tlsFailure(r Result) Result {
 }
 
 func resolutionFailure(r Result, err error) Result {
-	if errors.Is(err, netguard.ErrBlockedAddress) {
-		return r.failed(Parked, "resolved", "notification_address_blocked", "The receiver uses a blocked address. The allowed private addresses list cannot allow it.")
+	if errors.Is(err, netguard.ErrTenantNetwork) {
+		return r.failed(Parked, "resolved", "notification_address_refused", "The server of this channel is in a network that is not assigned to this tenant. Enter another server, or ask the platform administrator to assign the network for notifications.")
 	}
 	if errors.Is(err, netguard.ErrRefused) {
-		return r.failed(Parked, "resolved", "notification_address_refused", "The receiver address was blocked. Check the destination and its allowed private addresses.")
+		return r.failed(Parked, "resolved", "notification_address_blocked", "The server of this channel has an address that VERNIMP never connects to, such as its own or a link-local address. Enter another server.")
 	}
 	return r.failed(Retrying, "resolved", "notification_resolution_failed", "The channel server name could not be resolved.")
 }
