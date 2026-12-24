@@ -1773,7 +1773,9 @@
       const report = await load('retention');
       const consumers = [...new Map(report.items.map((row) => [row.consumerId, row.consumerName]))];
       const items = report.items.filter((row) => (!consumer || row.consumerId === consumer) && (!state || row.state === state));
-      return { ...report, items, consumers, consumer, state };
+      // What a removal cannot see, said once for each kind of system in the report.
+      const notChecked = [...new Set(report.items.map((row) => row.cleanupNotChecked).filter(Boolean))];
+      return { ...report, items, consumers, consumer, state, notChecked };
     },
     render: ({ generatedAt, items, consumers, consumer, state, automatic }) => html`${title('Certificate retention', automatic ? 'Automatic cleanup is on. Production requires approval for each import.' : 'Automatic cleanup is off. Review previous versions across systems.')}
       ${panel('Versions by system', html`<p>Report generated ${V.ui.when(generatedAt)}. A past import cannot prove that a certificate is unused. Check other services and rollback requirements before retirement.</p>
@@ -1800,7 +1802,7 @@
                 : item.dueForRecheck && button('Review cleanup…', { action: 'review-cleanup', data: { id: item.receiptId } })}`,
         ]), 'Certificate retention by system') : html`<p>${consumer || state ? 'No versions match these filters.' : 'No delivery history to review yet.'}</p>`}`, { count: items.length })}
       ${panel('Retention policy for all systems', html`<div id="retention-policy"></div>`)}`,
-    bind(root, { graceDays, automatic }) {
+    bind(root, { graceDays, automatic, notChecked }) {
       root.querySelector('#retention-filters').addEventListener('change', () => {
         const query = new URLSearchParams();
         for (const key of ['consumer', 'state']) {
@@ -1814,7 +1816,7 @@
         fields: [{ name: 'graceDays', type: 'number', label: 'Minimum days before review', min: 1, max: 365, value: graceDays, required: true,
           hint: 'Applies to all systems. Current and rollback versions stay protected.' },
           { name: 'automatic', type: 'checkbox', label: 'Automatically remove unused imports on supported systems', value: !!automatic,
-            hint: 'After the grace period, VERNIMP checks ownership, live endpoints, rollback and device references. Only the device copy is removed. Every production removal requires a separate approval.' }],
+            hint: ['After the grace period, VERNIMP checks ownership, live endpoints, rollback and device references. Only the device copy is removed. Every production removal requires a separate approval.', ...notChecked].join(' ') }],
         onSubmit: (body) => api.call('setRetention', { body }),
         onSuccess() { V.ui.toast('Retention policy saved.'); V.app.reload(); },
       });
@@ -1829,7 +1831,8 @@
       question: { action: 'retire_import', deploymentId: item.receiptId },
       body: html`<p>Remove the device copy of ${item.certificateName} · v${item.versionNumber} from ${item.consumerName}.</p>
         <p><code class="break">${item.objectName}</code> ${fingerprint(item.fingerprint)}</p>
-        <p>The scheduler may act as soon as approval is granted. It checks the current endpoints and device references again. The previous good version, vault copy and history stay in place.</p>`,
+        <p>The scheduler may act as soon as approval is granted. It checks the current endpoints and device references again. The previous good version, vault copy and history stay in place.</p>
+        ${item.cleanupNotChecked && html`<p>${item.cleanupNotChecked}</p>`}`,
       confirm: 'Close', prepareOnly: true, tone: 'danger',
     });
     V.app.reload();

@@ -61,6 +61,10 @@ type Capabilities struct {
 	// entered for it. The target replaces its own server certificate and key,
 	// so a pinned key alone would break the connection with every renewal.
 	RequiresTrustedCA bool `json:"requires_trusted_ca,omitempty"`
+	// RetirementNotChecked tells people which uses of a certificate
+	// ImportRetirer cannot see on this kind of target. The retention page and
+	// the approval of a removal show it.
+	RetirementNotChecked string `json:"-"`
 	// ChangesPlatform (changes_platform): delivering here changes the
 	// installation itself, such as the console's own certificate. Such a
 	// target belongs to the default tenant only. Not published in the API yet.
@@ -678,6 +682,9 @@ func (e *PlaceError) Unwrap() error { return e.Err }
 type State struct {
 	ObjectExists      bool
 	ObjectFingerprint string
+	// ObjectKeyMissing: the target holds the object without its private key, so
+	// it cannot be selected. False if the target does not say.
+	ObjectKeyMissing bool `json:"-"`
 	// Bindings maps a binding key to the object names selected there.
 	Bindings map[string][]string
 	// Fingerprints maps a binding key to the fingerprint of the certificate the

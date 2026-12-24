@@ -31,7 +31,9 @@ func (s *Server) retentionReport(c *call) (int, any, error) {
 		i := &out.Items[n]
 		a, err := s.Service.Adapters.Get(i.Adapter)
 		if err == nil {
-			_, i.Supported = a.(adapters.ImportRetirer)
+			if _, i.Supported = a.(adapters.ImportRetirer); i.Supported {
+				i.NotChecked = a.Manifest().Capabilities.RetirementNotChecked
+			}
 		}
 		i.Due = i.Supported && due[i.ReceiptID]
 		if i.Due {

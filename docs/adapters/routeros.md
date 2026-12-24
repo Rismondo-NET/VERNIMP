@@ -35,7 +35,7 @@ Signing takes a moment. Wait until the certificate shows a fingerprint under **S
 
 | Policy | Why VERNIMP needs it |
 | --- | --- |
-| `read` | Read the version, services, certificates and where they are used |
+| `read` | Read the version, services, certificates and the menus that can use one |
 | `write` | Import a certificate and select it |
 | `ftp` | Write the certificate file that the import reads |
 | `api`, `rest-api` | Sign in to the REST API |
@@ -74,7 +74,26 @@ Between upload and import the certificate and its key are in a file on the route
 
 ## Former certificates
 
-Replaced certificates stay on the router, so that you can go back to them. Retention cleanup does not remove them: RouterOS does not stop anyone from removing a certificate that is still in use. Remove old entries named `vernimp-…` under **System → Certificates** when nothing uses them.
+Replaced certificates stay on the router until retention cleanup removes them. It is off by default: **Systems → More → Old certificates → Automatically remove unused imports on supported systems**. For production, each removal needs its own approval.
+
+VERNIMP removes only a certificate that it imported itself. It has to stand on the router under its name, with its fingerprint and its private key, and be the same entry before and after the check. One that was renamed or replaced stays, and the job says so. The current one, the one that **Roll back…** needs, intermediate certificates and certificates of other origin stay. If the one for **Roll back…** has lost its private key, nothing is removed.
+
+RouterOS does not stop anyone from removing a certificate that is still in use, so VERNIMP looks for uses first. It reads these menus and keeps the certificate if any setting in them holds its name, or a certificate setting holds its ID. A comment with the name counts too:
+
+| Area | Menus |
+| --- | --- |
+| Services | `/ip/service`, `/ip/reverse-proxy`, `/ip/hotspot/profile`, `/user-manager`, `/radius`, `/certificate/scep-server` |
+| VPN | `/interface/sstp-server/server`, `/interface/sstp-client`, `/interface/ovpn-server/server`, `/interface/ovpn-client`, `/ip/ipsec/identity` |
+| Wi-Fi and 802.1X | `/interface/wifi` with `configuration`, `network`, `security`, `cap` and `capsman`; `/cmr/wifi`; `/caps-man` with `manager`, `security`, `configuration`, `interface` and `actual-interface-configuration`; `/interface/wireless` with `security-profiles` and `cap`; `/interface/dot1x/client` |
+| Management and other | `/tr069-client`, `/openflow`, `/tool/netwatch`, `/system/keymat-provider`, `/iot/mqtt/brokers`, `/iot/lora/servers`, `/iot/wiliot/servers` |
+
+VERNIMP reads the complete entries of these menus and stores none of them. Leave the policy `sensitive` out of its group; it is not needed.
+
+A menu that the router does not have is skipped. If any other menu cannot be read, or its answer leaves out the certificate setting, nothing is removed, and the job names the menu. VERNIMP reads the services last, checks its own rules once more and then removes the certificate.
+
+RouterOS has no lock. A selection made by hand in the few seconds before the removal is not noticed. From the first menu to the removal at most 5 seconds may pass; a virtual router took 2.4 seconds for the menus. If it takes longer, nothing is removed, and VERNIMP repeats the check later.
+
+**Not checked:** scripts, the scheduler, and settings that a newer RouterOS release adds. Do not name a `vernimp-…` certificate in a script: the name changes with every renewal.
 
 ## Results and recovery
 
@@ -93,6 +112,9 @@ Replaced certificates stay on the router, so that you can go back to them. Reten
 | The import is confirmed, but the certificate does not appear | Stops | The router probably holds another certificate with the same key. Issue the certificate with a new key, or remove the other one if nothing uses it, then retry |
 | VERNIMP cannot delete its file | Stops and names the file | Delete it under **Files**, then retry |
 | The selection changed after the preview | Stops and does not overwrite it | Check who changed it, then preview again |
+| An old certificate is possibly still in use, or a menu cannot be read | Keeps the certificate and names the menu, and for a use also the field | Select another certificate there, take its name out, or restore the access, then retry the job |
+| The check before a removal takes longer than 5 seconds | Keeps the certificate and repeats the check with increasing intervals | Nothing. If the job stops, check the load of the router and the connection, then retry |
+| An old certificate was renamed or replaced on the router, or has lost its private key | Keeps it | Remove it under **System → Certificates** if nothing uses it, then retry the job |
 
 ## API and evidence
 
@@ -104,6 +126,7 @@ The writes below are the only ones VERNIMP can send. Everything else is refused 
 | `POST /rest/certificate/import` | Import such a file, with `trusted=no` and `no-key-export=yes` |
 | `PATCH /rest/ip/service/<id>` | The setting `certificate` only |
 | `POST /rest/interface/sstp-server/server/set` | The setting `certificate` only |
+| `DELETE /rest/certificate/<id>` | Cleanup of its own certificates |
 
 "Measured" means: seen on one virtual router with RouterOS 7.24.8. No physical router and no other release was tried.
 
@@ -119,7 +142,12 @@ The writes below are the only ones VERNIMP can send. Everything else is refused 
 | `invalid-after` is the local time of the router. `/system/clock` gives the offset. | Measured |
 | RouterOS removes a certificate that is in use without a warning | Measured |
 | How the router answers for a menu it does not have, and for a user without a right | Measured |
+| Cleanup of former certificates: one that an SSTP client still names stays and the job names the menu, one that nothing uses is removed, and **Roll back…** works afterwards | Measured |
 | Selection for the reverse proxy, lost answers, a restart during a delivery | Local model only |
+| Menus that can name a certificate | Documented: every setting of the type certificate in the CLI reference. Measured for the base package: no menu is missing. Packages that were not installed there are not measured: wireless, caps-man, user-manager, iot, tr069-client, openflow, cmr. |
+| The name of a selected certificate stands in the answer | Measured for `/ip/service` (`www-ssl`), `/radius`, `/ip/ipsec/identity`, the SSTP and OpenVPN clients, the OpenVPN server, the 802.1X client, Wi-Fi security, CAPsMAN and CAP, the hotspot profile and Netwatch |
+| Passwords in these answers come as `*****` | Measured |
+| A menu without records states its certificate setting also when nothing is selected | Measured for the base package: `none` for the SSTP server, CAP, `api-ssl` and `reverse-proxy`, `auto` for CAPsMAN. For other packages not measured. If a router leaves it out, cleanup removes nothing |
 | Requests, answers and errors of the REST API, the 60 second limit, rights | Documented: manual.mikrotik.com, Developer guides → REST API; User |
 | `trusted`, `no-key-export` | Documented: manual, Certificates; CLI reference `/certificate/import`; changelogs 7.15 and 7.16 |
 | Services, `none`, dynamic entries of the same name, `rest-secure` | Documented: CLI reference `/ip/service`, `/ip/service/webserver` |

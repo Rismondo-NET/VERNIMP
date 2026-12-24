@@ -346,7 +346,7 @@ func (r Retirement) verifyReplacement(ctx context.Context, old subject, t adapte
 			if err != nil {
 				return nil, err
 			}
-			if !b.ObjectExists || b.ObjectFingerprint != i.Fingerprint || i.Fingerprint == old.ver.Fingerprint {
+			if !b.ObjectExists || b.ObjectKeyMissing || b.ObjectFingerprint != i.Fingerprint || i.Fingerprint == old.ver.Fingerprint {
 				return nil, retirementHold()
 			}
 			// The kept copy is what a rollback would select. It counts only

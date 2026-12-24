@@ -60,6 +60,7 @@ func New() *Adapter { return &Adapter{} }
 
 var (
 	_ adapters.ImportRecorder            = (*Adapter)(nil)
+	_ adapters.ImportRetirer             = (*Adapter)(nil)
 	_ adapters.ConnectionSecretValidator = (*Adapter)(nil)
 )
 
@@ -81,7 +82,8 @@ func (*Adapter) Manifest() adapters.Manifest {
 		SignIn:       &adapters.SignIn{Port: 443, Credential: "User name and password", Format: "username:password"},
 		BindingKinds: kinds,
 		ConfigSchema: []adapters.Field{},
-		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingAffectsControlChannel: true},
+		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingAffectsControlChannel: true,
+			RetirementNotChecked: "On a MikroTik router, VERNIMP does not check scripts, or settings that a newer RouterOS release adds. A selection made by hand in the few seconds before the removal is not noticed."},
 	}
 }
 
@@ -157,10 +159,10 @@ func checkVersion(ctx context.Context, t adapters.Target) error {
 
 // certificate is one entry of /certificate.
 type certificate struct {
-	name, fingerprint string
-	key               bool
-	localNotAfter     time.Time // on the clock of the router, see offset
-	dnsNames          []string
+	id, name, fingerprint string
+	key                   bool
+	localNotAfter         time.Time // on the clock of the router, see offset
+	dnsNames              []string
 }
 
 func fingerprint(s string) string {
@@ -183,7 +185,7 @@ func certificates(ctx context.Context, t adapters.Target) ([]certificate, string
 			return nil, served, remote.Errorf(remote.Conflict, "RouterOS listed a certificate without an unambiguous name")
 		}
 		names[r["name"]] = true
-		c := certificate{name: r["name"], fingerprint: fingerprint(r["fingerprint"]), key: r.yes("private-key")}
+		c := certificate{id: r[".id"], name: r["name"], fingerprint: fingerprint(r["fingerprint"]), key: r.yes("private-key")}
 		if at, err := time.Parse(time.DateTime, r["invalid-after"]); err == nil {
 			c.localNotAfter = at
 		}
@@ -523,7 +525,7 @@ func (*Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bs
 	st := adapters.State{Bindings: map[string][]string{}, Fingerprints: map[string]string{}, EmptySelections: map[string]bool{},
 		ServedFingerprints: map[string]string{}, Endpoints: map[string]adapters.Endpoint{}}
 	if c := named(all, name); c != nil {
-		st.ObjectExists, st.ObjectFingerprint = true, c.fingerprint
+		st.ObjectExists, st.ObjectFingerprint, st.ObjectKeyMissing = true, c.fingerprint, !c.key
 	}
 	now, err := selections(ctx, t, wanted)
 	if err != nil {

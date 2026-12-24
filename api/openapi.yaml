@@ -10555,6 +10555,7 @@ paths:
                         eligible: {type: boolean, description: Stored evidence alone cannot authorize deletion.}
                         receiptId: {type: string, description: Deployment that created this object.}
                         cleanupSupported: {type: boolean}
+                        cleanupNotChecked: {type: string, description: Uses of a certificate that a removal cannot see on this kind of system. Absent if there are none.}
                         dueForRecheck: {type: boolean}
                         cleanupJobId: {type: string}
                         cleanupState: {type: string}

@@ -71,7 +71,7 @@ func allowed(method, path string, body any) bool {
 	case selectBody:
 		return b.Certificate != "" && (method == http.MethodPatch && id(serviceMenu) || method == http.MethodPost && path == sstpMenu+"/set")
 	case nil:
-		return method == http.MethodDelete && id(fileMenu)
+		return method == http.MethodDelete && (id(fileMenu) || id(certificateMenu))
 	}
 	return false
 }
