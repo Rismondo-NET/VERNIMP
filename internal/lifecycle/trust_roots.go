@@ -79,7 +79,9 @@ type ComputerRoot struct {
 	// Removal: the change that failed was a removal.
 	Removal bool `json:"removal,omitempty"`
 	// Before: the root was there before VERNIMP, which never removes it.
-	Before    bool      `json:"before,omitempty"`
+	Before bool `json:"before,omitempty"`
+	// Source is the file that brings it in then, if a Linux agent found it.
+	Source    string    `json:"source,omitempty"`
 	Seen      time.Time `json:"seen,omitzero"`
 	Requested time.Time `json:"requested"`
 	Cause     string    `json:"cause,omitempty"`
@@ -428,6 +430,9 @@ func computerRoot(r store.HostRoot) ComputerRoot {
 		v.State = rootNotChecked
 	case r.Trusted:
 		v.State, v.Before = rootIsTrusted, !r.Added
+		if v.Before {
+			v.Source = r.Source
+		}
 	}
 	return v
 }

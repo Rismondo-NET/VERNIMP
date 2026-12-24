@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,6 +102,69 @@ func TestTrustableRootsAreInternal(t *testing.T) {
 		got, err := TrustableRoots(c.ca)
 		if err != nil || len(got) != c.want {
 			t.Errorf("%s private=%t: %d roots, want %d: %v", c.ca.Source, c.ca.PrivateDirectory, len(got), c.want, err)
+		}
+	}
+}
+
+// A file is named only for a root that is there and that VERNIMP did not add,
+// and only as a path that a person can read.
+func TestRootResultSource(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	read := Operation{Kind: ReadRoot, Root: &RootTrust{}}
+	const path = "/etc/pki/ca-trust/source/anchors/example.pem"
+	for _, c := range []struct {
+		result RootResult
+		want   bool
+	}{
+		{RootResult{Trusted: &yes, Added: &no, Source: path}, true},
+		{RootResult{Trusted: &yes, Added: &no, Source: "/etc/Beispiel Zertifikate/würzel.crt"}, true},
+		{RootResult{Trusted: &yes, Added: &no}, true},
+		{RootResult{Trusted: &yes, Added: &yes, Source: path}, false},
+		{RootResult{Trusted: &no, Added: &no, Source: path}, false},
+		{RootResult{Trusted: &yes, Added: &no, Source: "example.pem"}, false},
+		{RootResult{Trusted: &yes, Added: &no, Source: "/etc/a\nb"}, false},
+		{RootResult{Trusted: &yes, Added: &no, Source: "/etc/‮gnp.crt"}, false},
+		{RootResult{Trusted: &yes, Added: &no, Source: "/etc/\xff"}, false},
+		{RootResult{Trusted: &yes, Added: &no, Source: "/" + strings.Repeat("a", 4096)}, false},
+	} {
+		if got := c.result.valid(read); got != c.want {
+			t.Errorf("%q: %t", c.result.Source, got)
+		}
+	}
+}
+
+// A root that is still trusted counts as removed on Linux only with the file that
+// brings it in. An agent for Windows names none.
+func TestRootRemovalNeedsAProof(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	for _, c := range []struct {
+		action         string
+		result         RootResult
+		windows, linux bool
+	}{
+		{RootRemove, RootResult{Trusted: &no, Added: &no}, true, true},
+		{RootRemove, RootResult{Trusted: &yes, Added: &no, Source: "/etc/example.pem"}, true, true},
+		{RootRemove, RootResult{Trusted: &yes, Added: &no}, true, false},
+		{RootRemove, RootResult{Trusted: &yes, Added: &yes}, false, false},
+		{RootInstall, RootResult{Trusted: &yes, Added: &yes}, true, true},
+		{RootInstall, RootResult{Trusted: &yes, Added: &no, Source: "/etc/example.pem"}, true, true},
+		{RootInstall, RootResult{Trusted: &yes, Added: &no}, true, false}, // the file can be gone, and the list only old
+		{RootInstall, RootResult{Trusted: &no, Added: &no}, false, false},
+	} {
+		if windows, linux := rootDone(c.action, c.result), rootProven(c.action, c.result); windows != c.windows || linux != c.linux {
+			t.Errorf("%s, trusted %t, added %t, %q: Windows %t, Linux %t", c.action, *c.result.Trusted, *c.result.Added, c.result.Source, windows, linux)
+		}
+	}
+}
+
+func TestTrustRootsReportOfEachSystem(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{TrustRootsBlocked, TrustRootsOff, TrustRootsUnsupported, TrustRootsUnclear, "other"} {
+		windows, linux := v == TrustRootsBlocked, v != TrustRootsBlocked && v != "other"
+		if validTrustRoots(v, false) != windows || validTrustRoots(v, true) != linux {
+			t.Errorf("%s: Windows %t, Linux %t", v, !windows, !linux)
 		}
 	}
 }

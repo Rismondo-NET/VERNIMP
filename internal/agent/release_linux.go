@@ -22,7 +22,7 @@ import (
 var errLinuxReleaseUsage = errors.New("usage: vernimp-agent release [--key SHA256]")
 
 // linuxAsideName is where a release and a setup keep an agent, and all below it.
-var linuxAsideName = regexp.MustCompile(`^/(var/lib|etc)/vernimp-agent\.(released|before)-[0-9]{8}T[0-9]{6}Z(/|$)`)
+var linuxAsideName = regexp.MustCompile(`^/(var/lib|etc)/vernimp-agent(-roots)?\.(released|before)-[0-9]{8}T[0-9]{6}Z(/|$)`)
 
 // linuxSelf is this program, also when it is not installed.
 func linuxSelf() string {
@@ -60,12 +60,19 @@ func linuxYes(input io.Reader, out io.Writer, question string) bool {
 
 // keyDigest names the agent of this host as the console does.
 func (h linuxHost) keyDigest() string {
-	if key, err := linuxLoadIdentityKey(h.paths.state); err == nil {
-		if der, err := x509.MarshalPKIXPublicKey(key.Public()); err == nil {
-			return linuxDigest(der)
-		}
+	if digest, err := linuxKeyDigest(h.paths.state); err == nil {
+		return digest
 	}
 	return "unknown, it is missing or cannot be read"
+}
+
+func linuxKeyDigest(state string) (string, error) {
+	key, err := linuxLoadIdentityKey(state)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(key.Public())
+	return linuxDigest(der), err
 }
 
 // openRecords names what the server of the agent may not know yet.
@@ -80,16 +87,16 @@ func (h linuxHost) openRecords() (open string) {
 }
 
 // shown is what a release tells of the agent besides its key: the directories
-// that are here, the settings and the root.
+// that are here, the settings, the root and the receipts of trusted roots.
 func (h linuxHost) shown() (dirs []string, all string) {
-	for _, dir := range []string{h.paths.configDir, h.paths.state} {
+	for _, dir := range []string{h.paths.configDir, h.paths.roots, h.paths.state} {
 		if !linuxMissing(dir) {
 			dirs = append(dirs, dir)
 		}
 	}
 	config, _ := linuxReadPrivate(h.paths.config, linuxJSONLimit)
 	root, _ := linuxReadPrivate(h.paths.root, linuxJSONLimit)
-	return dirs, fmt.Sprintf("%q %q %q", dirs, config, root)
+	return dirs, fmt.Sprintf("%q %q %q %q", dirs, config, root, h.trustedRoots())
 }
 
 // releasable refuses another agent or another key than somebody has seen,
@@ -128,9 +135,10 @@ func (h linuxHost) releasable(seen, ending, key string) error {
 	return fmt.Errorf(linuxUnfinished, "files-pending.json", "release")
 }
 
-// release detaches the agent as uninstall does and then sets its two directories
+// release detaches the agent as uninstall does and then sets its directories
 // aside, so that this computer can join another server. It deletes no data. The
 // settings go first: they hold what the agent may do here and whom it trusts.
+// The state goes last, see halfReleased.
 func (h linuxHost) release(ctx context.Context, c clock.Clock, args []string, input io.Reader, out io.Writer) error {
 	flags := linuxFlags("release")
 	given := flags.String("key", "", "SHA-256 of the key of the agent, for scripts: nothing asks then")
@@ -156,7 +164,11 @@ func (h linuxHost) release(ctx context.Context, c clock.Clock, args []string, in
 	for _, dir := range dirs {
 		_, _ = fmt.Fprintf(out, "  %s\n    -> %s\n", dir, dir+ending)
 	}
-	_, _ = fmt.Fprintln(out, h.openRecords()+"The certificates that it delivered stay, and so do the services that use them. The agent guide says how to undo a release.")
+	roots := h.trustedRoots()
+	if roots != "" {
+		roots += "A later agent does not remove them either. The agent guide says how to do it by hand.\n"
+	}
+	_, _ = fmt.Fprintln(out, h.openRecords()+roots+"The certificates that it delivered stay, and so do the services that use them. The agent guide says how to undo a release.")
 	if *given != "" {
 		key = strings.ToLower(*given)
 	}
@@ -175,7 +187,7 @@ func (h linuxHost) release(ctx context.Context, c clock.Clock, args []string, in
 		defer unlock()
 	}
 	open := ""
-	err = h.detach(ctx, "", check, func(err error) error {
+	err = h.detach(ctx, c, "", check, func(err error) error {
 		open = h.openRecords() // the stop can leave more
 		for _, dir := range dirs {
 			if err == nil { // synced each, so that a power failure cannot turn the order round

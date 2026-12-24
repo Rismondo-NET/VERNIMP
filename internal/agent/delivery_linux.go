@@ -52,6 +52,7 @@ type linuxDelivery struct {
 	files        linuxFiles
 	units        map[string]linuxUnit
 	servicesOff  bool
+	trust        linuxTrust
 	vault        *vault.Vault
 	fetch        func(context.Context, linuxLease) ([]byte, error)
 	cacheChanged chan struct{}
@@ -87,6 +88,8 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 		leaf, err := d.read(*o.Binding, lease.Operation.BindingPasswords)
 		fp := linuxFingerprint(leaf)
 		return workerchan.ReadResult{Fingerprint: &fp}, linuxFailure(err, "operation_failed")
+	case workerchan.ReadRoot:
+		return d.trust.look(ctx, o.Root.Fingerprint, consoleMode(mode) == modeDeliver)
 	}
 	// This check precedes the artifact request and every mutating local path.
 	if consoleMode(mode) != modeDeliver {
@@ -95,6 +98,8 @@ func (d linuxDelivery) operation(ctx context.Context, mode string, lease linuxLe
 	switch o.Kind {
 	case workerchan.ImportPFX:
 		return nil, linuxFailure(d.importPFX(ctx, lease), "pfx_failed")
+	case workerchan.TrustRoot:
+		return d.trust.change(ctx, *o.Root)
 	case workerchan.Bind:
 		err := d.bind(ctx, o, lease.Operation.BindingPasswords)
 		code := linuxFailure(err, "binding_failed")

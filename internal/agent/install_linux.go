@@ -45,10 +45,14 @@ var linuxUnitNames = []string{linuxServiceName, linuxWatchdogName, linuxWatchdog
 // temporary layout. The service and administration commands use linuxSystemPaths.
 type linuxPaths struct {
 	state, configDir, config, root, unitDir, launcher, adminImage, serviceImage, cli, scopeDropIn string
+	// The receipts of trusted roots, which the service can only read, and the
+	// lock of the root step, see linuxHost.holdRoots.
+	roots, rootsLock string
 }
 
 var linuxSystemPaths = linuxPaths{state: linuxState, configDir: linuxConfigDir, config: linuxConfigPath, root: linuxRootPath, unitDir: linuxUnitDir,
-	launcher: linuxLauncher, adminImage: linuxAdminImage, serviceImage: linuxServiceImage, cli: linuxCLI, scopeDropIn: linuxScopeDropIn}
+	launcher: linuxLauncher, adminImage: linuxAdminImage, serviceImage: linuxServiceImage, cli: linuxCLI, scopeDropIn: linuxScopeDropIn,
+	roots: linuxTrustedRoots, rootsLock: "/run/vernimp-agent-roots.lock"}
 
 func (p linuxPaths) units() []string {
 	units := make([]string, 0, len(linuxUnitNames))
@@ -72,6 +76,8 @@ type linuxHost struct {
 	image     func() ([]byte, error)
 	hostname  func() (string, error)
 	mounts    func() ([]byte, error)
+	system    string                                // the root directory, for tests. Empty: /
+	run       func(context.Context, []string) error // of the root step, for tests
 }
 
 var linuxSystemHost = linuxHost{paths: linuxSystemPaths, manage: linuxSystemd, directory: linuxDirectory, hostname: os.Hostname,
@@ -198,7 +204,7 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 			return fmt.Errorf("the agent on this computer has version %s, and this is %s. Download the current one under Agents in the console. Nothing was changed", old.InstalledVersion, version)
 		}
 		// The local grants stay, and nothing else of the previous configuration.
-		config.Paths, config.PathRules, config.Units, config.ServicesOff = old.Paths, old.PathRules, old.Units, old.ServicesOff
+		config.Paths, config.PathRules, config.Units, config.ServicesOff, config.TrustRoots = old.Paths, old.PathRules, old.Units, old.ServicesOff, old.TrustRoots
 	}
 	config.InstalledDigest, config.InstalledVersion = linuxDigest(image), version
 	if found && old == nil && o.silent {
@@ -242,7 +248,11 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	case found:
 		enrolled, err = h.replace(ctx, c, config, old, again, setup.rootPEM, image, o.silent, in, out)
 	default:
-		err = h.write(ctx, config, setup.rootPEM, image)
+		var free func()
+		if free, err = h.holdRoots(ctx, c); err == nil {
+			err = h.write(ctx, config, setup.rootPEM, image)
+			free()
+		}
 	}
 	unlock()
 	if err != nil {
@@ -297,6 +307,11 @@ func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image
 	}
 	for _, dir := range []string{filepath.Dir(p.launcher), p.unitDir, filepath.Dir(p.cli)} {
 		if err := h.directory(dir, false, false); err != nil {
+			return err
+		}
+	}
+	if config.TrustRoots {
+		if err := h.directory(p.roots, true, true); err != nil {
 			return err
 		}
 	}
@@ -417,6 +432,7 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	container := flags.String("container", "", "one Docker container that a delivery may restart")
 	quadlet := flags.String("quadlet", "", "systemd unit of one Podman Quadlet container that a delivery may restart")
 	inspection := flags.String("service-inspection", "", "on or off: read service configurations during an inspection")
+	trust := flags.String("trust-roots", "", "on or off: let VERNIMP add trusted root certificates and remove those it added")
 	if flags.Parse(args) != nil {
 		return errors.New("invalid allowlist arguments")
 	}
@@ -470,13 +486,16 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	if *inspection != "" && *inspection != "on" && *inspection != "off" || *inspection != "" && *remove {
 		return errors.New("--service-inspection takes on or off")
 	}
-	for _, v := range []string{*path, *name, *digest, *inspection} {
+	if *trust != "" && *trust != "on" && *trust != "off" || *trust != "" && *remove {
+		return errors.New("--trust-roots takes on or off")
+	}
+	for _, v := range []string{*path, *name, *digest, *inspection, *trust} {
 		if v != "" {
 			entries++
 		}
 	}
 	if entries != 1 || flags.NArg() != 0 && *name == "" {
-		return errors.New("specify one of --path, --unit, --service, --container, --quadlet, --service-inspection or --update-sha256")
+		return errors.New("specify one of --path, --unit, --service, --container, --quadlet, --service-inspection, --trust-roots or --update-sha256")
 	}
 	if *path == "" && *name == "" && (*recursive || *uids != "" || *gids != "") || *path == "" && *recursive {
 		return errors.New("directory recursion requires --path and UID/GID options require --path or --unit")
@@ -489,6 +508,9 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	}
 	if !*remove && linuxAsideName.MatchString(*path) {
 		return errors.New("this directory holds an agent that was set aside. No agent may use it")
+	}
+	if _, ok := h.trust(c, linuxConfig{}).store(); !ok && *trust == "on" {
+		return errors.New("VERNIMP changes trusted roots only on Debian, Ubuntu, Red Hat Enterprise Linux and systems based on them, with the package ca-certificates installed. Nothing was changed")
 	}
 	unlock, err := linuxAdminLock(ctx, c, filepath.Join(h.paths.configDir, "admin.lock"))
 	if err != nil {
@@ -559,6 +581,9 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	} else if *inspection != "" {
 		entry = "service inspection " + *inspection
 		config.ServicesOff = *inspection == "off"
+	} else if *trust != "" {
+		entry = "trusted root changes " + *trust
+		config.TrustRoots = *trust == "on"
 	} else {
 		entry = *digest
 		config.UpdateDigests = linuxScopeEntry(config.UpdateDigests, *digest, *remove)
@@ -579,26 +604,45 @@ func (h linuxHost) allow(ctx context.Context, c clock.Clock, args []string, out 
 	if err := h.directory(filepath.Dir(h.paths.scopeDropIn), false, true); err != nil {
 		return err
 	}
-	if err := h.manage(ctx, "stop", linuxWatchdogPath, linuxServiceName); err != nil {
+	write := func() error {
+		// A root step that began before this ends before the permission changes.
+		free, err := h.holdRoots(ctx, c)
+		if err != nil {
+			return fmt.Errorf("%w. Nothing was changed", err)
+		}
+		defer free()
+		if _, err := os.Lstat(filepath.Join(h.paths.state, "update-ready")); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339))
+		}
+		if *trust == "on" {
+			if err := h.directory(h.paths.roots, true, true); err != nil {
+				return fmt.Errorf("%s: %w", h.paths.roots, err)
+			}
+		}
+		if err := linuxAtomic(h.paths.scopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
+			return err
+		}
+		if err := linuxWriteJSON(h.paths.config, config); err != nil {
+			return err
+		}
+		if err := appendTaskOutcome(h.paths.state, c.Now(), "allowlist", map[bool]string{true: "removed", false: "added"}[*remove]+" "+entry); err != nil {
+			return err
+		}
+		return h.manage(ctx, "daemon-reload")
+	}
+	err = h.manage(ctx, "stop", linuxWatchdogPath, linuxServiceName)
+	if err == nil {
+		err = write()
+	}
+	if err := errors.Join(err, h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName)); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(filepath.Join(h.paths.state, "update-ready")); !errors.Is(err, os.ErrNotExist) {
-		startErr := h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName)
-		return errors.Join(fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339)), startErr)
-	}
-	if err := linuxAtomic(h.paths.scopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
+	switch *trust {
+	case "on":
+		_, err = fmt.Fprintln(out, "VERNIMP can now change the trusted roots of this computer. An administrator approves each root in the console, which shows this computer as ready within a few minutes.")
 		return err
-	}
-	if err := linuxWriteJSON(h.paths.config, config); err != nil {
-		return err
-	}
-	if err := appendTaskOutcome(h.paths.state, c.Now(), "allowlist", map[bool]string{true: "removed", false: "added"}[*remove]+" "+entry); err != nil {
-		return err
-	}
-	if err := h.manage(ctx, "daemon-reload"); err != nil {
-		return err
-	}
-	if err := h.manage(ctx, "start", linuxWatchdogPath, linuxServiceName); err != nil {
+	case "off":
+		_, err = fmt.Fprintln(out, "VERNIMP can no longer change the trusted roots of this computer. Roots that it added stay trusted.")
 		return err
 	}
 	return linuxPrintJSON(out, config.advertise(runtime.GOARCH))

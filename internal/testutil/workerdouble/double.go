@@ -111,8 +111,10 @@ type Double struct {
 	LDAPS *LDAPS
 	// TrustRoots is what the agent says about changing trusted roots, empty for
 	// an older one. HostRoots are the trusted ones; true: this agent added it.
+	// RootSource is the file that a Linux agent names for a root of somebody else.
 	TrustRoots string
 	HostRoots  map[string]bool
+	RootSource string
 	// Offers records, for every lease received, what it was and which
 	// features its response named.
 	Offers       []Offer
@@ -232,7 +234,11 @@ func (d *Double) request(ctx context.Context, path string, body any, peer *tls.C
 		r.Header.Set("Vernimp-Worker-DNS", "1")
 	}
 	if path == prefix+"poll" && d.TrustRoots != "" {
-		r.Header.Set(workerchan.TrustRootsHeader, d.TrustRoots)
+		header := workerchan.TrustRootsHeader
+		if d.Linux != nil {
+			header = workerchan.LinuxTrustRootsHeader
+		}
+		r.Header.Set(header, d.TrustRoots)
 	}
 	if path == prefix+"poll" && d.PayloadVersion != "" {
 		r.Header.Set("Vernimp-Worker-Payload", d.PayloadVersion)
@@ -492,7 +498,11 @@ func (d *Double) Apply(ctx context.Context, l Lease) (any, error) {
 			delete(d.HostRoots, o.Root.Fingerprint)
 			added, trusted = false, false
 		}
-		return workerchan.RootResult{Trusted: &trusted, Added: &added}, nil
+		result := workerchan.RootResult{Trusted: &trusted, Added: &added}
+		if trusted && !added {
+			result.Source = d.RootSource
+		}
+		return result, nil
 	}
 	// As the agent: the first setup's kinds run only when the poll answer
 	// offered them, and only on an agent that has them.

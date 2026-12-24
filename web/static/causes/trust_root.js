@@ -11,7 +11,12 @@
       step: (c) => ({ text: 'Choose Trust on computers at the CA. It says for each computer what to correct. Then repeat the change there.', want: 'link',
         href: '#settings/ca' + (c.evidence?.caProfileId ? '?profile=' + encodeURIComponent(c.evidence.caProfileId) : ''), label: 'Open CA' }),
     },
-    trust_windows_only: host('certificate', 'trusted roots are changed only on Windows computers', 'Add the root with the tools of this computer.'),
+    trust_permission_off: {
+      icon: 'lock', short: 'the computer does not allow changes to its trusted roots',
+      step: () => ({ text: 'An administrator of the computer can allow it there.', commands: [{ title: 'Allow it on the computer', text: V.rootTrust.ALLOW }] }),
+    },
+    trust_unsupported: host('certificate', 'trusted roots cannot be changed on this Linux system', 'Add the root with the tools of this system.'),
+    trust_record_unclear: host('alert', 'the record of the added roots is damaged', 'Follow “Repair the record of trusted roots” in the runbook.'),
     trust_agent_update: host('clock', 'the agent is too old to change trusted roots', 'Update the agent on this computer.'),
     trust_agent_address: host('refused', 'the address of the computer is in no allowed network', 'Correct the address or the allowed networks on the page of the computer.'),
     trust_not_reported: host('clock', 'the agent has not reported yet', 'Check that the agent runs and reaches the agent address.'),

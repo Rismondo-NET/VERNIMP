@@ -65,8 +65,14 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 			return err
 		}
 	}
+	roots := h.trustedRoots()
+	kept := ""
+	if !linuxMissing(p.roots) {
+		kept = ", " + p.roots + " (receipts of trusted roots)"
+	}
 	if !*silent {
-		_, _ = fmt.Fprintf(out, "This stops and disables the agent and removes its units and executables.\nKept: %s (identity, journal, receipts), %s (configuration, local grants, pinned root) and all delivered certificate files.\n", p.state, p.configDir)
+		_, _ = fmt.Fprintf(out, "This stops and disables the agent and removes its units and executables.\nKept: %s (identity, journal, receipts), %s (configuration, local grants, pinned root)%s and all delivered certificate files.\n", p.state, p.configDir, kept)
+		_, _ = fmt.Fprint(out, roots)
 		if !linuxYes(input, out, "Type yes to uninstall: ") {
 			return errors.New("uninstall cancelled. Nothing was changed")
 		}
@@ -76,13 +82,28 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 		return err
 	}
 	defer unlock()
-	err = h.detach(ctx, linuxRequestCodePath(p.state), h.inFlight, func(err error) error {
+	check := func() error {
+		if err := h.inFlight(); err != nil {
+			return err
+		}
+		// The agent can add a root while the question waits.
+		now := h.trustedRoots()
+		if !*silent && now != roots {
+			return errors.New("the record of trusted roots changed meanwhile. Run uninstall again to see it. Nothing was removed")
+		}
+		roots = now
+		return nil
+	}
+	err = h.detach(ctx, c, linuxRequestCodePath(p.state), check, func(err error) error {
 		return errors.Join(err, appendTaskOutcome(p.state, c.Now(), "uninstall", "detached"))
 	})
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this computer: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
+	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s%s, and all delivered certificate files. The console still lists this computer: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir, kept)
+	if roots != "" {
+		_, err = fmt.Fprint(out, roots+"An agent that the setup brings back can still remove them. Otherwise do it by hand, see the agent guide.\n")
+	}
 	return err
 }
 
@@ -91,17 +112,26 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 // with the units, "" for none. then ends the work while the
 // agent still cannot start, and gets what could not be removed. The caller
 // holds the administration lock.
-func (h linuxHost) detach(ctx context.Context, transient string, check func() error, then func(error) error) error {
+func (h linuxHost) detach(ctx context.Context, c clock.Clock, transient string, check func() error, then func(error) error) error {
 	p := h.paths
 	if err := check(); err != nil {
 		return err
 	}
+	free := func() {}
+	defer func() { free() }()
 	restart := func(cause error) error {
+		free()
 		return errors.Join(cause, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
 	}
 	if err := h.control(ctx, "stop", linuxWatchdogPath, linuxWatchdogName, linuxServiceName); err != nil {
 		return errors.New("could not stop the agent. Nothing was removed")
 	}
+	// The root step can go on without the service.
+	unlock, err := h.holdRoots(ctx, c)
+	if err != nil {
+		return restart(fmt.Errorf("%w. Nothing was removed", err))
+	}
+	free = unlock
 	// The service holds its lock for as long as it runs. Holding it here
 	// proves no agent process can start a file change or update meanwhile.
 	if !linuxMissing(p.state) {
@@ -141,6 +171,10 @@ func (h linuxHost) detach(ctx context.Context, transient string, check func() er
 	// A service that was killed can leave its transient request code behind.
 	if transient != "" && linuxRemove(transient) != nil {
 		errs = append(errs, errors.New("could not remove the transient request code"))
+	}
+	// A root step that waits for the lock finds nothing to do afterwards.
+	if !linuxMissing(p.state) && linuxRemove(h.trust(c, linuxConfig{}).request()) != nil {
+		errs = append(errs, errors.New("could not remove the open change of a trusted root"))
 	}
 	remove(p.scopeDropIn)
 	_ = os.Remove(filepath.Dir(p.scopeDropIn)) // only when empty

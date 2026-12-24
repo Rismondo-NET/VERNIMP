@@ -3,6 +3,8 @@ package workerchan
 import (
 	"regexp"
 	"slices"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 )
 
 // UnknownReason stands for a reason this server has no name for. What the host
@@ -223,7 +225,8 @@ const maxReasonDetail = 2048
 func KnownReason(code string) bool {
 	switch code {
 	case "path_not_allowed", "unit_not_allowed", "linux_config_test_failed", "linux_activation_unknown", "linux_activation_failed", "linux_file_set_changed", "linux_password_unavailable",
-		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready":
+		"linux_file_owner_not_allowed", "linux_chain_not_allowed", "linux_container_not_ready",
+		cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear:
 		return true
 	}
 	_, ok := reasonDetails[code]

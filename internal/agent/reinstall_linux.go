@@ -129,6 +129,14 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 			return false, errors.New("could not stop the agent. Nothing was changed")
 		}
 	}
+	free, err := h.holdRoots(ctx, c)
+	if err != nil {
+		if registered {
+			err = errors.Join(err, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
+		}
+		return false, fmt.Errorf("%w. Nothing was changed", err)
+	}
+	defer free()
 	enrolled, aside, err := h.settle(ctx, c, config, old, again, silent, in, out)
 	if err == nil && aside != "" {
 		// The pins of the publisher stay, and so does the newest key they led to.
@@ -139,8 +147,9 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 		} else if !errors.Is(unread, os.ErrNotExist) {
 			err = fmt.Errorf("%s cannot be read: %w. Nothing was changed", rotation, unread)
 		}
-		// The state goes first: without it, the setup can run again at any point.
-		moves := []string{h.paths.state, h.paths.root}
+		// The receipts of trusted roots go first, so that they never lie beside another
+		// identity. Then the state: without it, the setup can run again at any point.
+		moves := []string{h.paths.roots, h.paths.state, h.paths.root}
 		if old == nil {
 			moves = append(moves, h.paths.config)
 		}
@@ -156,6 +165,7 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 	if err == nil {
 		err = h.write(ctx, config, rootPEM, image)
 	}
+	free()
 	switch {
 	case err != nil && registered:
 		err = errors.Join(err, h.control(ctx, "start", linuxWatchdogPath, linuxServiceName))
@@ -207,6 +217,9 @@ func (h linuxHost) settle(ctx context.Context, c clock.Clock, config linuxConfig
 		return false, "", errors.New(again + " To do that, " + linuxByHand + ". Nothing was changed")
 	}
 	aside = ".before-" + c.Now().UTC().Format("20060102T150405Z")
+	if roots := h.trustedRoots(); roots != "" {
+		again += "\n" + roots + "The agent does not remove them after it starts again either. The agent guide says how to do it by hand."
+	}
 	_, _ = fmt.Fprintf(out, "%s\nThe setup keeps the previous state in %s. Certificate files stay where they are.\nType yes to start again with a new key: ", again, p.state+aside)
 	line, err := in.ReadSlice('\n')
 	_, _ = fmt.Fprintln(out)

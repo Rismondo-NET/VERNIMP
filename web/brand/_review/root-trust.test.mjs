@@ -31,7 +31,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
     computer('db01', 'windows', 'lab', [has(root, 'trusted')]), computer('db02', 'windows', 'production', [has(root, 'trusted', { before: true })]),
     computer('files01', 'windows', 'production', [has(root, 'waiting', { seen: undefined })], { lastSeen: at(3000) }),
     computer('web01', 'windows', 'lab', [has(root, 'failed', { seen: undefined, cause: 'trust_root_distrusted', causeText: 'The root is in the list of untrusted certificates on this computer.' })]),
-    computer('web02', 'linux', 'lab', [], { block: 'trust_windows_only', blockText: 'VERNIMP changes trusted roots only on Windows computers for now.' }),
+    computer('web02', 'linux', 'lab', [], { block: 'trust_permission_off', blockText: 'This computer does not allow VERNIMP to change its trusted roots.' }),
     computer('web03', 'windows', 'lab', [], { block: 'trust_agent_update', blockText: 'The agent on this computer is too old to change trusted roots.' }),
     computer('web04', 'windows', 'lab', [has(root, 'removing')]),
   ] });
@@ -42,12 +42,13 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   const modal = async () => (await page.text('#modal')).replace(/\s+/g, ' ');
   const says = (selector, pattern, what) => seen(`${pattern}.test(document.querySelector('${selector}')?.textContent.replace(/\\s+/g, ' '))`, what || String(pattern));
   const label = (selector) => page.eval(`document.querySelector('${selector}')?.textContent`);
-  const looks = async (name) => {
+  const looks = async (name, at) => {
     for (const width of [1920, 1280, 390]) {
       await page.size(width, 900);
       assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), `${name} fits at ${width}`);
       assert.ok(await page.eval(`(() => { const m = document.querySelector('#modal'); return !m.open || m.scrollWidth <= m.clientWidth; })()`), `the dialog of ${name} fits at ${width}`);
       await oneScroll(name);
+      if (at) await page.eval(`document.querySelector('${at}').scrollIntoView({ block: 'center' })`);
       for (const scheme of capture ? ['light', 'dark'] : []) {
         await page.scheme(scheme);
         await page.shot(`${name}-${scheme}-${width}`, { viewport: true });
@@ -85,7 +86,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await looks('root-trust-head');
   await page.key('Escape', 27);
   await openTrust();
-  await says('#modal', '/No computer has an agent of VERNIMP yet.*Open the agents/', 'the empty list of the real server');
+  await says('#modal', '/No computer has an agent of VERNIMP yet\\. Install the agent on the computers that should trust.*Open the agents/', 'the empty list of the real server');
   await looks('root-trust-empty');
   await page.click('#root-trust-close');
 
@@ -95,7 +96,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   assert.ok((await modal()).replaceAll(' ', '').includes(root.fingerprint), 'the whole SHA-256 is shown');
   assert.match(await modal(), /Firefox and Java, may not use it/);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-fixed]')].map((e) => e.dataset.row)`), ['db02', 'web02', 'web03'], 'only what can be changed can be chosen');
-  assert.match(await modal(), /app01.*Not checked.*app02.*Not trusted.*db02.*VERNIMP did not add it, so it does not remove it.*files01.*VERNIMP stops waiting after 7 days.*web01.*Find out who blocked it.*web02.*Linux.*Not possible.*only on Windows computers for now\. Add the root with the tools of this computer\..*web03.*Update the agent/);
+  assert.match(await modal(), /app01.*Not checked.*app02.*Not trusted.*db02.*VERNIMP did not add it, so it does not remove it.*files01.*VERNIMP stops waiting after 7 days.*web01.*Find out who blocked it.*web02.*Linux.*Not allowed.*does not allow VERNIMP to change its trusted roots\. Run the command above on this computer\..*web03.*Update the agent/);
   assert.equal(await label('#root-trust-count'), 'Trusted on 2 of 9 computers · 2 not checked');
   assert.deepEqual(await page.eval(`['web02', 'web03'].map((id) => document.querySelector('[data-row=' + id + '] .root-trust-state > :first-child').className)`), ['state is-grey', 'state is-amber'], 'a Linux computer is not shown as a fault');
   assert.match(await modal(), /Until then it does not know whether the root is there/);
@@ -103,7 +104,6 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await looks('root-trust');
   await page.fill('#root-trust-search', 'web0');
   await seen(`document.querySelectorAll('.root-trust-row').length === 4`, 'the Linux computer among others');
-  await looks('root-trust-linux');
   await page.fill('#root-trust-search', 'app');
   await seen(`document.querySelectorAll('[data-computer]').length === 2`, 'the search');
   await page.click('#root-trust-all');
@@ -139,6 +139,54 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   await page.click('#root-trust-close');
   assert.equal(await page.eval(`document.querySelector('#modal').open`), false);
   phase('confirm');
+
+  // Linux: changed like the others, and a computer that does not allow it yet gets the command once, above the list.
+  const block = (code, text) => ({ block: code, blockText: text });
+  const off = block('trust_permission_off', 'This computer does not allow VERNIMP to change its trusted roots.');
+  const source = '/usr/local/share/ca-certificates/example-organisation/Example Root.crt';
+  const linux = () => ({ roots: [root], computers: [
+    computer('app03', 'linux', 'production'), computer('db07', 'linux', 'lab', [has(root, 'trusted')]),
+    computer('db08', 'linux', 'lab', [has(root, 'trusted', { before: true, source })]),
+    computer('files02', 'linux', 'lab', [has(root, 'failed', { removal: true, cause: 'trust_root_unfinished', causeText: 'The agent could not confirm the change of the trusted roots. It tries again when it starts or before its next change, once that is allowed.' })]),
+    computer('mail01', 'linux', 'lab', [], off), computer('mail02', 'linux', 'lab', [has(root, 'failed', { cause: 'trust_root_write_failed', causeText: 'The agent could not change the trusted roots of this computer.' })], off),
+    computer('nas01', 'linux', 'lab', [], block('trust_unsupported', 'On Linux, VERNIMP changes trusted roots only on Debian, Ubuntu, Red Hat Enterprise Linux and systems based on them, with the package ca-certificates installed.')),
+    computer('web05', 'linux', 'lab', [], block('trust_record_unclear', 'The agent cannot tell which trusted roots VERNIMP added to this computer, because its record is damaged. It changes none of them.')),
+  ] });
+  await show(linux());
+  await openTrust();
+  await seen(`document.querySelectorAll('.root-trust-row').length === 8`, 'the Linux computers');
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-fixed]')].map((e) => e.dataset.row)`), ['db08', 'mail01', 'mail02', 'nas01', 'web05']);
+  assert.match(await modal(), /db08.*VERNIMP did not add it, so it does not remove it\. It comes from \/usr\/local\/share\/ca-certificates\/example-organisation\/Example Root\.crt\. Seen by the agent/);
+  assert.match(await modal(), /files02.*Not removed.*nas01.*Not possible.*only on Debian, Ubuntu, Red Hat.*Add the root with the tools of this system\..*web05.*Not possible.*its record is damaged.*Repair the record of trusted roots/);
+  // What is in the way now comes first, and what to do. The last change is a detail below it.
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('[data-row=mail02] .root-trust-state > *')].map((e) => e.textContent.trim())`), ['Not allowed',
+    'This computer does not allow VERNIMP to change its trusted roots. Run the command above on this computer.',
+    'The last request was to add the root. The agent could not change the trusted roots of this computer.']);
+  assert.match(await page.text('#root-trust-allow'), /^\s*2 Linux computers do not allow VERNIMP to change trusted roots yet\./);
+  assert.equal(await label('#root-trust-allow pre'), 'sudo vernimp-agent allow --trust-roots on');
+  assert.equal(await label('#root-trust-allow button'), 'Copy the command');
+  assert.deepEqual(await page.eval(`['mail01', 'nas01', 'web05'].map((id) => document.querySelector('[data-row=' + id + '] .root-trust-state > :first-child').className)`), ['state is-grey', 'state is-grey', 'state is-amber'], 'only the damaged record is a fault');
+  assert.equal(await label('#root-trust-count'), 'Trusted on 2 of 8 computers · 2 not checked');
+  await looks('root-trust-linux');
+  await looks('root-trust-linux-blocked', '[data-row=mail02]');
+  // Copy keeps the focus while the list is read again, also when the number changes. Without such a computer the command is gone.
+  const fewer = linux();
+  fewer.computers[0].roots = [has(root, 'waiting')];
+  await page.click('#root-trust-close');
+  await show(fewer);
+  await openTrust();
+  await seen(`document.querySelector('#root-trust-allow button')`, 'the command');
+  await page.eval(`document.querySelector('#root-trust-allow button').focus()`);
+  Object.assign(fewer.computers[4], { block: undefined, blockText: undefined });
+  await show(fewer);
+  await says('#root-trust-allow', '/1 Linux computer does not allow/', 'one is left');
+  assert.equal(await page.eval(`document.activeElement.matches('#root-trust-allow button')`), true, 'the focus stays on Copy');
+  Object.assign(fewer.computers[5], { block: undefined, blockText: undefined });
+  await show(fewer);
+  await seen(`!document.querySelector('#root-trust-allow button')`, 'the command is gone');
+  assert.equal(await focus(), 'modal-title');
+  await page.click('#root-trust-close');
+  phase('linux');
 
   // What waits is read again until it is done.
   const later = list();
@@ -351,6 +399,12 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   assert.equal(await page.eval(`document.querySelector('[data-computer]:checked').value`), 'web01');
   assert.equal(await focus(), 'web01');
   await page.click('#root-trust-close');
+  // What an administrator of the computer has to run stands there too.
+  await showJob({ error: '', cause: { code: 'trust_permission_off', summary: 'This computer does not allow VERNIMP to change its trusted roots.', evidence: { hostId: 'web01' } } });
+  await page.eval(`Vernimp.app.reload()`);
+  await says('#main', '/An administrator of the computer can allow it there\\..*Allow it on the computer.*sudo vernimp-agent allow --trust-roots on/');
+  assert.equal(await page.eval(`document.querySelectorAll('.cause a').length`), 0, 'the way on is Try again');
+  await looks('root-trust-job-linux');
   await showJob({ state: 'queued', error: '', cause: undefined, rootTrust: undefined, nextRunAt: new Date(Date.now() + 3600000).toISOString() });
   await page.eval(`Vernimp.app.reload()`);
   await says('#main', '/Next attempt/');
@@ -364,7 +418,7 @@ test('trust on computers', () => runConsoleWalk('root trust', async ({ page, dev
   assert.equal(await label('#main [data-action=trust-root]'), 'Trusted on computers');
   await openTrust();
   await says('#modal', '/Trusted on 2 of 9 computers/');
-  assert.equal(await page.eval(`document.querySelectorAll('#root-trust :is([data-computer], #root-trust-add, #root-trust-remove, #root-trust-all)').length`), 0);
+  assert.equal(await page.eval(`document.querySelectorAll('#root-trust :is([data-computer], #root-trust-add, #root-trust-remove, #root-trust-all, #root-trust-allow *)').length`), 0);
   await looks('root-trust-viewer');
   await page.click('#root-trust-close');
   await page.rules([]);

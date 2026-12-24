@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto"
@@ -2990,7 +2991,8 @@ func testLinuxHost(t *testing.T, systemd *systemdLog) linuxHost {
 	p := linuxPaths{state: at("var/lib/vernimp-agent"), configDir: at("etc/vernimp-agent"), config: at("etc/vernimp-agent/config.json"),
 		root: at("etc/vernimp-agent/installation-root.pem"), unitDir: units, launcher: at("usr/local/lib/vernimp-agent/watchdog"),
 		adminImage: at("usr/local/lib/vernimp-agent/vernimp-agent"), serviceImage: at("usr/local/lib/vernimp-agent/service"),
-		cli: at("usr/local/bin/vernimp-agent"), scopeDropIn: filepath.Join(units, linuxServiceName+".d", "10-local-scope.conf")}
+		cli: at("usr/local/bin/vernimp-agent"), scopeDropIn: filepath.Join(units, linuxServiceName+".d", "10-local-scope.conf"),
+		roots: at("var/lib/vernimp-agent-roots"), rootsLock: at("roots.lock")}
 	// The production check also requires root ownership of every parent.
 	directory := func(path string, private, create bool) error {
 		if create {
@@ -3305,7 +3307,7 @@ func TestLinuxSetupKeepsTheAgentOfAHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.Paths, config.ServicesOff = []string{"/etc/web-tls"}, true
+	config.Paths, config.ServicesOff, config.TrustRoots = []string{"/etc/web-tls"}, true, true
 	config.Units = map[string]linuxUnit{"web.service": {Profile: linuxbinding.Nginx, Action: "reload"}}
 	if err := linuxWriteJSON(h.paths.config, config); err != nil {
 		t.Fatal(err)
@@ -3357,7 +3359,7 @@ func TestLinuxSetupKeepsTheAgentOfAHost(t *testing.T) {
 		t.Helper()
 		got, err := h.config()
 		if err != nil || got.InstalledVersion != version || got.InstalledDigest != linuxDigest([]byte(image)) || len(got.UpdateDigests) != 0 ||
-			!reflect.DeepEqual(got.Paths, config.Paths) || !reflect.DeepEqual(got.Units, config.Units) || !got.ServicesOff || got.Hostname != config.Hostname || got.Server != config.Server {
+			!reflect.DeepEqual(got.Paths, config.Paths) || !reflect.DeepEqual(got.Units, config.Units) || !got.ServicesOff || !got.TrustRoots || got.Hostname != config.Hostname || got.Server != config.Server {
 			t.Fatalf("configuration %+v: %v", got, err)
 		}
 		for _, path := range []string{h.paths.serviceImage, h.paths.launcher, h.paths.adminImage} {
@@ -3529,6 +3531,10 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 		hostname := o.hostname
 		rotation := filepath.Join(h.paths.state, publisherRotationFile)
 		check(linuxAtomic(rotation, []byte("accepted before "+name), 0600))
+		root := linuxTrustReceipt{Fingerprint: linuxDigest([]byte(name)), Name: "CN=" + name, Mark: "0123456789abcdef", State: linuxTrustRemoving}
+		root.Path = linuxTrustStores()[0].dir + "/" + root.name()
+		check(h.directory(h.paths.roots, true, true))
+		check(h.trust(c, config).keep(root))
 		damage()
 		before := snapshot()
 		for _, answers := range []string{"", "yes\nno\n", "yes\n"} {
@@ -3548,7 +3554,8 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 		said, err := setup("yes\nyes\n")
 		check(err)
 		aside := h.paths.state + ".before-" + c.Now().UTC().Format("20060102T150405Z")
-		if !strings.Contains(said, name) || !strings.Contains(said, aside) {
+		question, _, _ := strings.Cut(said, "Type yes to start again")
+		if !strings.Contains(said, name) || !strings.Contains(said, aside) || !strings.Contains(question, fmt.Sprintf("the root certificate %q, SHA-256 %s", root.Name, root.Fingerprint)) {
 			t.Fatalf("said %s", said)
 		}
 		moved := 0
@@ -3562,6 +3569,10 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 		}
 		if moved == 0 {
 			t.Fatal("nothing was there to keep")
+		}
+		// The receipts of the earlier identity go with it. The next agent knows none.
+		if raw, err := os.ReadFile(filepath.Join(h.paths.roots+strings.TrimPrefix(aside, h.paths.state), "receipts.json")); err != nil || string(raw) != before[filepath.Join(h.paths.roots, "receipts.json")] || !linuxMissing(h.paths.roots) {
+			t.Fatalf("receipts of trusted roots: %s %v", raw, err)
 		}
 		got, err := h.config()
 		check(err)
@@ -7604,7 +7615,7 @@ func TestLinuxReleaseSetsTheAgentAside(t *testing.T) {
 	t.Parallel()
 	const other = "https://127.0.0.1:2"
 	uninstalled := func(t *testing.T, r *releaseTest) {
-		if err := r.h.detach(t.Context(), "", func() error { return nil }, func(err error) error { return err }); err != nil {
+		if err := r.h.detach(t.Context(), r.c, "", func() error { return nil }, func(err error) error { return err }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -8151,6 +8162,7 @@ func TestLinuxGrantBesideTheAgent(t *testing.T) {
 	h := newReleaseTest(t).h
 	for path, aside := range map[string]bool{
 		"/etc/vernimp-agent.released-20260101T000000Z": true, "/var/lib/vernimp-agent.released-20260101T000000Z": true, "/var/lib/vernimp-agent.before-20260101T000000Z/x": true,
+		"/var/lib/vernimp-agent-roots.released-20260101T000000Z": true,
 		"/etc/vernimp-agent.d": false, "/etc/vernimp-agent.released-notes": false, "/etc/vernimp-agent.released-20260101T000000Z.d": false, "/srv/etc/vernimp-agent.released-20260101T000000Z": false,
 	} {
 		if linuxAsideName.MatchString(path) != aside {
@@ -8183,4 +8195,1602 @@ func TestLinuxNamesAProgramThatIsThere(t *testing.T) {
 	if said := linuxRunRelease(path); strings.Contains(said, "$(id)") || !strings.Contains(said, "sudo ./vernimp-agent-linux-"+runtime.GOARCH+" release") {
 		t.Fatal(said)
 	}
+}
+
+// trustHost is a computer with a trust store under a temporary directory. No
+// test here touches the trusted roots of the machine that runs it.
+type trustHost struct {
+	t       *testing.T
+	agent   linuxTrust
+	service linuxTrust
+	store   linuxTrustStore
+	host    *linuxHost // see join
+	starts  int
+	said    bytes.Buffer
+	// Hooks of the command of the distribution: before it reads the files, and
+	// after it wrote the list. An error is that of the command.
+	before, after func() error
+	ignore        []string // fingerprints that it leaves out
+}
+
+// writeIdentityKey gives the agent the key that its receipts belong to.
+func writeIdentityKey(t *testing.T, state string) {
+	t.Helper()
+	key, err := pki.GenerateKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := pki.MarshalPKCS8(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Zero()
+	if err := linuxAtomic(filepath.Join(state, "identity.pem"), secret.Reveal(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testSubjectHash stands for OpenSSL's: the same for each root with the same name.
+func testSubjectHash(_ context.Context, data []byte) string {
+	block, _ := pem.Decode(data)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	return linuxDigest(cert.RawSubject)[:8]
+}
+
+// errTestOff is the computer going off at this moment.
+var errTestOff = errors.New("the computer went off")
+
+func eachTrustStore(t *testing.T, test func(t *testing.T, h *trustHost, root workerchan.RootTrust)) {
+	for _, store := range linuxTrustStores() {
+		t.Run(store.systems[0], func(t *testing.T) {
+			t.Parallel()
+			test(t, newTrustHost(t, store), testTrustRoot(t, nil))
+		})
+	}
+}
+
+func newTrustHost(t *testing.T, store linuxTrustStore) *trustHost {
+	h := &trustHost{t: t, store: store}
+	h.agent = linuxTrust{clock: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), allowed: true, state: t.TempDir(), records: t.TempDir(), root: t.TempDir(),
+		rename: linuxRenameNew}
+	if err := errors.Join(os.Chmod(h.agent.state, 0700), os.Chmod(h.agent.records, 0700)); err != nil {
+		t.Fatal(err)
+	}
+	writeIdentityKey(t, h.agent.state)
+	h.write("/etc/os-release", "NAME=\"Example Linux\"\nID=example\nID_LIKE=\"other "+store.systems[0]+"\"\n")
+	h.write(store.update[0], "")
+	h.write(store.list, "")
+	if err := os.MkdirAll(h.at(store.dir), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h.service = h.agent
+	h.agent.run = func(ctx context.Context, args []string) error {
+		if !slices.Equal(args, []string{linuxSystemctl, "--no-ask-password", "start", "--", linuxConfigTestPrefix + linuxTrustInstance() + ".service"}) {
+			t.Errorf("the agent ran %v", args)
+		}
+		h.starts++
+		return h.step(ctx)
+	}
+	h.service.run = func(_ context.Context, args []string) error {
+		if !slices.Equal(args, store.update) {
+			t.Errorf("the root step ran %v", args)
+		}
+		for _, do := range []func() error{h.before, h.update, h.after} {
+			if do == nil {
+				continue
+			}
+			if err := do(); errors.Is(err, errTestOff) {
+				panic(errTestOff)
+			} else if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return h
+}
+
+func (h *trustHost) step(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r == errTestOff {
+			err = errTestOff
+		} else if r != nil {
+			panic(r)
+		}
+	}()
+	h.said.Reset()
+	if h.host != nil {
+		return h.host.trustStep(ctx, h.agent.clock, &h.said)
+	}
+	return h.service.step(ctx, &h.said)
+}
+
+// join makes this the trust store of an installed agent, whose root step then
+// runs with the lock and reads its own configuration.
+func (h *trustHost) join(host *linuxHost) {
+	h.t.Helper()
+	config, err := host.config()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	config.TrustRoots = true
+	if err := errors.Join(host.directory(host.paths.roots, true, true), linuxWriteJSON(host.paths.config, config)); err != nil {
+		h.t.Fatal(err)
+	}
+	writeIdentityKey(h.t, host.paths.state)
+	host.system, host.run = h.agent.root, h.service.run
+	for _, l := range []*linuxTrust{&h.agent, &h.service} {
+		l.state, l.records = host.paths.state, host.paths.roots
+	}
+	h.host = host
+}
+
+func (h *trustHost) at(path string) string { return filepath.Join(h.agent.root, path) }
+
+func (h *trustHost) write(path, data string) {
+	h.t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(h.at(path)), 0755), os.WriteFile(h.at(path), []byte(data), 0644)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *trustHost) read(path string) string {
+	h.t.Helper()
+	data, err := os.ReadFile(h.at(path))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return string(data)
+}
+
+// receipt is the one of a root, which has to be there.
+func (h *trustHost) receipt(r workerchan.RootTrust) linuxTrustReceipt {
+	h.t.Helper()
+	all, err := h.agent.receipts()
+	i := slices.IndexFunc(all, func(x linuxTrustReceipt) bool { return x.Fingerprint == r.Fingerprint })
+	if err != nil || i < 0 {
+		h.t.Fatalf("no receipt: %v %v", all, err)
+	}
+	return all[i]
+}
+
+func (h *trustHost) files() []string {
+	entries, err := os.ReadDir(h.at(h.store.dir))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	names := []string{}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// ask leaves a request as the agent would.
+func (h *trustHost) ask(r workerchan.RootTrust) error {
+	identity, err := linuxKeyDigest(h.agent.state)
+	return errors.Join(err, linuxWriteJSON(h.agent.request(), linuxTrustRequest{Identity: identity, RootTrust: r}))
+}
+
+// left says that nothing of a change is left: no request, no file and no receipt
+// but those that a removal leaves as a proof.
+func (h *trustHost) left(files ...string) {
+	h.t.Helper()
+	all, err := h.agent.receipts()
+	if err != nil || slices.ContainsFunc(all, func(r linuxTrustReceipt) bool { return r.State != linuxTrustRemoved }) {
+		h.t.Fatalf("receipts %v %v", all, err)
+	}
+	if !linuxMissing(h.agent.request()) {
+		h.t.Fatal("a request stayed behind")
+	}
+	if !slices.Equal(h.files(), files) && len(h.files())+len(files) != 0 {
+		h.t.Fatalf("files %v, want %v", h.files(), files)
+	}
+}
+
+// update writes the list from the files, as the command of the distribution.
+// Debian's also links each file to NAME.pem, and that to HASH.N for OpenSSL. It
+// numbers those again only for a new file, and only --fresh clears the old ones.
+func (h *trustHost) update() error {
+	list, certs, changed := "# A comment between the certificates\n", filepath.Dir(h.at(h.store.list)), false
+	clear := func(gone func(name, to string) bool) {
+		for _, name := range h.links() {
+			if to, _ := os.Readlink(filepath.Join(certs, name)); gone(name, to) {
+				if err := os.Remove(filepath.Join(certs, name)); err != nil {
+					h.t.Fatal(err)
+				}
+			}
+		}
+	}
+	if slices.Contains(h.store.update, "--fresh") {
+		clear(func(_, to string) bool { return strings.HasPrefix(to, h.store.dir) })
+		changed = true
+	}
+	hashes := map[string]string{}
+	for _, path := range h.store.others(h.agent.root) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		block, _ := pem.Decode(data)
+		if block != nil && !slices.Contains(h.ignore, linuxDigest(block.Bytes)) {
+			list += string(data)
+		}
+		if name := strings.TrimSuffix(filepath.Base(path), ".crt") + ".pem"; h.store.staff != "" && block != nil {
+			hashes[name] = testSubjectHash(nil, data)
+			changed = h.link("/"+strings.TrimPrefix(path, h.agent.root+"/"), name) || changed
+		}
+	}
+	if changed {
+		clear(func(_, to string) bool { return strings.HasSuffix(to, ".pem") })
+		for _, name := range slices.Sorted(maps.Keys(hashes)) {
+			for n := 0; !h.link(name, fmt.Sprintf("%s.%d", hashes[name], n)); n++ {
+			}
+		}
+	}
+	h.write(h.store.list, list)
+	return nil
+}
+
+func (h *trustHost) link(to, name string) bool {
+	h.t.Helper()
+	err := os.Symlink(to, filepath.Join(filepath.Dir(h.at(h.store.list)), name))
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		h.t.Fatal(err)
+	}
+	return err == nil
+}
+
+// reaches reports whether OpenSSL finds a root by its hash: it counts from 0 and
+// stops at the first number that is missing.
+func (h *trustHost) reaches(r workerchan.RootTrust) bool {
+	certs := filepath.Dir(h.at(h.store.list))
+	for n := 0; ; n++ {
+		name, err := os.Readlink(filepath.Join(certs, fmt.Sprintf("%s.%d", testSubjectHash(nil, []byte(testTrustPEM(r))), n)))
+		if err != nil {
+			return false
+		}
+		file, _ := os.Readlink(filepath.Join(certs, name))
+		if data, _ := os.ReadFile(h.at(file)); linuxTrustHolds(data, r.Fingerprint, false) {
+			return true
+		}
+	}
+}
+
+// links are the names of the links beside the list.
+func (h *trustHost) links() []string {
+	entries, err := os.ReadDir(filepath.Dir(h.at(h.store.list)))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+// fill adds receipts of removed roots until the record has exactly this size.
+func (h *trustHost) fill(size int) {
+	h.t.Helper()
+	identity, err := linuxKeyDigest(h.agent.state)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	mine, err := h.agent.receipts()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	record := func(padding int, others ...linuxTrustReceipt) []byte {
+		others = slices.Clone(others)
+		others[len(others)-1].Name += strings.Repeat("x", padding)
+		all := append(slices.Clone(mine), others...)
+		slices.SortFunc(all, func(a, b linuxTrustReceipt) int { return strings.Compare(a.Fingerprint, b.Fingerprint) })
+		raw, err := json.Marshal(linuxTrustRecord{Identity: identity, Roots: all})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		return raw
+	}
+	var others []linuxTrustReceipt
+	for {
+		r := linuxTrustReceipt{Fingerprint: linuxDigest(fmt.Appendf(nil, "removed %d", len(others))), Name: "CN=Example Root", Work: strings.Repeat("a", 32), State: linuxTrustRemoved}
+		r.Mark = r.Fingerprint[:16]
+		r.Path = h.store.dir + "/" + r.name()
+		if len(record(0, append(others, r)...)) > size {
+			break
+		}
+		others = append(others, r)
+	}
+	raw := record(size-len(record(0, others...)), others...)
+	if err := os.WriteFile(h.agent.record(), raw, 0600); err != nil || len(raw) != size || len(others) < 200 {
+		h.t.Fatal(err, len(raw), len(others))
+	}
+}
+
+func (h *trustHost) want(r workerchan.RootTrust, trusted, added bool, source string) {
+	h.t.Helper()
+	got, code := h.agent.change(h.t.Context(), r)
+	h.same(got, code, trusted, added, source)
+}
+
+func (h *trustHost) same(got any, code string, trusted, added bool, source string) {
+	h.t.Helper()
+	result, ok := got.(workerchan.RootResult)
+	if code != "" || !ok || *result.Trusted != trusted || *result.Added != added || result.Source != source {
+		raw, _ := json.Marshal(got)
+		h.t.Fatalf("got %s %q, want trusted %t, added %t, source %q. The root step said: %s", raw, code, trusted, added, source, &h.said)
+	}
+}
+
+func (h *trustHost) refused(r workerchan.RootTrust, want string) {
+	h.t.Helper()
+	if got, code := h.agent.change(h.t.Context(), r); code != want || got != nil {
+		h.t.Fatalf("%s: %+v %q, want %q", r.Action, got, code, want)
+	}
+}
+
+func testTrustRoot(t *testing.T, change func(*x509.Certificate)) workerchan.RootTrust {
+	t.Helper()
+	key, err := pki.GenerateKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Example Root"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), NotAfter: time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if change != nil {
+		change(template)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return workerchan.RootTrust{Action: workerchan.RootInstall, Fingerprint: linuxDigest(der), Certificate: der}
+}
+
+func testTrustPEM(r workerchan.RootTrust) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Certificate}))
+}
+
+func removal(r workerchan.RootTrust) workerchan.RootTrust {
+	return workerchan.RootTrust{Action: workerchan.RootRemove, Fingerprint: r.Fingerprint}
+}
+
+func TestLinuxTrustRoot(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		h.want(root, true, true, "")
+		h.want(root, true, true, "")
+		r := h.receipt(root)
+		if h.starts != 1 || r.State != linuxTrustAdded || !slices.Equal(h.files(), []string{r.name()}) {
+			t.Fatalf("%d starts, %+v, files %v", h.starts, r, h.files())
+		}
+		data, err := os.ReadFile(h.at(r.Path))
+		if err != nil || string(data) != "# Added by VERNIMP "+r.Mark+", SHA-256 "+root.Fingerprint+"\n"+testTrustPEM(root) {
+			t.Fatalf("the file does not say whose it is: %s %v", data, err)
+		}
+		if info, err := os.Stat(h.at(r.Path)); err != nil || info.Mode().Perm() != 0644 {
+			t.Fatal("other programs cannot read the root", err)
+		}
+		h.want(removal(root), false, false, "")
+		h.want(removal(root), false, false, "")
+		if h.starts != 2 {
+			t.Fatalf("%d starts", h.starts)
+		}
+		h.left()
+		// A second time it gets another mark.
+		h.want(root, true, true, "")
+		if h.receipt(root).Mark == r.Mark {
+			t.Fatal("the mark is not random")
+		}
+	})
+}
+
+// A root that the administrator or the distribution brings in is not VERNIMP's to
+// remove, also not after VERNIMP was asked to add it. The answer names the file.
+func TestLinuxTrustRootLeavesOthers(t *testing.T) {
+	root := testTrustRoot(t, nil)
+	for i, others := range [][]string{
+		{"/usr/local/share/ca-certificates/more/Example Root.crt", "/usr/share/ca-certificates/example/root.crt"},
+		{"/etc/pki/ca-trust/source/anchors/example.pem", "/usr/share/pki/ca-trust-source/anchors/example.crt", "/usr/share/pki/ca-trust-source/example.p11-kit"},
+	} {
+		for _, path := range others {
+			h := newTrustHost(t, linuxTrustStores()[i])
+			h.write("/etc/ca-certificates.conf", "# chosen\n!example/off.crt\nexample/root.crt\n")
+			if i == 0 && path != others[1] {
+				h.write(others[1], testTrustPEM(testTrustRoot(t, nil)))
+			}
+			h.write(path, testTrustPEM(root))
+			if err := h.update(); err != nil {
+				t.Fatal(err)
+			}
+			h.want(root, true, false, path)
+			h.want(removal(root), true, false, path)
+			if h.starts != 0 || linuxMissing(h.at(path)) {
+				t.Fatalf("%s: %d starts", path, h.starts)
+			}
+		}
+	}
+	// The computer trusts it, and nothing says why. It is still not VERNIMP's, and
+	// a removal is not reported as done.
+	h := newTrustHost(t, linuxTrustStores()[0])
+	h.write(h.store.list, testTrustPEM(root))
+	h.want(root, true, false, "")
+	h.refused(removal(root), "trust_root_unfinished")
+	if !strings.Contains(h.said.String(), "VERNIMP did not add it") {
+		t.Fatalf("the root step said %q", &h.said)
+	}
+	h.left()
+}
+
+func TestLinuxTrustHolds(t *testing.T) {
+	t.Parallel()
+	root, other := testTrustRoot(t, nil), testTrustRoot(t, nil)
+	settings := pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Bytes: append(bytes.Clone(root.Certificate), 0x30, 0x02, 0x0c, 0x00)})
+	for name, data := range map[string][]byte{
+		"DER": root.Certificate, "second": []byte(testTrustPEM(other) + "text\n" + testTrustPEM(root)), "with trust settings": settings,
+		"p11-kit": []byte("[p11-kit-object-v1]\nlabel: \"Example\"\ntrusted: true\n" + testTrustPEM(root)),
+	} {
+		if !linuxTrustHolds(data, root.Fingerprint, true) {
+			t.Errorf("%s: not found", name)
+		}
+	}
+	for _, data := range []string{"", "text", testTrustPEM(other)} {
+		if linuxTrustHolds([]byte(data), root.Fingerprint, true) {
+			t.Errorf("found in %.20q", data)
+		}
+	}
+	if linuxTrustHolds(root.Certificate, root.Fingerprint, false) {
+		t.Error("update-ca-certificates does not read DER")
+	}
+}
+
+func TestLinuxTrustRootRefuses(t *testing.T) {
+	h, good := newTrustHost(t, linuxTrustStores()[0]), testTrustRoot(t, nil)
+	other := good
+	other.Fingerprint = strings.Repeat("a", 64)
+	broken := good
+	broken.Certificate = bytes.Clone(good.Certificate)
+	broken.Certificate[len(broken.Certificate)-1] ^= 1
+	broken.Fingerprint = linuxDigest(broken.Certificate)
+	for name, r := range map[string]workerchan.RootTrust{
+		"another fingerprint": other,
+		"a broken signature":  broken,
+		"not a CA":            testTrustRoot(t, func(c *x509.Certificate) { c.IsCA, c.KeyUsage = false, x509.KeyUsageDigitalSignature }),
+		"expired":             testTrustRoot(t, func(c *x509.Certificate) { c.NotAfter = time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC) }),
+		"not valid yet":       testTrustRoot(t, func(c *x509.Certificate) { c.NotBefore = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC) }),
+	} {
+		h.refused(r, "trust_root_invalid")
+		// The root step does not rely on the check of the agent.
+		if err := h.ask(r); err != nil {
+			t.Fatal(err)
+		}
+		if h.step(t.Context()) == nil || !strings.Contains(h.said.String(), "not valid") {
+			t.Fatalf("%s: the root step said %q", name, &h.said)
+		}
+	}
+	if err := linuxRemove(h.agent.request()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.step(t.Context()); err != nil || !strings.Contains(h.said.String(), "No other change") {
+		t.Fatalf("started by hand: %v %s", err, &h.said)
+	}
+	h.agent.allowed = false
+	h.refused(good, "trust_permission_off")
+	if h.agent.report() != workerchan.TrustRootsOff {
+		t.Fatal(h.agent.report())
+	}
+	h.agent.allowed, h.service.allowed = true, false
+	h.refused(good, "trust_root_write_failed")
+	h.left()
+}
+
+// Only the two families count, by their own name for themselves and with their
+// command. The same command does something else on other systems.
+func TestLinuxTrustRootSystems(t *testing.T) {
+	root := testTrustRoot(t, nil)
+	for about, want := range map[string]string{
+		"ID=debian\n":                                   workerchan.TrustRootsOn,
+		"ID=ubuntu\nID_LIKE=debian\n":                   workerchan.TrustRootsOn,
+		"ID=\"example\"\nID_LIKE='ubuntu debian'\n":     workerchan.TrustRootsOn,
+		"ID=\"opensuse-leap\"\nID_LIKE=\"suse\"\n":      workerchan.TrustRootsUnsupported,
+		"ID=alpine\n":                                   workerchan.TrustRootsUnsupported,
+		"ID=\"rhel\"\nID_LIKE=\"fedora\"\n":             workerchan.TrustRootsUnsupported, // without its command
+		"NAME=\"debian\"\nVERSION_ID=12\nX_ID=debian\n": workerchan.TrustRootsUnsupported,
+		"": workerchan.TrustRootsUnsupported,
+	} {
+		h := newTrustHost(t, linuxTrustStores()[0])
+		h.write("/etc/os-release", about)
+		if got := h.agent.report(); got != want {
+			t.Errorf("%q: %s, want %s", about, got, want)
+		}
+		if want == workerchan.TrustRootsUnsupported {
+			h.refused(root, "trust_unsupported")
+			if h.step(t.Context()) == nil {
+				t.Errorf("%q: the root step worked", about)
+			}
+		}
+	}
+}
+
+// Whatever ends a change halfway, the next start finishes it. Until then the
+// agent reports neither success nor who added the root.
+func TestLinuxTrustRootInterrupted(t *testing.T) {
+	failed := errors.New("failed")
+	eachTrustStore(t, func(t *testing.T, _ *trustHost, root workerchan.RootTrust) {
+		store := linuxTrustStores()[slices.IndexFunc(linuxTrustStores(), func(s linuxTrustStore) bool { return strings.HasSuffix(t.Name(), "/"+s.systems[0]) })]
+		for _, action := range []string{workerchan.RootInstall, workerchan.RootRemove} {
+			for _, when := range []string{"before", "after"} {
+				for _, how := range []error{failed, errTestOff} {
+					name := fmt.Sprintf("%s, %v %s the list", action, how, when)
+					h, r := newTrustHost(t, store), root
+					if action == workerchan.RootRemove {
+						h.want(root, true, true, "")
+						r = removal(root)
+					}
+					stop := func() error { return how }
+					if when == "before" {
+						h.before = stop
+					} else {
+						h.after = stop
+					}
+					if got, code := h.agent.change(t.Context(), r); code != "trust_root_unfinished" || got != nil {
+						t.Fatalf("%s: %v %q", name, got, code)
+					}
+					if got, code := h.agent.look(t.Context(), root.Fingerprint, false); code != "trust_root_unfinished" || got != nil {
+						t.Fatalf("%s: read while it is unfinished: %v %q", name, got, code)
+					}
+					// A request that was left behind must not start anything.
+					if err := h.ask(root); err != nil {
+						t.Fatal(err)
+					}
+					h.before, h.after = nil, nil
+					if err := h.agent.recover(t.Context()); err != nil {
+						t.Fatalf("%s: %v %s", name, err, &h.said)
+					}
+					h.left()
+					got, code := h.agent.look(t.Context(), root.Fingerprint, false)
+					h.same(got, code, false, false, "")
+					starts := h.starts
+					if err := h.agent.recover(t.Context()); err != nil || h.starts != starts {
+						t.Fatal("a finished change was started again", err)
+					}
+					h.want(root, true, true, "")
+				}
+			}
+		}
+	})
+}
+
+// An unfinished change of one root is finished before the change of another,
+// and a delivering agent finishes it when it is asked for the state.
+func TestLinuxTrustRootFinishesFirst(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, first workerchan.RootTrust) {
+		second := testTrustRoot(t, nil)
+		fail := func() error { return errors.New("failed") }
+		h.want(first, true, true, "")
+		h.before = fail
+		h.refused(removal(first), "trust_root_unfinished")
+		h.refused(second, "trust_root_write_failed")
+		h.before = nil
+		h.want(second, true, true, "")
+		got, code := h.agent.look(t.Context(), first.Fingerprint, false)
+		h.same(got, code, false, false, "")
+		h.after = fail
+		h.refused(first, "trust_root_unfinished")
+		h.after = nil
+		got, code = h.agent.look(t.Context(), first.Fingerprint, true)
+		h.same(got, code, false, false, "")
+		got, code = h.agent.look(t.Context(), second.Fingerprint, true)
+		h.same(got, code, true, true, "")
+	})
+}
+
+func TestLinuxTrustRootNotUsed(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		h.ignore = []string{root.Fingerprint}
+		h.refused(root, "trust_root_not_used")
+		h.left()
+		// It cannot be taken back either: that is not reported as done.
+		runs := 0
+		h.before = func() error {
+			if runs++; runs == 2 {
+				return errors.New("failed")
+			}
+			return nil
+		}
+		h.refused(root, "trust_root_unfinished")
+		if err := h.agent.recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		h.left()
+		// The file of VERNIMP is there, but the list lost it. Asked again, it goes and comes with another mark.
+		h.ignore = nil
+		h.want(root, true, true, "")
+		old := h.receipt(root)
+		h.write(h.store.list, "")
+		h.want(root, true, true, "")
+		if now := h.receipt(root); now.Mark == old.Mark || !slices.Equal(h.files(), []string{now.name()}) {
+			t.Fatalf("%+v then %+v, files %v", old, now, h.files())
+		}
+	})
+}
+
+// First High of the second review. An administrator puts the same certificate
+// there while a change is interrupted. It has no mark, so it stays, and the
+// answer names it.
+func TestLinuxTrustRootKeepsAFileFromSomebodyElseDuringRecovery(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		for _, installing := range []bool{true, false} {
+			r := removal(root)
+			if installing {
+				r = root
+			} else {
+				h.want(root, true, true, "")
+			}
+			h.before = func() error { return errTestOff }
+			h.refused(r, "trust_root_unfinished")
+			h.before = nil
+			// Under the very name of the file, and as a copy with a mark that is not in the receipt.
+			receipt := h.receipt(root)
+			if installing {
+				if err := os.Remove(h.at(receipt.Path)); err != nil { // the computer went off before the file was there
+					t.Fatal(err)
+				}
+			}
+			h.write(receipt.Path, testTrustPEM(root))
+			h.write(h.store.dir+"/copy.crt", "# Added by VERNIMP 0123456789abcdef, SHA-256 "+root.Fingerprint+"\n"+testTrustPEM(root))
+			got, code := h.agent.look(t.Context(), root.Fingerprint, true)
+			h.same(got, code, true, false, h.store.dir+"/copy.crt")
+			h.left("copy.crt", receipt.name())
+			if h.said.Len() == 0 || !strings.Contains(h.said.String(), "still trusted because of "+h.store.dir+"/copy.crt") {
+				t.Fatalf("the root step said %q", &h.said)
+			}
+			h.want(removal(root), true, false, h.store.dir+"/copy.crt")
+			for _, name := range h.files() {
+				if err := os.Remove(h.at(h.store.dir + "/" + name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := h.update(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A file that differs from what VERNIMP wrote is somebody else's.
+func TestLinuxTrustRootTouchesOnlyItsOwnFile(t *testing.T) {
+	other := testTrustRoot(t, nil)
+	for name, put := range map[string]func(h *trustHost, path, own string) error{
+		"without the mark": func(h *trustHost, path, own string) error {
+			_, plain, _ := strings.Cut(own, "\n")
+			return os.WriteFile(path, []byte(plain), 0644)
+		},
+		"one more certificate": func(h *trustHost, path, own string) error {
+			return os.WriteFile(path, []byte(own+testTrustPEM(other)), 0644)
+		},
+		"a link": func(h *trustHost, path, own string) error {
+			return errors.Join(os.WriteFile(filepath.Join(h.agent.state, "target.crt"), []byte(own), 0644), os.Symlink(filepath.Join(h.agent.state, "target.crt"), path))
+		},
+	} {
+		h, root := newTrustHost(t, linuxTrustStores()[0]), testTrustRoot(t, nil)
+		h.want(root, true, true, "")
+		r := h.receipt(root)
+		own, err := os.ReadFile(h.at(r.Path))
+		if err = errors.Join(err, os.Remove(h.at(r.Path)), put(h, h.at(r.Path), string(own))); err != nil {
+			t.Fatal(name, err)
+		}
+		got, code := h.agent.look(t.Context(), root.Fingerprint, true)
+		h.same(got, code, true, false, r.Path)
+		h.want(removal(root), true, false, r.Path)
+		h.left(r.name())
+	}
+}
+
+// First High of the third review. A run of the command that began earlier writes
+// its older list after the root step looked, and before the agent does. That is
+// no finished removal, also not when the agent is asked later.
+func TestLinuxTrustRootOlderListComesBack(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		h.want(root, true, true, "")
+		step := h.agent.run
+		h.agent.run = func(ctx context.Context, args []string) error {
+			err := step(ctx, args)
+			h.write(h.store.list, testTrustPEM(root))
+			return err
+		}
+		h.refused(removal(root), "trust_root_unfinished")
+		h.refused(removal(root), "trust_root_unfinished")
+		h.agent.run = step
+		if got, code := h.agent.look(t.Context(), root.Fingerprint, false); got != nil || code != "trust_root_unfinished" {
+			t.Fatalf("read: %v %q", got, code)
+		}
+		if r := h.receipt(root); r.State != linuxTrustRemoved || len(h.files()) != 0 {
+			t.Fatalf("the proof is gone: %+v, files %v", r, h.files())
+		}
+		// It is taken up again: by the next start of the agent, and by the next look.
+		if err := h.agent.recover(t.Context()); err != nil {
+			t.Fatal(err, &h.said)
+		}
+		got, code := h.agent.look(t.Context(), root.Fingerprint, false)
+		h.same(got, code, false, false, "")
+		h.write(h.store.list, testTrustPEM(root))
+		got, code = h.agent.look(t.Context(), root.Fingerprint, true)
+		h.same(got, code, false, false, "")
+		// A list that keeps it stops no other change.
+		h.after = func() error { h.write(h.store.list, h.read(h.store.list)+testTrustPEM(root)); return nil }
+		h.write(h.store.list, testTrustPEM(root))
+		h.want(testTrustRoot(t, nil), true, true, "")
+		h.refused(removal(root), "trust_root_unfinished")
+	})
+}
+
+// A file whose name nobody can print still counts as named, in a form that a
+// person can read and the server takes.
+func TestLinuxTrustRootNamesAnyFile(t *testing.T) {
+	for name, want := range map[string]string{"a\nb.crt": `a\nb.crt`, "c\x1b[2J.crt": `c\x1b[2J.crt`, "\xff.crt": `\xff.crt`, "d\u202egnp.crt": `d\u202egnp.crt`, "würzel 1.crt": "würzel 1.crt"} {
+		eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+			h.want(root, true, true, "")
+			h.write(h.store.dir+"/"+name, testTrustPEM(root))
+			h.want(removal(root), true, false, h.store.dir+"/"+want)
+			if !workerchan.RootSource(h.store.dir + "/" + want) {
+				t.Fatal("the server refuses it")
+			}
+		})
+	}
+	if long := linuxTrustShown("/" + strings.Repeat("\n", 4000)); !workerchan.RootSource(long) {
+		t.Fatal("a long name is refused")
+	}
+}
+
+// Second High of the third review. The names that everybody can derive from the
+// mark are not VERNIMP's: whatever is there stays and never becomes a root.
+func TestLinuxTrustRootNeverTakesWhatIsNotItsOwn(t *testing.T) {
+	const foreign = "from an administrator"
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		h.want(root, true, true, "")
+		r := h.receipt(root)
+		others := []string{".vernimp-" + r.Mark + ".new", ".vernimp-" + r.Mark + ".old"}
+		for _, name := range others {
+			h.write(h.store.dir+"/"+name, foreign)
+		}
+		h.want(removal(root), false, false, "")
+		h.left(others...)
+		// Also with the file of VERNIMP gone and another certificate there.
+		h.want(root, true, true, "")
+		r = h.receipt(root)
+		old := h.store.dir + "/.vernimp-" + r.Mark + ".old"
+		h.write(old, testTrustPEM(testTrustRoot(t, nil)))
+		if err := os.Remove(h.at(r.Path)); err != nil {
+			t.Fatal(err)
+		}
+		h.want(removal(root), false, false, "")
+		if !linuxMissing(h.at(r.Path)) || linuxMissing(h.at(old)) {
+			t.Fatalf("files %v", h.files())
+		}
+	})
+}
+
+// A file that is there is never replaced, and an attempt that fails leaves nothing.
+func TestLinuxTrustPublish(t *testing.T) {
+	h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+	r := linuxTrustReceipt{Fingerprint: root.Fingerprint, Mark: "0123456789abcdef"}
+	r.Path = h.store.dir + "/" + r.name()
+	dir, err := h.service.open(h.store, h.store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.close()
+	h.write(r.Path, "first")
+	if err := linuxTrustPublish(dir.parent, r, root.Certificate); !errors.Is(err, fs.ErrExist) || h.read(r.Path) != "first" || len(h.files()) != 1 {
+		t.Fatal("a file was replaced", err, h.files())
+	}
+	if err := errors.Join(os.Remove(h.at(r.Path)), linuxTrustPublish(dir.parent, r, root.Certificate)); err != nil || len(h.files()) != 1 {
+		t.Fatal(err, h.files())
+	}
+	if present, own, err := linuxTrustOwn(dir.parent, r.name(), r); !present || !own || err != nil {
+		t.Fatal("not as it has to be", present, own, err)
+	}
+}
+
+// The file is swapped at the last moment before it is moved away, and the place
+// that it goes to is taken. On a file system without a rename that never
+// replaces, it is the same.
+func TestLinuxTrustRootSwappedAtTheLastMoment(t *testing.T) {
+	const foreign = "from an administrator"
+	for name, plain := range map[string]bool{"now": false, "without RENAME_NOREPLACE": true} {
+		rename := linuxRenameNew
+		if plain {
+			rename = func(int, string, string) error { return unix.EINVAL }
+		}
+		setup := func(hook func(h *trustHost, r linuxTrustReceipt, from, to string)) (*trustHost, workerchan.RootTrust, linuxTrustReceipt) {
+			h, root := newTrustHost(t, linuxTrustStores()[1]), testTrustRoot(t, nil)
+			h.service.rename = rename
+			h.want(root, true, true, "")
+			r, moves := h.receipt(root), 0
+			h.service.rename = func(dir int, from, to string) error {
+				if moves++; hook != nil && (from == r.name() || to == r.name()) {
+					hook(h, r, from, to)
+				}
+				return rename(dir, from, to)
+			}
+			return h, root, r
+		}
+		h, root, r := setup(nil)
+		h.want(removal(root), false, false, "")
+		h.left()
+		// Swapped: it gets its name back.
+		h, root, r = setup(func(h *trustHost, r linuxTrustReceipt, from, _ string) {
+			if from == r.name() {
+				h.write(r.Path, foreign)
+			}
+		})
+		h.want(removal(root), false, false, "")
+		if h.left(r.name()); h.read(r.Path) != foreign {
+			t.Fatalf("%s: %q", name, h.read(r.Path))
+		}
+		// Its name is taken as well: both stay, and the journal says where.
+		h, root, r = setup(func(h *trustHost, r linuxTrustReceipt, from, _ string) {
+			if from != r.name() {
+				h.write(r.Path, "a third one")
+				return
+			}
+			if err := os.Remove(h.at(r.Path)); err != nil {
+				t.Fatal(err)
+			}
+			h.write(r.Path, foreign)
+		})
+		h.want(removal(root), false, false, "")
+		work := h.receipt(root).working()
+		h.left(work, r.name())
+		if h.read(r.Path) != "a third one" || h.read(h.store.dir+"/"+work) != foreign || !strings.Contains(h.said.String(), h.store.dir+"/"+work+" is not from VERNIMP") {
+			t.Fatalf("%s: files %v, said %q", name, h.files(), &h.said)
+		}
+		// Something has the working name: it is not replaced.
+		h, root, r = setup(func(h *trustHost, r linuxTrustReceipt, from, to string) {
+			if from == r.name() {
+				h.write(h.store.dir+"/"+to, foreign)
+			}
+		})
+		h.refused(removal(root), "trust_root_unfinished")
+		if work := h.receipt(root).working(); h.read(h.store.dir+"/"+work) != foreign || linuxMissing(h.at(r.Path)) {
+			t.Fatalf("%s: files %v", name, h.files())
+		}
+	}
+}
+
+// The computer goes off after the file was moved away. Its own file still goes.
+func TestLinuxTrustRootInterruptedWhileItMoves(t *testing.T) {
+	h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+	h.want(root, true, true, "")
+	h.service.rename = func(dir int, from, to string) error {
+		if err := linuxRenameNew(dir, from, to); err != nil {
+			t.Error(err)
+		}
+		panic(errTestOff)
+	}
+	h.refused(removal(root), "trust_root_unfinished")
+	if r := h.receipt(root); !slices.Equal(h.files(), []string{r.working()}) || r.State != linuxTrustRemoving {
+		t.Fatalf("%+v, files %v", r, h.files())
+	}
+	h.service.rename = linuxRenameNew
+	h.want(removal(root), false, false, "")
+	h.left()
+}
+
+// skippingClock does not wait. A command that polls for a lock comes to its limit.
+type skippingClock struct{ *clock.Fake }
+
+func (c skippingClock) Sleep(_ context.Context, d time.Duration) error {
+	c.Advance(d)
+	return nil
+}
+
+// Third High of the third review. While the root step runs, nobody changes the
+// permission or the identity, and nobody sets the agent aside.
+func TestLinuxTrustRootLock(t *testing.T) {
+	c := skippingClock{clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+	systemd := &systemdLog{}
+	h, _ := installedHost(t, systemd)
+	trust, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+	trust.join(&h)
+	config, err := h.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPEM, err := os.ReadFile(h.paths.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := map[string]func(out io.Writer) error{
+		"allow": func(out io.Writer) error { return h.allow(t.Context(), c, []string{"--trust-roots", "off"}, out) },
+		"setup": func(out io.Writer) error {
+			_, err := h.replace(t.Context(), c, config, &config, "It needs a new key.", rootPEM, []byte("agent image"), false, bufio.NewReader(strings.NewReader("yes\n")), out)
+			return err
+		},
+		"uninstall": func(out io.Writer) error {
+			return h.uninstall(t.Context(), c, []string{"--silent"}, refuseRead{t}, out)
+		},
+		"release": func(out io.Writer) error {
+			return h.release(t.Context(), c, []string{"--key", h.keyDigest()}, refuseRead{t}, out)
+		},
+	}
+	ran := 0
+	trust.before = func() error {
+		for name, command := range commands {
+			var out bytes.Buffer
+			systemd.calls = nil
+			if err := command(&out); err == nil || !strings.Contains(err.Error(), "still running") || !strings.Contains(err.Error(), "Nothing was") {
+				t.Errorf("%s did not wait: %v %s", name, err, &out)
+			}
+			if verbs := systemd.verbs(); !slices.Equal(verbs, []string{"stop", "start"}) {
+				t.Errorf("%s: %v", name, verbs)
+			}
+			if now, err := h.config(); err != nil || !now.TrustRoots || trust.receipt(root).State != linuxTrustAdding {
+				t.Errorf("%s changed something: %+v %v", name, now, err)
+			}
+			ran++
+		}
+		return nil
+	}
+	trust.want(root, true, true, "")
+	if ran != len(commands) {
+		t.Fatalf("%d commands", ran)
+	}
+	trust.before = nil
+	// The other way round: a command holds the lock when the step begins.
+	unlock, err := h.holdRoots(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust.refused(removal(root), "trust_root_unfinished")
+	if !strings.Contains(trust.said.String(), "an administrator is changing this agent") || trust.receipt(root).State != linuxTrustAdded {
+		t.Fatalf("the root step said %q", &trust.said)
+	}
+	unlock()
+	// Permission off: a request that waited is not carried out, with the agent of before.
+	if err := commands["allow"](io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.ask(removal(root)); err != nil {
+		t.Fatal(err)
+	}
+	if trust.step(t.Context()) == nil || !strings.Contains(trust.said.String(), "did not allow it") || trust.receipt(root).State != linuxTrustAdded {
+		t.Fatalf("the root step said %q", &trust.said)
+	}
+}
+
+// Nothing of an earlier identity acts for a later one, wherever the change is.
+func TestLinuxTrustRootBelongsToAnIdentity(t *testing.T) {
+	h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+	if err := h.ask(root); err != nil {
+		t.Fatal(err)
+	}
+	writeIdentityKey(t, h.agent.state)
+	if h.step(t.Context()) == nil || !strings.Contains(h.said.String(), "not from the identity") || len(h.files()) != 0 {
+		t.Fatalf("the root step said %q", &h.said)
+	}
+	h.before = func() error { writeIdentityKey(t, h.agent.state); return nil }
+	h.refused(root, "trust_record_unclear")
+	if file, err := h.agent.load(); err != nil || len(file.Roots) != 1 || file.Roots[0].State != linuxTrustAdding || h.agent.report() != workerchan.TrustRootsUnclear {
+		t.Fatalf("%+v %v, reported as %s", file, err, h.agent.report())
+	}
+	if err := os.Remove(filepath.Join(h.agent.state, "identity.pem")); err != nil {
+		t.Fatal(err)
+	}
+	h.before = nil
+	if h.refused(root, "trust_record_unclear"); h.step(t.Context()) == nil {
+		t.Fatal("worked without an identity")
+	}
+}
+
+// Second High of the second review. Whatever is unclear in the record stops
+// everything: no file goes, no command runs, and the server gets the reason.
+func TestLinuxTrustRootUnclearRecord(t *testing.T) {
+	root, next := testTrustRoot(t, nil), testTrustRoot(t, nil)
+	h := newTrustHost(t, linuxTrustStores()[0])
+	h.want(root, true, true, "")
+	record := h.agent.record()
+	good, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, r := string(good), h.receipt(root)
+	swap := func(old, new string) string {
+		if !strings.Contains(text, old) {
+			t.Fatalf("%s is not in %s", old, text)
+		}
+		return strings.Replace(text, old, new, 1)
+	}
+	head, entry, _ := strings.Cut(strings.TrimSuffix(text, `]}`), `[`)
+	head += "["
+	identity, _ := linuxKeyDigest(h.agent.state)
+	starts, files := h.starts, h.files()
+	for name, damaged := range map[string]string{
+		"null": "null", "empty": "", "no object": "[]", "no roots": "{}", "roots null": `{"identity":"` + identity + `","roots":null}`, "cut off": text[:len(text)-5],
+		"state missing": swap(`,"state":"added"`, ""), "state unknown": swap(`"added"`, `"Added"`), "state empty": swap(`"added"`, `""`),
+		"mark missing": swap(`"mark":"`+r.Mark+`",`, ""), "mark short": swap(r.Mark, r.Mark[1:]),
+		"path elsewhere": swap(h.store.dir, "/etc"), "path of the other family": swap(h.store.dir, linuxTrustStores()[1].dir),
+		"path of another mark": swap(`/vernimp-`+r.Mark, `/vernimp-0123456789abcdef`), "path climbs": swap(h.store.dir, h.store.dir+"/../ca-certificates"),
+		"fingerprint": swap(r.Fingerprint, strings.ToUpper(r.Fingerprint)), "twice": head + entry + `,` + entry + `]}`,
+		"another identity": swap(identity, strings.Repeat("a", 64)), "no identity": swap(identity, ""), "working name missing": swap(`"work":"",`, ""),
+		"working name climbs": swap(`"work":""`, `"work":"../`+strings.Repeat("a", 29)+`"`),
+		"unknown field":       swap(`{"fingerprint"`, `{"extra":1,"fingerprint"`), "field twice": swap(`"state":"added"`, `"state":"removing","state":"added"`), "more behind it": text + "{}",
+	} {
+		if err := os.WriteFile(record, []byte(damaged), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.agent.report(); got != workerchan.TrustRootsUnclear {
+			t.Errorf("%s: reported as %s", name, got)
+		}
+		for _, r := range []workerchan.RootTrust{root, removal(root), next} {
+			h.refused(r, "trust_record_unclear")
+			// The root step does not rely on the agent here either.
+			if err := h.ask(r); err != nil {
+				t.Fatal(err)
+			}
+			if h.step(t.Context()) == nil || !strings.Contains(h.said.String(), record) {
+				t.Errorf("%s: the root step said %q", name, &h.said)
+			}
+		}
+		if got, code := h.agent.look(t.Context(), root.Fingerprint, true); got != nil || code != "trust_record_unclear" {
+			t.Errorf("%s: read as %v %q", name, got, code)
+		}
+		if err := h.agent.recover(t.Context()); !errors.Is(err, errLinuxTrustRecord) {
+			t.Errorf("%s: at the start: %v", name, err)
+		}
+		if now, err := os.ReadFile(record); err != nil || string(now) != damaged || h.starts != starts || !slices.Equal(h.files(), files) {
+			t.Fatalf("%s: something was changed: %d starts, files %v, %v", name, h.starts, h.files(), err)
+		}
+	}
+	// Whole again, it goes on.
+	if err := errors.Join(os.WriteFile(record, good, 0600), linuxRemove(h.agent.request())); err != nil {
+		t.Fatal(err)
+	}
+	h.want(removal(root), false, false, "")
+	h.left()
+}
+
+// Third High of the second review. Another run of the command read the files
+// before the removal and writes its older list last.
+func TestLinuxTrustRootStaleList(t *testing.T) {
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		stale := func() error { h.write(h.store.list, testTrustPEM(root)); return nil }
+		h.want(root, true, true, "")
+		h.after = stale
+		h.refused(removal(root), "trust_root_unfinished")
+		if !strings.Contains(h.said.String(), h.store.list+" still holds it") || h.receipt(root).State != linuxTrustRemoving {
+			t.Fatalf("the root step said %q, receipt %+v", &h.said, h.receipt(root))
+		}
+		h.after = nil
+		got, code := h.agent.look(t.Context(), root.Fingerprint, true)
+		h.same(got, code, false, false, "")
+		h.left()
+		// The same after an addition that is taken back.
+		h.after = func() error { return errors.Join(stale(), errors.New("failed")) }
+		h.refused(root, "trust_root_unfinished")
+		h.after = stale
+		h.refused(removal(root), "trust_root_unfinished")
+		h.after = nil
+		h.want(removal(root), false, false, "")
+		h.left()
+	})
+}
+
+// Only root decides what is in the directory. Debian's group staff is the one
+// exception, in exactly the form that Debian gives it.
+func TestLinuxTrustSafeDirectories(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		uid, gid, mode uint32
+		staff, want    bool
+	}{
+		{0, 0, 0755, true, true}, {0, 50, 02755, false, true}, {0, 50, 02775, true, true},
+		{0, 50, 02775, false, false}, {0, 1000, 02775, true, false}, {0, 0, 0775, true, false}, {0, 50, 0775, true, false},
+		{0, 50, 02777, true, false}, {0, 0, 0777, true, false}, {0, 0, 01777, true, false}, {1000, 0, 0755, true, false},
+	} {
+		if got := linuxTrustSafe(unix.Stat_t{Uid: c.uid, Gid: c.gid, Mode: unix.S_IFDIR | c.mode}, 0, c.staff); got != c.want {
+			t.Errorf("%d:%d %o, staff %t: %t", c.uid, c.gid, c.mode, c.staff, got)
+		}
+	}
+}
+
+// The file of VERNIMP is only that as it left it: mode 0644 and one name.
+func TestLinuxTrustRootFileAsItWasLeft(t *testing.T) {
+	for name, spoil := range map[string]func(h *trustHost, path string) error{
+		"open to everybody": func(_ *trustHost, path string) error { return os.Chmod(path, 0666) },
+		"open to a group":   func(_ *trustHost, path string) error { return os.Chmod(path, 0664) },
+		"a second name":     func(h *trustHost, path string) error { return os.Link(path, h.at("/second")) },
+	} {
+		h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+		h.want(root, true, true, "")
+		r := h.receipt(root)
+		if err := spoil(h, h.at(r.Path)); err != nil {
+			t.Fatal(name, err)
+		}
+		h.want(removal(root), true, false, r.Path)
+		h.left(r.name())
+	}
+}
+
+// Its file is gone, but the list still holds the root: it can be removed or added
+// again, and what the receipts say is named when the agent goes.
+func TestLinuxTrustRootWithoutItsFile(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	h, _ := installedHost(t, &systemdLog{})
+	trust, root, again := newTrustHost(t, h0), testTrustRoot(t, nil), testTrustRoot(t, nil)
+	trust.join(&h)
+	trust.want(root, true, true, "")
+	trust.want(again, true, true, "")
+	for _, r := range []workerchan.RootTrust{root, again} {
+		if err := os.Remove(trust.at(trust.receipt(r).Path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, code := trust.agent.look(t.Context(), root.Fingerprint, false)
+	trust.same(got, code, true, false, "") // the file is what added means
+	trust.want(again, true, true, "")
+	if linuxMissing(trust.at(trust.receipt(again).Path)) {
+		t.Fatal("trusted only until the next run of the command")
+	}
+	trust.want(removal(root), false, false, "")
+	// Only what the receipts say is compared: a list that changes stops nothing,
+	// a root that the agent adds while the question waits does.
+	next := testTrustRoot(t, nil)
+	answer := func(change func()) io.Reader {
+		return readerFunc(func(p []byte) (int, error) { change(); return copy(p, "yes\n"), io.EOF })
+	}
+	add := func() { trust.want(next, true, true, "") }
+	if err := h.uninstall(t.Context(), c, nil, answer(add), io.Discard); err == nil || !strings.Contains(err.Error(), "changed meanwhile") {
+		t.Fatal(err)
+	}
+	next = testTrustRoot(t, nil)
+	if err := h.release(t.Context(), c, nil, answer(add), io.Discard); err == nil || !strings.Contains(err.Error(), "changed meanwhile") || linuxMissing(h.paths.serviceImage) {
+		t.Fatal(err)
+	}
+	if err := h.uninstall(t.Context(), c, nil, answer(func() { trust.write(h0.list, "") }), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxTrustRootNeedsAProtectedDirectory(t *testing.T) {
+	for name, spoil := range map[string]func(h *trustHost, dir string) error{
+		"open to everybody":     func(_ *trustHost, dir string) error { return os.Chmod(dir, 0777) },
+		"open to a group":       func(_ *trustHost, dir string) error { return os.Chmod(dir, 0775) },
+		"open to a group, 2775": func(_ *trustHost, dir string) error { return os.Chmod(dir, 0775|os.ModeSetgid) },
+		"a link": func(h *trustHost, dir string) error {
+			return errors.Join(os.Rename(dir, filepath.Join(h.agent.state, "moved")), os.Symlink(filepath.Join(h.agent.state, "moved"), dir))
+		},
+	} {
+		for _, dir := range []string{h0.dir, filepath.Dir(h0.dir)} {
+			h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+			if err := spoil(h, h.at(dir)); err != nil {
+				t.Fatal(name, err)
+			}
+			h.refused(root, "trust_root_write_failed")
+			if all, err := h.agent.receipts(); err != nil || len(all) != 0 || !strings.Contains(h.said.String(), h0.dir) {
+				t.Fatalf("%s: %v %v %s", name, all, err, &h.said)
+			}
+		}
+	}
+}
+
+var h0 = linuxTrustStores()[0]
+
+func TestLinuxTrustRootOperation(t *testing.T) {
+	h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+	d := linuxDelivery{clock: h.agent.clock, trust: h.agent}
+	run := func(mode, kind string, r workerchan.RootTrust) workerchan.Report {
+		// As the lease arrives on the wire.
+		raw, err := json.Marshal(map[string]any{"id": "wop_1", "lease": "lease", "operation": workerchan.Operation{Kind: kind, Root: &r}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lease linuxLease
+		if err := json.Unmarshal(raw, &lease); err != nil {
+			t.Fatal(err)
+		}
+		return d.execute(t.Context(), mode, lease)
+	}
+	if r := run(modeInspect, workerchan.TrustRoot, root); r.Status != "failed" || !strings.Contains(string(r.Result), "worker_read_only") || h.starts != 0 {
+		t.Fatalf("inspection only: %s %s", r.Status, r.Result)
+	}
+	if r := run(modeDeliver, workerchan.TrustRoot, root); r.Status != "ok" || string(r.Result) != `{"trusted":true,"added":true}` {
+		t.Fatalf("deliver: %s %s", r.Status, r.Result)
+	}
+	if r := run(modeInspect, workerchan.ReadRoot, workerchan.RootTrust{Fingerprint: root.Fingerprint}); r.Status != "ok" || string(r.Result) != `{"trusted":true,"added":true}` {
+		t.Fatalf("read: %s %s", r.Status, r.Result)
+	}
+}
+
+// The first poll already says it, whatever the server knows: no later answer
+// changes what is sent, and the header is not the one that a server which knows
+// only Windows reads.
+func TestLinuxTrustRootsReport(t *testing.T) {
+	h := newTrustHost(t, h0)
+	var got http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	for _, c := range []struct {
+		allowed bool
+		want    string
+	}{{false, "off"}, {true, "on"}} {
+		wire := &linuxTransport{ctx: t.Context(), clock: h.agent.clock, client: server.Client(), config: linuxConfig{Server: server.URL}}
+		wire.delivery.trust = h.agent
+		wire.delivery.trust.allowed = c.allowed
+		wire.delivery.files.state = t.TempDir()
+		if _, err := wire.poll(t.Context(), Request{Version: "1.2.3"}); err != nil || got.Get(workerchan.LinuxTrustRootsHeader) != c.want || got.Get(workerchan.TrustRootsHeader) != "" {
+			t.Fatalf("sent %v, want %q: %v", got, c.want, err)
+		}
+	}
+}
+
+func TestLinuxTrustRootPermission(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	h, _ := installedHost(t, &systemdLog{})
+	h.system = newTrustHost(t, h0).agent.root
+	for _, value := range []string{"on", "off", "on"} {
+		var out bytes.Buffer
+		if err := h.allow(t.Context(), c, []string{"--trust-roots", value}, &out); err != nil {
+			t.Fatal(err)
+		}
+		config, err := h.config()
+		if err != nil || config.TrustRoots != (value == "on") || h.trust(c, config).allowed != config.TrustRoots || !strings.Contains(out.String(), "trusted roots of this computer") {
+			t.Fatalf("%s: %+v %v %s", value, config, err, &out)
+		}
+	}
+	for _, args := range [][]string{{"--trust-roots", "yes"}, {"--trust-roots", "on", "--remove"}, {"--trust-roots", "on", "--path", "/etc/web-tls"}} {
+		if h.allow(t.Context(), c, args, io.Discard) == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+	h.system = t.TempDir()
+	if err := h.allow(t.Context(), c, []string{"--trust-roots", "on"}, io.Discard); err == nil || !strings.Contains(err.Error(), "only on Debian, Ubuntu, Red Hat") {
+		t.Fatal(err)
+	}
+	if err := h.allow(t.Context(), c, []string{"--trust-roots", "off"}, io.Discard); err != nil {
+		t.Fatal("it cannot be taken back", err)
+	}
+}
+
+// An uninstall and a release leave the roots, and say so for each receipt: also
+// for one whose file is gone, and one whose change is not finished.
+func TestLinuxTrustRootsStayAndAreNamed(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	for _, command := range []string{"uninstall", "release"} {
+		h, _ := installedHost(t, &systemdLog{})
+		trust, roots := newTrustHost(t, h0), []workerchan.RootTrust{}
+		trust.join(&h)
+		for _, name := range []string{"Example Root", "Example Root 2", "Example\nRoot"} {
+			roots = append(roots, testTrustRoot(t, func(c *x509.Certificate) { c.Subject.CommonName = name }))
+		}
+		trust.want(roots[0], true, true, "")
+		trust.want(roots[1], true, true, "")
+		trust.before = func() error { return errTestOff }
+		trust.refused(roots[2], "trust_root_unfinished")
+		kept := trust.receipt(roots[0]).Path
+		if err := os.Remove(trust.at(trust.receipt(roots[1]).Path)); err != nil {
+			t.Fatal(err)
+		}
+		want := h.trustedRoots()
+		for i, name := range []string{`"CN=Example Root"`, `"CN=Example Root 2"`, `"CN=Example\nRoot"`} {
+			line := "VERNIMP does not remove the root certificate " + name + ", SHA-256 " + roots[i].Fingerprint + ", from this computer now. To look for its file: ls -l " + trust.receipt(roots[i]).Path + "\n"
+			if !strings.Contains(want, line) {
+				t.Errorf("%q is not in %q", line, want)
+			}
+		}
+		if strings.Count(want, "\n") != len(roots) {
+			t.Errorf("not one line for each: %q", want)
+		}
+		var out bytes.Buffer
+		run := h.uninstall
+		if command == "release" {
+			run = h.release
+		}
+		if err := run(t.Context(), c, nil, strings.NewReader("yes\n"), &out); err != nil {
+			t.Fatalf("%s: %v %s", command, err, &out)
+		}
+		if question, _, _ := strings.Cut(out.String(), "Type yes"); !strings.Contains(question, want) {
+			t.Errorf("%s does not say it before the question:\n%s", command, &out)
+		}
+		if linuxMissing(trust.at(kept)) {
+			t.Errorf("%s removed a root", command)
+		}
+		if aside := h.paths.roots + ".released-20260101T000000Z"; linuxMissing(aside) != (command == "uninstall") || linuxMissing(h.paths.roots) != (command == "release") {
+			t.Errorf("%s: the receipts are not where they belong", command)
+		}
+	}
+	h, _ := installedHost(t, &systemdLog{})
+	if err := errors.Join(h.directory(h.paths.roots, true, true), linuxAtomic(h.trust(c, linuxConfig{}).record(), []byte("null"), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	if said := h.trustedRoots(); !strings.Contains(said, h.paths.roots+"/receipts.json cannot be read") {
+		t.Fatal(said)
+	}
+}
+
+// First High of the last review. The administrator takes the file over just
+// before it is moved away, and the computer goes off just after. The recovery
+// has no rules of its own: what is not to the last bit VERNIMP's gets its name
+// back, or stays where it is if the name is taken, and the journal says where.
+func TestLinuxTrustRootRecoveryKeepsWhatSomebodyTookOver(t *testing.T) {
+	for name, takeOver := range map[string]func(path string, own []byte) error{
+		"other rights": func(path string, _ []byte) error { return os.Chmod(path, 0664) },
+		"a copy": func(path string, own []byte) error {
+			return errors.Join(os.Remove(path), os.WriteFile(path, own, 0600), os.Chmod(path, 0664))
+		},
+		"a second name": func(path string, _ []byte) error { return os.Link(path, path+".backup") },
+	} {
+		for _, taken := range []bool{false, true} {
+			h, root := newTrustHost(t, h0), testTrustRoot(t, nil)
+			h.want(root, true, true, "")
+			r := h.receipt(root)
+			own := h.read(r.Path)
+			h.service.rename = func(dir int, from, to string) error {
+				if err := errors.Join(takeOver(h.at(r.Path), []byte(own)), linuxRenameNew(dir, from, to)); err != nil {
+					t.Error(name, err)
+				}
+				panic(errTestOff)
+			}
+			h.refused(removal(root), "trust_root_unfinished")
+			h.service.rename = linuxRenameNew
+			if !linuxMissing(h.at(r.Path)) {
+				t.Fatal(name, "the file was not moved")
+			}
+			if taken {
+				h.write(r.Path, testTrustPEM(root))
+			}
+			if err := h.agent.recover(t.Context()); err != nil {
+				t.Fatal(name, err, &h.said)
+			}
+			got, code := h.agent.look(t.Context(), root.Fingerprint, false)
+			h.same(got, code, true, false, r.Path)
+			work := h.store.dir + "/" + h.receipt(root).working()
+			if !taken {
+				if !linuxMissing(h.at(work)) || h.read(r.Path) != own {
+					t.Fatalf("%s: files %v", name, h.files())
+				}
+			} else if h.read(work) != own || h.read(r.Path) != testTrustPEM(root) || !strings.Contains(h.said.String(), work) {
+				t.Fatalf("%s: files %v, the root step said %q", name, h.files(), &h.said)
+			}
+		}
+	}
+}
+
+// Second High of the last review. Three roots with the same name go one by one,
+// also with a power failure in each removal. Those that are left stay within the
+// reach of OpenSSL each time.
+func TestLinuxTrustRootsWithTheSameName(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		h := newTrustHost(t, h0)
+		roots := []workerchan.RootTrust{testTrustRoot(t, nil), testTrustRoot(t, nil), testTrustRoot(t, nil)}
+		for _, r := range roots {
+			h.want(r, true, true, "")
+		}
+		// In the order of their numbers, the first one first.
+		slices.SortFunc(roots, func(a, b workerchan.RootTrust) int { return strings.Compare(h.receipt(a).Mark, h.receipt(b).Mark) })
+		for i, r := range roots {
+			if off {
+				h.before = func() error { return errTestOff }
+				h.refused(removal(r), "trust_root_unfinished")
+				h.before = nil
+				if err := h.agent.recover(t.Context()); err != nil {
+					t.Fatal(err, &h.said)
+				}
+			}
+			h.want(removal(r), false, false, "")
+			for _, left := range roots[i+1:] {
+				if !h.reaches(left) {
+					t.Fatalf("off %t: after %d removals a root is hidden, links %v", off, i+1, h.links())
+				}
+			}
+		}
+		if len(h.links()) != 0 {
+			t.Fatalf("links %v", h.links())
+		}
+	}
+}
+
+// Third finding of the last review: whatever fails after the stop, the agent runs again.
+func TestLinuxAllowStartsWhatItStopped(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	for name, spoil := range map[string]func(h linuxHost) error{
+		"the directory is open": func(h linuxHost) error { return os.Mkdir(h.paths.roots, 0755) },
+		"the directory is a link": func(h linuxHost) error {
+			return errors.Join(os.Mkdir(h.paths.roots+".other", 0700), os.Symlink(h.paths.roots+".other", h.paths.roots))
+		},
+		"the unit cannot be written": func(h linuxHost) error {
+			return errors.Join(linuxRemove(h.paths.scopeDropIn), os.MkdirAll(filepath.Join(h.paths.scopeDropIn, "full"), 0755))
+		},
+	} {
+		systemd := &systemdLog{}
+		h, _ := installedHost(t, systemd)
+		h.system = newTrustHost(t, h0).agent.root
+		if err := spoil(h); err != nil {
+			t.Fatal(name, err)
+		}
+		systemd.calls = nil
+		err := h.allow(t.Context(), c, []string{"--trust-roots", "on"}, io.Discard)
+		if verbs := systemd.verbs(); err == nil || !slices.Equal(verbs, []string{"stop", "start"}) {
+			t.Errorf("%s: %v, %v", name, err, verbs)
+		}
+		if config, err := h.config(); err != nil || config.TrustRoots {
+			t.Errorf("%s: allowed %t, %v", name, config.TrustRoots, err)
+		}
+	}
+}
+
+// Seventh finding of the last review: a root step that systemd started before the
+// stop, and that comes to the lock only after the end, finds nothing to do.
+func TestLinuxTrustRootStepAfterTheEnd(t *testing.T) {
+	c := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	for _, command := range []string{"uninstall", "release"} {
+		h, _ := installedHost(t, &systemdLog{})
+		trust, root, open := newTrustHost(t, h0), testTrustRoot(t, nil), testTrustRoot(t, nil)
+		trust.join(&h)
+		trust.want(root, true, true, "")
+		trust.after = func() error { return errTestOff }
+		trust.refused(open, "trust_root_unfinished")
+		trust.after = func() error { t.Errorf("%s: the late step ran the command", command); return nil }
+		receipt, files, list := trust.receipt(open), trust.files(), trust.read(h0.list)
+		if receipt.State != linuxTrustAdding || len(files) != 2 {
+			t.Fatalf("%+v, files %v", receipt, files)
+		}
+		if err := trust.ask(removal(root)); err != nil {
+			t.Fatal(err)
+		}
+		run, args, state := h.uninstall, []string{"--silent"}, h.paths.state
+		if command == "release" {
+			run, args, state = h.release, []string{"--key", h.keyDigest()}, h.paths.state+".released-20260101T000000Z"
+		}
+		if err := run(t.Context(), c, args, refuseRead{t}, io.Discard); err != nil {
+			t.Fatal(command, err)
+		}
+		if linuxMissing(state) || !linuxMissing(filepath.Join(state, "trust-root.json")) {
+			t.Errorf("%s: the request is still there", command)
+		}
+		record := strings.TrimSuffix(h.paths.roots+strings.TrimPrefix(state, h.paths.state), "/") + "/receipts.json"
+		before, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = trust.step(t.Context())
+		after, readErr := os.ReadFile(record)
+		if err == nil || !strings.Contains(trust.said.String(), "not installed any more") {
+			t.Errorf("%s: %v %s", command, err, &trust.said)
+		}
+		if readErr != nil || !bytes.Equal(before, after) || !slices.Equal(trust.files(), files) || trust.read(h0.list) != list {
+			t.Errorf("%s: the late step changed something: files %v, %v", command, trust.files(), readErr)
+		}
+	}
+}
+
+// The limit of the record counts once, before a root is added. A step that goes
+// back, removes or finishes never fails because of it, also after a restart.
+func TestLinuxTrustRootWithAFullRecord(t *testing.T) {
+	fail, off := func() error { return errors.New("failed") }, func() error { return errTestOff }
+	eachTrustStore(t, func(t *testing.T, h *trustHost, root workerchan.RootTrust) {
+		sample := linuxTrustReceipt{Fingerprint: root.Fingerprint, Name: "CN=Example Root", Mark: strings.Repeat("a", 16), State: linuxTrustAdding}
+		sample.Path = h.store.dir + "/" + sample.name()
+		one, err := json.Marshal(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := linuxJSONLimit - len(one) - 1 // and a comma: exactly one more fits
+		for name, how := range map[string]func() error{"the update fails": fail, "the computer goes off": off} {
+			// An addition that has to be taken back.
+			h := newTrustHost(t, h.store)
+			h.fill(last)
+			h.after = how
+			h.refused(root, "trust_root_unfinished")
+			h.after = nil
+			if err := h.agent.recover(t.Context()); err != nil {
+				t.Fatalf("%s: %v %s", name, err, &h.said)
+			}
+			h.left()
+			got, code := h.agent.look(t.Context(), root.Fingerprint, false)
+			h.same(got, code, false, false, "")
+			// The removal of a root that is there.
+			h = newTrustHost(t, h.store)
+			h.want(root, true, true, "")
+			h.fill(linuxJSONLimit)
+			h.before = how
+			h.refused(removal(root), "trust_root_unfinished")
+			h.before = nil
+			if err := h.agent.recover(t.Context()); err != nil {
+				t.Fatalf("%s: %v %s", name, err, &h.said)
+			}
+			h.left()
+			h.want(removal(root), false, false, "")
+		}
+		// Without any fault.
+		h.fill(last)
+		h.want(root, true, true, "")
+		h.want(removal(root), false, false, "")
+		h.left()
+		// One byte too much: nothing is written, nothing is run, and the journal says why.
+		for _, lost := range []bool{false, true} {
+			h := newTrustHost(t, h.store)
+			if lost { // the list lost a root of VERNIMP, so that its file would first go
+				h.want(root, true, true, "")
+				h.write(h.store.list, "")
+				h.fill(linuxJSONLimit + 2) // its new receipt is one byte longer: adding, not added
+			} else {
+				h.fill(last + 1)
+			}
+			h.before = func() error { t.Error("the command ran"); return nil }
+			record, files := readString(t, h.agent.record()), h.files()
+			h.refused(root, "trust_root_write_failed")
+			if readString(t, h.agent.record()) != record || !slices.Equal(h.files(), files) || !strings.Contains(h.said.String(), h.agent.record()+" is full") {
+				t.Fatalf("lost %t: files %v, the root step said %q", lost, h.files(), &h.said)
+			}
+		}
+	})
+}
+
+// Within the limit for adding, a record is of the most and shortest receipts at
+// worst. Each of them then grows to its longest. Reading has to take that.
+func TestLinuxTrustRecordCanBeRead(t *testing.T) {
+	size := func(file linuxTrustRecord) int {
+		raw, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	eachTrustStore(t, func(t *testing.T, h *trustHost, _ workerchan.RootTrust) {
+		identity, err := linuxKeyDigest(h.agent.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := linuxTrustRecord{Identity: identity, Roots: []linuxTrustReceipt{}}
+		one := linuxTrustReceipt{Fingerprint: strings.Repeat("a", 64), Mark: strings.Repeat("a", 16), State: linuxTrustAdded}
+		one.Path = h.store.dir + "/" + one.name()
+		for n := (linuxJSONLimit - size(file) + 1) / (size(linuxTrustRecord{Identity: identity, Roots: []linuxTrustReceipt{one, one}}) - size(linuxTrustRecord{Identity: identity, Roots: []linuxTrustReceipt{one}})); n > 0; n-- {
+			r := one
+			r.Fingerprint = linuxDigest(fmt.Appendf(nil, "%d", n))
+			r.Mark = r.Fingerprint[:16]
+			r.Path = h.store.dir + "/" + r.name()
+			file.Roots = append(file.Roots, r)
+		}
+		slices.SortFunc(file.Roots, func(a, b linuxTrustReceipt) int { return strings.Compare(a.Fingerprint, b.Fingerprint) })
+		short := size(file)
+		for i := range file.Roots {
+			file.Roots[i].Work = strings.Repeat("a", 32)
+			for _, state := range []string{linuxTrustAdding, linuxTrustAdded, linuxTrustRemoving, linuxTrustRemoved} {
+				if len(state) > len(file.Roots[i].State) {
+					file.Roots[i].State = state
+				}
+			}
+		}
+		long := size(file)
+		t.Logf("%d receipts: %d bytes, at most %d, limits %d and %d", len(file.Roots), short, long, linuxJSONLimit, linuxTrustRecordLimit)
+		if short > linuxJSONLimit || linuxJSONLimit-short > 300 || long <= linuxJSONLimit || long > linuxTrustRecordLimit {
+			t.Fatalf("%d receipts: %d bytes, at most %d", len(file.Roots), short, long)
+		}
+		raw, err := json.Marshal(file)
+		if err = errors.Join(err, os.WriteFile(h.agent.record(), raw, 0600)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := h.agent.load(); err != nil || len(got.Roots) != len(file.Roots) || h.agent.report() != workerchan.TrustRootsOn {
+			t.Fatal(len(got.Roots), err)
+		}
+	})
+}
+
+func readString(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

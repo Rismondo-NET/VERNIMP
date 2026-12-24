@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -371,29 +372,148 @@ func TestTrustRootNamesEveryCA(t *testing.T) {
 }
 
 // A Linux computer stands in the list with the reason, whatever its agent says.
-func TestTrustRootOnlyOnWindows(t *testing.T) {
+// A Linux computer goes the same way as one with Windows. Its agent says when it
+// cannot, and which file brings in a root that VERNIMP did not add.
+func TestTrustRootOnLinux(t *testing.T) {
+	r := rootTrustSetup(t, false)
+	other := pendingWorker(t, r.world, workerServer(t, r.world), "other.lab.test", "lab")
+	other.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/certificates"}, Units: []string{}}
+	activateWorker(t, r.world, other)
+	r.admin.must(200, "POST", "/api/v1/hosts/"+other.ID+"/mode", map[string]string{"mode": "deliver"})
+	r.worker, r.host[1] = other, other.ID
+	computer := func() map[string]any {
+		t.Helper()
+		for _, c := range objects(r.admin.must(200, "GET", r.path, nil)["computers"]) {
+			if c["id"] == other.ID {
+				r.expect(c, "platform", "linux")
+				return c
+			}
+		}
+		t.Fatal("the Linux computer is not in the list")
+		return nil
+	}
+	state := func() map[string]any {
+		t.Helper()
+		if roots := objects(computer()["roots"]); len(roots) == 1 {
+			return roots[0]
+		}
+		return map[string]any{"state": "none"}
+	}
+	until := func(want string) {
+		t.Helper()
+		r.run(func() bool { return state()["state"] == want })
+	}
+	for _, c := range []struct{ report, block string }{
+		{"", cause.TrustAgentUpdate}, {workerchan.TrustRootsOff, cause.TrustPermissionOff},
+		{workerchan.TrustRootsUnsupported, cause.TrustUnsupported}, {workerchan.TrustRootsUnclear, cause.TrustRecordUnclear},
+	} {
+		other.TrustRoots = c.report
+		r.poll()
+		r.expect(computer(), "block", c.block)
+		r.approveRoot(approval.ActionTrustRoot, r.caOf())
+		r.admin.must(409, "POST", r.path, r.input("trust"))
+	}
+	other.TrustRoots = workerchan.TrustRootsOn
+	r.poll()
+	r.expect(computer(), "block", nil)
+	r.admin.must(202, "POST", r.path, r.input("trust")) // the last approval was not spent
+	until("trusted")
+	r.expect(state(), "source", nil)
+
+	// The removal leaves it, because a file of somebody else has it too.
+	other.HostRoots[r.fp], other.RootSource = false, "/usr/local/share/ca-certificates/example.crt"
+	r.admin.must(202, "POST", r.path, r.input("remove"))
+	until("trusted")
+	r.expect(state(), "before", true)
+	r.expect(state(), "source", other.RootSource)
+	var said int
+	backupOK(t, r.app.DB.SQL().QueryRow(`SELECT count(*) FROM audit_log WHERE action='worker.root_reported' AND detail LIKE '%"source":"'||?||'"%'`, other.RootSource).Scan(&said))
+	if said != 1 {
+		t.Fatalf("the audit names the file %d times", said)
+	}
+	r.admin.must(409, "POST", r.path, r.input("remove"))
+}
+
+// First High of the third review, on the server: the report of a removal is lost,
+// and the read after it finds the root trusted again, by nobody known. That is
+// not removed, and the removal is asked again until it is.
+func TestTrustRootOnLinuxIsRemovedOnlyWithAProof(t *testing.T) {
 	r := rootTrustSetup(t, false)
 	other := pendingWorker(t, r.world, workerServer(t, r.world), "other.lab.test", "lab")
 	other.Linux = &linuxbinding.HostScope{Arch: "amd64", Paths: []string{"/etc/certificates"}, Units: []string{}}
 	other.TrustRoots = workerchan.TrustRootsOn
 	activateWorker(t, r.world, other)
 	r.admin.must(200, "POST", "/api/v1/hosts/"+other.ID+"/mode", map[string]string{"mode": "deliver"})
-	_, status, err := other.Poll(r.ctx)
-	wantWorkerStatus(t, 204, status, err)
-	found := false
-	for _, c := range objects(r.admin.must(200, "GET", r.path, nil)["computers"]) {
-		if c["id"] == other.ID {
-			found = true
-			r.expect(c, "platform", "linux")
-			r.expect(c, "block", cause.TrustWindowsOnly)
+	r.worker, r.host[1] = other, other.ID
+	r.poll()
+	r.approveRoot(approval.ActionTrustRoot, r.caOf())
+	r.admin.must(202, "POST", r.path, r.input("trust"))
+	row := func() (trusted, added bool, job string) {
+		t.Helper()
+		backupOK(t, r.app.DB.SQL().QueryRow(`SELECT COALESCE(r.trusted,0),COALESCE(r.added,0),j.state FROM host_roots r JOIN jobs j ON j.id=r.job_id WHERE r.host_id=?`, other.ID).Scan(&trusted, &added, &job))
+		return
+	}
+	// The report is lost, then the file. That the list still holds the root is not enough.
+	other.Offers, other.Faults.DropReport = nil, workerchan.TrustRoot
+	r.run(func() bool {
+		if added, there := other.HostRoots[r.fp]; there && added {
+			other.HostRoots[r.fp] = false
+		}
+		trusted, added, job := row()
+		if job == "succeeded" {
+			t.Fatal("done, although the file is gone")
+		}
+		return trusted && !added && other.Offers[len(other.Offers)-1].Kind == workerchan.ReadRoot
+	})
+	delete(other.HostRoots, r.fp)
+	other.Faults.DropReport = ""
+	r.run(func() bool { _, added, job := row(); return added && job == "succeeded" })
+
+	other.Offers, other.Faults.DropReport = nil, workerchan.TrustRoot
+	r.admin.must(202, "POST", r.path, r.input("remove"))
+	open := func() {
+		t.Helper()
+		if _, _, job := row(); job == "succeeded" {
+			t.Fatal("done, although nothing says why the root is still trusted")
 		}
 	}
-	if !found {
-		t.Fatal("the Linux computer is not in the list")
+	r.run(func() bool {
+		if len(other.HostRoots) == 0 {
+			other.HostRoots[r.fp] = false // the older list
+		}
+		open()
+		trusted, added, _ := row()
+		return trusted && !added && other.Offers[len(other.Offers)-1].Kind == workerchan.ReadRoot
+	})
+	// Asked again, an agent that calls that done is refused.
+	other.Faults.DropReport = ""
+	refused := false
+	for range 100 {
+		_, err := r.step()
+		backupOK(t, err)
+		if err := other.Once(r.ctx); err != nil {
+			refused = strings.Contains(err.Error(), "report status 400")
+			break
+		}
+		open()
+		r.clk.Advance(2 * time.Second)
 	}
-	r.host[1] = other.ID
-	r.approveRoot(approval.ActionTrustRoot, r.caOf())
-	r.admin.must(409, "POST", r.path, map[string]any{"action": "trust", "fingerprint": r.fp, "computers": []string{other.ID}})
+	if !refused {
+		t.Fatal("the report was taken")
+	}
+	delete(other.HostRoots, r.fp)
+	r.run(func() bool { trusted, _, job := row(); return !trusted && job == "succeeded" })
+}
+
+// What the agent finds out only while it works is shown with its own reason.
+func TestTrustRootLinuxRefusals(t *testing.T) {
+	for _, code := range []string{cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear} {
+		r := rootTrustSetup(t, false)
+		r.worker.Faults.Refuse, r.worker.Faults.RefuseReason = workerchan.TrustRoot, code
+		r.trust()
+		r.until("failed")
+		r.expect(r.state(), "cause", code)
+	}
 }
 
 func TestTrustRootStopsWaiting(t *testing.T) {

@@ -70,7 +70,7 @@ func workerAgentPoll(r *http.Request) (workerchan.AgentPoll, error) {
 		}
 		p.ADCSPermission = v[0]
 	}
-	if v := r.Header.Values(workerchan.TrustRootsHeader); len(v) != 0 {
+	if v := append(r.Header.Values(workerchan.TrustRootsHeader), r.Header.Values(workerchan.LinuxTrustRootsHeader)...); len(v) != 0 {
 		if len(v) != 1 || v[0] == "" {
 			return p, workerchan.ErrInvalid
 		}
