@@ -72,7 +72,7 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
       alerts: { alerts: [] }, deployments: { deployments: [] }, 'backup-status': { lastBackup: null },
       'notification-channels': { channels: [] }, 'notification-rules': { rules: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
       'hosts/enrollment-codes': { items: [] },
-      'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
+      'discovery/summary': { total: 0, byFinding: {} }, blackouts: { blackouts: [] }, updates: { hold: { active: false }, installedVersion: 'test' },
       adapters: { adapters: [] }, 'team-access': { teams: [] }, 'ca-reissues': { reissues: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
       search: { searched: [], groups: [] },
     };

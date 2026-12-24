@@ -16,7 +16,7 @@
       ['expiring', 'Latest certificate near or past expiry'],
       ['liveExpiring', 'Last observed certificate near or past expiry'],
       ['liveStale', 'Endpoint check missing or out of date'],
-      ['windowExpiry', 'Maintenance window opens too late'],
+      ['windowExpiry', 'Certificate ends before deliveries resume'],
       ['windowInvalid', 'Invalid maintenance window'],
     ];
     if (!kinds.every(([key]) => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0))
@@ -38,7 +38,7 @@
     expiring: 'Certificate expires soon',
     liveExpiring: 'Served certificate near expiry',
     liveStale: 'Endpoint check out of date',
-    windowExpiry: 'Maintenance window opens too late',
+    windowExpiry: 'Certificate ends before deliveries resume',
     windowInvalid: 'Invalid maintenance window',
   };
   const HELD_ENDED = { expiring: 'Certificate has ended', liveExpiring: 'Served certificate has ended' };

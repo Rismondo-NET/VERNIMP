@@ -30,6 +30,28 @@ func WithLocalAlerts(ctx context.Context) context.Context {
 	return context.WithValue(ctx, localAlertKey{}, true)
 }
 
+// Told lists the open alerts with this prefix. It is false for one that only an
+// offline evaluation has raised: raising it again outside WithLocalAlerts sends
+// its first message.
+func Told(ctx context.Context, q store.Querier, objectType, prefix string) (map[[2]string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT object_id,condition,json_extract(payload,'$.event')<>'' FROM notification_alert_state
+		WHERE object_type=? AND substr(condition,1,?)=?`, objectType, len(prefix), prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var key [2]string
+		var told bool
+		if err := rows.Scan(&key[0], &key[1], &told); err != nil {
+			return nil, err
+		}
+		out[key] = told
+	}
+	return out, rows.Err()
+}
+
 // Observe runs synchronously on the producer's transaction. Audit and alert
 // writers call it after the fact has changed, but before it is committed.
 func (s *Service) Observe(ctx context.Context, tx *sql.Tx, a audit.Event, at time.Time) error {
@@ -155,7 +177,7 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 	// stopped. An empty event in that projection leaves the first live
 	// confirmation eligible for routing, even across a restart.
 	firstLive := false
-	if m.Cause.Code == "live_expiring" && a.Action != "alert.closed" {
+	if (m.Cause.Code == "live_expiring" || m.Cause.Code == "delivery_window_expiry") && a.Action != "alert.closed" {
 		var previous struct{ Event string }
 		if old != "" {
 			if err := json.Unmarshal([]byte(old), &previous); err != nil {
@@ -177,14 +199,15 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 				return err
 			}
 		}
+		untold := old != "" && m.Event == ""
 		if removed {
 			m.URL = s.consoleLink("alerts")
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, args...); err != nil {
 			return err
 		}
-		if stringField(a.Detail, "reason") == audit.AlertReplaced {
-			return nil // The other alert has its own message.
+		if untold || stringField(a.Detail, "reason") == audit.AlertReplaced {
+			return nil // Nobody heard of it, or the other alert has its own message.
 		}
 		m.Event = Resolved
 		m.Subject = "Resolved: " + m.Object.Name

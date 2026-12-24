@@ -12,6 +12,7 @@ const reviewedRouteScopes = `
 * /pki/ public none
 DELETE /api/v1/acme-profiles/{id}/eab/{key} tenant session
 DELETE /api/v1/auth/entra/credential/prepared platform none
+DELETE /api/v1/blackouts/{id} tenant session
 DELETE /api/v1/ca-profiles/{id} tenant session
 DELETE /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
 DELETE /api/v1/certificates/{id}/leaked-key tenant session
@@ -63,6 +64,7 @@ GET /api/v1/auth/ldap/config platform none
 GET /api/v1/auth/ldap/tenant/config platform none
 GET /api/v1/auth/options platform none
 GET /api/v1/backup-status tenant session +platform
+GET /api/v1/blackouts tenant session
 GET /api/v1/ca-catalogue tenant session
 GET /api/v1/ca-profiles tenant session
 GET /api/v1/ca-profiles/{id}/registration-certificates tenant session
@@ -255,6 +257,8 @@ POST /api/v1/auth/ldap/tenant/test platform none
 POST /api/v1/auth/ldap/test platform none
 POST /api/v1/auth/reauth platform none +tenant
 POST /api/v1/backups platform none +tenant
+POST /api/v1/blackouts tenant session
+POST /api/v1/blackouts/preview tenant session
 POST /api/v1/bootstrap platform none
 POST /api/v1/ca-profiles tenant session
 POST /api/v1/ca-profiles/adcs tenant session
@@ -454,6 +458,7 @@ POST /worker/v1/report tenant agent-certificate +platform
 PUT /api/v1/auth/entra/config platform none +tenant
 PUT /api/v1/auth/ldap/config platform none +tenant
 PUT /api/v1/auth/ldap/tenant/config platform none +tenant
+PUT /api/v1/blackouts/{id} tenant session
 PUT /api/v1/ca-profiles/{id} tenant session
 PUT /api/v1/ca-profiles/{id}/adcs tenant session
 PUT /api/v1/ca-profiles/{id}/eab tenant session

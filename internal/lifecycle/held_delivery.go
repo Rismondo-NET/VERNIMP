@@ -22,11 +22,18 @@ const (
 )
 
 // OutsideDeliveryWindow is the one rule for work that VERNIMP starts or continues
-// by itself. It says when the maintenance window of a consumer opens, if
-// it is closed now or before a host has to end a change that it takes now. The
-// time is zero when the window cannot be read, or when it is short: saved before
-// there was a minimum, and never long enough for a host.
+// by itself. It says when the next delivery to a consumer may start, if its
+// maintenance window is closed or a blackout period runs, now or before a host
+// has to end a change that it takes now. The time is zero when the window cannot
+// be read, or when it is short: saved before there was a minimum, and never long
+// enough for a host.
 func OutsideDeliveryWindow(c store.Consumer, at time.Time) (opens time.Time, short, closed bool) {
+	opens, _, short, closed = nextDelivery(c, at)
+	return opens, short, closed
+}
+
+// outsideWindow is the part of the rule that the maintenance window decides.
+func outsideWindow(c store.Consumer, at time.Time) (opens time.Time, short, closed bool) {
 	w := ConsumerDeliveryWindow(c, at)
 	if w == nil {
 		return time.Time{}, false, false
@@ -59,6 +66,9 @@ func WindowEvidence(c store.Consumer, evidence map[string]any, at time.Time) map
 		out["windowTooShort"] = true
 	} else {
 		out["opensAt"] = opens.UTC().Format(time.RFC3339)
+	}
+	if p := c.BlackoutAt(at, workerchan.LeaseDuration); p != nil {
+		out["blackout"] = p.Name
 	}
 	return out
 }

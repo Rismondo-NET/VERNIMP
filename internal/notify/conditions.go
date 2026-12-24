@@ -84,6 +84,8 @@ var explanations = map[string]explanation{
 	"live_expiring ended":          {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
 	"delivery_window_expiry": {"Maintenance window opens too late", "A certificate expires before the next maintenance window can admit delivery.",
 		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
+	"delivery_window_expiry blackout": {"Certificate ends before deliveries resume", "A blackout period holds automatic deliveries until after this certificate has ended.",
+		"Before the period starts, open the certificate and choose {Renew now}. During the period, open the system and choose {Deliver now}, or end the period."},
 	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
 	cause.HostInspectOnly:     {"Delivery to this computer is off", "The agent of this system only inspects, so automatic delivery to it is off.", "Open the computer and choose {Allow delivery}, or pause the system."},
 	cause.PriorAtomicUploadUnresolved: {"Certificate upload unconfirmed", "An earlier upload to this device ended without a confirmed result. New deliveries wait.",

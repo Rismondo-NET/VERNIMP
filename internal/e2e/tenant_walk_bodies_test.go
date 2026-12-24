@@ -82,6 +82,21 @@ var walkBodies = map[string][]func(walkIDs) any{
 	"POST /api/v1/certificates/{id}/manual/requests/{requestId}": {func(id walkIDs) any {
 		return walkObject("certificatePem", walkLeaf()+walkRoot(), "acknowledgeUntrusted", true)
 	}},
+	"POST /api/v1/blackouts": {func(id walkIDs) any {
+		return walkBlackout("crossed", id("consumers.id"))
+	}},
+	"POST /api/v1/blackouts/preview": {func(id walkIDs) any {
+		return walkBlackout("crossed", id("consumers.id"))
+	}, func(id walkIDs) any {
+		body := walkBlackout("crossed", id("consumers.id"))
+		body["id"] = id("delivery_blackouts.blackout_id")
+		return body
+	}},
+	"PUT /api/v1/blackouts/{id}": {func(id walkIDs) any {
+		body := walkBlackout("crossed", id("consumers.id"))
+		body["revision"] = 1
+		return body
+	}},
 	"POST /api/v1/repairs": {func(id walkIDs) any {
 		return walkObject("type", "connection_profile", "id", id("connection_profiles.id"), "kind", "credential", "items", []any{})
 	}},
@@ -325,6 +340,13 @@ func walkValue(ref *openapi3.SchemaRef, name string, field func(name string, req
 	return out
 }
 
+// walkBlackout is a period far ahead, so that it holds nothing in the walk.
+func walkBlackout(name, system string) map[string]any {
+	starts := clock.Real().Now().AddDate(1, 0, 0).UTC()
+	const minute = "2006-01-02T15:04"
+	return walkObject("name", name, "reason", name, "starts", starts.Format(minute), "ends", starts.AddDate(0, 0, 7).Format(minute), "consumerIds", []string{system})
+}
+
 // walkSetup is the draft of a setup with one place.
 func walkSetup(connection, ca, dns, name string) map[string]any {
 	place := walkObject("kind", fortios.KindAdminServerCert, "endpoints", []any{walkObject("host", "192.0.2.10", "port", 443, "sni", name)})
@@ -343,7 +365,7 @@ var walkColumns = map[string]string{
 	"orders": "acmes_accounts.id", "account": "acmes_accounts.id", "authz": "acmes_authorizations.id", "certificate": "acmes_orders.id", "challenge": "acmes_challenges.id", "finalize": "acmes_orders.id", "order": "acmes_orders.id",
 	"{bindingId}": "bindings.id", "{jobId}": "jobs.id", "{versionId}": "versions.id", "{templateId}": "certificate_templates.id", "{requestId}": "manual_certificate_requests.id",
 	"{sightingId}": "discovery_sightings.id", "{key}": "acmes_eab.id", "{account}": "acmes_accounts.id", "{challenge}": "scep_challenges.id", "{request}": "scep_requests.id",
-	"systems": "connection_profiles.id", "system-setups": "system_setups.id", "tenants": "tenants.id",
+	"blackouts": "delivery_blackouts.blackout_id", "systems": "connection_profiles.id", "system-setups": "system_setups.id", "tenants": "tenants.id",
 }
 
 // walkSegments are the path parameters that name no object.
@@ -431,6 +453,7 @@ func walkSeed(t *testing.T, s *tenantSite, name string, c cellClient, mark strin
 		c.must(t, 201, "POST", "/api/v1/hosts/enrollment-codes", walkObject("name", code+mark, "environment", "lab"))
 	}
 	c.must(t, 201, "POST", "/api/v1/discovery/ct-watches", walkObject("domain", "watch"+mark+".example.test", "sourceId", first(`SELECT id FROM discovery_sources ORDER BY id`), "paused", true))
+	c.must(t, 201, "POST", "/api/v1/blackouts", walkBlackout("period"+mark, first(`SELECT id FROM consumers WHERE removed_name IS NULL ORDER BY id`)))
 	for _, add := range []string{
 		`INSERT INTO discovery_ct_watch_issuances(watch_id,sighting_id,present) SELECT (SELECT id FROM discovery_ct_watches ORDER BY id LIMIT 1),id,1 FROM discovery_sightings`,
 		`INSERT INTO pending_connection_certificates(connection_id,secret_id,certificate_pem) SELECT c.id,s.id,'none' FROM connection_profiles c JOIN secrets s ON s.rowid=(SELECT max(rowid) FROM secrets)-c.rowid ORDER BY c.id LIMIT 3`,

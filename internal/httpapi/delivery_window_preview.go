@@ -23,6 +23,7 @@ type windowPreview struct {
 	CheckedAt        time.Time      `json:"checkedAt"`
 	EarliestAt       time.Time      `json:"earliestAt"`
 	ClosesAt         *time.Time     `json:"closesAt,omitempty"`
+	Blackout         string         `json:"blackout,omitempty"` // the period that puts EarliestAt off
 	Paused           bool           `json:"paused"`
 	CertificateCount int            `json:"certificateCount"`
 	Review           []windowReview `json:"review"`
@@ -57,6 +58,12 @@ func (s *Server) previewDeliveryWindow(c *call) (int, any, error) {
 	out.EarliestAt, out.ClosesAt, err = w.AdmissionInterval(out.CheckedAt)
 	if err != nil {
 		return failed(err)
+	}
+	if opens, period := lifecycle.WindowWithBlackouts(consumer, w, out.CheckedAt); period != nil {
+		out.EarliestAt, out.Blackout = opens, period.Name
+		if _, out.ClosesAt, err = w.AdmissionInterval(opens); err != nil {
+			return failed(err)
+		}
 	}
 	bindings, err := store.ListConsumerBindings(ctx, db, consumer.ID)
 	if err != nil {

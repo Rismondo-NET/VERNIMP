@@ -262,7 +262,7 @@ func (a Acting) prepareShown(ctx context.Context, r Repair, x ShownWork) (*repai
 	}
 	step := &repairStep{}
 	if !w.Stopped() {
-		_, err = a.runJobNow(ctx, step, x.JobID)
+		_, err = a.runJobNow(ctx, step, x.JobID, nil)
 		return step, err
 	}
 	options := RetryOptions{repair: step}

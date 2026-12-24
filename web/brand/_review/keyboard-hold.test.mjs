@@ -381,7 +381,7 @@ test('keyboard workflows and the update hold', async t => {
       ['Mail certificate', 'Certificate expires soon', 'Expires 14 Dec 2026', 'From the stored certificate'],
       ['<b>Portal</b>', 'Endpoint check out of date', 'Expiry not known', 'Never checked'],
       ['Directory 01', 'Invalid maintenance window'],
-      ['Name not recorded', 'Archive 01', 'Maintenance window opens too late', 'Expires 20 Dec 2026'],
+      ['Name not recorded', 'Archive 01', 'Certificate ends before deliveries resume', 'Expires 20 Dec 2026'],
     ].entries()) for (const word of words) assert.ok(rows[i].includes(word), word + ' in ' + rows[i]);
     assert.doesNotMatch(rows[3], /Expir|checked/);
     const text = await page.text('#alerts-preview');
@@ -518,7 +518,7 @@ test('keyboard workflows and the update hold', async t => {
     await page.wait("document.querySelector('#update-local-warnings')", 'held status', 3000);
     const text = await page.text(summary);
     for (const phrase of ['Latest certificate near or past expiry (2)', 'Last observed certificate near or past expiry (1)',
-      'Endpoint check missing or out of date (3)', 'Maintenance window opens too late (1)', 'Invalid maintenance window (1)',
+      'Endpoint check missing or out of date (3)', 'Certificate ends before deliveries resume (1)', 'Invalid maintenance window (1)',
       'Based on stored data']) assert.ok(text.includes(phrase), phrase);
     assert.equal(await page.exists('#update-actions'), false);
     assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'));

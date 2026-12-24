@@ -28,9 +28,12 @@ func ByScheduler(ctx context.Context) context.Context {
 	return context.WithValue(ctx, schedulerKey{}, true)
 }
 
+// Scheduled says that ctx comes from ByScheduler.
+func Scheduled(ctx context.Context) bool { return ctx.Value(schedulerKey{}) != nil }
+
 func attributeTeam(ctx context.Context, event Event) Event {
 	team, _ := ctx.Value(actingTeamKey{}).(string)
-	scheduled := ctx.Value(schedulerKey{}) != nil
+	scheduled := Scheduled(ctx)
 	if team == "" && !scheduled {
 		return event
 	}

@@ -27,6 +27,14 @@ test('a job that is due, running or stopped does not', () => {
     assert.equal(button(page(job)), '', JSON.stringify(job));
 });
 
+test('a delivery that waits for its time is started on its own page, which says what that means', () => {
+  const cause = { code: 'delivery_window_closed', summary: 'x', evidence: { blackout: 'Year end' } };
+  const text = page({ kind: 'deploy', subjectType: 'deployment', subjectId: 'dep_1', cause, delivery: { mode: 'deploy', deployment: { id: 'dep_1', state: 'pending', bindings: [] } } });
+  assert.match(text, /<a class="button primary" href="#deployments\/dep_1">Open the delivery<\/a>/);
+  assert.equal(button(text), '');
+  assert.equal(button(page({ kind: 'retire_import', cause })), '', 'a removal waits for the end, whatever is pressed');
+});
+
 test('a requested pause and a missing role say why', () => {
   assert.match(page({ cause: { code: 'device_rate_limited', summary: 'x', evidence: {} } }), /asked for a pause/);
   assert.match(button(page({}, 'viewer')), /disabled/);

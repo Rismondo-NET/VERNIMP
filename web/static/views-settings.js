@@ -44,6 +44,7 @@
       ['trust', 'Trust this server', 'Root certificate and fingerprint'],
     ]],
     ['Operations', [
+      ['blackouts', 'Blackout periods', 'Times when no new certificate is delivered, such as the end of the year'],
       ['devices', 'Device addresses', 'Allowed addresses and networks for devices, checks and agents'],
       ['notifications', 'Notifications', 'Microsoft Teams channels, email, webhooks and alert rules'],
       ['reports', 'Customer reports', 'Company name, contact and logo on reports for customers'],

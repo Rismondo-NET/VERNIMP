@@ -75,7 +75,7 @@ test('the rows are those of the server, in its order', () => {
 
 test('a page never says that nothing is wrong while a source it may read is silent', async () => {
   const answers = { certificates: { certificates: [certificate('a')] }, incidents: { incidents: [], count: 0 }, finishedJobs: { jobs: [] }, notificationChannels: { channels: [{}] }, notificationRules: { rules: [] },
-    backupStatus: { lastBackup: { authenticated: true, createdAt: iso(NOW) } }, installationChannels: { channels: [{}] }, installationBackup: { lastCopyAt: iso(NOW) }, systems: { systems: [] } };
+    backupStatus: { lastBackup: { authenticated: true, createdAt: iso(NOW) } }, installationChannels: { channels: [{}] }, installationBackup: { lastCopyAt: iso(NOW) }, systems: { systems: [] }, blackouts: { blackouts: [] } };
   const open = async (changed, options) => { const { V } = overviewConsole('admin', { answers: { ...answers, ...changed }, platform: true, ...options }); return V.views.overview.render(await V.views.overview.load()).text; };
   assert.equal(heading(await open({})), 'Nothing needs you');
   for (const name of Object.keys(answers).slice(2)) {
@@ -516,7 +516,7 @@ test('the page reads the installation only for its administrators, and leaves co
   const own = overviewConsole('admin', { answers });
   const loaded = await own.V.views.overview.load();
   assert.equal(loaded.certificates.length, 1, 'an archived certificate is not managed any more');
-  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'certificates', 'finishedJobs', 'incidents', 'notificationChannels', 'notificationRules', 'systems']);
+  assert.deepEqual([...own.calls].sort(), ['backupStatus', 'blackouts', 'certificates', 'finishedJobs', 'incidents', 'notificationChannels', 'notificationRules', 'systems']);
   // Without the certificates or the incidents there is no answer to give.
   for (const name of ['certificates', 'incidents']) await assert.rejects(overviewConsole('admin', { answers: { ...answers, [name]: undefined } }).V.views.overview.load(), { status: 503 });
 });

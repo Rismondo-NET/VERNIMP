@@ -317,7 +317,8 @@ func TestLocalExpiryFailedDelivery(t *testing.T) {
 		expiryAlert(f, key+"bind", false)
 	}
 	expiryCount(f, "observations", 3)
-	expiryCount(f, "notification_outbox", 0)
+	// Only that the window opens too late, and its end: a live check tells the rest.
+	expiryCount(f, "notification_outbox", 2)
 	expiryCount(f, "jobs", 0)
 	d, err := store.GetDeployment(ctx, f.db.SQL(), "failed")
 	f.must(err)

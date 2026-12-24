@@ -47,7 +47,7 @@ export async function firstSetupWalk(page, url, capture, phase) {
   const rules = () => [
     fixed('GET', 'health', { status: 'ok', bootstrapRequired: false }), fixed('GET', 'session', session), fixed('GET', 'auth/options', {}),
     fixed('GET', 'console/names', { names: [] }), fixed('GET', 'setup-guide', { finished: true }), fixed('GET', 'alerts', { alerts: [] }), fixed('GET', 'incidents', { incidents: [], count: 0 }),
-    fixed('GET', 'backup-status', { lastBackup: null }), fixed('GET', 'notification-channels', { channels: [] }), fixed('GET', 'discovery/summary', { total: 0, byFinding: {} }),
+    fixed('GET', 'backup-status', { lastBackup: null }), fixed('GET', 'notification-channels', { channels: [] }), fixed('GET', 'discovery/summary', { total: 0, byFinding: {} }), fixed('GET', 'blackouts', { blackouts: [] }),
     fixed('GET', 'updates', { hold: { active: false }, installedVersion: 'test' }), fixed('GET', 'team-access', { teams: [] }), fixed('GET', 'approvals', { approvals: [] }),
     json('GET', 'hosts', () => ({ code: 200, body: { hosts: [live.host], worker_names: [], worker_port: '9443', agent_packages: [] } })), fixed('GET', 'jobs', { jobs: [] }),
     fixed('GET', `hosts/${host.id}`, { ...host, observations: { inventory: { result: { certificates: [

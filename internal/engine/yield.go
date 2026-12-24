@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // yielding is a wait or a failure for which the job gives its place back.
@@ -33,6 +36,43 @@ func Yields(err error) bool {
 // It reports whether later touches nothing that waiting reads or writes.
 type independentJobs interface {
 	Independent(ctx context.Context, waiting, later Job) (bool, error)
+}
+
+// starter is implemented by a handler that decides whether its job may start
+// now. Starts is asked in the transaction that records an intent, right before
+// it, and gets the job as it is there. With a wait nothing is recorded and the
+// job goes back to the queue. The step sees what Starts changes in the params.
+type starter interface {
+	Starts(ctx context.Context, tx *sql.Tx, j Job) (wait, err error)
+}
+
+// Started reports whether a job has started: an intent of it is in the journal.
+func Started(ctx context.Context, q store.Querier, jobID string) (started bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal WHERE job_id=? AND event='intent')`, jobID).Scan(&started)
+	return started, err
+}
+
+// intend records the intent of a step, unless the job has to wait.
+func (e *Engine) intend(ctx context.Context, h Handler, job *Job, rec *StepRecord) (wait, err error) {
+	next := *rec
+	next.State, next.Outcome, next.Intent, next.Finished, next.NextRun = StepIntended, "", e.Clock.Now(), time.Time{}, time.Time{}
+	err = e.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if s, ok := h.(starter); ok {
+			live, err := JobIn(ctx, tx, job.ID)
+			if err != nil {
+				return err
+			}
+			if wait, err = s.Starts(ctx, tx, live); err != nil || wait != nil {
+				return err
+			}
+			job.Params = live.Params
+		}
+		return e.recordIn(ctx, tx, *job, next, "intent", "", "")
+	})
+	if err == nil && wait == nil {
+		*rec = next
+	}
+	return wait, err
 }
 
 // queue decides which active jobs may run beside the locks. Jobs with one lock

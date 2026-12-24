@@ -351,7 +351,7 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 	}
 	scheduled := actor == "system" && action == approval.ActionDeliver
 	if scheduled {
-		params[deploy.ParamScheduled] = "true"
+		params[deploy.ParamScheduled] = deploy.ForScheduler
 		if err := checkSwitchDelivery(ctx, s.DB.SQL(), actor, consumerID, v, nil); err != nil {
 			return store.Deployment{}, job, false, err
 		}
@@ -603,6 +603,11 @@ func (s *Service) deliverVersion(ctx context.Context, actor, key string, v store
 		}
 		if created {
 			if err := s.releaseFirstDelivery(ctx, tx, actor, job.ID, release); err != nil {
+				return err
+			}
+		}
+		if created && actor != "system" && !audit.Scheduled(ctx) {
+			if _, err := s.deliveredNow(ctx, tx, actor, job.ID); err != nil {
 				return err
 			}
 		}
@@ -1177,15 +1182,17 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 			}
 		}
 		if job.Kind == deploy.Kind {
-			// A person decides about the time of this attempt, not the maintenance window.
-			if err := deploy.SetScheduled(ctx, tx, job.ID, actor == "system"); err != nil {
+			// A person decides about the time of this attempt, not the maintenance
+			// window. A repair continues many at once, and a setup goes on without
+			// its author. Both keep to the window.
+			mark := ""
+			if actor == "system" || audit.Scheduled(ctx) || options.repair != nil && options.repair.closed {
+				mark = deploy.StartsInWindow
+			} else if _, err := s.deliveredNow(ctx, tx, actor, job.ID); err != nil {
 				return "", err
 			}
-			// A repair continues many at once, so it keeps to the window.
-			if options.repair != nil && options.repair.closed {
-				if err := deploy.StartInWindow(ctx, tx, job.ID); err != nil {
-					return "", err
-				}
+			if err := deploy.SetScheduled(ctx, tx, job.ID, mark); err != nil {
+				return "", err
 			}
 		}
 		if options.automatic != nil {

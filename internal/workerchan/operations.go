@@ -333,13 +333,15 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 			return err
 		}
 		r, err = scanOp(tx.QueryRowContext(ctx, `SELECT `+opCols+` FROM worker_operations WHERE call_key=? AND host_id=?`, key, h.ID))
-		if o.Kind == Bind && r.lease == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
-			if err := h.CheckBindingPayload(*o.Binding); err != nil {
-				return err
+		if r.lease == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+			if o.Kind == Bind {
+				if err := h.CheckBindingPayload(*o.Binding); err != nil {
+					return err
+				}
 			}
 			if r.state == "" || r.state == "offered" {
 				var failed error
-				if later, failed = c.bindWaits(ctx, tx, r, call.JobID, o); failed != nil || later != nil {
+				if later, failed = c.agentWaits(ctx, tx, r, call.JobID, o); failed != nil || later != nil {
 					return failed
 				}
 			}
@@ -484,13 +486,13 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 	return nil, &engine.Wait{After: after, Reason: reason, Free: o.Kind != DNSChallenge}
 }
 
-// bindWaits asks whether a bind has to wait that no agent has taken. An offer r
-// that has to is withdrawn, so the job asks again and gets the wait.
-func (c *Channel) bindWaits(ctx context.Context, tx *sql.Tx, r record, jobID string, o Operation) (wait, err error) {
-	if o.Kind != Bind || c.BindWindow == nil {
+// agentWaits asks whether an operation has to wait that no agent has taken. An
+// offer r that has to is withdrawn, so the job asks again and gets the wait.
+func (c *Channel) agentWaits(ctx context.Context, tx *sql.Tx, r record, jobID string, o Operation) (wait, err error) {
+	if c.AgentWindow == nil {
 		return nil, nil
 	}
-	if wait, err = c.BindWindow(ctx, tx, jobID, *o.Binding); err != nil || wait == nil || r.id == "" {
+	if wait, err = c.AgentWindow(ctx, tx, jobID, o); err != nil || wait == nil || r.id == "" {
 		return wait, err
 	}
 	return wait, c.withdraw(ctx, tx, r, o.Kind, "maintenance_window")
@@ -918,7 +920,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 				return err
 			}
 		}
-		if wait, err := c.bindWaits(ctx, tx, r, r.job, o); err != nil || wait != nil {
+		if wait, err := c.agentWaits(ctx, tx, r, r.job, o); err != nil || wait != nil {
 			return err
 		}
 		if readOnly(o.Kind) {

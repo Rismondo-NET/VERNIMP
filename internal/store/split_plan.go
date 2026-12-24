@@ -123,7 +123,7 @@ func splitTablePlan(name string, class tableClass) (SplitDisposition, bool) {
 			"issuing_ca_crl_restore_margin", "issuing_ca_generations", "issuing_ca_profiles",
 			"issuing_ca_requests", "issuing_ca_revocations", "issuing_ca_root_drafts", "issuing_ca_versions",
 			"dns_profiles", "dns_records", "connection_profiles", "pending_connection_certificates",
-			"consumers", "archived_consumer_holds", "bindings", "binding_switches", "deployments",
+			"consumers", "archived_consumer_holds", "delivery_blackouts", "delivery_blackout_consumers", "bindings", "binding_switches", "deployments",
 			"deployment_bindings", "deployment_binding_evidence", "acm_slots", "service_apply_journal",
 			"host_certificate_choices", "host_pauses", "device_addresses", "device_address_policy", "worker_hosts", "worker_enrolments",
 			"worker_bulk_codes", "worker_operations", "worker_observations", "host_roots", "worker_agent_updates",

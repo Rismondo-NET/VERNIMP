@@ -59,6 +59,8 @@ func combinedTables() []projectionTable {
 		{"customer_report_sends", "id:t report_id:t period:t state:t test:i actor:t made_for:t basis:t recipients:t subject:t body:t html:t reply_to:t finding:t reason:t refused:t tries:i next_ms:i? created_ms:i updated_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"customer_reports", "id:t revision:i customer:t spec:t next_ms:i? created_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"database_role", "singleton:i role:t tenant_id:t? platform_instance_id:t? preparing:i", `s."singleton"`, -1},
+		{"delivery_blackout_consumers", "blackout_id:t consumer_id:t", `s."blackout_id" COLLATE BINARY,s."consumer_id" COLLATE BINARY`, -1},
+		{"delivery_blackouts", "blackout_id:t name:t reason:t starts_ms:i ends_ms:i time_zone:t all_systems:i revision:i", `s."blackout_id" COLLATE BINARY`, -1},
 		{"deployment_binding_evidence", "deployment_id:t sample:t?", `s."deployment_id" COLLATE BINARY`, -1},
 		{"deployment_bindings", "deployment_id:t binding_key:t binding_id:t kind:t params:t control_channel:i endpoints:t previous:t replaces:t replaces_fp:t replaces_not_after_ms:i? configured_fp:t configured_read_ms:i? state:t factory_rollback:t lossy_baseline_fp:t? superseded_by:t", `s."deployment_id" COLLATE BINARY,s."binding_key" COLLATE BINARY`, -1},
 		{"deployments", "id:t version_id:t consumer_id:t certificate_id:t job_id:t stage:t state:t object_name:t mode:t cause:t failure_code:t failure_evidence:t rollback_job_id:t management_pin_before:t last_bind_ms:i? staged_ms:i? imported_ms:i? bound_ms:i? verified_ms:i? last_error:t created_ms:i updated_ms:i superseded_by:t import_origin:t separated_from:t", `s."id" COLLATE BINARY`, -1},

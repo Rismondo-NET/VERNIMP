@@ -180,10 +180,15 @@
       const replace = !retirable && restriction === 'replace';
       const affected = replace && d.setupConsumer?.bindings?.filter((b) => model.nameBlockedBinding(d, b));
       const pairing = affected?.length === 1 && affected[0];
+      const held = model.heldText(d.setupConsumer);
+      // A delivery that waits for its time can start now, if it has not. There is no plan yet, so any place of the certificate leads there.
+      const waits = held && model.waitsForTime(d);
+      const waitsHere = !readOnly && waits === 'before' && d.setupConsumer.bindings.find((b) => b.certificateId === d.certificateId);
+      const nowButton = waitsHere ? button('Deliver now…', { action: 'deliver', data: { consumer: d.consumerId, binding: waitsHere.id, version: d.versionNumber }, ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
       // After the repair, the same dialog continues it. Who may not repair keeps the retry.
       const continues = !readOnly && model.isParked(d) && !!d.failure?.evidence?.credentialReplaced && !!V.repair?.step(d.failure);
       const retry = !readOnly && !continues && model.isParked(d) && d.mode && !restriction && !retirable && !waiting && !V.causes.waitsForCredential(d.failure);
-      const retryButton = retry ? button('Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
+      const retryButton = retry ? button(held && d.mode === 'deploy' ? 'Deliver now…' : 'Retry delivery', { action: 'retry-delivery', data: { consumer: d.consumerId, deployment: d.id }, tone: 'primary', ...pieces.deliveryAccess(d.mode, d.teamManaged) }) : '';
       const rollbackButton = !readOnly && may('manage') && d.actions?.rollback?.allowed && !d.actions?.checkUpload?.allowed
         ? button('Roll back delivery', { action: 'rollback-delivery' }) : '';
       // The person repairs the cause first. The block of the cause then offers the retry beside the repair.
@@ -205,7 +210,7 @@
       const ended = d.supersededBy === model.DEVICE_REPLACED ? 'The device was replaced.' : d.state === 'superseded' ? 'A later delivery replaced this one.' : 'This delivery was rolled back.';
       const successorLink = (id) => html`<a href="#deployments/${id}">${d.successorNames?.[id] || 'Open the later delivery'}</a>`;
       return html`${title(`${d.certificateName} on ${d.consumerName}`, `Version ${d.versionNumber}, ${modeWords(d)}${d.separatedService ? `, ${partName(d.separatedService)} only` : ''}`,
-        (primary || rollbackButton || retireButton || stopButton) && html`${primary}${rollbackButton}${retireButton}${stopButton}`)}
+        (primary || nowButton || rollbackButton || retireButton || stopButton) && html`${primary}${nowButton}${rollbackButton}${retireButton}${stopButton}`)}
         ${facts([
           ['State', V.parts.toned(labelOf(d))],
           ...(d.supersededBy ? [d.supersededBy === model.DEVICE_REPLACED ? ['Ended', 'The device was replaced'] : ['Replaced by', successorLink(d.supersededBy)]] : []),
@@ -217,7 +222,8 @@
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
         ${partNote(d)}
-        ${model.isActive(d) && html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`}
+        ${model.isActive(d) && (waits ? html`<p class="next-step" role="status"><strong>Waits.</strong> ${held} It then ${waits === 'before' ? 'starts' : 'goes on'} by itself.</p>`
+          : html`<p class="next-step" role="status"><strong>In progress.</strong> This page updates by itself.</p>`)}
         ${closable && html`<p class="next-step" role="status" id="delivery-next-step"><strong>${ended}</strong>
           Its job is still open and keeps older versions of the certificate from being cleaned up. Close the delivery to end the job.</p>`}
         ${!closable && !readOnly && model.closing(d)?.reason && html`<p class="next-step" role="status" id="delivery-next-step"><strong>${ended}</strong>
@@ -625,7 +631,9 @@
       // A waiting job can go ahead now. A pause that the other side asked for is kept.
       const waits = j.state === 'queued' && j.kind !== 'trust_root' && !ctScheduled(j) && Date.parse(j.nextRunAt) > V.ui.clock.now();
       const limited = j.cause?.code === 'device_rate_limited';
-      const runNow = waits && button('Try now', { action: 'run-job-now', data: { job: j.id }, tone: repairFirst || fix ? '' : 'primary', allowed: retryAllowed && !limited,
+      // What waits for the window or for the end of a period is started on the page of the delivery, which says what that means.
+      const forTime = j.cause?.code === 'delivery_window_closed', delivery = forTime && j.kind === 'deploy' && j.delivery?.deployment;
+      const runNow = forTime ? waits && delivery && linkButton('Open the delivery', '#deployments/' + encodeURIComponent(delivery.id), 'primary') : waits && button('Try now', { action: 'run-job-now', data: { job: j.id }, tone: repairFirst || fix ? '' : 'primary', allowed: retryAllowed && !limited,
         reason: retryAllowed ? 'The other side asked for a pause. The job continues by itself.' : retryReason });
       const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
       const act = j.rootTrust ? V.rootTrust.again(j) : once ? html`${once}${retryButton}` : fix && !fix.ready ? html`${V.repair.control(fix)}${retryButton}` : retryButton;

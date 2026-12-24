@@ -722,8 +722,12 @@
   }
 
   /** What is good to know and needs nobody now. */
-  function footLine({ discovery }) {
+  function footLine({ discovery, periods }) {
+    const period = (p) => { const late = V.blackouts.late(p).length, wait = p.effects.length - late;
+      return `${late ? `, ${count(late, 'certificate')} ${late === 1 ? 'ends' : 'end'} before a new version can be delivered` : ''}${wait ? `, ${count(wait, 'new version')} ${wait === 1 ? 'waits' : 'wait'}` : ''}`; };
+    const near = (periods || []).filter((p) => p.state === 'active' || (p.state === 'upcoming' && Date.parse(p.startsAt) - clock.now() < 14 * DAY));
     const parts = [
+      ...near.map((p) => html`<a href="#settings/blackouts">${p.name}</a>: nothing new is delivered to ${p.allSystems ? 'any system' : p.systems.length === 1 ? p.systems[0].name : `${p.systems.length} systems`} ${p.state === 'active' ? '' : html`from ${V.ui.when(p.startsAt)} `}until ${V.ui.when(p.endsAt)}${period(p)}`),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
       discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
@@ -738,15 +742,15 @@
       // A source that says "not for you" has answered. Any other failure is named in the heading.
       const silent = [];
       const ask = (what, reading) => reading.catch((error) => { if (error.status !== 403) silent.push(what); return null; });
-      const [{ certificates }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, serverChannels, copies] = await Promise.all([
+      const [{ certificates }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, blackouts, serverChannels, copies] = await Promise.all([
         load('certificates'), load('incidents'), ask('systems', load('systems')),
         ask('what was done', load('finishedJobs', { since: new Date(clock.now() - 7 * DAY).toISOString() })),
-        V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])), ask('discovery', V.discovery.summary()),
+        V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])), ask('discovery', V.discovery.summary()), ask('blackout periods', load('blackouts')),
         ...platform ? [ask('who is told about the installation', load('installationChannels')), ask('backup copies', load('installationBackup'))] : [],
       ]);
       const guide = manage && !certificates.length && !api.isSample() ? await ask('the setup guide', load('setupGuide')) : null;
       return { certificates: certificates.filter((c) => !c.archived), incidents, count: waiting, systems: inventory?.systems, jobs: finished?.jobs, backup, notificationChannels: notify?.[0].channels, notificationRules: notify?.[1].rules,
-        discovery, silent: silent.sort(), installation: platform ? { channels: serverChannels?.channels, backup: copies } : null, guide };
+        discovery, periods: blackouts?.blackouts, silent: silent.sort(), installation: platform ? { channels: serverChannels?.channels, backup: copies } : null, guide };
     },
     busy: (data) => data.certificates.some((c) => c.next.kind === 'running'),
     render(data) {

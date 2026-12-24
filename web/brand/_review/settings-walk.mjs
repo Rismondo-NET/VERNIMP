@@ -69,7 +69,7 @@ export async function settingsWalk(page, url, capture) {
       rule('GET', 'session', loggedIn || {}, loggedIn ? 200 : 401),
       rule('GET', 'auth/options', {}), rule('POST', 'session', session),
       rule('GET', 'setup-guide', { finished: true }), rule('GET', 'alerts', { alerts: [] }),
-      rule('GET', 'deployments', { deployments: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }),
+      rule('GET', 'deployments', { deployments: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }), rule('GET', 'blackouts', { blackouts: [] }),
       rule('GET', 'backup-status', { lastBackup: null }), rule('GET', 'notification-channels', { channels: [] }),
       rule('GET', 'settings/production-agent-updates', { default: 'manual', parallel_limit: 2, slots: [], halted: [] }),
       rule('GET', 'settings/access-policy', windowsPolicy), rule('PUT', 'settings/access-policy', windowsPolicy),

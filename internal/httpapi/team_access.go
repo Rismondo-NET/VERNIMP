@@ -47,7 +47,7 @@ func allowTeamRoute(c *call, rt route) bool {
 		"GET /api/v1/deployments", "GET /api/v1/deployments/{id}",
 		"GET /api/v1/certificates/{id}/dns-plan", "GET /api/v1/adapters", "POST /api/v1/approvals/preview",
 		"GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "GET /api/v1/alerts", "POST /api/v1/alerts/clear", "GET /api/v1/approvals",
-		"GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
+		"GET /api/v1/blackouts", "GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
 		"GET /api/v1/reports/certificates", "GET /api/v1/reports/expiry.ics", "GET /api/v1/hosts":
 		c.r = c.r.WithContext(authz.WithReadScope(c.r.Context(), scope))
 		return true

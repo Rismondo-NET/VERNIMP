@@ -323,7 +323,7 @@
       const binding = c.rows?.find((r) => r.binding.id === p.bindingId)?.binding;
       return binding ? V.certificateActions.bindingIdentity(binding).title : p.kind;
     };
-    const window = (p) => c.rows?.find((r) => r.consumer.id === p.consumerId)?.consumer.deliveryWindow;
+    const system = (p) => c.rows?.find((r) => r.consumer.id === p.consumerId)?.consumer;
     const and = (parts) => parts.filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
     // The approval that goes on: what it allows, where and until when.
     const grant = plan.approval;
@@ -346,7 +346,7 @@
         <h3>Where it is delivered</h3>
         ${places.length ? html`<ul class="plain spaced" id="change-places">${places.map((p) => html`<li class="break"><strong>${p.consumer}</strong> · ${label(p)}
           ${p.problem ? html`<p class="error-text">It cannot use the changed certificate: ${p.problem}</p>`
-            : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : window(p) && html`<small>Gets it in its maintenance window.</small>`}
+            : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : html`${system(p)?.deliveriesHeld ? html`<small>${V.model.heldText(system(p))}</small>` : system(p)?.deliveryWindow && html`<small>Gets it in its maintenance window.</small>`}`}
           ${p.uncovered?.length && html`<p class="notice"><strong>Still checked as ${p.uncovered.join(', ')}.</strong> The new certificate does not cover ${p.uncovered.length === 1 ? 'that name' : 'those names'}. If clients use a new name there, change the endpoint of this place afterwards.</p>`}</li>`)}</ul>`
           : html`<p>It is not used on any system yet.</p>`}
         ${blocked ? html`<p role="alert">Go back and choose something that every system can use, or remove the certificate from that system first.</p>`

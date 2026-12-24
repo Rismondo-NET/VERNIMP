@@ -80,6 +80,8 @@ var handlerReads = map[string][]string{
 	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApprovals": nil, "RenewalPlanForReport": nil, "RenewalPlansForReport": nil, "CustomerReportSource": nil, "CustomerReport": nil, "ReportFiles": nil,
 	"IssueRecovery": nil, "CurrentIssueJob": nil, "RenewalHold": nil, "ClosableOrders": nil, "RedeliveryStatus": nil, "RedeliveryStatusFrom": nil, "RedeliveryFacts": nil, "HeldDeliveries": nil, "DeliveryApproved": nil, "RenewalApproved": nil, "FirstDeliveryStep": nil,
 	"RepairNeedsApproval": nil, // Asks WhatApproval for one job.
+	"BlackoutEffects":     nil, // What waits for a period, calculated from stored facts.
+	"DraftBlackout":       nil, // Checks a period without saving it.
 	"NextLiveChecks":      nil, // When managedChecks are due; it asks no host and schedules nothing.
 	"AgentConsoleURL":     nil,
 	// DeliveryRetireAvailable answers whether a stopped delivery could be

@@ -961,22 +961,26 @@ type Consumer struct {
 	Created                                             time.Time
 	OwnerTeamID                                         string
 	Removed                                             bool // Only set for the historical identity of a removed consumer.
+	// Blackouts are the periods for this consumer, ended ones included, by start.
+	// Every read of consumers adds them, with one query and only if there is such
+	// a period, so that no reader misses them. The consumers of one read share
+	// the periods.
+	Blackouts []*Blackout
 }
 
 const consCols = `id,name,adapter,connection_profile_id,environment,paused,config,created_ms,owner_team_id`
 
-const readConsCols = `id,COALESCE(removed_name,name),adapter,COALESCE(connection_profile_id,''),environment,paused,config,created_ms,owner_team_id,removed_name IS NOT NULL`
+const readConsCols = `id,COALESCE(removed_name,name),adapter,COALESCE(connection_profile_id,''),environment,paused,config,created_ms,owner_team_id,removed_name IS NOT NULL,EXISTS(SELECT 1 FROM delivery_blackouts)`
 
-func scanConsumer(r interface{ Scan(...any) error }) (Consumer, error) {
-	var c Consumer
+func scanConsumer(r interface{ Scan(...any) error }) (c Consumer, periods bool, err error) {
 	var p int
 	var cfg string
 	var cr int64
 	var owner sql.NullString
-	err := r.Scan(&c.ID, &c.Name, &c.Adapter, &c.ConnectionProfileID, &c.Environment, &p, &cfg, &cr, &owner, &c.Removed)
+	err = r.Scan(&c.ID, &c.Name, &c.Adapter, &c.ConnectionProfileID, &c.Environment, &p, &cfg, &cr, &owner, &c.Removed, &periods)
 	c.Paused, c.Config, c.Created = p != 0, json.RawMessage(cfg), T(cr)
 	c.OwnerTeamID = owner.String
-	return c, err
+	return c, periods, err
 }
 
 // CreateConsumer inserts a consumer.
@@ -991,8 +995,7 @@ func CreateConsumer(ctx context.Context, q Querier, c Consumer) error {
 
 // GetConsumer loads a consumer.
 func GetConsumer(ctx context.Context, q Querier, id string) (Consumer, error) {
-	c, err := scanConsumer(q.QueryRowContext(ctx, `SELECT `+readConsCols+` FROM active_consumers WHERE id=?`, id))
-	return c, notFound(err)
+	return oneConsumer(ctx, q, `SELECT `+readConsCols+` FROM active_consumers WHERE id=?`, id)
 }
 
 // ListConsumers lists consumers.
@@ -1014,6 +1017,16 @@ func ListDeliveryConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
 	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM consumers`)
 }
 
+func oneConsumer(ctx context.Context, q Querier, query, id string) (Consumer, error) {
+	c, periods, err := scanConsumer(q.QueryRowContext(ctx, query, id))
+	if err != nil || !periods {
+		return c, notFound(err)
+	}
+	all := []Consumer{c}
+	err = addBlackouts(ctx, q, all)
+	return all[0], err
+}
+
 func listConsumers(ctx context.Context, q Querier, query string, args ...any) ([]Consumer, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1021,14 +1034,19 @@ func listConsumers(ctx context.Context, q Querier, query string, args ...any) ([
 	}
 	defer rows.Close()
 	var out []Consumer
+	var periods bool
 	for rows.Next() {
-		c, err := scanConsumer(rows)
-		if err != nil {
+		var c Consumer
+		if c, periods, err = scanConsumer(rows); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || !periods {
+		return out, err
+	}
+	rows.Close()
+	return out, addBlackouts(ctx, q, out)
 }
 
 // Endpoint is where a binding is observable on the wire.

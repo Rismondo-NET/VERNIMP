@@ -227,6 +227,7 @@ var filledColumns = map[string]map[string]any{
 	"certificate_revisions": {"original_id": "certificates_1", "revision_id": "certificates_other"},
 	"connection_profiles": {"id": "connection_profiles_1", "host": "connection_profiles_1", "port": 0, "credential_certificate_pem": "example",
 		"auth_secret_id": sealed{column: "id", purpose: "certificate_assertion"}},
+	"delivery_blackouts":              {"ends_ms": 2},
 	"device_request_proposals":        {"selection": strings.Repeat("b", 64)},
 	"discovery_ct_watches":            {"fallback_source_id": nil},
 	"dns_profiles":                    {"credential_secret_id": sealed{column: "id", purpose: "dns-credential"}},
