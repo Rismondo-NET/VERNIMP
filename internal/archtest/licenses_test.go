@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	vernimp "github.com/Rismondo-NET/VERNIMP"
@@ -163,25 +164,61 @@ func unreviewed(reviewed, texts map[string]string) (problems []string) {
 func TestDependenciesAreCompatibleWithTheAGPL(t *testing.T) {
 	t.Parallel()
 	reviewed := reviewedTexts(t)
+	platforms := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}}
+	lists, listed := make([][]linked, len(platforms)), make([]bool, len(platforms))
+	together(len(platforms), len(platforms), func(i int) {
+		lists[i] = linkedPackages(t, platforms[i][0], platforms[i][1], "-test", "./...")
+		listed[i] = true
+	})
+	if slices.Contains(listed, false) {
+		t.FailNow() // linkedPackages has said why
+	}
 	packages, directories := map[string]bool{}, map[string]bool{}
-	for _, platform := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}} {
-		for _, p := range linkedPackages(t, platform[0], platform[1], "-test", "./...") {
-			if packages[p.pkg] {
-				continue
-			}
-			packages[p.pkg] = true
-			for _, problem := range unreviewed(reviewed, applicable(t, p)) {
-				t.Errorf("%s (%s): %s", p.module, p.pkg, problem)
-			}
-			refuseExhibitB(t, reviewed, directories, p)
+	var files []moduleFile
+	for _, p := range slices.Concat(lists...) {
+		if packages[p.pkg] {
+			continue
 		}
+		packages[p.pkg] = true
+		for _, problem := range unreviewed(reviewed, applicable(t, p)) {
+			t.Errorf("%s (%s): %s", p.module, p.pkg, problem)
+		}
+		files = append(files, unseenFiles(t, directories, p)...)
+	}
+	read := make([]bool, len(files))
+	together(len(files), 16, func(i int) {
+		if excludesGNU(reviewed, readText(t, files[i].path)) {
+			t.Errorf("%s: %s excludes the GNU licenses", files[i].module, files[i].path)
+		}
+		read[i] = true
+	})
+	if len(files) == 0 || slices.Contains(read, false) {
+		t.Error("not every file of the dependencies was read")
 	}
 }
 
-// refuseExhibitB: MPL code can be combined with the AGPL unless a file carries
-// the notice of Exhibit B. Only the reviewed license texts may quote it. It
-// reads the directory of the package and those above it, each directory once.
-func refuseExhibitB(t *testing.T, reviewed map[string]string, seen map[string]bool, p linked) {
+// together calls do for 0 to n-1, at most limit of them at once, and returns
+// when all have ended. A t.Fatal in do ends only that call: check its result.
+func together(n, limit int, do func(int)) {
+	var all sync.WaitGroup
+	room := make(chan struct{}, limit)
+	for i := range n {
+		room <- struct{}{}
+		all.Go(func() {
+			defer func() { <-room }()
+			do(i)
+		})
+	}
+	all.Wait()
+}
+
+type moduleFile struct{ module, path string }
+
+// unseenFiles: MPL code can be combined with the AGPL unless a file carries
+// the notice of Exhibit B. Only the reviewed license texts may quote it. So
+// every file counts in the directory of the package and those above it, each
+// directory once.
+func unseenFiles(t *testing.T, seen map[string]bool, p linked) (files []moduleFile) {
 	t.Helper()
 	for dir := p.pkg; len(dir) >= len(p.dir) && !seen[dir]; dir = filepath.Dir(dir) {
 		seen[dir] = true
@@ -190,11 +227,12 @@ func refuseExhibitB(t *testing.T, reviewed map[string]string, seen map[string]bo
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			if !e.IsDir() && excludesGNU(reviewed, readText(t, filepath.Join(dir, e.Name()))) {
-				t.Errorf("%s: %s excludes the GNU licenses", p.module, filepath.Join(dir, e.Name()))
+			if !e.IsDir() {
+				files = append(files, moduleFile{p.module, filepath.Join(dir, e.Name())})
 			}
 		}
 	}
+	return files
 }
 
 func excludesGNU(reviewed map[string]string, text string) bool {
