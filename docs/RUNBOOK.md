@@ -865,6 +865,7 @@ For the profiles in Intune:
 - VERNIMP checks its own rules first and then asks Intune. If Microsoft cannot be reached, nothing is issued and the device can try again.
 - Every renewal needs a new challenge too. A device that has left Intune cannot renew.
 - VERNIMP reports each certificate to Intune before the device receives it, as Microsoft requires. **Reporting to Intune** means that the report is still open. VERNIMP repeats it for up to 7 days. **Issued, not delivered** means that Intune did not take the report. The device has no certificate then. Revoke the one that was issued.
+- A profile that has issued certificates or has open requests stays with its Entra tenant. Under **Edit…** you can enter another app registration of the same tenant, and open reports go on with that one. Create another profile for another tenant.
 - VERNIMP does not revoke a certificate when a device is wiped or leaves Intune. Revoke it under **Enrollments**.
 
 The certificate of the app registration is valid for one year. VERNIMP raises an alert 30 days before it expires. Choose **Create new certificate…** and run the script on the profile page again, or upload the certificate by hand. VERNIMP uses the previous certificate until Entra ID accepts the new one, so devices keep enrolling. Afterwards remove the previous certificate in Entra ID.

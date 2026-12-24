@@ -1,8 +1,10 @@
 package scep
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -288,5 +290,88 @@ func TestIntuneCertificateIsReplacedWithoutAGap(t *testing.T) {
 	if w.count("SELECT count(*) FROM scep_credentials WHERE kind='intune'")+w.count("SELECT count(*) FROM secrets WHERE purpose='scep-intune-key'")+
 		w.count("SELECT count(*) FROM alerts WHERE condition=? AND state='open'", intuneCondition) != 0 {
 		t.Fatal("the key or the alert outlives the use of Intune")
+	}
+}
+
+// Another app registration of the same tenant goes on with the open reports.
+// Another tenant knows nothing about them, so a used profile does not move.
+func TestIntuneProfileStaysWithItsTenant(t *testing.T) {
+	t.Parallel()
+	w, service, p := managed(t, 0)
+	change := func(app Intune) error {
+		in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+		in.Intune = &app
+		_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+		return err
+	}
+	const other = "00000000-0000-4000-8000-0000000000cc"
+	// A mistyped tenant can be corrected as long as nothing was issued.
+	w.ok(change(Intune{TenantID: other, ClientID: intunedouble.Client}))
+	before, err := w.s.Profile(w.ctx, p.ID)
+	w.ok(err)
+	w.ok(change(Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}))
+	// A background run that read the profile before the correction still reports
+	// to the tenant that asked.
+	service.Issue("wide", "outside.example.com")
+	wide := w.device(p, 2, "wide", "outside.example.com")
+	wide.wantRefusal(wide.enroll(), wire.BadRequest, causeName)
+	if !w.s.report(w.ctx, before, "") || service.Calls("other-tenant") != 0 || len(service.Reports()) != 1 {
+		t.Fatalf("%d calls to the other tenant, %d reports", service.Calls("other-tenant"), len(service.Reports()))
+	}
+
+	service.Issue("one", "one.example.test")
+	service.Fail(succeeded, http.StatusBadGateway)
+	d := w.device(p, 1, "one", "one.example.test")
+	if got := d.enroll(); got.status != wire.PENDING {
+		t.Fatalf("answer = %+v", got)
+	}
+	if err := change(Intune{TenantID: other, ClientID: intunedouble.Client}); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "stays with its Entra tenant") {
+		t.Fatalf("moved to another tenant: %v", err)
+	}
+	poll := func() answer { return d.send(d.message(wire.CertPoll, []byte{0x30, 0x00}, wrapping{})) }
+	w.ok(change(Intune{TenantID: intunedouble.Tenant, ClientID: other}))
+	if got := poll(); got.status != wire.PENDING {
+		t.Fatalf("a certificate without its report: %+v", got)
+	}
+	w.ok(change(Intune{TenantID: intunedouble.Tenant, ClientID: intunedouble.Client}))
+	service.Fail(succeeded, 0)
+	if got := poll(); got.status != wire.SUCCESS || len(service.Reports()) != 2 {
+		t.Fatalf("after the report: %+v, %d reports", got, len(service.Reports()))
+	}
+}
+
+// What one tenant says about a request does not count for the next one, and
+// the next one never hears of it.
+func TestIntuneAnswerForAnotherTenant(t *testing.T) {
+	t.Parallel()
+	for name, host := range map[string]string{"allowed": "slow.example.test", "refused by the profile": "slow.example.com"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, service, p := managed(t, 0)
+			service.Issue("slow", host)
+			release := service.Hold()
+			defer release()
+			d := w.device(p, 1, "slow", host)
+			raw := d.message(wire.PKCSReq, d.csr(), wrapping{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if resp, err := w.http.Client().Post(p.URL+"?operation=PKIOperation", pkiType, bytes.NewReader(raw)); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			service.Arrived()
+			in := ProfileInput{Name: p.Name, CAID: p.CAID, Settings: p.Settings}
+			in.Intune = &Intune{TenantID: "00000000-0000-4000-8000-0000000000cc", ClientID: intunedouble.Client}
+			_, _, err := w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+			w.ok(err)
+			release()
+			<-done
+			w.ok(w.s.Sweep(w.ctx))
+			if service.Calls(validated) != 1 || service.Calls("other-tenant") != 0 || w.count("SELECT count(*) FROM versions") != 0 ||
+				w.count("SELECT count(*) FROM scep_requests WHERE state='refused' AND report_state='' AND material IS NULL") != 1 {
+				t.Fatalf("%d validations, %d calls to the other tenant, %d certificates", service.Calls(validated), service.Calls("other-tenant"), w.count("SELECT count(*) FROM versions"))
+			}
+		})
 	}
 }

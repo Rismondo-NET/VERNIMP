@@ -59,7 +59,7 @@ func TestIntuneProfileWaitsForItsConnection(t *testing.T) {
 	}
 	requests, err := w.s.Requests(w.ctx, p.ID)
 	w.ok(err)
-	if len(requests) != 1 || !strings.Contains(requests[0].Message, "not connected to Intune yet") {
+	if len(requests) != 1 || !strings.Contains(requests[0].Message, "The connection of this profile to Intune was missing") {
 		t.Fatalf("history = %+v", requests)
 	}
 

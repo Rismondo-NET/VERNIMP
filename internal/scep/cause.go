@@ -155,7 +155,7 @@ func causeText(cause string) string {
 	case causeIntuneSetup:
 		return "Microsoft refused the app registration of this profile. Choose Check connection on the profile page."
 	case causeIntuneConnect:
-		return "This profile was not connected to Intune yet. After it is connected on the profile page, the device can try again."
+		return "The connection of this profile to Intune was missing, or it was changed while the device asked. The profile page shows it. The device can try again."
 	case causeIntuneReport:
 		return "Intune did not accept the report about this certificate, so the device did not receive it. Revoke the certificate."
 	case causeOrder:

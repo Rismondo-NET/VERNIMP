@@ -15847,7 +15847,7 @@ components:
         allow3des: {type: boolean, description: 'Also accept requests encrypted with 3DES, for old devices that have no AES. The certificate in the reply is always encrypted with AES, so the device must be able to read AES. Signatures always need SHA-256 or better. Refused for EST.'}
         intune:
           type: object
-          description: The Entra app registration that validates challenges. Without it, or with both IDs empty, an Intune profile has the status connect_needed and takes no enrollment. A connected profile cannot go back to that.
+          description: The Entra app registration that validates challenges. Without it, or with both IDs empty, an Intune profile has the status connect_needed and takes no enrollment. A connected profile cannot go back to that. After a profile has issued certificates, or while it has open requests, tenantId cannot change.
           required: [tenantId, clientId]
           properties:
             tenantId: {type: string, format: uuid}

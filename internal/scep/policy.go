@@ -139,6 +139,11 @@ func (i Intune) validate() error {
 	return nil
 }
 
+// sameTenant says whether both settings ask the same Entra tenant.
+func (s Settings) sameTenant(other Settings) bool {
+	return s.Intune != nil && other.Intune != nil && s.Intune.TenantID == other.Intune.TenantID
+}
+
 // unconnected says that devices cannot enroll before the app registration is known.
 func (s Settings) unconnected() bool { return s.Authorization == AuthIntune && s.Intune == nil }
 

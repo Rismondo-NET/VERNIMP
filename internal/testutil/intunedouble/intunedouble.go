@@ -65,6 +65,7 @@ type Double struct {
 	reports    []Report
 	problems   []string
 	held       chan struct{}
+	waiting    chan struct{} // one entry once a request is held
 }
 
 // Start runs the double until the test ends. An unexpected request fails the
@@ -136,13 +137,21 @@ func (d *Double) Hold() (release func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	held := make(chan struct{})
-	d.held = held
+	d.held, d.waiting = held, make(chan struct{}, 1)
 	return sync.OnceFunc(func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.held = nil
 		close(held)
 	})
+}
+
+// Arrived returns once a request is held.
+func (d *Double) Arrived() {
+	d.mu.Lock()
+	waiting := d.waiting
+	d.mu.Unlock()
+	<-waiting
 }
 
 // Calls counts the requests to an operation.
@@ -167,9 +176,13 @@ func answer(w http.ResponseWriter, status int, v any) {
 
 func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	held := d.held
+	held, waiting := d.held, d.waiting
 	d.mu.Unlock()
 	if held != nil {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
 		<-held
 	}
 	d.mu.Lock()
