@@ -16,14 +16,12 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  packages:
-    name: Go / ${{ matrix.suite }}
+  # No job keeps or reads a cache: this is a public repository, and what one pull
+  # request compiled must never run in another one, on main or in a release.
+  other:
+    name: Go / other
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [other, app-1, app-2, app-3, app-4, splitrecovery, authn, store-1, store-2, backup]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,9 +30,31 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Run package checks with the race detector
+      - name: Test the packages without groups with the race detector
         shell: pwsh
-        run: ./tools/check.ps1 -PackageJob ${{ strategy.job-index }} -PackageJobs ${{ strategy.job-total }} -PackageSuite ${{ matrix.suite }}
+        run: ./tools/check.ps1 -PackageSuite other
+
+  packages:
+    name: Go / ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the split and run the groups of this job with the race detector
+        shell: pwsh
+        run: |
+          if (${{ matrix.part }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected package part' }
+          ./tools/check.ps1 -PackageSuite grouped -PackageJob ${{ matrix.part }} -PackageJobs ${{ strategy.job-total }}
 
   e2e:
     name: E2E / ${{ matrix.shard }}
@@ -43,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,8 +80,8 @@ jobs:
           if (${{ matrix.shard }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected E2E shard' }
           ./tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 2
 
-  history:
-    name: History and Windows setup
+  checks:
+    name: Checks, history and Windows setup
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -74,7 +94,21 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Scan the full history
-        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --no-banner --redact .
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 \
+            --output "$dir/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $dir/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          "$dir/gitleaks" git --no-banner --redact .
+      - name: Format, modules, build, vet and the controls of the test split
+        shell: pwsh
+        run: ./tools/check.ps1 -Preflight
       - name: Cross-build the Windows agent and compile the installer
         shell: bash
         run: |
@@ -134,12 +168,14 @@ jobs:
 
   verify:
     name: Verify all checks
+    # Every other job is in the list, and only "success" from each of them counts.
+    # tools/test-ci-gate.ps1 proves it.
     if: always()
-    needs: [packages, e2e, history, console, worker]
+    needs: [other, packages, e2e, checks, console, worker]
     permissions: {}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = 'success success success success success'
+        run: test "$RESULTS" = 'success success success success success success'

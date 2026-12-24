@@ -107,7 +107,32 @@ func mark(t *testing.T) {
             throw 'Missing E2E timing or memory evidence.'
         }
     }
+    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+        # The log of a CI run gives the same weights, with its time stamps.
+        $printed = @("$($diagnostics -join "`n")" -split "`n" -cmatch '^--- PASS: TestCase')
+        if ($printed.Count -ne 13) { throw 'Missing the time of a test.' }
+        Set-Content -LiteralPath $log -Value ($lines | ForEach-Object { "2026-01-02T03:04:05.1234567Z $_" })
+        $again = & $script -TimingLog $log | ConvertFrom-Json -AsHashtable
+        if ($again.Count -ne 2 -or $again.TestCase1 -ne 100) { throw 'Unexpected weights from a CI log.' }
+    }
     Assert-WorkerCoverage ($argsForPlan + @{ Parallel = $true })
+    # A filter from outside or a listing with foreign lines must stop every run.
+    $flags = $env:GOFLAGS
+    foreach ($filter in '-run=TestCase1', '-short', '"-test.skip=TestCase1"') {
+        $env:GOFLAGS = $filter
+        try { & $script -Parallel @argsForPlan 6>$null 2>$null; $message = 'accepted' }
+        catch { $message = $_.Exception.Message }
+        finally { $env:GOFLAGS = $flags }
+        if ($message -cne 'Full QA requires unfiltered Go test selection.') { throw "Filter ${filter}: $message" }
+    }
+    $main = Get-Content -Raw -LiteralPath "$pkg/shards_test.go"
+    foreach ($fault in @{ 'fmt.Println("stray output")' = 'Unexpected line in the e2e test list: stray output'; 'os.Exit(3)' = 'Could not list e2e tests*' }.GetEnumerator()) {
+        Set-Content -LiteralPath "$pkg/shards_test.go" -Value $main.Replace('code := m.Run()', "$($fault.Key); code := m.Run()")
+        try { & $script -Parallel @argsForPlan 6>$null 2>$null; $message = 'accepted' }
+        catch { $message = $_.Exception.Message }
+        if ($message -cnotlike $fault.Value) { throw "Faulty test list: $message" }
+    }
+    Set-Content -LiteralPath "$pkg/shards_test.go" -Value $main
     if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
         # A zero exit without pass events must not count as coverage.
         Set-Content -LiteralPath "$pkg/empty-run" -Value 'test'
