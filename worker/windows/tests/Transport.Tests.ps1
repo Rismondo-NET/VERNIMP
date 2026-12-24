@@ -931,6 +931,10 @@ function Get-WorkerCertificates {
             Get-WorkerClientState $client $state $claim.Value $false $storeName
             $state.receipt.IsEmpty | Should -BeTrue
             (Test-WorkerKeyOwner $client.Client $name $false) | Should -BeTrue
+            # Any agent of this computer when that is asked, but never another one by its name, and a name is no pattern.
+            (Test-WorkerKeyOwner $client.Client '' $false -AnyAgent) | Should -BeTrue
+            (Test-WorkerKeyOwner $client.Client 'VernimpWorker-*' $false) | Should -BeFalse
+            (Test-WorkerKeyOwner $client.Client ('VernimpWorker-' + '0' * 32) $false) | Should -BeFalse
             (Invoke-WorkerRequest $client 'poll' @{agent_version='1.0.0'}).Status | Should -Be 204
         } finally {
             if ($null -ne $code) { $code.Dispose() }

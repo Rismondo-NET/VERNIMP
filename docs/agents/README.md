@@ -106,9 +106,9 @@ On a computer that already had an agent, setup first says what it found and chan
 | --- | --- | --- |
 | **Install the agent again** | The agent was uninstalled and its server still accepts this computer. | Installs the service with the kept identity. Nothing has to be confirmed again. |
 | **The agent trusts another root certificate** | The setup is for another root than the one that the agent trusts. | Nothing. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run setup again later. If the agent has asked its server to join and its service is not installed yet, the page says how to finish or cancel that. To use the server of the setup instead, [remove the agent completely](#windows-remove-the-agent-completely) first. Then choose **Check again**. |
-| **Connect this computer again?** | The server no longer accepts this computer: it was removed there, or its request was rejected or expired. | Removes the old key. Then the computer connects like a new one. |
+| **Connect this computer again?** | The server does not accept this computer now: it was removed there, its request was rejected or expired, or its customer is suspended. | Names every change that the agent left unfinished. After **Connect again** it [sets the former agent aside](#windows-the-former-agent-after-connect-again), and the computer connects like a new one. |
 
-Certificates in use stay in every case. If the customer of the computer is only suspended, choose **Cancel**: the agent continues when the customer is active again.
+Certificates in use stay in every case. If the customer of the computer is only suspended, choose **Cancel**. A running agent continues by itself when the customer is active again. If its service is stopped, start **VERNIMP Agent** in Windows Services. If the service is missing, run setup again then, unless the page says that setup can't install it again. If it is disabled, for example after an uninstall that was cut off, a setup of the same version does not start it: set **VERNIMP Agent** to **Automatic** in Windows Services and start it. The page says which of these applies.
 
 The service is named `VERNIMPAgent` and runs as LocalSystem. The tray icon starts at each Windows sign-in and shows the connection, mode and last contact.
 
@@ -1018,6 +1018,18 @@ Uninstalling keeps the identity of the agent, so that a later setup goes on with
 
 Certificates in use stay. Then run the setup of the other server, or choose **Check again** if it is still open. The computer joins as a new one. You do not have to remove the old computer in the console first. It stays listed until you remove it there, and what was assigned to it does not move to the new one.
 
+### Windows: the former agent after Connect again
+
+**Connect again** in the setup removes the service of the former agent and deletes none of its records. Its folder `C:\ProgramData\VERNIMP-Worker` is emptied into one beside it, whose name ends in `.before-` and the first 16 digits of the former agent's key (`public_key` in `identity.json`). The page **Connect this computer** shows the full path. What was allowed on this computer belongs to the former agent, so allow it again for the new one.
+
+If setup named an unfinished change, check it yourself. The new agent does not know of it.
+
+VERNIMP never deletes such a folder. Delete it when the computer works again and nothing in it is needed. Its `identity.json` names the two things that stay in Windows: the private key of the former agent (`key`) and the SHA-256 of its certificate in **Local Computer → Personal** (`client`). `client` is empty if the agent was never confirmed: then there is no certificate. The new agent uses neither. The list of certificate requests in the tray goes with the service, as with every uninstall.
+
+To return to the former agent instead, uninstall **VERNIMP Agent**, move the folder `VERNIMP-Worker` out of the way if there is one, give the former folder its old name and run the setup of its server. This works only if that server accepts the former agent again, its private key is still in Windows, setup named nothing unfinished, and the records of the agent could be read.
+
+Otherwise do not go back. With an unfinished certificate import, unreadable records or an upgrade of the agent that was cut off (`upgrade.pending`), setup can't install the service again. Any other unfinished change would be taken up again by the former agent, whatever was changed on the computer since. If you have already tried, uninstall **VERNIMP Agent** if it is installed, give both folders the names they had before, and run the setup of the new agent's server: it installs the new agent again with its own identity.
+
 ### Linux: command line
 
 ```sh
@@ -1086,7 +1098,7 @@ Only root can read the two folders. They hold a private key that the old server 
 
 On both platforms, uninstalling keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later setup picks the identity up again. Keep these directories protected, because they contain private key material.
 
-To retire a host permanently, also open the computer in the console, choose **Remove the agent…** in the menu of **The agent on this computer** and type the host name. This revokes the agent's identity. The host then stays under **Agents → Removed computers** until an administrator chooses **Delete permanently…** there. To connect the same computer again, run the setup. It finds that the server does not accept the key any more. On Windows choose **Connect again**. On Linux, type `yes`; the setup keeps the previous state aside and starts with a new key.
+To retire a host permanently, also open the computer in the console, choose **Remove the agent…** in the menu of **The agent on this computer** and type the host name. This revokes the agent's identity. The host then stays under **Agents → Removed computers** until an administrator chooses **Delete permanently…** there. To connect the same computer again, run the setup. It finds that the server does not accept the key any more. On Windows choose **Connect again**, on Linux type `yes`. The setup keeps the previous state aside and starts with a new key.
 
 ## Troubleshooting
 

@@ -533,7 +533,7 @@
           </DockPanel></Border>
         </StackPanel>
         <Border Name="FileRow" Style="{StaticResource Row}" Visibility="Collapsed"><DockPanel>
-          <TextBlock Style="{StaticResource Term}">File</TextBlock>
+          <TextBlock Name="FileName" Style="{StaticResource Term}"/>
           <TextBox Name="File" Style="{StaticResource Value}" AutomationProperties.Name="File"/>
         </DockPanel></Border>
         <TextBlock Name="Advice" Margin="0,16,0,12" Visibility="Collapsed"/>

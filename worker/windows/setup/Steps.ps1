@@ -2,7 +2,7 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Update', 'Remove', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'AllowDelivery', 'RevokeDelivery', 'ShowLdaps', 'ShowAdcs', 'ShowDelivery', 'Define')][string] $Phase)
+param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Update', 'SetAside', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'AllowDelivery', 'RevokeDelivery', 'ShowLdaps', 'ShowAdcs', 'ShowDelivery', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -428,10 +428,8 @@ function Clear-SetupMarker {
     if ($null -eq $store) { return }
     try { $store.DeleteValue('PendingKey', $false); $store.DeleteValue('PendingRequest', $false) } finally { $store.Dispose() }
 }
-# Replaces the enrollment task with the Windows service. The service keeps claiming with the
-# saved receipt until the host is confirmed or adopted in Agents.
-function Install-SetupService {
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'vernimp-agent.exe'), 'install')
+function Invoke-SetupAgent([string] $Command) {
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSScriptRoot 'vernimp-agent.exe'), $Command)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     # Access denied (5) for an administrator: Windows blocks this program, here or when its service starts.
@@ -444,9 +442,12 @@ function Install-SetupService {
     try {
         $process.WaitForExit()
         if ($process.ExitCode -eq 5) { throw 'service_blocked' }
-        if ($process.ExitCode -ne 0) { throw 'service_setup_failed' }
+        return $process.ExitCode
     } finally { $process.Dispose() }
 }
+# Replaces the enrollment task with the Windows service. The service keeps claiming with the
+# saved receipt until the host is confirmed or adopted in Agents.
+function Install-SetupService { if ((Invoke-SetupAgent 'install') -ne 0) { throw 'service_setup_failed' } }
 
 $blocked = 'Windows refused to start the VERNIMP Agent: access denied. Microsoft Defender can be the reason: some of its rules block programs that are not signed and not widely known. If so, ask its administrator to allow the agent. VERNIMP says how under Agents, Install an agent, Nothing arrives.'
 
@@ -508,14 +509,100 @@ function Get-SetupDone([string] $Directory) {
         Delivery = $(if ($null -eq $page -or !$page.DomainController -or $page.Allowed -or $page.Held) { '' } elseif ($page.Stopped) { 'Stopped' } else { 'Console' }) }
 }
 
-# Ends this computer's part in its former server: the service, the identity, its key and every local
-# consent. Certificates in use stay. Removes only the agent with this key. Returns what it had not settled.
-function Remove-SetupWorker([string] $Key) {
-    $global:LASTEXITCODE = 0
-    $said = @(& "$PSScriptRoot/Uninstall-Worker.ps1" -PublicKey $Key -Force 6>&1 | ForEach-Object { [string]$_ })
-    if ($LASTEXITCODE -ne 0) { throw 'worker_removal_failed' }
-    Clear-SetupMarker
-    return (@($said | Where-Object { $_ -clike '*was not settled.*' }) -join ' ')
+# The page before an agent is set aside, with everything that it did not finish. The caller holds the operation lock.
+# Records is one hash of the files that this was read from: two changes can have the same sentence.
+function Get-SetupAgain([string] $Directory, $Kept, $Service) {
+    $journal = $null
+    try { $journal = Open-WorkerJournal $Directory } catch { }
+    $files = @(@('journal', 'role-bindings', 'service-bindings', 'service-changes', 'service-changes-2', 'ldaps-initialize' | ForEach-Object { Join-Path $Directory "$_.jsonl" }) + @('holds.json', 'upgrade.pending' | ForEach-Object { Join-Path $Directory $_ }) + @(Get-WorkerRequestReceipts $Directory))
+    $records = @($files | ForEach-Object { [IO.Path]::GetFileName($_) + '=' + (Get-WorkerFileHash $_) }) -join "`n"
+    $upgrade = [IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))
+    $open = @(
+        Get-WorkerUnsettled $Directory $journal
+        if ($upgrade) { 'An upgrade of the agent was cut off (upgrade.pending). Certificates are not affected.' }
+    )
+    return @{ Step = 'Again'; Name = $Kept.Name; Address = $Kept.Address; Key = $Kept.Key; Open = $open -join "`n"
+        # What keeps setup from installing the service of this agent again.
+        Stuck = $upgrade -or $null -eq $journal -or $null -ne $journal.Import
+        Records = Get-WorkerSha256 ([Text.Encoding]::UTF8.GetBytes($records))
+        Service = $(if (!$Service) { 'Missing' } elseif ($Service.StartType -eq 'Disabled') { 'Disabled' } elseif ($Service.Status -eq 'Running') { 'Running' } else { 'Stopped' }) }
+}
+
+# Where the records of the agent with $Key go. The name says whose they are, so that a setup finds what an earlier one began.
+function Get-SetupAside([string] $Directory, [string] $Key) { return $Directory + '.before-' + $Key.Substring(0, 16) }
+
+# Only identity.json makes a folder an agent. It goes last, so a folder without it is a move that was cut off.
+function Test-SetupAsideOpen([string] $Aside) { return [IO.Directory]::Exists($Aside) -and ![IO.File]::Exists((Join-Path $Aside 'identity.json')) }
+
+# Another program can have a file open for a moment.
+function Invoke-SetupRetry($Clock, [scriptblock] $Do) {
+    for ($attempt = 0; ; $attempt++) { try { & $Do; return } catch { if ($attempt -ge 10) { throw }; & $Clock.Wait 1 } }
+}
+
+# Moves every record but identity.json, each with one rename. The two locks stay: whoever holds them stays alone.
+function Move-SetupRecords([string] $From, [string] $To, $Clock) {
+    foreach ($entry in @(Get-ChildItem -LiteralPath $From -Force)) {
+        if ($entry.Name -cin @('identity.json', 'instance.lock', 'operation.lock')) { continue }
+        Invoke-SetupRetry $Clock { [IO.Directory]::Move($entry.FullName, (Join-Path $To $entry.Name)) } # also moves a file
+    }
+}
+
+# Takes back a move that was cut off. The caller holds the operation lock.
+function Undo-SetupAside([string] $Directory, [string] $Aside, $Clock) {
+    Move-SetupRecords $Aside $Directory $Clock
+    [IO.Directory]::Delete($Aside)
+}
+
+# A folder with nothing but locks is no agent. An uninstall or a move that could not remove it leaves one.
+# Fails while a lock is in use, also by an installation that has only begun.
+function Remove-SetupEmptyFolder([string] $Directory) {
+    $locks = @('operation.lock', 'instance.lock')
+    if (@(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction SilentlyContinue -ErrorVariable unread | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $locks }).Count -or $unread) { return }
+    foreach ($name in $locks) { [IO.File]::Delete((Join-Path $Directory $name)) }
+    [IO.Directory]::Delete($Directory)
+}
+
+# Sets the agent aside and returns where. Its service and task go. Its folder is emptied into another one, which
+# keeps every record, and identity.json in it names the key and the certificate, which stay in Windows. So with the
+# old name the folder is the former agent again. Every part can already be done by a setup that did not finish.
+# $Operation is the operation lock, which the caller holds and disposes: the agent begins nothing new.
+# The records of any agent but the one with $Key stay where they are.
+function Move-SetupAside([string] $Directory, $Operation, [string] $Key) {
+    $clock = New-WorkerClock
+    # What the next installation needs gone: the service, and a program that can be of another version. Anything
+    # else that the uninstaller could not remove does not matter, so its exit code decides nothing.
+    $program = [IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe')
+    $installed = { (Get-WorkerLocalService 'VERNIMPAgent') -or [IO.File]::Exists($program) }
+    if (& $installed) {
+        $null = Invoke-SetupAgent 'uninstall'
+        # Windows keeps a deleted service until every program has closed it.
+        for ($attempt = 0; & $installed; $attempt++) {
+            if ($attempt -ge 10) { throw 'agent_left' }
+            & $clock.Wait 1
+        }
+    }
+    $locks = Enter-WorkerUninstall $Directory $clock { Stop-WorkerTask $Directory } {
+        $now = Get-SetupKept $Directory
+        if ($null -eq $now -or $now.Key -cne $Key) { throw 'agent_replaced' }
+        Unregister-WorkerTask $Directory
+    } $Operation
+    try {
+        # Every program that removes an agent holds both locks for it, and only ever looks at $Directory.
+        $aside = Get-SetupAside $Directory $Key
+        Initialize-WorkerDirectory $aside
+        try {
+            Move-SetupRecords $Directory $aside $clock
+            Invoke-SetupRetry $clock { [IO.File]::Move((Join-Path $Directory 'identity.json'), (Join-Path $aside 'identity.json')) }
+        } catch {
+            $cause = $_
+            # What stays there now goes back when setup looks at this computer again.
+            try { Undo-SetupAside $Directory $aside $clock } catch { }
+            throw $cause
+        }
+    } finally { $locks.Operation.Dispose(); $locks.Instance.Dispose() }
+    # The agent is set aside now. Every phase that needs the folder gone tries this again.
+    try { Invoke-SetupRetry $clock { if ([IO.Directory]::Exists($Directory)) { Remove-SetupEmptyFolder $Directory } } } catch { }
+    return $aside
 }
 
 # Both versions when this setup has a newer agent than the installed one. Reads only.
@@ -834,6 +921,14 @@ try {
     $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
     $service = Get-WorkerLocalService 'VERNIMPAgent'
     $kept = Get-SetupKept $directory
+    $busy = 'The agent on this computer is working right now. Nothing was changed. Run setup again in a minute.'
+    if ($existing -and !$kept) {
+        $before = $failure
+        $failure = $busy
+        Remove-SetupEmptyFolder $directory
+        $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
+        $failure = $before
+    }
     # Compared again in every phase: the agent can have changed since the page before.
     if (Test-SetupOtherRoot $kept $server.Fingerprint) {
         return @{ Step = 'Other'; Address = $kept.Address; Root = $kept.Roots[-1]; Server = $server
@@ -844,19 +939,55 @@ try {
         $failure = "The service of the agent is installed, but its data is gone from $directory. Nothing was changed. Uninstall VERNIMP Agent in Windows, then run setup again."
         throw 'identity_missing'
     }
-    if ($kept -and $Phase -ceq 'Remove') {
-        $result = Get-SetupConnect $server $kept.Name
-        if ($result.Step -ceq 'Connect') {
-            # Loading can take a while. Only the agent that the page was about is removed, and only while its server refuses it.
-            $kept = Get-SetupKept $directory
-            $failure = 'The agent on this computer changed, or its server accepts it again. Nothing was changed. Run setup again.'
-            if (!$kept -or !$kept.Key -or $kept.Key -cne $WizardData.Key -or (Test-SetupOtherRoot $kept $result.Server.Fingerprint) -or !(Test-SetupKeyRefused $directory)) { throw 'identity_changed' }
-            $failure = 'The former agent could not be removed completely, so this computer was not connected. Run setup again to continue. Certificates in use were not changed.'
-            $result.Message = Remove-SetupWorker $kept.Key
-        }
-        return $result
+    $trust = 'Setup can''t trust the folder {0}. Nothing was changed. Only Administrators and SYSTEM may have access to it and to every file in it, one of them must own them, and it must hold no other folder than agent-code and no link. Correct that, then run setup again.'
+    # An installation that has only begun has no key yet.
+    $aside = if ($kept -and $kept.Key) { Get-SetupAside $directory $kept.Key } else { '' }
+    if ($Phase -ceq 'Check' -and $aside -and (Test-SetupAsideOpen $aside)) {
+        # Setup was cut off while it set this agent aside, or another one is at it. First the folder is whole again.
+        $before = $failure
+        $failure = $busy
+        $lock = Open-WorkerOperationLock $directory
+        try {
+            # Only what is true under the lock counts: the other setup can have finished until now.
+            $now = Get-SetupKept $directory
+            if ($null -eq $now -or $now.Key -cne $kept.Key -or !(Test-SetupAsideOpen $aside)) { throw 'identity_changed' }
+            $failure = $trust -f $aside
+            Assert-WorkerStateTree $aside -ServiceInstalled
+            $failure = 'Setup was cut off while it set the former agent aside, and could not bring back its records from {0}. Close every program that uses that folder, then run setup again.' -f $aside
+            Undo-SetupAside $directory $aside (New-WorkerClock)
+        } finally { $lock.Dispose() }
+        $failure = $before
     }
-    if ($kept -and $Phase -ceq 'Check' -and (Test-SetupKeyRefused $directory)) { return @{ Step = 'Again'; Name = $kept.Name; Address = $kept.Address; Key = $kept.Key } }
+    if ($kept -and ($Phase -ceq 'SetAside' -or ($Phase -ceq 'Check' -and (Test-SetupKeyRefused $directory)))) {
+        $result = if ($Phase -ceq 'SetAside') { Get-SetupConnect $server $kept.Name } else { $null }
+        if ($null -ne $result -and $result.Step -cne 'Connect') { return $result }
+        $changed = 'The agent on this computer changed, or its server accepts it again. Nothing was changed. Run setup again.'
+        # Loading can take a while, and the agent can be uninstalled meanwhile.
+        if (![IO.Directory]::Exists($directory)) { $failure = $changed; throw 'identity_changed' }
+        $failure = $trust -f $directory
+        # An uninstall that was cut off can leave agent-code without the service.
+        Assert-WorkerStateTree $directory -ServiceInstalled -AllowHistoryRename
+        $failure = $busy
+        $lock = Open-WorkerOperationLock $directory
+        try {
+            $unread = 'Setup can''t read every record of the agent in {0}. Nothing was changed. Another program can have one of them open, for example a backup or an editor. Close it, then run setup again.' -f $directory
+            if ($null -eq $result) { $failure = $unread; return (Get-SetupAgain $directory $kept $service) }
+            # Only what the page was about is set aside, and only while its server refuses it.
+            $kept = Get-SetupKept $directory
+            $failure = $changed
+            if (!$kept -or (Test-SetupOtherRoot $kept $result.Server.Fingerprint) -or !(Test-SetupKeyRefused $directory)) { throw 'identity_changed' }
+            $failure = $unread
+            $page = Get-SetupAgain $directory $kept $service
+            if ($page.Key -cne $WizardData.Key -or $page.Records -cne $WizardData.Records) {
+                $page.Message = 'The agent has changed since this page was shown. Setup did nothing. Read the page again.'
+                return $page
+            }
+            if (Test-Path -LiteralPath $aside) { $failure = 'The records of the agent go to {0}, but that name is taken. Nothing was changed. Give what is there another name, then run setup again.' -f $aside; throw 'aside_taken' }
+            $failure = 'The former agent could not be set aside, so this computer was not connected. Its records and certificates in use were not changed. Close Windows Services and every program that uses {0}, then run setup again. It goes on from here.' -f $directory
+            $result.Aside = Move-SetupAside $directory $lock $kept.Key
+            return $result
+        } finally { $lock.Dispose() }
+    }
     if ($service) {
         $failure = "The service already exists. $recovery"
         $updated = ''

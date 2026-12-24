@@ -139,13 +139,13 @@ function New-SetupWindow([string] $Folder) {
 
 # Next is the step of the action button. Permission is the one step that a page about a permission offers. Stop is a
 # second one, only beside allowing delivery. Other and Delivery show another such page. Empty means that there is none.
-$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Stop = ''; Other = ''; Delivery = ''; Server = $null; Key = ''; Scale = 1.0; Shown = 0 }
+$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Stop = ''; Other = ''; Delivery = ''; Server = $null; Key = ''; Open = ''; Scale = 1.0; Shown = 0 }
 $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
 foreach ($name in @('Heading','StateRow','StateShape','State','Intro','Ask','Address','Fingerprint',
     'Connect','ConfiguredUrl','ConfiguredRoot','RootConfirmed','ServerName','Optional','Code','CertificateRequests',
     'Match','MatchCode','Facts','FactComputer','FactAddress','AccessRow','Access','DeliveryRow','DeliveryRule','ShowDelivery','Review','FullKey','Key','ServiceStep','Checked',
-    'Roots','AgentAddress','AgentRoot','SetupAddress','SetupRoot','FileRow','File','Advice',
+    'Roots','AgentAddress','AgentRoot','SetupAddress','SetupRoot','FileRow','FileName','File','Advice',
     'Page','Adcs','AdcsFile','AdcsWhat','AllowAdcs','RevokeAdcs','Other',
     'DeliveryWider','Ldaps','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','AllowLdaps','RevokeLdaps',
     'Delivery','DeliveryNarrow','DeliveryStop','DeliveryWhat','DeliveryConfirm','DeliveryConfirmation','AllowDelivery','RevokeDelivery','Tray','TrayNote','TrayCommandBox','TrayCommand','DcNote','DcNoteText',
@@ -381,6 +381,13 @@ function Show-SetupAdcs($Result) {
     elseif ($Result['Changed'] -ceq 'Revoked') { Set-SetupStatus 'Certificate requests are no longer allowed.' 'Ok' }
 }
 
+function Show-SetupFile([string] $Name, [string] $Path) {
+    $controls.FileName.Text = $Name
+    $controls.File.Text = $Path
+    [Windows.Automation.AutomationProperties]::SetName($controls.File, $Name)
+    $controls.FileRow.Visibility = 'Visible'
+}
+
 # What a page offers ends with the page. A press that comes late, or from a program that held the button, starts nothing.
 function Clear-SetupOffer { $state.Next = ''; $state.Permission = ''; $state.Stop = ''; $state.Other = ''; $state.Delivery = '' }
 
@@ -430,7 +437,7 @@ function Set-SetupResult($Result) {
             # The comparison is always made anew, by a person.
             $controls.RootConfirmed.IsChecked = $false
             $controls.Optional.IsExpanded = $controls.CertificateRequests.IsChecked -or $controls.Code.SecurePassword.Length -gt 0
-            if ($Result['Message']) { Set-SetupStatus $Result.Message 'Wait' }
+            if ($Result['Aside']) { Show-SetupFile 'Former agent' $Result.Aside }
             $focus = 'RootConfirmed'
         }
         'Correct' {
@@ -446,13 +453,27 @@ function Set-SetupResult($Result) {
             $controls.Action.Content = 'Try again'
         }
         'Again' {
-            $state.Next = 'Remove'
+            $state.Next = 'SetAside'
             $state.Key = $Result.Key
+            $state.Records = $Result.Records
             $controls.Heading.Text = 'Connect this computer again?'
-            Set-SetupState 'State' 'Error' 'No longer accepted by the server'
-            Set-SetupText $controls.Intro 'The computer was removed in VERNIMP, or its request was rejected or expired. Setup can delete the old key and connect the computer as a new one. An administrator then confirms it in VERNIMP under **Systems**, **Agents**. Certificates in use stay as they are.'
+            Set-SetupState 'State' 'Error' 'Not accepted by the server now'
+            Set-SetupText $controls.Intro ('The computer was removed in VERNIMP, its request was rejected or expired, or its customer is suspended. ' + $(
+                if ($Result.Service -ceq 'Missing' -and $Result.Stuck) { 'The service of the agent is missing, and setup can''t install it again because of what is unfinished below. So choose **Connect again** now, also if only its customer is suspended. This computer can then ask to join as soon as the customer is active.' }
+                else { 'If only its customer is suspended, choose **Cancel**' + $(switch ($Result.Service) {
+                    'Running' { '. The agent continues by itself when the customer is active again.' }
+                    'Stopped' { '. The service of the agent is stopped: start **VERNIMP Agent** in Windows Services. Then the agent continues by itself when the customer is active again.' }
+                    'Disabled' { '. The service of the agent is disabled: set **VERNIMP Agent** to **Automatic** in Windows Services and start it. Then the agent continues by itself when the customer is active again.' }
+                    default { ', and run setup again when the customer is active again.' }
+                }) }))
             Show-SetupFacts $Result
-            Set-SetupText $controls.Advice 'If only its customer is suspended in VERNIMP, choose **Cancel**. The agent continues by itself when the customer is active again.'
+            Set-SetupText $controls.Advice (@(
+                if ($Result.Open) { "**Unfinished on this computer.** The new agent does not continue it, so check it yourself:`n`n" + $Result.Open.Replace("`n", "`n`n") }
+                'If you connect again, this computer joins as a new one, and an administrator confirms it in VERNIMP under **Systems**, **Agents**. What was allowed on this computer has to be allowed again.'
+                'The records and the key of the former agent stay on this computer. Certificates in use stay as they are.'
+            ) -join "`n`n")
+            if ($Result['Message']) { Set-SetupStatus $Result.Message 'Error' }
+            elseif ($Result.Open) { Set-SetupStatus 'The agent left something unfinished. Read what to check before you connect again.' 'Wait' }
             $controls.Action.Content = 'Connect again'
         }
         { $_ -cin @('Other', 'Unreadable') } {
@@ -463,8 +484,7 @@ function Set-SetupResult($Result) {
             if ($Result.Step -ceq 'Unreadable') {
                 $controls.Heading.Text = 'The identity of the agent can''t be read'
                 Set-SetupText $controls.Intro 'Setup can''t tell which server the agent on this computer belongs to.'
-                $controls.File.Text = $Result.File
-                $controls.FileRow.Visibility = 'Visible'
+                Show-SetupFile 'File' $Result.File
                 Set-SetupText $controls.Advice (@(
                     'The file can be in use for a moment, so choose **Check again** first. If that doesn''t help, restore it from a backup of this computer.'
                     'The agent guide (docs/agents/README.md) says more under "Troubleshooting".'
@@ -655,9 +675,10 @@ function Start-SetupStep([string] $Phase) {
     } elseif ($Phase -eq 'Install') {
         Set-SetupStatus 'Checking activation before installing the Windows service...'
         $state.Fields.Key = $state.Key # of the request on the page
-    } elseif ($Phase -eq 'Remove') {
-        Set-SetupStatus 'Removing the former agent. This can take a minute...'
+    } elseif ($Phase -eq 'SetAside') {
+        Set-SetupStatus 'Setting the former agent aside. This can take a minute...'
         $state.Fields.Key = $state.Key # of the agent on the page
+        $state.Fields.Records = $state.Records # what the page said about it was read from these
     } elseif ($Phase -eq 'Return') {
         Set-SetupStatus 'Installing the agent...'
     } elseif ($Phase -eq 'Update') {

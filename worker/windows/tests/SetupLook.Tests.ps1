@@ -478,10 +478,10 @@ $from = [ordered]@{ AllowAdcs = 'Adcs'; RevokeAdcs = 'AdcsAllowed'; AllowLdaps =
 $bad = [Collections.Generic.List[string]]::new()
 foreach ($name in @($from.Keys) + 'Action' + 'Other') {
     $start = if ($from.Contains($name)) { $from[$name] } elseif ($name -ceq 'Action') { 'Again' } else { 'Adcs' }
-    $pages.Again = { Set-SetupResult (@{ Step = 'Again' } + $agent) }
+    $pages.Again = { Set-SetupResult (@{ Step = 'Again'; Open = ''; Records = 'r'; Service = 'Installed' } + $agent) }
     # The press works on its own page. Otherwise the rest would prove nothing.
     Open-Page $start; Invoke-Held (Get-Held $name)
-    $own = Read-Ran; $expected = @{ Action = 'Remove'; Other = 'ShowLdaps' }[$name]; if (!$expected) { $expected = $name }
+    $own = Read-Ran; $expected = @{ Action = 'SetAside'; Other = 'ShowLdaps' }[$name]; if (!$expected) { $expected = $name }
     if ($own -cne $expected) { throw "$name on its page ran '$own'" }
     foreach ($to in 'Adcs', 'AdcsAllowed', 'Ldaps', 'LdapsAllowed', 'Delivery', 'DeliveryAllowed', 'DeliveryConsole', 'Done', 'Waiting', 'Failure') {
         # Two buttons belong to several pages and only show another one. The page for the selection in VERNIMP offers both decisions about delivery itself.
@@ -549,7 +549,7 @@ $cases = @(
     , @($check, 'Action', 'Check', (Get-Answer 'Ldaps' $none), 'Heading')
     , @($check, 'Action', 'Check', (Get-Answer 'Ldaps' $until), 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Update'; From = '1.1.43'; To = '1.1.44' }", 'Heading')
-    , @($check, 'Action', 'Check', "@{ Step = 'Again'; $who }", 'Heading')
+    , @($check, 'Action', 'Check', "@{ Step = 'Again'; Open = ''; Records = 'r'; Service = 'Installed'; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Return'; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Review'; $who }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Review'; Adoption = `$true; $who }", 'Heading')
@@ -557,7 +557,7 @@ $cases = @(
     , @($check, 'Action', 'Check', "@{ Step = 'Unreachable'; Message = 'No answer.' }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Unreadable'; File = 'x' }", 'Heading')
     , @($check, 'Action', 'Check', "@{ Step = 'Connect'; Name = 'dc01.example.test'; $to }", 'RootConfirmed')
-    , @({ Set-SetupResult (@{ Step = 'Again' } + $agent) }, 'Action', 'Remove', "@{ Step = 'Failure'; Message = 'It did not finish.' }", 'Heading')
+    , @({ Set-SetupResult (@{ Step = 'Again'; Open = ''; Records = 'r'; Service = 'Installed' } + $agent) }, 'Action', 'SetAside', "@{ Step = 'Failure'; Message = 'It did not finish.' }", 'Heading')
     , @({ Set-SetupResult @{ Step = 'Update'; From = '1.1.43'; To = '1.1.44' } }, 'Action', 'Update', (Get-Answer 'Adcs' "$no; Updated = '1.1.44'"), 'Status')
     , @($ask, 'Action', 'Enrol', "@{ Step = 'Correct'; Field = 'Code'; Message = 'Enter the complete code.' }", 'Code')
     , @($ask, 'Action', 'Enrol', "@{ Step = 'Correct'; Message = 'The root certificate could not be verified.' }", 'Status')

@@ -1,7 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-# -PublicKey is for the setup: it removes only the agent with this key, also with -Force, and its installed service first.
-param([string] $PublicKey, [switch] $Force)
+param([switch] $Force)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -9,50 +8,30 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
-# Work that only this agent can finish keeps its key and its journal. $removed says what is already gone.
-function Assert-WorkerSettled($recorded, [string] $removed) {
-    if ($null -ne $recorded.Import) { throw ('An interrupted import is awaiting recovery. Allow the worker to recover it or use -Force to stop and recover it now.' + $removed) }
-    if ($null -ne $recorded.LdapsInit) { throw ('An unfinished first LDAPS setup is recorded (certificate SHA-256 ' + $recorded.LdapsInit.written + '). Removing the worker removes that record. Let it be settled first, or use -Force and check the NTDS Personal store yourself.' + $removed) }
-    $held = @(Get-WorkerServiceIntents $recorded -Kind service)
-    if ($held.Count -gt 0) { throw ('An unfinished certificate change of a service is recorded (' + (Format-WorkerServiceIntent $held[0]) + '). Removing the worker removes that record. Status-Worker.ps1 shows what to check. Then run Clear-WorkerHold.ps1 -ServiceChange, or use -Force and check the service yourself.' + $removed) }
-    $open = @(Get-WorkerServiceIntents $recorded -Kind app)
-    if ($open.Count -gt 0) { throw ('An unfinished certificate change of an HTTP.sys application is recorded (' + (Format-WorkerServiceIntent $open[0]) + '). Removing the worker removes that record. Read the binding from VERNIMP again or run Clear-WorkerHold.ps1 -HttpSysApp first, or use -Force and check netsh http show sslcert yourself.' + $removed) }
+# Work that only this agent can finish keeps its key and its journal.
+function Assert-WorkerSettled([string] $Directory) {
+    $open = @(Get-WorkerUnsettled $Directory (Open-WorkerJournal $Directory))
+    if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' Status-Worker.ps1 shows more. Let the worker finish it, or check it yourself and use -Force. Clear-WorkerHold.ps1 closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS or Web Application Proxy.') }
 }
 $lock = $null; $operationLock = $null
 try {
     $directory = Get-WorkerDirectory
-    $service = $PublicKey -and (Get-WorkerLocalService 'VERNIMPAgent')
-    Assert-WorkerStateTree $directory -ServiceInstalled:$service -AllowHistoryRename:$service
+    Assert-WorkerStateTree $directory
     Initialize-WorkerTls # the identity file and the journal are read by the C# decoder
-    if (!$Force -or $PublicKey) {
+    if (!$Force) {
         try { $operationLock = Open-WorkerOperationLock $directory }
         catch { throw 'A worker operation is in flight. Stopping it can interrupt a delivery. Wait and retry; use -Force only when you accept that risk.' }
     }
     $state = Read-WorkerIdentityState $directory
-    if ($PublicKey -and $state.public_key -cne $PublicKey) { throw 'The agent on this computer is another one now. Nothing was removed.' }
-    if (!$Force) {
-        Assert-WorkerSettled (Open-WorkerJournal $directory)
-    }
-    if ($service) {
-        # The operation lock stays held: the agent stops without beginning anything new.
-        $start = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine((Get-WorkerSystemFolder ProgramFiles), 'VERNIMP Agent', 'vernimp-agent.exe'), 'uninstall')
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardError = $true
-        $process = [Diagnostics.Process]::Start($start)
-        try {
-            $said = $process.StandardError.ReadToEnd().Trim()
-            $process.WaitForExit()
-            if ($said) { Write-Host $said }
-            if ($process.ExitCode -ne 0) { throw 'The agent service could not be removed. The key and the data of the agent were kept.' }
-        } finally { $process.Dispose() }
-        Assert-WorkerStateTree $directory
-    }
+    if (!$Force) { Assert-WorkerSettled $directory }
     # Stop the task, then hold both locks (a stopped process can take a moment to release them)
     # before the task is unregistered. If a lock never frees, the task stays registered.
     # What the agent recorded until it stopped counts too, so it is looked at again under both locks.
-    $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { Stop-WorkerTask $directory } {
-        if (!$Force) { Assert-WorkerSettled (Open-WorkerJournal $directory) $(if ($service) { ' The agent service is already removed. The key and the journal of the agent were kept. To let it finish, install it again with the setup of its own server.' }) }
+    # So does which agent it is: setup can have set the first one aside in the meantime, and connected a new one.
+    $same = { if ((Read-WorkerIdentityState $directory).public_key -cne $state.public_key) { throw 'Another agent has taken the place of this one. Nothing was removed.' } }
+    $locks = Enter-WorkerUninstall $directory (New-WorkerClock) { . $same; Stop-WorkerTask $directory } {
+        . $same
+        if (!$Force) { Assert-WorkerSettled $directory }
         Unregister-WorkerTask $directory
     } $operationLock
     $lock = $locks.Instance; $operationLock = $locks.Operation
@@ -60,15 +39,7 @@ try {
     if ($null -ne $journal.Import) {
         Repair-WorkerJournal $journal
     }
-    if ($null -ne $journal.LdapsInit) {
-        Write-Host ('The unfinished first LDAPS setup was not settled. The NTDS Personal store can still hold certificate SHA-256 ' + $journal.LdapsInit.written + ', which this agent added; check it on this domain controller.')
-    }
-    foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind service)) {
-        Write-Host ('An unfinished certificate change of a service was not settled. Check its certificate, and that it runs: ' + (Format-WorkerServiceIntent $intent))
-    }
-    foreach ($intent in @(Get-WorkerServiceIntents $journal -Kind app)) {
-        Write-Host ('An unfinished certificate change of an HTTP.sys application was not settled. Check netsh http show sslcert for ' + (Format-WorkerServiceIntent $intent))
-    }
+    foreach ($line in @(Get-WorkerUnsettled $directory (Open-WorkerJournal $directory))) { Write-Host ('Not settled. ' + $line) }
     Remove-WorkerIdentity $state.key
     # Leave identity and locks until last; partial failure can be inspected.
     foreach ($entry in Get-ChildItem -LiteralPath $directory -Force) {
@@ -82,9 +53,7 @@ try {
     [IO.Directory]::Delete($directory)
     Write-Host 'Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP.'
 } catch {
-    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An interrupted import is awaiting recovery.*' -or
-        $_.Exception.Message -clike 'An unfinished first LDAPS setup is recorded*' -or $_.Exception.Message -clike 'The agent service could not be removed.*' -or $_.Exception.Message -clike 'The agent on this computer is another one now.*' -or
-        $_.Exception.Message -clike 'An unfinished certificate change of a* is recorded*') { Write-Host $_.Exception.Message }
+    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'Another agent *') { Write-Host $_.Exception.Message }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1
 } finally {
