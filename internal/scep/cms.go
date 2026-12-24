@@ -131,24 +131,30 @@ func printable(s string, limit int) bool {
 // key nobody can predict, so that every bad envelope fails in the same later
 // step and the endpoint is no padding oracle. The same ciphertext always yields
 // the same key, because a changing outcome would show that the step failed.
-// Content keys that are not AES keys are replaced too, which also refuses single
-// and triple DES.
-type raKey struct{ *rsa.PrivateKey }
+// Content keys of another length are replaced too, which also refuses single DES,
+// and triple DES where only AES is expected.
+type raKey struct {
+	*rsa.PrivateKey
+	lengths []int // the replacement has the first one
+}
+
+var aesLengths, tripleDESLengths = []int{16, 32}, []int{24}
 
 func (k raKey) Decrypt(_ io.Reader, ciphertext []byte, opts crypto.DecrypterOpts) ([]byte, error) {
 	seed := sha256.Sum256(k.D.Bytes())
 	mac := hmac.New(sha256.New, seed[:])
 	mac.Write(ciphertext)
-	replacement := mac.Sum(nil)[:16]
+	replacement := mac.Sum(nil)[:k.lengths[0]]
 	plain, err := k.PrivateKey.Decrypt(rand.Reader, ciphertext, opts)
-	if err != nil || (len(plain) != 16 && len(plain) != 32) {
+	if err != nil || !slices.Contains(k.lengths, len(plain)) {
 		return replacement, nil
 	}
 	return plain, nil
 }
 
-// open decrypts the envelope with the RA credential it names.
-func (m *message) open(credentials []raCredential) (plain []byte, err error) {
+// open decrypts the envelope with the RA credential it names. Triple DES is for
+// a profile that accepts it.
+func (m *message) open(credentials []raCredential, allow3DES bool) (plain []byte, err error) {
 	bad := refuse(wire.BadMessageCheck, causeEnvelope)
 	defer func() {
 		if recover() != nil {
@@ -160,12 +166,20 @@ func (m *message) open(credentials []raCredential) (plain []byte, err error) {
 		return nil, bad
 	}
 	for _, c := range credentials {
-		plain, err := envelope.Decrypt(c.cert, raKey{c.key})
+		var weak des.KeySizeError
+		plain, err := envelope.Decrypt(c.cert, raKey{c.key, aesLengths})
+		if errors.As(err, &weak) {
+			// An AES key never fits DES, whether or not the RSA step failed. If a
+			// key for triple DES fits, the device used that.
+			plain, err = envelope.Decrypt(c.cert, raKey{c.key, tripleDESLengths})
+			if !allow3DES && !errors.As(err, &weak) {
+				return nil, refuse(wire.BadAlg, causeTripleDES)
+			}
+		}
 		if err == nil {
 			m.ra = &c
 			return plain, nil
 		}
-		var weak des.KeySizeError
 		if errors.As(err, &weak) || errors.Is(err, pkcs7.ErrUnsupportedAlgorithm) || errors.Is(err, pkcs7.ErrUnsupportedAsymmetricEncryptionAlgorithm) {
 			return nil, refuse(wire.BadAlg, causeAlgorithm)
 		}

@@ -780,7 +780,7 @@ A SCEP profile with AD CS takes over the work of the Network Device Enrollment S
 6. **Watch for stragglers.** NDES can be stopped when the CA has issued nothing to its service account for some time and every certificate from it has expired or was replaced.
 7. **Turn NDES off.** Stop its application pool first and wait a few days. Then remove the role, and at the CA remove its service account from the templates, revoke its **Exchange Enrollment Agent (Offline request)** and **CEP Encryption** certificates and unpublish the templates that nothing else uses.
 
-Old devices may use SHA-1, MD5, DES or 3DES, which NDES accepted. VERNIMP refuses them, see [Set up a printer or network device](#set-up-a-printer-or-network-device). Test such models before you turn NDES off.
+Old devices may use SHA-1, MD5, DES or 3DES, which NDES accepted. VERNIMP refuses them, except 3DES if the profile accepts it, see [Set up a printer or network device](#set-up-a-printer-or-network-device). Test such models before you turn NDES off.
 
 ### Set up a printer or network device
 
@@ -789,9 +789,9 @@ Old devices may use SHA-1, MD5, DES or 3DES, which NDES accepted. VERNIMP refuse
 3. Let the device fetch the CA certificate. Compare the fingerprint with the one on the profile page before accepting it.
 4. Choose an allowed RSA key, AES and SHA-256. Old devices and old configurations may use other values. VERNIMP always refuses these:
    - MD5 and SHA-1 for a signature
-   - DES and 3DES for the encryption
+   - DES for the encryption
 
-   Change the setting on the device. For the `sscep` command, use `-S sha256 -E aes`. A device that knows nothing newer cannot enroll.
+   It refuses **3DES** too unless the profile accepts it. Change the setting on the device. For the `sscep` command, use `-S sha256 -E aes`. If the device has no such setting and **Enrollments** says that it used 3DES, edit the profile and turn on **Accept 3DES from old devices**. Give such devices a profile of their own with only their names. The Canon MF750C is one of them: it signs with SHA-256, encrypts with 3DES, uses only plain HTTP and has no choice for either. The certificate always comes back encrypted with AES, so the device must be able to read AES.
 5. Enter a name the profile allows and the challenge password. For manual approval leave the password empty.
 6. Start the enrollment and read the outcome under **Enrollments**. Every refused request states its cause. The device itself often shows only a general failure.
 

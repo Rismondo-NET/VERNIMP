@@ -181,6 +181,8 @@
         hint: p ? undefined : isOrdered(ca) ? 'Empty uses 30 days.' : 'Empty uses the last fifth of the validity.' }),
       !est && { name: 'allowHttp', label: 'Accept plain HTTP', section: 'Connection', type: 'checkbox', column: 'right', value: !!p?.allowHttp,
         hint: 'For devices that cannot use HTTPS. Names become readable on the network, and the device must compare the CA fingerprint.' },
+      !est && { name: 'allow3des', label: 'Accept 3DES from old devices', section: 'Connection', type: 'checkbox', column: 'right', value: !!p?.allow3des,
+        hint: 'For printers and other devices that cannot encrypt with AES. 3DES is outdated, so give these devices a profile of their own with only their names.' },
     ].filter(Boolean);
   }
 
@@ -203,7 +205,7 @@
       ...(isADCS(ca) && !est && { registrationCertificateId: v.registrationCertificateId || '' }),
       ...(authorization === 'intune' && { intune: { tenantId: v.tenantId.trim(), clientId: v.clientId.trim() } }),
       keyTypes: est ? v.estKeyTypes : v.keyTypes,
-      allowRenewal: !!v.allowRenewal, renewalDays: v.renewalDays || (p ? p.renewalDays : 0), maxPerHour: v.maxPerHour || 0, allowHttp: !est && !!v.allowHttp,
+      allowRenewal: !!v.allowRenewal, renewalDays: v.renewalDays || (p ? p.renewalDays : 0), maxPerHour: v.maxPerHour || 0, allowHttp: !est && !!v.allowHttp, ...(!est && { allow3des: !!v.allow3des }),
     };
   }
 
@@ -479,7 +481,7 @@
       <div><dt>Validity</dt><dd>${publicCA ? 'Set by the CA' : isADCS(ca) ? 'Set by the template' : plural(p.validityDays, 'day')}</dd></div>
       <div><dt>Renewal</dt><dd>${p.allowRenewal ? `With the existing certificate${p.authorization === 'intune' ? ' and a new Intune challenge' : ''}, from ${plural(p.renewalDays, 'day')} before expiry` : 'Off. Devices enroll again.'}</dd></div>
       <div><dt>Limit</dt><dd>${plural(p.maxPerHour, 'certificate')} per hour</dd></div>
-      ${!isEST(p) && html`<div><dt>Plain HTTP</dt><dd>${p.allowHttp ? 'Accepted' : 'Refused'}</dd></div>`}
+      ${!isEST(p) && html`<div><dt>Plain HTTP</dt><dd>${p.allowHttp ? 'Accepted' : 'Refused'}</dd></div><div><dt>3DES</dt><dd>${p.allow3des ? 'Accepted' : 'Refused'}</dd></div>`}
     </dl>`);
   }
 
@@ -577,9 +579,9 @@
   }
 
   const update = (p, changes) => {
-    const { name, protocol, caId, template, registrationCertificateId, dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, enabled, intune } = p;
+    const { name, protocol, caId, template, registrationCertificateId, dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, allow3des, enabled, intune } = p;
     return api.call('updateSCEPProfile', { params: { id: p.id },
-      body: { name, protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, enabled, ...(intune && { intune }), ...changes } });
+      body: { name, protocol, caId, ...(template && { template }), ...(registrationCertificateId && { registrationCertificateId }), dnsProfileIds, authorization, names, keyTypes, keyUsages, extendedKeyUsages, validityDays, allowRenewal, renewalDays, maxPerHour, allowHttp, ...(allow3des && { allow3des }), enabled, ...(intune && { intune }), ...changes } });
   };
 
   V.actions.register('edit-scep-profile', (el) => {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/cipher"
+	"crypto/des"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -477,6 +479,92 @@ func TestHostileMessages(t *testing.T) {
 	}
 }
 
+// tripleDES encrypts a request the way devices without AES do.
+func tripleDES(t *testing.T, plain []byte, to *x509.Certificate) []byte {
+	t.Helper()
+	key, iv := make([]byte, 24), make([]byte, des.BlockSize)
+	_, _ = rand.Read(key)
+	_, _ = rand.Read(iv)
+	block, err := des.NewTripleDESCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := des.BlockSize - len(plain)%des.BlockSize
+	sealed := append(slices.Clone(plain), bytes.Repeat([]byte{byte(n)}, n)...)
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(sealed, sealed)
+	wrapped, err := rsa.EncryptPKCS1v15(rand.Reader, to.PublicKey.(*rsa.PublicKey), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type recipient struct {
+		Version int
+		Issuer  struct {
+			Name   asn1.RawValue
+			Serial *big.Int
+		}
+		Algorithm pkix.AlgorithmIdentifier
+		Key       []byte
+	}
+	type encrypted struct {
+		Type      asn1.ObjectIdentifier
+		Algorithm pkix.AlgorithmIdentifier
+		Content   asn1.RawValue
+	}
+	r := recipient{Algorithm: pkix.AlgorithmIdentifier{Algorithm: pkcs7.OIDEncryptionAlgorithmRSA, Parameters: asn1.NullRawValue}, Key: wrapped}
+	r.Issuer.Name, r.Issuer.Serial = asn1.RawValue{FullBytes: to.RawIssuer}, to.SerialNumber
+	ivDER, err := asn1.Marshal(iv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := asn1.Marshal(struct {
+		Version    int
+		Recipients []recipient `asn1:"set"`
+		Content    encrypted
+	}{0, []recipient{r}, encrypted{pkcs7.OIDData, pkix.AlgorithmIdentifier{Algorithm: pkcs7.OIDEncryptionAlgorithmDESEDE3CBC, Parameters: asn1.RawValue{FullBytes: ivDER}},
+		asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: sealed}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := asn1.Marshal(struct {
+		Type    asn1.ObjectIdentifier
+		Content asn1.RawValue
+	}{pkcs7.OIDEnvelopedData, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestTripleDESOnlyWhereAccepted(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	strict, secret := w.profile("New devices", AuthStatic, nil)
+	d := w.device(strict, 0, secret, "printer.example.test")
+	d.wantRefusal(d.send(d.message(wire.PKCSReq, nil, wrapping{content: tripleDES(t, d.csr(), d.ra[0])})), wire.BadAlg, causeTripleDES)
+
+	old, secret := w.profile("Old devices", AuthStatic, func(in *ProfileInput) { in.Allow3DES = true })
+	d = w.device(old, 1, secret, "printer.example.test")
+	envelope := tripleDES(t, d.csr(), d.ra[0])
+	// The rest stays as strict as it is elsewhere.
+	d.wantRefusal(d.send(d.message(wire.PKCSReq, nil, wrapping{content: envelope, digest: pkcs7.OIDDigestAlgorithmSHA1})), wire.BadAlg, causeAlgorithm)
+	d.wantRefusal(d.send(d.message(wire.PKCSReq, nil, wrapping{content: tripleDES(t, d.csr(), d.signer)})), wire.BadMessageCheck, causeEnvelope)
+	for _, at := range []int{len(envelope) - 1, len(envelope) - 9, len(envelope) / 2} {
+		damaged := slices.Clone(envelope)
+		damaged[at] ^= 0x55
+		if a := d.send(d.message(wire.PKCSReq, nil, wrapping{content: damaged})); a.status != wire.FAILURE || (a.info != wire.BadMessageCheck && a.info != wire.BadRequest) {
+			t.Fatalf("damaged envelope = %+v", a)
+		}
+	}
+	if a := d.send(d.message(wire.PKCSReq, nil, wrapping{content: envelope})); a.status != wire.SUCCESS {
+		t.Fatalf("a device with 3DES got %+v", a)
+	}
+	// A device with AES is still served by the same profile.
+	d = w.device(old, 2, secret, "other.example.test")
+	if a := d.send(d.message(wire.PKCSReq, d.csr(), wrapping{})); a.status != wire.SUCCESS {
+		t.Fatalf("a device with AES got %+v", a)
+	}
+}
+
 func TestOneTimeChallenge(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, store.EnvLab, nil)
@@ -628,6 +716,17 @@ func TestProductionNeedsAGrantForThisProfile(t *testing.T) {
 	p, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
 	if err != nil || p.Status != "grant_needed" || p.GrantState != approval.StateRevoked {
 		t.Fatalf("policy change = %+v, %v", p, err)
+	}
+	// So does accepting 3DES, and no longer accepting it.
+	for _, in.Allow3DES = range []bool{true, false} {
+		approve(p.ID)
+		if granted, err := w.s.Grant(w.ctx, "admin", p.ID, 30); err != nil || granted.Status != "active" {
+			t.Fatalf("grant again = %+v, %v", granted, err)
+		}
+		p, _, err = w.s.UpdateProfile(w.ctx, "admin", p.ID, in)
+		if err != nil || p.Allow3DES != in.Allow3DES || p.GrantState != approval.StateRevoked {
+			t.Fatalf("3DES %t = %+v, %v", in.Allow3DES, p, err)
+		}
 	}
 	d2 := w.device(p, 2, challenge, "second.example.test")
 	d2.wantRefusal(d2.enroll(), wire.BadRequest, causeGrant)

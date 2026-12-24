@@ -117,7 +117,7 @@ func (s *Server) dispatch(ctx context.Context, p Profile, m *message, credential
 	default:
 		return reply{}, nil, refuse(wire.BadRequest, causeOperation)
 	}
-	plain, err := m.open(credentials)
+	plain, err := m.open(credentials, p.Allow3DES)
 	if err != nil {
 		return reply{}, nil, err
 	}

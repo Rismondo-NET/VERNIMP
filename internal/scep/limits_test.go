@@ -347,18 +347,20 @@ func TestTheCertificateHoldsOnlyWhatWasChecked(t *testing.T) {
 // A repeated envelope that cannot be decrypted fails the same way each time.
 func TestADamagedEnvelopeAlwaysLooksTheSame(t *testing.T) {
 	t.Parallel()
-	key := raKey{deviceKey(t, 1)}
-	broken := bytes.Repeat([]byte{7}, 256)
-	first, err := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
-	if err != nil || len(first) != 16 {
-		t.Fatalf("content key = %x, %v", first, err)
-	}
-	again, _ := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
-	broken[9] = 8
-	other, _ := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
-	foreign, _ := raKey{deviceKey(t, 2)}.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
-	if !bytes.Equal(first, again) || bytes.Equal(first, other) || bytes.Equal(other, foreign) {
-		t.Fatal("the replacement key depends on something else than the key and the message")
+	for _, lengths := range [][]int{aesLengths, tripleDESLengths} {
+		key := raKey{deviceKey(t, 1), lengths}
+		broken := bytes.Repeat([]byte{7}, 256)
+		first, err := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
+		if err != nil || len(first) != lengths[0] {
+			t.Fatalf("content key = %x, %v", first, err)
+		}
+		again, _ := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
+		broken[9] = 8
+		other, _ := key.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
+		foreign, _ := raKey{deviceKey(t, 2), lengths}.Decrypt(nil, broken, &rsa.PKCS1v15DecryptOptions{})
+		if !bytes.Equal(first, again) || bytes.Equal(first, other) || bytes.Equal(other, foreign) {
+			t.Fatal("the replacement key depends on something else than the key and the message")
+		}
 	}
 }
 

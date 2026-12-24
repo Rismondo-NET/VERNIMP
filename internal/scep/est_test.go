@@ -450,7 +450,7 @@ func TestESTProfileRules(t *testing.T) {
 	w := estWorld(t, 0, store.EnvLab)
 	for name, change := range map[string]func(*ProfileInput){
 		"static": func(in *ProfileInput) { in.Authorization = AuthStatic }, "manual": func(in *ProfileInput) { in.Authorization = AuthManual },
-		"intune": func(in *ProfileInput) { in.Authorization = AuthIntune }, "http": func(in *ProfileInput) { in.AllowHTTP = true },
+		"intune": func(in *ProfileInput) { in.Authorization = AuthIntune }, "http": func(in *ProfileInput) { in.AllowHTTP = true }, "3des": func(in *ProfileInput) { in.Allow3DES = true },
 		"protocol": func(in *ProfileInput) { in.Protocol = "cmp" }, "key": func(in *ProfileInput) { in.KeyTypes = []string{"rsa-1024"} },
 	} {
 		in := ProfileInput{Name: name, CAID: w.ca, Settings: Settings{Protocol: ProtocolEST, ValidityDays: 30, Names: Names{DNS: []string{"*.example.test"}}}}
