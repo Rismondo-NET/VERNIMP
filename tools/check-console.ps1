@@ -26,7 +26,7 @@ Write-Host "Console discovery elapsed $($discovery.ElapsedMilliseconds) ms"
 $previous = $env:VERNIMP_TEST_SERVER, $env:TEMP, $env:TMP
 $buildDir = $null
 try {
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    if ($env:VERNIMP_LOCAL_QA_FAST -cne '0') {
         # Share only the binary. Each test file still starts its own server.
         # What a test that was stopped leaves behind goes with this folder.
         $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-console-')
