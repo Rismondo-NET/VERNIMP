@@ -363,7 +363,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
 | DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
 | Routing and Remote Access (IKEv2) | Service is running. The certificate is not read. | Needs a VPN server and an IKEv2 client | Stand-in |
-| Microsoft Entra private network connector | Certificate issued by the connector registration service | The connector renews it itself | Stand-in |
+| Microsoft Entra private network connector | `TrustSettings.xml` of the connector names the certificate in use and its store: the one of the computer, or the one of Network Service. Certificates of the connector registration service that it replaced are reported as **Replaced certificate** (payload 1.1.44). | The connector renews it itself | Stand-in |
 | PRTG | `cert\prtg.crt` in the program folder. The key file is not opened. | The service reads files and needs a restart. Needs a PRTG server. | Stand-in |
 | Horizon Connection Server | Friendly name `vdm` in the personal store | Needs a restart and a Connection Server | Stand-in |
 | Windows Admin Center, Microsoft Entra Connect, Veeam Backup & Replication, Citrix Delivery Controller | Service is installed. The certificate is not read. | No confirmed way to read the selection | Stand-in |

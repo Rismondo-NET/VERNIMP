@@ -48,7 +48,7 @@
     web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
     service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
   };
-  const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The selected certificate is not in a certificate store the agent can read.',
+  const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The agent could not read the selected certificate, so VERNIMP cannot tell when it ends.',
     no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
   /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
   const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
@@ -56,43 +56,83 @@
   V.hostServiceRenewal = (key) => catalogue[key]?.[1] || '';
   const catalogueLabel = (key) => providerLabels[key] || catalogue[key]?.[0] || key;
   // Warnings about certificates that services use and VERNIMP does not manage.
-  const elsewhereOf = (h, fp = '') => (h?.certificatesElsewhere || []).find((c) => sameFingerprint(c.fingerprint || '-', fp || '-'));
+  const elsewhereOf = (h, covers = 'computer', value = '') => (h?.certificatesElsewhere || []).find((c) => c.covers === covers && c.value === value);
   const watchSwitch = (h) => ['active', 'suspended'].includes(h?.state) && may('manage') && !api.isSample();
   /** Every read of the inspection succeeded, or only services with a delivery of their own could not be read. */
   const readApartFromHeld = (job) => job.state === 'succeeded' || (job.steps?.length > 1 && job.steps.at(-1).name === 'read_services' && job.steps.slice(0, -1).every((s) => s.state === 'succeeded'));
   /** Services that the last inspection could not read. Everything else on the page was read. */
   const heldNote = (h) => h?.observations?.held?.length > 0 && html`<p class="notice" id="host-held">Could not read ${h.observations.held.map(({ binding, held }) => `${V.causes?.serviceName(binding.kind, binding.params) || binding.kind} (${V.causes?.CODES[held.reason]?.short || held.reason})`).join(', ')}. The other services are not affected.</p>`;
-  const watchAgain = (h, fp, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, fingerprint: fp }, tone: 'link' });
+  const watchAgain = (h, covers, value, what) => button(html`Warn again${what && html`<span class="visually-hidden"> for ${what}</span>`}`, { action: 'host-certificate-watch', data: { id: h.id, covers, value }, tone: 'link' });
   const handledBy = (c, words = 'Handled elsewhere.') => html`<small>${words} ${c.by}, ${when(c.at)}</small>`;
-  /** The choice for one certificate, beside where the page shows it. */
-  function certificateWatch(h, fp, name) {
+  const certificateState = (h, fp) => (h?.certificateStates || []).find((s) => sameFingerprint(s.fingerprint, fp));
+  // The agent names a certificate this way that the connector had: its settings name another.
+  const REPLACED = 'Replaced certificate', NOT_USED = 'The connector does not use it any more.';
+  /** The end of a certificate that a service uses. Red stands only beside an end that matters. */
+  function expiryNote(h, fp, end) {
+    const state = certificateState(h, fp), expiry = ui.expiryState(end);
+    return expiry.tone !== 'success' && html` ${chip(state ? 'muted' : expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`;
+  }
+  /** The choice for one certificate, beside where the page shows it. `keys` are the services that use it. */
+  function certificateWatch(h, fp, name, keys = [], issuer = '') {
+    const state = certificateState(h, fp);
+    if (state?.state === 'unsure') return html`<small>${(h.windows_payload_version || '0').localeCompare('1.1.44', 'en', { numeric: true }) < 0 ? 'Unknown whether it is still used. Update the agent, then choose Inspect now.' : 'Unknown whether it is still used. The agent could not read everything about the service.'}</small>`;
     if (!Array.isArray(h?.certificatesElsewhere) || elsewhereOf(h)) return '';
-    const choice = elsewhereOf(h, fp);
-    if (choice) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, fp, name)}</div>`;
-    return watchSwitch(h) && html`<div>${button(html`Handled elsewhere…${name && html`<span class="visually-hidden"> for ${name}</span>`}`,
-      { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: fp, name: name || '' }, tone: 'link' })}</div>`;
+    const choice = elsewhereOf(h, 'certificate', String(fp).toLowerCase());
+    if (choice?.hostId) return html`<div>${handledBy(choice)} ${watchSwitch(h) && watchAgain(h, 'certificate', choice.value, name)}</div>`;
+    const wider = choice || keys.map((key) => elsewhereOf(h, 'service', key)).find(Boolean) || issuer && elsewhereOf(h, 'issuer', issuer);
+    if (wider) return html`<div>${handledBy(wider)} <a href="#settings/policy">See what is quiet</a></div>`;
+    return watchSwitch(h) && html`<div>${V.hostCertificates.elsewhereButton(h, fp, name, 'link')}</div>`;
   }
   /** The choice for the whole host, above its certificates. */
   function hostWatch(h) {
     if (!Array.isArray(h?.certificatesElsewhere)) return '';
     const choice = elsewhereOf(h);
-    return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, '')}</p>`
+    return choice ? html`<p class="notice" id="host-certificate-watch">No warnings about certificates that VERNIMP does not manage on this computer. ${handledBy(choice, 'Turned off.')} ${watchSwitch(h) && watchAgain(h, 'computer', '')}</p>`
       : html`<p id="host-certificate-watch">VERNIMP warns before a certificate expires that a service here uses and VERNIMP does not manage. ${watchSwitch(h) && button('Turn off for this computer…',
         { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint: '', name: '' }, tone: 'link' })}</p>`;
   }
-  V.actions.register('host-certificate-elsewhere', (el) => {
-    const { id, host, fingerprint, name } = el.dataset;
-    const root = openModal(html`<h2 class="break" id="modal-title">${fingerprint ? 'Handled elsewhere?' : `Turn off warnings for ${host}?`}</h2>
-      ${fingerprint ? html`<p>VERNIMP stops warning about ${name ? html`<strong class="break">${name}</strong>` : 'this certificate'} on ${host}. Its replacement is a new certificate, so VERNIMP warns about that one again.</p>`
-        : html`<p>VERNIMP stops warning about every certificate on ${host} that it does not manage, new ones included. Certificates that VERNIMP manages keep their warnings.</p>`}
-      <p>Your name and the date are shown on the computer.</p><div id="elsewhere-form"></div>`);
-    V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: fingerprint ? 'Stop warning' : 'Turn off warnings', onCancel: closeModal, fields: [],
-      onSubmit: () => api.call('setHostCertificatesElsewhere', { params: { id }, body: { fingerprint, elsewhere: true } }),
-      onSuccess() { closeModal(); toast(fingerprint ? 'No more warnings about this certificate.' : `Warnings turned off for ${host}.`); return V.app.reload(); } });
+  const setElsewhere = (body) => api.call('setCertificatesElsewhere', { body });
+
+  V.actions.register('host-certificate-elsewhere', async (el) => {
+    const { many, choiceWords } = V.hostCertificates;
+    const { id, host, fingerprint } = el.dataset;
+    const done = (text) => { closeModal(); toast(text); return V.app.reload(); };
+    if (!fingerprint) {
+      const root = openModal(html`<h2 class="break" id="modal-title">Turn off warnings for ${host}?</h2>
+        <p>VERNIMP stops warning about every certificate on ${host} that it does not manage, new ones included. Certificates that VERNIMP manages keep their warnings.</p><div id="elsewhere-form"></div>`);
+      return V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Turn off warnings', onCancel: closeModal, fields: [],
+        onSubmit: () => setElsewhere({ hostId: id, covers: 'computer', value: '', elsewhere: true }), onSuccess: () => done(`Warnings turned off for ${host}.`) });
+    }
+    const { options } = await api.call('hostCertificateElsewhereOptions', { params: { id }, query: { fingerprint } });
+    if (!options.length) { toast('There is nothing to turn off. VERNIMP does not warn about this certificate.'); return V.app.reload(); }
+    const chosen = (v) => ({ o: options[Number(v.what)], everywhere: v.where === 'all' });
+    // What changes, before anything is saved.
+    const names = (list) => new Intl.ListFormat('en-GB').format(list);
+    const effect = (v) => {
+      const { o, everywhere } = chosen(v), { ends, services = [] } = everywhere ? o.everywhere : o.here, remains = o.remains || [], where = everywhere ? 'on all computers' : `on ${host}`;
+      return [ends ? `${ends === 1 ? 'One warning ends' : `${ends} warnings end`} ${where}.` : 'No open warning ends.',
+        remains.length > 0 && `${names(remains)} on ${host} ${remains.length === 1 ? 'uses' : 'use'} the same certificate and still ${remains.length === 1 ? 'warns' : 'warn'} about it.`,
+        services.length > 0 && `Quiet ${where}: ${names(services)}.`,
+        o.covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.' : 'Later ones are quiet too, also when nobody renews them.'].filter(Boolean).join(' ');
+    };
+    const root = openModal(html`<h2 id="modal-title">Handled elsewhere</h2>
+      <p>Choose what somebody else renews. VERNIMP stops warning about it.</p><div id="elsewhere-form"></div>`);
+    // The first choice about a service that ends the warning here, otherwise only this certificate.
+    const ending = options.findIndex((o) => o.covers === 'service' && !o.remains?.length);
+    const first = { what: String(ending < 0 ? options.length - 1 : ending), where: 'here' };
+    V.forms.mount($('#elsewhere-form', root), { id: 'host-elsewhere', labelledBy: 'modal-title', submit: 'Stop warning', onCancel: closeModal,
+      fields: [
+        { name: 'what', label: 'Certificates', type: 'radio', required: true, flag: false, value: first.what, options: options.map((o, i) => ({ value: String(i), label: choiceWords(o) })) },
+        { name: 'where', label: 'Computers', type: 'radio', required: true, flag: false, value: first.where, options: [{ value: 'here', label: `Only ${host}` }, { value: 'all', label: 'All computers' }] },
+        { name: 'effect', label: 'What changes', type: 'display', flag: false, value: effect(first) },
+      ],
+      onChange: (v) => ui.put(root.querySelector('#host-elsewhere-effect'), effect(v)),
+      onSubmit: (v) => { const { o, everywhere } = chosen(v); return setElsewhere({ ...(!everywhere && { hostId: id }), covers: o.covers, value: o.value, elsewhere: true }); },
+      onSuccess: () => done('Warnings stopped. Settings, Renewal policy lists what is quiet.') });
   });
   V.actions.register('host-certificate-watch', async (el) => {
-    const { id, fingerprint } = el.dataset;
-    await api.call('setHostCertificatesElsewhere', { params: { id }, body: { fingerprint, elsewhere: false } });
+    const { id, covers, value } = el.dataset;
+    await setElsewhere({ ...(id && { hostId: id }), covers, value, elsewhere: false });
     toast('VERNIMP warns again.');
     return V.app.reload();
   });
@@ -107,10 +147,10 @@
       const setup = (u) => V.model.CATALOGUE_KINDS.includes(s.service) && u.fingerprint && serviceActions(h, { ...u, provider: s.service }, services);
       if (!s.uses?.length) return [{ at: Infinity, cells: [service, html`<span class="muted">No location reported</span>`, html`<span class="muted">Unknown</span>`, html`<span class="muted">Not reported</span>`, renewal] }];
       return s.uses.map((u) => {
-        const expiry = u.not_after ? ui.expiryState(u.not_after) : null;
+        const replaced = u.place === REPLACED && NOT_USED;
         return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
           u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
-          u.not_after ? html`${when(u.not_after)}${expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label)}`}` : html`<span class="muted">Not reported</span>`, html`${setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service))}`] };
+          u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
     }).sort((a, b) => a.at - b.at);
     return html`<h3>Other services with certificates</h3>
@@ -1123,9 +1163,9 @@
     const noneNamed = reported.length > 0 && reported.every(({ d }) => d === null);
     const rows = [...reported].sort((x, y) => byExpiry(x.c, y.c)).map(({ c, d }) => {
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
-      const expiry = c.not_after ? ui.expiryState(c.not_after) : null;
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
-      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint));
+      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
+      const replaced = catalogueUses(discovery, c.fingerprint).some((u) => u.place === REPLACED) && NOT_USED;
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
         c.paths?.includes(certificatePath(binding.params))) : [];
@@ -1150,9 +1190,9 @@
         html`${units.map((b) => html`<span class="break">${b.binding.params.unit}</span><small>Read ${when(b.observed_at)}</small>`)}
           ${uses.map((u) => html`${placeWords(u)}<br>`)}${configured.map(({ s, u }) => html`<div class="break">${s.label}${!linuxNoUnit(u) && (!u.container && u.unit || s.unit) && ` · ${!u.container && u.unit || s.unit}`}</div>`)}
           ${!uses.length && !units.length && !configured.length && (h.linux ? html`<span class="muted">No service reference reported</span>`
-            : discovery ? html`<span class="muted">Not seen at a service</span>` : html`<span class="muted">Not reported</span>`)}${paired}
-          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}${!known && (uses.length > 0 || configured.length > 0) && certificateWatch(h, c.fingerprint, d?.cn || d?.name || partial(c.fingerprint))}`,
-        c.not_after ? html`${when(c.not_after)}${expiry && expiry.tone !== 'success' && html` ${chip(expiry.tone, expiry.label === 'Renewal due' ? 'Expiring soon' : expiry.label)}`}`
+            : discovery ? html`<span class="muted">Not seen at a service</span>` : html`<span class="muted">Not reported</span>`)}${replaced && html`<small>${replaced}</small>`}${paired}
+          ${h.id && inventory.job_id && /^[a-f0-9]{64}$/i.test(c.fingerprint) && may('read') && !api.isSample() && html`<div><a href="${reviewHref(h, c.fingerprint)}">${may('manage') ? 'Manage with VERNIMP' : 'See dependencies'}<span class="visually-hidden"> for ${partial(c.fingerprint)}</span></a></div>`}${!known && (uses.length > 0 || configured.length > 0 || certificateState(h, c.fingerprint)?.state === 'unsure') && certificateWatch(h, c.fingerprint, d?.cn || d?.name || partial(c.fingerprint), [...uses.map((u) => u.provider), ...configured.map(({ s }) => s.id)], d?.issuer)}`,
+        c.not_after ? html`${when(c.not_after)}${(uses.length > 0 || !replaced) && expiryNote(h, c.fingerprint, c.not_after)}`
           : html`<span class="muted">Not reported</span>`,
       ];
     });
@@ -1791,7 +1831,7 @@
         html`<span class="break">${u.container ? `Container ${u.container}` : linuxUnit(s, u) || 'No single unit'}</span><small><code class="break">${u.certificate}</code></small>${u.config && html`<small class="break">Set in ${u.config}</small>`}`,
         u.blockers?.length ? 'Not ready for delivery' : 'Service configuration']);
       for (const u of catalogueUses(discovery, leaf.fingerprint))
-        references.push([catalogueLabel(u.provider), html`<span class="break">${u.place}</span>`, catalogue[u.provider]?.[1] || 'Review separately']);
+        references.push([catalogueLabel(u.provider), html`<span class="break">${u.place}</span>`, u.place === REPLACED ? NOT_USED : catalogue[u.provider]?.[1] || 'Review separately']);
       for (const { binding, result, observed_at } of reads) {
         const { kind, params } = binding;
         if (h.linux && adapter?.binding_kinds?.some((k) => k.kind === kind && k.agent_platform === 'linux') &&

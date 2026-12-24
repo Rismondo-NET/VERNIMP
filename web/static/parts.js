@@ -85,7 +85,7 @@
       : kind === 'approval' && c ? `${c.name} waits for an approval`
       : !name || type === 'system' || i.title.toLowerCase().includes(name.toLowerCase()) ? i.title : `${name}: ${i.title}`;
     const page = i.page && i.page !== 'alerts' && V.ui.hrefOpen('#' + i.page) ? '#' + i.page : '';
-    return { title, said, text: said ? '' : i.installation ? i.summary : V.causes.sentence(i.cause, i.summary),
+    return { title, said, text: said ? '' : i.installation ? V.ui.localTimes(i.summary) : V.causes.sentence(i.cause, i.summary),
       // A connection, a delivery target and a computer are pages of one system, and a stopped delivery is repaired there.
       href: one && system.id && (/^#(consumers|hosts|systems)\//.test(page) || (page.startsWith('#jobs/') && i.jobs.every((j) => j.kind === 'deploy'))) ? '#systems/' + encodeURIComponent(system.id) : page || (i.alerts.length ? '#alerts?alert=' + encodeURIComponent(i.alerts[0].id) : '#overview') };
   }

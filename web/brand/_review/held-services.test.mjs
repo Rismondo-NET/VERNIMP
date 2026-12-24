@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 // Services that a computer holds, and certificates that services use without VERNIMP managing them.
 const SCRIPTS = ['ui', 'parts', 'tables', 'model', 'pieces', 'causes', 'causes/windows_targets', 'causes/host_certificates', 'views-overview', 'views-hosts', 'views-ops'];
-function consoleFor(role = 'admin') {
+function consoleFor(role = 'admin', scripts = SCRIPTS) {
   const calls = [], toasts = [];
   const V = { current: { data: {} }, views: {}, settingsTitle: () => '', confirm: { note: () => '' },
     app: { session: { user: { role } }, reload() {} },
@@ -13,14 +13,22 @@ function consoleFor(role = 'admin') {
   const location = { origin: 'https://console.example.test', hash: '' };
   V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const context = vm.createContext({ window: { Vernimp: V, location }, location, URL, URLSearchParams, Intl });
-  for (const script of SCRIPTS) {
+  for (const script of scripts) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context, { filename: script });
     if (script !== 'ui') continue;
     V.forms = { mount: (_host, spec) => { V.form = spec; } };
-    Object.assign(V.ui, { openModal: (markup) => { V.modal = markup.text; return {}; }, closeModal: () => { V.modal = null; }, $: () => ({}), toast: (text) => toasts.push(text) });
+    Object.assign(V.ui, { openModal: (markup) => { V.modal = markup.text; return { querySelector: () => ({}) }; }, closeModal: () => { V.modal = null; }, $: () => ({}), toast: (text) => toasts.push(text) });
   }
   return { V, calls, toasts, act: (name, dataset) => V.actions.run(name, { dataset }) };
 }
+
+test('the buttons of a warning work in the order in which the page loads its scripts', () => {
+  const page = readFileSync(new URL('../../static/index.html', import.meta.url), 'utf8');
+  const order = [...page.matchAll(/<script src="([\w-]+)\.js"/g)].map((m) => m[1]).filter((name) => name === 'cause-labels' || SCRIPTS.includes(name));
+  // The server sends the files under causes/ as cause-labels.js.
+  const { V } = consoleFor('admin', order.flatMap((name) => name === 'cause-labels' ? SCRIPTS.filter((s) => s.startsWith('causes/')) : [name]));
+  for (const action of ['host-certificate-elsewhere', 'host-certificate-watch']) assert.ok(V.actions.has(action), action);
+});
 const plain = (text) => text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 const FP = 'c4'.repeat(32);
@@ -71,17 +79,74 @@ test('an alert about one held service names it and opens its delivery', () => {
   assert.match(render({ ...failed, place: undefined }), /Open system</);
 });
 
-test('handled elsewhere names what stops, and asks the server for exactly that', async () => {
-  const f = consoleFor();
-  f.act('host-certificate-elsewhere', { id: 'wrk_1', host: 'nps01.example.test', fingerprint: FP, name: 'radius.example.test' });
-  assert.match(plain(f.V.modal), /Handled elsewhere\?.*radius\.example\.test on nps01\.example\.test.*Your name and the date/);
-  assert.equal(f.V.form.submit, 'Stop warning');
-  await f.V.form.onSubmit();
-  f.act('host-certificate-elsewhere', { id: 'wrk_1', host: 'nps01.example.test', fingerprint: '', name: '' });
+const OPTIONS = [{ covers: 'service', value: 'nps', name: 'Network Policy Server', remains: ['Hyper-V Replica'], here: { ends: 0 }, everywhere: { ends: 2 } },
+  { covers: 'service', value: 'hyperv_replica', name: 'Hyper-V Replica', remains: ['Network Policy Server'], here: { ends: 0 }, everywhere: { ends: 0 } },
+  { covers: 'issuer', value: 'Example CA', name: 'Example CA', here: { ends: 1, services: ['Hyper-V Replica', 'Network Policy Server'] }, everywhere: { ends: 9, services: ['Hyper-V Replica', 'IIS', 'Network Policy Server'] } },
+  { covers: 'certificate', value: FP, name: 'radius.example.test', here: { ends: 1 }, everywhere: { ends: 1 } }];
+test('handled elsewhere says before saving what will be quiet, and asks the server for exactly that', async () => {
+  const f = consoleFor(), asked = f.V.api.call;
+  f.V.api.call = async (name, options) => { const answer = await asked(name, options); return name === 'hostCertificateElsewhereOptions' ? { options: OPTIONS } : answer; };
+  await f.act('host-certificate-elsewhere', { id: 'wrk_1', host: 'nps01.example.test', fingerprint: FP, name: 'radius.example.test' });
+  const { form } = f.V, [what, where, effect] = form.fields;
+  assert.equal(form.submit, 'Stop warning');
+  assert.deepEqual([...what.options.map((o) => plain(o.label.text).trim().replace(/ SHA.*/, ''))], ['Each certificate of Network Policy Server', 'Each certificate of Hyper-V Replica', 'Each certificate from Example CA', 'Only this certificate: radius.example.test']);
+  assert.deepEqual([...where.options.map((o) => o.label)], ['Only nps01.example.test', 'All computers']);
+  // The choice that ends the warning is the first one, not a service beside which another one still warns.
+  assert.equal(what.value, '3');
+  assert.equal(effect.value, 'One warning ends on nps01.example.test. Its replacement is another certificate, so VERNIMP warns about that one again.');
+  let shown;
+  f.V.ui.put = (_at, text) => { shown = text; };
+  const says = (v) => { form.onChange(v); return shown; };
+  assert.equal(says({ what: '0', where: 'here' }), 'No open warning ends. Hyper-V Replica on nps01.example.test uses the same certificate and still warns about it. Later ones are quiet too, also when nobody renews them.');
+  assert.match(says({ what: '0', where: 'all' }), /^2 warnings end on all computers\. Hyper-V Replica on nps01/);
+  assert.match(says({ what: '2', where: 'all' }), /^9 warnings end on all computers\. Quiet on all computers: Hyper-V Replica, IIS and Network Policy Server\. Later ones/);
+  await form.onSubmit({ what: '0', where: 'here' });
+  await form.onSubmit({ what: '2', where: 'all' });
+  await f.act('host-certificate-elsewhere', { id: 'wrk_1', host: 'nps01.example.test', fingerprint: '', name: '' });
   assert.match(plain(f.V.modal), /Turn off warnings for nps01\.example\.test\?.*new ones included.*keep their warnings/);
   await f.V.form.onSubmit();
-  await f.act('host-certificate-watch', { id: 'wrk_1', fingerprint: FP });
-  assert.deepEqual(f.calls, [[FP, true], ['', true], [FP, false]].map(([fingerprint, elsewhere]) => ['setHostCertificatesElsewhere', { params: { id: 'wrk_1' }, body: { fingerprint, elsewhere } }]));
+  await f.act('host-certificate-watch', { id: 'wrk_1', covers: 'certificate', value: FP });
+  assert.deepEqual(f.calls, [['hostCertificateElsewhereOptions', { params: { id: 'wrk_1' }, query: { fingerprint: FP } }],
+    ...[{ hostId: 'wrk_1', covers: 'service', value: 'nps', elsewhere: true }, { covers: 'issuer', value: 'Example CA', elsewhere: true }, { hostId: 'wrk_1', covers: 'computer', value: '', elsewhere: true },
+      { hostId: 'wrk_1', covers: 'certificate', value: FP, elsewhere: false }].map((body) => ['setCertificatesElsewhere', { body }])]);
+});
+
+test('a certificate that is quiet already says so instead of an empty dialog', async () => {
+  const f = consoleFor();
+  f.V.api.call = async () => ({ options: [] });
+  await f.act('host-certificate-elsewhere', { id: 'wrk_1', host: 'nps01.example.test', fingerprint: FP, name: '' });
+  assert.equal(f.V.form, undefined);
+  assert.match(f.toasts[0], /There is nothing to turn off/);
+});
+
+test('one list says what is quiet, where, since when and by whom, and ends it', () => {
+  const quiet = { choices: [{ covers: 'service', value: 'nps', name: 'Network Policy Server', by: 'Alex Example', at: '2026-12-20T10:00:00Z', count: 3 },
+    { hostId: 'wrk_1', host: 'nps01.example.test', covers: 'certificate', value: FP, by: 'Alex Example', at: '2026-12-20T10:00:00Z', count: 0 }] };
+  const list = consoleFor().V.hostCertificates.list(quiet).text;
+  assert.match(plain(list), /Each certificate of Network Policy Server All computers 3 certificates Alex Example .* Warn again/);
+  assert.match(plain(list), /Only this certificate SHA-256 .* nps01\.example\.test None Alex Example/);
+  assert.doesNotMatch(consoleFor('viewer').V.hostCertificates.list(quiet).text, /<button/, 'a viewer reads the list');
+  assert.match(plain(consoleFor().V.hostCertificates.list({ choices: [] }).text), /Nothing yet\./);
+});
+
+test('the computer page says which certificate is left over or cannot be judged', () => {
+  const { V } = consoleFor(), old = '2025-12-13T05:30:00Z';
+  const page = (place, state, version = '1.1.44') => {
+    const h = { id: 'wrk_1', hostname: 'app01.example.test', state: 'active', windows_payload_version: version, certificatesElsewhere: [], certificateStates: state ? [{ fingerprint: FP, state }] : [],
+      observations: { inventory: { result: { certificates: [] } } } };
+    return plain(V.hostInventory.usageReport({ coverage: {}, uses: [], services: [{ service: 'entra_connector', state: 'read', uses: [{ place, fingerprint: FP, not_after: old }] }] }, h).text);
+  };
+  assert.match(page('Replaced certificate'), /The connector does not use it any more\./);
+  assert.doesNotMatch(page('Replaced certificate'), /Expired|Handled elsewhere|delete/);
+  assert.match(page('Connector certificate'), /Expired.*Handled elsewhere/);
+  assert.match(page('Connector identity', 'unsure', '1.1.43'), /Unknown whether it is still used\. Update the agent/);
+  assert.match(page('Connector identity', 'unsure'), /could not read everything about the service/);
+});
+
+test('a time in a sentence is shown in local time, and an impossible one stays as it is', () => {
+  const { localTimes } = consoleFor().V.ui;
+  assert.doesNotMatch(localTimes('It ends on 2027-01-04T10:00:00Z.'), /T10:00/);
+  for (const text of ['It ends on 2027-02-30T10:00:00Z.', 'It ends on 2027-13-01T10:00:00Z.', 'It ends on 2027-01-04T25:61:00Z.']) assert.equal(localTimes(text), text);
 });
 
 test('a delivery that a held service left is partly delivered until that service is done', () => {

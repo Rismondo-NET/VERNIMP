@@ -288,6 +288,7 @@
       ] },
       approvals: { approvals, limits, objectLabels: { 'certificate:crt_prod': 'shop.example.test', 'ca_profile:ca_s1': 'Staging CA (sample)' } },
       hosts: { hosts: [] },
+      certificatesElsewhere: { choices: [{ hostId: '', covers: 'service', value: 'nps', name: 'Network Policy Server (RADIUS)', by: session.user.name, at: at(-3 * day), count: 2 }] },
       updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
       notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] },
       customerReports: { provider: { revision: 1, name: 'Example Services', contact: 'Service desk', email: 'service@example.test', phone: '', website: 'https://example.test', logoType: '', logo: '' },

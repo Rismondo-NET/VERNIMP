@@ -316,6 +316,8 @@
   function repairOf(incident, data, tone = 'primary') {
     const as = (control, note = '') => ({ control, note });
     const jobs = new Set(incident.jobs.map((j) => j.id));
+    const outside = V.hostCertificates?.ofIncident(incident);
+    if (outside) return { control: V.hostCertificates.alertButtons(outside, tone), more: V.hostCertificates.alertExtra(outside) };
     // The same repair as on the overview, in the same words.
     const repair = (label) => button(label, { action: 'open-repair', data: { incident: incident.id, name: incident.object.name }, tone });
     const broken = V.repair.of(incident.cause, incident.object), fix = V.repairDialog && repairs() && V.repair.step(incident.cause, incident.object);
@@ -393,15 +395,15 @@
     const data = { ...all, places: said.places }, s = data.system;
     const row = (text, control, more) => html`<div class="system-repair"><div>${text}</div>${control && html`<div class="actions">${control}</div>`}</div>${more}`;
     const look = unsure(s) && checkAll(data, 'primary'), others = look ? s.incidents : s.incidents.slice(1), first = !look && s.incidents[0];
-    const rest = (agent) => (others.length > 0 || agent) && html`<ul class="work-rows system-others">${others.map((i) => parts.workRow({ level: i.level, title: i.title, text: i.summary !== i.title && i.summary, action: repairOf(i, data, '').control }))}
+    const rest = (agent) => (others.length > 0 || agent) && html`<ul class="work-rows system-others">${others.map((i) => parts.workRow({ level: i.level, title: i.title, text: i.summary !== i.title && ui.localTimes(i.summary), action: repairOf(i, data, '').control }))}
       ${agent && parts.workRow({ level: 'amber', title: agentState(data.host).words, text: agent.note, action: agent.control })}</ul>`;
     if (look) return row(html`<p>Connect to it now to see what it serves.</p>`, look, rest());
     if (first) {
       const repair = repairOf(first, data), step = repair.note || first.nextStep;
       // What the agent waits for is not hidden behind something else that is open here.
       const agent = !s.incidents.some(aboutAgent) && agentStep(data, '');
-      return row(html`${s.reason && html`<p><strong>${s.reason.text}</strong></p>`}${!repair.whole && html`<p>${first.summary || first.title}</p>`}${step && step !== first.summary && html`<p class="${!repair.whole && 'muted'}">${step}</p>`}
-        ${goesOn(first.nextAttemptAt, first.nextAttemptOf)}`, repair.control, rest(agent));
+      return row(html`${s.reason && html`<p><strong>${s.reason.text}</strong></p>`}${!repair.whole && html`<p>${ui.localTimes(first.summary) || first.title}</p>`}${step && step !== first.summary && html`<p class="${!repair.whole && 'muted'}">${step}</p>`}
+        ${goesOn(first.nextAttemptAt, first.nextAttemptOf)}${repair.more}`, repair.control, rest(agent));
     }
     const agent = agentStep(data);
     if (agent) return row(html`<p>${agent.note}</p>`, agent.control);

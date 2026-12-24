@@ -94,8 +94,8 @@ var walkBodies = map[string][]func(walkIDs) any{
 	"POST /api/v1/hosts/{id}/windows-roles": {func(id walkIDs) any {
 		return walkObject("roles", "ldaps", "previous", "", "report", "local:-")
 	}},
-	"PUT /api/v1/hosts/{id}/certificates-elsewhere": {func(walkIDs) any {
-		return walkObject("elsewhere", true)
+	"PUT /api/v1/certificates-elsewhere": {func(id walkIDs) any {
+		return walkObject("hostId", id("worker_hosts.id"), "covers", "computer", "value", "", "elsewhere", true)
 	}},
 	"PUT /api/v1/system-setups/{id}": {func(id walkIDs) any {
 		return walkSetup(id("connection_profiles.id"), id("ca_profiles.id"), id("dns_profiles.id"), "crossed.example.test")

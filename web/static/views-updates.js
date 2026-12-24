@@ -41,6 +41,7 @@
     windowExpiry: 'Maintenance window opens too late',
     windowInvalid: 'Invalid maintenance window',
   };
+  const HELD_ENDED = { expiring: 'Certificate has ended', liveExpiring: 'Served certificate has ended' };
   const OUT_OF_DATE_MS = 5 * 60e3;
 
   /**
@@ -57,7 +58,7 @@
         <svg class="nav-icon alert-warning" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20ZM12 10v4m0 3h.01" /></svg>
         <span class="alert-summary">
           <strong>${name || 'Name not recorded'}</strong>
-          <span>${HELD_KINDS[w.kind] || 'Expiry warning'}</span>
+          <span>${(expired && HELD_ENDED[w.kind]) || HELD_KINDS[w.kind] || 'Expiry warning'}</span>
           ${place && html`<span class="muted">${place}</span>`}
           ${w.kind !== 'windowInvalid' && html`<span>${w.expiresAt ? html`${expired ? 'Expired' : 'Expires'} ${when(w.expiresAt)}` : 'Expiry not known'}</span>
             <small>${w.lastCheckedAt ? html`Last checked ${when(w.lastCheckedAt)}` : w.kind === 'liveStale' || !w.expiresAt ? 'Never checked' : 'From the stored certificate'}</small>`}

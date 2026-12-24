@@ -947,7 +947,7 @@
   async function readMatters() {
     if (V.ui.role() !== 'requester') return (await api.call('incidents')).incidents;
     return (await api.call('installationAlerts')).alerts.filter((a) => a.state === 'open' && !a.cleared).map((a) => ({ ...a, level: a.severity === 'error' ? 'red' : 'amber', installation: true,
-      summary: a.message || a.cause?.summary, object: { type: a.objectType, name: a.objectName }, certificates: [], systems: [], alerts: [a] }));
+      summary: V.ui.localTimes(a.message || a.cause?.summary), object: { type: a.objectType, name: a.objectName }, certificates: [], systems: [], alerts: [a] }));
   }
   /** The bell only leads there: each row opens the page with the repair. Hiding a row belongs to the overview. */
   function mattersList(open, hidden) {

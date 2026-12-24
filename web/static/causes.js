@@ -255,8 +255,7 @@
     // Where the page knows the service, one sentence names it and its server. The server's own words follow in the details.
     if (entry?.say && ctx.service) text = `${ctx.service}${ctx.host ? ` on ${ctx.host.hostname}` : ''}: ${entry.say(cause)}.`;
     if (!text) text = entry?.headline === 'detail' && cause.evidence?.detail ? cause.evidence.detail : cause.summary;
-    // A sentence of the server has its times in UTC; the page shows every time the same way.
-    return V.ui.durationWords(String(text || '').replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z(?![\w-])/g, (at) => dateTime(at)));
+    return V.ui.durationWords(V.ui.localTimes(text));
   }
 
   const details = (lines, key) => lines.length > 0 && html`<details class="cause-raw" ${key && html`data-detail="cause-${key}"`}><summary>What the system said</summary>${lines.map((line) => html`<p>${line}</p>`)}</details>`;

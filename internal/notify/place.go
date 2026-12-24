@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -66,10 +67,10 @@ func shortText(v string) string {
 // unmanagedSummary names what an alert about a certificate outside VERNIMP is
 // about. An alert reopened from a stored message keeps the general sentence.
 func unmanagedSummary(ev map[string]any, host, otherwise string) string {
-	service, name := shortText(stringField(ev, "service")), shortText(stringField(ev, "certificateName"))
+	service, ended := shortText(stringField(ev, "service")), ev["ended"] == true
 	end, err := time.Parse(time.RFC3339, stringField(ev, "expires_at"))
-	if service == "" || name == "" || err != nil {
+	if service == "" || err != nil {
 		return otherwise
 	}
-	return fmt.Sprintf("%s on %s uses the certificate %s, which ends on %s. VERNIMP does not manage it.", service, host, name, date(end))
+	return cause.UnmanagedSentence(service, host, shortText(stringField(ev, "certificateName")), date(end), ended)
 }

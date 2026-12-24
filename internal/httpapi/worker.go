@@ -50,7 +50,9 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.adcsDirectory, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.readADCSDirectory, scopeTenant, viaSession},
 		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost, scopeTenant, viaSession},
-		{http.MethodPut, "/api/v1/hosts/{id}/certificates-elsewhere", false, authz.Manage, s.setHostCertificatesElsewhere, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/hosts/{id}/certificates-elsewhere", false, authz.Read, s.certificateElsewhereOptions, scopeTenant, viaSession},
+		{http.MethodGet, "/api/v1/certificates-elsewhere", false, authz.Read, s.certificatesElsewhere, scopeTenant, viaSession},
+		{http.MethodPut, "/api/v1/certificates-elsewhere", false, authz.Manage, s.setCertificatesElsewhere, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy, scopeTenant, viaSession},
@@ -238,17 +240,22 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	states, err := s.Service.HostCertificateStates(c.r.Context(), h.ID)
+	if err != nil {
+		return failed(err)
+	}
 	return ok(struct {
 		consoleWorkerHost
-		ServiceSteps               *[]linuxsteps.Plan              `json:"serviceSteps,omitempty"`
-		CertificateMatches         *map[string][]string            `json:"certificateMatches,omitempty"`
-		Destination                *store.WindowsDestinationPolicy `json:"destinationPolicy,omitempty"`
-		Observations               workerchan.InspectionView       `json:"observations"`
-		CertificatesElsewhere      []certificateElsewhereView      `json:"certificatesElsewhere"`
-		Update                     workerchan.AgentUpdateStatus    `json:"agent_updates"`
-		AdoptionDisabled           bool                            `json:"adoptionDisabled,omitempty"`
-		UnassignedAdoptionDisabled bool                            `json:"unassignedAdoptionDisabled,omitempty"`
-	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+		ServiceSteps               *[]linuxsteps.Plan               `json:"serviceSteps,omitempty"`
+		CertificateMatches         *map[string][]string             `json:"certificateMatches,omitempty"`
+		Destination                *store.WindowsDestinationPolicy  `json:"destinationPolicy,omitempty"`
+		Observations               workerchan.InspectionView        `json:"observations"`
+		CertificatesElsewhere      []certificateElsewhereView       `json:"certificatesElsewhere"`
+		CertificateStates          []lifecycle.HostCertificateState `json:"certificateStates"`
+		Update                     workerchan.AgentUpdateStatus     `json:"agent_updates"`
+		AdoptionDisabled           bool                             `json:"adoptionDisabled,omitempty"`
+		UnassignedAdoptionDisabled bool                             `json:"unassignedAdoptionDisabled,omitempty"`
+	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, states, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {

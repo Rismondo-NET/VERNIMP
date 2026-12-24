@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
@@ -27,11 +24,12 @@ type inspectedHost struct {
 	uses       []workerchan.CertificateInUse
 }
 
-// inspectedHosts are the enrolled hosts that an agent has inspected.
-func inspectedHosts(ctx context.Context, q store.Querier) ([]inspectedHost, error) {
+// inspectedHosts are the enrolled hosts that an agent has inspected: only one,
+// or with an empty id all of them.
+func inspectedHosts(ctx context.Context, q store.Querier, only string) ([]inspectedHost, error) {
 	rows, err := q.QueryContext(ctx, `SELECT h.id,h.hostname,COALESCE(h.connection_id,''),o.job_id,h.certificates_in_use FROM worker_hosts h
 		JOIN worker_observations o ON o.rowid=(SELECT MAX(rowid) FROM worker_observations WHERE host_id=h.id AND kind='inventory')
-		WHERE h.state='active' AND h.deleted_ms IS NULL ORDER BY h.id`)
+		WHERE h.state='active' AND h.deleted_ms IS NULL AND ?1 IN ('',h.id) ORDER BY h.id`, only)
 	if err != nil {
 		return nil, err
 	}
@@ -90,78 +88,40 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 	if err := readEarlierInspections(ctx, tx); err != nil {
 		return err
 	}
-	hosts, err := inspectedHosts(ctx, tx)
+	hosts, err := inspectedHosts(ctx, tx, "")
 	if err != nil {
 		return err
 	}
-	choices, err := store.HostCertificateChoices(ctx, tx, "")
+	rules, err := store.HostCertificateChoices(ctx, tx)
 	if err != nil {
 		return err
 	}
-	elsewhere := map[[2]string]bool{}
-	for _, c := range choices {
-		elsewhere[[2]string{c.HostID, c.Fingerprint}] = true
-	}
-	alerts, err := store.ListAlertsByState(ctx, tx, "open")
+	check, err := newWarningCheck(ctx, tx, policy, now)
 	if err != nil {
 		return err
-	}
-	type key struct{ host, condition string }
-	open := map[key]string{}
-	for _, a := range alerts {
-		if a.ObjectType == "worker_host" && strings.HasPrefix(a.Condition, unmanagedExpiring) {
-			open[key{a.ObjectID, a.Condition}] = a.Message
-		}
 	}
 	type warning struct {
 		message  string
 		evidence map[string]any
 	}
-	warnings := map[key]warning{}
+	warnings := map[hostCondition]warning{}
 	for _, h := range hosts {
-		if elsewhere[[2]string{h.id, ""}] {
-			continue
+		list, err := check.host(ctx, h, rules)
+		if err != nil {
+			return err
 		}
-		last := func(u workerchan.CertificateInUse) int {
-			if _, ok := open[key{h.id, unmanagedExpiring + u.Fingerprint}]; ok {
-				return 0
+		for _, u := range list {
+			services := strings.Join(serviceLabels(u.places), ", ")
+			end, ended, name := u.NotAfter.UTC().Format(time.RFC3339), !u.NotAfter.After(now), plainName(u.Name)
+			w := warning{cause.UnmanagedSentence(services, h.hostname, name, end, ended),
+				map[string]any{"service": services, "expires_at": end, "ended": ended}}
+			if name != "" {
+				w.evidence["certificateName"] = name
 			}
-			return 1
-		}
-		slices.SortFunc(h.uses, func(a, b workerchan.CertificateInUse) int {
-			return cmp.Or(last(a)-last(b), a.NotAfter.Compare(b.NotAfter), strings.Compare(a.Fingerprint, b.Fingerprint))
-		})
-		count := 0
-		for _, u := range h.uses {
-			if count >= warningsPerHost && last(u) == 1 {
-				break
-			}
-			// The agent does not report when the certificate began, so the
-			// notice is the full one.
-			if !u.NotAfter.Before(now.Add(policy.ExpiryNotice(0, false))) || elsewhere[[2]string{h.id, u.Fingerprint}] {
-				continue
-			}
-			places, err := unmanagedPlaces(ctx, tx, h, u)
-			if err != nil {
-				return err
-			}
-			if len(places) == 0 {
-				continue
-			}
-			count++
-			services := placeLabels(places)
-			verb := "expires"
-			if !u.NotAfter.After(now) {
-				verb = "expired"
-			}
-			name := cmp.Or(u.Name, u.Fingerprint[:16]+"…")
-			warnings[key{h.id, unmanagedExpiring + u.Fingerprint}] = warning{
-				fmt.Sprintf("%s on %s uses the certificate %s, which %s on %s. VERNIMP does not manage it.", services, h.hostname, name, verb, u.NotAfter.UTC().Format(time.RFC3339)),
-				map[string]any{"service": services, "certificateName": name, "expires_at": u.NotAfter.UTC().Format(time.RFC3339)},
-			}
+			warnings[hostCondition{h.id, unmanagedExpiring + u.Fingerprint}] = w
 		}
 	}
-	for k, message := range open {
+	for k, message := range check.open {
 		if w, ok := warnings[k]; !ok {
 			if err := s.Audit.CloseAlert(ctx, tx, "worker_host", k.host, k.condition); err != nil {
 				return err
@@ -174,19 +134,22 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "worker_host", k.host, k.condition, w.message, w.evidence); err != nil {
 			return err
 		}
+		if err := store.SetAlertEvidence(ctx, tx, "worker_host", k.host, k.condition, w.evidence); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// placeLabels names each service once.
-func placeLabels(places []workerchan.PlaceInUse) string {
+// serviceLabels names each service once.
+func serviceLabels(places []workerchan.PlaceInUse) []string {
 	var names []string
 	for _, p := range places {
 		if !slices.Contains(names, p.Label) {
 			names = append(names, p.Label)
 		}
 	}
-	return strings.Join(names, ", ")
+	return names
 }
 
 // unmanagedPlaces leaves the places of a certificate that nothing else warns
@@ -252,66 +215,35 @@ type HostCertificate struct {
 // certificate that is no longer in use there is store.ErrNotFound.
 func (s *Service) UnmanagedHostCertificate(ctx context.Context, hostID, fingerprint string) (HostCertificate, error) {
 	q := s.DB.SQL()
-	hosts, err := inspectedHosts(ctx, q)
+	hosts, err := inspectedHosts(ctx, q, hostID)
 	if err != nil {
 		return HostCertificate{}, err
 	}
-	i := slices.IndexFunc(hosts, func(h inspectedHost) bool { return h.id == hostID })
-	if i < 0 {
+	if len(hosts) == 0 {
 		return HostCertificate{}, store.ErrNotFound
 	}
-	n := slices.IndexFunc(hosts[i].uses, func(u workerchan.CertificateInUse) bool { return u.Fingerprint == fingerprint })
+	h := hosts[0]
+	n := slices.IndexFunc(h.uses, func(u workerchan.CertificateInUse) bool { return u.Fingerprint == fingerprint })
 	if n < 0 {
 		return HostCertificate{}, store.ErrNotFound
 	}
-	u := hosts[i].uses[n]
-	places, err := unmanagedPlaces(ctx, q, hosts[i], u)
+	u := h.uses[n]
+	places, err := unmanagedPlaces(ctx, q, h, u)
 	if err == nil && len(places) == 0 {
 		err = store.ErrNotFound
 	}
 	if err != nil {
 		return HostCertificate{}, err
 	}
-	return HostCertificate{Inspection: hosts[i].inspection, Fingerprint: u.Fingerprint, Name: u.Name, NotAfter: u.NotAfter, ObservedAt: u.Seen, Places: places, Connection: hosts[i].connection,
-		CanManage: u.Installed && slices.ContainsFunc(places, func(p workerchan.PlaceInUse) bool { return p.Kind != "" })}, nil
-}
-
-// SetHostCertificatesElsewhere records that somebody renews a certificate of a
-// host outside VERNIMP, or all of them with an empty fingerprint, and takes that
-// back again. The alerts follow in the same step.
-func (a Acting) SetHostCertificatesElsewhere(ctx context.Context, hostID, fingerprint string, elsewhere bool) error {
-	if err := a.allowWork(ctx, authz.Manage); err != nil {
-		return err
-	}
-	if fingerprint != "" && !hexPin.MatchString(fingerprint) {
-		return invalid("name the certificate by its SHA-256 fingerprint, or leave it out for the whole host")
-	}
-	now := a.s.Clock.Now()
-	policy, err := a.s.Policy(ctx)
+	rules, err := store.HostCertificateChoices(ctx, q)
 	if err != nil {
-		return err
+		return HostCertificate{}, err
 	}
-	return a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		h, err := workerchan.GetHost(ctx, tx, hostID)
-		if err != nil {
-			return err
-		}
-		if elsewhere && h.State != "active" && h.State != "suspended" {
-			return conflictf("Only an enrolled host has certificates to watch.")
-		}
-		changed, err := store.SetHostCertificateChoice(ctx, tx, store.HostCertificateChoice{HostID: hostID, Fingerprint: fingerprint, Actor: a.who.ID, Created: now}, elsewhere)
-		if err != nil || !changed {
-			return err
-		}
-		detail := map[string]any{"handled_elsewhere": elsewhere}
-		if fingerprint != "" {
-			detail["fingerprint"] = fingerprint
-		}
-		if err := a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "worker.certificate_warnings_changed", ObjectType: "worker_host", ObjectID: hostID, Detail: detail}); err != nil {
-			return err
-		}
-		return a.s.unmanagedExpiry(ctx, tx, policy, now)
-	})
+	if warned := certificateRules(rules).warned(hostID, u, places); len(warned) > 0 {
+		places = warned
+	}
+	return HostCertificate{Inspection: h.inspection, Fingerprint: u.Fingerprint, Name: plainName(u.Name), NotAfter: u.NotAfter, ObservedAt: u.Seen, Places: places, Connection: h.connection,
+		CanManage: u.Installed && slices.ContainsFunc(places, func(p workerchan.PlaceInUse) bool { return p.Kind != "" })}, nil
 }
 
 // watchHostCertificates looks once a minute at what the hosts use. It sends its

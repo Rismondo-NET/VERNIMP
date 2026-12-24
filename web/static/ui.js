@@ -64,6 +64,11 @@
   });
   const date = (iso) => (iso ? dateFormat.format(new Date(iso)) : 'Never');
   const dateTime = (iso) => (iso ? timeFormat.format(new Date(iso)) : 'Never');
+  /** A sentence of the server has its times in UTC. The console shows every time the same way. */
+  const localTimes = (text) => String(text || '').replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z(?![\w-])/g, (at) => {
+    const time = Date.parse(at); // the 30th of February stays as it is
+    return time && new Date(time).toISOString().slice(0, 10) === at.slice(0, 10) ? dateTime(at) : at;
+  });
   const utcText = (iso) =>
     new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z').replace('Z', ' UTC');
   /** A local time with the UTC time as its title. `utc: true` writes the UTC time out as well. */
@@ -582,7 +587,7 @@
 
   V.ui = {
     keyName,
-    $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
+    $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
     may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,

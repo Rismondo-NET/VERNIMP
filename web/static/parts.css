@@ -155,7 +155,7 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
   font-size: var(--type-supporting);
 }
 .work-row .work-left { grid-column: 3; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.work-act { display: grid; grid-column: 4; }
+.work-act { display: grid; grid-column: 4; gap: var(--space-2); }
 .two-lines { line-height: 1.35; overflow-wrap: anywhere; }
 .two-lines .muted { font-size: var(--type-supporting); }
 .two-lines:has(.state) > .muted { padding-inline-start: 23px; }

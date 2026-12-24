@@ -161,7 +161,7 @@ func setupAPISurface(t *testing.T, doc *openapi3.T) map[string]bool {
 }
 
 var setupAreas = []string{
-	"agent-packages",
+	"agent-packages", "certificates-elsewhere",
 	"settings", "server-settings", "health", "internal-ca", "console", "bootstrap", "users", "auth", "teams",
 	"ca-catalogue", "ca-profiles", "issuing-cas", "acme-profiles", "scep-profiles", "csr-requests", "dns-providers", "dns-profiles",
 	"adapters", "connection-profiles", "consumers", "hosts", "discovery", "mcp",

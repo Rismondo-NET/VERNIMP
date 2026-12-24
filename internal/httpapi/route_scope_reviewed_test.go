@@ -71,6 +71,7 @@ GET /api/v1/ca-profiles/{id}/retirement tenant session
 GET /api/v1/ca-profiles/{id}/templates tenant session
 GET /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
 GET /api/v1/certificates tenant session
+GET /api/v1/certificates-elsewhere tenant session
 GET /api/v1/certificates/{id} tenant session
 GET /api/v1/certificates/{id}/deletion tenant session
 GET /api/v1/certificates/{id}/dns-plan tenant session
@@ -115,6 +116,7 @@ GET /api/v1/hosts tenant session
 GET /api/v1/hosts/enrollment-codes tenant session
 GET /api/v1/hosts/{id} tenant session
 GET /api/v1/hosts/{id}/adcs-directory tenant session
+GET /api/v1/hosts/{id}/certificates-elsewhere tenant session
 GET /api/v1/hosts/{id}/inventory tenant session
 GET /api/v1/incidents tenant session
 GET /api/v1/installation/alerts platform none
@@ -445,6 +447,7 @@ PUT /api/v1/ca-profiles/{id} tenant session
 PUT /api/v1/ca-profiles/{id}/adcs tenant session
 PUT /api/v1/ca-profiles/{id}/eab tenant session
 PUT /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
+PUT /api/v1/certificates-elsewhere tenant session
 PUT /api/v1/certificates/{id}/archived tenant session
 PUT /api/v1/certificates/{id}/name tenant session +platform
 PUT /api/v1/certificates/{id}/owner-team tenant session
@@ -474,7 +477,6 @@ PUT /api/v1/discovery/policy tenant session
 PUT /api/v1/discovery/scan-jobs/{id} tenant session
 PUT /api/v1/dns-profiles/{id}/credential tenant session
 PUT /api/v1/dns-profiles/{id}/zones tenant session
-PUT /api/v1/hosts/{id}/certificates-elsewhere tenant session
 PUT /api/v1/hosts/{id}/display-name tenant session
 PUT /api/v1/installation/backup platform none
 PUT /api/v1/installation/confirm-again platform none

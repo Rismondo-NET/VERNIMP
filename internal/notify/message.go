@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -105,8 +106,15 @@ func (m Message) plainText() string {
 	if m.ExpiryWindow != nil {
 		b.WriteString(m.ExpiryWindow.text())
 	}
-	fmt.Fprintf(&b, "\nConsole: %s\n", m.URL)
-	return b.String()
+	// The sentences of a cause and its evidence carry times as the API does.
+	text := isoTime.ReplaceAllStringFunc(b.String(), func(v string) string {
+		at, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return v
+		}
+		return date(at)
+	})
+	return fmt.Sprintf("%s\nConsole: %s\n", text, m.URL)
 }
 
 func (g AlertGroup) text(shared *MessageCause) string {
@@ -164,4 +172,8 @@ func writeCause(b *strings.Builder, c *MessageCause) {
 	}
 }
 
-func date(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+var isoTime = regexp.MustCompile(`\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z\b`)
+
+// date is how a message writes a time. Its reader has no console that shows it
+// in local time.
+func date(t time.Time) string { return t.UTC().Format("2 January 2006, 15:04 UTC") }

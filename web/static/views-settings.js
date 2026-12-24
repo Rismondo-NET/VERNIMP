@@ -2216,12 +2216,13 @@
   views['settings-policy'] = {
     section: 'settings',
     title: 'Renewal policy',
-    load: () => load('policy'),
+    load: async () => { const [policy, quiet] = await Promise.all([load('policy'), load('certificatesElsewhere')]); return { ...policy, quiet }; },
     render: (policy) =>
       html`${settingsTitle('policy', 'When certificates renew, and what VERNIMP does when a renewal or delivery fails.')}
         ${renewalDefaultPanel(policy)}
         ${panel('Renewal and rollback', html`<div id="form-host"></div>
-          ${!may('manage') && html`<p class="notice">${roleReason('manage')} The values are shown, not editable.</p>`}`)}`,
+          ${!may('manage') && html`<p class="notice">${roleReason('manage')} The values are shown, not editable.</p>`}`)}
+        ${policy.quiet && panel('Certificates VERNIMP does not warn about', V.hostCertificates.list(policy.quiet), { id: 'quiet' })}`,
     bind(root, policy, _route, { host = $('#form-host', root), labelledBy, onSaved } = {}) {
       const editable = may('manage');
       V.forms.mount(host, {

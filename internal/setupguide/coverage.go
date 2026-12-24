@@ -510,7 +510,7 @@ api:PUT /api/v1/connection-profiles/{id}/trusted-roots
 api:GET /api/v1/hosts/{id}
 api:POST /api/v1/hosts/{id}/confirm
 api:POST /api/v1/hosts/{id}/mode
-api:PUT /api/v1/hosts/{id}/certificates-elsewhere
+api:GET /api/v1/hosts/{id}/certificates-elsewhere
 api:PUT /api/v1/hosts/{id}/display-name
 api:POST /api/v1/hosts/{id}/windows-roles
 api:POST /api/v1/hosts/{id}/pkcs12-passwords
@@ -593,6 +593,10 @@ api:GET /api/v1/customer-reports/{id}/report
 api:POST /api/v1/customer-reports/{id}/note
 api:POST /api/v1/customer-reports/{id}/send
 api:GET /api/v1/customer-reports/{id}/document
+`},
+	{step: "excluded", reason: "Which certificates VERNIMP does not warn about is decided when a warning is there, or on the page Renewal policy.", items: `
+api:GET /api/v1/certificates-elsewhere
+api:PUT /api/v1/certificates-elsewhere
 `},
 	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
 api:GET /api/v1/policy
