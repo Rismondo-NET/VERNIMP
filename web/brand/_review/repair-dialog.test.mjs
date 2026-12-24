@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test as step } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launch, sleep } from './browser.mjs';
+import { launch, patience, sleep } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -41,10 +41,10 @@ const request = async (path, body, method = 'POST') => {
   return result;
 };
 const until = async (what, read, ok, timeout = 20000) => {
-  for (const end = Date.now() + timeout; ; await sleep(200)) {
+  for (const end = Date.now() + timeout * patience; ; await sleep(200)) {
     const value = await read();
     if (ok(value)) return value;
-    if (Date.now() > end) assert.fail(`waited for ${what}: ${js(value)?.slice(0, 1500)}`);
+    if (Date.now() > end) assert.fail(`waited for ${what}: ${js(value)?.slice(0, 1500)}\nThe newest jobs: ${js((await get('jobs')).jobs.slice(0, 4))}`);
   }
 };
 const wait = (selector, timeout = 12000) => page.wait(`document.querySelector(${js(selector)})?.getClientRects().length`, selector, timeout);

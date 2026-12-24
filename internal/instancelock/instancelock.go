@@ -80,7 +80,7 @@ func AcquireOffline(path string, own func(*os.File) error) (*Lock, error) {
 			return nil, lerr
 		}
 		if !st.Mode().IsRegular() {
-			return nil, errors.New("instancelock: offline lock must be a regular file")
+			return nil, &os.PathError{Op: "lock", Path: path, Err: ErrNotPlain}
 		}
 		f, err = os.OpenFile(path, os.O_RDWR, 0)
 		if err == nil {

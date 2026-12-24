@@ -569,6 +569,8 @@ func fileFailureKind(err error) string {
 		return "file already exists"
 	case errors.Is(err, os.ErrNotExist):
 		return "file or directory not found"
+	case errors.Is(err, instancelock.ErrNotPlain):
+		return "it is a link, has a second name or is not a regular file"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, io.ErrUnexpectedEOF):
