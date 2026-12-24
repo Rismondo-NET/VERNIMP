@@ -142,7 +142,7 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 	}
 	c.places, c.planned = places, !slices.ContainsFunc(certificates, func(id string) bool { return !f.planned[id] })
 	out := systemDetail{Places: f.usedPlaces(places), Incidents: []*incidentView{}}
-	for _, row := range f.incidents {
+	for _, row := range f.single {
 		concerns, failed := row.concerns(f, v.ID, certificates)
 		if concerns {
 			out.Incidents = append(out.Incidents, row)

@@ -100,7 +100,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await says('132 results');
   assert.deepEqual(asked, [{ q: 'portal' }]);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#task-objects h3')].map((h) => h.textContent)`),
-    ['Certificates 120', 'Services 1', 'Hosts 1', 'Requests 1', 'Jobs 1', 'Open alerts 1', 'Approvals 2', 'CA profiles 2', 'DNS providers 1', 'Teams 1', 'Notification channels 1']);
+    ['Certificates 120', 'Services 1', 'Computers 1', 'Requests 1', 'Jobs 1', 'Open alerts 1', 'Approvals 2', 'CA profiles 2', 'DNS providers 1', 'Teams 1', 'Notification channels 1']);
   const text = await page.text('#task-objects');
   assert.match(text, /Old portal[\s\S]*Archived · portal-old\.example\.test/);
   assert.match(text, /Edge gateway · Customer portal/);
@@ -181,7 +181,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait('window.gates.length === 2', 'the second question', 3000);
   assert.equal(await page.eval('window.gates[0].options.signal.aborted'), true, 'the first question is cancelled');
   await page.eval('window.gates[1].open()');
-  await says('No results. Searched tasks, pages, certificates, systems, services, watched services, hosts');
+  await says('No results. Searched tasks, pages, certificates, systems, services, watched services, computers');
   await page.eval('window.gates[0].open()');
   await page.eval('new Promise((done) => setTimeout(done, 300))');
   assert.equal(await page.exists('#task-objects a'), false, 'the late answer is dropped');
@@ -215,7 +215,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait(`document.querySelector('[data-kind=host] a')`, 'the host', 5000);
   assert.deepEqual(await links('host'), ['#hosts?host=host_1']);
   await page.fill('#task-query', 'nothing like it');
-  await says('No results. Searched tasks, pages, certificates, systems, services, hosts, requests, jobs, open alerts, and approvals.');
+  await says('No results. Searched tasks, pages, certificates, systems, services, computers, requests, jobs, open alerts, and approvals.');
   await close();
   phase('team');
 

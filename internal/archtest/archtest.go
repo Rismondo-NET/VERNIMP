@@ -97,7 +97,7 @@ var handlerReads = map[string][]string{
 	// RootCA gives the public part of the agents' root, and Trouble says what
 	// stands between a host and its work.
 	"Workers":       {"EnrollmentBlock", "AgentRootCounts", "RootCA", "Trouble"},
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain", "Silence"},
 }
 
 // storeWrite is how a store function that changes something is named.
