@@ -439,7 +439,9 @@ func TestLDAPSFirstSetupRefusals(t *testing.T) {
 		u.must(403, "POST", l.path+"/initialization", startBody(in, "not mine"))
 	}
 
-	// The confirmation is fresh and the person's own: never the session's.
+	// Where VERNIMP asks every time, an old request to use the session is no
+	// confirmation.
+	l.askAgain("always")
 	c.must(400, "POST", l.path+"/initialization", with(with(in, "reason", "session"), "confirmWithSession", true))
 	c.must(403, "POST", l.path+"/initialization", with(with(in, "reason", "wrong"), "password", "not the password"))
 	c.must(400, "POST", l.path+"/initialization", startBody(with(in, "reason", ""), ""))

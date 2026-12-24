@@ -17,8 +17,12 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 		AND (SELECT count(*) FROM main.tenant_keys)=1 AND k.tenant_id=t.id AND k.version=1
 		AND k.state='active' AND k.recovery_ms IS NULL
 		AND NOT EXISTS(SELECT 1 FROM main.tenant_routes) AND NOT EXISTS(SELECT 1 FROM main.tenant_networks) AND NOT EXISTS(SELECT 1 FROM main.tenant_ldap_sign_in)
-		AND NOT EXISTS(SELECT 1 FROM main.device_claims) AND NOT EXISTS(SELECT 1 FROM main.backup_sets)
-		AND NOT EXISTS(SELECT 1 FROM main.backup_set_members)`
+		AND NOT EXISTS(SELECT 1 FROM main.device_claims) AND NOT EXISTS(SELECT 1 FROM main.console_permits)
+		AND NOT EXISTS(SELECT 1 FROM main.console_keys) AND NOT EXISTS(SELECT 1 FROM main.listener_names)
+		AND NOT EXISTS(SELECT 1 FROM main.shared_console_adoption) AND NOT EXISTS(SELECT 1 FROM main.backup_sets)
+		AND NOT EXISTS(SELECT 1 FROM main.backup_set_members)
+		AND NOT EXISTS(SELECT 1 FROM main.tenant_transitions)
+		AND NOT EXISTS(SELECT 1 FROM main.tenant_deletion_policy)`
 	var tenant, admin string
 	var ok bool
 	if platform.QueryRowContext(ctx, prepared).Scan(&tenant, &admin) != nil ||
@@ -47,7 +51,7 @@ func splitClearAccess(ctx context.Context, tx, source, platform *sql.Tx) bool {
 	return valid && same && before == after
 }
 
-// The platform-only tables have no triggers. None of the six Move tables
+// The platform-only tables have no triggers. None of the seven Move tables
 // accepts incoming FKs. Require the known fourteen non-cascading secret edges,
 // including platform_updates.token_id, and no other outgoing edge on a write
 // target. Full catalog and migration verification remain caller prerequisites.
@@ -65,11 +69,11 @@ func splitClearSchema(ctx context.Context, tx *sql.Tx) bool {
 		}
 	}
 	var exact bool
-	return count == 20 && tx.QueryRowContext(ctx, splitClearEdges).Scan(&exact) == nil && exact
+	return count == 27 && tx.QueryRowContext(ctx, splitClearEdges).Scan(&exact) == nil && exact
 }
 
 const splitClearEdges = `WITH moved(name) AS (VALUES ('internal_ca'),('console_certificate'),
-	('agent_console_address'),('platform_updates'),('sign_in_settings'),('ldap_sign_in')),
+	('agent_console_address'),('platform_updates'),('server_settings'),('sign_in_settings'),('ldap_sign_in')),
 expected(child,col) AS (VALUES ('notification_secrets','secret_id'),('pending_connection_certificates','secret_id'),
 	('platform_updates','token_id'),('worker_operations','password_secret_id'),('issuing_ca_requests','key_secret_id'),
 	('issuing_ca_root_drafts','key_secret_id'),('issuing_ca_generations','key_secret_id'),
@@ -88,7 +92,7 @@ SELECT NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')
 	AND NOT EXISTS(SELECT child,col FROM expected EXCEPT SELECT child,col FROM edges
 		WHERE parent='secrets' AND target='id' AND seq=0 AND on_delete='NO ACTION' AND on_update='NO ACTION')`
 
-// Before and after the six deletes, every retained ID must still have the
+// Before and after the seven deletes, every retained ID must still have the
 // original metadata and a newly wrapped v1 envelope, even for v1 -> v1. Shape
 // and inequality are not authentication; the enclosing transfer checks the rings.
 func (r *splitClearRows) retained(ctx context.Context, tx, source *sql.Tx) bool {

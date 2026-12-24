@@ -1,6 +1,7 @@
 package opnsense
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -20,20 +21,21 @@ func (*Adapter) Inventory(ctx context.Context, target adapters.Target) (adapters
 			return adapters.Inventory{}, err
 		}
 		for _, row := range rows {
-			out.Places = append(out.Places, inventoryPlace(ctx, target, kind, row.UUID, objects, &out))
+			out.Places = append(out.Places, inventoryPlace(ctx, target, kind, row, objects, &out))
 		}
 	}
 	return out, nil
 }
 
-func inventoryPlace(ctx context.Context, target adapters.Target, kind bindingKind, uuid string, objects map[string]*certificate, out *adapters.Inventory) adapters.InventoryPlace {
+func inventoryPlace(ctx context.Context, target adapters.Target, kind bindingKind, row row, objects map[string]*certificate, out *adapters.Inventory) adapters.InventoryPlace {
 	pl := adapters.InventoryPlace{Binding: kind.kind, Name: kind.kind}
+	uuid := row.UUID
 	if !isUUID(uuid) {
 		pl.Cause = &adapters.InventoryIssue{Code: "opnsense_binding_id_unreadable", Summary: "OPNsense did not report a valid binding UUID.", Severity: "warning"}
 		return pl
 	}
 	b := adapters.Binding{Kind: kind.kind, Params: map[string]string{ParamUUID: uuid}}
-	pl.Binding, pl.Name = b.Key(), uuid
+	pl.Binding, pl.Name = b.Key(), string(cmp.Or(row.Domain, row.Name, row.Description, text(uuid)))
 	ref, err := kind.selection(ctx, target, uuid)
 	if err != nil {
 		pl.Cause = &adapters.InventoryIssue{Code: cause.Of(err).Code, Summary: "OPNsense did not return this binding's certificate selection.", Severity: "warning"}

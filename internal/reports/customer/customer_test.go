@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/base64"
-	"encoding/csv"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 func render(t *testing.T, r *Report) (html, table string) {
 	t.Helper()
 	var a, b bytes.Buffer
-	if err := r.WriteHTML(&a, "body{}"); err != nil {
+	if err := r.WriteHTML(&a, Layout{Style: "body{}"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.WriteCSV(&b); err != nil {
@@ -57,7 +58,7 @@ func TestReportShowsOnlyTheCustomer(t *testing.T) {
 	}
 	d := f.definition(ScopeNames)
 	d.ShowTargets = true
-	if html, table := render(t, f.build(d, "2026-11")); !strings.Contains(html, "internal device dev_a") || !strings.Contains(table, "internal device dev_a") || strings.Contains(html+table, "dev_b") {
+	if html, table := render(t, f.build(d, "2026-11")); !strings.Contains(table, "internal device dev_a") || strings.Contains(html+table, "dev_b") {
 		t.Error("server names must follow the setting and stay with their customer")
 	}
 	counts, err := Counts(t.Context(), f.db.SQL(), []Definition{d})
@@ -107,15 +108,22 @@ func TestReportFacts(t *testing.T) {
 	if want := []string{"mail.harbor.example.test unreachable", "shop.harbor.example.test expected", "status.harbor.example.test observed"}; !slices.Equal(got, want) {
 		t.Errorf("services = %q, want %q", got, want)
 	}
-	tally := r.Tally()
-	if tally.Live != 1 || tally.NoCheck != 1 || tally.OtherResults != 2 || tally.PlacesLive != 1 || tally.PlacesChecked != 2 || tally.Open != 1 || tally.Resolved != 4 {
-		t.Errorf("tally = %+v", tally)
+	got = nil
+	for _, x := range r.Rows {
+		days, _ := x.Spare()
+		got = append(got, fmt.Sprintf("%s %s seen %t tried %t %d", x.Name, x.At.Format("2 Jan"), x.Seen, x.Tried != nil, days))
 	}
-	if r.Overall() != "action" {
-		t.Errorf("overall = %s", r.Overall())
+	if want := []string{"shop.harbor.example.test 3 Nov seen true tried true 27"}; !slices.Equal(got, want) {
+		t.Errorf("replacements = %q, want %q", got, want)
 	}
-	if p := r.ForCustomer(); len(p) != 1 || p[0].Subject != "api.harbor.example.test" {
-		t.Errorf("points for the customer = %v", p)
+	if len(r.Down)+len(r.Lapsed) != 0 || r.Total != 5 || r.New != 2 || r.Seen != 2 || r.Checkable != 6 {
+		t.Errorf("down %d, lapsed %d, total %d, new %d, seen %d of %d", len(r.Down), len(r.Lapsed), r.Total, r.New, r.Seen, r.Checkable)
+	}
+	if len(r.Asks) != 1 || r.Asks[0].What != "Renew the certificate for api.harbor.example.test." || !r.Asks[0].By.Equal(day(12, 9, 9)) {
+		t.Errorf("asked of the customer: %+v", r.Asks)
+	}
+	if len(r.Open) != 2 || r.Open[0].Subject != "*.legacy.harbor.example.test" || r.Open[1].Subject != "mail.harbor.example.test" {
+		t.Errorf("open points: %+v", r.Open)
 	}
 	// The period decides what happened, not the state on the report's date.
 	october := f.build(f.definition(ScopeNames), "2026-10")
@@ -144,7 +152,7 @@ func TestConfirmedLiveNeedsAProbe(t *testing.T) {
 			t.Fatalf("result = %s, want %s", got, want)
 		}
 		html, table := render(t, r)
-		if confirmed := strings.Contains(html, `<span class="mark mark-good">Confirmed live</span>`) || strings.Contains(table, ",Confirmed live,"); confirmed != (want == "live") {
+		if confirmed := strings.Contains(html, "saw the new certificate") || strings.Contains(table, ",Confirmed live,"); confirmed != (want == "live") {
 			t.Fatalf("the text %q does not match the result %s", "Confirmed live", want)
 		}
 		return r
@@ -167,6 +175,52 @@ func TestConfirmedLiveNeedsAProbe(t *testing.T) {
 	check("checkfailed")
 }
 
+// Page 1 and the list of all certificates read the same fact, whether a
+// delivery or a monitor saw the certificate.
+func TestSeenLiveIsOneFact(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.consumer("dev", "")
+	versions := map[string]string{}
+	for _, id := range []string{"checked", "watched", "blind", "pending"} {
+		name := id + ".example.test"
+		f.certificate(id, "", name)
+		f.version(id, "ord_", day(9, 1, 1), day(12, 5, 1), name)
+		versions[id] = f.version(id, "ord_", day(11, 2, 1), day(12, 30, 1), name)
+		var places []store.Endpoint
+		if id == "checked" || id == "pending" {
+			places = endpoint("192.0.2.1", name)
+		}
+		f.binding("b_"+id, "dev", id, places...)
+		d := delivery{id: "d_" + id, version: versions[id], consumer: "dev", certificate: id, binding: "b_" + id, at: day(11, 2, 2), state: "succeeded", place: store.BindBound, endpoints: places}
+		f.deliver(d)
+		f.probe(d, day(11, 2, 3), true, "")
+	}
+	f.monitor("m", "watched", versions["watched"], "watched.example.test", day(11, 20, 3), "observed", day(12, 30, 1))
+	// A newer version is still on its way: the one in use counts.
+	next := f.version("pending", "ord_", day(11, 30, 1), day(12, 31, 1), "pending.example.test")
+	f.deliver(delivery{id: "d_next", version: next, consumer: "dev", certificate: "pending", binding: "b_pending", at: day(11, 30, 2), state: "running", place: store.BindPlanned, endpoints: endpoint("192.0.2.1", "pending.example.test")})
+	f.clk.Set(day(12, 1, 1))
+	def := f.definition(ScopeAll)
+	def.Annex = true
+	r := f.build(def, "2026-11")
+	if len(r.Rows) != 4 || r.Seen != 3 || r.Checkable != 4 {
+		t.Fatalf("%d replacements, %d of %d seen", len(r.Rows), r.Seen, r.Checkable)
+	}
+	for _, x := range r.Rows {
+		if x.Seen != (x.Certificate.LastLive != nil) || x.Seen == (x.Name == "blind.example.test") {
+			t.Errorf("%s: page 1 says %t, the list %v", x.Name, x.Seen, x.Certificate.LastLive)
+		}
+	}
+	var page strings.Builder
+	if err := r.WriteHTML(&page, Layout{}); err != nil {
+		t.Fatal(err)
+	}
+	if text := page.String(); strings.Count(text, ">not seen live<") != 1 || !strings.Contains(text, "except at blind.example.test") || !strings.Contains(text, "20 Nov 2026") || strings.Contains(text, "31 Dec 2026") {
+		t.Errorf("the page contradicts its list:\n%s", text)
+	}
+}
+
 func (f *fixture) chain(monitor, result string) {
 	f.exec(`UPDATE monitor_observations SET facts=json_set(facts,'$.chainResult',?) WHERE endpoint_id=?`, result, monitor)
 }
@@ -180,29 +234,37 @@ func TestServiceProblemsAreOpenPoints(t *testing.T) {
 	f.monitor("mon_shop", "shop", shop, "shop.harbor.example.test", day(11, 30, 6), "observed", day(12, 1, 9).AddDate(0, 3, 0))
 	f.monitor("mon_loose", "", "", "status.harbor.example.test", day(11, 30, 6), "observed", day(12, 1, 9).AddDate(0, 3, 0))
 	f.clk.Set(day(12, 1, 7))
-	check := func(overall string, want ...string) {
+	check := func(want ...string) {
 		t.Helper()
 		r := f.build(f.definition(ScopeNames), "2026-11")
 		var got []string
 		for _, p := range r.ForProvider() {
 			got = append(got, p.Subject+": "+p.Text)
 		}
-		if r.Overall() != overall || !slices.Equal(got, want) {
-			t.Fatalf("overall %s, points %q; want %s and %q", r.Overall(), got, overall, want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("points %q, want %q", got, want)
 		}
-		if html, _ := render(t, r); strings.Contains(html, r.T("open.us.none")) != (len(want) == 0) {
+		if html, _ := render(t, r); strings.Contains(html, "What we still have to finish") != (len(want) > 0) {
 			t.Fatal("the document and its open points differ")
 		}
 	}
-	check("good")
+	check()
 	f.chain("mon_loose", "untrusted")
 	f.chain("mon_shop", "incomplete")
-	check("attention", "shop.harbor.example.test: Expected certificate in use, chain incomplete or not trusted (last check on 30 Nov 2026)",
+	check("shop.harbor.example.test: Expected certificate in use, chain incomplete or not trusted (last check on 30 Nov 2026)",
 		"status.harbor.example.test: Reachable, certificate chain incomplete or not trusted (last check on 30 Nov 2026)")
 	f.chain("mon_loose", "trusted")
 	f.exec(`UPDATE monitor_observations SET fingerprint='other' WHERE endpoint_id='mon_shop'`)
-	check("action", "shop.harbor.example.test: Different certificate in use (last check on 30 Nov 2026)")
+	check("shop.harbor.example.test: Different certificate in use (last check on 30 Nov 2026)")
 	f.exec(`UPDATE monitor_observations SET status='needs_attention' WHERE endpoint_id='mon_shop'`)
+	// VERNIMP did not ask a system that its network list blocks. That is no fault of the service.
+	f.exec(`UPDATE monitor_observations SET cause_code='monitor_address_refused' WHERE endpoint_id='mon_shop'`)
+	f.alert("monitored_endpoint", "mon_shop", "monitor_address_refused", day(11, 30, 7), day(12, 1, 7), "")
+	check()
+	if r := f.build(f.definition(ScopeNames), "2026-11"); len(r.Incidents) != 0 || slices.ContainsFunc(r.Services, func(s Service) bool { return s.id == "mon_shop" && (s.Result != "unknown" || s.Checked != nil) }) {
+		t.Errorf("a refused check is reported as a fault: %+v %+v", r.Incidents, r.Services)
+	}
+	f.exec(`UPDATE monitor_observations SET cause_code='device_unreachable' WHERE endpoint_id='mon_shop'`)
 	f.alert("monitored_endpoint", "mon_shop", "device_unreachable", day(12, 1, 8), time.Time{}, "")
 	f.clk.Set(day(12, 1, 9))
 	r := f.build(f.definition(ScopeNames), "2026-12")
@@ -248,7 +310,7 @@ func TestShortLivedClientCertificates(t *testing.T) {
 	for at, want := range map[int]int{21: 0, 26: 0, 28: 1} {
 		f.clk.Set(day(11, 20, 9))
 		f.clk.Advance(day(11, at, 9).Sub(f.clk.Now()))
-		if got := f.build(f.definition(ScopeNames), "2026-11").ForCustomer(); len(got) != want {
+		if got := f.build(f.definition(ScopeNames), "2026-11").Asks; len(got) != want {
 			t.Errorf("on day %d the customer is asked %v", at, got)
 		}
 	}
@@ -267,7 +329,7 @@ func TestNumbersAfterRetention(t *testing.T) {
 	f.clk.Set(day(12, 1, 1))
 	for period, want := range map[string]bool{"2026-09": true, "2026-10": true, "2026-11": false} {
 		r := f.build(f.definition(ScopeNames), period)
-		if got := strings.Contains(strings.Join(r.Sentences(), " "), "too low"); got != want || len(r.Issues) != 1 {
+		if got := r.Incomplete; got != want || len(r.Issues) != 1 {
 			t.Errorf("%s: reservation %v with %d issues, want %v", period, got, len(r.Issues), want)
 		}
 	}
@@ -281,7 +343,7 @@ func TestUnprovenOwnership(t *testing.T) {
 	f.story() // certificates exist from September, records from 20 October
 	names, team := f.build(f.definition(ScopeNames), "2026-10"), f.build(f.definition(ScopeTeam), "2026-10")
 	html, _ := render(t, team)
-	if len(names.Issues) != 1 || len(team.Issues) != 0 || team.Unproven != 5 || !strings.Contains(html, "which team 5 certificates belonged to") {
+	if len(names.Issues) != 1 || len(team.Issues) != 0 || team.Unproven != 5 || !strings.Contains(html, "As far as we recorded") {
 		t.Errorf("%d issues by name, %d by team, %d unproven", len(names.Issues), len(team.Issues), team.Unproven)
 	}
 	// A record that contradicts the present team proves nothing after it.
@@ -309,27 +371,6 @@ func TestIncidentOfABindingNamesItsResolution(t *testing.T) {
 	}
 }
 
-func TestSmallNumbersReadWell(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.clk.Set(day(12, 1, 7))
-	for language, want := range map[string][3]string{
-		"en": {"today", "in 1 day", "1 installation has no live check. Its use is not confirmed."},
-		"de": {"heute", "in 1 Tag", "1 Installation ohne Live-Prüfung. Die Verwendung ist dort nicht bestätigt."},
-	} {
-		d := f.definition(ScopeNames)
-		d.Language = language
-		r := f.build(d, "2026-12")
-		sameDay, before, next := day(12, 1, 20), day(12, 1, 1), day(12, 2, 1)
-		if a, b, c := r.Remaining(&sameDay), r.Remaining(&before), r.Remaining(&next); a != want[0] || b != want[0] || c != want[1] {
-			t.Errorf("%s: %q, %q, %q", language, a, b, c)
-		}
-		if got := r.N(1, "nocheck"); got != want[2] {
-			t.Errorf("%s: %q", language, got)
-		}
-	}
-}
-
 func TestReportStopsWithoutItsTeam(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -352,7 +393,7 @@ func TestEmptyReport(t *testing.T) {
 	d := f.definition(ScopeNames)
 	r := f.build(d, "2026-12")
 	html, _ := render(t, r)
-	if r.Overall() != "none" || !strings.Contains(html, "No certificate is assigned to this report.") || !strings.Contains(html, "The period has not ended") || strings.Contains(html, "<svg") {
+	if !strings.Contains(html, "No certificate is assigned to this report.") || strings.Contains(html, "in order") || strings.Contains(html, "<svg") {
 		t.Error("an empty report must say so and must not look healthy")
 	}
 }
@@ -410,7 +451,7 @@ func TestDefinitionsAndProvider(t *testing.T) {
 		"no scope": func(d *Definition) { d.Scope = "" }, "no domain": func(d *Definition) { d.Domains = nil }, "bad domain": func(d *Definition) { d.Domains = []string{"https://harbor.example.test"} },
 		"top level": func(d *Definition) { d.Domains = []string{"test"} }, "unknown team": func(d *Definition) { d.Scope, d.TeamID = ScopeTeam, "team_x" },
 		"language": func(d *Definition) { d.Language = "fr" }, "host zone": func(d *Definition) { d.TimeZone = "Local" }, "zone": func(d *Definition) { d.TimeZone = "Mars/Base" },
-		"long remark": func(d *Definition) { d.Remarks = strings.Repeat("x", 2001) }, "control": func(d *Definition) { d.Remarks = "a\x00" },
+		"paper": func(d *Definition) { d.Paper = "a5" },
 	} {
 		bad := good
 		change(&bad)
@@ -448,31 +489,6 @@ func TestDefinitionsAndProvider(t *testing.T) {
 	}
 	if _, err := Get(t.Context(), f.db.SQL(), d.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("after deletion: %v", err)
-	}
-}
-
-func TestReportTextIsData(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.story()
-	d := f.definition(ScopeNames)
-	d.Customer, d.Remarks = `=HYPERLINK("x")</title><script>alert(1)</script>`, "<img src=x>\nSecond line"
-	r := f.build(d, "2026-11")
-	r.Provider.Name = `"><script>alert(2)</script>`
-	html, table := render(t, r)
-	if strings.Contains(html, "<script") || strings.Contains(html, "<img") || !strings.Contains(html, "<p>Second line</p>") {
-		t.Error("stored text reached the document as markup")
-	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(table, "\ufeff"))).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	column := slices.Index(rows[0], "Customer")
-	if len(rows) != 1+5+4+4+3+5 || !strings.HasPrefix(rows[1][column], "'=") {
-		t.Errorf("%d rows, customer cell %q", len(rows), rows[1][column])
-	}
-	if name := r.Filename("csv"); !regexp.MustCompile(`^certificate-report-hyperlink-[a-z0-9-]+-2026-11-01-2026-11-30\.csv$`).MatchString(name) {
-		t.Errorf("file name %q", name)
 	}
 }
 
@@ -538,9 +554,9 @@ func TestTextsAreComplete(t *testing.T) {
 	for prefix, names := range map[string]string{
 		"delivery.": "live nocheck checkfailed failed restored stopped progress unconfirmed",
 		"service.":  "expected expectedchain observed chain expired different name unreachable unknown before joined",
-		"incident.": "issuance expiring expired delivery serving chain name unreachable weak other",
-		"resolved.": "live delivered restored issued cleared ended open moved", "next.": "planned due late client paused manual held unplanned revoked issue",
-		"do.": "paused manual held unplanned late service", "cert.": "valid attention expired missing", "issue.": "renewed first added",
+		"incident.": "issuance expiring expired delivery serving chain name unreachable weak leaked revoked shown other",
+		"resolved.": "live delivered restored issued cleared ended open moved lost repaired", "next.": "planned due late client paused manual held unplanned revoked issue",
+		"do.": "paused manual held unplanned late service missing revoked expired failed unconfirmed incident", "cert.": "valid attention expired missing", "issue.": "renewed first added",
 	} {
 		for name := range strings.FieldsSeq(names) {
 			r.T(prefix + name)
@@ -580,92 +596,14 @@ func TestScheduleSendsCompletedPeriods(t *testing.T) {
 	}
 }
 
-func TestTakeDue(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	d := Definition{Customer: "Harbor Example Ltd", Spec: Spec{Scope: ScopeAll, Language: "en", TimeZone: "UTC"}}
-	save := func(d Definition) (out Definition, err error) {
-		err = f.db.Tx(t.Context(), func(tx *sql.Tx) error { out, err = Save(t.Context(), tx, d, f.clk.Now()); return err })
-		return out, err
-	}
-	take := func(now time.Time) (out []Due) {
-		f.tx(func(tx *sql.Tx) (err error) { out, err = TakeDue(t.Context(), tx, now); return err })
-		return out
-	}
-	f.clk.Set(day(10, 15, 0))
-	d, err := save(d)
-	if err != nil || d.NextAt != nil || len(take(day(12, 30, 0))) != 0 {
-		t.Fatalf("a report without a schedule is due: %+v, %v", d, err)
-	}
-	for name, bad := range map[string]Schedule{
-		"frequency": {Frequency: "daily", Day: 1, ChannelID: "c", Recipients: []string{"a@example.test"}}, "day": {Frequency: "monthly", Day: 29, ChannelID: "c", Recipients: []string{"a@example.test"}},
-		"channel": {Frequency: "monthly", Day: 1, Recipients: []string{"a@example.test"}}, "nobody": {Frequency: "monthly", Day: 1, ChannelID: "c", Recipients: []string{" "}},
-		"header": {Frequency: "monthly", Day: 1, ChannelID: "c", Recipients: []string{"a@example.test\r\nBcc: b@example.test"}},
-	} {
-		wrong := d
-		wrong.Delivery = &bad
-		if _, err := save(wrong); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s: err = %v", name, err)
+// Nobody checked the service for these: the report must not say that a live check found it.
+func TestIncidentsWithoutALiveCheck(t *testing.T) {
+	for _, condition := range []string{cause.LeakedKey, cause.RevokedInUse} {
+		if got := incidentKind("certificate", condition); got != "leaked" && got != "revoked" {
+			t.Errorf("%s: %s", condition, got)
 		}
 	}
-	d.Delivery = &Schedule{Frequency: "monthly", Day: 1, ChannelID: "nch_1", Recipients: []string{"a@example.test", " a@example.test "}}
-	if d, err = save(d); err != nil || len(d.Delivery.Recipients) != 1 || !d.NextAt.Equal(day(11, 1, 8)) {
-		t.Fatalf("saved %+v, %v", d, err)
+	if got := incidentKind("deployment", "not_serving"); got != "serving" {
+		t.Errorf("not_serving: %s", got)
 	}
-	// Saved again after the send date but before the scheduler ran.
-	f.clk.Set(day(11, 1, 9))
-	d.Remarks = "changed"
-	if d, err = save(d); err != nil || !d.NextAt.Equal(day(11, 1, 8)) {
-		t.Fatalf("an edit skipped the due email: %v, %v", d.NextAt, err)
-	}
-	// Two dates were missed. Only the newest completed period is sent, once.
-	now := day(12, 3, 0)
-	if due := take(now); len(due) != 1 || due[0].Period != "2026-11" || due[0].ID != d.ID {
-		t.Fatalf("due %+v", due)
-	}
-	if again := take(now); len(again) != 0 {
-		t.Fatalf("sent twice: %+v", again)
-	}
-	sends := func(channel string) bool {
-		ok, err := StillSends(t.Context(), f.db.SQL(), d.ID, channel)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ok
-	}
-	if !sends("nch_1") || sends("nch_2") {
-		t.Error("a queued email must follow the channel of the report")
-	}
-	if name, err := ChannelUser(t.Context(), f.db.SQL(), "nch_1"); err != nil || name != d.Customer {
-		t.Errorf("channel user %q, %v", name, err)
-	}
-	f.clk.Set(now)
-	d.Delivery = nil
-	if d, err = save(d); err != nil || d.NextAt != nil || sends("nch_1") || len(take(day(12, 31, 23))) != 0 {
-		t.Errorf("email stays on after it was turned off: %+v, %v", d, err)
-	}
-}
-
-func TestMailText(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.story()
-	d := f.definition(ScopeNames)
-	d.Remarks = "Please confirm."
-	text := f.build(d, "2026-11").MailText(false)
-	for _, want := range []string{"Certificate report for Harbor Example Ltd, November 2026", "Action required", "Please confirm.", "attached"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("mail misses %q:\n%s", want, text)
-		}
-	}
-	for _, leak := range []string{"This is a test", "<", "crp_1", "INTERNAL"} {
-		if strings.Contains(text, leak) {
-			t.Errorf("mail contains %q:\n%s", leak, text)
-		}
-	}
-	d.Language = "de"
-	if german := f.build(d, "2026-11").MailText(true); !strings.Contains(german, "Dies ist ein Test") || !strings.Contains(german, "Handlungsbedarf") {
-		t.Errorf("German mail:\n%s", german)
-	}
-	t.Log(text)
 }

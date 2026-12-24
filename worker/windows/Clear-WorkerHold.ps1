@@ -8,7 +8,7 @@
 # With -HttpSysApp it closes instead the record of an unfinished certificate change of an HTTP.sys
 # application. It changes nothing in HTTP.sys and nothing but the agent's own journal.
 # With -ServiceChange it does the same for a held certificate change of SQL Server, a report server,
-# the IIS Management Service or Web Application Proxy. It changes nothing in the service.
+# the IIS Management Service, AD FS or Web Application Proxy. It changes nothing in the service.
 [CmdletBinding()]
 param([switch] $LdapsSetup, [switch] $HttpSysApp, [switch] $ServiceChange)
 $ErrorActionPreference = 'Stop'

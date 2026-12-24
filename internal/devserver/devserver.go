@@ -347,7 +347,7 @@ func Start(ctx context.Context, opt Options) (srv *Server, err error) {
 		BrandDir:           opt.BrandDir,
 		TickSeconds:        1,
 	}
-	appOptions := app.Options{Clock: clk, Adapters: opt.Adapters, PersistentAdapters: opt.PersistentAdapters, DNS: opt.DNS, WorkerAdapter: opt.WorkerAdapter,
+	appOptions := app.Options{Create: true, Clock: clk, Adapters: opt.Adapters, PersistentAdapters: opt.PersistentAdapters, DNS: opt.DNS, WorkerAdapter: opt.WorkerAdapter,
 		Log: logging.New(opt.Log, slog.LevelInfo), Version: "development",
 		// Fixed-host adapters can reach only explicitly installed doubles.
 		FixedTestNetwork: &deploy.FixedTestNetwork{},

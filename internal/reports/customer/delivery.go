@@ -12,45 +12,84 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
-// Schedule sends the report by email after each completed period. A report
-// without one is never sent.
+// Schedule says who receives the report, and when. Without one, nobody does.
 type Schedule struct {
-	Frequency  string   `json:"frequency"` // monthly or quarterly
+	Frequency  string   `json:"frequency"` // monthly, quarterly or never
 	Day        int      `json:"day"`
 	ChannelID  string   `json:"channelId"`
 	Recipients []string `json:"recipients"`
+	// SendUnexplained sends a report also if it names an interruption without
+	// a cause. Otherwise such a report waits for the explanation.
+	SendUnexplained bool `json:"sendUnexplained"`
 }
+
+const (
+	monthly   = "monthly"
+	quarterly = "quarterly"
+	never     = "never"
+)
+
+// Scheduled says whether the report is sent without anybody asking for it.
+func (s Spec) Scheduled() bool { return s.Delivery != nil && s.Delivery.Frequency != never }
 
 // sendHour is the local hour of a scheduled email.
 const sendHour = 8
 
 func (d Schedule) normalize() (*Schedule, error) {
-	if d.Frequency != "monthly" && d.Frequency != "quarterly" {
-		return nil, invalid("send the report monthly or quarterly")
+	if d.Frequency != monthly && d.Frequency != quarterly && d.Frequency != never {
+		return nil, invalid("send the report monthly, quarterly or never")
 	}
 	if d.Day < 1 || d.Day > 28 {
 		return nil, invalid("the day must be between 1 and 28")
 	}
+	var err error
+	if d.Recipients, err = Recipients(d.Recipients); err != nil {
+		return nil, err
+	}
+	if d.Frequency == never {
+		return &d, nil
+	}
 	if d.ChannelID == "" {
 		return nil, invalid("choose the email channel")
 	}
-	var to []string
-	for _, address := range d.Recipients {
+	if len(d.Recipients) == 0 {
+		return nil, invalid("enter at least one recipient")
+	}
+	return &d, nil
+}
+
+// Recipients checks a list of email addresses. It can be empty.
+func Recipients(list []string) ([]string, error) {
+	to := []string{}
+	for _, address := range list {
 		if address = strings.TrimSpace(address); address == "" {
 			continue
 		}
 		if a, err := mail.ParseAddress(address); err != nil || a.Address != address {
-			return nil, invalid("enter each recipient as one email address without a display name")
+			return nil, invalid("%s is not one complete email address", display(address))
 		}
 		if !slices.Contains(to, address) {
 			to = append(to, address)
 		}
 	}
-	if len(to) == 0 || len(to) > 20 {
-		return nil, invalid("enter between 1 and 20 recipients")
+	if len(to) > 20 {
+		return nil, invalid("enter at most 20 recipients")
 	}
-	d.Recipients = to
-	return &d, nil
+	return to, nil
+}
+
+// display makes an entry that was refused safe to repeat in a sentence.
+func display(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unprintable(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	if r := []rune(s); len(r) > 80 {
+		s = string(r[:80]) + "…"
+	}
+	return s
 }
 
 // nextSend is the first send date after after. Every one follows the end of a
@@ -63,7 +102,7 @@ func (s Spec) nextSend(after time.Time) (time.Time, error) {
 	year, month, _ := after.In(loc).Date()
 	for i := range 5 {
 		at := time.Date(year, month+time.Month(i), s.Delivery.Day, sendHour, 0, 0, 0, loc)
-		if at.After(after) && (s.Delivery.Frequency == "monthly" || (at.Month()-1)%3 == 0) {
+		if at.After(after) && (s.Delivery.Frequency == monthly || (at.Month()-1)%3 == 0) {
 			return at, nil
 		}
 	}
@@ -71,33 +110,28 @@ func (s Spec) nextSend(after time.Time) (time.Time, error) {
 }
 
 // Completed names the last month or quarter that ended before at.
-func (s Spec) Completed(at time.Time, quarterly bool) (string, error) {
+func (s Spec) Completed(at time.Time, byQuarter bool) (string, error) {
 	loc, err := location(s.TimeZone)
 	if err != nil {
 		return "", err
 	}
 	year, month, _ := at.In(loc).Date()
-	if !quarterly {
+	if !byQuarter {
 		return time.Date(year, month-1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01"), nil
 	}
 	last := time.Date(year, month-(month-1)%3-1, 1, 0, 0, 0, 0, time.UTC)
 	return fmt.Sprintf("%d-Q%d", last.Year(), (int(last.Month())+2)/3), nil
 }
 
-// Due is one report to send for one completed period.
-type Due struct {
-	Definition
-	Period string
-}
-
-// TakeDue returns the reports whose send date has passed and moves each to its
-// next date. After an interruption only the newest missed period is sent.
-func TakeDue(ctx context.Context, tx *sql.Tx, now time.Time) ([]Due, error) {
+// TakeDue plans one sending for every report whose date has passed and moves
+// each to its next date. After an interruption only the newest missed period
+// is sent. Nobody receives a period twice: one that was already sent, also by
+// hand, or whose outcome is unknown, is not planned again.
+func TakeDue(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	list, err := query(ctx, tx, ` WHERE next_ms<=? ORDER BY next_ms,id LIMIT 16`, store.Ms(now))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []Due
 	for _, d := range list {
 		slot := *d.NextAt
 		next, err := d.nextSend(slot)
@@ -106,67 +140,26 @@ func TakeDue(ctx context.Context, tx *sql.Tx, now time.Time) ([]Due, error) {
 			next, err = d.nextSend(slot)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		period, err := d.Completed(slot, d.Delivery.Frequency == "quarterly")
+		period, err := d.Completed(slot, d.Delivery.Frequency == quarterly)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE customer_reports SET next_ms=? WHERE id=?`, store.Ms(next), d.ID); err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, Due{Definition: d, Period: period})
+		if err := Plan(ctx, tx, d.ID, period, now); err != nil {
+			return err
+		}
 	}
-	return out, nil
-}
-
-// StillSends says whether a queued email may leave: the report exists, its
-// schedule is on and it still uses this channel.
-func StillSends(ctx context.Context, q store.Querier, id, channel string) (bool, error) {
-	var ok bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM customer_reports WHERE id=? AND next_ms IS NOT NULL AND json_extract(spec,'$.delivery.channelId')=?)`, id, channel).Scan(&ok)
-	return ok, err
+	return nil
 }
 
 // ChannelUser names the customer of a report that sends over a channel.
 func ChannelUser(ctx context.Context, q store.Querier, channel string) (string, error) {
 	var name string
-	err := q.QueryRowContext(ctx, `SELECT coalesce(min(customer),'') FROM customer_reports WHERE json_extract(spec,'$.delivery.channelId')=?`, channel).Scan(&name)
+	err := q.QueryRowContext(ctx, `SELECT coalesce(min(customer),'') FROM customer_reports
+		WHERE json_extract(spec,'$.delivery.channelId')=? AND json_extract(spec,'$.delivery.frequency')<>'never'`, channel).Scan(&name)
 	return name, err
-}
-
-// MailText is the message around the attached report.
-func (r *Report) MailText(test bool) string {
-	var b strings.Builder
-	if test {
-		b.WriteString(r.T("mail.test") + "\n\n")
-	}
-	fmt.Fprintf(&b, "%s\n%s: %s\n%s: %s\n\n%s: %s\n%s\n\n", r.PageLine(), r.T("period"), r.PeriodDays(), r.T("created"), r.Time(r.At)+" ("+r.TimeZone+")",
-		r.T("status"), r.T("status."+r.Overall()), r.T("status."+r.Overall()+".text"))
-	if r.Overall() != "none" || len(r.Issues)+len(r.Deliveries)+len(r.Incidents) > 0 {
-		for _, s := range r.Sentences() {
-			b.WriteString("- " + s + "\n")
-		}
-		if points := r.ForCustomer(); len(points)+len(r.Paragraphs()) > 0 {
-			fmt.Fprintf(&b, "\n%s\n", r.T("open.you"))
-			for _, p := range r.Paragraphs() {
-				b.WriteString(p + "\n")
-			}
-			for i, p := range points {
-				if i == 20 {
-					b.WriteString("- " + r.T("mail.more", len(points)-i) + "\n")
-					break
-				}
-				fmt.Fprintf(&b, "- %s: %s\n", p.Subject, p.Text)
-			}
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(r.T("mail.attached") + "\n\n" + r.Provider.Name + "\n")
-	for _, s := range []string{r.Provider.Contact, r.Provider.Email, r.Provider.Phone, r.Provider.Website} {
-		if s != "" {
-			b.WriteString(s + "\n")
-		}
-	}
-	return strings.TrimRight(b.String(), "\n") + "\n"
 }

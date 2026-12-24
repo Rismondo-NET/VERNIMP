@@ -6,11 +6,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 // Each Linux shard is a separate process. Its high-water mark includes the
 // race detector, unlike the Go heap size. The peaks need not coincide.
 func TestMain(m *testing.M) {
+	store.CheckWriterOrder()
 	code := m.Run()
 	if runtime.GOOS == "linux" {
 		status, _ := os.ReadFile("/proc/self/status")

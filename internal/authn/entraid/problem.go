@@ -58,7 +58,7 @@ var messages = map[string]string{
 	Expired:             "This sign-in took too long, was already used or was started in another browser. Start it again.",
 	SettingsChanged:     "The sign-in settings changed while you were signing in. Start it again.",
 	WrongAddress:        "Signing in with Microsoft only works under the console's registered address. Open the console there.",
-	AddressNotServed:    "The registered address of this console is not one of the host names it answers to. An administrator has to correct public_url or allowed_hosts.",
+	AddressNotServed:    "The registered address of this console is not one of the host names it answers to. An administrator corrects the server address or the allowed names under Settings > Server settings.",
 	Busy:                "Too many sign-ins are under way. Wait a few minutes and try again.",
 	Unreachable:         "This server cannot reach Microsoft right now. A local administrator can still sign in with a password.",
 	ProviderRefused:     "Microsoft refused the sign-in.",

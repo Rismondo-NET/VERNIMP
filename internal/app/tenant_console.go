@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -74,7 +76,7 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 		}
 		order := consoleOrder{Admin: user.ID, Version: version, Name: name, Source: source}
 		check := a.checkConsoleOrder(ctx, cfg, token, &order, password)
-		check.Blockers = append(blocked(host...).Blockers, check.Blockers...)
+		check.Blockers = withHostBlockers(blocked(host...).Blockers, check.Blockers)
 		if check = check.Done(); check.Reason != httpapi.ConversionReady || name == "" {
 			return check
 		}
@@ -102,6 +104,35 @@ func (a *App) consoleConversion(cfg Config, version string) func(context.Context
 	}
 }
 
+// conversionUpdater names what the update service still has to do. An
+// installation that was never updated has no status.
+func conversionUpdater(status updates.Status, err error, version string) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return ""
+	case err != nil:
+		return "updater_status_unreadable"
+	case status.State == updates.Recovery:
+		return "updater_recovery"
+	case status.Installed != version && status.State != updates.Installing:
+		// Another release was installed by hand. The updater adopts it, and
+		// drops what it had prepared for the old one, at its next start.
+		return "updater_status_unreadable"
+	case !status.CanConvert(version):
+		return "update_running"
+	}
+	return ""
+}
+
+// withHostBlockers puts what the host lacks first. The database often says the
+// same about an update in more detail, and then only that entry counts.
+func withHostBlockers(host, found []httpapi.ConversionBlocker) []httpapi.ConversionBlocker {
+	host = slices.DeleteFunc(host, func(h httpapi.ConversionBlocker) bool {
+		return slices.ContainsFunc(found, func(b httpapi.ConversionBlocker) bool { return b.Code == h.Code })
+	})
+	return append(host, found...)
+}
+
 func validConversionSource(source string) bool {
 	addr, err := netip.ParseAddr(source)
 	return err == nil && addr.Zone() == "" && addr.String() == source
@@ -120,7 +151,11 @@ func (a *App) checkConsoleOrder(ctx context.Context, cfg Config, token string, o
 	}
 	dir := filepath.Dir(cfg.Database)
 	if !splitDestinationVacant(dir) {
-		add("recovery_required")
+		b := conversionBlocker("recovery_required")
+		for _, name := range splitRemnants(dir) {
+			b.Objects = append(b.Objects, httpapi.ConversionObject{Label: name})
+		}
+		check.Blockers = append(check.Blockers, b)
 		return check.Done()
 	}
 	if b, short := conversionSpace(cfg.Database); short {

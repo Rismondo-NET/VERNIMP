@@ -56,7 +56,7 @@ test('Preview opens exact existing bindings and prefills only unpaired services 
   ]);
   assert.match(html, /Replaced by this delivery.*#consumers\/device\?binding=existing" data-action="cancel-editor"/s);
   assert.match(html, /Needs a separate binding.*Service &lt;profile&gt; · entry = A\+B C.*Review the full list/s);
-  assert.match(html, /Bound on another consumer.*#consumers\/other\?binding=owned/s);
+  assert.match(html, /Bound on another system.*#consumers\/other\?binding=owned/s);
   assert.match(html, /Bound to another certificate.*#consumers\/device\?binding=other-cert/s);
   assert.match(html, /this entry stays.*#consumers\/device\?binding=list/s);
   assert.match(html, /usage report was incomplete.*Independent note/s);

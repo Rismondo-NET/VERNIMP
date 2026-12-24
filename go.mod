@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/beevik/etree v1.8.1
+	github.com/carlos7ags/folio v0.11.1
 	github.com/coder/websocket v1.8.16
 	github.com/crewjam/saml v0.6.3
 	github.com/getkin/kin-openapi v0.154.0
@@ -38,6 +39,7 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
+	golang.org/x/image v0.47.0
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

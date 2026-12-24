@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 const tenantsPath = "/api/v1/tenants"
@@ -24,6 +27,7 @@ const damagedNetworks = "The saved networks of this tenant are damaged, so none 
 type tenantView struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
+	FormerName          string `json:"formerName,omitempty"` // of a deleted tenant
 	State               string `json:"state"`
 	BackupRetentionDays int    `json:"backupRetentionDays"`
 	IsDefault           bool   `json:"isDefault"`
@@ -36,6 +40,81 @@ type tenantView struct {
 	NetworksFault string `json:"networksFault,omitempty"`
 	// AssignmentRevision names these networks for the review of a change.
 	AssignmentRevision string `json:"assignmentRevision,omitempty"`
+	// Agents: how many use the tenant's own root. Absent while it is not open.
+	Agents *workerchan.AgentRootCounts `json:"agents,omitempty"`
+	*tenantOverview
+}
+
+// tenantOverview is what a provider compares its tenants by. It has counts,
+// sizes and times, and the administrators the platform itself records.
+type tenantOverview struct {
+	CreatedAt  *string `json:"createdAt"`
+	StateSince *string `json:"stateSince"`
+	// Open: the tenant takes requests now.
+	Open                bool     `json:"open"`
+	Administrators      []string `json:"administrators"`
+	AdministratorGroups []string `json:"administratorGroups"`
+	// Certificates and OpenProblems are absent while nobody can read them.
+	Certificates   *tenantCertificateCounts `json:"certificates,omitempty"`
+	OpenProblems   *int                     `json:"openProblems,omitempty"`
+	DatabaseBytes  int64                    `json:"databaseBytes"`
+	BackupBytes    int64                    `json:"backupBytes"`
+	BackupArchives int                      `json:"backupArchives"`
+	LastBackupAt   *string                  `json:"lastBackupAt"`
+	Change         *tenantChangeView        `json:"change,omitempty"`
+}
+
+// tenantChangeView is a suspension or deletion that is under way.
+type tenantChangeView struct {
+	Kind   string          `json:"kind"`
+	EndsAt *string         `json:"endsAt"`
+	Work   *tenantWorkView `json:"work,omitempty"`
+}
+
+// tenantOverviews completes the registry rows.
+func (s *Server) tenantOverviews(ctx context.Context, rows []store.Tenant) (map[string]*tenantOverview, error) {
+	if s.TenantControl == nil {
+		return nil, nil
+	}
+	status, err := s.TenantControl.Overview(ctx)
+	if err != nil {
+		return nil, err
+	}
+	admins, err := store.ListTenantAdministrators(ctx, s.platformDB())
+	if err != nil {
+		return nil, err
+	}
+	installation, err := backup.ReadInstallation(ctx, s.platformDB())
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*tenantOverview, len(rows))
+	for _, row := range rows {
+		v, known := status[row.ID]
+		if !known {
+			continue
+		}
+		// A copy of the installation holds every tenant that existed then.
+		last := v.Archives.Last
+		if row.State != "deleted" && installation.LastCopy.After(last) && !installation.LastCopy.Before(row.Created) {
+			last = installation.LastCopy
+		}
+		o := &tenantOverview{CreatedAt: stamp(row.Created), StateSince: stamp(row.StateSince), Open: v.Open,
+			Administrators: list(admins[row.ID].Accounts), AdministratorGroups: list(admins[row.ID].Groups),
+			DatabaseBytes: v.Database, BackupBytes: v.Archives.Bytes, BackupArchives: v.Archives.Count, LastBackupAt: stamp(last)}
+		if v.Certificates != nil {
+			counts := certificateCounts(*v.Certificates)
+			o.Certificates, o.OpenProblems = &counts, &v.Certificates.OpenAlerts
+		}
+		if v.Change.Kind != "" {
+			o.Change = &tenantChangeView{Kind: v.Change.Kind, EndsAt: stamp(v.Change.Due)}
+			if v.Change.Kind == store.TenantSuspending {
+				o.Change.EndsAt, o.Change.Work = stamp(v.WorkEnds), &tenantWorkView{v.Requests, v.Jobs}
+			}
+		}
+		out[row.ID] = o
+	}
+	return out, nil
 }
 
 func (s *Server) listTenants(c *call) (int, any, error) {
@@ -65,10 +144,36 @@ func (s *Server) listTenants(c *call) (int, any, error) {
 		}
 	}
 	status, body, err := tenantRegistryResponse(rows, closed, assigned)
-	if err == nil && s.CheckpointStatus != nil {
-		body.(map[string]any)["recoveryCheckpoint"] = s.CheckpointStatus()
+	if err != nil {
+		return status, body, err
 	}
-	return status, body, err
+	registry := body.(map[string]any)
+	s.addAgentRoots(c, registry["tenants"].([]tenantView))
+	registry["consoleOwnCA"] = s.consoleOwnCA(c, rows)
+	if s.CheckpointStatus != nil {
+		registry["recoveryCheckpoint"] = s.CheckpointStatus()
+	}
+	overviews, err := s.tenantOverviews(c.r.Context(), rows)
+	if err != nil {
+		return failed(errors.New("cannot read tenant registry"))
+	}
+	titles, err := store.TenantTitles(c.r.Context(), s.platformDB())
+	if err != nil {
+		return failed(errors.New("cannot read tenant registry"))
+	}
+	views := registry["tenants"].([]tenantView)
+	for i := range views {
+		views[i].tenantOverview = overviews[views[i].ID]
+		if views[i].State == "deleted" {
+			views[i].FormerName = strings.TrimSuffix(titles[views[i].ID], " (deleted)")
+		}
+	}
+	days, err := store.TenantDeletionDays(c.r.Context(), s.platformDB())
+	if err != nil {
+		return failed(errors.New("cannot read tenant registry"))
+	}
+	registry["deletionWaitDays"] = days
+	return status, body, nil
 }
 
 func (s *Server) renameTenant(c *call) (int, any, error) {

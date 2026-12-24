@@ -413,6 +413,15 @@ func (s *Server) claimDiscovery(c *call) (int, any, error) {
 	return made(out)
 }
 
+// removeDiscoveryDraft drops the delivery that a claim proposes. The
+// certificate and its claim stay.
+func (s *Server) removeDiscoveryDraft(c *call) (int, any, error) {
+	if err := s.as(c).RemoveDiscoveryDraft(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return nothing()
+}
+
 func (s *Server) importDiscoveryKey(c *call) (int, any, error) {
 	var in struct {
 		CertificateID string      `json:"certificateId"`
@@ -449,7 +458,7 @@ func discoveryRefused(err error) (int, any, error) {
 	switch why.Code {
 	case cause.DiscoveryUploadTooLarge:
 		status = http.StatusRequestEntityTooLarge
-	case cause.DiscoveryPFXPassword, cause.DiscoveryKeyMismatch, cause.DiscoveryImportInvalid, cause.DiscoveryImportLeaf, cause.DiscoveryClaimNames:
+	case cause.DiscoveryPFXPassword, cause.DiscoveryKeyMismatch, cause.DiscoveryImportInvalid, cause.DiscoveryImportLeaf, cause.DiscoveryClaimNames, cause.DiscoveryClaimDNS:
 	default:
 		return failed(err)
 	}

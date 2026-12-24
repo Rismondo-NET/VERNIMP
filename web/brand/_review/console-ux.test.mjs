@@ -8,12 +8,16 @@ import { consoleTLSWalk } from './console-tls-walk.mjs';
 import { operator027Walk } from './operator-027-walk.mjs';
 import { deliveryMaintenanceWalk } from './delivery-maintenance-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
+import { systemRule } from './system-answer.mjs';
 
 await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
-  const setAnswers = (answers, extra = []) => page.rules(Object.entries(answers).map(([path, body]) => ({
-    match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path,
-    fulfill: { body },
-  })).concat(extra));
+  const setAnswers = (answers, extra = []) => {
+    const rules = Object.entries(answers).map(([path, body]) => ({
+      match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path,
+      fulfill: { body },
+    }));
+    return page.rules([...rules, ...extra, systemRule(rules)]);
+  };
   await setAnswers({ health: { status: 'ok', bootstrapRequired: true } });
   await page.goto(dev.info.url + '/?fixture=first-start');
   await page.wait("document.querySelector('#bootstrap-form')", 'initial administrator form', 5000);
@@ -47,8 +51,9 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       assert.ok(contrast >= 4.5, `primary button contrast ${contrast} in ${scheme}, hover ${hover}`);
     }
   }
-  await page.click('#gate details.destination summary');
-  assert.match(await page.text('#gate'), /init -config .* -new-token/);
+  await page.click('#gate-renew summary');
+  assert.match(await page.text('#gate-renew'), /vernimp-installer setup-link/);
+  assert.match(await page.text('#gate-renew'), /init -config .* -new-token/);
   const initial = page.requests.length;
   await page.fill('#bootstrap-form-username', '.admin');
   await page.click('#bootstrap-form-submit');
@@ -61,7 +66,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
     const answers = {
       health: { status: 'ok', bootstrapRequired: false },
       session: { user: { id: role, name, role, source }, version: 'test', serverTime: '2026-12-11T09:00:00Z' },
-      'console/names': { names: [] }, 'setup-guide': { finished: false }, certificates: { certificates: [] }, consumers: { consumers: [] },
+      'console/names': { names: [] }, 'setup-guide': { finished: false }, certificates: { certificates: [] }, incidents: { incidents: [] }, jobs: { jobs: [] }, 'device-requests': { items: [] }, consumers: { consumers: [] },
       'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] },
       alerts: { alerts: [] }, deployments: { deployments: [] }, 'backup-status': { lastBackup: null },
       'notification-channels': { channels: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
@@ -74,6 +79,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
     await setAnswers(answers);
     await page.size(1280, 900);
     await page.goto(dev.info.url + '/?fixture=' + role + '#overview');
+    let settings = [];
     const home = role === 'scoped' ? 'certificates' : role === 'requester' ? 'requests' : 'overview';
     await page.wait(`document.querySelector('#main h1') && location.hash === '#${home}' && !document.querySelector('#shell').hidden`, role + ' home', 8000);
     assert.equal(await page.eval("document.querySelector('.shell .brand').hash"), '#' + home);
@@ -85,42 +91,43 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
     const sections = await page.eval("[...document.querySelectorAll('#main-navigation a:not([hidden])')].map(a=>a.dataset.section)");
     assert.equal(await page.eval("document.querySelectorAll('#main-navigation [aria-current=page]').length"), 1);
     if (role === 'requester') {
-      assert.deepEqual(sections, ['requests']);
+      assert.deepEqual(sections, ['approvals']);
+      assert.equal(await page.text('#main-navigation [data-section=approvals]'), 'Requests', 'an entry with one list carries its name');
       assert.equal(await page.visible('#find-task'), false);
-      assert.equal(await page.visible('.nav-heading'), false);
     } else {
-      assert.equal(sections.includes('connections'), role !== 'scoped');
+      const every = ['overview', 'certificates', 'systems', 'discovery', 'activity', 'approvals', 'reports', 'settings'];
+      assert.deepEqual(sections, every.filter((s) => role !== 'scoped' || !['overview', 'discovery', 'reports', 'settings'].includes(s)), role);
+      await page.click('#main-navigation [data-section="systems"]');
+      await page.wait("document.querySelector('#main .section-tabs')", 'the lists of Systems', 5000);
+      assert.equal((await page.text('#main .section-tabs')).includes('Agents'), role !== 'scoped');
+      await page.eval(`location.hash = '#${home}'`);
+      await page.wait(`document.querySelector('#main-navigation [aria-current=page]').hash === '#${home}' && document.querySelector('#main h1')`, 'home again', 5000);
       if (home === 'overview') {
-        assert.equal(await page.eval("document.querySelectorAll('[data-continue-setup]').length"), role === 'admin' ? 1 : 0);
-        assert.equal(await page.exists('.setup-step.is-next a'), role === 'admin');
+        assert.deepEqual(await page.eval("[...document.querySelectorAll('.ways a')].map((a) => a.hash)"), role === 'admin' ? ['#settings/setup', '#secure', '#discovery'] : []);
         if (role === 'admin') {
-          assert.ok(await page.eval(`new Set([...document.querySelectorAll('.overview-setup a')].map(a=>a.getBoundingClientRect().right)).size === 1`),
-            'setup actions align with the end of the row');
           if (capture) await page.shot('first-run', { viewport: true });
           for (const width of [805, 768, 390, 320]) {
             await page.size(width, 844);
             if (width <= 700) {
-              assert.equal(await page.visible('.workspace-breadcrumb'), false);
               assert.equal(await page.visible('#operator-access'), false);
               assert.ok(await page.eval(`(() => {
-                const buttons = ['find-task','open-alerts','nav-toggle'].map(id => document.getElementById(id).getBoundingClientRect());
+                const buttons = ['find-task','nav-toggle'].map(id => document.getElementById(id).getBoundingClientRect());
                 return buttons.every(r => r.height >= 44 && r.width >= 44 && Math.abs(r.y - buttons[0].y) <= 1);
               })()`), 'single row of touch targets at ' + width);
               await page.click('#nav-toggle');
               assert.ok(await page.visible('#menu-account .appearance-control'));
-            }
+            } else await page.click('#account');
             assert.ok(await page.eval(`(() => {
-              const crumb = document.querySelector('.workspace-breadcrumb');
               const access = document.querySelector('#operator-access');
-              return (innerWidth <= 700 || (crumb.clientWidth > 0 && crumb.clientHeight <= Math.ceil(parseFloat(getComputedStyle(crumb).lineHeight)))) &&
-                access.clientWidth > 0 && access.scrollWidth <= access.clientWidth;
+              return access.clientWidth > 0 && access.scrollWidth <= access.clientWidth;
             })()`), 'header at ' + width);
-            if (width <= 700) await page.key('Escape', 27);
+            await page.key('Escape', 27);
             assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth &&
-              [...document.querySelectorAll('.setup-step')].every(e=>e.scrollWidth<=e.clientWidth)`), 'setup at ' + width);
+              [...document.querySelectorAll('.ways a')].every(e=>e.scrollWidth<=e.clientWidth)`), 'ways to begin at ' + width);
             if (capture && width === 390) await page.shot('mobile-setup', { viewport: true });
           }
           await page.size(1280, 900);
+          await page.click('#account');
           await page.wait("document.querySelector('.header-actions [data-theme-option]:checked')?.getClientRects().length", 'desktop appearance control');
           await page.eval("document.querySelector('.header-actions [data-theme-option]:checked').focus()");
           await page.wait("document.activeElement?.matches('.header-actions [data-theme-option]')", 'focus desktop appearance control');
@@ -128,19 +135,24 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           await page.wait("document.activeElement?.matches('#menu-account [data-theme-option]') && document.querySelector('#nav-toggle').ariaExpanded === 'true'", 'keep focused theme visible in menu');
           await page.size(1280, 900);
           await page.wait("document.activeElement?.matches('.header-actions [data-theme-option]')", 'keep focused theme in desktop header');
+          await page.key('Escape', 27);
+          await page.wait("!document.querySelector('#account-menu').matches(':popover-open')", 'closed account menu');
         }
       }
       await page.eval("document.querySelector('#find-task').focus()");
       await page.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', modifiers: 2, windowsVirtualKeyCode: 75 });
       await page.wait("document.activeElement?.id === 'task-query'", 'task finder keyboard focus', 3000);
       const routes = await page.eval("[...document.querySelectorAll('#task-results a')].map(a=>a.hash)");
+      assert.ok(!routes.some((hash) => hash.startsWith('#settings/')), 'single settings are listed once something is typed');
+      await page.fill('#task-query', 's');
+      settings = await page.eval("[...document.querySelectorAll('[aria-labelledby=found-Settings] a')].map(a=>a.hash)");
       assert.equal(routes.includes('#consumers/retention'), role === 'admin');
       assert.equal(routes.includes('#certificates/new'), role === 'admin');
-      for (const hash of ['#settings/signin', '#hosts?show=downloads', '#settings/dns', '#settings/backup',
-        '#settings/notifications', '#settings/updates', '#settings/address', '#certificates/sign-csr']) {
-        assert.equal(routes.includes(hash), role === 'admin', role + ' access to ' + hash);
-      }
-      if (role === 'scoped') assert.deepEqual(routes, [...sections.map((s) => '#' + s), '#alerts']);
+      for (const hash of ['#hosts?show=downloads', '#certificates/sign-csr']) assert.equal(routes.includes(hash), role === 'admin', role + ' access to ' + hash);
+      for (const hash of ['#settings/signin', '#settings/dns', '#settings/backup', '#settings/notifications', '#settings/updates', '#settings/address'])
+        assert.ok(role !== 'admin' || settings.includes(hash), 'the administrator finds ' + hash);
+      if (role === 'scoped') assert.deepEqual(settings, []);
+      if (role === 'scoped') assert.deepEqual(routes, ['#certificates', '#consumers', '#hosts', '#deployments', '#jobs', '#alerts', '#approvals', '#requests']);
       if (role !== 'admin') assert.ok(!routes.some((hash) => hash.endsWith('/new') || hash.includes('sign-csr')));
       await page.fill('#task-query', '<no match>');
       assert.equal(await page.exists('#task-results a'), false);
@@ -149,18 +161,19 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
         await page.fill('#task-query', 'cleanup');
         assert.equal(await page.eval("document.querySelector('#task-results a').hash"), '#consumers/retention');
         await page.fill('#task-query', 'Entra');
-        assert.match(await page.text('#task-results'), /Microsoft Entra sign-in.*callback URL/s);
+        assert.match(await page.text('#task-results'), /Sign-in.*Microsoft Entra ID, callback URL/s);
         if (capture) await page.shot('tasks', { viewport: true });
-        await page.fill('#task-query', 'Entra tenants');
+        await page.fill('#task-query', 'connections and hosts');
         await page.key('ArrowDown', 40);
-        assert.equal(await page.eval('document.activeElement.hash'), '#consumers/connections');
+        assert.equal(await page.eval('document.activeElement.hash'), '#consumers');
         await page.key('Enter', 13, '\r');
-        await page.wait("document.querySelector('#main h1')?.textContent === 'Connections'", 'connections destination', 5000);
-        assert.equal(await page.eval("document.querySelector('#main-navigation [aria-current=page]').hash"), '#consumers/connections');
+        await page.wait("document.querySelector('#main h1')?.textContent === 'Systems'", 'the list for the old word', 5000);
+        assert.equal(await page.eval("document.querySelector('#main-navigation [aria-current=page]').hash"), '#systems');
+        assert.equal(await page.eval('location.hash'), '#systems');
         await page.click('#find-task');
         await page.fill('#task-query', 'download agent');
         await page.key('Enter', 13, '\r');
-        await page.wait("location.hash === '#hosts' && document.querySelector('#modal-title')?.textContent === 'Download an agent'", 'package chooser', 5000);
+        await page.wait("location.hash === '#systems?show=agents' && document.querySelector('#modal-title')?.textContent === 'Download an agent'", 'package chooser', 5000);
         assert.equal(page.requests.some((request) => new URL(request.url).pathname.startsWith('/api/v1/agent-packages/')), false);
         await page.key('Escape', 27);
         const codePath = '/api/v1/hosts/enrollment-codes';
@@ -168,7 +181,8 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           match: (url, method) => method === 'POST' && new URL(url).pathname === codePath,
           fulfill: { code: 201, body: { id: 'bulk-test', name: 'Test batch', environment: 'staging', code: 'fixture-only', uses: 0 } },
         }]);
-        await page.click('[data-action=new-enrollment-code]');
+        await page.click('[data-action=agent-codes]');
+        await page.click('#modal [data-action=new-enrollment-code]');
         await page.wait("document.querySelector('#host-enrollment-code-name')", 'bulk code form');
         await page.fill('#host-enrollment-code-name', 'Test batch');
         await page.click('#host-enrollment-code-lifetime-never');
@@ -190,13 +204,25 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
     if (role === 'requester') {
       assert.equal(await page.visible('#open-alerts'), false);
     } else {
+      if (home === 'overview') {
+        // The bell is on every page, with the number of the overview.
+        await page.eval("location.hash = '#overview'");
+        await page.wait("document.querySelector('.overview h1')", 'the overview', 5000);
+        assert.equal(await page.visible('header #open-alerts'), true);
+        await page.eval("location.hash = '#certificates'");
+        await page.wait("!document.querySelector('.overview') && document.querySelector('#main h1')", 'a page with the alerts button', 5000);
+      }
       assert.equal(await page.visible('header #open-alerts'), true);
       const here = await page.eval('location.hash');
       const warning = { id: 'warn', objectId: 'site', objectName: 'shop.example.test', objectType: 'certificate',
         condition: 'live_expiring', title: 'Expiring soon', message: 'Check the certificate', state: 'open', severity: 'warning' };
       const alerts = [{ ...warning, clearToken: 'a'.repeat(64) }, { ...warning, id: 'old', state: 'closed' },
         { ...warning, id: 'broken', title: 'Delivery failed', severity: 'error', clearToken: 'b'.repeat(64) }];
-      await setAnswers({ ...answers, alerts: { alerts }, jobs: { jobs: [] } });
+      // What the bell lists is what the overview lists: the rows of the server, without those that this account has hidden there.
+      const matter = (a, more = {}) => ({ id: 'alert:' + a.id, level: a.severity === 'error' ? 'red' : 'amber', failed: a.severity === 'error', hidden: false, title: a.title, summary: a.message, cause: { code: a.condition, summary: a.message, evidence: {} }, nextStep: 'Look at it.',
+        page: 'alerts', object: { type: a.objectType, id: a.objectId, name: a.objectName }, certificates: [], systems: [], firstEnd: null, nextAttemptAt: null, alerts: [a], jobs: [], ...more });
+      const incidents = [matter(alerts[2]), matter(alerts[0]), matter({ ...warning, id: 'put-aside' }, { hidden: true })];
+      await setAnswers({ ...answers, alerts: { alerts }, incidents: { incidents, count: 2 }, jobs: { jobs: [] } });
       if (role === 'scoped') {
         // Hold one background request and let four more refreshes overlap it.
         const polls = await page.eval(`(async () => {
@@ -207,7 +233,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           const ready = new Promise(r => { first = r; });
           const waiting = new Promise(r => { release = r; });
           V.api.call = async (name, ...args) => {
-            if (name === 'alerts') { count++; first(); await waiting; return { alerts: ${JSON.stringify(alerts)} }; }
+            if (name === 'incidents') { count++; first(); await waiting; return { incidents: ${JSON.stringify(incidents)}, count: 2 }; }
             return call(name, ...args);
           };
           try {
@@ -221,17 +247,34 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
             return [concurrent, document.querySelector('#alert-count').textContent.trim()];
           } finally { release(); V.api.call = call; view.load = load; }
         })()`);
-        assert.deepEqual(polls, [1, '2 open']);
+        assert.deepEqual(polls, [1, '2 need you']);
+        // A dialog that opened during a read keeps the page below it, and an older read never replaces a newer one, as an answer or as a failure.
+        assert.deepEqual(await page.eval(`(async () => {
+          const V = window.Vernimp, view = V.views[V.current.name], load = view.load, now = V.current.data, open = [];
+          view.load = () => new Promise((resolve, reject) => open.push({ resolve, reject }));
+          try {
+            const below = V.app.reload();
+            V.ui.openModal(V.ui.html\`<h2 id="modal-title">Review</h2>\`);
+            open[0].resolve({ ...now, mark: 'below' }); await below;
+            const kept = V.current.data.mark; V.ui.closeModal();
+            const older = V.app.reload(), newer = V.app.reload();
+            open[2].resolve({ ...now, mark: 'newer' }); await newer;
+            open[1].resolve({ ...now, mark: 'older' }); await older;
+            const answer = V.current.data.mark, failing = V.app.reload(), last = V.app.reload();
+            open[4].resolve({ ...now, mark: 'last' }); await last;
+            open[3].reject(new V.api.ApiError('', { unreachable: true })); await failing;
+            return [kept ?? null, answer, V.current.data.mark, !!document.querySelector('#stale-banner')];
+          } finally { view.load = load; await V.app.reload(); }
+        })()`), [null, 'newer', 'last', false]);
       }
       await page.size(320, 740);
       await page.click('#open-alerts');
-      await page.wait("document.querySelectorAll('#alerts-panel[open] [data-alert-id]').length === 2", 'open alerts only', 4000);
-      assert.equal(await page.eval("document.querySelector('#alerts-panel [data-alert-id]').dataset.alertId"), 'broken');
-      assert.equal(await page.eval("document.querySelector('#alerts-panel a[data-alert-id]').hash"), '#alerts?alert=broken');
+      await page.wait("document.querySelectorAll('#alerts-panel[open] [data-matter]').length === 2", 'what is not hidden', 4000);
+      assert.match(await page.text('#alerts-preview'), /^shop\.example\.test: Delivery failed[^]*1 hidden by you\. Open the overview$/);
+      assert.equal(await page.eval("document.querySelector('#alerts-panel a[data-matter]').hash"), '#alerts?alert=broken');
       assert.equal(await page.eval("document.querySelector('#alerts-panel').scrollWidth <= innerWidth"), true);
-      assert.equal(await page.visible('#clear-alerts'), true);
       await page.wait(`(() => {
-        const bounds = ['clear-alerts', 'refresh-alerts', 'close-alerts'].map(id => document.getElementById(id).getBoundingClientRect());
+        const bounds = ['refresh-alerts', 'close-alerts'].map(id => document.getElementById(id).getBoundingClientRect());
         return bounds.every((b, i) => b.top === bounds[0].top && b.right <= innerWidth && (!i || b.left >= bounds[i - 1].right));
       })()`, 'drawer actions stay aligned at 320 px after opening', 3000);
       assert.equal(await page.eval("document.querySelector('#open-alerts').getAttribute('aria-expanded')"), 'true');
@@ -243,38 +286,9 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       if (role === 'scoped') {
         const before = page.requests.length;
         await page.click('#open-alerts');
-        await page.click('#alerts-panel a[data-alert-id="warn"]');
+        await page.click('#alerts-panel a[data-matter="alert:warn"]');
         await page.wait("document.activeElement?.dataset.alertId === 'warn'", 'focused scoped alert');
         assert.equal(page.requests.slice(before).some((r) => /\/(connection-profiles|backup-status)$/.test(new URL(r.url).pathname)), false);
-        // Server receipts apply only to the list the person actually saw.
-        // Report a fresh observation after clearing the first time.
-        await page.eval(`(() => {
-          const original = window.fetch, alerts = ${JSON.stringify(alerts)};
-          window.acknowledged = [];
-          window.fetch = async (url, opts) => {
-            const path = new URL(url, location.href).pathname;
-            if (path === '/api/v1/alerts/clear' && opts.method === 'POST') {
-              const {tokens} = JSON.parse(opts.body);
-              window.acknowledged.push(tokens);
-              for (const a of alerts) if (tokens.includes(a.clearToken)) a.cleared = true;
-              if (window.acknowledged.length === 1) alerts.push({...alerts[0], id:'fresh', clearToken:'c'.repeat(64), cleared:false});
-              return new Response(null, {status:204});
-            }
-            if (path === '/api/v1/alerts') return Response.json({alerts});
-            return original(url, opts);
-          };
-        })()`);
-        await page.click('#main [data-clear-alerts]');
-        await page.wait("document.querySelector('#panel-cleared-by-you') && document.querySelector('#alert-count').textContent.trim()==='1 open'", 'new occurrence stays in the count');
-        assert.deepEqual(await page.eval('window.acknowledged'), [['a'.repeat(64), 'b'.repeat(64)]]);
-        await page.click('#open-alerts');
-        await page.wait("document.querySelector('#alerts-preview [data-alert-id=fresh]')", 'only the new alert in the drawer');
-        await page.click('#clear-alerts');
-        await page.wait("document.querySelector('#alert-count').hidden && document.querySelector('#alerts-preview a[href*=cleared]')", 'drawer and count clear together');
-        assert.deepEqual(await page.eval('window.acknowledged[1]'), ['c'.repeat(64)]);
-        await page.click('#alerts-preview a[href*=cleared]');
-        await page.wait("document.activeElement?.id === 'panel-cleared-by-you'", 'cleared alerts remain reachable');
-        assert.equal(await page.eval("document.querySelectorAll('#main [data-alert-id]').length"), 4);
       }
       if (role !== 'scoped') {
         await setAnswers({ ...answers, 'notification-rules': { rules: [] }, 'notification-outbox': { messages: [] },
@@ -285,12 +299,14 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
         await page.click('#main-navigation [data-section="settings"]');
         await page.wait("location.hash === '#settings' && document.querySelector('#settings-search')", 'settings index', 4500);
         assert.equal(await page.exists('.settings-index a[href="#settings/users"]'), role === 'admin');
+        const listed = await page.eval("[...document.querySelectorAll('.settings-index a')].map(a=>a.hash)");
+        if (role !== 'admin') assert.deepEqual(settings.filter((hash) => !listed.includes(hash)), [], 'the search shows a ' + role + ' no setting that the settings page keeps from them');
         if (capture && role === 'admin') await page.shot('settings-index', { viewport: true });
         await page.fill('#settings-search', 'teams channel');
         await page.wait("document.querySelectorAll('.settings-index li:not([hidden])').length === 1", 'matching setting', 2500);
         await page.click('.settings-index a[href="#settings/notifications"]');
         await page.wait("document.querySelector('#main h1')?.textContent === 'Notifications'", 'notifications page', 4000);
-        assert.ok(await page.exists('#main a[href="#settings"]'));
+        assert.ok(await page.exists('#page-back a[href="#settings"]'));
         assert.equal(await page.exists('[data-channel-kind="teams"]'), role === 'admin');
         if (role === 'admin') {
           await page.click('[data-channel-kind="teams"]');
@@ -497,7 +513,10 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           { kind: 'other', description: 'Other' }, { kind: 'service', description: 'Website', params: ['site'] },
         ] }] }, jobs: { jobs: [] }, users: { users: [] },
       });
-      const delivered = { ...certificate, state: 'valid', currentVersion: 1, renewalSource: 'ari',
+      const delivered = { ...certificate, state: 'valid', currentVersion: 1, renewalSource: 'ari', notAfter: '2027-02-20T08:00:00Z',
+        status: { level: 'grey', code: 'cannot_see' }, next: { kind: 'renew', at: '2027-01-21T09:00:00Z' },
+        places: [{ bindingId: 'site', label: 'Site', certificate: { id: certificate.id, name: certificate.name }, system: { id: 'gateway', name: 'Shop server' }, consumerId: consumer.id,
+          seen: 'cannot', currentVersion: 1, servedVersion: 0, servedNotAfter: null, checkedAt: null, attemptedAt: null, installed: 'version', installedVersion: 1, installedAt: '2026-12-01T09:00:00Z' }],
         renewalStartsAt: '2027-01-21T09:00:00Z',
         renewalWindow: { startAt: '2027-01-21T00:00:00Z', endAt: '2027-01-22T00:00:00Z' },
         destinations: [{ ...consumer, bindings: [{ id: 'site', label: 'Site', certificateId: certificate.id,
@@ -506,17 +525,17 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       const current = { ...delivered, notAfter: '2027-02-20T08:00:00Z', totalBindings: 1, verifiedBindings: 1, bindingIds: ['site'] };
       const readiness = { ...answers, session: { ...answers.session, user: { ...answers.session.user, source: 'local' } },
         'certificates/cert': delivered, 'setup-guide': { finished: true }, certificates: { certificates: [
-        { ...current, id: 'other', name: 'Customer portal', bindingIds: ['other-site'] },
-        { ...current, pausedBindings: 1, approvalGap: 'deliver', approvalNeededBy: current.renewalStartsAt, environment: 'production' },
-      ] } };
+        { ...current, id: 'other', name: 'Customer portal', bindingIds: ['other-site'], systems: [], status: { level: 'green', code: 'ok' }, renewal: 'renew', next: { kind: 'renew', at: current.renewalStartsAt } },
+        { ...current, pausedBindings: 1, approvalGap: 'deliver', approvalNeededBy: current.renewalStartsAt, environment: 'production', systems: [], status: { level: 'amber', code: 'act' }, renewal: 'approve', next: { kind: 'approve', at: current.renewalStartsAt } },
+      ] }, incidents: { incidents: [{ id: 'certificate:cert:approval', level: 'amber', failed: false, title: 'Approval due', summary: 'Automatic delivery needs an approval.', cause: { code: 'approval_due', summary: 'Automatic delivery needs an approval.', severity: 'warning', evidence: { action: 'deliver' } },
+        nextStep: 'Give the approval.', page: 'certificates/cert', pageName: 'certificate', object: { type: 'certificate', id: 'cert', name: 'Shop' }, certificates: [{ id: 'cert', name: 'Shop', endsAt: current.notAfter, failed: false }], systems: [], firstEnd: current.notAfter,
+        since: null, nextAttemptAt: null, alerts: [{ id: 'due', condition: 'approval_due' }], jobs: [] }] } };
       await setAnswers(readiness);
       await page.goto(dev.info.url + '/?fixture=readiness#overview');
-      await page.wait("document.querySelector('.overview-readiness')", 'renewal summary', 5000);
-      assert.match(await page.text('.overview-readiness'), /1 item needs attention/);
-      assert.match(await page.text('.overview-readiness'), /1 of 2 certificates ready for unattended renewal · 1 needs action/);
-      assert.ok(await page.visible('.overview-certificate-list tbody a'));
-      assert.match(await page.text('.overview-certificate-list tbody'), /Shop[^]*1 paused binding[^]*Delivery approval needed[^]*Customer portal/);
-      assert.equal(await page.text('[data-action=standing-approval]'), 'Review delivery approval…');
+      await page.wait("document.querySelector('#panel-renews')", 'renewal summary', 5000);
+      assert.equal(await page.text('#panel-renews'), '1 of 2 renews by itself');
+      assert.match(await page.text('.work-rows'), /Shop waits for an approval/);
+      assert.equal(await page.text('[data-action=standing-approval]'), 'Approve delivery…');
       const apps = Array.from({ length: 14 }, (_, i) => ({
         id: 'bnd_' + i, consumerId: 'proxy', consumerName: 'Entra Application Proxy', receivesPrivateKey: true,
         publishedApplication: { objectId: 'app-' + i, connectionProfileId: 'directory', inventoryKey: 'key-' + i,
@@ -579,11 +598,11 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       assert.ok(await page.visible('#standing-reduction'));
       assert.match(await page.text('#standing-losses'), /rd.example.test/);
       const beforeConfirm = page.requests.length;
-      await page.fill('#standing-form-password', 'test-only');
+      await page.fill('#standing-form-ownPassword', 'test-only');
       await page.click('#standing-form-submit');
       await page.wait("document.querySelector('#standing-reduction').getAttribute('aria-invalid') === 'true'", 'missing confirmation at checkbox', 3000);
       assert.equal(await page.eval('document.activeElement.id'), 'standing-reduction');
-      assert.equal(await page.eval("document.querySelector('#standing-form-password').value"), '');
+      assert.equal(await page.eval("document.querySelector('#standing-form-ownPassword').value"), '');
       assert.ok(page.requests.slice(beforeConfirm).every(r => r.method === 'GET'));
       await page.check('#standing-reduction');
       assert.equal(await page.text('#standing-loss-error'), '');
@@ -614,9 +633,9 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       assert.ok(await page.visible('#standing-reduction'), 'shortening unlimited coverage needs confirmation');
       await page.eval(`(() => {const e=document.querySelector('#standing-form-endDate'); e.value=''; e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       assert.equal(await page.visible('#standing-reduction'), false);
-      await page.fill('#standing-form-password', 'test-only');
+      await page.fill('#standing-form-ownPassword', 'test-only');
       await page.click('#standing-form-submit');
-      await page.wait("!document.querySelector('#modal').open && document.querySelector('.overview-readiness')", 'saved standing approval', 4000);
+      await page.wait("!document.querySelector('#modal').open && document.querySelector('.overview')", 'saved standing approval', 4000);
       const grants = page.requests.slice(beforeConfirm).filter(r => r.method === 'POST' && new URL(r.url).pathname === '/api/v1/approvals');
       assert.equal(grants.length, 1);
       const grant = JSON.parse(grants[0].body);
@@ -627,16 +646,16 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       for (const width of [1280, 390]) {
         await page.size(width, 900);
         assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth &&
-          [...document.querySelectorAll('.overview-certificate-list, .overview-certificate-list .table-wrap')].every(e => e.scrollWidth <= e.clientWidth + 1)`), 'renewal table at ' + width);
+          [...document.querySelectorAll('.work-rows, .feed')].every(e => e.scrollWidth <= e.clientWidth + 1)`), 'overview at ' + width);
         if (capture) await page.shot('renewal-readiness-' + width, { viewport: true });
       }
       await page.size(1280, 900);
       await setAnswers({ ...answers, 'certificates/cert': delivered });
-      await page.click('.overview-certificate-list tbody a[href="#certificates/cert"]');
-      await page.wait("document.querySelector('.destination [data-action=redeploy]')", 'existing delivery', 5000);
-      assert.ok(await page.exists('[data-action=show-renewal]'));
-      assert.equal(await page.text('a[href="#consumers?certificate=cert"]'), 'Add a destination');
-      assert.ok(await page.exists('.facts dd > time + small [data-action=show-renewal]'));
+      await page.eval("location.hash = '#certificates/cert'");
+      await page.wait("document.querySelector('#certificate-more [data-action=redeploy]')", 'existing delivery', 5000);
+      assert.ok(await page.exists('#certificate-more [data-action=show-renewal]'));
+      assert.equal(await page.eval(`document.querySelector('#certificate-more a[href="#secure?certificate=cert"]').textContent`), 'Add to a system…');
+      assert.match(await page.text('#main'), /The right certificate is installed on Shop server/);
       for (const width of [1280, 390]) {
         await page.size(width, 900);
         assert.deepEqual((await page.eval(SPACING)).tight, [], 'certificate action spacing at ' + width);
@@ -645,16 +664,16 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       // unissued certificate and outside the global job feed.
       const order = { id: 'older', kind: 'issue', subjectType: 'certificate', subjectId: 'recover',
         state: 'failed', issueRecovery: 'collect', createdAt: answers.session.serverTime, error: 'Download interrupted.' };
-      const recover = { ...certificate, id: 'recover', latestIssueJob: order, actions: { forceRenew: { allowed: true } } };
+      const recover = { ...certificate, id: 'recover', latestIssueJob: order, actions: { forceRenew: { allowed: true }, retryOrder: { allowed: true } } };
       await setAnswers({ ...answers, 'certificates/recover': recover });
       await page.eval("location.hash='#certificates/recover'");
       await page.wait("document.querySelector('[data-action=retry-job][data-job=older]:enabled')", 'collect original order', 5000);
-      assert.match(await page.text('#main .actions'), /Retry original order/);
+      assert.match(await page.text('#main'), /Retry original order/);
       assert.equal(await page.exists('#main [data-action=issue], #main [data-action=force-renew]:enabled'), false);
       assert.ok(await page.exists('#main a[href="#jobs/older"]'));
       assert.ok(await page.eval('document.documentElement.scrollWidth <= innerWidth'), 'mobile order recovery');
       await page.size(1280, 900);
-      await setAnswers(answers);
+      await setAnswers({ ...answers, 'system-setups': { systemSetups: [] } });
       const start = page.requests.length;
       await page.eval("location.hash='#discovery/sightings/s1'");
       const review = 'a[href="#consumers/target/bind?certificate=cert&sighting=s1"]';
@@ -671,14 +690,12 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       await page.clickText('Cancel', '#form-host');
       await page.wait(`document.querySelector('${review}')`, 'back to sighting', 5000);
       await page.click('a[href="#certificates/cert"]');
-      await page.wait(`document.querySelector('a[href="#consumers?certificate=cert"]')`, 'certificate without a destination', 5000);
-      assert.match(await page.text('#main .next-step'), /No certificate has been issued yet/);
+      await page.wait(`document.querySelector('a[href="#secure?certificate=cert"]')`, 'certificate without a destination', 5000);
+      assert.match(await page.text('#main'), /No certificate has been issued yet/);
       assert.ok(await page.exists('#main [data-action=issue]'));
-      await page.click('a[href="#consumers?certificate=cert"]');
-      await page.wait(`document.querySelector('a[href="#consumers/target/bind?certificate=cert"]')`, 'select consumer', 5000);
-      await page.click('a[href="#consumers/target/bind?certificate=cert"]');
-      await page.wait("document.querySelector('#binding-form-certificateId')?.value === 'cert'", 'selected certificate', 5000);
-      assert.equal(await page.eval("document.querySelector('#binding-form-kind').value"), '');
+      await page.click('[popovertarget=certificate-more]');
+      await page.click('#certificate-more:popover-open a[href="#secure?certificate=cert"]');
+      await page.wait("/Add a certificate/.test(document.querySelector('#main h1')?.textContent)", 'the choice of the system', 5000);
       assert.ok(page.requests.slice(start).every((r) => r.method === 'GET'), 'review does not write or probe');
 
       // Force expiry with a draft open. A different role must start with its own view.
@@ -720,7 +737,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
   phase('deliveryMaintenance');
   await page.rules([]);
   await page.goto(dev.info.url + '/?sample#overview');
-  await page.wait("document.querySelector('.overview-binding-figure')", 'populated overview', 5000);
+  await page.wait("document.querySelector('.work-row')", 'populated overview', 5000);
   for (const scheme of ['light', 'dark']) {
     await page.scheme(scheme);
     if (capture) await page.shot('inventory-' + scheme, { viewport: true });

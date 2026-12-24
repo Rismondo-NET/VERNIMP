@@ -38,6 +38,10 @@ type ObservedCertificate struct {
 	NotAfter    time.Time `json:"notAfter"`
 	ChainResult string    `json:"chainResult"`
 	NameMatch   bool      `json:"nameMatch"`
+	// DNSNames and SelfSigned describe the certificate for the person who
+	// compares it. DNSNames is a bounded list.
+	DNSNames   []string `json:"dnsNames"`
+	SelfSigned bool     `json:"selfSigned"`
 }
 
 // InspectConnectionCertificate reads the TLS leaf for a proposed device.
@@ -87,7 +91,11 @@ func (a Acting) InspectConnectionCertificate(ctx context.Context, in ConnectionI
 			err = invalid("no HTTPS certificate was returned. Check the management host, port and TLS listener")
 		} else {
 			out = ObservedCertificate{Host: host, Port: in.Port, Fingerprint: got.ServedLeafFingerprint, SPKI: got.ServedLeafSPKI,
-				Subject: got.SubjectCN, Issuer: got.IssuerCN, NotAfter: got.ServedNotAfter, ChainResult: got.ChainResult, NameMatch: got.NameMatch}
+				Subject: got.SubjectCN, Issuer: got.IssuerCN, NotAfter: got.ServedNotAfter, ChainResult: got.ChainResult, NameMatch: got.NameMatch,
+				DNSNames: []string{}, SelfSigned: got.SubjectCN != "" && got.SubjectCN == got.IssuerCN}
+			if got.ServedNames != nil {
+				out.DNSNames = append(out.DNSNames, got.ServedNames.DNSNames...)
+			}
 		}
 	}
 	event.Action, event.Outcome = "connection_certificate.read.outcome", audit.OutcomeOK

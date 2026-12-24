@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"fmt"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
@@ -40,6 +41,11 @@ func (a Acting) SetCertificateArchived(ctx context.Context, id, confirmName stri
 			return nil
 		}
 		action := "certificate.restored"
+		if !archived {
+			if err := checkProfilesInUse(ctx, tx, c.CAProfileID, c.DNSProfileIDs); err != nil {
+				return fmt.Errorf("%w. To use these names again, create a new certificate", err)
+			}
+		}
 		if archived {
 			if err := a.s.checkArchive(ctx, tx, id); err != nil {
 				return err
@@ -47,7 +53,7 @@ func (a Acting) SetCertificateArchived(ctx context.Context, id, confirmName stri
 			action = "certificate.archived"
 			for _, condition := range []string{
 				ConditionExpiring, ConditionApproval, ConditionApprovalDue, conditionRenewalTooSoon, conditionRenewalNotExtended, conditionClockSkew,
-				cause.ManualCSRReady, cause.IssuingCARetired, cause.NameUnreachable, acme.ConditionIssuance,
+				cause.ManualCSRReady, cause.IssuingCARetired, cause.NameUnreachable, acme.ConditionIssuance, cause.RevokedInUse,
 			} {
 				if err := a.s.Audit.CloseAlertWithReason(ctx, tx, "certificate", id, condition, "certificate archived"); err != nil {
 					return err
@@ -73,7 +79,30 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 		return err
 	}
 	if source.Source != "" || externalKey {
-		return conflictf("certificates enrolled by an ACME, SCEP or EST client or signed from an external CSR cannot be archived here")
+		// Its key is not in VERNIMP, so the record here is the only place that
+		// shows it and can revoke it. It stays until the certificate has ended.
+		until, err := store.CertificateValidUntil(ctx, tx, id, s.Clock.Now())
+		if err != nil {
+			return err
+		}
+		if !until.IsZero() {
+			superseded := ""
+			if source.SCEPProfileID != "" {
+				superseded = " for another reason than Superseded"
+			}
+			return conflictf("this certificate was issued for a key outside VERNIMP. It can be removed after it expires on %s, or after you revoke it%s", until.UTC().Format("2006-01-02 15:04 UTC"), superseded)
+		}
+		var open, draft bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id=?1 AND state IN ('pending','issuing')),
+			EXISTS(SELECT 1 FROM csr_enrollments WHERE certificate_id=?1 AND version_id IS NULL)`, id).Scan(&open, &draft); err != nil {
+			return err
+		}
+		if draft {
+			return conflictf("this signing request was never signed. VERNIMP removes it on its own one day after it was prepared")
+		}
+		if open {
+			return conflictf("a request of its device is still open. Let it finish, or close it on the page of the certificate")
+		}
 	}
 	if profiles, err := registrationUse(ctx, tx, id); err != nil {
 		return err
@@ -94,7 +123,7 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 	sources := s.issuers()
 	for _, job := range jobs {
 		if job.State == engine.JobNeedsAttention {
-			return conflictf("resolve the paused issuance job before archiving this certificate")
+			return conflictf("the last order stopped. Close it with Close this order… under Latest order, then remove the certificate")
 		}
 		h, ok := sources.forJob(job).(issuerSubmission)
 		if !ok || job.State == engine.JobSucceeded {
@@ -105,7 +134,7 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 			return err
 		}
 		if pending {
-			return conflictf("resolve the submitted certificate request before archiving")
+			return conflictf("the outcome of an order at the CA is not settled. Retry its job, or close it with Close this order, then remove the certificate")
 		}
 	}
 	var pending bool
@@ -126,7 +155,7 @@ func (s *Service) checkArchive(ctx context.Context, tx *sql.Tx, id string) error
 		return err
 	}
 	if pending {
-		return conflictf("resolve outstanding jobs, CA orders or DNS cleanup before archiving")
+		return conflictf("work on this certificate is not finished: a job, an order at the CA or DNS records of an order. Open its jobs, let them finish or close them, then remove the certificate")
 	}
 	return nil
 }

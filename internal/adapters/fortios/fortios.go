@@ -83,9 +83,11 @@ func (a *Adapter) Manifest() adapters.Manifest {
 		Type:        Type,
 		DisplayName: "FortiGate (FortiOS REST API)",
 		Setup: []string{
-			"Use a dedicated API administrator restricted to the VERNIMP host. Verify management TLS using a trusted chain or public key pin.",
-			"Allow inventory and reference reads, certificate import and updates to the selected settings. Check the actual privileges on your firmware. Keep the previous certificate available for rollback.",
+			"In FortiOS, open System → Administrators and create a REST API administrator. Allow only the address of this VERNIMP server as a trusted host.",
+			"Give it a profile that may read and write certificates and the settings that use them, for example administrator settings and SSL/SSH inspection.",
+			"Copy the API token. FortiOS shows it once.",
 		},
+		SignIn: &adapters.SignIn{Port: 443, Credential: "API token"},
 		Capabilities: adapters.Capabilities{
 			// Identity reports what the device is: claimable for one tenant.
 			ClaimNamespace:               Type,
@@ -394,7 +396,7 @@ func (a *Adapter) read(ctx context.Context, t adapters.Target, k bindingKind, en
 		return nil, err
 	}
 	if len(found) != 1 {
-		return nil, remote.Errorf(remote.Terminal, "fortios: %s %q was not found on the device", k.kind, entry)
+		return nil, remote.Missing(remote.Terminal, "fortios: %s %q was not found on the device", k.kind, entry)
 	}
 	return selected(k, found[0])
 }

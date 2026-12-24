@@ -163,6 +163,18 @@ func TestDiskSpaceTenants(t *testing.T) {
 	if open, message, _ := diskAlert(t, a); !open || !strings.Contains(message, needs[1].directory) || strings.Contains(message, needs[0].directory+" ") {
 		t.Fatalf("open=%v %q", open, message)
 	}
+	if _, message, _ := diskAlert(t, a); strings.Contains(message, "Largest tenants") {
+		t.Fatalf("tenants are named for a volume that they do not use: %q", message)
+	}
+	a.diskFree = func(string) (int64, error) { return 1 << 20, nil }
+	if err := new(diskWatch).check(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListTenants(t.Context(), a.DB.SQL())
+	splitCheck(t, err)
+	if _, message, _ := diskAlert(t, a); !strings.Contains(message, "Largest tenants: ") || !strings.Contains(message, rows[0].Name+" (database ") {
+		t.Fatalf("the largest tenants are not named: %q", message)
+	}
 	for _, child := range a.splitCells {
 		if open, _, _ := diskAlert(t, child); open {
 			t.Fatal("a tenant shows the server's disk space")

@@ -53,6 +53,11 @@ type ConsumerRemoval struct {
 	RetireDeliveryID string
 	// Use is what still depends on the consumer in the database.
 	Use store.ConsumerUse
+	// HistoryClosed: every recorded delivery is settled, so the consumer can
+	// leave the inventory and its history stays.
+	HistoryClosed bool
+	// Drafts are the claimed certificates whose draft plans a delivery here.
+	Drafts []store.ConsumerDraft
 	// RequestRules are the preauthorized request rules naming the consumer.
 	RequestRules int
 	// Reasons are the sentences the refusal of RemoveConsumer gives, each
@@ -86,6 +91,16 @@ func (s *Service) consumerRemoval(ctx context.Context, q store.Querier, c store.
 		return ConsumerRemoval{}, err
 	}
 	use := r.Use
+	if use.DiscoveryDrafts > 0 {
+		if r.Drafts, err = store.ConsumerDrafts(ctx, q, c.ID); err != nil {
+			return ConsumerRemoval{}, err
+		}
+	}
+	if use.Deliveries > 0 {
+		if r.HistoryClosed, err = store.ClosedDeliveryHistory(ctx, q, c.ID, invalidatedPlanRead); err != nil {
+			return ConsumerRemoval{}, err
+		}
+	}
 	if use.Bindings == 0 && use.Deliveries > 0 {
 		candidates, err := store.RetirableDeliveries(ctx, q, c.ID, "")
 		if err != nil {
@@ -106,14 +121,9 @@ func (s *Service) consumerRemoval(ctx context.Context, q store.Querier, c store.
 			}
 		}
 	}
-	r.Reasons = append(r.Reasons, consumerInUse(use, r.RequestRules)...)
+	r.Reasons = append(r.Reasons, consumerInUse(use, r.RequestRules, r.HistoryClosed, r.Drafts)...)
 	r.Removable = len(r.Reasons) == 0
-	if use.Deliveries > 0 && r.RequestRules == 0 && use == (store.ConsumerUse{Deliveries: use.Deliveries}) {
-		r.Archivable, err = store.ClosedDeliveryHistory(ctx, q, c.ID, invalidatedPlanRead)
-		if err != nil {
-			return ConsumerRemoval{}, err
-		}
-	}
+	r.Archivable = r.HistoryClosed && r.RequestRules == 0 && use == (store.ConsumerUse{Deliveries: use.Deliveries})
 	if r.Reasons == nil {
 		r.Reasons = []string{}
 	}
@@ -156,14 +166,9 @@ func (s *Service) doRemoveConsumer(ctx context.Context, actor, id, archiveName s
 		} else if !check.Removable {
 			return conflictf("consumer %q is still in use and was not removed: %s", c.Name, strings.Join(check.Reasons, "; "))
 		}
-		conditions, err := store.OpenConsumerAlerts(ctx, tx, c.ID)
+		conditions, err := s.Audit.CloseRemovedObject(ctx, tx, "consumer", c.ID, c.Name)
 		if err != nil {
 			return err
-		}
-		for _, condition := range conditions {
-			if err := s.Audit.CloseAlertWithReason(ctx, tx, "consumer", c.ID, condition, strings.Replace(action, ".", " ", 1)); err != nil {
-				return err
-			}
 		}
 		if err := remove(ctx, tx, c.ID); err != nil {
 			return err
@@ -191,7 +196,7 @@ func (s *Service) requestGrantsFor(id string) int {
 
 // consumerInUse says, for each kind of dependency, what holds the consumer
 // and, where the console offers a way, how to resolve it.
-func consumerInUse(use store.ConsumerUse, grants int) []string {
+func consumerInUse(use store.ConsumerUse, grants int, historyClosed bool, drafts []store.ConsumerDraft) []string {
 	var out []string
 	add := func(n int, one, many string) {
 		switch {
@@ -203,8 +208,13 @@ func consumerInUse(use store.ConsumerUse, grants int) []string {
 	}
 	add(use.Bindings, "it has a binding (remove it on the consumer first)",
 		"it has %d bindings (remove them on the consumer first)")
-	add(use.Deliveries, "a delivery to it is recorded and its history keeps the consumer (pause the consumer instead)",
-		"%d deliveries to it are recorded and their history keeps the consumer (pause the consumer instead)")
+	if historyClosed {
+		add(use.Deliveries, "a delivery to it is recorded (choose Remove from inventory on the consumer, which keeps the history)",
+			"%d deliveries to it are recorded (choose Remove from inventory on the consumer, which keeps the history)")
+	} else {
+		add(use.Deliveries, "a delivery to it is not settled (open it in Deliveries and finish it, roll it back or retire it)",
+			"%d deliveries to it are recorded and not all of them are settled (open them in Deliveries and finish them, roll them back or retire them)")
+	}
 	add(use.OpenJobs, "a job for it is queued, running or waiting for attention (let it finish or resolve it in Jobs)",
 		"%d jobs for it are queued, running or waiting for attention (let them finish or resolve them in Jobs)")
 	add(use.OpenRequests, "an open certificate request asks for delivery to it (let it finish or reject it in Requests)",
@@ -213,9 +223,10 @@ func consumerInUse(use store.ConsumerUse, grants int) []string {
 		"%d active approvals name it or its bindings (revoke them in Approvals or let them expire)")
 	add(use.UnreadableApprovals, "an active approval is stored in a form this server cannot read, so it may name it (revoke it in Approvals or let it expire)",
 		"%d active approvals are stored in a form this server cannot read, so they may name it (revoke them in Approvals or let them expire)")
-	add(use.DiscoveryDrafts, "a discovery claim proposes a binding on it and keeps the consumer",
-		"%d discovery claims propose a binding on it and keep the consumer")
-	add(grants, "a preauthorized request rule in the server configuration names it (remove it from request_policy first)",
-		"%d preauthorized request rules in the server configuration name it (remove them from request_policy first)")
+	for _, d := range drafts {
+		out = append(out, fmt.Sprintf("the draft for certificate %q plans a delivery to it (open the certificate in Discovery and choose Remove draft)", d.CertificateName))
+	}
+	add(grants, "a rule for automatic review names it (remove the rule under Settings > Server settings > Certificate requests first)",
+		"%d rules for automatic review name it (remove the rules under Settings > Server settings > Certificate requests first)")
 	return out
 }

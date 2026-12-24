@@ -33,5 +33,6 @@
   "tick_seconds": 2,
   "allow_public_listen": false,
   "public_url": "",
-  "update_repository": ""
+  "update_repository": "",
+  "preparing_tenants": false
 }

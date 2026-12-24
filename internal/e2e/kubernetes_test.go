@@ -544,6 +544,16 @@ func TestKubernetesInTenants(t *testing.T) {
 	if len(places) != 1 {
 		t.Fatalf("%v", places)
 	}
+	// Its own administrators replace the CA certificate of the cluster.
+	path := "/api/v1/connection-profiles/" + conn + "/trusted-roots"
+	next := map[string]any{"trustedRootsPem": d.ReplaceCA()}
+	if code, _ := s.enter("beta").status(t, "PUT", path, next); code != 404 {
+		t.Fatalf("another tenant replaced the CA certificate: %d", code)
+	}
+	alpha.must(t, 200, "PUT", path, next)
+	if code, out := alpha.status(t, "POST", "/api/v1/connection-profiles/"+conn+"/test-connection", nil); code != 204 {
+		t.Fatalf("test over the new CA certificate: %d %s", code, out)
+	}
 	// Another tenant sees neither the connection nor a network of its own.
 	beta := s.enter("beta")
 	if code, _ := beta.status(t, "POST", "/api/v1/connection-profiles/"+conn+"/inventory", nil); code != 404 {

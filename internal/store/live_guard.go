@@ -142,7 +142,8 @@ func authorizeLive(action sqlite.AuthorizerActionCode, name, arg, _, _ string) s
 		case "page_size", "page_count", "freelist_count", "database_list", "schema_version",
 			"journal_mode", "secure_delete", "synchronous", "busy_timeout", "query_only", "trusted_schema",
 			"foreign_keys", "ignore_check_constraints", "defer_foreign_keys", "read_uncommitted", "writable_schema":
-			if arg == "" {
+			// TxSoon shortens the wait for the lock and puts it back.
+			if arg == "" || strings.EqualFold(name, "busy_timeout") && (arg == busyWait || arg == soonWait) {
 				return sqlite.AuthorizerOK
 			}
 		}

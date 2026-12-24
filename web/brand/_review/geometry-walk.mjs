@@ -46,7 +46,7 @@ const FACTS = `(() => {
  * would be without their own margin, which shows that the measure sees them.
  */
 export const SPACING = `(() => {
-  const rows = document.querySelectorAll('#main :is(.actions, .action-bar, .row-actions, .worklist-buttons), #main :not(.actions, .row-actions, .worklist-buttons) > :is(button, a.button)');
+  const rows = document.querySelectorAll('#main :is(.actions, .action-bar, .row-actions, .worklist-buttons), #main :not(.actions, .row-actions, .worklist-buttons) > :is(button:not(.link-button), a.button)');
   const tight = [];
   const held = [];
   for (const row of rows) {
@@ -54,7 +54,8 @@ export const SPACING = `(() => {
     let node = row;
     while (!node.previousElementSibling && node.parentElement && node.parentElement.id !== 'main') node = node.parentElement;
     const prev = node.previousElementSibling;
-    if (!prev || !prev.getClientRects().length) continue;
+    // The line that opens a fold keeps its distance with its own padding, as a button that looks like a link does.
+    if (!prev || !prev.getClientRects().length || prev.tagName === 'SUMMARY') continue;
     const gap = () => row.getBoundingClientRect().top - prev.getBoundingClientRect().bottom;
     const name = prev.tagName.toLowerCase() + (prev.className ? '.' + String(prev.className).trim().split(/\\s+/).join('.') : '');
     const now = gap();

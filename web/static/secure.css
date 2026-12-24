@@ -1,0 +1,447 @@
+/* "Secure a system" (views-secure.js). Rows are one grid, so names, certificates and dates line up down the page. */
+.secure-list,
+.secure-places,
+.secure-names,
+.secure-approvals {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.secure-list > li + li,
+.secure-places > li + li {
+  border-top: 1px solid var(--line);
+}
+.secure-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-5);
+  color: var(--ink);
+  text-decoration: none;
+}
+/* Systems: name, type and address line up down the list. */
+#secure-systems .secure-row {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 5fr) 8rem;
+  min-height: 44px;
+}
+.secure-about {
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  overflow-wrap: anywhere;
+}
+#secure-systems .secure-tail {
+  justify-content: space-between;
+}
+a.secure-row:hover {
+  background: var(--hover);
+}
+a.secure-row:focus-visible {
+  outline-offset: -2px;
+}
+.secure-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.secure-name strong,
+.secure-name small,
+.secure-now small {
+  display: block;
+}
+.secure-name strong {
+  font-weight: var(--weight-semibold);
+}
+.secure-name small,
+.secure-now small {
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.secure-tail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+}
+.secure-chevron {
+  color: var(--muted);
+  font-size: var(--type-overlay);
+  line-height: 1;
+}
+.secure-go {
+  color: var(--link);
+}
+.secure-filter {
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--line);
+}
+.secure-filter input {
+  width: min(100%, 24rem);
+}
+.secure-none {
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+}
+.secure-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+
+/* An action inside a line of text looks like the link it reads as. */
+:is(.secure-check, .secure-read, .secure-end, .secure-confirm, .panel) button.link {
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  color: var(--link);
+  font-weight: var(--weight-regular);
+}
+:is(.secure-check, .secure-read, .secure-end, .secure-confirm, .panel) button.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.secure-confirm > .actions button.link {
+  min-height: var(--control-height);
+}
+
+.secure-cause > * + * {
+  margin-top: var(--space-3);
+}
+
+/* Places: one line to choose, one line below it for the check of a chosen place. */
+.secure-pick,
+.secure-option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1.2fr) minmax(0, 1fr) 11.5rem;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-height: 56px;
+  /* The text lines up with the panel's title; the hover surface reaches past it. */
+  padding: var(--space-2) var(--space-3);
+  margin: 0 calc(-1 * var(--space-3));
+  border-radius: var(--radius);
+  font-weight: var(--weight-regular);
+  cursor: pointer;
+}
+.secure-pick:hover,
+.secure-option:hover {
+  background: var(--hover);
+}
+.secure-pick input,
+.secure-option input,
+.secure-dns input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+}
+.secure-when > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: var(--space-2);
+}
+.secure-when {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.secure-check {
+  padding: 0 0 var(--space-3) calc(18px + var(--space-4));
+  font-size: var(--type-supporting);
+}
+.secure-check > p {
+  margin: 0;
+}
+.secure-address {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) 7rem;
+  gap: var(--space-3);
+}
+.secure-address input,
+.secure-setting :is(input, select),
+.secure-typed :is(input, select),
+.secure-ca select,
+.secure-password input {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-1);
+}
+.secure-setting {
+  display: block;
+  max-width: 26rem;
+  margin-top: var(--space-3);
+}
+.secure-typed small {
+  color: var(--muted);
+}
+.secure-check > .hint {
+  margin-top: var(--space-2);
+}
+.secure-more {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.secure-more > summary {
+  padding: var(--space-3) 0;
+  color: var(--link);
+  cursor: pointer;
+}
+.secure-label + .secure-list .secure-row {
+  padding-inline: 0;
+}
+.secure-more .secure-row {
+  padding-inline: var(--space-3);
+}
+.secure-typed {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 26rem;
+  padding: 0 0 var(--space-3);
+}
+.secure-read {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.secure-wait {
+  margin: 0;
+  padding: var(--space-4) 0;
+  color: var(--muted);
+}
+.secure-note {
+  margin: 0;
+  padding: var(--space-2) 0 var(--space-3);
+}
+
+/* The certificate */
+.secure-options {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.secure-options > .secure-more {
+  margin: 0;
+}
+.secure-new {
+  max-width: 46rem;
+  padding: var(--space-2) 0 0 calc(18px + var(--space-4));
+}
+#secure-certificate-body > .secure-new:first-child {
+  padding-inline: 0;
+}
+.secure-label {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-body);
+  font-weight: var(--weight-semibold);
+}
+.secure-names > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-height: 40px;
+}
+.secure-names small {
+  font-size: var(--type-supporting);
+  overflow-wrap: anywhere;
+}
+.secure-dns {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+  margin: 0;
+  font-weight: var(--weight-regular);
+  cursor: pointer;
+}
+.secure-dns input {
+  flex: none;
+}
+.secure-bad {
+  color: var(--red);
+}
+.secure-add-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.secure-add-name :is(input, button) {
+  height: var(--control-height);
+  min-height: 0;
+  margin: 0;
+}
+.secure-add-name input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 22rem;
+}
+.secure-ca {
+  display: block;
+  max-width: 26rem;
+  margin: var(--space-4) 0 0;
+}
+.secure-new > .notice {
+  margin: var(--space-4) 0 0;
+}
+.secure-new .error-text:empty,
+#secure-form > .error-text:empty,
+.secure-confirm .error-text:empty,
+.secure-typed .error-text:empty {
+  display: none;
+}
+
+/* Review */
+.secure-summary {
+  max-width: 60rem;
+}
+.secure-summary small {
+  color: var(--muted);
+}
+.secure-confirm {
+  max-width: 46rem;
+  margin-top: var(--space-5);
+}
+.secure-approvals {
+  padding-inline-start: var(--space-5);
+  list-style: disc;
+}
+.secure-approvals li {
+  margin-block: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.track .secure-approvals li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+}
+.track .secure-approvals strong {
+  display: inline;
+  font-size: inherit;
+}
+.secure-password {
+  max-width: 22rem;
+  margin-top: var(--space-4);
+}
+.secure-ask {
+  margin-top: var(--space-4);
+}
+.secure-ask code {
+  user-select: all;
+}
+
+/* Progress: the stage track, standing up. */
+.track.secure-track {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  max-width: 60rem;
+}
+.secure-track > li {
+  position: relative;
+  gap: var(--space-4);
+  padding: 0 0 var(--space-5);
+  border: 0;
+  line-height: var(--leading-body);
+}
+.secure-track > li:last-child {
+  padding-bottom: 0;
+}
+.secure-track > li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-block: 30px 4px;
+  inset-inline-start: 12px;
+  border-inline-start: 2px solid var(--line-strong);
+}
+.secure-track > li.is-complete:not(:last-child)::before {
+  border-color: var(--success);
+}
+.secure-track .track-copy {
+  flex: 1 1 0;
+}
+.secure-track .track-copy > strong {
+  font-size: var(--type-body);
+}
+.secure-track .is-pending .track-copy > strong {
+  color: var(--muted);
+  font-weight: var(--weight-regular);
+}
+.secure-track .track-copy > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.secure-track .track-copy time {
+  display: inline;
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.secure-track :is(.cause, .actions) {
+  margin-top: var(--space-3);
+}
+.secure-end button.link {
+  padding: 0;
+}
+.secure-end {
+  margin-top: var(--space-4);
+}
+
+/* A label at the end of a line of text sits on that line. */
+:is(.secure-new, .secure-summary small, .secure-option) .state {
+  margin-inline-start: var(--space-1);
+  vertical-align: middle;
+}
+
+@media (max-width: 1000px) {
+  #secure-systems .secure-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--space-3);
+  }
+  #secure-systems .secure-row > :not(.secure-tail) {
+    grid-column: 1;
+  }
+  #secure-systems .secure-tail {
+    grid-area: 1 / 2 / span 3;
+    gap: var(--space-3);
+  }
+  .secure-about:empty {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  .secure-pick,
+  .secure-option {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .secure-pick > :not(input, .secure-name),
+  .secure-option > :not(input, .secure-name) {
+    grid-column: 2;
+    text-align: start;
+  }
+  .secure-names > li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-bottom: var(--space-2);
+  }
+  .secure-names small {
+    padding-inline-start: calc(18px + var(--space-3));
+  }
+  .secure-row {
+    padding-inline: var(--space-4);
+  }
+  .secure-submit button,
+  .secure-confirm > .actions > :is(button, .button) {
+    flex: 1 1 100%;
+  }
+}
+@media (pointer: coarse) {
+  .secure-dns {
+    min-height: 44px;
+  }
+}

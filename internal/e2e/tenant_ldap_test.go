@@ -163,8 +163,7 @@ func TestTenantDirectories(t *testing.T) {
 	if got := provider.must(t, 200, "GET", tenantLDAPPath+"/config", nil); got["version"] != float64(0) || got["code"] != "" {
 		t.Fatalf("another tenant sees the directory: %v", got)
 	}
-	if n := s.count(s.cell("beta"), `SELECT count(*) FROM audit_log WHERE action IN ('sign_in.configured','sign_in.activated') AND json_extract(detail,'$.correlationId') IN
-		(SELECT json_extract(detail,'$.correlationId') FROM audit_log WHERE outcome='intended')`); n != 4 {
+	if n := s.count(s.cell("beta"), `SELECT count(*) FROM audit_log WHERE action IN ('sign_in.configured','sign_in.activated') AND outcome='ok' AND json_extract(detail,'$.correlationId') IS NOT NULL`); n != 2 {
 		t.Fatalf("the tenant's journal has %d entries of its directory", n)
 	}
 
@@ -429,6 +428,8 @@ func TestTenantDirectoryOfSuspendedTenant(t *testing.T) {
 	// The shared directory drops beta's group while beta is closed.
 	cfg := provider.must(t, 200, "GET", ldapPath+"/config", nil)
 	s.want(provider, 200, "POST", ldapPath+"/deactivate", map[string]any{"version": cfg["version"], "ownPassword": adminPassword})
+	s.a.TenantsPass(s.ctx) // ends the suspension
+	s.a.TenantsPass(s.ctx) // closes the database
 	s.want(provider, 200, "POST", tenantStateURL, map[string]string{"id": "beta", "previousState": "suspended", "state": "active"})
 	cellOK(t, s.a.Close())
 	s.a, err = app.New(w.ctx, w.cfg, opt)

@@ -13,6 +13,8 @@ func TestRetiredConsumerUpgrade(t *testing.T) {
 	ctx := t.Context()
 	db := openReferenceAt(t, ctx, 71)
 	defer db.Close()
+	// Deliveries are read with this column of migration 0138.
+	migrationFixtures(t, db, `ALTER TABLE deployments ADD COLUMN separated_from TEXT NOT NULL DEFAULT ''`)
 	q := db.SQL()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	must := func(err error) {

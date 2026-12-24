@@ -1,30 +1,12 @@
-// Server identity and agent links use the same approved origins. Only a
-// server identity change needs the daemon to re-open its listeners.
+// The console certificate and the address for agent links. The address of the
+// server itself is one of the server settings, where it is tried first.
 (() => {
   'use strict';
   const V = window.Vernimp;
   const { api, ui } = V;
-  const { html, $, panel, button, openModal, closeModal, toast, may } = ui;
+  const { html, $, panel, button, linkButton, openModal, closeModal, toast, may } = ui;
   const admin = () => may('manage') && !api.isSample();
   const address = value => value ? html`<code class="break">${value}</code>` : 'Not set';
-  const serviceSettings = (settings) => settings && admin() && panel('Server settings', html`<dl class="definition">
-    <div><dt>Console listener</dt><dd>${address(settings.consoleListen)}
-      <small>${settings.publicAllowed ? 'The server permits a public listen address.' : 'Restricted to private or loopback addresses.'}</small></dd></div>
-    <div><dt>Allowed host names</dt><dd>${settings.allowedHosts.map(name => html`<div>${address(name)}</div>`)}</dd></div>
-    <div><dt>Agent listener</dt><dd>${settings.agentListen ? address(settings.agentListen) : 'Off'}
-      <small>${settings.agentListen ? 'Agents use the internal CA. Confirm that each computer can reach this address.' : 'Enable a private listener on the server before enrolling a host.'}</small></dd></div>
-    <div><dt>Fallback certificate</dt><dd>${settings.fileTLS ? 'Certificate file on the server' : 'Internal CA'}</dd></div>
-    <div><dt>Scheduler interval</dt><dd>${settings.tickSeconds === 1 ? '1 second' : `${settings.tickSeconds} seconds`}</dd></div>
-  </dl>
-  <details class="destination"><summary>Change host names or enable the agent listener</summary>
-    <p>These are the settings loaded at startup. Changing the link address above leaves both listeners in place.</p>
-    <p>On a managed server, ask the host administrator to run <code class="break">/opt/vernimp/current/vernimp-installer reconfigure</code> as root for host names or the default address. Keep the listen IP first and review the changes before the restart. The console listener and data directory are fixed at installation.</p>
-    <p>For agents, set <code>worker_listen</code> to a separate private address and port in the server configuration. Use an allowed DNS name that resolves to it. Restart the service, check its health and return to <a href="#hosts">Hosts</a> to download the agent.</p>
-  </details>
-  <details class="destination"><summary>Check the service on the server</summary>
-    <p>From a trusted administrator terminal, check the installed version and service state with <code class="break">/opt/vernimp/current/vernimp-installer status</code>. Review recent errors with <code class="break">journalctl -u vernimpd.service -n 50 --no-pager</code>.</p>
-    <p>The host administrator maintains the service account, scheduler interval and application files. Keep the service account restricted and check for <a href="#settings/updates">updates in progress</a> before maintenance.</p>
-  </details>`);
   // One explanation for both panels when no address can be chosen: the fix is the console
   // certificate panel at the top of this page, so the notice leads there.
   const noEligible = () => html`<p class="notice" id="no-eligible-address">No address can be chosen yet. An address needs an allowed host name
@@ -36,7 +18,7 @@
     load: () => V.consoleTLS.load(),
     busy: ({ rows }) => rows.some(({ binding, order }) => V.model.isActive(binding.deployment) || ['queued', 'running'].includes(order?.latestIssueJob?.state)),
     render(data) {
-      const { publicUrl, options, selectedUrl, agentUrl, serverUrl, defaultUrl } = data;
+      const { publicUrl, options, selectedUrl, agentUrl } = data;
       const stale = selectedUrl && !options.includes(selectedUrl);
       const canChoose = !publicUrl && options.length > 0;
       // Shown once: in the agent panel while it has no address, otherwise in the server panel.
@@ -51,15 +33,11 @@
           { actions: admin() && (canChoose || selectedUrl) && button(canChoose ? 'Choose agent address…' : 'Clear saved preference…',
             { action: 'choose-agent-url', tone: canChoose ? 'primary' : '' }) })}
         ${panel('Server address', html`<p>${address(publicUrl)}</p>
-          <p>Use the HTTPS address people open on your LAN. This setting (<code>public_url</code>) controls
-          <a href="#settings/signin">Microsoft sign-in</a>, <a href="#settings/notifications">notification links</a> and Windows agent links.
+          <p>The HTTPS address people open on your network. <a href="#settings/signin">Microsoft sign-in</a>, <a href="#settings/notifications">notification links</a>, ACME directories and Windows agent links use it.
           It does not expose the console to the internet.</p>
-          ${serverUrl && serverUrl === publicUrl && !options.includes(serverUrl) && html`<p class="notice" role="alert">This address is still active, but the console cannot confirm TLS coverage. Check the console certificate before using its links.</p>`}
-          ${serverUrl && serverUrl !== publicUrl && html`<p class="notice">Saved address ${address(serverUrl)} is not active. Review the current installation defaults and eligible names.</p>`}
-          <p class="hint">${defaultUrl ? html`Installation default ${address(defaultUrl)}. ` : 'No installation default. '}Saving an address change briefly reloads VERNIMP.</p>
-          ${blockedIn === 'server' && !serverUrl && noEligible()}`,
-          { actions: admin() && (options.some(value => value !== defaultUrl) || serverUrl) && button(publicUrl ? 'Change server address…' : 'Set server address…', { action: 'edit-server-url' }) })}
-        ${serviceSettings(data.hostSettings)}`;
+          ${publicUrl && !options.includes(publicUrl) && html`<p class="notice" role="alert">The console cannot confirm that a certificate covers this address. Check the console certificate before using its links.</p>`}
+          ${blockedIn === 'server' && !publicUrl && noEligible()}`,
+          { actions: admin() && linkButton(publicUrl ? 'Change server address…' : 'Set server address…', '#settings/server/console?setting=public_url') })}`;
     },
   };
 
@@ -153,7 +131,7 @@
 
   // Do not guess whether a write completed. Refresh the effective setting
   // before reporting success, including after a lost response during reload.
-  function review({ title, before, after, impact, label, save, verify, back, success, reload = false }) {
+  function review({ title, before, after, impact, label, save, verify, back, success }) {
     const root = openModal(html`<h2 id="modal-title">${title}</h2>
       <dl class="facts"><div><dt>Current</dt><dd class="break">${before}</dd></div>
         <div><dt>Proposed</dt><dd class="break">${after}</dd></div></dl>
@@ -191,22 +169,16 @@
         }
       }
       close.textContent = 'Close';
-      status.textContent = reload ? 'Waiting for VERNIMP to return and confirm its address…' : 'Checking the saved ranges…';
-      for (let attempt = 0; attempt < (reload ? 12 : 1) && onView(); attempt++) {
-        if (attempt) await new Promise(resolve => setTimeout(resolve, 1000));
-        if (!onView()) return;
-        let saved;
-        try {
-          saved = await verify();
-        } catch (error) {
-          if (!error.unreachable && error.status !== 503) break;
-        }
-        if (saved && onView()) {
-          if (status.isConnected) closeModal();
-          toast(success);
-          await V.app.reload();
-          return;
-        }
+      status.textContent = 'Checking the saved ranges…';
+      let saved = false;
+      try {
+        saved = onView() && await verify();
+      } catch { /* the message below says what to do */ }
+      if (saved && onView()) {
+        if (status.isConnected) closeModal();
+        toast(success);
+        await V.app.reload();
+        return;
       }
       if (!status.isConnected) {
         if (onView()) await V.app.reload();
@@ -257,49 +229,5 @@
     $('#server-change-proposal', root).focus();
   }
 
-  function editOrigin(data, draft) {
-    if (!admin()) return;
-    const { publicUrl, options, revision, defaultUrl, serverUrl, selectedUrl } = data;
-    const choices = options.filter(value => value !== defaultUrl);
-    const root = openModal(html`<h2 id="modal-title">Server address</h2>
-      <p>Choose an allowed address covered by the console certificate. Make sure users and agents can open it on your network.</p>
-      <div id="origin-editor"></div>`);
-    V.forms.mount($('#origin-editor', root), {
-      id: 'server-change', labelledBy: 'modal-title', submit: 'Review changes', onCancel: closeModal,
-      fields: [{ name: 'proposal', type: 'select', label: 'Console HTTPS address', noPlaceholder: true, flag: false,
-        value: draft ?? (choices.includes(serverUrl) ? serverUrl : ''),
-        options: [{ value: '', label: defaultUrl ? `Installation default (${defaultUrl})` : 'No server address' },
-          ...choices.map(value => ({ value, label: value + (value === location.origin ? ' (current browser)' : '') }))] }],
-      async onSubmit({ proposal }) {
-        if (proposal === serverUrl && (proposal || defaultUrl) === publicUrl)
-          throw new api.ApiError('Choose a different address or cancel.');
-        return proposal;
-      },
-      onSuccess(proposal) {
-        const effective = proposal || defaultUrl;
-        const reload = effective !== publicUrl;
-        const link = options.includes(selectedUrl) ? `Agents will use ${selectedUrl}.` : 'Agent links will turn off.';
-        review({
-          title: 'Review server address', before: address(publicUrl), after: address(effective),
-          impact: html`${reload ? html`<strong>VERNIMP will briefly pause and reload.</strong>
-            ${effective ? 'Agent and notification links, ACME directory addresses and default CA publication URLs will change.'
-              : `Removing the address disables inbound ACME enrollment and full notification links. ${link}`}
-            ${effective ? html`For Microsoft sign-in, register <code class="break">${effective}/api/v1/auth/entra/callback</code> before switching. Keep the old redirect until sign-in works.`
-              : 'Check the fallback redirect in Sign-in settings and keep a local administrator sign-in available.'}`
-            : 'This removes an inactive preference. The current address stays active.'}`,
-          label: reload ? 'Save and reload' : 'Clear preference', reload,
-          save: () => api.call('setConsoleAddress', { body: { revision, serverUrl: proposal } }),
-          async verify() {
-            const saved = await api.call('consoleAddress');
-            return saved?.serverUrl === proposal && saved.publicUrl === effective;
-          },
-          back: () => editOrigin(data, proposal), success: 'Server address saved and active.',
-        });
-      },
-    });
-    $('select', root).focus();
-  }
-
   V.actions.register('edit-network-ranges', () => editNetworks(V.current.data));
-  V.actions.register('edit-server-url', () => editOrigin(V.current.data));
 })();

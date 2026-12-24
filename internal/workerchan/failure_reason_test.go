@@ -2,6 +2,7 @@ package workerchan
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -37,6 +38,9 @@ func TestFailedReportAcceptsOnlyReasonCodes(t *testing.T) {
 		`{"reason":"binding_iis_write_held","detail":"10.0.0.5:443"}`,
 		`{"reason":"binding_iis_tls_flags_unsupported","detail":"disable_http2+disable_legacy_tls"}`,
 		`{"reason":"binding_service_changed","detail":"ExampleReport+MSSQL$PROD01"}`,
+		`{"reason":"binding_adfs_mode_unclear","detail":"certauth.sts.example.test:443+sts.example.test:49443"}`,
+		`{"reason":"binding_adfs_mode_unclear","detail":"certauth.sts.example.test:443=abababababababababababababababababababab=20270321+sts.example.test:49443=abababababababababababababababababababab+clientport=443"}`,
+		`{"reason":"binding_adfs_node_unchanged","detail":"fs2.example.test+fs3.example.test"}`,
 		`{"reason":"unknown"}`,
 	} {
 		got, err := failedReport(bindOperation("iis"), ok)
@@ -84,6 +88,8 @@ func TestFailedReportNeverKeepsWhatItDoesNotKnow(t *testing.T) {
 		`{"reason":"binding_service_restored","detail":"MSSQL$PROD01"}`:                  `{"reason":"binding_service_restored"}`,
 		`{"reason":"binding_service_down","detail":"` + strings.Repeat(long, 7) + `"}`:   `{"reason":"binding_service_down"}`,
 		`{"reason":"binding_iis_write_held","detail":"*:443 SECRET"}`:                    `{"reason":"binding_iis_write_held"}`,
+		`{"reason":"binding_adfs_mode_unclear","detail":"sts.example.test SECRET"}`:      `{"reason":"binding_adfs_mode_unclear"}`,
+		`{"reason":"binding_adfs_mode_unclear","detail":"sts.example.test:443=SECRET"}`:  `{"reason":"binding_adfs_mode_unclear"}`,
 		`{"reason":"binding_iis_write_held","detail":"*:443\nSECRET"}`:                   `{"reason":"binding_iis_write_held"}`,
 		`{"reason":"binding_http_sys_absent_sni","detail":"HOST.example:443"}`:           `{"reason":"binding_http_sys_absent_sni"}`,
 		`{"reason":"binding_http_sys_other_changed","detail":"10.0.0.1:443"}`:            `{"reason":"binding_http_sys_other_changed"}`,
@@ -136,5 +142,31 @@ func TestReasonListIsTheAgents(t *testing.T) {
 	slices.Sort(server)
 	if len(agent) < 20 || !slices.Equal(agent, server) {
 		t.Fatalf("agent: %v\nserver: %v", agent, server)
+	}
+}
+
+// Only the agent's statement that the lease of a service change ran out before
+// the write lets the server order that change again.
+func TestFailedWritesLeavesOutAServiceChangeThatRanOutOfTime(t *testing.T) {
+	f := newGateFixture(t, *ldaps())
+	for i, tc := range []struct {
+		target, result string
+		count          int
+	}{
+		{FederationBinding, `{"reason":"lease_expired"}`, 0},
+		{SQLServerBinding, `{"reason":"lease_expired"}`, 0},
+		{FederationBinding, `{"reason":"binding_adfs_out_of_time"}`, 1}, // changed and taken back
+		{FederationBinding, `{}`, 1},
+		{"iis", `{"reason":"lease_expired"}`, 1},
+	} {
+		raw, err := json.Marshal(bindOperation(tc.target))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(`INSERT INTO worker_operations(id,call_key,host_id,job_id,delivery_id,state,operation,offered_ms,lease,expires_ms,reported_status,result)
+			VALUES(?,?,'wrk_test','job_test','dep_test','reported',?,0,'',0,'failed',?)`, fmt.Sprintf("wop_%d", i), fmt.Sprintf("job_test/%d/bind/1", i), string(raw), tc.result)
+		if n, err := f.c.FailedWrites(t.Context(), "job_test", i, "bind", Bind); err != nil || n != tc.count {
+			t.Errorf("%s %s: %d %v", tc.target, tc.result, n, err)
+		}
 	}
 }

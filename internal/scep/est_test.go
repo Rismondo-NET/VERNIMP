@@ -471,7 +471,7 @@ func TestESTProfileRules(t *testing.T) {
 	if err != nil || p.Status != "listener_needed" || p.URL != "" {
 		t.Fatalf("profile without a listener = %+v, %v", p, err)
 	}
-	if _, _, err := w.s.CreateProfile(w.ctx, "admin", ProfileInput{Name: "Another", CAID: w.ca, Settings: p.Settings}); err == nil || !strings.Contains(err.Error(), "est_listen") {
+	if _, _, err := w.s.CreateProfile(w.ctx, "admin", ProfileInput{Name: "Another", CAID: w.ca, Settings: p.Settings}); err == nil || !strings.Contains(err.Error(), "EST listener") {
 		t.Fatalf("a profile without a listener: %v", err)
 	}
 	// A policy stored before EST existed is a SCEP profile and stays unchanged.

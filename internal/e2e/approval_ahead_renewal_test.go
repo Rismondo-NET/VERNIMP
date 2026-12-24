@@ -57,7 +57,16 @@ func TestApprovalAheadWarnsUpdatesAndClosesThenRenewsWithDeliveries(t *testing.T
 	if renewalAlert(w, "approval_due") != nil {
 		t.Fatal("advance notice opened too early")
 	}
+	asks := func(early any) {
+		t.Helper()
+		cert := w.get("/api/v1/certificates/" + w.certID)
+		if next, code := cert["next"].(map[string]any), cert["status"].(map[string]any)["code"]; next["kind"] != "approve" || next["early"] != early || (code == "act") != (early == nil) {
+			t.Fatalf("status %v, next %v", cert["status"], next)
+		}
+	}
+	asks(true)
 	w.clk.Set(at.Add(-5 * renewalDay))
+	asks(nil)
 	scheduleRenewal(w)
 	first := renewalAlert(w, "approval_due")
 	w.expect(first, "certificateId", w.certID)
@@ -78,7 +87,7 @@ func TestApprovalAheadWarnsUpdatesAndClosesThenRenewsWithDeliveries(t *testing.T
 	w.clk.Advance(time.Minute)
 	scheduleRenewal(w)
 	updated := renewalAlert(w, "approval_due")
-	if updated["id"] != first["id"] || !strings.Contains(updated["message"].(string), w.bindingID) || updated["updatedAt"] == first["updatedAt"] {
+	if updated["id"] != first["id"] || !strings.Contains(updated["message"].(string), " for delivery to ") || strings.Contains(updated["message"].(string), "bnd_") || updated["updatedAt"] == first["updatedAt"] {
 		t.Fatalf("notice was not updated in place with the missing binding: %v -> %v", first, updated)
 	}
 	w.expect(updated, "occurrences", first["occurrences"])

@@ -1,6 +1,8 @@
 package e2e_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,7 +80,10 @@ func TestDeletingAHostWithDependentsAndHistory(t *testing.T) {
 	c := w.admin()
 	path := "/api/v1/hosts/" + w.worker.ID
 	c.must(204, "POST", path+"/revoke", typedName(w.worker.Name))
-	c.must(409, "POST", path+"/delete", nil)
+	w.exec(`UPDATE consumers SET name='Intranet portal' WHERE id=?`, w.consumer)
+	if refused := fmt.Sprint(c.must(409, "POST", path+"/delete", nil)); !strings.Contains(refused, "1 consumer still uses the connection of this host: Intranet portal.") {
+		t.Fatalf("the refusal does not name the consumer: %s", refused)
+	}
 	c.must(200, "GET", path, nil)
 	if w.count(`SELECT COUNT(*) FROM connection_profiles WHERE id=?`, w.connection) != 1 {
 		t.Fatal("a refused deletion removed the connection")

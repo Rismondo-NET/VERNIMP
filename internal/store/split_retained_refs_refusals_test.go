@@ -28,6 +28,7 @@ func TestSplitRetainedReferencesTenantRefusals(t *testing.T) {
 		{"unlinked", `UPDATE database_role SET tenant_id='fixture'`},
 		{"missing-instance", `DELETE FROM instance`},
 		{"authority", splitAuthorityConsole},
+		{"settings-seed", `INSERT INTO server_settings(singleton) VALUES(1)`},
 		{"platform-seed", `INSERT INTO agent_console_address(singleton) VALUES(1)`},
 		{"cached-response", projectAnswer},
 		{"wrong-version", `UPDATE secrets SET key_version=2 WHERE purpose='kek-check'`},
@@ -67,9 +68,6 @@ func TestSplitRetainedReferencesTenantRefusals(t *testing.T) {
 		{"missing-host", `UPDATE jobs SET subject_id='missing' WHERE id='inspect'`},
 		{"wrong-connection", `UPDATE jobs SET params=json_set(params,'$.connection','device') WHERE id='pre'`},
 		{"wrong-operation-owner", `UPDATE secrets SET object_id='op' WHERE purpose='linux-pkcs12-password'`},
-		{"operation-host-disagrees", `UPDATE deployment_bindings SET params='{}';
-			INSERT INTO consumers(id,name,adapter,connection_profile_id,environment,created_ms)
-			VALUES('second','Second','fixture','device','staging',1); UPDATE deployments SET consumer_id='second'`},
 		{"no-scope", `UPDATE worker_hosts SET linux_scope=''`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

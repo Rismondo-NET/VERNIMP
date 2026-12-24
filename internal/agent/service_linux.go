@@ -308,7 +308,14 @@ func linuxTryLock(path string) (func(), error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	return func() { _ = unix.Close(fd) }, nil
+	return func() { linuxUnlock(fd) }, nil
+}
+
+// linuxUnlock releases the lock itself. Closing alone leaves it held as long as
+// a program that is just being started has a copy of the descriptor.
+func linuxUnlock(fd int) {
+	_ = unix.Flock(fd, unix.LOCK_UN)
+	_ = unix.Close(fd)
 }
 
 func linuxAdminLock(ctx context.Context, c clock.Clock, path string) (func(), error) {
@@ -329,13 +336,17 @@ func linuxAdminLock(ctx context.Context, c clock.Clock, path string) (func(), er
 }
 
 func linuxConfigLoad() (linuxConfig, error) {
-	var config linuxConfig
 	for _, dir := range []string{linuxState, linuxConfigDir} {
 		if err := linuxDirectory(dir, true, false); err != nil {
-			return config, err
+			return linuxConfig{}, err
 		}
 	}
-	if err := linuxLoadJSON(linuxConfigPath, &config); err != nil {
+	return linuxSystemHost.config()
+}
+
+func (h linuxHost) config() (linuxConfig, error) {
+	var config linuxConfig
+	if err := linuxLoadJSON(h.paths.config, &config); err != nil {
 		return config, err
 	}
 	if !agentrelease.ValidSHA256(config.InstalledDigest) || !agentVersionPattern.MatchString(config.InstalledVersion) {
@@ -408,7 +419,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	u := linuxUpdater{ctx: ctx, state: linuxState, clock: c, version: version, trustPath: linuxConfigPath, activePath: linuxServiceImage, download: t.download, proof: t.proof, run: linuxCommand, log: refused}
 	initial := Reply{Hostname: config.Hostname, Server: config.Server, Expiry: id.Expiry}
 	loop := NewLoop(c, t.exchange, version, initial)
-	loop.updater, loop.updateLog = &u, refused
+	loop.updater, loop.updateLog, loop.root = &u, refused, "ready"
 	statusPath := filepath.Join(linuxState, "status.json")
 	status := Status{Hostname: config.Hostname, Server: config.Server, Version: version, Mode: modeInspect, Condition: "connecting"}
 	var old Status
@@ -418,8 +429,14 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	if err := linuxWriteJSON(statusPath, status); err != nil {
 		return err
 	}
-	t.afterClaim = func(reply Reply) error {
-		return linuxPublishClaim(statusPath, &status, reply, refused)
+	t.afterIdentity = func(action string, reply Reply) error {
+		if action == "claim" {
+			return linuxPublishIdentity(statusPath, &status, reply, refused)
+		}
+		if reply.Status == http.StatusOK {
+			return nil // the next poll says how it goes on
+		}
+		return linuxPublishIdentity(statusPath, &status, reply, func(string) {})
 	}
 	codes := linuxRequestCodeStore{path: linuxRequestCodePath(linuxState), log: refused}
 	codes.clear()
@@ -427,9 +444,12 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	t.withheld = func() { refused("unchecked_units_not_known_to_server") }
 	t.afterPoll = func(reply Reply) error {
 		codes.observe(reply, c.Now())
-		status.Mode, status.Condition = modeInspect, "disconnected"
+		status.Mode, status.Condition, status.ClockOffset = modeInspect, linuxPollCondition(reply, t.identity.Expiry, c.Now()), reply.ClockOffset
 		if reply.Status == http.StatusOK || reply.Status == http.StatusNoContent {
 			status.LastContact, status.Condition = c.Now().UTC(), "connected"
+			if status.ClockOffset != 0 {
+				status.Condition = "clock_wrong"
+			}
 			if reply.Mode == modeDeliver {
 				status.Mode = modeDeliver
 				if err := t.delivery.files.reconcile(); err != nil {
@@ -443,22 +463,42 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	return loop.Run(ctx)
 }
 
-// A refused claimant can remain running without ever reaching its first poll.
-func linuxPublishClaim(path string, status *Status, reply Reply, log func(string)) error {
-	condition := "disconnected"
+// linuxCondition is what an answer other than to a successful poll means.
+func linuxCondition(reply Reply) string {
 	switch reply.Status {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		condition = "authentication_refused"
+		return "authentication_refused"
 	case http.StatusAccepted:
-		condition = "pending_enrolment"
+		return "pending_enrolment"
 	case http.StatusOK:
-		condition = "connecting"
+		return "connecting"
+	case http.StatusConflict:
+		return "server_hold"
 	}
-	if status.Condition == condition {
+	if reply.Failure == "clock" {
+		return "clock_wrong"
+	}
+	return "disconnected"
+}
+
+// linuxPollCondition is the same for a poll, until the loop asks for a new identity.
+func linuxPollCondition(reply Reply, expiry, now time.Time) string {
+	if unauthorized(reply.Status) {
+		return refusal(reply, expiry, now)
+	}
+	return linuxCondition(reply)
+}
+
+// An agent that gets no identity can remain running without ever reaching a poll
+// that counts. The status says what it waits for.
+func linuxPublishIdentity(path string, status *Status, reply Reply, log func(string)) error {
+	condition := linuxCondition(reply)
+	if status.Condition == condition && status.ClockOffset == reply.ClockOffset {
 		return nil
 	}
-	status.Condition = condition
-	if unauthorized(reply.Status) {
+	same := status.Condition == condition
+	status.Condition, status.ClockOffset = condition, reply.ClockOffset
+	if unauthorized(reply.Status) && !same {
 		log("Enrollment claim refused. Run sudo vernimp-agent enroll to check the saved receipt.")
 	}
 	return linuxWriteJSON(path, status)
@@ -773,10 +813,10 @@ func (t *linuxTransport) checkReceipt(ctx context.Context, newCode bool) error {
 		}
 	case http.StatusUnauthorized:
 		if !newCode {
-			return errors.New("the saved receipt is unknown or expired. Check this fingerprint in Hosts. If no active or claimable host matches, create a fresh code and run sudo vernimp-agent enroll --new-code, or request adoption again with sudo vernimp-agent enroll --adopt --new-code")
+			return errors.New("the saved receipt is unknown or expired. Check this fingerprint under Agents. If no active or claimable host matches, create a fresh code and run sudo vernimp-agent enroll --new-code, or request adoption again with sudo vernimp-agent enroll --adopt --new-code")
 		}
 	case http.StatusForbidden:
-		return errors.New("worker source address refused. Check the direct source IP in Hosts and retry vernimp-agent enroll")
+		return errors.New("worker source address refused. Check the direct source IP under Agents and retry vernimp-agent enroll")
 	default:
 		return errors.New("could not confirm the saved receipt. Wait and retry vernimp-agent enroll")
 	}
@@ -834,10 +874,10 @@ func (e linuxEnrolment) submit(ctx context.Context, t *linuxTransport, code []by
 	// asks for adoption. Either way the host stays pending until an
 	// administrator confirms it in the console.
 	body := map[string]any{"hostname": t.config.Hostname, "receipt": id.Receipt, "csr": base64.StdEncoding.EncodeToString(csr)}
-	refused := errors.New("enrollment was refused. Check the code, source address and any matching host in Hosts")
+	refused := errors.New("enrollment was refused. Check the code, source address and any matching host under Agents")
 	if adopt {
 		body["adoption"] = true
-		refused = errors.New("adoption was refused. Check that the console accepts adoption requests from this source address and any matching host in Hosts, or enroll with a code")
+		refused = errors.New("adoption was refused. Check that the console accepts adoption requests from this source address and any matching host under Agents, or enroll with a code")
 	} else {
 		body["code"] = string(code)
 	}
@@ -855,7 +895,7 @@ func (e linuxEnrolment) submit(ctx context.Context, t *linuxTransport, code []by
 		return false, refused
 	}
 	if err != nil || resp.status != http.StatusAccepted {
-		return true, errors.New("enrollment outcome unknown. Check Hosts and run sudo vernimp-agent enroll to check the saved receipt")
+		return true, errors.New("enrollment outcome unknown. Check Agents in the console and run sudo vernimp-agent enroll to check the saved receipt")
 	}
 	return true, nil
 }
@@ -866,7 +906,7 @@ func linuxPrintFingerprint(out io.Writer, key crypto.Signer) error {
 		return err
 	}
 	fp := linuxDigest(der)
-	_, err = fmt.Fprintf(out, "Match code: %s\nIn Hosts, compare this host's name, source address and match code with the pending request before adopting or confirming it.\nFull key fingerprint: %s\n", workerchan.MatchCode(fp), fp)
+	_, err = fmt.Fprintf(out, "Match code: %s\nIn the console under Agents, compare this host's name, source address and match code with the pending request before adopting or confirming it.\nFull key fingerprint: %s\n", workerchan.MatchCode(fp), fp)
 	return err
 }
 

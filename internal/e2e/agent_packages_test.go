@@ -125,6 +125,31 @@ func TestAgentPackages(t *testing.T) {
 		admin.must(400, "GET", url+"&workerName=other.example.test", nil)
 		admin.must(400, "GET", url+"&workerName=127.0.0.1", nil)
 		admin.must(400, "GET", url+"&workerName=worker.example.test&workerName=other.example.test", nil)
+		w.app.API.WorkerNames = func() []string { return []string{"192.0.2.10", "2001:db8::10"} }
+		for name, origin := range map[string]string{"192.0.2.10": "https://192.0.2.10:9443", "2001:db8::10": "https://[2001:db8::10]:9443"} {
+			byAddress, err := admin.http.Get(w.srv.URL + url + "&workerName=" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kit, err := io.ReadAll(byAddress.Body)
+			byAddress.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if z, err = zip.NewReader(bytes.NewReader(kit), int64(len(kit))); err != nil {
+				t.Fatal(err)
+			}
+			setup, err := z.Open("vernimp-setup.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := io.ReadAll(setup)
+			setup.Close()
+			if err != nil || !bytes.Contains(text, []byte(`"serverUrl":"`+origin+`"`)) {
+				t.Errorf("%s: %s, %v", name, text, err)
+			}
+		}
+		w.app.API.WorkerNames = func() []string { return []string{"worker.example.test"} }
 		resp, err = admin.http.Get(w.srv.URL + url + "&workerName=worker.example.test")
 		if err != nil {
 			t.Fatal(err)

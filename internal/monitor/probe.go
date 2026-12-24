@@ -21,10 +21,14 @@ import (
 var findingCodes = []string{
 	cause.DiscoveryExpired, cause.DiscoveryExpiring, cause.DiscoveryWeakKey, cause.DiscoveryWeakSignature,
 	cause.DiscoveryNameMismatch, cause.DiscoveryChainIncomplete, cause.DiscoveryChainUntrusted, cause.DiscoverySelfSigned,
-	cause.DeviceUnreachable, cause.EndpointNotObservable, cause.MonitorFingerprintAlternating,
+	cause.DeviceUnreachable, cause.MonitorAddressRefused, cause.DiscoveryScanRefused, cause.EndpointNotObservable, cause.MonitorFingerprintAlternating,
 }
 
 const recentSamples = 8
+
+// One reading of each week stays, so that a report about a past month still
+// knows what was seen in it. A report can cover a year and is written after it.
+const weeklyFor = 400 * 24 * time.Hour
 const fingerprintHistoryLimit = 50
 
 type Finding struct {
@@ -230,6 +234,9 @@ func (s *Service) probe(ctx context.Context, j engine.Job) error {
 		if got == nil {
 			return s.unreachable(ctx, tx, j, current, code)
 		}
+		if err := s.Discovery.RecordProbe(ctx, tx, *got, current.SNI); err != nil {
+			return err
+		}
 		return s.observed(ctx, tx, j, current, expected, got.Fingerprint, got.ChainPEM, got.Facts)
 	})
 }
@@ -247,14 +254,20 @@ func (s *Service) reschedule(ctx context.Context, tx *sql.Tx, e Endpoint, sample
 }
 
 func (s *Service) unreachable(ctx context.Context, tx *sql.Tx, j engine.Job, e Endpoint, code string) error {
-	failures := min(e.failures+1, 3)
+	// A refusal by VERNIMP says nothing about the system. It is no failure of
+	// it, and store.MonitorStatus reads it as not checked.
+	refused := code == cause.MonitorAddressRefused || code == cause.DiscoveryScanRefused
+	failures := e.failures
 	wait := time.Duration(e.IntervalSeconds) * time.Second
 	status := "needs_attention"
-	switch failures {
-	case 1:
-		wait, status = min(wait, 5*time.Minute), "unreachable"
-	case 2:
-		wait, status = min(wait, 20*time.Minute), "unreachable"
+	if !refused {
+		failures = min(failures+1, 3)
+		switch failures {
+		case 1:
+			wait, status = min(wait, 5*time.Minute), "unreachable"
+		case 2:
+			wait, status = min(wait, 20*time.Minute), "unreachable"
+		}
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO monitor_observations(endpoint_id,job_id,revision,checked_ms,status,cause_code)
  VALUES(?,?,?,?,?,?) ON CONFLICT(job_id) DO NOTHING`, e.ID, j.ID, e.revision, store.Ms(s.Clock.Now()), status, code)
@@ -268,9 +281,29 @@ func (s *Service) unreachable(ctx context.Context, tx *sql.Tx, j engine.Job, e E
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitor_observations WHERE endpoint_id=? AND status<>'observed' AND job_id<>?`, e.ID, j.ID); err != nil {
 		return err
 	}
-	if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, ObjectType, e.ID, cause.DeviceUnreachable,
-		cause.Sentence(cause.Cause{Code: code}, false), map[string]any{"endpoint": e.Address, "probeCause": code,
-			"status": status, "certificate": e.CertificateID}); err != nil {
+	// Only one of the three is open.
+	condition, message := cause.DeviceUnreachable, cause.Sentence(cause.Cause{Code: code}, false)
+	if refused {
+		condition, status = code, store.MonitorNotChecked
+	}
+	if code == cause.DiscoveryScanRefused {
+		why, err := s.Discovery.ChecksStopped(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			message = cause.Sentence(discovery.AddressRefused(e.Host, why), false)
+		}
+	}
+	for _, other := range []string{cause.DeviceUnreachable, cause.MonitorAddressRefused, cause.DiscoveryScanRefused} {
+		if other != condition {
+			if err := s.Audit.CloseAlert(ctx, tx, ObjectType, e.ID, other); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, ObjectType, e.ID, condition, message, map[string]any{"endpoint": e.Address, "probeCause": code,
+		"status": status, "certificate": e.CertificateID}); err != nil {
 		return err
 	}
 	return s.reschedule(ctx, tx, e, j.ID, failures, wait)
@@ -324,17 +357,20 @@ func (s *Service) observed(ctx context.Context, tx *sql.Tx, j engine.Job, e Endp
 	if err := s.syncFindings(ctx, tx, e.ID, findings); err != nil {
 		return err
 	}
-	// Keep the evidence for the latest readings and up to 50 fingerprint
-	// changes. The cleanup of old records deletes the older probe jobs.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM monitor_observations WHERE endpoint_id=? AND changed=0
-		AND (status<>'observed' OR observation_id NOT IN (SELECT observation_id FROM monitor_observations
-		    WHERE endpoint_id=? AND status='observed' ORDER BY observation_id DESC LIMIT ?))`,
-		e.ID, e.ID, recentSamples); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM monitor_observations WHERE observation_id IN (
+	// Keep the evidence for the latest readings, the last one of each week and
+	// up to 50 fingerprint changes. An older change is a reading like any other.
+	// The cleanup of old records deletes the older probe jobs.
+	if _, err := tx.ExecContext(ctx, `UPDATE monitor_observations SET changed=0 WHERE observation_id IN (
 		SELECT observation_id FROM monitor_observations WHERE endpoint_id=? AND changed=1
 		ORDER BY observation_id DESC LIMIT -1 OFFSET ?)`, e.ID, fingerprintHistoryLimit); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM monitor_observations WHERE endpoint_id=? AND changed=0
+		AND (status<>'observed' OR observation_id NOT IN (SELECT observation_id FROM monitor_observations
+		    WHERE endpoint_id=? AND status='observed' ORDER BY observation_id DESC LIMIT ?)
+		  AND observation_id NOT IN (SELECT MAX(observation_id) FROM monitor_observations
+		    WHERE endpoint_id=? AND status='observed' AND checked_ms>=? GROUP BY checked_ms/?))`,
+		e.ID, e.ID, recentSamples, e.ID, store.Ms(now.Add(-weeklyFor)), (7 * 24 * time.Hour).Milliseconds()); err != nil {
 		return err
 	}
 	return s.reschedule(ctx, tx, e, j.ID, 0, time.Duration(e.IntervalSeconds)*time.Second)

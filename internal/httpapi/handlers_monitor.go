@@ -12,6 +12,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -26,6 +27,7 @@ func (s *Server) monitorRoutes() []route {
 		{http.MethodPost, endpoints, false, authz.Manage, s.saveMonitorEndpoint, scopeTenant, viaSession},
 		{http.MethodGet, endpoints + "/{id}", false, authz.Read, s.getMonitorEndpoint, scopeTenant, viaSession},
 		{http.MethodPut, endpoints + "/{id}", false, authz.Manage, s.saveMonitorEndpoint, scopeTenant, viaSession},
+		{http.MethodDelete, endpoints + "/{id}", false, authz.Manage, s.removeMonitorEndpoint, scopeTenant, viaSession},
 		{http.MethodPost, endpoints + "/{id}/probe", false, authz.Deploy, s.probeMonitorEndpoint, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/discovery/sightings/{id}/monitor", false, authz.Manage, s.claimMonitorEndpoint, scopeTenant, viaSession},
 		{http.MethodGet, "/api/v1/discovery/monitor-policy", false, authz.Read, s.readMonitorPolicy, scopeTenant, viaSession},
@@ -37,6 +39,8 @@ func (s *Server) monitorRoutes() []route {
 		{http.MethodPost, manual + "/requests/{requestId}", false, authz.Manage, s.uploadManualCertificate, scopeTenant, viaSession},
 		{http.MethodDelete, manual + "/requests/{requestId}", false, authz.Manage, s.cancelManualCSR, scopeTenant, viaSession},
 		{http.MethodPost, version + "/revoke-acme", false, authz.Manage, s.revokeACMEVersion, scopeTenant, viaSession},
+		{http.MethodPost, version + "/leaked-key", false, authz.Manage, s.reportLeakedKey, scopeTenant, viaSession},
+		{http.MethodDelete, "/api/v1/certificates/{id}/leaked-key", false, authz.Manage, s.withdrawLeakedKey, scopeTenant, viaSession},
 		{http.MethodPost, version + "/bundle/reauth", false, authz.Manage, s.reauthBundle, scopeTenant, viaSession},
 		{http.MethodPost, version + "/bundle", false, authz.Manage, s.downloadBundle, scopeTenant, viaSession},
 	}
@@ -73,7 +77,7 @@ func (s *Server) saveMonitorEndpoint(c *call) (int, any, error) {
 	}
 	e, err := s.as(c).SaveMonitorEndpoint(c.r.Context(), c.id(), in, "")
 	if err != nil {
-		return failed(err)
+		return monitorAddressRefused(err)
 	}
 	if c.id() == "" {
 		return made(e)
@@ -88,9 +92,26 @@ func (s *Server) claimMonitorEndpoint(c *call) (int, any, error) {
 	}
 	e, err := s.as(c).SaveMonitorEndpoint(c.r.Context(), "", in, c.id())
 	if err != nil {
-		return failed(err)
+		return monitorAddressRefused(err)
 	}
 	return made(e)
+}
+
+// monitorAddressRefused answers an address that VERNIMP will not contact with
+// its cause, so that the form can offer to allow it.
+func monitorAddressRefused(err error) (int, any, error) {
+	why := cause.Of(err)
+	if why.Code != cause.MonitorAddressRefused {
+		return failed(err)
+	}
+	return http.StatusBadRequest, map[string]any{"error": cause.Sentence(why, false), "cause": newCause(why, false, "warning")}, nil
+}
+
+func (s *Server) removeMonitorEndpoint(c *call) (int, any, error) {
+	if err := s.as(c).RemoveMonitorEndpoint(c.r.Context(), c.id()); err != nil {
+		return failed(err)
+	}
+	return nothing()
 }
 
 func (s *Server) probeMonitorEndpoint(c *call) (int, any, error) {

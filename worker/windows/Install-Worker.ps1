@@ -234,7 +234,7 @@ try {
         }
         Assert-WorkerStateTree $directory -ServiceInstalled:$serviceConsent
         $installed = Read-WorkerIdentityState $directory
-        if ($installed.origin -cne $origin.AbsoluteUri -or $installed.hostname -cne $HostName -or $installed.root -cne $RootFingerprint) { throw 'worker_exists_different_identity' }
+        if ($installed.origin -cne $origin.AbsoluteUri -or $installed.hostname -cne $HostName -or $RootFingerprint -cnotin @(Get-WorkerRootFingerprints $installed)) { throw 'worker_exists_different_identity' }
         if ($serviceConsent) {
             # The binary service keeps its server-selected mode. Its leftover
             # scheduled task uses the local mode and must also stop writing.
@@ -310,17 +310,18 @@ try {
         $SetupProgress.Outcome = 'unknown'
         try { $answer = Invoke-WorkerRequest $context 'enrol' $body }
         catch {
+            $clock = (Get-WorkerRequestFailure $context $_.Exception.Message) -ceq 'clock'
             $enrolmentFailure = switch -CaseSensitive ($_.Exception.Message) {
                 'tls_certificate_root' { 'The TLS chain did not validate directly to the pinned installation root.' }
                 'tls_certificate_name' { 'The server TLS name or CA name constraints did not match the worker URL.' }
-                'tls_certificate_validity' { 'The server TLS certificate or pinned root is expired or not yet valid.' }
+                'tls_certificate_validity' { if ($clock) { 'The clock of this computer is behind the server''s. Correct the time.' } else { 'The server TLS certificate or pinned root is expired or not yet valid.' } }
                 'tls_certificate_usage' { 'The server TLS certificate is not suitable for server authentication.' }
                 'tls_certificate_missing' { 'The server did not present a TLS certificate.' }
                 'transport_not_connected' { 'Could not connect to the worker listener.' }
                 default { '' }
             }
             if ($enrolmentFailure -ne '') {
-                $SetupProgress.Outcome = if ($_.Exception.Message -ceq 'transport_not_connected') { 'connection' } else { 'tls' }
+                $SetupProgress.Outcome = if ($_.Exception.Message -ceq 'transport_not_connected') { 'connection' } elseif ($clock) { 'clock' } else { 'tls' }
                 throw 'enrolment_not_sent'
             }
             $cleanup = $false # unknown whether the code was consumed; keep the receipt

@@ -67,9 +67,11 @@ func TestTenantStateRestart(t *testing.T) {
 				return nil
 			}))
 		}
-		restart, err := a.changeTenantState(ctx, id, "active", "suspended", func() error {
+		restart, err := a.tenantTransition(ctx, id, "active", "suspended", func() error {
 			checkClosed() // before the platform transaction
-			refuseState(t, a, id, "active", "suspended")
+			if a.lifecycle(id).TryLock() {
+				t.Fatal("another change could start meanwhile")
+			}
 			return stateCommit(ctx, a, id, "active", "suspended")()
 		})
 		splitCheck(t, err)
@@ -87,8 +89,8 @@ func TestTenantStateRestart(t *testing.T) {
 		}
 		restart, err = a.changeTenantState(ctx, id, "suspended", "active", stateCommit(ctx, a, id, "suspended", "active"))
 		splitCheck(t, err)
-		if !restart || a.API.SessionCell(ctx, id) != nil || a.API.SessionCell(ctx, "cell-000") == nil {
-			t.Fatal("reactivation bypassed startup checks or blocked a peer")
+		if restart || a.API.SessionCell(ctx, id) != nil || a.API.SessionCell(ctx, "cell-000") == nil {
+			t.Fatal("reactivation bypassed the opening checks or blocked a peer")
 		}
 		if !intermediate {
 			checkClosed()
@@ -377,14 +379,16 @@ func TestTenantStateRefusals(t *testing.T) {
 	refuseState(t, b, id, "active", "suspended")
 	refuseState(t, a, id, "suspended", "active")
 	refuseState(t, a, id, "active", "deleting")
-	b.chainAlert.Store(true)
-	refuseState(t, a, id, "active", "suspended")
-	b.chainAlert.Store(false)
 	a.chainAlert.Store(true)
 	refuseState(t, a, id, "active", "suspended")
 	a.chainAlert.Store(false)
 	splitCheck(t, store.ChangeTenantState(ctx, a.Platform.DB.SQL(), id, "active", "suspended", s.clk.Now()))
 	refuseState(t, a, id, "suspended", "active") // no proof of a prior drain
+	splitCheck(t, store.ChangeTenantState(ctx, a.Platform.DB.SQL(), id, "suspended", "active", s.clk.Now()))
+	// A tenant whose own history does not verify can still be suspended.
+	b.chainAlert.Store(true)
+	_, err = a.changeTenantState(ctx, id, "active", "suspended", stateCommit(ctx, a, id, "active", "suspended"))
+	splitCheck(t, err)
 }
 
 func TestTenantStateDurableWork(t *testing.T) {
@@ -404,29 +408,35 @@ func TestTenantStateDurableWork(t *testing.T) {
 	exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr) VALUES('h','test','192.0.2.1','staging','test','active',1,x'')`)
 	exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('j','test','test','host','h','succeeded',1,1,1)`)
 	exec(`INSERT INTO worker_operations(id,call_key,host_id,job_id,state,operation,offered_ms) VALUES('op','key','h','j','leased','{}',1)`)
-	for _, state := range []string{"leased", "unknown", "offered"} {
-		exec(`UPDATE worker_operations SET state=?`, state)
-		refuseState(t, a, id, "active", "suspended")
-	}
-	exec(`UPDATE worker_operations SET state='reported'`)
+	exec(`UPDATE worker_operations SET state='unknown'`)
 	exec(`INSERT INTO worker_agent_updates(id,host_id,release,version,sha256,previous_version,automatic,state,created_ms,updated_ms) VALUES('u','h','test','test','test','test',0,'downloaded',1,1)`)
-	for _, state := range []string{"leased", "downloaded", "unknown"} {
-		exec(`UPDATE worker_agent_updates SET state=?`, state)
-		refuseState(t, a, id, "active", "suspended")
-	}
-	exec(`UPDATE worker_agent_updates SET state='succeeded'`)
 	exec(`INSERT INTO notification_channels(id,name,kind,settings) VALUES('c','test','test','{}')`)
 	exec(`INSERT INTO notification_outbox(id,channel_id,channel_name,event,event_id,payload,actor,state,created_ms,updated_ms) VALUES('n','c','test','test','event','{}','test','sending',1,1)`)
-	refuseState(t, a, id, "active", "suspended")
-	exec(`UPDATE notification_outbox SET state='sent'`)
 	exec(`INSERT INTO steps(job_id,seq,name,state,idempotency_key) VALUES('j',0,'test','unknown','test')`)
-	refuseState(t, a, id, "active", "suspended")
-	exec(`UPDATE steps SET state='succeeded'`)
-	if a.API.SessionCell(ctx, id) != b.API {
-		t.Fatal("preflight refusal stranded a cell")
+	exec(`UPDATE jobs SET state='running'`)
+	states := func(db *store.DB) (s string) {
+		t.Helper()
+		splitCheck(t, db.SQL().QueryRowContext(ctx, `SELECT (SELECT state FROM jobs)||' '||(SELECT state FROM steps)||' '||(SELECT state FROM worker_operations)||' '||
+			(SELECT state FROM worker_agent_updates)||' '||(SELECT state FROM notification_outbox)`).Scan(&s))
+		return s
 	}
+	before := states(b.DB)
+	// An outcome nobody knows does not hold a suspension up, and a suspension
+	// does not turn it into anything else.
 	_, err = a.changeTenantState(ctx, id, "active", "suspended", stateCommit(ctx, a, id, "active", "suspended"))
 	splitCheck(t, err)
+	a.TenantsPass(ctx)
+	row, err := store.GetTenant(ctx, a.Platform.DB.SQL(), id)
+	splitCheck(t, err)
+	if a.child(withID(id)) != nil {
+		t.Fatal("a suspended tenant kept its database open")
+	}
+	splitCheck(t, a.readClosedTenant(ctx, row, func(db *store.DB) error {
+		if after := states(db); after != before {
+			t.Fatalf("the suspension changed the durable work: %s, then %s", before, after)
+		}
+		return nil
+	}))
 }
 
 type tenantStateJob struct {
@@ -464,7 +474,6 @@ func TestTenantStateEngine(t *testing.T) {
 	b.Engine.Register("local", job)
 	_, _, err = b.Engine.Submit(ctx, engine.JobSpec{Kind: "local", IdempotencyKey: "test"})
 	splitCheck(t, err)
-	refuseState(t, a, id, "active", "suspended")
 	func() {
 		defer close(job.done)
 		n, err := b.Engine.Tick(ctx)

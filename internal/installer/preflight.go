@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/netip"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
@@ -68,11 +68,6 @@ func (a *Answers) validate() error {
 
 func (a Answers) config() app.Config {
 	return app.Config{Listen: a.Listen, AllowedHosts: a.AllowedHosts, Database: path.Join(a.DataDir, dbName), KEKFile: "/run/credentials/vernimpd.service/kek", KEKSourceFile: keyPath, ServiceUser: account, StaticDir: current + "/web/static", BrandDir: current + "/web/brand"}
-}
-
-func (a Answers) url() string {
-	_, port, _ := net.SplitHostPort(a.Listen)
-	return "https://" + net.JoinHostPort(a.AllowedHosts[0], port)
 }
 
 type finding struct{ severity, what, action string }
@@ -136,7 +131,43 @@ func unitSupport(b *Bundle, version int) (string, error) {
 	return "", nil
 }
 
+// preflight checks the server and the answers. An installation shows what
+// needs attention; the preflight command and --verbose show everything.
 func (c *command) preflight(ctx context.Context, i systemInfo, b *Bundle, a Answers, named settingsAnswers, s *installState, force bool) (bool, error) {
+	findings, forced, err := c.examine(ctx, i, b, &a, named, s, force)
+	if err != nil {
+		return forced, err
+	}
+	return forced, c.report(findings)
+}
+
+// preflightHost checks a new server before the first question is asked. It
+// speaks only when the installation cannot go on.
+func (c *command) preflightHost(ctx context.Context, i systemInfo, b *Bundle, force bool) error {
+	findings, _, err := c.examine(ctx, i, b, nil, settingsAnswers{}, nil, force)
+	if err != nil || !slices.ContainsFunc(findings, func(f finding) bool { return f.severity == "STOP" }) {
+		return err
+	}
+	return c.report(findings)
+}
+
+func (c *command) report(findings []finding) error {
+	blocked := false
+	for _, f := range findings {
+		blocked = blocked || f.severity == "STOP"
+		if f.severity != "INFO" || c.verbose {
+			c.say("%s: %s %s\n", f.severity, f.what, f.action)
+		}
+	}
+	if blocked {
+		return cause.With(errors.New("this server is not ready for the installation; see the lines marked STOP"), "installer_preflight_blocked", map[string]any{"severity": "stop"})
+	}
+	return nil
+}
+
+// examine collects the findings. Without answers only what does not depend on
+// them is checked.
+func (c *command) examine(ctx context.Context, i systemInfo, b *Bundle, a *Answers, named settingsAnswers, s *installState, force bool) ([]finding, bool, error) {
 	var findings []finding
 	add := func(sev, what, action string) { findings = append(findings, finding{sev, what, action}) }
 	forced := false
@@ -173,7 +204,7 @@ func (c *command) preflight(ctx context.Context, i systemInfo, b *Bundle, a Answ
 	} else {
 		problem, err := unitSupport(b, i.managerVersion)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		if problem != "" {
 			unsupported(problem, "Upgrade systemd before installing.")
@@ -181,20 +212,26 @@ func (c *command) preflight(ctx context.Context, i systemInfo, b *Bundle, a Answ
 			add("INFO", fmt.Sprintf("systemd %d supports the shipped service directives.", i.managerVersion), "Check unit startup for kernel or container restrictions.")
 		}
 	}
-	for _, p := range []string{optDir, configDir, a.DataDir} {
-		if free, err := c.host.space(p); err != nil || free < 512<<20 {
+	places := []string{optDir, configDir}
+	if a != nil {
+		places = append(places, a.DataDir)
+	}
+	for _, p := range places {
+		if free, err := c.host.space(p); err != nil || free < neededSpace {
 			add("STOP", fmt.Sprintf("Could not establish 512 MiB free for %s.", p), "Make space on its filesystem and check the path.")
 		} else {
 			add("INFO", fmt.Sprintf("At least 512 MiB is free for %s.", p), "Allow additional space for backups and database growth.")
 		}
 	}
-	if err := c.host.trustedParent(a.DataDir); err != nil {
+	if a == nil {
+		// The data directory is asked for later.
+	} else if err := c.host.trustedParent(a.DataDir); err != nil {
 		add("STOP", "The data directory does not have an existing root-controlled parent path.", "Choose a dedicated path whose parents are directories owned by root and not writable by others.")
 	}
 	if i.synchronized == "yes" {
 		add("INFO", "The host reports that its clock is synchronised.", "Keep time synchronisation enabled.")
 	} else {
-		add("WARNING", "Clock synchronisation could not be confirmed.", "Verify host time before trusting certificate validity.")
+		add("WARNING", "Clock synchronisation could not be confirmed.", "Certificates depend on the time. Check it with timedatectl and switch synchronisation on with: sudo timedatectl set-ntp true.")
 	}
 	add("INFO", i.security, "Check the host's labels and network policy if access is blocked; the installer does not change policy.")
 	if i.virtualization != "" {
@@ -220,9 +257,17 @@ func (c *command) preflight(ctx context.Context, i systemInfo, b *Bundle, a Answ
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			add("STOP", "The configuration directory could not be inspected.", "Check ownership and access to the configuration path.")
 		}
-		for _, p := range []string{configPath, keyPath, caPath, optDir, a.DataDir, unitDir + units[0], unitDir + units[1], unitDir + units[2]} {
-			if _, err := c.host.inspect(p); !errors.Is(err, fs.ErrNotExist) {
-				add("STOP", fmt.Sprintf("The fresh-install path %s already exists or cannot be inspected.", p), "Choose an unused data path or inspect the existing installation; nothing will be adopted.")
+		fixed := []string{configPath, keyPath, caPath, optDir, unitDir + units[0], unitDir + units[1], unitDir + units[2]}
+		if a != nil {
+			fixed = append(fixed, a.DataDir)
+		}
+		for _, p := range fixed {
+			if _, err := c.host.inspect(p); !errors.Is(err, fs.ErrNotExist) && !(p == optDir && c.emptyOwn(p)) {
+				action := "Choose an unused data path or inspect the existing installation; nothing will be adopted."
+				if own, _, err := c.ownRemovalTool(); p == optDir && err == nil && own {
+					action = "An earlier removal was interrupted. Finish it with: sudo " + removalTool + " uninstall --purge"
+				}
+				add("STOP", fmt.Sprintf("The fresh-install path %s already exists or cannot be inspected.", p), action)
 			}
 		}
 		for _, name := range units {
@@ -255,23 +300,28 @@ func (c *command) preflight(ctx context.Context, i systemInfo, b *Bundle, a Answ
 		}
 	}
 
-	if err == nil && s != nil && s.Instance != "" && main.live() && main.fragment == unitDir+units[0] {
+	if a == nil {
+		return findings, forced, nil
+	}
+	if err == nil && s != nil && s.Instance != "" && a.Listen == s.Answers.Listen && main.live() && main.fragment == unitDir+units[0] {
 		add("INFO", "The managed service may already own the listen port.", "Readiness will be checked against the saved internal CA when resuming.")
-	} else if c.host.port(ctx, a.Listen) != nil {
-		add("STOP", "The listener cannot bind "+a.Listen+".", "Choose an available local address and port or stop its previous owner.")
+	} else if listen := c.inUse(*a).Listen; c.host.port(ctx, listen) != nil {
+		action := "Choose an available local address and port or stop its previous owner."
+		if s != nil && s.Phase != installed {
+			action = "Another program uses it, or this server no longer has this address. " + c.elsewhere(ctx)
+		}
+		add("STOP", "The listener cannot bind "+listen+".", action)
 	} else {
-		add("INFO", "The listener can bind "+a.Listen+".", "Keep the address and port free until startup.")
+		add("INFO", "The listener can bind "+listen+".", "Keep the address and port free until startup.")
 	}
 
-	blocked := false
-	for _, f := range findings {
-		c.say("%s: %s %s\n", f.severity, f.what, f.action)
-		blocked = blocked || f.severity == "STOP"
-	}
-	if blocked {
-		return forced, cause.With(errors.New("preflight blocked installation; resolve findings marked STOP"), "installer_preflight_blocked", map[string]any{"severity": "stop"})
-	}
-	return forced, nil
+	return findings, forced, nil
+}
+
+// elsewhere says how an unfinished installation continues at another address.
+func (c *command) elsewhere(ctx context.Context) string {
+	other, _, _, _ := c.proposals(ctx, setupFlags{}) // without flags it always has one
+	return "To continue with another address or port, run the same command with: --listen " + other.Listen + " (or change listen and allowed_hosts in the answers file)."
 }
 
 // preflightRuntime refuses a squatted update runtime directory before anything

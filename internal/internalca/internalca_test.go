@@ -301,7 +301,9 @@ func TestTheCAcannotIssueACA(t *testing.T) {
 		methods = append(methods, typ.Method(i).Name)
 	}
 	slices.Sort(methods)
-	if want := []string{"Certificate", "CertificatePEM", "Fingerprint", "IssueServer", "IssueWorker"}; !slices.Equal(methods, want) {
+	// AgentRoot takes a registry entry and nothing else, and its result can sign
+	// for one derived name only (agentroot_test.go).
+	if want := []string{"AgentRoot", "Certificate", "CertificatePEM", "Fingerprint", "IssueServer", "IssueWorker"}; !slices.Equal(methods, want) {
 		t.Fatalf("the CA's exported methods are %v; a new one that signs needs this test, the review and a reason: want %v", methods, want)
 	}
 	m, _ := typ.MethodByName("IssueServer")

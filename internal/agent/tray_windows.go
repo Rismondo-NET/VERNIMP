@@ -825,7 +825,7 @@ func (p *statusWindow) gapText() (row [2]string, text string) {
 	switch p.gap {
 	case gapServices:
 		return [2]string{"Services", "None found by an inspection"},
-			"The inspection results in VERNIMP list no service here. To update them, ask a VERNIMP administrator to run Inspect host."
+			"The inspection results in VERNIMP list no service here. To update them, ask a VERNIMP administrator to run Inspect now."
 	case gapOff:
 		return [2]string{"Suggestions", "Off for this computer"},
 			"Windows tray suggestions are off for this computer. To choose a destination, ask a VERNIMP administrator to turn them on."
@@ -903,7 +903,7 @@ func (p *statusWindow) outcomeContent(c *statusContent, state sendResult) {
 		}
 	case sendIdentity:
 		c.title = "VERNIMP didn’t accept this computer"
-		c.summary = "No request was added. Ask an administrator to check in Hosts whether the enrollment is still valid."
+		c.summary = "No request was added. Ask an administrator to check under Agents whether the enrollment is still valid."
 	case sendRefused:
 		c.title = "Requests aren’t allowed here"
 		c.summary = "No request was added. Requests may be turned off, or this network address isn’t approved. Ask an administrator."

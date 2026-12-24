@@ -113,10 +113,11 @@ func (c *Channel) EnrollmentOffer(ctx context.Context, q store.Querier, jobID st
 }
 
 // EnrollmentAnswered says whether an agent reported this poll of a request. The
-// answer stays until the job reads it, also after the time for the request.
+// answer stays until the job reads it, also after the time for the request. An
+// offer that ended without a lease is no answer.
 func EnrollmentAnswered(ctx context.Context, q store.Querier, jobID string, poll int) (bool, error) {
 	var answered bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE call_key=? AND state='reported')`, enrollmentKey(jobID, poll)).Scan(&answered)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_operations WHERE call_key=? AND state='reported' AND lease<>'')`, enrollmentKey(jobID, poll)).Scan(&answered)
 	return answered, err
 }
 
@@ -157,7 +158,7 @@ func (c *Channel) addEnrollmentNames(ctx context.Context, q store.Querier, jobID
 	if err := q.QueryRowContext(ctx, `SELECT subject_id FROM jobs WHERE id=?`, jobID).Scan(&certificateID); err != nil {
 		return o, err
 	}
-	crt, err := store.GetCertificate(ctx, q, certificateID)
+	crt, err := store.CertificateForJob(ctx, q, certificateID, jobID)
 	if err != nil {
 		return o, err
 	}

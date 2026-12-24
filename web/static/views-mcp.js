@@ -51,6 +51,7 @@
       body,
       confirm: heading,
       change,
+      action: 'mcp.change_settings',
       route: 'reauthMCPSettings',
       send: (proof) => V.api.call('setMCPSettings', { body: { ...change, ...proof } }),
       done: () => {

@@ -133,15 +133,25 @@ func exerciseTenantRegistry(t *testing.T) *world {
 		{"id": "delta", "isDefault": false, "name": "Customer delta", "state": "deleting", "backupRetentionDays": float64(0), "networks": []any{}, "dnsServers": []any{}, "assignmentRevision": revisions["delta"]},
 		{"id": "zulu", "isDefault": false, "name": "", "state": "deleted", "backupRetentionDays": float64(0)},
 	}
-	if status != 200 || len(out) != 1 || !reflect.DeepEqual(objects(out["tenants"]), want) {
-		t.Fatalf("unexpected registry response: status %d", status)
+	// The list also says how each tenant is doing; other tests cover that.
+	rows := objects(out["tenants"])
+	if status != 200 || len(rows) != len(want) {
+		t.Fatalf("unexpected registry response: status %d, %d tenants", status, len(rows))
+	}
+	for i, row := range rows {
+		for key, value := range want[i] {
+			if !reflect.DeepEqual(row[key], value) {
+				t.Fatalf("tenant %v: %s is %v, want %v", want[i]["id"], key, row[key], value)
+			}
+		}
 	}
 	for _, request := range []map[string]any{{"id": "beta", "days": 0}, {"id": "beta", "previousDays": 30}, {"id": "beta", "previousDays": 30, "days": -1}} {
 		if code, _ := admin.do("POST", retention, request, tab); code != 400 {
 			t.Fatalf("invalid policy: %d", code)
 		}
 	}
-	if code, _ := admin.do("POST", retention, map[string]any{"id": "zulu", "previousDays": 0, "days": 1}, tab); code != 409 {
+	// The archives of a deleted tenant stay until their retention ends.
+	if code, _ := admin.do("POST", retention, map[string]any{"id": "zulu", "previousDays": 0, "days": 1}, tab); code != 200 {
 		t.Fatalf("deleted policy: %d", code)
 	}
 	if code, _ := admin.do("POST", retention, map[string]any{"id": "beta", "previousDays": 30, "days": 0}, tab); code != 200 {

@@ -16,7 +16,7 @@ import (
 // platform administrator can open in every tenant.
 func TestInstallationTexts(t *testing.T) {
 	t.Parallel()
-	pages := []string{pageAlerts, pageTenants, pageInstallation}
+	pages := []string{pageAlerts, pageTenants, pageInstallation, pageServer, pageBackup}
 	for condition, a := range installationAlerts {
 		if a.Title == "" || a.Summary == "" || a.Next == "" || !slices.Contains(pages, a.Page) || !slices.Contains([]string{"error", "warning"}, a.Severity) {
 			t.Errorf("%s: %+v", condition, a)
@@ -105,7 +105,7 @@ func TestInstallationMessages(t *testing.T) {
 	for _, c := range []struct{ kind, id, condition, event, subject, link string }{
 		{"system", "storage", "disk_space", Failure, "Installation failure: Server storage", "alerts"},
 		{"sign_in", "sign-in", "sign_in_certificate_expiry", Warning, "Installation warning: Microsoft sign-in", "alerts"},
-		{"system", "backup", "backup_stale", Warning, "Installation warning: Installation backup", "settings/installation"},
+		{"system", "backup", "backup_stale", Warning, "Installation warning: Installation backup", "settings/backup"},
 	} {
 		// Raising an open alert again is not a new message.
 		raise(c.kind, c.id, c.condition)

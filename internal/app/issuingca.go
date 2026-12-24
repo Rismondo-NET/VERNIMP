@@ -66,7 +66,7 @@ func (a *App) plainPKI(r *http.Request) *http.Response {
 	var der []byte
 	var crlNext, serveUntil time.Time
 	var err error
-	if a.splitCells != nil {
+	if a.cells() != nil {
 		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			return resp
 		}

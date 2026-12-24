@@ -128,12 +128,13 @@ func (d *DB) withImmediate(ctx context.Context, f func(*sql.Conn) error) (err er
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return ErrConflict
 	}
-	err = f(conn)
-	if _, rollback := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollback != nil {
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		return ErrConflict
-	}
-	return err
+	defer func() { // also after a panic in f
+		if _, rollback := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollback != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			err = ErrConflict
+		}
+	}()
+	return f(conn)
 }
 
 func (d *DB) imageReady(ctx context.Context) bool {

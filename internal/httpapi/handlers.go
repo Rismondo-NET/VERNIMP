@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -33,7 +34,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
-	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -70,6 +70,9 @@ func (s *Server) health(c *call) (int, any, error) {
 		return failed(err)
 	}
 	body := map[string]any{"status": "ok", "version": s.Version, "serverTime": stamp(s.Service.Clock.Now()), "bootstrapRequired": n == 0}
+	if s.PreparingTenants && n == 0 {
+		body["preparingTenants"] = true
+	}
 	if s.InternalCA != nil {
 		body["internalCaFingerprint"] = s.InternalCA.Fingerprint()
 	}
@@ -102,9 +105,10 @@ func (s *Server) health(c *call) (int, any, error) {
 // internalCA gives the certificate of the internal CA as PEM, to everyone: it
 // is public, and a browser or a worker needs it before it can trust anything
 // else this server says. Compare its fingerprint with the one `vernimpd init`
-// printed. The key is not reachable from here.
+// printed. The key is not reachable from here. With tenants only a platform
+// administrator gets it, so that no customer is led to trust the root of all.
 func (s *Server) internalCA(c *call) (int, any, error) {
-	if s.InternalCA == nil {
+	if s.InternalCA == nil || !s.mayTrustInstallation(c) {
 		return failed(store.ErrNotFound)
 	}
 	c.w.Header().Set("Content-Disposition", `attachment; filename="vernimp-internal-ca.pem"`)
@@ -140,30 +144,28 @@ type userView struct {
 }
 
 type sessionView struct {
-	ActiveTenantID          string   `json:"activeTenantId,omitempty"`
-	TenantIDs               []string `json:"tenantIds,omitempty"`
-	PlatformAdmin           bool     `json:"platformAdmin,omitempty"`
-	TenantDirectoryReadOnly bool     `json:"tenantDirectoryReadOnly,omitempty"`
-	LinkTenantID            string   `json:"linkTenantId,omitempty"`
-	ClosedTenants           []string `json:"closedTenants,omitempty"`
-	RenewalConfirm          bool     `json:"renewalConfirm,omitempty"`
-	OrderInstallConfirm     bool     `json:"orderInstallConfirm,omitempty"`
-	// HostAdoptionConfirm: this administrator chose at sign-in to confirm the
-	// single-use approval for adopting or confirming one named pending host.
-	// It is its own choice; orderInstallConfirm never implies it.
-	HostAdoptionConfirm bool                                 `json:"hostAdoptionConfirm,omitempty"`
-	User                userView                             `json:"user"`
-	CSRFToken           string                               `json:"csrfToken"`
-	Version             string                               `json:"version"`
-	ServerTime          *string                              `json:"serverTime"`
-	ConfirmationRules   map[string]approval.ConfirmationRule `json:"confirmationRules,omitempty"`
-	RecentConfirmation  *recentConfirmationView              `json:"recentConfirmation,omitempty"`
+	ActiveTenantID string   `json:"activeTenantId,omitempty"`
+	TenantIDs      []string `json:"tenantIds,omitempty"`
+	// Tenants names the tenants of this person, and no others.
+	Tenants                 []sessionTenant                      `json:"tenants,omitempty"`
+	PlatformAdmin           bool                                 `json:"platformAdmin,omitempty"`
+	TenantDirectoryReadOnly bool                                 `json:"tenantDirectoryReadOnly,omitempty"`
+	LinkTenantID            string                               `json:"linkTenantId,omitempty"`
+	ClosedTenants           []string                             `json:"closedTenants,omitempty"`
+	User                    userView                             `json:"user"`
+	CSRFToken               string                               `json:"csrfToken"`
+	Version                 string                               `json:"version"`
+	ServerTime              *string                              `json:"serverTime"`
+	ConfirmationRules       map[string]approval.ConfirmationRule `json:"confirmationRules,omitempty"`
+	RecentConfirmation      *recentConfirmationView              `json:"recentConfirmation,omitempty"`
 }
 
 type recentConfirmationView struct {
 	Method      string  `json:"method"`
 	ConfirmedAt *string `json:"confirmedAt"`
-	ExpiresAt   *string `json:"expiresAt"`
+	// SignIn: the person proved it by signing in, not by confirming something.
+	SignIn    bool    `json:"signIn,omitempty"`
+	ExpiresAt *string `json:"expiresAt"`
 }
 
 func viewUser(u store.User) userView {
@@ -175,6 +177,7 @@ func (s *Server) sessionView(ctx context.Context, u store.User, token string, te
 		PlatformAdmin:           s.splitEdge() && tenant.PlatformAdmin,
 		TenantDirectoryReadOnly: s.splitEdge() && authn.IsSplitSAMLUser(u),
 		ClosedTenants:           s.closedTenantIDs(ctx, tenant),
+		Tenants:                 s.sessionTenants(ctx, tenant),
 		ActiveTenantID:          tenant.ActiveTenantID, TenantIDs: tenant.TenantIDs}
 }
 
@@ -199,28 +202,36 @@ func (s *Server) bootstrap(c *call) (int, any, error) {
 
 func (s *Server) signIn(c *call) (int, any, error) {
 	var in struct {
-		Username            string      `json:"username"`
-		Password            secretField `json:"password"`
-		Source              string      `json:"source"`
-		Directory           string      `json:"directory"`
-		OrderInstallConfirm bool        `json:"orderInstallConfirm"`
-		RenewalConfirm      bool        `json:"renewalConfirm"`
-		HostAdoptionConfirm bool        `json:"hostAdoptionConfirm"`
+		Username  string      `json:"username"`
+		Password  secretField `json:"password"`
+		Source    string      `json:"source"`
+		Directory string      `json:"directory"`
+		// Accepted and ignored: every sign-in counts for later actions now.
+		OrderInstallConfirm bool `json:"orderInstallConfirm"`
+		RenewalConfirm      bool `json:"renewalConfirm"`
+		HostAdoptionConfirm bool `json:"hostAdoptionConfirm"`
 	}
 	defer in.Password.value.Zero()
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	// Each choice is false unless the person selected it; none implies another.
-	choices := authn.LoginChoices{OrderInstall: in.OrderInstallConfirm, Renewal: in.RenewalConfirm, HostAdoption: in.HostAdoptionConfirm}
-	if s.splitEdge() && choices != (authn.LoginChoices{}) {
-		return failed(fmt.Errorf("%w: a sign-in cannot confirm later actions in tenant mode; sign in without these options and confirm each action", errBadRequest))
+	// What the sign-in really uses, so that one account has one limit however
+	// the request is written.
+	method, directory := in.Source, ""
+	if method == "" {
+		method = authn.SourceLocal
+	}
+	if method == authn.SourceLDAP && s.splitEdge() {
+		directory = in.Directory
+	}
+	if err := s.admitSignIn(c, method, directory, in.Username); err != nil {
+		return failed(err)
 	}
 	var sess authn.Session
 	var err error
 	switch in.Source {
 	case "", authn.SourceLocal:
-		sess, err = s.Auth.LoginWithChoices(c.r.Context(), in.Username, in.Password.value, source(c.r), choices)
+		sess, err = s.Auth.Login(c.r.Context(), in.Username, in.Password.value, source(c.r))
 	case authn.SourceLDAP:
 		if s.SignIn == nil {
 			return failed(authn.ErrCredentials)
@@ -244,26 +255,8 @@ func (s *Server) signIn(c *call) (int, any, error) {
 		c.refund()
 	}
 	view := s.sessionView(c.r.Context(), sess.User, sess.Token, sess.TenantSession)
-	if in.OrderInstallConfirm || in.RenewalConfirm || in.HostAdoptionConfirm {
-		if err := s.setSessionChoices(c, &view, sess.Token, sess.User); err != nil {
-			return failed(err)
-		}
-	}
 	setSessionCookie(c, sess.Token)
 	return ok(view)
-}
-
-// setSessionChoices reports the sign-in choices this session may still use.
-// A choice that was not made, or no longer applies, is left out.
-func (s *Server) setSessionChoices(c *call, view *sessionView, token string, u store.User) error {
-	choices, err := s.Auth.SessionConfirmations(c.r.Context(), s.platformDB(), token, u)
-	if err != nil {
-		return err
-	}
-	view.OrderInstallConfirm = !choices.OrderInstall.At.IsZero()
-	view.RenewalConfirm = !choices.Renewal.At.IsZero()
-	view.HostAdoptionConfirm = !choices.HostAdoption.At.IsZero()
-	return nil
 }
 
 func setSessionCookie(c *call, token string) {
@@ -291,18 +284,21 @@ func (s *Server) session(c *call) (int, any, error) {
 		}
 	}
 	out.ConfirmationRules = approval.ConfirmationRules()
+	from := s
 	if s.splitEdge() {
-		return ok(out) // no shortcut to report: every action needs its own proof
+		if from = s.boundCell(c); from == nil {
+			return ok(out)
+		}
 	}
-	if err := s.setSessionChoices(c, &out, c.token, c.user); err != nil {
-		return failed(err)
-	}
-	proof, err := s.Auth.RecentConfirmation(c.r.Context(), s.platformDB(), c.token, c.user)
+	proof, err := from.standingConfirmation(c.r.Context(), s.platformDB(), c)
 	if err != nil {
 		return failed(err)
 	}
 	if !proof.At.IsZero() {
-		out.RecentConfirmation = &recentConfirmationView{proof.Method, stamp(proof.At), stamp(proof.At.Add(authn.RecentConfirmationLifetime))}
+		if proof.Method == authn.SourceDirectory {
+			proof.Method = "directory" // its name in the API
+		}
+		out.RecentConfirmation = &recentConfirmationView{proof.Method, stamp(proof.At), proof.SignIn, stamp(proof.Until)}
 	}
 	return ok(out)
 }
@@ -366,6 +362,9 @@ type caProfileView struct {
 	// ACMEEdit contains public, normalized trust anchors for administrators.
 	ACMEEdit *lifecycle.ACMEEdit `json:"acmeEdit,omitempty"`
 
+	// HasHistory says that records refer to the profile: it can be retired but
+	// not deleted.
+	HasHistory       bool             `json:"hasHistory,omitempty"`
 	PrivateDirectory bool             `json:"privateDirectory,omitempty"`
 	ADCS             *adcsProfileView `json:"adcs,omitempty"`
 	IssuerRootsPEM   string           `json:"issuerRootsPem,omitempty"`
@@ -443,6 +442,9 @@ type dnsProfileView struct {
 	AllowLoopback bool                  `json:"allowLoopback"`
 	Status        string                `json:"status"`
 	StatusDetail  string                `json:"statusDetail,omitempty"`
+	// HasHistory says that records refer to the profile: it can be retired but
+	// not deleted.
+	HasHistory bool `json:"hasHistory,omitempty"`
 }
 
 type connectionProfileView struct {
@@ -463,10 +465,13 @@ type connectionProfileView struct {
 	StatusDetail                  string                      `json:"statusDetail,omitempty"`
 	// DeviceIdentity is what the device said it is at first contact; absent
 	// until there has been one.
-	DeviceIdentity           string `json:"deviceIdentity,omitempty"`
-	NotContactedSinceRestore bool   `json:"notContactedSinceRestore,omitempty"`
-	InUse                    bool   `json:"inUse,omitempty"`
-	EnvironmentLocked        bool   `json:"environmentLocked,omitempty"`
+	DeviceIdentity string `json:"deviceIdentity,omitempty"`
+	// AnotherDeviceAnswers is true while the address answers as another device
+	// than the recorded one.
+	AnotherDeviceAnswers     bool `json:"anotherDeviceAnswers,omitempty"`
+	NotContactedSinceRestore bool `json:"notContactedSinceRestore,omitempty"`
+	InUse                    bool `json:"inUse,omitempty"`
+	EnvironmentLocked        bool `json:"environmentLocked,omitempty"`
 }
 
 func (s *Server) listCAProfiles(c *call) (int, any, error) {
@@ -474,8 +479,16 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
-	out := []caProfileView{}
+	past, err := store.ProfilesWithHistory(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
+	out, retired := []caProfileView{}, []retiredProfileView{}
 	for _, p := range all {
+		if !p.Retired.IsZero() {
+			retired = append(retired, retiredProfileView{ID: p.ID, Name: p.Name, Environment: p.Environment, Type: p.Source, Scope: list(present(p.DirectoryURL)), RetiredAt: stamp(p.Retired)})
+			continue
+		}
 		offset, err := s.clockOffset(c.r.Context(), p.ID)
 		if err != nil {
 			return failed(err)
@@ -483,7 +496,7 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 		out = append(out, caProfileView{ID: p.ID, Source: p.Source, Name: p.Name, DirectoryURL: p.DirectoryURL, Environment: p.Environment, ContactEmail: p.ContactEmail,
 			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, AbandonedOrders: p.AbandonedOrders, ClockOffset: offset,
 			CatalogueID: p.CatalogueID, PrivateDirectory: p.PrivateDirectory, EABConfigured: p.EABSecretID != "", EABRejected: acme.EABRejected(p),
-			AccountRegistered: p.AccountURL != ""})
+			AccountRegistered: p.AccountURL != "", HasHistory: past[p.ID]})
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			out[len(out)-1].EABKid = p.EABKid
 			if p.Source == store.CASourceACME {
@@ -505,7 +518,7 @@ func (s *Server) listCAProfiles(c *call) (int, any, error) {
 			out[len(out)-1].IssuerRootsPEM = p.IssuerRootsPEM
 		}
 	}
-	return ok(map[string]any{"caProfiles": out})
+	return ok(map[string]any{"caProfiles": out, "retired": retired})
 }
 
 func (s *Server) createCAProfile(c *call) (int, any, error) {
@@ -593,8 +606,16 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 	for _, d := range s.Service.DNS.Definitions() {
 		challenges[d.ID] = d.Challenge
 	}
-	out := []dnsProfileView{}
+	past, err := store.ProfilesWithHistory(c.r.Context(), s.db())
+	if err != nil {
+		return failed(err)
+	}
+	out, retired := []dnsProfileView{}, []retiredProfileView{}
 	for _, p := range all {
+		if !p.Retired.IsZero() {
+			retired = append(retired, retiredProfileView{ID: p.ID, Name: p.Name, Environment: p.Environment, Type: p.Provider, Scope: list(p.Zones), RetiredAt: stamp(p.Retired)})
+			continue
+		}
 		var pending *store.DNSTestCleanup
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) && !approval.IsMCP(c.r.Context()) {
 			pending, _, err = store.DNSProfileTestHold(c.r.Context(), s.db(), p.ID)
@@ -603,9 +624,9 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 			}
 		}
 		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Challenge: challenges[p.Provider], Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
-			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail})
+			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, HasHistory: past[p.ID]})
 	}
-	return ok(map[string]any{"dnsProfiles": out})
+	return ok(map[string]any{"dnsProfiles": out, "retired": retired})
 }
 
 // credentialField accepts a provider credential as a JSON object or a string
@@ -663,6 +684,7 @@ func (s *Server) setDNSCredential(c *call) (int, any, error) {
 type providerFieldView struct {
 	Name        string                      `json:"name"`
 	Description string                      `json:"description"`
+	Placeholder string                      `json:"placeholder,omitempty"`
 	Secret      bool                        `json:"secret"`
 	Required    bool                        `json:"required"`
 	Multiline   bool                        `json:"multiline,omitempty"`
@@ -701,7 +723,7 @@ func (s *Server) listDNSProviders(c *call) (int, any, error) {
 			v.DisplayName = d.ID
 		}
 		for _, f := range d.Fields {
-			field := providerFieldView{Name: f.Name, Description: f.Description, Secret: f.Secret, Required: f.Required,
+			field := providerFieldView{Name: f.Name, Description: f.Description, Placeholder: f.Placeholder, Secret: f.Secret, Required: f.Required,
 				Multiline: f.Multiline, Default: f.Default, Hint: f.Hint, EmptyHint: f.EmptyHint, Number: f.Number, ShowWhen: f.ShowWhen}
 			if f.Choices != nil {
 				choices, err := f.Choices(c.r.Context())
@@ -774,6 +796,10 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	exchanged, err := store.OpenAlertObjects(c.r.Context(), s.db(), "connection_profile", deploy.ConditionDeviceIdentity)
+	if err != nil {
+		return failed(err)
+	}
 	out := []connectionProfileView{}
 	var stopped map[string][]lifecycle.StoppedDelivery
 	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
@@ -788,8 +814,8 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 			return failed(err)
 		}
 		view := connectionProfileView{ID: p.ID, Name: p.Name, Adapter: p.Adapter, Host: p.Host, Port: p.Port, Environment: p.Environment,
-			StoppedDeliveries: stopped[p.ID],
-			Pins:              list(p.Pins), AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, DeviceIdentity: p.DeviceIdentity, NotContactedSinceRestore: uncontacted[p.ID], Config: p.Config,
+			StoppedDeliveries: stopped[p.ID], AnotherDeviceAnswers: p.DeviceIdentity != "" && exchanged[p.ID],
+			Pins: list(p.Pins), AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, DeviceIdentity: p.DeviceIdentity, NotContactedSinceRestore: uncontacted[p.ID], Config: p.Config,
 			InUse: use.Consumers || use.EnrolledHost, EnvironmentLocked: use.EnrolledHost || use.Production}
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			teams, err := store.ConnectionTeamIDs(c.r.Context(), s.db(), p.ID)
@@ -957,6 +983,49 @@ func (s *Server) setConnectionCredential(c *call) (int, any, error) {
 	return nothing()
 }
 
+type replacementPlaceView struct {
+	BindingID string            `json:"bindingId"`
+	Kind      string            `json:"kind"`
+	Params    map[string]string `json:"params"`
+	Problem   *causeView        `json:"problem"`
+	Held      bool              `json:"held"`
+}
+
+// replaceDevice checks the new device of a connection, and connects it when the
+// request names the device and key that the check showed.
+func (s *Server) replaceDevice(c *call) (int, any, error) {
+	var in struct {
+		Host            string      `json:"host"`
+		Port            int         `json:"port"`
+		Pins            []string    `json:"pins"`
+		TrustedRootsPEM string      `json:"trustedRootsPem"`
+		Token           secretField `json:"token"`
+		Device          string      `json:"device"`
+		Key             string      `json:"key"`
+		Recorded        string      `json:"recorded"`
+		RecordedAddress string      `json:"recordedAddress"`
+	}
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	out, err := s.as(c).ReplaceDevice(c.r.Context(), c.id(), lifecycle.DeviceReplacement{Host: in.Host, Port: in.Port, Pins: in.Pins,
+		TrustedRootsPEM: in.TrustedRootsPEM, Device: in.Device, Key: in.Key, Recorded: in.Recorded, Address: in.RecordedAddress}, in.Token.value)
+	if why := cause.Of(err); why.Code == cause.DeviceRateLimited { // the console names the time to check again
+		return http.StatusConflict, map[string]any{"error": err.Error(), "cause": newCause(why, false, "warning")}, nil
+	} else if err != nil {
+		return failed(deviceAddressRefused(err))
+	}
+	places := []replacementPlaceView{}
+	for _, p := range out.Places {
+		v := replacementPlaceView{BindingID: p.Binding.ID, Kind: p.Binding.Kind, Params: p.Binding.Params, Held: p.Held}
+		if p.Problem != nil {
+			v.Problem = newCause(cause.Of(p.Problem), false, "warning")
+		}
+		places = append(places, v)
+	}
+	return ok(map[string]any{"recorded": out.Recorded, "recordedAddress": out.Address, "device": out.Device, "key": out.Key, "certificate": out.Certificate, "roots": append([]string{}, out.Roots...), "places": places, "connected": out.Connected})
+}
+
 func (s *Server) connectionCertificate(c *call) (int, any, error) {
 	p, err := store.GetConnectionProfile(c.r.Context(), s.db(), c.id())
 	if err != nil {
@@ -1013,21 +1082,34 @@ func fixedCredentialResult(err error) (int, any, error) {
 
 func (s *Server) connectionInventory(c *call) (int, any, error) {
 	out, err := s.as(c).ConnectionInventory(c.r.Context(), c.id())
-	if err != nil {
-		if len(out.Places) == 0 {
-			return fixedCredentialResult(err)
-		}
-		return ok(map[string]any{"inventory": out, "partial": true, "cause": newCause(cause.Of(err), false, "warning")})
+	if err != nil && len(out.Places) == 0 {
+		return fixedCredentialResult(err)
 	}
-	return ok(map[string]any{"inventory": out, "partial": false})
+	var fingerprints []string
+	for _, o := range out.Objects {
+		fingerprints = append(fingerprints, o.Fingerprint)
+	}
+	for _, p := range out.Places {
+		fingerprints = append(fingerprints, p.Thumbprint)
+	}
+	known, kerr := s.as(c).KnownCertificates(c.r.Context(), fingerprints)
+	if kerr != nil {
+		return failed(kerr)
+	}
+	body := map[string]any{"inventory": out, "partial": err != nil, "known": known}
+	if err != nil {
+		body["cause"] = newCause(cause.Of(err), false, "warning")
+	}
+	return ok(body)
 }
 
 // pinsView is what a connection profile accepts as the device's key, and what
 // replacing it would need.
 type pinsView struct {
-	Pins         []string `json:"pins"`
-	TrustedRoots bool     `json:"trustedRoots"`
-	Approval     needView `json:"approval"`
+	Pins         []string                       `json:"pins"`
+	TrustedRoots bool                           `json:"trustedRoots"`
+	Trusted      []lifecycle.TrustedCertificate `json:"trustedCertificates"`
+	Approval     needView                       `json:"approval"`
 }
 
 func (s *Server) pins(c *call, id string) (pinsView, error) {
@@ -1040,7 +1122,7 @@ func (s *Server) pins(c *call, id string) (pinsView, error) {
 	if err != nil {
 		return pinsView{}, err
 	}
-	return pinsView{Pins: list(p.Pins), TrustedRoots: p.TrustedRoots, Approval: viewNeed(sc, n)}, nil
+	return pinsView{Pins: list(p.Pins), TrustedRoots: p.TrustedRoots, Trusted: list(p.Trusted), Approval: viewNeed(sc, n)}, nil
 }
 
 func (s *Server) getConnectionPins(c *call) (int, any, error) {
@@ -1068,6 +1150,38 @@ func (s *Server) putConnectionPins(c *call) (int, any, error) {
 	return ok(v)
 }
 
+type trustedRootsInput struct {
+	TrustedRootsPEM string `json:"trustedRootsPem"`
+}
+
+// reviewTrustedRoots names CA certificates for comparison before they are saved.
+func (s *Server) reviewTrustedRoots(c *call) (int, any, error) {
+	var in trustedRootsInput
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	certs, err := s.as(c).ReviewTrustedRoots(c.r.Context(), c.id(), in.TrustedRootsPEM)
+	if err != nil {
+		return failed(err)
+	}
+	return ok(map[string]any{"trustedCertificates": certs})
+}
+
+func (s *Server) putTrustedRoots(c *call) (int, any, error) {
+	var in trustedRootsInput
+	if err := decode(c, &in); err != nil {
+		return failed(err)
+	}
+	if err := s.as(c).ReplaceConnectionTrustedRoots(c.r.Context(), c.id(), in.TrustedRootsPEM); err != nil {
+		return failed(err)
+	}
+	v, err := s.pins(c, c.id())
+	if err != nil {
+		return failed(err)
+	}
+	return ok(v)
+}
+
 func (s *Server) listAdapters(*call) (int, any, error) {
 	return ok(map[string]any{"adapters": s.Service.Adapters.Manifests()})
 }
@@ -1081,24 +1195,41 @@ func (s *Server) listCertificates(c *call) (int, any, error) {
 	if include == "archived" && (c.user.Role != string(authz.Admin) || approval.IsMCP(ctx)) {
 		return failed(errForbidden)
 	}
-	sn, certs, err := s.certificateSnapshot(ctx, s.db(), include == "archived", includeBindingIDs)
+	_, out, err := s.certificateViews(c, include == "archived", includeBindingIDs)
 	if err != nil {
 		return failed(err)
+	}
+	return ok(map[string]any{"certificates": out})
+}
+
+// certificateViews are the certificates the caller may see, and what they were
+// judged by.
+func (s *Server) certificateViews(c *call, archived, includeBindingIDs bool) (*fleet, []certificateView, error) {
+	ctx := c.r.Context()
+	sn, certs, err := s.certificateSnapshot(ctx, s.db(), archived, includeBindingIDs)
+	if err != nil {
+		return nil, nil, err
 	}
 	teams, err := store.TeamNames(ctx, s.db())
 	if err != nil {
-		return failed(err)
+		return nil, nil, err
 	}
+	f, err := s.loadFleet(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	sn.leaked = f.leaked
 	out := make([]certificateView, 0, len(certs))
 	for _, cert := range certs {
 		v, err := s.certificateView(ctx, sn, cert, includeBindingIDs)
 		if err != nil {
-			return failed(err)
+			return nil, nil, err
 		}
 		v.OwnerTeamName, v.Serial = teams[cert.OwnerTeamID], sn.heads[cert.ID].Version.Serial
+		f.describe(&v)
 		out = append(out, v)
 	}
-	return ok(map[string]any{"certificates": out})
+	return f, out, nil
 }
 
 func (s *Server) getCertificate(c *call) (int, any, error) {
@@ -1123,24 +1254,51 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	if err := sn.loadConsumers(ctx, s.db(), cert.ID); err != nil {
 		return failed(err)
 	}
+	if err := s.loadCertificateFacts(ctx, sn, []store.Certificate{cert}); err != nil {
+		return failed(err)
+	}
 	v, err := s.certificateView(ctx, sn, cert, false)
 	if err != nil {
 		return failed(err)
 	}
-	out := certificateDetail{certificateView: v, Versions: sn.versionViews(cert.ID), Deployments: []deploymentView{}}
+	f, err := s.loadFleet(c)
+	if err != nil {
+		return failed(err)
+	}
+	f.describe(&v)
+	out := certificateDetail{certificateView: v, Versions: sn.versionViews(cert.ID), Deployments: []deploymentView{}, Places: f.usedPlaces(f.placesOf[cert.ID])}
+	if out.PlatformAdminNeeded, err = s.platformAdminNeeded(c); err != nil {
+		return failed(err)
+	}
 	if c.user.Role == string(authz.Admin) && !approval.IsMCP(ctx) {
 		out.RevisionLinks, err = store.CertificateRevisionLinks(ctx, s.db(), cert.ID)
 		if err != nil {
 			return failed(err)
 		}
 	}
+	uses := f.uses(cert.ID)
 	for i, ver := range sn.versions[cert.ID] {
+		out.Versions[i].Use = uses[ver.ID]
+		if leaf := versionLeaf(ver); leaf != nil {
+			out.Versions[i].KeyFingerprint = pki.SPKIFingerprint(leaf)
+		}
 		if id := ver.IssuedBy(cert); id != cert.CAProfileID {
 			ca, err := store.GetCAProfile(ctx, s.db(), id)
 			if err != nil {
 				return failed(err)
 			}
 			out.Versions[i].CAProfileID, out.Versions[i].CAProfile = ca.ID, ca.Name
+		}
+	}
+	leaked, err := store.LeakedVersions(ctx, s.db(), cert.ID, sn.now)
+	if err != nil {
+		return failed(err)
+	}
+	for _, l := range leaked {
+		for i := range out.Versions {
+			if out.Versions[i].ID == l.VersionID {
+				out.Versions[i].KeyLeaked = &keyLeakedView{At: stamp(l.Reported), By: l.Name}
+			}
 		}
 	}
 	if len(out.Versions) > 0 && c.user.Role == string(authz.Admin) {
@@ -1193,6 +1351,9 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return failed(err)
 	}
+	if out.PendingChange, err = lifecycle.PendingChangeOf(ctx, s.db(), cert.ID); err != nil {
+		return failed(err)
+	}
 	if versions := sn.versions[cert.ID]; len(versions) != 0 {
 		delivery, err := s.Service.Approvals.DeliveryAfterReissue(ctx, s.db(), versions[0])
 		if err != nil {
@@ -1228,20 +1389,37 @@ func (s *Server) getCertificate(c *call) (int, any, error) {
 	}
 	out.Actions = map[string]allowedView{
 		"forceRenew": allowed(renewalPermission == nil, renewalReason),
+		"retryOrder": allowed(renewalPermission == nil, renewalReason),
 		"issue":      allowed(issuePermission == nil && !valid, issueReason),
 	}
 	if cert.Deleted {
-		for _, action := range []string{"issue", "forceRenew"} {
+		for action := range out.Actions {
 			out.Actions[action] = allowed(false, "This certificate was deleted permanently. Only its history is left.")
 		}
 	} else if cert.Archived {
-		for _, action := range []string{"issue", "forceRenew"} {
+		for action := range out.Actions {
 			out.Actions[action] = allowed(false, "Restore this certificate before ordering another version.")
 		}
 	} else if v.Source != "" {
-		for _, action := range []string{"issue", "forceRenew"} {
+		for action := range out.Actions {
 			out.Actions[action] = allowed(false, "Renew this certificate through its ACME, SCEP or EST client or by submitting a new CSR.")
 		}
+	} else if out.RequesterKey, err = store.HasCertificatePublicCSR(ctx, s.db(), cert.ID); err != nil {
+		return failed(err)
+	} else if held, err := store.LeakedRequest(ctx, s.db(), cert.ID); err != nil {
+		return failed(err)
+	} else if held {
+		for action := range out.Actions {
+			out.Actions[action] = allowed(false, cause.KeyLeakedReason())
+		}
+	}
+	// What is on its way comes first. That holds a new order, not the retry of the last one.
+	if out.Actions["forceRenew"].Allowed {
+		hold, err := s.Service.RenewalHold(ctx, s.db(), cert.ID, "")
+		if err != nil {
+			return failed(err)
+		}
+		out.Actions["forceRenew"] = allowed(hold == "", hold)
 	}
 	return ok(out)
 }
@@ -1490,6 +1668,19 @@ func (s *Server) listConsumers(c *call) (int, any, error) {
 	return ok(map[string]any{"consumers": out})
 }
 
+// platformAdminNeeded says beforehand what SharedUse answers to a change of the
+// object in the path.
+func (s *Server) platformAdminNeeded(c *call) (bool, error) {
+	if s.SharedUse == nil {
+		return false, nil
+	}
+	err := s.SharedUse(c.r.Context(), c.user.ID, c.r.URL.Path, nil)
+	if cause.Of(err).Code == cause.PlatformAdminNeeded {
+		return true, nil
+	}
+	return false, err
+}
+
 func (s *Server) getConsumer(c *call) (int, any, error) {
 	ctx := c.r.Context()
 	consumer, err := store.GetConsumer(ctx, s.db(), c.id())
@@ -1516,7 +1707,10 @@ func (s *Server) getConsumer(c *call) (int, any, error) {
 	}
 	// Only the detail of one consumer says whether it can be removed: the
 	// lists that reuse describeConsumer do not run this check for every row.
-	if out.Actions["remove"], out.RetireDeliveryID, err = s.consumerRemoval(c, consumer, out.Actions); err != nil {
+	if out.Actions["remove"], out.RetireDeliveryID, err = s.consumerRemoval(c, consumer, &out); err != nil {
+		return failed(err)
+	}
+	if out.PlatformAdminNeeded, err = s.platformAdminNeeded(c); err != nil {
 		return failed(err)
 	}
 	// A move keeps the ID. Even a retired attempt must stay associated
@@ -1581,8 +1775,25 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 	if err != nil {
 		return consumerDetail{}, err
 	}
+	delivered, err := store.DeliveredBindings(ctx, s.db(), consumer.ID, deploy.ModeImport)
+	if err != nil {
+		return consumerDetail{}, err
+	}
 	deliverable, retryable, rollbackable := false, false, false
 	latest := map[string]*deploymentView{}
+	redeliveries := map[string]map[string]*redeliveryView{} // by certificate and binding
+	revoked, err := s.revokedInUse(ctx, bindings)
+	if err != nil {
+		return consumerDetail{}, err
+	}
+	marked, err := store.LeakedVersions(ctx, s.db(), "", sn.now)
+	if err != nil {
+		return consumerDetail{}, err
+	}
+	leaked := map[string]bool{} // not offered for delivery
+	for _, l := range marked {
+		leaked[l.VersionID] = true
+	}
 	for _, b := range bindings {
 		if _, ok := sn.certificates[b.CertificateID]; !ok {
 			continue
@@ -1590,9 +1801,17 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 		bv := bindingView{FirstDelivery: b.FirstDelivery, ID: b.ID, Kind: b.Kind, Label: b.Kind, CertificateID: b.CertificateID, CertificateName: sn.certificates[b.CertificateID].Name,
 			ReviewToken:   deploy.BindingReview(b),
 			SwitchPending: switches[b.ID],
+			Delivered:     delivered[b.ID],
 			Versions:      []versionView{},
 			ForceRenew:    allowed(authz.Allow(role, authz.ForceRenew), "Only an administrator can force a renewal."),
 			Rollback:      allowed(false, rollbackReason(role))}
+		if b.FirstDelivery == store.FirstDeliveryHold {
+			missing, err := store.MissingOnDevice(ctx, s.db(), consumer.ConnectionProfileID)
+			if err != nil {
+				return consumerDetail{}, err
+			}
+			bv.NotOnNewDevice = slices.Contains(missing, b.ID)
+		}
 		kind, known := adapter.Manifest().BindingKind(b.Kind)
 		if known {
 			bv.Label = kind.Description
@@ -1619,7 +1838,7 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 		}
 		versions := sn.versionViews(b.CertificateID)
 		for index, ver := range sn.versions[b.CertificateID] {
-			if sn.revoked[ver.Fingerprint] || versions[index].ACMERevocation != nil {
+			if sn.revoked[ver.Fingerprint] || leaked[ver.ID] || versions[index].ACMERevocation != nil {
 				continue
 			}
 			if ver.ImportRestriction != "" {
@@ -1639,6 +1858,22 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 				bv.Versions = append(bv.Versions, versions[index])
 				deliverable = true
 			}
+		}
+		bv.RevokedInUse = revoked[b.ID]
+		if newest := sn.versions[b.CertificateID]; !bv.Delivered && len(newest) > 0 {
+			if bv.Imported, err = store.ImportedFrom(ctx, s.db(), newest[0].ID, b); err != nil {
+				return consumerDetail{}, err
+			}
+		}
+		if newest := sn.versions[b.CertificateID]; b.FirstDelivery == store.FirstDeliveryAutomatic && len(newest) > 0 && sn.now.Before(newest[0].NotAfter) {
+			covered, err := s.Service.DeliveryApproved(ctx, consumer, newest[0])
+			if err != nil {
+				return consumerDetail{}, err
+			}
+			bv.ApprovalNeeded = !covered
+		}
+		if bv.Waiting, err = s.Service.FirstDeliveryStep(ctx, b); err != nil {
+			return consumerDetail{}, err
 		}
 		var view *deploymentView
 		if b.FirstDelivery == "" {
@@ -1661,6 +1896,12 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			}
 			dv.Endpoints = mine
 			bv.Deployment = &dv
+			if _, read := redeliveries[b.CertificateID]; !read {
+				if redeliveries[b.CertificateID], err = s.redeliveryViews(ctx, sn, consumer, b.CertificateID); err != nil {
+					return consumerDetail{}, err
+				}
+			}
+			bv.Redelivery = redeliveries[b.CertificateID][b.ID]
 		}
 		out.Bindings = append(out.Bindings, bv)
 	}
@@ -1710,13 +1951,17 @@ func (s *Server) createConsumer(c *call) (int, any, error) {
 
 func (s *Server) createBinding(c *call) (int, any, error) {
 	var in struct {
-		FirstDelivery  json.RawMessage   `json:"firstDelivery"`
-		RequestID      string            `json:"requestId"`
-		RequestVersion *int              `json:"requestVersion"`
-		CertificateID  string            `json:"certificateId"`
-		Kind           string            `json:"kind"`
-		Params         map[string]string `json:"params"`
-		Endpoints      []struct {
+		FirstDelivery json.RawMessage `json:"firstDelivery"`
+		// ConfirmReplaced is the token of a certificate that this place loses for
+		// good, from the refusal of a request without it.
+		ConfirmReplaced string            `json:"confirmReplaced"`
+		RequestID       string            `json:"requestId"`
+		RequestVersion  *int              `json:"requestVersion"`
+		OtherPlaces     []string          `json:"otherPlaces"`
+		CertificateID   string            `json:"certificateId"`
+		Kind            string            `json:"kind"`
+		Params          map[string]string `json:"params"`
+		Endpoints       []struct {
 			Host string `json:"host"`
 			Port int    `json:"port"`
 			SNI  string `json:"sni"`
@@ -1735,7 +1980,7 @@ func (s *Server) createBinding(c *call) (int, any, error) {
 	for _, e := range in.Endpoints {
 		eps = append(eps, store.Endpoint{Host: e.Host, Port: e.Port, SNI: e.SNI})
 	}
-	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{FirstDelivery: choice, RequestID: in.RequestID, RequestVersion: in.RequestVersion, ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps})
+	b, err := s.as(c).CreateBinding(c.r.Context(), lifecycle.BindingInput{FirstDelivery: choice, ConfirmReplaced: in.ConfirmReplaced, RequestID: in.RequestID, RequestVersion: in.RequestVersion, ConsumerID: c.id(), CertificateID: in.CertificateID, Kind: in.Kind, Params: in.Params, Endpoints: eps, OtherPlaces: in.OtherPlaces})
 	if err != nil {
 		return bindingRefused(err)
 	}
@@ -1786,7 +2031,8 @@ func bindingRefused(err error) (int, any, error) {
 	why := cause.Of(err)
 	switch why.Code {
 	case cause.BindingEndpointRequired, cause.BindingReadBackOnly, cause.EndpointNotAllowed, cause.BindingWithoutEndpoint, cause.BindingNotDelivered,
-		cause.LDAPSHostMismatch, cause.LDAPSHostNameUnknown, cause.LDAPSCertificateName, cause.BindingNeedsOwnConsumer:
+		cause.LDAPSHostMismatch, cause.LDAPSHostNameUnknown, cause.LDAPSCertificateName, cause.BindingNeedsOwnConsumer,
+		cause.LossyRollbackAcknowledgementRequired:
 	default:
 		return failed(err)
 	}
@@ -1975,17 +2221,19 @@ func (s *Server) preview(c *call) (int, any, error) {
 	out.Approval = viewNeed(sc, need)
 	key := adapters.Binding{Kind: b.Kind, Params: b.Params}.Key()
 	i := slices.IndexFunc(p.Plan.Places, func(pl adapters.Place) bool { return pl.Key == key })
-	if i < 0 {
+	places := p.Plan.Places
+	if i >= 0 {
+		// A delivery covers every binding of this consumer and certificate, so the
+		// preview lists every place it changes: the asked-for binding first.
+		places = append([]adapters.Place{places[i]}, slices.Delete(slices.Clone(places), i, i+1)...)
+	} else if p.Plan.Held[key] == nil {
 		return failed(fmt.Errorf("%w: the plan does not cover this binding", lifecycle.ErrConflict))
 	}
-	// A delivery covers every binding of this consumer and certificate, so the
-	// preview lists every place it changes: the asked-for binding first.
-	places := append([]adapters.Place{p.Plan.Places[i]}, slices.Delete(slices.Clone(p.Plan.Places), i, i+1)...)
 	replaced := map[string]bool{}
 	for n, place := range places {
 		sameSelection := place.Replaces == "" || (!p.ObservedAt.IsZero() && place.Replaces == p.Plan.ObjectName)
 		if sameSelection && slices.Contains(place.Current, p.Plan.ObjectName) {
-			if n == 0 {
+			if n == 0 && i >= 0 {
 				out.Notes = append(out.Notes, "This binding already selects the certificate object "+p.Plan.ObjectName+".")
 			}
 		} else {
@@ -1995,7 +2243,7 @@ func (s *Server) preview(c *call) (int, any, error) {
 			}
 			ch := changeView{What: place.Key, From: from, To: v.Fingerprint}
 			out.Changes = append(out.Changes, ch)
-			if n == 0 {
+			if n == 0 && i >= 0 {
 				out.Change = &ch
 			}
 		}
@@ -2109,6 +2357,13 @@ type policyView struct {
 	BackupMaxAgeDays     *int `json:"backupMaxAgeDays"`
 	ApprovalNoticeDays   *int `json:"approvalNoticeDays"`
 	ExpiryAlertDays      *int `json:"expiryAlertDays"`
+	// Redelivery and RedeliveryAttempts: absent keeps the current value.
+	Redelivery         *bool `json:"redelivery"`
+	RedeliveryAttempts *int  `json:"redeliveryAttempts"`
+	// ContinueHeld: absent keeps the current value.
+	ContinueHeld *bool `json:"continueHeld"`
+	// InspectDays: absent keeps the current value, zero turns it off.
+	InspectDays *int `json:"inspectDays"`
 }
 
 func (s *Server) getPolicy(c *call) (int, any, error) {
@@ -2120,7 +2375,7 @@ func (s *Server) getPolicy(c *call) (int, any, error) {
 		policyView
 		// RenewalSharePercent has its own route for changes.
 		RenewalSharePercent int `json:"renewalSharePercent"`
-	}{policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays}, p.RenewalShare})
+	}{policyView{&p.AutoRollback, p.RenewalAttempts, int(p.RenewalSpacing / time.Minute), int(p.DNSFixedDelay / time.Second), &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays, &p.Redelivery, &p.RedeliveryAttempts, &p.ContinueHeld, &p.InspectDays}, p.RenewalShare})
 }
 
 func (s *Server) setPolicy(c *call) (int, any, error) {
@@ -2143,38 +2398,38 @@ func (s *Server) setPolicy(c *call) (int, any, error) {
 	if in.DNSFixedDelaySeconds < 0 || in.DNSFixedDelaySeconds > 3600 {
 		return failed(fmt.Errorf("%w: dnsFixedDelaySeconds must not be negative or exceed 3600", lifecycle.ErrInvalid))
 	}
-	delay := time.Duration(in.DNSFixedDelaySeconds) * time.Second
-	if in.DNSFixedDelaySeconds == 0 || in.BackupMaxAgeDays == nil || in.ApprovalNoticeDays == nil || in.RenewalSharePercent != nil {
-		current, err := s.Service.Policy(c.r.Context())
-		if err != nil {
-			return failed(err)
-		}
-		if in.RenewalSharePercent != nil && *in.RenewalSharePercent != current.RenewalShare {
-			return failed(fmt.Errorf("%w: renewalSharePercent is changed through /api/v1/policy/renewal-default", lifecycle.ErrInvalid))
-		}
-		if in.DNSFixedDelaySeconds == 0 {
-			delay = current.DNSFixedDelay
-		}
-		if in.BackupMaxAgeDays == nil {
-			in.BackupMaxAgeDays = &current.BackupMaxAgeDays
-		}
-		if in.ApprovalNoticeDays == nil {
-			in.ApprovalNoticeDays = &current.ApprovalNoticeDays
-		}
-	}
-	// Omitted keeps the current setting; a zero that is sent is refused.
-	days := *in.ApprovalNoticeDays
-	if days < 1 || days > 30 {
+	if days := in.ApprovalNoticeDays; days != nil && (*days < 1 || *days > 30) {
 		return failed(fmt.Errorf("%w: approvalNoticeDays must be between 1 and 30", lifecycle.ErrInvalid))
 	}
-	expiry := 0 // keeps the current setting
-	if in.ExpiryAlertDays != nil {
-		if expiry = *in.ExpiryAlertDays; expiry < 1 || expiry > 365 {
-			return failed(fmt.Errorf("%w: expiryAlertDays must be between 1 and 365", lifecycle.ErrInvalid))
-		}
+	if n := in.RedeliveryAttempts; n != nil && *n < 1 {
+		return failed(fmt.Errorf("%w: redeliveryAttempts must be between 1 and %d", lifecycle.ErrInvalid, lifecycle.MaxRedeliveryAttempts))
 	}
-	err := s.as(c).SetPolicy(c.r.Context(), store.Policy{AutoRollback: *in.AutoRollback, RenewalAttempts: in.RenewalAttempts,
-		RenewalSpacing: time.Duration(in.RenewalSpacingMinutes) * time.Minute, DNSFixedDelay: delay, BackupMaxAgeDays: *in.BackupMaxAgeDays, ApprovalNoticeDays: days, ExpiryAlertDays: expiry})
+	if days := in.ExpiryAlertDays; days != nil && (*days < 1 || *days > 365) {
+		return failed(fmt.Errorf("%w: expiryAlertDays must be between 1 and 365", lifecycle.ErrInvalid))
+	}
+	// Omitted keeps the setting that is stored when the change is saved.
+	err := s.as(c).SetPolicy(c.r.Context(), func(p *store.Policy) error {
+		if in.RenewalSharePercent != nil && *in.RenewalSharePercent != p.RenewalShare {
+			return fmt.Errorf("%w: renewalSharePercent is changed through /api/v1/policy/renewal-default", lifecycle.ErrInvalid)
+		}
+		p.AutoRollback, p.RenewalAttempts, p.RenewalSpacing = *in.AutoRollback, in.RenewalAttempts, time.Duration(in.RenewalSpacingMinutes)*time.Minute
+		if in.DNSFixedDelaySeconds != 0 {
+			p.DNSFixedDelay = time.Duration(in.DNSFixedDelaySeconds) * time.Second
+		}
+		for value, stored := range map[*int]*int{in.BackupMaxAgeDays: &p.BackupMaxAgeDays, in.ApprovalNoticeDays: &p.ApprovalNoticeDays,
+			in.ExpiryAlertDays: &p.ExpiryAlertDays, in.RedeliveryAttempts: &p.RedeliveryAttempts, in.InspectDays: &p.InspectDays} {
+			if value != nil {
+				*stored = *value
+			}
+		}
+		if in.Redelivery != nil {
+			p.Redelivery = *in.Redelivery
+		}
+		if in.ContinueHeld != nil {
+			p.ContinueHeld = *in.ContinueHeld
+		}
+		return nil
+	})
 	if err != nil {
 		return failed(err)
 	}
@@ -2276,12 +2531,19 @@ func (s *Server) getDeployment(c *call) (int, any, error) {
 		}
 		stop = allowed(reason == "", reason)
 	}
-	if authz.Allow(authz.Role(c.user.Role), authz.Manage) && s.Service.DeliveryRetireAvailable(ctx, d) {
+	available, why := s.Service.DeliveryRetireAvailable(ctx, d)
+	manage := authz.Allow(authz.Role(c.user.Role), authz.Manage)
+	switch {
+	case available && manage:
 		held, err := s.workHeld(c, "Retire the delivery")
 		if err != nil {
 			return failed(err)
 		}
 		retire = allowed(held == "", held)
+	case available && lifecycle.DeliveryFinished(d):
+		retire = allowed(false, "Ask an administrator to close this delivery.")
+	case lifecycle.DeliveryFinished(d):
+		retire = allowed(false, why) // no reason: no job is open
 	}
 	return ok(struct {
 		deploymentView
@@ -2368,17 +2630,20 @@ func (s *Server) retryDeployment(c *call) (int, any, error) {
 }
 
 type jobView struct {
-	IssueRecovery string  `json:"issueRecovery,omitempty"`
-	ID            string  `json:"id"`
-	Kind          string  `json:"kind"`
-	SubjectType   string  `json:"subjectType"`
-	SubjectID     string  `json:"subjectId"`
-	SubjectName   string  `json:"subjectName,omitempty"` // searched lists only
-	State         string  `json:"state"`
-	Error         string  `json:"error,omitempty"`
-	CreatedAt     *string `json:"createdAt"`
-	UpdatedAt     *string `json:"updatedAt"`
-	NextRunAt     *string `json:"nextRunAt"`
+	IssueRecovery string `json:"issueRecovery,omitempty"`
+	CanClose      bool   `json:"canClose,omitempty"` // an order that a person can end
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	SubjectType   string `json:"subjectType"`
+	SubjectID     string `json:"subjectId"`
+	SubjectName   string `json:"subjectName,omitempty"` // searched lists only
+	// Result says what an automatic job achieved. Only with finished.
+	Result    *jobResult `json:"result,omitempty"`
+	State     string     `json:"state"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt *string    `json:"createdAt"`
+	UpdatedAt *string    `json:"updatedAt"`
+	NextRunAt *string    `json:"nextRunAt"`
 	// ApprovalID is the approval a production job runs under; empty otherwise.
 	ApprovalID string `json:"approvalId"`
 	// Cause says why a failed or parked job stopped, in words and evidence.
@@ -2422,12 +2687,18 @@ func (s *Server) jobViews(ctx context.Context, visible []engine.Job) ([]jobView,
 	if err != nil {
 		return nil, err
 	}
+	closable, err := s.Service.ClosableOrders(ctx, visible)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]jobView, len(visible))
 	for i, j := range visible {
 		v := viewJob(j)
+		v.CanClose = closable[j.ID]
 		if j.Kind == deploy.Kind {
-			s.credentialGuidance(ctx, j.SubjectID, v.Cause)
+			s.connectionGuidance(ctx, j.SubjectID, v.Cause)
 		}
+		s.orderGuidance(ctx, j, v.Cause)
 		v.IssueRecovery = recovery[j.ID]
 		if v.IssueRecovery == "closed" {
 			v.ApprovalQuestion = nil
@@ -2530,6 +2801,14 @@ func (s *Server) retryJob(c *call) (int, any, error) {
 
 // ---- alerts and audit ----
 
+type alertPlace struct {
+	DeliveryID string            `json:"deliveryId"`
+	HostID     string            `json:"hostId,omitempty"`
+	Hostname   string            `json:"hostname,omitempty"`
+	Kind       string            `json:"kind"`
+	Params     map[string]string `json:"params"`
+}
+
 type alertView struct {
 	ClearToken      string `json:"clearToken,omitempty"`
 	Cleared         bool   `json:"cleared,omitempty"`
@@ -2540,10 +2819,19 @@ type alertView struct {
 	ObjectName      string `json:"objectName"`
 	CertificateID   string `json:"certificateId,omitempty"`
 	CertificateName string `json:"certificateName,omitempty"`
-	Title           string `json:"title"`
-	Condition       string `json:"condition"`
-	State           string `json:"state"`
-	Message         string `json:"message"`
+	// Place is the one service on a host that a failed delivery is about.
+	Place *alertPlace `json:"place,omitempty"`
+	// ObjectRemoved: the object has no page any more.
+	ObjectRemoved bool   `json:"objectRemoved,omitempty"`
+	Title         string `json:"title"`
+	// NextStep, Page and PageName say what to do and where in the console.
+	// Without a page there is nothing left to open.
+	NextStep  string `json:"nextStep"`
+	Page      string `json:"page"`
+	PageName  string `json:"pageName,omitempty"`
+	Condition string `json:"condition"`
+	State     string `json:"state"`
+	Message   string `json:"message"`
 	// Cause is the alert in words and evidence; Message stays as it was.
 	Cause       *causeView `json:"cause"`
 	Occurrences int        `json:"occurrences"`
@@ -2592,34 +2880,6 @@ func (s *Server) objectNamesIn(c *call, db store.Querier, ids []string) (map[str
 		out[id] = store.CertificateDisplayName(certificate, name)
 	}
 	return out, rows.Err()
-}
-
-var alertTitles = map[string]string{
-	"acme_grant_expiring":           "ACME enrollment grant needs renewal",
-	"scep_grant_expiring":           "SCEP or EST enrollment grant needs renewal",
-	"scep_intune_certificate":       "Intune app certificate needs replacement",
-	"scep_registration_certificate": "SCEP registration certificate needs attention",
-	"scep_certificate_withheld":     "SCEP or EST profile stopped after a wrong certificate",
-	"deploy_failed":                 "Delivery failed",
-	"not_serving":                   "Endpoint does not serve the certificate",
-	"chain_problem":                 "Chain problem",
-	"name_mismatch":                 "Certificate does not cover the name",
-	"issuance_failed":               "Issuance failed",
-	"expiring":                      "Certificate expires soon",
-	store.StatusCredentialRejected:  "Credential rejected",
-	"console_names":                 "Console names without a certificate",
-	"console_certificate":           "Console certificate needs attention",
-	"validation_listener_closed":    "Validation listener is closed",
-	"est_listener_closed":           "EST listener is closed",
-	"listener_full":                 "Listener is full",
-	"audit_chain":                   "Audit log does not verify",
-	cause.DiskSpace:                 "Server disk space is low",
-	cause.TenantUnavailable:         "Tenant is closed",
-	cause.TenantNetworkMissing:      "Network not assigned to this tenant",
-	updates.CheckFailed:             "Update check failed",
-	updates.UpdateFailed:            "Platform update failed",
-	updates.HoldStuck:               "Update hold has not ended",
-	updates.ForwardRetrying:         "Update is stuck after switching versions",
 }
 
 func (s *Server) clearAlerts(c *call) (int, any, error) {
@@ -2677,21 +2937,25 @@ func (s *Server) alertViews(c *call, alerts []store.Alert) ([]alertView, error) 
 	if err != nil {
 		return nil, err
 	}
+	if alerts, err = s.visibleAlerts(c, alerts); err != nil {
+		return nil, err
+	}
+	deliveries, err := s.alertDeliveries(c.r.Context(), alerts)
+	if err != nil {
+		return nil, err
+	}
 	out := []alertView{}
-	for _, a := range alerts {
-		visible, err := s.visibleTeamResource(c, a.ObjectType, a.ObjectID)
+	for i, a := range alerts {
+		cv, severity, words, err := s.describeAlertWith(c.r.Context(), deliveries[i], a)
 		if err != nil {
 			return nil, err
 		}
-		if !visible {
-			continue
-		}
-		cv, severity, title, err := s.describeAlert(c.r.Context(), a)
+		place, err := s.alertPlace(c.r.Context(), a, deliveries[i])
 		if err != nil {
 			return nil, err
 		}
-		v := alertView{ID: a.ID, Cause: cv, Severity: severity, ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: names[a.ObjectID],
-			Title: title, Condition: a.Condition, State: a.State, Message: a.Message, Occurrences: a.Occurrences,
+		v := alertView{ID: a.ID, Cause: cv, Severity: severity, ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: words.ObjectName, ObjectRemoved: words.Removed, Place: place,
+			Title: words.Title, NextStep: words.NextStep, Page: words.Page, PageName: words.PageName, Condition: a.Condition, State: a.State, Message: a.Message, Occurrences: a.Occurrences,
 			OpenedAt: stamp(a.Opened), UpdatedAt: stamp(a.Updated), ClosedAt: stamp(a.Closed)}
 		if a.State == "open" {
 			v.ClearToken = store.AlertRevision(c.user.ID, a)
@@ -2750,6 +3014,19 @@ func (s *Server) auditEntries(c *call, rows []audit.Row) ([]auditEntry, error) {
 	}
 	out := []auditEntry{}
 	for _, r := range rows {
+		if r.Action == "server_settings.changed" && !authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+			// Only administrators read the settings of the server. Others see
+			// which ones changed.
+			names := func(detail map[string]any, key string) []string {
+				values, _ := detail[key].(map[string]any)
+				return slices.Sorted(maps.Keys(values))
+			}
+			detail := map[string]any{"settings": names(r.Detail, "changes")}
+			if decision, ok := r.Detail["decision_after_restore"].(map[string]any); ok {
+				detail["decision_after_restore"] = map[string]any{"used": names(decision, "used"), "discarded": names(decision, "discarded")}
+			}
+			r.Detail = detail
+		}
 		actor := r.Actor
 		if n := names[actor]; n != "" {
 			actor = n

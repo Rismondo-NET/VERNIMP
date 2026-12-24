@@ -302,6 +302,18 @@ func TestScanDialerKeepsToTenantDiscoveryRanges(t *testing.T) {
 	}
 }
 
+func TestReachesAnOwnAddressThatCarriesAnother(t *testing.T) {
+	teredo, sixToFour := netip.MustParseAddr("2001:0:4136:e378:8000:63bf:f7f7:f7f7"), netip.MustParseAddr("2002:a03:304::1")
+	for _, own := range []netip.Addr{teredo, sixToFour, netip.MustParseAddr("10.3.3.4")} {
+		if !reaches(own, own) {
+			t.Errorf("%s is not recognised", own)
+		}
+	}
+	if !reaches(sixToFour, netip.MustParseAddr("10.3.3.4")) || reaches(teredo, sixToFour) {
+		t.Error("only the address itself and the one it carries belong together")
+	}
+}
+
 // An address of this server belongs to the platform, whatever a tenant was
 // assigned.
 func TestTenantNeverReachesTheServer(t *testing.T) {

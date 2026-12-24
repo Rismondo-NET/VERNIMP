@@ -2,25 +2,31 @@
 // and gives the behaviour check a small client for its control port and for the API.
 // Nothing here leaves the machine. Only the process id started here is ever stopped.
 import { spawn } from 'node:child_process';
-import { copyFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 
-async function buildDevServerBinary({ root, go, exe }) {
-  if (process.env.VERNIMP_LOCAL_QA_FAST === '1' && process.env.VERNIMP_TEST_SERVER) {
-    copyFileSync(process.env.VERNIMP_TEST_SERVER, exe);
-    return;
+const name = process.platform === 'win32' ? 'vernimp-devserver.exe' : 'vernimp-devserver';
+
+/** Builds the development server into `outDir` and returns the file. A server that check.mjs built for all its parts is copied. */
+export async function buildDevServer({ root, go, outDir }) {
+  mkdirSync(outDir, { recursive: true });
+  const exe = join(outDir, name);
+  const built = process.env.VERNIMP_CHECK_SERVER || (process.env.VERNIMP_LOCAL_QA_FAST === '1' && process.env.VERNIMP_TEST_SERVER);
+  if (built) {
+    copyFileSync(built, exe);
+    return exe;
   }
   const build = spawn(go, ['build', '-o', exe, './cmd/vernimp-devserver'], { cwd: root, stdio: 'inherit' });
   const code = await new Promise((done) => build.on('exit', done));
   if (code !== 0) throw new Error('go build of the development server failed');
+  return exe;
 }
 
 /** Builds the development server into `outDir` and starts it. */
 export async function startDevServer({ root, outDir, args = [], go }) {
-  const exe = join(outDir, process.platform === 'win32' ? 'vernimp-devserver.exe' : 'vernimp-devserver');
-  await buildDevServerBinary({ root, go, exe });
+  const exe = await buildDevServer({ root, go, outDir });
   const child = spawn(
     exe,
     ['-static', process.env.VERNIMP_CHECK_STATIC || join(root, 'web', 'static'), '-brand', join(root, 'web', 'brand'), ...args],

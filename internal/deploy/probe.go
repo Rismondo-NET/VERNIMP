@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -81,10 +82,13 @@ func allPlacesProbed(places []store.DeploymentBinding) bool {
 	})
 }
 
-// A verified place records a past success. Before advancing the delivery,
-// require a current deploy observation for every listener still in the plan.
-// Chain and hostname are separate facts from the served fingerprint.
-func latestProbesMatch(places []store.DeploymentBinding, observations []store.Observation, expected string, now time.Time) bool {
+// probeAge is how old a result may be that advances a delivery.
+const probeAge = 24 * time.Hour
+
+// LatestProbesMatch reports whether the last look at every listener still in the
+// plan found the certificate, not before oldest. A verified place alone records a
+// past success. Chain and hostname are separate facts from the served fingerprint.
+func LatestProbesMatch(places []store.DeploymentBinding, observations []store.Observation, expected string, oldest, now time.Time) bool {
 	type listener struct {
 		binding  string
 		endpoint store.Endpoint
@@ -104,7 +108,7 @@ func latestProbesMatch(places []store.DeploymentBinding, observations []store.Ob
 			continue
 		}
 		if o.Purpose != "deploy" || o.Error != "" || !o.FingerprintMatch || o.Expected != expected || o.ServedLeafFP != expected ||
-			o.Checked.Before(read) || o.Checked.After(now) || now.Sub(o.Checked) > 24*time.Hour {
+			o.Checked.Before(read) || o.Checked.Before(oldest) || o.Checked.After(now) {
 			return false
 		}
 		delete(missing, key)
@@ -117,18 +121,22 @@ func latestProbesMatch(places []store.DeploymentBinding, observations []store.Ob
 
 // ProbeBinding probes the endpoints of one binding for a delivery and records
 // the observations. endpoints are the binding's current ones; the caller has
-// checked that there are some.
-func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindingID string, endpoints []store.Endpoint) (BindingProbe, error) {
+// checked that there are some. A scheduled probe never changes the outcome of a
+// delivery that did not succeed, whatever it sees.
+func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID string, b store.Binding, endpoints []store.Endpoint, scheduled bool) (BindingProbe, error) {
 	var out BindingProbe
+	bindingID := b.ID
 	s, err := d.load(ctx, engine.Job{Params: map[string]string{ParamDeployment: deploymentID}})
 	if err != nil {
 		return out, err
 	}
-	i := slices.IndexFunc(s.places, func(p store.DeploymentBinding) bool { return p.BindingID == bindingID })
-	if i < 0 {
+	// A delivery that stopped before its plan has no places yet.
+	place := store.DeploymentBinding{DeploymentID: deploymentID, BindingID: b.ID, Kind: b.Kind, Params: b.Params}
+	if i := slices.IndexFunc(s.places, func(p store.DeploymentBinding) bool { return p.BindingID == bindingID }); i >= 0 {
+		place = s.places[i]
+	} else if !scheduled {
 		return out, remote.Errorf(remote.Conflict, "the delivery does not include the binding")
 	}
-	place := s.places[i]
 	place.Endpoints = endpoints
 	kind, known := s.adapter.Manifest().BindingKind(place.Kind)
 	if !known || kind.ReadBackOnly {
@@ -142,6 +150,13 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var failed error
+			defer func() {
+				if failed != nil { // never a match
+					results[i] = tlsprobe.Result{Error: failed.Error()}
+				}
+			}()
+			defer processwork.Contain(ctx, &failed)
 			results[i] = d.probe(ctx, s, ep, s.ver.Fingerprint, kind, place.Params)
 		}()
 	}
@@ -189,11 +204,14 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 		}
 		i := slices.IndexFunc(places, func(p store.DeploymentBinding) bool { return p.BindingID == bindingID })
 		j := slices.IndexFunc(current, func(b store.Binding) bool { return b.ID == bindingID })
-		if i < 0 || j < 0 {
+		if i < 0 && !scheduled || j < 0 {
 			return store.ErrNotFound
 		}
+		if i < 0 {
+			places, i = append(places, place), len(places)
+		}
 		unchanged = kind.EndpointFromTarget || slices.Equal(current[j].Endpoints, endpoints)
-		out.Verified = matched && unchanged && ProbeCanSettle(dep) && (dep.Stage == "bound" || dep.Stage == "verified") &&
+		out.Verified = matched && unchanged && ProbeCanSettle(dep) && (!scheduled || dep.State == StateSucceeded) && (dep.Stage == "bound" || dep.Stage == "verified") &&
 			bound(places[i].State) && places[i].SupersededBy == ""
 		if out.Verified && places[i].State != store.BindVerified {
 			if err := store.SetDeploymentBindingState(ctx, tx, deploymentID, places[i].Key, store.BindVerified); err != nil {
@@ -207,7 +225,7 @@ func (d *Deployer) ProbeBinding(ctx context.Context, actor, deploymentID, bindin
 				return err
 			}
 			now := d.Clock.Now()
-			if latestProbesMatch(places, obs, s.ver.Fingerprint, now) {
+			if LatestProbesMatch(places, obs, s.ver.Fingerprint, now.Add(-probeAge), now) {
 				dep.Stage, dep.Verified, dep.Updated = "verified", now, now
 				if dep.State == StateSucceeded && dep.FailureCode == propagationPending {
 					dep.LastError, dep.Cause, dep.FailureCode, dep.FailureEvidence = "", "", "", nil
@@ -401,14 +419,14 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 				wrong = append(wrong, problem{Endpoint: at, Served: o.ServedLeafFP, Expected: o.Expected}.String())
 			default:
 				if o.ChainResult != tlsprobe.ChainOK {
-					chain = append(chain, at+": chain "+o.ChainResult)
+					chain = append(chain, at+" "+chainWords(o.ChainResult))
 				}
 				if !o.NameMatch {
 					expected := o.SNI
 					if expected == "" {
 						expected = o.Host
 					}
-					name = append(name, at+": the certificate does not cover "+expected)
+					name = append(name, at+" serves a certificate that does not cover "+expected)
 				}
 			}
 		}
@@ -456,6 +474,21 @@ func (d *Deployer) settleLatest(ctx context.Context, tx *sql.Tx, consumer, certi
 		}
 	}
 	return nil
+}
+
+// chainWords say what is wrong with a chain, after the address that serves it.
+func chainWords(result string) string {
+	switch result {
+	case tlsprobe.ChainIncomplete:
+		return "does not send its intermediate certificate"
+	case tlsprobe.ChainUntrusted:
+		return "serves a chain that does not lead to a trusted root"
+	case tlsprobe.ChainExpired:
+		return "serves a certificate that has expired"
+	case tlsprobe.ChainNotYetValid:
+		return "serves a certificate that is not valid yet"
+	}
+	return "serves a chain that could not be verified"
 }
 
 // A removed listener may belong to a different delivery than its peers.

@@ -3,6 +3,7 @@ package workerchan
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,7 @@ func TestProductionAutomaticOffersRetryBeforeAnyDownload(t *testing.T) {
 					t.Fatalf("retry offer %d missing", i)
 				}
 				if refused {
-					_, _, err := c.agentBinary(t.Context(), p, "1.2.3", lease.Lease, func(_ agentrelease.Artifact) ([]byte, error) {
+					_, _, err := c.agentBinary(t.Context(), p, "1.2.3", lease.Lease, func(_ agentrelease.Artifact) (*agentrelease.File, error) {
 						return nil, errors.New("fixture unavailable")
 					})
 					if !errors.Is(err, ErrUnavailable) {
@@ -362,15 +363,21 @@ func TestAgentDownloadRechecksOffWithoutRelyingOnCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := rolloutPoll(t, c, p)
-	data, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) ([]byte, error) {
+	var opened *agentrelease.File
+	data, _, err := c.agentBinary(ctx, p, "1.2.3", l.Lease, func(a agentrelease.Artifact) (*agentrelease.File, error) {
 		// Isolate the download recheck from eager cancellation.
 		if _, err := c.DB.SQL().ExecContext(ctx, `UPDATE worker_hosts SET agent_update_policy='off' WHERE id=?`, p.id); err != nil {
 			t.Fatal(err)
 		}
-		return c.AgentReleases.Read(a)
+		var err error
+		opened, err = c.AgentReleases.Open(a)
+		return opened, err
 	})
 	if !errors.Is(err, ErrLease) || data != nil {
 		t.Fatalf("download continued after switching Off: %v", err)
+	}
+	if err := opened.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the refused download kept its file open: %v", err)
 	}
 }
 
@@ -380,7 +387,7 @@ func TestDownloadRequestedBeforeDeadlineKeepsRefusalCause(t *testing.T) {
 	installAgentFixture(t, c)
 	p := addProductionRolloutHost(t, c, 2, original)
 	l := rolloutPoll(t, c, p)
-	data, _, err := c.agentBinary(t.Context(), p, "1.2.3", l.Lease, func(agentrelease.Artifact) ([]byte, error) {
+	data, _, err := c.agentBinary(t.Context(), p, "1.2.3", l.Lease, func(agentrelease.Artifact) (*agentrelease.File, error) {
 		clk.Advance(AgentUpdateLeaseDuration)
 		if err := c.Sweep(t.Context()); err != nil {
 			t.Fatal(err)
@@ -392,6 +399,60 @@ func TestDownloadRequestedBeforeDeadlineKeepsRefusalCause(t *testing.T) {
 	}
 	if state, _, code := agentUpdateState(t, c, l.ID); state != "cancelled" || code != updateDownloadRefused {
 		t.Fatalf("server lost the record of a requested download: %s %s", state, code)
+	}
+}
+
+func TestDownloadCutOffIsOfferedAgain(t *testing.T) {
+	t.Parallel()
+	c, clk, original := newTestChannel(t)
+	installAgentFixture(t, c)
+	p := addProductionRolloutHost(t, c, 2, original)
+	cutOff := func(lease string) {
+		t.Helper()
+		if err := c.AgentDownloadCutOff(t.Context(), lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := rolloutPoll(t, c, p)
+	cutOff(l.Lease) // nothing was sent yet
+	if state, _, _ := agentUpdateState(t, c, l.ID); state != "leased" {
+		t.Fatalf("state %s", state)
+	}
+	if err := closed(c.AgentBinary(t.Context(), p, "1.2.3", l.Lease)); err != nil {
+		t.Fatal(err)
+	}
+	cutOff(l.Lease)
+	if state, _, code := agentUpdateState(t, c, l.ID); state != "cancelled" || code != updateDownloadRefused {
+		t.Fatalf("a cut off download is %s %s", state, code)
+	}
+	if _, _, err := c.AgentBinary(t.Context(), p, "1.2.3", l.Lease); !errors.Is(err, ErrLease) {
+		t.Fatalf("the ended lease is still usable: %v", err)
+	}
+	if early := rolloutPoll(t, c, p); early.ID != "" {
+		t.Fatal("offered again without a wait")
+	}
+	clk.Advance(agentOfferBackoff[0] * 2)
+	again := rolloutPoll(t, c, p)
+	if again.ID == "" || again.ID == l.ID {
+		t.Fatalf("not offered again: %+v", again)
+	}
+	// Two downloads with one lease: the other one may have arrived whole.
+	for range 2 {
+		if err := closed(c.AgentBinary(t.Context(), p, "1.2.3", again.Lease)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutOff(again.Lease)
+	if state, _, _ := agentUpdateState(t, c, again.ID); state != "downloaded" {
+		t.Fatalf("a download that may have arrived is %s", state)
+	}
+	clk.Advance(agentUpdateWindow)
+	if err := c.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cutOff(again.Lease)
+	if state, _, _ := agentUpdateState(t, c, again.ID); state != "unknown" {
+		t.Fatalf("an unknown outcome became %s", state)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,6 +24,21 @@ var (
 type row struct {
 	UUID  string `json:"uuid"`
 	RefID string `json:"refid"`
+	// What the administrator called the row. Each grid has its own column.
+	Domain      text `json:"FromDomain"`
+	Name        text `json:"name"`
+	Description text `json:"description"`
+}
+
+// text is a string that is only shown. Another JSON type counts as empty.
+type text string
+
+func (t *text) UnmarshalJSON(raw []byte) error {
+	var s string
+	if json.Unmarshal(raw, &s) == nil && len(s) <= 256 {
+		*t = text(s)
+	}
+	return nil
 }
 
 func grid(ctx context.Context, target adapters.Target, path string) ([]row, error) {
@@ -88,7 +104,7 @@ func (s trustStore) lookup(ctx context.Context, target adapters.Target, ref stri
 	if err != nil || len(certs) != 1 {
 		return nil, remote.Errorf(remote.Terminal, "OPNsense did not return one readable trust certificate")
 	}
-	object.Fingerprint, object.NotAfter = pki.Fingerprint(certs[0]), certs[0].NotAfter
+	object.Fingerprint, object.NotAfter, object.DNSNames = pki.Fingerprint(certs[0]), certs[0].NotAfter, certs[0].DNSNames
 	return &certificate{Object: object, subject: certs[0].Subject.String()}, nil
 }
 

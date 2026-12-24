@@ -54,26 +54,38 @@ func allowed(ok bool, reason string) allowedView {
 }
 
 type versionView struct {
-	ID                string           `json:"id"`
-	Number            int              `json:"number"`
-	IssuedAt          *string          `json:"issuedAt"`
-	NotBefore         *string          `json:"notBefore"`
-	NotAfter          *string          `json:"notAfter"`
-	Fingerprint       string           `json:"fingerprint"`
-	LeafNames         *leafnames.Names `json:"leafNames,omitempty"`
-	Serial            string           `json:"serial"`
-	ImportRestriction string           `json:"importRestriction,omitempty"`
-	ImportBindingID   string           `json:"importBindingId,omitempty"`
+	ID          string           `json:"id"`
+	Number      int              `json:"number"`
+	IssuedAt    *string          `json:"issuedAt"`
+	NotBefore   *string          `json:"notBefore"`
+	NotAfter    *string          `json:"notAfter"`
+	Fingerprint string           `json:"fingerprint"`
+	LeafNames   *leafnames.Names `json:"leafNames,omitempty"`
+	Serial      string           `json:"serial"`
+	// KeyFingerprint is the SHA-256 of the public key, on the certificate page.
+	KeyFingerprint    string `json:"keyFingerprint,omitempty"`
+	ImportRestriction string `json:"importRestriction,omitempty"`
+	ImportBindingID   string `json:"importBindingId,omitempty"`
 	// CAProfileID issued this version. Set only if the certificate has moved to
 	// another CA since.
 	CAProfileID string `json:"caProfileId,omitempty"`
 	CAProfile   string `json:"caProfile,omitempty"`
 
-	OwnedACME      bool                  `json:"ownedAcme,omitempty"`
+	OwnedACME bool `json:"ownedAcme,omitempty"`
+	// KeyLeaked is set on the certificate page if somebody reported that the
+	// private key of this version is compromised.
+	KeyLeaked      *keyLeakedView        `json:"keyLeaked,omitempty"`
 	ACMERevocation *store.ACMERevocation `json:"acmeRevocation,omitempty"`
 	// ADCSDevice is set on the certificate page if AD CS issued this version to
 	// a SCEP or EST device.
 	ADCSDevice *store.ADCSDeviceVersion `json:"adcsDevice,omitempty"`
+	// Use is set on the certificate page for a version that is somewhere.
+	Use *versionUse `json:"use,omitempty"`
+}
+
+type keyLeakedView struct {
+	At *string `json:"at"`
+	By string  `json:"by,omitempty"` // empty when the account is gone
 }
 
 type endpointView struct {
@@ -95,39 +107,54 @@ type endpointView struct {
 }
 
 type deploymentView struct {
-	Retired            bool              `json:"retired,omitempty"`
-	ConsumerRemoved    bool              `json:"consumerRemoved,omitempty"`
-	ID                 string            `json:"id"`
-	CertificateID      string            `json:"certificateId"`
-	CertificateName    string            `json:"certificateName"`
-	ConsumerID         string            `json:"consumerId"`
-	ConsumerName       string            `json:"consumerName"`
-	VersionID          string            `json:"versionId"`
-	VersionNumber      int               `json:"versionNumber"`
-	VersionFingerprint string            `json:"versionFingerprint"`
-	JobID              string            `json:"jobId"`
-	Stage              string            `json:"stage"`
-	State              string            `json:"state"`
-	SupersededBy       string            `json:"supersededBy,omitempty"`
-	Error              string            `json:"error,omitempty"`
-	ObjectName         string            `json:"objectName"`
-	Mode               string            `json:"mode"`
-	Cause              string            `json:"cause,omitempty"`
-	RollbackJobID      string            `json:"rollbackJobId,omitempty"`
-	PreviousBinding    map[string]string `json:"previousBinding"`
-	Bindings           []placeView       `json:"bindings"`
-	IssuedAt           *string           `json:"issuedAt"`
-	StagedAt           *string           `json:"stagedAt"`
-	ImportedAt         *string           `json:"importedAt"`
-	BoundAt            *string           `json:"boundAt"`
-	VerifiedAt         *string           `json:"verifiedAt"`
-	UpdatedAt          *string           `json:"updatedAt"`
-	Endpoints          []endpointView    `json:"endpoints"`
+	Retired            bool   `json:"retired,omitempty"`
+	ConsumerRemoved    bool   `json:"consumerRemoved,omitempty"`
+	ID                 string `json:"id"`
+	CertificateID      string `json:"certificateId"`
+	CertificateName    string `json:"certificateName"`
+	ConsumerID         string `json:"consumerId"`
+	ConsumerName       string `json:"consumerName"`
+	VersionID          string `json:"versionId"`
+	VersionNumber      int    `json:"versionNumber"`
+	VersionFingerprint string `json:"versionFingerprint"`
+	JobID              string `json:"jobId"`
+	Stage              string `json:"stage"`
+	State              string `json:"state"`
+	SupersededBy       string `json:"supersededBy,omitempty"`
+	// SeparatedFrom is the delivery this service left because its host held it,
+	// Service that service. Separated are the services that left this delivery.
+	SeparatedFrom string          `json:"separatedFrom,omitempty"`
+	Service       *separatedView  `json:"separatedService,omitempty"`
+	Separated     []separatedView `json:"separated,omitempty"`
+
+	Error           string            `json:"error,omitempty"`
+	ObjectName      string            `json:"objectName"`
+	Mode            string            `json:"mode"`
+	Cause           string            `json:"cause,omitempty"`
+	RollbackJobID   string            `json:"rollbackJobId,omitempty"`
+	PreviousBinding map[string]string `json:"previousBinding"`
+	Bindings        []placeView       `json:"bindings"`
+	IssuedAt        *string           `json:"issuedAt"`
+	StagedAt        *string           `json:"stagedAt"`
+	ImportedAt      *string           `json:"importedAt"`
+	BoundAt         *string           `json:"boundAt"`
+	VerifiedAt      *string           `json:"verifiedAt"`
+	UpdatedAt       *string           `json:"updatedAt"`
+	Endpoints       []endpointView    `json:"endpoints"`
 	// RollbackEndpoints are what the probes after a rollback saw.
 	RollbackEndpoints []endpointView `json:"rollbackEndpoints"`
 	// Failure says why the delivery went wrong, in words and evidence; Error and
 	// Cause above stay as they were. Null while nothing has.
 	Failure *causeView `json:"failure"`
+}
+
+type separatedView struct {
+	DeliveryID   string            `json:"deliveryId"`
+	State        string            `json:"state"`
+	SupersededBy string            `json:"supersededBy,omitempty"`
+	BindingID    string            `json:"bindingId"`
+	Kind         string            `json:"kind"`
+	Params       map[string]string `json:"params"`
 }
 
 // placeView is one place a delivery changes. A place without an endpoint can
@@ -136,6 +163,7 @@ type placeView struct {
 	BindingID             string            `json:"bindingId"`
 	Binding               string            `json:"binding"`
 	Kind                  string            `json:"kind"`
+	Label                 string            `json:"label"`
 	Params                map[string]string `json:"params"`
 	ControlChannel        bool              `json:"controlChannel"`
 	State                 string            `json:"state"`
@@ -158,6 +186,7 @@ type certificateView struct {
 	ACMEPreauthorizedOnly bool `json:"acmePreauthorizedOnly,omitempty"`
 	acmeserver.InventorySource
 	KeyDeliveryRestricted     bool               `json:"keyDeliveryRestricted,omitempty"`
+	RemovableAfter            *string            `json:"removableAfter,omitempty"` // while a certificate for an outside key is valid
 	ID                        string             `json:"id"`
 	OwnerTeamID               string             `json:"ownerTeamId,omitempty"`
 	OwnerTeamName             string             `json:"ownerTeamName,omitempty"` // list only
@@ -184,6 +213,7 @@ type certificateView struct {
 	RenewAfter                *string            `json:"renewAfter"`
 	RenewalStartsAt           *string            `json:"renewalStartsAt"`
 	RenewalSource             string             `json:"renewalSource"`
+	Renewal                   string             `json:"renewal"` // see renewalRule
 	RenewalSharePercent       int                `json:"renewalSharePercent,omitempty"`
 	RenewalOverrideDoesNotFit bool               `json:"renewalOverrideDoesNotFit"`
 	RenewalProblem            string             `json:"renewalProblem"`
@@ -193,7 +223,11 @@ type certificateView struct {
 	Archived                  bool               `json:"archived,omitempty"`
 	Deleted                   bool               `json:"deleted,omitempty"`
 	CurrentVersion            int                `json:"currentVersion"`
-	VerifiedBindings          int                `json:"verifiedBindings"`
+	IssuedAt                  *string            `json:"issuedAt"` // of the current version
+	// LeakedKeyValid: the private key of a version leaked, and that version is
+	// neither revoked nor expired.
+	LeakedKeyValid   bool `json:"leakedKeyValid,omitempty"`
+	VerifiedBindings int  `json:"verifiedBindings"`
 	// UnprobedBindings are bound by a delivery of the newest version that
 	// succeeded, and name no endpoint: nothing was seen being served.
 	UnprobedBindings    int       `json:"unprobedBindings"`
@@ -203,6 +237,16 @@ type certificateView struct {
 	FailedBindings      int       `json:"failedBindings"`
 	InProgressBindings  int       `json:"inProgressBindings"`
 	NotVerifiedBindings int       `json:"notVerifiedBindings"`
+
+	// NotAfter is the end of the newest version. ServedNotAfter is the earliest
+	// end that a place was last seen to serve, null while none is known.
+	ServedNotAfter *string      `json:"servedNotAfter"`
+	LastCheckedAt  *string      `json:"lastCheckedAt"`
+	Seen           string       `json:"seen,omitempty"` // the worst of its places
+	Systems        []nameRef    `json:"systems"`
+	Status         *statusView  `json:"status,omitempty"`
+	Next           *nextView    `json:"next,omitempty"`
+	Trouble        *troubleView `json:"trouble,omitempty"`
 }
 
 type renewalWindowView struct {
@@ -223,6 +267,13 @@ type certificateDetail struct {
 	Actions         map[string]allowedView `json:"actions"`
 	ReissueDelivery string                 `json:"reissueDelivery,omitempty"`
 	ReissueJobID    string                 `json:"reissueJobId,omitempty"`
+	// PendingChange is a change of the certificate that was ordered and is not done.
+	PendingChange *lifecycle.PendingChange `json:"pendingChange,omitempty"`
+	// RequesterKey says that the person who sent the CSR holds the private key.
+	RequesterKey bool `json:"requesterKey,omitempty"`
+	// See Server.platformAdminNeeded.
+	PlatformAdminNeeded bool        `json:"platformAdminNeeded,omitempty"`
+	Places              []usedPlace `json:"places"`
 }
 
 type consumerView struct {
@@ -248,22 +299,35 @@ type consumerView struct {
 }
 
 type bindingView struct {
-	SwitchPending     bool              `json:"switchPending,omitempty"`
-	FirstDelivery     string            `json:"firstDelivery,omitempty"`
-	ReviewToken       string            `json:"reviewToken"`
-	ID                string            `json:"id"`
-	Label             string            `json:"label"`
-	Kind              string            `json:"kind"`
-	Params            map[string]string `json:"params"`
-	CertificateID     string            `json:"certificateId"`
-	CertificateName   string            `json:"certificateName"`
-	Endpoints         []endpointView    `json:"endpoints"`
-	InactiveEndpoints []store.Endpoint  `json:"inactiveEndpoints,omitempty"`
+	SwitchPending  bool   `json:"switchPending,omitempty"`
+	FirstDelivery  string `json:"firstDelivery,omitempty"`
+	NotOnNewDevice bool   `json:"notOnNewDevice,omitempty"`
+	// Waiting says what a requested first delivery waits for.
+	Waiting           *lifecycle.SetupStep `json:"waiting,omitempty"`
+	ReviewToken       string               `json:"reviewToken"`
+	ID                string               `json:"id"`
+	Label             string               `json:"label"`
+	Kind              string               `json:"kind"`
+	Params            map[string]string    `json:"params"`
+	CertificateID     string               `json:"certificateId"`
+	CertificateName   string               `json:"certificateName"`
+	Endpoints         []endpointView       `json:"endpoints"`
+	InactiveEndpoints []store.Endpoint     `json:"inactiveEndpoints,omitempty"`
+	Delivered         bool                 `json:"delivered"`          // a delivery ended here
+	Imported          bool                 `json:"imported,omitempty"` // its certificate was taken over from here
 	// Verification is "probe" when this server checks the binding on the wire,
 	// and "none" for read-back only or when no endpoint was named.
 	Verification     string          `json:"verification"`
 	Deployment       *deploymentView `json:"deployment"`
 	UnresolvedImport *causeView      `json:"unresolvedImport,omitempty"`
+	// RevokedInUse are the revoked versions this binding still uses. With several
+	// endpoints it can be more than one.
+	RevokedInUse []revokedUse `json:"revokedInUse,omitempty"`
+	// ApprovalNeeded: the requested first delivery waits for an approval.
+	ApprovalNeeded bool `json:"approvalNeeded,omitempty"`
+	// Redelivery follows a delivery of the newest version that was rolled back
+	// or met no answer.
+	Redelivery *redeliveryView `json:"redelivery,omitempty"`
 	// PlaceProblem says why the adapter would refuse to deliver to this
 	// pairing as it stands, for example an LDAPS binding that names another
 	// domain controller. Nothing is changed for it: the operator decides.
@@ -275,9 +339,13 @@ type bindingView struct {
 
 type consumerDetail struct {
 	RetireDeliveryID string `json:"retireDeliveryId,omitempty"`
+	// DiscoveryDrafts plan a delivery here and keep the consumer.
+	DiscoveryDrafts []store.ConsumerDraft `json:"discoveryDrafts,omitempty"`
 	consumerView
 	Bindings []bindingView          `json:"bindings"`
 	Actions  map[string]allowedView `json:"actions"`
+	// Set for one consumer only, see Server.platformAdminNeeded.
+	PlatformAdminNeeded bool `json:"platformAdminNeeded,omitempty"`
 }
 
 // snapshot loads what the list and detail views join over.
@@ -288,14 +356,39 @@ type snapshot struct {
 	versions      map[string][]store.Version // per certificate, newest first
 	heads         map[string]store.VersionHead
 	bindingCounts map[string]reports.CertificateBindings // list only
+	facts         certificateFacts
 	cas           map[string]store.CAProfile
 	dnsNames      map[string]string
 	issuers       map[issuerKey]string
 	acmeHolds     map[string]store.ACMERevocation
-	revoked       map[string]bool        // by leaf fingerprint
-	alerts        map[string]store.Alert // newest open alert per consumer
+	keyless       map[string]store.KeylessValidity // read once, when a certificate needs it
+	revoked       map[string]bool                  // by leaf fingerprint
+	leaked        map[string][]string              // see leakedVersions, read by certificateView
+	alerts        map[string]store.Alert           // newest open alert per consumer
 	// Unplanned attempts share the configured endpoints of their pairing.
 	configured map[deliveryPair][]store.Binding
+	// separate is read once, when the first delivery is shown.
+	separate []store.SeparateDelivery
+	asked    bool
+}
+
+func (sn *snapshot) separated(ctx context.Context, q store.Querier, v *deploymentView) error {
+	if !sn.asked {
+		var err error
+		if sn.separate, err = store.SeparateDeliveries(ctx, q); err != nil {
+			return err
+		}
+		sn.asked = true
+	}
+	for _, x := range sn.separate {
+		part := separatedView{DeliveryID: x.ID, State: x.State, SupersededBy: x.SupersededBy, BindingID: x.BindingID, Kind: x.Kind, Params: x.Params}
+		if x.Root == v.ID {
+			v.Separated = append(v.Separated, part)
+		} else if x.ID == v.ID {
+			v.SeparatedFrom, v.Service = x.Root, &part
+		}
+	}
+	return nil
 }
 
 // Only decode the public leaf on this version. Never infer its subject
@@ -408,9 +501,15 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 		StagedAt: stamp(d.Staged), ImportedAt: stamp(d.Imported), BoundAt: stamp(d.Bound), VerifiedAt: stamp(d.Verified), UpdatedAt: stamp(d.Updated),
 		Endpoints: []endpointView{}, RollbackEndpoints: []endpointView{},
 	}
+	if err := sn.separated(ctx, q, &v); err != nil {
+		return v, err
+	}
 	deploy.ApplyProbePolicy(s.Service.Adapters, sn.consumers[d.ConsumerID].Adapter, places)
 	v.Failure = deliveryCause(d, places)
-	s.credentialGuidance(ctx, d.ID, v.Failure)
+	s.connectionGuidance(ctx, d.ID, v.Failure)
+	if err := s.windowGuidance(ctx, sn, d, v.Failure); err != nil {
+		return v, err
+	}
 	for _, ver := range sn.versions[d.CertificateID] {
 		if ver.ID == d.VersionID {
 			v.VersionNumber, v.VersionFingerprint, v.IssuedAt = ver.Number, ver.Fingerprint, stamp(ver.IssuedAt(sn.now))
@@ -430,7 +529,7 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 		if kind.ReadBackOnly && v.Stage == "verified" {
 			v.Stage, v.VerifiedAt = "bound", nil
 		}
-		place := placeView{BindingID: p.BindingID, Binding: p.Key, Kind: p.Kind, Params: p.Params, ControlChannel: p.ControlChannel,
+		place := placeView{BindingID: p.BindingID, Binding: p.Key, Kind: p.Kind, Label: adapters.KindName(manifest, p.Kind), Params: p.Params, ControlChannel: p.ControlChannel,
 			State: p.State, SupersededBy: p.SupersededBy, Verifiable: !kind.ReadBackOnly && len(p.Endpoints) > 0, ReadBackOnly: kind.ReadBackOnly,
 			Previous: list(p.Previous), Replaces: p.Replaces,
 			RestoredUnverified: p.RestoredUnverified()}
@@ -459,8 +558,9 @@ func (s *Server) deploymentView(ctx context.Context, sn *snapshot, d store.Deplo
 			}
 			sn.configured[key] = bindings
 		}
+		own := v.Service
 		for _, b := range bindings {
-			if b.FirstDelivery != "" {
+			if b.FirstDelivery != "" || own != nil && own.BindingID != b.ID {
 				continue
 			}
 			if k, _ := manifest.BindingKind(b.Kind); !k.ReadBackOnly {
@@ -482,15 +582,14 @@ func rolledBack(all []endpointView) []endpointView {
 	return out
 }
 
+// certificateView needs the certificate in loadCertificateFacts first.
 func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Certificate, includeBindingIDs bool) (certificateView, error) {
 	q := s.Service.DB.SQL()
 	v := certificateView{ID: c.ID, OwnerTeamID: c.OwnerTeamID, Name: c.Name, Names: list(c.Names), Environment: c.Environment, KeyPolicy: c.KeyPolicy,
 		ACMEPreauthorizedOnly: c.ACMEPreauthorizedOnly,
 		RenewBeforeDays:       c.RenewBeforeDays, Paused: c.Paused, Archived: c.Archived, Deleted: c.Deleted}
-	source, err := acmeserver.CertificateSource(ctx, q, c.ID)
-	if err != nil {
-		return v, err
-	}
+	var err error
+	source := sn.facts.sources[c.ID]
 	v.InventorySource = source
 	ca, cached := sn.cas[c.CAProfileID]
 	if !cached {
@@ -509,10 +608,11 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	if v.TemplateID == "" {
 		v.TemplateID = templates.DefaultID
 	} else {
-		v.TemplateName, v.TemplateVersion, err = store.CertificateTemplatePinLabel(ctx, q, c)
-		if err != nil {
-			return v, err
+		pin, ok := sn.facts.pins[c.ID]
+		if !ok {
+			return v, store.ErrNotFound
 		}
+		v.TemplateName, v.TemplateVersion = pin.Name, pin.Version
 	}
 	if c.Identity != nil {
 		v.CommonName, v.Subject, v.SANs = &c.Identity.CommonName, &c.Identity.Subject, c.Identity.SANs
@@ -535,6 +635,12 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 	// dnsProfile is kept for readers of the first version of the API: the names
 	// of the profiles, comma-separated.
 	v.DNSProfile = strings.Join(dnsNames, ", ")
+	if sn.leaked == nil {
+		if sn.leaked, err = leakedVersions(ctx, q, sn.now); err != nil {
+			return v, err
+		}
+	}
+	_, v.LeakedKeyValid = sn.leaked[c.ID]
 	head := sn.heads[c.ID]
 	var expiry, renewal *time.Time
 	var revoked bool
@@ -543,18 +649,24 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		revoked = sn.revoked[version.Fingerprint]
 		expiry = &version.NotAfter
 		v.CurrentVersion = head.Number
+		v.IssuedAt = stamp(version.IssuedAt(sn.now))
 		v.NotAfter = stamp(version.NotAfter)
 		v.KeyDeliveryRestricted = version.KeySecretID == "" || version.ImportRestriction != "" || source.Source != ""
-	} else if source.Source != "" {
-		v.KeyDeliveryRestricted = true
-	} else if v.KeyDeliveryRestricted, err = store.HasCertificatePublicCSR(ctx, q, c.ID); err != nil {
-		return v, err
+	} else {
+		v.KeyDeliveryRestricted = source.Source != "" || sn.facts.requested[c.ID]
+	}
+	if head.Number > 0 && head.Version.KeySecretID == "" && !c.Archived {
+		if sn.keyless == nil {
+			if sn.keyless, err = store.KeylessCertificatesValid(ctx, q, sn.now); err != nil {
+				return v, err
+			}
+		}
+		if valid, ok := sn.keyless[c.ID]; ok && (valid.CSR || source.Source != "") {
+			v.RemovableAfter = stamp(valid.Until)
+		}
 	}
 	if head.Number > 0 && source.Source == "" {
-		plan, err := s.Service.RenewalPlanForReport(ctx, c, head.Version, sn.now)
-		if err != nil {
-			return v, err
-		}
+		plan := sn.facts.plans[c.ID]
 		v.RenewalTimingRange = &plan.TimingRange
 		start := plan.OrderAt()
 		if !start.IsZero() {
@@ -566,11 +678,7 @@ func (s *Server) certificateView(ctx context.Context, sn *snapshot, c store.Cert
 		if plan.Source == "ari" {
 			v.RenewalWindow = &renewalWindowView{stamp(plan.ARI.Start), stamp(plan.ARI.End), stamp(plan.ARI.Read)}
 		}
-		need, err := s.Service.RenewalApproval(ctx, c, plan)
-		if err != nil {
-			return v, err
-		}
-		if need != nil {
+		if need := sn.facts.needs[c.ID]; need != nil {
 			v.ApprovalNeededBy = stamp(need.NeededBy)
 			// Only disclose which action is missing, never a hidden team's bindings.
 			v.ApprovalGap = need.ActionGap()
@@ -640,9 +748,12 @@ func (s *Server) consumerView(ctx context.Context, sn *snapshot, c store.Consume
 		}
 	}
 	if v.Connection != "" && conn.Status != store.StatusOK {
-		msg := "The system rejected the credential. Nothing calls it until it is replaced."
-		v.Attention = &msg
-		v.AttentionCause = newCause(cause.Cause{Code: cause.CredentialRejected}, false, "error")
+		ev := map[string]any{"consumerName": c.Name}
+		if !scoped {
+			ev["connectionProfileId"], ev["connectionProfile"] = conn.ID, conn.Name
+		}
+		v.AttentionCause = newCause(cause.Cause{Code: cause.CredentialRejected, Evidence: ev}, false, "error")
+		v.Attention = &v.AttentionCause.Summary
 	}
 	if a, ok := sn.alerts[c.ID]; ok && v.Attention == nil {
 		v.Attention = &a.Message

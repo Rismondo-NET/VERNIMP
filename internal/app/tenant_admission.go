@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -17,9 +18,53 @@ import (
 // Admission belongs to one open generation. Never hold its mutex across I/O:
 // journal readiness is also called from inside a platform transaction.
 type tenantAdmission struct {
-	mu     sync.Mutex
-	active int
-	closed bool
+	mu       sync.Mutex
+	active   int
+	closed   bool
+	requests map[*tenantRequest]struct{}
+}
+
+// fence admits nothing new. What was admitted before goes on.
+func (g *tenantAdmission) fence() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+}
+
+func (g *tenantAdmission) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.active
+}
+
+// cancelRequests ends the admitted requests. Each one leaves by itself.
+func (g *tenantAdmission) cancelRequests() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for r := range g.requests {
+		r.cancel()
+	}
+}
+
+func (g *tenantAdmission) enterRequest(r *tenantRequest) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.active++
+	if g.requests == nil {
+		g.requests = make(map[*tenantRequest]struct{})
+	}
+	g.requests[r] = struct{}{}
+	return true
+}
+
+func (g *tenantAdmission) leaveRequest(r *tenantRequest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.active--
+	delete(g.requests, r)
 }
 
 func (g *tenantAdmission) open() bool {
@@ -70,6 +115,7 @@ type splitRequestKey struct{}
 type tenantRequest struct {
 	mu       sync.Mutex
 	gate     *tenantAdmission
+	cancel   context.CancelFunc
 	finished bool
 }
 
@@ -82,7 +128,7 @@ func (r *tenantRequest) bind(g *tenantAdmission) bool {
 	if r.gate != nil {
 		return r.gate == g
 	}
-	if !g.enter() {
+	if !g.enterRequest(r) {
 		return false
 	}
 	r.gate = g
@@ -94,14 +140,16 @@ func (r *tenantRequest) finish() {
 	defer r.mu.Unlock()
 	r.finished = true
 	if r.gate != nil {
-		r.gate.leave()
+		r.gate.leaveRequest(r)
 		r.gate = nil
 	}
+	r.cancel()
 }
 
 func withTenantRequest(r *http.Request) (*http.Request, func()) {
-	scope := new(tenantRequest)
-	return r.WithContext(context.WithValue(r.Context(), splitRequestKey{}, scope)), scope.finish
+	ctx, cancel := context.WithCancel(r.Context())
+	scope := &tenantRequest{cancel: cancel}
+	return r.WithContext(context.WithValue(ctx, splitRequestKey{}, scope)), scope.finish
 }
 
 func (a *App) splitRequest(next http.Handler) http.Handler {
@@ -117,7 +165,7 @@ func (a *App) splitRequest(next http.Handler) http.Handler {
 // open is nil: catchUpTenant runs before it opens. One that is being changed at
 // this moment is busy instead. The caller releases the admission.
 func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func(), error) {
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if string(child.ID) != id {
 			continue
 		}
@@ -141,7 +189,16 @@ func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func()
 		if err != nil {
 			return nil, nil, err
 		}
-		if t.State == "active" {
+		if t.State != "active" {
+			continue
+		}
+		// One that is being suspended serves nobody. It catches up before it
+		// opens, also when its suspension is taken back (reopenAfterUndo).
+		held, err := store.TenantSuspendingNow(ctx, a.Platform.DB.SQL(), id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !held {
 			return nil, nil, authn.ErrTenantBusy
 		}
 	}
@@ -149,15 +206,14 @@ func (a *App) admitPeer(ctx context.Context, id string) (*httpapi.Server, func()
 }
 
 // Only the edge resolves a cell. Never choose one using a request parameter
-// here. The immutable association is by the exact server the edge returned.
+// here. The association is by the exact server the edge returned.
 func (a *App) admitSession(resolve func(context.Context, string) *httpapi.Server) func(context.Context, string) *httpapi.Server {
-	children := make(map[*httpapi.Server]*App, len(a.splitCells))
-	for _, child := range a.splitCells {
-		children[child.API] = child
-	}
 	return func(ctx context.Context, id string) *httpapi.Server {
 		cell := resolve(ctx, id)
-		child := children[cell]
+		if cell == nil {
+			return nil
+		}
+		child := a.child(func(b *App) bool { return b.API == cell })
 		if child == nil {
 			return nil
 		}
@@ -185,7 +241,7 @@ func (b *App) settled(ctx context.Context) bool {
 	}
 	if b.Platform.Auth.Owed(string(b.ID)) {
 		if err := b.Platform.Auth.SettleTenant(ctx, b.accountDatabase()); err != nil {
-			if !errors.Is(err, authn.ErrTenantBusy) {
+			if !errors.Is(err, authn.ErrTenantBusy) && !b.following.wait(err, b.Platform.Auth.Clock.Now()) {
 				b.cannotFollow(ctx, err)
 			}
 			return false
@@ -202,6 +258,20 @@ type followAlert struct {
 	mu     sync.Mutex
 	reason string
 	at     time.Time
+
+	busy atomic.Int64 // since when something else holds the database, in ms
+}
+
+// wait reports whether the failure is only a database that something else has
+// held for less than followAlertEvery. The request is refused, but a backup or
+// a long write is no fault to report.
+func (f *followAlert) wait(err error, now time.Time) bool {
+	if !errors.Is(err, store.ErrBusy) {
+		f.busy.Store(0)
+		return false
+	}
+	f.busy.CompareAndSwap(0, store.Ms(now))
+	return now.Sub(store.T(f.busy.Load())) < followAlertEvery
 }
 
 // followAlertEvery is how often a lasting failure is reported again. Each
@@ -228,6 +298,7 @@ func (b *App) cannotFollow(ctx context.Context, cause error) {
 }
 
 func (b *App) follows(ctx context.Context) {
+	b.following.busy.Store(0)
 	if !b.following.mu.TryLock() {
 		return
 	}

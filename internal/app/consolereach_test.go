@@ -542,7 +542,7 @@ func TestTheConsolePresentsAManagedCertificateBySNIAndTheInternalCAOtherwise(t *
 
 	// A managed certificate for console.example.org and a wildcard sibling.
 	fp := seedVersion(t, a, ca, []string{"console.example.org", "*.sub.example.org"}, now.Add(-time.Hour), now.Add(60*24*time.Hour))
-	host := consoleHost{a, a}
+	host := consoleHost{a: a, cell: a}
 	if held, err := host.Held(ctx, fp); err != nil || !held {
 		t.Fatalf("held: %v %v", held, err)
 	}
@@ -601,7 +601,7 @@ func TestAManagedCertificateOutsideItsValidityIsNotServed(t *testing.T) {
 	now := s.clk.Now()
 	ca := newTestCA(t, now)
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, now.Add(-time.Hour), now.Add(48*time.Hour))
-	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a: a, cell: a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	if got := served(t, r.addr, "console.example.org"); pki.Fingerprint(got) != fp {
@@ -639,7 +639,7 @@ func TestAnEmptySelectionReturnsTheNameToTheInternalCA(t *testing.T) {
 	now := s.clk.Now()
 	ca := newTestCA(t, now)
 	fp := seedVersion(t, a, ca, []string{"sub.console.lab.test"}, now.Add(-time.Hour), now.Add(48*time.Hour))
-	h := consoleHost{a, a}
+	h := consoleHost{a: a, cell: a}
 	if err := h.Select(ctx, "sub.console.lab.test", fp); err != nil {
 		t.Fatal(err)
 	}
@@ -708,8 +708,8 @@ func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing
 	if certificate != 0 || names != 1 {
 		t.Fatalf("alerts: console_certificate %d, console_names %d", certificate, names)
 	}
-	if !strings.Contains(message, "console.example.org") || strings.Contains(message, "console.lab.test") || !strings.Contains(message, "vernimp_console") {
-		t.Errorf("the alert does not name exactly that name and the next step: %q", message)
+	if !strings.Contains(message, "console.example.org") || strings.Contains(message, "console.lab.test") {
+		t.Errorf("the alert does not name exactly that name: %q", message)
 	}
 	// Health says it too, to anyone.
 	rec := get(a, "https://console.lab.test/api/v1/health", "console.lab.test", "application/json", "GET")
@@ -719,7 +719,7 @@ func TestANameTheInternalCACannotSignDoesNotFailTheRenewalOfTheOthers(t *testing
 	// A managed certificate that covers it ends it all.
 	ca := newTestCA(t, s.clk.Now())
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(48*time.Hour))
-	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a: a, cell: a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	for _, al := range openAlerts(t, a) {
@@ -753,11 +753,11 @@ func TestCAPermitsReadsNameConstraintsLikeAVerifier(t *testing.T) {
 		"only-below.test": false, "a.only-below.test": true, "console.example.org": false,
 		"192.0.2.17": true, "198.51.100.1": false, "[192.0.2.28]": true,
 	} {
-		if got := caPermits(ca, host); got != want {
+		if got := CAPermits(ca, host); got != want {
 			t.Errorf("%s: %v, want %v", host, got, want)
 		}
 	}
-	if !caPermits(&x509.Certificate{}, "anything.example") || !caPermits(&x509.Certificate{}, "198.51.100.4") {
+	if !CAPermits(&x509.Certificate{}, "anything.example") || !CAPermits(&x509.Certificate{}, "198.51.100.4") {
 		t.Error("an unconstrained CA is read as constrained")
 	}
 }
@@ -795,7 +795,7 @@ func TestTheWorkerListenerNeverPresentsAManagedCertificate(t *testing.T) {
 	}()
 	ca := newTestCA(t, s.clk.Now())
 	fp := seedVersion(t, a, ca, []string{"console.example.org"}, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(48*time.Hour))
-	if err := (consoleHost{a, a}).Select(ctx, "console.example.org", fp); err != nil {
+	if err := (consoleHost{a: a, cell: a}).Select(ctx, "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	if got := served(t, console.Addr().String(), "console.example.org"); pki.Fingerprint(got) != fp {

@@ -58,6 +58,9 @@ func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) 
 	if err != nil {
 		return out, err
 	}
+	if err := refuseRetired(p.Name, p.Retired); err != nil {
+		return out, err
+	}
 	if d, err := s.DNS.Lookup(p.Provider); err == nil && d.JournaledOnly {
 		return out, conflictf("Test this DNS profile by issuing a certificate against a test CA. The worker needs an issuance job to write the record.")
 	}

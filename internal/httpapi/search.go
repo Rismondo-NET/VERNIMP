@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -231,7 +233,18 @@ func (s *Server) search(c *call) (int, any, error) {
 			return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
 		})
 		from := min(offset, len(found))
-		groups = append(groups, searchGroup{source.kind, len(found), found[from:min(from+limit, len(found))]})
+		page := found[from:min(from+limit, len(found))]
+		if source.kind == "certificate" {
+			// Read for the results of one answer only, never for every match.
+			for i := range page {
+				enrolled, err := acmeserver.CertificateSource(c.r.Context(), s.db(), page[i].ID)
+				if err != nil {
+					return failed(err)
+				}
+				page[i].Type = enrolled.Source
+			}
+		}
+		groups = append(groups, searchGroup{source.kind, len(found), page})
 	}
 	return ok(map[string]any{"searched": kinds, "groups": groups})
 }
@@ -480,10 +493,28 @@ func (s *Server) searchConnections(c *call, q searchQuery) ([]searchResult, erro
 	for _, p := range connections {
 		rank, detail, matched := q.match(p.Name, present(s.adapterName(p.Adapter), reachableAt(p)), p.Environment, "connection")
 		if matched {
-			out = append(out, searchResult{ID: p.ID, Name: p.Name, Detail: detail, Environment: p.Environment, rank: rank})
+			out = append(out, searchResult{ID: p.ID, Name: p.Name, Detail: detail, Environment: p.Environment, Type: s.credentialKind(p), rank: rank})
 		}
 	}
 	return out, nil
+}
+
+// credentialKind says how VERNIMP signs in to a connection. It is empty where a
+// person enters no credential: an agent holds its own key, and this server needs none.
+func (s *Server) credentialKind(p store.ConnectionProfile) string {
+	a, err := s.Service.Adapters.Get(p.Adapter)
+	if err != nil {
+		return ""
+	}
+	m := a.Manifest()
+	if m.Capabilities.AsyncExternalActor || m.Capabilities.InProcess {
+		return ""
+	}
+	if m.Connection == nil {
+		return adapters.SuppliedSecret
+	}
+	kind, _ := m.Connection.Credential(p.Config)
+	return kind
 }
 
 func (s *Server) searchRequests(c *call, q searchQuery) ([]searchResult, error) {

@@ -25,16 +25,15 @@ func TestLDAPSignInUsesCanonicalAccountSlowdown(t *testing.T) {
 	if err := store.PutLDAPSignIn(t.Context(), s.DB.SQL(), store.LDAPSignIn{Version: 1, Config: string(cfg), Active: true, SessionMinutes: 60}); err != nil {
 		t.Fatal(err)
 	}
-	// Count the qualified spelling. The short spelling must wait even
-	// when it comes from a different source address.
+	// Count the qualified spelling. The short spelling is the same account.
 	for range freeAttempts {
-		s.count(false, (&Federation{Service: &Service{}}).ldapAttemptKeys(store.LDAPIdentityTenant, "alice@example.test", source)...)
+		s.count(false, (&Federation{Service: &Service{}}).ldapAttempt(store.LDAPIdentityTenant, "alice@example.test", source))
 	}
 	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 	password := vault.SecretString("deliberately wrong")
 	defer password.Zero()
-	if _, err := f.LoginLDAP(ctx, "Alice", password, "192.0.2.2"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := f.LoginLDAP(ctx, "Alice", password, source); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("LDAP sign-in skipped the account slowdown: %v", err)
 	}
 }

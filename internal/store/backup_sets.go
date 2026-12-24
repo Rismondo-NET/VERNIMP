@@ -15,6 +15,7 @@ type BackupSetMember struct {
 	SetID, Target, State, Archive string
 	SHA256                        [32]byte
 	Finished                      time.Time
+	Abandoned                     bool // its set ended without a manifest
 }
 
 // CreateBackupSet records the expected roster before the first archive. A
@@ -56,18 +57,24 @@ func PendingBackupSets(ctx context.Context, q Querier) ([]BackupSet, error) {
 	return platformList(ctx, q, scanBackupSet, `SELECT id,state,created_ms,finished_ms FROM backup_sets WHERE state='pending' ORDER BY created_ms,id`)
 }
 
+// memberOmitted marks a tenant that can never have an archive here: a restore
+// left it out for good. Its row counts as failed, and the journal says why.
+const memberOmitted = `m.state='failed' AND EXISTS (SELECT 1 FROM journal j WHERE j.job_id='backup-set:'||m.set_id AND j.step='omit' AND j.event='intent' AND j.idempotency_key=m.target)`
+
+const memberAbandoned = `EXISTS (SELECT 1 FROM journal j WHERE j.job_id='backup-set:'||m.set_id AND j.step='plan' AND j.event='outcome' AND j.outcome='abandoned')`
+
 func scanBackupMember(r platformRow) (BackupSetMember, error) {
 	var m BackupSetMember
 	var digest []byte
 	var finished sql.NullInt64
-	err := r.Scan(&m.SetID, &m.Target, &m.State, &m.Archive, &digest, &finished)
+	err := r.Scan(&m.SetID, &m.Target, &m.State, &m.Archive, &digest, &finished, &m.Abandoned)
 	copy(m.SHA256[:], digest)
 	m.Finished = FromNullMs(finished)
 	return m, err
 }
 
 func ListBackupSetMembers(ctx context.Context, q Querier, id string) ([]BackupSetMember, error) {
-	return platformList(ctx, q, scanBackupMember, `SELECT set_id,target,state,coalesce(archive,''),sha256,finished_ms FROM backup_set_members WHERE set_id=? ORDER BY target`, id)
+	return platformList(ctx, q, scanBackupMember, `SELECT m.set_id,m.target,CASE WHEN `+memberOmitted+` THEN 'omitted' ELSE m.state END,coalesce(m.archive,''),m.sha256,m.finished_ms,`+memberAbandoned+` FROM backup_set_members m WHERE m.set_id=? ORDER BY m.target`, id)
 }
 
 // AbandonBackupSet parks a run without certifying a manifest or discarding
@@ -90,13 +97,12 @@ func AbandonBackupSet(ctx context.Context, tx *sql.Tx, id, reason string, now ti
 	return err
 }
 
-// SuccessfulBackups includes good members of finalized incomplete sets.
-// Pending and abandoned sets may have no usable manifest; never prune them.
+// SuccessfulBackups includes good members of incomplete and abandoned sets. A
+// pending set can be resumed, so its members are not listed.
 func SuccessfulBackups(ctx context.Context, q Querier, target string) ([]BackupSetMember, error) {
-	return platformList(ctx, q, scanBackupMember, `SELECT m.set_id,m.target,m.state,m.archive,m.sha256,m.finished_ms
+	return platformList(ctx, q, scanBackupMember, `SELECT m.set_id,m.target,m.state,m.archive,m.sha256,m.finished_ms,`+memberAbandoned+`
 		FROM backup_set_members m JOIN backup_sets s ON s.id=m.set_id
 		WHERE m.target=? AND m.state='success' AND s.state<>'pending'
-		AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.job_id='backup-set:'||s.id AND j.step='plan' AND j.event='outcome' AND j.outcome='abandoned')
 		ORDER BY m.finished_ms DESC,m.set_id DESC`, target)
 }
 
@@ -134,11 +140,20 @@ func FinishBackupMember(ctx context.Context, q Querier, m BackupSetMember) error
 		(SELECT 1 FROM backup_sets WHERE id=set_id AND state='pending' AND created_ms<=?)`, m.State, m.Archive, digest, Ms(m.Finished), m.SetID, m.Target, Ms(m.Finished)))
 }
 
+// OmitBackupMember records that a tenant is left out for good. Such a set can
+// still be complete.
+func OmitBackupMember(ctx context.Context, tx *sql.Tx, id, target string, now time.Time) error {
+	if err := BackupIntent(ctx, tx, id, "omit", target, "", now); err != nil {
+		return err
+	}
+	return FinishBackupMember(ctx, tx, BackupSetMember{SetID: id, Target: target, State: "failed", Finished: now})
+}
+
 // A failure does not short-circuit the remaining archives. An unresolved
 // member blocks finalization until its outcome has been reconciled.
 func FinishBackupSet(ctx context.Context, q Querier, id string, now time.Time) error {
 	return platformChange(q.ExecContext(ctx, `UPDATE backup_sets SET finished_ms=?,state=CASE WHEN EXISTS
-		(SELECT 1 FROM backup_set_members WHERE set_id=backup_sets.id AND state='failed') THEN 'incomplete' ELSE 'complete' END
+		(SELECT 1 FROM backup_set_members m WHERE m.set_id=backup_sets.id AND m.state='failed' AND NOT (`+memberOmitted+`)) THEN 'incomplete' ELSE 'complete' END
 		WHERE id=? AND state='pending' AND EXISTS(SELECT 1 FROM backup_set_members WHERE set_id=backup_sets.id)
 		AND NOT EXISTS(SELECT 1 FROM backup_set_members WHERE set_id=backup_sets.id AND (state='pending' OR finished_ms>?))`, Ms(now), id, Ms(now)))
 }

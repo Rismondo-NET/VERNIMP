@@ -554,27 +554,19 @@ func TestInitializeBindingRefusesWhatIsNotOneConsistentFirstSetup(t *testing.T) 
 	}
 }
 
-func TestInitializeBindingApprovalNeedsAFreshConsoleAdministrator(t *testing.T) {
+func TestInitializeBindingApprovalNeedsAConfirmedConsoleAdministrator(t *testing.T) {
 	t.Parallel()
 	f := newInitFixture(t)
 	sc := firstActivation(f.nothingServed())
 	if _, err := f.service.CreateInitializeBinding(f.ctx, "admin", "", 0, sc); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("given without a confirmation: %v", err)
 	}
-	for _, method := range []string{"session_login", "password"} {
-		reused := WithConfirmation(f.ctx, authn.Confirmation{Method: method, At: f.clk.Now(), Reused: true}, func(context.Context, store.Querier) error { return nil })
-		if _, err := f.service.CreateInitializeBinding(reused, "admin", "", 0, sc); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("given on a %s confirmation reused from the session: %v", method, err)
-		}
-	}
 	unchecked := WithConfirmation(f.ctx, authn.Confirmation{Method: "password", At: f.clk.Now()}, nil)
 	if _, err := f.service.CreateInitializeBinding(unchecked, "admin", "", 0, sc); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("given on a confirmation without its session check: %v", err)
 	}
 	for name, at := range map[string]time.Time{
-		"too old":     f.clk.Now().Add(-InitializeConfirmationMaxAge - time.Millisecond),
 		"from later":  f.clk.Now().Add(time.Millisecond),
-		"much older":  f.clk.Now().Add(-authn.RecentConfirmationLifetime),
 		"in the year": f.clk.Now().Add(365 * 24 * time.Hour),
 	} {
 		if _, err := f.service.CreateInitializeBinding(f.confirmedAt(at), "admin", "", 0, sc); !errors.Is(err, ErrInvalid) {
@@ -609,15 +601,14 @@ func TestInitializeBindingApprovalNeedsAFreshConsoleAdministrator(t *testing.T) 
 	if _, err := f.service.CreateInitializeBinding(f.confirmed(), "admin", strings.Repeat("x", 501), 0, sc); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("given with an overlong reason: %v", err)
 	}
-	if RuleFor(ActionInitializeBinding) != (ConfirmationRule{Fresh: true}) {
-		t.Fatal("the console must ask for a fresh confirmation")
-	}
 	var n int
 	if err := f.db.SQL().QueryRowContext(f.ctx, `SELECT COUNT(*) FROM approvals`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("%d approvals stored by refused requests (%v)", n, err)
 	}
-	// A confirmation made within the bound is accepted.
-	a, err := f.service.CreateInitializeBinding(f.confirmedAt(f.clk.Now().Add(-InitializeConfirmationMaxAge)), "admin", "", 0, sc)
+	// An earlier sign-in counts for as long as its own check says so.
+	earlier := WithConfirmation(f.ctx, authn.Confirmation{Method: "password", At: f.clk.Now().Add(-time.Hour), SignIn: true, Reused: true},
+		func(context.Context, store.Querier) error { return nil })
+	a, err := f.service.CreateInitializeBinding(earlier, "admin", "", 0, sc)
 	if err != nil {
 		t.Fatal(err)
 	}

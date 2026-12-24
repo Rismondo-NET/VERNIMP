@@ -49,6 +49,24 @@ func onlyObservedEndpoint(endpoints []Endpoint, host string, port int) bool {
 	return strings.EqualFold(e.Host, host) && e.Port == port && (e.SNI == "" || strings.EqualFold(e.SNI, host))
 }
 
+// importSeenAt is where the certificate of an imported version was found. The
+// host is empty for one that was not imported or not found on a system.
+func importSeenAt(ctx context.Context, q Querier, version string) (host string, port int, err error) {
+	err = q.QueryRowContext(ctx, `SELECT s.host,s.port FROM discovery_imports i JOIN discovery_sightings s
+		ON s.id=i.sighting_id WHERE i.version_id=?`, version).Scan(&host, &port)
+	return host, port, notFound(err)
+}
+
+// ImportedFrom says that version was taken over from the very place that b
+// stands for, so that the place has it without a delivery.
+func ImportedFrom(ctx context.Context, q Querier, version string, b Binding) (bool, error) {
+	host, port, err := importSeenAt(ctx, q, version)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && host != "" && onlyObservedEndpoint(b.Endpoints, host, port), err
+}
+
 // CheckImportedVersionPlacement verifies both the current pairing and a
 // stored deployment plan, if there is one. An unpaired upload cannot name
 // an original binding.
@@ -59,10 +77,7 @@ func CheckImportedVersionPlacement(ctx context.Context, q Querier, v Version, bi
 	if v.ImportBindingID == "" || len(bindings) != 1 || bindings[0].ID != v.ImportBindingID {
 		return ErrDiscoveryImportPlacement
 	}
-	var host string
-	var port int
-	err := q.QueryRowContext(ctx, `SELECT s.host,s.port FROM discovery_imports i JOIN discovery_sightings s
-		ON s.id=i.sighting_id WHERE i.version_id=?`, v.ID).Scan(&host, &port)
+	host, port, err := importSeenAt(ctx, q, v.ID)
 	if err != nil {
 		return err
 	}

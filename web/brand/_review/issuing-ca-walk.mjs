@@ -30,6 +30,7 @@ export async function issuingCaWalk({ page, get, check, hash, submitForm, select
   await submitForm(page, 'certificate-form');
   const certificateRoute = (await page.eval('location.hash')).slice(1);
   const certificatePath = '/api/v1/' + certificateRoute;
+  await page.wait(`document.querySelector('[data-action=issue]')`, 'the page of the new certificate');
   await page.click('[data-action=issue]');
   await confirmDialog(page);
   await submitDialog(page);

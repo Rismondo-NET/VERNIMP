@@ -64,6 +64,7 @@ type Record struct {
 	SizeBytes     int64      `json:"sizeBytes"`
 	ChainHead     audit.Head `json:"chainHead"`
 	Authenticated bool       `json:"authenticated"`
+	Warning       string     `json:"warning,omitempty"` // for the console, never recorded
 }
 
 // Create is the common backup-set entry for the timer, hook and console. A
@@ -113,7 +114,7 @@ func Create(ctx context.Context, opt CreateOptions) (Record, error) {
 
 func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *vault.Vault, member *publication) (Record, error) {
 	var out Record
-	if opt.migration == nil {
+	if opt.migration == nil && (member == nil || member.set.service == nil) {
 		if err := checkRestoreRegister(ctx, live); err != nil {
 			return out, err
 		}
@@ -143,7 +144,7 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, fileError(err)
 	}
 	createdAt := opt.Clock.Now().UTC()
-	if _, err := live.SQL().ExecContext(ctx, `VACUUM INTO ?`, snapshot); err != nil {
+	if err := member.snapshot(ctx, live, snapshot); err != nil {
 		return out, wrap("backup_snapshot_failed", "SQLite could not take the backup snapshot", err)
 	}
 	opt.Progress.say("SQLite snapshot taken.")
@@ -160,7 +161,7 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, fileError(err)
 	}
 	if opt.migration == nil {
-		if err := checkRestoreRegister(ctx, snap); err != nil {
+		if err := member.checkRegister(ctx, snap); err != nil {
 			return out, errors.Join(err, snap.Close())
 		}
 	}
@@ -174,7 +175,7 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 	}
 	ledger, err := erasure.Snapshot(ctx, snap, opt.Database, v)
 	if err = errors.Join(err, snap.Close()); err != nil {
-		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
+		return out, member.report(ctx, live, opt.Clock, err)
 	}
 	m.SHA256 = map[string]string{databaseName: sha, anchorName: digest(anchor), erasureName: digest(ledger)}
 	name := namePrefix(m) + strings.TrimPrefix(store.NewID("archive"), "archive_") + ".vbackup"
@@ -249,8 +250,10 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 			if err := p.checkBoundary(ctx, tx); err != nil {
 				return err
 			}
-		} else if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
-			return err
+		} else if member == nil || member.set.service == nil {
+			if err := store.CheckNoSplitAttempt(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		if err := os.Link(archive, filepath.Join(opt.Out, name)); err != nil {
 			return fileError(err)
@@ -258,7 +261,7 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return nil
 	})
 	if err != nil {
-		return out, erasure.Report(ctx, live, audit.New(live, opt.Clock), err)
+		return out, member.report(ctx, live, opt.Clock, err)
 	}
 	out = verified
 	if err := syncDir(opt.Out); err != nil {
@@ -273,16 +276,20 @@ func createArchive(ctx context.Context, opt CreateOptions, live *store.DB, v *va
 		return out, nil
 	}
 	opt.Progress.say("Verified archive published: " + name)
+	if member != nil && member.set.closed(member.target) {
+		return out, nil // the file of a suspended tenant takes no entry
+	}
+	aud := member.writer(live, opt.Clock)
 	// The ledger verified, so an alert about it is out of date. The archive is
 	// published already; failing to close the alert does not undo that.
-	if err := audit.New(live, opt.Clock).CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
+	if err := aud.CloseAlert(context.WithoutCancel(ctx), live.SQL(), erasure.AlertObjectType, erasure.AlertObjectID, erasure.ConditionInvalid); err != nil {
 		opt.Progress.say("The alert about the record of deleted certificate keys could not be closed. VERNIMP checks the record again at the next start.")
 	}
 	event := out.event(opt.Actor, m.InstanceID)
 	if member != nil && member.set.update != nil {
 		event.Action = updateArchiveAction
 	}
-	err = audit.New(live, opt.Clock).Append(ctx, event)
+	err = aud.Append(ctx, event)
 	if err != nil {
 		return out, wrap("backup_audit_failed", "the verified archive exists, but its success could not be recorded in the live audit log", err)
 	}

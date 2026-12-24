@@ -29,9 +29,9 @@ func (in certificateRenameRequest) change(id string) (lifecycle.CertificateRenam
 func (s *Server) renameCertificate(c *call) (int, any, error) {
 	var in struct {
 		certificateRenameRequest
-		Password           secretField `json:"password"`
-		ReauthID           string      `json:"reauthId"`
-		ConfirmWithSession bool        `json:"confirmWithSession"`
+		Password secretField `json:"password"`
+		ReauthID string      `json:"reauthId"`
+		oldConfirmation
 	}
 	defer in.Password.value.Zero()
 	if err := decode(c, &in); err != nil {
@@ -43,19 +43,14 @@ func (s *Server) renameCertificate(c *call) (int, any, error) {
 	}
 	ctx := c.r.Context()
 	if change.ApprovalScopeHash == "" {
-		if !in.Password.value.IsZero() || in.ReauthID != "" || in.ConfirmWithSession {
+		if !in.Password.value.IsZero() || in.ReauthID != "" {
 			return failed(fmt.Errorf("%w: preview the standing approval and include approvalScopeHash to confirm it", errBadRequest))
 		}
 	} else {
 		if err := s.as(c).CheckCertificateRename(ctx, change); err != nil {
 			return failed(err)
 		}
-		if in.ConfirmWithSession {
-			ctx, err = s.loginConfirmationContext(c, in.Password, in.ReauthID, s.Auth.RenewalConfirmation)
-		} else {
-			ctx, err = s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, approval.Standing, change)
-		}
-		if err != nil {
+		if ctx, err = s.actionConfirmation(c, in.Password, in.ReauthID, authn.PurposeApproval, approval.Standing, change); err != nil {
 			return failed(err)
 		}
 	}

@@ -46,7 +46,7 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	if m.Group == nil {
 		m = rec.messages[0]
 	}
-	if m.Group == nil || m.Subject != "Failure: 60 hosts" || m.Event != Failure || m.Group.Count != 60 || len(m.Group.Alerts) != groupShown || !m.Group.Truncated {
+	if m.Group == nil || m.Subject != "Failure: 60 computers" || m.Event != Failure || m.Group.Count != 60 || len(m.Group.Alerts) != groupShown || !m.Group.Truncated {
 		t.Fatalf("group %+v", m)
 	}
 	text := m.plainText()
@@ -69,7 +69,7 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	for range 3 {
 		checkRouting(t, s.Tick(ctx))
 	}
-	if len(rec.messages) != 2 || rec.messages[0].Subject != "Still open: 60 hosts" && rec.messages[1].Subject != "Still open: 60 hosts" {
+	if len(rec.messages) != 2 || rec.messages[0].Subject != "Still open: 60 computers" && rec.messages[1].Subject != "Still open: 60 hosts" {
 		t.Fatalf("reminders: %d messages, first %q", len(rec.messages), rec.messages[0].Subject)
 	}
 
@@ -81,7 +81,7 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	for range 3 {
 		checkRouting(t, s.Tick(ctx))
 	}
-	if len(rec.messages) != 1 || rec.messages[0].Subject != "Resolved: 60 hosts" || rec.messages[0].Cause.Severity != "info" {
+	if len(rec.messages) != 1 || rec.messages[0].Subject != "Resolved: 60 computers" || rec.messages[0].Cause.Severity != "info" {
 		t.Fatalf("resolved: %d messages, first %+v", len(rec.messages), rec.messages[0])
 	}
 }

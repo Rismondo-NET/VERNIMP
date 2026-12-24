@@ -77,9 +77,10 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   await seen(`document.querySelector('${c}-trustedRootsPem')`, 'the CA field');
   assert.equal(await page.eval(`!!document.querySelector('${c} [data-field=pins]')`), false, 'a pin is no choice');
   assert.equal(await page.eval(`document.querySelector('${c}-trustedRootsPem').checkVisibility()`), true, 'the CA certificate is not folded away');
-  assert.deepEqual(await page.eval(`[...document.querySelectorAll('${c} .device-trust button')].filter((b) => b.checkVisibility()).map((b) => b.textContent)`), ['Check address']);
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('${c} .device-trust button')].filter((b) => b.checkVisibility()).map((b) => b.textContent)`), []);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('${c} .snippet summary')].map((s) => s.textContent)`), ['Service account', 'CA certificate and token']);
   await looks('kubernetes-connection');
+  await page.click(`${c} .access-help > summary`);
   await page.click(`${c} .snippet summary`);
   await page.click(`${c} .snippet [data-action=copy-snippet]`);
   assert.match(await page.eval('window.copied'), /^apiVersion: v1\nkind: Namespace[\s\S]+type: kubernetes\.io\/service-account-token\n$/);
@@ -87,6 +88,7 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   await page.click(`${c}-submit`);
   assert.match(await page.text(`${c}-trustedRootsPem-error`), /CA certificate is required/);
   await page.fill(`${c}-name`, 'Cluster one');
+  await page.check(`${c} [name=environment][value=staging]`);
   await page.fill(`${c}-host`, 'api.cluster.example.test');
   await page.fill(`${c}-trustedRootsPem`, 'not a certificate');
   await page.fill(`${c}-token`, token);
@@ -101,7 +103,7 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   // Another target keeps its pins and its folded CA field.
   await page.fill(`${c}-adapter`, 'fortios');
   await seen(`document.querySelector('${c} [data-field=pins]')`, 'the pins');
-  assert.equal(await page.eval(`document.querySelector('${c} [data-inspect-certificate]').checkVisibility()`), true);
+  await seen(`document.querySelector('${c} [data-inspect-certificate]')?.checkVisibility()`, 'the read of the certificate');
   assert.equal(await page.eval(`!!document.querySelector('${c} .snippet')`), false);
 
   // ---- the binding ----
@@ -109,7 +111,7 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   const open = async () => {
     await page.eval(`location.hash = '#consumers'`);
     await seen(`!document.querySelector('${b}')`, 'the form to close');
-    await page.eval(`location.hash = '#consumers/con_test/bind'`);
+    await page.eval(`location.hash = '#consumers/con_test/bind?request=req_test'`);
     await seen(`document.querySelector('${b}-listed, ${b} [data-field="param.namespace"]')`, 'the binding form');
   };
   const field = (name) => `${b} [name="${name}"]`;
@@ -143,6 +145,7 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   await looks('kubernetes-binding-role');
   await page.click(`${b} .snippet [data-action=copy-snippet]`);
   assert.equal(await page.eval('window.copied'), await role());
+  await page.check(`${b} [name=firstDelivery][value=hold]`); // "Save and deliver" goes to the review of "Add a certificate"
   await page.click(`${b}-submit`);
   const binding = await sent('consumers/con_test/bindings');
   assert.deepEqual([binding.kind, binding.params, binding.endpoints], ['tls-secret', { namespace: 'shop', secret_name: 'shop-tls', 'option.missing_secret': 'create' }, []]);

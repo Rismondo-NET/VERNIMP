@@ -551,8 +551,10 @@ func TestBackupSetPark(t *testing.T) {
 				if m.Target == "amber" && (tc.name == "missing" || tc.name == "altered") {
 					continue
 				}
-				if _, err := memberFile(l.ctx, oldRoot, m); err != nil {
-					t.Fatal("abandoned archive lost")
+				// The retention of amber is over. It covers the backup folder in use.
+				_, err := memberFile(l.ctx, oldRoot, m)
+				if gone := m.Target == "amber" && tc.name != "destination"; gone && !errors.Is(err, os.ErrNotExist) || !gone && err != nil {
+					t.Fatalf("abandoned archive of %s: %v", m.Target, err)
 				}
 			}
 		})
@@ -626,20 +628,105 @@ func TestBackupSetRetention(t *testing.T) {
 	must(t, l.db.Tx(l.ctx, func(tx *sql.Tx) error { return store.TombstoneTenant(l.ctx, tx, "amber", l.clk.Now()) }))
 	history, err := store.SuccessfulBackups(l.ctx, l.db.SQL(), "amber")
 	must(t, err)
-	newest := l.path(history[0])
-	must(t, os.Rename(newest, newest+".away"))
-	l.run(t, nil)
-	count("amber", 1)
-	count("blue", 3)
-	if _, err = os.Stat(l.path(history[1])); err != nil {
-		t.Fatal("deleted only good archive")
+	if len(history) != 2 {
+		t.Fatal("fixture: two archives of the deleted tenant")
 	}
-	must(t, os.Rename(newest+".away", newest))
+	// Nothing of a deleted tenant outlives its retention, also not the newest.
+	l.run(t, nil)
+	count("amber", 0)
+	count("blue", 3)
+}
+
+// The archives of an abandoned set end with the retention of their tenant, like
+// those of a finished one, and only behind a newer good archive.
+func TestBackupSetRetentionOfAbandonedSets(t *testing.T) {
+	limitBackup(t)
+	for _, tc := range []struct {
+		name string
+		days int
+		gone bool
+	}{{"older than the retention", 2, true}, {"within the retention", 9, false}, {"no retention", 0, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newSplit(t, "amber", "blue")
+			must(t, store.SetTenantRetention(l.ctx, l.db.SQL(), "amber", tc.days))
+			l.interrupt(t, "Backup members recorded.")
+			abandoned, old := l.latest(t, "pending")
+			l.opt.ServerVersion = "next"
+			l.run(t, errAbandoned)
+			there := func(when string, members []store.BackupSetMember, amber bool) {
+				t.Helper()
+				for _, m := range members {
+					_, err := memberFile(l.ctx, l.out, m)
+					if want := m.Target != "amber" || amber; want && err != nil || !want && !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("%s: the archive of %s: %v", when, m.Target, err)
+					}
+				}
+			}
+			events := func() (n int) {
+				t.Helper()
+				must(t, l.db.SQL().QueryRow(`SELECT count(*) FROM audit_log WHERE action='backup.abandoned_archive_expired' AND json_extract(detail,'$.setId')=? AND json_extract(detail,'$.tenantId')='amber'`, abandoned.ID).Scan(&n))
+				return n
+			}
+			l.clk.Advance(3 * 24 * time.Hour)
+			l.interrupt(t, "Backup members recorded.")
+			_, next := l.latest(t, "pending")
+			// Nothing newer is complete, and the running set can be resumed.
+			must(t, l.reader(abandoned.ID).prune(l.ctx))
+			there("while the next one runs", old, true)
+			there("while it runs", next, true)
+			l.clk.Advance(3 * 24 * time.Hour)
+			raw, err := os.ReadFile(l.path(old[0]))
+			must(t, err)
+			l.run(t, nil)
+			there("after the next backup", old, !tc.gone)
+			there("the next backup", next, true)
+			kept := 1
+			if tc.gone {
+				kept = 0
+			}
+			if got := events(); got != 1-kept {
+				t.Fatalf("%d entries in the history", got)
+			}
+			archives, err := store.TenantArchives(l.ctx, l.db.SQL())
+			must(t, err)
+			if archives["amber"].Count != 1+kept || archives["blue"].Count != 2 {
+				t.Fatalf("counted: %+v", archives)
+			}
+			if !tc.gone {
+				return
+			}
+			must(t, os.WriteFile(l.path(old[0]), []byte("not from this set"), 0600))
+			must(t, l.reader(next[0].SetID).prune(l.ctx))
+			if _, err := os.Stat(l.path(old[0])); err != nil {
+				t.Fatal("another file was removed")
+			}
+			// As after a stop between the record and the removal.
+			must(t, os.WriteFile(l.path(old[0]), raw, 0600))
+			must(t, l.reader(next[0].SetID).prune(l.ctx))
+			if _, err := os.Stat(l.path(old[0])); !errors.Is(err, os.ErrNotExist) || events() != 1 {
+				t.Fatal("the next pass did not finish the removal, or recorded it twice")
+			}
+		})
+	}
+}
+
+// The newest good archive of a tenant that exists stays whatever its age.
+func TestBackupSetRetentionKeepsTheNewest(t *testing.T) {
+	limitBackup(t)
+	l := newSplit(t, "amber", "blue")
+	must(t, store.SetTenantRetention(l.ctx, l.db.SQL(), "amber", 2))
+	l.run(t, nil)
 	l.clk.Advance(time.Hour)
 	l.run(t, nil)
-	count("amber", 1)
-	count("blue", 4)
-	if _, err = os.Stat(newest); err != nil {
-		t.Fatal("wrong survivor")
+	must(t, store.ChangeTenantState(l.ctx, l.db.SQL(), "amber", "active", "suspended", l.clk.Now()))
+	l.clk.Advance(31 * 24 * time.Hour)
+	must(t, store.ChangeTenantState(l.ctx, l.db.SQL(), "amber", "suspended", "deleting", l.clk.Now()))
+	count := func(n int) {
+		t.Helper()
+		if got := archiveCount(t, memberDir(l.out, "amber")); got != n {
+			t.Fatalf("%d archives, want %d", got, n)
+		}
 	}
+	l.run(t, nil)
+	count(1)
 }

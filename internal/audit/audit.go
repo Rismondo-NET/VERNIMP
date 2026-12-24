@@ -64,10 +64,14 @@ type Writer struct {
 	clk       clock.Clock
 	agg       aggregator
 	observers []Observer
-	tenants   map[string]TenantJournal // split platform only; fixed before serving
+	// tenants is set on a split platform only. The set is replaced as a whole
+	// when a tenant opens or closes.
+	tenants  atomic.Pointer[map[string]TenantJournal]
+	sessions sessionCopies
 	// walks counts the times the whole chain was verified, so that a test can
 	// tell whether something walks it more often than it should.
 	walks atomic.Int64
+	whole atomic.Pointer[Head] // the end of the last complete walk
 }
 
 // Walks is how many times the whole chain has been verified by this writer.
@@ -96,7 +100,7 @@ func (w *Writer) Append(ctx context.Context, e Event) error {
 // store.DB.Tx (immediate), which keeps the chain linear.
 func (w *Writer) AppendTx(ctx context.Context, tx *sql.Tx, e Event) error {
 	// An acting team belongs to the cell, never to the split platform.
-	if w.tenants == nil {
+	if w.tenants.Load() == nil {
 		e = attributeTeam(ctx, e)
 	}
 	at := w.clk.Now()
@@ -263,7 +267,40 @@ func (w *Writer) CheckAnchor(ctx context.Context, seq int64, hash string) error 
 // Verify walks the whole chain and recomputes every hash.
 func (w *Writer) Verify(ctx context.Context) (Verification, error) {
 	w.walks.Add(1)
-	return verifyChain(ctx, w.db.SQL())
+	v, err := verifyChain(ctx, w.db.SQL())
+	if err == nil && v.OK {
+		w.whole.Store(&Head{Seq: v.HeadSeq, Hash: v.Head, Rows: v.Rows})
+	}
+	return v, err
+}
+
+// Tail returns the head of the chain like Head, but walks only the part behind
+// the last complete walk of this writer, as q sees it. The time it takes does
+// not grow with the history, so it may run while a lock is held. A log walks
+// completely before it opens and with every anchor.
+func (w *Writer) Tail(ctx context.Context, q store.Querier) (Head, error) {
+	from := w.whole.Load()
+	if from == nil {
+		return Head{}, ErrChainBroken
+	}
+	if from.Seq != 0 && !Contains(ctx, q, *from) {
+		return Head{}, fmt.Errorf("%w: row %d of an earlier head is gone or changed", ErrChainBroken, from.Seq)
+	}
+	v, err := walkChain(ctx, q, *from)
+	if err != nil {
+		return Head{}, err
+	}
+	if !v.OK {
+		return Head{}, fmt.Errorf("%w: first bad row %d", ErrChainBroken, v.BrokenAt)
+	}
+	return Head{Seq: v.HeadSeq, Hash: v.Head, Rows: from.Rows + v.Rows}, nil
+}
+
+// Contains reports whether the row that an earlier head named is still there.
+// The caller has verified the chain up to a later row.
+func Contains(ctx context.Context, q store.Querier, h Head) bool {
+	var hash string
+	return h.Seq > 0 && q.QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE seq=?`, h.Seq).Scan(&hash) == nil && hash == h.Hash
 }
 
 // CheckSnapshot verifies a complete audit chain and an external anchor in
@@ -287,14 +324,17 @@ func CheckSnapshot(ctx context.Context, tx *sql.Tx, seq int64, hash string) erro
 }
 
 func verifyChain(ctx context.Context, q store.Querier) (Verification, error) {
-	rows, err := q.QueryContext(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log ORDER BY seq`)
+	return walkChain(ctx, q, Head{Hash: GenesisHash})
+}
+
+func walkChain(ctx context.Context, q store.Querier, from Head) (Verification, error) {
+	rows, err := q.QueryContext(ctx, `SELECT seq,ts_ms,actor,action,object_type,object_id,outcome,detail,prev_hash,hash FROM audit_log WHERE seq>? ORDER BY seq`, from.Seq)
 	if err != nil {
 		return Verification{}, err
 	}
 	defer rows.Close()
-	v := Verification{OK: true, Head: GenesisHash}
-	prev := GenesisHash
-	var last int64
+	v := Verification{OK: true, Head: from.Hash, HeadSeq: from.Seq}
+	prev, last := from.Hash, from.Seq
 	for rows.Next() {
 		var seq, ts int64
 		var e Event

@@ -72,7 +72,7 @@ func init() {
 		KubernetesNamespaceMissing: func(c Cause, _ bool) string {
 			return "The namespace " + text(c.Evidence, "namespace") + " does not exist in this cluster. Create it or correct the binding. Nothing was changed."
 		},
-		KubernetesSecretMissing:   about(" does not exist. Create it, or add the binding again with the choice to create a missing secret. Nothing was changed."),
+		KubernetesSecretMissing:   about(" does not exist. Create it, or let VERNIMP create it. Nothing was changed."),
 		KubernetesSecretImmutable: about(" is immutable, so Kubernetes accepts no new certificate for it. Replace it with a secret that can be changed."),
 		KubernetesSecretDeleting:  about(" is being deleted. Nothing was changed. Try again when the deletion has finished."),
 		KubernetesSecretChanged:   about(" was changed at the same moment. Nothing was overwritten. VERNIMP reads it again before the next attempt."),

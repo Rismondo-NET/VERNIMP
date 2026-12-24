@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/monitor"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -28,6 +33,11 @@ type causeView struct {
 	// "info" for what an administrator asked for.
 	Severity string         `json:"severity"`
 	Evidence map[string]any `json:"evidence"`
+	// NextStep, Page and PageName come with the cause of an alert whose cause
+	// is its condition. The messages about the alert say the same.
+	NextStep string `json:"nextStep,omitempty"`
+	Page     string `json:"page,omitempty"`
+	PageName string `json:"pageName,omitempty"`
 }
 
 // Evidence is a required object on the wire, even for causes without facts.
@@ -53,6 +63,12 @@ func deliveryCause(d store.Deployment, places []store.DeploymentBinding) *causeV
 		return nil
 	}
 	c := cause.Cause{Code: d.FailureCode, Evidence: d.FailureEvidence}
+	if d.FailureCode == cause.LossyRollbackAcknowledgementRequired { // the person agrees on the page of the place
+		if c.Evidence = maps.Clone(c.Evidence); c.Evidence == nil {
+			c.Evidence = map[string]any{}
+		}
+		c.Evidence["consumerId"] = d.ConsumerID
+	}
 	rolledBack := d.State == deploy.StateRolledBack
 	unproved := false
 	for _, p := range places {
@@ -72,25 +88,61 @@ func deliveryCause(d store.Deployment, places []store.DeploymentBinding) *causeV
 	return newCause(c, rolledBack, severity)
 }
 
-// The recorded failure is historical. Show the next step from the current
-// connection without changing the audit trail or exposing profile details.
-func (s *Server) credentialGuidance(ctx context.Context, id string, c *causeView) {
-	if c == nil || c.Code != cause.CredentialRejected {
+// connectionGuidance names the system of a failed delivery, and the connection
+// of a failure that is solved there. The recorded failure is historical: once the credential works
+// again, the next step comes from the current connection, without changing the
+// audit trail or exposing profile details.
+func (s *Server) connectionGuidance(ctx context.Context, id string, c *causeView) {
+	if c == nil {
 		return
 	}
-	var status, state string
-	if err := s.db().QueryRowContext(ctx, `SELECT p.status,j.state FROM deployments d
+	switch c.Code {
+	case cause.CredentialRejected, cause.DeviceIdentityChanged, cause.DeviceUnreachable,
+		cause.DeviceRateLimited, cause.DeviceRefused, cause.DeviceStateChanged:
+	default:
+		return
+	}
+	var consumer, connection, name, status, state string
+	if err := s.db().QueryRowContext(ctx, `SELECT con.name,p.id,p.name,p.status,j.state FROM deployments d
 		JOIN active_consumers con ON con.id=d.consumer_id
 		JOIN connection_profiles p ON p.id=con.connection_profile_id
-		JOIN jobs j ON j.id=d.job_id WHERE d.id=?`, id).Scan(&status, &state); err != nil || status != store.StatusOK {
+		JOIN jobs j ON j.id=d.job_id WHERE d.id=?`, id).Scan(&consumer, &connection, &name, &status, &state); err != nil {
 		return
 	}
-	c.Evidence = maps.Clone(c.Evidence)
-	c.Evidence["credentialReplaced"] = true
-	c.Summary = "The device rejected the previous credential."
-	if state == "queued" || state == "running" {
-		c.Evidence["retryRunning"] = true
+	ev := maps.Clone(c.Evidence)
+	if ev == nil {
+		ev = map[string]any{}
 	}
+	c.Evidence = ev
+	ev["consumerName"] = consumer
+	solvedThere := c.Code == cause.CredentialRejected || c.Code == cause.DeviceIdentityChanged
+	if solvedThere && authz.VisibleOwner(ctx, "") {
+		ev["connectionProfileId"], ev["connectionProfile"] = connection, name
+	}
+	c.Summary = cause.Sentence(cause.Cause{Code: c.Code, Evidence: ev}, false)
+	if c.Code != cause.CredentialRejected || status != store.StatusOK {
+		return
+	}
+	ev["credentialReplaced"] = true
+	c.Summary = consumer + " rejected the previous credential."
+	if state == "queued" || state == "running" {
+		ev["retryRunning"] = true
+	}
+}
+
+// windowGuidance adds when the maintenance window opens, if it is closed now.
+// Before that VERNIMP does not ask again by itself about a service that is held,
+// and never if the window is too short.
+func (s *Server) windowGuidance(ctx context.Context, sn *snapshot, d store.Deployment, c *causeView) error {
+	if c == nil || d.State != deploy.StateNeedsAttention || d.SupersededBy != "" || !slices.Contains(cause.HeldServices(), c.Code) {
+		return nil
+	}
+	policy, err := store.GetPolicy(ctx, s.db())
+	if err != nil || !policy.ContinueHeld {
+		return err
+	}
+	c.Evidence = lifecycle.WindowEvidence(sn.consumers[d.ConsumerID], c.Evidence, sn.now)
+	return nil
 }
 
 // jobCause is the cause of a job that failed or waits, nil when it does not.
@@ -153,12 +205,10 @@ func servingCause(places []store.DeploymentBinding, observations []store.Observa
 
 // alertCause is what an alert says in words. The ones about a delivery take it
 // from the delivery; the others say what their condition is.
-func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a store.Alert) (c *causeView, severity, title string) {
+func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a store.Alert) (c *causeView, severity, _ string) {
 	kind, rest, _ := strings.Cut(a.Condition, ":")
-	title, severity = alertTitles[kind], "error"
-	if title == "" {
-		title = kind
-	}
+	title, summary := notify.Words(a)
+	severity = "error"
 	if kind == "chain_problem" || kind == "expiring" || kind == cause.DiscoveryExpiring {
 		severity = "warning"
 	}
@@ -167,7 +217,8 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		code, _ := a.RenewalEvidence["profileCause"].(string)
 		ev, _ := a.RenewalEvidence["profileEvidence"].(map[string]any)
 		switch code {
-		case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected:
+		case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected,
+			cause.DNSProviderUnreachable, cause.DNSProviderUnavailable:
 			if len(ev) > 0 {
 				return newCause(cause.Cause{Code: code, Evidence: ev}, false, severity), severity, title
 			}
@@ -180,67 +231,76 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		if a.ObjectType == "job" {
 			ev = map[string]any{"job": a.ObjectID, "recoveryStopped": true}
 		}
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", "Certificate upload unconfirmed"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case cause.ManualCSRReady:
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", "Manual renewal CSR ready"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", title
 	case cause.DiscoveryCTExternal:
 		ev := a.RenewalEvidence
 		if ev == nil {
 			ev = map[string]any{}
 		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev},
-			"warning", "Unknown certificate issuances"
+			"warning", title
 	case cause.CRLPublicationFailed:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}},
-			"warning", "CRL publication failed"
+			"warning", title
 	case cause.CRLRestoreHold:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}},
-			"warning", "CRL refresh held by restore"
+			"warning", title
 	case cause.IssuingCAExpiring:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}},
-			"warning", "Issuing CA expiry"
+			"warning", title
 	case cause.IssuingCAExpiryCheckFailed:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "error", Evidence: map[string]any{"caProfileId": a.ObjectID}},
-			"error", "Issuing CA expiry check failed"
+			"error", title
 	case cause.IssuingCARetired:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"certificateId": a.ObjectID}},
-			"warning", "Certificate's issuing CA retired"
+			"warning", title
 	case cause.IssuingCATrustChanged:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}},
-			"warning", "Issuing CA trust anchors changed"
+			"warning", title
 	case cause.AgentUpdateReleaseHalted:
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", "Production agent rollout halted"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", title
 	case cause.AgentUpdateSlotStalled:
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", "Agent update slot held by an unknown trial"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", title
 	case cause.AgentUpdateRetriesExhausted:
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", "Agent update retries exhausted"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning"}, "warning", title
 	case "deploy_failed":
 		if delivery != nil {
 			if c = deliveryCause(delivery.deployment, delivery.places); c != nil {
-				s.credentialGuidance(ctx, delivery.deployment.ID, c)
+				s.connectionGuidance(ctx, delivery.deployment.ID, c)
 				switch c.Severity {
 				case "warning":
 					title, severity = "Delivery failed and was rolled back", "warning"
 				case "info":
 					severity = "warning"
 				}
+				if next := delivery.redelivery; next != nil {
+					c.Evidence = maps.Clone(c.Evidence)
+					if c.Evidence == nil {
+						c.Evidence = map[string]any{}
+					}
+					c.Evidence["redelivery"] = next
+					if delivery.urgency != "" {
+						c.Severity, severity = delivery.urgency, delivery.urgency
+					}
+				}
 				return c, severity, title
 			}
 		}
+	case cause.UnmanagedExpiring:
+		return s.unmanagedCause(ctx, a, rest), "warning", title
 	case "live_expiring":
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"bindingId": rest}}, "warning", "Served certificate near expiry"
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"bindingId": rest}}, "warning", title
 	case "live_stale", "delivery_window_expiry", "delivery_window_invalid":
-		title = map[string]string{
-			"live_stale":              "Endpoint check out of date",
-			"delivery_window_expiry":  "Maintenance window opens too late",
-			"delivery_window_invalid": "Invalid maintenance window",
-		}[kind]
 		ev := map[string]any{"consumerId": a.ObjectID}
 		if rest != "" {
 			ev["bindingId"] = rest
 		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
 	case "not_serving":
+		served := title
+		// Without a stored check nothing says what the endpoint serves.
 		title = "Live verification needs review"
 		if delivery != nil {
 			places := delivery.places
@@ -260,7 +320,7 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 						view.Summary = "The TLS check did not return a certificate. Check DNS, connectivity and the listener."
 						return view, severity, "Could not check the endpoint certificate"
 					}
-					return view, severity, alertTitles[kind]
+					return view, severity, served
 				}
 			}
 		}
@@ -276,101 +336,75 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 			}
 			return newCause(cause.Cause{Code: cause.CredentialRejected, Evidence: map[string]any{"caProfileId": a.ObjectID}}, false, severity), severity, title
 		}
-		return newCause(cause.Cause{Code: cause.CredentialRejected}, false, severity), severity, title
+		return newCause(cause.Cause{Code: cause.CredentialRejected, Evidence: map[string]any{"connectionProfileId": a.ObjectID}}, false, severity), severity, title
 	case deploy.ConditionDeviceIdentity:
-		return newCause(cause.Cause{Code: cause.DeviceIdentityChanged, Evidence: map[string]any{"detail": a.Message}}, false, severity), severity, "A device answers as another device"
-	case "approval_due", "approval_missing":
-		title := "Waiting for an approval"
-		if kind == "approval_due" {
-			title = "Renewal needs approval soon"
-			if missing, ok := a.RenewalEvidence["missing"].([]any); ok && len(missing) > 0 {
-				deliveryOnly := true
-				for _, item := range missing {
-					gap, _ := item.(map[string]any)
-					if gap["action"] != "deliver" {
-						deliveryOnly = false
-						break
-					}
-				}
-				if deliveryOnly {
-					title = "Automatic delivery needs approval"
-					a.RenewalEvidence["action"] = "deliver"
-				}
-			}
+		return newCause(cause.Cause{Code: cause.DeviceIdentityChanged, Evidence: map[string]any{"detail": a.Message, "connectionProfileId": a.ObjectID}}, false, severity), severity, title
+	case "approval_due":
+		ev := map[string]any{"detail": a.Message}
+		maps.Copy(ev, a.RenewalEvidence)
+		if notify.DeliveryOnly(ev) {
+			ev["action"] = "deliver"
 		}
-		ev := a.RenewalEvidence
-		if ev == nil {
-			ev = map[string]any{}
-		}
-		ev["detail"] = a.Message
-		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
-	case "renewal_not_extended", "renewal_too_soon", "clock_skew", cause.ClockOffset:
+		return &causeView{Code: kind, Summary: summary, Severity: "warning", Evidence: ev}, "warning", title
+	case "approval_missing", "renewal_not_extended", "renewal_too_soon", "clock_skew", cause.ClockOffset:
 		// Each says in its message what is planned and what a person can do.
-		title := "CA asks for another early replacement"
-		switch kind {
-		case "renewal_not_extended":
-			title = "Renewal did not extend certificate validity"
-		case "clock_skew":
-			title = "Server clock and CA dates disagree"
-		case cause.ClockOffset:
-			title = "Server clock differs from the CA's"
-		}
 		ev := a.RenewalEvidence
 		if ev == nil {
 			ev = map[string]any{}
 		}
 		ev["detail"] = a.Message
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: ev}, "warning", title
+	case cause.CAReissueWaits:
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"caProfileId": a.ObjectID}}, "warning", title
+	case cause.SetupWaits:
+		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"setupId": a.ObjectID}}, "warning", title
+	case cause.RevokedInUse, cause.LeakedKey:
+		return &causeView{Code: kind, Summary: a.Message, Severity: "error", Evidence: map[string]any{"certificateId": a.ObjectID}}, "error", title
 	case cause.NameUnreachable:
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"certificateId": a.ObjectID}},
-			"warning", "A CA cannot check a name through this server"
+			"warning", title
 	case cause.HostInspectOnly:
 		why := cause.Cause{Code: kind, Evidence: map[string]any{"consumerId": a.ObjectID}}
-		return newCause(why, false, "warning"), "warning", "Worker delivery disabled"
+		return newCause(why, false, "warning"), "warning", title
 	case cause.HostIdentityExpiring, cause.HostIdentityExpired:
-		title, severity := "Agent identity expires soon", "warning"
-		if kind == cause.HostIdentityExpired {
-			title, severity = "Agent identity expired", "error"
+		if kind == cause.HostIdentityExpiring {
+			severity = "warning"
 		}
 		return &causeView{Code: kind, Summary: a.Message, Severity: severity, Evidence: map[string]any{"hostId": a.ObjectID}}, severity, title
-	case "host_silent", "worker_lease_unknown":
-		title := "Worker lease outcome unknown"
-		if kind == "host_silent" {
-			title = "Worker is not polling"
-		}
+	case cause.HostIdentityCopied, cause.HostIdentityReturned, "host_silent", "worker_lease_unknown":
 		return &causeView{Code: kind, Summary: a.Message, Severity: "warning", Evidence: map[string]any{"hostId": a.ObjectID}}, "warning", title
 	case cause.CertificateRegistrationUnconfirmed:
-		return newCause(cause.Cause{Code: kind}, false, "warning"), "warning", "Connection certificate registration not confirmed"
+		return newCause(cause.Cause{Code: kind}, false, "warning"), "warning", title
 	case "connection_certificate_expiry":
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{"connectionProfileId": a.ObjectID}}, "warning", "Connection certificate needs renewal"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{"connectionProfileId": a.ObjectID}}, "warning", title
 	case approval.ConditionApproverDisabled:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "The approver no longer has global administrator access"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case "sign_in_certificate_expiry":
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Sign-in certificate needs renewal"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case "notification_failed":
-		return &causeView{Code: kind, Severity: "error", Summary: a.Message, Evidence: map[string]any{}}, "error", "Notification delivery failed"
+		return &causeView{Code: kind, Severity: "error", Summary: a.Message, Evidence: map[string]any{}}, "error", title
 	case cause.DestinationAddressesPending:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Delivery is on hold"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case cause.TenantNetworkMissing:
 		return &causeView{Code: kind, Severity: severity, Summary: a.Message, Evidence: map[string]any{}}, severity, title
 	case cause.NotificationChannelUnusable:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", "Notification channel needs an edit"
+		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case cause.ErasureLedgerInvalid, cause.ErasureWALUnconfirmed, cause.ErasuresAfterBackupUnknown:
 		// The sentence says what happened; the alert's message, with the
 		// backup time or the reason, follows as a fact.
-		title := map[string]string{
-			cause.ErasureLedgerInvalid:       "Record of deleted keys needs repair",
-			cause.ErasureWALUnconfirmed:      "Deleted key may remain on disk",
-			cause.ErasuresAfterBackupUnknown: "Deleted keys may be back after restore",
-		}[kind]
 		severity = "warning"
 		if kind == cause.ErasureLedgerInvalid {
 			severity = "error"
 		}
 		return newCause(cause.Cause{Code: kind, Evidence: map[string]any{"detail": a.Message}}, false, severity), severity, title
 	case "restored", "not_contacted_since_restore", "backup_stale":
-		title := map[string]string{"restored": "Restore quarantine", "not_contacted_since_restore": "Device not contacted since restore", "backup_stale": "Backup needed"}[kind]
 		return newCause(cause.Cause{Code: kind, Evidence: map[string]any{"detail": a.Message, "objectId": a.ObjectID}}, false, "warning"), "warning", title
 	}
-	return newCause(cause.Cause{Code: kind, Evidence: map[string]any{"detail": a.Message}}, false, severity), severity, title
+	// The sentence is the one of the messages. The alert's own message, with
+	// what was found this time, follows as a fact.
+	ev := map[string]any{"detail": a.Message}
+	if endpoint, _ := a.RenewalEvidence["endpoint"].(string); endpoint != "" && a.ObjectType == monitor.ObjectType {
+		ev["endpoint"] = endpoint
+	}
+	return &causeView{Code: kind, Summary: summary, Severity: severity, Evidence: ev}, severity, title
 }

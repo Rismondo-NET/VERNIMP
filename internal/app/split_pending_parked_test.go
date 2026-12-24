@@ -139,12 +139,11 @@ func TestSplitPendingParked(t *testing.T) {
 			}
 			check := func() {
 				t.Helper()
-				// The job is over. A stop leaves its undecided step as it is; taking
-				// the tenant out of service still asks for a decision first.
+				// The job is over. A stop leaves its undecided step as it is; a
+				// recovery still asks for a decision first.
 				if !handoffWorkSafe(ctx, q, true) || handoffWorkSafe(ctx, q, false) {
-					t.Fatal("unexpected checkpoint or suspension decision")
+					t.Fatal("unexpected checkpoint or recovery decision")
 				}
-				refuseState(t, a, string(cell.ID), "active", "suspended")
 			}
 			check()
 			splitCheck(t, cell.Engine.Cancel(ctx, job.ID, "system", "replaced"))

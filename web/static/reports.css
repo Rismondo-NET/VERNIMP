@@ -1,4 +1,373 @@
 /* Reports and Overview share the console's card, type, and status tokens. */
+/* The typeface of a report. Its own stylesheet cannot declare it inside the page. */
+@font-face {
+  font-family: 'Lato';
+  font-weight: 400;
+  src: url('fonts/Lato-Regular.ttf');
+}
+@font-face {
+  font-family: 'Lato';
+  font-weight: 600;
+  src: url('fonts/Lato-Semibold.ttf');
+}
+@font-face {
+  font-family: 'Lato';
+  font-weight: 700;
+  src: url('fonts/Lato-Bold.ttf');
+}
+/* The reports of a month, the settings of one, and the document itself. */
+.rp {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-areas: 'list doc' 'side doc' '. doc';
+  grid-template-rows: auto auto 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+.rp > .panel {
+  margin: 0;
+}
+.rp-list {
+  grid-area: list;
+}
+.rp-side {
+  --panel-pad: var(--space-5);
+  grid-area: side;
+}
+.rp-doc {
+  grid-area: doc;
+  min-width: 0;
+}
+.rp-doc[aria-busy] > :not(.rp-back) {
+  opacity: 0.6;
+}
+.rp-back {
+  display: none;
+}
+.rp h2 {
+  margin: 0;
+  font-size: var(--type-body);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.rp-month {
+  display: grid;
+  grid-template-columns: var(--control-height) 1fr var(--control-height);
+  align-items: center;
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+}
+.rp-month .button {
+  padding: 0;
+  border-color: transparent;
+}
+.rp-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rp-rows li + li {
+  border-top: 1px solid var(--line-soft);
+}
+.rp-rows a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-3);
+  padding: 9px var(--space-4) 10px;
+  color: var(--ink);
+  line-height: var(--leading-control);
+}
+.rp-rows a:hover {
+  background: var(--hover);
+  text-decoration: none;
+}
+.rp-rows a:focus-visible {
+  outline-offset: -2px;
+}
+.rp-rows b {
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.rp-rows small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+.rp-rows a[aria-current] {
+  background: color-mix(in srgb, var(--info) 10%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--info);
+}
+.rp-rows a[aria-current] b {
+  font-weight: var(--weight-semibold);
+}
+.rp-state {
+  display: inline-flex;
+  align-items: center;
+  align-self: start;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  line-height: 21px;
+}
+.rp-state .nav-icon {
+  width: 15px;
+  height: 15px;
+}
+.rp-state:is(.is-error, .is-wait), .rp-pairs .rp-state {
+  color: var(--ink);
+}
+.nav-icon.is-ok {
+  color: var(--green);
+}
+.nav-icon.is-wait {
+  color: var(--orange);
+}
+.nav-icon.is-error {
+  color: var(--red);
+}
+.nav-icon.is-quiet {
+  color: var(--muted);
+}
+.rp-says {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--card-radius) var(--card-radius) 0 0;
+  background: var(--surface);
+}
+.rp-says h2 {
+  font-size: var(--type-section);
+  line-height: 1.35;
+}
+.rp-says p {
+  display: flex;
+  gap: 7px;
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.rp-says p .nav-icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+}
+.rp-says .actions {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+}
+.rp-says form {
+  display: grid;
+  grid-template-columns: minmax(12rem, 17rem) auto;
+  gap: 0 var(--space-2);
+  align-items: start;
+  margin: 0;
+}
+#report-first {
+  flex: none;
+}
+.rp-says form button {
+  white-space: nowrap;
+}
+.rp-says form .form-actions {
+  margin: calc(var(--space-2) + 1.4 * var(--type-supporting)) 0 0;
+  padding: 0;
+  border: 0;
+}
+.rp-says form :is(.field, label, .field-error:empty, .form-error:empty) {
+  margin-bottom: 0;
+}
+.rp-says form .form-error {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+/* The desk under the paper. The paper stays white in the dark appearance, because it is printed and
+   sent white. */
+.rp-desk {
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: 0 0 var(--card-radius) var(--card-radius);
+  background: color-mix(in srgb, var(--muted) 24%, var(--paper));
+}
+.rp-paper {
+  min-height: 1123px;
+  margin: 0 auto;
+  background: #ffffff;
+  color-scheme: light;
+}
+.rp-paper.is-letter {
+  min-height: 1056px;
+}
+.rp-none {
+  margin: 0;
+  padding: var(--space-6);
+  text-align: center;
+}
+.rp-side section + section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line-soft);
+}
+.rp-side p {
+  margin: var(--space-2) 0 0;
+}
+.rp-side section > p:first-child {
+  margin-top: 0;
+}
+.rp-side .link-button, .rp-page .rp-side p .link-button {
+  min-height: 28px;
+  margin-inline: calc(-1 * var(--space-1));
+  font-size: inherit;
+  text-align: start;
+  text-decoration: none;
+}
+.rp-side .link-button:hover {
+  text-decoration: underline;
+}
+.rp-part {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rp-links {
+  display: grid;
+  justify-items: start;
+}
+.rp-pairs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px var(--space-4);
+  margin: var(--space-2) 0 0;
+}
+.rp-pairs dt {
+  color: var(--muted);
+}
+.rp-pairs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rp-pairs dd > span:not(.rp-state) {
+  display: block;
+}
+.rp-known {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+.rp-known li {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--type-supporting);
+}
+.rp-known time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#report-form .editor-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 var(--space-4);
+  align-items: end;
+}
+#report-form .editor-fields > :not(.editor-half) {
+  grid-column: 1 / -1;
+}
+#report-form .footer-lead {
+  margin-inline-end: auto;
+}
+@media (min-width: 1600px) {
+  .rp {
+    grid-template-columns: 340px minmax(0, 868px) minmax(0, 1fr);
+    grid-template-areas: 'list doc side';
+    grid-template-rows: auto;
+  }
+}
+@media (max-width: 1100px) {
+  .rp-says {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 900px) {
+  .rp {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .rp:not(.is-open) > :is(.rp-doc, .rp-side), .rp.is-open:not(.is-solo) > .rp-list, .rp-page.is-open > :is(.page-title, .section-tabs) {
+    display: none;
+  }
+  .rp-back {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .rp-says .actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+  .rp-says .actions > button {
+    flex: 1 1 auto;
+  }
+  .rp-says .actions > .primary {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .rp-says.is-first {
+    display: block;
+  }
+  .rp-says form button {
+    white-space: normal;
+  }
+  .rp-says form {
+    margin-top: var(--space-4);
+  }
+  .rp-rows a {
+    padding-block: 12px;
+  }
+  .rp-desk {
+    padding: var(--space-2);
+  }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .rp-side .link-button, .rp-pairs dt > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .rp-pairs:has(dt > a) {
+    row-gap: 0;
+    align-items: center;
+  }
+}
+@media (max-width: 700px) {
+  .rp-says {
+    padding: var(--space-4);
+  }
+  .rp-says form {
+    grid-template-columns: 1fr;
+  }
+  .rp-says form .form-actions {
+    margin-top: var(--space-3);
+  }
+  .rp-says form .form-error {
+    grid-row: auto;
+  }
+  .rp-known li {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  #report-form .editor-fields {
+    grid-template-columns: 1fr;
+  }
+}
 .reports-page {
   container-type: inline-size;
   --authority-1: var(--info-line);
@@ -61,7 +430,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  margin-block-end: var(--space-2);
+  margin-block: var(--space-2);
 }
 .report-logo > * {
   margin: 0;
@@ -99,22 +468,11 @@
   width: auto;
   font-weight: var(--weight-regular);
 }
-.reports-page :is(th, td, .status-chip) {
+.reports-page :is(th, td, .state) {
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.reports-page .connection-row-actions {
-  overflow-wrap: normal;
-}
-@media (max-width: 800px) {
-  .reports-page td .row-actions.connection-row-actions {
-    flex-wrap: wrap;
-  }
-  .reports-page .connection-row-actions > :not([popover]) {
-    white-space: normal;
-  }
-}
-.reports-page .status-chip {
+.reports-page .state {
   line-height: var(--leading-body);
 }
 #report-detail td a, .report-agenda td a, .service-trust td a {
@@ -461,66 +819,9 @@
   display: none;
 }
 
-.overview-page .console-figures {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.overview-page .console-figure {
-  grid-template-rows: auto auto 1fr;
-  gap: var(--space-2);
-  background: var(--raised);
-}
-.overview-page .console-figure:hover {
-  background: var(--hover);
-}
-.overview-figure-unit {
-  display: block;
-  font-size: var(--type-supporting);
-  font-weight: var(--weight-regular);
-  color: var(--muted);
-}
-.overview-page .worklist-row {
-  grid-template-columns: 6rem minmax(0, 1fr) auto minmax(11rem, auto);
-  align-items: start;
-}
-.overview-page .worklist-row > .worklist-buttons {
-  margin: 0;
-}
-@media (min-width: 1151px) {
-  .overview-page .worklist-row > .worklist-buttons {
-    grid-column: 4;
-  }
-}
-.overview-services {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: var(--space-3);
-  margin-block-end: var(--space-4);
-}
-.overview-services > .panel {
-  margin: 0;
-  padding: var(--space-4);
-}
-.overview-services .panel-title {
-  margin-block-end: var(--space-2);
-}
-.overview-services .panel p {
-  color: var(--muted);
-  margin: 0;
-}
-.overview-discovery-findings {
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  font-size: var(--type-supporting);
-}
-
 @container (max-width: 19rem) {
   .report-donut-body {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (max-width: 1150px) {
-  .overview-page .worklist-row {
-    grid-template-columns: 6rem minmax(0, 1fr);
   }
 }
 @media (max-width: 1100px) {
@@ -529,11 +830,6 @@
   }
   .report-audit-description {
     grid-column: 1 / -1;
-  }
-}
-@media (max-width: 879px) {
-  .overview-page .console-figures {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @container (max-width: 43rem) {
@@ -568,14 +864,6 @@
     justify-content: start;
   }
   .report-download-actions > :only-child {
-    grid-column: 1;
-  }
-}
-@media (max-width: 480px) {
-  .overview-page .worklist-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .overview-page .worklist-row > .worklist-buttons {
     grid-column: 1;
   }
 }
@@ -615,89 +903,6 @@
 .worklist-evidence .cause-facts dd {
   overflow-wrap: anywhere;
 }
-.overview-page .worklist-evidence .cause {
-  margin-top: 0;
-}
-.overview-page .console-figure.needs-action .console-figure-value {
-  color: var(--orange);
-}
-/* The figures stay the strongest text on the page; on a phone they shrink with it so a label and
-   its note still fit in a half-width tile. */
-@media (max-width: 480px) {
-  .overview-page .page-title {
-    flex-flow: row wrap;
-    align-items: center;
-    gap: var(--space-2);
-    margin-bottom: var(--space-3);
-  }
-  .overview-page .page-title-actions {
-    max-width: 100%;
-  }
-  .overview-page .page-title h1 {
-    margin: 0;
-  }
-  .overview-page .console-figures {
-    margin-bottom: var(--space-3);
-  }
-  .overview-page .console-figure {
-    padding: var(--space-2) var(--space-3);
-    gap: var(--space-1);
-  }
-  .overview-page .console-figure-value {
-    font-size: var(--type-overlay);
-  }
-}
-
-/* Overview: renewal readiness at the top. With work items it is not the page's status banner (the list
-   below carries the status), but it reads like one: the same edge in the tone of the worst item. */
-.overview-readiness:not(.status-banner) {
-  --state: var(--info);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3) var(--space-6);
-  margin-bottom: var(--space-6);
-  padding: var(--space-5) var(--space-6);
-  border: 1px solid var(--line);
-  border-inline-start: 4px solid var(--state);
-  border-radius: var(--card-radius);
-  background: var(--surface);
-}
-.overview-readiness.is-fine {
-  --state: var(--success);
-}
-.overview-readiness.is-warning {
-  --state: var(--orange);
-}
-.overview-readiness.is-problem {
-  --state: var(--red);
-}
-.overview-readiness-copy {
-  flex: 1 1 24rem;
-  min-width: 0;
-}
-.overview-readiness h2 {
-  margin: 0 0 var(--space-1);
-  font-size: var(--type-section);
-}
-.overview-readiness p {
-  max-width: var(--measure);
-  margin: 0;
-  color: var(--muted);
-}
-.overview-readiness p + p {
-  margin-top: var(--space-1);
-}
-.overview-readiness p strong {
-  color: var(--ink);
-}
-.overview-readiness .overview-readiness-tally {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-block: var(--space-2);
-}
 
 /* Dates: the label and the relative time first, the exact local time under it, UTC on hover. A passed
    date says "Expired" or "Due" in words; the colour only repeats it. */
@@ -717,106 +922,6 @@
 }
 .overview-date.is-soon {
   color: var(--orange);
-}
-.overview-date-exact {
-  color: var(--muted);
-}
-.overview-page .worklist-wait .overview-date {
-  display: block;
-}
-
-/* A failure leads the list and carries the edge of its tone, so it stands out beside warnings and notes. */
-.overview-page .worklist-row.is-error {
-  border-inline-start: 4px solid var(--red);
-}
-.overview-page .worklist-buttons .overview-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  font-size: var(--type-supporting);
-}
-
-/* The status column links its worst work item. The chip keeps its look; the link shows on hover and focus. */
-.overview-status {
-  display: inline-block;
-  text-decoration: none;
-}
-.overview-status:hover .status-chip,
-.overview-status:focus-visible .status-chip {
-  text-decoration: underline;
-}
-.overview-certificate-list td {
-  overflow-wrap: anywhere;
-}
-/* The sidebar still occupies part of a tablet screen. Give each date and
-   status room to wrap before the shared phone layout takes over. */
-@media (min-width: 801px) and (max-width: 1050px) {
-  .overview-certificate-list table.stack,
-  .overview-certificate-list table.stack tbody {
-    display: block;
-  }
-  .overview-certificate-list table.stack thead {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-  .overview-certificate-list table.stack tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    padding: var(--space-3);
-    border-bottom: 1px solid var(--line-soft);
-  }
-  .overview-certificate-list table.stack td {
-    width: auto;
-    white-space: normal;
-    padding-block: var(--space-2);
-    border: 0;
-  }
-  .overview-certificate-list table.stack td:first-child {
-    grid-column: 1 / -1;
-  }
-  .overview-certificate-list table.stack td:not(:first-child):not(:empty)::before {
-    content: attr(data-label);
-    display: block;
-    font-size: var(--type-supporting);
-    color: var(--muted);
-  }
-}
-
-/* Backup, notifications and discovery: one shape, status chip at the top, the way in at the bottom. */
-.overview-services > .panel {
-  display: flex;
-  flex-direction: column;
-}
-.overview-services > .panel > .actions {
-  margin-top: var(--space-3);
-}
-.overview-services > .panel > :nth-last-child(2) {
-  margin-bottom: auto;
-}
-.overview-services .panel-title .status-chip {
-  white-space: nowrap;
-}
-@media (max-width: 480px) {
-  .overview-readiness:not(.status-banner) {
-    padding: var(--space-3);
-    margin-bottom: var(--space-3);
-  }
-  .overview-page .worklist-wait .overview-date small {
-    display: inline-block;
-    margin: 0 0 0 var(--space-2);
-  }
-  .overview-certificate-list td .overview-date small {
-    display: inline;
-    margin-inline-start: var(--space-2);
-  }
-}
-@media (pointer: coarse) {
-  .overview-page .worklist-buttons .overview-link {
-    min-height: 44px;
-  }
 }
 
 @media (pointer: coarse), (max-width: 700px) {

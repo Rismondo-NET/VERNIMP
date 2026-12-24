@@ -37,8 +37,7 @@ func ForChannel(c *workerchan.Channel, jobs *engine.Engine) dnsprovider.Definiti
 	def := Definition(func(ctx context.Context, host string, d workerchan.DNSRecord) error {
 		return c.DNSCall(ctx, jobs, host, d)
 	})
-	def.Fields[0].Description = "DNS server worker"
-	def.Fields[0].EmptyHint = "In Hosts, confirm a Windows agent on the DNS server, enable delivery and wait for its first check-in."
+	def.Fields[0].EmptyHint = "Under Agents, confirm a Windows agent on the DNS server, enable delivery and wait for its first check-in."
 	def.Fields[0].Hint = "Use a Windows agent in the same environment as the DNS zone."
 	def.Fields[0].Choices = func(ctx context.Context) ([]dnsprovider.Choice, error) {
 		hosts, err := c.Hosts(ctx)
@@ -60,7 +59,7 @@ func Definition(call Call) dnsprovider.Definition {
 	return dnsprovider.Definition{
 		ID: ID, SingleZone: true, DisplayName: "Windows DNS Server", Rank: 50, Tested: dnsprovider.SimulatedOnly, JournaledOnly: true,
 		Fields: []dnsprovider.Field{
-			{Name: "worker_host_id", Description: "ID of the enrolled worker on the DNS server", Required: true},
+			{Name: "worker_host_id", Description: "DNS server worker", Required: true},
 			{Name: "replication_wait_seconds", Description: "AD replication wait (seconds)", Default: "60", Number: &dnsprovider.NumberRange{Min: 0, Max: 1800}},
 		},
 		New: func(secret vault.Secret, env dnsprovider.Env) (dnsprovider.Provider, error) {

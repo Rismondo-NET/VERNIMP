@@ -152,7 +152,9 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	host := workerchan.Host{WindowsPayloadVersion: "1.1.41", AgentUpdateSupported: true, WindowsRoles: "sql_server", WindowsRoleReport: "managed:sql_server"}
 	note := func(h workerchan.Host, changes ...string) string {
 		p := adapters.Plan{Changes: changes}
-		nameServiceEffects(&p, h, []adapters.Binding{sql("PROD01")})
+		if err := nameServiceEffects(t.Context(), nil, &p, h, []adapters.Binding{sql("PROD01")}); err != nil {
+			t.Fatal(err)
+		}
 		return strings.Join(p.Changes[len(changes):], "\n")
 	}
 	key := sql("PROD01").Key()
@@ -168,6 +170,16 @@ func TestServiceTargetsSayWhatADeliveryDoes(t *testing.T) {
 	}
 }
 
+// The agent can hold a change of these services, which stops a whole delivery.
+func TestServicesThatCanBeHeldHaveTheirOwnConsumer(t *testing.T) {
+	t.Parallel()
+	for _, kind := range New().Manifest().BindingKinds {
+		if kind.OwnConsumer != workerchan.ServiceTarget(kind.Kind) {
+			t.Errorf("%s: own consumer %v", kind.Kind, kind.OwnConsumer)
+		}
+	}
+}
+
 func TestReportServerPreview(t *testing.T) {
 	t.Parallel()
 	b := adapters.Binding{Kind: workerchan.ReportingServicesBinding, Params: map[string]string{"instance": "SSRS"}}
@@ -175,7 +187,9 @@ func TestReportServerPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	nameServiceEffects(&p, workerchan.Host{}, []adapters.Binding{b})
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+		t.Fatal(err)
+	}
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "New HTTPS connections fail for that moment") {
 		t.Errorf("preview %q", p.Changes)
 	}
@@ -215,21 +229,11 @@ func TestWebApplicationProxyNamesTheServersThatHaveToFollow(t *testing.T) {
 		t.Error("a delivery needs a live check")
 	}
 	p := adapters.Plan{Changes: []string{b.Key()}}
-	nameServiceEffects(&p, workerchan.Host{}, []adapters.Binding{b})
-	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "of this Web Application Proxy only") || !strings.Contains(p.Changes[1], "does not change AD FS") {
+	if err := nameServiceEffects(t.Context(), nil, &p, workerchan.Host{}, []adapters.Binding{b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Changes) != 2 || !strings.Contains(p.Changes[1], "of this Web Application Proxy only") || !strings.Contains(p.Changes[1], "Deliver to AD FS first") {
 		t.Errorf("preview %q", p.Changes)
-	}
-}
-
-// Farms change only with an approval that names their nodes. Until then the
-// server offers no delivery to AD FS: no binding and no role.
-func TestADFSIsOnlyReported(t *testing.T) {
-	t.Parallel()
-	if _, ok := New().Manifest().BindingKind("adfs"); ok || New().CheckBinding(adapters.Binding{Kind: "adfs", Params: map[string]string{}}) == nil {
-		t.Error("an AD FS binding was accepted")
-	}
-	if _, err := (workerchan.Host{}).AddedWindowsRoles("adfs"); err == nil {
-		t.Error("an AD FS role was accepted")
 	}
 }
 

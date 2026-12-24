@@ -337,7 +337,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         // Let the previous fixture finish its replies before replacing handlers.
         // A deliberately held response does not count as an active request.
         if (intercepting) await waitForIdle();
-        state.rules = rules;
+        // The bell asks on every page. A made-up session is unknown to the server, whose 401 would sign the page out.
+        const madeUp = rules.some((r) => r.match('https://localhost/api/v1/session', 'GET') && r.fulfill);
+        state.rules = !madeUp ? rules : [...rules, { match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/incidents', fulfill: { body: { incidents: [], count: 0 } } }];
         // After clearing the rules, pass requests through until the target closes.
         // Disabling Fetch can race with the continuation of an already-paused request.
         if (rules.length && !intercepting) {

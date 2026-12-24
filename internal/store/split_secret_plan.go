@@ -292,7 +292,8 @@ func splitSecretReference(table, column string) (string, bool) {
 	case "ca_profiles.eab_hmac_secret_id":
 		owner, purpose, filter = `CASE WHEN r.source='acme' THEN r.id END`, "'acme-eab-hmac-key'", present
 	case "dns_profiles.credential_secret_id":
-		owner, purpose = "r.id", "'dns-credential'"
+		// Retiring a profile deletes its credential; only then there is none.
+		owner, purpose, filter = "r.id", "'dns-credential'", ` WHERE r.retired_ms IS NULL OR `+sid+`<>''`
 	case "discovery_sources.ct_token_secret_id":
 		owner = `CASE WHEN r.kind='ct_log' AND json_extract(r.settings,'$.provider')='cert_spotter'
 			AND (SELECT count(*) FROM json_each(r.settings) WHERE lower(key)='provider')=1 THEN r.id END`

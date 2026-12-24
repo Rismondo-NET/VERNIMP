@@ -574,14 +574,22 @@ func refuseRevoked(level int) error {
 }
 
 // checkRevoked refuses keys that belong to a revoked certificate of the
-// profile. Such a key is never certified again and authorizes nothing. The
-// reason superseded (4) says nothing against the key: the device went on to its
-// next certificate, and many devices keep the key for it.
+// profile, and those reported as leaked at any certificate. Such a key is never
+// certified again and authorizes nothing. The reason superseded (4) says nothing
+// against the key: the device went on to its next certificate, and many devices
+// keep the key for it.
 func (s *Server) checkRevoked(ctx context.Context, q store.Querier, profile, key, signer string) error {
 	var level int
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(max((SELECT max(level) FROM `+revocations+` WHERE reason<>4)),0) FROM scep_requests q JOIN versions v ON v.id=q.version_id
 		WHERE q.profile_id=?1 AND (q.key_hash=?2 OR (?3<>'' AND q.key_hash=?3))`, profile, key, signer).Scan(&level); err != nil {
 		return err
+	}
+	for _, k := range []string{key, signer} {
+		if leaked, err := store.KeyLeaked(ctx, q, k); err != nil {
+			return err
+		} else if leaked {
+			return refuse(wire.BadRequest, causeKeyLeaked)
+		}
 	}
 	return refuseRevoked(level)
 }

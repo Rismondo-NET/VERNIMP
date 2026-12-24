@@ -142,6 +142,66 @@ func TestSnapshotAlertsApplyCurrentProbePolicy(t *testing.T) {
 	}
 }
 
+// Somebody with team access only opens no settings page. Their alert leads to
+// the certificate and says who can do the rest.
+func TestAlertOfATeamLeadsToAPageItCanOpen(t *testing.T) {
+	s := historyServer(t, 8, 8)
+	ctx := t.Context()
+	team := authz.WithReadScope(ctx, authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
+	for _, a := range []store.Alert{
+		{ObjectType: "certificate", ObjectID: "0", Condition: cause.IssuanceFailed, State: "open", RenewalEvidence: map[string]any{
+			"profileCause": cause.DNSProviderUnreachable, "profileEvidence": map[string]any{"dnsProfileId": "dns", "dnsProfile": "Example zone"}}},
+		{ObjectType: "certificate", ObjectID: "0", Condition: cause.NameUnreachable, State: "open"},
+	} {
+		_, _, all, err := s.describeAlert(ctx, a)
+		if err != nil || !strings.HasPrefix(all.Page, "settings/dns") {
+			t.Fatalf("%s: %+v, %v", a.Condition, all, err)
+		}
+		cv, _, own, err := s.describeAlert(team, a)
+		if err != nil || own.Page != "certificates/0" || own.PageName != "certificate" || !strings.HasPrefix(own.NextStep, "Ask an administrator") {
+			t.Errorf("%s: %+v, %v", a.Condition, own, err)
+		}
+		if strings.HasPrefix(cv.Page, "settings/") {
+			t.Errorf("%s: the cause leads to %s", a.Condition, cv.Page)
+		}
+	}
+}
+
+// An alert names the host of a service only to a team that may use its connection.
+func TestAlertHostFollowsTheConnection(t *testing.T) {
+	s := historyServer(t, 8, 8)
+	ctx := t.Context()
+	addHistory(t, s, 8, 8, 8)
+	exec := func(query string) {
+		if _, err := s.db().ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`DELETE FROM team_connection_profiles`)
+	exec(`UPDATE deployment_bindings SET state='bound'`)
+	exec(`INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr,connection_id) VALUES('wrk_1','host01.example.test','192.0.2.1','lab','fp','active',1,x'','0')`)
+	team := authz.WithReadScope(ctx, authz.Scope{Global: authz.Scoped, Teams: []store.TeamGrant{{TeamID: "a", Access: authz.TeamRead}}})
+	want := func(reader context.Context, id, name string) {
+		t.Helper()
+		a := store.Alert{ObjectType: "consumer", ObjectID: "0", Condition: "deploy_failed:0", State: "open"}
+		deliveries, err := s.alertDeliveries(reader, []store.Alert{a})
+		if err != nil {
+			t.Fatal(err)
+		}
+		place, err := s.alertPlace(reader, a, deliveries[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if place == nil || place.DeliveryID == "" || place.Kind == "" || place.HostID != id || place.Hostname != name {
+			t.Fatalf("place %+v, want host %q %q", place, id, name)
+		}
+	}
+	want(ctx, "wrk_1", "host01.example.test")
+	want(team, "", "")
+	exec(`INSERT INTO team_connection_profiles(team_id,connection_profile_id) VALUES('a','0')`)
+	want(team, "wrk_1", "host01.example.test")
+}
+
 func TestSnapshotScopeAndFailures(t *testing.T) {
 	s := historyServer(t, 8, 8)
 	ctx := t.Context()

@@ -149,6 +149,7 @@ func TestRenamingACertificateCarriesItsStandingApprovalOver(t *testing.T) {
 
 	// Without the approval, without a confirmation, or with a wrong one,
 	// nothing changes: these are the refusals of giving any such approval.
+	w.askAgain("always")
 	body := renameBody(w, c, original, "Gateway 01")
 	plain := map[string]any{"name": "Gateway 01", "currentName": original}
 	refused := c.must(409, "PUT", path, plain)
@@ -158,12 +159,8 @@ func TestRenamingACertificateCarriesItsStandingApprovalOver(t *testing.T) {
 	c.must(400, "PUT", path, with(plain, "password", adminPassword))
 	c.must(400, "PUT", path, body)
 	c.must(400, "PUT", path, with(body, "reauthId", "sfl_unknown"))
-	c.must(403, "PUT", path, with(body, "confirmWithSession", true)) // not chosen at this sign-in
 	c.must(403, "PUT", path, with(body, "password", "not the password"))
 	c.must(409, "PUT", path, with(with(body, "approvalScopeHash", "an earlier preview"), "password", adminPassword))
-	// A recent confirmation opens no standing approval.
-	w.singleUse(c, "force_renew", [2]string{"certificate", w.certID})
-	c.must(400, "PUT", path, body)
 	w.expect(w.approvals(c)[before["id"].(string)], "state", "active")
 	w.expect(w.get("/api/v1/certificates/"+w.certID), "name", original)
 	if w.auditActions()["certificate.renamed"] != 0 {
@@ -247,18 +244,15 @@ func TestATeamManagerCannotRenameAwayAStandingApproval(t *testing.T) {
 	manager.must(204, "PUT", path+"/name", plain)
 }
 
-// The choice made at sign-in for standing approvals confirms this too.
-func TestRenamingACertificateAcceptsTheRenewalSignInChoice(t *testing.T) {
+// The sign-in confirms this like any other approval.
+func TestRenamingACertificateAcceptsTheSignIn(t *testing.T) {
 	w := productionWorld(t, options{noBinding: true})
 	w.standingFor(w.admin(), 0, nil, "renew")
-	c := w.newClient()
-	out := c.must(200, "POST", "/api/v1/session", map[string]any{"username": "admin", "password": adminPassword, "renewalConfirm": true})
-	c.csrf, _ = out["csrfToken"].(string)
+	c := w.admin()
 	path := "/api/v1/certificates/" + w.certID
-	body := with(renameBody(w, c, w.get(path)["name"].(string), "Gateway 01"), "confirmWithSession", true)
-	c.must(400, "PUT", path+"/name", with(body, "password", adminPassword))
+	body := renameBody(w, c, w.get(path)["name"].(string), "Gateway 01")
 	c.must(204, "PUT", path+"/name", body)
-	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.created' AND json_extract(detail,'$.authentication')='session_login'`); n != 1 {
+	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.created' AND json_extract(detail,'$.authenticated_at_sign_in')=1`); n != 1 {
 		t.Fatalf("%d approvals record how the administrator confirmed", n)
 	}
 }

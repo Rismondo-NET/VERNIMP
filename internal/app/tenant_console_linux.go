@@ -17,19 +17,13 @@ import (
 
 func conversionHostReady(version string) string {
 	if _, err := os.Stat("/etc/systemd/system/multi-user.target.wants/vernimp-updater.path"); err != nil {
-		return "managed_service_required"
+		return "updater_disabled"
 	}
 	if _, err := os.Lstat(filepath.Join(updates.Directory, updates.Inbox, updates.RequestFile)); !errors.Is(err, os.ErrNotExist) {
-		return "update_running"
+		return "updater_waiting"
 	}
 	status, err := updates.ReadStatus(updates.Directory)
-	if err != nil && !errors.Is(err, os.ErrNotExist) || status.State == updates.Recovery {
-		return "recovery_required"
-	}
-	if err == nil && !status.CanConvert(version) {
-		return "update_running"
-	}
-	return ""
+	return conversionUpdater(status, err, version)
 }
 
 // Only the unprivileged random correlation ID crosses the persistent inbox.
@@ -48,11 +42,11 @@ func sendConsoleOrder(ctx context.Context, clk clock.Clock, request updates.Requ
 	defer stop()
 	end := clk.Now().Add(35 * time.Second)
 	if listener.SetDeadline(end) != nil || updates.Queue(filepath.Join(updates.Directory, updates.Inbox), "", request) != nil {
-		return "update_running"
+		return "updater_waiting"
 	}
 	conn, err := listener.AcceptUnix()
 	if err != nil {
-		return "storage_unavailable"
+		return "updater_silent"
 	}
 	defer conn.Close()
 	cancel := context.AfterFunc(ctx, func() { conn.Close() })
@@ -74,7 +68,7 @@ func sendConsoleOrder(ctx context.Context, clk clock.Clock, request updates.Requ
 		return "busy"
 	}
 	if _, err = io.ReadFull(conn, message[:1]); err != nil || message[0] != 'Y' || ctx.Err() != nil {
-		return "storage_unavailable"
+		return "updater_silent"
 	}
 	if _, err = conn.Write([]byte{'G'}); err != nil {
 		return "unknown"

@@ -77,10 +77,11 @@ export function checkServiceApplyOptions() {
       may: () => true, roleReason: () => '', when: () => '', facts: () => '', chip: () => '',
       title: (label, _, action) => label + (action || ''), panel: (_, body) => body, empty: () => '',
       durationWords: (text) => text,
+      clock: { now: () => Date.parse('2026-01-02T03:04:05Z') },
       $: (selector, root) => root.querySelector(selector),
     },
     actions: { register: (name, handler) => handlers.set(name, handler) },
-    pieces: { storePlace: () => false, confirmAction: (dialog) => dialog, deliveryChip: () => '', deliveryBody: () => '', deliveryAccess: () => ({ allowed: true }) },
+    pieces: { storePlace: () => false, placeParams: () => ({}), serviceOf: () => ({}), confirmAction: (dialog) => dialog, deliveryChip: () => '', deliveryBody: () => '', deliveryAccess: () => ({ allowed: true }) },
   };
   const context = vm.createContext({ window: { Vernimp: V } });
   for (const script of ['causes.js', 'causes/binding.js', 'model.js', 'views-ops.js']) {

@@ -11,25 +11,37 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 const usage = `Usage: vernimp-installer COMMAND [flags]
 
   preflight     Read-only offline checks (--release DIR, --answers FILE, --force-unsupported,
-                --allow-dirty).
-  install       Install or resume (--release DIR, --answers FILE, --force-unsupported).
+                --allow-dirty, --unattended, --listen, --names, --data-dir).
+  install       Install, or continue an interrupted installation (--release DIR). On a terminal
+                it asks at most three questions, each with a proposal, and shows a summary before
+                it writes anything. These replace the questions:
+                --listen ADDRESS:PORT, --names NAME[,NAME], --data-dir DIR, or --answers FILE.
+                --unattended asks nothing: it uses the proposals and writes the one-time link for
+                the first administrator to /etc/vernimp/setup-link, readable by root only.
+                --open-firewall opens the console port in ufw or firewalld.
+                --verbose shows every check and step. --force-unsupported overrides a support check.
                 --allow-dirty declares a lab installation that accepts a release built from
                 uncommitted changes (+dirty); production installations refuse such releases.
                 Requires --archive FILE --expect-sha256 HEX.
                 With release signing keys configured, also requires --signature FILE.
+  setup-link    Make a new one-time link for the first administrator, when the first one expired
+                or was lost. Restarts the service. --unattended writes it to the file above.
   repair        Reconcile installed units, modes, ownership and the current link.
                 --rebind-data binds the instance to its data directory after a restore or
                 storage move (service stopped; type the instance ID).
@@ -49,8 +61,15 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
                 (--answers FILE, or a terminal), restarting vernimpd if it is running.
                 --answers also accepts the optional host policy scan_allow_cidrs.
                 --adopt records values edited by hand in the configuration, without changing it.
+  restore       Bring a lost server back from its backup (--archive FILE), on a server on which
+                VERNIMP is installed. On a terminal it asks for the key file, checks both
+                completely, shows what it found and asks before it changes anything. The former
+                data and key of this server are kept in a folder, never deleted. After an
+                interruption the same command continues.
   uninstall     Remove units and releases, retaining configuration, data and key.
-                --purge also removes managed configuration, data and key; type the instance ID.
+                --purge also removes managed configuration, data and key, in one run; type the
+                instance ID. After an ordinary uninstall it is still possible with
+                /opt/vernimp/vernimp-installer uninstall --purge.
   verify-release Verify an archive offline (--archive FILE --expect-sha256 HEX).
                  With release signing keys configured, also requires --signature FILE.
                  Use --trust FILE for independently obtained public pins and --rotation FILE
@@ -59,9 +78,8 @@ const usage = `Usage: vernimp-installer COMMAND [flags]
 
 The listen address must be in allowed_hosts, and first. --allow-name-first (preflight,
 install, reconfigure) accepts another first entry; on a terminal it still asks.
---answers skips setup prompts. First initialization still needs a terminal for the token.
+Without a terminal, and with --unattended, the one-time link goes to /etc/vernimp/setup-link.
 For install and preflight, --release defaults to the current directory.
-Restore is not implemented here; see vernimpd restore.
 --allow-unsigned-development accepts development media only on an unpinned host.
 `
 
@@ -73,8 +91,20 @@ type command struct {
 	out   io.Writer
 	// allowDirty is --allow-dirty: the operator declares a lab installation.
 	allowDirty bool
-	media      *signedMedia
-	loadTrust  func() (updates.Trust, error)
+	verbose    bool
+	// interrupted is closed by Ctrl+C; nil waits forever.
+	interrupted <-chan struct{}
+	// linkToFile hands the one-time link over in a file of root instead of on
+	// the terminal. token is that of the first administrator, held only
+	// between its issue and the last screen.
+	linkToFile   bool
+	token        vault.Secret
+	tokenUntil   time.Time
+	firewallNote string
+	changed      bool // something was written by this installation
+	running      bool // the console runs; what follows only hands it over
+	media        *signedMedia
+	loadTrust    func() (updates.Trust, error)
 }
 
 // Run executes the CLI against the platform host. Verify and help need no root.
@@ -95,7 +125,8 @@ func (c *command) sayDirty(m *manifest) {
 
 func (c *command) say(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format, args...) }
 
-func (c *command) run(ctx context.Context, args []string) error {
+func (c *command) run(ctx context.Context, args []string) (err error) {
+	c.interrupted = ctx.Done()
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		c.say("%s", usage)
 		return nil
@@ -120,6 +151,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 	f.SetOutput(io.Discard) // Unknown flag values may contain secrets; do not echo them.
 	var release, answerFile, arch, archive, expected, signature, pins, rotation string
 	var force, purge, rebindData, adopt, allowNameFirst, allowDev, rollback bool
+	var setup setupFlags
 	switch name {
 	case "preflight", "install":
 		f.StringVar(&release, "release", ".", "")
@@ -127,6 +159,18 @@ func (c *command) run(ctx context.Context, args []string) error {
 		f.BoolVar(&force, "force-unsupported", false, "")
 		f.BoolVar(&c.allowDirty, "allow-dirty", false, "")
 		f.BoolVar(&allowNameFirst, "allow-name-first", false, "")
+		f.BoolVar(&setup.unattended, "unattended", false, "")
+		f.StringVar(&setup.listen, "listen", "", "")
+		f.StringVar(&setup.names, "names", "", "")
+		f.StringVar(&setup.dataDir, "data-dir", "", "")
+		if name == "install" {
+			f.BoolVar(&setup.firewall, "open-firewall", false, "")
+			f.BoolVar(&c.verbose, "verbose", c.verbose, "")
+		} else {
+			c.verbose = true // a report that was asked for shows everything
+		}
+	case "setup-link":
+		f.BoolVar(&c.linkToFile, "unattended", false, "")
 	case "verify-release":
 		f.StringVar(&release, "release", "", "")
 		f.StringVar(&arch, "arch", runtime.GOARCH, "")
@@ -136,6 +180,8 @@ func (c *command) run(ctx context.Context, args []string) error {
 		f.BoolVar(&purge, "purge", false, "")
 	case "repair":
 		f.BoolVar(&rebindData, "rebind-data", false, "")
+	case "restore":
+		f.StringVar(&archive, "archive", "", "")
 	case "status", "tenant-service":
 	case "tenant-upgrade":
 		f.BoolVar(&rollback, "rollback", false, "")
@@ -164,7 +210,7 @@ func (c *command) run(ctx context.Context, args []string) error {
 		// options only; never echo an arbitrary flag name or its value.
 		if err != nil {
 			if raw, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -"); ok {
-				if slices.Contains([]string{"release", "answers", "force-unsupported", "arch", "archive", "expect-sha256", "purge", "rebind-data", "allow-dirty", "adopt", "allow-name-first"}, raw) {
+				if slices.Contains([]string{"release", "answers", "force-unsupported", "arch", "archive", "expect-sha256", "purge", "rebind-data", "allow-dirty", "adopt", "allow-name-first", "unattended", "listen", "names", "data-dir", "open-firewall", "verbose"}, raw) {
 					return fmt.Errorf("%s does not accept --%s; see --help", name, raw)
 				}
 			}
@@ -216,6 +262,23 @@ func (c *command) run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if i.root {
+		if err := c.unfinishedRestore(name); err != nil {
+			return err
+		}
+		if !slices.Contains([]string{"preflight", "status", "uninstall"}, name) {
+			// The command may be what cures a unit, so it runs in any case.
+			c.returnUnits(ctx)
+			defer func() {
+				if err == nil {
+					c.returnUnits(ctx)
+				}
+			}()
+		}
+	}
+	if name == "restore" {
+		return c.restore(ctx, archive)
+	}
 	if name == "status" {
 		return c.status(ctx, i.arch)
 	}
@@ -224,6 +287,9 @@ func (c *command) run(ctx context.Context, args []string) error {
 	}
 	if name == "tenant-upgrade" {
 		return c.tenantUpgradeCommand(ctx, i, release, archive, expected, signature, rollback)
+	}
+	if name == "setup-link" {
+		return c.setupLink(ctx)
 	}
 	if name == "reconfigure" {
 		return c.reconfigure(ctx, reconfigureRequest{answers: answerFile, adopt: adopt, terminal: purgeTerminal(c.stdin), allowNameFirst: allowNameFirst})
@@ -244,16 +310,42 @@ func (c *command) run(ctx context.Context, args []string) error {
 		return c.uninstall(ctx, purge)
 	}
 
+	return c.explain(ctx, c.setup(ctx, i, installRequest{name: name, release: release, answers: answerFile, archive: archive, expected: expected, signature: signature,
+		flags: setup, force: force, allowNameFirst: allowNameFirst, allowDev: allowDev}))
+}
+
+// installRequest is what the command line of preflight or install asks for.
+type installRequest struct {
+	name, release, answers, archive, expected, signature string
+	flags                                                setupFlags
+	force, allowNameFirst, allowDev                      bool
+}
+
+// setup is preflight and install: it verifies the release, settles the answers
+// and hands over to the installation proper.
+func (c *command) setup(ctx context.Context, i systemInfo, req installRequest) error {
 	if !supportedArch(i.arch) {
 		return errors.New("STOP: The host architecture is unsupported. Use a Linux amd64 or arm64 host")
+	}
+	installing := req.name == "install"
+	if req.answers != "" && req.flags.given() {
+		return errors.New("give the answers either with --answers or with --listen, --names and --data-dir, not both")
 	}
 	s, err := c.state()
 	if err != nil {
 		return err
 	}
+	asking := installing && s == nil && req.answers == "" && !req.flags.unattended
+	if asking && !c.attended() {
+		return errNoTerminal
+	}
+	c.linkToFile = req.flags.unattended
 	var pin string
-	if name == "install" {
-		media, _, err := readMedia(archive, expected, signature, allowDev)
+	// The installed program can answer a repeated installation without a new
+	// archive: it compares, and completes what an interrupted run left open.
+	again := installing && req.archive == "" && s != nil && s.Phase == installed && c.host.runsFrom(path.Join(releases, s.Version))
+	if installing && !again {
+		media, _, err := readMedia(req.archive, req.expected, req.signature, req.allowDev)
 		if err != nil {
 			return err
 		}
@@ -266,19 +358,25 @@ func (c *command) run(ctx context.Context, args []string) error {
 		}
 		pin, c.media = media.manifest, &media
 	}
-	b, err := verifyRelease(release, i.arch, pin)
-	if err != nil {
+	var b *Bundle
+	if again {
+		if b, err = c.repairSource(s, i.arch); err != nil {
+			return fmt.Errorf("the installed program is damaged: %w. Mend it with: sudo %s repair", err, installerCommand)
+		}
+	} else if b, err = verifyRelease(req.release, i.arch, pin); err != nil {
 		return fmt.Errorf("STOP: %w. Obtain and verify a fresh release for this architecture", err)
 	}
 	defer b.Close()
 	a := defaults()
-	if s != nil && answerFile == "" {
+	if s != nil && req.answers == "" {
 		a = s.Answers
 	}
+	explicit := req.answers != ""
 	var named settingsAnswers
 	var prepareTenant *bool
-	if answerFile != "" {
-		data, err := c.readAnswersFile(answerFile, i.root)
+	switch {
+	case req.answers != "":
+		data, err := c.readAnswersFile(req.answers, i.root)
 		if err != nil {
 			return err
 		}
@@ -292,9 +390,40 @@ func (c *command) run(ctx context.Context, args []string) error {
 		}
 		named = given.settingsAnswers
 		prepareTenant = given.PrepareTenant
-	} else if name == "install" && s == nil {
-		if err := c.prompt(&a); err != nil {
+	case s == nil && (installing || req.flags.given() || req.flags.unattended):
+		// Nobody should answer questions for a server that cannot be used.
+		if installing {
+			if err := c.checkDirty(nil, b); err != nil {
+				return err
+			}
+			if err := c.preflightHost(ctx, i, b, req.force); err != nil {
+				return err
+			}
+		}
+		if asking {
+			a, err = c.questions(ctx, req.flags, b.Version)
+		} else {
+			a, _, _, err = c.proposals(ctx, req.flags)
+		}
+		if err != nil {
 			return err
+		}
+		if proposal, err := netip.ParseAddrPort(a.Listen); err == nil && !asking && req.flags.listen == "" {
+			c.say("%s", usedPortNote(proposal))
+		}
+	case req.flags.given():
+		// A repeated command line must describe what was recorded.
+		explicit = true
+		if a, err = recordedWith(a, req.flags); err != nil {
+			return err
+		}
+		if s.Phase != installed && req.flags.names == "" {
+			// The address is one of the names. It moves with the listener.
+			was, now := netip.MustParseAddrPort(s.Answers.Listen).Addr().String(), netip.MustParseAddrPort(a.Listen).Addr().String()
+			if was != now && slices.Contains(a.AllowedHosts, was) {
+				a.AllowedHosts = slices.DeleteFunc(a.AllowedHosts, func(name string) bool { return name == now })
+				a.AllowedHosts[slices.Index(a.AllowedHosts, was)] = now
+			}
 		}
 	}
 	if err := a.validate(); err != nil {
@@ -322,18 +451,45 @@ func (c *command) run(ctx context.Context, args []string) error {
 		}
 		c.say("Requested scan_allow_cidrs %s for owner-authorized certificate inventory only. Device permissions are separate.\n", showScan(named.ScanAllowCIDRs))
 	}
-	// The rule judges the answers of a new installation. Recorded answers were
-	// accepted when they were recorded; reconfigure changes them.
-	if s == nil {
-		if err := c.judgeInstallNames(a, allowNameFirst, name == "install" && purgeTerminal(c.stdin)); err != nil {
+	// The rule judges new answers. Recorded ones were accepted when they were
+	// recorded; reconfigure changes them.
+	if s == nil || s.Phase != installed && !reflect.DeepEqual(a, s.Answers) {
+		if err := c.judgeInstallNames(a, req.allowNameFirst, installing && purgeTerminal(c.stdin)); err != nil {
 			return err
 		}
 	}
-	if name == "preflight" {
-		_, err := c.preflight(ctx, i, b, a, named, s, force)
+	if !installing {
+		_, err := c.preflight(ctx, i, b, a, named, s, req.force)
 		return err
 	}
-	return c.install(ctx, i, b, a, named, answerFile != "", force, s, first)
+	return c.install(ctx, i, b, a, named, explicit, req.force, s, first, installPlan{ask: asking, firewall: req.flags.firewall})
+}
+
+// recordedWith puts the values of a repeated command line over the recorded ones.
+func recordedWith(a Answers, f setupFlags) (Answers, error) {
+	a.AllowedHosts = slices.Clone(a.AllowedHosts)
+	if f.listen != "" {
+		recorded, err := netip.ParseAddrPort(a.Listen)
+		if err != nil {
+			return a, err
+		}
+		ap, problem := parseListen(f.listen, recorded, nil)
+		if problem != "" {
+			return a, fmt.Errorf("--listen: %s", problem)
+		}
+		a.Listen = ap.String()
+	}
+	if f.names != "" {
+		names, problem := parseNames(f.names, a.Listen)
+		if problem != "" {
+			return a, fmt.Errorf("--names: %s", problem)
+		}
+		a.AllowedHosts = names
+	}
+	if f.dataDir != "" {
+		a.DataDir = f.dataDir
+	}
+	return a, nil
 }
 
 // judgeInstallNames applies the name rule to a new installation; with ask, a
@@ -358,31 +514,30 @@ func purgeTerminal(in io.Reader) bool {
 	return ok && app.CheckInitTerminal(f) == nil
 }
 
+// input asks and waits for one line. Ctrl+C ends the wait: a blocked read does
+// not see it, so the read runs beside the wait.
 func (c *command) input(prompt string) (string, error) {
 	c.say("%s", prompt)
-	if !c.in.Scan() {
-		return "", errors.New("could not read input; use a terminal or supply --answers for setup")
+	type line struct {
+		text string
+		ok   bool
 	}
-	return strings.TrimSpace(c.in.Text()), nil
-}
-
-func (c *command) prompt(a *Answers) error {
-	if s, err := c.input("Listen address [127.0.0.1:8443]: "); err != nil {
-		return err
-	} else if s != "" {
-		a.Listen = s
+	read := make(chan line, 1)
+	go func() {
+		ok := c.in.Scan()
+		read <- line{c.in.Text(), ok}
+	}()
+	select {
+	case l := <-read:
+		if !l.ok {
+			c.say("\n")
+			return "", errors.New("could not read input; use a terminal or supply --answers for setup")
+		}
+		return strings.TrimSpace(l.text), nil
+	case <-c.interrupted:
+		c.say("\n")
+		return "", errStopped
 	}
-	if s, err := c.input("Console host names, comma separated, the listen IP first [listen IP]: "); err != nil {
-		return err
-	} else if s != "" {
-		a.AllowedHosts = strings.Split(s, ",")
-	}
-	if s, err := c.input("Data directory [/var/lib/vernimp]: "); err != nil {
-		return err
-	} else if s != "" {
-		a.DataDir = s
-	}
-	return nil
 }
 
 func (c *command) status(ctx context.Context, arch string) error {
@@ -400,7 +555,25 @@ func (c *command) status(ctx context.Context, arch string) error {
 			c.say("WARNING: this version was built from uncommitted changes; its bytes are not proven to come from the named commit.\n")
 		}
 		c.say("Instance ID: %s\nConfiguration: %s\nData: %s\nKey: %s\nPublic CA: %s\nReleases: %s\n", s.Instance, configPath, s.Answers.DataDir, keyPath, caPath, releases)
+		// The console asks people to compare this value before they trust the CA.
+		print := "unavailable"
+		if pem, err := c.caCertificate(); err == nil {
+			if cert, err := parseCA(pem); err == nil {
+				print = spelledFingerprint(digest(cert.Raw))
+			}
+		}
+		c.say("CA fingerprint (SHA-256): %s\n", print)
 		c.reportRebinds()
+		if s.Restore != nil {
+			c.say("Unfinished restore of the backup of %s. Finish it with: sudo %s restore --archive FILE\n", shownTime(s.Restore.Created), installerCommand)
+		}
+		if len(s.Units) > 0 {
+			c.say("An earlier restore was given up, and not every unit it stopped is back. Every installer command that changes something tries it again, for example: sudo %s repair\n", installerCommand)
+		}
+		if s.Prepared != "" {
+			c.say("Left by an interrupted restore that changed nothing: %s. The next restore or removal deletes it.\n", s.Prepared)
+		}
+		c.consoleValues(s.Answers.DataDir, s.Version)
 	}
 	link, linkErr := c.host.inspect(current)
 	if linkErr == nil && link.mode&fs.ModeSymlink != 0 {
@@ -514,6 +687,14 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 		return err
 	}
 	if s == nil {
+		if purge {
+			// The last steps of an interrupted removal: the recorded tool, or
+			// one of the empty directories, is all that is left.
+			_, err := c.host.inspect(removalRecord)
+			if err == nil || c.emptyOwn(optDir) || c.emptyOwn(configDir) {
+				return c.finishRemoval(ctx)
+			}
+		}
 		c.say("No installer-managed installation; nothing was removed.\n")
 		return nil
 	}
@@ -548,16 +729,12 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	if err := c.managedUnits(ctx); err != nil {
 		return err
 	}
+	if err := c.checkRemovalPlace(); err != nil {
+		return err
+	}
 	if purge {
-		if s.Instance == "" {
-			return errors.New("no recorded instance ID; refusing to purge this unfinished initialization")
-		}
-		if err := c.mustBeStopped(ctx); err != nil {
+		if err := c.confirmPurge(s); err != nil {
 			return err
-		}
-		confirmed, err := c.input("Permanently remove managed data, configuration, key and releases. Verify an off-host backup and its key first. Type instance ID " + s.Instance + ": ")
-		if err != nil || confirmed != s.Instance {
-			return errors.New("instance ID did not match; nothing was removed")
 		}
 	} else if s.Phase == removed {
 		// An earlier installer left its updater journal behind. Nothing is in
@@ -578,35 +755,58 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 		if qerr != nil && !errors.Is(qerr, fs.ErrNotExist) || derr != nil && !errors.Is(derr, fs.ErrNotExist) {
 			return errors.New("cannot establish the purge directory state")
 		}
-		if quarantineExists && (dataExists || s.Phase != purging) || !dataExists && s.Phase != purging || dataExists && s.DataCleared {
+		// An installation that stopped early may not have made its data yet.
+		early := s.Instance == "" && s.DataIdentity == ""
+		if quarantineExists && (dataExists || s.Phase != purging) || !dataExists && s.Phase != purging && !early || dataExists && s.DataCleared {
 			return errors.New("unexpected directories in the purge layout; inspect them before continuing")
 		}
-		if dataExists {
+		if dataExists && early {
+			if err := c.checkUnrecordedData(data); err != nil {
+				return err
+			}
+		} else if dataExists {
 			if err := c.checkDataIdentity(data, s); err != nil {
 				return err
 			}
-			// Hold the DB lock until the tree is no longer at the live path.
-			dataLock, err := c.host.lockData(data)
-			if err != nil {
-				return err
-			}
-			defer dataLock.Close()
 		}
 		if quarantineExists && !s.DataCleared {
 			if err := c.checkDataIdentity(quarantine, s); err != nil {
 				return err
 			}
 		}
-		if err := c.mustBeStopped(ctx); err != nil {
-			return err
+		stopped, err := c.stopForPurge(ctx)
+		if err != nil {
+			return purgeHalted(stopped, err)
+		}
+		if dataExists && early {
+			st, err := c.host.inspect(data)
+			if err == nil {
+				err = c.markData(data, st, s)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if dataExists && s.Instance != "" {
+			// Hold the DB lock until the tree is no longer at the live path. A
+			// service that never started has no lock to hold.
+			dataLock, err := c.host.lockData(data)
+			if err != nil {
+				return purgeHalted(stopped, err)
+			}
+			defer dataLock.Close()
 		}
 	}
 	phase := removing
 	if purge {
 		phase = purging
 	}
+	if err := c.dropPrepared(s); err != nil {
+		return err
+	}
 	if s.Phase != phase || legacyInventory && len(s.Files) != 0 {
-		s.Phase = phase
+		// A restored server that never answered is no longer waited for.
+		s.Phase, s.Restore, s.Units = phase, nil, nil
 		if err := c.save(s); err != nil {
 			return err
 		}
@@ -658,7 +858,18 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 	if err := c.retireJournal(); err != nil {
 		return err
 	}
+	// The release goes now, and with it the program that is running. Keep one
+	// copy so that this removal, or a later one, can always be finished.
+	if err := c.keepRemovalTool(s.Version); err != nil {
+		return err
+	}
 	if err := c.removeRelease(s); err != nil {
+		return err
+	}
+	if err := c.closeAgreedPort(ctx, s); err != nil {
+		return err
+	}
+	if err := c.dropSetupLink(); err != nil {
 		return err
 	}
 	if slices.Contains(s.Files, "vernimp-updater") {
@@ -667,7 +878,7 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 		}
 	}
 	if !purge {
-		s.Phase = removed
+		s.Phase, s.Unfinished = removed, nil
 		if err := c.save(s); err != nil {
 			return err
 		}
@@ -705,12 +916,111 @@ func (c *command) uninstall(ctx context.Context, purge bool) error {
 			return err
 		}
 	}
-	for _, name := range []string{configPath, keyPath, caPath, forcedPath, rebindPath, namesPath, settingsPath, scanSettingsPath, statePath} {
+	for _, name := range []string{configPath, keyPath, caPath, forcedPath, rebindPath, namesPath, settingsPath, scanSettingsPath} {
 		if err := c.host.remove(name, false); err != nil {
 			return err
 		}
 	}
-	c.say("Purged managed data at %s and managed configuration, CA and key at %s. The service account and any other files were kept.\n", s.Answers.DataDir, configDir)
+	if err := c.host.remove(statePath, false); err != nil {
+		return err
+	}
+	c.say("Purged managed data at %s and managed configuration, CA and key at %s.\n", s.Answers.DataDir, configDir)
+	c.sayAside(data)
+	return c.finishRemoval(ctx)
+}
+
+// confirmPurge asks for the instance ID, or for a word when an installation
+// stopped before it had one.
+func (c *command) confirmPurge(s *installState) error {
+	expected, what := s.Instance, "Type instance ID "+s.Instance+": "
+	c.say("This stops VERNIMP and permanently removes its data in %s, its configuration, its key and the program.\n", s.Answers.DataDir)
+	if expected == "" {
+		expected, what = "remove", "This installation was never finished and holds no data yet. Type remove: "
+	} else {
+		c.say("Without a backup kept elsewhere, and its key, nothing can be brought back.\n")
+	}
+	confirmed, err := c.input(what)
+	if err != nil || confirmed != expected {
+		return errors.New("the confirmation did not match; nothing was removed")
+	}
+	return nil
+}
+
+// stopForPurge stops and disables the units, so that one command removes a
+// running installation. It reports whether it stopped or disabled anything.
+func (c *command) stopForPurge(ctx context.Context) (bool, error) {
+	acted := false
+	for _, name := range []string{UpdaterPath, UpdaterService, UpdateBackup, UpdateRestore, units[2], units[1], units[0]} {
+		u, err := c.host.unit(ctx, name)
+		if err != nil {
+			return acted, err
+		}
+		if u.enabled == "enabled" || u.enabled == "enabled-runtime" {
+			acted = true
+			if err := c.host.control(ctx, "disable", name); err != nil {
+				return acted, err
+			}
+		}
+		if !u.stopped() {
+			acted = true
+			if err := c.host.control(ctx, "stop", name); err != nil {
+				return acted, err
+			}
+		}
+	}
+	return acted, c.mustBeStopped(ctx)
+}
+
+// purgeHalted says what a purge that got no further than stopping has done.
+func purgeHalted(stopped bool, err error) error {
+	if !stopped {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	return fmt.Errorf("%w; the services were stopped, but nothing was removed. To use this installation again: sudo systemctl enable --now %s %s %s && sudo systemctl enable %s", err, units[0], units[2], UpdaterPath, UpdaterService)
+}
+
+// finishRemoval deletes the program itself last, then the empty directories,
+// and names everything that is still there.
+func (c *command) finishRemoval(ctx context.Context) error {
+	if err := c.dropRemovalTool(); err != nil {
+		return err
+	}
+	for _, dir := range []string{optDir, configDir} {
+		st, err := c.host.inspect(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		children, err := c.host.entries(dir)
+		if err != nil {
+			return err
+		}
+		if len(children) == 0 && st.mode.IsDir() {
+			if err := c.host.removeEmptyDir(dir); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
+				return err
+			}
+			continue
+		}
+		slices.Sort(children)
+		for _, child := range children {
+			note := ""
+			if strings.HasPrefix(child, path.Base(keyPath)+".orphan-") {
+				note = " It is a key; a database made with it can be read only with it."
+			}
+			c.say("Left %q.%s\n", path.Join(dir, child), note)
+		}
+	}
+	for _, p := range []string{tenantRoot, "/srv/vernimp-backup"} {
+		if _, err := c.host.inspect(p); err == nil {
+			c.say("Left %q: tenant data. Remove it yourself when no backup is needed any more.\n", p)
+		}
+	}
+	if _, found, err := c.host.account(ctx); err != nil || found {
+		c.say("The system account %s was kept. Remove it with: sudo userdel %s\n", account, account)
+	}
+	c.say("Log lines stay in the system journal until it rotates.\n")
 	return nil
 }
 
@@ -871,7 +1181,9 @@ func (c *command) retireDirectory(name string) error {
 	}
 	slices.Sort(children)
 	for _, child := range children {
-		c.say("Left %q.\n", path.Join(name, child))
+		if p := path.Join(name, child); p != removalTool && p != removalRecord {
+			c.say("Left %q.\n", p)
+		}
 	}
 	return nil
 }
@@ -880,12 +1192,17 @@ func (c *command) mustBeStopped(ctx context.Context) error {
 	for _, name := range units {
 		u, err := c.host.unit(ctx, name)
 		if err != nil || !u.stopped() {
-			return fmt.Errorf("%s is not confirmed stopped; run ordinary uninstall first or stop the units before purging", name)
+			return fmt.Errorf("%s is not confirmed stopped; stop it with systemctl and run the command again", name)
 		}
 	}
 	return nil
 }
 
 func (c *command) kept(s *installState) {
-	c.say("Units and releases removed. Kept configuration at %s, data at %s and key at %s, where present. The service account was kept.\n", configPath, s.Answers.DataDir, keyPath)
+	c.say("The console no longer runs on this server. These parts were kept:\n\n   Settings   %s\n   Data       %s\n   Key        %s\n   Account    %s\n\n", configPath, s.Answers.DataDir, keyPath, account)
+	c.say("Installing the same or a newer version again continues with this data.\n")
+	c.sayAside(s.Answers.DataDir)
+	if _, err := c.host.inspect(removalTool); err == nil {
+		c.say("To remove what was kept as well: sudo %s uninstall --purge\n", removalTool)
+	}
 }

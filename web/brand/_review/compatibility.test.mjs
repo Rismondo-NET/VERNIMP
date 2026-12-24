@@ -22,29 +22,14 @@ function mount(view, data) {
   };
 }
 
-test('device evidence follows the selection in both editors and never asserts a live result', () => {
-  const adapters = ['fortios', 'truenas', 'hostagent', 'constructor'].map(type => ({
-    type, capabilities: { async_external_actor: type === 'hostagent' }, config_schema: [], binding_kinds: [],
-  }));
-  for (const view of ['consumer-new', 'connection-new']) {
-    const hint = mount(view, { adapters, connectionProfiles: [] });
-    assert.match(hint('adapter', 'truenas'), /Simulated/);
-    assert.match(hint('adapter', 'fortios'), /FortiOS 8.0.3/);
-    assert.doesNotMatch(hint('adapter', 'constructor'), /FortiOS|function|Simulated/);
-    assert.equal(hint('adapter', ''), '');
-  }
-});
-
-test('operator reports distinguish delivery from edition-specific test coverage', () => {
+test('test evidence stays out of the forms, and the reports about services stay exact', () => {
+  const adapters = ['fortios', 'truenas'].map(type => ({ type, display_name: type, capabilities: {}, config_schema: [], binding_kinds: [] }));
+  const hint = mount('connection-new', { adapters, connectionProfiles: [] });
+  for (const { type } of adapters) assert.equal(hint('adapter', type), '');
   const V = {};
   vm.runInNewContext(readFileSync(new URL('../../static/compatibility.js', import.meta.url), 'utf8'), { window: { Vernimp: V } });
-  for (const id of ['fortios', 'entra-appproxy', 'truenas', 'truenas-core'])
-    assert.match(V.evidence.device.get(id), /Production delivery reported/);
-  for (const id of ['truenas', 'truenas-core'])
-    assert.match(V.evidence.device.get(id), /Edition unconfirmed.*Simulated/);
   assert.match(V.evidence.service.get('rdgw'), /Production delivery reported.*Lab tested/);
   assert.match(V.evidence.service.get('ldaps'), /Production delivery reported.*recovery.*simulations/);
-  assert.doesNotMatch(V.evidence.device.get('opnsense'), /Production delivery/);
 });
 
 test('nginx rollback evidence is limited to a failed configuration check before reload', () => {

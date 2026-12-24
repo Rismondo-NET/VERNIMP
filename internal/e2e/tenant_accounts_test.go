@@ -214,7 +214,7 @@ func TestTenantSharedAccounts(t *testing.T) {
 
 	path := tenantUsers + "/" + id
 	s.want(provider, 200, "POST", path+"/disable", proof)
-	if s.mcp(token) != 401 || s.count(s.cell("beta"), `SELECT count(*) FROM users WHERE id=? AND disabled=1`, id) != 1 || s.journaled(s.cell("beta"), "user.disabled", id, "ok") != 1 {
+	if s.mcp(token) != 401 || s.count(s.cell("beta"), `SELECT count(*) FROM users WHERE id=? AND disabled=1`, id) != 1 || s.journaled(s.cell("beta"), "user.access_withdrawn", id, "ok") != 1 {
 		t.Fatal("the other tenant did not hear of it")
 	}
 	s.want(provider, 200, "POST", path+"/enable", proof)
@@ -224,7 +224,8 @@ func TestTenantSharedAccounts(t *testing.T) {
 		t.Fatal("the role of the other tenant changed")
 	}
 
-	// The other tenant fails: nothing changes anywhere.
+	// The other tenant fails: the change is made, and that tenant stays closed
+	// until it has followed.
 	engineer, _ = s.signIn("engineer", adminPassword)
 	if engineer.tab != "beta" {
 		engineer = engineer.enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "beta"})
@@ -234,12 +235,16 @@ func TestTenantSharedAccounts(t *testing.T) {
 	beta := s.cell("beta")
 	_, err = beta.ExecContext(s.ctx, `CREATE TRIGGER stop_here BEFORE UPDATE OF disabled ON users BEGIN SELECT RAISE(ABORT,'stopped'); END`)
 	cellOK(t, err)
-	s.want(provider, 500, "POST", path+"/disable", proof)
-	if s.count(s.a.Platform.DB.SQL(), `SELECT count(*) FROM users WHERE id=? AND disabled=0`, id) != 1 || s.mcp(token) != 200 {
-		t.Fatal("a failed change was made in part")
+	s.want(provider, 200, "POST", path+"/disable", proof)
+	if s.count(s.a.Platform.DB.SQL(), `SELECT count(*) FROM users WHERE id=? AND disabled=1`, id) != 1 || s.mcp(token) == 200 || s.a.API.SessionCell(s.ctx, "beta") != nil {
+		t.Fatal("a tenant that cannot follow kept the access")
 	}
 	_, err = beta.ExecContext(s.ctx, `DROP TRIGGER stop_here`)
 	cellOK(t, err)
+	if s.a.API.SessionCell(s.ctx, "beta") == nil || s.mcp(token) != 401 {
+		t.Fatal("the tenant did not follow")
+	}
+	s.want(provider, 200, "POST", path+"/enable", proof)
 
 	// The tenant is not open while the platform changes the account, or is
 	// restored from an older backup afterwards: it catches up before it serves.
@@ -249,11 +254,12 @@ func TestTenantSharedAccounts(t *testing.T) {
 	cellOK(t, err)
 	_, err = beta.ExecContext(s.ctx, `UPDATE mcp_tokens SET revoked_ms=NULL,revoked_reason='' WHERE user_id=?`, id)
 	cellOK(t, err)
+	withdrawn := s.journaled(beta, "user.access_withdrawn", id, "ok")
 	cellOK(t, s.a.Close())
 	s.a, err = app.New(w.ctx, w.cfg, opt)
 	cellOK(t, err)
 	if s.count(s.cell("beta"), `SELECT count(*) FROM users WHERE id=? AND disabled=1`, id) != 1 || s.count(s.cell("beta"), `SELECT count(*) FROM mcp_tokens WHERE user_id=? AND revoked_ms IS NULL`, id) != 0 ||
-		s.journaled(s.cell("beta"), "user.access_withdrawn", id, "ok") != 1 {
+		s.journaled(s.cell("beta"), "user.access_withdrawn", id, "ok") != withdrawn+1 {
 		t.Fatal("the tenant started with withdrawn access")
 	}
 }
@@ -335,8 +341,9 @@ func TestTenantPlatformDisabledAccount(t *testing.T) {
 	allowed(customer, "own disable after the conversion")
 }
 
-// Tenants commit one after the other. A refused confirmation must come before
-// the first of them, and a later failure must say what may already have ended.
+// The platform decides together with the tenant in which the person acts. If
+// that fails, nothing changed. Another tenant that fails stops nothing: it
+// grants nothing until it has followed.
 func TestTenantAccountChangeInPart(t *testing.T) {
 	s := newTenantSite(t)
 	proof := map[string]any{"ownPassword": adminPassword}
@@ -371,14 +378,13 @@ func TestTenantAccountChangeInPart(t *testing.T) {
 		Confirmed: func(context.Context, store.Querier) error { return stopped },
 		Detail:    func(map[string]any) {},
 	})
-	if !errors.Is(err, stopped) || errors.Is(err, authn.ErrAccountPartly) {
+	if !errors.Is(err, stopped) {
 		t.Fatalf("a refused confirmation: %v", err)
 	}
-	if s.mcp(token) != 200 || !enabled(platform) || !enabled(s.cell("alpha")) || s.journaled(s.cell("alpha"), "user.disabled", id, "intended") != 0 {
+	if s.mcp(token) != 200 || !enabled(platform) || !enabled(s.cell("alpha")) || s.journaled(s.cell("alpha"), "user.access_withdrawn", id, "ok") != 0 {
 		t.Fatal("a refused confirmation changed another tenant")
 	}
 
-	const partly = "access may already have ended in some tenants"
 	fail := func(tenant, column, table string) func() {
 		t.Helper()
 		_, err := s.cell(tenant).ExecContext(s.ctx, `CREATE TRIGGER stop_here BEFORE UPDATE OF `+column+` ON `+table+` BEGIN SELECT RAISE(ABORT,'stopped'); END`)
@@ -394,7 +400,7 @@ func TestTenantAccountChangeInPart(t *testing.T) {
 	inBeta := engineer.enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "beta"})
 	other := mint(inBeta)
 	repair := fail("beta", "disabled", "users")
-	if code, body := provider.status(t, "POST", tenantUsers+"/"+id+"/disable", proof); code != 500 || strings.Contains(body, partly) || strings.Contains(body, "stopped") {
+	if code, body := provider.status(t, "POST", tenantUsers+"/"+id+"/disable", proof); code != 500 || strings.Contains(body, "stopped") {
 		t.Fatalf("the own tenant fails: %d %s", code, body)
 	}
 	repair()
@@ -402,31 +408,34 @@ func TestTenantAccountChangeInPart(t *testing.T) {
 		t.Fatal("a failed change ended a token")
 	}
 
-	// The other one fails: the token in beta has ended.
-	repair = fail("alpha", "disabled", "users")
-	if code, body := provider.status(t, "POST", tenantUsers+"/"+id+"/disable", proof); code != 500 || !strings.Contains(body, partly) || strings.Contains(body, "stopped") {
-		t.Fatalf("the other tenant fails: %d %s", code, body)
-	}
-	repair()
-	if !enabled(platform) || !enabled(s.cell("alpha")) || s.mcp(token) != 200 || s.mcp(other) != 401 {
-		t.Fatal("the message does not describe what happened")
-	}
-
-	// So it is for the own password, where alpha comes first.
-	mint(inBeta)
+	// The other one fails at the own password: the old token ends there anyway.
 	engineer = inBeta.enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "alpha"})
-	token = mint(engineer)
 	repair = fail("beta", "revoked_ms", "mcp_tokens")
-	if code, body := engineer.status(t, "POST", "/api/v1/session/password", map[string]any{"ownPassword": adminPassword, "password": secondPassword}); code != 500 || !strings.Contains(body, partly) {
-		t.Fatalf("the second tenant fails to end a token: %d %s", code, body)
+	s.want(engineer, 200, "POST", "/api/v1/session/password", map[string]any{"ownPassword": adminPassword, "password": secondPassword})
+	if s.mcp(token) != 401 || s.mcp(other) != 401 {
+		t.Fatal("a token survived the new password")
 	}
 	repair()
-	if _, code := s.signIn("engineer", adminPassword); code != 200 || s.mcp(token) != 401 {
-		t.Fatal("the password changed, or the message does not describe what happened")
+	engineer, code := s.signIn("engineer", secondPassword)
+	if code != 200 {
+		t.Fatal(code)
 	}
+	proof2 := map[string]any{"ownPassword": secondPassword}
+	token = engineer.must(t, 201, "POST", "/api/v1/mcp/tokens", joined(map[string]any{"name": "assistant"}, proof2))["token"].(string)
 
+	// And at an account that is disabled: it stays closed until it has followed.
+	alphaDB := s.cell("alpha")
+	fail("alpha", "disabled", "users")
 	s.want(provider, 200, "POST", tenantUsers+"/"+id+"/disable", proof)
-	if enabled(platform) || enabled(s.cell("alpha")) || enabled(s.cell("beta")) {
-		t.Fatal("the repeated change is incomplete")
+	if enabled(platform) || enabled(s.cell("beta")) || !enabled(alphaDB) || s.mcp(token) == 200 {
+		t.Fatal("the disabled account still has access")
+	}
+	if s.a.API.SessionCell(s.ctx, "alpha") != nil {
+		t.Fatal("a tenant serves before it has ended the access")
+	}
+	_, err = alphaDB.ExecContext(s.ctx, `DROP TRIGGER stop_here`)
+	cellOK(t, err)
+	if s.a.API.SessionCell(s.ctx, "alpha") == nil || enabled(s.cell("alpha")) || s.mcp(token) != 401 || s.journaled(s.cell("alpha"), "user.access_withdrawn", id, "ok") != 1 {
+		t.Fatal("the tenant did not follow")
 	}
 }

@@ -65,20 +65,6 @@
             <input id="signin-username" name="username" autocomplete="username" required spellcheck="false" autocapitalize="off" value="${username}" ${resume && formOpen && !username && 'autofocus'} /></div>
           <div class="field"><label for="signin-password">Password</label>
             <input id="signin-password" name="password" type="password" autocomplete="current-password" required ${resume && formOpen && username && 'autofocus'} /></div>
-          ${ldap && html`<p class="hint" id="signin-ldap-confirm"${passwordSource !== 'ldap' && html` hidden`}>Each approval requires your LDAP password so VERNIMP can check your current role.</p>`}
-          ${options?.sessionChoices === false ? html`<p class="hint" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>Administrators confirm each approval separately.</p>` : html`<details class="login-admin-options" id="signin-admin-options"${passwordSource === 'ldap' && html` hidden`}>
-            <summary>Session approval options (administrators only)<span class="login-admin-state">On</span></summary>
-            <fieldset aria-describedby="signin-admin-options-hint">
-              <legend class="visually-hidden">Use this sign-in to confirm</legend>
-              <p class="hint" id="signin-admin-options-hint">Choose which actions to confirm without typing your password again during this session. Each one still needs your explicit approval.</p>
-              <label class="check"><input type="checkbox" name="orderInstallConfirm" id="signin-order-install" autocomplete="off" />
-                <span>Certificate orders and platform updates<small>Includes force renewal, reissue with delivery, new certificate and renewal requests, and installing prepared updates.</small></span></label>
-              <label class="check"><input type="checkbox" name="hostAdoptionConfirm" id="signin-host-adoption" autocomplete="off" aria-describedby="signin-host-adoption-hint" />
-                <span>Host adoption and confirmation<small id="signin-host-adoption-hint">One named host at a time. Never allows delivery or pairing.</small></span></label>
-              <label class="check"><input type="checkbox" name="renewalConfirm" id="signin-renewal" autocomplete="off" />
-                <span>Unattended renewal and delivery approvals<small>One certificate and its selected destinations. Removing an end date or replacing an ineligible approver still requires your password.</small></span></label>
-            </fieldset>
-          </details>`}
           <p id="sign-in-error" class="error-text" role="alert"></p>
           <button class="${directory ? '' : 'primary'}" type="submit" id="sign-in-submit">Sign in</button>
           ${offerBootstrap && html`<p class="gate-note">First start of this server? <a href="#" data-action="show-bootstrap">Set up the first administrator</a>.</p>`}
@@ -134,7 +120,7 @@
     const saml = protocol === 'saml';
     const roleSources = c.roleSources || { appRoles: true, groupMapping: false, groups: [] };
     const pick = (name, saved) => (draft[name] !== undefined ? draft[name] : saved);
-    const offRule = saml
+    const offRule = !c.tenantId ? '' : saml
       ? 'Changing the tenant, identifier, certificate, role sources or active group assignments turns off Microsoft sign-in until you test and switch it on again.'
       : 'Changing the registration, enabled role sources or active group assignments turns off Microsoft sign-in until you test and switch it on again. You can rename or reorder groups without interrupting sign-in.';
     return [
@@ -243,14 +229,14 @@
 
   /** What is wrong with the address Microsoft would send the browser back to, if anything is. */
   function addressNotes(c, embedded) {
-    const edit = may('manage') && !api.isSample() && html` <a href="#settings/address">Review the server address</a>.`;
+    const edit = may('manage') && !api.isSample() && html` <a href="#settings/server/console">Open Server settings</a>.`;
     if (!c.redirectUri) return html`<p class="notice">Set the console address used for sign-in before registering a redirect URI.${edit}</p>`;
     const origin = originOf(c.redirectUri);
     if (api.isSample()) return '';
-    return html`${!c.redirectUriHostAllowed && html`<p class="notice" id="signin-host-refused">The name in the redirect URI is not one the console answers to. Add it to <code>allowed_hosts</code>, or set <code>public_url</code> to a name that is.${edit}</p>`}
-      ${c.redirectUriIsIpAddress && html`<p class="notice" id="signin-ip-address">The callback uses an IP address. To register a DNS name, change the console address first.${edit}</p>`}
+    return html`${!c.redirectUriHostAllowed && html`<p class="notice" id="signin-host-refused">The name in the redirect URI is not one the console answers to. Under Console access, add it to the allowed names, or choose a server address with a name that is.${edit}</p>`}
+      ${c.redirectUriIsIpAddress && html`<p class="notice" id="signin-ip-address">The callback uses an IP address. To register a DNS name, first change the server address under Console access.${edit}</p>`}
       ${origin && origin !== location.origin && html`<div class="notice" id="signin-other-address"><strong>You opened ${location.origin}</strong>
-        <p>To use this address for sign-in, confirm its DNS and TLS certificate, include the hostname in <code>allowed_hosts</code> and set <code>public_url</code> to <code>${location.origin}</code>.${!c.redirectUriIsIpAddress && c.redirectUriHostAllowed && edit}</p>
+        <p>To use this address for sign-in, confirm its DNS and TLS certificate, then under Settings → Server settings → Console access add the name to the allowed names and set the server address to <code>${location.origin}</code>.${!c.redirectUriIsIpAddress && c.redirectUriHostAllowed && edit}</p>
         <p>After applying the change, verify the redirect URI above matches <code class="break">${location.origin}${new URL(c.redirectUri).pathname}</code>. Register that exact Web redirect in Entra and test before activation. Keep the old redirect until the test succeeds.</p>
         ${c.redirectUriHostAllowed && html`<a href="${origin}/#settings/${embedded ? 'setup' : 'signin'}">Open the registered address for testing</a>`}</div>`}`;
   }
@@ -282,7 +268,7 @@
       calls: { save: 'saveLDAPConfig', test: 'testLDAPSignIn', on: 'activateLDAPSignIn', off: 'deactivateLDAPSignIn', remove: 'removeLDAPSignIn' },
       heading: () => ui.inTenant() ? 'Directory of the installation' : 'LDAP directory sign-in',
       about: () => ui.inTenant()
-        ? 'One directory for all tenants. Each group gets a role in one tenant, or its people become platform administrators. They sign in without a directory code. The LDAP servers must not be in a network that is assigned to a tenant.'
+        ? 'One directory for all tenants. Each group gets a role in one tenant, or its people become platform administrators, who are administrators in every active tenant. They sign in without a directory code. The LDAP servers must not be in a network that is assigned to a tenant.'
         : 'Use verified LDAP over TLS with Active Directory, OpenLDAP or FreeIPA. Upload the directory’s trusted CA certificates before testing. Local recovery access remains available.',
       targets: (c) => ui.inTenant() ? [...(c.tenants || []).filter((t) => t.state !== 'deleted').map((t) => [t.id, t.name]), [EVERYWHERE, 'Whole installation']] : undefined,
       switchedOn: () => 'Operators in a mapped group can sign in with their directory password.',
@@ -300,12 +286,26 @@
   };
   const signInLink = (code) => `${location.origin}/?directory=${encodeURIComponent(code)}`;
 
-  function ldapSection(kind, data, group) {
+  function ldapSection(kind, data, group, embedded) {
     const c = data[kind.config];
     const act = { directory: Object.keys(DIRECTORIES).find((key) => DIRECTORIES[key] === kind) };
+    // In the setup guide only the next action is in view: enter, test, switch on.
+    if (embedded) {
+      const settings = html`<details class="setup-editor" data-setup-editor name="setup-editor">
+        <summary id="${kind.id}-form-title">LDAP servers, trust and group mappings</summary><div id="${kind.id}-form-host"></div></details>`;
+      const test = c.version > 0 && html`<details class="setup-editor" data-setup-editor name="setup-editor">
+        <summary id="${kind.id}-test-title">Test with a directory account</summary><div id="${kind.id}-test-host"></div></details>`;
+      const action = c.active ? html`<p>${chip('success', 'On')} People sign in with their directory account.</p>
+          <div class="actions">${button('Switch off LDAP sign-in…', { action: 'ldap-deactivate', data: act, tone: 'danger' })}</div>`
+        : c.canActivate ? html`<p>The test worked. Local administrators can still sign in after you switch it on.</p>
+          <div class="actions">${button('Switch on LDAP sign-in…', { action: 'ldap-activate', data: act, tone: 'primary' })}</div>` : '';
+      return html`<div id="${kind.id}-test-result" aria-live="polite"></div>${action}${test}${settings}
+        ${c.version > 0 && !c.active && html`<div class="actions">${button('Remove LDAP connection…', { action: 'ldap-remove', data: act, tone: 'danger' })}</div>`}`;
+    }
     return group(kind.heading(), html`
       <p>${kind.about()}</p>
-      <p>Each new approval requires the LDAP password and a current role check, even during an active session.</p>
+      ${c.version > 0 && html`<p>${c.directory?.mode === 'search_bind' ? 'Before an earlier sign-in confirms an approval, VERNIMP checks the groups again with the service account.'
+        : 'Without a service account, VERNIMP notices a removed group only when it asks for the password again.'}</p>`}
       <p>${c.active ? chip('success', 'On') : chip('neutral', 'Off')}
         ${c.testedAt && html`<span>Last successful test ${when(c.testedAt)}.</span>`}</p>
       ${c.code && html`<dl class="definition"><div><dt>Directory code</dt><dd class="signin-redirect"><code id="${kind.id}-code">${c.code}</code>${button('Copy sign-in link', { action: 'ldap-copy-link', data: { code: c.code } })}
@@ -326,6 +326,36 @@
       <div id="${kind.id}-test-result" aria-live="polite"></div>`);
   }
 
+  // ---- how long a sign-in or a confirmation counts --------------------------------------------------
+  const ASK_AGAIN = { always: 'Every time', '15m': 'After 15 minutes', '1h': 'After 1 hour', '8h': 'After 8 hours', session: 'Not again in this session' };
+  const asksLess = (value, than) => Object.keys(ASK_AGAIN).indexOf(value) > Object.keys(ASK_AGAIN).indexOf(than);
+  const confirmAgainPanel = (name, heading, about) => panel(heading, html`<p>${about}</p>
+    ${name === 'confirm-again' && html`<p class="muted">VERNIMP always asks again before it exports a private key, deletes keys, certificates or tenants for good, deletes users, or gives lasting access: sign-in settings, accounts, roles, passwords, MCP, enrollment grants, and server settings that let somebody in or remove an approval.</p>`}
+    <div id="${name}-host"></div>`, { id: `${name}-title` });
+  /** One choice. Asking less often always needs the person, so only then the form asks for the proof. */
+  async function bindConfirmAgain(root, name, setting) {
+    const host = $(`#${name}-host`, root);
+    if (!host || !setting) return;
+    const covered = await V.confirm.covering('confirm_again.change');
+    if (!host.isConnected) return;
+    const { value: now, installation } = setting;
+    const less = (value) => asksLess(value || installation, now || installation);
+    const asks = (v) => !covered || less(v.value);
+    const choices = Object.entries(ASK_AGAIN).filter(([value]) => !installation || !asksLess(value, installation)).map(([value, label]) => ({ value, label }));
+    if (installation) choices.unshift({ value: '', label: `As the installation (${ASK_AGAIN[installation].toLowerCase()})` });
+    V.forms.mount(host, {
+      id: name, submit: 'Save', clearAfterAttempt: ['ownPassword'],
+      fields: [
+        { name: 'value', label: 'Ask again to confirm approvals', type: 'select', value: now, options: choices, noPlaceholder: true, required: true, flag: false, hint: 'Asking less often always needs a new confirmation.' },
+        ...V.confirm.passwordFields().map((field) => ({ ...field, showWhen: asks })),
+      ],
+      onSubmit: (v) => v.value === now ? V.forms.CANCELLED : V.confirm.guarded({ covered: !asks(v), values: v, host,
+        body: { action: 'confirm_again.change', confirmAgain: v.value, installation: name === 'installation-confirm-again' } },
+      (proof) => api.call(name === 'installation-confirm-again' ? 'setInstallationConfirmAgain' : 'setConfirmAgain', { body: { value: v.value, ...proof } })),
+      onSuccess() { toast('Saved.', { tone: 'success' }); return V.app.reload(); },
+    });
+  }
+
   V.views['settings-signin'] = {
     section: 'settings',
     title: 'Sign-in',
@@ -333,27 +363,32 @@
       if (!may('manage')) return null;
       if (ui.inTenant()) {
         const platform = ui.canManageTenants();
-        const [tenantLDAPConfig, ldapConfig, registry] = await Promise.all([api.call('tenantLDAPConfig'),
-          platform ? api.call('ldapConfig') : null, platform ? api.call('tenants') : null]);
-        return { tenantLDAPConfig, ldapConfig, tenants: registry?.tenants };
+        const [tenantLDAPConfig, ldapConfig, registry, confirmAgain, installationConfirmAgain] = await Promise.all([api.call('tenantLDAPConfig'),
+          platform ? api.call('ldapConfig') : null, platform ? api.call('tenants') : null, api.call('confirmAgain'), platform ? api.call('installationConfirmAgain') : null]);
+        return { tenantLDAPConfig, ldapConfig, tenants: registry?.tenants, confirmAgain, installationConfirmAgain };
       }
-      const [entra, ldapConfig] = await Promise.all([api.call('signInConfig'), api.call('ldapConfig')]);
-      return { ...entra, ldapConfig };
+      const [entra, ldapConfig, confirmAgain] = await Promise.all([api.call('signInConfig'), api.call('ldapConfig'), api.isSample() ? null : api.call('confirmAgain')]);
+      return { ...entra, ldapConfig, confirmAgain };
     },
-    render(c, { embedded } = {}) {
+    // The setup guide embeds one part at a time: 'microsoft' or 'ldap'.
+    render(c, { embedded, part } = {}) {
       if (!c) return html`${V.settingsTitle('signin', 'Choose how operators sign in to this console.')}${panel('Sign-in', html`<p>${roleReason('manage')}</p>`)}`;
       const section = embedded ? (heading, body) => html`<section class="setup-section"><h3>${heading}</h3>${body}</section>` : panel;
       if (ui.inTenant()) return html`${!embedded && V.settingsTitle('signin', 'LDAP directories for signing in to this console.')}
-        ${ldapSection(DIRECTORIES.tenant, c, section)}
+        ${!embedded && confirmAgainPanel('confirm-again', 'Confirming approvals', 'A sign-in also confirms approvals, for the time you choose here. This tenant can ask more often than the installation.')}
+        ${!embedded && c.installationConfirmAgain && confirmAgainPanel('installation-confirm-again', 'Confirming approvals in every tenant', 'The default for all tenants, and the longest time that a tenant can choose.')}
+        ${ldapSection(DIRECTORIES.tenant, c, section, embedded)}
         ${!embedded && c.ldapConfig && ldapSection(DIRECTORIES.installation, c, section)}
         ${!embedded && panel('Microsoft sign-in', html`<p>Sign-in with Microsoft covers the whole installation. It cannot be changed here yet.</p>`)}`;
+      if (part === 'ldap') return c.ldapConfig ? ldapSection(DIRECTORIES.installation, c, section, embedded) : html`<p>Could not load the LDAP settings.</p>`;
       const saml = protocolOf(c) === 'saml';
+      const tone = embedded ? 'primary' : '';
       const configured = !!c.tenantId && (saml ? !!c.samlSigningCertificate : !!c.clientId);
       const sameAddress = c.redirectUriHostAllowed && originOf(c.redirectUri) === location.origin;
       // SAML has no key of VERNIMP's: Entra signs, and the saved public certificate is all a test needs.
       const candidate = c.prepared || c.certificate;
       const testable = configured && (saml || !!candidate);
-      const chosen = c.tenantId ? protocolOf(c) : '';
+      const chosen = c.tenantId ? protocolOf(c) : embedded ? 'oidc' : '';
       const missing = saml ? 'Save the tenant ID and the Entra signing certificate first.' : 'Save the two IDs and prepare a certificate first.';
       const expiryHelp = Date.parse(candidate?.notAfter) <= V.ui.clock.now()
         ? saml ? 'Replace the expired Entra signing certificate here before saving changes. Upload the new public certificate from Entra, save and test again.'
@@ -362,7 +397,7 @@
         : '';
       const addressHelp = c.redirectUriHostAllowed ? 'Open the registered address to test or switch on sign-in.'
         : 'First configure an allowed console address for the redirect URI.';
-      const next = !sameAddress ? addressHelp
+      const nextStep = !sameAddress ? addressHelp
         : !c.tenantId ? 'Save the application settings, test with a Microsoft administrator, then switch on sign-in.'
         : !configured ? (saml ? 'Save the tenant ID, the identifier and the Entra signing certificate, and choose how to assign roles.'
           : 'Create a single tenant Web registration. Save the two IDs and choose how to assign roles.')
@@ -372,42 +407,68 @@
         : c.canActivate ? 'Review the test result and confirm you have a local recovery administrator before switching on.'
         : saml ? 'Test with an administrator assigned to the enterprise application.'
         : 'Check the public certificate on the app registration, then test with an assigned administrator.';
-      const prepare = button(c.certificate ? 'Prepare a replacement…' : 'Prepare a certificate…', { action: 'signin-prepare', allowed: configured, reason: 'Save the two IDs first.' });
+      const prepare = button(c.certificate ? 'Prepare a replacement…' : 'Prepare a certificate…', { action: 'signin-prepare', tone: c.certificate ? '' : tone, allowed: configured, reason: 'Save the two IDs first.' });
+      const callback = html`<div><dt id="signin-callback-label">${saml ? 'Reply URL to register' : 'Redirect URI to register'}</dt><dd class="signin-redirect">${c.redirectUri ? html`<code class="break" id="signin-redirect">${c.redirectUri}</code>${!api.isSample() && button(saml ? 'Copy reply URL' : 'Copy redirect URI', { action: 'signin-copy-redirect' })}` : 'Not known'}</dd></div>`;
       const state = html`<dl class="definition">
         <div><dt>State</dt><dd id="signin-state">${c.active ? chip('success', 'On') : chip('neutral', 'Off')}</dd></div>
         ${c.tenantId && html`<div><dt>Protocol</dt><dd id="signin-protocol-state">${PROTOCOLS[protocolOf(c)].name}</dd></div>`}
         <div><dt>Button on the sign-in page</dt><dd id="signin-button-label">${buttonText(c)}</dd></div>
         <div><dt>${c.active ? 'Local access' : 'Local access after activation'}</dt><dd>${LOCAL_WORDS[c.localSignIn] || c.localSignIn}</dd></div>
         <div><dt>Session length</dt><dd>${c.directorySessionMinutes} minutes<small>A removed or changed role takes effect within this time. Disable the user to end it at once.</small></dd></div>
-        <div><dt id="signin-callback-label">${saml ? 'Reply URL to register' : 'Redirect URI to register'}</dt><dd class="signin-redirect">${c.redirectUri ? html`<code class="break" id="signin-redirect">${c.redirectUri}</code>${!api.isSample() && button(saml ? 'Copy reply URL' : 'Copy redirect URI', { action: 'signin-copy-redirect' })}` : 'Not known'}</dd></div>
+        ${callback}
         ${saml && c.samlEntityId && html`<div><dt>Identifier (Entity ID)</dt><dd><code class="break" id="signin-entity-id">${c.samlEntityId}</code></dd></div>`}
         ${saml && candidate && html`<div><dt>Entra signing certificate</dt><dd>Valid until ${when(candidate.notAfter)}
           <details data-detail="saml-signing-key"><summary>SHA-256 fingerprint</summary><code class="break">${candidate.sha256}</code></details></dd></div>`}
-      </dl>${addressNotes(c, embedded)}${next && html`<p class="next-step"><strong>Next step.</strong> ${next}</p>`}`;
+      </dl>${addressNotes(c)}${nextStep && html`<p class="next-step"><strong>Next step.</strong> ${nextStep}</p>`}`;
       const switchOff = c.active ? button('Switch off…', { action: 'signin-deactivate', tone: 'danger' }) : '';
       const group = section;
       const picker = html`<p class="field-legend" id="signin-protocol-legend">Protocol</p>
           <div class="choices" id="signin-protocol" role="radiogroup" aria-labelledby="signin-protocol-legend" aria-describedby="signin-protocol-hint">
             ${Object.entries(PROTOCOLS).map(([value, p]) => html`<label class="check"><input type="radio" name="signin-protocol" id="signin-protocol-${value}" value="${value}" ${chosen === value && html`checked`} /><span>${p.title}<small>${p.about}</small></span></label>`)}
           </div>
-          <p class="hint" id="signin-protocol-hint">Select one Microsoft protocol. Both support app roles and group mappings. ${c.ldapConfig ? 'LDAP directory sign-in has its own section below. ' : ''}Local administrators can always sign in.</p>`;
+          <p class="hint ${embedded ? 'visually-hidden' : ''}" id="signin-protocol-hint">Select one Microsoft protocol. Both support app roles and group mappings. ${c.ldapConfig && !embedded ? 'LDAP directory sign-in has its own section below. ' : ''}Local administrators can always sign in.</p>`;
+      if (embedded) {
+        // Only the next action is in view: register the app, give it the certificate, test, switch on.
+        const test = html`<div id="signin-test-host"></div><p class="error-text" id="signin-test-error" role="alert"></p><div id="signin-test-result" aria-live="polite"></div>`;
+        const form = html`<p>Register an app for VERNIMP in Microsoft Entra, then enter what it shows.</p>
+          ${addressNotes(c, embedded)}
+          <dl class="definition">${callback}</dl>
+          <div id="signin-protocol-notes">${protocolNotes(chosen, c)}</div>
+          <details class="setup-editor" data-setup-editor name="setup-editor"><summary id="signin-form-title">Microsoft application settings</summary><div id="signin-form-host"></div></details>
+          <details class="setup-more"><summary>Use SAML 2.0 instead</summary>${picker}</details>`;
+        if (!configured) return form;
+        const uploaded = !saml && candidate && certificate(candidate, c.prepared ? '/api/v1/auth/entra/credential/prepared' : '/api/v1/auth/entra/credential', 'vernimp-sign-in.cer',
+          c.prepared && button('Discard the prepared certificate…', { action: 'signin-discard' }));
+        const again = button('Test the sign-in', { action: 'signin-test', tone: c.canActivate || c.active ? '' : 'primary' });
+        const action = !testable ? html`<p>VERNIMP signs in to Microsoft with a key of its own. Create it, then upload the public part to the app.</p><div class="actions">${prepare}</div>`
+          : expiryHelp ? html`<p class="notice">${expiryHelp}</p>${!saml && html`<div class="actions">${prepare}</div>`}`
+          : c.active && !c.prepared ? html`<p>${chip('success', 'On')} The sign-in page offers <strong>${buttonText(c)}</strong>.</p><div class="actions">${button('Switch off…', { action: 'signin-deactivate', tone: 'danger' })}</div>`
+          : !sameAddress ? addressNotes(c, embedded)
+          : c.canActivate ? html`<p>The test worked. Local administrators can still sign in after you switch it on.</p>
+            <div class="actions">${button(c.active ? 'Take the replacement into use…' : 'Switch on…', { action: 'signin-activate', tone: 'primary' })}${again}</div>`
+          : html`${!saml && html`<p>Upload the public certificate under <strong>Certificates &amp; secrets</strong> in the app.</p>${uploaded}`}
+            <p>Then sign in once with a Microsoft account that has the VERNIMP Administrator role. Nothing changes for others.</p><div class="actions">${again}</div>`;
+        return html`${action}${test}<details class="setup-more"><summary>Change the app registration</summary>${form}</details>`;
+      }
       const registration = html`
-          <p>${embedded && 'Leave Microsoft sign-in off to keep using local accounts. Keep a local recovery administrator before switching it on. '}For Application Proxy certificate delivery, use a separate registration in <a href="#consumers/connections">Connections</a>.</p>
+          <p>For Application Proxy certificate delivery, use a separate registration in <a href="#consumers/connections">Connections</a>.</p>
           ${picker}
           <div id="signin-protocol-notes">${protocolNotes(chosen, c)}</div>
           ${V.confirm.note()}
-          ${embedded ? html`<details class="setup-editor" data-setup-editor name="setup-editor"><summary id="signin-form-title">Microsoft application settings</summary><div id="signin-form-host"></div></details>` : html`<div id="signin-form-host"></div>`}`;
+          <div id="signin-form-host"></div>`;
       const ldapShortcut = c.ldapConfig && button('LDAP settings', { action: 'signin-show-ldap' });
-      return html`${!embedded && V.settingsTitle('signin', 'Configure Microsoft Entra ID or an LDAP directory. Keep a local recovery administrator.', ldapShortcut)}
-        ${!embedded && panel('Sign in with Microsoft', state, { actions: switchOff })}
-        ${group(embedded ? '2. Configure Microsoft sign-in' : '1. The app registration', html`
-          ${embedded && html`${state}${switchOff && html`<div class="actions">${switchOff}</div>`}`}
-          ${configured && !embedded ? html`<details class="setup-editor" data-detail="signin-registration"><summary>Review protocol, registration and roles</summary>${registration}</details>` : registration}`)}
-        ${!saml && (configured || embedded) && group(embedded ? '3. Register the public certificate' : '2. Register the public certificate', html`<p>Upload the public certificate under <strong>Certificates &amp; secrets</strong> in the app registration. The private key stays in VERNIMP.</p>
+      return html`${V.settingsTitle('signin', 'Configure Microsoft Entra ID or an LDAP directory. Keep a local recovery administrator.', ldapShortcut)}
+        ${c.confirmAgain && confirmAgainPanel('confirm-again', 'Confirming approvals', 'A sign-in also confirms approvals, for the time you choose here.')}
+        ${panel('Sign in with Microsoft', state, { actions: switchOff })}
+        ${group('1. The app registration', html`
+          ${configured ? html`<details class="setup-editor" data-detail="signin-registration"><summary>Review protocol, registration and roles</summary>${registration}</details>` : registration}`)}
+        ${!saml && configured && group('2. Register the public certificate', html`<p>Upload the public certificate under <strong>Certificates &amp; secrets</strong> in the app registration. The private key stays in VERNIMP.</p>
           ${c.certificate && html`<h4>${c.active ? 'In use' : 'Activated before'}</h4><div id="signin-certificate">${certificate(c.certificate, '/api/v1/auth/entra/credential', 'vernimp-sign-in.cer', !c.prepared && prepare)}</div>`}
           ${c.prepared && html`<h4>${c.certificate ? 'Prepared replacement' : 'Prepared'}</h4><div id="signin-prepared">${certificate(c.prepared, '/api/v1/auth/entra/credential/prepared', 'vernimp-sign-in-next.cer', button('Discard the prepared certificate…', { action: 'signin-discard' }))}</div>`}
           ${!c.prepared && !c.certificate && html`<div class="actions">${prepare}</div>`}`)}
-        ${(testable || embedded) && group(`${embedded ? (saml ? 3 : 4) : saml ? 2 : 3}. ${!embedded && c.active && !c.prepared ? 'Test sign-in' : 'Test and switch on'}`, html`<p>Keep this session open. In the new window, sign in with an enabled Microsoft account assigned the VERNIMP Administrator role. The test creates no user or session. ${saml
+        ${saml && c.unusedCertificate && panel('Prepared OpenID Connect certificate', html`<p>It was prepared before the change to SAML, which doesn’t use it. Discard it, or switch back to OpenID Connect to take it into use.</p>
+          <div class="actions">${button('Discard the prepared certificate…', { action: 'signin-discard' })}</div>`)}
+        ${testable && group(`${saml ? '2' : '3'}. ${c.active && !c.prepared ? 'Test sign-in' : 'Test and switch on'}`, html`<p>Keep this session open. In the new window, sign in with an enabled Microsoft account assigned the VERNIMP Administrator role. The test creates no user or session. ${saml
             ? 'Microsoft will ask you to sign in again for this test. Switch on within 30 minutes. Test again if the reply URL, identifier or signing certificate changes.'
             : 'Activate within 30 minutes, before the certificate expires. Test again if the redirect URI changes.'}</p>
           <p id="signin-tested">${c.testedAt ? html`Last successful test ${when(c.testedAt)}.` : html`<span class="muted">${saml ? 'No successful SAML test for these settings yet.' : 'No successful test for this certificate and redirect URI yet.'}</span>`}</p>
@@ -418,13 +479,15 @@
           <div id="signin-test-result" aria-live="polite"></div>`)}
         ${c.ldapConfig && ldapSection(DIRECTORIES.installation, c, group)}`;
     },
-    bind(root, c, _route, { onSaved } = {}) {
+    bind(root, c, _route, { onSaved, brief } = {}) {
       if (!c) return;
-      for (const kind of Object.values(DIRECTORIES)) if (c[kind.config]) bindLDAP(root, kind, c, onSaved);
+      void bindConfirmAgain(root, 'confirm-again', c.confirmAgain);
+      void bindConfirmAgain(root, 'installation-confirm-again', c.installationConfirmAgain);
+      for (const kind of Object.values(DIRECTORIES)) if (c[kind.config]) bindLDAP(root, kind, c, onSaved, brief);
       if (ui.inTenant()) return;
       const host = $('#signin-form-host', root);
       const notes = $('#signin-protocol-notes', root);
-      let protocol = c.tenantId ? protocolOf(c) : '';
+      let protocol = c.tenantId ? protocolOf(c) : brief ? 'oidc' : '';
       // What was typed survives a change of protocol, except the password, which is never kept.
       let draft = {};
       const keep = (v) => {
@@ -436,6 +499,7 @@
         V.forms.mount(host, {
           id: 'signin-form',
           submit: 'Save settings',
+          brief: brief && !c.tenantId && ['tenantId', 'clientId', 'samlEntityId', 'samlSigningCertificate'],
           clearAfterAttempt: ['ownPassword'],
           redrawOn: [],
           fields: protocolFields(protocol, c, draft),
@@ -480,7 +544,7 @@
     },
   };
 
-  function bindLDAP(root, kind, data, onSaved) {
+  function bindLDAP(root, kind, data, onSaved, brief) {
     const c = data[kind.config];
     const targets = kind.targets(data);
     const host = $(`#${kind.id}-form-host`, root);
@@ -488,16 +552,24 @@
     const d = c.directory;
     const searchBind = (v) => v.mode === 'search_bind';
     const options = (pairs) => pairs.map(([value, label]) => ({ value, label }));
+    // The first server names the domain. In most directories the rest follows from it.
+    const first = brief && !c.version;
+    const domain = (v) => (/^[^.:\s]+\.([a-z0-9.-]+\.[a-z0-9-]+)(:\d+)?$/i.exec(v.servers?.[0]?.trim() || '')?.[1] || '').toLowerCase();
+    const mode = { name: 'mode', label: first ? 'Directory' : 'Bind mode', type: 'select', required: true, value: d.mode,
+      options: options(first ? [['ad_upn', 'Active Directory'], ['search_bind', 'OpenLDAP, FreeIPA or another']] : [['ad_upn', 'Active Directory UPN'], ['search_bind', 'Search with a service account']]) };
+    const trust = { name: 'caPem', label: 'Trusted CA certificates (PEM)', type: 'textarea', mono: true, rows: first ? 2 : 3, required: true, value: d.caPem, hint: 'Upload a PEM file containing the directory’s trusted CA certificates, or paste its contents.' };
     V.forms.mount(host, {
-      id: `${kind.id}-form`, submit: 'Save LDAP settings', clearAfterAttempt: ['ownPassword', 'serviceBindDn', 'serviceBindPassword'],
+      id: `${kind.id}-form`, submit: 'Save LDAP settings', brief: first && ['mode', 'servers', 'serviceBindDn', 'serviceBindPassword'],
+      propose: first && { baseDn: (v) => domain(v).split('.').filter(Boolean).map((part) => `DC=${part}`).join(','), upnSuffix: domain }, clearAfterAttempt: ['ownPassword', 'serviceBindDn', 'serviceBindPassword'],
       fields: [
-        { name: 'servers', label: 'Servers in connection order', type: 'list', required: true, value: d.servers, placeholder: 'dc1.example.net:636', hint: 'One DNS name and port per line, up to four servers.' },
+        ...(first ? [mode] : []),
+        { name: 'servers', label: 'Servers in connection order', type: 'list', required: true, value: d.servers, rows: first ? 2 : 3, placeholder: 'dc1.example.net',
+          hint: 'One DNS name per line, up to four. Add a port only if it is not the usual one.' },
         { name: 'transport', label: 'TLS transport', type: 'select', required: true, value: d.transport,
           options: options([['ldaps', 'LDAPS (usually port 636)'], ['starttls', 'StartTLS (usually port 389)']]) },
-        { name: 'caPem', label: 'Trusted CA certificates (PEM)', type: 'textarea', mono: true, required: true, value: d.caPem, hint: 'Upload a PEM file containing the directory’s trusted CA certificates, or paste its contents.' },
+        ...(first ? [] : [trust]),
         { name: 'baseDn', label: 'User search base DN', type: 'text', required: true, value: d.baseDn, placeholder: 'DC=example,DC=net' },
-        { name: 'mode', label: 'Bind mode', type: 'select', required: true, value: d.mode,
-          options: options([['ad_upn', 'Active Directory UPN'], ['search_bind', 'Search with a service account']]) },
+        ...(first ? [] : [mode]),
         { name: 'upnSuffix', label: 'UPN suffix', type: 'text', required: true, value: d.upnSuffix, showWhen: (v) => !searchBind(v), placeholder: 'example.net' },
         { name: 'userAttribute', label: 'Username attribute', type: 'text', value: d.userAttribute || 'uid', showWhen: searchBind },
         { name: 'groupAttribute', label: 'Membership attribute', type: 'select', required: true, value: d.groupAttribute || 'memberOf', showWhen: searchBind,
@@ -505,12 +577,15 @@
         { name: 'serviceBindDn', label: 'Service account DN', type: 'secret', showWhen: searchBind,
           hint: c.bindCredentialSet ? 'Enter both fields to replace the saved credential or change servers, TLS transport, trusted CAs, or the base DN.' : 'Enter both the service account DN and its password.' },
         { name: 'serviceBindPassword', label: 'Service account password', type: 'secret', showWhen: searchBind },
-        { ...groupField('ldap', d.groups, targets), required: true },
+        ...(first ? [trust] : []),
+        { ...groupField('ldap', d.groups, targets), required: true, ...(first && { label: 'Who may sign in' }) },
         { name: 'minutes', label: 'LDAP session lifetime (minutes)', type: 'number', min: 5, max: 720, required: true, value: c.directorySessionMinutes },
         ...V.confirm.passwordFields(),
       ],
       async onSubmit(v) {
-        const directory = { servers: v.servers, transport: v.transport, caPem: v.caPem, baseDn: v.baseDn, mode: v.mode, upnSuffix: v.upnSuffix,
+        // A name without a port means the usual port of the chosen transport.
+        const servers = v.servers.map((server) => /^[^:]+$/.test(server) ? `${server}:${v.transport === 'starttls' ? 389 : 636}` : server);
+        const directory = { servers, transport: v.transport, caPem: v.caPem, baseDn: v.baseDn, mode: v.mode, upnSuffix: v.upnSuffix,
           userAttribute: v.userAttribute, groupAttribute: v.groupAttribute, groups: v.groups };
         const minutes = { directorySessionMinutes: v.minutes };
         const proof = await V.confirm.proof({ values: v, body: { action: 'ldap.configure', ...kind.change, ldapVersion: c.version, ldapDirectory: directory, ...minutes,

@@ -22,6 +22,7 @@ const (
 	ReissueStanding      = "standing"
 	reissueScopeType     = "reissue_scope"
 	reissueItemType      = "ca_reissue_item"
+	changePrefix         = "change:"
 )
 
 type ReissueTarget struct {
@@ -70,12 +71,21 @@ func (s *Service) PlanReissueOf(ctx context.Context, q store.Querier, c store.Ce
 	if err != nil {
 		return plan, err
 	}
-	plan.Production = len(prod) != 0
+	plan.Production = len(prod) != 0 || c.Environment == store.EnvProduction
 	bindings, err := store.ListCertificateBindings(ctx, q, id)
 	if err != nil {
 		return plan, err
 	}
-	grants, err := s.StandingFor(ctx, q, id)
+	grants, err := s.standingCandidates(ctx, q, id)
+	if err != nil {
+		return plan, err
+	}
+	// Only a grant that covers the certificate as c describes it delivers it.
+	grants = slices.DeleteFunc(grants, func(a Approval) bool {
+		matches, e := a.scopeMatchesOf(ctx, q, c)
+		err = errors.Join(err, e)
+		return !matches
+	})
 	if err != nil {
 		return plan, err
 	}
@@ -146,34 +156,126 @@ func (s *Service) draftReissue(ctx context.Context, q store.Querier, a *Approval
 
 // GrantReissue records the approval to reissue one certificate as next
 // describes it and to deliver the result to its present bindings. The
-// administrator reviewed and freshly confirmed it as part of a CA reissue. item
-// names the place in that reissue and what was reviewed: only its order can
-// spend the approval.
-func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor string, next store.Certificate, item string) (string, error) {
-	if err := CheckFreshConfirmation(ctx, tx, s.Clock.Now()); err != nil {
-		return "", err
+// administrator reviewed and confirmed it as part of a CA reissue or as
+// the change of one certificate. item names it and what was reviewed: only its
+// order can spend the approval. It holds until then, because a rate limit or a
+// pause can outlast any date, or until the reissue is stopped.
+func (s *Service) GrantReissue(ctx context.Context, tx *sql.Tx, actor, id string, next store.Certificate, item string) error {
+	if err := RequireConfirmation(ctx, tx, s.Clock.Now(), ActionReissueDeliver); err != nil {
+		return err
 	}
 	if active, err := isActiveGlobalAdmin(ctx, tx, actor); err != nil {
-		return "", err
+		return err
 	} else if !active {
-		return "", invalid("only a global administrator can approve the reissue of production certificates")
+		return invalid("only a global administrator can approve the reissue of production certificates")
 	}
 	plan, err := s.PlanReissueOf(ctx, tx, next)
 	if err != nil {
-		return "", err
+		return err
 	}
-	a := Approval{ID: store.NewID("apv"), Kind: SingleUse, State: StateActive, Action: ActionReissueDeliver, Objects: append(plan.Objects, Ref{Type: reissueItemType, ID: item}),
+	a := Approval{ID: id, Kind: SingleUse, State: StateActive, Action: ActionReissueDeliver, Objects: append(plan.Objects, Ref{Type: reissueItemType, ID: item}),
 		CertificateID: next.ID, CreatedBy: actor, Created: s.Clock.Now()}
-	a.Expires = a.Created.Add(MaxSingleUseTTL)
 	for _, target := range plan.Targets {
 		a.BindingIDs = append(a.BindingIDs, target.BindingIDs...)
 	}
-	return a.ID, s.insert(ctx, tx, a)
+	return s.insert(ctx, tx, a)
+}
+
+// ChangeItem is the item of the approval that changes one certificate. standing
+// is the standing approval that goes on for the changed certificate, if any,
+// with the end date that was confirmed.
+func ChangeItem(standing Approval, review string) string {
+	return fmt.Sprintf("%s%s:%d:%s", changePrefix, standing.ID, standing.expiryMS(), review)
+}
+
+// StandingDue says that KeepStanding still has to give the standing approval of
+// a certificate again after the change that brought v.
+func (s *Service) StandingDue(ctx context.Context, q store.Querier, v store.Version) (bool, error) {
+	_, _, due, err := s.standingToKeep(ctx, q, v)
+	return due, err
+}
+
+func (s *Service) standingToKeep(ctx context.Context, q store.Querier, v store.Version) (old Approval, r ReissueDelivery, due bool, err error) {
+	r, err = s.DeliveryAfterReissue(ctx, q, v)
+	if err != nil || r.Choice != ReissueAfter || r.Changed {
+		return old, r, false, err
+	}
+	change, ok := strings.CutPrefix(r.Approval.reissueItem(), changePrefix)
+	id, confirmed, _ := strings.Cut(change, ":")
+	if !ok || id == "" {
+		return old, r, false, nil
+	}
+	if old, err = s.Get(ctx, q, id); err != nil || old.Status(s.Clock.Now()) != StateActive || old.SupersededBy != "" ||
+		!strings.HasPrefix(confirmed, fmt.Sprintf("%d:", old.expiryMS())) {
+		return old, r, false, err
+	}
+	c, err := store.GetCertificate(ctx, q, v.CertificateID)
+	if err != nil {
+		return old, r, false, err
+	}
+	matches, err := old.scopeMatchesOf(ctx, q, c)
+	if err != nil || matches && old.CAProfileID == c.CAProfileID {
+		return old, r, false, err
+	}
+	due, err = isActiveGlobalAdmin(ctx, q, r.Approval.CreatedBy)
+	return old, r, due, err
+}
+
+// KeepStanding gives the standing approval of a certificate again after the
+// change that ended it. The administrator who confirmed the change saw its
+// bindings, actions and end date. If one of them, the certificate or a pairing
+// is another one by now, a person has to approve the renewal anew.
+func (s *Service) KeepStanding(ctx context.Context, v store.Version) error {
+	if due, err := s.StandingDue(ctx, s.DB.SQL(), v); err != nil || !due {
+		return err
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		old, r, due, err := s.standingToKeep(ctx, tx, v)
+		if err != nil || !due {
+			return err
+		}
+		c, err := store.GetCertificate(ctx, tx, v.CertificateID)
+		if err != nil {
+			return err
+		}
+		// The review names the agents of another CA. With the same CA, an agent
+		// that was added since still needs a new approval.
+		agents := old.EnrollmentAgents()
+		if old.CAProfileID != c.CAProfileID {
+			agents = r.Approval.namedAgents()
+		}
+		actor := r.Approval.CreatedBy
+		next, err := s.create(ctx, tx, actor, CreateInput{Kind: Standing, CertificateID: v.CertificateID, BindingIDs: old.BindingIDs,
+			Actions: old.Actions, End: old.Expires, Reason: old.Reason, keepAgents: true, agents: agents})
+		if err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "approval.kept_after_change", ObjectType: "approval", ObjectID: next.ID,
+			Detail: map[string]any{"previous": old.ID, "confirmed_by_approval": r.Approval.ID, "issue_job": r.IssueJob, "version": v.ID}})
+	})
+}
+
+// ReissueHolds says whether an approval from GrantReissue can still be spent:
+// it is active, and the person who gave it is still an active administrator. It
+// has no end date, so nothing else limits what somebody without the role left.
+func (s *Service) ReissueHolds(ctx context.Context, q store.Querier, id string) (bool, error) {
+	a, err := s.Get(ctx, q, id)
+	if errors.Is(err, store.ErrNotFound) || err == nil && a.Status(s.Clock.Now()) != StateActive {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	disabled, err := a.approverDisabled(ctx, q)
+	return !disabled && err == nil, err
 }
 
 // WithdrawReissue revokes an approval from GrantReissue if it was not used.
 func (s *Service) WithdrawReissue(ctx context.Context, tx *sql.Tx, actor, id string) error {
 	a, err := s.Get(ctx, tx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
 	if err != nil || a.Status(s.Clock.Now()) != StateActive {
 		return err
 	}
@@ -200,7 +302,8 @@ func (a Approval) reissueScope() (mode, certificate, bindings string) {
 	return "", "", ""
 }
 
-// reissueItem is the item of a CA reissue that the approval was given for.
+// reissueItem is the item of a CA reissue, or the change, that the approval was
+// given for.
 func (a Approval) reissueItem() string {
 	for _, ref := range a.Objects {
 		if ref.Type == reissueItemType {
@@ -225,7 +328,7 @@ func (s *Service) SpendReissue(ctx context.Context, tx *sql.Tx, approvalID, acto
 	if err != nil {
 		return "", err
 	}
-	current, err := store.GetCertificate(ctx, tx, c.ID)
+	current, err := store.CertificateForJob(ctx, tx, c.ID, job)
 	if err != nil {
 		return "", err
 	}
@@ -235,6 +338,11 @@ func (s *Service) SpendReissue(ctx context.Context, tx *sql.Tx, approvalID, acto
 	mode, cert, _ := a.reissueScope()
 	if a.Status(s.Clock.Now()) != StateActive || a.CertificateID != c.ID || cert != reissueCertificate(current) || (mode != ReissueAfter && mode != ReissueStanding) {
 		return "", fmt.Errorf("%w: the approval cannot be used for this reissue", ErrRequired)
+	}
+	if disabled, err := a.approverDisabled(ctx, tx); err != nil {
+		return "", err
+	} else if disabled {
+		return "", fmt.Errorf("%w: the person who approved this reissue is no longer an administrator", ErrRequired)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE approvals SET state='used',used_ms=?,used_by=? WHERE id=?`, store.Ms(s.Clock.Now()), job, a.ID); err != nil {
 		return "", err
@@ -317,7 +425,7 @@ func (s *Service) checkReissueIssue(ctx context.Context, q store.Querier, job en
 		return false, err
 	}
 	_, expected, _ := a.reissueScope()
-	c, err := store.GetCertificate(ctx, q, scope.Certificate)
+	c, err := store.CertificateForJob(ctx, q, scope.Certificate, job.ID)
 	if err != nil {
 		return false, err
 	}
@@ -334,8 +442,16 @@ func (s *Service) checkReissueDelivery(ctx context.Context, q store.Querier, job
 	if err != nil {
 		return ReissueDelivery{}, err
 	}
+	root, err := separatedRoot(ctx, q, job)
+	if err != nil {
+		return ReissueDelivery{}, err
+	}
+	key := job.IdempotencyKey
+	if root.ID != "" {
+		key = root.IdempotencyKey
+	}
 	r, err := s.DeliveryAfterReissue(ctx, q, v)
-	r.Changed = r.Changed || r.Choice != ReissueAfter || job.IdempotencyKey != "deploy:"+versionID+":"+scope.Consumer || len(scope.Bindings) == 0
+	r.Changed = r.Changed || r.Choice != ReissueAfter || key != "deploy:"+versionID+":"+scope.Consumer || len(scope.Bindings) == 0
 	for _, binding := range scope.Bindings {
 		if !slices.Contains(r.Approval.BindingIDs, binding) {
 			r.Changed = true

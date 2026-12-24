@@ -40,6 +40,10 @@ func (h Host) supportsHTTPSysApp() bool { return h.payloadFrom(httpSysAppPayload
 // and EST devices.
 func (h Host) SupportsDeviceEnrollment() bool { return h.payloadFrom(deviceEnrollmentPayload) }
 
+// SeparatesHeldServices says whether the agent can name one held service in an
+// inventory instead of refusing all of it.
+func (h Host) SeparatesHeldServices() bool { return h.payloadFrom(heldBindingsPayload) }
+
 func (h Host) payloadFrom(first string) bool {
 	version := h.WindowsPayloadVersion
 	if version == "" && !h.AgentUpdateSupported {
@@ -69,7 +73,7 @@ func (h Host) checkKnownKind(b Binding) error {
 	if b.Kind == HTTPSysAppBinding && !h.supportsHTTPSysApp() {
 		return &engine.Parked{Code: cause.HTTPSysAppPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.HTTPSysAppPayloadRequired}, false)}
 	}
-	if ServiceTarget(b.Kind) && !h.payloadFrom(serviceTargetPayload) {
+	if target, ok := serviceTargets()[b.Kind]; ok && !h.payloadFrom(target.firstPayload()) {
 		return &engine.Parked{Code: cause.ServiceTargetPayloadRequired, Reason: cause.Sentence(cause.Cause{Code: cause.ServiceTargetPayloadRequired}, false)}
 	}
 	return nil

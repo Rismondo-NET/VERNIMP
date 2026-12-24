@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports/customer"
 )
 
 type smtpKind struct{}
@@ -142,19 +143,38 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 	}
 	parts := multipart.NewWriter(&b)
 	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject), parts.Boundary())
-	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"text/plain; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+	// The same text twice: a mail program shows the last form it knows.
+	var both bytes.Buffer
+	forms := multipart.NewWriter(&both)
+	for _, form := range [][2]string{{"text/plain", m.mail.Text}, {"text/html", m.mail.HTML}} {
+		part, err := forms.CreatePart(textproto.MIMEHeader{"Content-Type": {form[0] + "; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+		if err != nil {
+			return nil, err
+		}
+		w := quotedprintable.NewWriter(part)
+		if _, err := w.Write([]byte(form[1])); err != nil {
+			return nil, err
+		}
+		if err := w.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := forms.Close(); err != nil {
+		return nil, err
+	}
+	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())}})
 	if err != nil {
 		return nil, err
 	}
-	w := quotedprintable.NewWriter(text)
-	if _, err := w.Write([]byte(m.mail.Text)); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
+	if _, err := text.Write(both.Bytes()); err != nil {
 		return nil, err
 	}
 	for _, f := range m.mail.Files {
-		part, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {f.Type}, "Content-Transfer-Encoding": {"base64"},
+		kind := map[string]string{customer.PDF: "application/pdf", customer.CSV: "text/csv; charset=utf-8"}[f.Kind]
+		if kind == "" {
+			continue
+		}
+		part, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}, "Content-Transfer-Encoding": {"base64"},
 			"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": f.Name})}})
 		if err != nil {
 			return nil, err
@@ -248,7 +268,10 @@ func (smtpKind) send(ctx context.Context, t transport, p profile, m Message) Res
 	}
 	for _, a := range to {
 		if err := c.Rcpt(a.Address); err != nil {
-			return smtpRefusal(r, "envelope", err)
+			if r = smtpRefusal(r, "envelope", err); r.State == Parked {
+				r.Refused, r.Cause.Summary = a.Address, "The mail server refused the address "+a.Address+". Nobody received this email."
+			}
+			return r
 		}
 	}
 	data, err := c.Data()

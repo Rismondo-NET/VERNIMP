@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/tenancy"
@@ -149,6 +152,13 @@ func TestOnlyTheDefaultTenantAnswersThroughTheSharedListeners(t *testing.T) {
 		a.validation.ServeHTTP(w, r)
 		return w.Code
 	}
+	var wait *engine.Wait
+	if _, err := present(def, "one.key"); !errors.As(err, &wait) || answer("one") != http.StatusNotFound {
+		t.Errorf("without a permission: %v", err)
+	}
+	splitCheck(t, a.Platform.DB.Tx(t.Context(), func(tx *sql.Tx) error {
+		return store.PutListenerName(t.Context(), tx, store.ListenerName{TenantID: string(def.ID), Name: name, State: store.ListenerNameAllowed})
+	}))
 	if problem, err := present(def, "one.key"); problem != "" || err != nil || answer("one") != http.StatusOK {
 		t.Errorf("the default tenant: %q %v", problem, err)
 	}

@@ -15,9 +15,17 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// The path to the first delivered certificate comes first, then what keeps the
+// installation running without a person watching it.
 var order = [...]string{
-	"welcome", "administrator", "platform", "signin", "sources",
-	"dns", "targets", "notifications", "policies", "review",
+	"platform", "sources", "dns", "targets", "notifications", "signin", "policies",
+}
+
+// Steps of earlier versions that only informed, and where a guide that still
+// stands on one of them continues. A new installation starts on "welcome",
+// the default of the stored record.
+func dropped() map[string]string {
+	return map[string]string{"welcome": "platform", "administrator": "platform", "review": "policies"}
 }
 
 var (
@@ -64,6 +72,12 @@ func read(ctx context.Context, q store.Querier, actor string) (State, error) {
 	}
 	if err := json.Unmarshal([]byte(raw), &s.Steps); err != nil {
 		return State{}, err
+	}
+	for step, next := range dropped() {
+		if s.Step == step {
+			s.Step = next
+		}
+		delete(s.Steps, step)
 	}
 	for _, step := range order {
 		if s.Steps[step] == "" {
@@ -141,7 +155,7 @@ func (s *State) apply(action string) error {
 		}
 		s.Steps[s.Step], s.Step = "saved", order[at+1]
 	case "defer":
-		if at < 2 || at == last {
+		if at == last {
 			return ErrInvalid
 		}
 		s.Steps[s.Step], s.Step = "deferred", order[at+1]
@@ -151,9 +165,9 @@ func (s *State) apply(action string) error {
 		}
 		s.Step = order[at-1]
 	case "pause":
-		// Record the decision, including when leaving from Welcome.
+		// Record the decision, including when leaving from the first step.
 	case "finish":
-		if at != last || s.Steps["administrator"] != "saved" {
+		if at != last {
 			return ErrInvalid
 		}
 		s.Steps[s.Step], s.Finished = "saved", true

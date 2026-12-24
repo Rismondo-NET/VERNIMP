@@ -1,6 +1,7 @@
 package pebbletest
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -34,6 +35,23 @@ func TestDNSPortReservedUntilActivation(t *testing.T) {
 				t.Fatalf("no matching reply to the queued query: %v", err)
 			}
 		})
+	}
+}
+
+// Two servers in one process answer with their own records, whichever started
+// last.
+func TestDNSServersDoNotShareRecords(t *testing.T) {
+	const name = "_acme-challenge.shared.example.test."
+	servers := make([]Server, 2)
+	for i := range servers {
+		servers[i].startDNS(t)
+		servers[i].SetTXT(name, strconv.Itoa(i))
+	}
+	for i := range servers {
+		reply, _, err := new(dns.Client).Exchange(new(dns.Msg).SetQuestion(name, dns.TypeTXT), servers[i].DNSAddress)
+		if err != nil || len(reply.Answer) != 1 || reply.Answer[0].(*dns.TXT).Txt[0] != strconv.Itoa(i) {
+			t.Fatalf("server %d answers %v (%v)", i, reply, err)
+		}
 	}
 }
 

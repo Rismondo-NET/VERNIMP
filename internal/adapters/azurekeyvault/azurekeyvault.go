@@ -50,23 +50,26 @@ func New() *Adapter { return &Adapter{tokens: make(map[string]cachedToken)} }
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Select the tenant, client and vault. Scope Key Vault Certificates Officer to that vault or grant certificate get, list and import under access policies.",
-			"For certificate sign-in, register the downloaded public certificate on the client application. Give vault readers their own identities.",
+			"In Microsoft Entra, use an app registration of its own. Its Overview shows the tenant ID and the client ID.",
+			"In the vault, give it the role Key Vault Certificates Officer.",
+			"With a certificate made by VERNIMP: save here, download the public certificate and upload it to the app registration.",
 		},
-		Type: Type, DisplayName: "Azure Key Vault",
+		SignIn: &adapters.SignIn{Credential: "Client secret"},
+		Type:   Type, DisplayName: "Azure Key Vault",
 		BindingKinds: []adapters.BindingKind{{
-			Kind: Kind, Description: "Latest version of a named vault certificate", Params: []string{ParamName},
+			Kind: Kind, Description: "Vault certificate", Params: []string{ParamName},
 			Options: []adapters.BindingOption{{
 				Name: pfxOption, Label: "PFX encryption", Default: string(pki.PFXModern),
 				Values: []string{string(pki.PFXModern), string(pki.PFXCompatible)},
+				Words:  map[string]string{string(pki.PFXModern): "AES-256", string(pki.PFXCompatible): "3DES, for older software"},
 			}},
 			EndpointOptional: true, PublicEndpoint: true,
 		}},
 		ConfigSchema: []adapters.Field{
 			{Name: vaultField, Type: "string", Required: true, Description: "Key Vault name"},
-			{Name: tenantField, Type: "string", Required: true, Description: "Microsoft Entra tenant UUID"},
-			{Name: clientField, Type: "string", Required: true, Description: "Microsoft Entra application UUID"},
-			{Name: "credential_kind", Type: "string", Description: "certificate_assertion (default) or supplied_secret"},
+			{Name: tenantField, Type: "string", Required: true, Description: "Directory (tenant) ID"},
+			{Name: clientField, Type: "string", Required: true, Description: "Application (client) ID"},
+			{Name: "credential_kind", Type: "string", Description: "Credential type", Hint: "certificate_assertion or supplied_secret. The first is used if you enter none."},
 		},
 		Capabilities: adapters.Capabilities{
 			ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true,

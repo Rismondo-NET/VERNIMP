@@ -12,11 +12,12 @@ import (
 
 // enrolledCertificate finds the inventory entry from the first order that
 // issued that certificate. The enrollment keeps its original version link
-// while later orders add their own links to new versions.
+// while later orders add their own links to new versions. An entry that was
+// removed from inventory is not found, so the client gets a new one.
 func enrolledCertificate(ctx context.Context, q store.Querier, order Order) (store.Certificate, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.certificate_id,o.identifiers
-		FROM acmes_orders o JOIN csr_enrollments e ON e.version_id=o.version_id
-		WHERE o.account_id=? AND o.profile_id=?
+		FROM acmes_orders o JOIN csr_enrollments e ON e.version_id=o.version_id JOIN certificates c ON c.id=e.certificate_id
+		WHERE o.account_id=? AND o.profile_id=? AND c.archived=0
 		ORDER BY o.created_ms DESC,o.rowid DESC`, order.AccountID, order.ProfileID)
 	if err != nil {
 		return store.Certificate{}, err
@@ -47,7 +48,7 @@ func enrolledCertificate(ctx context.Context, q store.Querier, order Order) (sto
 
 func csrInventory(ctx context.Context, tx *sql.Tx, draft store.Certificate, requester string) (store.Certificate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.names FROM csr_enrollments e JOIN certificates c ON c.id=e.certificate_id
-		WHERE e.source='csr' AND e.requested_by=? AND e.version_id IS NOT NULL AND c.ca_profile_id=? AND c.environment=?
+		WHERE e.source='csr' AND e.requested_by=? AND e.version_id IS NOT NULL AND c.ca_profile_id=? AND c.environment=? AND c.archived=0
 		ORDER BY c.created_ms DESC,c.rowid DESC`, requester, draft.CAProfileID, draft.Environment)
 	if err != nil {
 		return store.Certificate{}, err

@@ -392,6 +392,81 @@ func TestInitRefusesAPublicListenAddressUnlessAllowed(t *testing.T) {
 	}
 }
 
+// The link carries the token where a browser keeps it to itself, and names the
+// address that the configuration publishes.
+func TestInitPrintsTheSetupLink(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.cfg.Listen, s.cfg.AllowedHosts, s.cfg.PublicURL = "10.20.0.5:8443", []string{"10.20.0.5", "console.example.test"}, ""
+	first := s.mustInit()
+	token := tokenLine.FindStringSubmatch(first)[1]
+	if want := "https://10.20.0.5:8443/#setup=" + token; !strings.Contains(first, want) {
+		t.Errorf("init does not print %s:\n%s", want, first)
+	}
+	if again := s.mustInit(); strings.Contains(again, "#setup=") {
+		t.Errorf("a run without a new token prints a link:\n%s", again)
+	}
+	for _, tc := range []struct{ public, listen, host, want string }{
+		{"https://console.example.test", "10.20.0.5:8443", "10.20.0.5", "https://console.example.test/#setup=T"},
+		{"https://console.example.test/", "10.20.0.5:8443", "10.20.0.5", "https://console.example.test/#setup=T"},
+		{"", "[fd00::5]:8443", "fd00::5", "https://[fd00::5]:8443/#setup=T"},
+		{"", "127.0.0.1:0", "127.0.0.1", ""},
+		{"", "10.20.0.5:8443", "", ""},
+	} {
+		cfg := Config{PublicURL: tc.public, Listen: tc.listen}
+		if tc.host != "" {
+			cfg.AllowedHosts = []string{tc.host}
+		}
+		if got := SetupLink(consoleOrigin(cfg), "T"); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+	if SetupLink("https://console.example.test", "") != "" {
+		t.Error("a link without a token")
+	}
+}
+
+// A caller that hands the token over itself gets it instead of the output,
+// which then holds no secret and may be a file.
+func TestInitGivesTheTokenToItsCaller(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	f, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	run := func(again bool) (vault.Secret, error) {
+		var token vault.Secret
+		err := Init(t.Context(), s.cfg, InitOptions{Stdout: f, Log: logging2(s), Clock: s.clk, Token: &token, NewToken: again})
+		return token, err
+	}
+	token, err := run(false)
+	if err != nil || len(token.Reveal()) == 0 {
+		t.Fatal("no token was handed over", err)
+	}
+	text, err := os.ReadFile(f.Name())
+	if err != nil || bytes.Contains(text, token.Reveal()) || bytes.Contains(text, []byte("#setup=")) {
+		t.Fatalf("the token is in the output: %v\n%s", err, text)
+	}
+	if again, err := run(false); err != nil || len(again.Reveal()) != 0 {
+		t.Fatal("a second run handed over a token", err)
+	}
+	fresh, err := run(true)
+	if err != nil || len(fresh.Reveal()) == 0 {
+		t.Fatal(err)
+	}
+	a := s.open()
+	_, err = a.Auth.Bootstrap(t.Context(), fresh, "admin", vault.SecretString("CANARY-first-password-91ac"))
+	a.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := run(true); !errors.Is(err, ErrAdministratorExists) || len(again.Reveal()) != 0 {
+		t.Fatal("a token was issued although an administrator exists", err)
+	}
+}
+
 func TestInitRefusesToPrintSecretsIntoAFile(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
@@ -436,7 +511,8 @@ func TestInitHandsTheDatabaseFilesToTheServiceUser(t *testing.T) {
 			}
 			return 996, 996, nil
 		}
-		o.Chown = func(path string, uid, gid int) error {
+		o.Chown = func(f *os.File, uid, gid int) error {
+			path := f.Name()
 			if uid != 996 || gid != 996 {
 				t.Errorf("%s handed to %d:%d", path, uid, gid)
 			}

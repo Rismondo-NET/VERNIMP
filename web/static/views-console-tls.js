@@ -6,8 +6,10 @@
   const V = window.Vernimp;
   const { api, model, views, certificateActions } = V;
   const { html, title, panel, table, linkButton, button, chip, date, when, environment, $, toast } = V.ui;
-  const home = '#settings/address';
-  const choose = (name, certificate, consumer) => home + '/certificate?' + new URLSearchParams({ name, ...(certificate && { certificate }), ...(consumer && { consumer }) });
+  // Installations with tenants have no page for the console address. The page of the consumer takes its place.
+  const shared = () => V.ui.inTenant();
+  const home = (consumer) => shared() ? '#consumers' + (consumer ? '/' + encodeURIComponent(consumer) : '') : '#settings/address';
+  const choose = (name, certificate, consumer) => (shared() && consumer ? home(consumer) + '/bind?' : '#settings/address/certificate?') + new URLSearchParams({ name, ...(certificate && { certificate }), ...(consumer && { consumer }) });
   const certificateLink = (id) => '#certificates/' + encodeURIComponent(id);
   const admin = () => V.ui.may('manage') && !api.isSample();
   const sources = { internal_ca: 'Internal CA', managed: 'Managed certificate', configured: 'Server certificate', none: 'No certificate' };
@@ -54,9 +56,9 @@
     return near ? html`<small class="break">Does not cover <a href="${choose(near)}">${near}</a>. Check the spelling before ordering again.</small>` : '';
   }
 
-  async function inventory() {
+  async function inventory(consoleNames) {
     const [{ names }, { adapters }, { connectionProfiles }, { consumers }] = await Promise.all([
-      api.call('consoleNames'), api.call('adapters'), api.call('connectionProfiles'), api.call('consumers'),
+      consoleNames, api.call('adapters'), api.call('connectionProfiles'), api.call('consumers'),
     ]);
     const local = adapters.filter(a => a.capabilities.in_process);
     const adapter = local.length === 1 && local[0];
@@ -94,7 +96,10 @@
 
   async function load() {
     if (!admin()) throw new api.ApiError('Administrator access is required.');
-    const [address, tls] = await Promise.all([api.call('consoleAddress'), inventory().catch(error => {
+    if (shared() && !V.ui.canManageTenants()) throw new api.ApiError('Only a platform administrator can choose the certificate of the console.');
+    const both = shared() && api.call('sharedNames');
+    const [address, tls] = await Promise.all([both ? both.then(({ tlsEndpoint }) => ({ options: [], tlsEndpoint })) : api.call('consoleAddress'),
+      inventory(both ? both.then(({ consoleNames }) => ({ names: consoleNames })) : api.call('consoleNames')).catch(error => {
       if (error.status === 401 || error.updateHold) throw error;
       return { rows: [], unavailable: true };
     })]);
@@ -130,7 +135,7 @@
     } else if (!matchingEndpoint) {
       note = 'Review the saved check address and the current listener.';
     } else if (consumer.paused) {
-      note = 'The console consumer is paused.';
+      note = 'The console system is paused.';
     } else if (order && order.currentVersion === 0) {
       if (['queued', 'running'].includes(order.latestIssueJob?.state)) note = 'Issuance in progress';
       else if (!order.latestIssueJob && order.actions?.issue?.allowed && !order.source && !order.paused &&
@@ -142,7 +147,7 @@
       action = linkButton('Review renewal', certificateLink(binding.certificateId));
     } else if (next.kind === 'deliver' && !binding.unresolvedImport) {
       if (binding.firstDelivery) note = next.note;
-      action = button(next.label + '…', { action: 'deliver', data: { ...ids, version: next.version }, tone: 'primary' });
+      action = button(next.label.replace(/…?$/, '…'), { action: 'deliver', data: { ...ids, version: next.version }, tone: 'primary' });
     } else if (next.kind === 'retry') {
       action = button('Retry delivery…', { action: 'retry-delivery', data: ids });
     } else {
@@ -190,16 +195,16 @@
     const reason = blocked(data, name);
     if (reason) return { reason };
     const destinations = data.destinations.filter(c => !consumerId || c.id === consumerId);
-    if (consumerId && !destinations.length) return { reason: 'The selected console consumer is unavailable. Review the console address.' };
+    if (consumerId && !destinations.length) return { reason: 'The selected console system is unavailable. Review the console address.' };
     return { ...data, name, destinations, consumerId, ...candidates(certificates, name) };
   }
 
-  async function forConsumer(consumer, certificates, certificate) {
+  async function forConsumer(consumer, certificates, certificate, name) {
     const data = await load();
     if (data.unavailable || !data.dns.length) return { reason: blocked(data) };
     const selected = certificates.find(c => c.id === certificate);
     const available = data.dns.filter(n => !data.rows.some(r => r.name === n.name));
-    const exact = available.filter(n => selected && exactName(selected, n.name));
+    const exact = available.filter(n => name ? n.name === name : selected && exactName(selected, n.name));
     const single = exact.length === 1 ? exact[0] : available.length === 1 ? available[0] : null;
     if (!single) return { panel: tlsPanel(data, certificate, consumer.id) };
     return selection(data, single.name, certificates, consumer.id);
@@ -234,7 +239,7 @@
     choices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     return { choices, excluded, similar };
   }
-  const createLink = (name, consumer) => home + '/certificate/new?' + new URLSearchParams({ name, ...(consumer && { consumer }) });
+  const createLink = (name, consumer) => shared() ? '#certificates/new' : '#settings/address/certificate/new?' + new URLSearchParams({ name, ...(consumer && { consumer }) });
   const conflict = () => new api.ApiError('Setup changed. Return to Console address and review the current binding before continuing.');
 
   // A cancelled pairing can leave an empty destination. Reuse it on the next
@@ -272,9 +277,14 @@
       data.createdId = consumer.id;
     }
     if (!active()) throw conflict();
+    // With tenants, whoever puts a certificate on the console sees who else has its keys.
+    const { destinations } = shared() ? await api.call('certificateWithDestinations', { params: { id: certificate.id } }) : { destinations: [] };
+    const others = destinations.filter(d => d.adapterType !== consumer.adapterType).flatMap(d => d.bindings.filter(b => b.certificateId === certificate.id).map(b => ({ id: b.id, name: d.name })));
+    if (!active()) throw conflict();
     return certificateActions.pairBinding(certificate, consumer, `HTTPS for ${name} on port ${port}`, {
       certificateId: certificate.id, kind: kind.kind, firstDelivery: values.firstDelivery, params: { [kind.params[0]]: name }, endpoints: [{ host, port, sni: name }],
-    }, { review: true });
+      ...(others.length && { otherPlaces: others.map(o => o.id) }),
+    }, { review: true, elsewhere: [...new Set(others.map(o => o.name))] });
   }
 
   views['console-certificate'] = {
@@ -287,7 +297,7 @@
       return selection(data, name, certificates, consumer);
     },
     render(data, { name, certificate }) {
-      const back = html`<a href="#settings/address">Back to console address</a>`;
+      const back = shared() ? html`<a href="${home(data.consumerId)}">Back to the system</a>` : html`<a href="#settings/address">Back to console address</a>`;
       if (data.reason) return html`${back}${title('Console certificate')}<p class="notice">${data.reason}</p>`;
       const { choices, excluded, similar, destinations, tlsEndpoint } = data;
       const exact = choices.some(c => exactName(c, name));
@@ -306,12 +316,12 @@
             'No eligible certificate covers this name. The new certificate form will use the console DNS name.'}</p>`}
           <div class="actions">${add}${!choices.length && html`<a href="#settings/ca">Manage certificate authorities</a>`}</div>
           ${!choices.length ? ''
-            : destinations.length && destinations.every(c => c.paused) ? html`<p class="notice">The console consumer is paused. <a href="#consumers">Review consumers</a> before adding a binding.</p>`
+            : destinations.length && destinations.every(c => c.paused) ? html`<p class="notice">The system of the console is paused. Resume it under <a href="#consumers">Systems</a> first.</p>`
               : html`<div id="console-tls-form"></div>`}
           <p class="hint break">VERNIMP checks ${name} on ${tlsEndpoint.host.includes(':') ? '[' + tlsEndpoint.host + ']' : tlsEndpoint.host}:${tlsEndpoint.port} after delivery. Clients must trust the issuer.</p>
-          <details><summary>Does your issuer need a manual request?</summary>
+          ${!shared() && html`<details><summary>Does your issuer need a manual request?</summary>
             <p><a href="${manualLink(name, data.consumerId)}">Create a manual CSR</a> for <strong class="break">${name}</strong>. Return here after uploading the signed certificate and its chain. You’ll need to repeat the signing step for each renewal.</p>
-          </details>`,
+          </details>`}`,
           { actions: environment(tlsEndpoint.environment) })}`;
     },
     bind(root, data, { name, certificate }) {
@@ -325,14 +335,14 @@
       const initial = certificate ? choices.find(c => c.id === certificate) : exact.length === 1 ? exact[0] : null;
       V.forms.mount(host, {
         id: 'console-tls', labelledBy: 'console-tls-label', submit: available.length ? 'Review binding…' : 'Set up and review binding…',
-        cancel: { href: home },
+        cancel: { href: home(data.consumerId) },
         intro: html`<p id="console-tls-label">${available.length ? 'Review the certificate and destination.' :
-          `This saves the console ${data.profile ? 'consumer' : 'connection and consumer'}. If you cancel the binding review, you can reuse them later.`}</p>`,
+          `This saves the console ${data.profile ? 'system' : 'connection and system'}. If you cancel the binding review, you can reuse them later.`}</p>`,
         fields: [
           { name: 'certificateId', label: 'Certificate', type: 'select', required: true, value: initial?.id || '',
             options: choices.map(c => ({ value: c.id,
               label: [c.name, exactName(c, name) ? 'Exact name' : 'Wildcard', c.environment, !c.currentVersion && 'Not issued'].filter(Boolean).join(' · ') })) },
-          ...(available.length > 1 ? [{ name: 'consumerId', label: 'Console consumer', type: 'select', required: true,
+          ...(available.length > 1 ? [{ name: 'consumerId', label: 'Console system', type: 'select', required: true,
             value: '', options: available.map(c => ({ value: c.id, label: c.name })) }] : []),
           certificateActions.firstDeliveryField(),
         ],
@@ -354,13 +364,13 @@
             return await prepare(data, name, available.length === 1 ? { ...values, consumerId: available[0].id } : values, keyFor, active);
           } finally {
             if (!available.length && active() && data.profile)
-              $('#console-destination', host).textContent = data.createdId ? 'Console consumer saved. You can review this binding again.' : 'Connection saved. Return to Console address to check for other saved changes.';
+              $('#console-destination', host).textContent = data.createdId ? 'Console system saved. You can review this binding again.' : 'Connection saved. Return to Console address to check for other saved changes.';
           }
         },
         onSuccess() {
           if (!active()) return;
           toast('Binding saved. Review issuance or delivery for this name.');
-          location.hash = home;
+          location.hash = home(data.consumerId);
         },
       });
     },

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
 	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep/intune"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -71,8 +73,10 @@ type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
 	expiryScan       expiryScan
+	nextHostWatch    time.Time
 	heldExpiryAt     atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
 	deviceCodes      deviceCodeCache
+	setupLocks       sync.Map // system setup ID to the gate of its one runner
 
 	DB            *store.DB
 	Clock         clock.Clock
@@ -91,12 +95,14 @@ type Service struct {
 	Audit         *audit.Writer
 	Log           *slog.Logger
 	Environments  authz.Environments
+	DevicesBefore *authz.Environments // before the last change of the server settings, see LoadDeviceAddresses
 	Approvals     *approval.Service
 	PortalGrants  PortalGrantRecorder
 	RequestPolicy RequestPolicy
 	Workers       *workerchan.Channel
 	WorkerAdapter string
 	Notifications *notify.Service
+	ReportFiles   CustomerReportFiles
 	Discovery     *discovery.Service
 	Monitor       *monitor.Service
 	Updates       *updates.Service
@@ -108,16 +114,19 @@ type Service struct {
 	Metrics       *metrics.Service
 	// Agent links use the configured public URL or a separate explicit choice
 	// among the names the console can currently serve over HTTPS.
-	ConsoleDefaultURL    string
-	HostSettings         *HostSettings
-	ReloadConsoleAddress func()
-	ConsolePublicURL     string
-	AgentConsoleOptions  func(context.Context) []string
+	ConsoleDefaultURL   string
+	HostSettings        *HostSettings
+	ConsolePublicURL    string
+	AgentConsoleOptions func(context.Context) []string
 	// SchedulerResult observes a completed scheduler pass, including failures.
 	SchedulerResult func(healthy bool)
 	// Resolver answers the DNS questions of validation (CNAMEs at challenge
 	// names, name servers). Nil or unconfigured: CNAMEs are not followed.
 	Resolver *dnscheck.Resolver
+	// Paired runs in the transaction that stores a new binding and may refuse
+	// it: a tenant of several does not decide alone about shared parts of the
+	// server. Nil allows every pairing.
+	Paired func(ctx context.Context, tx *sql.Tx, actor string, b store.Binding, otherPlaces []string) error
 	// Initializations runs the first setup of a binding (see
 	// binding_initialization.go). Nil: every first setup is refused.
 	Initializations BindingInitializations
@@ -320,7 +329,7 @@ func (s *Service) doCreateCAProfile(ctx context.Context, actor string, in CAProf
 				}
 				p.EABSecretID = id
 			}
-			return store.CreateCAProfile(ctx, tx, p)
+			return profileNameTaken(ctx, tx, "ca_profile", p.Name, store.CreateCAProfile(ctx, tx, p))
 		})
 	return p, err
 }
@@ -349,6 +358,9 @@ func (s *Service) doSetCAProfileEAB(ctx context.Context, actor, id, kid string, 
 	return s.changed(ctx, actor, "ca_profile", id, "ca_profile.eab_replaced", func(tx *sql.Tx) error {
 		before, err := store.GetCAProfile(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := refuseRetired(before.Name, before.Retired); err != nil {
 			return err
 		}
 		if before.DirectoryURL != p.DirectoryURL || before.CatalogueID != p.CatalogueID {
@@ -411,8 +423,13 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 		if json.Unmarshal(credential.Reveal(), &members) != nil || len(members) != 0 {
 			return invalid("%s has no credential: send an empty object", def.ID)
 		}
-		if err := l.Ready(ctx); err != nil {
-			return invalid("%s", errText(err))
+		for _, zone := range zones {
+			// A name that waits for permission is asked for here. The job that
+			// needs it waits, so the profile can be saved now.
+			var wait *engine.Wait
+			if err := l.Ready(ctx, zone); err != nil && !errors.As(err, &wait) {
+				return invalid("%s", errText(err))
+			}
 		}
 	}
 	if next, ok := client.(dnsprovider.FixedProfile); ok {
@@ -424,7 +441,7 @@ func (s *Service) checkDNSCredential(ctx context.Context, tx *sql.Tx, p store.DN
 			// No gap between looking for open work and accepting a new intent.
 			old, err := s.Keys.Get(ctx, tx, p.CredentialSecretID, p.ID, keystore.PurposeDNSCredential)
 			if err != nil {
-				return err
+				return conflictf("the stored credential of %s can't be opened, so VERNIMP can't confirm that the new one leads to the same destination. Add a new DNS provider, then choose Retire profile… for %s. The dialog moves its certificates to the new provider first", p.Name, p.Name)
 			}
 			defer old.Zero()
 			previous, err := def.New(old, config)
@@ -495,7 +512,7 @@ func (s *Service) doCreateDNSProfile(ctx context.Context, actor string, in DNSPr
 				return err
 			}
 			p.CredentialSecretID = id
-			return store.CreateDNSProfile(ctx, tx, p)
+			return profileNameTaken(ctx, tx, "dns_profile", p.Name, store.CreateDNSProfile(ctx, tx, p))
 		})
 	return p, err
 }
@@ -521,6 +538,9 @@ func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, cred
 		if err != nil {
 			return err
 		}
+		if err := refuseRetired(p.Name, p.Retired); err != nil {
+			return err
+		}
 		if err := s.checkDNSCredential(ctx, tx, p, credential); err != nil {
 			return err
 		}
@@ -528,7 +548,10 @@ func (s *Service) doSetDNSCredential(ctx context.Context, actor, id string, cred
 		if err != nil {
 			return err
 		}
-		return store.SetDNSCredential(ctx, tx, id, secretID)
+		if err := store.SetDNSCredential(ctx, tx, id, secretID); err != nil {
+			return err
+		}
+		return s.Keys.DropSuperseded(ctx, tx, id, keystore.PurposeDNSCredential, secretID, p.CredentialSecretID)
 	})
 }
 
@@ -546,6 +569,9 @@ func (s *Service) doResetCAProfile(ctx context.Context, actor, id string) error 
 		return conflictf("the CA refused the EAB credential of CA profile %s: replace the EAB key ID and HMAC key instead of resetting", p.Name)
 	}
 	return s.changed(ctx, actor, "ca_profile", id, "ca_profile.status_reset", func(tx *sql.Tx) error {
+		if err := checkProfilesInUse(ctx, tx, id, nil); err != nil {
+			return err
+		}
 		return store.SetCAStatus(ctx, tx, id, store.StatusOK, "")
 	})
 }
@@ -599,20 +625,11 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 	if err != nil {
 		return p, err
 	}
-	if err := s.checkOneProfilePerDevice(ctx, in.Adapter, in.Host, in.Port); err != nil {
+	if err := s.checkOneProfilePerDevice(ctx, "", in.Adapter, in.Host, in.Port); err != nil {
 		return p, err
 	}
-	for i, pin := range in.Pins {
-		in.Pins[i] = strings.ToLower(pin)
-		if !hexPin.MatchString(in.Pins[i]) {
-			return p, invalid("a pin is the SHA-256 of the server's public key as 64 hex characters")
-		}
-	}
-	if a.Manifest().Capabilities.RequiresTrustedCA && (len(in.Pins) != 0 || in.TrustedRootsPEM == "") {
-		return p, invalid("this target is verified by its CA certificate: enter it as trusted_roots_pem and no pins")
-	}
-	if len(in.Pins) == 0 && in.TrustedRootsPEM == "" {
-		return p, invalid("a pinned key or a trusted chain is required; verification cannot be switched off")
+	if err := checkDeviceTrust(a.Manifest(), in.Pins, in.TrustedRootsPEM); err != nil {
+		return p, err
 	}
 	if in.Token.IsZero() {
 		return p, invalid("token is required")
@@ -633,6 +650,24 @@ func (s *Service) doCreateConnectionProfile(ctx context.Context, actor string, i
 			return store.CreateConnectionProfile(ctx, tx, p)
 		})
 	return p, err
+}
+
+// checkDeviceTrust checks what a device is verified by and writes the pins in
+// lower case.
+func checkDeviceTrust(m adapters.Manifest, pins []string, rootsPEM string) error {
+	for i, pin := range pins {
+		pins[i] = strings.ToLower(pin)
+		if !hexPin.MatchString(pins[i]) {
+			return invalid("a pin is the SHA-256 of the server's public key as 64 hex characters")
+		}
+	}
+	if m.Capabilities.RequiresTrustedCA && (len(pins) != 0 || rootsPEM == "") {
+		return invalid("this target is verified by its CA certificate: enter it as trusted_roots_pem and no pins")
+	}
+	if len(pins) == 0 && rootsPEM == "" {
+		return invalid("a pinned key or a trusted chain is required; verification cannot be switched off")
+	}
+	return nil
 }
 
 // createInProcessConnection stores the connection profile of a target that is
@@ -673,8 +708,9 @@ func normalHost(h string) string {
 // profile already reaches: the same adapter, host and port, or any address and
 // port the other profile's host resolves to. The lock that keeps two deliveries
 // from writing one device, the one-place rule and the pin handover are all per
-// profile, so two profiles for one device would escape every one of them.
-func (s *Service) checkOneProfilePerDevice(ctx context.Context, adapter, host string, port int) error {
+// profile, so two profiles for one device would escape every one of them. own is
+// the profile that is changed, empty for a new one.
+func (s *Service) checkOneProfilePerDevice(ctx context.Context, own, adapter, host string, port int) error {
 	existing, err := store.ListConnectionProfiles(ctx, s.DB.SQL())
 	if err != nil {
 		return err
@@ -685,7 +721,7 @@ func (s *Service) checkOneProfilePerDevice(ctx context.Context, adapter, host st
 		if a, err := s.Adapters.Get(other.Adapter); err == nil && a.Manifest().Capabilities.AsyncExternalActor {
 			continue
 		}
-		if other.Port != port {
+		if other.Port != port || other.ID == own {
 			continue
 		}
 		if other.Adapter == adapter && normalHost(other.Host) == host {
@@ -764,7 +800,10 @@ func (s *Service) doSetConnectionCredential(ctx context.Context, actor, id strin
 		if err != nil {
 			return err
 		}
-		return store.SetConnectionCredential(ctx, tx, id, secretID)
+		if err := store.SetConnectionCredential(ctx, tx, id, secretID); err != nil {
+			return err
+		}
+		return s.Keys.DropSuperseded(ctx, tx, id, purpose, secretID, p.AuthSecretID)
 	})
 }
 
@@ -776,6 +815,8 @@ const maxPins = 8
 type ConnectionPins struct {
 	Pins         []string
 	TrustedRoots bool
+	// Trusted are the CA certificates the connection accepts, nil without any.
+	Trusted []TrustedCertificate
 }
 
 // ConnectionPins reads the pins of a connection profile.
@@ -784,7 +825,15 @@ func (s *Service) ConnectionPins(ctx context.Context, id string) (ConnectionPins
 	if err != nil {
 		return ConnectionPins{}, err
 	}
-	return ConnectionPins{Pins: p.Pins, TrustedRoots: p.TrustedRootsPEM != ""}, nil
+	out := ConnectionPins{Pins: p.Pins, TrustedRoots: p.TrustedRootsPEM != ""}
+	if out.TrustedRoots {
+		// A stored list was parsed when it was saved. One that no longer reads
+		// must not hide the pins.
+		if certs, err := pki.ParseCertificatesPEM([]byte(p.TrustedRootsPEM)); err == nil {
+			out.Trusted = trustedCertificates(certs)
+		}
+	}
+	return out, nil
 }
 
 // doReplaceConnectionPins replaces the pins a connection profile accepts. What
@@ -835,34 +884,7 @@ func (s *Service) doReplaceConnectionPins(ctx context.Context, actor, id string,
 		if err != nil {
 			return err
 		}
-		// Not while a job holds or waits for the device: a handover that is half
-		// done needs the pin it is about to drop, and a change made now could lock
-		// this server out of the device and keep the rollback from connecting too.
-		var jobID, jobKind, jobState string
-		err = tx.QueryRowContext(ctx, `SELECT id,kind,state FROM jobs WHERE lock_key IN (?,?) AND state IN ('queued','running') ORDER BY created_ms LIMIT 1`,
-			deploy.LockKey(cur), "connection:"+id).Scan(&jobID, &jobKind, &jobState)
-		if err == nil {
-			return conflictf("job %s (%s) is %s on this device: replacing the pins during a delivery could lock this server out of it; wait for the job to finish", jobID, jobKind, jobState)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		// A parked job is no reason to wait: repairing the pins can be what it
-		// needs. Except when it is parked in the middle of a handover of the
-		// management certificate: the management binding is written (or being
-		// written back) and not proved, so what the device serves now is not
-		// known, and the pins that are there are the way back in.
-		var parkedID, parkedKind, parkedState string
-		err = tx.QueryRowContext(ctx, `SELECT j.id,j.kind,b.state FROM jobs j JOIN deployment_bindings b ON b.deployment_id=j.subject_id
-			WHERE j.subject_type='deployment' AND j.lock_key IN (?,?) AND j.state IN (?,?) AND b.control_channel=1 AND b.state IN (?,?,?)
-			ORDER BY j.created_ms LIMIT 1`,
-			deploy.LockKey(cur), "connection:"+id, engine.JobNeedsAttention, engine.JobFailed, store.BindWriting, store.BindBound, store.BindRestoring).
-			Scan(&parkedID, &parkedKind, &parkedState)
-		if err == nil {
-			return conflictf("job %s (%s) is parked with the management certificate of this device %s and not yet verified: replacing the pins now could lock this server out of it; verify or roll back that delivery first",
-				parkedID, parkedKind, map[string]string{store.BindWriting: "being written", store.BindBound: "bound", store.BindRestoring: "being restored"}[parkedState])
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if err := trustChangeHeld(ctx, tx, cur, "pins"); err != nil {
 			return err
 		}
 		scope, err := s.connectionChangeScope(ctx, tx, approval.ActionPinChange, cur)
@@ -884,6 +906,42 @@ func (s *Service) doReplaceConnectionPins(ctx context.Context, actor, id string,
 	return ConnectionPins{Pins: want, TrustedRoots: p.TrustedRootsPEM != ""}, nil
 }
 
+// trustChangeHeld says why what identifies a device cannot be replaced now. what
+// names it: the pins or the CA certificate.
+func trustChangeHeld(ctx context.Context, q store.Querier, cur store.ConnectionProfile, what string) error {
+	// Not while a job holds or waits for the device: a handover that is half
+	// done needs the pin it is about to drop, and a change made now could lock
+	// this server out of the device and keep the rollback from connecting too.
+	var jobID, jobKind, jobState string
+	err := q.QueryRowContext(ctx, `SELECT id,kind,state FROM jobs WHERE lock_key IN (?,?) AND state IN ('queued','running') ORDER BY created_ms LIMIT 1`,
+		deploy.LockKey(cur), "connection:"+cur.ID).Scan(&jobID, &jobKind, &jobState)
+	if err == nil {
+		return conflictf("job %s (%s) is %s on this device: replacing the %s during a delivery could lock this server out of it; wait for the job to finish", jobID, jobKind, jobState, what)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// A parked job is no reason to wait: repairing the pins can be what it
+	// needs. Except when it is parked in the middle of a handover of the
+	// management certificate: the management binding is written (or being
+	// written back) and not proved, so what the device serves now is not
+	// known, and the pins that are there are the way back in.
+	var parkedID, parkedKind, parkedState string
+	err = q.QueryRowContext(ctx, `SELECT j.id,j.kind,b.state FROM jobs j JOIN deployment_bindings b ON b.deployment_id=j.subject_id
+		WHERE j.subject_type='deployment' AND j.lock_key IN (?,?) AND j.state IN (?,?) AND b.control_channel=1 AND b.state IN (?,?,?)
+		ORDER BY j.created_ms LIMIT 1`,
+		deploy.LockKey(cur), "connection:"+cur.ID, engine.JobNeedsAttention, engine.JobFailed, store.BindWriting, store.BindBound, store.BindRestoring).
+		Scan(&parkedID, &parkedKind, &parkedState)
+	if err == nil {
+		return conflictf("job %s (%s) is parked with the management certificate of this device %s and not yet verified: replacing the %s now could lock this server out of it; verify or roll back that delivery first",
+			parkedID, parkedKind, map[string]string{store.BindWriting: "being written", store.BindBound: "bound", store.BindRestoring: "being restored"}[parkedState], what)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
 // CertificateInput creates a certificate entry.
 type CertificateInput struct {
 	RequestID, RequestConsumerID              string
@@ -897,9 +955,10 @@ type CertificateInput struct {
 	ACMEPreauthorizedOnly bool
 	Names                 []string
 	RenewBeforeDays       int
+	setupID               string // the system setup this certificate is made for
 	externalID            string
 	externalCSR           []byte
-	replacementOf         *store.Certificate
+	changes               bool // it describes an existing certificate, see ChangeCertificate
 }
 
 // maxDNSProfiles bounds the profiles one certificate may use.
@@ -1040,7 +1099,7 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err != nil {
 			return err
 		}
-		if actingTeam != "" || len(in.externalCSR) != 0 || in.replacementOf != nil {
+		if actingTeam != "" || len(in.externalCSR) != 0 || in.changes {
 			if err := authz.CheckTeamNames(owner, c.Names); err != nil {
 				return invalid("%v", err)
 			}
@@ -1059,6 +1118,9 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), in.CAProfileID)
 	if err != nil {
 		return c, invalid("unknown CA profile")
+	}
+	if err := checkProfilesInUse(ctx, s.DB.SQL(), ca.ID, in.DNSProfileIDs); err != nil {
+		return c, err
 	}
 	if ca.Source != store.CASourceACME && len(in.DNSProfileIDs) != 0 {
 		return c, invalid("the selected certificate authority does not use a DNS profile")
@@ -1121,12 +1183,6 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 	if err := certificateIdentity(in, ca, &c); err != nil {
 		return c, err
 	}
-	if in.replacementOf != nil {
-		c.Paused = true
-		if err := checkReplacement(ctx, s.DB.SQL(), *in.replacementOf, c); err != nil {
-			return c, err
-		}
-	}
 	if err := checkTeam(s.DB.SQL()); err != nil {
 		return c, err
 	}
@@ -1145,9 +1201,6 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		return c, err
 	}
 	detail := map[string]any{"name": c.Name, "names": c.Names, "environment": c.Environment, "dns_profiles": dnsIDs, "dns_plan": planDetail(plan)}
-	if in.replacementOf != nil {
-		detail["replaces"], detail["paused"] = in.replacementOf.ID, true
-	}
 	if c.ACMEPreauthorizedOnly {
 		detail["acmePreauthorizedOnly"] = true
 	}
@@ -1162,15 +1215,10 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		detail["actingTeamId"] = actingTeam
 	}
 	err = save(ctx, actor, "certificate", c.ID, detail, func(tx *sql.Tx) error {
-		if in.replacementOf != nil {
-			if err := requireGlobalAdministrator(ctx, tx, actor); err != nil {
-				return err
-			}
-			if err := checkReplacement(ctx, tx, *in.replacementOf, c); err != nil {
-				return err
-			}
-		}
 		if err := checkPlannedZones(ctx, tx, plannedZones); err != nil {
+			return err
+		}
+		if err := checkProfilesInUse(ctx, tx, ca.ID, nil); err != nil {
 			return err
 		}
 		if err := checkTeam(tx); err != nil {
@@ -1179,8 +1227,14 @@ func (s *Service) prepareCertificate(ctx context.Context, actor, actingTeam stri
 		if err := checkCertificateIdentity(ctx, tx, ca, &c, false); err != nil {
 			return err
 		}
+		if in.changes {
+			return nil
+		}
 		if err := store.CreateCertificate(ctx, tx, c); err != nil {
 			return err
+		}
+		if in.setupID != "" {
+			return store.SetSetupCertificate(ctx, tx, in.setupID, c.ID)
 		}
 		if in.RequestID != "" {
 			return s.linkRequest(ctx, tx, actor, in.RequestID, c.ID, in.RequestConsumerID, "", nil)
@@ -1259,6 +1313,53 @@ type BindingInput struct {
 	// Params identify the place within the kind, for example a table entry.
 	Params    map[string]string
 	Endpoints []store.Endpoint
+	// Names are what a person entered for the system, if that is known. The
+	// first is asked for where VERNIMP reaches the system by its IP address.
+	Names []string
+	// OtherPlaces are the bindings of the certificate that the person has seen
+	// and that will receive the keys of the console too. See Service.Paired.
+	OtherPlaces []string
+	// Replaced is what the person agreed to lose there, ConfirmReplaced its token
+	// from the refusal that said what it is.
+	Replaced        *store.Replaced
+	ConfirmReplaced string
+}
+
+// agreedLoss is what an automatic first delivery replaces for good at a place,
+// with the person who agreed to it. Without that nothing is saved: a delivery
+// that nobody can carry out would only wait.
+func (s *Service) agreedLoss(ctx context.Context, actor string, in BindingInput, connectionID string, place adapters.Binding) (*store.Replaced, error) {
+	lost := in.Replaced
+	if lost == nil {
+		ctx, cancel := clock.WithTimeout(ctx, setupReadTime)
+		defer cancel()
+		var err error
+		if lost, _, err = s.Deployer.Replaced(ctx, connectionID, in.CertificateID, place); err != nil || lost == nil {
+			return nil, unreadPlace(err)
+		}
+		if in.ConfirmReplaced != lost.Token() {
+			parked := deploy.LossNotAgreed("", lost)
+			return nil, causes.With(conflictf("%s", causes.Sentence(parked.Cause(), false)), parked.Code, parked.Evidence)
+		}
+	}
+	agreed := *lost
+	agreed.Actor = actor
+	return &agreed, nil
+}
+
+// unreadPlace refuses what cannot be saved until the system answers.
+func unreadPlace(err error) error {
+	if _, ok := remote.As(err); !ok {
+		return err
+	}
+	why := causes.Of(err)
+	if text := causes.Sentence(why, false); text != "" {
+		if why.Code == causes.DeviceUnreachable {
+			text += " Check the address of the connection and that this server reaches it, then try again."
+		}
+		return causes.With(conflictf("%s", text), why.Code, why.Evidence)
+	}
+	return causes.With(conflictf("the certificate that is there now could not be read: %v", err), why.Code, why.Evidence)
 }
 
 // doCreateBinding creates a pairing. With a target that receives the private key
@@ -1350,38 +1451,13 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if err := checkHold(s.DB.SQL()); err != nil {
 		return b, err
 	}
-	// A delivery option does not change the place being paired.
-	selectionParams := in.Params
-	if kind.CertificateStore {
-		selectionParams = store.CertificateSlot(cert.ID)
-	}
-	var optionNames []string
-	if len(kind.Options) > 0 {
-		selectionParams = maps.Clone(in.Params)
-		for _, opt := range kind.Options {
-			optionNames = append(optionNames, opt.Name)
-			delete(selectionParams, opt.Name)
-		}
-	}
 	checkPairing := func(q store.Querier) error {
-		other, err := store.FindBindingByPlace(ctx, q, consumer.ConnectionProfileID, in.Kind, selectionParams, optionNames...)
-		if err == nil {
-			return pairingConflict(ctx, q, other)
-		}
-		if !errors.Is(err, store.ErrNotFound) {
+		other, overlap, err := bindingAt(ctx, q, adapter, kind, consumer.ConnectionProfileID, cert.ID, place)
+		if err != nil {
 			return err
 		}
-		if checker, ok := adapter.(adapters.BindingOverlap); ok {
-			bindings, err := store.ListConnectionBindings(ctx, q, consumer.ConnectionProfileID)
-			if err != nil {
-				return err
-			}
-			for _, binding := range bindings {
-				other := adapters.Binding{Kind: binding.Kind, Params: binding.Params}
-				if key := checker.BindingOverlap(place, other); key != "" {
-					return conflictf("%s is already paired on this host (binding %s)", key, binding.ID)
-				}
-			}
+		if other.ID != "" {
+			return pairingConflict(ctx, q, other, overlap)
 		}
 		beside, err := store.ListConsumerBindings(ctx, q, consumer.ID)
 		if err != nil {
@@ -1399,6 +1475,14 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	}
 	b = store.Binding{FirstDelivery: in.FirstDelivery, ID: store.NewID("bnd"), ConsumerID: consumer.ID, ConnectionProfileID: consumer.ConnectionProfileID, CertificateID: cert.ID,
 		Kind: in.Kind, Params: in.Params, Endpoints: in.Endpoints, Created: s.Clock.Now()}
+	if kind.EndpointFromTarget {
+		conn, err := store.GetConnectionProfile(ctx, s.DB.SQL(), consumer.ConnectionProfileID)
+		if err != nil {
+			return b, err
+		}
+		entered := []store.Endpoint{{SNI: deploy.CheckName(in.Names)}}
+		b.Endpoints = deploy.SavedAddress(deploy.AddressEndpoint(store.Endpoint{Host: conn.Host, Port: conn.Port, SNI: conn.Host}, entered, cert.Names))
+	}
 	// A pairing decides where a certificate goes. For a production object, and
 	// whenever the target receives the private key, it needs a single-use
 	// approval naming the certificate, the consumer and the place (kind and
@@ -1409,7 +1493,19 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 	if err := s.workerPairScope(ctx, &scope); err != nil {
 		return b, err
 	}
-	err = s.created(ctx, actor, "binding", b.ID, map[string]any{"consumer": consumer.ID, "certificate": cert.ID, "kind": b.Kind, "params": b.Params, "receives_private_key": scope.ForcePair, "first_delivery": b.FirstDelivery},
+	if in.FirstDelivery == store.FirstDeliveryAutomatic {
+		if err := s.withFirstDelivery(ctx, s.DB.SQL(), cert, &scope); err != nil {
+			return b, err
+		}
+		if b.Replaced, err = s.agreedLoss(ctx, actor, in, consumer.ConnectionProfileID, place); err != nil {
+			return b, err
+		}
+	}
+	detail := map[string]any{"consumer": consumer.ID, "certificate": cert.ID, "kind": b.Kind, "params": b.Params, "receives_private_key": scope.ForcePair, "first_delivery": b.FirstDelivery}
+	if b.Replaced != nil {
+		detail["replaced"], detail["replaced_agreed_by"] = b.Replaced.Fingerprint, b.Replaced.Actor
+	}
+	err = s.created(ctx, actor, "binding", b.ID, detail,
 		func(tx *sql.Tx) error {
 			// The consumer may have moved during endpoint or target checks.
 			// Never spend an approval or pair a place checked on another device.
@@ -1429,14 +1525,23 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 			if err := checkPairing(tx); err != nil {
 				return err
 			}
-			if _, err := s.Approvals.Admit(ctx, tx, scope, actor, "binding:"+b.ID); err != nil {
+			if scope.FirstDelivery != "" {
+				// The certificate may have been changed since it was read.
+				live, err := store.GetCertificate(ctx, tx, cert.ID)
+				if err != nil {
+					return err
+				}
+				scope.FirstDelivery = approval.FirstDeliveryOf(live)
+			}
+			paid, err := s.Approvals.Admit(ctx, tx, scope, actor, "binding:"+b.ID)
+			if err != nil {
 				return err
 			}
 			row := b
 			if kind.CertificateStore {
-				row.Params = selectionParams
+				row.Params = store.CertificateSlot(cert.ID)
 			}
-			if err := store.CreateBinding(ctx, tx, row); err != nil {
+			if err := s.addBinding(ctx, tx, actor, row, in.OtherPlaces); err != nil {
 				return err
 			}
 			if in.RequestID != "" {
@@ -1444,9 +1549,53 @@ func (s *Service) doCreateBinding(ctx context.Context, actor string, in BindingI
 					return err
 				}
 			}
-			return s.Approvals.BindingAdded(ctx, tx, actor, b)
+			if err := s.Approvals.BindingAdded(ctx, tx, actor, b); err != nil {
+				return err
+			}
+			return s.Approvals.PairFirstDelivery(ctx, tx, paid, scope, b.ID)
 		})
 	return b, err
+}
+
+// addBinding stores a binding that was reviewed and admitted.
+func (s *Service) addBinding(ctx context.Context, tx *sql.Tx, actor string, b store.Binding, otherPlaces []string) error {
+	if err := store.CreateBinding(ctx, tx, b); err != nil {
+		return err
+	}
+	if s.Paired == nil {
+		return nil
+	}
+	return s.Paired(ctx, tx, actor, b, otherPlaces)
+}
+
+// bindingAt is the pairing that holds a place of a connection, whichever
+// consumer names it, or none. An option does not make it another place. overlap
+// names what is shared with a pairing of another place.
+func bindingAt(ctx context.Context, q store.Querier, adapter adapters.Adapter, kind adapters.BindingKind, connectionID, certificateID string, place adapters.Binding) (b store.Binding, overlap string, err error) {
+	selection := maps.Clone(place.Params)
+	if kind.CertificateStore {
+		selection = store.CertificateSlot(certificateID)
+	}
+	var options []string
+	for _, opt := range kind.Options {
+		options = append(options, opt.Name)
+		delete(selection, opt.Name)
+	}
+	b, err = store.FindBindingByPlace(ctx, q, connectionID, kind.Kind, selection, options...)
+	checker, overlaps := adapter.(adapters.BindingOverlap)
+	if !errors.Is(err, store.ErrNotFound) {
+		return b, "", err
+	}
+	if !overlaps {
+		return store.Binding{}, "", nil
+	}
+	all, err := store.ListConnectionBindings(ctx, q, connectionID)
+	for _, other := range all {
+		if key := checker.BindingOverlap(place, adapters.Binding{Kind: other.Kind, Params: other.Params}); key != "" {
+			return other, key, nil
+		}
+	}
+	return store.Binding{}, "", err
 }
 
 // checkEndpointSyntax is what every endpoint given by an operator has to be, at

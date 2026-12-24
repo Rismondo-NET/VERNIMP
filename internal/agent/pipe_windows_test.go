@@ -1714,7 +1714,8 @@ func TestTrayLearnsWhyNothingIsOffered(t *testing.T) {
 func TestTrayRequestWithdrawsOfferOnPollFailureAndProofExpiry(t *testing.T) {
 	first := Reply{Status: 204, RequestCode: "ABCDEFGHJK", RequestDestinations: "auto,iis"}
 	for _, status := range []int{204, 401, 403, 409, 429, 503} {
-		l, _ := testLoop(t, replyStep{"poll", first, 0}, replyStep{"poll", Reply{Status: status}, 0})
+		steps := []replyStep{{"poll", first, 0}, {"poll", Reply{Status: status}, 0}}
+		l, _ := testLoop(t, steps...)
 		if _, err := l.cycle(t.Context()); err != nil || l.Status().RequestDestinations != first.RequestDestinations {
 			t.Fatal("first poll did not expose the offer")
 		}
@@ -4834,7 +4835,7 @@ func TestDestinationGapIsExplained(t *testing.T) {
 		want          []string
 	}{
 		"services offered":    {screenOffer, "", 0, gapNone, []string{"Choose what the certificate is for"}},
-		"only the store":      {"auto,windows_store", "", 0, gapServices, []string{"list no service here", "Inspect host"}},
+		"only the store":      {"auto,windows_store", "", 0, gapServices, []string{"list no service here", "Inspect now"}},
 		"suggestions off":     {"", offerOff, 0, gapOff, []string{"suggestions are off", "turn them on"}},
 		"not administrator":   {"", offerAccount, 0, gapAccount, []string{"local Windows administrator", "Sign in"}},
 		"old check-in":        {screenOffer, "", 2 * time.Minute, gapStale, []string{"too old", "next one"}},
@@ -6322,5 +6323,151 @@ func TestTrayHistoryRefusesUnsafeTemp(t *testing.T) {
 				t.Fatal("uninstall changed the unsafe entry or the saved history")
 			}
 		})
+	}
+}
+
+func TestInstalledAgentIsReplacedOrLeftAsItWas(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail  string // the step that fails the first time
+		steps string
+		left  string
+		text  string
+	}{
+		"new agent":                   {"", "stop write:new start", "new", ""},
+		"does not stop":               {"stop", "stop start", "old", "stop failed"},
+		"image cannot be written":     {"write", "stop write:new start", "old", "write failed"},
+		"new agent that cannot start": {"start", "stop write:new start stop write:old start", "old", "the new agent did not start: start failed"},
+		// The previous one could not read what it has stored.
+		"new agent that starts late": {"late", "stop write:new start stop start", "new", "the new agent did not start: late failed. It has already changed the identity of this host, so it stays installed. Run setup again"},
+		// Nothing is known about the program that runs then, so it goes on.
+		"new agent that cannot start or stop": {"start stop", "stop write:new start stop start", "new", "the new agent did not start: start failed\nstop failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var steps []string
+			image, failed := "old", map[string]bool{}
+			step := func(name, note string) error {
+				steps = append(steps, note)
+				// The stop of "start stop" is the one after the start.
+				if slices.Contains(strings.Fields(tc.fail), name) && !failed[name] && (tc.fail != "start stop" || len(steps) > 1) {
+					failed[name] = true
+					return errors.New(name + " failed")
+				}
+				return nil
+			}
+			r := agentReplacement{
+				stop: func() error { return step("stop", "stop") },
+				start: func() error {
+					if tc.fail == "late" {
+						return step("late", "start")
+					}
+					return step("start", "start")
+				},
+				root: func() string {
+					if failed["late"] {
+						return "of the tenant"
+					}
+					return ""
+				},
+				write: func(next []byte) error {
+					err := step("write", "write:"+string(next))
+					if err == nil {
+						image = string(next)
+					}
+					return err
+				},
+			}
+			err := r.run([]byte("old"), []byte("new"))
+			if got := strings.Join(steps, " "); got != tc.steps || image != tc.left {
+				t.Fatalf("steps %q left %q, want %q and %q", got, image, tc.steps, tc.left)
+			}
+			if tc.text == "" && err != nil || tc.text != "" && (err == nil || err.Error() != tc.text) {
+				t.Fatalf("error %v, want %q", err, tc.text)
+			}
+		})
+	}
+}
+
+func TestStoredAgentRoot(t *testing.T) {
+	p := agentPaths{state: t.TempDir()}
+	for text, want := range map[string]string{`{"id":"wrk_1"}`: "", `{"id":"wrk_1","agent_root":"cm9vdA=="}`: "cm9vdA==", `{`: "unreadable"} {
+		if err := os.WriteFile(filepath.Join(p.state, "identity.json"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedAgentRoot(p); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestSetupDoesNotReplaceTheAgentWithAnOlderOne(t *testing.T) {
+	f := &fakePrograms{}
+	if err := refuseOlderAgent(f.registry(), testProgramPaths, "0.1.21"); err != nil {
+		t.Fatalf("an agent without an entry: %v", err)
+	}
+	if err := registerProgram(f.registry(), testProgramPaths, "0.1.21", 1, testEntryTime); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"0.1.21", "0.1.22", "0.2.0"} {
+		if err := refuseOlderAgent(f.registry(), testProgramPaths, version); err != nil {
+			t.Errorf("setup of %s over 0.1.21: %v", version, err)
+		}
+	}
+	err := refuseOlderAgent(f.registry(), testProgramPaths, "0.1.20")
+	if err == nil || !strings.Contains(err.Error(), "0.1.21") || !strings.Contains(err.Error(), "0.1.20") {
+		t.Fatalf("the refusal does not name both versions: %v", err)
+	}
+}
+
+// Without the first word the server never offers the root, and nothing changes.
+func TestServiceLoopChangesTheRoot(t *testing.T) {
+	c := clock.NewFake(testEntryTime)
+	var said []string
+	l := newServiceLoop(c, func(req Request, _ time.Duration) (Reply, error) {
+		said = append(said, req.Action+":"+req.AgentRoot)
+		if req.Action == "root" {
+			return Reply{Status: 200, Expiry: c.Now().Add(30 * 24 * time.Hour)}, nil
+		}
+		return Reply{Status: 204, AgentRoot: "offer"}, nil
+	}, "1", Reply{Expiry: c.Now().Add(30 * 24 * time.Hour)})
+	if _, err := l.cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"poll:ready", "root:offer"}; !slices.Equal(said, want) {
+		t.Fatalf("the service sent %q, want %q", said, want)
+	}
+}
+
+func TestBridgeRepliesCarryTheRootAndTheClock(t *testing.T) {
+	// A root of a tenant is far below the limit. The line has to fit the reader.
+	offer := strings.Repeat("A", 4096)
+	line, err := json.Marshal(map[string]any{"status": 200, "agent_root": offer, "clock_offset": -7200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply Reply
+	if !decodeBridgeReply(line, &reply) || reply.AgentRoot != offer || reply.ClockOffset != -7200 {
+		t.Fatalf("poll reply %+v", reply)
+	}
+	for _, failure := range []string{"", "connection", "certificate", "clock"} {
+		reply = Reply{}
+		if !decodeBridgeReply([]byte(`{"status":0,"failure":"clock","root_failure":"`+failure+`"}`), &reply) || reply.RootFailure != failure {
+			t.Errorf("root failure %q: %+v", failure, reply)
+		}
+	}
+	for _, bad := range []string{`{"root_failure":"C:\\private"}`, `{"agent_root":"` + offer + `A"}`} {
+		if reply = (Reply{}); decodeBridgeReply([]byte(bad), &reply) {
+			t.Errorf("accepted %.60s", bad)
+		}
+	}
+	// A duration of the offset must not overflow in the tray.
+	for _, offset := range []string{"9223372036854775807", "-9223372036854775808"} {
+		reply = Reply{}
+		if !decodeBridgeReply([]byte(`{"status":204,"clock_offset":`+offset+`}`), &reply) {
+			t.Fatalf("refused offset %s", offset)
+		}
+		off := Status{ClockOffset: reply.ClockOffset}.ClockOff()
+		if (off < 0) != strings.HasPrefix(offset, "-") || off.Abs().Hours() < 24*3650 {
+			t.Errorf("offset %s became %s", offset, off)
+		}
 	}
 }

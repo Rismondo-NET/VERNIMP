@@ -67,7 +67,7 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 	if err != nil {
 		return err
 	}
-	if selected.Fingerprint == name {
+	if selected.Fingerprint == name && !change.RepairChain {
 		return nil
 	}
 	if selected.Fingerprint != change.From || (change.FromFingerprint != "" && selected.Fingerprint != change.FromFingerprint) {

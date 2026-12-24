@@ -177,6 +177,15 @@
   const ID_PIECE = 6;
   const searchText = (values) => values.flat().filter((v) => !missing(v)).join('\n').toLowerCase();
 
+  /** Whether there is anything to reset. */
+  const changed = (state, spec) => !!(state.q || state.period || Object.values(state.filters).some(Boolean) || sortText(state.sort) !== (spec.sort || ''));
+
+  /** How many filters are set, for the button that stands for them in a narrow window. */
+  const narrowed = (state) => [state.period, ...Object.values(state.filters)].filter(Boolean).length;
+  const scopeOf = (spec) => (spec.filters || []).find((f) => f.scope);
+  /** How many rows one choice of the scope has within the search and the other filters. */
+  const inScope = (items, spec, state, value) => select(items, spec, { ...state, sort: {}, filters: { ...state.filters, [scopeOf(spec).id]: value } }).length;
+
   function select(items, spec, state) {
     if (spec.remote) return items; // The server already did it, over all rows.
     const words = terms(state.q);
@@ -245,7 +254,8 @@
    *     value makes a column sortable, sort does so for a remote table; optional columns start hidden; locked ones cannot be hidden,
    *   sort: 'column' or '-column', the standard order,
    *   search(item): the values the search reads, ids(item): identifiers it finds by six or more characters,
-   *   filters: [{ id, label, all, value(item), options?, words?, match? }],
+   *   filters: [{ id, label, all, value(item), options?, words?, match?, scope? }]. The one with `scope` is drawn as a
+   *     bar above the list, each choice with its number of rows (not with `remote`: the page has only a part of them). The others say "All …"; with one value there is no choice,
    *   period: { label, value(item) },
    *   prefix: for a second table on one page, so both fit into the address,
    *   quiet: a list that is usually short gets search and filters only from `FEW` rows on,
@@ -262,20 +272,32 @@
     // The controls are bound when the shell has put this markup into the page.
     pending.set(key, { items, spec });
     const { count, body, remaining, filtered } = result(key, items, spec);
+    const active = narrowed(state);
+    const choices = (f) => {
+      const options = optionsOf(f, items), value = state.filters[f.id];
+      // An applied filter stays visible even when nothing has that value any more.
+      return value && !options.some(([v]) => v === value) ? [...options, [value, f.words?.(value) || value]] : options;
+    };
+    const scope = scopeOf(spec);
     return html`<div class="inventory-controls" ${spec.quiet && items.length <= FEW && !filtered && html`hidden`} role="group" aria-label="${spec.caption}: search, filters and columns" data-table="${key}">
+      ${scope && html`<div class="table-scope"><div class="segmented" id="${key}-scope" role="group" aria-label="${scope.label}">${[['', scope.all], ...choices(scope)].map(([value, words]) => {
+        const chosen = value === state.filters[scope.id];
+        return html`<button type="button" id="${key}-scope-${value || 'all'}" data-table-scope="${value}" aria-pressed="${String(chosen)}" aria-controls="${key}-rows"
+          ${!spec.remote && !chosen && value && !inScope(items, spec, { filters: {} }, value) && html`hidden`}>${words}${!spec.remote && html` <span>${inScope(items, spec, state, value)}</span>`}</button>`;
+      })}</div></div>`}
       <input id="${key}-filter" type="search" aria-label="Search ${spec.caption.toLowerCase()}" placeholder="${spec.placeholder}"
         aria-controls="${key}-rows" autocomplete="off" spellcheck="false" maxlength="256" value="${state.q}" />
-      ${(spec.filters || []).map((f) => {
-        const options = optionsOf(f, items);
-        const value = state.filters[f.id];
-        // An applied filter stays visible even when nothing has that value any more.
-        if (value && !options.some(([v]) => v === value)) options.push([value, f.words?.(value) || value]);
-        return choice(f.id, f.label, [['', f.all], ...options], value);
-      })}
-      ${spec.period && choice('period', spec.period.label, [['', 'Any time'], ...PERIODS], state.period)}
-      <span class="table-order${spec.layout ? ' is-shown' : ''}">${choice('order', 'Sort by', orders, sortText(state.sort))}</span>
-      ${columnsMenu(key, spec)}
-      <button type="button" id="${key}-reset">Reset</button>
+      <button type="button" class="table-narrow" id="${key}-narrow" aria-expanded="false" aria-controls="${key}-choices">Filter<span ${!active && html`hidden`}>${active}</span></button>
+      <div class="table-choices" id="${key}-choices">
+        ${(spec.filters || []).filter((f) => f !== scope).map((f) => {
+          const options = choices(f), value = state.filters[f.id];
+          return (value || options.length > 1) && choice(f.id, f.label, [['', f.all], ...options], value);
+        })}
+        ${spec.period && choice('period', spec.period.label, [['', 'All dates'], ...PERIODS], state.period)}
+        <span class="table-order${spec.layout ? ' is-shown' : ''}">${choice('order', 'Sort by', orders, sortText(state.sort))}</span>
+        ${columnsMenu(key, spec)}
+        <button type="button" id="${key}-reset" ${!changed(state, spec) && html`hidden`}>Reset</button>
+      </div>
       <span class="muted" role="status" aria-atomic="true" id="${key}-filter-count">${count}</span>
     </div>
     <p class="error-text table-error" role="alert" id="${key}-error" hidden></p>
@@ -316,7 +338,16 @@
       if (get('filter-count').textContent !== count) get('filter-count').textContent = count;
       more.hidden = remaining <= 0;
       get('order').value = sortText(state.sort);
+      get('reset').hidden = !changed(state, spec);
+      const badge = get('narrow').firstElementChild;
+      badge.textContent = narrowed(state);
+      badge.hidden = !narrowed(state);
+      for (const part of scopes()) {
+        part.setAttribute('aria-pressed', String(part.dataset.tableScope === state.filters[scopeOf(spec).id]));
+        if (!spec.remote) part.lastElementChild.textContent = inScope(items, spec, state, part.dataset.tableScope);
+      }
     }
+    const scopes = () => root.querySelectorAll('[data-table-scope]');
 
     // Only the newest question may answer. An older answer, or one for a page that is gone, is dropped.
     let asked = 0;
@@ -371,10 +402,15 @@
       state.q = input.value;
       change({ typing: true });
     });
-    for (const f of spec.filters || []) get(f.id).addEventListener('change', (event) => {
+    for (const f of spec.filters || []) get(f.id)?.addEventListener('change', (event) => {
       state.filters[f.id] = event.target.value;
       change();
     });
+    for (const part of scopes()) part.addEventListener('click', () => {
+      state.filters[scopeOf(spec).id] = part.dataset.tableScope;
+      change();
+    });
+    get('narrow').addEventListener('click', () => get('narrow').setAttribute('aria-expanded', String(root.classList.toggle('is-open'))));
     get('period')?.addEventListener('change', (event) => {
       state.period = event.target.value;
       change();
@@ -391,7 +427,7 @@
       input.value = state.q = '';
       state.period = '';
       if (get('period')) get('period').value = '';
-      for (const f of spec.filters || []) get(f.id).value = state.filters[f.id] = '';
+      for (const f of spec.filters || []) { state.filters[f.id] = ''; if (get(f.id)) get(f.id).value = ''; }
       input.focus();
       sortBy(parseSort(spec, spec.sort) || { by: '', direction: 'asc' });
     });

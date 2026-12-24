@@ -12,6 +12,12 @@ func TestConversionAfterUpdate(t *testing.T) {
 	if s.CanConvert(version) {
 		t.Fatal("accepted a staged update")
 	}
+	for state, want := range map[string]bool{Failed: true, Recovery: false, Installing: false, Preparing: false} {
+		failed := Status{Installed: version, State: state, Cause: "fixture", Candidate: s.Candidate}
+		if failed.CanConvert(version) != want || failed.CanConvert("0.1.37") {
+			t.Fatalf("%s", state)
+		}
+	}
 	s.State = Ready
 	s.Candidate = nil
 	if !s.CanConvert(version) {

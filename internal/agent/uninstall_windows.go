@@ -22,7 +22,7 @@ const (
 		"The agent service, the tray and the program files are removed.\n\n" +
 		"Kept on this computer: the host identity, the journal and every certificate the agent installed. " +
 		"Reinstalling later picks them up again.\n\n" +
-		"To retire this host, also revoke it under Hosts in the VERNIMP console."
+		"To retire this host, also revoke it under Agents in the VERNIMP console."
 	uninstallDone      = "VERNIMP Agent was uninstalled.\n\nThe host identity, the journal and installed certificates were kept."
 	uninstallRestart   = "\n\nWindows removes the remaining program files at the next restart."
 	uninstallFailed    = "VERNIMP Agent was not fully uninstalled.\n\n"

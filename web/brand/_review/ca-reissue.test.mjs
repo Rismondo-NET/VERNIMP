@@ -132,6 +132,26 @@ test('the progress says what is done, what failed and where, and offers pause an
   assert.deepEqual(p.calls.at(-2)[1].body, { state: 'stopped' });
 });
 
+test('a reissue that needs a person says so, and its ended approvals are given inside it', async () => {
+  const waiting = running({ items: [step('a', 'ordering', { jobId: 'j1' }), step('b', 'waiting', { needs: 'approval', reason: 'Its approval has ended.' }), step('c', 'waiting', { needs: 'approval', reason: 'Its approval has ended.' }),
+    step('d', 'waiting', { needs: 'certificate', reason: 'Its renewal and delivery are paused. Resume them first.' }), step('e', 'waiting')] });
+  const p = page(waiting, { items: [item('b', { production: true }), item('c', { production: true, blocker: 'It is paused.' })] });
+  assert.match(p.text(), /Approve the remaining 2…[^]*>Pause<[^]*Waits for you[^]*3 of 5 certificates\. The others go on\./);
+  assert.doesNotMatch(p.text(), />Running</);
+  assert.match(p.text(), /Its renewal and delivery are paused\. Resume them first\.[^]*href="#certificates\/d"[^>]*>Open the certificate</);
+  await p.handlers.get('ca-reissue-approve')();
+  assert.deepEqual(p.calls.at(-1), ['reviewCAReissue', { params: { id: 'old' }, body: { reissueId: 'rei' } }]);
+  const [dialog] = p.dialogs;
+  assert.equal(dialog.heading, 'Approve the remaining certificate?');
+  assert.match(dialog.body.text, /order from New CA and the delivery of this production certificate[^]*b[^]*Proxy &lt;1&gt;/);
+  assert.equal(dialog.route, 'reauthCAReissue');
+  await dialog.send({ ownPassword: 'secret' });
+  assert.deepEqual(p.calls.at(-1), ['startCAReissue', { params: { id: 'old' }, body: { reissueId: 'rei', certificates: [{ certificateId: 'b', review: 'r-b' }], ownPassword: 'secret' } }]);
+  dialog.done({ reissue: { state: 'running' } });
+  dialog.done({ reissue: { state: 'paused' } }); // the server says how it stands, not the page
+  assert.deepEqual(p.toasts, ['Approved. The reissue goes on.', 'Approved. Resume the reissue to continue.']);
+});
+
 test('a certificate that was replaced again since counts as settled', () => {
   const p = page(running({ items: [step('a', 'superseded', { reason: 'Issued. A later certificate has replaced it since.' }), step('d', 'waiting')] }));
   assert.match(p.text(), /1 of 2[^]*max="2" value="1"[^]*Superseded[^]*A later certificate has replaced it since\./);

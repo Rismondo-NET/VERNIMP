@@ -171,10 +171,14 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		}
 	}
 	if a.Action == "alert.closed" {
+		removed := m.removed || stringField(a.Detail, "reason") == audit.ObjectRemoved
 		if old != "" {
 			if m, err = s.storedAlert(ctx, tx, old, condition); err != nil {
 				return err
 			}
+		}
+		if removed {
+			m.URL = s.consoleLink("alerts")
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, args...); err != nil {
 			return err
@@ -245,7 +249,7 @@ func (s *Service) storedAlert(ctx context.Context, q store.Querier, payload, con
 		return m, err
 	}
 	prefix, _, _ := strings.Cut(m.Subject, ": ")
-	m.Object, m.NextAction, m.URL = fresh.Object, fresh.NextAction, fresh.URL
+	m.Object, m.Title, m.NextAction, m.URL = fresh.Object, fresh.Title, fresh.NextAction, fresh.URL
 	if untold {
 		m.Cause.Summary = fresh.Cause.Summary
 	}
@@ -370,8 +374,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	o := Object{Type: kind, ID: id, Name: id}
 	m := Message{Version: 1, Object: &o}
 	code, cert, _ := strings.Cut(condition, ":")
-	summary := explanations[code].summary
-	m.NextAction = explanations[code].next
+	entry, _ := explain(code, kind, detail)
+	summary := entry.summary
+	m.Title, m.NextAction = entry.title, s.nextStep(code, kind, detail)
 	bindingScoped := kind == "consumer" && (code == "live_stale" || code == "delivery_window_expiry" || code == "live_expiring")
 	switch {
 	case kind == "certificate":
@@ -388,23 +393,19 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			m.CertificateIDs = []string{owner}
 		}
 	}
-	name, route, err := describeObject(ctx, q, o, detail)
+	object, err := describeObject(ctx, q, o, detail)
 	if err != nil {
 		return m, err
 	}
-	o.Name = name
-	m.URL = s.link(o)
-	if s.linkHint != "" {
-		if next := tenantNext[code]; next != "" {
-			m.NextAction = next
-		}
-		if slices.Contains(serverPages, route) {
-			route = "alerts"
-		}
+	if kind == CustomerReport {
+		object.route, cert = object.route+"/"+url.PathEscape(cert), "" // The suffix is a period.
 	}
-	if route != "" {
-		m.URL = s.consoleLink(route)
+	o.Name, m.removed = object.name, object.removed
+	page, err := s.page(ctx, q, code, o, object.route, detail)
+	if err != nil {
+		return m, err
 	}
+	m.URL = s.consoleLink(page)
 	o.Name = display(o.Name, 128)
 	if cert == "" {
 		cert = stringField(detail, "certificate")
@@ -427,6 +428,8 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			query = `SELECT c.id FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id JOIN certificates c ON c.id=COALESCE(d.certificate_id,j.subject_id) WHERE j.id=?`
 		case "dns_record":
 			query = `SELECT o.certificate_id FROM dns_records r JOIN acme_orders o ON o.id=r.order_id WHERE r.id=?`
+		case "system_setup":
+			query = `SELECT certificate_id FROM system_setups WHERE id=? AND certificate_id<>''`
 		}
 		if query != "" {
 			rows, err := q.QueryContext(ctx, query, id)
@@ -443,9 +446,24 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	maps.Copy(ev, detail)
 	sev := "error"
 	rolledBack := false
+	var services, host string
 	switch code {
-	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, cause.HostIdentityExpiring, cause.NameUnreachable:
+	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
+	case cause.SetupWaits:
+		sev = "warning"
+		who := map[string]any{}
+		for _, key := range []string{"person", "system", "certificateName"} {
+			who[key] = display(stringField(detail, key), 128)
+		}
+		summary = cause.Sentence(cause.Cause{Code: code, Evidence: who}, false)
+	case cause.CAReissueWaits:
+		sev = "warning"
+		facts := map[string]any{}
+		for _, key := range []string{"caProfile", "reissueState", "waits"} {
+			facts[key] = display(stringField(detail, key), 256)
+		}
+		summary = cause.Sentence(cause.Cause{Code: code, Evidence: facts}, false)
 	case cause.DiscoveryExpiring:
 		sev = "warning"
 		if days, ok := detail["expiringDays"].(int); ok {
@@ -453,12 +471,6 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		}
 	case cause.DiscoveryCTExternal:
 		summary = "Certificate Transparency reported unknown issuances for " + o.Name + "."
-	case ApprovalDue:
-		sev = "warning"
-		if stringField(ev, "action") == "deliver" {
-			summary = "Automatic delivery needs approval. Renewal can proceed."
-			m.NextAction = "Open the certificate and review the bindings for automatic delivery."
-		}
 	case "device_identity":
 		code = cause.DeviceIdentityChanged
 	case "host_silent":
@@ -481,23 +493,23 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 		var deployment, state, typed string
 		err := q.QueryRowContext(ctx, `SELECT id,state,failure_code,failure_evidence FROM deployments d WHERE consumer_id=? AND certificate_id=?
 			AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)
-			ORDER BY created_ms DESC,rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev})
+			ORDER BY created_ms DESC,(failure_code<>'') DESC,rowid DESC LIMIT 1`, id, cert).Scan(&deployment, &state, &typed, newEvidence{&ev})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return m, err
 		}
 		if code == "not_serving" {
 			code = cause.ServedOtherCertificate
 			if deployment != "" {
-				var host, served, expected string
+				var endpoint, served, expected string
 				var port int
 				err = q.QueryRowContext(ctx, `SELECT o.host,o.port,o.served_leaf_fp,o.expected_fp FROM observations o
      JOIN deployment_bindings p ON p.deployment_id=o.deployment_id AND p.binding_id=o.binding_id
      JOIN consumers c ON c.id=?
      WHERE o.deployment_id=? AND o.purpose='deploy' AND o.fingerprint_match=0
        AND json_array(c.adapter,p.kind) NOT IN (SELECT value FROM json_each(?))
-     ORDER BY o.checked_ms DESC,o.rowid DESC LIMIT 1`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&host, &port, &served, &expected)
+     ORDER BY o.checked_ms DESC,o.rowid DESC LIMIT 1`, id, deployment, s.Adapters.ReadBackOnlyKinds()).Scan(&endpoint, &port, &served, &expected)
 				if err == nil {
-					ev["endpoint"] = net.JoinHostPort(host, strconv.Itoa(port))
+					ev["endpoint"] = net.JoinHostPort(endpoint, strconv.Itoa(port))
 					ev["servedFingerprint"] = served
 					ev["expectedFingerprint"] = expected
 				}
@@ -507,6 +519,18 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			}
 		} else if typed != "" {
 			code, summary = typed, ""
+			if slices.Contains(cause.HeldServices(), typed) {
+				policy, err := store.GetPolicy(ctx, q)
+				if err != nil {
+					return m, err
+				}
+				m.NextAction = cause.HeldNext(policy.ContinueHeld)
+			}
+		}
+		if deployment != "" {
+			if services, host, err = s.openPlaces(ctx, q, deployment); err != nil {
+				return m, err
+			}
 		}
 		if state == "rolled_back" {
 			var unproved int
@@ -519,6 +543,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 				sev = "warning"
 			}
 		}
+		if note := cause.RedeliveryNote(stringField(detail, "redelivery"), stringField(detail, "redeliveryReason")); note != "" {
+			m.NextAction = note
+		}
 	case ConditionFailed:
 		if reason := stringField(detail, "delivery_cause"); knownDeliveryCode.MatchString(reason) {
 			ev["deliveryCause"] = reason
@@ -527,8 +554,12 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	// A producer may provide a structured classification for its own condition.
 	// Never use its free-form alert message as the notification summary.
 	if c := stringField(detail, "cause_code"); codePattern.MatchString(c) && c != code {
-		code, summary = c, explanations[c].summary
-		if next := explanations[c].next; next != "" {
+		specific, _ := explain(c, kind, detail)
+		code, summary = c, specific.summary
+		if specific.title != "" {
+			m.Title = specific.title
+		}
+		if next := s.nextStep(c, kind, detail); next != "" {
 			m.NextAction = next
 		}
 	}
@@ -546,7 +577,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 			causeEv[k] = v
 		}
 		summary = cause.Sentence(cause.Cause{Code: code, Evidence: causeEv}, rolledBack)
-		if _, known := explanations[code]; !known && summary == cause.Sentence(cause.Cause{Code: cause.Failed}, rolledBack) {
+		if _, known := explain(code, kind, detail); !known && summary == cause.Sentence(cause.Cause{Code: cause.Failed}, rolledBack) {
 			// A newer producer than this table still says which condition it is.
 			summary = "VERNIMP reports: " + strings.ReplaceAll(code, "_", " ") + "."
 		}
@@ -554,9 +585,18 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	if !codePattern.MatchString(code) {
 		code = cause.Failed
 	}
-	m.Cause = &MessageCause{Code: code, Severity: sev, Summary: summary, Evidence: safe}
+	if services != "" {
+		safe["service"] = services
+	}
+	if host != "" {
+		safe["host"] = host
+	}
+	if code == cause.UnmanagedExpiring {
+		summary = unmanagedSummary(ev, o.Name, summary)
+	}
+	m.Cause = &MessageCause{Code: code, Severity: sev, Summary: at(services, host, summary), Evidence: safe}
 	switch {
-	case code == ApprovalDue || code == cause.ApprovalMissing:
+	case code == ApprovalDue || code == cause.ApprovalMissing || code == cause.SetupWaits:
 		m.Event = ApprovalDue
 		m.Subject = "Approval needed: " + o.Name
 	case sev == "warning":
@@ -617,10 +657,14 @@ func evidence(ev map[string]any) map[string]string {
 	case "standing", "single_use", "standing_or_single_use":
 		out["approvalKind"] = a
 	}
-	for _, k := range []string{"due_at", "expires_at", "previous_expires_at", "renewal_starts_at", "issued_at"} {
+	for _, k := range []string{"due_at", "expires_at", "previous_expires_at", "renewal_starts_at", "issued_at", "next_attempt_at", "served_until"} {
 		if t, err := time.Parse(time.RFC3339, stringField(ev, k)); err == nil {
 			out[k] = date(t)
 		}
+	}
+	// A failed order names its provider. The page of the certificate does too.
+	if v := stringField(ev, "dnsProfile"); v != "" {
+		out["dnsProfile"] = display(v, 128)
 	}
 	if v := stringField(ev, "deliveryCause"); knownDeliveryCode.MatchString(v) {
 		out["deliveryCause"] = v

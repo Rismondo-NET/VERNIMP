@@ -109,7 +109,7 @@ func TestACMEInvalidSignaturesDoNotEnterWriteTransaction(t *testing.T) {
 func TestACMEMissingResolverNamesInboundSetting(t *testing.T) {
 	t.Parallel()
 	_, err := (proofNetwork{}).query(t.Context(), "node.example.test.", dns.TypeTXT)
-	if err == nil || !strings.Contains(err.Error(), "acme_validation_resolvers") {
+	if err == nil || !strings.Contains(err.Error(), "Settings > Server settings > DNS") {
 		t.Fatalf("missing inbound resolver message: %v", err)
 	}
 }

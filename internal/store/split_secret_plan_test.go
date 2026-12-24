@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 )
 
@@ -179,5 +180,58 @@ func TestSplitSecretPlanCoverage(t *testing.T) {
 	}
 	if _, ok := splitSecretReference("versions", "future_secret_id"); ok {
 		t.Fatal("unknown slot inherited a supported disposition")
+	}
+}
+
+// Retiring a profile leaves it without a credential. That must not stop a
+// conversion, while a profile in use without its credential still does.
+func TestReadSplitSecretPlanRetiredProfiles(t *testing.T) {
+	copyPlanDB := secretPlanCopies(t)
+	db := copyPlanDB(t)
+	platformOK(t, db.Tx(t.Context(), func(tx *sql.Tx) error {
+		if err := RetireDNSProfile(t.Context(), tx, "dns", "dns-credential", T(5)); err != nil {
+			return err
+		}
+		return RetireCAProfile(t.Context(), tx, "ca", "acme-account-key", "acme-eab-hmac-key", T(5))
+	}))
+	plan, err := ReadSplitSecretPlan(t.Context(), splitAuthorityReader(t, db))
+	if err != nil || len(plan) != 17 {
+		t.Fatalf("retired profiles stop the conversion: %d, %v", len(plan), err)
+	}
+	lost := copyPlanDB(t)
+	migrationFixtures(t, lost, `UPDATE dns_profiles SET credential_secret_id=''; DELETE FROM secrets WHERE object_id='dns';`)
+	if plan, err := ReadSplitSecretPlan(t.Context(), splitAuthorityReader(t, lost)); plan != nil || err != ErrConflict {
+		t.Fatal("a missing credential was accepted")
+	}
+}
+
+// What was delivered to a Linux host with a PKCS#12 password stays in the
+// history. Removing or moving the consumer, or deleting the host, is ordinary
+// work and must not stop a later conversion.
+func TestSplitCarriesDeliveriesOfRemovedConsumers(t *testing.T) {
+	copyPlanDB := secretPlanCopies(t)
+	const remove = `DELETE FROM bindings; UPDATE consumers SET removed_name=name,name='removed:'||id,paused=1,connection_profile_id=NULL;`
+	for name, change := range map[string]string{
+		"moved":            `UPDATE consumers SET connection_profile_id='device'; UPDATE bindings SET connection_profile_id='device',params='{}'`,
+		"consumer removed": remove,
+		"host deleted":     remove + `UPDATE worker_hosts SET state='revoked',connection_id=NULL,deleted_ms=5; DELETE FROM connection_profiles WHERE id='conn'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := copyPlanDB(t)
+			before := retainedDigest(t, splitAuthorityReader(t, db))
+			migrationFixtures(t, db, change)
+			plan, err := ReadSplitSecretPlan(t.Context(), splitAuthorityReader(t, db))
+			if err != nil || plan["sec_000000000000000000000015"] != SplitSecretTenant {
+				t.Fatalf("the history stops the conversion: %v", err)
+			}
+			if retainedDigest(t, splitAuthorityReader(t, db)) == before {
+				t.Fatal("the changed history has the same commitment")
+			}
+			// A password of anything but a known host is still refused.
+			migrationFixtures(t, db, `UPDATE secrets SET object_id='elsewhere' WHERE purpose='linux-pkcs12-password'`)
+			if plan, err := ReadSplitSecretPlan(t.Context(), splitAuthorityReader(t, db)); plan != nil || err != ErrConflict {
+				t.Fatal("accepted a password without a host")
+			}
+		})
 	}
 }

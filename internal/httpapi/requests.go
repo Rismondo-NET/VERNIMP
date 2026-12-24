@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -117,32 +116,21 @@ func (s *Server) approvePortalRequest(c *call) (int, any, error) {
 		return failed(authz.ErrRole)
 	}
 	confirmed := false
-	if req.Production && c.r.ContentLength != 0 {
+	if req.Production && c.r.ContentLength != 0 && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 		var in struct {
 			confirmation
-			ConfirmWithSession bool `json:"confirmWithSession"`
+			oldConfirmation
 		}
 		defer func() { in.OwnPassword.value.Zero() }()
 		if err := decode(c, &in); err != nil {
 			return failed(err)
 		}
-		if in.ConfirmWithSession {
-			if req.Kind != store.RequestNew && req.Kind != store.RequestRenew {
-				return failed(errForbidden)
-			}
-			ctx, err = s.orderInstallContext(c, in.OwnPassword, in.ReauthID)
-			if err != nil {
-				return failed(err)
-			}
-			confirmed = true
-		} else if !in.OwnPassword.value.IsZero() || in.ReauthID != "" {
-			proof := administration{Action: approveCertificateRequest, RequestID: req.ID}
-			ctx, err = s.actionConfirmation(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, approveCertificateRequest, proof)
-			if err != nil {
-				return failed(err)
-			}
-			confirmed = true
+		proof := administration{Action: approveCertificateRequest, RequestID: req.ID}
+		ctx, err = s.personConfirmation(c, in.confirmation, approveCertificateRequest, proof)
+		if err != nil {
+			return failed(err)
 		}
+		confirmed = true
 	}
 	req, err = s.as(c).ReviewCertificateRequest(ctx, req.ID, true, "", confirmed)
 	if err != nil {

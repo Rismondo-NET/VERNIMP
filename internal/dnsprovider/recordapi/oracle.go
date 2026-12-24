@@ -32,7 +32,7 @@ func oracle() service {
 	return service{
 		id: "oracle-cloud-dns", name: "Oracle Cloud DNS", hosts: []string{"dns.*.oci.oraclecloud.com"},
 		fields: []dnsprovider.Field{
-			{Name: "region", Description: "Region", Required: true, Hint: "The region identifier, for example eu-frankfurt-1. Government and sovereign clouds are not supported."},
+			{Name: "region", Description: "Region", Required: true, Placeholder: "eu-frankfurt-1", Hint: "The region identifier. Government and sovereign clouds are not supported."},
 			{Name: "tenancy", Description: "Tenancy OCID", Required: true},
 			{Name: "user", Description: "User OCID", Required: true},
 			{Name: "fingerprint", Description: "API key fingerprint", Required: true},

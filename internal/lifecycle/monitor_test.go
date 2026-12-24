@@ -9,6 +9,7 @@ func init() {
 		"MonitorPolicy":             authz.Read,
 		"ManualCertificate":         authz.Read,
 		"SaveMonitorEndpoint":       authz.Manage,
+		"RemoveMonitorEndpoint":     authz.Manage,
 		"ProbeMonitorEndpoint":      authz.Deploy,
 		"SetMonitorPolicy":          authz.Manage,
 		"CreateManualCertificate":   authz.Manage,

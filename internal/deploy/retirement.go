@@ -349,6 +349,21 @@ func (r Retirement) verifyReplacement(ctx context.Context, old subject, t adapte
 			if !b.ObjectExists || b.ObjectFingerprint != i.Fingerprint || i.Fingerprint == old.ver.Fingerprint {
 				return nil, retirementHold()
 			}
+			// The kept copy is what a rollback would select. It counts only
+			// together with the intermediates that clients need.
+			kept, err := store.GetVersion(ctx, d.DB.SQL(), i.VersionID)
+			if err != nil {
+				return nil, err
+			}
+			req, err := requestVersion(kept)
+			if err != nil {
+				return nil, retirementHold()
+			}
+			if whole, err := old.adapter.ChainPresent(ctx, t, req); err != nil {
+				return nil, err
+			} else if !whole {
+				return nil, retirementHold()
+			}
 		case "current":
 			current++
 			deliveries := []retention.PeerCheck{{ConsumerID: i.ConsumerID, DeploymentID: i.LatestID}}

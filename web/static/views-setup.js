@@ -6,20 +6,20 @@
   const { api, ui } = V;
   const { html, title, put, chip, environment, linkButton, dateTime, button: actionButton, $ } = ui;
   const steps = [
-    { id: 'welcome', label: 'Welcome', heading: 'Welcome to VERNIMP' },
-    { id: 'administrator', label: 'Administrator', heading: 'Review administrator access', href: '#settings/users' },
-    { id: 'platform', label: 'Platform', heading: 'Check the platform', href: '#settings/backup', reads: ['health', 'backupStatus', 'monitoringStatus'] },
-    { id: 'signin', label: 'Sign-in', heading: 'Choose how people sign in', href: '#settings/signin', reads: ['signInConfig', 'ldapConfig', 'tenantLDAPConfig'] },
-    { id: 'sources', label: 'Certificate sources', heading: 'Choose certificate sources', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'jobs', 'hosts'] },
-    { id: 'dns', label: 'DNS validation', heading: 'Set up DNS validation', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders'] },
-    { id: 'targets', label: 'Targets', heading: 'Choose where certificates go', href: '#consumers', reads: ['adapters', 'consumers', 'connectionProfiles', 'hosts', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
-    { id: 'notifications', label: 'Notifications', heading: 'Choose how to receive alerts', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates', 'teams'] },
-    { id: 'policies', label: 'Policies', heading: 'Review automation policies', href: '#settings/policy', reads: ['mcpSettings', 'approvals', 'policy', 'discoveryPolicy', 'cleanup'] },
-    { id: 'review', label: 'Review', heading: 'Review your setup' },
+    { id: 'platform', label: 'Backup', heading: 'Make a first backup', href: '#settings/backup', reads: ['health', 'backupStatus'] },
+    { id: 'sources', label: 'Certificate source', heading: 'Where do your certificates come from?', href: '#settings/ca', reads: ['caProfiles', 'caCatalogue', 'dnsProfiles', 'certificates', 'jobs', 'hosts'] },
+    { id: 'dns', label: 'Domain proof', heading: 'How does VERNIMP prove that a name is yours?', href: '#settings/dns', reads: ['dnsProfiles', 'dnsProviders', 'caProfiles', 'certificates', 'jobs'] },
+    { id: 'targets', label: 'First delivery', heading: 'Where should the first certificate go?', href: '#secure', reads: ['adapters', 'discoveryScanJobs', 'discoverySources', 'certificates'] },
+    { id: 'notifications', label: 'Alerts', heading: 'Who is told when something needs attention?', href: '#settings/notifications', reads: ['notificationChannels', 'notificationKinds', 'notificationRules', 'notificationOutbox', 'certificates', 'teams'] },
+    { id: 'signin', label: 'Sign-in', heading: 'Who signs in?', href: '#settings/signin', reads: ['signInConfig', 'ldapConfig', 'tenantLDAPConfig'] },
+    { id: 'policies', label: 'Automation', heading: 'What VERNIMP does by itself', href: '#settings/policy', reads: ['mcpSettings', 'approvals', 'policy', 'discoveryPolicy', 'cleanup'] },
   ];
-  const statusText = { saved: 'Reviewed', deferred: 'Deferred', untouched: 'Not reviewed' };
+  const INTRO = 'Seven short steps. Leave at any time, your place is kept.';
+  const statusText = { saved: 'Reviewed', deferred: 'Skipped', untouched: 'Not reviewed' };
   const available = () => !api.isSample() && V.app.session?.user?.role === 'admin';
   V.setupGuide = {
+    // Set while the guide is under way in this tab, so that a page it leads to can offer the way back.
+    open: false,
     async shouldOpen() {
       if (!available()) return false;
       try {
@@ -37,40 +37,98 @@
   const read = (name, params) => api.call(name, { params }).catch(() => null);
   async function load(state, selection = {}) {
     const active = steps.find((step) => state.step === step.id);
-    const reads = (active.id === 'review'
-      ? ['health', 'backupStatus', 'signInConfig', 'caProfiles', 'dnsProfiles', 'consumers', 'certificates', 'notificationChannels', 'mcpSettings']
-      : [...(active.reads || [])]).filter((name) => ui.inTenant() ? !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name) : name !== 'tenantLDAPConfig');
+    const reads = active.reads.filter((name) => ui.inTenant() ? !['backupStatus', 'signInConfig', 'ldapConfig'].includes(name) : name !== 'tenantLDAPConfig');
+    if (!reads.includes('caProfiles')) reads.push('caProfiles');
     if (reads.includes('mcpSettings') && api.ENDPOINTS.productionAgentUpdates) reads.push('productionAgentUpdates');
     const values = Object.fromEntries(await Promise.all(reads.map(async (name) => [name, await read(name)])));
-    if (active.id === 'sources') {
+    if (active.id === 'sources' || active.id === 'dns') {
       const locals = values.caProfiles?.caProfiles.filter((profile) => profile.source === 'vernimp') || [];
       values.issuingCAs = new Map(await Promise.all(locals.map(async ({ id }) => [id, await read('issuingCa', { id })])));
     }
-    if (active.id === 'targets' || active.id === 'review') await loadDelivery(values, selection);
+    if (active.id === 'targets') values.secure = await V.views.secure.load().catch(() => null);
     return { state, values, selection, dnsResults: new Map(), testCertificates: new Set() };
   }
+
+  // Whether the current settings already show what a step is for. `met` stays undefined where only a person can
+  // tell. Nothing here blocks: a step that is not done can be set up later.
+  const signs = (values) => (values.caProfiles?.caProfiles || []).some((p) => p.source !== 'vernimp' || values.issuingCAs?.get(p.id)?.status === 'active');
+  const directory = ({ ldapConfig, tenantLDAPConfig }) => ui.inTenant() ? tenantLDAPConfig : ldapConfig;
+  const signInOn = (values) => !ui.inTenant() && values.signInConfig?.active ? 'microsoft' : directory(values)?.active ? 'ldap' : 'local';
+  // The answer in view: what a person chose, else what is on, else what was set up and is not on yet.
+  const signInAnswer = (values, selection) => {
+    const on = signInOn(values);
+    return selection.signin || (on !== 'local' ? on : !ui.inTenant() && values.signInConfig?.tenantId ? 'microsoft' : directory(values)?.directory?.servers?.length ? 'ldap' : 'local');
+  };
+  const goals = {
+    platform: ({ backupStatus }) => ui.inTenant() ? { text: 'Done when you know who looks after the server.' }
+      : { text: 'Done when the first backup is recorded.', done: 'The first backup is recorded.', met: !!backupStatus?.lastBackup },
+    sources: (values) => ({ text: 'Done when one source can sign.', done: 'A source can sign.', met: signs(values) }),
+    dns: (values) => needsDNS(values) ? { text: 'Done when a provider is listed.', done: 'A provider is listed.', met: !!values.dnsProfiles?.dnsProfiles.length }
+      : { done: 'Your sources do not ask for this.', met: true },
+    targets({ certificates }) {
+      const has = (field) => !!certificates?.certificates.some((c) => c[field] > 0);
+      return { text: 'Done when a system uses a certificate from VERNIMP.', met: has('verifiedBindings') || has('unprobedBindings'),
+        done: has('verifiedBindings') ? 'VERNIMP has seen a certificate in use.' : 'A certificate is installed. That place shows nothing over the network to check.' };
+    },
+    notifications: ({ notificationChannels, notificationOutbox }) => ({ text: 'Done when a test message arrived.', done: 'A test message was sent.', met: !!notificationChannels?.channels.some((c) => testSent({ notificationOutbox })(c.id)) }),
+    signin(values, selection) {
+      if (!(ui.inTenant() ? values.tenantLDAPConfig : values.signInConfig)) return { text: 'Could not load the sign-in settings. Local accounts keep working.' };
+      const answer = signInAnswer(values, selection);
+      return { text: 'Done when the directory is switched on.', done: answer === 'local' ? 'Local accounts work. A directory can follow at any time.' : 'People sign in with the directory.',
+        met: answer === 'local' || answer === signInOn(values) };
+    },
+    policies: ({ policy, cleanup }) => ({ text: 'Could not load all rules. Reload the page before you rely on them.', done: 'These rules are in effect. The defaults are fine to start with.', met: policy && cleanup ? true : undefined }),
+  };
+  // What a step shows about itself and the way on come from this one answer.
+  const verdict = ({ state, values, selection }) => goals[state.step](values, selection);
+  const wayOn = (data) => verdict(data).met === false ? { action: 'defer', label: 'Skip this step' } : { action: 'continue', label: 'Continue' };
+  const goal = (data) => {
+    const { text, done, met } = verdict(data);
+    return html`<p class="setup-goal">${met === true && chip('success', 'Done')}${met === false && chip('neutral', 'Open')} <span>${met ? done : text}</span></p>`;
+  };
+  // Only an ACME CA asks for proof of a name. Unknown sources count as asking.
+  const needsDNS = ({ caProfiles }) => !caProfiles || caProfiles.caProfiles.some((p) => p.source === 'acme');
+  // Before a source is chosen nobody can say that the proof is not needed.
+  const notNeeded = (id, values) => id === 'dns' && values.caProfiles?.caProfiles.length > 0 && !needsDNS(values);
 
   const checkedAt = (value) => value ? dateTime(value) : 'Unavailable';
   const definitions = (rows) => html`<dl class="definition setup-definitions">${rows.map(([name, value]) => html`
     <div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
   const links = (...items) => html`<div class="actions">${items.map(([label, href]) => linkButton(label, href))}</div>`;
-  const inventory = (items) => items == null ? 'Unavailable' : items.length ? `${items.length} configured` : 'None configured';
-  const enabled = (value) => value == null ? 'Unavailable' : value ? 'On' : 'Off';
-  function signInOrigin(config) {
-    try {
-      const { protocol, origin } = new URL(config?.redirectUri);
-      return protocol === 'https:' ? origin : '';
-    } catch {
-      return '';
-    }
-  }
   const section = (heading, explanation, body) => html`<section class="setup-section">
-    <h3>${heading}</h3><p>${explanation}</p>${body}</section>`;
+    <h3>${heading}</h3>${explanation && html`<p>${explanation}</p>`}${body}</section>`;
+  // One question, asked with radio buttons. Only the branch of the chosen answer is shown.
+  const choice = (id, label, options, selected) => html`<fieldset class="setup-choice">
+    <legend class="${label ? '' : 'visually-hidden'}">${label || steps.find((step) => step.id === id).heading}</legend>
+    ${options.map(([value, name, detail]) => html`<label><input type="radio" name="setup-choice-${id}" value="${value}" data-setup-pick="${id}" ${value === selected && html`checked`} />
+      <span><strong>${name}</strong><small>${detail}</small></span></label>`)}</fieldset>`;
+  // An open branch shows its form at once. A closed one only when a person opens it.
+  const branch = (value, selected, body, open = true) => html`<div class="setup-branch" data-setup-branch="${value}" ${open && html`data-setup-open`} ${value !== selected && html`hidden`}>${body}</div>`;
+  const now = (body, open = true) => branch('now', 'now', body, open);
+  const another = (label, body) => html`<details class="setup-more"><summary>${label}</summary><div>${body}</div></details>`;
+  const more = (...rows) => html`<details class="setup-more"><summary>Related settings</summary><ul class="plain setup-options">${rows.filter(Boolean).map(([[label, href], text]) => html`<li>
+    <a href="${href}">${label}</a><span>${text}</span></li>`)}</ul></details>`;
+  const serverSettings = () => V.views['settings-server'] && ui.settingOpen('server');
   const editor = (id, label) => html`<details class="setup-editor" data-setup-editor name="setup-editor">
     <summary id="setup-${id}-title">${label}</summary><div data-setup-editor-host="${id}"></div></details>`;
-  const list = (items, empty, row, name = (item) => item.name) => items == null ? html`<p>Could not load the current settings.</p>`
-    : items.length ? html`<ul class="plain setup-inventory">${items.map((item) => html`<li>
-      <div><strong>${name(item)}</strong> ${item.environment && environment(item.environment)}</div>${row(item)}</li>`)}</ul>` : html`<p>${empty}</p>`;
+  const rowsOf = (values) => [values.caProfiles?.caProfiles, values.dnsProfiles?.dnsProfiles, values.notificationChannels?.channels, values.discoveryScanJobs?.items];
+  // What was added since the step opened stays in view, however long the list is.
+  const markAdded = (values, before) => rowsOf(values).forEach((rows, i) => {
+    const known = rowsOf(before)[i];
+    for (const row of known && rows ? rows : []) row.added = known.find((old) => old.id === row.id)?.added ?? !known.some((old) => old.id === row.id);
+  });
+  const addedFirst = (a, b) => !!b.added - !!a.added;
+  // A step shows a handful: what was just added, then what waits for a person. The page of the list has them all.
+  const SHOWN = 3;
+  const waits = (item) => (item.status && item.status !== 'ok') || item.state === 'pending';
+  const list = (items, empty, row, { name = (item) => item.name, page } = {}) => {
+    if (items == null) return html`<p>Could not load the current settings.</p>`;
+    if (!items.length) return empty && html`<p>${empty}</p>`;
+    const shown = page && items.length > SHOWN + 1 ? [...items].sort((a, b) => addedFirst(a, b) || waits(b) - waits(a)).slice(0, SHOWN) : items;
+    return html`<ul class="plain setup-rows">${shown.map((item) => html`<li>
+      <div><strong>${name(item)}</strong> ${item.environment && environment(item.environment)} ${item.status && item.status !== 'ok' && chip('warning', 'Needs attention')}</div>${row(item)}</li>`)}</ul>
+      ${shown.length < items.length && html`<p class="setup-rest"><a href="${page}">Show all ${items.length}</a></p>`}`;
+  };
   const listHost = (name, body) => html`<div data-setup-list="${name}">${body}</div>`;
 
   const notificationData = (values) => values.notificationKinds && values.notificationChannels && values.notificationRules && values.notificationOutbox
@@ -78,108 +136,28 @@
     : null;
   const dnsState = (profile, results) => {
     if (profile.testCleanup || results.get(profile.id)?.cleanupPending) return html`${chip('warning', 'Check test record')} <a href="#settings/dns">Review cleanup in DNS providers</a>`;
-    if (profile.status && profile.status !== 'ok') return chip('warning', profile.statusDetail || 'Needs attention');
-    return results.has(profile.id) ? V.dnsTestStatus(results.get(profile.id)) : 'No test result in this guide session';
+    if (profile.status && profile.status !== 'ok') return profile.statusDetail || 'Not usable';
+    return results.has(profile.id) ? V.dnsTestStatus(results.get(profile.id)) : 'Not tested here yet';
   };
-  const dnsList = (values, results) => list(values.dnsProfiles?.dnsProfiles, 'No DNS providers configured.', (p) => html`
+  const dnsList = (values, results) => list(values.dnsProfiles?.dnsProfiles, '', (p) => html`
     <p>${p.zones.join(', ')}${values.dnsProviders?.providers.find((d) => d.id === p.provider)?.journaledOnly
       ? ' · Test this DNS profile by issuing a certificate with a test CA.'
       : html` · <span data-dns-result="${p.id}" role="status">${dnsState(p, results)}</span>`}</p>
     ${values.dnsProviders?.providers.some((d) => d.id === p.provider && !d.journaledOnly) &&
-      actionButton('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' '), challenge: p.challenge || '' } })}`);
+      actionButton('Test…', { action: 'test-dns', data: { id: p.id, name: p.name, zones: p.zones.join(' '), challenge: p.challenge || '' } })}`, { page: '#settings/dns' });
   const issuingState = {
     active: 'Active', pending_activation: 'Awaiting activation', waiting_for_signed_certificate: 'Waiting for signed certificate',
   };
   const sourceList = (values) => list(values.caProfiles?.caProfiles, 'No certificate authorities configured.', (p) => {
     const ca = values.issuingCAs?.get(p.id);
     const acme = p.status && p.status !== 'ok' ? p.statusDetail || 'Needs attention'
-      : p.accountRegistered ? 'ACME account registered' : 'No ACME account registration recorded';
+      : p.accountRegistered ? 'Account registered at the CA' : 'Ready. The first order registers the account.';
     const manage = ca?.pendingGeneration ? 'Upload signed certificate…' : ca && !ca.activeGeneration ? 'Activate CA…' : '';
-    return html`<p>${p.adcs ? `Microsoft AD CS · ${p.adcs.template}` : p.source === 'vernimp' ? issuingState[ca?.status] || 'Signing state unavailable' : p.source === 'manual' ? 'Manual CSR' : acme}</p>
-      ${p.source === 'acme' && actionButton('Test directory…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
-      ${manage && actionButton(manage, { action: 'setup-issuing-ca', data: { id: p.id } })}`;
-  });
+    return html`<p>${p.adcs ? `Microsoft AD CS · ${p.adcs.template}` : p.source === 'vernimp' ? issuingState[ca?.status] || 'Signing state unavailable' : p.source === 'manual' ? 'Signs uploaded requests' : acme}</p>
+      ${(p.source === 'acme' || manage) && html`<div class="actions">${p.source === 'acme' && actionButton('Test directory…', { action: 'test-ca', data: { id: p.id, name: p.name } })}
+        ${manage && actionButton(manage, { action: 'setup-issuing-ca', data: { id: p.id } })}</div>`}`;
+  }, { page: '#settings/ca' });
   const nonProduction = (profile) => ['lab', 'staging'].includes(profile.environment);
-
-  // Selections only choose evidence to view. They are never posted to setup
-  // or used as permission to issue, pair, probe or push a certificate.
-  async function loadDelivery(values, selection) {
-    const certificates = values.certificates?.certificates.filter(nonProduction);
-    const consumers = values.consumers?.consumers.filter(nonProduction);
-    const selected = (rows, id) => id != null ? rows?.find((row) => row.id === id) : rows?.length === 1 ? rows[0] : null;
-    const certificate = selected(certificates, selection.certificate);
-    const consumer = selected(consumers, selection.consumer);
-    const detail = certificate && consumer ? await read('consumer', { id: consumer.id }) : null;
-    values.delivery = { certificates, consumers, certificate, consumer, detail };
-  }
-
-  function deliveryResult({ certificate: c, consumer, detail }) {
-    if (!c || !consumer) return html`<p>Choose a certificate and a consumer to see the next step.</p>`;
-    const consumerHref = `#consumers/${encodeURIComponent(consumer.id)}`;
-    const certHref = `#certificates/${encodeURIComponent(c.id)}`;
-    const open = links(['Open certificate', certHref], ['Open consumer', consumerHref]);
-    if (!detail || detail.id !== consumer.id || !nonProduction(detail))
-      return html`<p class="notice">The selected consumer could not be confirmed. Refresh before continuing.</p>`;
-    if (c.paused || detail.paused || detail.attention)
-      return html`<p class="notice">${c.paused ? 'The certificate is paused.' : detail.paused ? 'The consumer is paused.' : 'The consumer needs attention.'}
-        Review its settings before continuing.</p>${open}`;
-    if (!c.currentVersion || ['expired', 'revoked'].includes(c.state))
-      return html`<p>${V.model.setupDelivery(c).note}${c.renewalSource !== 'manual' && ' Review all destinations before issuing. An order can start deliveries to existing bindings.'}</p>${open}`;
-    const bindings = detail.bindings.filter((b) => b.certificateId === c.id);
-    if (!bindings.length) return html`<p>Version ${c.currentVersion} is available. Add a binding to authorize this service to receive it.
-      For a live test, choose a TLS service and confirm its host, port and TLS name (SNI). Choose Save only to preview before delivery. Save and deliver can change the service immediately.</p>
-      <div class="actions">${linkButton('Review a new binding', `${consumerHref}/bind?certificate=${encodeURIComponent(c.id)}`, 'primary')}
-        ${linkButton('Open certificate', certHref)}</div>`;
-    return html`<p>Version ${c.currentVersion} · ${bindings.length} ${bindings.length === 1 ? 'binding' : 'bindings'} on ${detail.name}</p>
-      <ul class="plain setup-inventory">${bindings.map((binding) => {
-        const d = V.model.bindingDelivery(binding);
-        const result = V.model.setupDelivery(c, d, binding);
-        const stage = V.model.STAGES.find(([key]) => key === d?.stage)?.[1];
-        return html`<li><strong class="break">${binding.label}</strong>
-          ${result.ready ? chip('success', 'Verified live') : result.matched ? chip('warning', 'Review trust')
-            : chip('neutral', result.readBackOnly ? 'Read-back only' : 'Verification pending')}
-          <p>${result.note}</p>
-          ${d && html`<p><a href="#deployments/${encodeURIComponent(d.id)}">Delivery of version ${d.versionNumber}</a>
-            ${stage && html` · Last recorded stage was ${stage.toLowerCase()}`}
-            ${d.jobId && html` · <a href="#jobs/${encodeURIComponent(d.jobId)}">View job</a>`}</p>`}
-          ${binding.endpoints?.length > 0 && html`<details><summary>Endpoint evidence (${binding.endpoints.length})</summary>
-            ${binding.endpoints.map((e) => html`<p class="break"><strong>${e.host}:${e.port}</strong> · TLS name ${e.sni || e.host}</p>
-              ${definitions([
-                ['Intended leaf', ui.leafIdentity(binding.versions?.find((v) => v.number === c.currentVersion)?.fingerprint, binding.versions, e)],
-                ['Configured leaf', html`${ui.leafIdentity(e.configuredFingerprint, binding.versions, e)}<small>Read ${checkedAt(e.configuredReadAt)}</small>`],
-                ['Served leaf', html`${ui.leafIdentity(e.servedFingerprint, binding.versions, e)}<small>Checked ${checkedAt(e.checkedAt)}</small>`],
-                ['Chain', e.chainResult?.replaceAll('_', ' ') || 'Not checked'],
-                ['TLS name', e.nameMatch == null ? 'Not checked' : e.nameMatch ? 'Matches' : 'Mismatch'],
-              ])}`)}
-          </details>`}</li>`;
-      })}</ul>${open}`;
-  }
-
-  function deliveryCheck({ delivery }) {
-    const { certificates, consumers, certificate, consumer } = delivery;
-    const picker = (id, label, rows, selected) => html`<label>${label}
-      <select data-setup-choice="${id}">
-        <option value="">Choose a ${id}</option>
-        ${rows.map((row) => html`<option value="${row.id}" ${row.id === selected?.id && html`selected`}>
-          ${row.name} (${ui.ENVIRONMENTS[row.environment]})</option>`)}
-      </select></label>`;
-    const body = !certificates || !consumers ? html`<p class="notice">Could not load certificates or consumers. Refresh to try again.</p>`
-      : !certificates.length || !consumers.length ? definitions([
-        ['Certificate', certificates.length ? 'Available' : html`Choose a <a href="#settings/ca">lab or staging CA</a>.
-          For ACME, configure <a href="#settings/dns">DNS validation</a> unless the CA already validated every name on this account. Then <a href="#certificates/new">define a test certificate</a>.`],
-        ['Consumer', consumers.length ? 'Available' : html`<a href="#consumers/new">Add a test consumer</a> for the system that will use this certificate.`],
-        ['Live check', 'Choose Save only, preview the binding, then choose Deliver and check the served certificate.'],
-      ]) : html`<div class="setup-checks">
-        ${picker('certificate', 'Certificate', certificates, certificate)}
-        ${picker('consumer', 'Consumer', consumers, consumer)}
-      </div><div data-delivery-result>${deliveryResult(delivery)}</div>`;
-    return html`${body}
-      <div class="actions setup-recheck">${actionButton('Refresh delivery status', { action: 'setup-refresh' })}</div>`;
-  }
-
-  const firstDelivery = (values) => section('First live delivery',
-    'Choose an isolated lab or staging service. Setup checks the last 24 hours of recorded evidence. Selecting a pair never starts delivery or contacts the target.',
-    html`<div data-setup-list="delivery" aria-live="polite" aria-relevant="additions text">${deliveryCheck(values)}</div>`);
 
   function testProfiles(values) {
     const dnsProfiles = values.dnsProfiles?.dnsProfiles.filter(nonProduction) || [];
@@ -196,10 +174,9 @@
       issuingCa: data.values.caProfiles?.caProfiles.some((ca) => ca.name === certificate.caProfile && ca.source === 'vernimp'),
     })) || [];
   function issuanceList(data) {
-    return list(testCertificates(data), 'No test certificate created in this guide session.', (certificate) => {
+    return list(testCertificates(data), '', (certificate) => {
       const job = data.values.jobs?.jobs.find((j) => j.kind === 'issue' && j.subjectType === 'certificate' && j.subjectId === certificate.id);
       return html`<p>${certificate.caProfile} · ${certificate.currentVersion ? 'Certificate issued' : job ? `Order ${job.state.replaceAll('_', ' ')}` : 'Not ordered'}</p>
-        ${certificate.currentVersion > 0 && html`<p>Continue to Targets to choose a consumer and check live delivery.</p>`}
         <div class="actions">
           ${!certificate.currentVersion && !certificate.totalBindings && !job && data.values.jobs &&
             actionButton('Issue test certificate…', { action: 'issue', data: { id: certificate.id } })}
@@ -208,129 +185,123 @@
         </div>`;
     });
   }
-  const connectionList = (values) => list(values.connectionProfiles?.connectionProfiles, 'No target connections configured.', (p) => {
-    const adapter = values.adapters?.adapters.find((a) => a.type === p.adapter);
-    const fixed = adapter?.connection;
-    const evidence = p.notContactedSinceRestore ? 'Not contacted since restore' : p.deviceIdentity ? 'Identity recorded at contact' : 'Not contacted yet';
-    return html`<p>${fixed && p.status === 'ok' ? 'Working' : p.statusDetail || evidence}</p>
-      ${fixed && html`<div class="actions">${V.app?.session?.activeTenantId ? V.fileButton('publicCredential', 'Download public credential', { id: p.id }) : html`<a class="button" href="/api/v1/connection-profiles/${encodeURIComponent(p.id)}/credential-certificate" download="vernimp-connection.cer">Download public credential</a>`}
-        ${actionButton('Test connection…', { action: 'test-connection', data: { id: p.id } })}
-        ${linkButton('Inventory and signing certificate', `#consumers/connections/${encodeURIComponent(p.id)}`)}</div>`}
-      ${adapter && !fixed && !adapter.capabilities.async_external_actor && !adapter.capabilities.in_process &&
-        html`<div class="actions">${V.connections.testDevice(p)}
-          ${linkButton('Manage pinned keys', `#consumers/connections/${encodeURIComponent(p.id)}/pins`)}
-          ${linkButton(p.status === 'credential_rejected' ? 'Replace credential…' : 'Manage connection', `#consumers/connections/${encodeURIComponent(p.id)}`)}</div>`}`;
-  });
-  const consumerList = (values) => list(values.consumers?.consumers, 'No consumers configured.', (item) => html`
-    <p>${values.adapters?.adapters.find((a) => a.type === item.adapter)?.display_name || item.adapter}</p>
-    <div class="actions">${linkButton('Open consumer', `#consumers/${encodeURIComponent(item.id)}`)}
-      ${linkButton('Add a binding', `#consumers/${encodeURIComponent(item.id)}/bind`)}</div>`);
-  const hostList = (values) => list(values.hosts?.hosts, 'No hosts enrolled.', (host) => html`
-    <p>${host.state === 'active' ? 'Active' : host.state === 'pending' ? 'Awaiting confirmation' : host.state}</p>
-    ${linkButton(host.state === 'pending' ? 'Review and confirm host' : 'Open host mode settings', `#hosts/${encodeURIComponent(host.id)}`)}`, (host) => host.hostname);
+  // A test certificate proves the source before anything is delivered.
+  function testIssuance(data, first) {
+    const made = testCertificates(data).length > 0;
+    const body = html`${listHost('issuance', issuanceList(data))}
+      ${made && html`<div class="actions setup-recheck">${actionButton('Refresh issuance status', { action: 'setup-refresh' })}</div>`}
+      ${now(editor('test-certificate', 'Define a test certificate'), !made)}`;
+    return first || made ? section('Try it with a test certificate', made ? '' : 'It stays in VERNIMP until you deliver it.', body)
+      : another('Try it with a test certificate', body);
+  }
   function scanList(values, runs = new Map()) {
     const restriction = V.discovery.scanRestriction(values.discoverySources?.scanAllowlist);
-    const jobs = list(values.discoveryScanJobs?.items, 'No Discovery scans configured.', (scan) => {
+    const jobs = list(values.discoveryScanJobs?.items, '', (scan) => {
       const run = runs.get(scan.id);
       return html`<p>${run ? html`Scan started. <a href="${run}">View live results</a>` : scan.lastRunState?.replaceAll('_', ' ') || 'No run recorded'}</p>
         <div class="actions">${actionButton('Edit…', { action: 'discovery-edit-scan', data: { id: scan.id } })}
           ${!restriction && actionButton('Run now', { action: 'discovery-run-scan', data: { id: scan.id },
             allowed: !scan.paused && !['queued', 'running'].includes(scan.lastRunState), reason: 'Resume this scan or wait for the current run to finish.' })}</div>`;
-    });
+    }, { page: '#discovery/scan-jobs' });
     return html`${restriction?.notice}<div class="actions">${linkButton('Monitor endpoints', '#discovery/monitored-endpoints')}
-      ${actionButton(restriction ? 'Prepare scan job…' : 'New Discovery scan…', { action: 'discovery-edit-scan', data: { id: '' } })}</div>
+      ${actionButton(restriction ? 'Prepare a scan…' : 'New Discovery scan…', { action: 'discovery-edit-scan', data: { id: '' } })}</div>
       ${jobs}`;
   }
+  const testSent = ({ notificationOutbox }) => (id) => notificationOutbox?.messages.find((m) => m.event === 'test' && m.channel_id === id)?.state === 'sent';
   const notificationsList = (values) => {
     const data = notificationData(values);
-    return data ? V.views['settings-notifications'].render(data, { embedded: true }) : html`<p>Could not load the notification settings.</p>`;
+    const total = data?.channels.length;
+    const sent = testSent(values);
+    if (data) data.channels = [...data.channels].sort((a, b) => addedFirst(a, b) || sent(a.id) - sent(b.id)).slice(0, total > SHOWN + 1 ? SHOWN : total);
+    const rest = total > SHOWN + 1 && html`<p class="setup-rest"><a href="#settings/notifications">Show all ${total} channels</a></p>`;
+    return data ? html`${V.views['settings-notifications'].render(data, { embedded: true, rest })}` : html`<p>Could not load the notification settings.</p>`;
   };
 
-  function platform({ health, backupStatus, monitoringStatus }) {
+  function platform({ health, backupStatus }) {
     const backup = backupStatus?.lastBackup;
     const manual = backupStatus?.manualBackup;
-    const offset = health?.clockOffset;
-    return html`<p>Check that this host is ready to run VERNIMP and that you can recover the installation.</p>
-      <div class="setup-checks">
-        <div><h3>1. Check the host and recovery</h3>${definitions([
-          ['Server', health?.status === 'ok' ? chip('success', 'Answering') : 'Health unavailable'],
-          ['Free disk', html`On the host, run <code>df -h</code> for the database and backup volumes. Check that both have room for the database and retained archives.`],
-          ['Server clock', html`${checkedAt(health?.serverTime)}<small>${offset
-            ? `Recorded difference from a CA: ${offset.seconds} s. Check that the host reports time synchronisation.`
-            : 'No CA clock comparison is recorded. Check time synchronisation on the host.'} Run <code>timedatectl show -p NTPSynchronized</code>.</small>`],
-          ui.inTenant() ? ['Backup archive', 'Backups cover the whole installation. The server administrator exports them while the service is stopped.'] : ['Backup archive', manual?.lastResult?.outcome === 'unconfirmed'
-            ? html`<strong>Last manual backup unconfirmed.</strong><small>Choose Open Backup to check the archive and audit history before starting another backup.</small>`
-            : html`${backup ? html`${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}` : backupStatus ? 'No backup recorded' : 'Backup status unavailable'}<small>${manual?.state === 'ready' && 'Choose Open Backup, then Back up now to create a local archive. '}Copy the archives and configuration off the host. Store the key separately as described in the runbook.</small>`],
-          ['External heartbeat', enabled(monitoringStatus?.heartbeat.enabled)],
-          ...(ui.inTenant() ? [] : [['Prometheus metrics', enabled(monitoringStatus?.metrics.enabled)]]),
-        ])}</div>
-        <div>
-          <h3>2. Check console HTTPS and trust</h3>
-          <p>Current browser address <code class="break">${location.origin}</code></p>
-          ${health?.consoleNamesWithoutCertificate?.length ? html`<p class="notice">No certificate for ${health.consoleNamesWithoutCertificate.join(', ')}.</p>` : ''}
-          <p>Open the intended address in each operator's browser and verify the certificate. Compare the internal CA fingerprint through a separate channel before trusting it.</p>
-          ${links(['Review server trust', '#settings/trust'], ['Open Backup', '#settings/backup'], ['Configure monitoring', '#settings/monitoring'])}
-        </div>
-      </div>
-      <details class="destination"><summary>Server settings for your first delivery</summary>
-        <p>Have the server administrator review <code class="break">/etc/vernimp/vernimpd.json</code> before configuring a target. These settings require a service restart. Choose only the access you need.</p>
-        <ul class="spaced-list">
-          <li><strong>Agents</strong> need a private <code>worker_listen</code> address. It starts disabled.</li>
-          <li><strong>HTTP-01 and TLS-ALPN-01</strong> need <code>http_validation_listen</code> or <code>tls_validation_listen</code>, an address that the CA reaches on port 80 or 443. Both start disabled. DNS validation needs neither.</li>
-          <li><strong>EST</strong> needs <code>est_listen</code>, an address that devices reach directly. It starts disabled.</li>
-          <li><strong>Staging DNS</strong> needs a test zone in <code>staging_zones</code>. No zones qualify by default.</li>
-          <li><strong>Device access</strong> uses <code>lab_networks</code> or <code>staging_device_networks</code> for isolated targets. Empty lists allow no addresses. Production uses a separate approved scope.</li>
-        </ul>
-      </details>
-      <p class="hint">Health and backup records cannot prove clock synchronisation, off-host recovery, client certificate trust or target connectivity.</p>
-      <div class="actions setup-recheck"><button type="button" data-setup-action="recheck">Check again</button></div>`;
+    const unconfirmed = manual?.lastResult?.outcome === 'unconfirmed';
+    // The page's clock follows the server, so the gap to this computer is what the page had to add.
+    const apart = health?.serverTime ? Math.abs(Date.parse(health.serverTime) - Date.now()) : 0;
+    return html`${ui.inTenant() ? html`<p>The administrator of the server makes the backups. They cover the whole installation, this tenant included.</p>`
+      : unconfirmed ? html`<p class="notice"><strong>Last manual backup unconfirmed.</strong> Check the archive before you start another one.</p>`
+      : backup ? html`<p>${backup.authenticated ? 'Verified backup' : 'Recorded backup'} at ${checkedAt(backup.createdAt)}. From now on one is made every day.</p>
+          <p><strong>Keep two files off this server, in two different places:</strong> the newest <code class="break">.vbackup</code> file from the folder <code class="break">backups</code> beside the database, and the key <code class="break">/etc/vernimp/kek</code>. With both, one command brings a lost server back.</p>`
+      : !backupStatus ? html`<p>Could not load the backup status.</p>`
+      : html`<p>With a backup and its key you can restore everything on a new server. After this one, VERNIMP makes one every day.</p>`}
+      ${!ui.inTenant() && html`${!backup && !unconfirmed && manual?.state === 'ready'
+        ? html`<div class="actions">${actionButton('Back up now', { action: 'setup-backup', tone: 'primary' })}</div>`
+        : links(['Open Backup', '#settings/backup'])}
+        <p id="setup-backup-status" role="status"></p>`}
+      ${apart >= 60e3 && html`<div class="notice"><p><strong>The clocks differ by ${ui.span(apart)}.</strong> The server says ${checkedAt(health.serverTime)}. Correct whichever clock is wrong: with a wrong time, CAs refuse orders and sign-in fails.</p>
+        <button type="button" data-setup-action="recheck">Check again</button></div>`}
+      ${health?.consoleNamesWithoutCertificate?.length ? html`<p class="notice">No certificate for ${health.consoleNamesWithoutCertificate.join(', ')}.</p>` : ''}`;
   }
 
-  function signIn({ signInConfig: config, ldapConfig, tenantLDAPConfig }) {
-    return html`${ui.inTenant() && section('Sign-in for the whole installation',
-      'The server administrator manages the console address and sign-in with Microsoft. In this tenant, you decide who gets which role.', '')}
-      ${ui.inTenant() ? tenantLDAPConfig ? V.views['settings-signin'].render({ tenantLDAPConfig }, { embedded: true }) : html`<p>Could not load the LDAP settings. You can continue with local sign-in.</p>` : html`${section('1. Console address', html`<code class="break" id="setup-console-origin">${signInOrigin(config) || 'Unavailable'}</code>`,
-      html`<p>This is the address used for sign-in. In Console address, set up HTTPS for the console, API and MCP, choose the agent link or change the server address.</p>${links(['Console address', '#settings/address'])}`)}
-      ${config ? V.views['settings-signin'].render({ ...config, ldapConfig }, { embedded: true }) : html`<p>Could not load the sign-in settings. You can continue with local sign-in.</p>`}`}
-      ${section('Teams', html`<p>Assign ${ui.inTenant() ? 'local users' : 'local users and directory groups'} permission to read or manage a team's certificates and consumers.${ui.inTenant() && ' LDAP groups cannot give team access in a tenant.'}</p>`,
-        links(['Open Teams', '#settings/teams']))}
-      ${section('Requesters', html`<p>Choose the Requester role for local users or directory groups that need My requests and New request.</p>`,
-        links(['Open Users', '#settings/users'], ['Open Requests', '#requests']))}`;
+  function signIn(values, selection) {
+    const { signInConfig: config, ldapConfig, tenantLDAPConfig } = values;
+    const tenant = ui.inTenant();
+    const picked = signInAnswer(values, selection);
+    const settings = tenant ? tenantLDAPConfig && { tenantLDAPConfig } : config && { ...config, ldapConfig };
+    const embedded = (part) => settings ? V.views['settings-signin'].render(settings, { embedded: true, part }) : html`<p>Could not load the sign-in settings. Local accounts keep working.</p>`;
+    const ldap = directory(values);
+    return html`${choice('signin', '', [
+      ['local', 'Only local accounts', 'People you add in VERNIMP.'],
+      !tenant && ['microsoft', 'Microsoft Entra ID', 'The accounts of Microsoft 365 or Azure.'],
+      ['ldap', 'LDAP directory', 'Active Directory, OpenLDAP or FreeIPA.'],
+    ].filter(Boolean), picked)}
+      ${branch('local', picked, html`<p>Add a second administrator, so that one lost password never locks you out.</p>${links(['Open Users', '#settings/users'])}`)}
+      ${!tenant && branch('microsoft', picked, embedded('microsoft'), !config?.tenantId)}
+      ${branch('ldap', picked, embedded('ldap'), !ldap?.active && !ldap?.canActivate)}`;
   }
 
   function sources(data) {
-    const { values } = data;
-    return html`
-      ${section('1. Choose a certificate authority',
-        html`Start with Let’s Encrypt staging. For an unlisted ACME issuer that supports DNS-01 or existing authorizations, select <strong>Another ACME CA</strong>. Production issuance needs named approval. The optional directory test only reads the directory and needs no approval. Some issuers require External Account Binding.
-          If your issuer signs uploaded requests, <a href="#certificates/manual/new">create a manual CSR</a> instead. You’ll need to return the signed certificate at each renewal. Skip this step if you only import certificates.`,
-        html`${values.caCatalogue && editor('ca', 'Add an ACME CA')}${editor('issuing-ca', 'Create a VERNIMP CA')}${editor('adcs', 'Add Microsoft AD CS')}`)}
-      ${section('2. Review configured sources',
-        'For a VERNIMP CA, activate the root or upload the signed certificate for a subordinate. ACME account registration is recorded after first use. To change contact, trust or address settings, edit the profile under Settings → Certificate authorities.',
-        html`${listHost('sources', sourceList(values))}
-          ${links(['Edit ACME profiles', '#settings/ca'], ['Manage External Account Binding credentials', '#settings/ca'])}`)}
-      ${section('3. Check issuance',
-        'Create an unbound certificate and issue it explicitly to check signing. For ACME, use a lab or staging DNS provider unless the CA already validated every name on this account. You can leave this test until later.',
-        html`${testProfiles(values).caProfiles.length ? editor('test-certificate', 'Define a test certificate') : html`<p>Set up an active lab or staging CA.</p>`}
-          ${listHost('issuance', issuanceList(data))}
-          ${testCertificates(data).length ? actionButton('Refresh issuance status', { action: 'setup-refresh' }) : ''}`)}
-      ${V.views['settings-acme'] && section('4. Offer ACME enrollment',
-        'If clients will request certificates from VERNIMP, configure an ACME server profile and its enrollment approvals.',
-        links(['ACME server profiles', '#settings/acme']))}
-      ${V.views['settings-scep'] && section('5. Offer SCEP or EST enrollment',
-        'If printers, network devices or managed clients will request certificates through SCEP or EST, create a profile for them. It issues from an active VERNIMP CA, from Microsoft AD CS through a Windows agent, or from an ACME CA through a DNS provider. EST also needs its own listener on the server.',
-        links(['SCEP and EST profiles', '#settings/scep']))}`;
+    const { values, selection } = data;
+    const profiles = values.caProfiles?.caProfiles || [];
+    const picked = selection.sources;
+    const pick = html`${choice('sources', profiles.length ? 'Which kind?' : '', [
+      ['public', 'A public CA', 'Let’s Encrypt and others. Browsers trust it.'],
+      ['own', 'A CA of my own, here', 'For names inside your network.'],
+      ['adcs', 'Our Microsoft AD CS', 'Your Windows CA signs, through an agent.'],
+      ['existing', 'Certificates I already have', 'Found on your systems, or signed by hand.'],
+    ], picked)}
+      ${branch('public', picked, html`<p>Start with a test CA. Browsers do not trust it. Add the production CA when the first delivery works.</p>
+        ${values.caCatalogue ? editor('ca', 'Add an ACME CA') : html`<p>Could not load the list of CAs.</p>`}`)}
+      ${branch('own', picked, html`<p>VERNIMP creates the CA and keeps its key encrypted. Your computers accept its certificates once they trust this CA.</p>${editor('issuing-ca', 'Create a VERNIMP CA')}`)}
+      ${branch('adcs', picked, editor('adcs', 'Add Microsoft AD CS'))}
+      ${branch('existing', picked, html`<p>No source is needed for these. Discovery finds the certificates that your systems use now, and you decide which ones VERNIMP takes over. For a CA that only signs uploaded requests, VERNIMP prepares each request and you return the certificate.</p>
+        ${links(['Open Discovery', '#discovery'], ['Create a manual CSR', '#certificates/manual/new'])}`)}`;
+    const internal = testProfiles(values).caProfiles.some((p) => p.source !== 'acme');
+    return html`${!values.caProfiles && html`<p class="notice">Could not load the certificate authorities.</p>`}
+      ${profiles.length > 0 && section('Your sources', '', listHost('sources', sourceList(values)))}
+      ${(internal || testCertificates(data).length > 0) && testIssuance(data, !values.certificates?.certificates.length && profiles.length <= SHOWN)}
+      ${needsDNS(values) && signs(values) && !values.dnsProfiles?.dnsProfiles.length && html`<p class="next-step"><strong>Next.</strong> The CA asks for proof that the names are yours.</p>`}
+      ${profiles.length ? another('Add another source', pick) : pick}
+      ${more(
+        !ui.inTenant() && [['Console address', '#settings/address'], 'The name people open, and its certificate. One from a CA that browsers trust ends the warning for everyone.'],
+        ui.settingOpen('trust') && [['Review server trust', '#settings/trust'], 'Accept the certificate of this server on one computer.'],
+        [['Edit ACME profiles', '#settings/ca'], 'Contact, trust and address of a CA.'],
+        [['Manage External Account Binding credentials', '#settings/ca'], 'Some public CAs hand out a key for the first contact.'],
+        V.views['settings-acme'] && [['ACME server profiles', '#settings/acme'], 'Let certbot and other clients get certificates from VERNIMP.'],
+        V.views['settings-scep'] && [['SCEP and EST profiles', '#settings/scep'], 'Let printers, network devices and managed clients do the same.'],
+        serverSettings() && [['EST listener', '#settings/server/listeners?setting=est_listen'], 'Devices that use EST need an address of their own. It is off at first.'],
+        serverSettings() && [['Private CAs and test directories', '#settings/server/cas'], 'An ACME CA in your own network needs its address there first, a lab or staging CA its root.'],
+        serverSettings() && [['Console access under Server settings', '#settings/server/console'], 'The address and port of the console, the names it answers to and the server address in links.'])}`;
   }
 
-  function dns(values, results) {
-    return html`
-      ${section('1. Add a DNS provider',
-        'DNS-01 proves you control the requested names. Choose a provider and give it access only to the required zones. You can skip this for imports, a VERNIMP CA or ACME orders that only use names already validated by the CA.',
-        values.dnsProviders?.providers.length ? editor('dns', 'Add a DNS provider') : html`<p>No DNS provider types are available.</p>`)}
-      ${section('2. Test the provider',
-        'Test writes a temporary TXT record and checks it using the provider’s supported steps. Open the results to see what happened, including cleanup. Continue when you are ready to choose delivery targets.',
-        html`${listHost('dns', dnsList(values, results))}
-          ${links(['Replace DNS provider credentials', '#settings/dns'])}`)}`;
+  function dns(data) {
+    const { values, dnsResults } = data;
+    const profiles = values.dnsProfiles?.dnsProfiles || [];
+    const needed = needsDNS(values);
+    return html`<p>${needed ? 'A public CA checks this before each certificate. VERNIMP answers with a short-lived record in your DNS and removes it again.'
+      : 'Only a public CA asks for this. The sources you have do not need it.'}</p>
+      ${profiles.length > 0 && section('Your DNS providers', '', listHost('dns', dnsList(values, dnsResults)))}
+      ${profiles.length > 0 && testProfiles(values).caProfiles.length > 0 && testIssuance(data, !values.certificates?.certificates.length && profiles.length <= SHOWN)}
+      ${values.dnsProviders?.providers.length ? now(editor('dns', 'Add a DNS provider'), needed && !profiles.length) : html`<p>Could not load the DNS providers.</p>`}
+      ${more(
+        [['Replace DNS provider credentials', '#settings/dns'], 'Change the access of a provider you have.'],
+        serverSettings() && [['Answer without DNS', '#settings/server/listeners'], 'The CA can also ask port 80 or 443 of this server. That needs its own listener.'],
+        serverSettings() && [['DNS servers and staging zones', '#settings/server/dns'], 'Zones that exist only in your network need private DNS servers. Staging needs a zone listed for tests.'])}`;
   }
 
   function verificationHint(kind) {
@@ -343,10 +314,10 @@
   }
 
   function serviceGuide(catalogue) {
-    if (!catalogue) return html`<p>Could not load supported services. Reopen Targets to try again.</p>`;
+    if (!catalogue) return html`<p>Could not load supported services. Open this step again.</p>`;
     const systems = catalogue.adapters.filter((a) => a.binding_kinds?.length);
-    if (!systems.length) return html`<p>No delivery adapters are available. You can still monitor a service below.</p>`;
-    return html`<details class="setup-editor" id="setup-services">
+    if (!systems.length) return html`<p>No delivery adapters are available. You can still watch a system.</p>`;
+    return html`<details class="setup-more" id="setup-services">
       <summary>Find a supported service</summary>
       <label for="setup-service-search">System or service</label>
       <input id="setup-service-search" type="search" placeholder="Search by name" autocomplete="off" spellcheck="false">
@@ -380,125 +351,87 @@
         system.hidden = count === before;
       }
       status.textContent = count ? `${count} matching ${count === 1 ? 'service' : 'services'}` :
-        'No match. Try the service name or file format. For expiry checks, use Monitor endpoints below.';
+        'No match. Try the service name or file format. To watch its expiry, open Only watch a system.';
     };
   }
 
+  // The step is the start of "Add a certificate" itself. The rest of that flow has pages of its own.
   function targets(values) {
-    const adapters = values.adapters?.adapters || [];
-    return html`
-      ${section('1. Choose how to connect',
-        'Choose one path for your system. For expiry checks alone, use monitoring below.',
-        html`${serviceGuide(values.adapters)}<h4>Windows or Linux agent</h4>
-          <p>Prepare the package, create a code and enroll from the machine. Confirm the pending host and inspect it before allowing delivery. On Linux, the inspection lists the services that use a certificate and the local commands that allow a delivery.</p>
-          <div class="actions">${actionButton('Download agent', { action: 'agent-downloads' })}
-            ${actionButton('Add a host…', { action: 'add-host' })}${linkButton('Open Hosts', '#hosts')}</div>
-          ${listHost('hosts', hostList(values))}
-          <h4>Appliance or cloud API</h4>
-            ${links(['Device addresses', '#settings/devices'])}
-          <p>Use an existing connection or add one. Confirm its TLS identity and register any required public credential before testing.</p>
-          ${adapters.some((a) => !a.capabilities.async_external_actor) && editor('connection', 'Add a target connection')}${listHost('connections', connectionList(values))}
-          ${values.connectionProfiles?.connectionProfiles.length > 0 && links(['Manage connections', '#consumers/connections'])}`)}
-      ${section('2. Add a consumer',
-        'A consumer is the system that receives the certificate. Its binding names the service and authorizes where the key can go. After saving, choose the certificate and consumer below to check progress.',
-        html`${adapters.length > 0 && editor('consumer', 'Add a consumer')}${listHost('consumers', consumerList(values))}`)}
-      ${firstDelivery(values)}
-      ${section('Monitoring and discovery',
-        'Monitor a service to track expiry without delivering a certificate.',
-        listHost('scans', scanList(values)))}`;
+    return html`${values.secure ? V.views.secure.render(values.secure, { embedded: true }) : html`<p class="notice">Could not load your systems. Open this step again.</p>`}
+      ${another('Only watch a system', html`<p>VERNIMP warns you before its certificate expires. Nothing is delivered.</p>${listHost('scans', scanList(values))}`)}
+      ${serviceGuide(values.adapters)}
+      ${more(
+        [['Device addresses', '#settings/devices'], 'The networks VERNIMP may contact.'],
+        [['Manage connections', '#consumers/connections'], 'Credentials, identity and pinned keys of appliances and cloud services.'],
+        [['Open Agents', '#agents'], 'Every server with an agent. Confirm new ones here.'],
+        serverSettings() && [['Address for agents', '#settings/server/listeners?setting=worker_listen'], 'Agents need an address of this server to connect to. It is off at first.'],
+        serverSettings() && [['Computers that may join', '#settings/server/agents'], 'Whether a server may ask to join without a code.'],
+        serverSettings() && [['Networks of lab, staging and production', '#settings/server/devices'], 'An address in none of them is refused.'])}`;
   }
 
   function notifications(values) {
-    return html`
-      ${section('1. Choose a channel',
-        'Add a destination for alerts and approval reminders. The channel type determines which credentials are needed. Leave channels empty to keep checking alerts in the console.',
-        values.notificationKinds?.kinds.length ? editor('channel', 'Add a notification channel') : html`<p>No notification channel types are available.</p>`)}
-      ${section('2. Send a test and review rules',
-        'Send one labelled test to confirm how the destination responds, then review the rules. Rules decide what to send, when to send it and which channels receive it.',
-        listHost('notifications', notificationsList(values)))}`;
+    const channels = values.notificationChannels?.channels;
+    const kinds = values.notificationKinds?.kinds.length;
+    return html`${!channels ? html`<p>Could not load the notification settings.</p>` : !channels.length && html`<p>The first channel also gets rules for failures, approvals and a weekly summary.</p>`}
+      ${channels?.length > 0 && listHost('notifications', notificationsList(values))}
+      ${kinds ? now(editor('channel', 'Add a notification channel'), channels?.length === 0) : html`<p>No notification channel types are available.</p>`}
+      ${more([['Configure monitoring', '#settings/monitoring'], 'Be told when VERNIMP itself stops.'])}`;
   }
 
-  function policies({ mcpSettings: mcp, approvals, productionAgentUpdates, policy, cleanup }) {
-    const standing = approvals?.approvals.filter((item) => item.kind === 'standing' && item.state === 'active');
-    const agentModes = { automatic: 'Automatic', manual: 'Manual', off: 'Off' };
-    return html`${section('1. Review renewal and rollback',
-      `Choose how often VERNIMP retries and when it warns you${ui.inTenant() ? '' : ', including the maximum backup age'}. Turn automatic rollback off if an operator will handle every failed verification.`,
-      policy ? editor('policy', 'Edit renewal policy') : html`<p>Could not load the renewal policy.</p>`)}
-      ${section('2. Choose how long expired certificates stay',
-      'Set a number of days for each environment, or keep everything without limit. Production stays without limit until you set a period and confirm it. The latest version of an active certificate is never deleted.',
-      cleanup ? editor('retention', 'Edit certificate retention') : html`<p>Could not load certificate retention.</p>`)}
-      ${section('3. Review updates, access and approvals', 'Choose which actions run automatically and when a person must approve them.', html`
-      ${definitions([
-        ['Agent updates', api.ENDPOINTS.productionAgentUpdates
-          ? html`Production default ${agentModes[productionAgentUpdates?.default] || 'unavailable'}.
-            Choose Automatic, Manual or Off in ${ui.inTenant() ? 'Agent updates' : 'Platform updates'}. For lab and staging, the automatic switch is under Hosts.`
-          : 'Agent update policies become available with the agent updates feature.'],
-        ['MCP access', enabled(mcp?.enabled)],
-        ['MCP console approvals for lab and staging', enabled(mcp?.labApprovalRequired)],
-        ['MCP console approvals for production', enabled(mcp?.productionApprovalRequired)],
-        ['Active standing approvals', standing ? String(standing.length) : 'Unavailable'],
-      ])}
-      <p>Use the MCP settings to switch access or either approval requirement off. Open a certificate to approve unattended renewal for the actions and bindings you choose. Standing approvals have no end date by default. You can set an end date, revoke the approval or pause renewal.</p>
-      <p>Set the review period for replaced certificates that are still on devices under Certificate retention on devices. Under Cleanup, you can also choose how long old job records stay. In <a href="#settings/users">Settings → Users</a>, use Certificate requests to allow or block submissions and approvals. Automatic review requires matching rules in the server configuration.</p>
-      ${links(['Default renewal time', '#settings/policy'], ['Certificate retention on devices', '#consumers/retention'], ['Cleanup', '#settings/cleanup'], ['Customer report sender', '#settings/reports'], ['Open certificates', '#certificates'], ['Discovery networks and expiry warning', '#discovery/sources'], ['MCP access and approval settings', '#settings/mcp'], ['Review standing approvals', '#approvals'],
-        ui.inTenant() ? ['Production agent updates', '#settings/updates'] : ['Platform update schedule and repository access', '#settings/updates'], ...(api.ENDPOINTS.productionAgentUpdates ? [['Hosts', '#hosts']] : []))}`)}`;
-  }
-
-  function review(state, values) {
-    const deferred = steps.filter((step) => state.steps[step.id] === 'deferred');
-    const details = {
-      administrator: 'Administrator access',
-      platform: ui.inTenant() ? 'Managed on the server' : values.backupStatus?.manualBackup?.lastResult?.outcome === 'unconfirmed' ? 'Last manual backup unconfirmed'
-        : values.backupStatus ? (values.backupStatus.lastBackup ? 'Backup recorded' : 'No backup recorded') : 'Backup status unavailable',
-      signin: ui.inTenant() ? 'Managed on the server' : signInOrigin(values.signInConfig) || 'Sign-in address unavailable',
-      sources: inventory(values.caProfiles?.caProfiles),
-      dns: inventory(values.dnsProfiles?.dnsProfiles),
-      targets: inventory(values.consumers?.consumers),
-      notifications: inventory(values.notificationChannels?.channels),
-      policies: `MCP ${enabled(values.mcpSettings?.enabled).toLowerCase()}`,
-    };
-    return html`<p>${state.finished ? 'Guide finished. These settings reflect the current installation.' : 'Review the current settings. Finishing the guide records your review.'}</p>
-      ${firstDelivery(values)}
-      <h3>1. Review your settings</h3>
-      ${definitions(steps.filter((step) => step.href).map(({ id, label, href }) => [
-        ui.settingLink(href, label), details[id],
-      ]))}
-      <p id="setup-deferred"><strong>Deferred during the guide</strong> ${deferred.length ? deferred.map((step) => step.label).join(', ') : 'None'}</p>
-      <h3>2. Finish and open Overview</h3><p>Finishing records your progress and opens Overview. It issues no certificates, starts no deliveries and changes no targets.</p>`;
+  function policies(state, values) {
+    const { mcpSettings: mcp, approvals, productionAgentUpdates, policy, cleanup } = values;
+    const open = steps.filter((step) => state.steps[step.id] === 'deferred' && step.id !== state.step && !notNeeded(step.id, values));
+    const standing = approvals?.approvals.filter((item) => item.kind === 'standing' && item.state === 'active').length;
+    const agentModes = { automatic: 'Installed automatically', manual: 'Wait for a person', off: 'Off' };
+    const periods = Object.values(cleanup?.certificates?.policy || {});
+    const limited = periods.some((p) => p.keyDays !== null || p.recordDays !== null);
+    const hours = Math.round(policy?.renewalSpacingMinutes / 60);
+    return html`${definitions([
+      ...(policy ? [
+        ['Renewal', policy.renewalSharePercent ? `Starts when ${policy.renewalSharePercent}% of the lifetime is left` : 'Starts when the CA recommends it, otherwise after two thirds of the lifetime'],
+        ['A renewal fails', `${policy.renewalAttempts} attempts, ${hours} ${hours === 1 ? 'hour' : 'hours'} apart, then an alert`],
+        ['A delivery fails', policy.autoRollback ? 'The previous certificate comes back' : 'Waits for a person'],
+        ['A certificate expires', `Alert ${policy.expiryAlertDays ?? 14} days before`],
+      ] : [['Renewal', 'Could not be loaded']]),
+      ['Expired certificates', !cleanup ? 'Could not be loaded' : limited ? 'Deleted after the period you set' : 'Kept without limit'],
+      ...(api.ENDPOINTS.productionAgentUpdates ? [['Agent updates in production', agentModes[productionAgentUpdates?.default] || 'Could not be loaded']] : []),
+      ['Production', standing ? `${standing} standing ${standing === 1 ? 'approval' : 'approvals'}. Everything else asks by name` : 'Always asks for an approval by name'],
+      ['AI assistants (MCP)', mcp == null ? 'Could not be loaded' : !mcp.enabled ? 'No access' : `Access on. ${mcp.productionApprovalRequired ? 'Production needs an approval in the console' : 'Production needs no approval in the console'}`],
+    ])}
+      ${open.length > 0 && html`<p id="setup-deferred"><strong>Left for later:</strong> ${open.map(({ href, label }, i) => html`${i > 0 && ', '}${ui.settingLink(href, label)}`)}.</p>`}
+      ${another('Change renewal or retention', html`<div class="setup-branch">${policy && editor('policy', 'Edit renewal policy')}${cleanup && editor('retention', 'Edit certificate retention')}</div>`)}
+      ${more(
+        [['Default renewal time', '#settings/policy'], 'How early every certificate is renewed.'],
+        [['Review standing approvals', '#approvals'], 'What may run in production without asking again. Give one on the page of a certificate.'],
+        [['MCP access and approval settings', '#settings/mcp'], 'What AI assistants may do.'],
+        [ui.inTenant() ? ['Production agent updates', '#settings/updates'] : ['Platform update schedule and repository access', '#settings/updates'], 'When VERNIMP and its agents update.'],
+        api.ENDPOINTS.productionAgentUpdates && [['Agents', '#agents'], 'Agent updates in lab and staging.'],
+        [['Certificate retention on devices', '#consumers/retention'], 'How long replaced certificates stay on your systems.'],
+        [['Cleanup', '#settings/cleanup'], 'How long old job records stay.'],
+        [['Discovery networks and expiry warning', '#discovery/sources'], 'Where VERNIMP may look for certificates.'],
+        [['Open Teams', '#settings/teams'], ui.inTenant() ? 'Assign local users permission to a team’s certificates. LDAP groups cannot give team access in a tenant.' : 'Let a group see or manage only its own certificates.'],
+        [['Certificate requests', '#settings/users'], 'Who may ask for a certificate and who approves. People with the role Requester ask under Requests.'],
+        serverSettings() && [['Request rules, scan networks and update source', '#settings/server'], 'Rules that approve requests by themselves.'],
+        [['Customer report sender', '#settings/reports'], 'Name and address in reports to customers.'])}`;
   }
 
   function content(data) {
     const { state, values } = data;
     switch (state.step) {
-      case 'welcome':
-        return html`<p>Start with one isolated service and a test certificate. Keep production credentials and targets separate.</p>
-          ${section('From setup to a live check', 'The guide saves your progress. You can return through Settings → Setup guide.', definitions([
-            ['Access and recovery', 'Keep a local recovery administrator. Review trust, clock and backup status.'],
-            ['Certificate sources', 'Choose a lab or staging CA. For ACME, choose DNS validation or use only names already validated by the CA.'],
-            ['Targets', 'Connect the system or enroll an agent. Bind the certificate to the service, preview delivery and check the live leaf.'],
-            ['Review', 'Confirm fingerprint, chain and TLS name separately. Finishing the guide only records your progress.'],
-          ]))}`;
-      case 'administrator':
-        return html`${section('1. Confirm your administrator account', state.fresh
-          ? 'You chose the administrator’s permanent password during bootstrap. The temporary setup token was used to create the account.'
-          : 'This installation already has an administrator. Keep access to the existing account.')}
-          ${section('2. Keep recovery access', 'Keep a local recovery administrator before configuring directory sign-in.', links(['Open Users', '#settings/users']))}`;
       case 'platform':
         return platform(values);
       case 'signin':
-        return listHost('signin', signIn(values));
+        return listHost('signin', signIn(values, data.selection));
       case 'sources':
         return sources(data);
       case 'dns':
-        return dns(values, data.dnsResults);
+        return dns(data);
       case 'targets':
         return targets(values);
       case 'notifications':
         return notifications(values);
       case 'policies':
-        return policies(values);
-      case 'review':
-        return review(state, values);
+        return policies(state, values);
     }
   }
 
@@ -513,23 +446,24 @@
     return html`<div class="setup-layout" data-setup-step="${active.id}">
       <section class="setup-rail" aria-label="Guide progress">
         <div class="setup-rail-header">
-          <p class="setup-progress-label">Guide step ${index + 1} of ${steps.length}</p>
+          <p class="setup-progress-label">Step ${index + 1} of ${steps.length}</p>
           <button type="button" id="setup-rail-toggle" aria-label="Show steps, current: ${active.label}" aria-expanded="false" aria-controls="setup-steps">${active.label}<span class="setup-chevron" aria-hidden="true"></span></button>
         </div>
         <progress value="${index + 1}" max="${steps.length}" aria-label="Current setup step"></progress>
         <ol class="setup-steps" id="setup-steps">${steps.map((step, i) => {
           const current = i === index;
-          const saved = state.steps[step.id] === 'saved';
-          const status = current ? last && state.finished ? 'Finished' : 'In progress' : statusText[state.steps[step.id]];
+          const spared = !current && notNeeded(step.id, data.values);
+          const saved = !spared && state.steps[step.id] === 'saved';
+          const status = current ? last && state.finished ? 'Finished' : 'In progress' : spared ? 'Not needed' : statusText[state.steps[step.id]];
           return html`<li ${current && html`aria-current="step"`}>
             <span class="setup-step-number" aria-hidden="true">${!current && saved ? '✓' : i + 1}</span>
-            <span>${step.label}<small>${status}</small></span>
+            <span>${step.label}<small class="${!current && (spared || state.steps[step.id] === 'deferred') ? '' : 'visually-hidden'}">${status}</small></span>
           </li>`;
         })}</ol>
-        <p class="setup-rail-note">Reviewed means you visited the step. Check each service separately.</p>
       </section>
       <section class="panel setup-panel" aria-labelledby="setup-heading">
-        <h2 id="setup-heading" tabindex="-1">${active.id === 'signin' && ui.inTenant() ? 'Review who can sign in' : active.heading}</h2>
+        <h2 id="setup-heading" tabindex="-1">${active.id === 'platform' && ui.inTenant() ? 'Backups of this tenant' : active.heading}</h2>
+        ${listHost('goal', goal(data))}
         ${content(data)}
         <p class="error-text" id="setup-error" role="alert" tabindex="-1" hidden></p>
         <p id="setup-status" role="status"></p>
@@ -537,14 +471,15 @@
           ${button('pause', 'Finish later')}
           <div class="setup-step-actions">
             ${!first && button('back', 'Back')}
-            ${index > 1 && !last && button('defer', 'Set up later')}
-            ${active.id === 'administrator' && button('save', 'Save')}
-            ${last ? button('finish', 'Finish & open Overview', true) : button('continue', 'Continue', true)}
+            ${last ? button('finish', 'Finish & open Overview', true)
+              : html`<button type="button" id="setup-next" data-setup-action="${wayOn(data).action}">${wayOn(data).label}</button>`}
           </div>
         </div>
       </section>
     </div>`;
   }
+
+  const page = (data) => html`${V.settingsTitle('setup', data.state.step === steps[0].id && INTRO)}${screen(data)}`;
 
   function bind(root, data) {
     const layout = $('.setup-layout', root);
@@ -552,7 +487,7 @@
     const status = $('#setup-status', layout);
     const error = $('#setup-error', layout);
     const controls = [...layout.querySelectorAll('button[data-setup-action]')];
-    const nextButton = $('[data-setup-action="continue"]', layout);
+    const nextButton = $('#setup-next', layout); // the last step has none
     const railToggle = $('#setup-rail-toggle', layout);
     const scanRuns = new Map();
     const savingForms = new Set();
@@ -574,19 +509,56 @@
       }
       syncControls();
     });
+    const shown = (el) => !el.parentElement.closest('[hidden], details:not([open])');
+    // Show the form of the branch in view without another click.
+    function openBranch(scope = layout) {
+      const host = [...scope.querySelectorAll('[data-setup-open]:not([hidden])')].find(shown);
+      const form = host && $('[data-setup-editor]', host);
+      if (form) form.open = true;
+    }
+    // The goal and the way on are always drawn together, from the evidence in view.
     function syncPrimary() {
+      put($('[data-setup-list="goal"]', layout), goal(data));
       if (!nextButton) return;
-      const activeForm = $('[data-setup-editor][open] form', layout);
-      nextButton.type = activeForm ? 'submit' : 'button';
-      nextButton.textContent = activeForm ? 'Save & continue' : 'Continue';
-      if (activeForm) nextButton.setAttribute('form', activeForm.id);
+      const { action, label } = wayOn(data);
+      nextButton.dataset.setupAction = action;
+      if (action === 'defer') {
+        nextButton.type = 'button';
+        nextButton.textContent = label;
+        nextButton.classList.remove('primary');
+        nextButton.removeAttribute('form');
+        return;
+      }
+      const activeForm = [...layout.querySelectorAll('[data-setup-editor][open] form')].find(shown);
+      // A directory still needs its test after saving, so this step is never left by saving.
+      const saves = activeForm && data.state.step !== 'signin';
+      nextButton.type = saves ? 'submit' : 'button';
+      nextButton.textContent = saves ? 'Save & continue' : activeForm ? 'Continue without it' : label;
+      // The form in view has the main button.
+      const task = [...layout.querySelectorAll('.primary')].some((el) => el !== nextButton && shown(el) && !el.disabled);
+      nextButton.classList.toggle('primary', !activeForm && !task);
+      if (saves) nextButton.setAttribute('form', activeForm.id);
       else nextButton.removeAttribute('form');
     }
     layout.addEventListener('toggle', (event) => {
-      if (event.target.matches('[data-setup-editor]')) syncPrimary();
+      if (event.target.matches('.setup-more') && event.target.open) openBranch(event.target);
+      if (event.target.matches('[data-setup-editor], .setup-more')) syncPrimary();
     }, true);
+    layout.addEventListener('change', (event) => {
+      const id = event.target.dataset?.setupPick;
+      if (!id) return;
+      data.selection[id] = event.target.value;
+      for (const part of event.target.closest('fieldset').parentElement.querySelectorAll(':scope > [data-setup-branch]')) {
+        part.hidden = part.dataset.setupBranch !== event.target.value;
+        for (const form of part.querySelectorAll('[data-setup-editor]')) form.open = false;
+      }
+      openBranch(event.target.closest('fieldset').parentElement);
+      syncPrimary();
+    });
     const onSaved = (_result, submitter) => {
       if (!layout.isConnected || V.app.expired) return;
+      // The last step is ended only by Finish, so there is no progress to record.
+      if (data.state.step === steps.at(-1).id) return redraw(data.state, { success: 'Settings saved.' });
       return act(submitter === nextButton ? 'continue' : 'save', true);
     };
     const editors = [
@@ -594,38 +566,62 @@
       ['adcs', 'settings-ca-adcs', data.values.hosts],
       ['issuing-ca', 'issuing-ca-new', data.values.caCatalogue],
       ['dns', 'settings-dns-new', data.values.dnsProviders],
-      ['connection', 'connection-new', { adapters: data.values.adapters?.adapters.filter((adapter) => !adapter.capabilities.async_external_actor) }],
-      ['consumer', 'consumer-new', { ...data.values.adapters, ...data.values.connectionProfiles, ...data.values.hosts }],
       ['policy', 'settings-policy', data.values.policy],
     ];
     for (const [id, view, settings] of editors) {
       const host = $(`[data-setup-editor-host="${id}"]`, layout);
-      if (host) V.views[view].bind(root, settings, {}, { host, onSaved, labelledBy: `setup-${id}-title`, defaultEnvironment: 'staging' });
+      const taken = { ca: data.values.caProfiles?.caProfiles, dns: data.values.dnsProfiles?.dnsProfiles }[id]?.map((p) => p.name);
+      if (host) V.views[view].bind(root, settings, {}, { host, onSaved, labelledBy: `setup-${id}-title`, defaultEnvironment: 'staging', brief: true, taken });
     }
     const retentionHost = $('[data-setup-editor-host="retention"]', layout);
     if (retentionHost) V.views['settings-cleanup'].bindRetention(retentionHost, data.values.cleanup.certificates, { onSaved, labelledBy: 'setup-retention-title' });
     const channelHost = $('[data-setup-editor-host="channel"]', layout);
-    if (channelHost) V.views['settings-notifications'].bindChannel(channelHost, data.values.notificationKinds, { onSaved, labelledBy: 'setup-channel-title' });
+    if (channelHost) V.views['settings-notifications'].bindChannel(channelHost, data.values.notificationKinds, { onSaved, labelledBy: 'setup-channel-title', brief: true, taken: data.values.notificationChannels?.channels.map((c) => c.name) });
     const certificateHost = $('[data-setup-editor-host="test-certificate"]', layout);
     if (certificateHost) V.views['certificate-new'].bind(root, testProfiles(data.values), {}, {
-      host: certificateHost, labelledBy: 'setup-test-certificate-title', test: true,
+      host: certificateHost, labelledBy: 'setup-test-certificate-title', test: true, brief: true,
       onSaved(result, submitter) {
         data.testCertificates.add(result.id);
-        data.selection.certificate = result.id;
         return onSaved(result, submitter);
       },
     });
     function bindSignIn() {
       const { signInConfig, ldapConfig, tenantLDAPConfig } = data.values;
-      if (data.state.step === 'signin' && (signInConfig || tenantLDAPConfig)) V.views['settings-signin'].bind(layout, { ...signInConfig, ldapConfig, tenantLDAPConfig }, {}, { onSaved });
+      if (data.state.step === 'signin' && (signInConfig || tenantLDAPConfig)) V.views['settings-signin'].bind(layout, { ...signInConfig, ldapConfig, tenantLDAPConfig }, {}, { onSaved, brief: true });
     }
     bindSignIn();
+    if (data.values.secure) V.views.secure.bind(layout, data.values.secure, {}, { embedded: true });
+    V.setupGuide.open = true;
+    openBranch();
     syncPrimary();
+    // Which parts a step shows depends on what exists. A list alone is refreshed in place.
+    const shape = (values) => JSON.stringify(rowsOf(values).map((rows) => !!rows?.length).concat(verdict({ ...data, values }).met));
     V.actions.scope(layout, {
+      async backup(el) {
+        const manual = data.values.backupStatus?.manualBackup;
+        if (busy || manual?.state !== 'ready' || !manual.revision) return;
+        busy = true;
+        el.disabled = true;
+        syncControls();
+        error.hidden = true;
+        $('#setup-backup-status', layout).textContent = 'Creating and checking the archive…';
+        let failure = '';
+        try {
+          const archive = await api.call('createBackup', { body: { revision: manual.revision } });
+          if (!archive?.authenticated) throw new Error();
+        } catch (problem) {
+          if (problem.status === 401) return;
+          failure = problem.updateHold ? 'A platform update is running. Try again when it is finished.'
+            : problem.status === 409 ? problem.message.replace(/^conflict: /, '').replace(/^./, (c) => c.toUpperCase())
+            : 'The server did not confirm the backup. Open Backup and check the last archive before you start another one.';
+        } finally {
+          busy = false;
+        }
+        if (layout.isConnected) await redraw(data.state, failure ? { conflict: failure } : { success: 'Backup created and verified.' });
+      },
       get data() {
         return {
           ...notificationData(data.values), signInConfig: data.values.signInConfig, ldapConfig: data.values.ldapConfig, tenantLDAPConfig: data.values.tenantLDAPConfig,
-          connectionProfiles: data.values.connectionProfiles?.connectionProfiles || [],
           scans: data.values.discoveryScanJobs?.items || [], allowlist: data.values.discoverySources?.scanAllowlist, policy: data.values.discoveryPolicy,
           testCertificates: testCertificates(data),
         };
@@ -639,33 +635,20 @@
         scanRuns.set(id, path);
         return refresh();
       },
-      reload: data.state.step === 'sources' ? () => redraw(data.state, { success: 'Certificate sources refreshed.' }) : refresh,
+      reload: ['sources', 'dns'].includes(data.state.step) ? () => redraw(data.state, { success: 'Refreshed.' }) : refresh,
     });
     const services = $('#setup-services', layout);
     if (services) bindServiceSearch(services);
-    const deliveryHost = $('[data-setup-list="delivery"]', layout);
-    if (deliveryHost) deliveryHost.onchange = async (event) => {
-      const field = event.target.dataset.setupChoice;
-      if (!field) return;
-      data.selection[field] = event.target.value;
-      const version = ++refreshVersion;
-      const updated = { certificates: data.values.certificates, consumers: data.values.consumers };
-      const output = $('[data-delivery-result]', deliveryHost);
-      // Remove the previous pair's links immediately while its replacement loads.
-      put(output, html`<p role="status">Reading delivery evidence…</p>`);
-      await loadDelivery(updated, data.selection);
-      if (!layout.isConnected || V.app.expired || version !== refreshVersion) return;
-      data.values.delivery = updated.delivery;
-      put(output, deliveryResult(updated.delivery));
-    };
     async function refresh() {
       const version = ++refreshVersion;
       const { values } = await load(data.state, data.selection);
       if (!layout.isConnected || V.app.expired || version !== refreshVersion) return;
+      markAdded(values, data.values);
+      if (shape(values) !== shape(data.values)) return redraw(data.state, { focus: '#setup-heading' });
       data.values = values;
       for (const [name, render] of [
-        ['delivery', deliveryCheck], ['signin', signIn], ['sources', sourceList], ['connections', connectionList], ['consumers', consumerList],
-        ['hosts', hostList], ['scans', (values) => scanList(values, scanRuns)], ['notifications', notificationsList],
+        ['signin', (values) => signIn(values, data.selection)], ['sources', sourceList],
+        ['scans', (values) => scanList(values, scanRuns)], ['notifications', notificationsList],
       ]) {
         const host = $(`[data-setup-list="${name}"]`, layout);
         if (!host) continue;
@@ -677,6 +660,7 @@
         }
       }
       bindSignIn();
+      if (data.state.step === 'signin') openBranch();
       syncPrimary();
     }
     function showError(text) {
@@ -687,10 +671,11 @@
     async function redraw(state, { focus = '#setup-heading', success = '', conflict = '' } = {}) {
       const next = await load(state, data.selection);
       if (!layout.isConnected || V.app.expired) return;
+      markAdded(next.values, data.values);
       next.dnsResults = data.dnsResults;
       next.testCertificates = data.testCertificates;
       V.current.data = next;
-      put(root, html`${V.settingsTitle('setup')}${screen(next)}`);
+      put(root, page(next));
       bind(root, next);
       if (conflict) {
         const notice = $('#setup-error', root);
@@ -709,15 +694,20 @@
       status.textContent = action === 'recheck' ? 'Checking…' : 'Saving…';
       try {
         if (action === 'recheck') {
-          await redraw(await api.call('setupGuide'), { focus: '[data-setup-action="recheck"]', success: 'Platform checks refreshed.' });
+          await redraw(await api.call('setupGuide'), { focus: '[data-setup-action="recheck"]', success: 'Checked again.' });
           return;
         }
         const body = { version: data.state.version };
-        const state = action === 'finish'
+        let state = action === 'finish'
           ? await api.call('finishSetupGuide', { body })
           : await api.call('saveSetupGuide', { body: { ...body, action } });
+        // Without a public CA there is nothing to prove, so that step is passed over in both directions.
+        if (state.step === 'dns' && data.state.step !== 'dns' && !needsDNS({ caProfiles: await read('caProfiles') })) {
+          state = await api.call('saveSetupGuide', { body: { version: state.version, action: action === 'back' ? 'back' : 'defer' } });
+        }
         if (!layout.isConnected) return;
         if (action === 'pause' || action === 'finish') {
+          V.setupGuide.open = false;
           location.hash = '#overview';
           return;
         }
@@ -749,6 +739,7 @@
   }
 
   V.actions.register('setup-refresh', (el) => V.actions.context(el)?.reload());
+  V.actions.register('setup-backup', (el) => V.actions.context(el)?.backup(el));
 
   V.views['settings-setup'] = {
     title: 'Setup guide',
@@ -756,7 +747,7 @@
     parent: ['settings/ca', 'Settings'],
     form: true,
     load: async () => available() ? load(await api.call('setupGuide')) : null,
-    render: (data) => data ? html`${V.settingsTitle('setup')}${screen(data)}`
+    render: (data) => data ? page(data)
       : title('Setup guide', api.isSample() ? 'Open the live console to run the setup guide.' : 'Only administrators can run the setup guide.'),
     bind,
   };

@@ -196,7 +196,7 @@ func (s *Service) advanceCertificateRequest(ctx context.Context, req store.Certi
 		}
 		return s.linkPortalJob(ctx, req, job)
 	case store.RequestRenew:
-		job, _, err := s.doForceRenew(ctx, req.ReviewerID, req.Input.CertificateID, req.ID, ReissueChoice{})
+		job, _, err := s.doForceRenew(ctx, req.ReviewerID, req.Input.CertificateID, req.ID, ReissueChoice{}, nil)
 		if err != nil {
 			return s.failPortalAction(ctx, req, err)
 		}
@@ -313,6 +313,13 @@ func (s *Service) startPortalCertificate(ctx context.Context, req store.Certific
 }
 
 func (s *Service) failPortalAction(ctx context.Context, req store.CertificateRequest, err error) error {
+	if errors.Is(err, ErrConflict) { // the key can have been reported after the request was sent
+		if leaked, err := store.LeakedRequest(ctx, s.DB.SQL(), req.Input.CertificateID); err != nil {
+			return err
+		} else if leaked {
+			return s.setPortalState(ctx, req, store.RequestFailed, cause.KeyLeakedReason())
+		}
+	}
 	if errors.Is(err, authz.ErrRole) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) || errors.Is(err, store.ErrNotFound) {
 		return s.setPortalState(ctx, req, store.RequestFailed, "The requested action could not start. Ask a reviewer to check the certificate and its current state.")
 	}

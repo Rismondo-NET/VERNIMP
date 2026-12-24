@@ -256,7 +256,7 @@ func linuxLockStateTemps(parent int) (func(), error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	return func() { _ = unix.Close(fd) }, nil
+	return func() { linuxUnlock(fd) }, nil
 }
 
 func linuxCleanTempsAt(parent int) error {

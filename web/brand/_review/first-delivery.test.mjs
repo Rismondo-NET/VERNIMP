@@ -27,7 +27,7 @@ const consumer = { id: 'web', name: 'Web server', environment: 'lab', bindings: 
 function consoleViews(overrides = {}) {
   const calls = [];
   const answers = {
-    setupGuide: { step: 'review', steps: {} }, certificates: { certificates: [cert] },
+    setupGuide: { step: 'targets', steps: {} }, certificates: { certificates: [cert] },
     consumers: { consumers: [consumer] }, consumer, ...overrides,
   };
   const V = {
@@ -40,8 +40,8 @@ function consoleViews(overrides = {}) {
       },
     },
   };
-  const context = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL });
-  for (const script of ['ui', 'model', 'views-discovery', 'views-setup']) {
+  const context = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test' }, URL, URLSearchParams });
+  for (const script of ['ui', 'parts', 'model', 'views-discovery', 'secure-model', 'views-secure', 'views-setup']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), context);
   }
   V.ui.clock.now = () => Date.parse('2026-01-02T10:00:00Z');
@@ -54,13 +54,10 @@ test('setup directs the administrator to reconcile an unconfirmed manual backup 
     manualBackup: { state: 'ready', lastResult: { outcome: 'unconfirmed' } },
     lastBackup: { authenticated: true, createdAt: '2026-01-02T09:00:00Z' },
   };
-  for (const step of ['platform', 'review']) {
-    const view = consoleViews({ setupGuide: { step, steps: {} }, backupStatus });
-    const result = await view.review();
-    assert.match(result, /Last manual backup unconfirmed/);
-    assert.match(result, /href="#settings\/backup"/);
-    assert.doesNotMatch(result, /Verified backup|Backup recorded|Back up now/);
-  }
+  const result = await consoleViews({ setupGuide: { step: 'platform', steps: {} }, backupStatus }).review();
+  assert.match(result, /Last manual backup unconfirmed/);
+  assert.match(result, /href="#settings\/backup"/);
+  assert.doesNotMatch(result, /Verified backup|Backup recorded|Back up now/);
 });
 
 test('Targets describes installed services and their proof before a connection is created', async () => {
@@ -105,19 +102,16 @@ test('Targets checks scan approval before offering a run and keeps saved jobs ed
       assert.match(result, /New Discovery scan/);
     } else {
       assert.match(result, discoverySources ? /Scans are blocked/ : /Could not check the approved network ranges/);
-      assert.match(result, /Prepare scan job/);
+      assert.match(result, /Prepare a scan/);
       assert.doesNotMatch(result, /discovery-run-scan|Run a scan|New Discovery scan|scan_allow_cidrs/);
     }
   }
 });
 
-test('Overview and setup explain how to finish manual signing without starting an order', async () => {
+test('Overview explains how to finish manual signing', () => {
   const request = { ...cert, currentVersion: 0, state: 'pending', renewalSource: 'manual' };
   const inventory = { certificates: [request] };
-  const { model, review } = consoleViews({ certificates: inventory });
-  const result = await review();
-  assert.match(result, /upload the signed certificate and issuer chain/);
-  assert.doesNotMatch(result, /before issuing|An order can start/);
+  const { model } = consoleViews();
   const step = model.setupSteps({ ...inventory, caProfiles: [{ source: 'manual' }], dnsProfiles: [],
     connectionProfiles: [], consumers: [consumer], deployments: [] }).steps.find((s) => s.key === 'issue');
   assert.equal(step.label, 'Upload the signed certificate');
@@ -188,41 +182,46 @@ test('every configured listener needs a current fingerprint, independently of na
   assert.equal(model.setupDelivery(cert, delivery, { ...binding, versions: [] }).ready, false);
 });
 
-test('guide links a lab pair to binding review and displays endpoint evidence without starting work', async () => {
-  const initial = consoleViews({ consumer: { ...consumer, bindings: [] } });
-  assert.match(await initial.review(), /href="#consumers\/web\/bind\?certificate=cert"/);
-  const live = consoleViews();
-  const markup = await live.review();
-  assert.match(markup, /Verified live/);
-  assert.match(markup, /data-setup-list="delivery" aria-live="polite"/);
-  assert.match(markup, /service\.example\.test:443/);
-  assert.match(markup, /Intended leaf.*Configured leaf.*Served leaf.*trusted/s);
-  assert.match(markup, /href="#deployments\/delivery"/);
-  for (const { name, options } of [...initial.calls, ...live.calls]) {
-    assert.equal(options?.body, undefined);
-    assert.doesNotMatch(name, /probe|issue$|deploy|pair|save/i);
-  }
+test('First delivery is the start of "Add a certificate" and is done when VERNIMP has seen a certificate in use', async () => {
+  const system = { id: 'p/1', name: 'Edge <one>', adapter: 'sample', host: 'edge.example.test', port: 443, environment: 'lab' };
+  const answers = {
+    adapters: { adapters: [{ type: 'sample', display_name: 'Sample appliance', capabilities: {}, binding_kinds: [] }] },
+    connectionProfiles: { connectionProfiles: [system] }, hosts: { hosts: [] }, systemSetups: { systemSetups: [] },
+  };
+  const goal = async (change) => {
+    const view = consoleViews({ ...answers, ...change });
+    const text = await view.review();
+    assert.deepEqual(view.calls.filter(({ options }) => options?.body), [], 'looking starts nothing');
+    return { text, goal: text.match(/setup-goal">([^]*?)<\/p>/)[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() };
+  };
+  const seen = await goal();
+  assert.match(seen.text, /href="#secure\/system\/p%2F1"[^]*Edge &lt;one&gt;[^]*edge\.example\.test/);
+  assert.match(seen.text, /href="#secure\/new"[^>]*>Add a system/);
+  assert.equal(seen.text.match(/<h1|Which system needs/g)?.length ?? 0, 0, 'the step has the title');
+  assert.match(seen.goal, /^Done VERNIMP has seen a certificate in use\./);
+  for (const change of [{ verifiedBindings: 0 }, { verifiedBindings: 0, currentVersion: 0, totalBindings: 0 }])
+    assert.match((await goal({ certificates: { certificates: [{ ...cert, ...change }] } })).goal, /^Open Done when a system uses a certificate/, JSON.stringify(change));
+  assert.match((await goal({ certificates: { certificates: [{ ...cert, verifiedBindings: 0, unprobedBindings: 1 }] } })).goal, /^Done A certificate is installed\./);
+  assert.match((await goal({ systemSetups: null })).text, /Could not load your systems/);
 });
 
-test('guide does not infer a production selection, a missing consumer or a live match from saved settings', async () => {
-  const production = consoleViews({
-    certificates: { certificates: [{ ...cert, environment: 'production' }] },
-    consumers: { consumers: [{ ...consumer, environment: 'production' }] },
-  });
-  assert.match(await production.review(), /define a test certificate/i);
-  assert.equal(production.calls.some((c) => c.name === 'consumer'), false);
-  for (const missing of [null, { ...consumer, environment: 'production' }, { ...consumer, id: 'another' }]) {
-    const markup = await consoleViews({ consumer: missing }).review();
-    assert.match(markup, /could not be confirmed/);
-    assert.doesNotMatch(markup, /Verified live|Review a new binding/);
-  }
-  const stopped = await consoleViews({ consumer: { ...consumer, paused: true } }).review();
-  assert.match(stopped, /consumer is paused/);
-  assert.doesNotMatch(stopped, /Verified live/);
-  const missingEvidence = await consoleViews({ consumer: { ...consumer, bindings: [{ ...binding, endpoints: null, versions: null }] } }).review();
-  assert.match(missingEvidence, /Verification pending/);
-  assert.doesNotMatch(missingEvidence, /Verified live/);
-  const added = await consoleViews({ consumer: { ...consumer, bindings: [{ ...binding, id: 'added', endpoints: [] }] } }).review();
-  assert.match(added, /Verification pending/);
-  assert.doesNotMatch(added, /Verified live|Last recorded stage was verified|href="#deployments\/delivery"/);
+test('a place asks for the approval of its first delivery only where that approval is enough', () => {
+  const { model } = consoleViews();
+  const place = (action) => ({ ...binding, deployment: null, firstDelivery: 'automatic', approvalNeeded: true,
+    waiting: { key: 'place', state: 'person', action, problem: { code: 'first_delivery_approval', message: 'The server says why.' } } });
+  assert.equal(model.bindingLabel(place('approve'))[1], 'Needs you: approve the first delivery');
+  assert.equal(model.bindingLabel(place('deliver'))[1], 'First delivery needs you');
+  const next = model.nextStep(place('deliver'), consumer);
+  assert.deepEqual([next.kind, next.label, next.version, next.note], ['deliver', 'Deliver now', 2, 'The server says why.']);
+});
+
+test('a place that a replaced device does not have says so and keeps its action', () => {
+  const { model } = consoleViews();
+  const held = { ...binding, firstDelivery: 'hold', deployment: null };
+  assert.equal(model.bindingLabel(held)[1], 'First delivery on hold');
+  const missing = { ...held, notOnNewDevice: true };
+  assert.deepEqual([...model.bindingLabel(missing)], ['warning', 'Not on the new device']);
+  const next = model.nextStep(missing, { consumer });
+  assert.equal(next.label, 'Deliver');
+  assert.match(next.note, /did not have this place/);
 });

@@ -107,13 +107,13 @@ var ErrTeamCertificatePolicy = errors.New("certificate does not meet the owner t
 // with no patterns cannot create certificates.
 func CheckTeamNames(team store.Team, names []string) error {
 	if len(team.AllowedNamePatterns) == 0 {
-		return fmt.Errorf("%w: the team has no allowed name patterns", ErrTeamCertificatePolicy)
+		return fmt.Errorf("%w: the team may not use any names", ErrTeamCertificatePolicy)
 	}
 	for _, name := range names {
 		if !namepolicy.ValidDNSName(strings.TrimPrefix(name, "*.")) || !slices.ContainsFunc(team.AllowedNamePatterns, func(pattern string) bool {
 			return namepolicy.MatchesDNSPattern(name, pattern)
 		}) {
-			return fmt.Errorf("%w: %q is outside the team's allowed name patterns", ErrTeamCertificatePolicy, name)
+			return fmt.Errorf("%w: the team may not use the name %q", ErrTeamCertificatePolicy, name)
 		}
 	}
 	return nil

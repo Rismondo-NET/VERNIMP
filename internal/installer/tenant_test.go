@@ -114,6 +114,9 @@ func (h *tenantFixture) publishTenant(data []byte) error {
 	if _, exists := h.files[tenantDrop]; exists {
 		return errInterrupt
 	}
+	if _, exists := h.files[tenantDropDir]; !exists { // the native host makes it here
+		h.files[tenantDropDir] = fakeEntry{fileState: fileState{mode: fs.ModeDir | 0755, owner: rootOwner}}
+	}
 	return h.write(tenantDrop, data, 0644, rootOwner)
 }
 

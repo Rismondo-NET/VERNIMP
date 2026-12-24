@@ -86,19 +86,20 @@ func (a Acting) UpdatePolicy(ctx context.Context, daily bool, token *vault.Secre
 	return updateError(a.s.Updates.Policy(ctx, a.who.ID, daily, token, expected))
 }
 
-func (a Acting) RequestUpdate(ctx context.Context, action, version string, releaseID int64, reauth func() error) error {
+func (a Acting) RequestUpdate(ctx context.Context, action, version string, releaseID int64, confirm func() (context.Context, error)) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
 	}
 	if action == "install" {
-		if reauth == nil {
+		if confirm == nil {
 			return authz.ErrRole
 		}
 		// A request that would be refused does not cost the confirmation.
 		if err := a.s.CheckUpdateRequest(ctx, action, version, releaseID); err != nil {
 			return err
 		}
-		if err := reauth(); err != nil {
+		var err error
+		if ctx, err = confirm(); err != nil {
 			return err
 		}
 	}
@@ -201,7 +202,7 @@ func (s *Service) installBlocker(ctx context.Context) (*updates.InstallBlock, er
 		return nil, err
 	}
 	if agent {
-		return &updates.InstallBlock{Reason: "An agent update is in progress. Check Hosts and refresh status when it finishes."}, nil
+		return &updates.InstallBlock{Reason: "An agent update is in progress. Check Agents and refresh status when it finishes."}, nil
 	}
 	if sending {
 		return &updates.InstallBlock{Reason: "A notification is being sent. Wait for it to finish, then refresh status."}, nil

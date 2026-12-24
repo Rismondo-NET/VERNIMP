@@ -56,7 +56,7 @@ func (s *Service) RestrictMCPRead(ctx context.Context, tenant string, cell store
 	if !s.PlatformOnly() || tenant == "" || p.User.External() {
 		return ErrSession
 	}
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	return s.DB.Read(ctx, func(tx *sql.Tx) error {
 		u, err := store.GetUser(ctx, tx, p.User.ID)
 		if err != nil || u.Disabled || u.Retired || u.External() {
 			return ErrSession

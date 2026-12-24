@@ -78,7 +78,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 		return stop, tenancy.ErrUnavailable
 	}
 	var suspended []stoppedDatabase
-	unlock := drainForHandoff(ctx, a.splitCells, true, func() bool {
+	unlock := drainForHandoff(ctx, a.cells(), true, func() bool {
 		if !splitPlatformReady(ctx, a.Platform.DB.SQL(), pair.activationHash) {
 			return false
 		}
@@ -86,6 +86,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 		if err != nil || !pair.matchesRegistry(a.splitBase, rows) {
 			return false
 		}
+		rows = liveTenants(rows)
 		for _, row := range rows {
 			networks, err := store.LoadTenantNetworks(ctx, a.Platform.DB.SQL(), row.ID)
 			if err != nil || networks.Unrestricted() != row.Default {
@@ -102,7 +103,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 			}
 			suspended = append(suspended, item)
 		}
-		return len(rows) == len(a.splitCells)+len(suspended) && a.pinReloadCells(ctx, pair)
+		return len(rows) == len(a.cells())+len(suspended) && a.pinReloadCells(ctx, pair)
 	})
 	if unlock == nil {
 		return stop, tenancy.ErrUnavailable
@@ -122,7 +123,7 @@ func (a *App) stopMigrated(ctx context.Context) (stop splitStop, err error) {
 	if err != nil {
 		return stop, err
 	}
-	cells := append([]*App(nil), a.splitCells...)
+	cells := append([]*App(nil), a.cells()...)
 	sort.Slice(cells, func(i, j int) bool {
 		if cells[i].Default != cells[j].Default {
 			return cells[i].Default
@@ -212,7 +213,7 @@ func (a *App) stoppedSuspension(ctx context.Context, path string, pin *reloadCel
 	instance, _, err := store.GetInstance(ctx, cell.SQL())
 	item := stoppedDatabase{Suspended: true, Role: pin.role, Instance: instance, Head: pin.head, Created: pin.created,
 		Main: pin.mainHash, Anchor: pin.anchorHash, Ledger: pin.ledger}
-	ok := err == nil && instance != "" && item.inspect(ctx, cell, &keystore.Keystore{Vault: ring, Clock: a.Keys.Clock}, audit.Head{}, nil) &&
+	ok := err == nil && instance != "" && item.inspect(ctx, cell, &keystore.Keystore{Vault: ring, Clock: a.Keys.Clock}, a.initialPair.restored, audit.Head{}, nil) &&
 		audit.CheckTenantHead(ctx, platform.SQL(), id, cell.SQL()) == nil &&
 		audit.CheckTenantStateReceipts(ctx, platform.SQL(), cell.SQL(), id, 1) == nil
 	return item, cell.Close() == nil && ok && ctx.Err() == nil

@@ -23,7 +23,11 @@ func newTenantSite(t *testing.T) *tenantSite {
 	a, err := app.New(w.ctx, w.cfg, opt)
 	cellOK(t, err)
 	t.Cleanup(func() { cellOK(t, a.Close()) })
-	return &tenantSite{w, t, a}
+	s := &tenantSite{w, t, a}
+	// Every action is tried with its own proof. TestTenantConfirmsOnceForAWhile
+	// covers a proof that counts for more than one.
+	cellOK(t, store.SetConfirmAgain(w.ctx, a.Platform.DB.SQL(), "always"))
+	return s
 }
 
 func (s *tenantSite) cell(id string) *sql.DB {
@@ -113,7 +117,7 @@ func TestTenantApprovalLocal(t *testing.T) {
 		{"no proof", nil, 400},
 		{"wrong password", map[string]any{"password": "not the password"}, 403},
 		{"Microsoft confirmation of a local account", map[string]any{"reauthId": "sfl_unknown"}, 400},
-		{"sign-in as confirmation", map[string]any{"confirmWithSession": true}, 400},
+		{"what an older console sent", map[string]any{"confirmWithSession": true}, 400},
 	} {
 		if code, body := alpha.status(t, "POST", tenantApprovals, joined(s.issueApproval(), tc.more)); code != tc.want {
 			t.Fatalf("%s: got %d want %d: %s", tc.name, code, tc.want, body)
@@ -125,13 +129,6 @@ func TestTenantApprovalLocal(t *testing.T) {
 	stale.must(t, 409, "POST", tenantApprovals, joined(s.issueApproval(), proof))
 	if n := s.count(s.cell("alpha"), `SELECT count(*) FROM approvals`); n != 0 || len(s.spent("alpha")) != 0 {
 		t.Fatalf("a refused request left %d approvals or a spent proof", n)
-	}
-
-	// The console offers no shortcut that the server would refuse.
-	(cellClient{handler: alpha.handler}).must(t, 400, "POST", "/api/v1/session",
-		map[string]any{"username": "admin", "password": adminPassword, "renewalConfirm": true})
-	if o := alpha.must(t, 200, "GET", "/api/v1/auth/options?problem=", nil); o["sessionChoices"] != false {
-		t.Fatalf("sign-in choices offered in tenant mode: %v", o)
 	}
 
 	created := alpha.must(t, 201, "POST", tenantApprovals, joined(s.issueApproval(), proof))

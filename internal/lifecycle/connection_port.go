@@ -23,6 +23,18 @@ type DevicePortChange struct {
 	Port    int    `json:"port"`
 }
 
+// connectionIdle refuses a change of the device while a job runs or waits for it.
+func connectionIdle(ctx context.Context, q store.Querier, p store.ConnectionProfile) error {
+	var busy bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE lock_key=? AND state IN ('queued','running'))`, store.DeviceLockKey(p)).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return conflictf("wait for the job on this connection to finish")
+	}
+	return nil
+}
+
 func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortChange, token vault.Secret) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
@@ -64,14 +76,7 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 		if held[id] {
 			return conflictf("check the original connection after restore before changing its port")
 		}
-		var busy bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE lock_key=? AND state IN ('queued','running'))`, key).Scan(&busy); err != nil {
-			return err
-		}
-		if busy {
-			return conflictf("wait for the job on this connection to finish")
-		}
-		return nil
+		return connectionIdle(ctx, q, p)
 	}
 	if err := check(db); err != nil {
 		return err
@@ -80,7 +85,7 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 	if err != nil {
 		return err
 	}
-	if err := s.checkOneProfilePerDevice(ctx, p.Adapter, p.Host, in.Port); err != nil {
+	if err := s.checkOneProfilePerDevice(ctx, id, p.Adapter, p.Host, in.Port); err != nil {
 		return err
 	}
 	scope, err := s.connectionChangeScope(ctx, db, approval.ActionCredentialReplace, p)
@@ -146,6 +151,9 @@ func (a Acting) ChangeDevicePort(ctx context.Context, id string, in DevicePortCh
 			return err
 		}
 		if err := store.SetConnectionCredential(ctx, tx, id, secret); err != nil {
+			return err
+		}
+		if err := s.Keys.DropSuperseded(ctx, tx, id, keystore.PurposeDeviceToken, secret, now.AuthSecretID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE connection_profiles SET port=? WHERE id=?`, in.Port, id); err != nil {

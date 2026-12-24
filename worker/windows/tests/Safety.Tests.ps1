@@ -519,9 +519,10 @@ Describe 'Secrets are never PowerShell strings' {
             'Install-WorkerPfx' = @('Fingerprint','Id','Personal','Intermediate'); 'Open-WorkerPfx' = @()
             # UpdateId and RequestTags identify operations. Both are validated before use in headers.
             # A tag grants no access. The authenticated host scopes every lookup.
-            'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId','RequestTags'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
+            # AgentRoot is one of five fixed words in a request, and a public certificate in the stored state.
+            'Invoke-WorkerRequest' = @('Route','ReportBody','UpdateId','RequestTags','AgentRoot'); 'Write-WorkerAtomic' = @('Path'); 'Write-WorkerText' = @('Path','Text')
             'Save-WorkerIdentityState' = @(); 'Read-WorkerIdentityState' = @('Directory'); 'ConvertFrom-WorkerJson' = @()
-            'Assert-WorkerSecret' = @(); 'Get-WorkerClientState' = @('Store'); 'Save-WorkerPending' = @(); 'Invoke-WorkerLease' = @()
+            'Assert-WorkerSecret' = @(); 'Get-WorkerClientState' = @('Store','AgentRoot'); 'Save-WorkerPending' = @(); 'Invoke-WorkerLease' = @()
             'Invoke-WorkerLeaseUnguarded' = @(); 'Invoke-WorkerOperation' = @(); 'Invoke-WorkerCycle' = @(); 'New-WorkerSecret' = @()
         }
         $functions = @{}

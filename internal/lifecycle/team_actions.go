@@ -83,7 +83,7 @@ func (a Acting) allowCertificateOrder(ctx context.Context, action authz.Action, 
 	return ctx, a.s.checkRestore(ctx)
 }
 
-func pairingConflict(ctx context.Context, q store.Querier, binding store.Binding) error {
+func pairingConflict(ctx context.Context, q store.Querier, binding store.Binding, overlap string) error {
 	if authorize, ok := ctx.Value(teamAuthorizationKey{}).(teamAuthorization); ok {
 		team, err := authorize(ctx, q)
 		if err != nil {
@@ -92,13 +92,19 @@ func pairingConflict(ctx context.Context, q store.Querier, binding store.Binding
 		owner := authz.Scope{Teams: []store.TeamGrant{{TeamID: team, Access: authz.TeamRead}}}
 		if _, err := owner.AuthorizeResources(ctx, q, authz.Read, owned("binding", binding.ID)); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return conflictf("this place on the device is unavailable")
+				return errPlaceUnavailable
 			}
 			return err
 		}
 	}
+	if overlap != "" {
+		return conflictf("%s is already paired on this host (binding %s)", overlap, binding.ID)
+	}
 	return conflictf("this place on the device is already paired with a certificate (binding %s of consumer %s)", binding.ID, binding.ConsumerID)
 }
+
+// errPlaceUnavailable is all a team hears of a pairing it may not see.
+var errPlaceUnavailable = conflictf("this place on the device is unavailable")
 
 func (a Acting) allowOwnedWork(ctx context.Context, action authz.Action, objects ...authz.OwnedResource) (context.Context, error) {
 	ctx, err := a.allowOwned(ctx, action, objects...)

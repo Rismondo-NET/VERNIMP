@@ -14,6 +14,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// acmeRevocationLimit bounds the call. The recorded intent holds the account of
+// the CA for twice as long, so it cannot be deleted during the call.
+const acmeRevocationLimit = 2 * time.Minute
+
 type acmeTarget struct {
 	scope   approval.Scope
 	ca      store.CAProfile
@@ -54,7 +58,7 @@ func (s *Service) acmeRevocationTarget(ctx context.Context, q store.Querier, in 
 	if err := s.Environments.CheckCAProfile(ctx, q, ca); err != nil {
 		return target, err
 	}
-	if blocked, err := store.VersionDeliveryBlocked(ctx, q, v.ID); err != nil {
+	if blocked, err := store.FingerprintDeliveryBlocked(ctx, q, v.Fingerprint); err != nil {
 		return target, err
 	} else if blocked {
 		return target, conflictf("revocation already requested for this leaf. Check Versions and confirm its status with the CA")
@@ -119,7 +123,9 @@ func (a Acting) RevokeACMEVersion(ctx context.Context, certificateID, versionID,
 	if err != nil {
 		return store.ACMERevocation{}, err
 	}
-	r.State = s.Issuer.RevokeOwned(ctx, target.ca, target.der, reason)
+	call, end := clock.WithTimeout(ctx, acmeRevocationLimit)
+	defer end()
+	r.State = s.Issuer.RevokeOwned(call, target.ca, target.der, reason)
 	// Finish even if the browser disconnected. A failed commit leaves the
 	// original unknown intent and its delivery hold intact.
 	finish, cancel := clock.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

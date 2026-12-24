@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -37,14 +38,9 @@ func (l *guestViewerLogin) capture(ctx context.Context, tx *sql.Tx) bool {
 	return true
 }
 
-func (l *guestViewerLogin) tenantEvent(cell bool) audit.Event {
-	e := audit.Event{Actor: l.out.User.ID, Action: "session.tenant_entered", ObjectType: "tenant", ObjectID: l.out.ActiveTenantID,
+func (l *guestViewerLogin) tenantEvent() audit.Event {
+	return audit.Event{Actor: l.out.User.ID, Action: "session.tenant_entered", ObjectType: "tenant", ObjectID: l.out.ActiveTenantID,
 		Outcome: audit.OutcomeOK, Detail: map[string]any{"correlationId": l.pair}}
-	if cell {
-		e.Outcome = "intended"
-		e.Detail["direction"] = "enter"
-	}
-	return e
 }
 
 // The pre-entry reader authenticated the entire prefix through confirmed.
@@ -57,7 +53,7 @@ func (l *guestViewerLogin) confirmLogin(ctx context.Context, tx *sql.Tx, reader 
 	}
 	work, err := SAMLRevocationWorkTx(ctx, tx, l.cells.Plan.PlatformInstanceID, l.signIn)
 	if err != nil || len(work) != 0 || !guestEventMatches(ctx, tx, l.confirmed, l.head, l.receipt(), l.signIn.Rows) ||
-		!guestEventMatches(ctx, tx, l.entry, l.confirmed, l.tenantEvent(false), l.signIn.Rows) ||
+		!guestEventMatches(ctx, tx, l.entry, l.confirmed, l.tenantEvent(), l.signIn.Rows) ||
 		!guestEventMatches(ctx, tx, l.signIn, l.entry, audit.Event{Actor: l.out.User.ID, Action: "session.sign_in", ObjectType: "user",
 			ObjectID: l.out.User.ID, Outcome: audit.OutcomeOK, Detail: viewerSignInDetail()}, l.signIn.Rows) {
 		return false
@@ -92,25 +88,35 @@ func (l *guestViewerLogin) confirmLogin(ctx context.Context, tx *sql.Tx, reader 
 }
 
 func (l *guestViewerLogin) readEnteredCells(ctx context.Context, db *store.DB, pt *sql.Tx) error {
-	// Exactly one additional intended event on the selected generation only.
-	end := audit.Head{Seq: l.viewer.Seq + 1, Rows: l.viewer.Rows + 1}
+	// The entry itself stands on the platform. The cell copies it at once or
+	// when it opens again (audit.ReplaySessions). Nothing else may have moved
+	// its log.
+	end := l.viewer
+	if err := l.post.Plan.Cells[l.selected].DB.SQL().QueryRowContext(ctx, `SELECT coalesce(max(seq),0) FROM main.audit_log`).Scan(&end.Seq); err != nil {
+		return err
+	}
 	_, err := l.post.readProjectionCells(ctx, l.s, db, pt, l.activated, end, string(authz.Viewer), l.checkEnteredCell)
 	return err
+}
+
+func (l *guestViewerLogin) copied(ctx context.Context, ct *sql.Tx, tip audit.Head) bool {
+	e := l.tenantEvent()
+	e.Detail["direction"], e.Detail["at"] = "enter", store.T(l.enteredAt).Format(time.RFC3339)
+	return tip.Seq == l.viewer.Seq+1 && guestEventMatches(ctx, ct, tip, l.viewer, e, tip.Rows)
 }
 
 func (l *guestViewerLogin) checkEnteredCell(ctx context.Context, ct *sql.Tx, b store.SplitCellDirectoryBinding) (int64, error) {
 	var tip audit.Head
 	var schema int64
 	const query = `SELECT seq,hash,(SELECT count(*) FROM main.audit_log) FROM main.audit_log
-		WHERE seq=?+1 AND typeof(ts_ms)='integer' AND ts_ms BETWEEN ? AND ?
-		AND (SELECT count(*)=1 AND count(*) FILTER(WHERE name='audit_log' AND typeof(seq)='integer' AND seq=?+1)=1
+		WHERE seq=(SELECT max(seq) FROM main.audit_log) AND typeof(ts_ms)='integer'
+		AND (SELECT count(*)=1 AND count(*) FILTER(WHERE name='audit_log' AND typeof(seq)='integer' AND seq=(SELECT max(seq) FROM main.audit_log))=1
 			FROM main.sqlite_sequence WHERE cast(name AS TEXT) COLLATE NOCASE='audit_log')`
 	if !l.bound(ctx) || !viewerFileTx(ctx, ct, l.cellFiles[l.selected]) ||
 		ct.QueryRowContext(ctx, `PRAGMA main.schema_version`).Scan(&schema) != nil || schema != l.cellSchema ||
 		store.CheckSplitSAMLCellReconcile(ctx, ct, b, SourceDirectory, store.SplitCellDirectoryPresent) != nil ||
-		ct.QueryRowContext(ctx, query, l.viewer.Seq, store.Ms(l.row.Created), l.enteredAt, l.viewer.Seq).Scan(&tip.Seq, &tip.Hash, &tip.Rows) != nil ||
-		!guestHandoffHead(tip) || (l.cell != (audit.Head{}) && tip != l.cell) || audit.CheckSnapshot(ctx, ct, tip.Seq, tip.Hash) != nil ||
-		!guestEventMatches(ctx, ct, tip, l.viewer, l.tenantEvent(true), tip.Rows) {
+		ct.QueryRowContext(ctx, query).Scan(&tip.Seq, &tip.Hash, &tip.Rows) != nil ||
+		!guestHandoffHead(tip) || (tip != l.viewer && !l.copied(ctx, ct, tip)) || audit.CheckSnapshot(ctx, ct, tip.Seq, tip.Hash) != nil {
 		return 0, store.ErrConflict
 	}
 	// Active reconciliation alone allows historical links. A first guest must
@@ -141,6 +147,5 @@ func (l *guestViewerLogin) checkEnteredCell(ctx context.Context, ct *sql.Tx, b s
 	if ct.QueryRowContext(ctx, clean, b.UserID, b.IDPTenant, b.IDPSubject, l.out.User.Username, store.Ms(l.cells.Created)).Scan(&ok) != nil || !ok {
 		return 0, store.ErrConflict
 	}
-	l.cell = tip
 	return l.activated, nil
 }

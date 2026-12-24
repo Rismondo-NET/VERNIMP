@@ -48,7 +48,7 @@ func (s *Server) internalMCPRead(w http.ResponseWriter, r *http.Request, rt rout
 // separately. The sign-in with Microsoft has its own checks (convertedRoute).
 func splitRoute(rt route) bool {
 	if rt.scope == scopePlatform && rt.via == viaNone {
-		if installationRoute(rt) {
+		if installationRoute(rt) || serverSettingsRoute(rt) || tenantControlRoute(rt) { // all admit platform administrators only
 			return !rt.public
 		}
 		switch rt.method + " " + rt.path {
@@ -88,7 +88,7 @@ func splitRoute(rt route) bool {
 			"GET /api/v1/hosts/enrollment-codes", "POST /api/v1/hosts/enrollment-codes",
 			"DELETE /api/v1/hosts/enrollment-codes/{id}", "DELETE /api/v1/hosts/enrollment-codes/{id}/record",
 			"POST /api/v1/hosts/{id}/inspect", "POST /api/v1/hosts/{id}/mode", "POST /api/v1/hosts/{id}/windows-roles",
-			"POST /api/v1/hosts/{id}/pkcs12-passwords", "PUT /api/v1/hosts/{id}/display-name",
+			"POST /api/v1/hosts/{id}/pkcs12-passwords", "PUT /api/v1/hosts/{id}/display-name", "PUT /api/v1/hosts/{id}/certificates-elsewhere",
 			"POST /api/v1/hosts/{id}/agent-update-policy", "POST /api/v1/hosts/{id}/agent-update",
 			"POST /api/v1/hosts/automatic-agent-updates", "GET /api/v1/settings/production-agent-updates",
 			"POST /api/v1/settings/production-agent-updates", "POST /api/v1/settings/production-agent-updates/clear-halt",

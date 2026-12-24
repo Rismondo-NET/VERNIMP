@@ -60,6 +60,7 @@ func TestCAReissueMovesAProductionCertificate(t *testing.T) {
 		t.Fatalf("the review names %d targets, want one", n)
 	}
 	body := reissueBody(review, next, "rsa-3072")
+	w.askAgain("always")
 	c.must(400, "POST", reissuePath(w.caID), body)
 	c.must(403, "POST", reissuePath(w.caID), with(body, "ownPassword", "wrong"))
 	if r, _ := w.reissue(w.caID); r != nil {

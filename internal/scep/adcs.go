@@ -378,7 +378,9 @@ func (s *Server) DeviceOrder(ctx context.Context, q store.Querier, job engine.Jo
 	if _, err = s.issuer(ctx, q, p); err == nil {
 		err = errors.Join(p.allow(csr), p.checkContent(csr.csr))
 	}
-	if err == nil && row.kind == "17" {
+	if err == nil && row.kind != "17" {
+		err = s.checkRevoked(ctx, q, p.ID, row.key, "")
+	} else if err == nil {
 		var signer string
 		if err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT key_hash FROM scep_requests WHERE version_id=?),'')", row.replaces).Scan(&signer); err != nil {
 			return out, err

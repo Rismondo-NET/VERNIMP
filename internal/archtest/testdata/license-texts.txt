@@ -4,6 +4,7 @@
 # SHA-256 of the text with single spaces  license  one place where it is found
 b62d22a2821509f7cadea5042014a949478506f39d981ada5769222fe604a5ac  MIT  github.com/Azure/go-ntlmssp/LICENSE
 ae6097843214a04c2e1af18c2bc0b0a06083d8e6f443ad24d815b653b884cc53  BSD-2-Clause  github.com/beevik/etree/LICENSE
+bb32fef5f34c10fcb0d066370a520f6ae4a737040e5b276757634fa0f53409e7  notice  github.com/carlos7ags/folio/NOTICE
 20d73c763bbdbac95773544f707d9d0fa1dea89ae0413dc4b57228704438dd4a  MIT  github.com/cenkalti/backoff/v5/LICENSE
 f125737eb10521712c65c90524b586098da4f11032e097dc68d591283c58befe  ISC  github.com/coder/websocket/LICENSE.txt
 c58255670dc2f745fd192f08304e9bb2461ff7dd8404c75bdd9e8a9b480b503e  BSD-2-Clause  github.com/crewjam/saml/LICENSE

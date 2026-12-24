@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,12 +22,16 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
 var errInterrupt = errors.New("injected interruption")
 var serviceOwner = owner{991, 991}
 
 const fakeID = "inst_00112233"
+
+// systemDirs stand on every server and belong to root.
+var systemDirs = []string{"/", "/etc", "/etc/systemd", "/etc/systemd/system", "/etc/tmpfiles.d", "/mnt", "/opt", "/run", "/srv", "/var", "/var/lib"}
 
 type fakeEntry struct {
 	fileState
@@ -69,9 +75,75 @@ type fakeHost struct {
 	withoutCertificate []string
 	// dies makes the injected failure a crash: nothing after it happens either.
 	dies bool
+	// atWrite sees each change first and ends the process after it with true.
+	atWrite func(string) bool
+	// refuses makes every matching change fail without an effect.
+	refuses func(string) bool
+	// failMove counts down the moves of data until one reports an error; after
+	// says whether it happened.
+	failMove int
 	// restartedWith is the configuration the last restart of the server read.
 	restartedWith []byte
+	// What the guided installation finds: the addresses of the server, its
+	// name, what DNS says, the firewall and the ports other programs use.
+	own         []localAddress
+	name        string
+	dns         map[string]nameAnswer
+	wall        firewallState
+	wallError   error
+	portError   error // the firewall answers, but changes nothing
+	usedPorts   []string
+	leafAt      string // the only address the console answers at, if set
+	log         []string
+	tokens      int // issued by setupToken
+	tokenError  error
+	foreignTool bool                   // the running program is not the installed one
+	backups     map[string]*fakeBackup // archives by path
+	atProbe     func()
+	gone        map[string]bool // archives that are no longer there
 }
+
+func (h *fakeHost) addresses() ([]localAddress, error) { return h.own, nil }
+func (h *fakeHost) hostName(context.Context) string    { return h.name }
+func (h *fakeHost) lookupName(_ context.Context, n string) nameAnswer {
+	return h.dns[n]
+}
+func (h *fakeHost) firewall(_ context.Context, listen netip.AddrPort) (firewallState, error) {
+	s := h.wall
+	s.Address, s.Port = listen.Addr().String(), listen.Port()
+	return s, h.wallError
+}
+func (h *fakeHost) firewallPort(_ context.Context, r firewallRule, open bool) error {
+	if err := errors.Join(h.wallError, h.portError); err != nil {
+		return err
+	}
+	return h.mutate(fmt.Sprintf("firewall %s %s %d open=%t", r.Tool, r.Address, r.Port, open), func() { h.wall.open = open })
+}
+func (h *fakeHost) consoleLeaf(_ context.Context, _ clock.Clock, a Answers, _ []byte, _ string) (string, error) {
+	if h.leafAt != "" && a.Listen != h.leafAt {
+		return "", errors.New("nobody answers at " + a.Listen)
+	}
+	return strings.Repeat("0a1b", 16), h.probeError
+}
+func (h *fakeHost) serviceLog(context.Context) []string { return h.log }
+func (h *fakeHost) setupToken(_ context.Context, cfg app.Config, _ clock.Clock, _ string) (vault.Secret, error) {
+	if h.states[units[0]].active == "active" {
+		return vault.Secret{}, errors.New("the server is running on this database")
+	}
+	if h.hasAdmin {
+		return vault.Secret{}, app.ErrAdministratorExists
+	}
+	if h.tokenError != nil {
+		return vault.Secret{}, h.tokenError
+	}
+	h.tokens++
+	return fakeToken(h.tokens), nil
+}
+func (h *fakeHost) runsFrom(string) bool { return !h.foreignTool }
+
+// fakeToken is the nth token of a fake server; the first initialization
+// issues number 0.
+func fakeToken(n int) vault.Secret { return vault.SecretString(fmt.Sprintf("%043d", n)) }
 
 func fresh(t *testing.T) *fakeHost {
 	return &fakeHost{t: t, facts: systemInfo{os: "linux", arch: "amd64", root: true, distro: "debian", distroVersion: "13", managerVersion: 257, synchronized: "yes", security: "SELinux not detected; AppArmor enabled."}, free: 4 << 30, files: map[string]fakeEntry{}, states: map[string]unitState{}}
@@ -79,6 +151,12 @@ func fresh(t *testing.T) *fakeHost {
 
 func (h *fakeHost) mutate(name string, f func()) error {
 	h.writes = append(h.writes, name)
+	if h.refuses != nil && h.refuses(name) {
+		return errInterrupt
+	}
+	if h.atWrite != nil && h.atWrite(name) {
+		h.fail, h.after, h.dies, h.atWrite = len(h.writes), true, true, nil
+	}
 	if h.dies && h.fail > 0 && len(h.writes) > h.fail {
 		return errInterrupt
 	}
@@ -93,8 +171,8 @@ func (h *fakeHost) mutate(name string, f func()) error {
 }
 func (h *fakeHost) info(context.Context) systemInfo { return h.facts }
 func (h *fakeHost) space(string) (uint64, error)    { return h.free, nil }
-func (h *fakeHost) port(context.Context, string) error {
-	if h.busy || h.states[units[0]].active == "active" {
+func (h *fakeHost) port(_ context.Context, listen string) error {
+	if h.busy || slices.Contains(h.usedPorts, listen) || h.states[units[0]].active == "active" && bytes.Contains(h.files[configPath].data, []byte(listen)) {
 		return errors.New("in use")
 	}
 	return nil
@@ -106,17 +184,17 @@ func (h *fakeHost) inspect(n string) (fileState, error) {
 	}
 	return f.fileState, nil
 }
-func (h *fakeHost) read(n string, _ int64) ([]byte, error) {
+func (h *fakeHost) read(n string, limit int64) ([]byte, error) {
 	f, ok := h.files[n]
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
-	if !f.mode.IsRegular() {
-		return nil, errors.New("not file")
+	if !f.mode.IsRegular() || f.links > 1 || int64(len(f.data)) > limit {
+		return nil, errors.New("not a single file within the limit")
 	}
 	return append([]byte(nil), f.data...), nil
 }
-func (h *fakeHost) readTrusted(n string, _ int64, accept func(fileState) error) ([]byte, error) {
+func (h *fakeHost) readTrusted(n string, limit int64, accept func(fileState) error) ([]byte, error) {
 	f, ok := h.opened[n]
 	if !ok {
 		f, ok = h.files[n]
@@ -127,8 +205,8 @@ func (h *fakeHost) readTrusted(n string, _ int64, accept func(fileState) error) 
 	if err := accept(f.fileState); err != nil {
 		return nil, err
 	}
-	if !f.mode.IsRegular() {
-		return nil, errors.New("not file")
+	if !f.mode.IsRegular() || int64(len(f.data)) > limit {
+		return nil, errors.New("not a file within the limit")
 	}
 	return append([]byte(nil), f.data...), nil
 }
@@ -141,6 +219,14 @@ func (h *fakeHost) empty(n string) (bool, error) {
 	return true, nil
 }
 func (h *fakeHost) entries(n string) ([]string, error) {
+	if err := h.trustedParent(n); err != nil {
+		return nil, err
+	}
+	if e, ok := h.files[n]; !ok && !slices.Contains(systemDirs, n) {
+		return nil, fs.ErrNotExist
+	} else if ok && !e.mode.IsDir() {
+		return nil, syscall.ENOTDIR
+	}
 	var names []string
 	for p := range h.files {
 		if rel, ok := strings.CutPrefix(p, n+"/"); ok && !strings.Contains(rel, "/") {
@@ -156,10 +242,17 @@ func (h *fakeHost) checkMounts(n string) error {
 	return nil
 }
 func (h *fakeHost) removeEmptyDir(n string) error {
-	if names, _ := h.entries(n); len(names) != 0 {
+	names, err := h.entries(n)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(names) != 0 {
 		return syscall.ENOTEMPTY
 	}
-	return h.remove(n, false)
+	return h.remove(n, true)
 }
 func (h *fakeHost) checkEntrypoints(string) error {
 	if h.checkMedia {
@@ -172,7 +265,13 @@ func (h *fakeHost) checkEntrypoints(string) error {
 	return nil
 }
 func (h *fakeHost) mkdir(n string, m fs.FileMode, u owner) error {
-	if _, ok := h.files[n]; ok {
+	if err := h.trustedParent(n); err != nil {
+		return err
+	}
+	if e, ok := h.files[n]; ok {
+		if !e.mode.IsDir() {
+			return fmt.Errorf("%s is not the expected file type", n)
+		}
 		return h.metadata(n, m, u)
 	}
 	return h.mutate("mkdir "+n, func() {
@@ -180,9 +279,15 @@ func (h *fakeHost) mkdir(n string, m fs.FileMode, u owner) error {
 	})
 }
 func (h *fakeHost) metadata(n string, m fs.FileMode, u owner) error {
+	if err := h.trustedParent(n); err != nil {
+		return err
+	}
 	f, ok := h.files[n]
 	if !ok {
 		return fs.ErrNotExist
+	}
+	if !f.mode.IsDir() && (!f.mode.IsRegular() || f.links > 1) {
+		return fmt.Errorf("%s is not the expected file type", n)
 	}
 	m = m | f.mode.Type()
 	if f.mode == m && f.owner == u {
@@ -191,26 +296,43 @@ func (h *fakeHost) metadata(n string, m fs.FileMode, u owner) error {
 	return h.mutate("meta "+n, func() { f.mode, f.owner = m, u; h.files[n] = f })
 }
 func (h *fakeHost) write(n string, b []byte, m fs.FileMode, u owner) error {
+	if err := h.trustedParent(n); err != nil {
+		return err
+	}
+	if e, ok := h.files[n]; ok && (!e.mode.IsRegular() || e.links > 1) {
+		return fmt.Errorf("will not replace a linked or non-regular file at %s", n)
+	}
 	return h.mutate("write "+n, func() {
 		h.files[n] = fakeEntry{fileState: fileState{mode: m, owner: u, links: 1}, data: append([]byte(nil), b...)}
 	})
 }
 func (h *fakeHost) link(n, p string) error {
+	if err := h.trustedParent(n); err != nil {
+		return err
+	}
+	if e, ok := h.files[n]; ok && e.mode&fs.ModeSymlink == 0 {
+		return fmt.Errorf("will not replace non-link %s", n)
+	}
 	if h.files[n].target == p {
 		return nil
 	}
 	return h.mutate("link "+n, func() { h.files[n] = fakeEntry{fileState: fileState{mode: fs.ModeSymlink, target: p}} })
 }
 func (h *fakeHost) remove(n string, tree bool) error {
-	// Like the native host, removing an entry of /opt/vernimp needs that
-	// directory to exist, even when the entry itself is absent.
-	if path.Dir(n) == optDir {
-		if _, ok := h.files[optDir]; !ok {
-			return errors.New("cannot inspect parent " + optDir)
-		}
+	if err := h.trustedParent(n); err != nil {
+		return err
 	}
-	if _, ok := h.files[n]; !ok {
+	e, ok := h.files[n]
+	if !ok {
 		return nil
+	}
+	if e.mode.IsDir() != tree {
+		return fmt.Errorf("will not remove %s: a directory was expected: %t", n, tree)
+	}
+	if tree {
+		if err := h.checkMounts(n); err != nil {
+			return err
+		}
 	}
 	return h.mutate("remove "+n, func() {
 		delete(h.files, n)
@@ -224,6 +346,9 @@ func (h *fakeHost) remove(n string, tree bool) error {
 	})
 }
 func (h *fakeHost) readDataMarker(dir string, expected fileState) (string, error) {
+	if err := h.trustedParent(dir); err != nil {
+		return "", err
+	}
 	if h.files[dir].fileState != expected {
 		return "", errDataIdentity
 	}
@@ -242,30 +367,52 @@ func (h *fakeHost) writeDataMarker(dir string, _ fileState, token string) error 
 	if _, exists := h.files[path.Join(dir, dataMarker)]; exists {
 		return errDataIdentity
 	}
-	err := h.write(path.Join(dir, dataMarker), []byte(token), 0o600, rootOwner)
+	if err := h.trustedParent(dir); err != nil {
+		return err
+	}
+	name := path.Join(dir, dataMarker)
+	err := h.mutate("write "+name, func() {
+		h.files[name] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: []byte(token)}
+	})
 	if err == nil && h.afterMarker != nil {
 		h.afterMarker()
 	}
 	return err
 }
-func (h *fakeHost) databaseInstance(_ context.Context, dir string, expected fileState) (string, error) {
+func (h *fakeHost) databaseInstance(_ context.Context, dir string, expected fileState, scratch string) (string, int, error) {
+	if err := errors.Join(h.trustedParent(dir), h.trustedParent(scratch)); err != nil {
+		return "", 0, err
+	}
 	if h.files[dir].fileState != expected {
-		return "", errDataIdentity
+		return "", 0, errDataIdentity
 	}
-	f, ok := h.files[path.Join(dir, dbName)]
-	id, found := strings.CutPrefix(string(f.data), "database fixture instance=")
-	if !ok || !found {
-		return "", errors.New("no readable database")
+	_, id, found := strings.Cut(string(h.files[path.Join(dir, dbName)].data), " instance=")
+	if !found {
+		return "", 0, errors.New("no readable database")
 	}
-	return id, nil
+	people := 0
+	if h.hasAdmin || h.servedBackup() != nil {
+		people = 1
+	}
+	return id, people, nil
 }
 func (h *fakeHost) removeDataMarker(dir string, expected fileState) error {
+	if err := h.trustedParent(dir); err != nil {
+		return err
+	}
 	if h.files[dir].fileState != expected {
 		return errDataIdentity
 	}
-	return h.remove(path.Join(dir, dataMarker), false)
+	name := path.Join(dir, dataMarker)
+	if _, ok := h.files[name]; !ok {
+		return nil
+	}
+	return h.mutate("remove "+name, func() { delete(h.files, name) })
 }
 func (h *fakeHost) clearQuarantine(dir string) error {
+	if err := h.trustedParent(dir); err != nil {
+		return err
+	}
 	return h.mutate("clear data", func() {
 		f := h.files[dir]
 		f.owner, f.mode = rootOwner, fs.ModeDir|0o700
@@ -278,6 +425,23 @@ func (h *fakeHost) clearQuarantine(dir string) error {
 	})
 }
 func (h *fakeHost) moveData(a, b string) error {
+	for _, name := range []string{a, b} {
+		if err := h.trustedParent(name); err != nil {
+			return err
+		}
+	}
+	if err := h.checkMounts(a); err != nil {
+		return err
+	}
+	if _, err := h.inspect(a); err != nil {
+		return err
+	}
+	if _, err := h.inspect(b); err == nil {
+		return fs.ErrExist
+	}
+	if h.failMove--; h.failMove == 0 {
+		h.fail = len(h.writes) + 1
+	}
 	return h.mutate("rename data", func() {
 		entries := map[string]fakeEntry{}
 		for n, e := range h.files {
@@ -346,7 +510,20 @@ func (h *fakeHost) trustedParent(n string) error {
 	if h.untrusted || h.untrustedUnder != "" && (n == h.untrustedUnder || strings.HasPrefix(n, h.untrustedUnder+"/")) {
 		return errors.New("untrusted")
 	}
-	return nil
+	// The rule of the native host: every parent is there and belongs to root,
+	// and nobody else may write in it. The system's own directories are implied.
+	for dir := path.Dir(n); ; dir = path.Dir(dir) {
+		if e, ok := h.files[dir]; ok {
+			if !e.mode.IsDir() || e.owner.uid != 0 || e.mode.Perm()&0o022 != 0 {
+				return fmt.Errorf("parent %q is not root-controlled (mode %s, uid %d)", dir, e.mode, e.owner.uid)
+			}
+		} else if !slices.Contains(systemDirs, dir) {
+			return fmt.Errorf("cannot inspect parent %q: %w", dir, fs.ErrNotExist)
+		}
+		if dir == "/" {
+			return nil
+		}
+	}
 }
 func (h *fakeHost) account(context.Context) (owner, bool, error) {
 	if h.accountFailure {
@@ -406,6 +583,8 @@ func (h *fakeHost) control(ctx context.Context, action, n string) error {
 		switch action {
 		case "enable":
 			u.enabled = "enabled"
+		case enableRuntime:
+			u.enabled = "enabled-runtime"
 		case "disable":
 			u.enabled = "disabled"
 		case "start", "restart":
@@ -422,15 +601,23 @@ func (h *fakeHost) lock() (io.Closer, error) {
 	}
 	return io.NopCloser(strings.NewReader("")), nil
 }
-func (h *fakeHost) lockData(string) (io.Closer, error) {
+func (h *fakeHost) lockData(dir string) (io.Closer, error) {
+	if err := h.trustedParent(dir); err != nil {
+		return nil, err
+	}
 	if h.dbBusy {
 		return nil, errors.New("database locked")
 	}
+	if _, there := h.files[dir]; there {
+		if e, ok := h.files[path.Join(dir, dbName+".lock")]; !ok || !e.mode.IsRegular() {
+			return nil, errors.New("the database lock could not be opened safely")
+		}
+	}
 	return h.lock()
 }
-func (h *fakeHost) initialize(_ context.Context, cfg app.Config, _ io.Writer, _ clock.Clock, _ string) (app.InitIdentity, error) {
+func (h *fakeHost) initialize(_ context.Context, cfg app.Config, _ initRun) (app.InitIdentity, vault.Secret, error) {
 	if _, exists := h.files[cfg.Database]; exists && h.initialized.InstanceID != "" {
-		return h.initialized, nil
+		return h.initialized, vault.Secret{}, nil
 	}
 	err := h.mutate("first init", func() {
 		h.initCount++
@@ -440,15 +627,27 @@ func (h *fakeHost) initialize(_ context.Context, cfg app.Config, _ io.Writer, _ 
 		require(h.t, err)
 		h.files[keyPath] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}, data: key}
 		h.files[cfg.Database] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner}, data: []byte("database fixture instance=" + fakeID)}
+		h.files[cfg.Database+".lock"] = fakeEntry{fileState: fileState{mode: 0o600, owner: rootOwner, links: 1}}
 	})
-	return h.initialized, err
+	return h.initialized, fakeToken(0), err
 }
 func (h *fakeHost) health(_ context.Context, _ clock.Clock, a Answers, ca []byte, v string) (bool, error) {
 	h.probeCount++
+	if h.atProbe != nil {
+		h.atProbe()
+	}
+	if b := h.servedBackup(); b != nil {
+		return b.health(h, a, ca, v)
+	}
 	if _, err := h.inspect(statePath); err != nil || !bytes.Equal(ca, h.initialized.CAPEM) || h.files[current].target != "releases/"+v || h.states[units[0]].active != "active" {
 		return false, errors.New("invalid health probe")
 	}
-	return !h.hasAdmin, h.probeError
+	return askConsole(h, a, func(place Answers) (bool, error) {
+		if slices.Contains(h.usedPorts, place.Listen) {
+			return false, errors.New("invalid health probe")
+		}
+		return !h.hasAdmin, h.probeError
+	})
 }
 
 func (h *fakeHost) uncovered(context.Context, clock.Clock, Answers, []byte, string) ([]string, error) {
@@ -466,7 +665,10 @@ func fakeClock() steppingClock {
 }
 func runHost(h *fakeHost, in string, args ...string) (string, error) {
 	var buf bytes.Buffer
-	c := command{host: h, in: bufio.NewScanner(strings.NewReader(in)), out: &buf, clk: fakeClock()}
+	if len(args) > 0 && args[0] == "install" && in == "\n\n\n" {
+		in += "\n" // accept the summary as well
+	}
+	c := command{host: h, in: bufio.NewScanner(strings.NewReader(in)), out: &buf, clk: fakeClock(), verbose: true}
 	if len(args) >= 3 && args[0] == "install" && args[1] == "--release" && !strings.Contains(strings.Join(args, "\x00"), "--archive") {
 		raw, err := os.ReadFile(filepath.Join(args[2], manifestName))
 		require(h.t, err)
@@ -476,7 +678,7 @@ func runHost(h *fakeHost, in string, args ...string) (string, error) {
 		args = append(append([]string(nil), args...), "--archive", a, "--expect-sha256", sum)
 	}
 	for i := 1; i+1 < len(args); i++ {
-		if args[i] == "--archive" {
+		if args[i] == "--archive" && args[0] != "restore" {
 			signature := args[i+1] + ".sig.json"
 			if _, err := os.Stat(signature); err == nil {
 				c.loadTrust = func() (updates.Trust, error) {
@@ -520,7 +722,7 @@ func TestInstallFreshThenNoChangesAndStatus(t *testing.T) {
 	before := len(h.writes)
 	out, err := runHost(h, "", "install", "--release", d)
 	require(t, err)
-	if len(h.writes) != before || !strings.Contains(out, "nothing changed") {
+	if len(h.writes) != before || !strings.Contains(out, "already installed and runs") {
 		t.Fatal("second install modified the host", out)
 	}
 	out, err = runHost(h, "", "status")
@@ -684,16 +886,19 @@ func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.
 	h := fresh(t)
 	installHost(t, h, d)
 	before := len(h.writes)
-	if _, err := runHost(h, fakeID+"\n", "uninstall", "--purge"); err == nil || len(h.writes) != before {
-		t.Fatal("purged while running")
+	if _, err := runHost(h, "wrong\n", "uninstall", "--purge"); err == nil || len(h.writes) != before {
+		t.Fatal("a running installation was touched without the matching ID")
 	}
 	out, err := runHost(h, "", "uninstall")
 	require(t, err)
-	if !strings.Contains(out, "Kept configuration") || h.files[configPath].data == nil || h.files[keyPath].data == nil || h.files[defaultData+"/"+dbName].data == nil {
+	if !strings.Contains(out, "These parts were kept") || h.files[configPath].data == nil || h.files[keyPath].data == nil || h.files[defaultData+"/"+dbName].data == nil {
 		t.Fatal("ordinary uninstall did not retain state", out)
 	}
-	if _, exists := h.files[optDir]; exists {
+	if _, exists := h.files[releases]; exists {
 		t.Fatal("release was not removed")
+	}
+	if h.files[removalTool].mode != 0o755 || !strings.Contains(out, "sudo "+removalTool+" uninstall --purge") {
+		t.Fatal("no working way to remove the kept data was left and named", out)
 	}
 	before = len(h.writes)
 	if _, err := runHost(h, "wrong\n", "uninstall", "--purge"); err == nil || len(h.writes) != before {
@@ -723,7 +928,7 @@ func TestUninstallRetainsAndPurgeRefusesRunningWrongIDAndForeignData(t *testing.
 	if !strings.Contains(out, "Purged managed data") || !h.accountExists {
 		t.Fatal(out)
 	}
-	for _, p := range []string{defaultData, defaultData + ".vernimp-purge", configPath, keyPath, caPath, statePath} {
+	for _, p := range []string{defaultData, defaultData + ".vernimp-purge", configDir, configPath, keyPath, caPath, statePath, optDir, removalTool} {
 		if _, exists := h.files[p]; exists {
 			t.Errorf("purge left %s", p)
 		}

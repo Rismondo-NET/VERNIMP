@@ -58,9 +58,9 @@ const (
 // changed the place since, not its age.
 const InitializeObservationMaxAge = time.Hour
 
-// InitializeConfirmationMaxAge is how old the fresh confirmation of the
-// approver may be. The console makes it in the same request that gives the
-// approval, so this only bounds a proof that was carried along.
+// InitializeConfirmationMaxAge is how old a fresh confirmation may be. The
+// console makes it in the same request that uses it, so this only bounds a
+// proof that was carried along.
 const InitializeConfirmationMaxAge = 2 * time.Minute
 
 // ErrInitializeBindingMCP refuses the first setup of a binding over MCP, and
@@ -582,9 +582,6 @@ func (s *Service) CheckInitializeBinding(ctx context.Context, q store.Querier, a
 // and spends the approval in one transaction (CreateInitializeBindingTx).
 func (s *Service) CreateInitializeBinding(ctx context.Context, actor, reason string, ttl time.Duration, sc Scope) (Approval, error) {
 	var a Approval
-	if err := s.freshInitializeConfirmation(ctx); err != nil {
-		return a, err
-	}
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		a, err = s.CreateInitializeBindingTx(ctx, tx, actor, reason, ttl, sc)
@@ -598,9 +595,7 @@ func (s *Service) CreateInitializeBinding(ctx context.Context, actor, reason str
 // that first setup before anything is committed: if the transaction does not
 // commit, no approval and none of its audit rows exist. It is the only way to
 // create one: Create refuses the action. The caller authorizes the approver as
-// an administrator, and the context carries a confirmation made for this
-// approval just now (WithConfirmation with a proof that is not reused from the
-// session, not older than InitializeConfirmationMaxAge and not in the future).
+// an administrator, and the context carries the confirmation of a person.
 // The confirmation's own check, which binds it to the approver's session,
 // runs in tx. It reads and writes only through tx.
 func (s *Service) CreateInitializeBindingTx(ctx context.Context, tx *sql.Tx, actor, reason string, ttl time.Duration, sc Scope) (Approval, error) {
@@ -608,10 +603,10 @@ func (s *Service) CreateInitializeBindingTx(ctx context.Context, tx *sql.Tx, act
 	if tx == nil {
 		return a, errors.New("approval: the first setup of a binding is approved in a transaction")
 	}
-	if err := s.freshInitializeConfirmation(ctx); err != nil {
-		return a, err
+	if IsMCP(ctx) {
+		return a, ErrInitializeBindingMCP
 	}
-	if err := CheckConfirmation(ctx, tx); err != nil {
+	if err := RequireConfirmation(ctx, tx, s.Clock.Now(), ActionInitializeBinding); err != nil {
 		return a, err
 	}
 	a, err := s.draftInitializeBinding(ctx, tx, actor, reason, ttl, sc)
@@ -619,19 +614,6 @@ func (s *Service) CreateInitializeBindingTx(ctx context.Context, tx *sql.Tx, act
 		return a, err
 	}
 	return a, s.insert(ctx, tx, a)
-}
-
-// freshInitializeConfirmation requires a confirmation made just now for this
-// approval, never one reused from the session.
-func (s *Service) freshInitializeConfirmation(ctx context.Context) error {
-	confirmed, ok := ctx.Value(confirmationKey{}).(confirmation)
-	if !ok || confirmed.check == nil || confirmed.proof.Reused || confirmed.proof.At.IsZero() {
-		return invalid("confirm the first setup of a binding with a fresh sign-in")
-	}
-	if now := s.Clock.Now(); confirmed.proof.At.After(now) || now.Sub(confirmed.proof.At) > InitializeConfirmationMaxAge {
-		return invalid("the confirmation is not from just now; confirm the first setup of a binding again")
-	}
-	return nil
 }
 
 func (s *Service) draftInitializeBinding(ctx context.Context, q store.Querier, actor, reason string, ttl time.Duration, sc Scope) (Approval, error) {

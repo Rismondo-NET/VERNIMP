@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
@@ -17,23 +18,33 @@ const (
 	installationAlertsPath        = installationPath + "/alerts"
 	clearInstallationAlertsPath   = installationAlertsPath + "/clear"
 	installationBackupPath        = installationPath + "/backup"
+	createInstallationBackupPath  = installationPath + "/backups"
+	releaseInstallationPath       = installationPath + "/restore/acknowledge"
 	installationChannelKindsPath  = installationPath + "/notification-channel-kinds"
 	installationChannelsPath      = installationPath + "/notification-channels"
 	installationChannelPath       = installationChannelsPath + "/{id}"
 	installationChannelTestPath   = installationChannelPath + "/test"
 	installationNotificationsPath = installationPath + "/notification-outbox"
+	installationSharedNamesPath   = installationPath + "/shared-names"
+	installationConsolePlacePath  = installationPath + "/console-places/{bindingId}"
 )
 
 func installationRoute(rt route) bool {
 	switch rt.method + " " + rt.path {
 	case "GET " + installationAlertsPath, "POST " + clearInstallationAlertsPath,
-		"GET " + installationBackupPath, "PUT " + installationBackupPath,
+		"GET " + installationBackupPath, "PUT " + installationBackupPath, "POST " + createInstallationBackupPath, "POST " + releaseInstallationPath,
 		"GET " + installationChannelKindsPath, "GET " + installationChannelsPath, "POST " + installationChannelsPath,
 		"PUT " + installationChannelPath, "DELETE " + installationChannelPath, "POST " + installationChannelTestPath,
-		"GET " + installationNotificationsPath:
+		"GET " + installationNotificationsPath, "GET " + installationSharedNamesPath, "PUT " + installationSharedNamesPath,
+		"PUT " + installationConsolePlacePath, "GET " + installationConfirmAgainPath, "PUT " + installationConfirmAgainPath:
 		return true
 	}
 	return false
+}
+
+// platformAdmin reports a session of a platform administrator, never a token.
+func (c *call) platformAdmin() bool {
+	return c.token != "" && c.tenant.ActiveTenantID != "" && c.tenant.PlatformAdmin
 }
 
 // onInstallation lets a platform administrator use a handler on the platform
@@ -44,7 +55,7 @@ func (s *Server) onInstallation(handle func(*Server, *call) (int, any, error)) f
 		if !s.splitEdge() || s.Installation == nil {
 			return failed(store.ErrNotFound)
 		}
-		if c.token == "" || c.tenant.ActiveTenantID == "" || !c.tenant.PlatformAdmin {
+		if !c.platformAdmin() {
 			return failed(errForbidden)
 		}
 		own := *c
@@ -62,25 +73,29 @@ type installationAlertView struct {
 }
 
 func (s *Server) installationAlerts(c *call) (int, any, error) {
-	alerts, err := store.ListAlertsByState(c.r.Context(), s.db(), "")
+	out, err := s.installationAlertViews(c, "")
 	if err != nil {
 		return failed(err)
+	}
+	return ok(map[string]any{"alerts": out})
+}
+
+func (s *Server) installationAlertViews(c *call, state string) ([]installationAlertView, error) {
+	alerts, err := store.ListAlertsByState(c.r.Context(), s.db(), state)
+	if err != nil {
+		return nil, err
 	}
 	cleared, err := store.ClearedAlerts(c.r.Context(), s.db(), c.user.ID)
 	if err != nil {
-		return failed(err)
+		return nil, err
 	}
-	tenants, err := store.ListTenants(c.r.Context(), s.db())
+	names, err := store.TenantTitles(c.r.Context(), s.db())
 	if err != nil {
-		return failed(err)
-	}
-	names := map[string]string{}
-	for _, t := range tenants {
-		names[t.ID] = t.Name
+		return nil, err
 	}
 	channels, err := s.Service.Notifications.Channels(c.r.Context())
 	if err != nil {
-		return failed(err)
+		return nil, err
 	}
 	for _, ch := range channels {
 		names[ch.ID] = ch.Name
@@ -91,7 +106,7 @@ func (s *Server) installationAlerts(c *call) (int, any, error) {
 		if text.Title == "" {
 			text.Title = a.Condition
 		}
-		v := installationAlertView{NextStep: text.Next, Page: text.Page, alertView: alertView{ID: a.ID, Severity: text.Severity,
+		v := installationAlertView{NextStep: text.Next, Page: text.Page, alertView: alertView{PageName: text.PageName, ID: a.ID, Severity: text.Severity,
 			ObjectType: a.ObjectType, ObjectID: a.ObjectID, ObjectName: text.Object, Title: text.Title, Condition: a.Condition, State: a.State, Message: a.Message,
 			Cause:       &causeView{Code: a.Condition, Summary: text.Summary, Severity: text.Severity, Evidence: map[string]any{"detail": a.Message}},
 			Occurrences: a.Occurrences, OpenedAt: stamp(a.Opened), UpdatedAt: stamp(a.Updated), ClosedAt: stamp(a.Closed)}}
@@ -104,15 +119,34 @@ func (s *Server) installationAlerts(c *call) (int, any, error) {
 		}
 		out = append(out, v)
 	}
-	return ok(map[string]any{"alerts": out})
+	return out, nil
 }
 
 func (s *Server) installationBackup(c *call) (int, any, error) {
-	have, err := backup.ReadInstallation(c.r.Context(), s.db())
-	if err != nil {
+	ctx := c.r.Context()
+	have, err := backup.ReadInstallation(ctx, s.db())
+	manual, manualErr := s.as(c).ConsoleBackupStatus(ctx)
+	restored, restoredErr := backup.ReadStatus(ctx, s.db(), s.Clock)
+	alerts, alertErr := store.ListAlertsByState(ctx, s.db(), "open")
+	if err := errors.Join(err, manualErr, restoredErr, alertErr); err != nil {
 		return failed(err)
 	}
-	return ok(map[string]any{"lastCopyAt": stamp(have.LastCopy), "convertedAt": stamp(have.Converted), "maxAgeDays": have.MaxAgeDays})
+	out := map[string]any{"lastCopyAt": stamp(have.LastCopy), "convertedAt": stamp(have.Converted), "maxAgeDays": have.MaxAgeDays,
+		"manualBackup": manual, "restoredBackupAt": restored.RestoredBackupAt, "quarantined": false, "incomplete": "", "endedDeletions": []backup.EndedDeletion{}}
+	for _, a := range alerts {
+		switch a.Condition {
+		case backup.ConditionRestored:
+			out["quarantined"] = true
+			ended, err := backup.EndedDeletions(ctx, s.db())
+			if err != nil {
+				return failed(err)
+			}
+			out["endedDeletions"] = ended
+		case "backup_set_incomplete": // names the tenants
+			out["incomplete"] = a.Message
+		}
+	}
+	return ok(out)
 }
 
 func (s *Server) setInstallationBackup(c *call) (int, any, error) {
@@ -141,6 +175,8 @@ func (s *Server) installationRoutes() []route {
 		at(post, clearInstallationAlertsPath, (*Server).clearAlerts),
 		at(get, installationBackupPath, (*Server).installationBackup),
 		at(put, installationBackupPath, (*Server).setInstallationBackup),
+		at(post, createInstallationBackupPath, (*Server).createBackup),
+		at(post, releaseInstallationPath, (*Server).acknowledgeRestore),
 		at(get, installationChannelKindsPath, (*Server).notificationKinds),
 		at(get, installationChannelsPath, (*Server).notificationChannels),
 		at(post, installationChannelsPath, (*Server).createNotificationChannel),
@@ -148,5 +184,8 @@ func (s *Server) installationRoutes() []route {
 		at(del, installationChannelPath, (*Server).deleteNotificationChannel),
 		at(post, installationChannelTestPath, (*Server).testNotificationChannel),
 		at(get, installationNotificationsPath, (*Server).notificationOutbox),
+		at(get, installationSharedNamesPath, (*Server).sharedNames),
+		at(put, installationSharedNamesPath, (*Server).decideSharedName),
+		at(put, installationConsolePlacePath, (*Server).decideConsolePlace),
 	}
 }

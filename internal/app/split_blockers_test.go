@@ -19,7 +19,8 @@ func TestEveryConversionCodeHasAdvice(t *testing.T) {
 		"../splitpreflight/check.go": regexp.MustCompile(`(?:\{|blockers, )"([a-z_]+)"[,})]`),
 		"split_inspect.go":           regexp.MustCompile(`\.(?:add|name)\("([a-z_]+)"`),
 		"split_blockers.go":          regexp.MustCompile(`conversionBlocker\("([a-z_]+)"`),
-		"tenant_console.go":          regexp.MustCompile(`(?:add|blocked|conversionBlocker|codes, )\(?"([a-z_]+)"\)`),
+		"tenant_console_linux.go":    regexp.MustCompile(`return "([a-z_]+)"`),
+		"tenant_console.go":          regexp.MustCompile(`(?:add|blocked|conversionBlocker|codes, |return )\(?"([a-z_]+)"\)?`),
 	}
 	advice := conversionAdvices()
 	seen := map[string]bool{}
@@ -31,6 +32,9 @@ func TestEveryConversionCodeHasAdvice(t *testing.T) {
 			t.Fatalf("%s: found only %d codes; adjust this test to the code", name, len(found))
 		}
 		for _, m := range found {
+			if m[1] == "accepted" || m[1] == "unknown" {
+				continue // the outcome of an order, not an obstacle
+			}
 			seen[m[1]] = true
 			if _, ok := advice[m[1]]; !ok {
 				t.Errorf("%s reports %s without advice in split_blockers.go", name, m[1])
@@ -80,6 +84,29 @@ func TestConversionListsEverythingAtOnce(t *testing.T) {
 			splitCheck(t, err)
 		}, []string{"table_unknown", "credential_unknown", "other_sessions"},
 			map[string]string{"table_unknown": "future_feature", "credential_unknown": "future-credential"}},
+		// What only the next check would find is a second surprise: an unused sign-in
+		// certificate hides neither an account nor a credential that has to be renewed.
+		"directory leftovers": {func(t *testing.T, a *App) {
+			ctx, q := t.Context(), a.DB.SQL()
+			value := vault.SecretString(store.NewID("test"))
+			defer value.Zero()
+			pending, err := a.Keys.Put(ctx, q, "sign-in", "sign_in_certificate", value)
+			splitCheck(t, err)
+			_, err = q.ExecContext(ctx, `INSERT INTO sign_in_settings(id,version,tenant_id,client_id,local_sign_in,protocol,pending_secret_id,pending_certificate_pem,updated_ms)
+				VALUES(1,1,'11111111-2222-4333-8444-555555555555','66666666-7777-4888-8999-aaaaaaaaaaaa','all','saml',?,'PEM',1)`, pending)
+			splitCheck(t, err)
+			u, err := a.Auth.CreateUser(ctx, "system", "casey", value, "viewer")
+			splitCheck(t, err)
+			_, err = q.ExecContext(ctx, `UPDATE users SET password_hash='older-format' WHERE id=?`, u.ID)
+			splitCheck(t, err)
+			token, err := a.Keys.Put(ctx, q, "con_1", "device-token", value)
+			splitCheck(t, err)
+			_, err = q.ExecContext(ctx, `INSERT INTO connection_profiles(id,name,adapter,host,port,pins,auth_secret_id,environment,created_ms) VALUES('con_1','fw-01','x','192.0.2.1',443,'[]',?,'lab',1)`, token)
+			splitCheck(t, err)
+			_, err = q.ExecContext(ctx, `UPDATE secrets SET ciphertext=zeroblob(64) WHERE id=?`, token)
+			splitCheck(t, err)
+		}, []string{"directory_pending", "directory_accounts", "keys_unreadable", "other_sessions"},
+			map[string]string{"directory_accounts": "casey", "keys_unreadable": "Credential of the connection fw-01"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -112,5 +139,30 @@ func TestConversionListsEverythingAtOnce(t *testing.T) {
 				t.Fatalf("listed %v, want %v", codes, c.want)
 			}
 		})
+	}
+}
+
+// Every credential that this release stores has a name, a page and a way to
+// replace it. A purpose without them would leave the administrator at a dead end.
+func TestEveryCredentialHasAWayOut(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("../store/split_secret_plan.go")
+	splitCheck(t, err)
+	_, list, _ := strings.Cut(string(source), "\nfunc splitSecretPurpose(")
+	list, _, _ = strings.Cut(list, "\n}\n")
+	purposes := []string{"notification_password", "sign_in_certificate", "platform-update-token", store.DeviceClaimKeyPurpose}
+	for _, m := range regexp.MustCompile(`"([a-z_-]+)"`).FindAllStringSubmatch(list, -1) {
+		if m[1] != "kek-check" && m[1] != "notification_" { // opened at every start; a prefix
+			purposes = append(purposes, m[1])
+		}
+	}
+	if len(purposes) < 20 {
+		t.Fatalf("found only %v", purposes)
+	}
+	for _, purpose := range purposes {
+		o := unreadableCredential(purpose, "obj_1", "sample")
+		if o.Link == "" || o.Hint == "" || strings.Contains(o.Label, purpose) || strings.Contains(o.Label, "obj_1") {
+			t.Errorf("%s: %+v", purpose, o)
+		}
 	}
 }

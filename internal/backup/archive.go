@@ -52,6 +52,8 @@ type Manifest struct {
 	CreatedAt     time.Time         `json:"createdAt"`
 	ChainHead     audit.Head        `json:"chainHead"`
 	SHA256        map[string]string `json:"sha256"`
+	// Set says that ReadManifest read it from the backup of separate tenants.
+	Set bool `json:"-"`
 }
 
 type contextReader struct {
@@ -175,6 +177,26 @@ func readManifest(tr *tar.Reader) (Manifest, []byte, error) {
 		return m, nil, errArchive
 	}
 	return m, raw, nil
+}
+
+// ReadManifest reads what an archive says about itself. Nothing in it is proven
+// before a restore has checked the archive with its key.
+func ReadManifest(ctx context.Context, path string) (Manifest, error) {
+	path, set, err := platformArchive(ctx, path)
+	if err != nil {
+		return Manifest{}, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Manifest{}, fileError(err)
+	}
+	defer f.Close()
+	m, _, err := readManifest(tar.NewReader(f))
+	if err != nil {
+		return Manifest{}, wrap("backup_archive_invalid", errArchive.Error(), err)
+	}
+	m.Set = set
+	return m, nil
 }
 
 // unpack checks every byte and extracts only the SQLite member to dst, whose

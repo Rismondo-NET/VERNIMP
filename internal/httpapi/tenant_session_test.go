@@ -45,7 +45,7 @@ func sessionServer(t *testing.T) *Server {
 	return &Server{Clock: clk, Auth: auth, Audit: aud, AllowedHosts: []string{"console.test"}, Service: &lifecycle.Service{DB: db, Clock: clk}}
 }
 
-const sessionLogin = `{"username":"owner","password":"fixture session password","renewalConfirm":true}`
+const sessionLogin = `{"username":"owner","password":"fixture session password"}`
 
 func sessionRequest(h http.Handler, method, path, body string, cookie *http.Cookie, csrf string, tenants ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "https://console.test"+path, strings.NewReader(body))
@@ -82,11 +82,11 @@ func TestCombinedSessionContract(t *testing.T) {
 		t.Helper()
 		var body map[string]json.RawMessage
 		sessionOK(t, json.Unmarshal(w.Body.Bytes(), &body))
-		if w.Code != 200 || len(body) != fields || !hmac.Equal(body["csrfToken"], []byte(`"`+csrf+`"`)) || string(body["renewalConfirm"]) != "true" || strings.Contains(w.Body.String(), cookie.Value) {
+		if w.Code != 200 || len(body) != fields || !hmac.Equal(body["csrfToken"], []byte(`"`+csrf+`"`)) || strings.Contains(w.Body.String(), cookie.Value) {
 			t.Fatalf("session response changed: status %d, %d fields", w.Code, len(body))
 		}
 	}
-	check(w, 5)
+	check(w, 4)
 	check(sessionRequest(h, "GET", path, "", cookie, ""), 6)
 	var unbound bool
 	sessionOK(t, s.platformDB().QueryRowContext(t.Context(), `SELECT active_tenant_id IS NULL FROM sessions`).Scan(&unbound))
@@ -160,7 +160,7 @@ func TestTenantSessionTabAndConfirmation(t *testing.T) {
 	next := w.Result().Cookies()[0]
 	var view sessionView
 	sessionOK(t, json.Unmarshal(w.Body.Bytes(), &view))
-	if view.ActiveTenantID != "second" || len(view.TenantIDs) != 2 || view.RenewalConfirm || view.RecentConfirmation != nil || !authn.CheckCSRF(next.Value, view.CSRFToken) || strings.Contains(w.Body.String(), next.Value) {
+	if view.ActiveTenantID != "second" || len(view.TenantIDs) != 2 || !authn.CheckCSRF(next.Value, view.CSRFToken) || strings.Contains(w.Body.String(), next.Value) {
 		t.Fatal("bad switch response")
 	}
 	if err := s.Auth.DB.Tx(ctx, check); !errors.Is(err, errForbidden) {

@@ -3,6 +3,7 @@
 // approvals it may confirm, the host's reported certificate names, retiring an orphaned stopped
 // delivery, and the answers to an agent code. Every host and name here is a fixture.
 import assert from 'node:assert/strict';
+import { systemRule } from './system-answer.mjs';
 
 const SERVER_TIME = '2026-12-14T09:00:00Z';
 const fp = (c) => c.repeat(64);
@@ -20,7 +21,7 @@ export async function operator027Walk(page, url, capture) {
     rule('GET', 'health', { status: 'ok', bootstrapRequired: false }),
     rule('GET', 'session', loggedIn || {}, loggedIn ? 200 : 401),
     rule('GET', 'console/names', { names: [] }), rule('GET', 'setup-guide', { finished: true }),
-    rule('GET', 'alerts', { alerts: [] }), rule('GET', 'backup-status', { lastBackup: null }),
+    rule('GET', 'alerts', { alerts: [] }), rule('GET', 'incidents', { incidents: [], count: 0 }), rule('GET', 'adapters', { adapters: [] }), rule('GET', 'backup-status', { lastBackup: null }),
     rule('GET', 'notification-channels', { channels: [] }), rule('GET', 'discovery/summary', { total: 0, byFinding: {} }),
     rule('GET', 'updates', { hold: { active: false }, installedVersion: 'test' }), rule('GET', 'team-access', { teams: [] }),
     rule('GET', 'approvals', { approvals: [] }), rule('GET', 'hosts/enrollment-codes', { items: [] }),
@@ -35,89 +36,39 @@ export async function operator027Walk(page, url, capture) {
     unexpected.push(verb + ' ' + path);
     return true;
   }, fulfill: { code: 404, body: { error: 'not found' } } };
-  const given = (loggedIn, extra = [], options = {}) => page.rules([...extra, rule('GET', 'auth/options', options), ...base(loggedIn), catchAll]);
+  const given = (loggedIn, extra = [], options = {}) => {
+    const rules = [...extra, rule('GET', 'auth/options', options), ...base(loggedIn)];
+    return page.rules([systemRule(rules), ...rules, catchAll]);
+  };
   const posts = (endpoint) => page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === '/api/v1/' + endpoint);
   const latest = (endpoint) => JSON.parse(posts(endpoint).at(-1)?.body || 'null');
   const wait = (selector, timeout = 6000) => page.wait(`document.querySelector(${JSON.stringify(selector)})`, selector, timeout);
   const closed = () => page.wait("!document.querySelector('#modal').open", 'closed dialog', 4000);
   const fits = () => page.eval('document.documentElement.scrollWidth <= innerWidth');
 
-  // ---- 1. Sign-in: host adoption is its own choice, unchecked, sent only when ticked -------------
+  // ---- 1. Sign-in: a name and a password, no choices about approvals ----------------------------
   await page.size(1280, 900);
-  await given(null, [rule('POST', 'session', { ...session, hostAdoptionConfirm: true })]);
-  await page.goto(url + '/?fixture=adoption-choice#hosts');
-  await wait('#signin-admin-options');
-  await page.click('#signin-admin-options > summary');
-  for (const id of ['#signin-order-install', '#signin-host-adoption', '#signin-renewal'])
-    assert.equal(await page.eval(`document.querySelector('${id}').checked`), false, id + ' starts unchecked');
-  const labels = await page.eval("[...document.querySelectorAll('#signin-admin-options label.check')].map(l => l.textContent.replace(/\\s+/g, ' ').trim())");
-  assert.match(labels[0], /^Certificate orders and platform updates/);
-  assert.match(labels[0], /reissue with delivery/);
-  assert.doesNotMatch(labels[0], /host/i);
-  assert.match(labels[1], /^Host adoption and confirmation/);
-  assert.match(labels[1], /Never allows delivery or pairing/);
-  assert.equal(await page.eval("getComputedStyle(document.querySelector('.login-admin-state')).display"), 'none', 'no On chip while nothing is ticked');
-  await page.check('#signin-host-adoption');
-  assert.notEqual(await page.eval("getComputedStyle(document.querySelector('.login-admin-state')).display"), 'none');
-  if (capture) await page.shot('signin-host-adoption', { viewport: true });
-  await page.fill('#signin-username', 'fixture');
-  await page.eval("document.querySelector('#signin-password').value = crypto.randomUUID()");
-  await given(session, [rule('POST', 'session', { ...session, hostAdoptionConfirm: true })]);
-  await page.click('#sign-in-submit');
-  await page.wait("!document.querySelector('#shell').hidden", 'signed in', 6000);
-  const signedIn = latest('session');
-  assert.equal(signedIn.hostAdoptionConfirm, true);
-  assert.equal('orderInstallConfirm' in signedIn, false, 'host adoption never brings the orders choice along');
-  assert.equal('renewalConfirm' in signedIn, false);
-
-  // Nothing ticked: no choice is sent at all.
   await given(null, [rule('POST', 'session', session)]);
   await page.goto(url + '/?fixture=no-choice#hosts');
   await wait('#sign-in-form');
+  assert.equal(await page.exists('#sign-in-form input[type=checkbox]'), false);
+  if (capture) await page.shot('signin', { viewport: true });
   await page.fill('#signin-username', 'fixture');
   await page.eval("document.querySelector('#signin-password').value = crypto.randomUUID()");
   await given(session, [rule('POST', 'session', session)]);
   await page.click('#sign-in-submit');
-  await page.wait("!document.querySelector('#shell').hidden", 'signed in without choices', 6000);
+  await page.wait("!document.querySelector('#shell').hidden", 'signed in', 6000);
   assert.deepEqual(Object.keys(latest('session')).sort(), ['password', 'username']);
 
-  // A server from before the choice refuses the unknown field: said once, cleared, never resent by itself.
-  await given(null, [rule('POST', 'session', { error: 'invalid request: not the expected JSON object' }, 400)]);
-  await page.goto(url + '/?fixture=old-server#hosts');
-  await wait('#sign-in-form');
-  await page.click('#signin-admin-options > summary');
-  await page.check('#signin-host-adoption');
-  await page.fill('#signin-username', 'fixture');
-  await page.eval("document.querySelector('#signin-password').value = crypto.randomUUID()");
-  const beforeOld = posts('session').length;
-  await page.click('#sign-in-submit');
-  await page.wait("document.querySelector('#sign-in-error').textContent.includes('host adoption')", 'old server answer', 4000);
-  assert.match(await page.text('#sign-in-error'), /does not offer host adoption and confirmation at sign-in yet, so you were not signed in/);
-  assert.equal(await page.eval("document.querySelector('#signin-host-adoption').checked"), false);
-  assert.equal(await page.eval("document.querySelector('#signin-password').value"), '');
-  assert.equal(posts('session').length, beforeOld + 1, 'no automatic second attempt');
-
-  // Changing the account type clears every choice.
-  await given(null, [], { ldap: true });
-  await page.goto(url + '/?fixture=ldap-source#hosts');
-  await wait('#signin-source');
-  assert.ok(await page.visible('#signin-ldap-confirm'));
-  assert.equal(await page.visible('#signin-admin-options'), false);
-  await page.fill('#signin-source', 'local');
-  assert.equal(await page.visible('#signin-ldap-confirm'), false);
-  await page.click('#signin-admin-options > summary');
-  await page.check('#signin-host-adoption');
-  await page.check('#signin-order-install');
-  await page.fill('#signin-source', 'ldap');
-  assert.equal(await page.visible('#signin-admin-options'), false);
-  assert.deepEqual(await page.eval("['#signin-order-install','#signin-host-adoption','#signin-renewal'].map(id => document.querySelector(id).checked)"), [false, false, false]);
-
-  // ---- 1b. Approvals: only hostAdoptionConfirm confirms adopting a host ------------------------
+  // ---- 1b. Approvals: the sign-in confirms adopting a host, for local and LDAP alike -----------
   const pending = { id: 'pending', hostname: 'adopt.lab.example', state: 'pending', enrollmentMethod: 'adoption', environment: 'lab',
     address: '192.0.2.17', fingerprint: fp('c'), created: SERVER_TIME };
   const hostRules = (extra = []) => [
     ...extra,
     rule('GET', 'hosts', { hosts: [pending], worker_names: ['worker.lab.example'], worker_port: '9443', agent_packages: [] }),
+    rule('GET', 'hosts/pending', pending),
+    rule('GET', 'systems/pending', { id: 'pending', name: pending.hostname, type: 'Computer', via: 'agent', address: pending.address, environment: 'lab', paused: false, status: { level: 'amber', code: 'act' },
+      reason: { text: 'New computer', decision: true }, certificates: 0, servedNotAfter: null, lastCheckedAt: null, consumers: [], hostId: 'pending', agent: { state: 'pending' }, places: [], incidents: [] }),
     rule('GET', 'connection-profiles', { connectionProfiles: [] }),
     rule('POST', 'approvals/preview', { action: 'confirm_worker', required: 'single_use', production: false,
       named: [{ type: 'worker_host', id: pending.id }], productionObjects: [], covered: false, places: [] }),
@@ -126,43 +77,61 @@ export async function operator027Walk(page, url, capture) {
   ];
   const openAdoption = async (label, sessionAnswer) => {
     await given(sessionAnswer, hostRules());
-    await page.goto(url + '/?fixture=' + label + '#hosts');
-    await wait('[data-action=adopt-host]');
-    await page.click('[data-action=adopt-host]');
+    await page.goto(url + '/?fixture=' + label + '#systems?show=agents');
+    // "Next" in the row opens the page of the computer. The comparison is started there.
+    await wait('.systems a.next');
+    await page.click('.systems a.next');
+    await wait('.answer-next .primary');
+    await page.click('.answer-next .primary');
     await wait('#adopt-matched');
     await page.check('#adopt-matched');
     await page.click('#adopt-confirm');
     await wait('#approval-reason');
   };
-  // Orders and updates were chosen, host adoption was not: the password is asked, and the hint names the right choice.
-  await openAdoption('orders-only', { ...session, orderInstallConfirm: true });
-  assert.ok(await page.visible('#approval-password'), 'the orders choice never confirms a host');
-  assert.match(await page.text('#approval-password-hint'), /“Host adoption and confirmation”/);
-  await page.key('Escape', 27);
-  await closed();
-  // A session from before the upgrade has no such field: the password is asked.
-  await openAdoption('pre-upgrade', session);
+  // No confirmation that still counts: the password is asked, by its right name.
+  await openAdoption('no-proof', session);
   assert.ok(await page.visible('#approval-password'));
   await page.key('Escape', 27);
   await closed();
-  // A stale LDAP session must still ask for a password and omit the local-only tip.
-  await openAdoption('ldap-adoption', { ...session, user: { ...session.user, source: 'ldap' }, hostAdoptionConfirm: true });
-  assert.ok(await page.visible('#approval-password'));
-  assert.match(await page.text('#approval-password-hint'), /LDAP password/);
-  assert.doesNotMatch(await page.text('#approval-password-hint'), /at sign-in/);
+  const ldap = { ...session, user: { ...session.user, source: 'ldap' } };
+  await openAdoption('ldap-no-proof', ldap);
+  assert.match(await page.text('label[for=approval-password]'), /LDAP password/);
   await page.key('Escape', 27);
   await closed();
-  // The choice was made at sign-in: confirmed with the sign-in, nothing else carried along.
-  await openAdoption('adoption-choice', { ...session, hostAdoptionConfirm: true });
+  const at = Date.parse(SERVER_TIME);
+  const proof = { signIn: true, confirmedAt: new Date(at - 600000).toISOString(), expiresAt: new Date(at + 3000000).toISOString() };
+  await openAdoption('ldap-proof', { ...ldap, recentConfirmation: { ...proof, method: 'ldap' } });
   assert.equal(await page.exists('#approval-password'), false);
-  assert.match(await page.text('#modal-body'), /confirm with this sign-in/);
+  await page.key('Escape', 27);
+  await closed();
+  await openAdoption('proof', { ...session, recentConfirmation: { ...proof, method: 'password' } });
+  assert.equal(await page.exists('#approval-password'), false);
+  assert.match(await page.text('#modal [data-confirmed]'), /^Confirmed .*when you signed in\.$/);
+  // The server says that the time is over: the reason stays, and only the password is asked for.
+  await page.fill('#approval-reason', 'Rack 4');
+  const confirmed = { ...session, recentConfirmation: { ...proof, method: 'password' } };
+  await given(confirmed, hostRules([rule('POST', 'approvals', { error: 'confirm this action again', code: 'confirmation_needed' }, 400)]));
   await page.click('#action-submit');
+  await wait('.confirm-again input');
+  assert.equal(await page.eval("document.querySelector('#approval-reason').value"), 'Rack 4');
+  assert.equal(await page.visible('#action-submit'), false);
+  assert.equal(await page.visible('#modal [data-confirmed]'), false);
+  if (capture) await page.shot('approval-ended-meanwhile', { viewport: true });
+  await page.click('.confirm-again [data-stop]');
+  assert.ok(await page.visible('#action-submit'), 'the dialog is as it was');
+  await page.click('#action-submit');
+  await wait('.confirm-again input');
+  await given(confirmed, hostRules());
+  await page.eval("document.querySelector('.confirm-again input').value = 'typed-in-the-test'");
+  await page.click('.confirm-again [data-again]');
   await closed();
   const adoptApproval = latest('approvals');
   assert.equal(adoptApproval.action, 'confirm_worker');
   assert.equal(adoptApproval.kind, 'single_use');
-  assert.equal(adoptApproval.confirmWithSession, true);
-  assert.equal('password' in adoptApproval, false);
+  assert.equal('confirmWithSession' in adoptApproval, false);
+  assert.equal(adoptApproval.password, 'typed-in-the-test');
+  assert.equal(adoptApproval.reason, 'Rack 4');
+  assert.equal('password' in JSON.parse(posts('approvals').at(-2).body), false, 'the first attempt relied on the sign-in');
   assert.deepEqual(adoptApproval.objects, [{ type: 'worker_host', id: pending.id }]);
   assert.ok(posts('hosts/pending/confirm').length >= 1);
 
@@ -183,7 +152,7 @@ export async function operator027Walk(page, url, capture) {
     { id: 'bind', label: 'IIS site', kind: 'iis', certificateId: 'cert', certificateName: 'Intranet', endpoints: [], versions: [{ number: 3, fingerprint: fp('a'), notAfter: '2026-12-11T00:00:00Z' }] }] };
   await given(session, [
     rule('GET', 'hosts', { hosts: [inventoryHost] }), rule('GET', 'hosts/web', inventoryHost), rule('GET', 'consumers/site', service),
-    rule('GET', 'consumers', { consumers: [service] }),
+    rule('GET', 'consumers', { consumers: [service] }), rule('GET', 'adapters', { adapters: [{ type: 'hostagent', connection: true, capabilities: { async_external_actor: true }, binding_kinds: [] }] }),
     rule('GET', 'connection-profiles', { connectionProfiles: [{ id: 'p', adapter: 'hostagent', host: 'web01.lab.example', port: 443, name: 'web01' }] }),
   ]);
   const beforeDiagnostics = page.requests.length;
@@ -199,7 +168,7 @@ export async function operator027Walk(page, url, capture) {
   assert.match(first, /VERNIMP certificate: Intranet, version 3/);
   assert.match(first, /Expired/);
   assert.match(first, /IIS · IIS Default Web Site \*:443/);
-  assert.match(first, /VERNIMP binding: Intranet site/);
+  assert.match(first, /Place in VERNIMP: Intranet site/);
   assert.match(await page.text('#installed-certificates'), /No name to show/, 'details {} is told apart');
   assert.match(await page.text('#installed-certificates'), /Name not reported/, 'missing details is told apart');
   assert.equal(await page.exists('#installed-unnamed'), false, 'some certificates have names, so no general note');
@@ -306,19 +275,11 @@ export async function operator027Walk(page, url, capture) {
     rule('GET', 'consumers', { consumers: [site] }),
     rule('GET', 'consumers/site', { ...site, retireDeliveryId: 'dep', actions: { remove: { allowed: false } } }),
   ]));
-  await page.goto(url + '/?fixture=retire-ok#consumers');
-  const more = '[popovertarget="consumer-actions-site"]';
-  const removal = '#consumer-actions-site a[href="#consumers/site?review=removal"]';
-  await wait(more);
-  await page.click(more);
-  assert.ok(await page.visible(removal));
-  await page.click(removal);
-  const review = '#remove-consumer-heading ~ a[href="#deployments/dep"]';
-  await wait(review);
+  await page.goto(url + '/?fixture=retire-ok#consumers/site?review=removal');
+  await wait('#remove-consumer-heading');
   assert.equal(await page.eval('document.activeElement.id'), 'remove-consumer-heading');
   assert.equal(page.requests.slice(start).some(r => r.method !== 'GET'), false, 'review only reads current data');
-  assert.equal(await page.exists('[data-action=remove-consumer]'), false);
-  await page.click(review);
+  await page.eval("location.hash = '#deployments/dep'");
   await selectRetire();
   const dialog = await page.text('#modal-body');
   assert.match(dialog, /Its record, plan and history stay/);
@@ -340,17 +301,17 @@ export async function operator027Walk(page, url, capture) {
   await page.wait("document.querySelector('#toast')?.textContent.includes('Delivery retired')", 'retired toast', 4000);
   assert.match(await page.text('#toast'), /alert was closed/);
   await page.wait("document.querySelector('main')?.innerText.includes('Delivery retired.')", 'retired history');
-  const back = await page.eval(`[...document.querySelectorAll('main a')].find(a => a.textContent.trim() === 'Review consumer')?.hash`);
+  const back = await page.eval(`[...document.querySelectorAll('main a')].find(a => a.textContent.trim() === 'Open system')?.hash`);
   assert.equal(back, '#consumers/site');
   await page.click('main a[href="#consumers/site"]');
-  await wait('[data-action=remove-consumer]');
-  await page.click('[data-action=remove-consumer]');
-  await wait('#remove-consumer-submit');
-  assert.equal(await page.eval('document.querySelector("#remove-consumer-submit").disabled'), true);
-  await page.fill('#remove-consumer-name', site.name);
-  await page.click('#remove-consumer-submit');
+  await wait('[data-action=remove-system]');
+  await page.eval("document.querySelector('#system-settings').open = true");
+  await page.click('#system-settings [data-action=remove-system]');
+  await wait('#modal [type=submit]');
+  await page.fill('#modal input', site.name);
+  await page.click('#modal [type=submit]');
   await closed();
-  await page.wait("location.hash === '#consumers'", 'back in inventory');
+  await page.wait("location.hash === '#systems'", 'back in inventory');
   assert.deepEqual(page.requests.slice(start).filter(r => r.method !== 'GET').map(r => r.method + ' ' + new URL(r.url).pathname),
     ['POST /api/v1/deployments/dep/retire', 'DELETE /api/v1/consumers/site']);
 
@@ -376,9 +337,9 @@ export async function operator027Walk(page, url, capture) {
   // Not offered by the server: no action, and the ordinary parked words stay.
   await given(session, deliveryRules({ allowed: false, reason: 'An administrator can retire a stopped delivery whose places were all removed before it changed anything.' }));
   await page.goto(url + '/?fixture=retire-not-offered#deployments/dep');
-  await wait('#delivery-next-step');
+  await wait('#main .track');
   assert.equal(await page.exists('[data-action=retire-delivery]'), false);
-  assert.doesNotMatch(await page.text('#delivery-next-step'), /Nothing is left to deliver/);
+  assert.doesNotMatch(await page.text('#main'), /Nothing is left to deliver/);
 
   // ---- 4. Agent codes: what the person can do after each answer --------------------------------
   const hostname = 'dc.lab.example';

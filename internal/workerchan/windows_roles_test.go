@@ -220,7 +220,7 @@ func TestServiceRolesNeedPayloadAndTheRestartItsOwnGrant(t *testing.T) {
 			t.Errorf("%s: an older agent was sent %q", kind, got)
 		}
 		current := old
-		current.WindowsPayloadVersion = serviceTargetPayload
+		current.WindowsPayloadVersion = target.firstPayload()
 		current.WindowsRoleReport = "managed:" + granted
 		if err := current.checkKnownKind(b); err != nil || current.rolesForPayload() != granted {
 			t.Errorf("%s on a current agent: %v, %q", kind, err, current.rolesForPayload())
@@ -233,7 +233,7 @@ func TestServiceRolesNeedPayloadAndTheRestartItsOwnGrant(t *testing.T) {
 			t.Errorf("%s: restart grant", kind)
 		}
 		for _, report := range []string{"", "local:iis", "local:iis+" + kind, "local:" + kind + "+" + kind + restartRole} {
-			local := Host{WindowsPayloadVersion: serviceTargetPayload, AgentUpdateSupported: true, WindowsRoleReport: report}
+			local := Host{WindowsPayloadVersion: target.firstPayload(), AgentUpdateSupported: true, WindowsRoleReport: report}
 			if local.allowsWindowsRole(kind) || local.RestartsService(kind) {
 				t.Errorf("%s: allowed by the host's own rules %q", kind, report)
 			}

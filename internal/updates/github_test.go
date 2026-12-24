@@ -62,11 +62,34 @@ func TestGitHubSignatureFailureOpensAlertForRelease(t *testing.T) {
 	}
 }
 
+// The script for new servers may lie beside the archive. Anything else still
+// disqualifies a release.
+func TestReleaseWithTheSetupScript(t *testing.T) {
+	t.Parallel()
+	archive := releaseAsset{ID: 2, Name: AssetName("1.2.3"), Size: 512, State: "uploaded", Digest: "sha256:" + strings.Repeat("a", 64)}
+	script := releaseAsset{ID: 4, Name: "get-vernimp.sh", Size: 9, State: "uploaded"}
+	for name, tc := range map[string]struct {
+		assets []releaseAsset
+		want   bool
+	}{
+		"with the script": {[]releaseAsset{script, archive}, true},
+		"only the script": {[]releaseAsset{script}, false},
+		"script twice":    {[]releaseAsset{archive, script, {ID: 5, Name: script.Name}}, false},
+		"unknown file":    {[]releaseAsset{archive, {ID: 5, Name: "other.sh"}}, false},
+	} {
+		c, _, ok := release{ID: 1, Tag: "v1.2.3", Assets: tc.assets}.candidate()
+		if ok != tc.want || ok && c.AssetID != archive.ID {
+			t.Errorf("%s: %v, asset %d", name, ok, c.AssetID)
+		}
+	}
+}
+
 func TestGitHubOffersUnsignedReleaseOnlyWithoutTrust(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("c", 40)
 	archive := githubdouble.Asset{ID: 2, Name: AssetName("1.2.3"), Size: 512, State: "uploaded", Digest: "sha256:" + strings.Repeat("a", 64)}
 	sidecar := githubdouble.Asset{ID: 3, Name: SignatureName("1.2.3")}
+	setup := githubdouble.Asset{ID: 4, Name: "get-vernimp.sh", Size: 9, State: "uploaded"}
 	empty := Pins{Schema: 1}
 	pinned := testReleasePins(t)
 	local, err := json.Marshal(pinned)
@@ -83,6 +106,7 @@ func TestGitHubOffersUnsignedReleaseOnlyWithoutTrust(t *testing.T) {
 	}{
 		{"archive only", []githubdouble.Asset{archive}, commit, empty, nil, nil},
 		{"ignore optional signature", []githubdouble.Asset{archive, sidecar}, commit, empty, nil, nil},
+		{"script for new servers", []githubdouble.Asset{setup, archive, sidecar}, commit, empty, nil, nil},
 		{"tag commit required", []githubdouble.Asset{archive}, "invalid", empty, nil, ErrRelease},
 		{"embedded pins", []githubdouble.Asset{archive}, commit, pinned, nil, ErrUnsigned},
 		{"local pins", []githubdouble.Asset{archive}, commit, empty, local, ErrUnsigned},

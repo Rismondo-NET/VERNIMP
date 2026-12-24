@@ -89,7 +89,7 @@ func (c Catalog) open(release string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-func read(root *os.Root, name string, limit int64) ([]byte, error) {
+func openFile(root *os.Root, name string, limit int64) (*os.File, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -101,11 +101,20 @@ func read(root *os.Root, name string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	current, err := f.Stat()
 	if err != nil || !os.SameFile(info, current) {
+		_ = f.Close()
 		return nil, errors.New("agent release file changed")
 	}
+	return f, nil
+}
+
+func read(root *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := openFile(root, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err == nil && int64(len(data)) > limit {
 		err = errors.New("agent release file exceeds size limit")
@@ -150,7 +159,15 @@ func (c Catalog) LatestFor(platform string) (Artifact, error) {
 	return metadata(root, c.Current, platform)
 }
 
-func (c Catalog) Read(want Artifact) ([]byte, error) {
+// File is an installed agent executable whose SHA-256 was checked, at its first
+// byte. It is sent from the open file: many slow downloads at once must not
+// hold as many copies in memory.
+type File struct {
+	*os.File
+	Size int64
+}
+
+func (c Catalog) Open(want Artifact) (*File, error) {
 	root, err := c.open(want.Release)
 	if err != nil {
 		return nil, err
@@ -160,12 +177,36 @@ func (c Catalog) Read(want Artifact) ([]byte, error) {
 	if err != nil || have != want {
 		return nil, errors.New("installed agent metadata changed")
 	}
-	data, err := read(root, BinaryName(want.Platform), MaxBinary)
+	f, err := openFile(root, BinaryName(want.Platform), MaxBinary)
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != have.SHA256 {
+	sum := sha256.New()
+	size, err := io.Copy(sum, io.LimitReader(f, MaxBinary+1))
+	if err == nil && (size > MaxBinary || hex.EncodeToString(sum.Sum(nil)) != have.SHA256) {
+		err = errors.New("installed agent SHA-256 does not match the manifest")
+	}
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &File{f, size}, nil
+}
+
+func (c Catalog) Read(want Artifact) ([]byte, error) {
+	f, err := c.Open(want)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data := make([]byte, f.Size)
+	if _, err := io.ReadFull(f, data); err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != want.SHA256 {
 		return nil, errors.New("installed agent SHA-256 does not match the manifest")
 	}
 	return data, nil

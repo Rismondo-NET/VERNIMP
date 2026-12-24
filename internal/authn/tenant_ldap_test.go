@@ -22,10 +22,10 @@ func TestTenantLDAPAttemptsPerDirectory(t *testing.T) {
 	waits := func(realm, login, from string) bool {
 		ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Millisecond)
 		defer cancel()
-		return platform.slow(ctx, f.ldapAttemptKeys(realm, login, from)...) != nil
+		return platform.slow(ctx, f.ldapAttempt(realm, login, from)) != nil
 	}
-	for range freeAttempts {
-		platform.count(false, f.ldapAttemptKeys("ldap:first", "alice", source)...)
+	for range wideAttempts {
+		platform.count(false, f.ldapAttempt("ldap:first", "alice", source))
 	}
 	if !waits("ldap:first", "Alice ", "192.0.2.2") || !waits("ldap:first", "bob", source) {
 		t.Fatal("a directory forgets the failures of a name or of a source")
@@ -35,10 +35,10 @@ func TestTenantLDAPAttemptsPerDirectory(t *testing.T) {
 			t.Fatalf("failures in one directory slow down %s", realm)
 		}
 	}
-	if platform.slow(t.Context(), "source:"+source) != nil {
+	if platform.slow(t.Context(), signInAttempt("alice", source)) != nil {
 		t.Fatal("failures in a directory slow down local sign-in")
 	}
-	if got := (&Federation{Service: s}).ldapAttemptKeys(store.LDAPIdentityTenant, "alice", source)[1]; got != "source:"+source {
+	if got := (&Federation{Service: s}).ldapAttempt(store.LDAPIdentityTenant, "alice", source).wide[1]; got != "source:"+source {
 		t.Fatalf("an ordinary installation counts %s", got)
 	}
 }

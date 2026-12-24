@@ -62,7 +62,7 @@ function fixture(role = 'admin') {
   return { V, c, get, run, plan, page, deliver, ctx };
 }
 
-test('one approval and pinned job per consumer, then live proof and an exact rollback link', async () => {
+test('one approval and pinned job per system, then live proof and an exact rollback link', async () => {
   const { V, c, get, plan, page, run, deliver } = fixture();
   assert.match(page(), /Change version…/);
   plan();
@@ -102,13 +102,13 @@ test('one approval and pinned job per consumer, then live proof and an exact rol
   await run('change-version-step', 'west');
   assert.equal(calls.length, 1);
   const d = deliver(c.rows[0].consumer, versions[0]);
-  assert.match(page(), /1 of 2 consumers verified/);
+  assert.match(page(), /1 of 2 systems verified/);
   assert.match(page(), /#deployments\/eastv2">Review delivery and rollback/);
   assert.match(page(), /Review west &lt;proxy&gt;…/);
   await run('change-version-step', 'west');
   assert.equal(calls.length, 2);
   deliver(c.rows[2].consumer, versions[0]);
-  assert.match(page(), /2 of 2 consumers verified/);
+  assert.match(page(), /2 of 2 systems verified/);
   d.state = 'rolled_back';
   assert.match(page(), /Rolled back. Review the restored services/);
   assert.doesNotMatch(page(), /All selected services passed/);
@@ -121,7 +121,7 @@ test('one approval and pinned job per consumer, then live proof and an exact rol
   run('rollback-delivery');
 });
 
-test('one unverified, superseded or unhealthy service stops the next consumer', async () => {
+test('one unverified, superseded or unhealthy service stops the next system', async () => {
   const { V, c, plan, page, run, deliver } = fixture();
   plan();
   V.approvals.perform = spec => {
@@ -205,13 +205,13 @@ test('approval dialog checks the list before a new grant and again before dispat
     const order = [];
     const modal = get('#modal');
     Object.assign(modal, { addEventListener() {}, removeEventListener() {} });
-    const selectors = new Set(['#modal', '#modal-body', '#action-cancel', '#action-form', '#action-submit', '#action-error']);
+    const selectors = new Set(['#modal', '#modal-body', '#action-cancel', '#action-form', '#action-submit', '#action-error', '[data-confirmed]']);
     Object.assign(V.ui, { $: selector => selectors.has(selector) ? get(selector) : null,
       openModal() { modal.open = true; }, closeModal() { modal.open = false; } });
     get('#modal-body').querySelector = () => null;
     ctx.document.getElementById = get;
     V.forms = { CANCELLED: Symbol(), explain: error => error.message };
-    V.confirm = { rule: () => ({}), recent: () => true, recentNote: () => '', microsoft: () => false };
+    V.confirm = { rule: () => ({}), recent: () => true, recentNote: () => '', microsoft: () => false, guarded: (at, send) => send({}) };
     V.api.keyed = () => () => 'synthetic';
     V.api.call = async name => {
       if (['createApproval', 'redeploy'].includes(name)) order.push(name);
@@ -293,7 +293,7 @@ test('preview must agree, rollback acknowledgements stay with the reviewed job a
   assert.doesNotMatch(page(), /data-action="change-version-step"/);
 });
 
-test('viewer, incomplete inventory, missing grant, paused consumer, changed scope and expired versions', async () => {
+test('viewer, incomplete inventory, missing grant, paused system, changed scope and expired versions', async () => {
   assert.doesNotMatch(fixture('viewer').page(), /plan-version-change/);
   assert.doesNotMatch(fixture('scoped').page(), /plan-version-change/);
   const { V, c, plan, run, page } = fixture();
@@ -382,7 +382,7 @@ async function changedList(westReply = true) {
   return { ...f, ...deliveries, calls, writes, preview, restore };
 }
 
-test('reverse delivery order, fresh approval per consumer and only the places actually changed', async () => {
+test('reverse delivery order, fresh approval per system and only the places actually changed', async () => {
   const { c, run, page, calls, writes, east, west, restore } = await changedList();
   east.bindings[1].previous = ['new'];
   assert.match(page(), /Next, review west &lt;proxy&gt;/);
@@ -405,13 +405,13 @@ test('reverse delivery order, fresh approval per consumer and only the places ac
   assert.deepEqual(writes[1].restoreBindings, ['one']);
   assert.deepEqual(writes[1].bindings, ['one', 'two']);
   restore(east);
-  assert.match(page(), /2 of 2 consumers restored and checked live/);
+  assert.match(page(), /2 of 2 systems restored and checked live/);
   assert.doesNotMatch(page(), /data-action="rollback-version-step"/);
   c.rows[2].binding.reviewToken = 're-paired';
   assert.doesNotMatch(page(), /All changed services passed/);
 });
 
-test('a partial list excludes unsent consumers and a cancelled rollback review can return to delivery', async () => {
+test('a partial list excludes unsent systems and a cancelled rollback review can return to delivery', async () => {
   const { get, run, calls, page } = await changedList('not started');
   const panel = get('#version-change').innerHTML;
   assert.match(panel, /Review rollback for east/);

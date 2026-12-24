@@ -68,6 +68,9 @@ func (l TenantLaunch) open(ctx context.Context, cfg Config, opt Options) (*App, 
 		opt.ManagedUpdates || !l.validFor(cfg, opt.Version) {
 		return nil, tenancy.ErrUnavailable
 	}
+	if opt.live != nil {
+		opt.live.launch = l
+	}
 	s := l.storage(cfg)
 	if l.First == "" {
 		if opt.live != nil {
@@ -104,7 +107,7 @@ func (l TenantLaunch) Serve(ctx context.Context, cfg Config, opt Options, listen
 	if err != nil || ctx.Err() != nil || a == nil || a.initialPair == nil || a.initialPair.storage != l.storage(cfg) || a.initialPair.runtimeParent != l.Previous {
 		return digest, false, tenancy.ErrUnavailable
 	}
-	listener, err := listen("tcp", cfg.Listen)
+	listener, err := listen("tcp", a.Config.Listen)
 	if err != nil || listener == nil {
 		if listener != nil {
 			_ = listener.Close()

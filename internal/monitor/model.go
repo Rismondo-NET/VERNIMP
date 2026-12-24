@@ -19,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/discovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
@@ -60,21 +61,25 @@ type EndpointInput struct {
 
 type Endpoint struct {
 	EndpointInput
-	ID            string        `json:"id"`
-	Host          string        `json:"host"`
-	Port          int           `json:"port"`
-	NextProbeAt   *time.Time    `json:"nextProbeAt"`
-	SightingID    string        `json:"sightingId,omitempty"`
-	CertificateID string        `json:"certificateId,omitempty"`
-	Latest        *Observation  `json:"latest,omitempty"`
-	LastServed    *Observation  `json:"lastServed,omitempty"`
-	LastStatus    string        `json:"lastStatus,omitempty"`
-	LastExpiry    string        `json:"lastExpiry,omitempty"`
-	LastCheckedAt *time.Time    `json:"lastCheckedAt,omitempty"`
-	LastTrust     *TrustSummary `json:"lastTrust,omitempty"`
-	revision      int
-	next          int64
-	failures      int
+	ID          string     `json:"id"`
+	Host        string     `json:"host"`
+	Port        int        `json:"port"`
+	NextProbeAt *time.Time `json:"nextProbeAt"`
+	SightingID  string     `json:"sightingId,omitempty"`
+	// ServedSightingID is the inventory record of the certificate that the
+	// endpoint served last. Detail only.
+	ServedSightingID string        `json:"servedSightingId,omitempty"`
+	CertificateID    string        `json:"certificateId,omitempty"`
+	Latest           *Observation  `json:"latest,omitempty"`
+	LastServed       *Observation  `json:"lastServed,omitempty"`
+	LastStatus       string        `json:"lastStatus,omitempty"`
+	LastCause        string        `json:"lastCause,omitempty"`
+	LastExpiry       string        `json:"lastExpiry,omitempty"`
+	LastCheckedAt    *time.Time    `json:"lastCheckedAt,omitempty"`
+	LastTrust        *TrustSummary `json:"lastTrust,omitempty"`
+	revision         int
+	next             int64
+	failures         int
 }
 
 // TrustSummary is a projection of the latest successful live check only when
@@ -168,7 +173,7 @@ func readEndpointSummary(row scanner, summary bool) (Endpoint, error) {
 	var checked sql.NullInt64
 	var facts string
 	if summary {
-		fields = append(fields, &e.LastStatus, &e.LastExpiry, &checked, &facts)
+		fields = append(fields, &e.LastStatus, &e.LastCause, &e.LastExpiry, &checked, &facts)
 	}
 	if err := row.Scan(fields...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -202,7 +207,7 @@ func getEndpoint(ctx context.Context, q store.Querier, id string) (Endpoint, err
 
 func (s *Service) List(ctx context.Context) ([]Endpoint, error) {
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT `+endpointCols+`,
- COALESCE(o.status,''),
+ COALESCE(`+store.MonitorStatus+`,''),COALESCE(cause_code,''),
  COALESCE((SELECT json_extract(facts,'$.notAfter') FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision AND status='observed'
   ORDER BY observation_id DESC LIMIT 1),''),
  o.checked_ms,COALESCE(o.facts,'{}')
@@ -257,10 +262,16 @@ func (s *Service) Detail(ctx context.Context, id string) (Endpoint, error) {
 			return e, err
 		}
 	}
+	for _, served := range []*Observation{e.Latest, e.LastServed} {
+		if served != nil && served.Fingerprint != "" {
+			e.ServedSightingID, err = discovery.SightingOfProbe(ctx, db, e.Host, e.Port, e.Protocol, e.SNI, served.Fingerprint)
+			return e, err
+		}
+	}
 	return e, nil
 }
 
-const observationCols = `observation_id,checked_ms,status,cause_code,fingerprint,COALESCE(expected_version_id,''),facts,chain_pem`
+const observationCols = `observation_id,checked_ms,` + store.MonitorStatus + `,cause_code,fingerprint,COALESCE(expected_version_id,''),facts,chain_pem`
 
 func readObservation(row scanner) (Observation, error) {
 	var o Observation
@@ -335,6 +346,9 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 		now := store.Ms(s.Clock.Now())
 		action, changed := "monitor.endpoint.created", false
 		if id == "" {
+			if err := s.checkAddress(ctx, tx, e.Host); err != nil {
+				return err
+			}
 			id = store.NewID("mon")
 			_, err = tx.ExecContext(ctx, `INSERT INTO monitored_endpoints
  (id,name,host,port,protocol,sni,interval_seconds,thresholds,paused,next_probe_ms,sighting_id)
@@ -346,7 +360,13 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 				return err
 			}
 			changed = old.Address != e.Address || old.SNI != e.SNI || old.Protocol != e.Protocol
-			if changed {
+			if old.Host != e.Host {
+				if err := s.checkAddress(ctx, tx, e.Host); err != nil {
+					return err
+				}
+			}
+			// Nothing checks a paused endpoint, so nothing would close them.
+			if changed || e.Paused {
 				if err := s.clearFindings(ctx, tx, id); err != nil {
 					return err
 				}
@@ -375,6 +395,17 @@ func (s *Service) Save(ctx context.Context, actor, id string, in EndpointInput, 
 		return Endpoint{}, err
 	}
 	return s.Detail(ctx, id)
+}
+
+// checkAddress refuses an address that no check could ever reach, with the
+// reason, before it is saved.
+func (s *Service) checkAddress(ctx context.Context, q store.Querier, host string) error {
+	reason, err := s.Discovery.CheckMonitorAddress(ctx, q, host)
+	if err != nil || reason == "" {
+		return err
+	}
+	why := discovery.AddressRefused(host, reason)
+	return cause.With(fmt.Errorf("%w: %s", ErrInvalid, cause.Sentence(why, false)), why.Code, why.Evidence)
 }
 
 func (s *Service) Policy(ctx context.Context, q store.Querier) ([]int, error) {

@@ -224,7 +224,7 @@ try {
     Invoke-Stage 'Check'
     if ($controls.LdapsState.Text -notlike 'Not available: delivery to LDAPS is not allowed on this computer*') { throw 'state' }
     if ($controls.LdapsDelivery.Visibility -ne 'Visible' -or $controls.LdapsDeliveryCommand.Text -cne '.\Install-Worker.ps1 -EnableDelivery' -or !$controls.LdapsDeliveryCommand.IsReadOnly) { throw 'command' }
-    if ($controls.LdapsDeliveryNote.Text -notmatch 'Windows agent ZIP from Hosts' -or $controls.LdapsDeliveryNote.Text -notmatch 'type ENABLE') { throw 'note' }
+    if ($controls.LdapsDeliveryNote.Text -notmatch 'Windows agent ZIP from Agents' -or $controls.LdapsDeliveryNote.Text -notmatch 'type ENABLE') { throw 'note' }
     if ($controls.Action.Visibility -ne 'Collapsed' -or $controls.LdapsConfirm.Visibility -ne 'Collapsed') { throw 'no action' }
     if ($state.ExitCode -ne 0) { throw 'exit' }
     'success'
@@ -260,7 +260,7 @@ try {
     Set-SetupResult @{ Step = 'Done'; DomainController = $false }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note on member server' }
     Set-SetupResult @{ Step = 'Waiting'; Key = ('b' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; DomainController = $true }
-    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Waiting for approval in Hosts') { throw 'waiting note' }
+    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.Heading.Text -cne 'Waiting for approval in Agents') { throw 'waiting note' }
     Set-SetupResult @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note without flag' }
     'success'

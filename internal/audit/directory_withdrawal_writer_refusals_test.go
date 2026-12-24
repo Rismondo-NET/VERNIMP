@@ -49,7 +49,7 @@ func TestAppendDirectoryWithdrawalTxInputs(t *testing.T) {
 			t.Fatal("accepted missing writer or invalid context")
 		}
 		platform := New(w.db, w.clk)
-		platform.tenants = map[string]TenantJournal{}
+		platform.BindTenantJournals(map[string]TenantJournal{})
 		for _, bad := range []*Writer{platform, New(nil, w.clk), New(w.db, nil), New(w.db, clock.NewFake(store.T(0)))} {
 			refuseWithdrawalAppend(t, bad, tx, o, effects)
 		}

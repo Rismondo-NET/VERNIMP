@@ -122,7 +122,7 @@ func TestRetirementRetryNeedsExactRemovalApproval(t *testing.T) {
 func TestRetireImport(t *testing.T) {
 	for _, mode := range []string{
 		"normal", "after intent", "before outcome", "multi vdom", "referenced", "lost reply", "disabled",
-		"production", "approved production", "expired fallback", "import only", "missing chain", "stale at removal",
+		"production", "approved production", "expired fallback", "import only", "missing chain", "fallback chain", "stale at removal",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			w, setup := retirementVersions(t)
@@ -188,6 +188,11 @@ func TestRetireImport(t *testing.T) {
 					id := initial[2]["receiptId"]
 					need := w.admin().must(200, "POST", "/api/v1/approvals/preview", map[string]any{"action": "retire_import", "deploymentId": id})
 					w.admin().must(201, "POST", approvals, map[string]any{"kind": "single_use", "action": "retire_import", "objects": need["named"], "password": adminPassword})
+				}
+			case "fallback chain":
+				// The device holds the retained leaf, but not its intermediate.
+				if _, err := w.app.DB.SQL().Exec("UPDATE versions SET chain_pem=? WHERE id=?", otherIntermediate(t, w.clk.Now()), initial[1]["versionId"]); err != nil {
+					t.Fatal(err)
 				}
 			case "missing chain":
 				w.dev.SetFaults(fortiosdouble.Faults{LeafOnly: true})

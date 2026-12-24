@@ -159,7 +159,7 @@ func (h linuxHost) prepare(o linuxInstallOptions) (linuxConfig, linuxSetup, erro
 	// The setup file vouches only for itself. The administrator's separately
 	// obtained digest is the pin.
 	if o.rootSHA256 != "" && o.rootSHA256 != setup.sha256 {
-		return config, setup, errors.New("the installation root does not match --root-sha256. Compare it with Hosts > Download agent in the trusted console. Nothing was written")
+		return config, setup, errors.New("the installation root does not match --root-sha256. Compare it with Agents > Install an agent in the trusted console. Nothing was written")
 	}
 	if o.codeFile != "" {
 		code, err := linuxReadCodeFile(o.codeFile)
@@ -172,6 +172,13 @@ func (h linuxHost) prepare(o linuxInstallOptions) (linuxConfig, linuxSetup, erro
 }
 
 func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o linuxInstallOptions, input io.Reader, out io.Writer) error {
+	found, old, err := h.existing()
+	if err != nil {
+		return err
+	}
+	if old != nil && o.hostname == "" {
+		o.hostname = old.Hostname
+	}
 	config, setup, err := h.prepare(o)
 	if err != nil {
 		return err
@@ -180,17 +187,42 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	if err != nil {
 		return errors.New("could not read agent executable")
 	}
+	if old != nil {
+		if version != old.InstalledVersion && !linuxVersionIncreases(old.InstalledVersion, version) {
+			return fmt.Errorf("the agent on this host has version %s, and this is %s. Download the current one under Agents in the console. Nothing was changed", old.InstalledVersion, version)
+		}
+		// The local grants stay, and nothing else of the previous configuration.
+		config.Paths, config.PathRules, config.Units, config.ServicesOff = old.Paths, old.PathRules, old.Units, old.ServicesOff
+	}
 	config.InstalledDigest, config.InstalledVersion = linuxDigest(image), version
+	in := bufio.NewReaderSize(input, 64) // one for both questions
 	switch {
 	case o.silent:
-		_, _ = fmt.Fprintf(out, "Worker address:   %s\nHostname:         %s\nRoot SHA-256:     %s (matches --root-sha256)\n", config.Server, config.Hostname, setup.sha256)
+		_, _ = fmt.Fprintf(out, "Agent address:    %s\nHostname:         %s\nRoot SHA-256:     %s (matches --root-sha256)\n", config.Server, config.Hostname, setup.sha256)
 	case o.setup != "":
+		if found {
+			_, _ = fmt.Fprintln(out, "This host already has an agent. The setup updates it. Its key, its identity and what it may change on this host stay.")
+		}
 		// Nothing is written before the administrator confirms the pins.
-		if err := linuxConfirmSetup(input, out, setup, config.Hostname); err != nil {
+		if err := linuxConfirmSetup(in, out, setup, config.Hostname); err != nil {
 			return err
 		}
 	}
-	if err := h.write(ctx, config, setup.rootPEM, image); err != nil {
+	enrolled := false
+	if found {
+		enrolled, err = h.replace(ctx, c, config, old, setup.rootPEM, image, o.silent, in, out)
+	} else {
+		var unlock func()
+		if unlock, err = h.lock(ctx, c); err == nil {
+			err = h.write(ctx, config, setup.rootPEM, image)
+			unlock()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if enrolled {
+		_, err = fmt.Fprintln(out, "Updated the agent to version", version+". Configuration is in", h.paths.config, "and protected state is in", h.paths.state+".")
 		return err
 	}
 	if !o.silent {
@@ -208,57 +240,67 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		if o.codeFile != "" {
 			hint = "vernimp-agent enroll --code-file PATH"
 		}
-		return fmt.Errorf("the agent is installed, but enrollment did not complete: %w. Check Hosts and resume with %s", err, hint)
+		return fmt.Errorf("the agent is installed, but enrollment did not complete: %w. Check Agents in the console and resume with %s", err, hint)
 	}
 	what := "Adoption requested"
 	if o.codeFile != "" {
 		what = "Enrollment submitted"
 	}
-	_, err = fmt.Fprintln(out, what+". The host stays pending until an administrator confirms this fingerprint in Hosts. Set the local scope with vernimp-agent allow.")
+	_, err = fmt.Fprintln(out, what+". The host stays pending until an administrator confirms this fingerprint under Agents. Set the local scope with vernimp-agent allow.")
 	return err
 }
 
-// write creates the installation. Every file it writes was absent before.
-func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image []byte) error {
-	p := h.paths
-	for _, dir := range []string{p.state, p.configDir} {
+// lock creates the protected directories and keeps other administration out.
+func (h linuxHost) lock(ctx context.Context, c clock.Clock) (func(), error) {
+	for _, dir := range []string{h.paths.state, h.paths.configDir} {
 		if err := h.directory(dir, true, true); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	return linuxAdminLock(ctx, c, filepath.Join(h.paths.configDir, "admin.lock"))
+}
+
+// write puts the program, its units and its configuration in place, over what a
+// previous installation left. If that is interrupted, the previous agent or the
+// new one runs, and the setup can run again.
+func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image []byte) error {
+	p := h.paths
 	if err := os.Mkdir(filepath.Dir(p.launcher), 0755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if err := h.directory(filepath.Dir(p.launcher), false, false); err != nil {
-		return err
-	}
-	unlock, err := linuxTryLock(filepath.Join(p.configDir, "admin.lock"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := linuxCheckFreshInstall(p.state, p.installed()); err != nil {
-		return err
-	}
-	for _, dir := range []string{p.unitDir, filepath.Dir(p.cli)} {
+	for _, dir := range []string{filepath.Dir(p.launcher), p.unitDir, filepath.Dir(p.cli)} {
 		if err := h.directory(dir, false, false); err != nil {
 			return err
 		}
+	}
+	target, err := os.Readlink(p.cli)
+	linked := err == nil && target == p.adminImage
+	if !linked && !linuxMissing(p.cli) {
+		return fmt.Errorf("%s exists and is not the command of the agent. Move it away and run the setup again", p.cli)
 	}
 	var created []string
 	var installed bool
 	defer func() {
 		if !installed {
-			// These files were all absent before installation. State directory
-			// cleanup is left to the administrator if installation is interrupted.
+			// Only files that were absent before. State directory cleanup is
+			// left to the administrator if installation is interrupted.
 			for _, path := range created {
 				_ = linuxRemove(path)
 			}
 		}
 	}()
 	write := func(path string, data []byte, mode os.FileMode) error {
-		created = append(created, path)
+		if linuxMissing(path) {
+			created = append(created, path)
+		}
 		return linuxAtomic(path, data, mode)
+	}
+	if old, err := h.config(); err == nil {
+		// Both programs may run until the new configuration is in place.
+		old.UpdateDigests, old.UpdateVersions = []string{config.InstalledDigest}, nil
+		if err := linuxWriteJSON(p.config, old); err != nil {
+			return err
+		}
 	}
 	if err := write(p.serviceImage, image, 0700); err != nil {
 		return err
@@ -269,15 +311,10 @@ func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image
 	if err := write(p.adminImage, image, 0755); err != nil {
 		return err
 	}
-	if err := write(p.root, rootPEM, 0600); err != nil {
-		return err
-	}
-	configJSON, err := json.Marshal(config)
-	if err != nil {
-		return err
-	}
-	if err := write(p.config, configJSON, 0600); err != nil {
-		return err
+	if linuxMissing(filepath.Join(p.state, "identity.json")) { // it belongs to the root it came from
+		if err := write(p.root, rootPEM, 0600); err != nil {
+			return err
+		}
 	}
 	for _, name := range linuxUnitNames {
 		data, err := deploy.AgentUnits.ReadFile(name)
@@ -288,10 +325,26 @@ func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image
 			return err
 		}
 	}
-	if err := os.Symlink(p.adminImage, p.cli); err != nil {
+	if len(config.Paths)+len(config.Units) != 0 || !linuxMissing(p.scopeDropIn) {
+		if err := h.directory(filepath.Dir(p.scopeDropIn), false, true); err != nil {
+			return err
+		}
+		if err := write(p.scopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
+			return err
+		}
+	}
+	configJSON, err := json.Marshal(config)
+	if err != nil {
 		return err
 	}
-	created = append(created, p.cli)
+	if err := write(p.config, configJSON, 0600); err != nil {
+		return err
+	}
+	if !linked {
+		if err := os.Symlink(p.adminImage, p.cli); err != nil {
+			return err
+		}
+	}
 	installed = true // keep the intact local installation if systemd is unavailable
 	if err := h.manage(ctx, "daemon-reload"); err != nil {
 		return err
@@ -302,23 +355,9 @@ func (h linuxHost) write(ctx context.Context, config linuxConfig, rootPEM, image
 	return h.manage(ctx, "start", linuxWatchdogPath)
 }
 
-// An old identity enables the service on boot. A leftover update-ready can
-// trigger the watchdog as soon as the path unit starts. Neither belongs to
-// a fresh installation, even when the previous binaries are gone.
-func linuxCheckFreshInstall(state string, files []string) error {
-	entries, err := os.ReadDir(state)
-	if err != nil {
-		return err
-	}
-	if len(entries) != 0 {
-		return errors.New("agent state directory is not empty. Preserve the previous installation before installing again")
-	}
-	for _, file := range files {
-		if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
-			return errors.New("agent installation already exists or is incomplete")
-		}
-	}
-	return nil
+func linuxMissing(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func linuxSystemd(ctx context.Context, args ...string) error {
@@ -517,14 +556,7 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 		startErr := linuxSystemd(ctx, "start", linuxWatchdogPath, linuxServiceName)
 		return errors.Join(fmt.Errorf("update in progress. Retry after %s", c.Now().Add(30*time.Second).UTC().Format(time.RFC3339)), startErr)
 	}
-	var rw strings.Builder
-	rw.WriteString("[Service]\nReadWritePaths=/var/lib/vernimp-agent")
-	for _, path := range config.Paths {
-		rw.WriteString(" " + path)
-	}
-	rw.WriteByte('\n')
-	rw.WriteString(linuxEngineSockets)
-	if err := linuxAtomic(linuxScopeDropIn, []byte(rw.String()), 0644); err != nil {
+	if err := linuxAtomic(linuxScopeDropIn, []byte(linuxScopeUnit(config)), 0644); err != nil {
 		return err
 	}
 	if err := linuxWriteJSON(linuxConfigPath, config); err != nil {
@@ -540,6 +572,11 @@ func linuxAllow(ctx context.Context, c clock.Clock, args []string, out io.Writer
 		return err
 	}
 	return linuxPrintJSON(out, config.advertise(runtime.GOARCH))
+}
+
+// linuxScopeUnit lets the service write to the allowed directories alone.
+func linuxScopeUnit(config linuxConfig) string {
+	return "[Service]\nReadWritePaths=" + strings.Join(append([]string{linuxState}, config.Paths...), " ") + "\n" + linuxEngineSockets
 }
 
 func linuxParseIDs(list string) ([]int, error) {
@@ -800,7 +837,7 @@ func linuxDefaultHostname(lookup func() (string, error)) (string, error) {
 	name, err := lookup()
 	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
 	if err != nil || !strings.Contains(name, ".") || !internalca.ValidDNSName(name) {
-		return "", errors.New("the system does not report a full DNS name. Run the command again with --hostname NAME using the name entered in Hosts")
+		return "", errors.New("the system does not report a full DNS name. Run the command again with --hostname NAME using the name entered under Agents")
 	}
 	return name, nil
 }
@@ -808,8 +845,8 @@ func linuxDefaultHostname(lookup func() (string, error)) (string, error) {
 // linuxConfirmSetup shows the proposed settings and reads a confirmation
 // from standard input before installation writes any files.
 func linuxConfirmSetup(in io.Reader, out io.Writer, setup linuxSetup, hostname string) error {
-	_, _ = fmt.Fprintf(out, "Worker address:   %s\nHostname:         %s\nRoot SHA-256:     %s\n", setup.server, hostname, setup.sha256)
-	_, _ = fmt.Fprint(out, "Compare the address and root SHA-256 with Hosts > Download agent in the trusted console. Type yes to install: ")
+	_, _ = fmt.Fprintf(out, "Agent address:    %s\nHostname:         %s\nRoot SHA-256:     %s\n", setup.server, hostname, setup.sha256)
+	_, _ = fmt.Fprint(out, "Compare the address and root SHA-256 with Agents > Install an agent in the trusted console. Type yes to continue: ")
 	line, err := bufio.NewReaderSize(in, 64).ReadSlice('\n')
 	_, _ = fmt.Fprintln(out)
 	if err != nil && !errors.Is(err, io.EOF) || string(bytes.TrimSpace(line)) != "yes" {

@@ -1,6 +1,7 @@
 package opnsense
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -58,9 +59,16 @@ func selected(data json.RawMessage) (string, bool) {
 }
 
 func (k bindingKind) selection(ctx context.Context, target adapters.Target, uuid string) (string, error) {
-	var result map[string]map[string]json.RawMessage
-	if err := call(ctx, target, http.MethodGet, k.get+"/"+uuid, nil, &result); err != nil {
+	var reply json.RawMessage
+	if err := call(ctx, target, http.MethodGet, k.get+"/"+uuid, nil, &reply); err != nil {
 		return "", err
+	}
+	if string(bytes.TrimSpace(reply)) == "[]" { // how OPNsense answers for an unknown UUID
+		return "", remote.Missing(remote.Terminal, "OPNsense does not have this %s", k.group)
+	}
+	var result map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(reply, &result); err != nil {
+		return "", remote.Errorf(remote.Retryable, "OPNsense API returned an invalid response")
 	}
 	fields := result[k.group]
 	if k.kind == KindOpenVPN {

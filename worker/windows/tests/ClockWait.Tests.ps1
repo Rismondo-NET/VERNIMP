@@ -79,7 +79,34 @@ Describe 'Report retries on a counting clock' {
             }
         }
         Mock Get-Random { $Maximum - 1 }
-        foreach ($failures in 0..12) { Get-WorkerRetryDelay $failures 0 | Should -BeLessOrEqual 30 }
+        $longest = foreach ($failures in 1..12) { Get-WorkerRetryDelay $failures 0 }
+        $longest | Should -Be @(4, 8, 16, 32, 64, 128, 256, 290, 290, 290, 290, 290)
+        Get-WorkerRetryDelay 1 45 | Should -Be 45
+    }
+    It 'waits longer after each poll that the server is too busy for, and as long as it says' {
+        Mock Get-Random { $Maximum - 1 }
+        Mock Invoke-WorkerRequest { @{ Status = 429; RetryAfter = $script:retryAfter } }
+        $context = New-WorkerContext $TestDrive $null $null (New-CountingClock 0)
+        $context.Client = @{ NotAfter = [DateTime]::MaxValue }
+        $loop = @{ Failures = 0; Auth = 0; Suspended = $false; ModeInvalid = $false }
+        $waits = foreach ($script:retryAfter in @(1, 1, 60, 1, 1)) {
+            try { Invoke-WorkerCycle $context $null $null; throw 'a refused poll was accepted' }
+            catch { Get-WorkerFailureDelay $context $loop $_.Exception.Message }
+        }
+        $waits | Should -Be @(4, 8, 60, 32, 64)
+        Should -Invoke Write-WorkerLog -Times 0 -Exactly
+    }
+    It 'asks a server that does not answer again within 16 seconds, and one that fails later each time' {
+        Mock Get-Random { $Maximum - 1 }
+        Mock Invoke-WorkerRequest { if ($null -eq $script:status) { throw 'transport' }; @{ Status = $script:status; RetryAfter = 60 } }
+        $context = New-WorkerContext $TestDrive $null $null (New-CountingClock 0)
+        $context.Client = @{ NotAfter = [DateTime]::MaxValue }
+        $loop = @{ Failures = 0; Auth = 0; Suspended = $false; ModeInvalid = $false }
+        $waits = foreach ($script:status in @($null, $null, $null, $null, $null, 503, 503, 503, 503, $null)) {
+            try { Invoke-WorkerCycle $context $null $null; throw 'a failed poll was accepted' }
+            catch { Get-WorkerFailureDelay $context $loop $_.Exception.Message }
+        }
+        $waits | Should -Be @(4, 8, 16, 16, 16, 60, 64, 128, 256, 16)
     }
     It 'gives up on a body the size gate refuses before the deadline at <Deadline> s, starting at <Start> s' -ForEach @(
         @{ Start = 0.0; Deadline = 118.0 }

@@ -35,7 +35,7 @@ func rolloutDownload(t *testing.T, c *Channel, p Peer, l Lease) {
 	if l.ID == "" {
 		t.Fatal("expected an update offer")
 	}
-	if _, _, err := c.AgentBinary(t.Context(), p, "1.2.3", l.Lease); err != nil {
+	if err := closed(c.AgentBinary(t.Context(), p, "1.2.3", l.Lease)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -58,7 +58,7 @@ func TestProductionDefaultOffersAndCommitsAgentRelease(t *testing.T) {
 	if lease.AgentRollbackOverride != "" {
 		t.Fatal("automatic policy can't override a locally rolled-back digest")
 	}
-	if _, _, err := c.AgentBinary(ctx, p, "1.2.3", lease.Lease); err != nil {
+	if err := closed(c.AgentBinary(ctx, p, "1.2.3", lease.Lease)); err != nil {
 		t.Fatal(err)
 	}
 	ack, err := c.PollBinary(ctx, p, "1.2.3", "", AgentPoll{Supported: true, UpdateID: lease.ID})

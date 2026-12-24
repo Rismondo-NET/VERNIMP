@@ -66,6 +66,26 @@ func (w *Writer) CloseAlert(ctx context.Context, q store.Querier, objectType, ob
 	return w.CloseAlertWithReason(ctx, q, objectType, objectID, condition, "")
 }
 
+// ObjectRemoved is the reason that CloseRemovedObject records.
+const ObjectRemoved = "object removed"
+
+// CloseRemovedObject closes every open alert of an object that is being removed,
+// and returns their conditions. Call it while the object still exists: a team
+// rule finds its messages through it. The messages lead to the alerts instead of
+// the page that goes, and the closed alerts keep the name.
+func (w *Writer) CloseRemovedObject(ctx context.Context, tx *sql.Tx, objectType, objectID, name string) ([]string, error) {
+	conditions, err := store.OpenObjectAlerts(ctx, tx, objectType, objectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, condition := range conditions {
+		if err := w.CloseAlertWithReason(ctx, tx, objectType, objectID, condition, ObjectRemoved); err != nil {
+			return nil, err
+		}
+	}
+	return conditions, store.NameRemovedObject(ctx, tx, objectType, objectID, name)
+}
+
 // CloseAlertWithReason includes the reason in the alert.closed audit event.
 func (w *Writer) CloseAlertWithReason(ctx context.Context, q store.Querier, objectType, objectID, condition, reason string) error {
 	return w.inTx(ctx, q, func(tx *sql.Tx) error {

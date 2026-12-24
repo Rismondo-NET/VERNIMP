@@ -2,13 +2,16 @@ package e2e_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
+	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/notifydouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -19,10 +22,13 @@ const installationURL = "/api/v1/installation"
 var installationRoutes = []string{
 	"GET " + installationURL + "/alerts", "POST " + installationURL + "/alerts/clear",
 	"GET " + installationURL + "/backup", "PUT " + installationURL + "/backup",
+	"POST " + installationURL + "/backups", "POST " + installationURL + "/restore/acknowledge",
 	"GET " + installationURL + "/notification-channel-kinds",
 	"GET " + installationURL + "/notification-channels", "POST " + installationURL + "/notification-channels",
 	"PUT " + installationURL + "/notification-channels/{id}", "DELETE " + installationURL + "/notification-channels/{id}",
 	"POST " + installationURL + "/notification-channels/{id}/test", "GET " + installationURL + "/notification-outbox",
+	"GET " + sharedNames, "PUT " + sharedNames, "PUT " + consolePlaces + "{bindingId}",
+	"GET " + platformAgain, "PUT " + platformAgain,
 }
 
 func TestInstallationAlerts(t *testing.T) { exerciseInstallationAlerts(t) }
@@ -40,7 +46,7 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 	p := a.Platform
 	q := p.DB.SQL()
 	alpha, beta := map[string]string{httpapi.TenantHeader: "alpha"}, map[string]string{httpapi.TenantHeader: "beta"}
-	alerts, backup, channels := installationURL+"/alerts", installationURL+"/backup", installationURL+"/notification-channels"
+	alerts, backupURL, channels := installationURL+"/alerts", installationURL+"/backup", installationURL+"/notification-channels"
 
 	platform := w.admin()
 	owner, err := store.GetUserByName(ctx, q, "admin")
@@ -88,14 +94,18 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 			t.Fatalf("%v", got)
 		}
 	}
+	allow := map[string]any{"tenant": "alpha", "name": "www.example.test", "subdomains": false, "state": "waiting", "claims": []string{}, "decision": "allow"}
 	calls := []struct {
 		method, path string
 		body         any
 	}{
-		{"GET", alerts, nil}, {"POST", alerts + "/clear", map[string]any{"tokens": []string{}}}, {"GET", backup, nil}, {"PUT", backup, map[string]any{"maxAgeDays": 3}},
+		{"GET", alerts, nil}, {"POST", alerts + "/clear", map[string]any{"tokens": []string{}}}, {"GET", backupURL, nil}, {"PUT", backupURL, map[string]any{"maxAgeDays": 3}},
+		{"POST", installationURL + "/backups", map[string]any{"revision": "x"}}, {"POST", installationURL + "/restore/acknowledge", map[string]any{"inventoryReviewed": true}},
 		{"GET", installationURL + "/notification-channel-kinds", nil}, {"GET", channels, nil}, {"POST", channels, map[string]any{"name": "x", "kind": "webhook"}},
 		{"PUT", channels + "/nch_1", map[string]any{"name": "x", "kind": "webhook"}}, {"DELETE", channels + "/nch_1", nil}, {"POST", channels + "/nch_1/test", nil},
 		{"GET", installationURL + "/notification-outbox", nil},
+		{"GET", sharedNames, nil}, {"PUT", sharedNames, allow}, {"PUT", consolePlaces + "bnd_1", map[string]any{"keep": false}},
+		{"GET", platformAgain, nil}, {"PUT", platformAgain, map[string]any{"value": "15m"}},
 	}
 	if len(calls) != len(installationRoutes) {
 		t.Fatal("a route is missing")
@@ -117,6 +127,24 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 		}
 	}
 
+	// None of the refused requests decided about the name.
+	cellOK(t, p.DB.Tx(ctx, func(tx *sql.Tx) error {
+		return store.PutListenerName(ctx, tx, store.ListenerName{Name: "www.example.test", TenantID: "alpha", State: store.ListenerNameWaiting, Changed: w.clk.Now()})
+	}))
+	do(platform, 200, "PUT", sharedNames, allow, alpha)
+	do(platform, 404, "PUT", consolePlaces+"bnd_1", map[string]any{"keep": true}, alpha)
+	_, err = q.ExecContext(ctx, `INSERT INTO console_permits(tenant_id,binding_id,certificate_id,granted_by,granted_ms) VALUES('alpha','bnd_1','crt_1','update',1)`)
+	cellOK(t, err)
+	do(platform, 200, "PUT", consolePlaces+"bnd_1", map[string]any{"keep": true}, alpha)
+	if names := objects(do(platform, 200, "GET", sharedNames, nil, alpha)["listenerNames"]); len(names) != 1 || names[0]["state"] != "allowed" || names[0]["decidedBy"] != "admin" {
+		t.Fatalf("%v", names)
+	}
+
+	if out := do(platform, 200, "GET", platformAgain, nil, alpha); out["value"] != "1h" {
+		t.Fatalf("a refused request changed the setting: %v", out)
+	}
+	do(platform, 200, "PUT", platformAgain, map[string]any{"value": "15m"}, alpha)
+
 	// Clearing is personal and belongs to one database.
 	token := list(platform, alerts, alpha)[0]["clearToken"]
 	do(platform, 204, "POST", "/api/v1/alerts/clear", map[string]any{"tokens": []any{token}}, alpha)
@@ -135,15 +163,35 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 	do(viewer, 403, "GET", alerts, nil, alpha)
 
 	// The backup limit, with its bounds.
-	if out := do(platform, 200, "GET", backup, nil, alpha); out["lastCopyAt"] != nil {
+	if out := do(platform, 200, "GET", backupURL, nil, alpha); out["lastCopyAt"] != nil {
 		t.Fatalf("%v", out)
 	}
 	for _, days := range []any{nil, -1, 3651, 1.5, "7"} {
-		do(platform, 400, "PUT", backup, map[string]any{"maxAgeDays": days}, alpha)
+		do(platform, 400, "PUT", backupURL, map[string]any{"maxAgeDays": days}, alpha)
 	}
-	if out := do(platform, 200, "PUT", backup, map[string]any{"maxAgeDays": 0}, alpha); out["maxAgeDays"] != float64(0) {
+	if out := do(platform, 200, "PUT", backupURL, map[string]any{"maxAgeDays": 0}, alpha); out["maxAgeDays"] != float64(0) {
 		t.Fatalf("%v", out)
 	}
+
+	// The backup of everything, by its current revision only. The supervised service makes the files, see
+	// TestInstallationBackup and TestRestoredInstallation in internal/app.
+	made := 0
+	a.API.Installation.Service.ConsoleBackup = lifecycle.NewInstallationBackup(t.TempDir(), func() bool { return false },
+		func(context.Context, string) (record backup.Record, err error) {
+			made++
+			record.Name, record.SizeBytes, record.CreatedAt, record.Authenticated = "set.vbackup", 1, w.clk.Now(), true
+			record.ChainHead.Seq, record.ChainHead.Rows, record.ChainHead.Hash = 1, 1, strings.Repeat("a", 64)
+			return record, nil
+		})
+	do(platform, 409, "POST", installationURL+"/backups", map[string]any{"revision": "x"}, alpha)
+	manual, _ := do(platform, 200, "GET", backupURL, nil, alpha)["manualBackup"].(map[string]any)
+	do(platform, 201, "POST", installationURL+"/backups", map[string]any{"revision": manual["revision"]}, alpha)
+	do(platform, 409, "POST", installationURL+"/backups", map[string]any{"revision": manual["revision"]}, alpha)
+	if made != 1 {
+		t.Fatalf("%d backups", made)
+	}
+	do(platform, 400, "POST", installationURL+"/restore/acknowledge", map[string]any{"inventoryReviewed": false}, alpha)
+	do(platform, 204, "POST", installationURL+"/restore/acknowledge", map[string]any{"inventoryReviewed": true}, alpha)
 
 	// Channels: secrets go in and never come back.
 	h := notifydouble.StartWebhook(t, w.clk.Now(), nil)

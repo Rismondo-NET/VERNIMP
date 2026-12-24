@@ -4,7 +4,7 @@ The Linux agent reads the configuration of the services below and reports which 
 
 ## See the services of a host
 
-Open **Hosts**, choose the host and choose **Inspect host**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the host** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP does not activate has no commands. For a service that it activates without a live check, see [Services without a live check](#services-without-a-live-check).
+Open **Agents**, choose the host and choose **Inspect now**. **Services with certificates** shows each service, its systemd unit, the certificate file, the configuration file and line, and what a delivery would do. If something is missing, the row says what it is. **Commands for the computer** lists the exact `vernimp-agent allow` commands for a root administrator. A service that VERNIMP does not activate has no commands. For a service that it activates without a live check, see [Services without a live check](#services-without-a-live-check).
 
 On the host, the same list is available offline:
 
@@ -68,10 +68,10 @@ These files are reported, but a delivery needs a change on the host first. [Prep
 
 The agent writes only into directories that belong to root and are allowed for it, and it follows no symbolic link. Some services therefore need new paths before VERNIMP can deliver to them: files behind a symbolic link or below `/etc/letsencrypt/live`, files in a reserved directory such as `/etc/ssl` or `/etc/pki`, and JKS keystores.
 
-Open **Hosts**, choose the host and choose **Steps for the host…** beside the certificate. The dialog shows the complete steps with the paths, owners, configuration lines and commands of this host. A root administrator runs them. VERNIMP and the agent never run them, and the agent never edits a service configuration.
+Open **Agents**, choose the host and choose **Steps for the computer…** beside the certificate. The dialog shows the complete steps with the paths, owners, configuration lines and commands of this host. A root administrator runs them. VERNIMP and the agent never run them, and the agent never edits a service configuration.
 
 - Each step says what it changes. **Undo this step** says how to take it back.
-- The steps come from the latest inspection. If something changed since, choose **Inspect host** first.
+- The steps come from the latest inspection. If something changed since, choose **Inspect now** first.
 - A key keeps the account that can read it today. The certificate file belongs to root and is readable by everybody.
 - No command contains a password. `keytool` asks for it.
 - If a value is missing, for example the owner of the key, the dialog says so and shows no steps.
@@ -123,7 +123,7 @@ nginx uses `/etc/letsencrypt/live/www.example.test/fullchain.pem` and `privkey.p
    sudo vernimp-agent allow --service nginx --unit nginx.service
    ```
 
-6. Choose **Inspect host**, then **Manage with VERNIMP**. Set up the binding and deliver.
+6. Choose **Inspect now**, then **Manage with VERNIMP**. Set up the binding and deliver.
 7. Wait until the live check has verified the first delivery. Only then stop the previous renewal. If another service on the host uses the same certbot certificate, move that service first.
 
    ```sh
@@ -192,7 +192,7 @@ Tomcat uses `/etc/tomcat10/server.jks`, set in `/etc/tomcat10/server.xml`, line 
    sudo vernimp-agent allow --service tomcat --unit tomcat10.service --profile pkcs12_unit
    ```
 
-8. On the page of the host, choose **Store PKCS#12 password…** and enter the password of the new keystore. Choose **Inspect host**, then **Manage with VERNIMP**. Set up the binding and deliver.
+8. On the page of the host, choose **Store PKCS#12 password…** and enter the password of the new keystore. Choose **Inspect now**, then **Manage with VERNIMP**. Set up the binding and deliver.
 9. After the first verified delivery, stop whatever renewed the JKS keystore. The JKS file stays as the way back until then.
 
 The conversion was tested with `keytool` of Java 8 and keystores made for the test. The commands of the nginx example and their undo were run in a Linux shell with stand-ins for nginx, systemd and the agent. Neither example was tested with the real service. For a stricter local test of the keystore, see [Java PKCS#12 service on Linux](README.md#java-pkcs12-service-on-linux).
@@ -291,7 +291,7 @@ An earlier agent does not know the grants for containers, for GitLab and for [se
 
 ### Harbor
 
-VERNIMP delivers the files that `harbor.yml` names, but does not activate them. Add a binding of the type **Linux PEM certificate and key files**. **Steps for the host…** beside the certificate shows the complete commands for this installation. A person runs them after every delivery, also after a renewal. Until then, Harbor presents the previous certificate, and VERNIMP does not see that.
+VERNIMP delivers the files that `harbor.yml` names, but does not activate them. Add a binding of the type **Linux PEM certificate and key files**. **Steps for the computer…** beside the certificate shows the complete commands for this installation. A person runs them after every delivery, also after a renewal. Until then, Harbor presents the previous certificate, and VERNIMP does not see that.
 
 There is no automatic way, for these reasons:
 
@@ -354,7 +354,7 @@ sudo vernimp-agent allow --service strongswan --unit strongswan.service
 - **The delivered key has no password.** If `secrets` contains a password for the file, remove that section.
 - **Put intermediate certificates into `x509ca`, one per file.** From the file that `certs` names, strongSwan loads only the first certificate. VERNIMP does not write to `x509ca`. If the CA changes its intermediate certificate, add the new one yourself.
 - **Peers check the issuer and the identity.** Each peer must trust the issuer, and the `id` of the connection must be in the new certificate.
-- **Keys stay in the directories of strongSwan.** It does not load a key from another place, so **Steps for the host…** are not offered. Replace a symbolic link in `x509` or `private` with a copy of the file.
+- **Keys stay in the directories of strongSwan.** It does not load a key from another place, so **Steps for the computer…** are not offered. Replace a symbolic link in `x509` or `private` with a copy of the file.
 - Certificates on a token and those of `ipsec.conf` are reported as not read. Shared secrets, passwords and PINs in `swanctl.conf` stay on the host.
 
 ### FreeRADIUS
@@ -366,14 +366,14 @@ sudo vernimp-agent allow --path /etc/freeradius-tls
 sudo vernimp-agent allow --service freeradius --unit freeradius.service --action restart
 ```
 
-- **Use a directory outside `/etc/freeradius`.** On Debian and Ubuntu, that directory belongs to the user `freerad`. The agent accepts a directory only if it and every directory above it belong to root, so a delivery below `/etc/freeradius` ends with `path_not_allowed`. **Steps for the host…** creates `/etc/freeradius-tls` and changes the configuration.
+- **Use a directory outside `/etc/freeradius`.** On Debian and Ubuntu, that directory belongs to the user `freerad`. The agent accepts a directory only if it and every directory above it belong to root, so a delivery below `/etc/freeradius` ends with `path_not_allowed`. **Steps for the computer…** creates `/etc/freeradius-tls` and changes the configuration.
 - **The configuration is tested first.** Without `freeradius` or `radiusd` on the host, the command `allow` refuses. The test runs `freeradius -C` as the user of the service, `freerad` or `radiusd`. It loads all modules with the new files and ends. If it fails, the previous files are restored and the service keeps running. The units from the FreeRADIUS project run the same check before each start. Some distributions run it as root there, which does not notice a key that the service cannot read. The test of the agent does.
 - **The test uses the standard configuration directory.** Options in `FREERADIUS_OPTIONS`, for example another directory, are not passed to it.
 - **The user of the service must be able to read the key.** The agent sets the owner, group and mode in the binding. **Manage with VERNIMP** fills in those of the current file. Without them, the key belongs to root with mode `0600`. The service then cannot read it, and the test fails.
 - **A restart stops sign-ins to the network for a moment.** Devices that are already connected stay connected until they have to sign in again. A reload is not enough, because the EAP module keeps the previous certificate.
 - **Devices check this certificate.** If they trust only a certain CA or server name, the new certificate must match, or they lose access. Before a change of the CA, distribute the new CA to the devices. Sign in with a test device after each delivery.
 - **The delivered key has no password.** `private_key_password` is no longer needed. It and the shared secrets of the clients stay on the host.
-- PacketFence has a FreeRADIUS of its own. Use its connection type under **Consumers**.
+- PacketFence has a FreeRADIUS of its own. Use its connection type under **Systems**.
 
 ### 389 Directory Server
 
@@ -413,12 +413,12 @@ VERNIMP reports the certificates of these services, but offers no delivery that 
 | Service | ID | Why | What you can do today | Planned |
 | --- | --- | --- | --- | --- |
 | 389 Directory Server | `389ds` | The certificate is in an NSS database, see [above](#389-directory-server) | Choose **Monitor expiry…** beside it, and import the certificate with the tools of 389 Directory Server | Planned for later, if a safe way back can be built |
-| PacketFence | `packetfence` | Has its own connection type | Add it under **Consumers** as PacketFence | Not planned for the agent |
+| PacketFence | `packetfence` | Has its own connection type | Add it under **Systems** as PacketFence | Not planned for the agent |
 | MySQL or MariaDB | `mysql` | No live check. The server blocks an address after connections without a sign-in, see [above](#mysql-and-mariadb) | Deliver the files, then load them with a statement or restart the service yourself | Not planned without an account for the check |
 | Icinga 2 | `icinga2` | The service has its own CA and renews these certificates itself | Nothing is needed. Icinga Web is covered through nginx or Apache | Not planned |
-| Harbor | `harbor` | Its `prepare` script copies the certificate, and all of Harbor restarts, see [above](#harbor) | Deliver the files that `harbor.yml` names, then follow **Steps for the host…** after each delivery | Not planned |
+| Harbor | `harbor` | Its `prepare` script copies the certificate, and all of Harbor restarts, see [above](#harbor) | Deliver the files that `harbor.yml` names, then follow **Steps for the computer…** after each delivery | Not planned |
 | Cockpit | `cockpit` | The unit stops when idle, so the agent has no reliable test | Deliver to `/etc/cockpit/ws-certs.d`, then restart `cockpit.service` yourself | Not planned so far |
-| Proxmox VE | `proxmox` | Has its own connection type | Add it under **Consumers** as Proxmox VE | Not planned for the agent |
+| Proxmox VE | `proxmox` | Has its own connection type | Add it under **Systems** as Proxmox VE | Not planned for the agent |
 
 Some services are covered only in part:
 

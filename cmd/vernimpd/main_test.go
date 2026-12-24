@@ -25,6 +25,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
 )
 
 func write(t *testing.T, path string, data []byte) {
@@ -78,6 +79,7 @@ func TestServerStartsServesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(dir, "config.json"), config)
+	dbfixture.Seed(t, filepath.Join(dir, "vernimp.db"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -155,7 +157,7 @@ func TestIncompleteConfigurationIsRefused(t *testing.T) {
 func TestInitThenFirstStartNeedsNoHandMadeFile(t *testing.T) {
 	dir := t.TempDir()
 	config, err := json.Marshal(map[string]any{
-		"listen": "127.0.0.1:0", "database": "state/vernimp.db", "kek_file": "etc/kek", "allowed_hosts": []string{"127.0.0.1", "console.lab.test"},
+		"listen": "127.0.0.1:0", "database": "state/vernimp.db", "kek_file": "etc/kek", "allowed_hosts": []string{"127.0.0.1", "console.lab.test"}, "preparing_tenants": true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +235,7 @@ func TestInitThenFirstStartNeedsNoHandMadeFile(t *testing.T) {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != 200 || !strings.Contains(string(body), `"bootstrapRequired":true`) || !strings.Contains(string(body), strings.ToLower(strings.ReplaceAll(fingerprint, ":", ""))) {
+		if resp.StatusCode != 200 || !strings.Contains(string(body), `"bootstrapRequired":true`) || !strings.Contains(string(body), `"preparingTenants":true`) || !strings.Contains(string(body), strings.ToLower(strings.ReplaceAll(fingerprint, ":", ""))) {
 			t.Errorf("health as %s: %d %s", name, resp.StatusCode, body)
 		}
 	}
@@ -251,6 +253,15 @@ func TestInitThenFirstStartNeedsNoHandMadeFile(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 201 {
 		t.Errorf("the printed token did not create the first administrator: %d", resp.StatusCode)
+	}
+	// Preparing for tenants ends with the first administrator.
+	if resp, err = c.Get("https://" + address + "/api/v1/health"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(after), `"bootstrapRequired":false`) || strings.Contains(string(after), "preparingTenants") {
+		t.Errorf("health with an administrator: %s", after)
 	}
 
 	cancel()

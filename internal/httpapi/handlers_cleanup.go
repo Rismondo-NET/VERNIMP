@@ -98,7 +98,7 @@ func (s *Server) setCleanup(c *call) (int, any, error) {
 		if err := s.as(c).CheckRetention(ctx, in.Certificates.Policy, in.Certificates.Review); err != nil {
 			return failed(err)
 		}
-		if ctx, err = s.actionConfirmation(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, "retention.change", in.Certificates.confirmed()); err != nil {
+		if ctx, err = s.actionConfirmation(c, in.OwnPassword, in.ReauthID, authn.PurposeAdministration, approval.RetentionChange, in.Certificates.confirmed()); err != nil {
 			return failed(err)
 		}
 	}

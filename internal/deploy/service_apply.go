@@ -94,15 +94,10 @@ type serviceApplyIntent struct {
 	id, selection, evidence, state string
 }
 
-// A restart decision remains open until the job records a new intent. The
-// earlier decision then stays in the journal as part of the history.
-const openServiceApply = `(j.state='intended' OR (j.state='restart' AND NOT EXISTS (
-	SELECT 1 FROM service_apply_journal newer
-	WHERE newer.job_id=j.job_id AND newer.binding_id=j.binding_id AND newer.seq>j.seq)))`
-
-func hasOpenServiceApply(ctx context.Context, q store.Querier, jobID string) (bool, error) {
+// HasOpenServiceApply says that the job has a service restart that nothing settled yet.
+func HasOpenServiceApply(ctx context.Context, q store.Querier, jobID string) (bool, error) {
 	var open bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM service_apply_journal j WHERE j.job_id=? AND `+openServiceApply+`)`, jobID).Scan(&open)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM service_apply_journal a WHERE a.job_id=? AND `+store.OpenServiceApply+`)`, jobID).Scan(&open)
 	return open, err
 }
 
@@ -113,10 +108,10 @@ func CheckServiceApply(ctx context.Context, q store.Querier, connectionID string
 		return nil
 	}
 	var jobID, bindingID string
-	err := q.QueryRowContext(ctx, `SELECT j.job_id, j.binding_id FROM service_apply_journal j
-		JOIN bindings b ON b.id=j.binding_id
-		WHERE b.connection_profile_id=? AND b.id IN (SELECT value FROM json_each(?)) AND j.job_id<>? AND `+openServiceApply+`
-		ORDER BY j.seq LIMIT 1`, connectionID, store.JSONString(bindingIDs), exceptJob).Scan(&jobID, &bindingID)
+	err := q.QueryRowContext(ctx, `SELECT a.job_id, a.binding_id FROM service_apply_journal a
+		JOIN bindings b ON b.id=a.binding_id
+		WHERE b.connection_profile_id=? AND b.id IN (SELECT value FROM json_each(?)) AND a.job_id<>? AND `+store.OpenServiceApply+`
+		ORDER BY a.seq LIMIT 1`, connectionID, store.JSONString(bindingIDs), exceptJob).Scan(&jobID, &bindingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -452,7 +447,7 @@ func (d *Deployer) ResolveServiceApply(ctx context.Context, tx *sql.Tx, job engi
 		if job.Kind != Kind && job.Kind != KindRollback {
 			return nil
 		}
-		open, err := hasOpenServiceApply(ctx, tx, job.ID)
+		open, err := HasOpenServiceApply(ctx, tx, job.ID)
 		if err != nil || !open {
 			return err
 		}

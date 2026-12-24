@@ -78,6 +78,9 @@ func TestTenantTombstoneDependencies(t *testing.T) {
 	platformOK(t, db.Tx(ctx, func(tx *sql.Tx) error {
 		return CreateTenantNetwork(ctx, tx, TenantNetwork{"b", "", "discovery", netip.MustParsePrefix("203.0.113.0/24"), T(2)})
 	}))
+	migrationFixtures(t, db, `INSERT INTO console_permits VALUES('b','bnd','crt','console.example.test','u',2);
+		INSERT INTO console_keys VALUES('b','fp','key',9,2);
+		INSERT INTO listener_names VALUES('b','name.example.test',0,'allowed','[]','u',2)`)
 	end := T(5).Add(30 * 24 * time.Hour)
 	_, err := q.ExecContext(ctx, `INSERT INTO sessions(id_hash,user_id,csrf_hash,created_ms,expires_ms,last_seen_ms,active_tenant_id)
 		VALUES('h','u','c',3,?,3,'b')`, Ms(end)+1)
@@ -95,7 +98,11 @@ func TestTenantTombstoneDependencies(t *testing.T) {
 	}
 	checkRows := func(want int) {
 		t.Helper()
-		for _, table := range []string{"tenant_keys", "tenant_members", "tenant_role_mappings", "tenant_routes", "tenant_networks", "device_claims"} {
+		for _, table := range []string{"tenant_keys", "tenant_members", "tenant_role_mappings", "tenant_routes", "tenant_networks", "device_claims", "console_permits", "console_keys", "listener_names"} {
+			want := want
+			if table == "device_claims" {
+				want = 1 // a device stays with the tenant that used it first
+			}
 			if got := len(readMigrationRows(t, db, "SELECT 1 FROM "+table+" WHERE tenant_id='b'").rows); got != want {
 				t.Errorf("%s: %d rows, want %d", table, got, want)
 			}

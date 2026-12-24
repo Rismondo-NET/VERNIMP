@@ -61,9 +61,14 @@ type Spec struct {
 	Domains     []string `json:"domains"`
 	Language    string   `json:"language"`
 	TimeZone    string   `json:"timeZone"`
-	Remarks     string   `json:"remarks"`
 	ShowTargets bool     `json:"showTargets"`
-	// Delivery is nil unless the report is sent on a schedule.
+	// Own is a report about the organisation's own certificates.
+	Own bool `json:"own"`
+	// Paper is a4 or letter.
+	Paper string `json:"paper"`
+	// Annex adds the list of all certificates.
+	Annex bool `json:"annex"`
+	// Delivery is nil until somebody enters who receives the report.
 	Delivery *Schedule `json:"delivery,omitempty"`
 }
 
@@ -74,6 +79,19 @@ type Definition struct {
 	Spec
 	NextAt  *time.Time `json:"nextAt,omitempty"`
 	Created time.Time  `json:"-"`
+}
+
+// SameSubject says that both are about the same customer and certificates.
+func (d Definition) SameSubject(x Definition) bool {
+	return d.Customer == x.Customer && d.Scope == x.Scope && d.TeamID == x.TeamID && slices.Equal(d.Domains, x.Domains)
+}
+
+// OwnName is what lists and alerts call the report on the own certificates.
+const OwnName = "Management report"
+
+// Own is the report on the own certificates before anybody saved it.
+func Own(timeZone string) (Definition, error) {
+	return Definition{ID: "own", Spec: Spec{Scope: ScopeAll, Own: true, Language: "en", TimeZone: timeZone}}.normalize()
 }
 
 func line(field, value string, limit int) (string, error) {
@@ -125,6 +143,9 @@ func (d Definition) normalize() (Definition, error) {
 	if d.Customer, err = line("customer name", d.Customer, 120); err != nil {
 		return d, err
 	}
+	if d.Customer == "" && d.Own {
+		d.Customer = OwnName
+	}
 	if d.Customer == "" {
 		return d, invalid("enter the customer name")
 	}
@@ -152,12 +173,11 @@ func (d Definition) normalize() (Definition, error) {
 	if _, err := location(d.TimeZone); err != nil {
 		return d, err
 	}
-	d.Remarks = strings.TrimSpace(strings.ReplaceAll(d.Remarks, "\r\n", "\n"))
-	if utf8.RuneCountInString(d.Remarks) > 2000 {
-		return d, invalid("the message to the customer must be at most 2000 characters")
+	if d.Paper == "" {
+		d.Paper = "a4"
 	}
-	if !utf8.ValidString(d.Remarks) || strings.ContainsFunc(d.Remarks, func(r rune) bool { return r != '\n' && unprintable(r) }) {
-		return d, invalid("the message to the customer must be plain text")
+	if d.Paper != "a4" && d.Paper != "letter" {
+		return d, invalid("paper must be a4 or letter")
 	}
 	if d.Delivery != nil {
 		if d.Delivery, err = d.Delivery.normalize(); err != nil {
@@ -227,6 +247,29 @@ func (s Spec) match(names []string, team string) (match, partial bool) {
 type Period struct {
 	From, To time.Time
 	kind     string
+}
+
+// Key names the period in links and in storage: 2026-11, 2026-Q4 or two dates.
+func (p Period) Key() string {
+	switch p.kind {
+	case "month":
+		return p.From.Format("2006-01")
+	case "quarter":
+		return fmt.Sprintf("%d-Q%d", p.From.Year(), (int(p.From.Month())+2)/3)
+	}
+	return p.From.Format(time.DateOnly) + "/" + p.To.Add(-time.Hour).Format(time.DateOnly)
+}
+
+// Text checks what somebody wrote for the reader.
+func Text(what, value string, limit int) (string, error) {
+	value = strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+	if utf8.RuneCountInString(value) > limit {
+		return "", invalid("%s must be at most %d characters", what, limit)
+	}
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return r != '\n' && unprintable(r) }) {
+		return "", invalid("%s must be plain text", what)
+	}
+	return value, nil
 }
 
 // ParsePeriod accepts 2026-11, 2026-Q4 or two dates that both belong to the
@@ -382,7 +425,7 @@ func Save(ctx context.Context, tx *sql.Tx, d Definition, now time.Time) (Definit
 		}
 	}
 	d.NextAt = nil
-	if d.Delivery != nil {
+	if d.Scheduled() {
 		next, err := d.nextSend(now)
 		if err != nil {
 			return d, err
@@ -397,6 +440,14 @@ func Save(ctx context.Context, tx *sql.Tx, d Definition, now time.Time) (Definit
 		if n >= 500 {
 			return d, invalid("an installation keeps at most 500 customer reports")
 		}
+		if d.Own {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM customer_reports WHERE json_extract(spec,'$.own')=1`).Scan(&n); err != nil {
+				return d, err
+			}
+			if n > 0 {
+				return d, store.ErrConflict
+			}
+		}
 		d.ID, d.Revision, d.Created = store.NewID("crp"), 1, now
 		_, err := tx.ExecContext(ctx, `INSERT INTO customer_reports(id,revision,customer,spec,next_ms,created_ms) VALUES(?,?,?,?,?,?)`,
 			d.ID, d.Revision, d.Customer, store.JSONString(d.Spec), nextMs(d), store.Ms(now))
@@ -410,7 +461,7 @@ func Save(ctx context.Context, tx *sql.Tx, d Definition, now time.Time) (Definit
 		return d, store.ErrConflict
 	}
 	// An unrelated edit must not skip a send date that has just passed.
-	if d.Delivery != nil && old.Delivery != nil && old.NextAt != nil && old.NextAt.Before(*d.NextAt) &&
+	if d.NextAt != nil && old.NextAt != nil && old.NextAt.Before(*d.NextAt) &&
 		d.TimeZone == old.TimeZone && d.Delivery.Frequency == old.Delivery.Frequency && d.Delivery.Day == old.Delivery.Day {
 		d.NextAt = old.NextAt
 	}

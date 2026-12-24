@@ -66,7 +66,7 @@
     binding_initialize_kind_unsupported: info('refused', 'this kind of binding has no first setup',
       'Deliver to this binding the normal way.'),
     binding_initialize_agent_unsupported: { icon: 'refused', short: 'the agent on the host does not support a first setup', retry: false,
-      step: (_c, ctx = {}) => ({ text: 'Update the agent on the host, then check LDAPS setup again. Nothing was sent to the host.', want: 'link', href: ctx.hostHref || '#hosts', label: ctx.hostHref ? 'Open host' : 'Open hosts' }) },
+      step: (_c, ctx = {}) => ({ text: 'Update the agent on the host, then check LDAPS setup again. Nothing was sent to the host.', want: 'link', href: ctx.hostHref || '#hosts', label: ctx.hostHref ? 'Open computer' : 'Open Agents' }) },
     binding_initialize_leaf_usage: { icon: 'certificate', short: 'the certificate does not allow server authentication', retry: false,
       step: (_c, ctx = {}) => ({ text: 'Issue a version whose certificate allows server authentication, then check LDAPS setup with it.', want: ctx.certificateHref ? 'link' : '', href: ctx.certificateHref, label: 'Open certificate' }) },
     binding_initialize_adopt_other_leaf: settled('swap', 'an adoption names another certificate than the served one',

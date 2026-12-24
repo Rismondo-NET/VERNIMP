@@ -123,7 +123,7 @@ func (s *Service) RecoverAdmin(ctx context.Context, actor, username string, pass
 		return nil, err
 	}
 	// Earlier failures must not slow down the first sign-in.
-	s.count(true, "user:"+username)
+	s.forgive(username)
 	if open == nil {
 		return nil, nil
 	}
@@ -176,30 +176,19 @@ func (s *Service) endTenantTokens(ctx context.Context, user string, seq int64, o
 	}
 	var failed error
 	for _, target := range accountTenants(access) {
-		// The platform's write lock keeps a token from being created meanwhile.
-		failed = errors.Join(failed, s.DB.Tx(ctx, func(tx *sql.Tx) error {
-			cell, ok, err := open(ctx, target)
-			if err != nil || !ok {
-				return err
+		cell, ok, err := open(ctx, target)
+		if err == nil && ok {
+			// A token that is created meanwhile and counts as older is refused
+			// by the fence.
+			if !s.Audit.MatchesTenant(ctx, s.DB.SQL(), cell.ID, cell.DB, cell.Audit) {
+				err = store.ErrConflict
+			} else {
+				err = cell.DB.TxSoon(ctx, func(ct *sql.Tx) error {
+					return store.RevokeOlderMCPTokens(ctx, ct, user, seq, s.Clock.Now())
+				})
 			}
-			if !s.Audit.MatchesTenant(ctx, tx, cell.ID, cell.DB, cell.Audit) {
-				return store.ErrConflict
-			}
-			return cell.DB.Tx(ctx, func(ct *sql.Tx) error {
-				return store.RevokeOlderMCPTokens(ctx, ct, user, seq, s.Clock.Now())
-			})
-		}))
+		}
+		failed = errors.Join(failed, err)
 	}
 	return failed
-}
-
-// revokeTenantTokens ends all of the account's tokens in one tenant. The caller holds
-// the platform's write transaction tx.
-func (s *Service) revokeTenantTokens(ctx context.Context, tx *sql.Tx, cell TenantDatabase, user string) error {
-	if !s.Audit.MatchesTenant(ctx, tx, cell.ID, cell.DB, cell.Audit) {
-		return store.ErrConflict
-	}
-	return cell.DB.Tx(ctx, func(ct *sql.Tx) error {
-		return store.RevokeUserMCPTokens(ctx, ct, user, s.Clock.Now())
-	})
 }

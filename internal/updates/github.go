@@ -112,18 +112,25 @@ type release struct {
 	Assets     []releaseAsset `json:"assets"`
 }
 
+// setupScript is the command for a new server, which a release may carry
+// beside the archive.
+const setupScript = "get-vernimp.sh"
+
 func (r release) candidate() (Candidate, releaseAsset, bool) {
 	v, tagged := strings.CutPrefix(r.Tag, "v")
-	if !tagged || r.Draft || r.Prerelease || len(r.Assets) < 1 || len(r.Assets) > 2 {
+	if !tagged || r.Draft || r.Prerelease || len(r.Assets) < 1 || len(r.Assets) > 3 {
 		return Candidate{}, releaseAsset{}, false
 	}
-	var a, s releaseAsset
+	var a, s, setup releaseAsset
 	for _, item := range r.Assets {
 		switch {
 		case item.Name == AssetName(v) && a.ID == 0:
 			a = item
 		case item.Name == SignatureName(v) && s.ID == 0:
 			s = item
+		case item.Name == setupScript && setup.ID == 0:
+			// For new servers only. An update never downloads it.
+			setup = item
 		default:
 			return Candidate{}, releaseAsset{}, false
 		}

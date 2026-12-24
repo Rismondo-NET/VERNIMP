@@ -14,6 +14,10 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
+// MinimumWindow is the shortest maintenance window that can be saved. A host
+// needs part of it for one change.
+const MinimumWindow = 15 * time.Minute
+
 var errOutsideWindow = errors.New("automatic delivery is waiting for its maintenance window")
 
 // DeliveryWindow names the days on which the interval starts. Days and times
@@ -60,18 +64,34 @@ func (w DeliveryWindow) matches(day time.Weekday) bool {
 	}
 }
 
+// length is the time from the start to the end on the clock of the zone.
+func (w DeliveryWindow) length() time.Duration {
+	start, _ := time.Parse("15:04", w.StartUTC)
+	end, _ := time.Parse("15:04", w.EndUTC)
+	return (end.Sub(start) + 24*time.Hour) % (24 * time.Hour)
+}
+
+// toSave is the status of a window that somebody wants to have.
+func (w DeliveryWindow) toSave(at time.Time) (*DeliveryWindowStatus, error) {
+	v := w.status(at)
+	if v.State == "invalid" {
+		return nil, errWindow()
+	}
+	if w.length() < MinimumWindow {
+		return nil, invalid("a maintenance window needs at least 15 minutes. Choose a later end time")
+	}
+	return v, nil
+}
+
 func (w DeliveryWindow) status(at time.Time) *DeliveryWindowStatus {
 	at = at.UTC()
 	bad := &DeliveryWindowStatus{State: "invalid", Revision: "invalid", CheckedAt: at}
 	start, e1 := time.Parse("15:04", w.StartUTC)
-	end, e2 := time.Parse("15:04", w.EndUTC)
+	_, e2 := time.Parse("15:04", w.EndUTC)
 	loc, e3 := w.location()
-	if e1 != nil || e2 != nil || e3 != nil || len(w.StartUTC) != 5 || len(w.EndUTC) != 5 || start.Equal(end) {
+	length := w.length()
+	if e1 != nil || e2 != nil || e3 != nil || len(w.StartUTC) != 5 || len(w.EndUTC) != 5 || length == 0 {
 		return bad
-	}
-	length := end.Sub(start)
-	if length < 0 {
-		length += 24 * time.Hour
 	}
 	// Include yesterday's overnight interval and next week's same weekday.
 	revision := w.Days + " " + w.StartUTC + "-" + w.EndUTC
@@ -111,15 +131,14 @@ func (w DeliveryWindow) AdmissionInterval(at time.Time) (earliest time.Time, clo
 	if w == (DeliveryWindow{Days: "off"}) {
 		return at.UTC(), nil, nil
 	}
-	v := w.status(at)
-	switch v.State {
-	case "open":
+	v, err := w.toSave(at)
+	switch {
+	case err != nil:
+		return time.Time{}, nil, err
+	case v.State == "open":
 		return v.CheckedAt, v.ClosesAt, nil
-	case "outside_window":
-		return *v.OpensAt, v.ClosesAt, nil
-	default:
-		return time.Time{}, nil, errWindow()
 	}
+	return *v.OpensAt, v.ClosesAt, nil
 }
 
 // ConsumerDeliveryWindow returns nil only for an unconfigured consumer.
@@ -181,9 +200,9 @@ func (a Acting) SetDeliveryWindow(ctx context.Context, id, current string, w Del
 		}
 		next := "off"
 		if w != (DeliveryWindow{Days: "off"}) {
-			v := w.status(at)
-			if v.State == "invalid" {
-				return errWindow()
+			v, err := w.toSave(at)
+			if err != nil {
+				return err
 			}
 			next = v.Revision
 		}

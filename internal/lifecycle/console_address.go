@@ -78,7 +78,9 @@ func (a Acting) ConsoleAddress(ctx context.Context) (ConsoleAddress, error) {
 	return a.s.consoleAddress(ctx, a.s.DB.SQL())
 }
 
-func (a Acting) SetConsoleAddress(ctx context.Context, selected, revision string, server bool) (ConsoleAddress, error) {
+// SetConsoleAddress chooses the console address for agents only. The address of
+// the server itself is one of the server settings, where it is tried first.
+func (a Acting) SetConsoleAddress(ctx context.Context, selected, revision string) (ConsoleAddress, error) {
 	if approval.IsMCP(ctx) {
 		return ConsoleAddress{}, authz.ErrRole
 	}
@@ -89,7 +91,6 @@ func (a Acting) SetConsoleAddress(ctx context.Context, selected, revision string
 		return ConsoleAddress{}, invalid("supply the console address revision")
 	}
 	var view ConsoleAddress
-	reload := false
 	err := a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		user, err := store.GetUser(ctx, tx, a.who.ID)
 		if err != nil {
@@ -104,32 +105,6 @@ func (a Acting) SetConsoleAddress(ctx context.Context, selected, revision string
 		}
 		if revision != view.Revision {
 			return conflictf("the console address or available names changed. Reload the settings and try again")
-		}
-		if server {
-			if selected != "" && (!slices.Contains(view.Options, selected) || selected == view.DefaultURL) {
-				return invalid("choose an eligible HTTPS address or use the installation default")
-			}
-			effective := selected
-			if effective == "" {
-				effective = view.DefaultURL
-			}
-			reload = effective != view.PublicURL
-			if selected == view.ServerURL && !reload {
-				return nil
-			}
-			if reload && a.s.ReloadConsoleAddress == nil {
-				return conflictf("this server cannot reload the console address")
-			}
-			version, err := store.SetServerConsoleAddress(ctx, tx, selected, view.DefaultURL)
-			if err != nil {
-				return err
-			}
-			before := view.ServerURL
-			view.ServerURL = selected
-			// publicUrl and agentUrl continue to describe the running process.
-			view.apply(view.SelectedURL, version)
-			return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "console.address_saved", ObjectType: "system", ObjectID: "console", Outcome: audit.OutcomeOK,
-				Detail: map[string]any{"previous": before, "selected": selected, "reload_requested": reload}})
 		}
 		if selected != "" && (view.PublicURL != "" || !slices.Contains(view.Options, selected)) {
 			return invalid("choose an available console address or clear the agent link")
@@ -147,9 +122,6 @@ func (a Acting) SetConsoleAddress(ctx context.Context, selected, revision string
 			ObjectType: "system", ObjectID: "console", Outcome: audit.OutcomeOK,
 			Detail: map[string]any{"previous": previous, "selected": selected}})
 	})
-	if err == nil && reload {
-		a.s.ReloadConsoleAddress()
-	}
 	return view, err
 }
 

@@ -38,6 +38,8 @@ type RetiredDelivery struct {
 // Its job is cancelled, its record and history stay, and nothing is sent to
 // the target. A delivery that started to write, has an outcome that is not
 // known, holds a worker operation or still has a paired place is refused.
+// A delivery that a later one replaced, or that was rolled back, keeps its
+// state; only the job it left parked is closed.
 func (a Acting) RetireDelivery(ctx context.Context, id string) (RetiredDelivery, error) {
 	ctx, err := a.allowOwnedWork(ctx, authz.Manage, owned("deployment", id))
 	if err != nil {
@@ -68,6 +70,17 @@ func (a Acting) closeDelivery(ctx context.Context, id string, stop bool) (Retire
 		if err != nil {
 			return err
 		}
+		if !stop && finished(d) {
+			why, open, err := a.s.parkedBlocker(ctx, tx, d)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				return conflictf("delivery %s was not closed: %s", d.ID, why)
+			}
+			out, err = a.s.closeParkedIn(ctx, tx, a.who.ID, d, open)
+			return err
+		}
 		why, facts, err := closureBlocker(ctx, tx, d, stop)
 		if err != nil {
 			return err
@@ -89,11 +102,29 @@ func (a Acting) closeDelivery(ctx context.Context, id string, stop bool) (Retire
 }
 
 // DeliveryRetireAvailable reports whether the delivery view can offer to
-// retire the delivery. The action checks everything again.
-func (s *Service) DeliveryRetireAvailable(ctx context.Context, d store.Deployment) bool {
-	why, _, err := retireBlocker(ctx, s.DB.SQL(), d)
-	return err == nil && why == ""
+// retire the delivery. The action checks everything again. For a finished
+// delivery whose job is still open but cannot be closed, why says what has to
+// happen first.
+func (s *Service) DeliveryRetireAvailable(ctx context.Context, d store.Deployment) (ok bool, why string) {
+	if !finished(d) {
+		why, _, err := retireBlocker(ctx, s.DB.SQL(), d)
+		return err == nil && why == "", ""
+	}
+	why, _, err := s.parkedBlocker(ctx, s.DB.SQL(), d)
+	switch {
+	case err != nil:
+		return false, "VERNIMP could not check whether this delivery can be closed. Reload the page to check again."
+	case why == "":
+		return true, ""
+	case why == noOpenJob:
+		return false, ""
+	}
+	return false, "This delivery cannot be closed yet: " + why + "."
 }
+
+// DeliveryFinished reports whether closing the delivery, not retiring it, is
+// what could be left to do.
+func DeliveryFinished(d store.Deployment) bool { return finished(d) }
 
 // retireBlocker says why delivery d cannot be retired, or "" when it can,
 // with the facts it decided on. Every condition is a fact read now; none is

@@ -17,7 +17,7 @@ func setupChange(state map[string]any, action string) map[string]any {
 func init() {
 	registerEndpointChecks(beforeSignOut, "setup guide", func(_ *world, c *client) {
 		state := c.must(200, http.MethodGet, setupGuidePath, nil)
-		for _, action := range []string{"continue", "continue", "defer", "defer", "defer", "defer", "defer", "defer", "defer"} {
+		for _, action := range []string{"continue", "defer", "defer", "defer", "defer", "defer"} {
 			state = c.must(200, http.MethodPut, setupGuidePath, setupChange(state, action))
 		}
 		c.must(200, http.MethodPost, setupGuidePath+"/finish", map[string]any{"version": state["version"]})
@@ -78,7 +78,7 @@ func TestSetupGuideAutoOpenOnce(t *testing.T) {
 		t.Fatal("fresh installation did not offer automatic setup")
 	}
 	shown := first.must(200, http.MethodPut, setupGuidePath, setupChange(initial, "show"))
-	if shown["autoOpen"] != false || shown["step"] != "welcome" || shown["finished"] != false {
+	if shown["autoOpen"] != false || shown["step"] != "platform" || shown["finished"] != false {
 		t.Fatalf("show changed setup progress or left automatic setup available: %v", shown)
 	}
 	assertSetupAudit(t, w, "show", shown)
@@ -99,7 +99,7 @@ func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
 	})
 	before := admin.must(200, http.MethodGet, "/api/v1/policy", nil)
 	state := admin.must(200, http.MethodGet, setupGuidePath, nil)
-	if state["step"] != "welcome" || state["autoOpen"] != true {
+	if state["step"] != "platform" || state["autoOpen"] != true {
 		t.Fatalf("first administrator was not offered setup: %v", state)
 	}
 	admin.must(400, http.MethodPut, setupGuidePath, setupChange(state, "back"))
@@ -110,15 +110,11 @@ func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
 		t.Helper()
 		state = admin.must(200, http.MethodPut, setupGuidePath, setupChange(state, action))
 	}
-	move("continue")
-	admin.must(400, http.MethodPut, setupGuidePath, setupChange(state, "defer"))
 	move("save")
-	if state["step"] != "administrator" || state["steps"].(map[string]any)["administrator"] != "saved" {
-		t.Fatalf("save did not record the administrator in place: %v", state)
+	if state["step"] != "platform" || state["steps"].(map[string]any)["platform"] != "saved" {
+		t.Fatalf("save did not record the step in place: %v", state)
 	}
-	move("continue")
-	admin.must(400, http.MethodPost, setupGuidePath+"/finish", map[string]any{"version": state["version"]})
-	for _, step := range []string{"platform", "signin", "sources", "dns", "targets", "notifications", "policies"} {
+	for _, step := range []string{"platform", "sources", "dns", "targets", "notifications", "signin"} {
 		if state["step"] != step {
 			t.Fatalf("expected %s, got %v", step, state)
 		}
@@ -127,6 +123,7 @@ func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
 			t.Fatalf("the %s step was not deferred: %v", step, state)
 		}
 	}
+	admin.must(400, http.MethodPut, setupGuidePath, setupChange(state, "defer"))
 	if got := admin.must(200, http.MethodGet, "/api/v1/policy", nil); !reflect.DeepEqual(got, before) {
 		t.Fatalf("deferral changed settings: before %v, after %v", before, got)
 	}
@@ -137,12 +134,32 @@ func TestSetupGuideSaveDeferResumeAndFinish(t *testing.T) {
 		t.Fatalf("progress did not resume after restart: %v, want %v", got, state)
 	}
 	finished := admin.must(200, http.MethodPost, setupGuidePath+"/finish", map[string]any{"version": state["version"]})
-	if finished["finished"] != true || finished["steps"].(map[string]any)["review"] != "saved" {
-		t.Fatalf("finish did not record the review: %v", finished)
+	if finished["finished"] != true || finished["steps"].(map[string]any)["policies"] != "saved" {
+		t.Fatalf("finish did not record the last step: %v", finished)
 	}
 	assertSetupAudit(t, w, "finish", finished)
 	if got := admin.must(200, http.MethodGet, "/api/v1/policy", nil); !reflect.DeepEqual(got, before) {
 		t.Fatalf("finish changed settings: before %v, after %v", before, got)
+	}
+}
+
+// A guide that an earlier version left on a step that no longer exists continues.
+func TestSetupGuideContinuesFromDroppedSteps(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	admin := w.admin()
+	for old, want := range map[string]string{"welcome": "platform", "administrator": "platform", "review": "policies"} {
+		if _, err := w.app.Service.DB.SQL().ExecContext(w.ctx, `UPDATE setup_guide SET step=?, steps_json=?`,
+			old, `{"welcome":"saved","administrator":"saved","dns":"deferred"}`); err != nil {
+			t.Fatal(err)
+		}
+		state := admin.must(200, http.MethodGet, setupGuidePath, nil)
+		steps := state["steps"].(map[string]any)
+		if state["step"] != want || len(steps) != 7 || steps["dns"] != "deferred" {
+			t.Errorf("a guide on %s continues as %v", old, state)
+		}
+		if saved := admin.must(200, http.MethodPut, setupGuidePath, setupChange(state, "pause")); saved["step"] != want {
+			t.Errorf("pausing on %s led to %v", old, saved)
+		}
 	}
 }
 
@@ -200,7 +217,7 @@ func TestSetupGuideUpgradeRemainsOptIn(t *testing.T) {
 	}
 	w.open()
 	state := w.admin().must(200, http.MethodGet, setupGuidePath, nil)
-	if state["autoOpen"] != false || state["step"] != "welcome" || state["version"] != float64(0) {
+	if state["autoOpen"] != false || state["step"] != "platform" || state["version"] != float64(0) {
 		t.Fatalf("existing installation was forced into setup: %v", state)
 	}
 }

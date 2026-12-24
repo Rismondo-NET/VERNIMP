@@ -1,3 +1,5 @@
+/* The longest step still fits a window of 900 px. */
+main:has(> .setup-layout) { padding-bottom: var(--space-4); }
 .setup-layout {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
@@ -57,19 +59,13 @@
 .setup-steps [aria-current='step'] .setup-step-number {
   border: 2px solid var(--accent-indicator);
 }
-.setup-steps small,
-.setup-rail-note {
+.setup-steps small:not(.visually-hidden) {
+  display: block;
+}
+.setup-steps small {
   color: var(--muted);
   font-size: var(--type-metadata);
   font-weight: var(--weight-regular);
-}
-.setup-steps small {
-  display: block;
-}
-.setup-rail-note {
-  margin: var(--space-4) var(--space-1) 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line);
 }
 .setup-layout .setup-panel {
   min-width: 0;
@@ -86,18 +82,6 @@
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
-.setup-checks {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-.setup-checks > * {
-  min-width: 0;
-}
-.setup-checks h3 {
-  margin-top: 0;
-}
 .setup-panel :is(dd, .setup-steps, .button, button) {
   overflow-wrap: anywhere;
 }
@@ -106,7 +90,7 @@
   gap: var(--space-2);
   margin: 0;
 }
-.setup-inventory li,
+.setup-inventory > li,
 .setup-editor {
   min-width: 0;
   padding: var(--space-3);
@@ -116,6 +100,69 @@
 }
 .setup-inventory li p {
   margin: var(--space-1) 0;
+}
+/* Rows of a list: what it is on the left, what to do with it on the right. */
+.setup-rows {
+  margin: 0;
+}
+.setup-rows > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--space-4);
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.setup-rows > li > * {
+  grid-column: 1;
+  min-width: 0;
+  margin: 0;
+}
+.setup-rows > li > p {
+  color: var(--muted);
+}
+.setup-rows > li > :is(.actions, .button, button) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.setup-rows .actions {
+  justify-content: flex-end;
+  max-width: 24rem;
+}
+.setup-rest {
+  margin: var(--space-3) 0;
+}
+/* A form that waits to be opened looks like every other fold of the step. */
+.setup-branch > .setup-editor:not([open]) {
+  margin: 0;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+/* A file and the box for pasting it are two ways to the same answer. */
+.setup-panel .form-brief .field:has(textarea + input[type='file']) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  column-gap: var(--space-4);
+  align-items: start;
+}
+.setup-panel .form-brief .field:has(textarea + input[type='file']) > :not(textarea, input) {
+  grid-column: 1 / -1;
+}
+/* The only mapping needs neither a frame, a title nor a way to remove it. */
+.setup-panel .form-brief [data-group-role]:first-child:nth-last-child(2) {
+  padding: 0;
+  border: 0;
+}
+.setup-panel .form-brief [data-group-role]:first-child:nth-last-child(2) > :is(legend, [data-remove-group]) {
+  display: none;
+}
+.setup-panel .form-brief [data-group-role] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-3);
+  align-items: end;
 }
 .setup-section {
   margin-top: var(--space-5);
@@ -176,30 +223,45 @@
 [data-setup-list="notifications"] {
   container: setup-notifications / inline-size;
 }
+.setup-panel .worklist-row {
+  padding: var(--space-3) 0;
+}
+[data-setup-list="notifications"] .worklist {
+  margin: 0;
+}
+[data-setup-list="notifications"] .empty {
+  padding: 0;
+}
+.setup-panel .worklist-body p {
+  margin: 0;
+}
 @container setup-notifications (max-width: 55rem) {
   .setup-panel .worklist-row {
-    grid-template-columns: 7.5rem minmax(0, 1fr);
+    grid-template-columns: 7rem minmax(0, 1fr) max-content;
   }
-  .setup-panel .worklist-row > .status-chip {
+  .setup-panel .worklist-row > .state {
     grid-column: 1;
     grid-row: 1 / span 2;
   }
-  .setup-panel .worklist-row > :is(.worklist-body, .worklist-buttons) {
+  .setup-panel .worklist-row > .worklist-body {
     grid-column: 2;
   }
-  .setup-panel .worklist-buttons {
+  .setup-panel .worklist-row > .worklist-buttons {
+    grid-column: 3;
     flex-direction: row;
     flex-wrap: wrap;
     align-items: flex-start;
+    justify-content: flex-end;
   }
 }
-@container setup-notifications (max-width: 30rem) {
+@container setup-notifications (max-width: 38rem) {
   .setup-panel .worklist-row {
     grid-template-columns: minmax(0, 1fr);
   }
-  .setup-panel .worklist-row > :is(.status-chip, .worklist-body, .worklist-buttons) {
+  .setup-panel .worklist-row > :is(.state, .worklist-body, .worklist-buttons) {
     grid-column: 1;
     grid-row: auto;
+    justify-content: flex-start;
   }
 }
 .setup-footer,
@@ -218,11 +280,6 @@
 .setup-panel :is(#setup-status, #setup-error):empty {
   margin: 0;
 }
-@media (max-width: 1080px) {
-  .setup-checks {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 @media (max-width: 900px) {
   .setup-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -230,9 +287,6 @@
   }
   .setup-steps {
     grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .setup-rail-note {
-    display: none;
   }
 }
 @media (max-width: 600px) {
@@ -300,7 +354,197 @@
     min-height: 44px;
     align-content: center;
   }
-  .setup-step-actions .primary {
-    flex-basis: 100%;
+  .setup-step-actions > :last-child {
+    flex: 1;
+  }
+  .setup-panel .worklist-buttons > button {
+    flex: none;
+    width: auto;
+  }
+}
+/* What makes a step done, before its details. */
+.setup-goal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+}
+.setup-goal > span:last-child {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+/* One question. The chosen answer opens what belongs to it. */
+.setup-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  border: 0;
+}
+/* Three answers stand side by side, so none looks like an afterthought. */
+.setup-choice:has(label:nth-of-type(3):last-child) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr));
+}
+.setup-choice legend:not(.visually-hidden) {
+  margin-bottom: var(--space-2);
+  font-weight: var(--weight-semibold);
+}
+.setup-choice label {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--control);
+  cursor: pointer;
+}
+.setup-choice label:hover {
+  background: var(--selected-surface);
+}
+.setup-choice label:has(:checked) {
+  border-color: var(--accent-indicator);
+  box-shadow: inset 0 0 0 1px var(--accent-indicator);
+}
+.setup-choice label:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.setup-choice input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 2px 0 0;
+}
+.setup-choice input:focus-visible {
+  outline: none;
+}
+.setup-choice small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-regular);
+}
+/* The form of the chosen answer belongs to the step. It needs no box of its own. */
+.setup-branch > .setup-editor,
+.setup-branch .setup-section .setup-editor {
+  padding-inline: 0;
+  border: 0;
+}
+/* The question above already names the open form. */
+.setup-branch[data-setup-open] > .setup-editor[open] > summary {
+  display: none;
+}
+.setup-branch[data-setup-open] > .setup-editor[open] {
+  margin: 0;
+  padding-block: 0;
+}
+.page-title:has(+ .setup-layout) {
+  margin-bottom: var(--space-4);
+}
+.setup-more ~ .setup-footer {
+  margin-top: 0;
+}
+/* A short form uses the width. Its details wait below. */
+.setup-panel .form-brief {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+  max-width: none;
+}
+.setup-panel .form-brief > * {
+  margin: 0;
+}
+.setup-panel .form-brief > :is(:not(.field), .field-check, .field:has(textarea:not([data-lines]), textarea + input[type='file'], [data-custom], [data-group-roles])) {
+  grid-column: 1 / -1;
+}
+.setup-panel .form-brief textarea:not(.mono) {
+  min-height: 3.75rem;
+}
+.setup-panel .form-brief > .form-advanced > summary {
+  min-height: 0;
+  padding-block: 0;
+  line-height: var(--leading-body);
+}
+.setup-branch .actions + p {
+  margin-top: var(--space-4);
+}
+.setup-branch[data-setup-open] + .setup-more,
+.setup-section + .setup-more,
+.setup-branch .setup-more {
+  margin-top: var(--space-3);
+}
+.setup-panel .form-brief > .form-error:empty {
+  display: none;
+}
+.setup-more {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.setup-panel > .destination {
+  margin: 0;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+.setup-more > summary {
+  padding-block: var(--space-3);
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+}
+.setup-more[open] {
+  padding-bottom: var(--space-3);
+}
+.setup-options {
+  display: grid;
+  margin: 0;
+}
+.setup-options li {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-2) 0;
+}
+.setup-options span {
+  color: var(--muted);
+}
+/* "Secure a system" as the step First delivery keeps its distance to the question and to the folds. */
+.setup-panel > #form-host,
+.setup-panel :is(#form-host, .actions) + .setup-more {
+  margin-top: var(--space-5);
+}
+/* Lists that other pages show in panels stand directly on the step. */
+.setup-panel .panel {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+@media (max-width: 600px) {
+  .setup-options li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setup-rows > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setup-rows > li > :is(.actions, .button, button) {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+    justify-content: flex-start;
+    margin-top: var(--space-2);
+  }
+  .setup-more > summary,
+  .setup-panel .form-brief > .form-advanced > summary {
+    min-height: 44px;
+    align-content: center;
   }
 }

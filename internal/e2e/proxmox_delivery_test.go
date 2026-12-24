@@ -131,7 +131,7 @@ func TestProxmoxWriteFailures(t *testing.T) {
 			if tt.want != "" && w.connection().Status != tt.want {
 				t.Fatal("a refused certificate privilege was not shown on the connection")
 			}
-			if tt.f.WriteStatus == http.StatusInternalServerError && !strings.Contains(dep.LastError, "still selects the previous certificate") {
+			if tt.f.WriteStatus == http.StatusInternalServerError && !strings.Contains(dep.LastError, "still uses the previous certificate") {
 				t.Fatalf("want the final observed selection, got %q", dep.LastError)
 			}
 		})

@@ -358,6 +358,7 @@ func TestTenantFirstSetup(t *testing.T) {
 	start := joined(offerOf(t, alpha.must(t, 200, "GET", place+"/preflights/"+job, nil)), map[string]any{"reason": "first certificate"})
 	beta := s.person("beta-admin", map[string]authz.Role{"beta": authz.Admin}, "beta")
 	s.want(beta, 404, "POST", place+"/initialization", joined(start, map[string]any{"password": adminPassword}))
+	cellOK(t, store.SetConfirmAgain(s.ctx, s.a.Platform.DB.SQL(), "always"))
 	s.want(alpha, 400, "POST", place+"/initialization", joined(start, map[string]any{"confirmWithSession": true}))
 	s.confirmedOnce(alpha, "POST", place+"/initialization", start, "password", "approval.created", 201)
 	s.want(alpha, 409, "POST", place+"/initialization", joined(start, map[string]any{"password": adminPassword}))

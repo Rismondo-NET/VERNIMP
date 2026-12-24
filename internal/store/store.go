@@ -6,12 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -19,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go SQLite driver (no cgo)
+	"modernc.org/sqlite" // pure-Go SQLite driver (no cgo)
 )
 
 //go:embed migrations/*.sql
@@ -40,14 +42,21 @@ type DB struct {
 	live *liveConnector
 	// afterCommit, when set, runs after every transaction that committed.
 	afterCommit func(context.Context)
+	// follow runs after afterCommit.
+	follow func(context.Context)
 	// A dedicated offline writer cannot retry compaction, even on error.
 	compactStarted atomic.Bool
+	serves         atomic.Int32 // see writer_order.go
 }
 
 // AfterCommit sets a function that runs after each committed transaction. It is
 // set once, before the database is used by more than one goroutine, and must be
 // quick and safe to call from any of them.
 func (d *DB) AfterCommit(f func(context.Context)) { d.afterCommit = f }
+
+// Follow sets a second such function, for what other databases copy from a
+// committed transaction. The same rules apply.
+func (d *DB) Follow(f func(context.Context)) { d.follow = f }
 
 // Querier is implemented by *sql.DB and *sql.Tx.
 type Querier interface {
@@ -58,10 +67,28 @@ type Querier interface {
 
 // Open opens (creating if needed) the database at path in WAL mode and applies
 // pending migrations. It never rewrites an applied migration.
-func Open(ctx context.Context, path string) (*DB, error) {
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(10000)")
-	q.Add("_pragma", "journal_mode(WAL)")
+func Open(ctx context.Context, path string) (*DB, error) { return openMigrated(ctx, path, "rwc") }
+
+// OpenUpgrading is Open for a database that must be there. SQLite itself never
+// creates the file. A link, and a file without the schema of VERNIMP, are
+// refused before anything is written to them.
+func OpenUpgrading(ctx context.Context, path string) (*DB, error) {
+	if st, err := os.Lstat(path); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errNotOurs
+	}
+	return openMigrated(ctx, path, "rw")
+}
+
+var errNotOurs = errors.New("store: this file is not a database of VERNIMP")
+
+func openMigrated(ctx context.Context, path, mode string) (*DB, error) {
+	q := url.Values{"mode": {mode}}
+	q.Add("_pragma", "busy_timeout("+busyWait+")")
+	if mode == "rwc" {
+		q.Add("_pragma", "journal_mode(WAL)")
+	}
 	// Set on every writer in the pool, not just the connection that opens it.
 	q.Add("_pragma", "secure_delete(1)")
 	// FULL, not NORMAL: an intent record must survive power loss before the side
@@ -72,6 +99,17 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	db, err := openSQLite(ctx, path, q)
 	if err != nil {
 		return nil, err
+	}
+	if mode == "rw" {
+		var steps int
+		if err := db.sql.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&steps); err != nil || steps == 0 {
+			return nil, errors.Join(errNotOurs, err, db.Close())
+		}
+		// The file remembers this mode, so it holds for every connection.
+		var journal string
+		if err := db.sql.QueryRowContext(ctx, `PRAGMA journal_mode(WAL)`).Scan(&journal); err != nil || journal != "wal" {
+			return nil, errors.Join(fmt.Errorf("store: the write-ahead log is not available, journal mode %q", journal), err, db.Close())
+		}
 	}
 	if err := db.migrate(ctx); err != nil {
 		_ = db.Close()
@@ -303,14 +341,73 @@ func migrationList() ([]migration, error) {
 // end empty maintenance passes by rollback. SQLite invokes the commit hook
 // even for BEGIN IMMEDIATE with no changes. Never bypass it on a commit.
 func (d *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	defer d.orderWriter()()
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	return d.finishTx(ctx, tx, fn)
+}
+
+// ErrBusy: another writer held the database for longer than TxSoon waits.
+var ErrBusy = errors.New("store: another operation holds the database")
+
+// The two waits for the write lock, in milliseconds. A connection of a guarded
+// database may be set to these and nothing else (see authorizeLive).
+const (
+	busyWait = "10000"
+	soonWait = "100"
+)
+
+// Read runs fn on one snapshot. It never waits for a writer and holds up none.
+func (d *DB) Read(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := d.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}) // plain BEGIN
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return fn(tx)
+}
+
+// TxSoon is Tx for work that is tried again later: it gives up with ErrBusy
+// after a tenth of a second instead of ten seconds. Use it where a person or a
+// shared worker waits for a tenant's database that something else may hold.
+func (d *DB) TxSoon(ctx context.Context, fn func(tx *sql.Tx) error) (err error) {
+	defer d.orderWriter()()
+	conn, err := d.sql.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout="+soonWait); err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	// The connection goes back to the pool with the ordinary wait or not at all.
+	if _, reset := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA busy_timeout="+busyWait); reset != nil {
+		if err == nil {
+			_ = tx.Rollback()
+		}
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		return errors.Join(err, reset)
+	}
+	if err != nil {
+		var fault *sqlite.Error
+		if errors.As(err, &fault) && fault.Code()&0xff == 5 { // SQLITE_BUSY
+			return errors.Join(ErrBusy, err)
+		}
+		return err
+	}
+	return d.finishTx(ctx, tx, fn)
+}
+
+func (d *DB) finishTx(ctx context.Context, tx *sql.Tx, fn func(tx *sql.Tx) error) error {
+	// Also after a panic in fn, which somebody above may recover from. After a
+	// commit this does nothing.
+	defer func() { _ = tx.Rollback() }()
 	var before tenantChanges
 	track := d.live != nil && ctx.Value(maintenanceDB{}) == d && d.live.hasImage() && before.read(ctx, tx)
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if track {
@@ -327,6 +424,9 @@ func (d *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	}
 	if d.afterCommit != nil {
 		d.afterCommit(ctx)
+	}
+	if d.follow != nil {
+		d.follow(ctx)
 	}
 	return nil
 }

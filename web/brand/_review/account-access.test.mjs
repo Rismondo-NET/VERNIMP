@@ -27,6 +27,16 @@ try {
   browser = await launch({ spki: dev.info.tlsSpkiSha256, shots: join(outDir, 'screens') });
   const page = await browser.newPage();
   const wait = (selector) => page.wait('document.querySelector(' + JSON.stringify(selector) + ')', selector, 8000);
+  // Changes of who gets in, and removing a person, always ask again.
+  const asked = async () => {
+    await wait('#confirm-form-ownPassword');
+    assert.match(await page.text('#modal'), /VERNIMP always asks again for this\./);
+    assert.equal(await page.exists('#modal [data-confirmed]'), false);
+  };
+  const confirm = async () => {
+    await page.fill('#confirm-form-ownPassword', admin.password);
+    await page.click('#confirm-form-submit');
+  };
   const closed = () => page.wait("!document.querySelector('#modal').open", 'confirmation complete', 8000);
   const login = async (username, password) => {
     await wait('#signin-username');
@@ -68,15 +78,13 @@ try {
   await closed();
   // Suggestions start on (migration 0094), so the first change turns them off.
   await page.click('[data-feature=windowsDestinations][data-enabled=false]');
-  await wait('#confirm-form-ownPassword');
-  await page.fill('#confirm-form-ownPassword', admin.password);
-  await page.click('#confirm-form-submit');
+  await asked();
+  await confirm();
   await closed();
   await wait('[data-feature=windowsDestinations][data-enabled=true]');
   await page.click('[data-feature=requests]');
-  await wait('#confirm-form-ownPassword');
-  await page.fill('#confirm-form-ownPassword', admin.password);
-  await page.click('#confirm-form-submit');
+  await asked();
+  await confirm();
   await closed();
   await wait('[data-feature=requests][data-enabled=true]');
   assert.equal(await page.exists('[data-feature=windowsDestinations]'), false);
@@ -116,9 +124,9 @@ try {
   ]);
   const start = page.requests.length;
   await page.click('[data-action=retire-user]');
-  await wait('#confirm-form-ownPassword');
+  await asked();
   assert.match(await page.text('#disable-standing li:first-child'), /Lab site[\s\S]*Re-confirm/);
-  assert.match(await page.text('#disable-standing li:last-child'), /ACME enrollment grant[\s\S]*Lab clients[\s\S]*Ends[\s\S]*Replace or revoke/);
+  assert.match(await page.text('#disable-standing li:last-child'), /Clients may fetch and renew certificates by ACME[\s\S]*Lab clients[\s\S]*Ends[\s\S]*Replace or revoke/);
   assert.doesNotMatch(await page.text('#disable-standing li:last-child'), /Re-confirm|Unattended renewal/);
   assert.ok(await page.exists('#disable-standing a[href="#settings/acme/clients"]'));
   assert.ok(await page.exists('#disable-standing a[href="#certificates/site"]'));
@@ -138,10 +146,9 @@ try {
   await page.eval("location.hash='#settings/users'");
   await wait('[data-action=retire-user]');
   await page.click('[data-action=retire-user]');
-  await wait('#confirm-form-ownPassword');
+  await asked();
   assert.match(await page.text('#modal'), /cannot sign in again/);
-  await page.fill('#confirm-form-ownPassword', admin.password);
-  await page.click('#confirm-form-submit');
+  await confirm();
   await closed();
   await page.wait("document.querySelector('#main').textContent.includes('Retired')", 'retired state', 5000);
   assert.equal(await page.exists('[data-action=enable-user][data-name=guest]'), false);
@@ -206,7 +213,7 @@ async function reviewPausedRequests(page, fixture, wait, closed) {
 
   await resume();
   await page.click(agent);
-  decision.fulfill = { code: 409, body: { error: 'conflict: This host is inactive. Check its status in Hosts.' } };
+  decision.fulfill = { code: 409, body: { error: 'conflict: This host is inactive. Check its status under Agents.' } };
   await page.click('[data-decision=approve]');
   await wait('#decision-error:not([hidden])');
   assert.match(await page.text('#decision-error'), /host is inactive/);
@@ -230,8 +237,7 @@ async function reviewPausedRequests(page, fixture, wait, closed) {
     const before = page.requests.length;
     if (stage === 'during confirmation') {
       await page.click(approve);
-      await wait('#confirm-form-ownPassword');
-      await page.fill('#confirm-form-ownPassword', randomUUID());
+      await wait('#confirm-form-submit');
       options.disabled = true;
       await page.click('#confirm-form-submit');
     } else {

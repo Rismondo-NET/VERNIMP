@@ -83,11 +83,11 @@ func TestSplitAuditRoutes(t *testing.T) {
 	if entry == "" || change == "" || entry == change {
 		t.Fatal("missing or reused correlation")
 	}
-	const intent = `action=? AND object_id=? AND outcome='intended' AND json_extract(detail,'$.correlationId')=? AND json_extract(detail,'$.direction')=?`
-	auditCount(t, alpha, 1, intent, "session.tenant_entered", "alpha", entry, "enter")
+	const copied = `action=? AND object_id=? AND outcome='ok' AND json_extract(detail,'$.correlationId')=? AND json_extract(detail,'$.direction')=?`
+	auditCount(t, alpha, 1, copied, "session.tenant_entered", "alpha", entry, "enter")
 	auditCount(t, beta, 0, `action='session.tenant_entered'`)
-	auditCount(t, alpha, 1, intent, "session.tenant_switched", "alpha", change, "exit")
-	auditCount(t, beta, 1, intent, "session.tenant_switched", "beta", change, "enter")
+	auditCount(t, alpha, 1, copied, "session.tenant_switched", "alpha", change, "exit")
+	auditCount(t, beta, 1, copied, "session.tenant_switched", "beta", change, "enter")
 	auditExcludes(t, alpha, "beta", "fixture-blue-name")
 	auditExcludes(t, beta, "alpha", "fixture-amber-name", profile)
 	auditExcludes(t, p, "fixture-unknown-name", "fixture-amber-name", "fixture-blue-name", profile)
@@ -111,37 +111,47 @@ func TestSplitAuditRollbackAndAccessLoss(t *testing.T) {
 		return func() { _, err := db.Exec(`DROP TRIGGER block_audit`); cellOK(t, err) }
 	}
 	h := a.API.Handler()
-	unblock := block(x, "session.tenant_entered")
-	r := (cellClient{handler: h}).request(t, "POST", "/api/v1/session", map[string]string{"username": "admin", "password": adminPassword})
-	if r.Code < 400 || len(r.Result().Cookies()) != 0 {
-		t.Fatal("login succeeded without tenant audit")
+	// A tenant whose log cannot be written stops neither its own people nor
+	// anybody else. It copies the platform's entry later, exactly once.
+	again := func(id string) {
+		t.Helper()
+		for range 2 {
+			cellOK(t, a.API.SessionCell(ctx, id).Audit.ReplaySessionsSoon(ctx, p, id))
+		}
 	}
-	unblock()
-	auditCount(t, p, 0, `action='session.tenant_entered'`)
-	auditCount(t, y, 0, `action='session.tenant_entered'`)
+	unblock := block(x, "session.tenant_entered")
 	c := cellLogin(t, h)
+	auditCount(t, p, 1, `action='session.tenant_entered'`)
+	auditCount(t, x, 0, `action='session.tenant_entered'`)
+	unblock()
+	again("alpha")
+	auditCount(t, x, 1, `action='session.tenant_entered' AND outcome='ok'`)
+	auditCount(t, y, 0, `action='session.tenant_entered'`)
 	user, err := store.GetUserByName(ctx, p, "admin")
 	cellOK(t, err)
-	for i, db := range []*sql.DB{y, p} {
-		unblock := block(db, "session.tenant_switched")
-		if _, err := a.Auth.SwitchTenant(audit.WithActingTeam(ctx, "fixture-team"), c.cookie.Value, "alpha", "beta"); err == nil {
-			t.Fatal("switch survived audit error")
-		}
-		unblock()
-		c.must(t, 200, "GET", "/api/v1/session", nil)
-		auditCount(t, p, 0, `action='session.tenant_switched'`)
-		auditCount(t, x, i+1, `action='session.tenant_switched' AND outcome='intended'`)
-		auditCount(t, y, i, `action='session.tenant_switched' AND outcome='intended'`)
-		var n int
-		cellOK(t, p.QueryRow(`SELECT count(*) FROM sessions WHERE active_tenant_id IS NOT NULL`).Scan(&n))
-		if n != 1 {
-			t.Fatal("extra session after failed action")
-		}
+	// Without the platform's own entry nothing changes, and no tenant says so.
+	unblock = block(p, "session.tenant_switched")
+	if _, err := a.Auth.SwitchTenant(audit.WithActingTeam(ctx, "fixture-team"), c.cookie.Value, "alpha", "beta"); err == nil {
+		t.Fatal("switch survived audit error")
 	}
+	unblock()
+	c.must(t, 200, "GET", "/api/v1/session", nil)
+	again("alpha")
+	again("beta")
+	for _, db := range []*sql.DB{p, x, y} {
+		auditCount(t, db, 0, `action='session.tenant_switched'`)
+	}
+	leaving, entering := block(x, "session.tenant_switched"), block(y, "session.tenant_switched")
 	d := c.enter(t, "/api/v1/session/switch", map[string]string{"tenantId": "beta"})
+	leaving()
+	entering()
+	again("alpha")
+	again("beta")
 	var pair string
 	cellOK(t, p.QueryRow(`SELECT json_extract(detail,'$.correlationId') FROM audit_log WHERE action='session.tenant_switched'`).Scan(&pair))
-	auditCount(t, x, 1, `json_extract(detail,'$.correlationId')=?`, pair)
+	for _, db := range []*sql.DB{x, y} {
+		auditCount(t, db, 1, `action='session.tenant_switched' AND outcome='ok' AND json_extract(detail,'$.correlationId')=?`, pair)
+	}
 	cellOK(t, store.ChangeTenantState(ctx, p, "beta", "active", "suspended", w.clk.Now()))
 	unblock = block(p, "session.ended")
 	if _, _, err := a.Auth.AuthenticateSession(ctx, d.cookie.Value); err == nil || errors.Is(err, authn.ErrSession) {
@@ -157,7 +167,7 @@ func TestSplitAuditRollbackAndAccessLoss(t *testing.T) {
 	auditCount(t, p, 1, `action='session.ended'`)
 	auditCount(t, p, 1, `action='session.ended' AND actor=? AND object_id='beta' AND detail='{"reason":"tenant_access_lost"}'`, user.ID)
 	for _, db := range []*sql.DB{x, y} {
-		auditCount(t, db, 0, `action='session.ended' OR (action='session.tenant_switched' AND outcome='ok')`)
+		auditCount(t, db, 0, `action='session.ended'`)
 	}
 	for _, db := range []*sql.DB{p, x, y} {
 		auditExcludes(t, db, "fixture-team", d.cookie.Value, d.csrf)

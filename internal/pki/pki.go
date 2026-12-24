@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
 
@@ -30,6 +31,8 @@ type KeyPolicy string
 
 // Supported key policies.
 const (
+	// RSA2048 is for a place that takes only the key it has already.
+	RSA2048   KeyPolicy = "rsa-2048"
 	RSA3072   KeyPolicy = "rsa-3072"
 	RSA4096   KeyPolicy = "rsa-4096"
 	ECDSAP256 KeyPolicy = "ecdsa-p256"
@@ -42,9 +45,28 @@ func StandardLeafKeyPolicies() []KeyPolicy { return []KeyPolicy{RSA3072, ECDSAP2
 // Valid checks the standard leaf policy, including manual and portal CSRs.
 func (p KeyPolicy) Valid() bool { return slices.Contains(StandardLeafKeyPolicies(), p) }
 
+// KeyPolicyOf names the type and size of any key, also one that is not allowed.
+func KeyPolicyOf(key crypto.PublicKey) KeyPolicy {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		return KeyPolicy(fmt.Sprintf("rsa-%d", k.N.BitLen()))
+	case *ecdsa.PublicKey:
+		return KeyPolicy("ecdsa-" + strings.ToLower(strings.ReplaceAll(k.Curve.Params().Name, "-", "")))
+	}
+	return "unknown"
+}
+
+// Words is the key as a person reads it, such as RSA 2048 or ECDSA P-256.
+func (p KeyPolicy) Words() string {
+	kind, size, _ := strings.Cut(string(p), "-")
+	return strings.TrimSpace(strings.ToUpper(kind) + " " + strings.Replace(size, "p", "P-", 1))
+}
+
 // GenerateKey creates a private key. Callers enforce the source's key policy.
 func GenerateKey(p KeyPolicy) (crypto.Signer, error) {
 	switch p {
+	case RSA2048:
+		return rsa.GenerateKey(rand.Reader, 2048)
 	case RSA3072:
 		return rsa.GenerateKey(rand.Reader, 3072)
 	case RSA4096:
@@ -152,6 +174,16 @@ func Fingerprint(c *x509.Certificate) string {
 func SPKIFingerprint(c *x509.Certificate) string {
 	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
 	return hex.EncodeToString(sum[:])
+}
+
+// PublicKeyFingerprint is the SPKIFingerprint of a certificate for this key.
+func PublicKeyFingerprint(key crypto.PublicKey) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // KeyMatchesCertificate returns nil when key is the private half of cert's key.

@@ -28,5 +28,6 @@ func init() {
 		"PollCT":                authz.Deploy,
 		"ClaimDiscovery":        authz.Manage,
 		"ImportDiscoveryKey":    authz.Manage,
+		"RemoveDiscoveryDraft":  authz.Manage,
 	})
 }

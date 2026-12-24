@@ -71,7 +71,7 @@ func TestBackupSetIntentAndRetentionHistory(t *testing.T) {
 	platformOK(t, err)
 	history, err = SuccessfulBackups(ctx, q, "a")
 	platformOK(t, err)
-	if len(pending) != 0 || len(history) != 2 || len(rows) != 2 || rows[0].State != "success" || rows[0].Archive != "example-third" || rows[1].State != "failed" {
-		t.Fatal("abandonment changed history or exposed a member to pruning")
+	if len(pending) != 0 || len(history) != 3 || history[0].Abandoned || history[1].SetID != "third" || !history[1].Abandoned || history[2].Abandoned || len(rows) != 2 || rows[0].State != "success" || rows[0].Archive != "example-third" || rows[1].State != "failed" {
+		t.Fatal("abandonment changed history or is not marked")
 	}
 }

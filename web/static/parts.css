@@ -1,0 +1,246 @@
+/* parts.js: state, copied value, menu of a row, fold, answer, row of work, places and steps. Colours come from theme.css. */
+.is-green > .nav-icon, .answer.is-green .answer-head > .nav-icon { color: var(--success); }
+.is-red > .nav-icon, .answer.is-red .answer-head > .nav-icon { color: var(--red); }
+.is-amber > .nav-icon, .answer.is-amber .answer-head > .nav-icon { color: var(--orange); }
+.is-running > .nav-icon, .answer.is-running .answer-head > .nav-icon { color: var(--info); }
+.is-grey > .nav-icon, .is-waiting > .nav-icon, .answer.is-grey .answer-head > .nav-icon { color: var(--muted); }
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.state .nav-icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+/* What is not production says so. */
+.tag {
+  display: inline-block;
+  margin-inline-start: var(--space-1);
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+  font-weight: var(--weight-regular);
+  line-height: 1.4;
+  vertical-align: middle;
+}
+.tag.warning {
+  border-color: color-mix(in srgb, var(--orange) 45%, var(--surface));
+  color: var(--orange);
+}
+:root[data-theme='light'] .tag.warning { color: color-mix(in srgb, var(--orange) 80%, var(--ink)); }
+:is(td, .work-act) a.next { font-weight: var(--weight-medium); }
+.work-act a.next { display: inline-flex; align-items: center; min-height: var(--control-height); color: var(--link); }
+.copied-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+.icon-button {
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.icon-button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.icon-button[popovertarget] .nav-icon { stroke-width: 3; stroke-linecap: round; }
+td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: flex-end; }
+.fold + .fold { border-top: 1px solid var(--line-soft); }
+.fold > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-5);
+  cursor: pointer;
+}
+.fold > summary:hover { background: var(--hover); }
+.fold > summary:focus-visible { outline-offset: -2px; }
+/* Places: each opens in its own row, with its rarer actions beside it. */
+.place-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.place-rows > li { position: relative; }
+.place-rows > li + li { border-top: 1px solid var(--line-soft); }
+:is(.place-rows > li > .place-line, .place-rows > li > .fold > summary) {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+  min-height: 60px;
+  padding: var(--space-2) calc(var(--space-5) + 44px) var(--space-2) var(--space-5);
+}
+.place-rows > li > .fold > summary::before { margin-inline: 0; }
+.place-rows .place-line > :first-child { grid-column: 2; }
+.place-rows a.place-line { color: inherit; }
+.place-rows a.place-line:hover { background: var(--hover); text-decoration: none; }
+.place-rows > li > .icon-button { position: absolute; inset-block-start: 12px; inset-inline-end: var(--space-3); }
+.place-rows .two-lines { display: grid; justify-items: start; }
+.fold-body { padding: 0 var(--space-5) var(--space-5) calc(var(--space-5) + 16px + var(--space-2)); }
+/* A panel inside a fold is a part of it, not a card in a card. */
+.fold-body > .panel {
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.answer {
+  margin-bottom: var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+.answer p { margin: 0; max-width: 110ch; overflow-wrap: anywhere; }
+.answer-head {
+  display: flex;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+.answer-head > .nav-icon {
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+}
+.answer-head p + p { margin-top: var(--space-2); }
+.answer .answer-says {
+  font-size: var(--type-overlay);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-title);
+  text-wrap: pretty;
+}
+.answer-next {
+  padding: var(--space-4) var(--space-5) var(--space-5) calc(var(--space-5) + 28px + var(--space-4));
+  border-top: 1px solid var(--line);
+}
+.work-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.work-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto minmax(0, 17rem);
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--line-soft);
+}
+.work-row > .nav-icon {
+  align-self: start;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+.work-text { grid-column: 2; overflow-wrap: anywhere; }
+.work-text a { color: var(--ink); font-weight: var(--weight-semibold); }
+.work-row p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.work-row .work-left { grid-column: 3; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.work-act { display: grid; grid-column: 4; }
+.two-lines { line-height: 1.35; overflow-wrap: anywhere; }
+.two-lines .muted { font-size: var(--type-supporting); }
+.two-lines:has(.state) > .muted { padding-inline-start: 23px; }
+/* Other ways to the same goal, below the one main button: links with one sentence each. */
+.other-ways { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.other-ways a { font-weight: var(--weight-medium); }
+.other-ways p { margin: 0; max-width: var(--measure); }
+.step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step-list li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 34px;
+}
+.step-list time, .step-list .is-waiting { color: var(--muted); }
+.step-list time { font-size: var(--type-supporting); }
+.step-list :is(.is-running, .is-red) { font-weight: var(--weight-medium); }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.state, .step-list li).is-running > .nav-icon { animation: vernimp-spin 1.6s linear infinite; }
+}
+/* The alerts are a list to read: their next step is a link, as in every other list. */
+.alert-list > .inventory-controls { padding: var(--space-5) var(--space-5) 0; }
+@media (min-width: 961px) { .alert-rows > .work-row { grid-template-columns: 20px minmax(0, 1fr) 12.5rem 10rem; } }
+@media (max-width: 960px) {
+  .work-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .work-act { grid-column: 2 / -1; justify-content: start; margin-top: var(--space-1); }
+}
+@media (max-width: 700px) {
+  .icon-button { min-width: 44px; min-height: 44px; }
+  .answer-head { gap: var(--space-3); padding: var(--space-4); }
+  .answer-head > .nav-icon { width: 24px; height: 24px; }
+  .answer .answer-says { font-size: var(--type-section); }
+  .answer-next { padding: var(--space-4); }
+  .work-row { padding-inline: var(--space-4); }
+  .alert-list > .inventory-controls { padding: var(--space-4) var(--space-4) 0; }
+  .alert-rows > .work-row > :is(.work-text, .work-left) { grid-column: 2 / -1; }
+  .fold > summary { padding-inline: var(--space-4); }
+  .fold > summary > .muted { flex-basis: 100%; padding-inline-start: calc(16px + var(--space-2)); }
+  .fold-body { padding: 0 var(--space-4) var(--space-4); }
+  :is(.place-rows > li > .place-line, .place-rows > li > .fold > summary) { grid-template-columns: 9px minmax(0, 1fr); padding-inline: var(--space-4) calc(var(--space-4) + 44px); }
+  :is(.place-rows > li > .place-line, .place-rows > li > .fold > summary) > :last-child { grid-column: 2; }
+  .step-list li { grid-template-columns: 18px minmax(0, 1fr); padding-block: var(--space-1); }
+  .step-list time { grid-column: 2; }
+}
+/* On a phone a row of a list is one block: its name with its menu, then state and what it is about, then the time and what comes next. */
+@media (max-width: 800px) {
+  :is(.certificate-list, .compact-list) {
+    & table.stack tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 0 var(--space-3);
+      padding-block: var(--space-2);
+    }
+    & table.stack td { display: block; grid-column: 1 / -1; min-width: 0; padding: 1px 0; }
+    & table.stack td:not(:first-child)::before { margin-inline-end: var(--space-2); }
+    & table.stack td:not(:first-child):is([data-label='State'], [data-label='Result'], [data-label='Last contact']) { grid-area: 2 / 1; }
+    & table.stack td:not(:first-child):is([data-label='System'], [data-label='Certificate'], [data-label='For'], [data-label='Where'], [data-label='May do']) { grid-area: 2 / 2; }
+    & table.stack td:not(:first-child):is([data-label='Until'], [data-label='When'], [data-label='Started'], [data-label='Ends'], [data-label='Agent version']) { grid-area: 3 / 1; align-self: center; color: var(--muted); }
+    & table.stack td:not(:first-child):is([data-label='Next'], [data-label='Who'], [data-label='Given']) { grid-area: 3 / 2; align-self: center; color: var(--muted); }
+    & table.stack td:is(:first-child, [data-label=''], [data-label='State'], [data-label='Result'], [data-label='Last contact'], [data-label='System'], [data-label='Certificate'], [data-label='For'], [data-label='Where'], [data-label='May do'], [data-label='Until'], [data-label='When'], [data-label='Started'], [data-label='Ends'], [data-label='Agent version'], [data-label='Next'], [data-label='Who'], [data-label='Given'])::before { content: none; }
+    & table.stack td:is([data-label='Until'], [data-label='Ends']):not(:has(.newest, .none))::before { content: attr(data-label) ' '; margin: 0; font-size: inherit; }
+    & table.stack td:first-child { grid-area: 1 / 1 / auto / -1; align-self: center; }
+    & table.stack tr:has(> td[data-label='']:last-child) > td:first-child { padding-inline-end: 44px; }
+    & table.stack td[data-label='']:last-child { grid-area: 1 / 2; justify-self: end; width: auto; }
+    & table.stack td:not([data-label='System'], [data-label='Certificate'], [data-label='For'], [data-label='Where'], [data-label='May do'], [data-label='Next'], [data-label='Who'], [data-label='Given']):has(> .none:only-child) { display: none; }
+    & td:first-child a:not(.button) { display: inline-flex; flex-wrap: wrap; }
+    /* The whole height to press reaches over the lines around a name, however many lines it takes itself. */
+    & .two-lines > div > a:not(.next) { display: inline-flex; flex-wrap: wrap; min-height: 0; padding-block: 13px; margin-block: -13px; }
+    & .state { white-space: normal; }
+    & a.next { min-width: 44px; }
+  }
+}
+/* A list whose name stands in the page title, too short for a search: its header row is the top of the panel. */
+.panel > .visually-hidden:first-child + .inventory-controls[hidden] ~ .inventory-rows { margin-top: calc(-1 * var(--panel-pad)); }
+.panel:has(> .visually-hidden:first-child + .inventory-controls[hidden]) { overflow: clip; }
+/* Stacked rows of the other tables have their menu at the top as well. */
+@media (max-width: 800px) {
+  .panel:not(.certificate-list, .compact-list) table.stack {
+    & tr { position: relative; }
+    & td[data-label='']:last-child:has(> .row-actions > .icon-button:first-child) { position: absolute; inset: var(--space-2) 0 auto auto; width: auto; padding: 0; }
+  }
+}
+td > .tag:only-child { margin-inline-start: 0; }

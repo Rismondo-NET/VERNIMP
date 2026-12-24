@@ -101,7 +101,7 @@ func TestJobListCoversEveryJob(t *testing.T) {
 	}{
 		"state=needs_attention":                 {1, "job_00000"},
 		"q=broken+%3Cpipe%3E":                   {1, "job_00007"},
-		"q=needs+attention+deliver":             {1, "job_00000"},
+		"q=failed+deliver":                      {1, "job_00000"},
 		"q=order+cert+4":                        {88, "job_00699"}, // Cert 4 is certificate 3, the subject of every eighth job.
 		"q=cert+4+on+3":                         {87, "job_00692"}, // Words count in any order: Cert 3 on 4.
 		"q=job_00123":                           {1, "job_00123"},

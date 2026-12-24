@@ -76,21 +76,28 @@ var notShipped = []string{"internal/testutil", "internal/devserver"}
 // handler until it has been put behind Acting.
 var handlerReads = map[string][]string{
 	"As": nil, "DB": nil, "Clock": nil, "ConnectionPins": nil, "WhatApproval": nil, "ScopeOf": nil, "PlanDNS": nil, "DNSCheck": nil,
-	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
-	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApproval": nil, "RenewalPlanForReport": nil, "CustomerReportSource": nil,
-	"IssueRecovery": nil, "CurrentIssueJob": nil,
-	"AgentConsoleURL": nil,
+	"RollbackAvailable": nil, "DeploymentRollbackAvailable": nil, "Policy": nil, "ConnectionPreparedCertificate": nil, "UpdateView": nil, "HeldExpiryWarnings": nil, "UnmanagedHostCertificate": nil, "CheckUpdateAllowed": nil, "UpdatePending": nil, "UpdateDrained": nil, "CheckUpdateRequest": nil,
+	"DNSDraft": nil, "PreviewStanding": nil, "RenewalPlan": nil, "RenewalApprovals": nil, "RenewalPlanForReport": nil, "RenewalPlansForReport": nil, "CustomerReportSource": nil, "CustomerReport": nil, "ReportFiles": nil,
+	"IssueRecovery": nil, "CurrentIssueJob": nil, "RenewalHold": nil, "ClosableOrders": nil, "RedeliveryStatus": nil, "RedeliveryStatusFrom": nil, "RedeliveryFacts": nil, "HeldDeliveries": nil, "DeliveryApproved": nil, "FirstDeliveryStep": nil,
+	"RepairNeedsApproval": nil, // Asks WhatApproval for one job.
+	"NextLiveChecks":      nil, // When managedChecks are due; it asks no host and schedules nothing.
+	"AgentConsoleURL":     nil,
 	// DeliveryRetireAvailable answers whether a stopped delivery could be
 	// retired; it runs the same SELECTs as the refusal of RetireDelivery
 	// (lifecycle.retireBlocker, store.GetDeliveryRetireFacts) and writes nothing.
 	"DeliveryRetireAvailable": nil,
 	"DeliveryStopReason":      nil, // Same read-only checks, with the stop policy.
-	"Adapters":                {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "JobsAt", "Steps"},
+	// CheckCAProfile answers whether the scheduler would order from a CA.
+	"Environments": {"CheckCAProfile"},
+	"Adapters":     {"Get", "Manifests"}, "DNS": {"Definitions"}, "Engine": {"Job", "Jobs", "JobsAt", "Steps"},
 	// Refused writes the audit row of a request an approval was missing for; it
 	// changes no object.
-	"Approvals":     {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
-	"Workers":       {"EnrollmentBlock"}, // Answers why an agent cannot take a certificate request.
-	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends"},
+	"Approvals": {"List", "Get", "Refused", "CheckCreate", "CheckStandingConfirmation", "StandingFor", "PlanReissue", "DeliveryAfterReissue"},
+	// EnrollmentBlock answers why an agent cannot take a certificate request,
+	// RootCA gives the public part of the agents' root, and Trouble says what
+	// stands between a host and its work.
+	"Workers":       {"EnrollmentBlock", "AgentRootCounts", "RootCA", "Trouble"},
+	"Notifications": {"Definitions", "Channels", "Channel", "Rules", "Rule", "Outbox", "OutboxPage", "ReportSends", "Explain"},
 }
 
 // storeWrite is how a store function that changes something is named.
@@ -479,10 +486,10 @@ func checkGo(path string, src []byte) []Violation {
 		!strings.HasPrefix(path[strings.LastIndex(path, "/")+1:], "write")
 
 	shipped := shippedSource(path)
-	activation := supervisedActivation(path, file)
+	activation, testServer := supervisedActivation(path, file), testServerActivation(path, file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
-		if !isTest && n != activation {
+		if !isTest && !testServer && n != activation {
 			checkSplitActivation(path, n, imports, add)
 		}
 		if inHandlers {

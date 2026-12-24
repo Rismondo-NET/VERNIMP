@@ -254,7 +254,7 @@ func (a Acting) SaveADCSProfile(ctx context.Context, id string, in ADCSProfileIn
 		var rootsChanged bool
 		in.ADCSProfile.HostID = in.HostIDs[0]
 		if create {
-			if err := store.CreateCAProfile(ctx, tx, next); err != nil {
+			if err := profileNameTaken(ctx, tx, "ca_profile", next.Name, store.CreateCAProfile(ctx, tx, next)); err != nil {
 				return err
 			}
 		} else {
@@ -287,6 +287,9 @@ func updateADCSProfile(ctx context.Context, tx *sql.Tx, next store.CAProfile, se
 	if prev.Source != store.CASourceADCS {
 		return false, invalid("this CA profile does not use a Windows agent")
 	}
+	if err := refuseRetired(prev.Name, prev.Retired); err != nil {
+		return false, err
+	}
 	before, err := store.GetADCSProfile(ctx, tx, next.ID)
 	if err != nil {
 		return false, err
@@ -311,13 +314,13 @@ func updateADCSProfile(ctx context.Context, tx *sql.Tx, next store.CAProfile, se
 	}
 	var used, issuing bool
 	err = tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM certificates WHERE ca_profile_id=?),
+		EXISTS(SELECT 1 FROM certificates WHERE ca_profile_id=?1),
 		EXISTS(SELECT 1 FROM jobs j JOIN certificates c ON c.id=j.subject_id
 			LEFT JOIN adcs_requests r ON r.job_id=j.id
-			WHERE c.ca_profile_id=? AND j.subject_type='certificate' AND j.kind='issue'
+			WHERE (c.ca_profile_id=?1 OR instr(j.params,?1)>0) AND j.subject_type='certificate' AND j.kind='issue'
 			AND (j.state IN ('queued','running') OR r.state IN ('submitting','unknown','pending','parked')
 			     OR (j.state='needs_attention' AND r.job_id IS NULL)))`,
-		next.ID, next.ID).Scan(&used, &issuing)
+		next.ID).Scan(&used, &issuing)
 	if err != nil {
 		return false, err
 	}
@@ -350,6 +353,15 @@ func sameADCSSettings(a, b store.ADCSProfile) bool {
 type EnrollmentAgent struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+// nameStandingAgents gives an approval that is going to be written the agents
+// the CA has now, and says who they are.
+func nameStandingAgents(ctx context.Context, q store.Querier, grant *approval.Approval, caProfileID string) ([]EnrollmentAgent, error) {
+	if err := grant.NameAgents(ctx, q, caProfileID); err != nil {
+		return nil, err
+	}
+	return enrollmentAgentNames(ctx, q, grant.EnrollmentAgents())
 }
 
 func enrollmentAgentNames(ctx context.Context, q store.Querier, ids []string) ([]EnrollmentAgent, error) {

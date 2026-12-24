@@ -93,6 +93,21 @@ test('everything in the way is listed at once, with its records and the page tha
   assert.match(f.markup(view.render(await view.load())), /One thing has to be cleared/);
 });
 
+test('a waiting job shows its next attempt and the words of the console for its kind', async () => {
+  const f = harness(combined());
+  f.V.jobWords = (kind) => ({ issue: 'Order' })[kind] || kind;
+  const view = f.V.views['settings-tenants'];
+  const waiting = (over) => ({ ready: false, reason: 'work_pending', blockers: [obstacle('work_pending', { link: '#jobs',
+    objects: [{ label: 'Job still checking an earlier result: issue', link: '#jobs/job_1', jobKind: 'issue', nextAttempt: '2026-01-02T09:00:00Z', ...over }] })] });
+  f.transport.reply = () => answer(waiting());
+  const page = f.markup(view.render(await view.load()));
+  assert.match(page, /href="#jobs\/job_1">Job still checking an earlier result: Order<\/a><small>Next attempt .*datetime="2026-01-02T09:00:00Z"/s);
+  for (const over of [{ nextAttempt: 'soon' }, { jobKind: 7 }]) {
+    f.transport.reply = () => answer(waiting(over));
+    await assert.rejects(view.load(), /incomplete answer/);
+  }
+});
+
 test('sign-out confirms only the reviewed sessions and refuses a stale page', async () => {
   const f = harness(combined({ user: { id: 'a', role: 'admin', source: 'entra' } }));
   const view = f.V.views['settings-tenants'];

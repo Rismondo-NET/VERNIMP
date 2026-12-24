@@ -71,7 +71,10 @@ func splitDirectoryExempt(slot string) (string, bool) {
 			OR (` + splitDirectoryKeyless("r") + ` AND ` + splitSAMLMarker("r.tested_secret_id") + `))`, true
 	case "sign_in_flows.credential_id":
 		// Discarded with the other transient rows; the state is not trusted here.
-		return `(EXISTS(SELECT 1 FROM main.sign_in_settings g WHERE ` + splitDirectoryMoved("g") + `
+		// An old attempt can name a certificate that was replaced or discarded
+		// since. No key is left behind it, so nothing has to find an owner.
+		return `(NOT EXISTS(SELECT 1 FROM main.secrets k WHERE k.id=r.credential_id)
+			OR EXISTS(SELECT 1 FROM main.sign_in_settings g WHERE ` + splitDirectoryMoved("g") + `
 			AND g.secret_id=r.credential_id)
 			OR (` + splitSAMLMarker("r.credential_id") + ` AND EXISTS(SELECT 1 FROM main.sign_in_settings g
 				WHERE ` + splitDirectoryKeyless("g") + ` OR ` + splitDirectoryMoved("g") + `)))`, true
@@ -258,6 +261,10 @@ func splitMigrationTargetReady(ctx context.Context, source, target *sql.Tx) bool
 	}
 	addresses, ok := readClearAddress(ctx, source)
 	if staged, valid := readClearAddress(ctx, target); !ok || !valid || staged != addresses {
+		return false
+	}
+	settings, ok := readSplitServerSettings(ctx, source)
+	if staged, valid := readSplitServerSettings(ctx, target); !ok || !valid || staged != settings {
 		return false
 	}
 	return inactiveCheck(ctx, target, `SELECT NOT EXISTS(SELECT 1 FROM main.sign_in_settings)

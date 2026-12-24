@@ -129,6 +129,7 @@ func TestChangesOfAccountsAndSignInNeedThePersonAtTheSession(t *testing.T) {
 	w.user("viewer")
 	viewer := users + "/" + w.userID("viewer-user")
 	identifiers := map[string]any{"tenantId": entradouble.Tenant, "clientId": entradouble.Client}
+	w.askAgain("always")
 	confirmedChange := func(method, path string, body map[string]any, want int) {
 		t.Helper()
 		if body == nil {

@@ -68,6 +68,15 @@ func RecordACMEIntent(ctx context.Context, tx *sql.Tx, v Version, r ACMERevocati
 	return mapUnique(err)
 }
 
+// ACMERevocationUnderWay reports whether a call that began after since still
+// uses the account of the CA profile. One that a stopped server left without an
+// outcome began earlier.
+func ACMERevocationUnderWay(ctx context.Context, q Querier, caProfileID string, since time.Time) (found bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acme_revocations r JOIN versions v ON v.id=r.version_id
+		JOIN acme_orders o ON o.id=v.order_id WHERE o.ca_profile_id=? AND r.finished_ms IS NULL AND r.requested_ms>?)`, caProfileID, Ms(since)).Scan(&found)
+	return found, err
+}
+
 func FinishACMERevocation(ctx context.Context, tx *sql.Tx, version, state string, now time.Time) error {
 	res, err := tx.ExecContext(ctx, `UPDATE acme_revocations SET state=?,finished_ms=? WHERE version_id=? AND finished_ms IS NULL`, state, Ms(now), version)
 	if err != nil {
@@ -80,15 +89,23 @@ func FinishACMERevocation(ctx context.Context, tx *sql.Tx, version, state string
 	return err
 }
 
-// A rejected or ambiguous request still represents an operator decision to
-// withdraw the leaf. Do not select it for delivery, even via another import.
+// VersionDeliveryBlocked is the one question before a version or its private key
+// is handed out: to a service, to an agent or as a download. The answer follows
+// the certificate and its key, so it is the same for a version of another entry.
 func VersionDeliveryBlocked(ctx context.Context, q Querier, id string) (bool, error) {
-	var blocked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_revocations WHERE version_id=?)
- OR EXISTS(SELECT 1 FROM acme_revocations WHERE fingerprint=(SELECT fingerprint FROM versions WHERE id=?))`, id, id).Scan(&blocked)
-	return blocked, err
+	var fp string
+	if err := q.QueryRowContext(ctx, `SELECT fingerprint FROM versions WHERE id=?`, id).Scan(&fp); err != nil {
+		return false, notFound(err)
+	}
+	if revoked, err := FingerprintDeliveryBlocked(ctx, q, fp); err != nil || revoked {
+		return revoked, err
+	}
+	return CertificateKeyLeaked(ctx, q, fp)
 }
 
+// FingerprintDeliveryBlocked asks only about a revocation. A rejected or
+// ambiguous request still represents an operator decision to withdraw the leaf.
+// A rollback asks this: it may put a leaked key back, see LeakedVersion.
 func FingerprintDeliveryBlocked(ctx context.Context, q Querier, fp string) (bool, error) {
 	var blocked bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions v JOIN issuing_ca_revocations r ON r.version_id=v.id WHERE v.fingerprint=?)

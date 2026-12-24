@@ -8,6 +8,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -44,7 +45,10 @@ func (s *Service) BackfillPrivateAddresses(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				errs[i] = s.backfillChannelAddresses(ctx, channels[i])
+				func() {
+					defer processwork.Contain(ctx, &errs[i])
+					errs[i] = s.backfillChannelAddresses(ctx, channels[i])
+				}()
 			}
 		})
 	}

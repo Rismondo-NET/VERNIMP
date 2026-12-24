@@ -37,10 +37,10 @@ func TestConsumerRemovalDetailAgreesWithDelete(t *testing.T) {
 	// removed, and both say why.
 	w.app.Service.RequestPolicy = lifecycle.RequestPolicy{Preauthorized: []lifecycle.RequestGrant{{ConsumerID: w.consumerID}}}
 	r = w.removal(admin)
-	if r["allowed"] != false || !strings.Contains(str(r["reason"]), "1 preauthorized request rule in request_policy") {
+	if r["allowed"] != false || !strings.Contains(str(r["reason"]), "1 rule for automatic review") {
 		t.Fatalf("removal with a request rule: %v", r)
 	}
-	w.consumerRemovalRefused(admin, "a preauthorized request rule in the server configuration names it")
+	w.consumerRemovalRefused(admin, "a rule for automatic review names it")
 	w.app.Service.RequestPolicy = lifecycle.RequestPolicy{}
 
 	// An approval in a form this server cannot read may name the consumer:

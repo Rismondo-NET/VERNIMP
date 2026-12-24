@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 function consoleFor(role, scripts, { hash = '' } = {}) {
   const handlers = new Map();
@@ -15,7 +16,7 @@ function consoleFor(role, scripts, { hash = '' } = {}) {
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', confirm: { note: () => '' }, toasts: [],
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', ...scripts]) {
+  for (const script of ['ui', 'parts', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui') V.ui.toast = (text) => V.toasts.push(text);
   }
@@ -132,13 +133,13 @@ test('a verified listener keeps its own completed check beside a read-back-only 
   d.endpoints = [{ bindingId: portal.bindingId, host: 'portal.example.test', port: 443, checkedAt: '2026-12-14T00:00:04Z',
     servedFingerprint: fp('a'), fingerprintMatch: true, nameMatch: true, chainResult: 'trusted' }];
   const page = V.views.deployment.render(d).text;
-  assert.equal(V.model.deliveryLabel(d, portal)[1], 'Verified');
+  assert.equal(V.model.deliveryLabel(d, portal)[1], 'Seen live');
   assert.equal(V.model.stages(d, portal).at(-1).state, 'done');
   assert.equal(V.model.stages(d, portal).at(-1).at, null);
   assert.equal(V.model.stages(d, signing).at(-1).state, 'noendpoint');
   assert.equal(V.model.stages(d).at(-1).state, 'pending');
   assert.equal(page.match(/Verification recorded/g)?.length, 1);
-  assert.match(page, /API read-back only/);
+  assert.match(page, /Cannot be seen live/);
   assert.match(page, /1 of 1 endpoint checked live/);
   assert.equal(V.model.stages(d, { ...portal, state: 'bound' }).at(-1).state, 'pending');
 });
@@ -162,35 +163,35 @@ test('a listener check can precede the final management binding, but not its own
 test('a delivery to a certificate store promises no selection, no target API and no live check', () => {
   const { page, list } = deploymentPage([storePlace]);
   assert.match(page, /Version 1, Install in the certificate store/);
-  assert.match(list, /Install in the certificate store/);
+  assert.match(list, />Installed</);
   assert.match(page, /Windows Certificate Store \(Local Computer → Personal\)/, 'the place is named, not its kind');
   assert.match(page, /Installed and read back/);
   assert.match(page, /Installed with its private key and read back on the host\. No service was changed\./);
   assert.match(page, /No live check for a certificate store/);
-  assert.match(page, /A certificate store has no live check\. The agent reads the store back on the host instead\./);
-  assert.match(page, /Installed \(read-back only\)/);
-  for (const promise of [/Deliver and select/, /Selected in/, /windows_store/, /confirms the selection through the target API/, /checked live after the certificate is selected/,
-    /Replaced nothing/, /API read-back only/, />Verified</])
+  assert.match(page, /A certificate store has no live check\. The read-back on the host is the last step\./);
+  assert.doesNotMatch(page, /Every check made/, 'no empty panel');
+  assert.match(page, />Installed</);
+  for (const promise of [/Put into use/, /Selected in/, /windows_store/, /confirms the selection through the target API/, /checked live after the certificate is selected/,
+    /Replaced nothing/, /API read-back only/, />Seen live</])
     assert.doesNotMatch(page, promise, String(promise));
 });
 
 test('a delivery to a store and a service keeps both descriptions apart', () => {
   const { page, list } = deploymentPage([storePlace, sitePlace]);
-  assert.match(page, /Deliver and select \(certificate store: install only\)/);
-  assert.match(list, /Deliver and select \(certificate store: install only\)/);
+  assert.match(page, /Put into use \(certificate store: install only\)/);
   // The service is selected and checked live; the store is installed and read back.
   assert.match(page, /Selected in <code>Default Web Site:443<\/code>/);
   assert.match(page, /Installed with its private key and read back on the host/);
-  assert.match(page, /Endpoints are checked live after the certificate is selected\. A certificate store has no live check\./);
+  assert.match(page, /A certificate store has no live check\. The read-back on the host is the last step\./);
   const { page: services } = deploymentPage([sitePlace]);
-  assert.match(services, /Version 1, Deliver and select/);
+  assert.match(services, /Version 1, Put into use/);
   assert.doesNotMatch(services, /certificate store/i);
 });
 
 test('a store delivery in progress is in progress, not installed', () => {
   const { page } = deploymentPage([{ ...storePlace, state: 'importing', configuredFingerprint: undefined }], { state: 'running', stage: 'staged' });
   assert.match(page, /In progress/);
-  assert.doesNotMatch(page, /Installed \(read-back only\)|Installed with its private key/);
+  assert.doesNotMatch(page, />Installed<|Installed with its private key/);
 });
 
 // ---- the store binding on the certificate page, before, during and after ------------------------------
@@ -272,29 +273,27 @@ test('read-back-only selections keep historical listener checks separate from cu
   const signing = { ...sitePlace, kind: 'signing', binding: 'SP signing', readBackOnly: true, verifiable: false, configuredFingerprint: fp('a') };
   const observations = [{ bindingId: 'site', host: 'portal.example.test', port: 443, fingerprintMatch: true, servedFingerprint: fp('a'), chainResult: 'trusted' }];
   const { V, page } = deploymentPage([signing], { observations });
-  assert.match(page, /Bound, API read-back only/);
+  assert.match(page, /Delivered, cannot be seen live/);
   assert.match(page, /Historical check only/);
-  assert.doesNotMatch(page, /Verification recorded|Installed \(read-back only\)|>Verified</);
-  assert.match(deploymentPage([signing]).page, /A TLS check cannot confirm this selection/);
+  assert.doesNotMatch(page, /Verification recorded|>Installed<|>Seen live</);
+  assert.doesNotMatch(deploymentPage([signing]).page, /Every check made/);
   const versions = [{ id: 'v', number: 1, fingerprint: fp('a') }];
   const deployment = { mode: 'deploy', stage: 'bound', state: 'succeeded', bindings: [signing], certificateId: 'cert', versionId: 'v', versionNumber: 1, versionFingerprint: fp('a') };
   const binding = { id: 'site', kind: signing.kind, verification: 'none', endpoints: [], certificateId: 'cert', versions, deployment };
-  assert.equal(V.model.bindingLabel(binding)[1], 'Bound, API read-back only');
+  assert.equal(V.model.bindingLabel(binding)[1], 'Delivered, cannot be seen live');
   assert.match(V.model.nextStep(binding).note, /read the selection back/);
   const result = V.model.setupDelivery({ id: 'cert', currentVersion: 1 }, deployment, binding);
   assert.equal(result.ready, false);
   assert.equal(result.readBackOnly, true);
 });
 
-test('the consumer shows inactive addresses separately without an edit or probe action', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-certs']);
+test('the page of the system shows inactive addresses separately without an edit or probe action', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-certs', ...SYSTEM_SCRIPTS]);
   const kind = { kind: 'signing', description: 'Signing certificate', read_back_only: true, params: ['entry'] };
   const manifest = { binding_kinds: [kind], capabilities: {} };
   const binding = { id: 'b', label: kind.description, kind: kind.kind, params: { entry: 'sp' }, certificateId: 'cert', certificateName: 'Example',
     endpoints: [], inactiveEndpoints: [{ host: 'portal.example.test', port: 443, sni: 'vpn.example.test' }], verification: 'none', versions: [] };
-  const page = V.views.consumer.render({ id: 'consumer', adapter: 'Test device', environment: 'lab', name: 'Lab', manifest, capabilities: [], bindings: [binding] }).text;
-  assert.match(page, /Inactive TLS endpoints \(1\)/);
-  assert.match(page, /portal.example.test:443/);
-  assert.match(page, /SNI vpn.example.test/);
+  const page = systemPage(V, { id: 'consumer', adapter: 'Test device', environment: 'lab', name: 'Lab', manifest, bindings: [binding] });
+  assert.match(page, /Addresses that are not checked[^]*portal\.example\.test:443, server name vpn\.example\.test/);
   assert.doesNotMatch(page, /probe-binding|edit-endpoints|Store bindings|Windows Certificate Store/);
 });

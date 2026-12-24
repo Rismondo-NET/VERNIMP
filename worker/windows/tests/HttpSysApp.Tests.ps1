@@ -506,6 +506,37 @@ Describe 'The selector of another application on HTTP.sys' {
         $caught = try { $check.Invoke($null, @([Guid]$script:otherApp, $entry, $entry)) } catch { $_.Exception.GetBaseException() }
         $caught.Reason | Should -BeExactly 'binding_http_sys_app_missing'
     }
+    It 'keeps the settings of a registration in a form that puts the same ones back' {
+        $flags = [Reflection.BindingFlags]'NonPublic,Instance'; $static = [Reflection.BindingFlags]'NonPublic,Static'
+        $type = [Vernimp.Windows.HttpSysEntry]
+        $entry = [Vernimp.Windows.HttpSysEntry]::new(); $entry.Found = $true
+        $entry.Plain | Should -BeTrue
+        $values = [ordered]@{ CertCheckMode = [uint32]1; FreshnessTime = [uint32]60; RetrievalTimeout = [uint32]7; Flags = [uint32]4294967295; CtlIdentifier = 'example list'; CtlStoreName = 'ExampleStore' }
+        foreach ($name in $values.Keys) {
+            $one = [Vernimp.Windows.HttpSysEntry]::new(); $one.Found = $true
+            $type.GetField($name, $flags).SetValue($one, $values[$name])
+            $one.Plain | Should -BeFalse -Because $name
+            $type.GetField($name, $flags).SetValue($entry, $values[$name])
+        }
+        $entry.Settings | Should -MatchExactly '\A[A-Za-z0-9+/=]+\z'
+        $again = $type.GetMethod('FromSettings', $static).Invoke($null, @($entry.Settings))
+        foreach ($name in $values.Keys) { $type.GetField($name, $flags).GetValue($again) | Should -Be $values[$name] -Because $name }
+        # What HTTP.sys gets has these settings, and the owner of the registration.
+        $param = [Vernimp.Windows.HttpSys].GetMethod('CertificateParameters', $static).Invoke($null, @([Guid]$script:app, $again, 20, [IntPtr]1, [IntPtr]2, [IntPtr]3, [IntPtr]4))
+        $native = @{ DefaultCertCheckMode = 'CertCheckMode'; DefaultRevocationFreshnessTime = 'FreshnessTime'; DefaultRevocationUrlRetrievalTimeout = 'RetrievalTimeout'; DefaultFlags = 'Flags' }
+        foreach ($name in $native.Keys) { $param.GetType().GetField($name).GetValue($param) | Should -Be $values[$native[$name]] }
+        $param.AppId | Should -Be ([Guid]$script:app)
+        # Refused before HTTP.sys is asked for anything.
+        foreach ($case in @(
+            @($script:WorkerIisAppId, $entry, $entry.Settings, 'binding_http_sys_app_reserved'), @($script:app, $null, $entry.Settings, 'binding_http_sys_app_missing'),
+            @($script:app, $entry, 'AAAA', 'binding_http_sys_unreadable'), @($script:app, $entry, ($entry.Settings.Substring(0, 4) + $entry.Settings), 'binding_http_sys_unreadable'), @($script:app, $entry, 'not base64', 'binding_http_sys_unreadable')
+        )) {
+            $caught = $null
+            try { [Vernimp.Windows.HttpSys]::RestoreAppSettings($case[0], '0.0.0.0', 8443, $case[1], $case[2]) } catch { $caught = $_.Exception.GetBaseException() }
+            $caught | Should -BeOfType ([Vernimp.Windows.HttpSysWriteRefusedException])
+            $caught.Reason | Should -BeExactly $case[3]
+        }
+    }
 }
 
 Describe 'Extended settings of an HTTP.sys registration' {

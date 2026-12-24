@@ -31,7 +31,7 @@ func (a Acting) SaveTeam(ctx context.Context, in TeamConfig) (store.Team, error)
 		return store.Team{}, err
 	}
 	if len(team.AllowedNamePatterns) > 100 {
-		return store.Team{}, invalid("a team can have up to 100 allowed name patterns")
+		return store.Team{}, invalid("a team can have up to 100 allowed names")
 	}
 	patterns := make([]string, 0, len(team.AllowedNamePatterns))
 	for _, entry := range team.AllowedNamePatterns {
@@ -115,7 +115,13 @@ func checkTeamInputs(ctx context.Context, q store.Querier, sources []store.TeamM
 			}
 		}
 	}
+	if err := checkProfilesInUse(ctx, q, "", profiles.DNS); err != nil {
+		return err
+	}
 	for _, id := range profiles.CA {
+		if err := checkProfilesInUse(ctx, q, id, nil); err != nil {
+			return err
+		}
 		if _, err := store.GetCAProfile(ctx, q, id); err != nil {
 			return err
 		}

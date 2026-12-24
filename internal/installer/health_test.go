@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 )
 
 func tlsFixture(t *testing.T, now time.Time, host string) ([]byte, tls.Certificate, string) {
@@ -91,6 +92,11 @@ func TestTLSReadinessPinsCAHostVersionAndNeverRedirects(t *testing.T) {
 	require(t, err)
 	if !bootstrap {
 		t.Fatal("fresh instance should require bootstrap")
+	}
+	// The fingerprint a person compares in the browser is that of the
+	// certificate this very connection was made with.
+	if answer, err := verifiedHealth(context.Background(), clk, a, ca, testVersion); err != nil || answer.leaf != digest(cert.Certificate[0]) {
+		t.Fatal("the served certificate was not reported", err)
 	}
 	mode.Store(5)
 	bootstrap, err = checkHealth(context.Background(), clk, a, ca, testVersion)
@@ -232,7 +238,11 @@ func TestAppInitReturnsPublicIdentityWithoutReissuingToken(t *testing.T) {
 		t.Fatal("first initialization did not send a token to its terminal")
 	}
 	_, token, found := strings.Cut(after, "\n  ")
+	token, rest, _ := strings.Cut(token, "\n")
 	token = strings.TrimSpace(token)
+	if !strings.Contains(rest, "  https://127.0.0.1:8443/#setup="+token+"\n") {
+		t.Fatal("first initialization did not output the link that carries the token")
+	}
 	if !found || len(token) != 43 {
 		t.Fatal("first initialization did not output a well-formed token")
 	}
@@ -251,5 +261,32 @@ func TestAppInitReturnsPublicIdentityWithoutReissuingToken(t *testing.T) {
 	require(t, app.Init(context.Background(), cfg, options))
 	if first.InstanceID != second.InstanceID || !bytes.Equal(first.CAPEM, second.CAPEM) || strings.Contains(out.String(), marker) {
 		t.Fatal("resumed initialization changed identity or reissued a token")
+	}
+}
+
+// The console asks people to compare its CA fingerprint with the one that
+// status prints. Both show the digest of the same certificate, the console as
+// upper-case pairs with colons (terminalForm in web/static/views-trust.js).
+func TestStatusShowsTheFingerprintTheConsoleAsksFor(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require(t, err)
+	now := fakeClock().Now()
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test root"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require(t, err)
+	d, _ := testRelease(t, "amd64")
+	h := fresh(t)
+	installHost(t, h, d)
+	h.initialized.CAPEM = pki.EncodeCertificatesPEM(cert)
+	require(t, h.write(caPath, h.initialized.CAPEM, 0o644, rootOwner))
+	out, err := runHost(h, "", "status")
+	require(t, err)
+	_, shown, _ := strings.Cut(out, "CA fingerprint (SHA-256): ")
+	shown, _, _ = strings.Cut(shown, "\n")
+	if strings.ToLower(strings.ReplaceAll(shown, ":", "")) != pki.Fingerprint(cert) || strings.Count(shown, ":") != 31 || shown != strings.ToUpper(shown) {
+		t.Fatalf("status shows %q for %s", shown, pki.Fingerprint(cert))
 	}
 }

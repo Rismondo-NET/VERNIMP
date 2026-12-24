@@ -32,23 +32,3 @@ func (s *Server) moveConsumer(c *call) (int, any, error) {
 	}
 	return made(created{out.ID})
 }
-
-func (s *Server) replaceCertificateNames(c *call) (int, any, error) {
-	var in struct {
-		OwnerTeamID *string  `json:"ownerTeamId"`
-		Name        string   `json:"name"`
-		Names       []string `json:"names"`
-		CommonName  *string  `json:"commonName"`
-	}
-	if err := decode(c, &in); err != nil {
-		return failed(err)
-	}
-	if in.OwnerTeamID == nil {
-		return failed(errBadRequest)
-	}
-	out, err := s.as(c).ReplaceCertificateNames(c.r.Context(), c.id(), *in.OwnerTeamID, in.Name, in.Names, in.CommonName)
-	if err != nil {
-		return failed(err)
-	}
-	return made(created{out.ID})
-}

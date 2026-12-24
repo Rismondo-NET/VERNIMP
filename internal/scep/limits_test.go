@@ -2,6 +2,7 @@ package scep
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -11,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	wire "github.com/smallstep/scep"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -435,5 +438,68 @@ func TestFailingReportsDoNotStopTheOthers(t *testing.T) {
 	w.ok(w.s.Sweep(w.ctx))
 	if n := w.count("SELECT count(*) FROM scep_requests WHERE report_state='sent'"); n != reportFailures+1 {
 		t.Fatalf("%d reports arrived in the end", n)
+	}
+}
+
+// leak reports a key at another certificate than that of the device.
+func (w *world) leak(key crypto.PublicKey) {
+	w.t.Helper()
+	c := store.Certificate{ID: store.NewID("cert"), Name: "other", Names: []string{"other.example.test"}, CAProfileID: w.ca,
+		KeyPolicy: string(pki.ECDSAP256), RenewBeforeDays: 30, Environment: store.EnvLab, Created: w.clk.Now()}
+	w.ok(store.CreateCertificate(w.ctx, w.s.db(), c))
+	print, err := pki.PublicKeyFingerprint(key)
+	w.ok(err)
+	w.ok(store.MarkLeaked(w.ctx, w.s.db(), c.ID, print, "admin", w.clk.Now()))
+}
+
+// A key that was reported as leaked is not certified, whoever asks, and does not
+// authorize a renewal either: whoever found it could sign one.
+func TestALeakedKeyIsNotCertified(t *testing.T) {
+	t.Parallel()
+	w := newWorldAt(t, 26, store.EnvLab, nil)
+	p, challenge := w.profile("Printers", AuthStatic, nil)
+	d := w.device(p, 1, challenge, "one.example.test")
+	first := d.enroll()
+	if first.status != wire.SUCCESS {
+		t.Fatalf("enrollment = %v", first)
+	}
+	waiting, _ := w.profile("By hand", AuthManual, nil)
+	asked := w.device(waiting, 1, "", "two.example.test")
+	if a := asked.enroll(); a.status != wire.PENDING {
+		t.Fatalf("request = %v", a)
+	}
+	w.leak(d.key.Public())
+	versions := w.count("SELECT count(*) FROM versions")
+	again := w.device(p, 1, challenge, "three.example.test")
+	again.wantRefusal(again.enroll(), wire.BadRequest, causeKeyLeaked)
+	list, err := w.s.Requests(w.ctx, waiting.ID)
+	w.ok(err)
+	if err := w.s.Approve(w.ctx, "admin", waiting.ID, list[0].ID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), causeText(causeKeyLeaked)) {
+		t.Fatalf("approval = %v", err)
+	}
+	w.clk.Advance(25 * 24 * time.Hour)
+	d.renewal(first.cert, 2)
+	d.id = "renewal"
+	d.wantRefusal(d.send(d.message(wire.RenewalReq, d.csr(), wrapping{})), wire.BadRequest, causeKeyLeaked)
+	if n := w.count("SELECT count(*) FROM versions"); n != versions {
+		t.Fatalf("%d certificates after the report", n-versions)
+	}
+}
+
+func TestESTSaysThatAKeyLeaked(t *testing.T) {
+	t.Parallel()
+	w := estWorld(t, 0, store.EnvLab)
+	p := w.estProfile("Servers", nil)
+	secret, _ := w.secret(p, 1, "node.example.test")
+	d := w.estDevice(p, "node.example.test")
+	w.leak(d.key.Public())
+	a := d.enroll(secret)
+	d.want(a, http.StatusBadRequest, causeKeyLeaked)
+	if !strings.Contains(a.text, causeText(causeKeyLeaked)) {
+		t.Fatalf("the device hears %q", a.text)
+	}
+	// The secret still works with a new key.
+	if a := w.estDevice(p, "node.example.test").enroll(secret); a.status != http.StatusOK {
+		t.Fatalf("with a new key = %d %s", a.status, a.text)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -63,7 +65,7 @@ func (a *App) appendAnchorLocked(h audit.Head) error {
 	if h.Seq == a.anchored.Load() {
 		return nil
 	}
-	f, err := os.OpenFile(a.anchorPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := instancelock.OpenPlain(a.anchorPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -131,7 +133,7 @@ func (a *App) anchorFirstRow(ctx context.Context) {
 }
 
 func (a *App) logAnchorFailure(message string, err error) {
-	if a.splitCells != nil || a.sharedBudget != nil {
+	if a.cells() != nil || a.sharedBudget != nil {
 		a.Log.Error(message)
 	} else {
 		a.Log.Error(message, "error", err.Error())
@@ -249,7 +251,7 @@ func tenantChainHeld(ctx context.Context, q store.Querier, id string) (bool, err
 // recovery. It permits a fresh startup check; it neither trusts a new head nor
 // changes the registry or clears the running child's in-memory stop flag.
 func (a *App) ReleaseTenantChain(ctx context.Context, actor, id string) error {
-	if a.splitCells == nil || a.chainAlert.Load() || actor == "" || id == "" {
+	if a.cells() == nil || a.chainAlert.Load() || actor == "" || id == "" {
 		return store.ErrConflict
 	}
 	return a.Platform.DB.Tx(ctx, func(tx *sql.Tx) error {
@@ -282,11 +284,15 @@ func (a *App) chainAlertOpen(ctx context.Context) (bool, error) {
 // anchorLines returns the non-blank lines of the anchor file; none when the
 // file does not exist.
 func (a *App) anchorLines() ([]string, error) {
-	raw, err := os.ReadFile(a.anchorPath())
+	f, err := instancelock.OpenPlain(a.anchorPath(), os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(f)
+	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
 	// A line that was never finished (no newline) is what a crash in the middle

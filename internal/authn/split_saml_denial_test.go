@@ -100,7 +100,7 @@ func TestSplitSAMLWriterStaleCell(t *testing.T) {
 	}))
 	c := f.checked(t, samldouble.Login{Groups: []string{splitOtherGroup}})
 	claim := store.DirectoryClaim{Source: SourceDirectory, Kind: "group", Value: splitOtherGroup}
-	accessOK(t, second.AddMapping(ctx, f.root.ID, store.TenantRoleMapping{Target: splitSecond, DisplayName: "Readers", Role: "viewer", DirectoryClaim: claim}))
+	accessOK(t, second.AddMapping(ctx, store.TenantRoleMapping{Target: splitSecond, DisplayName: "Readers", Role: "viewer", DirectoryClaim: claim}))
 	if c.run(t) != errSAMLCellRights {
 		t.Fatal("only remaining target has unresolved team rights")
 	}
@@ -113,7 +113,7 @@ func TestSplitSAMLWriterStaleCell(t *testing.T) {
 	}
 	// Removal between verification and the writer must prevent even staging.
 	c = f.checked(t, samldouble.Login{Groups: []string{splitOtherGroup}})
-	accessOK(t, second.RemoveMapping(ctx, f.root.ID, claim))
+	accessOK(t, second.RemoveMapping(ctx, claim))
 	if code, _ := ProblemCode(c.run(t)); code != entraid.NoRole {
 		t.Fatal("assignment removal was not observed under the writer lock")
 	}

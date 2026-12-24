@@ -33,6 +33,9 @@ func (l Lease) Features() string {
 	if l.CertificateDetails {
 		features += ", certificate-labels, " + ServiceCatalogueFeature + ", " + CertificateDetailsFeature
 	}
+	if l.HeldBindings {
+		features += ", " + HeldBindingsFeature
+	}
 	if l.LegacyKey {
 		features += ", " + LegacyKeyFeature
 	}

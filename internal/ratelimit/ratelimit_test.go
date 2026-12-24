@@ -34,6 +34,15 @@ func TestBucketSpendsAndRefillsOnTheInjectedClock(t *testing.T) {
 	if ok, _ := l.Allow("a"); !ok {
 		t.Error("a refunded token was not usable")
 	}
+	// A clock that is set back by a day must not close the bucket for a day.
+	clk.Advance(-24 * time.Hour)
+	if ok, wait := l.Allow("a"); ok || wait > 10*time.Second {
+		t.Errorf("after the clock was set back: %v after %v", ok, wait)
+	}
+	clk.Advance(10 * time.Second)
+	if ok, _ := l.Allow("a"); !ok {
+		t.Error("no token after the interval of the clock that was set back")
+	}
 	clk.Advance(24 * time.Hour)
 	for i := 0; i < 3; i++ {
 		if ok, _ := l.Allow("a"); !ok {

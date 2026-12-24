@@ -52,7 +52,7 @@ func RecordHolds(ctx context.Context, q store.Querier, registry *adapters.Regist
 				JOIN jobs j ON j.id=h.job_id WHERE o.version_id IN (SELECT value FROM json_each(?1)) AND j.state NOT IN ('succeeded','failed','cancelled')`},
 		// Only this record lets VERNIMP remove the copy. Without a binding, or
 		// where it cannot remove copies at all, it never will.
-		{"A copy that VERNIMP imported is still on a target. Remove it under Consumers, Certificate retention.",
+		{"A copy that VERNIMP imported is still on a target. Remove it under Systems, Certificate retention.",
 			`SELECT d.version_id FROM deployments d JOIN active_consumers c ON c.id=d.consumer_id
 				WHERE d.version_id IN (SELECT value FROM json_each(?1)) AND d.import_origin='created' AND d.imported_ms IS NOT NULL
 				AND c.adapter IN (SELECT value FROM json_each(?2))

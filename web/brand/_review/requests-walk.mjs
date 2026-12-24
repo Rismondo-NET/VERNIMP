@@ -24,7 +24,7 @@ export async function requestsWalk({ page, browser, server, api, get, check, has
     await requester.wait(`location.hash === '#requests' && document.querySelector('#main h1')?.textContent === 'My requests'`, 'the requester landing page');
     check('Requester navigation exposes Requests alone', await requester.eval(`(() => {
       const links = [...document.querySelectorAll('#main-navigation a:not([hidden])')];
-      return links.length === 1 && links[0].dataset.section === 'requests';
+      return links.length === 1 && links[0].hash === '#requests';
     })()`));
     await hash(requester, 'requests?host=unassigned.example.test');
     await requester.wait(`document.querySelector('#main').textContent.includes('doesn’t have team access to request certificates for unassigned.example.test')`, 'the unauthorized host notice');
@@ -41,7 +41,7 @@ export async function requestsWalk({ page, browser, server, api, get, check, has
       await requester.wait(`document.querySelector('#main').textContent.includes('Confirm the server and team')`, 'the agent host prompt');
       await requester.click('[data-action=new-portal-request]');
       await requester.wait(`document.querySelector('#portal-request-consumerId')`, 'managed target selection');
-      check('The host filter selects only the matching managed consumer and explains the separate delivery', await requester.eval(`(() => {
+      check('The host filter selects only the matching managed system and explains the separate delivery', await requester.eval(`(() => {
         const target = document.querySelector('#portal-request-consumerId');
         return target.value === 'target-one' && !target.textContent.includes('Target two') &&
           document.querySelector('#portal-request-csr').closest('[data-field]').hidden && document.querySelector('#modal-body').textContent.includes('delivery separately');
@@ -192,7 +192,7 @@ async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
     first.paused = false;
     consumers.splice(0, consumers.length);
     await hash(page, route);
-    check('An active host without a service says continuing adds it to Consumers', (await main()).includes('to Consumers so VERNIMP can deliver to this host'));
+    check('An active host without a service says continuing adds it to Systems', (await main()).includes('to your systems so VERNIMP can deliver to this computer'));
     consumers.push(first);
 
     active.mode = 'inspect';

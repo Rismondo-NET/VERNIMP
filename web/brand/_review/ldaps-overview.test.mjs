@@ -63,10 +63,10 @@ function consoleFor(rows, role = 'admin', overrides = {}) {
     calls.push({ name, params });
     return structuredClone(await fixtures[name](params));
   } };
-  const V = { views: {}, api, actions: { register() {} } };
+  const V = { views: {}, api, actions: { register() {} }, secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` } };
   const ctx = vm.createContext({ window: { Vernimp: V, matchMedia: () => ({}) }, document: { addEventListener() {} }, URLSearchParams, Intl });
-  for (const name of ['ui', 'tables', 'model', 'first-setup', 'views-hosts', 'views-ldaps', 'app']) {
-    vm.runInContext(script(name).replace('function parseRoute(hash) {', 'V.parseRoute = parseRoute; function parseRoute(hash) {'), ctx);
+  for (const name of ['ui', 'tables', 'model', 'first-setup', 'parts', 'views-hosts', 'views-systems', 'views-ldaps', 'app']) {
+    vm.runInContext(script(name).replace('async function enter(session)', 'V.parseRoute = parseRoute; async function enter(session)'), ctx);
   }
   V.app.session = { user: { role } };
   V.ui.clock.now = () => Date.parse('2026-12-15T12:00:00Z');
@@ -88,7 +88,7 @@ test('real routing keeps team and requester restrictions even for a hand-written
   }
   const { V } = consoleFor([]);
   assert.equal(V.parseRoute('#hosts?show=ldaps&group=setup').params.group, 'setup');
-  assert.match(V.views.hosts.render({ hosts: [], connectionProfiles: [], alerts: [] }).text, /href="#hosts\?show=ldaps"/);
+  assert.match(V.views.agents.render({ hosts: [], connectionProfiles: [], alerts: [] }).text, /href="#hosts\?show=ldaps"/);
   assert.match(readFileSync(new URL('../../static/index.html', import.meta.url), 'utf8'), /src="views-ldaps.js"/);
 });
 
@@ -103,7 +103,7 @@ test('one host per progress count, precise routes, no automatic operations and n
   const { text, groups } = await show();
   assert.deepEqual(groups, { 1: 'setup', 2: 'setup', 3: 'setup', 4: 'done' });
   assert.match(text, /1 of 4 LDAPS hosts/);
-  assert.match(text, /#consumers\/new\?connection=p1&amp;kind=ldaps&amp;place=ldaps/);
+  assert.match(text, /#secure\/system\/p1\?place=ldaps/);
   assert.match(text, /#consumers\/c2\/bind\?kind=ldaps&amp;place=ldaps/);
   assert.match(text, /#consumers\/c3\?binding=b3&amp;setup=1/);
   assert.match(text, /Live 4/);
@@ -164,14 +164,14 @@ test('the server check must cover the current place, read-back, leaf, TLS name a
   assert.doesNotMatch(text, /Live 4/);
 });
 
-test('read failures and moved consumers cannot become setup suggestions or suppress other hosts', async () => {
+test('read failures and moved systems cannot become setup suggestions or suppress other hosts', async () => {
   const rows = ['1','2','3','4'].map(delivered);
   const { text, groups } = await consoleFor(rows, 'admin', {
     hostInventory: ({ id }) => { if (id === '1') throw Error('private error'); return rows[id-1].observations; },
     consumer: ({ id }) => { if (id === 'c2') return rows[3].consumer; return rows[id.slice(1)-1].consumer; },
   }).show();
   assert.deepEqual(groups, { 1: 'fix', 2: 'fix', 3: 'done', 4: 'done' });
-  assert.doesNotMatch(text, /private error|Add LDAPS binding|Add a consumer/);
+  assert.doesNotMatch(text, /private error|Add LDAPS binding|Add a system/);
   await assert.rejects(consoleFor(rows, 'admin', { hostInventory: () => { throw { status: 401 }; } }).show(), e => e.status === 401);
 });
 
@@ -195,7 +195,7 @@ test('role blocks, absence, incomplete inventory and unknowns stay distinct', as
   assert.match(text, /0 of 4 LDAPS hosts/);
   assert.match(text, /blocked locally/);
   assert.match(text, /Out of date/);
-  assert.doesNotMatch(text, /Add a consumer/);
+  assert.doesNotMatch(text, /Add a system/);
 });
 
 test('viewers and operators only navigate to saved objects, even if a setup result exists', async () => {
@@ -232,7 +232,7 @@ test('ambiguous profiles, cross-host inventory and a changed DC never offer a pa
   const { show, calls } = consoleFor([a,b,c,d]);
   const { text, groups } = await show();
   assert.deepEqual(groups, { 1: 'fix', 2: 'fix', 3: 'fix', 4: 'fix' });
-  assert.doesNotMatch(text, /setup=1|Add a consumer|Local &lt;3|Served 4/);
+  assert.doesNotMatch(text, /setup=1|Add a system|Local &lt;3|Served 4/);
   assert.ok(!calls.some(c => c.name === 'bindingPreflightResult' || ['c1', 'c2'].includes(c.params?.id)));
 });
 

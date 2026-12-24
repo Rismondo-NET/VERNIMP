@@ -90,7 +90,7 @@ func (a *App) recordDirectoryReceiptTx(ctx context.Context, platform, cell *sql.
 		return tenancy.ErrUnavailable
 	}
 	var child *App
-	for _, c := range a.splitCells {
+	for _, c := range a.cells() {
 		if string(c.ID) == row.ID {
 			if child != nil || c.Platform != a.Platform {
 				return tenancy.ErrUnavailable
@@ -112,11 +112,11 @@ func (a *App) recordDirectoryReceiptTx(ctx context.Context, platform, cell *sql.
 // in a platform writer, and own the cell writer. It must separately record
 // intent, handle other grants and audit, and roll back on any error.
 func (a *App) revokeDirectoryCacheTx(ctx context.Context, platform, cell *sql.Tx, expected authn.SAMLRevocationTarget, binding store.SplitCellDirectoryBinding, want store.SplitCellDirectoryState, order directoryOrder) (int64, error) {
-	if ctx == nil || a == nil || a.Platform == nil || a.splitCells == nil || platform == nil || cell == nil || platform == cell || ctx.Err() != nil || a.chainAlert.Load() || expected.TenantID != binding.TenantID || expected.PlatformInstanceID != binding.PlatformInstanceID || expected.State != authn.SAMLTargetActive || expected.Generation < 1 || binding.UserRole != "" {
+	if ctx == nil || a == nil || a.Platform == nil || a.cells() == nil || platform == nil || cell == nil || platform == cell || ctx.Err() != nil || a.chainAlert.Load() || expected.TenantID != binding.TenantID || expected.PlatformInstanceID != binding.PlatformInstanceID || expected.State != authn.SAMLTargetActive || expected.Generation < 1 || binding.UserRole != "" {
 		return 0, tenancy.ErrUnavailable
 	}
 	var target *App
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if string(child.ID) == expected.TenantID {
 			if target != nil {
 				return 0, tenancy.ErrUnavailable

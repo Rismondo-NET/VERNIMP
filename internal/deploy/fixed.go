@@ -215,40 +215,51 @@ func (d *Deployer) RecordFixedInventory(ctx context.Context, actor, id string, i
 // Inventory reads a connection without a certificate or pairing. In a partial
 // result, each unreadable binding carries its own reason.
 func (d *Deployer) Inventory(ctx context.Context, id string) (adapters.Inventory, error) {
+	var out adapters.Inventory
+	err := d.reading(ctx, id, func(a adapters.Adapter, t adapters.Target) error {
+		var err error
+		out, err = a.Inventory(ctx, t)
+		return err
+	})
+	return out, err
+}
+
+// reading runs one read of a connection outside a job, with the pauses and the
+// refused credentials that jobs keep to.
+func (d *Deployer) reading(ctx context.Context, id string, read func(adapters.Adapter, adapters.Target) error) error {
 	p, err := store.GetConnectionProfile(ctx, d.DB.SQL(), id)
 	if err != nil {
-		return adapters.Inventory{}, err
+		return err
 	}
 	a, err := d.Adapters.Get(p.Adapter)
 	if err != nil {
-		return adapters.Inventory{}, err
+		return err
 	}
 	m := a.Manifest()
 	spec := m.Connection
 	if spec != nil {
 		if parked := fixedAttention(p, spec); parked != nil {
-			return adapters.Inventory{}, cause.With(remote.Errorf(remote.Terminal, "%s", parked.Reason), parked.Code, parked.Evidence)
+			return cause.With(remote.Errorf(remote.Terminal, "%s", parked.Reason), parked.Code, parked.Evidence)
 		}
 		if err := d.fixedPause(ctx, p, spec); err != nil {
-			return adapters.Inventory{}, err
+			return err
 		}
 	} else if !m.Capabilities.InProcess {
 		if p.Status == store.StatusCredentialRejected {
-			return adapters.Inventory{}, cause.With(remote.Errorf(remote.Terminal, "replace the refused credential before reading this device"), cause.CredentialRejected, nil)
+			return cause.With(remote.Errorf(remote.Terminal, "replace the refused credential before reading this device"), cause.CredentialRejected, nil)
 		}
 		host := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 		until, err := d.Pauses.PausedUntil(ctx, host)
 		if err != nil {
-			return adapters.Inventory{}, err
+			return err
 		}
 		if until.After(d.Clock.Now()) {
-			return adapters.Inventory{}, cause.With(remote.Errorf(remote.RateLimited, "the device asked us to wait before reading inventory"), cause.DeviceRateLimited, map[string]any{"endpoint": host, "retryAt": until})
+			return cause.With(remote.Errorf(remote.RateLimited, "the device asked us to wait before reading inventory"), cause.DeviceRateLimited, map[string]any{"endpoint": host, "retryAt": until})
 		}
 	}
-	var out adapters.Inventory
 	t, err := d.target(ctx, id)
 	if err == nil {
-		out, err = a.Inventory(ctx, t)
+		err = read(a, t)
 	}
 	if e, ok := remote.As(err); ok {
 		switch e.Kind {
@@ -257,16 +268,16 @@ func (d *Deployer) Inventory(ctx context.Context, id string) (adapters.Inventory
 				e.Subject = p.AuthSecretID
 			}
 			if x := d.reject(ctx, id, e); x != nil {
-				return out, x
+				return x
 			}
 		case remote.RateLimited:
 			if x := d.Pauses.PauseHost(ctx, e.Host, d.Clock.Now().Add(max(e.RetryAfter, time.Minute)), e.Error()); x != nil {
-				return out, x
+				return x
 			}
 		}
 	}
 	if spec == nil {
-		return out, err
+		return err
 	}
-	return out, d.fixedRegistrationWait(ctx, p, err, false)
+	return d.fixedRegistrationWait(ctx, p, err, false)
 }

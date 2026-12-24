@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,15 +52,31 @@ type RenewalInfo struct {
 }
 
 func (s *Issuer) CachedRenewalInfo(ctx context.Context, versionID string) (RenewalInfo, error) {
-	var out RenewalInfo
-	var read, start, end, pick sql.NullInt64
-	err := s.DB.SQL().QueryRowContext(ctx, `SELECT read_ms,window_start_ms,window_end_ms,pick_ms,problem FROM renewal_info WHERE version_id=?`, versionID).
-		Scan(&read, &start, &end, &pick, &out.Problem)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
+	all, err := s.CachedRenewalInfos(ctx, []string{versionID})
+	return all[versionID], err
+}
+
+// CachedRenewalInfos is CachedRenewalInfo for several versions. One the CA was
+// never asked about has no entry.
+func (s *Issuer) CachedRenewalInfos(ctx context.Context, versionIDs []string) (map[string]RenewalInfo, error) {
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT version_id,read_ms,window_start_ms,window_end_ms,pick_ms,problem FROM renewal_info
+		WHERE version_id IN (SELECT value FROM json_each(?))`, store.JSONString(versionIDs))
+	if err != nil {
+		return nil, err
 	}
-	out.Read, out.Start, out.End, out.Pick = store.FromNullMs(read), store.FromNullMs(start), store.FromNullMs(end), store.FromNullMs(pick)
-	return out, err
+	defer rows.Close()
+	out := map[string]RenewalInfo{}
+	for rows.Next() {
+		var id string
+		var v RenewalInfo
+		var read, start, end, pick sql.NullInt64
+		if err := rows.Scan(&id, &read, &start, &end, &pick, &v.Problem); err != nil {
+			return nil, err
+		}
+		v.Read, v.Start, v.End, v.Pick = store.FromNullMs(read), store.FromNullMs(start), store.FromNullMs(end), store.FromNullMs(pick)
+		out[id] = v
+	}
+	return out, rows.Err()
 }
 
 func renewalID(v store.Version) (string, error) {
@@ -76,8 +93,9 @@ func renewalID(v store.Version) (string, error) {
 }
 
 // replacementID trusts the order provenance recorded when VERNIMP sent the
-// previous newOrder. A leaf's issuer name cannot establish its ACME account.
-func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, v store.Version) (string, error) {
+// previous newOrder. A leaf's issuer name cannot establish its ACME account. A
+// CA accepts only an order that shares a name with what it replaces (RFC 9773).
+func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, names []string, v store.Version) (string, error) {
 	var same bool
 	err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acme_orders
 		WHERE id=? AND certificate_id=? AND state='valid' AND ca_profile_id=?
@@ -85,6 +103,10 @@ func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, v store.
 		v.OrderID, v.CertificateID, ca.ID, ca.DirectoryURL, ca.AccountURL).Scan(&same)
 	if err != nil || !same {
 		return "", err
+	}
+	leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
+	if err != nil || !slices.ContainsFunc(leaf[0].DNSNames, func(name string) bool { return slices.Contains(names, name) }) {
+		return "", nil
 	}
 	id, _ := renewalID(v) // Some leaves have no usable ARI identifier.
 	return id, nil

@@ -131,7 +131,7 @@ func platformInventory(ctx context.Context, tx *sql.Tx, events int) bool {
 	}
 	counts := map[string]int{
 		"database_role": 1, "instance": 1, "tenants": 1, "tenant_keys": 1, "audit_log": events,
-		"internal_ca": 1, "console_certificate": 1, "agent_console_address": 1, "platform_updates": 1,
+		"internal_ca": 1, "console_certificate": 1, "agent_console_address": 1, "platform_updates": 1, "server_settings": 1,
 		"heartbeat_settings": 1, "metrics_access": 1, "setup_guide": 1, "access_policy": 1,
 		"policy": 1, "discovery_sources": 2, "discovery_policy": 1, "monitor_policy": 1,
 		"discovery_network_policy": 1, "device_address_policy": 1, "issuance_settings": 1,

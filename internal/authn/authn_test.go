@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,19 +116,19 @@ func TestSprayingNamesDoesNotResetTheSlowdownOfAnAccount(t *testing.T) {
 	t.Parallel()
 	s, clk := newService(t)
 	for i := 0; i < freeAttempts+2; i++ {
-		s.count(false, "user:victim", "source:198.51.100.1")
+		s.count(false, signInAttempt("victim", "198.51.100.1"))
 	}
 	slowed := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		f := s.failures["user:victim"]
+		f := s.failures[signInAttempt("victim", "198.51.100.1").tight]
 		return f != nil && f.n >= freeAttempts
 	}
 	if !slowed() {
 		t.Fatal("setup: the account is not slowed down")
 	}
 	for i := 0; i < 3*maxFailureKeys; i++ {
-		s.count(false, fmt.Sprintf("user:spray-%d", i), fmt.Sprintf("source:10.%d.%d.%d", i>>16&255, i>>8&255, i&255))
+		s.count(false, signInAttempt(fmt.Sprintf("spray-%d", i), fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255)))
 	}
 	if !slowed() {
 		t.Error("the slowdown of the account was lost")
@@ -139,12 +140,12 @@ func TestSprayingNamesDoesNotResetTheSlowdownOfAnAccount(t *testing.T) {
 		t.Errorf("%d entries, the bound is %d", n, maxFailureKeys)
 	}
 	// A success clears the account, and quiet time clears the rest.
-	s.count(true, "user:victim")
+	s.count(true, signInAttempt("victim", "198.51.100.1"))
 	if slowed() {
 		t.Error("a success did not clear the count")
 	}
 	clk.Advance(failureMemory + time.Minute)
-	s.count(false, "user:late")
+	s.count(false, signInAttempt("late", "198.51.100.2"))
 	s.mu.Lock()
 	f := s.failures["user:late"]
 	s.mu.Unlock()
@@ -153,24 +154,133 @@ func TestSprayingNamesDoesNotResetTheSlowdownOfAnAccount(t *testing.T) {
 	}
 }
 
+// Whoever guesses slows themselves down, and the people who know their password
+// go on: behind the same address, and at their own address when the guesses
+// come from elsewhere.
+func TestGuessingSlowsDownOnlyWhoGuesses(t *testing.T) {
+	t.Parallel()
+	s, clk := newService(t)
+	const office, away = "198.51.100.1", "203.0.113.9"
+	wait := func(a attempt) time.Duration {
+		s.mu.Lock()
+		before := clk.Now()
+		s.mu.Unlock()
+		done := make(chan error, 1)
+		go func() { done <- s.slow(t.Context(), a) }()
+		for {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+				return clk.Now().Sub(before)
+			default:
+				if clk.Waiters() > 0 {
+					clk.Advance(time.Second)
+				}
+				runtime.Gosched()
+			}
+		}
+	}
+	known := signInAttempt("clerk", office)
+	s.count(true, known)
+	for range freeAttempts {
+		s.count(false, signInAttempt("guessed", office))
+	}
+	if wait(signInAttempt("guessed", office)) == 0 {
+		t.Error("the guessed account is not slowed down")
+	}
+	if wait(signInAttempt("newcomer", office)) != 0 || wait(signInAttempt("guessed", away)) != 0 {
+		t.Error("a few guesses slow down others behind the address, or the account elsewhere")
+	}
+	// Many accounts, one try each.
+	for i := range wideAttempts {
+		s.count(false, signInAttempt(fmt.Sprintf("spray-%d", i), office))
+	}
+	if wait(signInAttempt("next", office)) == 0 {
+		t.Error("one try per account from one address is not slowed down")
+	}
+	if wait(known) != 0 {
+		t.Error("somebody who signed in here before pays for the guesses of others")
+	}
+	// Somebody with an account cannot clear what they did.
+	s.count(true, signInAttempt("insider", office))
+	if wait(signInAttempt("next", office)) == 0 {
+		t.Error("a sign-in of one's own clears the count of the address")
+	}
+	// Many addresses, one account.
+	for i := range wideAttempts {
+		s.count(false, signInAttempt("clerk", fmt.Sprintf("192.0.2.%d", i)))
+	}
+	if wait(signInAttempt("clerk", away)) == 0 {
+		t.Error("one account guessed from many addresses is not slowed down")
+	}
+	if wait(known) != 0 {
+		t.Error("guesses from elsewhere slow down the person at the usual address")
+	}
+	// Confirmations are apart, in both directions.
+	if wait(confirmAttempt("usr_clerk")) != 0 {
+		t.Error("failed sign-ins slow down confirmations")
+	}
+	for range freeAttempts {
+		s.count(false, confirmAttempt("usr_clerk"))
+	}
+	if wait(confirmAttempt("usr_clerk")) == 0 || wait(known) != 0 || wait(confirmAttempt("usr_other")) != 0 {
+		t.Error("failed confirmations are not counted for this account alone")
+	}
+	// Mistyped passwords of a day do not add up.
+	s, clk = newService(t)
+	for i := range 3 * wideAttempts {
+		s.count(false, signInAttempt(fmt.Sprintf("person-%d", i), office))
+		clk.Advance(wideMemory)
+	}
+	if wait(signInAttempt("next", office)) != 0 {
+		t.Error("the ordinary mistakes of a day slow an address down")
+	}
+}
+
+// A failure a minute is forgotten as fast as it comes, whatever the seconds.
+func TestTheDecayKeepsPartsOfAFailure(t *testing.T) {
+	t.Parallel()
+	s, clk := newService(t)
+	left := func() float64 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n, _ := s.failures[signInAttempt("next", "198.51.100.1").wide[1]].at(clk.Now())
+		return n
+	}
+	for i := range 60 {
+		clk.Advance(wideMemory - time.Second)
+		s.count(false, signInAttempt(fmt.Sprintf("person-%d", i), "198.51.100.1"))
+	}
+	if n := left(); n < 1 || n > 2.1 {
+		t.Errorf("%v failures are left after one every %s, want about 2", n, wideMemory-time.Second)
+	}
+	before := left()
+	clk.Advance(-24 * time.Hour)
+	if n := left(); n < before || n > before+1 {
+		t.Errorf("a clock that was set back made %v failures out of %v", n, before)
+	}
+}
+
 func TestFailuresAreForgottenAfterAQuietHour(t *testing.T) {
 	t.Parallel()
 	s, clk := newService(t)
 	for i := 0; i < freeAttempts+3; i++ {
-		s.count(false, "user:a")
+		s.count(false, signInAttempt("a", "198.51.100.1"))
 	}
 	clk.Advance(failureMemory + time.Second)
-	if err := s.slow(context.Background(), "user:a"); err != nil {
+	if err := s.slow(context.Background(), signInAttempt("a", "198.51.100.1")); err != nil {
 		t.Fatal(err)
 	}
 	if clk.Waiters() != 0 {
 		t.Error("an old failure still slowed the sign-in")
 	}
-	s.count(false, "user:a")
+	s.count(false, signInAttempt("a", "198.51.100.1"))
 	s.mu.Lock()
-	n := s.failures["user:a"].n
+	n := s.failures[signInAttempt("a", "198.51.100.1").tight].n
 	s.mu.Unlock()
 	if n != 1 {
-		t.Errorf("count after a quiet hour: %d", n)
+		t.Errorf("count after a quiet hour: %v", n)
 	}
 }

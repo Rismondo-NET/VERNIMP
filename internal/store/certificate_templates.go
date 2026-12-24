@@ -59,10 +59,56 @@ func GetCertificateTemplate(ctx context.Context, q Querier, caID, id string) (Ce
 }
 
 func CertificateTemplatePinLabel(ctx context.Context, q Querier, cert Certificate) (name string, version int, err error) {
-	err = q.QueryRowContext(ctx, `SELECT t.name,v.version FROM certificate_templates t
-		JOIN certificate_template_versions v ON v.template_id=t.id WHERE t.ca_profile_id=? AND t.id=? AND v.id=?`,
-		cert.CAProfileID, cert.TemplateID, cert.TemplateVersionID).Scan(&name, &version)
-	return name, version, notFound(err)
+	pins, err := CertificateTemplatePins(ctx, q, []Certificate{cert})
+	if err != nil {
+		return "", 0, err
+	}
+	pin, ok := pins[cert.ID]
+	if !ok {
+		return "", 0, ErrNotFound
+	}
+	return pin.Name, pin.Version, nil
+}
+
+// TemplatePin names the template version a certificate is pinned to.
+type TemplatePin struct {
+	Name    string
+	Version int
+}
+
+// CertificateTemplatePins reads the pins of several certificates. One without a
+// template, or whose template does not belong to its CA, has none.
+func CertificateTemplatePins(ctx context.Context, q Querier, certs []Certificate) (map[string]TemplatePin, error) {
+	type key struct{ ca, template, version string }
+	wanted := map[key][]string{}
+	versions := []string{}
+	for _, c := range certs {
+		if c.TemplateID != "" {
+			k := key{c.CAProfileID, c.TemplateID, c.TemplateVersionID}
+			wanted[k], versions = append(wanted[k], c.ID), append(versions, c.TemplateVersionID)
+		}
+	}
+	out := map[string]TemplatePin{}
+	if len(versions) == 0 {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT t.ca_profile_id,t.id,v.id,t.name,v.version FROM certificate_templates t
+		JOIN certificate_template_versions v ON v.template_id=t.id WHERE v.id IN (SELECT value FROM json_each(?))`, jsonString(versions))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k key
+		var pin TemplatePin
+		if err := rows.Scan(&k.ca, &k.template, &k.version, &pin.Name, &pin.Version); err != nil {
+			return nil, err
+		}
+		for _, id := range wanted[k] {
+			out[id] = pin
+		}
+	}
+	return out, rows.Err()
 }
 
 func ListCertificateTemplates(ctx context.Context, q Querier, caID string) ([]CertificateTemplate, error) {

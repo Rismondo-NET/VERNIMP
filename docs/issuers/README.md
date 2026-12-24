@@ -15,7 +15,7 @@ It assumes a running VERNIMP server and an administrator account. If you don't h
 | VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → Create VERNIMP CA** |
 | Manual CSR | Your CA has no supported automation, or signing is offline | Whatever process your CA uses | No. VERNIMP prepares each renewal request and you return the signed certificate | **Certificates → Create manual CSR** |
 
-You can also open all of these from **Settings → Setup guide → Certificate sources**. The setup guide embeds the same forms and applies the same checks.
+**Settings → Setup guide → Certificate source** offers the same forms and applies the same checks. It asks only for what it cannot propose. Everything else is under **Optional details**.
 
 ## Before you start
 
@@ -23,19 +23,19 @@ You can also open all of these from **Settings → Setup guide → Certificate s
 
 **Environments decide what needs approval.** Every CA profile, DNS provider and certificate is **lab**, **staging** or **production**. VERNIMP works out the environment from the object itself and you cannot label a production object as staging.
 
-- An ACME CA profile is staging only if its directory URL is in the server's `staging_directories` list. By default that list holds the Let's Encrypt and Google Trust Services staging directories. Every other public directory is production.
-- A DNS provider is staging only if every one of its zones is inside a zone in the server's `staging_zones` list. That list is empty by default, so every DNS provider starts out as production.
+- An ACME CA profile is staging only if its directory URL is listed under **Settings → Server settings → Certificate authorities → Test directories**. By default that list holds the Let's Encrypt and Google Trust Services staging directories. Every other public directory is production.
+- A DNS provider is staging only if every one of its zones is listed under **Settings → Server settings → DNS → Staging zones**. That list is empty by default, so every DNS provider starts out as production.
 - A certificate's environment must be at least the highest environment of the CA and DNS providers it uses.
 
-Production work waits for a named approval from an administrator before VERNIMP orders a certificate, writes a DNS record or changes a target. To test without approvals, ask whoever runs the server to add a dedicated test zone to `staging_zones` **before** you create the DNS provider. These settings are in the server configuration file. See the [installation guide](../installation/README.md). If a zone later leaves `staging_zones`, VERNIMP refuses to use a staging DNS provider saved with that zone. Create a new provider instead.
+Production work waits for a named approval from an administrator before VERNIMP orders a certificate, writes a DNS record or changes a target. To test without approvals, an administrator adds a dedicated test zone under **Settings → Server settings → DNS → Staging zones** **before** you create the DNS provider. With tenants, this is a platform administrator. If a zone later leaves that list, VERNIMP refuses to use a staging DNS provider saved with that zone. Create a new provider instead.
 
-**DNS views.** The CA validates through public DNS. If the VERNIMP server's own resolvers give different answers for your zones, ask the server owner to set `dns_resolvers` to public resolvers. VERNIMP then sees the same records as the CA when it checks propagation and follows CNAMEs.
+**DNS views.** The CA validates through public DNS. If the VERNIMP server's own resolvers give different answers for your zones, set **DNS servers** under **Settings → Server settings → DNS** to public resolvers. VERNIMP then sees the same records as the CA when it checks propagation and follows CNAMEs.
 
 **Secrets.** API tokens, TSIG secrets, acme-dns passwords and EAB HMAC keys are stored encrypted. VERNIMP never shows them again. To change one, replace it. Never put a secret in a directory URL, a name or a note field. Those values appear in the history.
 
 ## Walkthrough: Let's Encrypt staging with Cloudflare DNS
 
-This walkthrough issues an untrusted test certificate for `app.example.net` from the Let's Encrypt staging directory and proves the name through Cloudflare. It needs no approvals if `example.net` is in `staging_zones`. Replace `example.net` with a test domain that you control and host at Cloudflare.
+This walkthrough issues an untrusted test certificate for `app.example.net` from the Let's Encrypt staging directory and proves the name through Cloudflare. It needs no approvals if `example.net` is a staging zone in the server settings. Replace `example.net` with a test domain that you control and host at Cloudflare.
 
 ### 1. Create a Cloudflare API token
 
@@ -55,7 +55,7 @@ Limit the token to the one zone. If your plan allows it, restrict the token to t
 3. **Provider**: **Cloudflare**.
 4. **Zones**: `example.net`, one zone per line.
 5. Paste the token into the API token field. Leave the zone ID empty unless you skipped Zone · Zone · Read. A zone ID is only valid for a profile with one zone.
-6. Select **Add DNS provider**. The confirmation states the environment the server assigned. It should say staging. If it says production, check `staging_zones` with the server owner before you continue.
+6. Select **Add DNS provider**. The confirmation states the environment the server assigned. It should say staging. If it says production, check **Settings → Server settings → DNS → Staging zones** before you continue.
 
 ### 3. Test the DNS provider
 
@@ -65,7 +65,7 @@ In the provider's row, select **Test…**, choose `example.net` and select **Run
 | --- | --- |
 | **Test passed** | The record was written, observed and cleaned up |
 | **Not observed during test** | The write succeeded but the name servers had not served it yet. Issuance waits for propagation, so this is not a failure on its own |
-| **Visibility unchecked** | VERNIMP could not ask an authoritative server. Check `dns_resolvers` with the server owner |
+| **Visibility unchecked** | VERNIMP could not ask an authoritative server. Check **DNS servers** under **Settings → Server settings → DNS** |
 | **Test failed** | Read the failed step. Most often the token lacks a permission or covers a different zone |
 
 A test on a production zone asks for a single-use approval first.
@@ -104,7 +104,7 @@ The certificate page opens. Review **How the names are proven** and **CAA pre-fl
 
 ### 7. Prove a renewal
 
-Unattended renewal is only worth relying on once you've seen a second order succeed. Open **Renewal options → Reissue…** and choose **Reissue only, deliver later**. Check that version 2 has a new fingerprint and a later expiry, and that DNS is clean again. Each reissue counts against the CA's rate limits.
+Unattended renewal is only worth relying on once you've seen a second order succeed. Open **Renew now…** and choose **Renew only, deliver later**. Check that version 2 has a new fingerprint and a later expiry, and that DNS is clean again. Each reissue counts against the CA's rate limits.
 
 You now have a working staging source. Continue with [Hand off to delivery](#hand-off-to-delivery), or repeat the walkthrough with a production directory once the test has passed.
 
@@ -181,13 +181,13 @@ The credential is used once, to register the account. Until then you can change 
 3. If the CA requires EAB, ask its operator for the key ID and HMAC key. If you leave them out and the CA requires a binding, the first order stops with **the CA needs an EAB credential**. Add it with **Add EAB credential…** and retry the order.
 4. For a CA with private trust, open **Advanced** and paste both **Roots that vouch for the CA's own server** and **Roots that issue the certificates**. Fill in both, even if they are the same root.
 
-A directory on a private network address needs the server owner's approval first. They add the exact directory URL and its single IP address to `private_acme_directories` in the server configuration. The host name must resolve only to that address, and the CA must be able to resolve your DNS-01 records. A test CA you run elsewhere becomes staging only when its URL is in `staging_directories`.
+A directory on a private network address must be entered first under **Settings → Server settings → Certificate authorities → Private ACME directories**, with the exact directory URL and its single IP address. With tenants, a platform administrator does this. The host name must resolve only to that address, and the CA must be able to resolve your DNS-01 records. A test CA you run elsewhere becomes staging only when its URL is listed there under **Test directories**.
 
 ### Microsoft AD CS
 
 VERNIMP generates the key and the signing request. A VERNIMP Windows agent on a domain-joined member server submits the request to your enterprise CA with its computer account.
 
-1. Enroll the Windows agent, confirm it in **Hosts** and choose **Allow delivery**. See the [agent guide](../agents/README.md).
+1. Enroll the Windows agent, confirm it in **Agents** and choose **Allow delivery**. See the [agent guide](../agents/README.md).
 2. Duplicate the **Web Server** template. Set **Subject Name** to **Supply in the request**. Keep **Server Authentication** and remove client authentication and enrollment agent policies. On **Security**, grant the agent's computer account, for example `EXAMPLE\ENROLL01$`, **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from broad groups. Publish the template on the CA.
 3. Allow certificate requests on that computer. A local administrator selects **Allow certificate requests to Microsoft AD CS through this computer** during agent setup, or runs `VERNIMP-Setup.exe` again and chooses **Allow requests**. The server cannot grant this. See [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs).
 4. Open **Settings → Certificate authorities → Add Microsoft AD CS**. Enter a **Name** and the **Environment** and add the agent under **Windows agents**. The agent reads the CAs and their templates from Active Directory. This changes nothing there.
@@ -195,14 +195,10 @@ VERNIMP generates the key and the signing request. A VERNIMP Windows agent on a 
 6. The choice fills in the root certificate, the renewal days and the client authentication setting. Compare the fingerprint of the root with your CA before you save. List the **Allowed DNS names** or **Allowed DNS suffixes**.
 7. Define a certificate with this profile and issue it. Keys are ECDSA P-256 or RSA 3072.
 
-**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, the server owner lists the SHA-256 fingerprint of the root's public key (SPKI) under `issuing_ca_trust_anchors` in the server configuration and restarts the service:
+**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, enter the SHA-256 fingerprint of the root's public key (SPKI) under **Settings → Server settings → Certificate authorities → Roots of internal CAs**. This command prints it:
 
 ```bash
 openssl x509 -in root.pem -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
-```
-
-```json
-"issuing_ca_trust_anchors": {"lab": ["<64 hexadecimal characters>"]}
 ```
 
 If your CA requires a manager to approve requests, the order waits and polls for up to 24 hours. The certificate's **AD CS request** panel shows the request ID and any denial. Keep the template server-only. A template that accepts a subject from the request and allows client authentication with broad enrollment rights lets requesters impersonate other identities.

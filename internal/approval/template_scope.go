@@ -25,11 +25,13 @@ func (a Approval) templateVersion() string {
 	return ""
 }
 
-func (s Scope) withTemplatePin(ctx context.Context, q store.Querier) (Scope, error) {
+// withTemplatePin reads the template version that job issues with, or the one of
+// the certificate without a job.
+func (s Scope) withTemplatePin(ctx context.Context, q store.Querier, job string) (Scope, error) {
 	if s.Certificate == "" {
 		return s, nil
 	}
-	c, err := store.GetCertificate(ctx, q, s.Certificate)
+	c, err := store.CertificateForJob(ctx, q, s.Certificate, job)
 	if errors.Is(err, store.ErrNotFound) {
 		return s, nil
 	}

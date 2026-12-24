@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
@@ -272,6 +274,20 @@ func TestCAReissueOrdersAFewAtATime(t *testing.T) {
 	}
 }
 
+// Nothing is left to order when the target can no longer be used.
+func TestCAReissueFinishesWhenItsTargetEndsAfterTheLastOrder(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 1)
+	f.start(t.Context(), CAReissueInput{TargetCAProfileID: "next"})
+	f.schedule()
+	f.exec(`UPDATE ca_profiles SET status='credential_rejected' WHERE id='next'`)
+	f.schedule()
+	f.expect("running", "ordering")
+	f.finish("c0", engine.JobSucceeded)
+	f.schedule()
+	f.expect("finished", "done")
+}
+
 func TestCAReissueStopKeepsTheRest(t *testing.T) {
 	t.Parallel()
 	f := caReissue(t, 5)
@@ -408,20 +424,132 @@ func TestCAReissueOfProductionNeedsAnApprovalForEach(t *testing.T) {
 	if n := f.grants(approval.StateActive); n != 2 {
 		t.Fatalf("%d approvals left after two production orders", n)
 	}
+	// The approvals hold until their orders are placed, however long that takes.
 	f.finish("c0", engine.JobSucceeded)
 	f.clk.Advance(25 * time.Hour)
 	f.schedule()
-	f.expect("running", "done", "ordering", "ordering", "waiting", "waiting")
-	got, err := f.admin().CAReissue(ctx, "ca")
-	f.must(err)
-	if !strings.Contains(got.Items[3].Reason, "approval has ended") {
-		t.Fatalf("the reason does not name the approval: %q", got.Items[3].Reason)
-	}
-	f.must(f.admin().SetCAReissueState(ctx, view.ID, "stopped"))
-	view = f.start(f.confirmed(ctx), in)
+	f.expect("running", "done", "ordering", "ordering", "ordering", "waiting")
 	f.must(f.admin().SetCAReissueState(ctx, view.ID, "stopped"))
 	if n := f.grants(approval.StateActive); n != 0 {
 		t.Fatalf("%d approvals outlive the stop", n)
+	}
+}
+
+// Approvals that ended anyway are given again inside the reissue. Until then it
+// says that it waits, and one alert tells the administrators.
+func TestCAReissueWaitsForAPerson(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 1)
+	ctx := t.Context()
+	for _, id := range []string{"c1", "c2", "c3"} {
+		f.certificate(store.Certificate{ID: id, Environment: store.EnvProduction})
+	}
+	view := f.start(f.confirmed(ctx), CAReissueInput{KeyPolicy: "rsa-3072"})
+	needs := func(want ...string) {
+		t.Helper()
+		got, err := f.admin().CAReissue(ctx, "ca")
+		f.must(err)
+		var out []string
+		for _, i := range got.Items {
+			out = append(out, i.Needs)
+		}
+		if !slices.Equal(out, want) {
+			t.Fatalf("needs %q, want %q", out, want)
+		}
+	}
+	alert := func(want string) {
+		t.Helper()
+		open, err := store.OpenAlertMessages(ctx, f.db.SQL(), "ca_profile", cause.CAReissueWaits)
+		f.must(err)
+		if open["ca"] != want {
+			t.Fatalf("alert %q, want %q", open["ca"], want)
+		}
+	}
+	f.exec(`UPDATE approvals SET expires_ms=1 WHERE certificate_id IN ('c1','c2')`) // as an earlier version gave them
+	f.exec(`UPDATE certificates SET paused=1 WHERE id='c3'`)
+	f.schedule()
+	f.expect("running", "ordering", "waiting", "waiting", "waiting")
+	needs("", "approval", "approval", "certificate")
+	alert("The reissue of the certificates of Lab CA waits for an administrator. 2 certificates need an approval. 1 certificate cannot be ordered at the moment. Open the reissue to see why.")
+
+	// Resumed: this one goes on by itself.
+	f.exec(`UPDATE certificates SET paused=0 WHERE id='c3'`)
+	f.schedule()
+	needs("", "approval", "approval", "")
+	alert("The reissue of the certificates of Lab CA waits for an administrator. 2 certificates need an approval.")
+
+	more := CAReissueInput{ReissueID: view.ID}
+	reviewed := f.review(CAReissueInput{KeyPolicy: "rsa-3072"})
+	choices := []CAReissueChoice{{"c1", reviewed["c1"].Review}, {"c2", reviewed["c2"].Review}}
+	if _, err := f.admin().StartCAReissue(ctx, "ca", more, choices); err == nil || !strings.Contains(err.Error(), "fresh sign-in") {
+		t.Fatalf("approved without a confirmation: %v", err)
+	}
+	for name, refused := range map[string][]CAReissueChoice{
+		"another review":     {{"c1", "other"}},
+		"no approval needed": {{"c3", reviewed["c3"].Review}},
+		"twice":              {choices[0], choices[0]},
+	} {
+		if _, err := f.admin().StartCAReissue(f.confirmed(ctx), "ca", more, refused); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, in := range []CAReissueInput{{ReissueID: "other"}, {ReissueID: view.ID, KeyPolicy: "rsa-4096"}} {
+		if _, err := f.admin().StartCAReissue(f.confirmed(ctx), "ca", in, choices); err == nil {
+			t.Fatalf("%+v was accepted", in)
+		}
+	}
+	if production, err := f.admin().CheckCAReissue(ctx, "ca", more, choices); err != nil || !production {
+		t.Fatalf("the check does not ask for a confirmation: %v, %v", production, err)
+	}
+	got, err := f.admin().StartCAReissue(f.confirmed(ctx), "ca", more, choices)
+	f.must(err)
+	if got.ID != view.ID || got.State != store.ReissueRunning {
+		t.Fatalf("another reissue: %+v", got)
+	}
+	needs("", "", "", "")
+	f.schedule()
+	f.expect("running", "ordering", "ordering", "waiting", "ordering")
+	alert("")
+	// All places are taken. A reason that is gone is still noticed.
+	f.exec(`UPDATE ca_reissue_items SET reason='Its renewal is paused.' WHERE certificate_id='c2'`)
+	needs("", "", "certificate", "")
+	f.schedule()
+	needs("", "", "", "")
+	alert("")
+
+	// VERNIMP pauses it: the same alert, with the reason.
+	f.exec(`UPDATE users SET role='operator' WHERE id='admin'`)
+	f.schedule()
+	alert("The reissue of the certificates of Lab CA is paused. The administrator who ran it no longer has that role. Resume it to continue under your account.")
+	f.exec(`UPDATE users SET role='admin' WHERE id='admin'`)
+	f.must(f.admin().SetCAReissueState(ctx, view.ID, "stopped"))
+	f.schedule()
+	alert("")
+}
+
+// A standing approval names the CA. Without its end it would match again as
+// soon as the certificate came back to that CA.
+func TestCAReissueEndsTheStandingApprovalOfTheOldCA(t *testing.T) {
+	t.Parallel()
+	for name, in := range map[string]CAReissueInput{"another CA": {TargetCAProfileID: "next"}, "another key type": {KeyPolicy: "rsa-3072"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := caReissue(t, 1)
+			ctx := t.Context()
+			hash, _, err := approval.StandingReplacement(ctx, f.db.SQL(), f.stored("c0"), f.clk.Now())
+			f.must(err)
+			grant, err := f.s.Approvals.Create(ctx, "usr_admin", approval.CreateInput{Kind: approval.Standing, CertificateID: "c0", ScopeHash: hash,
+				End: f.clk.Now().Add(24 * time.Hour), Actions: []string{approval.ActionRenew}})
+			f.must(err)
+			f.start(f.confirmed(ctx), in)
+			f.schedule()
+			f.expect("running", "ordering")
+			got, err := f.s.Approvals.Get(ctx, f.db.SQL(), grant.ID)
+			f.must(err)
+			if ended := got.State == approval.StateRevoked; ended != (in.TargetCAProfileID != "") {
+				t.Fatalf("the approval of the old CA is %s", got.State)
+			}
+		})
 	}
 }
 
@@ -745,6 +873,90 @@ func TestCAReissueOrderKeepsItsCA(t *testing.T) {
 				if err := f.db.Tx(ctx, change); !errors.Is(err, ErrConflict) {
 					t.Errorf("the CA changed under an order that is %s: %v", state, err)
 				}
+			}
+		})
+	}
+}
+
+// An order the CA may have answered comes first. What a person reads about it
+// names the step and no job.
+func TestCAReissueNamesThePreviousOrderWithoutItsJob(t *testing.T) {
+	t.Parallel()
+	f := caReissue(t, 1)
+	job, _, err := f.s.Engine.Submit(t.Context(), engine.JobSpec{Kind: acme.Kind, IdempotencyKey: "previous", SubjectType: "certificate", SubjectID: "c0"})
+	f.must(err)
+	f.exec(`UPDATE jobs SET state='needs_attention' WHERE id=?`, job.ID)
+	f.exec(`INSERT INTO acme_orders(id,certificate_id,job_id,ca_profile_id,state,key_secret_id,finalize_sent_ms,created_ms,updated_ms) VALUES('previous','c0',?,'ca','finalizing','key',1,1,1)`, job.ID)
+	want := "The previous order was sent to the CA. Retry it to collect its certificate before ordering another."
+	if got := f.review(CAReissueInput{})["c0"].Blocker; got != want {
+		t.Fatalf("the blocker is %q", got)
+	}
+}
+
+// The approval has no end date, so it must not outlast the role of the person
+// who gave it. Somebody else approves the item, and the first one never counts
+// again, not even when the role comes back.
+func TestCAReissueApprovalEndsWithTheRoleOfItsGiver(t *testing.T) {
+	t.Parallel()
+	facts := func(role string) func(reissueFixture) {
+		return func(f reissueFixture) {
+			f.must(store.SetUserDirectoryFacts(f.t.Context(), f.db.SQL(), "admin", role, "Admin"))
+			f.must(f.s.DB.Tx(f.t.Context(), func(tx *sql.Tx) error { return f.admin().OwnAccessChanged(f.t.Context(), tx) }))
+		}
+	}
+	disabled := func(disabled bool) func(reissueFixture) {
+		return func(f reissueFixture) { f.must(store.SetUserDisabled(f.t.Context(), f.db.SQL(), "admin", disabled)) }
+	}
+	for name, c := range map[string]struct{ lose, regain func(reissueFixture) }{
+		"role lowered by the directory": {facts("operator"), facts("admin")},
+		"account disabled":              {disabled(true), disabled(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := caReissue(t, 0)
+			ctx, second := t.Context(), f.as("admin2", authz.Admin)
+			f.exec(`UPDATE users SET idp_subject='directory-admin' WHERE id='admin'`)
+			f.certificate(store.Certificate{ID: "c0", Environment: store.EnvProduction})
+			in := CAReissueInput{KeyPolicy: "rsa-3072"}
+			view := f.start(f.confirmed(ctx), in)
+			items, err := store.CAReissueItems(ctx, f.db.SQL(), view.ID)
+			f.must(err)
+			given := items[0].ApprovalID
+			f.must(second.SetCAReissueState(ctx, view.ID, "paused"))
+			f.must(second.SetCAReissueState(ctx, view.ID, "running")) // the run no longer hangs on the giver
+			c.lose(f)
+			f.clk.Advance(40 * 24 * time.Hour)
+			f.schedule()
+			got, err := second.CAReissue(ctx, "ca")
+			f.must(err)
+			if i := got.Items[0]; f.orders() != 0 || got.State != "running" || i.State != "waiting" || i.Needs != "approval" || i.Reason != reissueApprovalEnded {
+				t.Fatalf("%d orders, %+v", f.orders(), got)
+			}
+			// The place that spends it refuses on its own.
+			err = f.s.DB.Tx(ctx, func(tx *sql.Tx) error {
+				now, err := store.GetCertificate(ctx, tx, "c0")
+				f.must(err)
+				next := now
+				next.KeyPolicy = in.KeyPolicy
+				f.must(store.SetCertificateDefinition(ctx, tx, now, next))
+				_, err = f.s.Approvals.SpendReissue(ctx, tx, given, "admin2", "job", next, reissueItemRef(items[0]))
+				return err
+			})
+			if !errors.Is(err, approval.ErrRequired) || !strings.Contains(err.Error(), "no longer an administrator") || f.grants(approval.StateUsed) != 0 {
+				t.Fatalf("it was spent: %v", err)
+			}
+
+			review, err := second.ReviewCAReissue(ctx, "ca", CAReissueInput{ReissueID: view.ID})
+			f.must(err)
+			_, err = second.StartCAReissue(f.confirmed(ctx), "ca", CAReissueInput{ReissueID: view.ID}, []CAReissueChoice{{"c0", review.Items[0].Review}})
+			f.must(err)
+			c.regain(f)
+			if n := f.grants(approval.StateActive); n != 1 {
+				t.Fatalf("%d approvals for one certificate", n)
+			}
+			f.schedule()
+			if state, items := f.statesAs(second); state != "running" || items["c0"] != "ordering" {
+				t.Fatalf("after the new approval: %s %v", state, items)
 			}
 		})
 	}

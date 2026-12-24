@@ -9,7 +9,7 @@ function discoveryViews(role, call, configure, hash = '', document) {
     pieces: { CHAIN: {} }, causes: { block: (c) => c.code },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URLSearchParams, location: { hash }, document });
-  for (const script of ['ui', 'tables', 'model', 'views-discovery', 'views-monitor']) {
+  for (const script of ['ui', 'parts', 'tables', 'model', 'discovery-takeover', 'views-discovery', 'views-monitor']) {
     if (script === 'views-discovery') configure?.(V);
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
@@ -49,8 +49,11 @@ for (const role of ['viewer', 'operator', 'admin']) {
     const admin = role === 'admin';
     const operator = role !== 'viewer';
     const first = views.discovery.render({ items: [], filter: {} }).text;
-    assert.match(first, admin ? /As an administrator/ : operator ? /As an operator/ : /read-only access/);
-    assert.equal(first.includes('data-action="monitor-add"'), admin);
+    // One way to begin, and it leads to the scans. The others are links below it. Who may not add one reads whom to ask.
+    assert.equal(first.match(/class="button[^"]*"/g).length, 1);
+    assert.match(first, admin ? /href="#discovery\/scan-jobs">Scan your networks…/ : /href="#discovery\/scan-jobs">Open scans/);
+    if (admin) assert.doesNotMatch(first, /As an|read-only access/);
+    else assert.match(first, operator ? /As an operator/ : /read-only access/);
     const found = detail(views);
     assert.equal(found.includes('data-action="monitor-claim"'), admin);
     assert.equal(found.includes('data-action="discovery-claim"'), admin);
@@ -68,7 +71,7 @@ for (const role of ['viewer', 'operator', 'admin']) {
     assert.equal(watches.includes('data-action="discovery-edit-watch"'), admin);
     assert.equal(watches.includes('data-action="discovery-edit-source"'), admin);
     assert.equal(watches.includes('data-action="discovery-delete-watch"'), admin);
-    assert.match(watches, /Certificate Transparency \(CT\).*sends the domain.*Private certificates.*Monitored endpoints/s);
+    assert.match(watches, /Certificate Transparency \(CT\).*sends the domain.*Private certificates.*Watched services/s);
     assert.equal(watches.includes('data-action="discovery-poll-ct"'), operator);
     const watchDetail = views['discovery-ct-watch'].render({ watch, source, items: [
       { class: 'unknown', problem: 'unparseable', issuanceId: 'entry', sighting: 'ct-entry' },
@@ -80,6 +83,23 @@ for (const role of ['viewer', 'operator', 'admin']) {
     assert.equal(monitor(false).includes('data-action="monitor-probe"'), operator);
     assert.equal(monitor(false).includes('data-action="monitor-edit"'), admin);
     assert.doesNotMatch(monitor(true), /data-action="monitor-probe"/);
+    assert.equal(monitor(false).includes('data-action="monitor-remove"'), admin);
+    // An address that VERNIMP refused was never asked. Whoever may allow it does so here.
+    const refused = views['monitored-endpoint'].render({ endpoint: { ...endpoint, host: '10.77.0.5', address: '10.77.0.5:443',
+      latest: { status: 'not_checked', cause: 'monitor_address_refused', checkedAt: time } }, history: [], findings: [] }).text;
+    assert.match(refused, /did not contact this endpoint.*was not asked/s);
+    assert.doesNotMatch(refused, /could not read a certificate|Unreachable|Needs attention/);
+    assert.match(refused, /Not checked.*Address not allowed/s);
+    const listed = views['monitored-endpoints'].render({ endpoints: [{ ...endpoint, id: 'e', address: '10.77.0.5:443', lastStatus: 'not_checked', lastCause: 'discovery_scan_refused' }] }).text;
+    assert.match(listed, /Not checked.*Checks are stopped/s);
+    assert.equal(refused.includes('data-action="monitor-allow" data-address="10.77.0.5"'), admin);
+    assert.equal(refused.includes('Ask an administrator to allow it'), !admin);
+    // A stopped list is not a fault of the endpoint: the page leads to the list, and offers no single address.
+    const stopped = views['monitored-endpoint'].render({ endpoint: { ...endpoint,
+      latest: { status: 'not_checked', cause: 'discovery_scan_refused', checkedAt: time } }, history: [], findings: [] }).text;
+    assert.match(stopped, /#discovery\/sources.*stops all endpoint checks.*was not asked/s);
+    assert.doesNotMatch(stopped, /could not read a certificate|monitor-allow/);
+    assert.equal(stopped.includes('Ask an administrator to review it'), !admin);
   });
 }
 
@@ -93,21 +113,21 @@ test('no approved ranges replaces the next run with a readable status and preser
     assert.match(blocked, /record attempts.*can’t connect.*#discovery\/sources/s);
     assert.match(blocked, /data-label="Schedule"[^>]*>.*Blocked.*Scheduled.*Manual only.*Paused/s);
     assert.match(blocked, /#discovery\/scan-runs\/old/);
-    assert.doesNotMatch(blocked, /Next run|<time |Run now|discovery-run-scan|scan_allow_cidrs|New scan job|class="reason"/);
+    assert.doesNotMatch(blocked, /Next run|<time |Run now|discovery-run-scan|scan_allow_cidrs|New scan…|class="reason"/);
     assert.equal(blocked.includes('data-action="discovery-edit-scan" data-id="job"'), role === 'admin');
-    assert.equal(blocked.includes('Prepare scan job'), role === 'admin');
+    assert.equal(blocked.includes('Prepare a scan'), role === 'admin');
     const ready = view.render({ items: [scheduled], allowlist: ['127.0.0.1/32'] }).text;
     assert.match(ready, /Next run/);
     assert.ok(ready.includes(`datetime="${time}"`));
     assert.equal(ready.includes('Run now'), role !== 'viewer');
-    assert.equal(ready.includes('New scan job'), role === 'admin');
+    assert.equal(ready.includes('New scan…'), role === 'admin');
   }
 });
 
 test('the empty job list and Sources explain approval before preparation without configuration jargon', () => {
   const views = discoveryViews('admin');
   const jobs = views['discovery-scan-jobs'].render({ items: [], allowlist: [] }).text;
-  assert.match(jobs, /Add approved network ranges.*Prepare scan job/s);
+  assert.match(jobs, /Add approved network ranges.*Prepare a scan/s);
   assert.doesNotMatch(jobs, /Run now|scan_allow_cidrs|class="primary"/);
   const sources = views['discovery-sources'].render({ items: [], scanAllowlist: [], policy: { expiringDays: 14 } }).text;
   assert.match(sources, /No approved network ranges/);
@@ -136,13 +156,14 @@ test('a failed range lookup leaves saved jobs visible without assuming approval 
 test('a blank inventory separates missing observations from filtered results and explains the other sources', () => {
   const { discovery } = discoveryViews('viewer');
   const blank = discovery.render({ items: [], filter: {} }).text;
-  assert.match(blank, /in use/);
-  assert.match(blank, /last run/i);
-  assert.match(blank, /inspection coverage/i);
-  assert.match(blank, /monitored endpoints/i);
+  assert.match(blank, /Find certificates that VERNIMP does not manage yet/);
+  assert.match(blank, /lists every certificate it sees there\. It changes nothing/);
+  for (const way of ['monitored-endpoints', 'ct-watches']) assert.ok(blank.includes(`href="#discovery/${way}"`), way);
+  assert.match(blank, /href="#agents"/);
+  assert.match(blank, /cannot tell which certificate is in use/);
   const filtered = discoveryViews('viewer', null, null, '#discovery?match=unmanaged').discovery.render({ items: [], total: 0, all: 3 }).text;
-  assert.doesNotMatch(filtered, /No sightings yet/);
-  assert.match(filtered, /None of the 3 sightings match/);
+  assert.doesNotMatch(filtered, /does not manage yet/);
+  assert.match(filtered, /None of the 3 certificates match/);
 });
 
 test('the inventory asks the server for its search, filters and order, and a sighting leads back to them', async () => {
@@ -361,19 +382,20 @@ test('existing monitor detection distinguishes TLS names and survives a changed 
   assert.match(prior, /#discovery\/monitored-endpoints\/m1/);
   assert.match(prior, /&lt;existing&gt;/);
   assert.match(detail(views, [{ ...monitor, lastStatus: 'unreachable' }]), /Unreachable/);
+  assert.match(detail(views, [{ ...monitor, lastStatus: 'not_checked' }]), /Not checked/);
   assert.doesNotMatch(prior, /data-action="monitor-claim"/);
   assert.match(detail(views, [{ ...monitor, sni: 'other.example.test' }]), /data-action="monitor-claim"/);
   assert.match(detail(views, null), /could not check for existing monitors/);
   assert.doesNotMatch(detail(views, null), /data-action="monitor-claim"/);
 });
 
-test('a saved consumer draft leads an administrator to review a specific binding', () => {
+test('a saved system draft leads an administrator to review a specific binding', () => {
   const x = { ...sighting, match: { status: 'candidate' }, claim: {
     certificateId: 'crt1', draft: { ...service, consumerId: 'target1', kind: 'service' },
   } };
   const admin = detail(discoveryViews('admin'), [], x);
   assert.match(admin, /href="#consumers\/target1\/bind\?certificate=crt1&amp;sighting=s1"/);
-  assert.match(admin, /does not activate a binding/);
+  assert.match(admin, /This server still uses its old certificate\. Review where the new one goes\./);
   assert.doesNotMatch(detail(discoveryViews('operator'), [], x), /\/bind\?certificate=/);
 });
 

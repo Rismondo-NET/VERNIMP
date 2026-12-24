@@ -10,12 +10,12 @@ const use = (provider, place, extra = {}) => ({ provider, place, fingerprint, ..
 
 function fixture(role = 'admin') {
   const V = {
-    views: {}, current: {}, app: { session: { user: { role } } }, actions: { register() {} },
+    secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` }, views: {}, current: {}, app: { session: { user: { role } } }, actions: { register() {} },
     api: { isSample: () => false, keyed: () => ({}), ApiError: class ApiError extends Error {} },
-    settingsFields: { environment: () => ({ options: [] }) }, connections: { nameField: () => ({ name: 'name' }) },
+    settingsFields: { environment: () => ({ options: [] }) }, connections: { nameField: () => ({ name: 'name' }), identitySummary: () => '', address: () => 'Host asks for work' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl, Option: class {}, clearTimeout() {} });
-  for (const script of ['ui', 'tables', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
+  for (const script of ['ui', 'parts', 'tables', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse('2026-12-13T10:00:00Z');
@@ -109,7 +109,7 @@ function fixture(role = 'admin') {
 test('one host and fingerprint, separate selectors, exact managed matches and unsupported references', async () => {
   const f = fixture();
   f.discovery.uses.push(use('iis', 'One Web *:443:one.example.test', { fingerprint: fingerprint.toUpperCase() }),
-    use('iis', 'Hostile <script>'), use('http_sys', 'ip 0.0.0.0:443'), use('ldaps', 'NTDS candidate'),
+    use('iis', 'Hostile <script>'), use('http_sys', 'ip 0.0.0.0:8444'), use('ldaps', 'NTDS candidate'),
     use('ldaps', 'Local TLS server.example.test:636'), use('winrm_https', '*:5986'),
     use('rds_role', 'RDS RDPublishing deployment'), use('rdgw', 'RD Gateway HTTPS 443 RPC 3391'),
     use('iis', 'Hidden *:444:', { fingerprint: 'cd'.repeat(32) }), use('iis', 'Unknown', { fingerprint: '' }));
@@ -122,7 +122,7 @@ test('one host and fingerprint, separate selectors, exact managed matches and un
   assert.match(f.page, /Manage with VERNIMP/);
   assert.match(f.page, /Already managed · Local · other/);
   assert.match(f.page, /Only an identified local listener/);
-  assert.match(f.page, /no supported binding/);
+  assert.match(f.page, /cannot deliver to this service on this computer/);
   assert.match(f.page, /Shared registration/);
   assert.match(f.page, /References without a fingerprint · 1/);
   assert.doesNotMatch(f.page, /<script>|Hidden|cert:excluded/);
@@ -130,6 +130,22 @@ test('one host and fingerprint, separate selectors, exact managed matches and un
   assert.deepEqual(plain(f.data.rows.filter(r => !r.paired && !r.reason).map(r => r.params)), [
     { site: 'Two', ip: '*', port: '8443', hostname: '' }, { dc_fqdn: f.host.hostname }, { address: '*' }, { role: 'RDPublishing' }, {},
   ]);
+});
+
+test('a service that the host holds does not stop the management of another certificate', async () => {
+  const f = fixture();
+  const read = [{ name: 'inventory', state: 'succeeded' }, { name: 'read_binding_1', state: 'succeeded' }, { name: 'read_services', state: 'waiting' }];
+  Object.assign(f.replies.job, { state: 'needs_attention', steps: read });
+  f.host.observations.held = [{ binding: { kind: 'wmsvc', params: {} }, held: { reason: 'binding_service_changed' } }];
+  await f.render();
+  assert.match(f.page, /Set up certificate management/);
+  assert.match(f.page, /Could not read [^<]*\(.+\)\. The other services are not affected\./);
+  assert.doesNotMatch(f.page, /completed successfully/);
+  // Another read that failed can be about this certificate.
+  read[1].state = 'waiting';
+  await f.render();
+  assert.match(f.page, /hasn’t completed successfully/);
+  assert.doesNotMatch(f.page, /Set up certificate management|Could not read/);
 });
 
 test('each approved pairing returns to remaining checked services and reuses the chosen certificate', async () => {
@@ -154,8 +170,8 @@ test('each approved pairing returns to remaining checked services and reuses the
     }
   }
   assert.match(f.page, /No open services/);
-  assert.match(f.page, /Binding saved for Two[\s\S]*#certificates\/c/);
-  assert.match(f.page, /#consumers\/local\?binding=b1">Review saved binding/);
+  assert.match(f.page, /Place saved for Two[\s\S]*#certificates\/c/);
+  assert.match(f.page, /#consumers\/local\?binding=b1">Open the saved place/);
   assert.match(f.page, /standing approval[\s\S]*Check live/);
   assert.equal(f.consumer.bindings.length, 2);
   assert.ok(f.calls.every(([, args]) => !args?.body));
@@ -207,7 +223,7 @@ test('Linux reads require allowed units, current job and exact public path, excl
   }));
   await f.start();
   assert.equal(f.boxes.length, 1);
-  assert.match(f.page, /outside the host/);
+  assert.match(f.page, /outside the computer/);
   assert.doesNotMatch(f.page, /private-path|private-reference|old\.service|wrong\.service/);
   const fields = f.form.fields({});
   assert.equal(fields.find(k => k.name === 'param.unit').value, 'web.service');
@@ -246,17 +262,16 @@ test('issuer and manual CSR editors receive the reported DNS names and return wi
   }
 });
 
-test('missing consumer opens only this enrolled host and returns to the selected services', async () => {
+test('missing system opens only this enrolled host and returns to the selected services', async () => {
   const f = fixture();
   f.replies.consumers.consumers = [];
   f.replies.createConsumer = { id: 'local' };
   await f.start();
   assert.equal(f.form?.id, 'consumer-form', f.step.innerHTML);
-  const fields = f.form.fields({});
-  const connection = fields.find(x => x.name === 'connectionProfileId');
-  assert.equal(connection.value, 'p');
-  assert.equal(connection.options.length, 1);
-  const saved = await f.form.onSubmit({ name: 'Local', adapter: 'agent', connectionProfileId: 'p' }, { keyFor: () => 'synthetic' });
+  assert.deepEqual(plain(f.form.fields.map(x => x.name)), ['name']);
+  const saved = await f.form.onSubmit({ name: 'Local' }, { keyFor: () => 'synthetic' });
+  const { adapter, connectionProfileId } = f.calls.find(([name]) => name === 'createConsumer')[1].body;
+  assert.deepEqual([adapter, connectionProfileId], ['agent', 'p']);
   f.replies.consumers.consumers.push(f.consumer);
   await f.form.onSuccess(saved);
   assert.match(f.count.textContent, /2 selected/);
@@ -311,7 +326,7 @@ test('known and unknown fingerprints distinguish reuse, earlier versions and rep
     await f.start();
     assert.match(f.page, match ? /Known fingerprint/ : /Unknown fingerprint/);
     assert.match(f.plan.innerHTML, match === 2 ? /Reuse this record without a new order/ :
-      match === 1 ? /Earlier version 1 matches.*version 2/ : /Replacement.*key stay on the host/);
+      match === 1 ? /Earlier version 1 matches.*version 2/ : /Replacement.*key stay on the computer/);
     assert.match(f.plan.innerHTML, /Lab issuer[\s\S]*2027-01-02[\s\S]*12 days before expiry[\s\S]*approval needed for renewal and delivery/);
     assert.match(f.step.innerHTML, /12 days before expiry/);
     assert.ok(!f.calls.some(([op]) => op === 'caProfiles'));
@@ -500,7 +515,7 @@ test('the host page lists service certificates, what blocks a delivery and the e
   const page = f.hostPage();
   assert.match(page, /Services with certificates/);
   assert.match(page, /Set in \/etc\/nginx\/conf\.d\/site\.conf, line 7/);
-  assert.match(page, /Allowed on this host/);
+  assert.match(page, /Allowed on this computer/);
   assert.match(page, /sudo vernimp-agent allow --path \/srv\/other --uids 0,33 --gids 0,33</);
   assert.match(page, /sudo vernimp-agent allow --service nginx --unit nginx\.service</);
   assert.match(page, /sudo vernimp-agent allow --service tomcat --unit tomcat10\.service --profile pkcs12_unit</);
@@ -515,7 +530,7 @@ test('the host page lists service certificates, what blocks a delivery and the e
 });
 
 test('an older agent, a switched-off inspection and a failed report each say what to do', () => {
-  assert.match(linuxFixture().hostPage(), /no service list\. Update the agent, then choose Inspect host/);
+  assert.match(linuxFixture().hostPage(), /no service list\. Update the agent, then choose Inspect now/);
   assert.match(linuxFixture().hostPage(), /Certificates in allowed PEM files/);
   assert.match(linuxFixture([], 'off').hostPage(), /allow --service-inspection on/);
   assert.match(linuxFixture([], 'unavailable').hostPage(), /sudo vernimp-agent services/);
@@ -631,7 +646,7 @@ test('389 Directory Server is watched on its LDAPS port, because its database is
   const page = linuxFixture([directory()]).hostPage();
   assert.match(page, /neither reads nor changes\. Monitor the LDAPS port/);
   assert.match(page, /data-action="monitor-add" data-address="ldap\.example\.test:1636" data-protocol="ldaps" data-name="389 Directory Server dirsrv@example\.service"/);
-  assert.doesNotMatch(page, /vernimp-agent allow --service 389ds|Steps for the host/);
+  assert.doesNotMatch(page, /vernimp-agent allow --service 389ds|Steps for the computer/);
   assert.doesNotMatch(linuxFixture([directory({ port: undefined })]).hostPage(), /monitor-add/);
   assert.doesNotMatch(linuxFixture([directory()], 'read', 'viewer').hostPage(), /monitor-add/);
 });
@@ -664,7 +679,7 @@ test('a delivery without a live check is never called verified', () => {
   const { model } = vpnFixture(instance('tcp')).V;
   const place = { bindingId: 'b', kind: 'unchecked_unit', state: 'bound', readBackOnly: true };
   const d = { state: 'succeeded', stage: 'bound', bindings: [place], endpoints: [] };
-  assert.deepEqual(plain(model.deliveryLabel(d, place)), ['neutral', 'Delivered, never verified']);
+  assert.deepEqual(plain(model.deliveryLabel(d, place)), ['neutral', 'Delivered, cannot be seen live']);
   assert.ok(model.noLiveCheck({ kind: 'unchecked_unit' }, { kind: 'unchecked_unit', read_back_only: true }));
 });
 
@@ -702,7 +717,7 @@ test('host commands name every distinct owner and nothing for a service without 
     nginx([site({ blockers: ['unit_not_supported'] })], { id: 'haproxy', label: 'HAProxy', unit: 'haproxy@web.service' }),
   ]) {
     const page = linuxFixture([service]).hostPage();
-    assert.doesNotMatch(page, /allow --path \/|allow --service [a-z0-9]|Commands for the host/);
+    assert.doesNotMatch(page, /allow --path \/|allow --service [a-z0-9]|Commands for the computer/);
   }
   assert.match(linuxFixture([database({ blockers: ['no_live_check'] })]).hostPage(), /cannot check this certificate over the network/);
   assert.match(linuxFixture([nginx([site({ blockers: ['unit_not_supported'] })])]).hostPage(), /no verified test and activation for this unit/);
@@ -725,7 +740,7 @@ test('blocked, uncheckable and container services are explained and cannot be se
     { id: 'containers', label: 'Containers', state: 'running', uses: [site({ container: 'web-1', kind: undefined, blockers: ['container'] })] }]);
   await f.render();
   assert.equal(f.boxes.length, 0);
-  assert.match(f.page, /An ACME client on this host manages these files/);
+  assert.match(f.page, /An ACME client on this computer manages these files/);
   assert.match(f.page, /cannot check this certificate over the network/);
   assert.match(f.page, /does not restart containers/);
   assert.match(f.page, /Not ready for delivery/);
@@ -775,29 +790,29 @@ test('the console says before a delivery that the container is unavailable', asy
 test('Harbor gets steps for a person and no delivery that restarts it', () => {
   const page = linuxFixture([{ id: 'harbor', label: 'Harbor', state: 'absent', uses: [site({ kind: undefined, blockers: ['container', 'path_not_allowed'] })] }]).hostPage();
   assert.match(page, /Harbor copies this certificate with its own script/);
-  assert.match(page, /Steps for the host…/);
+  assert.match(page, /Steps for the computer…/);
   assert.match(page, /sudo vernimp-agent allow --path \/srv\/tls</);
   assert.doesNotMatch(page, /allow --service harbor|allow --container/);
 });
 
-test('SQL Server is set up in another consumer when this one has bindings', async () => {
+test('SQL Server is set up in another system when this one has bindings', async () => {
   const f = fixture();
   f.adapter.binding_kinds.push({ kind: 'sql_server', params: ['instance'], agent_platform: 'windows', own_consumer: true });
   f.discovery.uses = [];
   f.discovery.services = [{ service: 'sql_server', state: 'read', uses: [{ place: 'Instance PROD01', fingerprint }] }];
   f.consumer.bindings.push({ id: 'b', kind: 'rdgw', certificateId: 'other', params: {} });
   await f.render();
-  assert.match(f.page, /Add another consumer…/);
+  assert.match(f.page, /New group…/);
   f.boxes[0].checked = true;
   f.source.value = 'cert:c';
   f.list.onchange();
   assert.equal(f.next.disabled, true);
-  assert.match(f.count.textContent, /SQL Server needs a consumer of its own/);
+  assert.match(f.count.textContent, /SQL Server needs a system of its own/);
   f.V.views['consumer-new'].bind = (step, input, params, options) => { f.added = { params, options }; };
   f.consumerField.value = '+new';
   f.list.onchange();
   assert.equal(f.next.disabled, false);
-  assert.equal(f.next.textContent, 'Add consumer…');
+  assert.equal(f.next.textContent, 'New group…');
   await f.next.onclick();
   assert.equal(f.added?.params.kind, 'sql_server', f.step.innerHTML);
   await f.added.options.beforeSave();
@@ -810,7 +825,22 @@ test('SQL Server is set up in another consumer when this one has bindings', asyn
   g.source.value = 'cert:c';
   g.list.onchange();
   assert.equal(g.next.disabled, true);
-  assert.match(g.count.textContent, /only for SQL Server/);
+  assert.match(g.count.textContent, /reserved for SQL Server/);
+});
+
+test('the TLS listeners of an AD FS server become one binding, its token certificates none', async () => {
+  const f = fixture();
+  f.adapter.binding_kinds.push({ kind: 'adfs', params: ['nodes'], agent_platform: 'windows', own_consumer: true });
+  f.discovery.coverage.adfs = 'read';
+  f.discovery.uses = ['TLS sts.example.test:443', 'TLS sts.example.test:49443', 'Token-Signing primary'].map((place) => ({ provider: 'adfs', place, fingerprint }));
+  await f.render();
+  const open = f.data.rows.filter((r) => !r.reason);
+  assert.deepEqual(plain(open.map(({ kind, params, port, sni }) => ({ kind, params, port, sni }))), [{ kind: 'adfs', params: {}, port: '443', sni: 'sts.example.test' }]);
+  assert.match(f.page, /AD FS manages its token certificates itself/);
+  await f.start();
+  const fields = Object.fromEntries(f.form.fields({}).map((x) => [x.name, x]));
+  assert.equal(fields['param.nodes'].value, 'server.example.test');
+  assert.deepEqual(plain(fields.endpoints.value), [{ host: 'server.example.test', port: 443, sni: 'sts.example.test' }]);
 });
 
 test('an HTTP.sys application from the service catalogue becomes one exact binding', async () => {

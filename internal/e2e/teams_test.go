@@ -225,9 +225,13 @@ func TestScopedGlobalRouteRefusals(t *testing.T) {
 		"POST /api/v1/consumers/{id}/preview", "POST /api/v1/consumers/{id}/import",
 		"POST /api/v1/consumers/{id}/deploy", "POST /api/v1/consumers/{id}/redeploy", "POST /api/v1/consumers/{id}/rollback",
 		"GET /api/v1/deployments", "GET /api/v1/deployments/{id}", "POST /api/v1/deployments/{id}/retry", "POST /api/v1/deployments/{id}/rollback",
-		"GET /api/v1/adapters", "GET /api/v1/hosts", "GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/retry",
+		"GET /api/v1/adapters", "GET /api/v1/hosts", "GET /api/v1/jobs", "GET /api/v1/jobs/{id}", "POST /api/v1/jobs/{id}/retry", "POST /api/v1/jobs/{id}/run-now", "POST /api/v1/repairs",
+		"POST /api/v1/jobs/{id}/close", "POST /api/v1/jobs/{id}/close/review",
+		"GET /api/v1/incidents", "GET /api/v1/repairs", "GET /api/v1/systems", "GET /api/v1/systems/{id}",
 		"GET /api/v1/alerts", "POST /api/v1/alerts/clear", "GET /api/v1/approvals", "POST /api/v1/approvals/preview", "GET /api/v1/reports/certificates", "GET /api/v1/reports/expiry.ics",
 		"GET /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens", "POST /api/v1/mcp/tokens/reauth", "DELETE /api/v1/mcp/tokens/{id}", "POST /api/v1/mcp/tokens/{id}/delete",
+		"GET /api/v1/system-setups", "POST /api/v1/system-setups", "POST /api/v1/system-setups/check", "GET /api/v1/system-setups/{id}",
+		"PUT /api/v1/system-setups/{id}", "DELETE /api/v1/system-setups/{id}", "POST /api/v1/system-setups/{id}/continue",
 	}
 	for _, route := range httpapi.Routes() {
 		key := route.Method + " " + route.Path

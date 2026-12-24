@@ -15,7 +15,7 @@ import (
 type platformLoginSite struct {
 	splitSAMLFixture
 	fed        *Federation
-	cells      map[string]TenantAccess
+	cells      map[string]splitCell
 	checks     int
 	authorized map[string]bool
 }
@@ -26,10 +26,10 @@ func newPlatformLogin(t *testing.T, target string) *platformLoginSite {
 	return bindPlatformLogin(t, target, f, a, b)
 }
 
-func bindPlatformLogin(t *testing.T, target string, f splitSAMLFixture, a, b TenantAccess) *platformLoginSite {
+func bindPlatformLogin(t *testing.T, target string, f splitSAMLFixture, a, b splitCell) *platformLoginSite {
 	t.Helper()
 	f.bindReadyCells(a, b)
-	p := &platformLoginSite{splitSAMLFixture: f, fed: &Federation{Service: f.service, RedirectURI: "https://console.example.test" + SignInCallbackPath}, cells: map[string]TenantAccess{splitFirst: a, splitSecond: b}}
+	p := &platformLoginSite{splitSAMLFixture: f, fed: &Federation{Service: f.service, RedirectURI: "https://console.example.test" + SignInCallbackPath}, cells: map[string]splitCell{splitFirst: a, splitSecond: b}}
 	ctx := t.Context()
 	accessOK(t, f.service.Audit.Append(ctx, audit.Event{Actor: "system", Action: "fixture.platform"}))
 	for _, c := range p.cells {
@@ -159,8 +159,8 @@ func TestSplitSAMLPlatformLogin(t *testing.T) {
 					t.Fatal("wrote cell account")
 				}
 			}
-			if samlCount(t, p.cells[b.ActiveTenantID].DB.SQL(), "SELECT count(*) FROM audit_log WHERE actor=? AND action='session.tenant_entered' AND outcome='intended'", u.ID) < 1 {
-				t.Fatal("missing cell intent")
+			if samlCount(t, p.cells[b.ActiveTenantID].DB.SQL(), "SELECT count(*) FROM audit_log WHERE actor=? AND action='session.tenant_entered' AND outcome='ok'", u.ID) < 1 {
+				t.Fatal("missing entry in the tenant")
 			}
 		})
 	}

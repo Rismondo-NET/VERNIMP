@@ -4,12 +4,14 @@
   const V = window.Vernimp;
   const { html, title, panel, chip, button, linkButton, facts, date, may, toast, openModal, closeModal, put, $ } = V.ui;
   const api = V.api;
-  const KEYS = { 'ecdsa-p256': 'ECDSA P-256', 'ecdsa-p384': 'ECDSA P-384', 'rsa-3072': 'RSA 3072', 'rsa-4096': 'RSA 4096' };
-  const keyName = (key) => key ? KEYS[key] || key : 'as before';
+  const KEYS = ['ecdsa-p256', 'ecdsa-p384', 'rsa-3072', 'rsa-4096'];
+  const keyName = (key) => key ? V.ui.keyName(key) : 'as before';
   const count = (n) => `${n} certificate${n === 1 ? '' : 's'}`;
   const href = (id) => '#settings/ca/reissue/' + encodeURIComponent(id);
   const allowed = () => may('manage') && !api.isSample();
   const link = (item) => html`<a class="break" href="#certificates/${encodeURIComponent(item.certificateId)}">${item.name}</a>`;
+  /** Waiting certificates that need a person: another approval, or a change at the certificate. */
+  const needing = (r, what) => r.items.filter((i) => what ? i.needs === what : i.needs);
   const isOpen = (r) => r?.state === 'running' || r?.state === 'paused';
 
   // The list under review and its selection. It survives a look at another page. The start refuses what changed since.
@@ -17,30 +19,35 @@
   const reviewed = (ca) => review?.ca === ca.id && review.user === V.app.session.user.id ? review : null;
 
   const STATES = {
+    needs: ['warning', 'Waits for you'],
     waiting: ['neutral', 'Waiting'], ordering: ['info', 'Ordering'], attention: ['warning', 'Needs attention'], failed: ['error', 'Order failed'],
     delivering: ['info', 'Delivering'], done: ['success', 'Replaced'], superseded: ['neutral', 'Superseded'], renewed: ['success', 'Already renewed'], skipped: ['warning', 'Left out'], stopped: ['neutral', 'Not reissued'],
   };
-  const ORDER = ['failed', 'attention', 'skipped', 'delivering', 'ordering', 'waiting', 'stopped', 'superseded', 'renewed', 'done'];
+  const ORDER = ['needs', 'failed', 'attention', 'skipped', 'delivering', 'ordering', 'waiting', 'stopped', 'superseded', 'renewed', 'done'];
   const REISSUE = { running: ['info', 'Running'], paused: ['warning', 'Paused'], stopped: ['neutral', 'Stopped'], finished: ['success', 'All ordered'] };
 
   function detail(item) {
     if (item.state === 'delivering') return html`${item.verifiedBindings} of ${item.bindings} bindings verified. Maintenance windows and approvals apply.`;
     if (item.state === 'done') return item.bindings ? 'Verified on every binding.' : 'Issued. It has no binding.';
-    return html`<span class="break">${item.reason}</span>`;
+    return html`<span class="break">${item.reason}</span>${item.needs === 'certificate' && html`<small><a href="#certificates/${encodeURIComponent(item.certificateId)}" aria-label="Open ${item.name}">Open the certificate</a></small>`}`;
   }
+
+  const stateOf = (item) => item.needs ? 'needs' : item.state;
 
   function progress(ca, r) {
     const n = (...states) => r.items.filter((i) => states.includes(i.state)).length;
     const settled = n('done', 'superseded', 'renewed', 'skipped', 'stopped');
     const problems = n('failed', 'attention');
     const open = isOpen(r);
-    const actions = open && html`${r.state === 'running' ? button('Pause', { action: 'ca-reissue-state', data: { state: 'paused' } })
-      : button('Resume', { action: 'ca-reissue-state', data: { state: 'running' }, tone: 'primary' })}
+    const waits = needing(r).length, approvals = needing(r, 'approval').length;
+    const actions = open && html`${approvals > 0 && button(approvals === 1 ? 'Approve the remaining certificate…' : `Approve the remaining ${approvals}…`, { action: 'ca-reissue-approve', tone: 'primary' })}
+      ${r.state === 'running' ? button('Pause', { action: 'ca-reissue-state', data: { state: 'paused' } })
+      : button('Resume', { action: 'ca-reissue-state', data: { state: 'running' }, tone: approvals ? undefined : 'primary' })}
       ${button('Stop…', { action: 'ca-reissue-stop' })}`;
     return panel(open ? 'Progress' : 'Last reissue', html`
       ${r.note && html`<p class="notice" role="status">${r.note}</p>`}
       ${facts([
-        ['State', chip(...REISSUE[r.state]), r.state === 'running' ? `${r.atOnce} orders at a time` : r.state === 'paused' ? 'No new orders. Orders already placed go on.' : ''],
+        ['State', chip(...(r.state === 'running' && waits ? STATES.needs : REISSUE[r.state])), r.state === 'running' ? waits ? `${waits} of ${count(r.items.length)}.${r.items.some((i) => !i.needs && ['waiting', 'ordering', 'delivering'].includes(i.state)) ? ' The others go on.' : ''}` : `${r.atOnce} orders at a time` : r.state === 'paused' ? 'No new orders. Orders already placed go on.' : ''],
         ['Replaced', `${n('done', 'superseded', 'renewed')} of ${r.items.length}`, problems ? `${problems} with a problem` : ''],
         ['New certificates from', r.targetName, `Key type: ${keyName(r.keyPolicy)}`],
         ['Started', V.ui.when(r.startedAt)],
@@ -52,11 +59,11 @@
       ${V.tables.list('ca-reissue', r.items, {
         caption: 'Certificates of this reissue', noun: 'certificates', placeholder: 'Search name', sort: 'state', quiet: true,
         search: (i) => [i.name, i.reason], ids: (i) => [i.certificateId, i.jobId],
-        filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: (i) => i.state, words: (s) => STATES[s][1] }, V.tables.environmentFilter],
+        filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: stateOf, words: (s) => STATES[s][1] }, V.tables.environmentFilter],
         columns: [
           { id: 'name', label: 'Certificate', locked: true, value: (i) => i.name, cell: link },
           V.tables.environmentColumn(),
-          { id: 'state', label: 'State', fit: true, type: 'number', words: ['problems first', 'problems last'], value: (i) => ORDER.indexOf(i.state), cell: (i) => chip(...STATES[i.state]) },
+          { id: 'state', label: 'State', fit: true, type: 'number', words: ['problems first', 'problems last'], value: (i) => ORDER.indexOf(stateOf(i)), cell: (i) => chip(...STATES[stateOf(i)]) },
           { id: 'detail', label: 'Details', cell: detail },
           { id: 'job', label: 'Order', fit: true, cell: (i) => i.jobId && html`<a href="#jobs/${encodeURIComponent(i.jobId)}" aria-label="Order of ${i.name}">Open</a>` },
         ],
@@ -104,8 +111,29 @@
         ['New certificates from', r.targetName, `Key type: ${keyName(r.keyPolicy)}`],
       ])}
       <p>VERNIMP orders three at a time and delivers them like any renewal, within their maintenance windows. The current certificates stay in use until the new ones are verified. Nothing is revoked.</p>
-      ${production.length > 0 && html`<p>With your confirmation you approve the order and the delivery of ${production.length === 1 ? 'this production certificate' : `these ${production.length} production certificates`}. Each approval ends after 24 hours if it is not used.</p>
-        <ul class="retention-names" tabindex="0" aria-label="Production certificates">${production.map((i) => html`<li class="break">${i.name}</li>`)}</ul>`}`;
+      ${production.length > 0 && html`<p>With your confirmation you approve the order and the delivery of ${production.length === 1 ? 'this production certificate' : `these ${production.length} production certificates`}. Each approval holds until its order is placed or you stop the reissue.</p>
+        ${names(production)}`}`;
+  }
+
+  /** The certificates that are approved and where each of them is delivered. */
+  const names = (items) => html`<ul class="retention-names" tabindex="0" aria-label="Production certificates">${items.map((i) => html`<li class="break">${i.name}${i.targets.length > 0 && html`<small>${i.targets.map((t) => t.consumerName).join(', ')}</small>`}</li>`)}</ul>`;
+
+  /** Gives the approvals of the open reissue that ended again. The server says which ones and where they are delivered. */
+  async function approve({ ca, reissue: r }) {
+    const { items } = await api.call('reviewCAReissue', { params: { id: ca.id }, body: { reissueId: r.id } });
+    const ready = items.filter((i) => !i.blocker);
+    if (!ready.length) {
+      toast('These certificates changed in the meantime.');
+      return V.app.reload();
+    }
+    const change = { reissueId: r.id, certificates: ready.map((i) => ({ certificateId: i.certificateId, review: i.review })) };
+    return V.confirm.dialog({
+      heading: ready.length === 1 ? 'Approve the remaining certificate?' : `Approve the remaining ${count(ready.length)}?`, confirm: 'Approve', change, action: 'ca_reissue.start', route: 'reauthCAReissue', params: { id: ca.id },
+      body: html`<p>Their approvals ended before they were ordered. With your confirmation you approve the order from ${r.targetName} and the delivery of ${ready.length === 1 ? 'this production certificate' : 'these production certificates'}. Each approval holds until its order is placed or the reissue is stopped.</p>
+        ${names(ready)}`,
+      send: (proof) => api.call('startCAReissue', { params: { id: ca.id }, body: { ...change, ...proof } }),
+      done: ({ reissue }) => { toast(reissue.state === 'paused' ? 'Approved. Resume the reissue to continue.' : 'Approved. The reissue goes on.', { tone: 'success' }); return V.app.reload(); },
+    });
   }
 
   async function start(ca, r) {
@@ -121,7 +149,7 @@
       return V.app.reload();
     };
     if (items.some((i) => i.production))
-      return V.confirm.dialog({ heading, confirm: 'Approve and start', change, route: 'reauthCAReissue', params: { id: ca.id }, body, send, done });
+      return V.confirm.dialog({ heading, confirm: 'Approve and start', change, action: 'ca_reissue.start', route: 'reauthCAReissue', params: { id: ca.id }, body, send, done });
     return plainDialog({ heading, body, confirm: 'Start', send: () => send({}), done });
   }
 
@@ -183,7 +211,7 @@
             options: [{ value: ca.id, label: `${ca.name} (same CA)` }, ...usable.map((p) => ({ value: p.id, label: `${p.name} (${V.ui.ENVIRONMENTS[p.environment]})` }))],
             hint: 'With another CA, each certificate changes its CA together with its order. Later renewals use the new CA.' },
           { name: 'keyPolicy', label: 'Key type', type: 'select', noPlaceholder: true, value: r?.keyPolicy || '',
-            options: [{ value: '', label: 'Keep the key type of each certificate' }, ...Object.entries(KEYS).map(([value, label]) => ({ value, label }))],
+            options: [{ value: '', label: 'Keep the key type of each certificate' }, ...KEYS.map((value) => ({ value, label: keyName(value) }))],
             hint: 'VERNIMP creates a new key for every certificate in either case.' },
         ],
         onChange: (v) => {
@@ -230,6 +258,8 @@
     toast(el.dataset.state === 'paused' ? 'Reissue paused.' : 'Reissue resumed.');
     await V.app.reload();
   });
+
+  V.actions.register('ca-reissue-approve', () => allowed() && isOpen(V.current.data.reissue) ? approve(V.current.data) : undefined);
 
   V.actions.register('ca-reissue-stop', () => {
     const { reissue } = V.current.data;

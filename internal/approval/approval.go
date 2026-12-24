@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,6 +58,7 @@ const (
 	ActionPair                    = "pair"
 	ActionPinChange               = "pin_change"
 	ActionCredentialReplace       = "credential_replace"
+	ActionDeviceReplace           = "device_replace"
 	ActionDNSTest                 = "dns_test"
 	ActionConfirmWorker           = "confirm_worker"
 	ActionEnableWorkerDelivery    = "enable_worker_delivery"
@@ -138,6 +140,8 @@ type Scope struct {
 	Enrollment        ADCSEnrollment
 	Consumer          string
 	Connection        string
+	Device, DeviceKey string // the new device of a replacement
+	DeviceCAs         []string
 	WorkerHost        string
 	AgentRelease      AgentRelease
 	DNSProfiles       []string
@@ -185,6 +189,12 @@ type Scope struct {
 	// single-use approval names each of them, so that it allows no other
 	// service and no other restart.
 	WindowsRoles []string
+	// FirstDelivery is the certificate, see FirstDeliveryOf, whose first delivery
+	// is approved: with a pairing, or for places that exist (ActionFirstDelivery).
+	FirstDelivery string
+	// Untouched are those of Bindings that this delivery leaves as they are. A
+	// first delivery approval does not have to reach them.
+	Untouched []string
 	// Initialization is the reviewed preflight and intent of the first setup of
 	// one binding (ActionInitializeBinding). Its single-use approval names it.
 	Initialization BindingInitialization
@@ -213,6 +223,8 @@ type Place struct {
 	ControlChannel bool              `json:"controlChannel"`
 	Current        string            `json:"current"`
 	Restores       string            `json:"restores"`
+	// LeakedKey says that the private key of what comes back is reported as leaked.
+	LeakedKey bool `json:"leakedKey,omitempty"`
 }
 
 // PairRef is the object a pairing approval names for the place being created:
@@ -282,6 +294,13 @@ func (s Scope) Named() []Ref {
 		}
 		add("certificate", s.Certificate)
 		add("consumer", s.Consumer)
+	case ActionFirstDelivery:
+		add("certificate", s.Certificate)
+		add("consumer", s.Consumer)
+		for _, id := range s.Bindings {
+			add("binding", id)
+		}
+		add(firstDeliveryType, s.FirstDelivery)
 	case ActionConfirmWorker:
 		add("worker_host", s.WorkerHost)
 		if s.WorkerHost != "" {
@@ -328,6 +347,7 @@ func (s Scope) Named() []Ref {
 			r := PairRef(s.PairKind, s.PairParams)
 			add(r.Type, r.ID)
 		}
+		add(firstDeliveryType, s.FirstDelivery)
 	case ActionRollback, ActionRollbackCompensating:
 		add("deployment", s.Deployment)
 		for _, p := range s.Places {
@@ -354,6 +374,16 @@ func (s Scope) Named() []Ref {
 		add("worker_host", s.WorkerHost)
 	case ActionPinChange, ActionCredentialReplace:
 		add("connection_profile", s.Connection)
+	case ActionDeviceReplace:
+		add("connection_profile", s.Connection)
+		add(DeviceType, s.Device)
+		add(DeviceKeyType, s.DeviceKey)
+		for _, digest := range s.DeviceCAs {
+			add(DeviceCAType, digest)
+		}
+		for _, id := range s.Bindings {
+			add("binding", id)
+		}
 	case ActionDNSTest:
 		for _, d := range s.DNSProfiles {
 			add("dns_profile", d)
@@ -522,6 +552,8 @@ type Need struct {
 	Covering *Approval
 	// OtherAgentRelease is an active approval for different bytes on the same host.
 	OtherAgentRelease AgentRelease
+	// firsts are the first delivery approvals that cover the action together.
+	firsts []Approval
 	// Named are the objects a single-use approval has to name.
 	Named []Ref
 	// Places are what a rollback restores, when the action is one.
@@ -544,12 +576,16 @@ func environment(ctx context.Context, q store.Querier, table, id string) (string
 
 // ProductionObjects returns the objects of the scope that are production.
 func ProductionObjects(ctx context.Context, q store.Querier, sc Scope) ([]string, error) {
+	return productionObjects(ctx, q, sc, func(table, id string) (string, error) { return environment(ctx, q, table, id) })
+}
+
+func productionObjects(ctx context.Context, q store.Querier, sc Scope, environment func(table, id string) (string, error)) ([]string, error) {
 	var out []string
 	check := func(table, label, id string) error {
 		if id == "" {
 			return nil
 		}
-		env, err := environment(ctx, q, table, id)
+		env, err := environment(table, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
@@ -738,7 +774,7 @@ func (s *Service) active(ctx context.Context, q store.Querier) ([]Approval, erro
 
 // Need says what the scope requires and what covers it. It reads only.
 func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, error) {
-	sc, err := sc.withTemplatePin(ctx, q)
+	sc, err := sc.withTemplatePin(ctx, q, "")
 	if err != nil {
 		return Need{}, err
 	}
@@ -801,6 +837,8 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 			why = "resubmitting an ambiguous AD CS request requires approval in every environment"
 		} else if sc.Action == ActionConfirmWorker {
 			why = "adopting a host from a network in no configured environment requires approval in every environment"
+		} else if sc.Action == ActionDeviceReplace {
+			why = "a replaced device gets the certificates and private keys of the recorded one, so it is named in an approval in every environment"
 		} else if sc.Action == ActionInitializeBinding {
 			why = "the first setup of a service binding requires its own approval in every environment"
 		} else {
@@ -836,6 +874,14 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 			}
 		}
 	}
+	if n.Covering == nil && !requiresMCP && !scoped {
+		if n.firsts, err = s.firstDeliveries(ctx, q, list, sc); err != nil {
+			return n, err
+		}
+		if len(n.firsts) != 0 {
+			n.Covering = &n.firsts[0]
+		}
+	}
 	names := make([]string, len(n.Named))
 	for i, r := range n.Named {
 		names[i] = r.String()
@@ -858,6 +904,8 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		n.Message = fmt.Sprintf("%s is %s (%s); standing approval %s covers it and has no end date", sc.Action, description, why, n.Covering.ID)
 	case n.Covering != nil && n.Covering.Kind == Standing:
 		n.Message = fmt.Sprintf("%s is %s (%s); standing approval %s covers it until %s", sc.Action, description, why, n.Covering.ID, n.Covering.Expires.UTC().Format(time.RFC3339))
+	case n.Covering != nil && n.Covering.Expires.IsZero():
+		n.Message = fmt.Sprintf("%s is %s (%s); approval %s covers it once", sc.Action, description, why, n.Covering.ID)
 	case n.Covering != nil:
 		n.Message = fmt.Sprintf("%s is %s (%s); single-use approval %s covers it once, until %s", sc.Action, description, why, n.Covering.ID, n.Covering.Expires.UTC().Format(time.RFC3339))
 	case n.Required == "standing_or_single_use":
@@ -915,7 +963,7 @@ func (s *Service) Admit(ctx context.Context, tx *sql.Tx, sc Scope, actor, usedBy
 	if sc.Action == ActionRenew {
 		sc.Job = usedBy
 	}
-	current, err := sc.withTemplatePin(ctx, tx)
+	current, err := sc.withTemplatePin(ctx, tx, usedBy)
 	if err != nil {
 		return "", err
 	}
@@ -946,12 +994,25 @@ func (s *Service) Admit(ctx context.Context, tx *sql.Tx, sc Scope, actor, usedBy
 	if n.Covering == nil {
 		return "", &RequiredError{Scope: sc, Need: n}
 	}
-	a := *n.Covering
+	if len(n.firsts) == 0 {
+		return s.spend(ctx, tx, *n.Covering, n, sc, actor, usedBy, req)
+	}
+	for _, a := range n.firsts {
+		n.Named = a.Objects
+		if _, err := s.spend(ctx, tx, a, n, sc, actor, usedBy, req); err != nil {
+			return "", err
+		}
+	}
+	return n.firsts[0].ID, nil
+}
+
+// spend records that the action uses the approval, and uses up a single-use one.
+func (s *Service) spend(ctx context.Context, tx *sql.Tx, a Approval, n Need, sc Scope, actor, usedBy string, req *mcpRequest) (string, error) {
 	if a.Kind == SingleUse {
 		if sc.Action == ActionRenew {
 			n.Named = a.Objects
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE approvals SET state='used',used_ms=?,used_by=? WHERE id=? AND state='active' AND expires_ms>?`,
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET state='used',used_ms=?,used_by=? WHERE id=? AND state='active' AND `+liveExpiry,
 			store.Ms(s.Clock.Now()), usedBy, a.ID, store.Ms(s.Clock.Now()))
 		if err != nil {
 			return "", err
@@ -1030,7 +1091,7 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			return "", err
 		}
 	}
-	sc, err := sc.withTemplatePin(ctx, q)
+	sc, err := sc.withTemplatePin(ctx, q, job.ID)
 	if err != nil {
 		return "", err
 	}
@@ -1121,6 +1182,10 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 		}
 		return id, err
 	}
+	root, err := separatedRoot(ctx, q, job)
+	if err != nil {
+		return "", err
+	}
 	replaced := ""
 	if job.ApprovalID != "" {
 		a, err := s.Get(ctx, q, job.ApprovalID)
@@ -1132,7 +1197,15 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 			// An approval for a first setup runs that first setup and nothing
 			// else, and only such an approval runs one.
 			case (a.Action == ActionInitializeBinding) != (sc.Action == ActionInitializeBinding):
-			case a.Kind == SingleUse && a.State == "used" && (a.UsedBy == job.ID || a.UsedBy == job.Params["covers_job"]) &&
+			case a.Action == ActionFirstDelivery && a.State == StateUsed && a.UsedBy == job.ID:
+				if byPerson && !s.Clock.Now().Before(a.Used.Add(RetryWindow)) {
+					break
+				}
+				places := strings.Split(job.Params["delivery_targets"], ",")
+				if covered, err := s.spentFirstDelivery(ctx, q, job.ID, places, sc); err != nil || covered {
+					return a.ID, err
+				}
+			case a.Kind == SingleUse && a.State == "used" && (a.UsedBy == job.ID || a.UsedBy == job.Params["covers_job"] || root.ID != "" && a.UsedBy == root.ID) &&
 				(!templateBoundAction(a.Action) || a.templateVersion() == sc.TemplateVersionID) && a.coversAgents(sc) &&
 				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport && sc.Action != ActionInitializeBinding) ||
 					(a.UsedBy == job.ID && a.names(sc))):
@@ -1233,7 +1306,7 @@ var objectTables = map[string]string{
 
 var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, ActionRenew, ActionDeliver, ActionRetry, ActionRollback, ActionRollbackCompensating,
 	ActionImportExisting, ActionExportKey,
-	ActionRetireImport, ActionImportOnly, ActionPair, ActionPinChange, ActionCredentialReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
+	ActionRetireImport, ActionImportOnly, ActionPair, ActionFirstDelivery, ActionPinChange, ActionCredentialReplace, ActionDeviceReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
 	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
 	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant}
 
@@ -1282,6 +1355,14 @@ func (s *Service) create(ctx context.Context, tx *sql.Tx, actor string, in Creat
 
 // insert records a validated grant within the caller's transaction.
 func (s *Service) insert(ctx context.Context, tx *sql.Tx, a Approval) error {
+	how := map[string]any{}
+	ConfirmationDetail(ctx, how)
+	return s.insertConfirmed(ctx, tx, a, how)
+}
+
+// insertConfirmed is insert for a grant whose confirmation is not the one of
+// this request. how is what the audit log says about it.
+func (s *Service) insertConfirmed(ctx context.Context, tx *sql.Tx, a Approval, how map[string]any) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO approvals(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'',NULL,'','',?,?)`,
 		a.ID, a.Kind, a.State, a.Action, a.encodedObjects(), a.CertificateID, a.CAProfileID, store.JSONString(a.BindingIDs), store.JSONString(a.Actions),
 		a.Reason, a.CreatedBy, store.Ms(a.Created), a.expiryMS(), a.Auto, a.Via); err != nil {
@@ -1292,7 +1373,7 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, a Approval) error {
 	}
 	detail := map[string]any{"kind": a.Kind, "action": a.Action, "objects": a.Objects, "certificate": a.CertificateID, "bindings": a.BindingIDs,
 		"actions": a.Actions, "expires_ms": a.auditExpiry(), "reason": a.Reason}
-	ConfirmationDetail(ctx, detail)
+	maps.Copy(detail, how)
 	if a.Auto {
 		detail["auto"] = true
 		audit.MCPDetail(ctx, detail)
@@ -1368,6 +1449,12 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				return s.draftReissue(ctx, q, &a, in.Objects)
 			}
 			limit := 20
+			if in.Action == ActionDeviceReplace {
+				if err := checkDeviceObjects(ctx, in.Objects); err != nil {
+					return err
+				}
+				limit = 503 + MaxDeviceCAs
+			}
 			if in.Action == ActionTemplateAssign {
 				limit = 102
 			}
@@ -1380,6 +1467,10 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					if !slices.Contains([]string{"0", "1", "3", "4", "5"}, o.ID) {
 						return invalid("invalid ACME revocation reason")
 					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
+				if in.Action == ActionDeviceReplace && slices.Contains([]string{DeviceType, DeviceKeyType, DeviceCAType}, o.Type) {
 					a.Objects = append(a.Objects, o)
 					continue
 				}
@@ -1451,6 +1542,13 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					a.Objects = append(a.Objects, PairRef(kind, parsed))
 					continue
 				}
+				if o.Type == firstDeliveryType {
+					if in.Action != ActionPair && in.Action != ActionFirstDelivery || !handoffHash.MatchString(o.ID) {
+						return invalid("the first delivery is written as in its preview")
+					}
+					a.Objects = append(a.Objects, o)
+					continue
+				}
 				table := objectTables[o.Type]
 				if table == "" {
 					return invalid("unknown object type %q", o.Type)
@@ -1472,6 +1570,10 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					}
 				}
 				a.Objects = append(a.Objects, o)
+			}
+			if in.Action == ActionFirstDelivery {
+				a.Expires = time.Time{}
+				return draftFirstDelivery(ctx, q, &a)
 			}
 			if in.RenewalJobID != "" {
 				return s.bindRenewal(ctx, q, &a, in.RenewalJobID)
@@ -1548,24 +1650,15 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			if err != nil {
 				return err
 			}
-			// A replacement must respect the same fresh confirmation rules
-			// as removing an end date or taking over an approval in place.
+			// Without a new proof the person must have seen what is replaced.
 			confirmed, _ := ctx.Value(confirmationKey{}).(confirmation)
 			if in.ScopeHash != "" || confirmed.proof.Reused {
-				hash, previous, err := replacementHash(ctx, q, cert, a.standing.Scope, now)
+				hash, _, err := replacementHash(ctx, q, cert, a.standing.Scope, now)
 				if err != nil {
 					return err
 				}
 				if in.ScopeHash != hash {
 					return fmt.Errorf("%w: the standing approval scope changed. Review it again", ErrUnavailable)
-				}
-				if confirmed.proof.Reused && previous != nil {
-					if previous.ApproverDisabled {
-						return invalid("confirm again to replace this approval because the previous approver no longer has global administrator access")
-					}
-					if previous.ExpiresAt != nil && a.Expires.IsZero() {
-						return invalid("confirm again to remove the existing approval's end date")
-					}
 				}
 			}
 			if len(in.Actions) == 0 {
@@ -1586,6 +1679,9 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 				return invalid("name the actions it allows: %s", strings.Join(StandingActions, ", "))
 			}
 			in.Actions = allowed
+			if slices.Contains(allowed, ActionDeliver) && len(in.BindingIDs) == 0 && !in.keepAgents {
+				return invalid("choose at least one destination, or leave delivery out: without a destination nothing would be delivered")
+			}
 			for _, b := range in.BindingIDs {
 				var cert2 string
 				if err := q.QueryRowContext(ctx, `SELECT certificate_id FROM bindings WHERE id=?`, b).Scan(&cert2); err != nil {
@@ -1658,7 +1754,7 @@ func (s *Service) revoke(ctx context.Context, tx *sql.Tx, actor, id string, enro
 // Sweep writes the audit row of every approval that expired without being used.
 func (s *Service) Sweep(ctx context.Context) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE state='active' AND expires_ms<=? AND NOT (kind='standing' AND expires_ms=0) AND expiry_noted=0`, store.Ms(s.Clock.Now()))
+		rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE state='active' AND expires_ms<=? AND expires_ms<>0 AND expiry_noted=0`, store.Ms(s.Clock.Now()))
 		if err != nil {
 			return err
 		}

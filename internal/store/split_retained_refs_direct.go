@@ -51,17 +51,18 @@ func retainedReferenceFields(slot string) (string, bool) {
 
 // Inspections have no delivery. If there is one, bind its complete consumer
 // chain as well as the operation's own host and job. Never use call_key.
+// A consumer that was removed or moved since, and a deleted host, are ordinary
+// history: their connection is recorded as it is now, 0 for none.
 const retainedOperationFields = `r.id,r.host_id,r.job_id,
 	(SELECT j.subject_type FROM main.jobs j WHERE j.id=r.job_id AND j.subject_type IN ('worker_host','binding','deployment','certificate')),
 	(SELECT j.subject_id FROM main.jobs j WHERE j.id=r.job_id),
 	CASE WHEN json_type(r.operation,'$.kind') IS NULL THEN 0
 		WHEN json_extract(r.operation,'$.kind') IN ('inventory','import_pfx','bind','read_binding','remove_old',
 			'preflight_binding','initialize_binding') THEN json_extract(r.operation,'$.kind') END,
-	(SELECT h.connection_id FROM main.worker_hosts h WHERE h.id=r.host_id),
+	(SELECT ifnull(h.connection_id,0) FROM main.worker_hosts h WHERE h.id=r.host_id),
 	ifnull(r.delivery_id,0),
 	CASE WHEN r.delivery_id IS NULL THEN 0 ELSE (SELECT d.consumer_id FROM main.deployments d WHERE d.id=r.delivery_id) END,
 	CASE WHEN r.delivery_id IS NULL THEN 0 ELSE (SELECT d.version_id FROM main.deployments d WHERE d.id=r.delivery_id) END,
 	CASE WHEN r.delivery_id IS NULL THEN 0 ELSE (SELECT d.certificate_id FROM main.deployments d WHERE d.id=r.delivery_id) END,
-	CASE WHEN r.delivery_id IS NULL THEN 0 ELSE (SELECT c.connection_profile_id FROM main.deployments d
-		JOIN main.consumers c ON c.id=d.consumer_id JOIN main.worker_hosts h ON h.connection_id=c.connection_profile_id
-		WHERE d.id=r.delivery_id AND h.id=r.host_id) END`
+	CASE WHEN r.delivery_id IS NULL THEN 0 ELSE (SELECT ifnull(c.connection_profile_id,0) FROM main.deployments d
+		JOIN main.consumers c ON c.id=d.consumer_id WHERE d.id=r.delivery_id) END`

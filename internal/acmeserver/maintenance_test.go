@@ -298,3 +298,58 @@ func TestCSRUnsignedRequestExpires(t *testing.T) {
 		t.Fatalf("expired draft remains in inventory: %v", err)
 	}
 }
+
+// A registration credential is needed until it is revoked or has registered an
+// account. After that nothing asks for it, and it must not stay unreadable.
+func TestSpentRegistrationCredentialsAreErased(t *testing.T) {
+	t.Parallel()
+	f := setup(t, clock.Real(), nil)
+	p := f.profile(t, "Spent credentials", dns01)
+	revoked, _ := f.eab(t, p)
+	f.enroll(t, p)
+	unused, _ := f.eab(t, p)
+	if _, err := f.server.db().ExecContext(f.ctx, `UPDATE secrets SET ciphertext=zeroblob(64) WHERE purpose=?`, eabPurpose); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := func() (out []string) {
+		t.Helper()
+		rows, err := f.server.db().QueryContext(f.ctx, `SELECT id,secret_id FROM acmes_eab ORDER BY rowid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs := map[string]string{}
+		for rows.Next() {
+			var id, ref string
+			if err := rows.Scan(&id, &ref); err != nil {
+				t.Fatal(err)
+			}
+			refs[id] = ref
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		for id, ref := range refs {
+			value, err := f.server.ca.Keys.Get(f.ctx, f.server.db(), ref, id, eabPurpose)
+			value.Zero()
+			if err != nil {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	if got := unreadable(); len(got) != 3 {
+		t.Fatalf("prepared %v", got)
+	}
+	if err := f.server.RevokeEAB(f.ctx, "admin", p.ID, revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := unreadable(); len(got) != 2 {
+		t.Fatalf("revoking left %v", got)
+	}
+	if err := f.server.Sweep(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := unreadable(); len(got) != 1 || got[0] != unused.ID {
+		t.Fatalf("after the sweep: %v, want only %s", got, unused.ID)
+	}
+}

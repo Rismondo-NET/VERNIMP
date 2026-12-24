@@ -2,11 +2,6 @@
    panel, the approvals screen and the pieces the settings screens share. Tokens only: every colour
    comes from theme.css, so both themes are covered by the same rules. */
 
-.approval-reason {
-  margin-top: var(--space-2);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
 #approval-rows .history-detail dl {
   grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
@@ -124,6 +119,9 @@
 .row-actions {
   justify-content: flex-start;
 }
+td .row-actions > button {
+  white-space: nowrap;
+}
 .row-actions .action-slot {
   display: inline-flex;
   flex-direction: column;
@@ -218,7 +216,7 @@
   grid-column: 2;
   grid-row: 1;
 }
-.test-steps .status-chip {
+.test-steps .state {
   grid-column: 1;
   grid-row: 1;
 }
@@ -238,7 +236,7 @@
   .test-steps li {
     grid-template-columns: minmax(0, 1fr);
   }
-  .test-steps :is(small, strong, .status-chip) {
+  .test-steps :is(small, strong, .state) {
     grid-column: 1;
     grid-row: auto;
   }

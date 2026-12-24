@@ -64,7 +64,7 @@
             const c = await read('consumer', { id: summary.id });
             if (!c || c.id !== summary.id || c.connectionProfileId !== id || c.adapterType !== profile.adapter ||
                 c.environment !== host.environment || c.agentPlatform === 'linux' || !Array.isArray(c.bindings)) {
-              record.error = 'A consumer changed or could not be read. Refresh before continuing.';
+              record.error = 'A system changed or could not be read. Refresh before continuing.';
               continue;
             }
             record.services.push({ id: c.id, name: c.name });
@@ -179,7 +179,7 @@
     if (pending) return plan('running', pending, 'Open job', '#jobs/' + encodeURIComponent(check.jobId));
     if (!latest || Date.parse(latest.notAfter) <= now)
       return plan('fix', 'No valid version for delivery.', 'Open certificate', '#certificates/' + encodeURIComponent(b.certificateId));
-    if (c.paused) return plan('fix', 'Scheduling paused.', 'Review consumer', '#consumers/' + encodeURIComponent(c.id));
+    if (c.paused) return plan('fix', 'Scheduling paused.', 'Open system', '#consumers/' + encodeURIComponent(c.id));
     // Setup can still be checked in Inspect only. Nothing here changes mode or roles.
     if (role && (host.mode !== 'inspect' || host.windows_role_report === 'blocked' || (d && !stopped)))
       return plan('fix', role, 'Review host', '');
@@ -261,7 +261,7 @@
       : problem || !V.firstSetup.canCheck() ? linkButton('Review host', hostLink)
       : services.length ? services.map(c => linkButton(services.length === 1 ? 'Add LDAPS binding' : `Bind on ${c.name}`,
         `#consumers/${encodeURIComponent(c.id)}/bind?kind=ldaps&place=ldaps`))
-      : linkButton('Add a consumer', `#consumers/new?connection=${encodeURIComponent(h.connection_profile_id)}&kind=ldaps&place=ldaps`);
+      : linkButton('Add a system', V.secure.href(h.connection_profile_id, { place: 'ldaps' }));
     const selected = row.selection && leaf(row, item, row.selection, '', 'Agent read-back', row.selectedAt);
     return [
       html`<a class="break" href="${hostLink}"><strong>${h.hostname}</strong></a>${h.display_name && html`<small class="break">${h.display_name}</small>`}
@@ -281,7 +281,7 @@
 
   let loading;
   V.views.ldaps = {
-    section: 'hosts', parent: ['hosts', 'Hosts'], title: 'LDAPS overview',
+    section: 'hosts', parent: ['systems?show=agents', 'Agents'], title: 'LDAPS overview',
     holdRefresh: () => loading === V.current.token,
     async load() {
       if (!canRead()) return null;
@@ -290,7 +290,7 @@
       finally { if (loading === token) loading = undefined; }
     },
     render(data, { group } = {}) {
-      if (!data || !canRead()) return ui.empty('LDAPS overview unavailable', 'Open Hosts to see your available computers.', linkButton('Open hosts', '#hosts'));
+      if (!data || !canRead()) return ui.empty('LDAPS overview unavailable', 'Open Agents to see your available computers.', linkButton('Open Agents', '#systems?show=agents'));
       const { rows, jobsMissing } = data;
       const selected = groupOf(group);
       const counts = Object.keys(groups).map(key => [key, rows.filter(r => r.group === key)]);
@@ -312,7 +312,7 @@
               ${table(['Host', 'Observed on port 636', 'Intended certificate', 'Next step'],
                 list.flatMap(row => (row.items || [null]).map(item => cells(row, item, selected))), groups[key])}`
               : ui.empty('No hosts in this group', 'Choose another group or view all hosts.', linkButton('Show all', path)), { count: list.length }))}`
-          : ui.empty('No LDAPS hosts to show', 'Open an enrolled Windows host and review its last inspection.', linkButton('Open hosts', '#hosts'))}
+          : ui.empty('No LDAPS hosts to show', 'Open an enrolled Windows computer and review its last inspection.', linkButton('Open Agents', '#systems?show=agents'))}
       </div>`;
     },
   };

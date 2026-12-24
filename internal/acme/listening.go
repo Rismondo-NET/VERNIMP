@@ -101,7 +101,7 @@ func (s *Issuer) eachListening(ctx context.Context, sub subject, look func(conte
 // listener of this server. A certificate without such a name passes. A name that
 // cannot be judged now does not hide another one that leads elsewhere.
 func (s *Issuer) ReachNames(ctx context.Context, certificateID string) error {
-	sub, err := s.load(ctx, certificateID)
+	sub, err := s.load(ctx, certificateID, "")
 	if err != nil {
 		return err
 	}
@@ -123,20 +123,37 @@ func (s *Issuer) ReachNames(ctx context.Context, certificateID string) error {
 // ReadyNames says whether this server refuses to answer for a name of the
 // certificate, because the listener is off for example. It asks nobody.
 func (s *Issuer) ReadyNames(ctx context.Context, certificateID string) error {
-	sub, err := s.load(ctx, certificateID)
+	sub, err := s.load(ctx, certificateID, "")
 	if err != nil {
 		return err
 	}
-	return s.eachListening(ctx, sub, func(ctx context.Context, p store.DNSProfile, name string) error {
+	return s.readyNames(ctx, sub)
+}
+
+// readyNames asks for every name, so that all of them wait for one decision
+// and not one after the other. A refusal comes before a wait.
+func (s *Issuer) readyNames(ctx context.Context, sub subject) error {
+	var waits error
+	err := s.eachListening(ctx, sub, func(ctx context.Context, p store.DNSProfile, name string) error {
 		prov, err := s.provider(ctx, p)
 		if err != nil {
 			return err
 		}
-		if l, ok := prov.(dnsprovider.Listening); ok {
-			return l.Ready(ctx, name)
+		l, ok := prov.(dnsprovider.Listening)
+		if !ok {
+			return nil
 		}
-		return nil
+		var wait *engine.Wait
+		if err = l.Ready(ctx, name); errors.As(err, &wait) {
+			waits = err
+			return nil
+		}
+		return err
 	})
+	if err == nil {
+		err = waits
+	}
+	return err
 }
 
 // listeningAnswers are the answers of one order on the listeners, by challenge

@@ -194,7 +194,12 @@ func TestConsumerUseReadsEveryFormOfApproval(t *testing.T) {
 	if u := use("cns_target"); u != (ConsumerUse{Bindings: 1, LiveApprovals: 2}) {
 		t.Fatalf("the target's own approvals: %+v", u)
 	}
-	exec(`UPDATE approvals SET state='revoked' WHERE id IN ('std_target','su_binding')`)
+	exec(approval, "su_first", "single_use", "active", "first_delivery", `[{"type":"binding","id":"b_target"}]`, `["b_target"]`, noEnd, "")
+	exec(approval, "su_ended", "single_use", "active", "deliver", `[{"type":"consumer","id":"cns_target"}]`, `null`, noEnd, "")
+	if u := use("cns_target"); u != (ConsumerUse{Bindings: 1, LiveApprovals: 3}) {
+		t.Fatalf("with an approval of a first delivery, which has no end date: %+v", u)
+	}
+	exec(`UPDATE approvals SET state='revoked' WHERE id IN ('std_target','su_binding','su_first')`)
 	exec(`DELETE FROM bindings WHERE id='b_target'`)
 	if u := use("cns_target"); u.InUse() {
 		t.Fatalf("revoked approvals hold the consumer: %+v", u)
@@ -220,5 +225,44 @@ func TestConsumerUseReadsEveryFormOfApproval(t *testing.T) {
 				t.Fatalf("an expired unreadable approval still holds: %+v", u)
 			}
 		})
+	}
+}
+
+// One rule says whether a service reload is settled.
+func TestOpenServiceApply(t *testing.T) {
+	t.Parallel()
+	q := open(t).SQL()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := q.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,next_run_ms,created_ms,updated_ms) VALUES('j','deploy','j','deployment','d','succeeded',0,0,0)`)
+	for _, tc := range []struct {
+		states []string // in the order the job recorded them for one place
+		open   int
+	}{
+		{[]string{"intended"}, 1},
+		{[]string{"applied"}, 0},
+		{[]string{"confirmed"}, 0},
+		{[]string{"superseded"}, 0},
+		{[]string{"restart"}, 1},
+		{[]string{"restart", "intended"}, 1},
+		{[]string{"restart", "applied"}, 0},
+	} {
+		exec(`DELETE FROM service_apply_journal`)
+		for i, state := range tc.states {
+			exec(`INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES(?,'j','b','s',?,1)`, i, state)
+		}
+		// The restart of another place settles nothing here.
+		exec(`INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('other','j','c','s','applied',1)`)
+		var n int
+		if err := q.QueryRowContext(t.Context(), `SELECT count(*) FROM service_apply_journal a WHERE `+OpenServiceApply).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != tc.open {
+			t.Errorf("%v: %d open, want %d", tc.states, n, tc.open)
+		}
 	}
 }

@@ -20,7 +20,7 @@ func retainedLinuxReferences(ctx context.Context, tx *sql.Tx, enc *json.Encoder)
 			`main.bindings r JOIN json_tree(r.params) p`},
 		// binding_key can contain an entire parameter map. Use the stable
 		// historical binding ID, requiring it to identify exactly one row.
-		{"deployment_bindings", `r.deployment_id,r.binding_id,d.consumer_id,c.connection_profile_id,d.certificate_id,d.version_id,r.kind,
+		{"deployment_bindings", `r.deployment_id,r.binding_id,d.consumer_id,ifnull(c.connection_profile_id,0),d.certificate_id,d.version_id,r.kind,
 			CASE WHEN (SELECT count(*) FROM main.deployment_bindings b
 				WHERE b.deployment_id=r.deployment_id AND b.binding_id=r.binding_id)=1 THEN 1 END`,
 			`main.deployment_bindings r LEFT JOIN main.deployments d ON d.id=r.deployment_id

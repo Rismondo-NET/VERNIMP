@@ -16,8 +16,8 @@ import (
 // serverFields are the address and trust of an API the operator runs.
 func serverFields(example string) []dnsprovider.Field {
 	return []dnsprovider.Field{
-		{Name: "server", Description: "API address", Required: true,
-			Hint: "Enter the HTTPS base URL, for example " + example + ". Staging and production profiles need a public address. Private addresses work in lab profiles only."},
+		{Name: "server", Description: "API address", Required: true, Placeholder: example,
+			Hint: "The HTTPS base URL. Staging and production profiles need a public address. Private addresses work in lab profiles only."},
 		{Name: "roots_pem", Description: "HTTPS CA certificates (PEM)", Multiline: true,
 			Hint: "Leave blank to use system trust. Pasted CA certificates replace system trust for this API only."},
 	}

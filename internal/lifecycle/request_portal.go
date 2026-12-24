@@ -11,6 +11,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -210,9 +211,14 @@ func (a Acting) prepareNewRequest(ctx context.Context, tx *sql.Tx, req *store.Ce
 		if err != nil {
 			return invalid("%v", err)
 		}
-		_, policy, err := pki.CSRPublicKey(req.CSR)
+		public, policy, err := pki.CSRPublicKey(req.CSR)
 		if err != nil {
 			return invalid("the request has no usable CSR")
+		}
+		if leaked, err := store.PublicKeyLeaked(ctx, tx, public); err != nil {
+			return err
+		} else if leaked {
+			return invalid("%s", cause.KeyLeakedReason())
 		}
 		req.Input.KeyPolicy = string(policy)
 	}
@@ -241,6 +247,13 @@ func (a Acting) prepareExistingRequest(ctx context.Context, tx *sql.Tx, req *sto
 		return invalid("%v", err)
 	}
 	req.TeamID, req.Environment = c.OwnerTeamID, c.Environment
+	if req.Kind == store.RequestRenew { // it uses the same CSR
+		if leaked, err := store.LeakedRequest(ctx, tx, c.ID); err != nil {
+			return err
+		} else if leaked {
+			return invalid("%s", cause.KeyLeakedReason())
+		}
+	}
 	req.Input = store.RequestInput{CertificateID: c.ID, CertificateName: c.Name, Names: c.Names, CAProfileID: c.CAProfileID, DNSProfileIDs: c.DNSProfileIDs, TemplateID: c.TemplateID, TemplateVersionID: c.TemplateVersionID, KeyPolicy: c.KeyPolicy}
 	if req.Kind == store.RequestRevoke {
 		v, err := store.LatestVersion(ctx, tx, c.ID)
@@ -268,6 +281,26 @@ func (a Acting) CertificateRequests(ctx context.Context) ([]store.CertificateReq
 		return nil, err
 	}
 	return store.ListCertificateRequests(ctx, a.s.DB.SQL(), a.who.ID, a.teamScope().RequestReviewTeams(), authz.Allow(a.who.Role, authz.Manage))
+}
+
+// WaitingRequests counts the requests of people and of devices that wait for a
+// decision this person may take.
+func (a Acting) WaitingRequests(ctx context.Context) (int, error) {
+	if err := a.allow(authz.Requests); err != nil {
+		return 0, err
+	}
+	waiting, err := store.CountRequestsToReview(ctx, a.s.DB.SQL(), a.who.ID, a.teamScope().RequestReviewTeams(), authz.Allow(a.who.Role, authz.Manage))
+	if err != nil {
+		return 0, err
+	}
+	devices := 0
+	if a.allow(authz.Manage) == nil {
+		if err := a.s.DB.SQL().QueryRowContext(ctx, `SELECT count(*) FROM device_requests r JOIN worker_hosts h ON h.id=r.host_id
+			WHERE h.deleted_ms IS NULL AND r.decision IS NULL`).Scan(&devices); err != nil {
+			return 0, err
+		}
+	}
+	return waiting + devices, nil
 }
 
 // RecentCertificateRequests returns the newest of the same requests for search,

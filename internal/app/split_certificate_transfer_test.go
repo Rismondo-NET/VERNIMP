@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
@@ -92,7 +93,7 @@ func TestSplitCertificateTransfer(t *testing.T) {
 				}
 				sourceValid := carried || name == "writer drift" || name == "missing version" || name == "shadow"
 				for _, ring := range []*vault.Vault{from, to} {
-					unreadable, lost, ok := splitUnreadableKeys(ctx, left, plan, ring, nil)
+					unreadable, lost, ok := splitUnreadableKeys(ctx, left, plan, ring, nil, clock.Real().Now())
 					if !ok || len(lost) != 0 || (len(unreadable) == 0) != (sourceValid && ring == from) {
 						t.Fatal("source validation mismatch")
 					}

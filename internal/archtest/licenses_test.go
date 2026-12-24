@@ -246,11 +246,12 @@ func TestThirdPartyNoticesAreComplete(t *testing.T) {
 }
 
 // artwork are the files of the repository that are not text. All were made for
-// VERNIMP. Name a new one here only when its origin and license are known.
+// VERNIMP except the Lato fonts (SIL Open Font License 1.1, see REUSE.toml). Name a new one here only when its origin and license are known.
 var artwork = []string{
 	"docs/images/overview-dark.png", "docs/images/overview.png",
 	"web/brand/apple-touch-icon.png", "web/brand/favicon-32.png", "web/brand/icon-192.png", "web/brand/icon-512.png",
 	"web/brand/mark-512.png", "web/brand/mark-dark-512.png", "web/brand/sign-in-art.jpg",
+	"web/static/fonts/Lato-Bold.ttf", "web/static/fonts/Lato-Regular.ttf", "web/static/fonts/Lato-Semibold.ttf",
 	"worker/windows/setup/installer.ico",
 }
 
@@ -271,7 +272,7 @@ func foreign(text string) string {
 func TestRepositoryHoldsNoForeignFiles(t *testing.T) {
 	t.Parallel()
 	root := os.DirFS("../..")
-	texts := []string{"LICENSE", "LICENSES/" + vernimp.SPDX + ".txt", "THIRD-PARTY-NOTICES", "internal/archtest/licenses_test.go"}
+	texts := []string{"LICENSE", "LICENSES/" + vernimp.SPDX + ".txt", "LICENSES/OFL-1.1.txt", "THIRD-PARTY-NOTICES", "internal/archtest/licenses_test.go"}
 	known := map[string]bool{}
 	files := 0
 	for _, path := range repositoryFiles(t) {

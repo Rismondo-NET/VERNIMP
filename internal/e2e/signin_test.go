@@ -742,16 +742,16 @@ func TestDirectorySignInThatSucceedsCostsTheSourceNothing(t *testing.T) {
 	w := newWorld(t)
 	w.app.API.Limits = httpapi.Limits{SignInBurst: 3, SignInEvery: time.Hour}
 	d := activateDirectory(w)
-	for range 8 {
+	for range 20 {
 		w.directorySignIn(d, entradouble.Operator)
 	}
 	// One that is only started keeps its token.
-	for range 3 {
+	for range 18 {
 		w.newClient().leave()
 	}
 	status, location, _ := w.newClient().navigate("GET", signInStart, nil)
 	if status != http.StatusSeeOther || problemOf(location) != "sign_in_busy" {
-		t.Errorf("a fourth sign-in that was never finished: %d %s", status, location)
+		t.Errorf("one more sign-in that was never finished: %d %s", status, location)
 	}
 }
 

@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -130,7 +131,13 @@ func (s *Service) clockAlerts(ctx context.Context, all map[string]*clockState) e
 		message := strings.Join(parts, " ")
 		switch {
 		case message != "" && message != said[ca.ID]:
-			errs = append(errs, s.Audit.RaiseAlertWithEvidence(ctx, db, "ca_profile", ca.ID, ConditionClockOffset, message, evidence))
+			errs = append(errs, s.DB.Tx(ctx, func(tx *sql.Tx) error {
+				if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "ca_profile", ca.ID, ConditionClockOffset, message, evidence); err != nil {
+					return err
+				}
+				// The console words the alert by its reason, as the message about it does.
+				return store.SetAlertEvidence(ctx, tx, "ca_profile", ca.ID, ConditionClockOffset, evidence)
+			}))
 		case message == "" && !st.unconfirmed && said[ca.ID] != "":
 			errs = append(errs, s.Audit.CloseAlert(ctx, db, "ca_profile", ca.ID, ConditionClockOffset))
 		}

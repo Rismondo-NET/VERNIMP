@@ -160,7 +160,6 @@ func TestSplitPendingRestart(t *testing.T) {
 		for _, cell := range a.splitCells {
 			if !cell.Default && cycle == 0 {
 				pendingOpenOrder(t, cell)
-				refuseState(t, a, added, "active", "suspended")
 				_, err := cell.DB.SQL().ExecContext(ctx, `UPDATE steps SET state='unknown' WHERE job_id='issuing' AND name='validate'`)
 				splitCheck(t, err)
 				if stop, err := storage.stop(ctx, a); !errors.Is(err, tenancy.ErrUnavailable) || stop.digest() != [32]byte{} {
@@ -334,14 +333,18 @@ func TestSplitPendingBoundaries(t *testing.T) {
 	if !cell.admission.closeIdle() {
 		t.Fatal("cannot fence test cell")
 	}
-	if unlock := drainForHandoff(ctx, a.splitCells, true, func() bool { return true }); unlock != nil {
-		unlock()
-		t.Fatal("accepted pending work in an already fenced cell")
+	// A tenant that is being suspended is fenced already. Its waiting work does
+	// not hold up a stop.
+	unlock := drainForHandoff(ctx, a.splitCells, true, func() bool { return true })
+	if unlock == nil {
+		t.Fatal("waiting work in a fenced cell held up the stop")
 	}
-	if cell.admission.open() || !a.splitCells[0].admission.open() {
-		t.Fatal("refusal changed existing admission")
+	unlock()
+	if cell.admission.open() || a.splitCells[0].admission.open() {
+		t.Fatal("a confirmed stop left a cell open")
 	}
 	cell.admission.reopen()
+	a.splitCells[0].admission.reopen()
 	for _, tc := range []struct{ name, change string }{
 		{"running", `UPDATE jobs SET state='running' WHERE id='issuing'`},
 		{"wrong-certificate", `UPDATE jobs SET subject_id='other' WHERE id='issuing'`},

@@ -48,6 +48,9 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard renamed", "currentName": "lab wildcard"})
 	c.must(204, "PUT", certificate+"/name", map[string]any{"name": "lab wildcard", "currentName": "lab wildcard renamed"})
 	c.must(200, "GET", "/api/v1/search?q=lab", nil)
+	c.must(200, "GET", "/api/v1/incidents", nil)
+	c.must(200, "GET", "/api/v1/systems", nil)
+	c.must(200, "GET", "/api/v1/systems/"+w.consumerID, nil)
 	days := w.get(certificate)["renewBeforeDays"]
 	c.must(204, "PUT", certificate+"/renewal-timing", map[string]any{"renewBeforeDays": 20, "currentRenewBeforeDays": days})
 	// Last of the consumer routes: the pairing ends, nothing is written.
@@ -122,10 +125,6 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	w.exercised[expiredRoute] = exerciseExpiredKeyErasure(t).exercised[expiredRoute]
 	w.exercised[cleanupReauthRoute] = exerciseCleanupReauth(t).exercised[cleanupReauthRoute]
 
-	// An email is sent again only after an unknown or a failed outcome.
-	const sendAgain = "POST /api/v1/customer-reports/{id}/send-again"
-	w.exercised[sendAgain] = exerciseReportEmailRepeat(t).exercised[sendAgain]
-
 	switched := exerciseBindingSwitch(t)
 	for _, key := range []string{
 		"POST /api/v1/consumers/{id}/bindings/{bindingId}/switch-preview",
@@ -150,6 +149,10 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	w.exercised[create] = exerciseTenantCreate(t).exercised[create]
 	stateKey := "POST " + tenantStateURL
 	w.exercised[stateKey] = exerciseTenantState(t).exercised[stateKey]
+	trust := exerciseConnectionTrust(t)
+	for _, key := range []string{"PUT /api/v1/connection-profiles/{id}/trusted-roots", "POST /api/v1/connection-profiles/{id}/trusted-roots/review"} {
+		w.exercised[key] = trust.exercised[key]
+	}
 	saml := exerciseTenantSAMLConfiguration(t)
 	for _, key := range []string{"GET " + tenantSAMLURL, "POST " + tenantSAMLURL} {
 		w.exercised[key] = saml.exercised[key]
@@ -162,9 +165,40 @@ func TestEveryEndpointAnswers(t *testing.T) {
 	for _, key := range []string{"GET /api/v1/tenants", "POST /api/v1/tenants/rename", "POST /api/v1/tenants/retention", "POST /api/v1/tenants/restore", "POST " + networksURL, "POST " + networksReviewURL} {
 		w.exercised[key] = registry.exercised[key]
 	}
+	control := exerciseTenantControl(t)
+	for _, key := range []string{"POST /api/v1/tenants/delete", "POST /api/v1/tenants/deletion-wait", "GET /api/v1/tenants/{id}/contents"} {
+		w.exercised[key] = control.exercised[key]
+	}
 	installation := exerciseInstallationAlerts(t)
 	for _, key := range installationRoutes {
 		w.exercised[key] = installation.exercised[key]
+	}
+
+	// Whatever stopped for good is closed, retired or removed.
+	for _, ended := range []struct {
+		world *world
+		keys  []string
+	}{
+		{exerciseCARetirement(t), []string{"GET /api/v1/ca-profiles/{id}/retirement", "POST /api/v1/ca-profiles/{id}/retire"}},
+		{exerciseDNSMove(t), []string{"GET /api/v1/dns-profiles/{id}/retirement", "POST /api/v1/dns-profiles/{id}/retire", "POST /api/v1/dns-profiles/{id}/replacement"}},
+		{exerciseCertificateChange(t), []string{"POST /api/v1/certificates/{id}/change/review", "POST /api/v1/certificates/{id}/change/reauth", "POST /api/v1/certificates/{id}/change"}},
+		{exerciseOrderClose(t), []string{"POST /api/v1/jobs/{id}/close/review", "POST /api/v1/jobs/{id}/close"}},
+		{exerciseRunNow(t), []string{"POST /api/v1/jobs/{id}/run-now"}},
+		{exerciseRepair(t), []string{"GET /api/v1/repairs", "POST /api/v1/repairs"}},
+		{exerciseDraftRemoval(t), []string{"DELETE /api/v1/discovery/sightings/{id}/claim/draft"}},
+		{exerciseLeakedKeyReport(t), []string{"POST /api/v1/certificates/{id}/versions/{versionId}/leaked-key", "DELETE /api/v1/certificates/{id}/leaked-key"}},
+		{exerciseMonitorRemoval(t), []string{"DELETE /api/v1/discovery/monitored-endpoints/{id}"}},
+	} {
+		for _, key := range ended.keys {
+			w.exercised[key] = ended.world.exercised[key]
+		}
+	}
+
+	settings := exerciseServerSettings(t)
+	for key := range settings.exercised {
+		if strings.Contains(key, serverSettings) {
+			w.exercised[key] = true
+		}
 	}
 
 	for _, r := range httpapi.Routes() {

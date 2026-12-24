@@ -144,6 +144,20 @@ func TestDeviceThatChangedIdentityIsStoppedBeforeAnyWrite(t *testing.T) {
 	}
 	w.expect(w.deployment(), "state", "failed")
 	w.expectCause(w.deployment()["failure"], "device_identity_changed", "error")
+	// The connection says so too, for as long as the alert is open.
+	answersAsAnother := func() any {
+		t.Helper()
+		for _, p := range objects(w.get("/api/v1/connection-profiles")["connectionProfiles"]) {
+			if p["id"] == w.connID {
+				return p["anotherDeviceAnswers"]
+			}
+		}
+		t.Fatal("connection not found")
+		return nil
+	}
+	if answersAsAnother() != true {
+		t.Error("the connection does not say that another device answers")
+	}
 	if got := w.profile(w.connID).DeviceIdentity; got != fortios.Type+":"+right {
 		t.Errorf("the recorded identity changed to %q", got)
 	}
@@ -154,6 +168,9 @@ func TestDeviceThatChangedIdentityIsStoppedBeforeAnyWrite(t *testing.T) {
 	w.drive()
 	if got := w.openAlerts(); slices.Contains(got, deploy.ConditionDeviceIdentity) {
 		t.Errorf("the alert stays open after the right device is back: %v", got)
+	}
+	if got := answersAsAnother(); got != nil {
+		t.Errorf("the connection still says that another device answers: %v", got)
 	}
 }
 

@@ -106,3 +106,32 @@ func TestVCenterPreservesServedIPSANs(t *testing.T) {
 		t.Fatalf("refused the same address with a different representation: %v", err)
 	}
 }
+
+// Before an order there is no certificate yet, only the type of its key and the
+// issuers that are known.
+func TestVCenterRefusesKeysBeforeTheOrder(t *testing.T) {
+	t.Parallel()
+	_, _, req := vcenterDelivery(t)
+	ec, err := pki.GenerateKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := *req.Bundle.Chain[0]
+	other.PublicKey = ec.Public()
+	a, place := New(), adapters.Binding{Kind: KindMachineSSL}
+	for name, c := range map[string]struct {
+		err  error
+		code string
+	}{
+		"RSA key":          {a.CheckPlaceKey(place, pki.RSA3072), ""},
+		"default key":      {a.CheckPlaceKey(place, ""), ""},
+		"ECDSA key":        {a.CheckPlaceKey(place, pki.ECDSAP256), cause.VCenterCertificateKeyType},
+		"unknown issuers":  {a.CheckPlaceIssuers(place, nil), ""},
+		"RSA issuer":       {a.CheckPlaceIssuers(place, req.Bundle.Chain), ""},
+		"one ECDSA issuer": {a.CheckPlaceIssuers(place, []*x509.Certificate{req.Bundle.Chain[0], &other}), cause.VCenterCertificateKeyType},
+	} {
+		if got := cause.Of(c.err).Code; (c.err != nil) != (c.code != "") || got != c.code {
+			t.Errorf("%s: %v", name, c.err)
+		}
+	}
+}

@@ -87,7 +87,7 @@
           </div>
           <small id="device-code-hint">Open Request certificate in the agent tray, or run <code>sudo vernimp-agent request</code> on Linux. The code has 10 characters and is valid for up to 10 minutes.</small>
         </div>
-        <p class="code-verified" id="device-code-verified" hidden><span class="status-chip success">Code accepted</span>
+        <p class="code-verified" id="device-code-verified" hidden>${chip('success', 'Code accepted')}
           <button type="button" class="link" id="device-code-change">Change code</button></p>
         <div id="device-choice" hidden></div>
         <p role="alert" id="device-error" hidden></p>
@@ -280,11 +280,11 @@
       const { hosts } = await api.call('hosts');
       const matches = (hosts || []).filter(h => h.state !== 'revoked' && matchesHost(h, host) && (!device || h.id === device));
       if (matches.length !== 1) return { destination, reason: matches.length
-        ? 'Several hosts have this name. Check their addresses in Hosts.'
-        : 'No enrolled host has this name. Check the name or enroll the server in Hosts.' };
+        ? 'Several hosts have this name. Check their addresses under Agents.'
+        : 'No enrolled host has this name. Check the name or enroll the server under Agents.' };
       const [machine] = matches;
       if (machine.state !== 'active' || !machine.connection_profile_id)
-        return { destination, machine, reason: 'Finish enrollment in Hosts before choosing a certificate.' };
+        return { destination, machine, reason: 'Finish enrollment under Agents before choosing a certificate.' };
       await V.hostInspection?.follow();
       const [{ consumers }, { connectionProfiles }, { adapters }, details] = await Promise.all([
         api.call('consumers'), api.call('connectionProfiles'), api.call('adapters'), api.call('host', { params: { id: machine.id } }),
@@ -313,7 +313,7 @@
         needsInspection: !linux && !visible.some(k => !V.model.isStore(k)) };
     } catch (error) {
       if (error.status === 401 || error.updateHold) throw error;
-      return { destination, reason: 'Couldn’t load the agent or its services. Check Hosts and try again.' };
+      return { destination, reason: 'Couldn’t load the agent or its services. Check Agents and try again.' };
     }
   }
 
@@ -321,7 +321,7 @@
   function requestedNotice({ requested, machine, inspection, linux }) {
     if (!requested) return '';
     const name = machine.hostname;
-    const inspect = V.ui.may('deploy') && button('Inspect host', { action: 'inspect-host', data: { id: machine.id } });
+    const inspect = V.ui.may('deploy') && button('Inspect now', { action: 'inspect-host', data: { id: machine.id } });
     const lead = html`<strong>Requested: ${requested.label}.</strong>`;
     switch (requested.state) {
       case 'available': return html`<p class="next-step" id="requested-destination">${lead} It is preselected below.</p>`;
@@ -339,7 +339,7 @@
     const { machine, services, places, suggestion, reason, needsInspection, linux, platform, destination } = admin;
     const hostLink = machine ? '#hosts/' + encodeURIComponent(machine.id) : '#hosts';
     if (reason) return html`${destination && html`<p class="next-step"><strong>Requested: ${destinationName(destination)}.</strong></p>`}
-      <p class="notice">${reason} <a href="${hostLink}">Open Hosts</a></p>`;
+      <p class="notice">${reason} <a href="${hostLink}">Open Agents</a></p>`;
     const available = services.filter(c => !c.paused);
     const name = machine.hostname;
     // A destination is chosen for the administrator only when it is the one requested and confirmed,
@@ -348,7 +348,7 @@
     const inspection = V.hostInspection?.status(machine.id);
     if (platform === 'unknown') return html`${requestedNotice(admin)}${inspection}
       <div class="notice" role="status"><p><strong>${name} hasn’t reported its platform yet.</strong> Inspect it so VERNIMP knows which destinations it can offer.</p>
-        <div class="actions">${V.ui.may('deploy') && button('Inspect host', { action: 'inspect-host', data: { id: machine.id } })}<a class="button" href="${hostLink}">Open ${name}</a></div></div>`;
+        <div class="actions">${V.ui.may('deploy') && button('Inspect now', { action: 'inspect-host', data: { id: machine.id } })}<a class="button" href="${hostLink}">Open ${name}</a></div></div>`;
     return html`
       ${machine.mode !== 'deliver' && html`<div class="notice" role="status">
         <p><strong>Inspect-only mode.</strong> You can prepare the certificate now. Before it can be installed, ${name} has to be allowed to receive certificates and private keys.</p>
@@ -361,7 +361,7 @@
           <select id="request-service" required><option value="">Choose a service…</option>
             ${available.map(c => html`<option value="${c.id}">${c.name}</option>`)}</select></div>`}
         ${available.length === 1 && html`<p>Service · <a href="#consumers/${encodeURIComponent(available[0].id)}">${available[0].name}</a></p>`}
-        ${!services.length && html`<p>Continuing adds <strong>${name}</strong> to Consumers so VERNIMP can deliver to this host.</p>`}
+        ${!services.length && html`<p>Continuing adds <strong>${name}</strong> to your systems so VERNIMP can deliver to this computer.</p>`}
         ${services.length > 0 && !available.length ? html`<p>Delivery is paused for every service on this host. <a href="${hostLink}">Review services</a></p>` : html`
           <div class="field"><label for="request-place">Destination</label>
             <select id="request-place">
@@ -371,7 +371,7 @@
             ${!linux && html`<small>The Windows Certificate Store saves the certificate and private key on this computer without changing a service.</small>`}
           </div>
           ${!linux && !admin.requested && html`<p class="hint">${needsInspection ? 'No Windows services have been confirmed.' : 'Missing a service?'}
-            ${button('Inspect host', { action: 'inspect-host', data: { id: machine.id } })}</p>`}
+            ${button('Inspect now', { action: 'inspect-host', data: { id: machine.id } })}</p>`}
           <p role="alert" id="destination-error" tabindex="-1" hidden></p>
           <div class="actions">
             ${button('New certificate…', { action: 'choose-device-certificate', data: { use: 'new' }, tone: 'primary' })}
@@ -399,7 +399,7 @@
     }
     if (kind && V.model.consumerConflict(consumer, { kind })) {
       error.hidden = false;
-      error.textContent = 'SQL Server needs a consumer of its own. Add another one for this host under Consumers, then come back and choose it here.';
+      error.textContent = V.model.consumerConflictText(consumer, { kind }) + '. Add another one for this host under Systems, then come back and choose it here.';
       error.focus();
       return;
     }
@@ -457,7 +457,7 @@
       <small>${latest ? 'Inspection at last refresh' : 'Outdated inspection'} · ${when(p.observedAt)}</small>
       <div class="break">${p.place}</div>
       <div>SHA-256 ${ui.fingerprint(p.fingerprint)}</div>
-      ${!latest && html`<small>Check the current binding in Hosts before continuing.</small>`}`;
+      ${!latest && html`<small>Check the current binding under Agents before continuing.</small>`}`;
   }
 
   function deviceRoute(d) {
@@ -674,7 +674,7 @@
           { name: 'caProfileId', label: 'Certificate authority', type: 'select', required: true, options: options(profiles),
             derivedValue: true, value: caId, hint: team && !profiles.length ? 'Ask your administrator to assign an issuing CA for this environment to your team.' : '' },
           ...(consumerId && templates.length ? [{ name: 'templateId', label: 'Certificate template', type: 'select', noPlaceholder: true,
-            options: [{ value: '', label: 'CA defaults' }, ...templates.map((t) => ({value: t.id, label: `${t.name} · ${t.keyPolicy}`}))] }] : []),
+            options: [{ value: '', label: 'CA defaults' }, ...templates.map((t) => ({value: t.id, label: `${t.name} · ${V.ui.keyName(t.keyPolicy)}`}))] }] : []),
           { name: 'csr', label: 'Certificate signing request', inputType: 'file', required: !consumerId,
             showWhen: () => !consumerId, hint: 'Choose a PEM CSR for these DNS names. Keep the private key on your computer.' },
         ];
@@ -737,12 +737,12 @@
     const unavailable = 'Production review requires a VERNIMP administrator.';
     const scope = html`<dl class="definition">
       <div><dt>Team</dt><dd>${options.teams.find((t) => t.id === req.teamId)?.name || req.teamId}</dd></div>
-      ${req.consumerId && html`<div><dt>Consumer</dt><dd>${req.consumerName} <code>${req.consumerId}</code></dd></div>`}
+      ${req.consumerId && html`<div><dt>System</dt><dd>${req.consumerName} <code>${req.consumerId}</code></dd></div>`}
       ${req.caProfileId && html`<div><dt>Issuing CA</dt><dd>${req.caProfileId}</dd></div>`}
       ${req.versionId && html`<div><dt>Certificate version</dt><dd><code>${req.versionId}</code></dd></div>`}
       ${req.dnsProfileIds?.length > 0 && html`<div><dt>DNS profiles</dt><dd>${req.dnsProfileIds.join(', ')}</dd></div>`}
       ${req.templateVersionId && html`<div><dt>Template version</dt><dd>${req.templateVersionId}</dd></div>`}
-      ${req.keyPolicy && html`<div><dt>Key policy</dt><dd>${req.keyPolicy}</dd></div>`}
+      ${req.keyPolicy && html`<div><dt>Key</dt><dd>${V.ui.keyName(req.keyPolicy)}</dd></div>`}
     </dl>`;
     const root = openModal(html`<h2 id="modal-title">${req.name}</h2>
       <dl class="definition">
@@ -825,7 +825,6 @@
             heading: `Approve production request · ${types[req.type]}`,
             body: html`<p>${req.requesterName} requested ${req.name} for ${req.names.join(', ')}.</p>${scope}`,
             confirm: 'Approve production request',
-            allowOrderInstall: ['new_certificate', 'renew'].includes(req.type),
             change: { action: 'approve_certificate_request', requestId: req.id },
             send: sendDecision,
             done() { toast('Request approved.', { tone: 'success' }); V.app.reload(); },

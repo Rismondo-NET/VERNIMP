@@ -27,6 +27,8 @@ type AgentIndex struct {
 	// address of a request without a code, or "". Equal ranges in two
 	// tenants give no answer: such a host needs a code.
 	AdoptionTenant func(ctx context.Context, address string) string
+	// Roots are the tenants' agent roots, or nil.
+	Roots *AgentRoots
 }
 
 // Adoption is Bootstrap for a request without a code.
@@ -82,8 +84,11 @@ func (i *AgentIndex) lookup(ctx context.Context, r routeKey) string {
 	return id
 }
 
-func (i *AgentIndex) Host(ctx context.Context, cert *x509.Certificate) string {
-	if verifyWorker(ctx, i.ca, cert, i.ca.Clock.Now()) != nil {
+// Host is the tenant of an agent's identity. root is the tenant whose agent root
+// the connection was opened with, or "".
+func (i *AgentIndex) Host(ctx context.Context, cert *x509.Certificate, root string, renewal bool) string {
+	own := i.Roots.root(root)
+	if root != "" && own == nil || verifyWorker(ctx, i.ca, own, cert, i.ca.Clock.Now(), renewal) != nil {
 		return ""
 	}
 	return i.lookup(ctx, key("agent_host", cert.Subject.CommonName))

@@ -114,6 +114,12 @@ func (c cellClient) request(t *testing.T, method, path string, body any) *httpte
 // bearer sends an MCP request with a token and no session.
 func (c cellClient) bearer(t *testing.T, token string, body any) int {
 	t.Helper()
+	code, _ := c.bearerBody(t, token, body)
+	return code
+}
+
+func (c cellClient) bearerBody(t *testing.T, token string, body any) (int, string) {
+	t.Helper()
 	data, err := json.Marshal(body)
 	cellOK(t, err)
 	req := httptest.NewRequest("POST", "https://127.0.0.1/mcp", bytes.NewReader(data))
@@ -121,13 +127,13 @@ func (c cellClient) bearer(t *testing.T, token string, body any) int {
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp := httptest.NewRecorder()
 	c.handler.ServeHTTP(resp, req)
-	return resp.Code
+	return resp.Code, resp.Body.String()
 }
 func (c cellClient) must(t *testing.T, want int, method, path string, body any) map[string]any {
 	t.Helper()
 	r := c.request(t, method, path, body)
 	if r.Code != want {
-		t.Fatalf("%s %s: got %d want %d", method, path, r.Code, want)
+		t.Fatalf("%s %s: got %d want %d: %.300s", method, path, r.Code, want, r.Body.String())
 	}
 	var out map[string]any
 	cellOK(t, json.Unmarshal(r.Body.Bytes(), &out))

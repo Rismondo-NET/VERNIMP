@@ -1,6 +1,7 @@
 // Real controls, local fixtures. Capture the method, scope and exact write count,
 // including refusals, cancellation and a lost answer.
 import assert from 'node:assert/strict';
+import { systemRule } from './system-answer.mjs';
 
 export async function deliveryMaintenanceWalk(page, url) {
   const first = page.requests.length;
@@ -13,7 +14,7 @@ export async function deliveryMaintenanceWalk(page, url) {
   const plain = (method, path, text) => ({ ...route(method, path), fulfill: { code: 200, text } });
   const wait = (selector) => page.wait(`document.querySelector(${JSON.stringify(selector)})`, selector, 6000);
   const closed = () => page.wait("!document.querySelector('#modal').open", 'closed confirmation', 5000);
-  const given = (...rules) => page.rules([...rules,
+  const given = (...rules) => page.rules([systemRule(rules), ...rules,
     read('health', { status: 'ok', bootstrapRequired: false }),
     read('session', { user: { id: 'one', name: 'Lab administrator', role: 'admin', source: 'local' },
       version: 'test', csrfToken: 'fixture-only', serverTime: '2026-12-15T10:00:00Z' }),
@@ -101,15 +102,24 @@ export async function deliveryMaintenanceWalk(page, url) {
   await given(...consumerRules, route('PUT', put, { error: 'Wait for the delivery to finish.' }, 409));
   await page.goto(url + '/?fixture=checks#consumers/site');
   const edit = '[data-action=edit-endpoints][data-binding=portal]';
-  await wait(edit);
-  assert.equal(await page.exists('[data-action=edit-endpoints][data-binding=target]:disabled'), true);
+  // What can be done at a place is in the menu of its details.
+  const details = async (id) => {
+    await page.eval(`location.hash = '#consumers/site?binding=${id}'`);
+    await page.wait(`document.querySelector('#place-${id}[open]') && Vernimp.current.data?.binding === '${id}'`, 'the details of ' + id, 5000);
+  };
+  const change = async (selector) => { await page.click(`.place-rows [popovertarget="place-more-${await page.eval('Vernimp.current.data.binding')}"]`); await page.click(selector); };
+  await details('target');
+  assert.equal(await page.exists('[data-action=edit-endpoints][data-binding=target]'), false);
+  assert.match(await page.eval("document.querySelector('#place-more-target').textContent"), /The target supplies the verification endpoint/);
+  await details('read');
   assert.equal(await page.exists('[data-action=edit-endpoints][data-binding=read]'), false);
-  await page.click(edit);
+  await details('portal');
+  await change(edit);
   await wait('#binding-endpoints');
   assert.equal(await page.eval("document.querySelector('[data-part=sni]').value"), 'portal.lab.test');
   await page.click('#binding-endpoints-cancel');
   await closed();
-  await page.click(edit);
+  await change(edit);
   await page.click('[data-remove-endpoint]');
   await page.click('#binding-endpoints-submit');
   assert.match(await page.text('#binding-endpoints'), /Enter at least one endpoint/);
@@ -128,8 +138,8 @@ export async function deliveryMaintenanceWalk(page, url) {
   await page.click('#binding-endpoints-submit');
   await closed();
   assert.deepEqual(JSON.parse(writes().at(-1).body), { endpoints: [{ host: 'new.lab.test', port: 8443, sni: 'front.lab.test' }] });
-  await wait('[data-action=edit-endpoints][data-binding=optional]');
-  await page.click('[data-action=edit-endpoints][data-binding=optional]');
+  await details('optional');
+  await change('[data-action=edit-endpoints][data-binding=optional]');
   await page.click('[data-remove-endpoint]');
   await page.click('#binding-endpoints-submit');
   await closed();

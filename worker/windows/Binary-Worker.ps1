@@ -23,15 +23,15 @@ function Get-BinaryWorkerTask($Directory) {
 function Read-BinaryWorkerControl([string] $Line) {
     # This stream comes from the binary and carries no wire data or secrets.
     # The reviewed C# decoder only exists after Add-Type. Recovery must still
-    # work when preparation failed before that compilation finished.
-    if ($Line.Length -gt 1024) { throw 'control_size' }
+    # work when preparation failed before that compilation finished. The longest line carries a root.
+    if ($Line.Length -gt 4096) { throw 'control_size' }
     $value = ConvertFrom-Json -InputObject $Line
     if ($value -isnot [pscustomobject]) { throw 'control_object' }
     $request = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
     foreach ($property in $value.PSObject.Properties) {
         $request.Add($property.Name, $property.Value)
     }
-    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+    Assert-WorkerShape $request @('action') @('version','budget_ms','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused','agent_root')
     if ($request.Contains('request_tags')) {
         $route = if ($request.action -ceq 'request_certificate') { 'certificate-requests' } elseif ($request.action -ceq 'poll') { 'poll' } else { throw 'control_action' }
         Assert-WorkerRequestTags $request.request_tags $route
@@ -151,13 +151,19 @@ function New-BinaryWorkerReply($Answer) {
     return @{ status = $Answer.Status; retry_after = $Answer.RetryAfter }
 }
 
+function Set-BinaryWorkerClock($Reply, $Context, [string] $Failure) {
+    # A clock that is wrong is the only reason for no answer that the service itself can name.
+    $Reply.clock_offset = $Context.ClockOff
+    if ($Failure -ceq 'clock') { $Reply.failure = 'clock' }
+}
+
 function Invoke-BinaryWorkerHttp($Context, [string] $Action, $Body, [string] $Report, [int] $Budget, [string] $RequestTags, $Proposal) {
     try {
         $optional = @{}
         if ($null -ne $Proposal) { $optional.Proposal = $Proposal }
         return (Invoke-WorkerRequest $Context $Action -Body $Body -ReportBody $Report -BudgetMs $Budget -RequestTags $RequestTags @optional)
     }
-    catch { return @{ Status = 0; RetryAfter = 0 } }
+    catch { return @{ Status = 0; RetryAfter = 0; Failure = Get-WorkerRequestFailure $Context $_.Exception.Message } }
 }
 
 function Assert-BinaryWorkerUpdateLease($Lease) {
@@ -238,7 +244,7 @@ try {
                     Initialize-WorkerTls
                     $lock = Open-WorkerLock $directory
                     $identity = Read-WorkerIdentityState $directory
-                    $root = Read-WorkerRoot (Join-Path $directory 'root.cer') $identity.root
+                    $root = Read-WorkerPinnedRoot $directory $identity
                     $context = New-WorkerContext $directory (ConvertTo-WorkerOrigin $identity.origin) $root $clock
                     $context.OwnKey = $identity.key
                     if ($identity.client -cne '') {
@@ -268,7 +274,7 @@ try {
                             Initialize-WorkerTls
                             $failure = 'worker_legacy_identity_invalid'
                             $old = Read-WorkerIdentityState $directory
-                            try { $root = Read-WorkerRoot (Join-Path $directory 'root.cer') $old.root }
+                            try { $root = Read-WorkerPinnedRoot $directory $old }
                             finally { $old.receipt.Dispose() }
                             try { $operationLock = Open-WorkerOperationLock $directory }
                             catch {
@@ -311,9 +317,9 @@ try {
                         }
                     }
                 }
-                { $_ -cin @('claim', 'renew', 'poll', 'settle', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
+                { $_ -cin @('claim', 'renew', 'root', 'poll', 'settle', 'execute', 'report', 'finish', 'agent_download', 'agent_proof', 'request_certificate') } {
                     if ($null -eq $context) { throw 'control_state' }
-                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+                    Assert-WorkerShape $request @('action','budget_ms') @('version','mode','destination','request_tags','proposal','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused','agent_root')
                     $maxBudget = if ($request.action -ceq 'agent_download') { 300000 } else { 120000 }
                     if (($request.budget_ms -isnot [int] -and $request.budget_ms -isnot [long]) -or
                         $request.budget_ms -lt 1 -or $request.budget_ms -gt $maxBudget) { throw 'control_budget' }
@@ -358,16 +364,33 @@ try {
                                 $body.receipt = $identity.receipt
                             }
                             $answer = Invoke-BinaryWorkerHttp $context $request.action $body '' $budget
+                            $clockFailure = [string]$answer['Failure']
                             try {
-                                if ($answer.Status -eq 200) { Get-WorkerClientState $context $identity $answer.Value }
+                                if ($answer.Status -eq 200) {
+                                    try { Get-WorkerClientState $context $identity $answer.Value }
+                                    catch {
+                                        if ($_.Exception.Message -cne 'identity_clock') { throw }
+                                        $clockFailure = 'clock'; $answer.Status = 0
+                                    }
+                                }
                                 if ($request.action -ceq 'claim' -and $answer.Status -eq 202) { Save-WorkerPending $context $identity $answer.Value }
                             } finally { if ($answer.ContainsKey('Value')) { Clear-WorkerSecrets $answer.Value } }
                             $reply = New-BinaryWorkerReply $answer
                             $reply.expiry = Get-BinaryWorkerExpiry $context
+                            Set-BinaryWorkerClock $reply $context $clockFailure
+                        }
+                        'root' {
+                            Assert-WorkerShape $request @('action','budget_ms','agent_root')
+                            if ($null -ne $lease -or $null -ne $operationLock -or $null -eq $context.Client) { throw 'control_state' }
+                            $answer = Switch-WorkerRoot $context $identity $request.agent_root $budget
+                            $reply = New-BinaryWorkerReply $answer
+                            $reply.expiry = Get-BinaryWorkerExpiry $context
+                            $reply.root_failure = $answer.RootFailure
+                            Set-BinaryWorkerClock $reply $context $answer.RootFailure
                         }
                         'poll' {
                             if ($null -ne $lease -or $null -ne $operationLock) { throw 'control_state' }
-                            Assert-WorkerShape $request @('action','budget_ms','version') @('request_tags','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
+                            Assert-WorkerShape $request @('action','budget_ms','version') @('agent_root','request_tags','legacy_mode','agent_updates','update_id','rolled_back','committed','rollback_refused')
                             Assert-WorkerPattern $request.version '\A[A-Za-z0-9.+-]{1,32}\z'
                             $body = @{ agent_version = $request.version }
                             if ($request.Contains('legacy_mode')) {
@@ -391,12 +414,12 @@ try {
                                 if ($rollbackRefused -and ($rolledBack -or $committed -or !$updateID -or
                                     $request.rollback_refused -isnot [bool] -or !$request.rollback_refused)) { throw 'control_update' }
                                 try {
-                                    $answer = Invoke-WorkerRequest $context 'poll' -Body $body -BudgetMs $budget -BinaryAgent -UpdateId $updateID -RolledBack:$rolledBack -Committed:$committed -RollbackRefused:$rollbackRefused -RequestTags $request['request_tags']
+                                    $answer = Invoke-WorkerRequest $context 'poll' -Body $body -BudgetMs $budget -BinaryAgent -UpdateId $updateID -RolledBack:$rolledBack -Committed:$committed -RollbackRefused:$rollbackRefused -RequestTags $request['request_tags'] -AgentRoot $request['agent_root']
                                 } catch {
                                     if ($_.Exception.Message -ceq 'binary_poll_payload_invalid') {
                                         Write-BinaryWorkerUpdateNote $directory $clock 'worker_poll_payload_invalid'
                                     }
-                                    $answer = @{ Status = 0; RetryAfter = 0 }
+                                    $answer = @{ Status = 0; RetryAfter = 0; Failure = Get-WorkerRequestFailure $context $_.Exception.Message }
                                 }
                             } else {
                                 if ($request.Contains('update_id') -or $request.Contains('rolled_back') -or $request.Contains('committed') -or
@@ -404,6 +427,7 @@ try {
                                 $answer = Invoke-BinaryWorkerHttp $context 'poll' $body '' $budget $request['request_tags']
                             }
                             $reply = New-BinaryWorkerReply $answer
+                            Set-BinaryWorkerClock $reply $context ([string]$answer['Failure'])
                             $reply.held = Get-BinaryWorkerHolds $directory
                             Set-BinaryWorkerLdapsInit $reply $journal
                             if ($answer.Status -in @(200,204)) {
@@ -438,6 +462,7 @@ try {
                                     }
                                 }
                                 if ($agentUpdates) {
+                                    if ($answer['AgentRoot']) { $reply.agent_root = $answer['AgentRoot'] }
                                     $reply.update_policy = $answer.UpdatePolicy
                                     $reply.update_ack = $answer.UpdateAck
                                 }
@@ -468,6 +493,7 @@ try {
                                 $context.LdapsServedNames = $answer['LdapsServedNames'] -eq $true
                                 $context.LdapsSelectServed = $answer['LdapsSelectServed'] -eq $true
                                 $context.LegacyKey = $answer['LegacyKey'] -eq $true
+                                $context.HeldBindings = $answer['HeldBindings'] -eq $true
                                 $context.FailureReason = $answer.FailureReason
                                 $context.FailureDetail = $answer.FailureDetail
                                 $leaseEnd = $sent + $lease.lease_seconds - 2

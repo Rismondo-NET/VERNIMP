@@ -13,7 +13,7 @@ func init() {
 	registerFixedSentences(map[string]string{
 		PANOSCandidateScope: "The PAN-OS candidate journal contains edits that cannot be committed within this delivery's scope.",
 		PANOSCommitBusy:     "PAN-OS has a commit in progress or another administrator holds the commit lock.",
-		PANOSMixedPhase:     "PAN-OS management and service bindings require separate deliveries.",
+		PANOSMixedPhase:     "PAN-OS management and the services need separate deliveries.",
 		PANOSDuplicateLeaf:  "PAN-OS rejected the versioned import and reports the same leaf under a different name.",
 	})
 	registerSentences(map[string]func(Cause, bool) string{

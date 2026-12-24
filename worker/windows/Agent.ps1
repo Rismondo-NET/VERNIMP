@@ -1,7 +1,7 @@
 . "$PSScriptRoot/Adcs.ps1"
 
 function New-WorkerContext([string] $Directory, $Origin, $Root, $Clock) {
-    return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; BindingInitialization = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
+    return @{ Directory = $Directory; Origin = $Origin; Root = $Root; Clock = $Clock; Client = $null; ClockOff = 0; OwnKey = ''; NextRenew = 0; OnHold = $false; Authenticated = $false; ReadOnly = $true; ModeFromDisk = $false; SharedBinding = $false; BindingInitialization = $false; FailureReason = $false; FailureDetail = $false; AgentVersion = $script:WorkerV1.Agent }
 }
 # A local administrator can read the same inventory while the console is
 # unavailable. No server, worker lease, request code, journal or write path.
@@ -21,8 +21,11 @@ function Get-WorkerIdleDelay {
     return ($script:WorkerV1.Idle + (Get-Random -Minimum 0 -Maximum ($script:WorkerV1.IdleJitter + 1)))
 }
 function Get-WorkerRetryDelay([int] $Failures, [int] $RetryAfter) {
-    $high = [int][Math]::Min(30, [Math]::Pow(2, [Math]::Min(5, $Failures + 1)))
-    return [Math]::Max($RetryAfter, (Get-Random -Minimum 2 -Maximum ($high + 1)))
+    # The same waits as retryDelay of the service: twice as long each time, up to just under five minutes.
+    # Three failures are 16 seconds, the longest wait for a report and for a server that does not answer.
+    $high = [int][Math]::Min(290, [Math]::Pow(2, [Math]::Min(9, $Failures + 1)))
+    $low = [int][Math]::Max(2, $high - [Math]::Min($high / 2, 60))
+    return [Math]::Max([Math]::Min($RetryAfter, 600), (Get-Random -Minimum $low -Maximum ($high + 1)))
 }
 function Assert-WorkerLeaseTime($Clock, [double] $Deadline, [double] $Reserve = 0) {
     if ((& $Clock.Elapsed) + $Reserve -ge $Deadline) { throw 'lease_expired' }
@@ -39,6 +42,7 @@ function Read-WorkerSelection($Binding, $Certificates, [ref] $Shared, $Journal =
         !(Resolve-WorkerLdapsInitAbsence $Journal)) { throw 'binding_ldaps_initialize_pending' }
     $intent = $null; $written = ''
     if ($null -ne $Journal -and (Test-WorkerRoleBindIntent $Binding)) {
+        Assert-WorkerServiceRecord $Journal $Binding
         $key = Get-WorkerBindingKey $Binding
         $intent = $Journal.RoleBindIntents[$key]
         if ($null -ne $intent -and $Binding.kind -ceq 'http_sys_app') {
@@ -62,6 +66,21 @@ function Read-WorkerBindingResult($Context, $Binding, $Certificates, $Journal) {
     } else { @{ fingerprint = Read-WorkerSelection $Binding $Certificates -Journal $Journal } }
     if ($shared) { $result.shared = $true }
     return $result
+}
+function Read-WorkerInventoryBinding($Context, $Binding, $Certificates, $Journal) {
+    # A service that holds a change or cannot be read keeps its place in the inventory, with the reason.
+    # The other services of the same consumer go on. Only a server that asks for it gets such an answer.
+    try { return (Read-WorkerBindingResult $Context $Binding $Certificates $Journal) }
+    catch {
+        $cause = if ($_.Exception.GetType() -eq [Management.Automation.RuntimeException] -and $_.TargetObject -is [string]) { $_.TargetObject } else { '' }
+        if (!$Context['HeldBindings'] -or !(Test-WorkerServiceTarget $Binding.kind) -or $cause -cnotlike 'binding_*') { throw }
+        $word = ConvertTo-WorkerFailure $cause 'read_binding'
+        if ($word.Code -cnotlike 'binding_*') { throw }
+        Write-WorkerLog $Context $word.Code $word.LogDetail
+        $held = @{ reason = $word.Code }
+        if ($word.Detail -cne '') { $held.detail = $word.Detail }
+        return @{ fingerprint = ''; held = $held }
+    }
 }
 # Two fixed limits hold a successful report, and neither moves. The server and Wire.ps1 take a body
 # of at most 131072 UTF-8 bytes. The journal row that keeps it ({"phase":"result","id":..,"report":..})
@@ -178,7 +197,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                 Remove-WorkerUnusedRights $Journal $clock
                 $bindings = @(foreach ($binding in $op['bindings']) {
                     Assert-WorkerLeaseTime $clock $Deadline
-                    $selection = Read-WorkerBindingResult $Context $binding $certs $Journal
+                    $selection = Read-WorkerInventoryBinding $Context $binding $certs $Journal
                     [void]$selected.Add($selection.fingerprint)
                     $selection.binding = $binding
                     $selection
@@ -218,7 +237,15 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                 if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
             }
-            'read_binding' { return (Read-WorkerBindingResult $Context $op.binding $certs $Journal) }
+            'read_binding' {
+                $selection = Read-WorkerBindingResult $Context $op.binding $certs $Journal
+                if ($op.Contains('fingerprint') -and $selection.fingerprint -cne $op.fingerprint) {
+                    $leaf = Find-WorkerCertificate $certs $op.fingerprint
+                    if ($null -eq $leaf) { throw 'binding_desired_key_missing' }
+                    Confirm-WorkerFarmReady $op.binding (ConvertTo-WorkerHex $leaf.GetCertHash())
+                }
+                return $selection
+            }
             'bind' {
                 # A hold outlasts the operation that set it: no write, and no "already selected" answer.
                 if ($op.binding.kind -ceq 'iis') {
@@ -450,7 +477,8 @@ function ConvertTo-WorkerFailure([string] $Cause, [string] $Kind, [Exception] $E
     elseif ($Cause -cmatch '\A(binding_http_sys_other_(?:changed|unverified)):((?:0\.0\.0\.0|\[::\]):[0-9]{1,5}(?:\+(?:0\.0\.0\.0|\[::\]):[0-9]{1,5})?)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_ldaps_initialize_return_unproven):(changed|unknown)\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
     elseif ($Cause -cmatch '\A(binding_iis_write_held):((?:\*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|\[[0-9a-f:.]+\]):[0-9]{1,5})\z') { $detail = $Matches[2]; $Cause = $Matches[1] }
-    elseif ($Cause -cmatch ('\A(binding_service_[a-z_]+):(' + $script:WorkerServiceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch ('\A(binding_adfs_mode_unclear):(' + $script:WorkerPlaceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
+    elseif ($Cause -cmatch ('\A(binding_(?:service|adfs)_[a-z_]+):(' + $script:WorkerServiceNames + ')\z')) { $detail = $Matches[2]; $Cause = $Matches[1] }
     if ($Cause -cin $script:WorkerFailureCodes) {
         return @{ Code = $Cause; Detail = $detail; LogDetail = $detail }
     }
@@ -477,7 +505,7 @@ function Send-WorkerReport($Context, [string] $Body, [double] $Deadline) {
             if ($response.Status -ne 429 -and $response.Status -lt 500) { break }
         }
         $retry = if ($null -ne $response) { $response.RetryAfter } else { 0 }
-        $delay = Get-WorkerRetryDelay (++$failures) $retry
+        $delay = Get-WorkerRetryDelay ([Math]::Min(++$failures, 3)) $retry # the lease ends soon
         if ((& $Context.Clock.Elapsed) + $delay -ge $Deadline) { break }
         & $Context.Clock.Wait $delay
     }
@@ -513,6 +541,7 @@ function Invoke-WorkerLeaseUnguarded($Context, $Journal, $Lease, [double] $Sent)
 }
 function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
     # Both entry points hold operation.lock from before intent through the last report attempt.
+    if ($Lease.operation.kind -ceq 'bind' -and $Lease.operation.binding.kind -cin $script:WorkerSecondChangeKinds) { Register-WorkerSecondJournal $Journal }
     Add-WorkerJournal $Journal @{ phase = 'intent'; id = $Lease.id }
     [void]$Journal.Seen.Add($Lease.id)
     $report = [ordered]@{ id = $Lease.id; lease = $Lease.lease; status = 'failed'; result = @{} }
@@ -583,7 +612,8 @@ function New-WorkerLeaseReport($Context, $Journal, $Lease, [double] $Deadline) {
     $Journal.Import = $null
     return $report
 }
-function Get-WorkerClientState($Context, $State, $Answer, [bool] $Machine = $true, [string] $Store = 'My') {
+# AgentRoot is the root the identity belongs to when it is not the one the agent has. Both are stored in one write.
+function Get-WorkerClientState($Context, $State, $Answer, [bool] $Machine = $true, [string] $Store = 'My', [string] $AgentRoot) {
     Assert-WorkerShape $Answer @('id','state','certificate','not_after')
     Assert-WorkerId $Answer.id
     if ($Answer.state -cne 'active' -or ($State.id -cne '' -and $State.id -cne $Answer.id)) { throw 'identity_answer' }
@@ -597,13 +627,20 @@ function Get-WorkerClientState($Context, $State, $Answer, [bool] $Machine = $tru
         $ku = $leaf.Extensions['2.5.29.15']
         if ([Convert]::ToBase64String($raw) -cne $Answer.certificate -or $raw.Length -ne $leaf.RawData.Length -or $leaf.Subject -cne ('CN=' + $Answer.id) -or
             $null -eq $ku -or ([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new($ku, $ku.Critical)).KeyUsages -ne 'DigitalSignature' -or
-            $null -ne $leaf.Extensions['2.5.29.17'] -or ($leaf.NotAfter.ToUniversalTime() -ne (ConvertFrom-WorkerUtc $Answer.not_after)) -or
-            ![Vernimp.Windows.TlsValidation]::ValidateLeaf($leaf, $Context.Root, (& $Context.Clock.Utc), '1.3.6.1.5.5.7.3.2', $true)) { throw 'identity_certificate' }
+            $null -ne $leaf.Extensions['2.5.29.17'] -or ($leaf.NotAfter.ToUniversalTime() -ne (ConvertFrom-WorkerUtc $Answer.not_after))) { throw 'identity_certificate' }
+        $off = [Vernimp.Windows.TlsValidation]::LeafClockOff($leaf, $Context.Root, (& $Context.Clock.Utc), '1.3.6.1.5.5.7.3.2', $true)
+        if ($off -ne [TimeSpan]::Zero) {
+            # It would not work here. The host keeps what it has and asks again.
+            if ($Context['ClockOff'] -eq 0) { $Context.ClockOff = [long]$off.TotalSeconds }
+            throw 'identity_clock'
+        }
+        if (![Vernimp.Windows.TlsValidation]::ValidateLeaf($leaf, $Context.Root, (& $Context.Clock.Utc), '1.3.6.1.5.5.7.3.2', $true)) { throw 'identity_certificate' }
         if ($Context.Client -and (Get-WorkerSha256 $Context.Client.RawData) -ceq $fp) { return }
         $key = Open-WorkerKey $State.key $Machine
         $attached = Save-WorkerClientCertificate $leaf $key $Machine $Store
         $prior = $Context.Client
         $State.client = $fp; $State.id = $Answer.id
+        if ($AgentRoot) { $State.agent_root = $AgentRoot }
         $State.receipt.Dispose(); $State.receipt = [Vernimp.Windows.Secret]::None()
         Save-WorkerIdentityState $Context $State
         $Context.Client = $attached
@@ -612,6 +649,34 @@ function Get-WorkerClientState($Context, $State, $Answer, [bool] $Machine = $tru
             finally { $prior.Dispose() }
         }
     } finally { $leaf.Dispose(); if ($null -ne $key) { $key.Dispose() } }
+}
+# Moves the agent to the root of its host's tenant. The identity comes over a connection that trusts only the
+# offered root. Everything short of storing both leaves the agent on the root it has.
+function Switch-WorkerRoot($Context, $State, $Offer, [int] $BudgetMs, [bool] $Machine = $true, [string] $Store = 'My') {
+    $result = @{ Status = 0; RetryAfter = 0; RootFailure = 'certificate' }
+    try { $root = ConvertTo-WorkerAgentRoot $Offer } catch { return $result }
+    $trial = $Context.Clone()
+    $trial.Root = $root
+    $answer = $null
+    try {
+        try { $answer = Invoke-WorkerRequest $trial 'renew' @{} -BudgetMs $BudgetMs }
+        catch { $result.RootFailure = Get-WorkerRequestFailure $trial $_.Exception.Message; return $result }
+        if ($answer.Status -eq 200) {
+            try { Get-WorkerClientState $trial $State $answer.Value $Machine $Store $Offer }
+            catch {
+                # Before anything is stored. Every other failure ends the process, and the next one reads the file.
+                if ($_.Exception.Message -ceq 'identity_clock') { $result.RootFailure = 'clock' }
+                elseif ($_.Exception.Message -cnotmatch '\A(?:identity_answer|identity_certificate|protocol_[a-z_]+)\z') { throw }
+                return $result
+            }
+            $Context.Root = $root; $Context.Client = $trial.Client; $root = $null
+        }
+        return @{ Status = $answer.Status; RetryAfter = $answer.RetryAfter; RootFailure = '' }
+    } finally {
+        $Context.ClockOff = $trial.ClockOff
+        if ($null -ne $answer) { Clear-WorkerSecrets $answer.Value }
+        if ($null -ne $root) { $root.Dispose() }
+    }
 }
 function Save-WorkerPending($Context, $State, $Answer) {
     Assert-WorkerShape $Answer @('id','state')
@@ -639,11 +704,13 @@ function Get-WorkerFailureDelay($Context, $Loop, [string] $Cause) {
         return $script:WorkerV1.Claim
     } else {
         $Loop.Auth = 0
-        if (!$Loop.Suspended) { Write-WorkerLog $Context 'transport_failed' }
+        if (!$Loop.Suspended -and $Cause -cne 'worker_poll_limited') { Write-WorkerLog $Context 'transport_failed' }
     }
     $Loop.Failures++
-    $wait = Get-WorkerRetryDelay $Loop.Failures 0
-    return $wait
+    if ($Cause -cin @('worker_poll_limited','worker_poll_failed','worker_claim_failed','worker_renew_failed')) { return (Get-WorkerRetryDelay $Loop.Failures $Context.RetryAfter) }
+    # No answer. The console calls a host silent after five minutes, so keep asking.
+    $Loop.Failures = [Math]::Min($Loop.Failures, 3)
+    return (Get-WorkerRetryDelay $Loop.Failures 0)
 }
 function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     if ($null -eq $Context.Client) {
@@ -654,7 +721,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
         if ($claim.Status -eq 200) { try { Get-WorkerClientState $Context $Identity $claim.Value } finally { Clear-WorkerSecrets $claim.Value }; Write-WorkerLog $Context 'ready'; return 0 }
         if ($claim.Status -eq 202) { try { Save-WorkerPending $Context $Identity $claim.Value } finally { Clear-WorkerSecrets $claim.Value }; return $script:WorkerV1.Claim }
         if ($claim.Status -in @(401,403)) { throw 'worker_auth' }
-        if ($claim.Status -ge 500) { throw 'worker_claim_failed' }
+        if ($claim.Status -ge 500) { $Context.RetryAfter = $claim.RetryAfter; throw 'worker_claim_failed' }
         return [Math]::Max($script:WorkerV1.Claim, $claim.RetryAfter)
     }
     $Context.Authenticated = $false
@@ -672,10 +739,12 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true
     $Context.LegacyKey = $lease['LegacyKey'] -eq $true
+    $Context.HeldBindings = $lease['HeldBindings'] -eq $true
     $Context.FailureReason = $lease['FailureReason'] -eq $true
     $Context.FailureDetail = $lease['FailureDetail'] -eq $true
     if ($lease.Status -in @(401,403)) { throw 'worker_auth' }
-    if ($lease.Status -eq 429) { return [Math]::Max(2, $lease.RetryAfter) }
+    $Context.RetryAfter = $lease.RetryAfter
+    if ($lease.Status -eq 429) { throw 'worker_poll_limited' }
     if ($lease.Status -eq 409) {
         if (!$Context.OnHold) { Write-WorkerLog $Context 'poll_on_hold'; $Context.OnHold = $true }
         return (Get-WorkerIdleDelay)
@@ -690,7 +759,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
         $renew = Invoke-WorkerRequest $Context 'renew' @{}
         if ($renew.Status -in @(401,403)) { throw 'worker_auth' }
         if ($renew.Status -eq 200) { try { Get-WorkerClientState $Context $Identity $renew.Value } finally { Clear-WorkerSecrets $renew.Value } }
-        if ($renew.Status -ge 500) { throw 'worker_renew_failed' }
+        if ($renew.Status -ge 500) { $Context.RetryAfter = $renew.RetryAfter; throw 'worker_renew_failed' }
         if ($renew.Status -eq 429) { $Context.NextRenew = [Math]::Max($Context.NextRenew, ((& $Context.Clock.Elapsed) + $renew.RetryAfter)) }
     }
     return (Get-WorkerIdleDelay)

@@ -307,7 +307,10 @@ func (*Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Request,
 		if err != nil {
 			return adapters.Plan{}, err
 		}
-		if len(values) == 0 || !slices.Equal(values, active) {
+		if len(values) == 0 && len(active) == 0 {
+			return adapters.Plan{}, remote.Missing(remote.Conflict, "PAN-OS binding is missing")
+		}
+		if !slices.Equal(values, active) {
 			return adapters.Plan{}, remote.Errorf(remote.Conflict, "PAN-OS binding is missing or has pending changes")
 		}
 		p := adapters.Place{Key: b.Key(), Current: values}

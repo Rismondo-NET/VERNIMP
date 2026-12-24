@@ -3,13 +3,13 @@
   const { register, plain } = window.Vernimp.causes;
   register({
     adcs_name_policy: plain('certificate', 'the AD CS profile refused a DNS name', 'Review the certificate names and the CA profile’s allowed names and suffixes.', '#settings/ca', 'Open certificate authorities'),
-    adcs_agent_wait: plain('clock', 'waiting for the Windows enrollment agent', 'Check that the assigned agent is connected and in Deliver mode.', '#hosts', 'Open Hosts'),
+    adcs_agent_wait: plain('clock', 'waiting for the Windows enrollment agent', 'Check that the assigned agent is connected and in Deliver mode.', '#hosts', 'Open Agents'),
     adcs_pair_not_allowed: plain('lock', 'the local file on the Windows agent does not allow this CA and template', 'Add the pair to adcs-operations.json on the agent, or remove the file and allow certificate requests during agent setup.'),
-    adcs_permission_off: plain('lock', 'certificate requests are not allowed on the Windows agent', 'Run the agent setup on that computer as an administrator and choose Allow requests.', '#hosts', 'Open Hosts'),
+    adcs_permission_off: plain('lock', 'certificate requests are not allowed on the Windows agent', 'Run the agent setup on that computer as an administrator and choose Allow requests.', '#hosts', 'Open Agents'),
     adcs_permission_file_invalid: plain('lock', 'the local file on the Windows agent cannot be used', 'Correct or remove adcs-operations.json on the agent.'),
-    adcs_agent_offline: plain('clock', 'the Windows agent is offline', 'Check that the computer runs and its agent service is started.', '#hosts', 'Open Hosts'),
+    adcs_agent_offline: plain('clock', 'the Windows agent is offline', 'Check that the computer runs and its agent service is started.', '#hosts', 'Open Agents'),
     adcs_agent_environment: plain('lock', 'the Windows agent belongs to another environment', 'Choose an agent of the same environment as the CA.', '#settings/ca', 'Open certificate authorities'),
-    adcs_agent_address: plain('lock', 'the address of the Windows agent is not allowed', 'Check the allowed networks of this installation.', '#hosts', 'Open Hosts'),
+    adcs_agent_address: plain('lock', 'the address of the Windows agent is not allowed', 'Check the allowed networks of this installation.', '#hosts', 'Open Agents'),
     adcs_agent_platform: plain('lock', 'the agent does not run on Windows', 'Choose a Windows agent for this CA.', '#settings/ca', 'Open certificate authorities'),
     adcs_agent_name_policy: plain('lock', 'the Windows agent refused a name or usage', 'Check the limits of the pair in adcs-operations.json: allowed_suffixes for servers, devices for SCEP and EST.'),
     adcs_agent_device_limits: plain('lock', 'the Windows agent needs local limits for this SCEP or EST device', 'Add devices to the pair in adcs-operations.json on the agent. User names, email addresses and account identifiers always need this. The issuer guide has an example.'),
@@ -30,8 +30,8 @@
     adcs_device_order: plain('lock', 'the SCEP or EST profile no longer allows this request', 'Check the names, usages and template of the enrollment profile. Nothing was sent to the CA.', '#settings/scep', 'Open SCEP and EST profiles'),
     adcs_device_repeated: plain('alert', 'the CA already received this request', 'Let the device create a new request.'),
     adcs_device_closed: plain('alert', 'an administrator closed the request', 'Let the device create a new request.'),
-    adcs_agent_update: plain('clock', 'the Windows agent is too old for SCEP and EST devices', 'Update the agent under Hosts. The request waits until then.', '#hosts', 'Open Hosts'),
-    worker_read_only: plain('lock', 'the Windows agent is set to read-only on its computer', 'If the agent runs as a scheduled task, a local administrator runs Install-Worker.ps1 again there with -EnableDelivery and types ENABLE. The agent guide has the command. If it runs as a service, allow delivery for the host in the console.', '#hosts', 'Open Hosts'),
+    adcs_agent_update: plain('clock', 'the Windows agent is too old for SCEP and EST devices', 'Update the agent under Agents. The request waits until then.', '#hosts', 'Open Agents'),
+    worker_read_only: plain('lock', 'the Windows agent is set to read-only on its computer', 'If the agent runs as a scheduled task, a local administrator runs Install-Worker.ps1 again there with -EnableDelivery and types ENABLE. The agent guide has the command. If it runs as a service, allow delivery for the host in the console.', '#hosts', 'Open Agents'),
     worker_logging_policy: plain('lock', 'the Windows logging policy refused enrollment', 'Review the local Windows worker logging policy.'),
   });
 })();

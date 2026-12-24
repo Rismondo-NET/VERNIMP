@@ -39,7 +39,7 @@ func cellProjectionWriter(t *testing.T, db *store.DB, v *vault.Vault, p Prepared
 	_, err = tx.ExecContext(ctx, `UPDATE main.secrets SET wrapped_dek=?,ciphertext=?,key_version=1 WHERE id=?`, next.WrappedDEK, next.Ciphertext, probe.ID)
 	projectionOK(t, err)
 	cellInventoryExec(t, tx, `DELETE FROM sessions; DELETE FROM idempotent_answers;
-		UPDATE users SET password_hash=''; DELETE FROM agent_console_address; DELETE FROM platform_updates`)
+		UPDATE users SET password_hash=''; DELETE FROM agent_console_address; DELETE FROM server_settings; DELETE FROM platform_updates`)
 	_, err = tx.ExecContext(ctx, `UPDATE main.instance SET instance_id=? WHERE instance_id=?`, i.CellInstanceID, i.InstallationID)
 	projectionOK(t, err)
 	projectionOK(t, store.SetDatabaseRole(ctx, tx, store.DatabaseRole{Role: "combined"},

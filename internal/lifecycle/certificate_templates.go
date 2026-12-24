@@ -28,7 +28,7 @@ type CertificateTemplateInput struct {
 func managedLeafKeyPolicies(source string) []pki.KeyPolicy {
 	keys := pki.StandardLeafKeyPolicies()
 	if source == store.CASourceACME {
-		keys = append(keys, pki.RSA4096, pki.ECDSAP384)
+		keys = append(keys, pki.RSA4096, pki.ECDSAP384, pki.RSA2048)
 	}
 	return keys
 }
@@ -109,6 +109,9 @@ func (a Acting) SaveCertificateTemplate(ctx context.Context, caID, id string, in
 	err := a.s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		ca, err := store.GetCAProfile(ctx, tx, caID)
 		if err != nil {
+			return err
+		}
+		if err := refuseRetired(ca.Name, ca.Retired); err != nil {
 			return err
 		}
 		if err := in.Validate(managedLeafKeyPolicies(ca.Source)); err != nil {

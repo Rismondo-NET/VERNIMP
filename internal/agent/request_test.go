@@ -82,10 +82,11 @@ func TestRequestCodeHolderKeepsTheFirstExpiry(t *testing.T) {
 func TestLoopDropsCodesOnRefusalOrHold(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{401, 403, 409} {
-		l, _ := testLoop(t,
-			replyStep{"poll", Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, 0},
-			replyStep{"poll", Reply{Status: status, RequestCode: "23456789ZZ"}, 0},
-		)
+		steps := []replyStep{
+			{"poll", Reply{Status: 204, Mode: "inspect", RequestCode: "ABCDEFGHJK"}, 0},
+			{"poll", Reply{Status: status, RequestCode: "23456789ZZ"}, 0},
+		}
+		l, _ := testLoop(t, steps...)
 		for range 2 {
 			if _, err := l.cycle(context.Background()); err != nil {
 				t.Fatal(err)

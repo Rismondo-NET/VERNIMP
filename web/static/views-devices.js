@@ -36,11 +36,10 @@
     const where = `${entry.address} in ${ENVIRONMENTS[entry.environment]}`;
     const act = (label, change, words) =>
       html`<button type="button" data-device-change="${change}" data-address="${data.address}" data-environment="${data.environment}" aria-label="${words} ${where}">${label}</button>`;
-    return html`<div class="row-actions">
-      ${entry.state === 'allowed' ? act('Move…', 'move', 'Move') : act('Allow again…', 'allow', 'Allow again')}
-      ${entry.state === 'removed' && act('Move…', 'move', 'Move')}
-      ${entry.state === 'removed' ? act('Release…', 'release', 'Release') : act('Remove…', 'remove', 'Remove')}
-    </div>`;
+    return V.ui.rowActions(`device-actions-${`${entry.environment}-${entry.address}`.replace(/[^a-zA-Z0-9-]/g, '-')}`, where, entry.state !== 'allowed' && act('Allow again…', 'allow', 'Allow again'), [
+      ['allowed', 'removed'].includes(entry.state) && act('Move…', 'move', 'Move'),
+      entry.state === 'removed' ? act('Release…', 'release', 'Release') : act('Remove…', 'remove', 'Remove'),
+    ]);
   }
   const source = (entry) => entry.source === 'installation' ? 'Installation'
     : entry.source === 'assigned' ? html`Assigned${entry.agentsOnly && html`<small>Agents only</small>`}`
@@ -71,7 +70,7 @@
           : empty('No device addresses', 'Add the networks or addresses of the devices, services and agents that VERNIMP manages.', add('primary')), { count: listed.length })}
         <p class="hint">${listed.some((entry) => entry.source === 'assigned')
           ? 'The platform administrator assigns the private networks of this tenant and changes them. VERNIMP doesn’t connect to devices in networks for agents only.'
-          : 'Installation entries come from the server configuration and are changed there.'} The console can hold ${view.limit} entries for each environment. A network counts as one.</p>
+          : html`Installation entries are changed under ${V.ui.settingLink('#settings/server/devices', 'Server settings')}.`} The console can hold ${view.limit} entries for each environment. A network counts as one.</p>
         ${view.other.length > 0 && panel('Not matched to an entry', html`
           <p>These connections, checks and agents use a DNS name or an address that is not listed. VERNIMP checks what a name resolves to before every connection.</p>
           <details><summary>Show ${plural(view.other.length, 'item')}</summary>${useList(view.other, true)}</details>`, { count: view.other.length })}

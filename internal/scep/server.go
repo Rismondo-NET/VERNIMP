@@ -325,9 +325,12 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 	if !cleanText(in.Name, 120) {
 		return store.CAProfile{}, input("enter a profile name of up to 120 bytes")
 	}
-	ca, err := store.GetCAProfile(ctx, q, in.CAID)
+	ca, err := store.CAForWork(ctx, q, in.CAID)
 	if errors.Is(err, store.ErrNotFound) {
 		return ca, input("choose a CA")
+	}
+	if errors.As(err, new(*store.RetiredError)) {
+		return ca, conflict(err.Error())
 	}
 	if err != nil {
 		return ca, err
@@ -434,9 +437,12 @@ func (s *Server) publicEnvironment(ctx context.Context, q store.Querier, ca stor
 	environment := ca.Environment
 	var zones []string
 	for _, id := range dns {
-		p, err := store.GetDNSProfile(ctx, q, id)
+		p, err := store.DNSForWork(ctx, q, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return "", nil, input("one of the DNS profiles no longer exists")
+		}
+		if errors.As(err, new(*store.RetiredError)) {
+			return "", nil, conflict(err.Error())
 		}
 		if err != nil {
 			return "", nil, err
@@ -464,12 +470,12 @@ func uniqueName(ctx context.Context, tx *sql.Tx, id, name string) error {
 func (s *Server) CreateProfile(ctx context.Context, actor string, in ProfileInput) (Profile, vault.Secret, error) {
 	var none vault.Secret
 	if s.opts.Origin == "" {
-		return Profile{}, none, input("configure the HTTPS public_url before creating a profile")
+		return Profile{}, none, input("set the server address under Settings > Server settings > Console access before creating a profile")
 	}
 	id := store.NewID("scp")
 	if in.Protocol == ProtocolEST {
 		if s.opts.ESTOrigin == "" {
-			return Profile{}, none, input("the EST listener of this server is off. Set est_listen in the server configuration and restart the service")
+			return Profile{}, none, input("the EST listener of this server is off. Enter its address under Settings > Server settings > Listeners")
 		}
 		id = store.NewID("est")
 	}
@@ -835,7 +841,10 @@ func (s *Server) RevokeGrant(ctx context.Context, actor, id string) error {
 
 // issuer checks that the CA still is what the profile was created for.
 func (s *Server) issuer(ctx context.Context, q store.Querier, p Profile) (store.CAProfile, error) {
-	ca, err := store.GetCAProfile(ctx, q, p.CAID)
+	ca, err := store.CAForWork(ctx, q, p.CAID)
+	if errors.As(err, new(*store.RetiredError)) {
+		return ca, conflict(err.Error())
+	}
 	if err != nil {
 		return ca, err
 	}

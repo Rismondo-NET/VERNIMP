@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -58,13 +59,13 @@ func prepareSplitSAMLBase(t *testing.T) splitSAMLFixture {
 	return splitSAMLFixture{service: s, clk: clk, idp: idp, root: root, local: local}
 }
 
-func (f *splitSAMLFixture) activate(t *testing.T) TenantAccess {
+func (f *splitSAMLFixture) activate(t *testing.T) splitCell {
 	t.Helper()
 	first, second := f.activateCells(t)
 	return f.bindReadyCells(first, second)
 }
 
-func (f splitSAMLFixture) bindReadyCells(first, second TenantAccess) TenantAccess {
+func (f splitSAMLFixture) bindReadyCells(first, second splitCell) splitCell {
 	ready := func() bool { return true }
 	f.service.Audit.BindTenantJournals(map[string]audit.TenantJournal{
 		splitFirst:  {Writer: first.Audit, Generation: 1, Default: true, Ready: ready},
@@ -75,12 +76,30 @@ func (f splitSAMLFixture) bindReadyCells(first, second TenantAccess) TenantAcces
 
 // Return both fresh cells so the caller can bind its own admission policy
 // without constructing and then discarding a second copy of the default cell.
-func (f *splitSAMLFixture) activateCells(t *testing.T) (TenantAccess, TenantAccess) {
+func (f *splitSAMLFixture) activateCells(t *testing.T) (splitCell, splitCell) {
 	t.Helper()
 	return f.activatePlatform(t, f.service.DB, f.service.Audit)
 }
 
-func (f *splitSAMLFixture) activatePlatform(t *testing.T, platform *store.DB, writer *audit.Writer) (TenantAccess, TenantAccess) {
+// splitCell is a tenant of the fixture. Its role mappings are rows of the platform.
+type splitCell struct {
+	Platform   *Service
+	Target     string
+	Generation int
+	DB         *store.DB
+	Audit      *audit.Writer
+}
+
+func (c splitCell) AddMapping(ctx context.Context, m store.TenantRoleMapping) error {
+	m.Created = c.Platform.Clock.Now()
+	return store.CreateTenantRoleMapping(ctx, c.Platform.DB.SQL(), m)
+}
+
+func (c splitCell) RemoveMapping(ctx context.Context, claim store.DirectoryClaim) error {
+	return store.RemoveTenantRoleMapping(ctx, c.Platform.DB.SQL(), c.Target, claim)
+}
+
+func (f *splitSAMLFixture) activatePlatform(t *testing.T, platform *store.DB, writer *audit.Writer) (splitCell, splitCell) {
 	t.Helper()
 	ctx := t.Context()
 	accessOK(t, store.SetDatabaseRole(ctx, platform.SQL(), store.DatabaseRole{Role: "platform", Preparing: true}, store.DatabaseRole{Role: "platform"}))
@@ -90,11 +109,11 @@ func (f *splitSAMLFixture) activatePlatform(t *testing.T, platform *store.DB, wr
 	if !f.service.PlatformOnly() || target != splitFirst {
 		t.Fatal("expected an active platform-only service")
 	}
-	cell := func(id string) TenantAccess {
+	cell := func(id string) splitCell {
 		db := newServiceDB(t)
 		accessOK(t, store.SetDatabaseRole(ctx, db.SQL(), store.DatabaseRole{Role: "combined"},
 			store.DatabaseRole{Role: "tenant", TenantID: id, PlatformInstanceID: f.platformID}))
-		return TenantAccess{Platform: f.service, Target: id, Generation: 1, DB: db, Audit: audit.New(db, f.clk), ApproverChanged: fixtureChange}
+		return splitCell{Platform: f.service, Target: id, Generation: 1, DB: db, Audit: audit.New(db, f.clk)}
 	}
 	return cell(splitFirst), cell(splitSecond)
 }
@@ -198,9 +217,6 @@ func TestSplitSAMLGuestMappings(t *testing.T) {
 	if u.ID != guest.ID {
 		t.Fatal("guest identity changed")
 	}
-	if err := second.AddMember(ctx, f.root.ID, u.ID, string(authz.Viewer)); !errors.Is(err, store.ErrConflict) {
-		t.Fatal("external guests must use directory mappings, not local membership")
-	}
 	members, err := store.LocalMemberships(ctx, q, u.ID)
 	accessOK(t, err)
 	if len(members) != 0 {
@@ -211,7 +227,7 @@ func TestSplitSAMLGuestMappings(t *testing.T) {
 	viewer := store.DirectoryClaim{Source: SourceDirectory, Kind: "app_role", Value: entraid.RoleViewer}
 	add := func(claim store.DirectoryClaim, role authz.Role) {
 		t.Helper()
-		accessOK(t, second.AddMapping(ctx, f.root.ID, store.TenantRoleMapping{Target: splitSecond, DirectoryClaim: claim, DisplayName: "Second role", Role: string(role)}))
+		accessOK(t, second.AddMapping(ctx, store.TenantRoleMapping{Target: splitSecond, DirectoryClaim: claim, DisplayName: "Second role", Role: string(role)}))
 	}
 	add(viewer, authz.Viewer)
 	add(group, authz.Admin)
@@ -223,9 +239,9 @@ func TestSplitSAMLGuestMappings(t *testing.T) {
 	if !slices.Equal(choice.TenantIDs, []string{splitFirst, splitSecond}) || choice.ActiveTenantID != splitSecond || choice.PlatformAdmin || selected.Role != string(authz.Admin) {
 		t.Fatal("wrong tenant selection or platform authority")
 	}
-	accessOK(t, second.RemoveMapping(ctx, f.root.ID, group))
+	accessOK(t, second.RemoveMapping(ctx, group))
 	f.checkGuestAccess(t, u, 2, authz.Operator, authz.Viewer)
-	accessOK(t, second.RemoveMapping(ctx, f.root.ID, viewer))
+	accessOK(t, second.RemoveMapping(ctx, viewer))
 	f.checkGuestAccess(t, u, 2, authz.Operator, "")
 	if _, err := enter(ctx, q, &u, splitFirst, splitSecond, false); !errors.Is(err, ErrSession) {
 		t.Fatal("selection still accepted the removed target")
@@ -244,7 +260,7 @@ func TestSplitSAMLNamedAdminAndSuspension(t *testing.T) {
 	second := f.activate(t)
 	q := f.service.DB.SQL()
 	f.checkGuestAccess(t, guest, 2, authz.Admin, "")
-	accessOK(t, second.AddMapping(ctx, f.root.ID, store.TenantRoleMapping{
+	accessOK(t, second.AddMapping(ctx, store.TenantRoleMapping{
 		Target: splitSecond, DisplayName: "Second readers", Role: string(authz.Viewer),
 		DirectoryClaim: store.DirectoryClaim{Source: SourceDirectory, Kind: "group", Value: accessGroup},
 	}))

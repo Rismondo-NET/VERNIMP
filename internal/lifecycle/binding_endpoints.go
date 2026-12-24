@@ -62,7 +62,8 @@ func consumerBinding(ctx context.Context, q store.Querier, consumerID, bindingID
 }
 
 // doSetBindingEndpoints replaces the endpoints of a binding. It writes nothing
-// to the target and leaves the binding's recorded state as it is.
+// to the target. An address that was not among the checked ones is not verified
+// until a probe has looked there; the scheduler does that next.
 func (s *Service) doSetBindingEndpoints(ctx context.Context, actor, consumerID, bindingID string, endpoints []store.Endpoint) error {
 	consumer, b, kind, err := s.placedBinding(ctx, consumerID, bindingID)
 	if err != nil {
@@ -235,6 +236,58 @@ func setDeliveryEndpoints(ctx context.Context, tx *sql.Tx, b store.Binding, endp
 	return nil
 }
 
+// nameAddress brings a place and its saved name in step before a live check: a
+// place from before names were saved, or one whose connection got an IP address
+// since. A delivery that has begun keeps what it was planned with.
+func (s *Service) nameAddress(ctx context.Context, b store.Binding, planned []store.Endpoint) ([]store.Endpoint, error) {
+	if len(planned) != 1 {
+		return planned, nil
+	}
+	out := planned
+	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		cert, err := store.GetCertificate(ctx, tx, b.CertificateID)
+		if err != nil {
+			return err
+		}
+		live, err := store.GetBinding(ctx, tx, b.ID)
+		if err != nil {
+			return err
+		}
+		ep := deploy.AddressEndpoint(planned[0], live.Endpoints, cert.Names)
+		saved := deploy.SavedAddress(ep)
+		if ep == planned[0] && slices.Equal(saved, live.Endpoints) {
+			return nil
+		}
+		all, err := store.ListDeployments(ctx, tx, b.ConsumerID)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(all, func(d store.Deployment) bool {
+			return d.CertificateID == b.CertificateID && slices.Contains([]string{deploy.StatePending, deploy.StateRunning, deploy.StateRollingBack}, d.State)
+		}) {
+			return nil
+		}
+		consumer, err := store.GetConsumer(ctx, tx, b.ConsumerID)
+		if err != nil {
+			return err
+		}
+		adapter, err := s.Adapters.Get(consumer.Adapter)
+		if err != nil {
+			return err
+		}
+		out = []store.Endpoint{ep}
+		if err := setDeliveryEndpoints(ctx, tx, live, out, adapter.Manifest()); err != nil || slices.Equal(saved, live.Endpoints) {
+			return err
+		}
+		if err := store.SetBindingEndpoints(ctx, tx, b.ID, saved); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "binding.endpoints_changed", ObjectType: "binding", ObjectID: b.ID,
+			Detail: map[string]any{"consumer": b.ConsumerID, "kind": b.Kind, "params": b.Params, "before": append([]store.Endpoint{}, live.Endpoints...), "after": append([]store.Endpoint{}, saved...)}})
+	})
+	return out, err
+}
+
 // refreshEndpoints gives every place of a delivery the endpoints its binding has
 // now, where the operator names them.
 func (s *Service) refreshEndpoints(ctx context.Context, tx *sql.Tx, deploymentID string) error {
@@ -270,7 +323,8 @@ func (s *Service) doProbeBinding(ctx context.Context, actor, consumerID, binding
 	return s.probeBinding(ctx, actor, consumerID, bindingID, "")
 }
 
-// A scheduled probe is scoped to the delivery picked by the due scan.
+// A scheduled probe is scoped to the delivery picked by the due scan. It proves
+// a delivery that succeeded and only records what is served after any other.
 func (s *Service) probeBinding(ctx context.Context, actor, consumerID, bindingID, scheduledDeployment string) (deploy.BindingProbe, error) {
 	var none deploy.BindingProbe
 	consumer, b, kind, err := s.placedBinding(ctx, consumerID, bindingID)
@@ -299,28 +353,32 @@ func (s *Service) probeBinding(ctx context.Context, actor, consumerID, bindingID
 	if err != nil {
 		return none, err
 	}
-	if !found {
-		return none, refusal(conflictf, causes.BindingNotDelivered, map[string]any{"binding": b.ID})
-	}
 	if scheduledDeployment != "" {
-		if dep.ID != scheduledDeployment || dep.State != deploy.StateSucceeded || consumer.Paused ||
-			place.SupersededBy != "" ||
-			(place.State != store.BindBound && place.State != store.BindVerified) {
-			return none, nil
-		}
 		cert, err := store.GetCertificate(ctx, s.DB.SQL(), b.CertificateID)
-		if err != nil || cert.Paused {
+		if err != nil || cert.Paused || consumer.Paused {
 			return none, err
 		}
+		if !found { // a first delivery that stopped before its plan
+			if dep, err = store.LatestBindingAttempt(ctx, s.DB.SQL(), b, deploy.ModeImport); err != nil {
+				return none, err
+			}
+		}
+		if dep.ID != scheduledDeployment {
+			return none, nil
+		}
+	} else if !found {
+		return none, refusal(conflictf, causes.BindingNotDelivered, map[string]any{"binding": b.ID})
 	}
 	endpoints := b.Endpoints
 	if kind.EndpointFromTarget {
-		endpoints = place.Endpoints
+		if endpoints, err = s.nameAddress(ctx, b, place.Endpoints); err != nil {
+			return none, err
+		}
 	}
 	if len(endpoints) == 0 {
 		return none, noEndpoint()
 	}
-	result, err := s.Deployer.ProbeBinding(ctx, actor, dep.ID, b.ID, endpoints)
+	result, err := s.Deployer.ProbeBinding(ctx, actor, dep.ID, b, endpoints, scheduledDeployment != "")
 	if err != nil || result.Why.Code == causes.BindingEndpointsChanged {
 		return result, err
 	}

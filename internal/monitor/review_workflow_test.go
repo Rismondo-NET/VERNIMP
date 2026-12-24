@@ -148,6 +148,72 @@ func TestCancelStaleCSRDeletesItsVaultKeyAndStopsTheCurrentReminder(t *testing.T
 	}
 }
 
+// A report about a past month needs a reading from that month, however often the
+// address is checked.
+func TestOneReadingOfEachWeekStays(t *testing.T) {
+	t.Parallel()
+	t.Run("same certificate", func(t *testing.T) { readingsOfEachWeek(t, 1, 1+58+recentSamples) })
+	// A load balancer with two certificates changes with every reading.
+	t.Run("another one each time", func(t *testing.T) { readingsOfEachWeek(t, 2, 58+fingerprintHistoryLimit) })
+}
+
+func readingsOfEachWeek(t *testing.T, leaves, most int) {
+	t.Parallel()
+	s, _ := testService(t)
+	ctx, clk := t.Context(), s.Clock.(*clock.Fake)
+	e, err := s.Save(ctx, "admin", "", EndpointInput{Address: "127.0.0.1:443"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const week = 7 * 24 * time.Hour
+	clk.Set(clk.Now().Truncate(week).Add(time.Hour))
+	start := clk.Now()
+	facts := discovery.Facts{NotAfter: start.AddDate(3, 0, 0)}
+	for n := range 60 * 14 { // Twice a day for 60 weeks.
+		job, _, err := s.Engine.Submit(ctx, engine.JobSpec{Kind: Kind, SubjectType: ObjectType, SubjectID: e.ID, IdempotencyKey: store.NewID("probe"), LockKey: e.ID, Actor: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			return s.observed(ctx, tx, job, e, nil, fmt.Sprint("leaf ", n%leaves), "", facts)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		clk.Advance(12 * time.Hour)
+	}
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT checked_ms,changed FROM monitor_observations WHERE endpoint_id=? ORDER BY observation_id`, e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	weeks, total, changes := map[int64]bool{}, 0, 0
+	for rows.Next() {
+		var at int64
+		var changed bool
+		if err := rows.Scan(&at, &changed); err != nil {
+			t.Fatal(err)
+		}
+		if total++; !changed && store.T(at).Before(clk.Now().Add(-weeklyFor-12*time.Hour)) {
+			t.Errorf("a reading of %s is still there", store.T(at))
+		}
+		if changed {
+			changes++
+		}
+		weeks[at/week.Milliseconds()] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for at := clk.Now().Add(-weeklyFor); at.Before(clk.Now()); at = at.Add(week) {
+		if !weeks[store.Ms(at)/week.Milliseconds()] {
+			t.Errorf("no reading in the week of %s", at)
+		}
+	}
+	if total > most || changes > fingerprintHistoryLimit {
+		t.Errorf("%d readings and %d changes are kept", total, changes)
+	}
+}
+
 func TestFingerprintAlternationUsesOneFindingAndKeepsFiftyChanges(t *testing.T) {
 	t.Parallel()
 	s, _ := testService(t)

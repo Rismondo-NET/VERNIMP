@@ -46,7 +46,7 @@ func splitSAMLAccessInventory(ctx context.Context, tx *sql.Tx) bool {
 			"console_certificate", "platform_updates", "sign_in_settings", "access_policy", "tenants", "tenant_keys",
 			"tenant_members", "tenant_role_mappings", "audit_log":
 			return 0, false
-		case "agent_console_address", "heartbeat_settings", "metrics_access", "setup_guide", "policy", "discovery_policy",
+		case "agent_console_address", "server_settings", "heartbeat_settings", "metrics_access", "setup_guide", "policy", "discovery_policy",
 			"monitor_policy", "discovery_network_policy", "device_address_policy", "issuance_settings", "worker_agent_update_policy", "mcp_settings":
 			return 1, true
 		case "discovery_sources":

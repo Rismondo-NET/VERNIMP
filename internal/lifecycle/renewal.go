@@ -12,13 +12,13 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acme"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
+	"github.com/Rismondo-NET/VERNIMP/internal/adcs"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	causes "github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/renewalwindow"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
-	"github.com/Rismondo-NET/VERNIMP/internal/templates"
 )
 
 const ConditionApprovalDue = "approval_due"
@@ -47,6 +47,39 @@ func (s *Service) checkScheduledRenewal(ctx context.Context, tx *sql.Tx, certifi
 		return errRenewalChanged
 	}
 	return err
+}
+
+// withdrawStopped ends the changes and forced renewals of a certificate that
+// stopped before the CA was asked to issue, once its scheduled renewal goes
+// out: their open order would refuse it. What the CA may have issued stays, and
+// a request that an agent took meanwhile ends the admission.
+func (s *Service) withdrawStopped(ctx context.Context, tx *sql.Tx, certificateID, renewal string) error {
+	jobs, err := s.Engine.JobsOfIn(ctx, tx, acme.Kind, certificateID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.ID == renewal || j.State != engine.JobNeedsAttention || j.Params["action"] != approval.ActionForceRenew {
+			continue
+		}
+		if h, ok := s.issuers().forJob(j).(*adcs.Issuer); ok {
+			err = h.CloseManaged(ctx, tx, j, "system", acme.OutcomeNone, false)
+		}
+		if err == nil {
+			err = s.abandonIssue(ctx, tx, j)
+		}
+		if errors.Is(err, acme.ErrFinalised) {
+			err = nil
+			continue
+		}
+		if err == nil {
+			err = s.Engine.CancelIn(ctx, tx, j.ID, "system", "replaced by the scheduled renewal")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func renewalHeld(j engine.Job) bool {
@@ -217,39 +250,63 @@ func clockDisagrees(ordered, notBefore, notAfter time.Time) bool {
 // orderedAt is when this server asked the CA to issue the version, on this
 // server's clock. A version without that record counts from when it was stored.
 func orderedAt(ctx context.Context, q store.Querier, v store.Version) (time.Time, error) {
-	var sent sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT finalize_sent_ms FROM acme_orders WHERE id=?`, v.OrderID).Scan(&sent)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, err
+	all, err := orderTimes(ctx, q, []store.Version{v})
+	return all[v.ID], err
+}
+
+// orderTimes is orderedAt for several versions, by version ID.
+func orderTimes(ctx context.Context, q store.Querier, versions []store.Version) (map[string]time.Time, error) {
+	orders := make([]string, len(versions))
+	for i, v := range versions {
+		orders[i] = v.OrderID
 	}
-	if !sent.Valid {
-		if !v.Received.IsZero() {
-			return v.Received, nil
+	rows, err := q.QueryContext(ctx, `SELECT id,finalize_sent_ms FROM acme_orders WHERE finalize_sent_ms IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, store.JSONString(orders))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sent := map[string]time.Time{}
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
 		}
-		return v.NotBefore, nil
+		sent[id] = store.T(at)
 	}
-	return store.FromNullMs(sent), nil
+	out := make(map[string]time.Time, len(versions))
+	for _, v := range versions {
+		at, known := sent[v.OrderID]
+		if !known {
+			if at = v.Received; at.IsZero() {
+				at = v.NotBefore
+			}
+		}
+		out[v.ID] = at
+	}
+	return out, rows.Err()
 }
 
 // observeRenewalClock remembers clock evidence in the same transaction as the
 // observation. Read back the stored evidence even when the caller holds an
 // earlier copy of the version (e.g. while walking the clock in a test).
-func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now time.Time) (time.Time, bool, bool, error) {
+func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now time.Time) (clockEvidence, error) {
 	db := s.DB.SQL()
+	var e clockEvidence
 	ordered, err := orderedAt(ctx, db, v)
 	if err != nil {
-		return time.Time{}, false, false, err
+		return e, err
 	}
+	e.ordered = ordered
 	disagree := clockDisagrees(ordered, v.NotBefore, v.NotAfter)
 	setBack := now.Before(ordered.Add(-clockStepTolerance))
-	var disagreement, setback bool
 	read := func(q store.Querier) error {
-		return q.QueryRowContext(ctx, `SELECT clock_disagreement_ms IS NOT NULL,clock_setback_ms IS NOT NULL FROM versions WHERE id=?`, v.ID).Scan(&disagreement, &setback)
+		return q.QueryRowContext(ctx, `SELECT clock_disagreement_ms IS NOT NULL,clock_setback_ms IS NOT NULL FROM versions WHERE id=?`, v.ID).Scan(&e.disagree, &e.setback)
 	}
 	if err := read(db); err != nil {
-		return ordered, false, false, err
+		return e, err
 	}
-	if (disagree && !disagreement) || (setBack && !setback) {
+	if (disagree && !e.disagree) || (setBack && !e.setback) {
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE versions SET
 				clock_disagreement_ms=COALESCE(clock_disagreement_ms,CASE WHEN ? THEN ? END),
@@ -260,7 +317,7 @@ func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now 
 			return read(tx)
 		})
 	}
-	return ordered, disagreement, setback, err
+	return e, err
 }
 
 // renewalBounds keeps the order-based minimum age within the CA's bounds
@@ -318,22 +375,33 @@ func (p RenewalPlan) paced() RenewalPlan {
 	return p
 }
 
+// RenewalPlan is the plan the scheduler follows. It stores what it observes
+// about the clock first, because the plan is then read from what is stored.
 func (s *Service) RenewalPlan(ctx context.Context, c store.Certificate, v store.Version) (RenewalPlan, error) {
-	if manual, ok, err := s.manualRenewalPlan(ctx, c, v); ok || err != nil {
-		return manual, err
-	}
-	p, err := s.datedPlan(ctx, c, v)
+	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
 	if err != nil {
-		return p, err
+		return RenewalPlan{}, err
 	}
-	return s.correctRenewalClock(ctx, c, v, p, s.Clock.Now())
+	if ca.Source == store.CASourceManual {
+		return manualRenewalPlan(c, v), nil
+	}
+	evidence, err := s.observeRenewalClock(ctx, v, s.Clock.Now())
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	policy, err := s.Policy(ctx)
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	facts, err := s.readRenewalFacts(ctx, []store.Certificate{c}, map[string]store.VersionHead{c.ID: {Version: v}})
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	return facts.plan(c, v, policy.RenewalShare, evidence, s.Clock.Now()), nil
 }
 
-func (s *Service) correctRenewalClock(ctx context.Context, c store.Certificate, v store.Version, p RenewalPlan, now time.Time) (RenewalPlan, error) {
-	var err error
-	if p.Clock, err = s.Issuer.CheckClock(ctx, c); err != nil {
-		return p, err
-	}
+func (f renewalFacts) correctClock(c store.Certificate, v store.Version, p RenewalPlan, now time.Time) RenewalPlan {
+	p.Clock = f.clocks[c.ID]
 	p.shift = p.Clock.Shift()
 	// The orders made for the same names matter only when this certificate is to
 	// be ordered; until then it is not held up and nothing is reported.
@@ -346,16 +414,17 @@ func (s *Service) correctRenewalClock(ctx context.Context, c store.Certificate, 
 	// A genuine early replacement can still be necessary (e.g. impending
 	// revocation). Once its window is stale it cannot restart ordinary orders.
 	if !p.early || !now.Before(p.floor.Add(p.shift)) {
-		p.previousExpiry, err = s.nonExtendingRenewal(ctx, c, v, p.disagree)
-		if err != nil {
-			return p, err
-		}
+		p.previousExpiry = f.nonExtending(c, v, p.disagree)
 		if !p.previousExpiry.IsZero() {
 			p.Starts, p.Source, p.ARI.Problem = time.Time{}, "held", conditionRenewalNotExtended
 			p.OverrideDoesNotFit = false
 		}
 	}
-	return p, nil
+	if f.leaked[c.ID] { // checkIssueOwner refuses the order
+		p.Starts, p.Source, p.ARI.Problem = time.Time{}, "held", causes.LeakedKey
+		p.OverrideDoesNotFit = false
+	}
+	return p
 }
 
 // Some ACME products cap each certificate at the subscription end. Repeating
@@ -368,31 +437,31 @@ func (s *Service) correctRenewalClock(ctx context.Context, c store.Certificate, 
 // A new certificate with a clearly earlier end is not that evidence yet: the
 // CA may have shortened its lifetimes, or the template may ask for less. The
 // next renewal then extends it. If that one gains nothing either, hold.
-func (s *Service) nonExtendingRenewal(ctx context.Context, c store.Certificate, v store.Version, disagree bool) (time.Time, error) {
-	g, err := s.renewalGain(ctx, c, v.ID)
-	if err != nil || g.previous == "" || g.after.After(g.before) {
-		return time.Time{}, err
+func (f renewalFacts) nonExtending(c store.Certificate, v store.Version, disagree bool) time.Time {
+	g := f.gains[v.ID]
+	if !g.of(c) || g.after.After(g.before) {
+		return time.Time{}
 	}
 	if g.after.Equal(g.before) && disagree && !g.begins.After(g.began) {
-		return time.Time{}, nil
+		return time.Time{}
 	}
 	if !g.shorter() {
-		return g.before, nil
+		return g.before
 	}
 	if g.templateChanged {
-		return time.Time{}, nil
+		return time.Time{}
 	}
-	earlier, err := s.renewalGain(ctx, c, g.previous)
-	if err != nil || earlier.previous == "" || earlier.after.After(earlier.before) || earlier.templateChanged {
-		return time.Time{}, err
+	earlier := f.gains[g.previous]
+	if !earlier.of(c) || earlier.after.After(earlier.before) || earlier.templateChanged {
+		return time.Time{}
 	}
-	return g.before, nil
+	return g.before
 }
 
 // renewalGain compares an unattended ACME renewal with the version before it
 // from the same account. previous is empty when there is no such pair.
 type renewalGain struct {
-	previous                     string
+	caProfileID, previous        string
 	began, before, begins, after time.Time
 	templateChanged              bool
 }
@@ -404,87 +473,22 @@ func (g renewalGain) shorter() bool {
 	return g.begins.After(g.began) && g.before.Sub(g.after) > tolerance
 }
 
-func (s *Service) renewalGain(ctx context.Context, c store.Certificate, version string) (g renewalGain, err error) {
-	var began, before, begins, after int64
-	err = s.DB.SQL().QueryRowContext(ctx, `SELECT prev.id,prev.not_before_ms,prev.not_after_ms,v.not_before_ms,v.not_after_ms,
-			COALESCE(json_extract(j.params,'$.'||?),'')<>COALESCE(json_extract(pj.params,'$.'||?),'')
-		FROM versions v
-		JOIN acme_orders o ON o.id=v.order_id AND o.certificate_id=v.certificate_id AND o.state='valid'
-		JOIN jobs j ON j.id=o.job_id AND json_extract(j.params,'$.action')=?
-		JOIN ca_profiles ca ON ca.id=o.ca_profile_id AND ca.source=?
-			AND ca.directory_url=o.directory_url AND ca.account_url=o.account_url AND o.account_url<>''
-		JOIN versions prev ON prev.id=(SELECT id FROM versions
-			WHERE certificate_id=v.certificate_id AND created_ms<v.created_ms ORDER BY created_ms DESC,rowid DESC LIMIT 1)
-		JOIN acme_orders prior ON prior.id=prev.order_id AND prior.certificate_id=prev.certificate_id AND prior.state='valid'
-			AND prior.ca_profile_id=o.ca_profile_id AND prior.directory_url=o.directory_url AND prior.account_url=o.account_url
-		LEFT JOIN jobs pj ON pj.id=prior.job_id
-		WHERE v.id=? AND v.certificate_id=? AND o.ca_profile_id=? AND v.early_replacement=0`,
-		templates.JobVersionParam, templates.JobVersionParam, approval.ActionRenew, store.CASourceACME, version, c.ID, c.CAProfileID).
-		Scan(&g.previous, &began, &before, &begins, &after, &g.templateChanged)
-	if errors.Is(err, sql.ErrNoRows) {
-		return g, nil
-	}
-	g.began, g.before, g.begins, g.after = store.T(began), store.T(before), store.T(begins), store.T(after)
-	return g, err
+// of says that there is such a pair, from the CA that still issues c.
+func (g renewalGain) of(c store.Certificate) bool {
+	return g.previous != "" && g.caProfileID == c.CAProfileID
 }
 
-// datedPlan is the plan on the CA's dates, before the clock is considered.
-func (s *Service) datedPlan(ctx context.Context, c store.Certificate, v store.Version) (RenewalPlan, error) {
-	ordered, disagree, setback, err := s.observeRenewalClock(ctx, v, s.Clock.Now())
-	if err != nil {
-		return RenewalPlan{}, err
-	}
-	policy, err := s.Policy(ctx)
-	if err != nil {
-		return RenewalPlan{}, err
-	}
-	return s.datedPlanWithEvidence(ctx, c, v, policy.RenewalShare, ordered, disagree, setback)
+func manualRenewalPlan(c store.Certificate, v store.Version) RenewalPlan {
+	return RenewalPlan{Source: store.CASourceManual, TimingRange: UnissuedRenewalRange(), Starts: v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * 24 * time.Hour)}
 }
 
-// RenewalPlanForReport uses the scheduler's clock correction without
-// persisting observations while reading a certificate or downloading a report.
-func (s *Service) RenewalPlanForReport(ctx context.Context, c store.Certificate, v store.Version, now time.Time) (RenewalPlan, error) {
-	// The default does not reach manual signing, which then needs no more reads.
-	if manual, ok, err := s.manualRenewalPlan(ctx, c, v); ok || err != nil {
-		return manual, err
-	}
-	policy, err := s.Policy(ctx)
-	if err != nil {
-		return RenewalPlan{}, err
-	}
-	return s.renewalPlanWith(ctx, c, v, policy.RenewalShare, now)
-}
-
-// renewalPlanWith is the plan of a managed certificate under a given default
-// renewal time. Like RenewalPlanForReport it stores nothing.
-func (s *Service) renewalPlanWith(ctx context.Context, c store.Certificate, v store.Version, share int, now time.Time) (RenewalPlan, error) {
-	ordered, err := orderedAt(ctx, s.DB.SQL(), v)
-	if err != nil {
-		return RenewalPlan{}, err
-	}
-	disagree := !v.ClockDisagreement.IsZero() || clockDisagrees(ordered, v.NotBefore, v.NotAfter)
-	setback := !v.ClockSetback.IsZero() || now.Before(ordered.Add(-clockStepTolerance))
-	p, err := s.datedPlanWithEvidence(ctx, c, v, share, ordered, disagree, setback)
-	if err != nil {
-		return p, err
-	}
-	return s.correctRenewalClock(ctx, c, v, p, now)
-}
-
-func (s *Service) manualRenewalPlan(ctx context.Context, c store.Certificate, v store.Version) (RenewalPlan, bool, error) {
-	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
-	if err != nil || ca.Source != store.CASourceManual {
-		return RenewalPlan{}, false, err
-	}
-	return RenewalPlan{Source: store.CASourceManual, TimingRange: UnissuedRenewalRange(), Starts: v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * 24 * time.Hour)}, true, nil
-}
-
-func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate, v store.Version, share int, ordered time.Time, disagree, setback bool) (RenewalPlan, error) {
+// dated is the plan on the CA's dates, before the clock is considered.
+func (f renewalFacts) dated(c store.Certificate, v store.Version, share int, e clockEvidence) RenewalPlan {
 	const day = 24 * time.Hour
 	validity := v.NotAfter.Sub(v.NotBefore)
-	p, bounded, short := fractionPlan(v.NotBefore, v.NotAfter, ordered, disagree, setback)
+	p, bounded, short := fractionPlan(v.NotBefore, v.NotAfter, e.ordered, e.disagree, e.setback)
 	floor := p.floor
-	allowed, earliest := overrideRange(v, ordered, disagree, setback)
+	allowed, earliest := overrideRange(v, e.ordered, e.disagree, e.setback)
 	p.TimingRange = allowed
 	// The default renewal time takes the place of the fixed share. What the CA
 	// says about this certificate, in a renewal window or in its template, then
@@ -503,24 +507,15 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 		if allowed.allows(c.RenewBeforeDays) {
 			p.Starts = v.NotAfter.Add(-time.Duration(c.RenewBeforeDays) * day)
 			p.Source, p.floor, p.Share = "override", earliest, 0
-			return p.paced(), nil
+			return p.paced()
 		}
 		p.OverrideDoesNotFit = true
-	} else if ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID); err != nil {
-		return p, err
-	} else if h, ok := s.issuers().bySource(ca.Source).(issuerRenewalPeriod); ok {
-		period, err := h.RenewalPeriod(ctx, ca.ID)
-		if err != nil {
-			return p, err
-		}
+	} else if period, ok := f.periods[c.CAProfileID]; ok {
 		if at := bounded(v.NotAfter.Add(-period)); period > 0 && earlier(at) {
 			p.Source, p.Starts = "template", at
 		}
 	} else {
-		ari, err := s.Issuer.CachedRenewalInfo(ctx, v.ID)
-		if err != nil {
-			return p, err
-		}
+		ari := f.info[v.ID]
 		p.ARI = ari
 		// The CA asks for an early replacement when its whole window lies before
 		// the floor. A window that only starts early and reaches past the floor
@@ -534,17 +529,13 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 		if !asked.IsZero() && !asked.After(floor) {
 			// One early replacement per lifetime, whichever version it was: a CA
 			// that alternates early and ordinary windows gets no second one.
-			var recent int
-			if err := s.DB.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM versions WHERE certificate_id=? AND early_replacement=1 AND created_ms>?`,
-				v.CertificateID, v.Created.Add(-validity).UnixMilli()).Scan(&recent); err != nil {
-				return p, err
-			}
-			if recent > 0 {
+			lifetime := v.Created.Add(-validity).Truncate(time.Millisecond)
+			if slices.ContainsFunc(f.early[c.ID], lifetime.Before) {
 				// Not renewed early again, and never left to expire: it keeps the
 				// ordinary time worked out above while the alert asks a person.
 				p.blocked = true
 				p.ARI.Problem = conditionRenewalTooSoon
-				return p.paced(), nil
+				return p.paced()
 			}
 			if ari.Problem == "" && !ari.Pick.IsZero() {
 				p.early = true
@@ -557,7 +548,7 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 	if short {
 		p.ARI.Problem = "renewal_bounds_cross"
 	}
-	return p.paced(), nil
+	return p.paced()
 }
 
 func (s *Service) checkRenewalExtension(ctx context.Context, open scheduledAlerts, c store.Certificate, v store.Version, plan RenewalPlan) error {
@@ -623,6 +614,7 @@ type RenewalBinding struct {
 	Kind                 string                `json:"kind"`
 	ConsumerID           string                `json:"consumerId"`
 	ConsumerName         string                `json:"consumerName"`
+	Place                string                `json:"-"` // how a sentence names it
 	ReceivesPrivateKey   bool                  `json:"receivesPrivateKey"`
 	Endpoints            []store.Endpoint      `json:"endpoints,omitempty"`
 	PublishedApplication *PublishedApplication `json:"publishedApplication,omitempty"`
@@ -676,73 +668,82 @@ type renewalCoverageCheck struct {
 	bindings []RenewalBinding
 }
 
-// renewalChecks uses the same production classification and binding set as the
+// renewalChecks is renewalCoverage for one certificate.
+func (s *Service) renewalChecks(ctx context.Context, db store.Querier, c store.Certificate, preview bool) ([]renewalCoverageCheck, []RenewalBinding, error) {
+	all, err := s.renewalCoverage(ctx, db, []store.Certificate{c}, preview)
+	return all[c.ID].checks, all[c.ID].bindings, err
+}
+
+// renewalCoverage uses the same production classification and binding set as the
 // normal renewal and delivery paths. Future delivery is predicted for each
 // unpaused consumer with a pairing (paused bindings still appear in preview).
-func (s *Service) renewalChecks(ctx context.Context, db store.Querier, c store.Certificate, preview bool) ([]renewalCoverageCheck, []RenewalBinding, error) {
-	var checks []renewalCoverageCheck
-	add := func(sc approval.Scope, b []RenewalBinding) error {
-		sc, err := sc.WithEnrollmentAgents(ctx, db, "")
-		if err != nil {
+func (s *Service) renewalCoverage(ctx context.Context, db store.Querier, certs []store.Certificate, preview bool) (map[string]renewalCoverage, error) {
+	ids := make([]string, len(certs))
+	for i, c := range certs {
+		ids[i] = c.ID
+	}
+	forecast, err := approval.ReadForecast(ctx, db, certs)
+	if err != nil {
+		return nil, err
+	}
+	pairings, err := certificatePairings(ctx, db, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]renewalCoverage, len(certs))
+	for _, c := range certs {
+		var checks []renewalCoverageCheck
+		add := func(sc approval.Scope, b []RenewalBinding) error {
+			sc, needed, err := forecast.Needs(ctx, db, sc)
+			if needed {
+				checks = append(checks, renewalCoverageCheck{sc, b})
+			}
 			return err
 		}
-		prod, err := approval.ProductionObjects(ctx, db, sc)
-		if len(prod) > 0 {
-			checks = append(checks, renewalCoverageCheck{sc, b})
+		if err := add(issueScope(approval.ActionRenew, c), nil); err != nil {
+			return nil, err
 		}
-		return err
-	}
-	if err := add(issueScope(approval.ActionRenew, c), nil); err != nil {
-		return nil, nil, err
-	}
-	consumers, err := store.ListCertificateConsumers(ctx, db, c.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	bindings := []RenewalBinding{}
-	for _, cn := range consumers {
-		if cn.Paused && !preview {
-			continue
-		}
-		all, err := store.ListBindings(ctx, db, cn.ID, c.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(all) == 0 {
-			continue
-		}
-		a, err := s.Adapters.Get(cn.Adapter)
-		if err != nil {
-			return nil, nil, err
-		}
-		receivesKey := a.Manifest().Capabilities.ReceivesPrivateKey
-		items := make([]RenewalBinding, 0, len(all))
-		sc := approval.Scope{Action: approval.ActionDeliver, Certificate: c.ID, TemplateVersionID: c.TemplateVersionID,
-			CAProfile: c.CAProfileID, Consumer: cn.ID, Connection: cn.ConnectionProfileID}
-		publisher, _ := a.(adapters.PublishedApplicationBinding)
-		for _, b := range all {
-			item := RenewalBinding{ID: b.ID, Kind: b.Kind, ConsumerID: cn.ID, ConsumerName: cn.Name,
-				ReceivesPrivateKey: receivesKey, Endpoints: b.Endpoints}
-			if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind) {
-				item.Endpoints = nil
+		bindings := []RenewalBinding{}
+		for _, pair := range pairings[c.ID] {
+			cn := pair.consumer
+			if cn.Paused && !preview {
+				continue
 			}
-			if preview && publisher != nil {
-				target := adapters.Binding{Kind: b.Kind, Params: b.Params}
-				if id := publisher.PublishedApplicationID(target); id != "" {
-					item.PublishedApplication = &PublishedApplication{ObjectID: id, ConnectionProfileID: cn.ConnectionProfileID, InventoryKey: target.Key()}
+			a, err := s.Adapters.Get(cn.Adapter)
+			if err != nil {
+				return nil, err
+			}
+			receivesKey := a.Manifest().Capabilities.ReceivesPrivateKey
+			items := make([]RenewalBinding, 0, len(pair.bindings))
+			sc := approval.Scope{Action: approval.ActionDeliver, Certificate: c.ID, TemplateVersionID: c.TemplateVersionID,
+				CAProfile: c.CAProfileID, Consumer: cn.ID, Connection: cn.ConnectionProfileID}
+			publisher, _ := a.(adapters.PublishedApplicationBinding)
+			for _, b := range pair.bindings {
+				item := RenewalBinding{ID: b.ID, Kind: b.Kind, ConsumerID: cn.ID, ConsumerName: cn.Name,
+					Place:              s.Adapters.PlaceName(cn.Adapter, adapters.Binding{Kind: b.Kind, Params: b.Params}),
+					ReceivesPrivateKey: receivesKey, Endpoints: b.Endpoints}
+				if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind) {
+					item.Endpoints = nil
+				}
+				if preview && publisher != nil {
+					target := adapters.Binding{Kind: b.Kind, Params: b.Params}
+					if id := publisher.PublishedApplicationID(target); id != "" {
+						item.PublishedApplication = &PublishedApplication{ObjectID: id, ConnectionProfileID: cn.ConnectionProfileID, InventoryKey: target.Key()}
+					}
+				}
+				items = append(items, item)
+				sc.Bindings = append(sc.Bindings, b.ID)
+			}
+			bindings = append(bindings, items...)
+			if !cn.Paused {
+				if err := add(sc, items); err != nil {
+					return nil, err
 				}
 			}
-			items = append(items, item)
-			sc.Bindings = append(sc.Bindings, b.ID)
 		}
-		bindings = append(bindings, items...)
-		if !cn.Paused {
-			if err := add(sc, items); err != nil {
-				return nil, nil, err
-			}
-		}
+		out[c.ID] = renewalCoverage{checks, bindings}
 	}
-	return checks, bindings, nil
+	return out, nil
 }
 
 type RenewalApprovalGap struct {
@@ -808,32 +809,6 @@ func missingAt(checks []renewalCoverageCheck, grants []approval.Approval, at tim
 		}
 	}
 	return missing
-}
-
-func (s *Service) RenewalApproval(ctx context.Context, c store.Certificate, p RenewalPlan) (*RenewalApproval, error) {
-	if c.Paused || p.Starts.IsZero() || p.Source == store.CASourceManual {
-		return nil, nil
-	}
-	checks, _, err := s.renewalChecks(ctx, s.DB.SQL(), c, false)
-	if err != nil || len(checks) == 0 {
-		return nil, err
-	}
-	grants, err := s.Approvals.StandingFor(ctx, s.DB.SQL(), c.ID)
-	if err != nil {
-		return nil, err
-	}
-	// Standing grants expire on the server clock. Use the same instant
-	// as the scheduler, including clock correction and pacing holds.
-	at := p.OrderAt()
-	missing := missingAt(checks, grants, later(at, s.Clock.Now()))
-	if len(missing) == 0 {
-		return nil, nil
-	}
-	out := &RenewalApproval{NeededBy: at, Missing: missing, CurrentApproval: len(grants) > 0}
-	if out.CurrentApproval && !grants[0].Expires.IsZero() {
-		out.CurrentExpiry = &grants[0].Expires
-	}
-	return out, nil
 }
 
 func later(a, b time.Time) time.Time {
@@ -904,10 +879,7 @@ func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPrevi
 	}
 	grant := approval.Approval{Kind: approval.Standing, State: approval.StateActive, CertificateID: c.ID, CAProfileID: ca.ID,
 		Created: s.Clock.Now(), Actions: out.Actions}
-	if err := grant.NameAgents(ctx, tx, ca.ID); err != nil {
-		return out, err
-	}
-	if out.EnrollmentAgents, err = enrollmentAgentNames(ctx, tx, grant.EnrollmentAgents()); err != nil {
+	if out.EnrollmentAgents, err = nameStandingAgents(ctx, tx, &grant, ca.ID); err != nil {
 		return out, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1025,7 +997,7 @@ func renewalApprovalAlert(c store.Certificate, need *RenewalApproval) approvalAl
 		if gap.Binding == nil {
 			what = append(what, "renewal")
 		} else {
-			what = append(what, fmt.Sprintf("delivery to %s (%s, binding %s)", gap.Binding.ConsumerName, gap.Binding.Kind, gap.Binding.ID))
+			what = append(what, fmt.Sprintf("delivery to %s (%s)", gap.Binding.ConsumerName, gap.Binding.Place))
 		}
 	}
 	due := need.NeededBy.UTC().Format(time.RFC3339)

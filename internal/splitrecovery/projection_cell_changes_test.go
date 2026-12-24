@@ -56,6 +56,7 @@ func TestCellInventoryMACRejects(t *testing.T) {
 		{"missing policy", `DELETE FROM access_policy`},
 		{"disabled admin", `UPDATE users SET disabled=1`},
 		{"remaining verifier", `UPDATE users SET password_hash=` + combinedTestVerifier},
+		{"settings residue", `INSERT INTO server_settings(singleton) VALUES(1)`},
 		{"platform residue", `INSERT INTO agent_console_address(singleton) VALUES(1)`},
 		{"transient residue", `INSERT INTO idempotent_answers VALUES('a','b','c','d',200,'{}',1)`},
 		{"wrong ring version", `UPDATE secrets SET key_version=2`},

@@ -57,12 +57,13 @@ func TestConsoleAddressTLSEndpointIsReadOnlyAndAdminOnly(t *testing.T) {
 	edit := addressChange(view, "")
 	edit["tlsEndpoint"] = map[string]any{"host": "10.12.0.7", "port": 9443}
 	c.must(400, "PUT", consoleAddressPath, edit)
-	for _, field := range []string{"selectedUrl", "serverUrl"} {
-		saved := c.must(200, "PUT", consoleAddressPath, map[string]any{"revision": view["revision"], field: ""})
-		if !reflect.DeepEqual(saved["tlsEndpoint"], want) {
-			t.Fatalf("unexpected endpoint after saving %s: %v", field, saved["tlsEndpoint"])
-		}
+	saved := c.must(200, "PUT", consoleAddressPath, addressChange(view, ""))
+	if !reflect.DeepEqual(saved["tlsEndpoint"], want) {
+		t.Fatalf("unexpected endpoint after saving: %v", saved["tlsEndpoint"])
 	}
+	// The address of the server itself is changed in the server settings,
+	// where it is tried first. This route must not change it untried.
+	c.must(400, "PUT", consoleAddressPath, map[string]any{"revision": view["revision"], "serverUrl": ""})
 	w.cfg.DeviceAllowCIDRs = nil
 	w.restart()
 	if _, ok := w.get(consoleAddressPath)["tlsEndpoint"]; ok {

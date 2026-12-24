@@ -82,9 +82,9 @@ func TestBindingSwitchHistoryAndReverse(t *testing.T) {
 	review, err := admin.PreviewBindingSwitch(ctx, "cons", "bind", "next")
 	f.must(err)
 	for _, cert := range []string{"cert", "next"} {
-		in := approval.CreateInput{Kind: approval.Standing, CertificateID: cert, Actions: []string{approval.ActionRenew, approval.ActionDeliver}}
+		in := approval.CreateInput{Kind: approval.Standing, CertificateID: cert, Actions: []string{approval.ActionRenew}}
 		if cert == "cert" {
-			in.BindingIDs = []string{"bind"}
+			in.BindingIDs, in.Actions = []string{"bind"}, []string{approval.ActionRenew, approval.ActionDeliver}
 		}
 		_, err := f.s.Approvals.Create(ctx, "admin", in)
 		f.must(err)
@@ -356,5 +356,50 @@ func TestBindingSwitchProductionGrantsAndRestart(t *testing.T) {
 	f.must(db.SQL().QueryRowContext(ctx, "SELECT count(*) FROM jobs").Scan(&jobs))
 	if jobs != 0 {
 		t.Fatal("refusal created a job")
+	}
+}
+
+// The same certificate can be a version of another entry, for example after an
+// import. A revocation or a leaked key there counts here as well.
+func TestBindingSwitchRefusesALeafWithdrawnAtAnotherEntry(t *testing.T) {
+	for name, withdraw := range map[string]func(*initFixture, store.Version){
+		"revoked by a VERNIMP CA": func(f *initFixture, v store.Version) {
+			f.exec(`PRAGMA foreign_keys=OFF`)
+			f.exec(`INSERT INTO issuing_ca_revocations(version_id,reason_code,revoked_ms) VALUES('issued',1,0)`)
+		},
+		"key leaked": func(f *initFixture, v store.Version) {
+			key, err := store.LeafKey(v.LeafPEM)
+			f.must(err)
+			f.must(store.MarkLeaked(f.t.Context(), f.db.SQL(), "third", key, "admin", f.clk.Now()))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := switchFixture(t)
+			ctx, q := t.Context(), f.db.SQL()
+			next, err := store.LatestVersion(ctx, q, "next")
+			f.must(err)
+			f.must(store.CreateCertificate(ctx, q, store.Certificate{ID: "third", Name: "Issued here", CAProfileID: "ca", Names: []string{initDC}, KeyPolicy: "ecdsa-p256", Environment: store.EnvLab, Created: f.clk.Now()}))
+			issued := next
+			issued.ID, issued.CertificateID, issued.OrderID = "issued", "third", "order_issued"
+			f.must(store.CreateVersion(ctx, q, issued))
+			_, err = f.admin().PreviewBindingSwitch(ctx, "cons", "bind", "next")
+			f.must(err)
+			withdraw(f, next)
+			if _, err := f.admin().PreviewBindingSwitch(ctx, "cons", "bind", "next"); !errors.Is(err, ErrConflict) {
+				t.Errorf("the switch: %v", err)
+			}
+			for id, want := range map[string]bool{"replacement": true, "issued": true, "original": false} {
+				if blocked, err := store.VersionDeliveryBlocked(ctx, q, id); err != nil || blocked != want {
+					t.Errorf("version %s blocked: %v %v", id, blocked, err)
+				}
+			}
+			if _, _, _, err := f.s.deliver(ctx, "admin", "again", next, "cons", deploy.ModeImport, approval.ActionImportOnly, nil); !errors.Is(err, ErrConflict) {
+				t.Errorf("the delivery: %v", err)
+			}
+			// Only a leaked key may come back in a rollback.
+			if blocked, err := store.FingerprintDeliveryBlocked(ctx, q, next.Fingerprint); err != nil || blocked != (name != "key leaked") {
+				t.Errorf("a rollback blocked: %v %v", blocked, err)
+			}
+		})
 	}
 }

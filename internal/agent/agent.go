@@ -17,6 +17,13 @@ const (
 	requestBudget = 10 * time.Second
 	claimInterval = 15 * time.Second
 	authInterval  = 5 * time.Minute
+	retryCeiling  = 290 * time.Second
+	// shortRetries keeps the wait at 16 seconds, for what has a deadline and
+	// for a server that cannot be reached. The console calls a host silent
+	// after five minutes: 35 seconds since its last poll, an outage of four
+	// minutes, a request that hangs for 10 seconds and this wait just fit.
+	shortRetries  = 3
+	longRetries   = 8 // the first at the ceiling
 	renewBefore   = 20 * 24 * time.Hour
 	maxLease      = 120
 	maxAgentLease = 300
@@ -38,6 +45,9 @@ type Request struct {
 	RolledBack      bool   `json:"rolled_back,omitempty"`
 	Committed       bool   `json:"committed,omitempty"`
 	RollbackRefused bool   `json:"rollback_refused,omitempty"`
+	// AgentRoot is what a poll says about the root of the host's tenant (ready,
+	// or why the last change failed), and with "root" the root to change to.
+	AgentRoot string `json:"agent_root,omitempty"`
 }
 
 type Reply struct {
@@ -72,6 +82,14 @@ type Reply struct {
 	// SuggestionsOff: the answer listed "auto" alone. The server adds the
 	// certificate store whenever it lets this computer suggest a destination.
 	SuggestionsOff bool `json:"-"`
+	// AgentRoot of a poll is the root of the host's tenant, offered to an agent
+	// that still uses the installation's. RootFailure says why "root" did not
+	// reach the server over it: connection, certificate or clock.
+	AgentRoot   string `json:"agent_root,omitempty"`
+	RootFailure string `json:"root_failure,omitempty"`
+	// ClockOffset is how many seconds this computer's clock is ahead of the
+	// server's, negative when it is behind, and 0 while that does not matter.
+	ClockOffset int64 `json:"clock_offset,omitempty"`
 }
 
 const (
@@ -81,6 +99,8 @@ const (
 
 // Exchange serially runs one command. Errors mean the local backend failed.
 // HTTP and transient transport failures use Reply so the loop can retry them.
+// "clock" is one of the latter: what the server sent is not valid at this
+// computer's time and otherwise right.
 type Exchange func(Request, time.Duration) (Reply, error)
 
 type Status struct {
@@ -108,7 +128,12 @@ type Status struct {
 	// LdapsSetup: the phase of an unfinished first LDAPS setup on this host,
 	// as the last reply of the Windows payload said; "" for none.
 	LdapsSetup string `json:"ldaps_setup,omitempty"`
+	// ClockOffset as in Reply, from the last answer of the server.
+	ClockOffset int64 `json:"clock_offset,omitempty"`
 }
+
+// ClockOff is ClockOffset as a duration.
+func (s Status) ClockOff() time.Duration { return time.Duration(s.ClockOffset) * time.Second }
 
 func (s Status) JSON() []byte {
 	raw, _ := json.Marshal(s)
@@ -122,6 +147,7 @@ type Loop struct {
 	renewAt       time.Time
 	failures      int
 	auth          int
+	recovering    bool // the server refused the identity: renew takes the place of poll
 	refused       bool
 	held          bool
 	modeAnnounced bool
@@ -133,6 +159,12 @@ type Loop struct {
 	// Optional Windows tray work runs on this goroutine only during the
 	// idle wait after a successful poll with no lease or pending update.
 	idle func(context.Context, time.Duration) (time.Duration, error)
+
+	// The change to the root of the host's tenant: what the next poll says about
+	// it, "" for a backend that cannot change, and when to try again.
+	root         string
+	rootFailures int
+	rootAt       time.Time
 
 	mu     sync.Mutex
 	status Status
@@ -198,13 +230,27 @@ func idleDelay() time.Duration {
 	return (30 + time.Duration(rand.IntN(6))) * time.Second
 }
 
+// retryDelay is the one wait after everything that is not an answer to work
+// with, whether the server refused, was too busy or did not answer. It doubles
+// up to just under five minutes: a refused host is back within five minutes, and
+// 500 behind one address ask less often than the server allows that address.
 func retryDelay(failures, retryAfter int) time.Duration {
-	high := min(30, 1<<min(5, failures+1))
-	return time.Duration(max(2+rand.IntN(high-1), retryAfter)) * time.Second
+	high := min(retryCeiling, 2*time.Second<<min(failures, longRetries))
+	return max(high-rand.N(min(high/2, time.Minute)), time.Duration(min(retryAfter, 600))*time.Second)
 }
 
 func unauthorized(status int) bool {
 	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+// refusal is the condition after a refused poll. While the clock of this host is
+// behind, it does not notice that its identity has ended by the server's time.
+func refusal(answer Reply, expiry, now time.Time) string {
+	if answer.Status == http.StatusUnauthorized && answer.ClockOffset < 0 &&
+		!now.Add(-time.Duration(answer.ClockOffset)*time.Second).Before(expiry) {
+		return "clock_wrong"
+	}
+	return "authentication_refused"
 }
 
 func (l *Loop) call(action string, budget time.Duration) (Reply, error) {
@@ -218,7 +264,11 @@ func (l *Loop) command(req Request, budget time.Duration) (Reply, error) {
 		return Reply{}, err
 	}
 	switch answer.Failure {
-	case "", "transport", "local_maintenance":
+	case "", "transport", "clock", "local_maintenance":
+		switch req.Action {
+		case "claim", "poll", "renew", "root":
+			l.publish(func(s *Status) { s.ClockOffset = answer.ClockOffset })
+		}
 		return answer, nil
 	default:
 		return Reply{}, errors.New("agent operation state requires recovery")
@@ -231,10 +281,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 	}
 	sent := l.clock.Now()
 	if !sent.Before(l.expiry) {
-		l.condition("identity_expired")
-		return authInterval, nil
+		return l.recoverIdentity("identity_expired")
 	}
-	req := Request{Action: "poll", Version: l.status.Version, RequestTags: l.tracking.query(sent)}
+	req := Request{Action: "poll", Version: l.status.Version, AgentRoot: l.root, RequestTags: l.tracking.query(sent)}
 	var update updatePoll
 	if l.updater != nil {
 		var err error
@@ -249,6 +298,12 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		}
 		req.AgentUpdates, req.UpdateID, req.RolledBack, req.Committed = true, update.ID, update.RolledBack, update.Committed
 		req.RollbackRefused = update.RollbackRefused
+		if update.ID != "" { // a trial that reaches the server too late is undone
+			l.failures = min(l.failures, shortRetries-1)
+		}
+	}
+	if l.recovering {
+		return l.recoverIdentity("authentication_refused")
 	}
 	if l.modeAnnounced {
 		req.LegacyMode = l.legacyMode
@@ -270,14 +325,19 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 		// optional field. Rediscover before sending it again.
 		l.modeAnnounced = false
 		return l.backoff(answer), nil
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		l.recovering = true // the next request asks for a new identity
+		l.condition(refusal(answer, l.expiry, l.clock.Now()))
+		return l.wait(answer), nil
+	case http.StatusForbidden:
 		l.condition("authentication_refused")
-		return authInterval, nil
+		return l.wait(answer), nil
 	case http.StatusConflict:
+		l.failures = 0
 		l.condition("server_hold")
 		return idleDelay(), nil
 	case http.StatusTooManyRequests:
-		return time.Duration(max(2, answer.RetryAfter)) * time.Second, nil
+		return l.wait(answer), nil
 	case http.StatusOK, http.StatusNoContent:
 		l.failures = 0
 		l.held = answer.Held
@@ -356,6 +416,9 @@ func (l *Loop) cycle(ctx context.Context) (time.Duration, error) {
 	if l.expiry.Sub(sent) < renewBefore && !sent.Before(l.renewAt) && ctx.Err() == nil {
 		return l.renew()
 	}
+	if answer.AgentRoot != "" && l.root != "" && update.ID == "" && !sent.Before(l.rootAt) && ctx.Err() == nil {
+		return l.changeRoot(answer.AgentRoot)
+	}
 	if l.idle != nil {
 		return l.idle(ctx, idleDelay())
 	}
@@ -414,6 +477,8 @@ func (l *Loop) connectedCondition() string {
 		return "local_hold"
 	case l.refused:
 		return "operation_refused"
+	case l.status.ClockOffset != 0:
+		return "clock_wrong"
 	case l.expiry.Sub(l.clock.Now()) < renewBefore:
 		return "identity_expiring"
 	default:
@@ -423,7 +488,24 @@ func (l *Loop) connectedCondition() string {
 
 func (l *Loop) backoff(answer Reply) time.Duration {
 	l.condition("disconnected")
+	if answer.Failure == "clock" {
+		l.condition("clock_wrong")
+	}
+	return l.wait(answer)
+}
+
+// wait counts until a poll succeeds. A refused host starts with the long waits:
+// it needs a person or a new identity, and every refusal takes from what the
+// server allows the healthy hosts behind the same address. Without an answer
+// nothing is taken, so the waits stay short.
+func (l *Loop) wait(answer Reply) time.Duration {
 	l.failures++
+	switch {
+	case unauthorized(answer.Status) || answer.Status == http.StatusConflict:
+		l.failures = max(l.failures, longRetries)
+	case answer.Status == 0:
+		l.failures = min(l.failures, shortRetries)
+	}
 	return retryDelay(l.failures, answer.RetryAfter)
 }
 
@@ -449,9 +531,13 @@ func (l *Loop) claim() (time.Duration, error) {
 		l.expiry = answer.Expiry
 		l.condition("connecting")
 		return 0, nil
-	case http.StatusAccepted, http.StatusTooManyRequests:
+	case http.StatusAccepted:
+		l.failures = 0
 		l.condition("pending_enrolment")
-		return max(claimInterval, time.Duration(answer.RetryAfter)*time.Second), nil
+		return claimInterval, nil
+	case http.StatusTooManyRequests:
+		l.condition("pending_enrolment")
+		return max(claimInterval, l.wait(answer)), nil
 	default:
 		return l.backoff(answer), nil
 	}
@@ -466,7 +552,7 @@ func (l *Loop) renew() (time.Duration, error) {
 	switch {
 	case unauthorized(answer.Status):
 		l.condition("authentication_refused")
-		return authInterval, nil
+		return l.wait(answer), nil
 	case answer.Status == http.StatusOK:
 		if answer.Expiry.IsZero() {
 			return 0, errors.New("agent renewal has no certificate expiry")
@@ -481,6 +567,52 @@ func (l *Loop) renew() (time.Duration, error) {
 	case answer.Status >= 500, answer.Status == 0:
 		return l.backoff(answer), nil
 	}
+	return idleDelay(), nil
+}
+
+// recoverIdentity asks for a new identity with one that the server does not
+// accept for work. The server decides what the host gets: a new identity, or
+// nothing until an administrator has looked at it.
+func (l *Loop) recoverIdentity(condition string) (time.Duration, error) {
+	answer, err := l.call("renew", requestBudget)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case answer.Status == http.StatusOK && !answer.Expiry.IsZero():
+		l.expiry, l.recovering = answer.Expiry, false
+		l.condition("connecting")
+		return 2 * time.Second, nil
+	case answer.Status == http.StatusConflict:
+		condition = "server_hold"
+	case answer.Status == http.StatusTooManyRequests, answer.Status >= 500, answer.Status == 0:
+		return l.backoff(answer), nil
+	}
+	l.condition(condition)
+	return l.wait(answer), nil
+}
+
+// changeRoot moves the agent to the root of its host's tenant. Until the backend
+// has a new identity from there and has stored both, everything stays as it was.
+func (l *Loop) changeRoot(offer string) (time.Duration, error) {
+	answer, err := l.command(Request{Action: "root", AgentRoot: offer}, requestBudget)
+	if err != nil {
+		return 0, err
+	}
+	if answer.Status == http.StatusOK && !answer.Expiry.IsZero() {
+		l.expiry, l.root, l.rootFailures = answer.Expiry, "ready", 0
+		return 2 * time.Second, nil
+	}
+	switch {
+	case answer.Status != 0:
+		l.root = "refused"
+	case answer.RootFailure == "certificate", answer.RootFailure == "clock":
+		l.root = answer.RootFailure
+	default:
+		l.root = "connection"
+	}
+	l.rootAt = l.clock.Now().Add(min(time.Minute<<min(l.rootFailures, 6), time.Hour))
+	l.rootFailures++
 	return idleDelay(), nil
 }
 
@@ -521,7 +653,7 @@ func (l *Loop) lease(ctx context.Context, deadline time.Time, mode string) (err 
 		if answer.Status > 0 && answer.Status != http.StatusTooManyRequests && answer.Status < 500 {
 			return nil
 		}
-		delay := retryDelay(failures, answer.RetryAfter)
+		delay := retryDelay(min(failures, shortRetries), answer.RetryAfter)
 		if delay >= deadline.Sub(l.clock.Now()) || l.clock.Sleep(ctx, delay) != nil {
 			return nil
 		}

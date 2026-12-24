@@ -221,6 +221,8 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
                 return @{ ServerUrl = 'https://worker.example.test:8444/'; Fingerprint = $script:Root }
             }
             function Get-WorkerLocalFqdn { return $script:Fake.Fqdn }
+            function Get-SetupKept([string] $Directory) { return $script:Fake['Kept'] }
+            function Test-SetupKeyRefused([string] $Directory) { return $script:Fake['Refused'] -eq $true }
             function Initialize-WorkerTls { }
             function Get-SetupIdentity([string] $Directory) { return @{ Key = ('d' * 64); Sent = $script:Fake.Sent; Ready = $false } }
             function Set-SetupMarker([string] $Key, [bool] $Adoption) { $script:Fake.Calls.Add("marker:${Key}:$Adoption") }
@@ -251,6 +253,17 @@ exit ([int][IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-exit.txt')
             $rootFile = Join-Path $script:Flow 'vernimp-root.pem'
             Get-InstallerCall | Should -BeExactly "FreshInstallOnly,HostName,ReadOnly,RequestAdoption,RootFile,RootFingerprint,ServerUrl|https://worker.example.test:8444/|web01.example.test|$rootFile|$script:Root|"
             ($script:Fake.Calls -join ';') | Should -BeExactly "configuration;marker:$('d' * 64):True;service;clear"
+        }
+
+        It 'installs an uninstalled agent again with the identity it kept, only for the same server' {
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Kept = @{ Roots = @(('e' * 64), $script:Root) } } | Should -Be 0
+            ($script:Fake.Calls -join ';') | Should -BeExactly 'configuration;service'
+            Get-InstallerCall | Should -BeExactly ''
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Kept = @{ Roots = @('e' * 64) } } | Should -Be 16
+            ($script:Fake.Calls -join ';') | Should -BeExactly 'configuration'
+            # Its server removed the computer: the installed agent would never work.
+            Invoke-Case "/S /ROOTSHA256=$script:Root" @{ Kept = @{ Roots = @($script:Root) }; Refused = $true } | Should -Be 16
+            ($script:Fake.Calls -join ';') | Should -BeExactly 'configuration'
         }
 
         It 'passes only the code file path to the installer and uses an explicit host name' {

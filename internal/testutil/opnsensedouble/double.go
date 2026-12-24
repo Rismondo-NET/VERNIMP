@@ -246,7 +246,7 @@ func (d *Double) handle(w http.ResponseWriter, r *http.Request) {
 	for _, p := range places {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == p.search:
-			respond(w, map[string]any{"rows": []map[string]string{{"uuid": p.uuid}}, "total": 1})
+			respond(w, map[string]any{"rows": []map[string]string{{"uuid": p.uuid, "description": "Portal " + p.kind, "FromDomain": "portal.example.test"}}, "total": 1})
 			return
 		case r.Method == http.MethodGet && r.URL.Path == p.get+"/"+p.uuid:
 			if d.faults.Unreadable == p.kind {

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 const fp = (c) => c.repeat(64);
 const SCRIPTS = ['model', 'pieces', 'causes', 'causes/binding', 'causes/windows_targets', 'causes/binding_initialization', 'forms', 'confirm', 'first-setup'];
@@ -20,7 +21,7 @@ function consoleFor(role, scripts = SCRIPTS, { hash = '', dialog } = {}) {
     app: { session: { user: { role } }, reload() {} }, settingsTitle: () => '', handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document: { querySelector: () => null }, location: { origin: 'https://console.example.test', hash }, URL, URLSearchParams, Intl, history: { replaceState() {} } });
-  for (const script of ['ui', 'tables', ...scripts]) {
+  for (const script of ['ui', 'parts', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui' && dialog) {
       Object.assign(V.ui, dialog);
@@ -460,11 +461,11 @@ const store = (deployment = null) => ({ id: 'store', kind: 'windows_store', labe
 
 test('certificate page: a store binding on an inspect-only host before any delivery offers Allow delivery in place and claims no installed key', () => {
   const admin = certificatePage('admin', [store()]);
-  assert.match(admin, /<strong>Inspect-only mode\.<\/strong>/, 'the notice is on the certificate page, not only a chip');
+  assert.match(admin, /<strong>[^<]+ is in inspect-only mode\.<\/strong>/, 'the notice is on the certificate page, not only a chip');
   assert.match(admin, /data-action="host-mode" data-id="h1" data-mode="deliver">Allow delivery…<\/button>/);
   assert.doesNotMatch(admin, /Private key installed/);
   assert.match(admin, /Not installed yet · changes no service/);
-  assert.match(admin, /Never delivered/);
+  assert.match(admin, /Not delivered yet/);
   assert.equal((admin.match(/id="inspect-only-notice"/g) || []).length, 0, 'no duplicate page ID from the panel');
   const viewer = certificatePage('viewer', [store()]);
   assert.match(viewer, /An administrator must switch app01\.unassigned\.test to delivery mode/);
@@ -476,69 +477,11 @@ test('certificate page: once delivered, the store binding says its key is instal
   const page = certificatePage('admin', [{ ...store(deployment), versions: [{ number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z' }] }],
     { mode: 'deliver', versions: [{ id: 'v1', number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z', issuedAt: '2026-12-01T00:00:00Z' }] });
   assert.match(page, /Private key installed · no service changed/);
-  assert.doesNotMatch(page, /Inspect-only mode/);
+  assert.doesNotMatch(page, /inspect-only mode/i);
   // Version ready, host inspect only: the page's primary action is Allow delivery, so the panel does not repeat it.
   const ready = { number: 1, fingerprint: fp('a'), notAfter: '2030-01-01T00:00:00Z' };
   const held = certificatePage('admin', [{ ...store(), versions: [ready] }], { versions: [{ id: 'v1', ...ready, issuedAt: '2026-12-01T00:00:00Z' }] });
   assert.equal((held.match(/Allow delivery…/g) || []).length, 1, 'one Allow delivery button, in the page header');
-});
-
-// ---- consumer removal follows the server's own answer (actions.remove) -------------------------------
-function consumerPage(role, extra) {
-  const V = consoleFor(role, ['model', 'pieces', 'causes', 'forms', 'views-certs'], { hash: '#consumers/web' });
-  V.connections = { identitySummary: () => '', panel: () => '' };
-  const c = { id: 'web', name: 'Web server', adapter: 'Host agent', adapterType: 'hostagent', environment: 'staging', paused: false,
-    capabilities: [], verificationNote: '', connection: 'agent', bindings: [], manifest: { type: 'hostagent', binding_kinds: [] }, jobs: [], ...extra };
-  V.current.data = c;
-  return V.views.consumer.render(c).text;
-}
-
-test('a stopped delivery has a way out on the consumer and does not prompt for approval', () => {
-  const orphan = { retireDeliveryId: 'stopped', actions: { remove: { allowed: false, reason: 'One stopped attempt.' } } };
-  const page = consumerPage('admin', orphan);
-  assert.match(page, /href="#deployments\/stopped">Review stopped delivery/);
-  assert.match(page, /No delivery approval is needed/);
-  assert.doesNotMatch(page, /data-action="remove-consumer"|Cannot remove:/);
-  assert.doesNotMatch(consumerPage('operator', orphan), /#deployments\/stopped/);
-});
-
-test('consumer removal: the server’s answer decides, with its reason and the next step; no guess overrides it', () => {
-  const held = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'Still in use: 1 active approval.' } } });
-  assert.match(held, /Retire or pause this consumer/);
-  // An approval is settled in Approvals; pausing would not free the consumer, so it is not offered as the way out.
-  assert.match(held, /Still in use: 1 active approval\. Revoke the approvals that name it on the Approvals page, a standing renewal approval included, or let them expire\./);
-  assert.doesNotMatch(held, /Pause scheduling to stop automatic deliveries/);
-  assert.match(held, /class="danger" disabled aria-describedby="reason-\d+" data-action="remove-consumer"/);
-  assert.match(held, /Cannot remove: Still in use: 1 active approval\./);
-  // The server's history reason already names Pause; it is not said twice.
-  const history = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'Still in use: 2 recorded deliveries. Delivery history keeps the consumer; pause it instead.' } } });
-  assert.match(history, /<p>Still in use: 2 recorded deliveries\. Delivery history keeps the consumer; pause it instead\.<\/p>/);
-  assert.doesNotMatch(history, /Pause scheduling to stop/);
-  // Bindings: removing them frees it, and pausing stops automatic deliveries meanwhile.
-  const bound = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'Still in use: 2 bindings, 1 open job.' } } });
-  assert.match(bound, /Remove its bindings first\. To stop automatic deliveries meanwhile, pause scheduling/);
-  assert.match(bound, /Let its open jobs finish, or settle them on the Jobs page\./);
-  // Allowed by the server: the button is offered, but nothing promises success: the removal checks again.
-  const free = consumerPage('admin', { actions: { remove: { allowed: true } } });
-  assert.match(free, /Nothing holds Web server now\. Removing checks again: if something holds it by then, nothing is removed/);
-  assert.doesNotMatch(free, /so it can be removed/);
-  // The server could not tell: removing is the check, offered with the server's words and without a promise.
-  for (const reason of ['Whether this consumer can be removed could not be checked. Removing it says what still holds it.',
-    'Whether a platform update holds changes could not be checked. Trying it says whether it can go ahead.', 'Still in use. Removing it says what holds it.']) {
-    const unchecked = consumerPage('admin', { actions: { remove: { allowed: false, reason } } });
-    assert.ok(unchecked.includes(reason + ' If anything still holds Web server, nothing is removed and the reason is shown.'), reason);
-    assert.match(unchecked, /<button type="button" class="danger" data-action="remove-consumer" data-id="web">/);
-  }
-  // A hold of the whole server (a platform update, a restore) says when, and offers neither Pause nor Remove.
-  const held2 = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'A platform update holds changes for now. Remove the consumer once the update has finished.' } } });
-  assert.match(held2, /<p>A platform update holds changes for now\. Remove the consumer once the update has finished\.<\/p>/);
-  assert.match(held2, /class="danger" disabled[^>]*data-action="remove-consumer"/);
-  // A request rule of the server configuration: the server's own way out, and no Pause.
-  const rule = consumerPage('admin', { actions: { remove: { allowed: false, reason: 'Still in use: 1 preauthorized request rule in request_policy. A server administrator removes the rule from the server configuration.' } } });
-  assert.match(rule, /<p>Still in use: 1 preauthorized request rule in request_policy\. A server administrator removes the rule from the server configuration\.<\/p>/);
-  assert.match(free, /<button type="button" class="danger" data-action="remove-consumer" data-id="web">/);
-  // A viewer still sees no removal, whatever the answer says.
-  assert.doesNotMatch(consumerPage('viewer', { actions: { remove: { allowed: true } } }), /remove-consumer/);
 });
 
 test('a first setup stopped on a fact of the host keeps the way back to the check on the binding', () => {
@@ -555,18 +498,8 @@ test('a first setup stopped on a fact of the host keeps the way back to the chec
   assert.equal(s.section(consumer(other), other), '');
 });
 
-test('completed work can leave inventory without deleting history', () => {
-  const data = { actions: { archive: { allowed: true }, remove: { allowed: false, reason: 'Recorded delivery' } } };
-  const page = consumerPage('admin', data);
-  assert.match(page, /data-action="archive-consumer"/);
-  assert.match(page, /Delivery history and installed certificates stay in place/);
-  assert.doesNotMatch(page, /data-action="remove-consumer"|Cannot remove/);
-  assert.doesNotMatch(consumerPage('operator', data), /data-action="archive-consumer"/);
-  assert.doesNotMatch(consumerPage('admin', { ...data, systemManaged: true }), /data-action="archive-consumer"/);
-});
-
 function setupReview(canCheck = true, mode = 'deliver') {
-  const V = consoleFor('admin', [...SCRIPTS, 'views-certs', 'views-ops']);
+  const V = consoleFor('admin', [...SCRIPTS, 'views-certs', 'views-ops', ...SYSTEM_SCRIPTS]);
   const b = ldaps({ reviewToken: fp('d') });
   const c = { ...consumer(b), environment: 'lab', adapterType: 'hostagent', capabilities: [],
     worker: { ...host, mode, supportsBindingInitialization: canCheck } };
@@ -587,8 +520,8 @@ test('LDAPS offers the read first on an inspect-only host and preserves ordinary
   assert.doesNotMatch(page, /data-action="host-mode"/);
   c.worker = { ...host, supportsBindingInitialization: false, windows_payload_version: '1.1.30' };
   assert.equal(V.model.nextStep(b, c).kind, 'deliver');
-  const older = V.views.consumer.render(c, { id: c.id, binding: b.id }).text;
-  assert.match(older, /Update the Windows agent/);
+  const older = systemPage(V, c, { route: { binding: b.id } });
+  assert.match(older, /Update the agent<\/a> to check LDAPS setup here/);
   assert.match(older, /data-action="preview"/);
   assert.match(older, /data-action="deliver"/);
   assert.doesNotMatch(older, /data-action="first-setup-check"/);
@@ -687,10 +620,10 @@ test('unsupported agents lead to the host update from every waiting delivery ent
     assert.equal(next.retry, false);
     const certificate = { id: b.certificateId, name: b.certificateName, currentVersion: 3, versions, names: [host.hostname],
       rows: [{ binding: b, consumer: c, next }], state: 'valid', actions: {}, dnsProfiles: [], environment: 'lab' };
-    const pages = [V.views.certificate.render(certificate), V.views.consumer.render(c, { binding: b.id, setup: '1' }),
+    const pages = [V.views.certificate.render(certificate), { text: systemPage(V, c, { route: { binding: b.id, setup: '1' } }) },
       V.views.deployment.render({ ...d, setupConsumer: c, worker: c.worker, versions })];
     for (const page of pages) {
-      assert.match(page.text, /href="#hosts\/wrk_0123456789abcdef[^"]*"[^>]*>Update the Windows agent/);
+      assert.match(page.text, /href="#hosts\/wrk_0123456789abcdef[^"]*"[^>]*> ?Update the (?:Windows )?agent/);
       assert.doesNotMatch(page.text, /You can check LDAPS now|data-action="(?:first-setup-check|retry-delivery|redeploy|deliver|host-mode)"/);
     }
     V.actions.run('first-setup-check', { dataset: { consumer: c.id, binding: b.id } });

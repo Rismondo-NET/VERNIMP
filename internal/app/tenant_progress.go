@@ -93,7 +93,17 @@ func (p *progressFile) write(ctx context.Context, v runProgress) (ok bool) {
 	if bytes.Equal(body, p.last) {
 		return true
 	}
-	tag, err := p.key.MAC(progressPurpose, body)
+	if !p.save(progressStage, progressName(v.Previous), progressPurpose, body) {
+		return false
+	}
+	p.last = body
+	return true
+}
+
+// save replaces one file of this directory. Its last bytes authenticate the
+// others with the installation key, for this purpose only.
+func (p *progressFile) save(stage, name, purpose string, body []byte) (ok bool) {
+	tag, err := p.key.MAC(purpose, body)
 	defer clear(tag)
 	if err != nil || len(tag) != sha256.Size {
 		return false
@@ -103,53 +113,59 @@ func (p *progressFile) write(ctx context.Context, v runProgress) (ok bool) {
 		return false
 	}
 	defer func() { ok = root.Close() == nil && ok }()
-	f, err := root.OpenFile(progressStage, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	f, err := root.OpenFile(stage, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return false
 	}
 	_, err = f.Write(append(slices.Clone(body), tag...))
-	if errors.Join(err, f.Sync(), f.Close()) != nil ||
-		root.Rename(progressStage, progressName(v.Previous)) != nil || !syncStopDirectory(root) {
-		return false
-	}
-	p.last = body
-	return true
+	return errors.Join(err, f.Sync(), f.Close()) == nil && root.Rename(stage, name) == nil && syncStopDirectory(root)
 }
 
-// read returns found=false only when no file exists for this generation. A
-// file that does not authenticate is an error, never a missing file.
-func (p *progressFile) read(storage, previous [32]byte) (v runProgress, found bool, err error) {
+// load returns what save wrote. found=false means that no file exists. A file
+// that does not authenticate is an error, never a missing file.
+func (p *progressFile) load(name, purpose string, limit int64) (body []byte, found bool, err error) {
 	root, err := p.root()
 	if err != nil {
-		return v, false, err
+		return nil, false, err
 	}
 	defer func() {
 		if root.Close() != nil {
 			err = tenancy.ErrUnavailable
 		}
 	}()
-	name := progressName(previous)
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return v, false, nil
+		return nil, false, nil
 	}
-	if err != nil || !stopFileMode(info.Mode(), runtime.GOOS == "windows") ||
-		info.Size() <= sha256.Size || info.Size() > maxStopRecord+sha256.Size {
-		return v, true, tenancy.ErrUnavailable
+	if err != nil || !stopFileMode(info.Mode(), runtime.GOOS == "windows") || info.Size() <= sha256.Size || info.Size() > limit+sha256.Size {
+		return nil, true, tenancy.ErrUnavailable
 	}
 	f, err := root.Open(name)
 	if err != nil {
-		return v, true, tenancy.ErrUnavailable
+		return nil, true, tenancy.ErrUnavailable
 	}
 	opened, statErr := f.Stat()
 	raw, readErr := io.ReadAll(io.LimitReader(f, info.Size()+1))
 	if errors.Join(statErr, readErr, f.Close()) != nil || !os.SameFile(info, opened) || int64(len(raw)) != info.Size() {
-		return v, true, tenancy.ErrUnavailable
+		return nil, true, tenancy.ErrUnavailable
 	}
-	body := raw[:len(raw)-sha256.Size]
-	tag, err := p.key.MAC(progressPurpose, body)
+	body = raw[:len(raw)-sha256.Size]
+	tag, err := p.key.MAC(purpose, body)
 	defer clear(tag)
-	if err != nil || !hmac.Equal(tag, raw[len(body):]) || json.Unmarshal(body, &v) != nil {
+	if err != nil || !hmac.Equal(tag, raw[len(body):]) {
+		return nil, true, tenancy.ErrUnavailable
+	}
+	return body, true, nil
+}
+
+// read returns found=false only when no file exists for this generation. A
+// file that does not authenticate is an error, never a missing file.
+func (p *progressFile) read(storage, previous [32]byte) (v runProgress, found bool, err error) {
+	body, found, err := p.load(progressName(previous), progressPurpose, maxStopRecord)
+	if err != nil || !found {
+		return v, found, err
+	}
+	if json.Unmarshal(body, &v) != nil {
 		return runProgress{}, true, tenancy.ErrUnavailable
 	}
 	canonical, err := json.Marshal(v)
@@ -223,7 +239,7 @@ func (p *splitStartPair) baseline() runProgress {
 			v.Files[1] = last
 		}
 	}
-	for _, pin := range p.added {
+	for _, pin := range p.pins() {
 		v.Files = append(v.Files, p.known(pin))
 	}
 	sortTenants(v.Files)
@@ -257,6 +273,11 @@ func (a *App) progress(ctx context.Context) (runProgress, bool) {
 	}
 	v := pair.baseline()
 	head := func(owner *App) (item stoppedDatabase, ok bool) {
+		done, open := owner.useDB()
+		if !open {
+			return item, false
+		}
+		defer done()
 		err := owner.DB.SQL().QueryRowContext(ctx, `SELECT seq,hash FROM main.audit_log ORDER BY seq DESC LIMIT 1`).Scan(&item.Head.Seq, &item.Head.Hash)
 		item.Head.Rows = int(item.Head.Seq)
 		return item, err == nil
@@ -275,7 +296,7 @@ func (a *App) progress(ctx context.Context) (runProgress, bool) {
 	for i, item := range v.Files[1:] {
 		index[item.Role.TenantID] = i + 1
 	}
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		i, ok := index[string(child.ID)]
 		if !ok || !set(i, child) {
 			return v, false
@@ -291,11 +312,11 @@ func (a *App) progress(ctx context.Context) (runProgress, bool) {
 		if errors.Is(err, store.ErrNotFound) {
 			return true // the creation did not commit
 		}
-		if err != nil || row.State != "active" && row.State != "suspended" {
+		if err != nil || row.State == "deleted" {
 			complete = false
 			return false
 		}
-		v.Files = append(v.Files, stoppedDatabase{Suspended: row.State == "suspended", Role: pin.role, Head: pin.head, Created: pin.created, Main: pin.mainHash, Anchor: pin.anchorHash, Ledger: pin.ledger})
+		v.Files = append(v.Files, stoppedDatabase{Suspended: closedState(row.State), Role: pin.role, Head: pin.head, Created: pin.created, Main: pin.mainHash, Anchor: pin.anchorHash, Ledger: pin.ledger})
 		return true
 	})
 	sortTenants(v.Files)
@@ -321,24 +342,41 @@ func (c *liveCheckpoint) follow(ctx context.Context, a *App, clk clock.Clock) {
 }
 
 func (c *liveCheckpoint) record(ctx context.Context, a *App) bool {
+	known, stored := c.store(ctx, a)
+	if !known {
+		c.signal() // a busy database; try again with the next burst
+		return ctx.Err() == nil
+	}
+	return stored
+}
+
+// recordNow stores the heads before the caller goes on. It is false when they
+// could not be read or stored.
+func (c *liveCheckpoint) recordNow(ctx context.Context, a *App) bool {
+	known, stored := c.store(ctx, a)
+	return known && stored
+}
+
+func (c *liveCheckpoint) store(ctx context.Context, a *App) (known, stored bool) {
+	c.writing.Lock()
+	defer c.writing.Unlock()
 	scope, cancel := clock.WithTimeout(ctx, 5*time.Second)
 	v, ok := a.progress(scope)
 	cancel()
 	if !ok {
-		c.signal() // a busy database; try again with the next burst
-		return ctx.Err() == nil
+		return false, false
 	}
 	// Never hold mu here: a commit must not wait for this file.
 	scope, cancel = clock.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if boundedReceipt(scope, func(write context.Context) bool { return c.file.write(write, v) }) {
-		return true
+		return true, true
 	}
 	c.mu.Lock()
 	c.failed = true
 	c.status.Store(liveBlocked)
 	c.mu.Unlock()
-	return false
+	return true, false
 }
 
 func (c *liveCheckpoint) signal() {
@@ -381,7 +419,7 @@ func (a *App) closeTenant(ctx context.Context, row store.Tenant, reason string) 
 	last := stoppedDatabase{Role: store.DatabaseRole{Role: "tenant", TenantID: row.ID, PlatformInstanceID: pair.origin.Installation}, Head: pair.expected.Cell}
 	if !row.Default {
 		path, err := cellpath.CellPath(pair.origin.Original, row)
-		pin := pair.added[path]
+		pin := pair.pins()[path]
 		if err != nil || pin == nil {
 			return false
 		}

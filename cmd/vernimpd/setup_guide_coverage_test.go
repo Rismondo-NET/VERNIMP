@@ -135,7 +135,7 @@ func setupAPISurface(t *testing.T, doc *openapi3.T) map[string]bool {
 		}
 		parts := strings.Split(path, "/")
 		policy := slices.Contains(parts, "policy") || slices.Contains(parts, "policies") || path == "/api/v1/auth/entra/config"
-		settings := root == "settings" && !slices.Contains(parts, "reauth") ||
+		settings := (root == "settings" || root == "server-settings") && !slices.Contains(parts, "reauth") ||
 			root == "discovery" && slices.Contains(parts, "ct-sources")
 		for method, op := range item.Operations() {
 			route := strings.ToUpper(method) + " " + path
@@ -162,16 +162,16 @@ func setupAPISurface(t *testing.T, doc *openapi3.T) map[string]bool {
 
 var setupAreas = []string{
 	"agent-packages",
-	"settings", "health", "internal-ca", "console", "bootstrap", "users", "auth", "teams",
+	"settings", "server-settings", "health", "internal-ca", "console", "bootstrap", "users", "auth", "teams",
 	"ca-catalogue", "ca-profiles", "issuing-cas", "acme-profiles", "scep-profiles", "csr-requests", "dns-providers", "dns-profiles",
 	"adapters", "connection-profiles", "consumers", "hosts", "discovery", "mcp",
 	"policy", "retention", "cleanup", "customer-reports", "approvals", "updates", "backup-status", "backups", "restore", "setup-guide",
 	"notification-channel-kinds", "notification-channels", "notification-outbox", "notification-rules",
-	"installation",
+	"installation", "system-setups",
 }
 
 var notSettings = map[string]string{
-	"tenants":           "Tenant administration is a platform operation after setup.",
+	"tenants":           "Tenant administration, with the time to restore a deleted tenant, is a platform operation after setup.",
 	"tenant-conversion": "Converting an existing installation requires a separate administrator decision and service downtime.",
 	"device-requests":   "operators review agent requests after enrollment",
 	"requests":          "the request portal is used after local users or directory groups are assigned the Requester role",
@@ -182,14 +182,17 @@ var notSettings = map[string]string{
 	"certificates":      "Issuance and lifecycle operations for individual certificates. The guide's test issuance uses the existing editor.",
 	"deployments":       "Delivery state and follow-up actions on existing bindings.",
 	"dns-plan":          "A diagnostic preview for the names and providers in a draft certificate.",
+	"incidents":         "Read-only list of what needs attention now, from open alerts and stopped jobs.",
 	"jobs":              "Running work, its results and retries.",
 	"reports":           "Read-only exports of current state and history.",
+	"repairs":           "Shows and continues work that stopped for one cause. The credential itself is replaced on its connection, DNS provider or CA.",
 	"search":            "Read-only search across objects that already exist; it has nothing to set up.",
+	"systems":           "Read-only view of the connections, consumers and hosts that their own steps set up.",
 	"session":           "Sign-in, sign-out and personal password changes belong to the current session.",
 }
 
 // Inspect the rendering function for each step and the helpers it calls. For
-// the two shared views, require the embedded renderer to be called by the step
+// the shared views, require the embedded renderer to be called by the step
 // before considering anchors in that renderer's source.
 func setupViews(t *testing.T) map[string]string {
 	t.Helper()
@@ -246,6 +249,17 @@ func setupViews(t *testing.T) map[string]string {
 			}
 			views[step] += renderer
 		}
+	}
+	// The first delivery is the start of "Secure a system" with the one connection form.
+	if strings.Contains(views["targets"], "V.views.secure.render(values.secure, { embedded: true })") {
+		_, start, _ := strings.Cut(read("views-secure.js"), "  views.secure = {")
+		start, _, _ = strings.Cut(start, "\n  // ---- 2.")
+		if strings.Contains(start, "V.connections.form(host") {
+			_, form, _ := strings.Cut(read("views-settings.js"), "  function connectionForm(")
+			form, _, _ = strings.Cut(form, "\n  }\n")
+			start += form
+		}
+		views["targets"] += start
 	}
 	return views
 }

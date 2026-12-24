@@ -59,90 +59,30 @@
 
   V.actions.register('team-certificate-new', () => V.openTeamCertificate(V.current.data.teams));
 
-  const canAddConsumer = (team) => team.access === 'manage' && team.connections.length > 0;
-  V.views['team-consumer-new'] = {
-    base: '#consumers',
-    title: 'Add consumer',
-    description: 'Choose an owner team and a connection available to it.',
-    allowed: ({ teams = [] }) => teams.some(canAddConsumer),
-    refusal: 'Manage access to a team with an available connection is required.',
-    destination: (result) => '#consumers/' + encodeURIComponent(result.id),
-    load: (_, { teams }) => teams.filter(canAddConsumer),
-    bind(_root, teams, _route, { host, labelledBy, onSaved, onCancel }) {
-      const selectedTeam = (values) => teams.find((team) => team.id === values.ownerTeamId) || (teams.length === 1 ? teams[0] : null);
-      V.forms.mount(host, {
-        id: 'team-consumer',
-        labelledBy,
-        submit: 'Add consumer',
-        onCancel,
-        redrawOn: ['ownerTeamId'],
-        fields: (values) => {
-          const team = selectedTeam(values);
-          const connections = (team?.connections || []).map((item) => ({
-            value: item.id, label: `${item.name} (${ui.ENVIRONMENTS[item.environment] || item.environment})`,
-          }));
-          return [
-            { name: 'ownerTeamId', label: 'Owner team', type: 'select', required: true, options: options(teams), value: team?.id },
-            { name: 'name', label: 'Consumer name', required: true },
-            { name: 'connectionProfileId', label: 'Target connection', type: 'select', required: true, options: connections,
-              value: connections.some(({ value }) => value === values.connectionProfileId) ? values.connectionProfileId : (connections.length === 1 ? connections[0].value : ''),
-              derivedValue: true },
-          ];
-        },
-        onSubmit(values, { keyFor }) {
-          const connection = selectedTeam(values)?.connections.find((item) => item.id === values.connectionProfileId);
-          if (!connection) throw new Error('Select a target connection available to the owner team.');
-          const body = { ...values, adapter: connection.kind };
-          return api.call('createConsumer', { body, idempotencyKey: keyFor(body) });
-        },
-        onSuccess(result) {
-          V.forms.created(result, 'Consumer added. The next step is to bind a certificate to it.');
-          return onSaved(result);
-        },
-      });
-    },
-  };
-
-  V.actions.register('team-binding-new', async (trigger) => {
-    const form = V.views['binding-new'];
-    const data = await form.load({ id: trigger.dataset.id });
-    if (data.local) {
-      const root = openModal(html`<h2 id="modal-title">Console certificate</h2><p>${data.local.reason}</p><button type="button" data-close-modal>Close</button>`);
-      $('[data-close-modal]', root).onclick = closeModal;
-      return;
-    }
-    data.certificates = data.certificates.filter((certificate) => certificate.ownerTeamId === data.consumer.ownerTeamId);
-    const root = openModal(html`<h2 id="modal-title">Add a binding</h2>${data.certificates.length
-      ? html`<div id="form-host"></div>`
-      : html`<p>Create a certificate for this team before adding a binding.</p><div class="actions"><button type="button" data-close-modal>Close</button></div>`}`);
-    $('[data-close-modal]', root)?.addEventListener('click', closeModal);
-    form.bind(root, data, { place: '', kind: '' }, { onCancel: closeModal, onSaved: () => { closeModal(); return V.app.reload(); } });
-  });
-
   V.views['team-hosts'] = {
     section: 'hosts',
-    title: 'Hosts',
+    title: 'Computers',
     load: () => api.call('hosts'),
     render({ hosts }, { host } = {}) {
-      const heading = ui.title('Hosts', 'Hosts connected to target connections available to your teams.');
-      const columns = ['Host', 'Environment', 'State'];
+      const heading = ui.title('Computers', 'Computers with an agent that your teams may use.');
+      const columns = ['Computer', 'Environment', 'State'];
       const row = h => [h.hostname, ui.environment(h.environment), h.state];
       // A team grant exposes a summary, never a global host detail page.
       if (host) {
         const selected = hosts.find(h => h.id === host);
-        return html`${heading}<p><a href="#hosts">Show all team hosts</a></p>
-          ${selected ? table(columns, [row(selected)], 'Selected team host') : html`<p role="status">This host is unavailable.</p>`}`;
+        return html`${heading}<p><a href="#hosts">Show all computers</a></p>
+          ${selected ? table(columns, [row(selected)], 'Selected computer') : html`<p role="status">This computer is unavailable.</p>`}`;
       }
       return html`${heading}${hosts.length ? V.tables.list('host', hosts, {
-        caption: 'Hosts available to your teams', noun: 'hosts', placeholder: 'Search host name', sort: 'name',
+        caption: 'Computers available to your teams', noun: 'computers', placeholder: 'Search computer name', sort: 'name',
         search: (h) => [h.hostname, h.state, h.environment],
         filters: [{ id: 'state', label: 'Filter by state', all: 'All states', value: (h) => h.state }, V.tables.environmentFilter],
         columns: [
-          { id: 'name', label: 'Host', locked: true, value: (h) => h.hostname, cell: (h) => h.hostname },
+          { id: 'name', label: 'Computer', locked: true, value: (h) => h.hostname, cell: (h) => h.hostname },
           V.tables.environmentColumn({ fit: false }),
           { id: 'state', label: 'State', value: (h) => h.state, cell: (h) => h.state },
         ],
-      }) : html`<p>No hosts are available to your teams.</p>`}`;
+      }) : html`<p>No computers are available to your teams.</p>`}`;
     },
   };
 
@@ -158,7 +98,7 @@
     },
     render(data) {
       const named = (items, ids) => (ids || []).map((id) => items.find((item) => item.id === id)?.name).filter(Boolean).join(', ');
-      const heading = V.settingsTitle('teams', 'Manage team membership and access to certificates and consumers.',
+      const heading = V.settingsTitle('teams', 'Manage team membership and access to certificates and systems.',
         data && button('New team', { action: 'edit-team', tone: 'primary' }));
       if (!data) return html`${heading}<p>Only administrators can manage teams.</p>`;
       return html`${heading}${panel('Owner teams', data.teams.length
@@ -169,6 +109,7 @@
             { id: 'name', label: 'Team', locked: true, value: (team) => team.name, cell: (team) => team.name },
             ...[['members', 'Member sources', 'memberSources'], ['cas', 'CA profiles', 'caProfileIds'], ['dns', 'DNS profiles', 'dnsProfileIds']].map(([id, label, field]) =>
               ({ id, label, type: 'number', value: (team) => team[field].length, cell: (team) => team[field].length })),
+            { id: 'names', label: 'Allowed names', value: (team) => team.allowedNamePatterns.join(', '), cell: (team) => html`<span class="break">${team.allowedNamePatterns.join(', ') || 'None. It gets no certificates.'}</span>` },
             V.tables.plain('ca-names', 'CA profile names', (team) => named(data.cas, team.caProfileIds)),
             V.tables.plain('dns-names', 'DNS profile names', (team) => named(data.dns, team.dnsProfileIds)),
             { id: 'actions', label: 'Actions', locked: true, cell: (team) => html`<div class="row-actions">
@@ -177,7 +118,7 @@
             </div>` },
           ],
         })
-        : empty('No teams yet', 'Choose New team to let people request certificates. A team owns consumers, and its members can ask for certificates within the CA and DNS profiles you assign.'))}
+        : empty('No teams yet', 'Choose New team to let people request certificates. A team owns systems, and its members can ask for certificates within the CA and DNS profiles you assign.'))}
         ${data.connections.length > 0 && panel('Target connection access', V.tables.list('connection-access', data.connections, {
           caption: 'Target connection access', noun: 'connections', placeholder: 'Search connection or team', sort: 'name', prefix: 'access', quiet: true,
           search: (connection) => [connection.name, named(data.teams, connection.availableTeamIds)],
@@ -234,13 +175,16 @@
       onCancel: closeModal,
       fields: [
         { name: 'name', label: 'Team name', required: true, value: team?.name },
-        { name: 'allowedNamePatterns', label: 'Allowed certificate names', type: 'list',
-          value: team?.allowedNamePatterns, hint: 'Enter one DNS name or wildcard pattern per line. An empty list prevents this team from creating certificates.' },
         choices('caProfileIds', 'Available certificate authorities', data.cas, team?.caProfileIds),
         choices('dnsProfileIds', 'Available DNS profiles', data.dns, team?.dnsProfileIds),
+        { name: 'allowedNamePatterns', label: 'Which names may this team use?', type: 'list', required: true, value: team?.allowedNamePatterns, showWhen: (v) => !v.noNames,
+          requiredText: 'Which names may this team use? Enter at least one, or tick that it gets no certificates.',
+          hint: 'One name per line. *.example.com allows every name directly below example.com.', help: html`<div class="actions" id="team-zones"></div>` },
+        { name: 'noNames', label: 'This team gets no certificates', type: 'checkbox', value: !!team && !team.allowedNamePatterns.length },
         choices('connectionProfileIds', 'Available target connections', data.connections, team?.connectionProfileIds),
       ],
-      async onSubmit(values) {
+      async onSubmit({ noNames, ...values }) {
+        if (noNames) values.allowedNamePatterns = [];
         const rows = [...host.querySelectorAll('[data-team-member]')];
         const incomplete = rows.map((row) => $('[data-member-principal]', row)).find((input) => !input.value.trim());
         if (incomplete) {
@@ -260,7 +204,22 @@
     sources.className = 'field';
     put(sources, html`<h3>Member sources</h3>${(team?.memberSources || []).map((member) => memberRow(member, data.users))}
       <button type="button" data-add-member>Add member source</button>`);
-    host.querySelector('[data-field=allowedNamePatterns]').before(sources);
+    host.querySelector('[data-field=caProfileIds]').before(sources);
+    // The zones of the chosen DNS profiles are what this team can get certificates for.
+    const names = $('#team-policy-allowedNamePatterns', root);
+    const entered = () => names.value.split(/\s+/).filter(Boolean);
+    const offerZones = () => put($('#team-zones', root), [...new Set(data.dns.filter((p) => host.querySelector(`[name=dnsProfileIds][value="${CSS.escape(p.id)}"]`)?.checked).flatMap((p) => p.zones || []))]
+      .filter((zone) => !entered().includes('*.' + zone)).map((zone) => html`<button type="button" data-zone="${zone}">Allow ${zone} and *.${zone}</button>`));
+    offerZones();
+    host.addEventListener('change', offerZones);
+    host.addEventListener('click', (event) => {
+      const { zone } = event.target.dataset;
+      if (!zone) return;
+      names.value = [...new Set([...entered(), zone, '*.' + zone])].join('\n');
+      names.dispatchEvent(new Event('input', { bubbles: true }));
+      offerZones();
+      names.focus();
+    });
     sources.addEventListener('change', (event) => {
       if (!event.target.matches('[data-member-source]')) return;
       const row = event.target.closest('[data-team-member]');
@@ -302,13 +261,13 @@
       onCancel: closeModal,
       fields: [
         { name: 'certificate', label: 'Certificate', type: 'select', options: options(certificates.certificates) },
-        { name: 'consumer', label: 'Consumer', type: 'select', options: options(consumers.consumers),
-          hint: 'Select one certificate or consumer.' },
+        { name: 'consumer', label: 'System', type: 'select', options: options(consumers.consumers),
+          hint: 'Select one certificate or system.' },
         { name: 'teamId', label: 'Owner team', type: 'select', noPlaceholder: true, value: team.id,
           options: [{ value: '', label: 'No owner team' }, ...options(teams)] },
       ],
       onSubmit({ certificate, consumer, teamId }) {
-        if (!!certificate === !!consumer) throw new Error('Select one certificate or consumer.');
+        if (!!certificate === !!consumer) throw new Error('Select one certificate or system.');
         return api.call(certificate ? 'setCertificateOwnerTeam' : 'setConsumerOwnerTeam', {
           params: { id: certificate || consumer }, body: { teamId },
         });

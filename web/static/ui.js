@@ -34,7 +34,7 @@
     // A dialog about the whole installation names that itself. User text is escaped
     // and cannot contain this tag.
     if (element.id === 'modal-body' && V.app?.session?.activeTenantId && !text.includes('<span data-installation>'))
-      $('#modal-title', element)?.append(` · Tenant: ${V.app.session.activeTenantId}`);
+      $('#modal-title', element)?.append(` · Tenant: ${tenantName()}`);
   };
   let uid = 0;
   const nextId = (prefix = 'x') => `${prefix}-${++uid}`;
@@ -79,14 +79,41 @@
     if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
     return `${Math.floor(minutes / (24 * 60))} days`;
   }
+  /** Calendar days from today to a date, in the reader's time zone. Yesterday is -1. */
+  function calendarDays(iso) {
+    const day = (at) => { const d = new Date(at); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+    return (day(iso) - day(clock.now())) / 864e5;
+  }
+  /** The same in words: "in 6 days", "tomorrow", "today", "yesterday", "3 days ago". */
+  function inDays(iso) {
+    const days = calendarDays(iso);
+    return { '-1': 'yesterday', 0: 'today', 1: 'tomorrow' }[days] || (days > 0 ? `in ${days} days` : `${-days} days ago`);
+  }
   const agoText = (iso) => `${span(clock.now() - Date.parse(iso))} ago`;
   const ago = (iso) => (iso ? html`<span data-ago="${iso}">${agoText(iso)}</span>` : 'never');
 
   // ---- shared parts ---------------------------------------------------------------------------
-  const chip = (tone, text) => html`<span class="status-chip ${tone}">${text}</span>`;
+  // A state looks the same on every page: a shape and a word. Colour only repeats both, and a box is kept for counts and
+  // for what something is: its environment, or that it belongs to the installation.
+  const SHAPES = {
+    green: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.7 2.7L16 9.5"/>',
+    red: '<path d="M12 3.5 21.5 20h-19Z"/><path d="M12 10v4.5M12 17v.4"/>',
+    amber: '<path d="M12 2.5 21.5 12 12 21.5 2.5 12Z"/><path d="M12 8v4.5M12 15.5v.4"/>',
+    running: '<path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/>',
+    grey: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+    waiting: '<circle cx="12" cy="12" r="3.5"/>',
+    copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-3a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/>',
+    dots: '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01"/>',
+  };
+  const shape = (name) => html`<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">${new Markup(SHAPES[name] || SHAPES.grey)}</svg>`;
+  const state = (level, words) => html`<span class="state is-${level}">${shape(level)}<span>${words}</span></span>`;
+  const LEVELS = { success: 'green', error: 'red', warning: 'amber', info: 'running' };
+  /** A state worded as [tone, words]. "info" is work under way: what merely is so is "neutral". */
+  const chip = (tone, text) => state(LEVELS[tone] || 'grey', text);
+  const label = (text, tone = '') => html`<span class="tag ${tone}">${text}</span>`;
   const ENVIRONMENTS = { lab: 'Lab', staging: 'Staging', production: 'Production' };
   const environment = (value) =>
-    chip(value === 'production' ? 'warning' : value === 'staging' ? 'info' : 'neutral', ENVIRONMENTS[value] || value);
+    label(ENVIRONMENTS[value] || value, value === 'production' ? 'warning' : '');
 
   const CERTIFICATE_STATES = {
     valid: ['success', 'Valid'],
@@ -94,14 +121,18 @@
     expired: ['error', 'Expired'],
     not_issued: ['neutral', 'Not issued'],
     paused: ['neutral', 'Paused'],
-    client_renewed: ['info', 'Renewed by its client'],
+    client_renewed: ['neutral', 'Renewed by its client'],
     revoked: ['error', 'Revoked'],
+    key_leaked: ['error', 'Key leaked'],
   };
+  /** The state to show. A certificate with a leaked key that is still valid is never called valid. */
+  const shownState = (c) => c.leakedKeyValid && !['expired', 'revoked'].includes(c.state) ? 'key_leaked' : c.state;
   function certificateState(c) {
-    const [tone, label] = CERTIFICATE_STATES[c.state] || ['neutral', 'Status unavailable'];
-    if (c.state === 'renewal_due' && c.manual && !c.manual.pending)
+    const state = shownState(c);
+    const [tone, label] = CERTIFICATE_STATES[state] || ['neutral', 'Status unavailable'];
+    if (state === 'renewal_due' && c.manual && !c.manual.pending)
       return [tone, c.manual.renewalCSRCancelled ? 'CSR cancelled' : 'CSR due'];
-    return [tone, c.state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label];
+    return [tone, state === 'renewal_due' && c.renewalSource === 'manual' ? 'Upload due' : label];
   }
   const certificateStatus = c => chip(...certificateState(c));
   const pausedNearExpiry = (c, now) => c.state === 'paused' && Date.parse(c.notAfter) - now <= 30 * day;
@@ -172,14 +203,23 @@
     </div>${fingerprint(fp, none)}`;
   }
 
-  const title = (heading, description, actions) =>
+  /** Lists that belong together, one line each: { href, label, current }. */
+  const tabs = (label, items) => html`<nav class="section-tabs" aria-label="${label}">
+    ${items.map((item) => html`<a href="${item.href}" ${item.current && html`aria-current="page"`}>${item.label}</a>`)}</nav>`;
+  /**
+   * The head of every page. The title is the first line and always at the same height, the tabs come below it.
+   * `actions` in their order: other buttons, "More", and the main button last. A description is a fragment without a
+   * full stop, or a sentence with one.
+   */
+  const title = (heading, description, actions, below = V.entryTabs?.()) =>
+    // A list with tabs is named like its entry in the menu. The open tab says which of its lists is shown.
     html`<div class="page-title">
       <div>
-        <h1>${heading}</h1>
+        <h1>${below && V.entryName?.() || heading}</h1>
         ${description && html`<p>${description}</p>`}
       </div>
       ${actions && html`<div class="actions page-title-actions">${actions}</div>`}
-    </div>`;
+    </div>${below}`;
   const empty = (heading, text, action) =>
     html`<div class="empty"><strong>${heading}</strong>${text}${action && html`<div class="empty-action">${action}</div>`}</div>`;
   const facts = (items) =>
@@ -193,10 +233,11 @@
       )}
     </dl>`;
   const slug = (text) => String(text).toLowerCase().replace(/\W+/g, '-').replace(/^-|-$/g, '');
-  const panel = (heading, body, { count, actions, id, flush, tone } = {}) => {
+  // `only`: the list of the page, which the title of the page already names.
+  const panel = (heading, body, { count, actions, id, flush, tone, only } = {}) => {
     const headingId = id || 'panel-' + slug(heading);
     return html`<section class="panel ${flush ? 'panel-flush' : ''} ${tone ? 'panel-' + tone : ''}" aria-labelledby="${headingId}">
-      <div class="panel-title">
+      <div class="${only ? 'visually-hidden' : 'panel-title'}">
         <h2 id="${headingId}">
           ${heading}${count !== undefined && html` <span class="panel-count">${count}</span>`}
         </h2>
@@ -251,14 +292,25 @@
     V.app.session.user.role === 'admin' && ['local', 'entra'].includes(V.app.session.user.source) && !V.app.expired && !V.app.tenantClosed && !V.api.isSample();
   // In tenant mode these pages would act on the whole installation. The server refuses them to every tenant session
   // (internal/httpapi/console_tenant_test.go compares the two), so nothing may lead there.
-  const SERVER_SETTINGS = ['address', 'backup'];
+  const SERVER_SETTINGS = ['address'];
   const inTenant = () => !!V.app?.session?.activeTenantId;
-  const settingOpen = (key) => !inTenant() || !SERVER_SETTINGS.includes(key);
+  /** The name of a tenant the person can enter. An ID stands in only for one whose name the session does not carry. */
+  const tenantName = (id = V.app?.session?.activeTenantId) => V.app?.session?.tenants?.find((t) => t.id === id)?.name || id || '';
+  // The server and its root are for platform administrators. Agents of a tenant trust the tenant’s own root.
+  const settingOpen = (key) => !inTenant() || (['server', 'trust'].includes(key) ? canManageTenants() : !SERVER_SETTINGS.includes(key));
   const hrefOpen = (href) => settingOpen(/^#settings\/([a-z]+)/.exec(href || '')?.[1]);
   /** A link to a settings page, or only its words where that page is not available. */
   const settingLink = (href, label, otherwise = label) => hrefOpen(href) ? html`<a href="${href}">${label}</a>` : otherwise;
+  // The console and its certificate belong to all tenants. Below a platform administrator their pages only read:
+  // no administrator's control, and no button except these, which change nothing.
+  const READS = ['probe-binding', 'check-certificate', 'certificate-bundle'];
+  let onlyReads = false;
+  const drawFor = (data, render) => {
+    onlyReads = data?.platformAdminNeeded === true;
+    try { return render(); } finally { onlyReads = false; }
+  };
   /** Whether the signed-in role may take an action level: read, deploy (operator) or manage (admin). */
-  const may = (level) => (!tenantDirectoryReadOnly() || level === 'read') && RANK[role()] >= RANK[NEEDS[level]];
+  const may = (level) => (!tenantDirectoryReadOnly() || level === 'read') && !(onlyReads && level === 'manage') && RANK[role()] >= RANK[NEEDS[level]];
   const ROLE_NAMES = { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer', scoped: 'Team access only', requester: 'Requester' };
   const SIGN_IN_SOURCES = { entra: 'Microsoft Entra', ldap: 'LDAP', local: 'Local account' };
   // Older servers can omit the source. Never infer the sign-in protocol from a role.
@@ -275,6 +327,7 @@
    * disabled, with the reason written next to it and tied to it for screen readers.
    */
   function button(label, { action, data = {}, tone = '', allowed = true, reason = '', type = 'button' } = {}) {
+    if (onlyReads && !READS.includes(action)) return '';
     const attrs = Object.entries(data).map(([k, v]) => html` data-${k}="${v}"`);
     if (allowed)
       return html`<button type="${type}" class="${tone}" ${action && html`data-action="${action}"`}${attrs}>${label}</button>`;
@@ -285,6 +338,15 @@
     >`;
   }
   const linkButton = (label, href, tone = '') => hrefOpen(href) ? html`<a class="button ${tone}" href="${href}">${label}</a>` : '';
+  /** The rarer actions of a table row, behind a quiet "…". The page header has the button "More" (`ui.rowMenu`). */
+  const rowMore = (id, name, items) => html`<button type="button" class="icon-button" popovertarget="${id}" aria-label="More actions for ${name}" title="More">${shape('dots')}</button>
+    <div id="${id}" class="connection-more" popover>${items}</div>`;
+  /** The end of every row: at most one button (`first`: what the row waits for or is there for) and the "…" with all others. A single action needs no menu. */
+  const rowActions = (id, name, first, others) => {
+    const rest = [others].flat(2).filter(Boolean);
+    const only = !first && rest.length === 1;
+    return (first || rest.length > 0) && html`<div class="row-actions">${only ? rest : first}${!only && rest.length > 0 && rowMore(id, name, rest)}</div>`;
+  };
   // Keep the everyday action visible. Native popovers support Enter, Space and Escape.
   const rowMenu = (id, name, visible, hidden) => html`${visible}
     <button type="button" popovertarget="${id}" aria-label="More actions for ${name}">More</button>
@@ -298,6 +360,9 @@
   let editor;
   let parkedEditor;
   const activeEditor = () => editor?.root.isConnected && $('#modal').open ? editor : null;
+  // Every dialog uses the same window. After an await somebody may have closed this one and opened another:
+  // ask with any element of your own before closing, leaving the page or reading on.
+  const stillOpen = (element) => $('#modal').open && $('#modal-body').contains(element);
   const clearEditorDraft = () => { parkedEditor = null; };
   const clearModalSecrets = (modal) => modal.querySelectorAll('input[type=password], textarea.secret-text').forEach((e) => (e.value = ''));
   /** Once: Tab and Shift+Tab stay inside the dialog, and a password typed into it never outlives it. */
@@ -511,10 +576,15 @@
     hideToast();
   }
 
+  const KEYS = { 'ecdsa-p256': 'ECDSA P-256', 'ecdsa-p384': 'ECDSA P-384', 'rsa-2048': 'RSA 2048', 'rsa-3072': 'RSA 3072', 'rsa-4096': 'RSA 4096' };
+  /** The name of a key type, as the forms offer it. */
+  const keyName = (key) => KEYS[key] || key;
+
   V.ui = {
-    $, html, put, escape, Markup, nextId, clock, day, span, durationWords, date, dateTime, utcText, when, ago, agoText, chip, environment, rememberFocus,
-    ENVIRONMENTS, CERTIFICATE_STATES, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
-    expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, empty, facts, panel, table, fit, slug,
-    may, inTenant, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
+    keyName,
+    $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
+    ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
+    expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
+    may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,
   };
 })();

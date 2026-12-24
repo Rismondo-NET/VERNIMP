@@ -2,6 +2,7 @@ package backup
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,11 @@ func TestBackupTenantHeads(t *testing.T) {
 	limitBackup(t)
 	l := newSplit(t, "amber", "blue")
 	l.opt.Keep = 3
+	saved := map[string]store.SavedSetting{"scan_allow_cidrs": {Value: json.RawMessage(`["10.21.0.0/16"]`), Start: json.RawMessage("null")}}
+	must(t, l.db.Tx(l.ctx, func(tx *sql.Tx) error {
+		_, err := store.PutServerSettings(l.ctx, tx, store.ServerSettings{Saved: saved})
+		return err
+	}))
 	l.run(t, nil)
 	first, old := l.latest(t, "complete")
 	l.clk.Advance(time.Hour)
@@ -30,6 +36,20 @@ func TestBackupTenantHeads(t *testing.T) {
 	p, err := store.OpenExisting(l.ctx, platform)
 	must(t, err)
 	defer p.Close()
+	// The platform holds the settings of the server. Restoring it marks them.
+	// Restoring one tenant leaves them alone.
+	settings, err := store.GetServerSettings(l.ctx, p.SQL())
+	must(t, err)
+	if !settings.Saved["scan_allow_cidrs"].Restored {
+		t.Fatal("the restored platform uses the server settings of its backup")
+	}
+	defer func() {
+		after, err := store.GetServerSettings(l.ctx, p.SQL())
+		must(t, err)
+		if after.Revision != settings.Revision {
+			t.Error("the restore of a tenant changed the server settings")
+		}
+	}()
 	for i, id := range []string{"amber", "blue"} {
 		prev, err := audit.TenantHead(l.ctx, p.SQL(), id, first.ID)
 		must(t, err)

@@ -38,7 +38,8 @@ func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engi
 	message := fmt.Sprintf("step %s: %v", step, failure)
 	var facts map[string]any
 	switch job.CauseCode {
-	case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected:
+	case cause.IssuanceAddressRefused, cause.CredentialRejected, cause.DNSProviderAuth, cause.DNSKeyRejected,
+		cause.DNSProviderUnreachable, cause.DNSProviderUnavailable:
 		ev := map[string]any{}
 		for _, key := range []string{"dnsProfileId", "caProfileId"} {
 			if id, _ := job.CauseEvidence[key].(string); id != "" {
@@ -49,12 +50,23 @@ func (s *Issuer) raiseIssuanceAlert(ctx context.Context, certID string, job engi
 			if job.CauseCode == cause.IssuanceAddressRefused {
 				ev["reason"] = job.CauseEvidence["reason"]
 			}
+			for _, key := range []string{"dnsProfile", "caProfile"} {
+				if name, _ := job.CauseEvidence[key].(string); name != "" {
+					ev[key] = name
+				}
+			}
+			// The CA client knows only the ID of its profile.
+			if id, _ := ev["caProfileId"].(string); id != "" && ev["caProfile"] == nil {
+				if ca, err := store.GetCAProfile(ctx, s.DB.SQL(), id); err == nil {
+					ev["caProfile"] = ca.Name
+				}
+			}
 			message = cause.Sentence(cause.Cause{Code: job.CauseCode, Evidence: ev}, false)
 			facts = map[string]any{"profileCause": job.CauseCode, "profileEvidence": ev}
 		}
 	}
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := s.Audit.RaiseAlert(ctx, tx, "certificate", certID, ConditionIssuance, message); err != nil {
+		if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "certificate", certID, ConditionIssuance, message, facts); err != nil {
 			return err
 		}
 		return store.SetAlertEvidence(ctx, tx, "certificate", certID, ConditionIssuance, facts)

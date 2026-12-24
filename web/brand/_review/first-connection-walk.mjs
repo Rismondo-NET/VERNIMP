@@ -1,60 +1,57 @@
-// The first connection of a new consumer when the device address policy refuses the management host.
+// The first connection to a system when the device address policy refuses the management host.
 // Against the loopback development server: its production list holds one documentation address and its
 // staging list is empty, so the refusals below come from the real server. Only IP literals reach it, so
 // no name is ever resolved; the name-based cases and the refusals of a later save are answered in the
 // browser and never leave it. The token is a disposable fixture.
 //
-// It also proves the way back: a correction made outside the form (DNS, the device, the server's address
-// lists) is picked up by checking again on the same form, in normal and in manual mode, without retyping
-// anything but the cleared token, and a refused save says that it reached the server. The first check needs
-// no API token, pins and CA entered by hand survive every refusal, and a changed host, port or environment
-// never shows the answer that belonged to the old destination.
-export async function firstConnectionWalk({ page, check, hash, selectLabel, server, ADMIN, get, api, approve, confirmDialog, dialogGone }) {
-  const form = '#consumer-form';
+// The certificate is read by itself, once for every complete destination, and never with the credential. The walk
+// also proves the way back: a correction made outside the form (DNS, the device, the server's address lists) is
+// picked up by reading again on the same form, without retyping anything but the cleared token, and a refused
+// save says that it reached the server. Pins and CA entered by hand survive every refusal, and a changed host,
+// port or environment never shows the answer that belonged to the old destination.
+export async function firstConnectionWalk({ page, check, hash, selectLabel, server, ADMIN, get, api }) {
+  const form = '#connection-form';
   const token = 'synthetic-first-connection-token-0001';
   const inspections = () => page.requests.filter((r) => r.url.includes('/connection-profiles/inspect-certificate'));
-  const saves = () => page.requests.filter((r) => r.method === 'POST' && /\/api\/v1\/(connection-profiles|consumers)$/.test(r.url));
+  const saves = () => page.requests.filter((r) => r.method === 'POST' && /\/api\/v1\/connection-profiles$/.test(r.url));
   const text = (selector) => page.eval(`document.querySelector(${JSON.stringify(selector)})?.textContent.replace(/\\s+/g,' ').trim() || ''`);
-  const settled = `!document.querySelector('${form} [data-inspect-certificate]').disabled && !/Reading|Checking/.test(document.querySelector('${form} [data-certificate-status]').textContent)`;
-  const read = async (what, button = `${form} [data-inspect-certificate]`) => {
+  const settled = `!document.querySelector('${form} .device-trust').hasAttribute('aria-busy') && !/Checking/.test(document.querySelector('${form} [data-server-addresses]').textContent)`;
+  // What a person does, and the one read that follows from it.
+  const read = async (what, act = () => page.click(`${form} [data-inspect-certificate]`)) => {
     const before = inspections().length;
-    await page.click(button);
+    await act();
     await page.wait(settled, what, 15000);
     return inspections().slice(before);
   };
+  const env = (value) => page.check(`${form} [name=environment][value=${value}]`);
+  const trust = () => text(`${form} .device-trust`);
   const isInspect = (url) => url.includes('/connection-profiles/inspect-certificate');
-  const isSave = (url, method) => method === 'POST' && /\/api\/v1\/(connection-profiles|consumers)$/.test(url);
+  const isSave = (url, method) => method === 'POST' && /\/api\/v1\/connection-profiles$/.test(url);
   const refusal = (code, environment, error) => ({ code: code === 'device_name_unresolved' ? 400 : 403, body: {
     error, cause: { code, severity: 'warning', summary: `Server sentence for ${code}, so nothing was sent to the device.`, evidence: { environment } } } });
 
-  await hash(page, 'consumers/new');
+  await hash(page, 'consumers/connections/new');
   await selectLabel(page, `${form}-adapter`, 'TrueNAS Community Edition');
-  await page.eval(`document.querySelector('${form} [name=connectionMode][value=new]').click()`);
   await page.wait(`document.querySelector('${form}-host')`, 'the new connection fields');
-  await page.fill(`${form}-name`, 'Example NAS');
-  await page.fill(`${form}-connectionName`, 'Example NAS connection');
-  await page.fill(`${form}-environment`, 'production');
+  await page.fill(`${form}-name`, 'Example NAS connection');
+  check('first connection: no environment is chosen in advance', await page.eval(`![...document.querySelectorAll('${form} [name=environment]')].some((e) => e.checked)`));
   await page.fill(`${form}-host`, '192.0.2.10');
-  await page.fill(`${form}-port`, '443');
+  check('first connection: without the environment nothing is read, and the form says what is missing',
+    !inspections().length && /Choose the environment\./.test(await trust()), await trust());
 
-  // The first check needs no API token: it is offered, and answered, with the token field still empty.
-  check('first connection: the first check is offered before any API token is entered',
-    !(await page.eval(`document.querySelector('${form} [data-inspect-certificate]').disabled`)) &&
-    (await page.eval(`document.querySelector('${form}-token').value`)) === '');
-  // Production, an address outside the production device addresses.
-  const sent = await read('the refused read');
+  // Production, an address outside the production device addresses. The token field is still empty.
+  const sent = await read('the refused read', () => env('production'));
   const body = sent.length === 1 && sent[0].body ? JSON.parse(sent[0].body) : {};
-  check('first connection: the first read sends the destination only and asks for no token',
-    Object.keys(body).sort().join(',') === 'adapter,allowLoopback,environment,host,port' && !(await text(`${form}-token-error`)) &&
-    !/token (is )?required|enter the (api )?token/i.test(await text(`${form} [data-certificate-status]`)), sent[0]?.body);
+  check('first connection: the certificate is read by itself, with the destination only and without a token',
+    Object.keys(body).sort().join(',') === 'adapter,allowLoopback,environment,host,port' && !(await text(`${form}-token-error`)), sent[0]?.body);
   await page.fill(`${form}-token`, token);
   const hostError = await text(`${form}-host-error`);
-  const status = await text(`${form} [data-certificate-status]`);
-  check('first connection: the refusal is told at the management host', /outside the device addresses for Production/.test(hostError), hostError);
+  const status = await trust();
+  check('first connection: the refusal is told at the address', /outside the device addresses for Production/.test(hostError), hostError);
   check('first connection: the read says what did not happen, how the addresses are corrected and what to do then',
-    /not read\. Nothing was sent to the device, and the API token stayed in this form\./.test(status) && /Settings → Device addresses/.test(status) &&
-    /Then read the certificate again\.$/.test(status), status);
-  check('first connection: one message, not a second one under the pins', !(await text(`${form}-pins-error`)), await text(`${form}-pins-error`));
+    /not read\. Nothing was sent to the system\./.test(status) && /Settings → Device addresses/.test(status) &&
+    /Then read the certificate again\./.test(status), status);
+  check('first connection: one message, not a second one under the certificate', !(await text(`${form}-pins-error`)), await text(`${form}-pins-error`));
   check('first connection: no raw server words appear',
     !/environment refused|netguard|lookup /.test(await text(form)), await text(form));
   await page.shot('first-connection-refused-dark-1280');
@@ -65,98 +62,50 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   // Saving the refused destination stops in the browser, at the field to correct, without suggesting manual pins.
   const savesBefore = saves().length;
   await page.click(`${form}-submit`);
-  check('first connection: saving stops before anything is sent and points at the management host',
+  check('first connection: saving stops before anything is sent and points at the address',
     /^One field needs attention before this can be saved\. Nothing was sent\.$/.test(await text(`${form}-error`)) &&
     await page.eval(`document.activeElement?.id === '${form.slice(1)}-host'`) && saves().length === savesBefore,
     `${await text(`${form}-error`)} | focus ${await page.eval('document.activeElement?.id')} | ${await page.eval(`[...document.querySelectorAll('${form} .has-error')].map((e) => e.dataset.field + ': ' + e.querySelector('.field-error').textContent).join(' | ')`)}`);
-  check('first connection: no manual pins offered as a way around the refusal', !/manually/.test(await text(`${form}-pins-error`)));
-
-  // Manual trust keeps the refusal for the same destination, and offers its own way to check again.
-  await page.click(`${form} [data-manual-trust]`);
-  await page.click(`${form}-submit`);
-  check('first connection: manual trust keeps the refusal for the same destination', saves().length === savesBefore &&
-    /outside the device addresses/.test(await text(`${form}-host-error`)) && /The management host was refused\./.test(await text(`${form} [data-certificate-status]`)));
-  check('first connection: manual trust can check the address again, and says so as the last step',
-    await page.visible(`${form} [data-address-recheck]`) && /Then check the address again\.$/.test(await page.eval(`document.querySelector('${form} [data-address-step]').textContent.trim()`)),
-    await text(`${form} [data-certificate-status]`));
-  const pin = 'c'.repeat(64);
-  // A synthetic PEM block (not a certificate): only the field's form matters here, nothing is saved.
-  const ca = '-----BEGIN CERTIFICATE-----\nU3ludGhldGljIHRlc3QgdmFsdWUsIG5vdCBhIGNlcnRpZmljYXRl\n-----END CERTIFICATE-----';
-  await page.fill(`${form}-pins`, pin);
-  await page.fill(`${form}-trustedRootsPem`, ca);
-  const entered = async () => (await page.eval(`document.querySelector('${form}-pins').value`)) === pin &&
-    (await page.eval(`document.querySelector('${form}-trustedRootsPem').value`)) === ca;
-  // A repeated refusal from the real server: still refused, the pin is kept, no token was sent.
-  const again = await read('the repeated manual check', `${form} [data-address-recheck]`);
-  check('first connection: a repeated check without a change is refused again, keeps the entered pin and CA and sends no token',
-    again.length === 1 && !again[0].body.includes(token) && !again[0].body.includes(pin) && /outside the device addresses/.test(await text(`${form}-host-error`)) &&
-    await entered() && await page.visible(`${form} [data-address-recheck]`),
-    `${again.length} ${await text(`${form} [data-certificate-status]`)}`);
-  // The address list was corrected on the server: the next check is accepted, on the same form, with nothing retyped.
-  await page.rules([{ match: (url) => isInspect(url), fulfill: { code: 200, body: {
-    host: '192.0.2.10', port: 443, spki: 'a'.repeat(64), fingerprint: 'b'.repeat(64), subject: 'nas', issuer: 'nas', notAfter: '2030-01-01T00:00:00Z', nameMatch: true, chainResult: 'untrusted' } } }]);
-  try {
-    await read('the accepted manual check', `${form} [data-address-recheck]`);
-  } finally {
-    await page.rules([]);
-  }
-  check('first connection: after the correction the same form is accepted, the refusal is gone and the pin and CA are kept',
-    !(await text(`${form}-host-error`)) && /The management host was accepted\. The pins and CA certificates entered here are kept\./.test(await text(`${form} [data-certificate-status]`)) &&
-    await entered() && !(await page.exists(`${form} [data-address-recheck]`)),
-    `${await text(`${form}-host-error`)} | ${await text(`${form} [data-certificate-status]`)}`);
-  // The acceptance belongs to that host: another host drops it, and going back does not bring the old answer back.
-  await page.fill(`${form}-host`, '192.0.2.11');
-  check('first connection: another host drops the accepted result and keeps the entered pin and CA',
-    !(await text(`${form} [data-certificate-status]`)) && !(await text(`${form}-host-error`)) && await entered(), await text(`${form} [data-certificate-status]`));
-  await page.fill(`${form}-host`, '192.0.2.10');
-  check('first connection: returning to the first host shows no old result, accepted or refused',
-    !(await text(`${form} [data-certificate-status]`)) && !(await text(`${form}-host-error`)) && await entered(), await text(`${form} [data-certificate-status]`));
-  await page.click(`${form} [data-manual-trust]`);
-
-  // Back in normal mode the real server refuses the same destination again: a new answer, not the old one.
-  await read('the read after manual trust');
-  check('first connection: reading again after a success asks the server again and shows its answer',
-    /outside the device addresses for Production/.test(await text(`${form}-host-error`)) && /Then read the certificate again\./.test(await text(`${form} [data-certificate-status]`)));
+  check('first connection: no manual pins offered as a way around the refusal', !(await page.exists(`${form} [data-manual-trust]`)));
+  await read('the repeated read');
+  check('first connection: reading again without a change is refused again', /outside the device addresses for Production/.test(await text(`${form}-host-error`)));
 
   // Another environment: the old result is gone, and the new one names the environment field.
-  await page.fill(`${form}-environment`, 'staging');
-  check('first connection: changing the environment clears the old refusal without another message',
-    !(await text(`${form}-host-error`)) && !(await text(`${form} [data-certificate-status]`)));
-  await read('the staging read');
+  await read('the staging read', () => env('staging'));
   check('first connection: an environment without device addresses is told at the environment',
     /No device addresses are configured for Staging yet\./.test(await text(`${form}-environment-error`)) &&
-    /Settings → Device addresses/.test(await text(`${form} [data-certificate-status]`)) && !(await text(`${form}-host-error`)));
-  await page.fill(`${form}-port`, '8443');
-  check('first connection: changing the port clears the environment refusal too', !(await text(`${form}-environment-error`)) && !(await text(`${form} [data-certificate-status]`)));
+    /Settings → Device addresses/.test(await trust()) && !(await text(`${form}-host-error`)));
+  // While somebody types, the old answer is gone and nothing is read yet.
+  const quiet = inspections().length;
+  await page.eval(`(() => { const e = document.querySelector('${form}-host'); e.value = '192.0.2.1'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  check('first connection: typing clears the environment refusal and reads nothing', !(await text(`${form}-environment-error`)) && inspections().length === quiet, await trust());
 
   // Lab, the double on loopback: refused until loopback is allowed, then read.
-  await page.fill(`${form}-environment`, 'lab');
-  await page.fill(`${form}-host`, server.device.host);
-  await page.fill(`${form}-port`, String(server.device.port));
-  await read('the loopback read');
+  await env('lab');
+  await read('the loopback read', () => page.fill(`${form}-host`, `https://${server.device.host}:${server.device.port}/login`));
+  check('first connection: a pasted URL fills the address and the port',
+    await page.eval(`document.querySelector('${form}-host').value === '${server.device.host}' && document.querySelector('${form}-port').value === '${server.device.port}'`) &&
+    (await text(`${form} [data-field=port] summary`)) === `Change port (${server.device.port})`);
   check('first connection: loopback is told with the lab switch and the lab network that allow it',
-    /this server itself/.test(await text(`${form}-host-error`)) && /Allow a loopback address/.test(await text(`${form} [data-certificate-status]`)) &&
-    /lab_networks/.test(await text(`${form} [data-certificate-status]`)));
-  await page.check(`${form}-allowLoopback`);
-  check('first connection: allowing loopback clears the refusal', !(await text(`${form}-host-error`)));
+    /this server itself/.test(await text(`${form}-host-error`)) && /Allow a loopback address/.test(await trust()) &&
+    /lab networks under Settings → Server settings/.test(await trust()), await trust());
 
   // DNS or the device is still wrong: refused. Corrected outside the form: the same form reads at once.
   await page.rules([{ match: (url) => isInspect(url), fulfill: refusal('device_name_unresolved', 'lab', 'environment refused: the management host did not resolve to an address on this server') }]);
   try {
-    await read('the read before the correction');
+    await read('the read before the correction', () => page.check(`${form}-allowLoopback`));
   } finally {
     await page.rules([]);
   }
-  check('first connection: a refusal before the correction is told at the management host',
-    /does not resolve on the VERNIMP server/.test(await text(`${form}-host-error`)) && /Then read the certificate again\./.test(await text(`${form} [data-certificate-status]`)));
+  check('first connection: a refusal before the correction is told at the address',
+    /does not resolve on the VERNIMP server/.test(await text(`${form}-host-error`)) && /Then read the certificate again\./.test(await trust()));
   await read('the read after the correction');
   check('first connection: after the correction the same form reads the certificate without any change',
     await page.exists(`${form} [data-approve-key]`) && !(await text(`${form}-host-error`)) &&
     (await text(`${form} [data-certificate-review]`)).includes(server.device.host));
-  check('first connection: the review says where to compare the fingerprint and that no token is sent before the confirmation',
-    /certificate details on the device itself/.test(await text(`${form} [data-compare-where]`)) &&
+  check('first connection: the review says where to compare the fingerprint, and the credential field when it is sent',
     (await text(`${form} [data-compare-where]`)).includes(`https://${server.device.host}:`) &&
-    /No API token is sent until you confirm\./.test(await text(`${form} [data-compare-where]`)), await text(`${form} [data-compare-where]`));
+    /sends it only once the certificate is trusted\./.test(await text(`${form} [data-field=token] .hint`)), await text(`${form} [data-compare-where]`));
   await page.check(`${form} [data-approve-key]`);
 
   // The address changed between the read and the save: the server refuses the save. That request did reach
@@ -188,19 +137,16 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
     await page.rules([]);
   }
   await page.fill(`${form}-port`, String(server.device.port === 65531 ? 65530 : 65531));
-  check('first connection: a changed port discards the confirmed key', !(await page.exists(`${form} [data-approve-key]`)) &&
-    /destination changed/.test(await text(`${form} [data-certificate-status]`)));
+  check('first connection: a changed port discards the confirmed key', !(await page.exists(`${form} [data-approve-key]`)));
 
   // A name the server cannot resolve. The answer is made in the browser, so no name reaches a resolver.
   await page.rules([{ match: (url) => isInspect(url), fulfill: refusal('device_name_unresolved', 'production', 'environment refused: the management host did not resolve to an address on this server') },
     { match: (url, method) => isSave(url, method), fulfill: { code: 500, body: { error: 'not expected' } } }]);
   try {
-    await page.fill(`${form}-environment`, 'production');
-    await page.fill(`${form}-host`, 'nas.example.test');
-    await page.fill(`${form}-port`, '443');
-    await read('the unresolved read');
-    check('first connection: a name that does not resolve is told at the management host with what to try',
-      /does not resolve on the VERNIMP server/.test(await text(`${form}-host-error`)) && /IP address/.test(await text(`${form} [data-certificate-status]`)));
+    await env('production');
+    await read('the unresolved read', () => page.fill(`${form}-host`, 'https://nas.example.test'));
+    check('first connection: a name that does not resolve is told at the address with what to try',
+      /does not resolve on the VERNIMP server/.test(await text(`${form}-host-error`)) && /IP address/.test(await trust()));
     const before = saves().length;
     await page.fill(`${form}-token`, token);
     await page.click(`${form}-submit`);
@@ -210,20 +156,32 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   }
   // Manual trust, refused by the server on save: the entered pin and CA stay, only the token is cleared, the
   // refusal is told at the field, and nothing claims that the request did not leave the browser.
-  await page.click(`${form} [data-manual-trust]`);
-  await page.fill(`${form}-host`, '10.245.71.29');
+  const pin = 'c'.repeat(64);
+  // A synthetic PEM block (not a certificate): only the field's form matters here, nothing is saved.
+  const ca = '-----BEGIN CERTIFICATE-----\nU3ludGhldGljIHRlc3QgdmFsdWUsIG5vdCBhIGNlcnRpZmljYXRl\n-----END CERTIFICATE-----';
+  const entered = async () => (await page.eval(`document.querySelector('${form}-pins').value`)) === pin &&
+    (await page.eval(`document.querySelector('${form}-trustedRootsPem').value`)) === ca;
+  await page.rules([{ match: (url) => isInspect(url), fulfill: { code: 502, body: { error: 'the system did not answer' } } }]);
+  try {
+    await read('a system that does not answer', () => page.fill(`${form}-host`, '10.245.71.29'));
+    check('first connection: a system that does not answer can still be added by hand', /did not answer/.test(await text(`${form}-pins-error`)) && await page.visible(`${form} [data-manual-trust]`));
+    await page.click(`${form} [data-manual-trust]`);
+  } finally {
+    await page.rules([]);
+  }
   await page.fill(`${form}-pins`, pin);
   await page.fill(`${form}-trustedRootsPem`, ca);
   await page.fill(`${form}-token`, token);
   const checks = () => page.requests.filter(r => r.url.includes('/settings/device-addresses'));
   const mark = checks().length;
-  await page.click(`${form} [data-check-device]`);
-  await page.wait(`document.querySelector('${form} [data-pick-address]')`, 'a private address to review');
+  await page.click(`${form}-submit`);
+  await page.wait(`document.querySelector('${form} [data-pick-address]')`, 'a private address to review before anything is saved');
+  check('first connection: nothing was saved for an address that is not allowed', !saves().some((q) => q.body.includes('10.245.71.29')));
   check('first connection: a private address needs an explicit choice', await page.eval(`!document.querySelector('${form} [data-pick-address]').checked`));
   await page.check(`${form} [data-pick-address]`);
   await page.fill(`${form} [data-address-password]`, ADMIN.password);
   await page.click(`${form} [data-save-address]`);
-  await page.wait(`/management host was accepted/.test(document.querySelector('${form} [data-certificate-status]').textContent)`, 'address accepted on the same form');
+  await page.wait(`/The address is allowed/.test(document.querySelector('${form} [data-certificate-status]').textContent)`, 'address accepted on the same form');
   check('first connection: granting the one IP sends no token or pin and preserves the draft',
     await entered() && await page.eval(`document.querySelector('${form}-token').value === '${token}'`) &&
     checks().slice(mark).length >= 3 && checks().slice(mark).every(r => !r.body?.includes(token) && !r.body?.includes(pin)));
@@ -263,7 +221,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await page.wait(`document.querySelector('${entry('release', '10.245.71.29', 'production')}')`, 'the confirmed removal');
   check('device addresses: a removed grant stays reserved for its environment', !(await page.exists(entry('remove', '10.245.71.29', 'production'))));
   // Mistaken Staging choice. Only the TLS inspection is simulated. Address
-  // changes, connection and consumer use the local API.
+  // changes and the connection use the local API.
   const first = '10.245.71.30';
   const third = '10.245.71.32';
   await page.click('[data-add-devices]');
@@ -291,15 +249,11 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   const dnsProfileId = await create('dns-profiles', { name: 'NAS test zone', provider: server.dnsProviderId, environment: 'lab', zones: [server.zone], allowLoopback: true, credential: { management_url: server.dns.managementUrl, dns_address: server.dns.dnsAddress } });
   const certificateId = await create('certificates', { name: 'NAS HTTPS', names: [`nas.${server.zone}`], caProfileId, dnsProfileId, environment: 'production', keyPolicy: 'ecdsa-p256' });
 
-  await hash(page, 'consumers/new');
+  await hash(page, 'consumers/connections/new');
   await selectLabel(page, `${form}-adapter`, 'TrueNAS Community Edition');
-  await page.eval(`document.querySelector('${form} [name=connectionMode][value=new]').click()`);
   await page.wait(`document.querySelector('${form}-host')`, 'new TrueNAS connection');
-  await page.fill(`${form}-name`, 'NAS after correction');
-  await page.fill(`${form}-connectionName`, 'NAS management');
-  await page.fill(`${form}-environment`, 'production');
-  await page.fill(`${form}-host`, first);
-  await page.fill(`${form}-port`, '443');
+  await page.fill(`${form}-name`, 'NAS management');
+  await env('production');
   await page.fill(`${form}-token`, token);
   const begin = checks().length;
   // Combine two real server answers to simulate a multi-address DNS result
@@ -308,7 +262,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
     '/api/v1/settings/device-addresses/check', { host, environment: 'production' })));
   const multi = { ...answers[0].body, answers: answers.flatMap(r => r.body.answers) };
   await page.rules([{ match: url => url.endsWith('/settings/device-addresses/check'), fulfill: { code: 200, body: multi } }]);
-  await page.click(`${form} [data-check-device]`);
+  await page.fill(`${form}-host`, first);
   await page.wait(`document.querySelector('${form} [data-move-ip]')?.textContent.includes('Move all 2')`, 'one action for both NAS addresses');
   await page.click(`${form} [data-move-ip]`);
   const groupReview = await text(`${form} [data-device-confirm]`);
@@ -317,14 +271,14 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   await page.click(`${form} [data-cancel-address]`);
   check('first connection: cancel does not submit either address', checks().slice(begin).every(r => r.method !== 'PUT'));
   await page.rules([]);
-  await page.click(`${form} [data-check-device]`);
+  await page.click(`${form} [data-inspect-certificate]`);
   await page.wait(`document.querySelector('${form} [data-move-ip]')`, 'inline move for a blocked NAS address');
   await page.click(`${form} [data-move-ip]`);
   await page.shot('nas-address-review');
   check('first connection: review names both environments and the exact IP', (await text(`${form} [data-device-confirm]`)).includes(`${first} from Staging to Production`));
   await page.click(`${form} [data-cancel-address]`);
   await page.rules([{ match: url => url.endsWith('/settings/device-addresses/check'), fulfill: { code: 200, body: multi } }]);
-  await page.click(`${form} [data-check-device]`);
+  await page.click(`${form} [data-inspect-certificate]`);
   await page.wait(`document.querySelector('${form} [data-move-ip]')?.textContent.includes('Move all 2')`, 'review both again');
   await page.click(`${form} [data-move-ip]`);
   await page.rules([{ match: (url) => isInspect(url), fulfill: { code: 200, body: {
@@ -343,23 +297,32 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
     await page.check(`${form} [data-approve-key]`);
     const before = saves().length;
     await page.click(`${form}-submit`);
-    await page.wait(`!document.querySelector('${form}')`, 'saved TrueNAS consumer');
-    check('first connection: one real connection and one consumer created in the loopback server', saves().length === before + 2 && /connection-profiles$/.test(saves()[before].url) && /consumers$/.test(saves()[before+1].url));
+    await page.wait(`!document.querySelector('${form}')`, 'the saved TrueNAS connection');
+    check('first connection: one real connection created in the loopback server', saves().length === before + 1);
   } finally {
     await page.rules([]);
   }
-  await page.wait(`document.querySelector('#binding-form-certificateId')`, 'the NAS binding page');
-  await selectLabel(page, '#binding-form-certificateId', 'NAS HTTPS');
-  check('first connection: the NAS supplies its own verification endpoint', !(await page.visible('#binding-form-endpoints-0-host')));
-  await page.click('#binding-form-submit');
-  await confirmDialog(page, 'Approve: Pair NAS HTTPS');
-  await approve(page);
-  await dialogGone(page);
-  await page.wait(`!document.querySelector('#binding-form')`, 'NAS pairing');
-  const nas = (await get('/api/v1/consumers')).consumers.find(c => c.name === 'NAS after correction');
-  const saved = await get(`/api/v1/consumers/${nas.id}`);
-  check('first connection: the NAS web UI is paired to the selected certificate',
-    saved.bindings.length === 1 && saved.bindings[0].kind === 'web_ui' && saved.bindings[0].certificateId === certificateId);
-  // Leave the editor so the next walk starts from a plain page.
-  await hash(page, 'consumers');
+  // Saving leads to the certificate of the system. Nothing answers at this address, so the place is chosen by hand.
+  await page.wait(`/^#secure\\/system\\//.test(location.hash) && [...document.querySelectorAll('#main button')].some((b) => b.textContent.trim() === 'Choose the place myself')`, 'the system that could not be read', 60000);
+  check('first connection: a system that does not answer is said to be saved, with its cause', /NAS management could not be read/.test(await text('#main')), await text('#main'));
+  // The certificate was made for this system, so the person comes from its page.
+  await hash(page, `${(await page.eval('location.hash')).slice(1)}?certificate=${certificateId}`);
+  await page.wait(`[...document.querySelectorAll('#main button')].some((b) => b.textContent.trim() === 'Choose the place myself')`, 'the system with the certificate', 60000);
+  await page.clickText('Choose the place myself', '#main');
+  await page.wait(`document.querySelector('[data-place]')`, 'the places of the NAS');
+  if (!(await page.exists('[data-place]:checked'))) await page.click('[data-place]');
+  await page.wait(`[...document.querySelectorAll('.secure-option')].some((o) => o.textContent.includes('NAS HTTPS'))`, 'the certificates that fit');
+  await page.eval(`[...document.querySelectorAll('.secure-option')].find((o) => o.textContent.includes('NAS HTTPS')).querySelector('input').click()`);
+  check('first connection: the place is checked at the address of its connection', /Checked at the address of the connection/.test(await text('.secure-place.is-on')), await text('.secure-place.is-on'));
+  await page.clickText('Review', '#main');
+  await page.wait(`document.querySelector('#secure-confirm')`, 'the review of the NAS');
+  const review = await text('#main');
+  const { systemSetups } = await get('/api/v1/system-setups');
+  const draft = await get(`/api/v1/system-setups/${systemSetups.find((s) => s.connectionName === 'NAS management').id}`);
+  check('first connection: the review pairs the NAS web UI with the selected certificate, and nothing is done yet',
+    /NAS HTTPS/.test(review) && review.includes(first) && /Nothing has changed yet\./.test(review) && draft.state === 'draft' && draft.plan.places.length === 1 &&
+    draft.plan.places[0].kind === 'web_ui' && draft.plan.certificateId === certificateId && !(await get('/api/v1/consumers')).consumers.some((c) => c.connectionProfileId === draft.connectionProfileId),
+    JSON.stringify(draft.plan) + review);
+  // Leave the review so the next walk starts from a plain page.
+  await hash(page, 'systems');
 }

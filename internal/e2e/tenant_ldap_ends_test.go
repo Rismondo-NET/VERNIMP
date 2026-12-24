@@ -216,8 +216,7 @@ func TestDirectoryChangeAfterCommit(t *testing.T) {
 		}
 	}
 	finished := func(action string) int {
-		return s.count(alpha, `SELECT count(*) FROM audit_log WHERE action=? AND outcome='ok' AND json_extract(detail,'$.configVersion')>0 AND json_extract(detail,'$.correlationId') IN
-			(SELECT json_extract(detail,'$.correlationId') FROM audit_log WHERE outcome='intended')`, action)
+		return s.count(alpha, `SELECT count(*) FROM audit_log WHERE action=? AND outcome='ok' AND json_extract(detail,'$.configVersion')>0 AND json_extract(detail,'$.correlationId')<>''`, action)
 	}
 
 	// Only the final entry fails.
@@ -302,6 +301,8 @@ func TestDisabledWhileTenantClosed(t *testing.T) {
 	_, err = s.cell("beta").ExecContext(s.ctx, `INSERT INTO approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('apr_left','single_use','active',?,1,9000000000000)`, account)
 	cellOK(t, err)
 	s.want(provider, 200, "POST", tenantStateURL, map[string]string{"id": "beta", "previousState": "active", "state": "suspended"})
+	s.a.TenantsPass(s.ctx) // ends the suspension
+	s.a.TenantsPass(s.ctx) // closes the database
 	for _, action := range []string{"/disable", "/enable"} {
 		s.want(provider, 200, "POST", tenantUsers+"/"+account+action, map[string]any{"ownPassword": adminPassword})
 	}
@@ -312,6 +313,26 @@ func TestDisabledWhileTenantClosed(t *testing.T) {
 	if !s.revoked(s.cell("beta"), "apr_left") || s.count(s.cell("beta"), `SELECT count(*) FROM users WHERE id=? AND disabled=0 AND role='admin'`, account) != 1 {
 		t.Fatal("the approval survived, or the account lost the role it has again")
 	}
+}
+
+// An account can be disabled while one of its tenants is being suspended. When
+// the suspension is taken back, the tenant follows before it serves.
+func TestDisabledWhileTenantIsSuspending(t *testing.T) {
+	s := newTenantSite(t)
+	provider := cellLogin(t, s.a.API.Handler())
+	person := s.person("both", map[string]authz.Role{"alpha": authz.Viewer, "beta": authz.Admin}, "beta")
+	account := s.accountOf(person)["user"].(map[string]any)["id"].(string)
+	person.must(t, 200, "GET", "/api/v1/certificates", nil) // writes the copy
+	beta := s.cell("beta")
+	_, err := beta.ExecContext(s.ctx, `INSERT INTO approvals(id,kind,state,created_by,created_ms,expires_ms) VALUES('apr_left','single_use','active',?,1,9000000000000)`, account)
+	cellOK(t, err)
+	s.want(provider, 200, "POST", tenantStateURL, map[string]string{"id": "beta", "previousState": "active", "state": "suspended"})
+	s.want(provider, 200, "POST", tenantUsers+"/"+account+"/disable", map[string]any{"ownPassword": adminPassword})
+	s.want(provider, 200, "POST", tenantStateURL, map[string]string{"id": "beta", "previousState": "suspending", "state": "active"})
+	if !s.revoked(beta, "apr_left") || s.count(beta, `SELECT count(*) FROM users WHERE id=? AND disabled=1`, account) != 1 {
+		t.Fatal("the tenant serves again without the change")
+	}
+	s.want(person, 401, "GET", "/api/v1/certificates", nil)
 }
 
 // A copy that the platform does not know has no role there. It does not stand

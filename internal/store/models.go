@@ -291,19 +291,22 @@ type CAProfile struct {
 	EABKid, EABSecretID string
 	// EABRefused says that the CA refused that credential, see SetCAEABRefused.
 	EABRefused bool
+	// Retired is when an administrator retired the profile, zero while it can be used.
+	Retired time.Time
 }
 
 const caCols = `id,name,directory_url,environment,tls_roots_pem,issuer_roots_pem,contact_email,account_url,account_key_secret_id,allow_loopback,abandoned_orders,status,status_detail,created_ms,catalogue_id,eab_kid,eab_hmac_secret_id,eab_refused,source`
 
-const caSelectCols = caCols + `,EXISTS(SELECT 1 FROM private_acme_profiles WHERE ca_profile_id=ca_profiles.id)`
+const caSelectCols = caCols + `,retired_ms,EXISTS(SELECT 1 FROM private_acme_profiles WHERE ca_profile_id=ca_profiles.id)`
 
 func scanCA(r interface{ Scan(...any) error }) (CAProfile, error) {
 	var p CAProfile
 	var al int
 	var c int64
+	var retired sql.NullInt64
 	err := r.Scan(&p.ID, &p.Name, &p.DirectoryURL, &p.Environment, &p.TLSRootsPEM, &p.IssuerRootsPEM, &p.ContactEmail, &p.AccountURL, &p.AccountKeySecretID, &al, &p.AbandonedOrders, &p.Status, &p.StatusDetail, &c,
-		&p.CatalogueID, &p.EABKid, &p.EABSecretID, &p.EABRefused, &p.Source, &p.PrivateDirectory)
-	p.AllowLoopback, p.Created = al != 0, T(c)
+		&p.CatalogueID, &p.EABKid, &p.EABSecretID, &p.EABRefused, &p.Source, &retired, &p.PrivateDirectory)
+	p.AllowLoopback, p.Created, p.Retired = al != 0, T(c), FromNullMs(retired)
 	return p, err
 }
 
@@ -337,7 +340,20 @@ func GetCAProfile(ctx context.Context, q Querier, id string) (CAProfile, error) 
 
 // ListCAProfiles lists CA profiles.
 func ListCAProfiles(ctx context.Context, q Querier) ([]CAProfile, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+caSelectCols+` FROM ca_profiles ORDER BY name`)
+	return listCAProfiles(ctx, q, ` ORDER BY name`)
+}
+
+// CAProfilesOf lists the CA profiles of these certificates.
+func CAProfilesOf(ctx context.Context, q Querier, certs []Certificate) ([]CAProfile, error) {
+	ids := map[string]bool{}
+	for _, c := range certs {
+		ids[c.CAProfileID] = true
+	}
+	return listCAProfiles(ctx, q, ` WHERE id IN (SELECT key FROM json_each(?))`, jsonString(ids))
+}
+
+func listCAProfiles(ctx context.Context, q Querier, where string, args ...any) ([]CAProfile, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+caSelectCols+` FROM ca_profiles`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -410,18 +426,23 @@ type DNSProfile struct {
 	AllowLoopback                                       bool
 	Status, StatusDetail                                string
 	Created                                             time.Time
+	// Retired is when an administrator retired the profile, zero while it can be used.
+	Retired time.Time
 }
 
 const dnsCols = `id,name,provider,credential_secret_id,zones,environment,allow_loopback,status,status_detail,created_ms`
+
+const dnsSelectCols = dnsCols + `,retired_ms`
 
 func scanDNS(r interface{ Scan(...any) error }) (DNSProfile, error) {
 	var p DNSProfile
 	var z string
 	var al int
 	var c int64
-	err := r.Scan(&p.ID, &p.Name, &p.Provider, &p.CredentialSecretID, &z, &p.Environment, &al, &p.Status, &p.StatusDetail, &c)
+	var retired sql.NullInt64
+	err := r.Scan(&p.ID, &p.Name, &p.Provider, &p.CredentialSecretID, &z, &p.Environment, &al, &p.Status, &p.StatusDetail, &c, &retired)
 	decodeJSON(z, &p.Zones)
-	p.AllowLoopback, p.Created = al != 0, T(c)
+	p.AllowLoopback, p.Created, p.Retired = al != 0, T(c), FromNullMs(retired)
 	return p, err
 }
 
@@ -437,13 +458,13 @@ func CreateDNSProfile(ctx context.Context, q Querier, p DNSProfile) error {
 
 // GetDNSProfile loads a DNS profile.
 func GetDNSProfile(ctx context.Context, q Querier, id string) (DNSProfile, error) {
-	p, err := scanDNS(q.QueryRowContext(ctx, `SELECT `+dnsCols+` FROM dns_profiles WHERE id=?`, id))
+	p, err := scanDNS(q.QueryRowContext(ctx, `SELECT `+dnsSelectCols+` FROM dns_profiles WHERE id=?`, id))
 	return p, notFound(err)
 }
 
 // ListDNSProfiles lists DNS profiles.
 func ListDNSProfiles(ctx context.Context, q Querier) ([]DNSProfile, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+dnsCols+` FROM dns_profiles ORDER BY name`)
+	rows, err := q.QueryContext(ctx, `SELECT `+dnsSelectCols+` FROM dns_profiles ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -600,6 +621,12 @@ func SetConnectionPins(ctx context.Context, q Querier, id string, pins []string)
 	return err
 }
 
+// SetConnectionTrustedRoots replaces the CA certificates a connection accepts.
+func SetConnectionTrustedRoots(ctx context.Context, q Querier, id, pem string) error {
+	_, err := q.ExecContext(ctx, `UPDATE connection_profiles SET trusted_roots_pem=? WHERE id=?`, pem, id)
+	return err
+}
+
 // DeviceLockKey is the lock of every job that writes to one device. It is the
 // profile's and never changes. A device has one profile: the identity a device
 // reports is unique across profiles and is checked before every read and write,
@@ -713,6 +740,12 @@ func scanCert(r interface{ Scan(...any) error }) (Certificate, error) {
 
 // CreateCertificate inserts a certificate entry.
 func CreateCertificate(ctx context.Context, q Querier, c Certificate) error {
+	if c.Name == generatedName(c) {
+		var err error
+		if c.Name, err = freeCertificateName(ctx, q, c.Names[0]); err != nil {
+			return err
+		}
+	}
 	var identity any
 	if c.Identity != nil {
 		identity = jsonString(c.Identity)
@@ -726,6 +759,24 @@ func CreateCertificate(ctx context.Context, q Querier, c Certificate) error {
 func GetCertificate(ctx context.Context, q Querier, id string) (Certificate, error) {
 	c, err := scanCert(q.QueryRowContext(ctx, `SELECT `+certCols+` FROM certificates WHERE id=?`, id))
 	return c, notFound(err)
+}
+
+// CertificatesByID reads several certificates. An unknown one has no entry.
+func CertificatesByID(ctx context.Context, q Querier, ids []string) (map[string]Certificate, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+certCols+` FROM certificates WHERE id IN (SELECT value FROM json_each(?))`, jsonString(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Certificate{}
+	for rows.Next() {
+		c, err := scanCert(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[c.ID] = c
+	}
+	return out, rows.Err()
 }
 
 // ListCertificates lists certificate entries, archived ones included. Deleted
@@ -817,7 +868,12 @@ func (v Version) IssuedAt(now time.Time) time.Time {
 // stored time. A version is therefore never stored with a time earlier than
 // the one before it: a clock that was set back must not put a new version
 // behind an old one, where it would never be delivered or renewed.
+//
+// A certificate takes on what the order of the version changes about it.
 func CreateVersion(ctx context.Context, q Querier, v Version) error {
+	if err := takeChange(ctx, q, v.CertificateID, v.OrderID); err != nil {
+		return err
+	}
 	_, err := q.ExecContext(ctx, `INSERT INTO versions(`+newVerCols+`,deleted_before) VALUES(?,?,?,?,?,?,?,?,?,?,
 		MAX(?, COALESCE((SELECT MAX(created_ms)+1 FROM versions WHERE certificate_id=?), 0)),?,?,?,?,?,
 		COALESCE((SELECT MAX(deleted_before) FROM versions WHERE certificate_id=?), 0))`,
@@ -944,11 +1000,12 @@ func ListConsumers(ctx context.Context, q Querier) ([]Consumer, error) {
 	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM active_consumers ORDER BY name`)
 }
 
-// ListCertificateConsumers returns each paired consumer once in the same order
-// as ListConsumers. Approval previews also need the paused ones.
-func ListCertificateConsumers(ctx context.Context, q Querier, certificateID string) ([]Consumer, error) {
+// ListCertificateConsumers returns each consumer paired with one of these
+// certificates once, in the same order as ListConsumers. Approval previews also
+// need the paused ones.
+func ListCertificateConsumers(ctx context.Context, q Querier, certificateIDs ...string) ([]Consumer, error) {
 	return listConsumers(ctx, q, `SELECT `+readConsCols+` FROM active_consumers
-		WHERE id IN (SELECT consumer_id FROM bindings WHERE certificate_id=?) ORDER BY name`, certificateID)
+		WHERE id IN (SELECT consumer_id FROM bindings WHERE certificate_id IN (SELECT value FROM json_each(?))) ORDER BY name`, jsonString(certificateIDs))
 }
 
 // ListDeliveryConsumers includes historical identities for displaying delivery
@@ -990,6 +1047,9 @@ type Binding struct {
 	Params                                                   map[string]string
 	Endpoints                                                []Endpoint
 	Created                                                  time.Time
+	// Replaced is what a person agreed to lose here, until VERNIMP's own
+	// certificate is in this place. Nil: nobody was asked.
+	Replaced *Replaced
 }
 
 const (
@@ -997,13 +1057,16 @@ const (
 	FirstDeliveryAutomatic = "automatic"
 )
 
-const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms,first_delivery`
+const bindCols = `id,consumer_id,connection_profile_id,certificate_id,kind,params,endpoints,created_ms,first_delivery,replaced`
 
 func scanBinding(r interface{ Scan(...any) error }) (Binding, error) {
 	var b Binding
-	var p, e string
+	var p, e, replaced string
 	var c int64
-	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c, &b.FirstDelivery)
+	err := r.Scan(&b.ID, &b.ConsumerID, &b.ConnectionProfileID, &b.CertificateID, &b.Kind, &p, &e, &c, &b.FirstDelivery, &replaced)
+	if replaced != "" {
+		decodeJSON(replaced, &b.Replaced)
+	}
 	decodeJSON(p, &b.Params)
 	// The store slot is a database key, not an operator or agent parameter.
 	if len(b.Params) == 1 && b.Params[storeSlot] == b.CertificateID {
@@ -1027,8 +1090,8 @@ func CreateBinding(ctx context.Context, q Querier, b Binding) error {
 	if b.Params == nil {
 		b.Params = map[string]string{}
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?,?)`,
-		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created), b.FirstDelivery)
+	_, err := q.ExecContext(ctx, `INSERT INTO bindings(`+bindCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		b.ID, b.ConsumerID, b.ConnectionProfileID, b.CertificateID, b.Kind, jsonString(b.Params), jsonString(b.Endpoints), Ms(b.Created), b.FirstDelivery, b.Replaced.stored())
 	return mapUnique(err)
 }
 
@@ -1077,7 +1140,7 @@ func GetBinding(ctx context.Context, q Querier, id string) (Binding, error) {
 
 // ListBindings lists the bindings of a certificate on a consumer.
 func ListBindings(ctx context.Context, q Querier, consumerID, certificateID string) ([]Binding, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+bindCols+` FROM bindings WHERE consumer_id=? AND certificate_id=? ORDER BY kind`, consumerID, certificateID)
+	rows, err := q.QueryContext(ctx, `SELECT `+bindCols+` FROM bindings WHERE consumer_id=? AND certificate_id=? ORDER BY kind,params`, consumerID, certificateID)
 	if err != nil {
 		return nil, err
 	}
@@ -1095,7 +1158,42 @@ func ListBindings(ctx context.Context, q Querier, consumerID, certificateID stri
 
 // ListConsumerBindings lists every binding on a consumer.
 func ListConsumerBindings(ctx context.Context, q Querier, consumerID string) ([]Binding, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+bindCols+` FROM bindings WHERE consumer_id=? ORDER BY kind`, consumerID)
+	return listBindings(ctx, q, ` WHERE consumer_id=? ORDER BY kind`, consumerID)
+}
+
+// BindingsOfCertificates lists every binding of these certificates. Those of one
+// consumer and certificate are in the order of ListBindings.
+func BindingsOfCertificates(ctx context.Context, q Querier, certificateIDs []string) ([]Binding, error) {
+	return listBindings(ctx, q, ` WHERE certificate_id IN (SELECT value FROM json_each(?)) ORDER BY kind,params`, jsonString(certificateIDs))
+}
+
+// EarlyReplacements lists by certificate when versions were stored that the CA
+// had asked for early.
+func EarlyReplacements(ctx context.Context, q Querier, certificateIDs []string) (map[string][]time.Time, error) {
+	rows, err := q.QueryContext(ctx, `SELECT certificate_id,created_ms FROM versions WHERE early_replacement=1 AND certificate_id IN (SELECT value FROM json_each(?))`, jsonString(certificateIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]time.Time{}
+	for rows.Next() {
+		var id string
+		var created int64
+		if err := rows.Scan(&id, &created); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], T(created))
+	}
+	return out, rows.Err()
+}
+
+// ListAllBindings lists every binding of the tenant.
+func ListAllBindings(ctx context.Context, q Querier) ([]Binding, error) {
+	return listBindings(ctx, q, ` ORDER BY id`)
+}
+
+func listBindings(ctx context.Context, q Querier, where string, args ...any) ([]Binding, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+bindCols+` FROM bindings`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,6 +1225,9 @@ type Deployment struct {
 	Mode                 string
 	Cause, RollbackJobID string
 	SupersededBy         string
+	// SeparatedFrom is the delivery this place belonged to until its host held
+	// it, see migration 0138.
+	SeparatedFrom string
 	// FailureCode and FailureEvidence say why the delivery failed, see
 	// internal/cause; empty while nothing has gone wrong.
 	FailureCode                       string
@@ -1140,15 +1241,16 @@ type Deployment struct {
 
 const depCols = `id,version_id,consumer_id,certificate_id,job_id,stage,state,object_name,mode,cause,failure_code,failure_evidence,rollback_job_id,management_pin_before,last_bind_ms,staged_ms,imported_ms,bound_ms,verified_ms,last_error,created_ms,updated_ms,superseded_by`
 
-const readDepCols = depCols + `,EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`
+const readDepCols = depCols + `,separated_from,EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`
 
-func scanDeployment(r interface{ Scan(...any) error }) (Deployment, error) {
+func scanDeployment(r interface{ Scan(...any) error }, extra ...any) (Deployment, error) {
 	var d Deployment
 	var lb, st, im, bo, ve sql.NullInt64
 	var c, u int64
 	var evidence string
-	err := r.Scan(&d.ID, &d.VersionID, &d.ConsumerID, &d.CertificateID, &d.JobID, &d.Stage, &d.State, &d.ObjectName,
-		&d.Mode, &d.Cause, &d.FailureCode, &evidence, &d.RollbackJobID, &d.ManagementPinBefore, &lb, &st, &im, &bo, &ve, &d.LastError, &c, &u, &d.SupersededBy, &d.Retired)
+	fields := []any{&d.ID, &d.VersionID, &d.ConsumerID, &d.CertificateID, &d.JobID, &d.Stage, &d.State, &d.ObjectName,
+		&d.Mode, &d.Cause, &d.FailureCode, &evidence, &d.RollbackJobID, &d.ManagementPinBefore, &lb, &st, &im, &bo, &ve, &d.LastError, &c, &u, &d.SupersededBy, &d.SeparatedFrom, &d.Retired}
+	err := r.Scan(append(fields, extra...)...)
 	decodeJSON(evidence, &d.FailureEvidence)
 	d.LastBind = FromNullMs(lb)
 	d.Staged, d.Imported, d.Bound, d.Verified = FromNullMs(st), FromNullMs(im), FromNullMs(bo), FromNullMs(ve)
@@ -1170,7 +1272,10 @@ func CreateDeployment(ctx context.Context, q Querier, d Deployment) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO deployments(`+depCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		d.ID, d.VersionID, d.ConsumerID, d.CertificateID, d.JobID, d.Stage, d.State, d.ObjectName, d.Mode, d.Cause, d.FailureCode, jsonString(orEmpty(d.FailureEvidence)), d.RollbackJobID, d.ManagementPinBefore,
 		NullMs(d.LastBind), NullMs(d.Staged), NullMs(d.Imported), NullMs(d.Bound), NullMs(d.Verified), d.LastError, Ms(d.Created), Ms(d.Updated), d.SupersededBy)
-	return mapUnique(err)
+	if err != nil || d.SeparatedFrom == "" {
+		return mapUnique(err)
+	}
+	return changedOne(q.ExecContext(ctx, `UPDATE deployments SET separated_from=? WHERE id=?`, d.SeparatedFrom, d.ID))
 }
 
 // GetDeployment loads a deployment.
@@ -1351,10 +1456,19 @@ type Policy struct {
 	// ExpiryAlertDays is how long before its end a certificate raises the
 	// expiry warning. Discovery uses the same value. Writing zero keeps it.
 	ExpiryAlertDays int
+	// Redelivery starts a delivery again that ended in a verified rollback, at
+	// most RedeliveryAttempts times. Writing zero attempts keeps both.
+	Redelivery         bool
+	RedeliveryAttempts int
 	// RenewalShare is the percentage of the lifetime left when a certificate
 	// without its own days renews; zero is automatic. SetPolicy leaves it alone,
 	// see SetRenewalShare.
 	RenewalShare int
+	// ContinueHeld lets the server look again by itself at a delivery that a host
+	// holds, and continue it when the service is free.
+	ContinueHeld bool
+	// InspectDays is the age at which the server inspects a host again. 0: never.
+	InspectDays int
 }
 
 // ExpiryNotice is the warning time of a certificate valid for life: the
@@ -1377,18 +1491,22 @@ func (p Policy) ExpiryNotice(life time.Duration, automatic bool) time.Duration {
 // GetPolicy reads the policy row.
 func GetPolicy(ctx context.Context, q Querier) (Policy, error) {
 	var p Policy
-	var auto int
+	var auto, again int
 	var spacing, delay int64
 	err := q.QueryRowContext(ctx, `SELECT auto_rollback,renewal_attempts,renewal_spacing_ms,dns_fixed_delay_ms,backup_max_age_days,approval_notice_days,
-		COALESCE((SELECT expiring_days FROM discovery_policy WHERE id=1),14),COALESCE(renewal_share,0) FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays, &p.RenewalShare)
+		COALESCE((SELECT expiring_days FROM discovery_policy WHERE id=1),14),COALESCE(renewal_share,0),redelivery,redelivery_attempts,continue_held,inspect_days FROM policy WHERE id=1`).Scan(&auto, &p.RenewalAttempts, &spacing, &delay, &p.BackupMaxAgeDays, &p.ApprovalNoticeDays, &p.ExpiryAlertDays, &p.RenewalShare, &again, &p.RedeliveryAttempts, &p.ContinueHeld, &p.InspectDays)
+	p.Redelivery = again != 0
 	p.AutoRollback, p.RenewalSpacing, p.DNSFixedDelay = auto != 0, time.Duration(spacing)*time.Millisecond, time.Duration(delay)*time.Millisecond
 	return p, notFound(err)
 }
 
 // SetPolicy writes the policy row.
 func SetPolicy(ctx context.Context, q Querier, p Policy) error {
-	_, err := q.ExecContext(ctx, `UPDATE policy SET auto_rollback=?,renewal_attempts=?,renewal_spacing_ms=?,dns_fixed_delay_ms=?,backup_max_age_days=?,approval_notice_days=COALESCE(NULLIF(?,0),approval_notice_days) WHERE id=1`,
-		b2i(p.AutoRollback), p.RenewalAttempts, p.RenewalSpacing.Milliseconds(), p.DNSFixedDelay.Milliseconds(), p.BackupMaxAgeDays, p.ApprovalNoticeDays)
+	_, err := q.ExecContext(ctx, `UPDATE policy SET auto_rollback=?,renewal_attempts=?,renewal_spacing_ms=?,dns_fixed_delay_ms=?,backup_max_age_days=?,approval_notice_days=COALESCE(NULLIF(?,0),approval_notice_days),continue_held=?,inspect_days=? WHERE id=1`,
+		b2i(p.AutoRollback), p.RenewalAttempts, p.RenewalSpacing.Milliseconds(), p.DNSFixedDelay.Milliseconds(), p.BackupMaxAgeDays, p.ApprovalNoticeDays, b2i(p.ContinueHeld), p.InspectDays)
+	if err == nil && p.RedeliveryAttempts != 0 {
+		_, err = q.ExecContext(ctx, `UPDATE policy SET redelivery=?,redelivery_attempts=? WHERE id=1`, b2i(p.Redelivery), p.RedeliveryAttempts)
+	}
 	if err == nil && p.ExpiryAlertDays != 0 {
 		_, err = q.ExecContext(ctx, `UPDATE discovery_policy SET expiring_days=? WHERE id=1`, p.ExpiryAlertDays)
 	}
@@ -1398,6 +1516,29 @@ func SetPolicy(ctx context.Context, q Querier, p Policy) error {
 // SetBackupMaxAge changes only the limit for the age of the last backup.
 func SetBackupMaxAge(ctx context.Context, q Querier, days int) error {
 	return platformChange(q.ExecContext(ctx, `UPDATE policy SET backup_max_age_days=? WHERE id=1`, days))
+}
+
+// ConfirmAgain is after how long a person confirms approvals again; authn knows
+// the values. Empty is the default.
+func ConfirmAgain(ctx context.Context, q Querier) (string, error) {
+	var value string
+	err := q.QueryRowContext(ctx, `SELECT confirm_again FROM policy WHERE id=1`).Scan(&value)
+	return value, err
+}
+
+// SetConfirmAgain changes it.
+func SetConfirmAgain(ctx context.Context, q Querier, value string) error {
+	return platformChange(q.ExecContext(ctx, `UPDATE policy SET confirm_again=? WHERE id=1`, value))
+}
+
+// StageConfirmAgain gives a new platform the value of the installation that is
+// converted, so that no tenant asks its people less often than before.
+func StageConfirmAgain(ctx context.Context, source, target *sql.Tx) error {
+	value, err := ConfirmAgain(ctx, source)
+	if err != nil {
+		return err
+	}
+	return SetConfirmAgain(ctx, target, value)
 }
 
 // Observation is what an endpoint served at a point in time. Fingerprint match,
@@ -1494,6 +1635,14 @@ func SetAlertEvidence(ctx context.Context, q Querier, objectType, objectID, cond
 	return err
 }
 
+// NameRemovedObject keeps the name of an object that is being removed with its
+// alerts, so that the history still says what they were about.
+func NameRemovedObject(ctx context.Context, q Querier, objectType, objectID, name string) error {
+	_, err := q.ExecContext(ctx, `UPDATE alerts SET renewal_evidence=json_set(CASE WHEN json_type(renewal_evidence)='object' THEN renewal_evidence ELSE '{}' END,'$.objectName',?)
+		WHERE object_type=? AND object_id=?`, name, objectType, objectID)
+	return err
+}
+
 // RaiseAlert opens the alert or updates it in place (re-opening a closed one).
 // It returns true when a new alert was opened (or re-opened). Each statement is
 // atomic, so concurrent callers cannot create a second row.
@@ -1551,6 +1700,25 @@ func HasOpenAlert(ctx context.Context, q Querier, condition string) (bool, error
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM alerts WHERE condition=? AND state='open'`, condition).Scan(&n)
 	return n > 0, err
+}
+
+// OpenAlertObjects returns the objects of one type that have an open alert of a
+// condition.
+func OpenAlertObjects(ctx context.Context, q Querier, objectType, condition string) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT object_id FROM alerts WHERE object_type=? AND condition=? AND state='open'`, objectType, condition)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // ListAlerts lists alerts, open first.

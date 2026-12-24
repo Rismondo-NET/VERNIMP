@@ -245,7 +245,7 @@ func (n proofNetwork) query(ctx context.Context, name string, kind uint16) (*dns
 		if n.tenant != nil && !n.tenant.Networks().Unrestricted() {
 			return nil, remote.Errorf(remote.Terminal, "no DNS server for ACME validation is assigned to this tenant. Ask the platform administrator")
 		}
-		return nil, remote.Errorf(remote.Terminal, "configure acme_validation_resolvers for ACME validation")
+		return nil, remote.Errorf(remote.Terminal, "no DNS server for ACME validation is set. An administrator enters one under Settings > Server settings > DNS")
 	}
 	var last error
 	for _, resolver := range n.resolvers {

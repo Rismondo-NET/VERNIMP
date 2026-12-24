@@ -79,6 +79,9 @@ func (s *Service) doRemoveBinding(ctx context.Context, actor, consumerID, bindin
 		if err := store.DeleteBinding(ctx, tx, b.ID); err != nil {
 			return err
 		}
+		if err := s.Approvals.EndFirstDelivery(ctx, tx, actor, b.ID, ""); err != nil {
+			return err
+		}
 		if err := s.Deployer.BindingRemoved(ctx, tx, consumer.ID, b.CertificateID); err != nil {
 			return err
 		}

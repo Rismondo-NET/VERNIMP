@@ -37,3 +37,26 @@ func TestRequestRejectsUntrustedFieldsAndCannotOverwrite(t *testing.T) {
 		t.Fatal("accepted oversized request")
 	}
 }
+
+// A request says when the public repository was chosen in the console. One
+// without that choice keeps the form that every installed updater accepts.
+func TestTheRequestSaysThatThePublicSourceWasChosen(t *testing.T) {
+	t.Parallel()
+	for _, public := range []bool{false, true} {
+		dir := t.TempDir()
+		if err := Queue(dir, "", Request{ID: "update_one", Action: "prepare", Version: "1.2.3", ReleaseID: 1, PublicSource: public}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, RequestFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ParseRequest(b)
+		if err != nil || got.PublicSource != public || bytes.Contains(b, []byte("publicSource")) != public {
+			t.Errorf("%v: %+v %v %s", public, got, err, b)
+		}
+	}
+	if err := Queue(t.TempDir(), "", Request{ID: "update_" + strings.Repeat("a", 32), Action: TenantConversion, Version: "1.2.3", PublicSource: true}); err == nil {
+		t.Error("a tenant conversion carried a release source")
+	}
+}

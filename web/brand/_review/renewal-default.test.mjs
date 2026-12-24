@@ -13,7 +13,7 @@ function consoleFor(role = 'admin') {
   };
   const V = {
     views: {}, current: { data: { renewalSharePercent: 0 } }, actions: { register: (key, fn) => handlers.set(key, fn) },
-    app: { session: { user: { role } }, reload: () => shown.push('reload') }, settingsTitle: (_, text) => text, consumerTabs: () => '',
+    app: { session: { user: { role } }, reload: () => shown.push('reload') }, settingsTitle: (_, text) => text,
     confirm: { note: () => '' }, consoleTLS: { panel: () => '' },
     api: { isSample: () => false, keyed: () => ({}), call: async (...args) => { calls.push(args); return V.answer(...args); } },
   };

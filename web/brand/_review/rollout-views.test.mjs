@@ -10,7 +10,7 @@ function consoleViews() {
     settingsTitle() {},
   };
   const ctx = vm.createContext({ window: { Vernimp: V } });
-  for (const script of ['ui', 'causes', 'causes/agent_update', 'causes/updates', 'views-overview', 'views-hosts', 'views-updates', 'views-backup', 'views-address']) {
+  for (const script of ['ui', 'causes', 'causes/agent_update', 'causes/updates', 'tables', 'model', 'parts', 'views-overview', 'views-hosts', 'views-systems', 'views-updates', 'views-backup', 'views-address']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   return V;
@@ -20,14 +20,16 @@ test('the overview alert for a halted agent release opens update settings', () =
   const V = consoleViews();
   const link = V.alertList([{
     state: 'open', condition: 'agent_update_release_halted', objectType: 'agent_release', objectId: 'fixture',
+    page: 'settings/updates', pageName: 'platform updates',
   }]).text;
-  assert.match(link, /href="#settings\/updates">Open update settings/);
+  assert.match(link, /href="#settings\/updates">Open platform updates/);
 });
 
 test('release verification alerts open platform updates', () => {
   const V = consoleViews();
   const markup = V.alertList([{
     state: 'open', condition: 'update_signature_invalid', objectType: 'release', objectId: 'fixture',
+    page: 'settings/updates', pageName: 'platform updates',
   }]).text;
   assert.match(markup, /href="#settings\/updates">Open platform updates/);
 });
@@ -120,7 +122,7 @@ test('maintenance is advisory, administrator only and makes no additional reques
   assert.match(panel, /Complete the manual checks before handover/);
   assert.match(panel, /Work checked <time datetime="2026-12-15T12:00:00Z"/);
   assert.match(panel, /Authenticated archive recorded within the age limit/);
-  assert.match(panel, /does not pause work[^]*off-host copy[^]*separate key[^]*restore rehearsal/);
+  assert.match(panel, /does not pause work[^]*copy on another computer[^]*separate key[^]*restore rehearsal/);
   assert.match(panel, /no automatic failover[^]*Isolate the original writer/);
   assert.doesNotMatch(panel, /data-action|<button|safe to stop|ready for failover/i);
   for (const role of ['operator', 'viewer', 'scoped']) {
@@ -274,24 +276,6 @@ test('Back up now sends one scoped request and never repeats an uncertain result
   }
 });
 
-test('startup settings are escaped, read-only and separate from link preferences', () => {
-  const V = consoleViews();
-  V.consoleTLS = { panel: () => '' };
-  const settings = { consoleListen: '192.0.2.1:8443', agentListen: '', allowedHosts: ['console.example', '<unsafe>'], publicAllowed: false, fileTLS: false, tickSeconds: 2 };
-  const render = () => V.views['settings-address'].render({ options: [], hostSettings: settings }).text;
-  const markup = render();
-  assert.match(markup, /192\.0\.2\.1:8443/);
-  assert.match(markup, /&lt;unsafe&gt;/);
-  assert.match(markup, /Agent listener<\/dt><dd>Off/);
-  assert.match(markup, /Scheduler interval<\/dt><dd>2 seconds/);
-  assert.match(markup, /vernimp-installer reconfigure/);
-  assert.doesNotMatch(markup.split('id="panel-server-settings"').pop(), /data-action=|<input/);
-  settings.agentListen = '192.0.2.1:8444';
-  assert.match(render(), /192\.0\.2\.1:8444/);
-  V.app.session.user.role = 'viewer';
-  assert.doesNotMatch(render(), /192\.0\.2\.1:8444/);
-});
-
 test('release source setup and recovery stay local and offer no root action', () => {
   const V = consoleViews();
   const render = (state, repository) => V.views['settings-updates'].render({ status: { state, repository, actions: [], installedVersion: '1.2.3' }, alerts: [] }).text;
@@ -333,12 +317,12 @@ test('the host panel gives the current wait reason without promising automatic u
   // A past attempt for the current release may suppress an offer without a
   // separate policy cause. The default alone cannot promise an update.
   delete data.host.agent_updates.policy_cause;
-  assert.doesNotMatch(V.views.host.render(data).text, /This host updates automatically/);
+  assert.doesNotMatch(V.views.host.render(data).text, /This computer updates automatically/);
   data.host.agent_update_policy = 'off';
   data.host.agent_updates.update_available = true;
   const off = V.views.host.render(data).text;
-  assert.match(off, /Updates are off on this host/);
-  assert.equal(off.match(/Updates are off on this host/g).length, 1);
+  assert.match(off, /Updates are off on this computer/);
+  assert.equal(off.match(/Updates are off on this computer/g).length, 1);
   assert.match(off, /A newer release is available/);
   data.host.agent_update_policy = 'automatic';
   data.host.agent_updates.policy_cause = {
@@ -392,10 +376,10 @@ test('host inspection distinguishes service candidates, local results and server
   }
 });
 
-test('the hosts list renders the release without an individual host policy', () => {
+test('the page Agents names the version of this release', () => {
   const V = consoleViews();
-  const content = V.views.hosts.render({
+  const content = V.views.agents.render({
     hosts: [], updates: { available_version: '1.2.3', automatic_updates: false }, alerts: [], connectionProfiles: [],
   }).text;
-  assert.match(content, /Version in this release<\/dt><dd>1\.2\.3/);
+  assert.match(content, /This server ships version 1\.2\.3/);
 });

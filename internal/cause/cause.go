@@ -146,6 +146,17 @@ func registerSentence(code string, render func(Cause, bool) string) {
 	sentences[code] = render
 }
 
+// subject is the system a delivery was for, by the name its consumer has.
+func subject(ev map[string]any) string {
+	if name := text(ev, "consumerName"); name != "" {
+		return name
+	}
+	if name := text(ev, "dnsProfile"); name != "" {
+		return "The DNS provider " + name
+	}
+	return "The system"
+}
+
 func endpointSuffix(ev map[string]any) string {
 	if e := text(ev, "endpoint"); e != "" {
 		return " (" + e + ")"
@@ -176,28 +187,50 @@ func Sentence(c Cause, rolledBack bool) string {
 		s = "After the change the system could not be reached to check which certificate it serves" + at
 	case CredentialRejected:
 		if text(ev, "dnsProfileId") != "" {
+			if name := text(ev, "dnsProfile"); name != "" {
+				return "DNS provider " + name + " rejected the credential."
+			}
 			return "The DNS provider rejected the credential for this profile."
 		}
 		if text(ev, "caProfileId") != "" {
+			if name := text(ev, "caProfile"); name != "" {
+				return "Certificate authority " + name + " rejected the credential."
+			}
 			return "The certificate authority rejected the credential for this profile."
 		}
-		s = "The system rejected the credential. Nothing calls it again until the credential is replaced."
-		return s
+		s = subject(ev) + " rejected the stored credential."
+		if name := text(ev, "connectionProfile"); name != "" {
+			s = name + " rejected the stored credential."
+			if text(ev, "consumerName") != "" {
+				s = subject(ev) + " rejected the credential of the connection " + name + "."
+			}
+		}
+		return s + " Nothing calls it until the credential works again."
 	case DeviceUnreachable:
-		s = "The system could not be reached or did not answer as expected" + at
+		s = subject(ev) + " could not be reached or did not answer as expected" + at
 	case DeviceRateLimited:
-		s = "The system asked to be called less often" + at
+		s = subject(ev) + " asked to be called less often" + at
 	case DeviceRefused:
-		s = "The system refused the request" + at + ", and repeating it would not help"
+		s = subject(ev) + " refused the request" + at + ", and repeating it would not help"
 	case DeviceStateChanged:
-		s = "The system holds something that would be overwritten, so nothing was changed" + at
+		s = subject(ev) + " holds something that would be overwritten, so nothing was changed" + at
 	case DeviceIdentityChanged:
 		s = "The address now answers as a different device than the one this connection was made for, so nothing was written"
+		if name := text(ev, "connectionProfile"); name != "" {
+			s = "The address of the connection " + name + " answers as another device, so nothing was written"
+		}
 		return s + "."
 	case DeviceSharedByProfiles:
 		s = "Another connection profile already reaches this device, so nothing was written"
 		return s + "."
 	case ApprovalMissing:
+		if certificate, system := text(ev, "certificateName"), text(ev, "consumerName"); certificate != "" && system != "" {
+			what := "delivery"
+			if ev["first"] == true {
+				what = "first delivery"
+			}
+			return "Approve the " + what + " of " + certificate + " to " + system + "."
+		}
 		s = "This is a production action and no approval covers it"
 		if a := text(ev, "action"); a != "" {
 			s = "The action " + strings.ReplaceAll(a, "_", " ") + " is a production action and no approval covers it"

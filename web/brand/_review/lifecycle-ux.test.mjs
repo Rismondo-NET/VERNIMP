@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 function consoleFor(role, scripts, origin = 'https://console.example.test') {
   const handlers = new Map();
@@ -11,8 +12,9 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
     app: { session: { user: { role } } }, settingsTitle: () => '',
     confirm: { note: () => '' }, handlers,
   };
+  V.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', ...scripts]) {
+  for (const script of ['ui', 'parts', 'tables', ...scripts]) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
     if (script === 'ui') V.ui.openModal = (html) => {
       V.modal = html.text;
@@ -24,16 +26,12 @@ function consoleFor(role, scripts, origin = 'https://console.example.test') {
 
 const renewalAt = '2026-03-01T10:15:00Z';
 
-test('Add consumer suggests installed adapter kinds and respects host scope without proposing a binding', () => {
+test('Add system suggests the services that this computer can have, without proposing a binding', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
   let form;
   V.forms = { mount: (_, spec) => { form = spec; } };
-  V.connections = { nameField: () => ({}), identitySummary: () => '', address: () => '', setupHelp: () => '' };
+  V.connections = { nameField: () => ({}), identitySummary: () => '', address: () => '' };
   const adapters = [
-    { type: 'system', display_name: 'Appliance', capabilities: {}, binding_kinds: [
-      { kind: 'listener', description: 'Administrative HTTPS', affects_control_channel: true },
-      { kind: 'profile', description: 'Inspect <profile>' },
-    ] },
     { type: 'agent', capabilities: { async_external_actor: true }, binding_kinds: [
       { kind: 'iis', agent_platform: 'windows' },
       { kind: 'pkcs12_unit', params: ['unit'], agent_platform: 'linux' },
@@ -42,20 +40,20 @@ test('Add consumer suggests installed adapter kinds and respects host scope with
     ] },
   ];
   const host = { connection_profile_id: 'p', state: 'active', hostname: 'test.example' };
-  const connectionProfiles = [{ adapter: 'agent', id: 'p' }, { adapter: 'system', id: 's' }];
-  V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {}, onCancel() {} });
-  const render = adapter => form.summary({ adapter }).text;
-  assert.match(render('system'), /Administrative HTTPS.*management connection.*Inspect &lt;profile&gt;/s);
-  assert.doesNotMatch(render('system'), /<profile>|IIS|service that reads|<input|<button/i);
-  assert.match(render('agent'), /once the agent reports/);
+  const connectionProfiles = [{ adapter: 'agent', id: 'p' }];
+  const render = () => {
+    V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {}, onCancel() {} });
+    return form.summary.text;
+  };
+  assert.match(render(), /once the agent reports/);
   host.agent_version = '1';
-  assert.match(render('agent'), /IIS website/);
-  assert.doesNotMatch(render('agent'), /OpenClaw|PKCS|PEM/);
+  assert.match(render(), /IIS website/);
+  assert.doesNotMatch(render(), /OpenClaw|PKCS|PEM/);
   host.linux = { units: ['allowed'], pkcs12_units: ['allowed'], openclaw_units: ['other'] };
-  assert.match(render('agent'), /PKCS.*PEM/s);
-  assert.doesNotMatch(render('agent'), /IIS|OpenClaw/);
+  assert.match(render(), /PKCS.*PEM/s);
+  assert.doesNotMatch(render(), /IIS|OpenClaw/);
   host.state = 'disabled';
-  assert.doesNotMatch(render('agent'), /IIS|OpenClaw|PKCS|PEM/);
+  assert.doesNotMatch(render(), /IIS|OpenClaw|PKCS|PEM/);
 });
 
 test('delivery preview distinguishes remaining selectors, unsupported uses and limited reads without duplicating notes', async () => {
@@ -99,12 +97,18 @@ const renewalCertificate = {
   id: 'cert', name: 'Site', names: ['site.example.test'], caProfile: 'CA', caProfileId: 'ca', environment: 'staging',
   currentVersion: 1, versions: [{ number: 1, notAfter: expires }], notAfter: expires,
   state: 'renewal_due', renewalSource: 'fraction', renewalStartsAt: renewalAt, dnsProfiles: [], destinations: [],
-  totalBindings: 0, actions: { forceRenew: { allowed: true } },
+  totalBindings: 0, actions: { forceRenew: { allowed: true }, retryOrder: { allowed: true } },
 };
 const renewalJob = {
   id: 'order', subjectType: 'certificate', subjectId: 'cert', kind: 'issue', state: 'needs_attention',
   createdAt: renewalAt, error: 'Order stopped.',
 };
+/** The list of certificates, which views-certificates.js draws, with one certificate in it. */
+function listOf(role, certificate, sample = false) {
+  const V = consoleFor(role, ['parts', 'model', 'pieces', 'causes', 'causes/generic', 'causes/renewal', 'approvals', 'views-teams', 'views-monitor', 'views-templates', 'views-certs', 'views-certificates']);
+  V.api.isSample = () => sample;
+  return V.views.certificates.render({ certificates: [{ systems: [], status: { level: 'green', code: 'ok' }, next: { kind: 'renew', at: renewalAt }, ...certificate }] }).text;
+}
 function renewalConsole(role = 'admin') {
   const V = consoleFor(role, ['model', 'pieces', 'causes', 'causes/generic', 'causes/renewal', 'approvals',
     'views-teams', 'views-monitor', 'views-certs', 'views-ops', 'views-overview']);
@@ -123,32 +127,33 @@ function renewalConsole(role = 'admin') {
     V.current.data = await V.views.certificate.load({ id: 'cert' });
     return V.views.certificate.render(V.current.data).text;
   };
-  const overview = (fields = {}, extra = {}) => {
-    V.current.data = { caProfiles: [], dnsProfiles: [], connectionProfiles: [], consumers: [], deployments: [], alerts: [],
-      certificates: [{ ...renewalCertificate, ...fields }], ...extra };
-    return V.views.overview.render(V.current.data).text;
-  };
   // What the Renewal options button of the page last rendered shows.
   const renewalOptions = () => {
     V.modal = '';
     V.actions.run('show-renewal', { dataset: { id: 'cert' }, focus() {} });
     return V.modal;
   };
-  return { V, answers, calls, detail, overview, renewalOptions };
+  return { V, answers, calls, detail, renewalOptions };
 }
 
-test('certificate removal is discoverable in Overview, inventory and certificate details without bypassing bindings', async () => {
-  const { V, detail, overview } = renewalConsole();
-  const inventory = fields => V.views.certificates.render({ certificates: [{ ...renewalCertificate, ...fields }] }).text;
-  for (const render of [overview, inventory, detail]) {
+test('certificate removal is discoverable in inventory and certificate details without bypassing bindings', async () => {
+  const { V, detail } = renewalConsole();
+  const inventory = fields => listOf('admin', { ...renewalCertificate, ...fields });
+  for (const render of [inventory, detail]) {
     assert.match(await render({}), /data-action="archive-certificate"/);
     const bound = await render({ totalBindings: 2 });
     assert.match(bound, /href="#certificates\/cert\?remove=1"[^>]*>Remove/);
     assert.doesNotMatch(bound, /data-action="archive-certificate"/);
     for (const source of ['csr', 'acme_server']) {
-      assert.doesNotMatch(await render({ source }), /archive-certificate|\?remove=1/);
+      const valid = await render({ source, removableAfter: '2099-01-02T00:00:00Z' });
+      assert.doesNotMatch(valid, /archive-certificate|\?remove=1/);
+      assert.match(valid, /Removable after|can be removed after it expires on/);
+      assert.match(await render({ source }), /data-action="archive-certificate"/); // expired or revoked
     }
   }
+  const draft = await detail({ source: 'csr', currentVersion: 0, versions: [] });
+  assert.match(draft, /Nobody has signed this CSR yet/);
+  assert.doesNotMatch(draft, /archive-certificate/);
   const missing = V.views.certificate.render({ ...V.current.data, source: '', totalBindings: 1, rows: [] }, { remove: true }).text;
   assert.match(missing, /reload/i);
   assert.doesNotMatch(missing, /data-action="(?:archive-certificate|remove-binding)"/);
@@ -156,44 +161,25 @@ test('certificate removal is discoverable in Overview, inventory and certificate
 
 test('a removal link cannot give viewers, operators or a sample session archive actions', async () => {
   for (const role of ['viewer', 'operator', 'admin']) {
-    const { V, detail, overview } = renewalConsole(role);
+    const { V, detail } = renewalConsole(role);
     V.api.isSample = () => role === 'admin';
     const hidden = /archive-certificate|\?remove=1|data-action="remove-binding"/;
-    assert.doesNotMatch(overview(), hidden);
     assert.doesNotMatch(await detail({ totalBindings: 1 }), hidden);
     assert.doesNotMatch(V.views.certificate.render(V.current.data, { remove: true }).text, hidden);
-    assert.doesNotMatch(V.views.certificates.render({ certificates: [renewalCertificate] }).text, hidden);
+    assert.doesNotMatch(listOf(role, renewalCertificate, role === 'admin'), hidden);
   }
-});
-
-test('one endpoint alert links directly to the failed binding and keeps future delivery approval separate', async () => {
-  const { overview } = renewalConsole();
-  const alerts = [{ id: 'notice', state: 'open', severity: 'error', title: 'No certificate observed',
-    condition: 'not_serving:cert', objectType: 'consumer', objectId: 'target', objectName: 'Published services',
-    cause: { code: 'endpoint_not_observable', evidence: { bindingId: 'endpoint', endpoint: 'site.example.test:443' } } }];
-  const fields = { state: 'valid', totalBindings: 2, failedBindings: 1, approvalGap: 'deliver',
-    renewalStartsAt: '2026-03-19T10:15:00Z', approvalNeededBy: '2026-03-15T10:15:00Z' };
-  const page = overview(fields, { alerts });
-  assert.match(page, /#consumers\/target\?binding=endpoint/);
-  // One queue and one count: the failure first, then the delivery approval that is still ahead.
-  assert.match(page, /Needs attention <span class="panel-count">2<\/span>[\s\S]*data-alert="not_serving"[\s\S]*Site: delivery approval needed[\s\S]*Renewal is covered\. Automatic delivery still needs approval/);
-  assert.match(page, /<h2 id="status-heading">2 items need attention<\/h2>/);
-  assert.doesNotMatch(page, /Upcoming approvals/);
-  assert.doesNotMatch(page, /Site: 1 binding failed|The next renewal is not covered/);
-  assert.match(overview({ ...fields, failedBindings: 2 }, { alerts }), /Site: 2 bindings failed/);
-  assert.match(overview(fields, { alerts: [{ ...alerts[0], condition: 'not_serving:other' }] }), /Site: 1 binding failed/);
 });
 
 test('certificate follows its own order beyond the 500 newest jobs, including queued retries with a valid version', async () => {
   const { V, answers, calls, detail, renewalOptions } = renewalConsole();
   answers.jobs.jobs = Array.from({ length: 500 }, (_, i) => ({ ...renewalJob, id: 'other' + i, subjectId: 'other' }));
   const nextRunAt = '2026-03-03T08:30:00Z';
-  const queued = await detail({ latestIssueJob: { ...renewalJob, state: 'queued', nextRunAt } });
+  const queued = await detail({ latestIssueJob: { ...renewalJob, state: 'queued', nextRunAt }, actions: { forceRenew: { allowed: false, reason: 'An order is already in progress.' }, retryOrder: { allowed: true } } });
   assert.ok(V.views.certificate.busy(V.current.data));
   assert.match(queued, /In progress\./);
   assert.match(queued, /href="#jobs\/order"/);
   assert.match(queued, /Next attempt[\s\S]*datetime="2026-03-03T08:30:00Z"/);
-  assert.doesNotMatch(queued, /data-action="force-renew"/, 'Reissue is in the Renewal options dialog');
+  assert.doesNotMatch(queued, /data-action="force-renew"/, 'Renew now is in the Renewal options dialog');
   assert.match(renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*An order is already in progress\./);
   assert.doesNotMatch(queued, /data-action="retry-job"|Choose a destination/);
   assert.ok(!calls.includes('jobs'), 'certificate detail already identified the order');
@@ -250,7 +236,7 @@ test('a refused signing request explains the CA policy alongside original order 
 test('a stalled first order can be resumed before any version exists, even after it leaves the recent list', async () => {
   const { detail, calls } = renewalConsole();
   const unissued = { versions: [], currentVersion: 0, notAfter: null, state: 'not_issued', renewalStartsAt: null,
-    actions: { issue: { allowed: true }, forceRenew: { allowed: true } } };
+    actions: { issue: { allowed: true }, forceRenew: { allowed: true }, retryOrder: { allowed: true } } };
   const stalled = await detail({ ...unissued, latestIssueJob: renewalJob });
   assert.match(stalled, /data-action="retry-job" data-job="order"/);
   assert.doesNotMatch(stalled, /data-action="issue"|No certificate has been issued yet/);
@@ -317,7 +303,7 @@ test('job retry follows the certificate permission across all destinations and r
   const jobPage = async () => V.views.job.render(await V.views.job.load({ id: 'order' })).text;
   const retry = /<button (?![^>]*disabled)[^>]*data-action="retry-job"/;
   assert.match(await jobPage(), retry);
-  answers.certificate = { ...renewalCertificate, actions: { forceRenew: { allowed: false, reason: 'Missing target access.' } } };
+  answers.certificate = { ...renewalCertificate, actions: { forceRenew: { allowed: false, reason: 'Missing target access.' }, retryOrder: { allowed: false, reason: 'Missing target access.' } } };
   assert.doesNotMatch(await jobPage(), retry);
   assert.match(await jobPage(), /Missing target access/);
   answers.certificate = renewalCertificate;
@@ -346,7 +332,7 @@ test('job retry follows the certificate permission across all destinations and r
 
 test('certificate, job and alert agree on collecting submitted orders and closed orders', async () => {
   const { V, detail, renewalOptions } = renewalConsole();
-  const alert = { id: 'a', objectType: 'certificate', objectId: 'cert', state: 'open', condition: 'approval_missing' };
+  const alert = { id: 'a', objectType: 'certificate', objectId: 'cert', page: 'certificates/cert', pageName: 'certificate', state: 'open', condition: 'approval_missing' };
   const alerts = (jobs, condition = alert.condition) => V.views.alerts.render({
     certificates: [renewalCertificate], jobs, alerts: [{ ...alert, condition }] }).text;
   for (const condition of ['approval_missing', 'approval_due']) {
@@ -362,10 +348,11 @@ test('certificate, job and alert agree on collecting submitted orders and closed
   assert.doesNotMatch(alerts([{ ...renewalJob, state: 'succeeded' }, standing]), /standing-approval|renew-once/);
   for (const issueRecovery of ['collect', 'closed']) {
     const job = { ...renewalJob, issueRecovery };
-    const page = await detail({ latestIssueJob: job });
+    const page = await detail({ latestIssueJob: job, actions: { forceRenew: issueRecovery === 'collect' ? { allowed: false, reason: 'Collect the submitted order first.' } : { allowed: true }, retryOrder: { allowed: true } } });
     const jobPage = V.views.job.render({ ...job, names: new Map(), steps: [] }).text;
     const list = V.views.jobs.render({ jobs: [job], names: new Map() }).text;
-    assert.match(list, issueRecovery === 'collect' ? /collect the certificate/ : /cannot be retried/);
+    assert.match(list, /href="#certificates\/cert"[^>]*>See why it failed/);
+    assert.doesNotMatch(list, /data-action="(?:retry-job|approve-alert-job)"/, 'the list starts nothing');
     const approvalAlert = alerts([{ ...job, approvalQuestion: { action: 'retry', jobId: job.id } }]);
     for (const markup of [page, jobPage, approvalAlert]) {
       assert.match(markup, issueRecovery === 'collect' ? /collect the certificate/ : /cannot be retried/);
@@ -398,12 +385,12 @@ test('renewal options and Rename follow the rights to the certificate, and gener
   assert.doesNotMatch(page, /force-renew|pause-certificate|admin-zone/, 'the old section is gone');
   const options = admin.renewalOptions();
   assert.match(options, /id="modal-title"[^>]*>Renewal options<[\s\S]*Site[\s\S]*Admin only[\s\S]*Renewal starts[\s\S]*datetime="2026-03-01T10:15:00Z"/);
-  assert.match(options, /counts against the CA’s rate limits[\s\S]*data-action="force-renew"[^>]*>Reissue…[\s\S]*data-action="renewal-timing"[^>]*>Change timing…[\s\S]*data-paused="true">Pause renewal/);
+  assert.match(options, /counts against the CA’s rate limits[\s\S]*data-action="force-renew"[^>]*>Renew now…[\s\S]*data-action="renewal-timing"[^>]*>Change timing…[\s\S]*data-paused="true">Pause renewal/);
   assert.doesNotMatch(options, /disabled/);
 
   await admin.detail({ versions: [], currentVersion: 0 });
   assert.match(admin.renewalOptions(), /disabled aria-describedby="[^"]+" data-action="force-renew"[\s\S]*class="reason"[^>]*>Issue the certificate first\./);
-  await admin.detail({ actions: { forceRenew: { allowed: false, reason: 'The order limit is reached.' } } });
+  await admin.detail({ actions: { forceRenew: { allowed: false, reason: 'The order limit is reached.' }, retryOrder: { allowed: false, reason: 'The order limit is reached.' } } });
   assert.match(admin.renewalOptions(), /disabled[^>]*data-action="force-renew"[\s\S]*The order limit is reached\./);
   await admin.detail({ renewalSource: 'override', renewBeforeDays: 30 });
   assert.match(admin.renewalOptions(), /Set to 30 days before expiry\./);
@@ -435,26 +422,6 @@ test('renewal options and Rename follow the rights to the certificate, and gener
   assert.doesNotMatch(await manager.detail({ ownerTeamId: 'team' }), actions);
 });
 
-test('overview reads jobs for first orders and early reissues before renewal is due', async () => {
-  const { V, answers, calls } = renewalConsole();
-  V.discovery = { summary: async () => null };
-  Object.assign(answers, { deployments: { deployments: [] }, consumers: { consumers: [] }, alerts: { alerts: [] },
-    hosts: { hosts: [] }, connectionProfiles: { connectionProfiles: [] }, dnsProfiles: { dnsProfiles: [] },
-    backupStatus: {}, notificationChannels: { channels: [] }, setupGuide: { finished: false }, jobs: { jobs: [renewalJob] } });
-  for (const state of ['not_issued', 'valid']) {
-    answers.jobs.jobs = [renewalJob];
-    answers.reportCertificates = { certificates: [{ ...renewalCertificate, state, currentVersion: state === 'valid' ? 1 : 0, bindingIds: [] }] };
-    calls.length = 0;
-    const data = await V.views.overview.load();
-    assert.ok(calls.includes('jobs'));
-    assert.match(V.views.overview.render(data).text, /data-alert="order-stopped"/);
-    answers.jobs.jobs = [{ ...renewalJob, state: 'running' }];
-    const active = await V.views.overview.load();
-    assert.ok(V.views.overview.busy(active));
-    assert.match(V.views.overview.render(active).text, /Certificate order in progress/);
-  }
-});
-
 test('manual renewal gives the current CSR priority and never offers automatic issuance to a scoped reader', async () => {
   const { answers, detail, renewalOptions } = renewalConsole();
   const manual = { renewalSource: 'manual', renewBeforeDays: 23 };
@@ -479,7 +446,7 @@ test('manual renewal gives the current CSR priority and never offers automatic i
 });
 
 test('overdue approval takes precedence over an active but incomplete grant, with the exact server deadline', async () => {
-  const { V, answers, detail, overview, renewalOptions } = renewalConsole();
+  const { V, answers, detail, renewalOptions } = renewalConsole();
   const overdue = { environment: 'production', approvalNeededBy: '2026-03-01T09:30:00Z' };
   answers.approvals.approvals = [{ id: 'grant', certificateId: 'cert', kind: 'standing', state: 'active',
     bindingIds: [], actions: ['deliver'], createdAt: renewalAt }];
@@ -487,11 +454,7 @@ test('overdue approval takes precedence over an active but incomplete grant, wit
   assert.match(page, /Approval overdue/);
   assert.match(page, /datetime="2026-03-01T09:30:00Z"/);
   assert.doesNotMatch(page, /Give an approval by|Unattended renewal is approved\.|The next renewal is covered/);
-  const work = overview(overdue);
-  assert.match(work, /Warning[\s\S]*The approval deadline was/);
-  assert.ok(work.includes(V.ui.dateTime(overdue.approvalNeededBy)));
   assert.match(V.causes.approvalDueSentence({ evidence: { neededBy: overdue.approvalNeededBy } }), /deadline was/);
-  assert.equal((work.match(/data-action="standing-approval"/g) || []).length, 1);
   const paused = await detail({ ...overdue, state: 'paused', paused: true });
   assert.match(renewalOptions(), /Paused[\s\S]*already queued[\s\S]*data-paused="false">Resume renewal/);
   assert.match(paused, /already queued/);
@@ -531,52 +494,25 @@ test('a standing approval that ends at or before renewal never promises the next
 });
 
 test('an admitted single renewal is distinct from future standing coverage and delivery gaps', async () => {
-  const { V, answers, detail, overview } = renewalConsole();
+  const { V, answers, detail } = renewalConsole();
   const parked = { ...renewalJob, approvalQuestion: { action: 'standing', certificateId: 'cert' } };
   const cert = { ...renewalCertificate, environment: 'production', approvalNeededBy: renewalAt };
   const grant = { id: 'grant', action: 'renew', kind: 'single_use', state: 'used', usedBy: parked.id };
   const active = { ...renewalJob, state: 'queued', approvalId: grant.id };
-  const data = { jobs: [active], approvals: [grant] };
-  assert.match(overview(cert, { jobs: [parked] }), /data-action="renew-once"/);
   assert.match(V.views.job.render({ ...parked, names: new Map(), steps: [], renewalCertificate: cert }).text, /data-action="renew-once"/);
   answers.approvals.approvals = [{ ...grant, state: 'active', usedBy: '',
     objects: [{ type: 'certificate', id: cert.id }, { type: 'renewal_job', id: parked.id }] }];
   const awaiting = await detail({ ...cert, latestIssueJob: parked });
   assert.match(awaiting, /Waiting for the scheduler/);
   assert.doesNotMatch(awaiting, /Approval overdue|data-action="renew-once"/);
-  assert.doesNotMatch(overview(cert, { jobs: [parked], approvals: answers.approvals.approvals }), /data-action="renew-once"/);
   answers.approvals.approvals = [grant];
   const html = await detail({ ...cert, latestIssueJob: active });
   assert.match(html, /Approved once/);
   assert.doesNotMatch(html, /Approval overdue|data-action="renew-once"/);
-  assert.doesNotMatch(overview(cert, data), /The next renewal is not covered/);
-  assert.match(overview({ ...cert, totalBindings: 1 }, data), /Review delivery approval/);
-  assert.match(overview(cert, { ...data, approvals: [{ ...grant, usedBy: 'other' }] }), /The next renewal is not covered/);
 });
 
-test('overview surfaces due renewals without alerts and distinguishes a retry from a standing grant', () => {
-  const { V, overview } = renewalConsole();
-  assert.match(overview(), /data-alert="renewal-due"/);
-  assert.match(overview({ renewalSource: 'manual' }), /Review the CSR/);
-  assert.doesNotMatch(overview({ state: 'paused', paused: true }), /data-alert="renewal-due"/);
-  const alert = { id: 'a', condition: 'approval_missing', state: 'open', objectType: 'certificate',
-    objectId: 'cert', objectName: 'Site', title: 'Approval missing', severity: 'warning' };
-  const job = { ...renewalJob, approvalQuestion: { action: 'retry', jobId: 'order' } };
-  const page = overview({}, { jobs: [job], alerts: [alert] });
-  assert.match(page, /data-action="approve-alert-job" data-id="a"/);
-  assert.doesNotMatch(page, /data-action="standing-approval"|data-alert="renewal-due"/);
-  assert.doesNotMatch(renewalConsole('viewer').overview({}, { jobs: [job], alerts: [alert] }), /approve-alert-job|standing-approval/);
-  const current = { ...renewalJob, id: 'later', state: 'succeeded' };
-  assert.doesNotMatch(overview({}, { jobs: [current, job], alerts: [alert] }), /approve-alert-job|standing-approval/);
-  V.model.setupSteps = () => ({ done: true });
-  const running = overview({}, { jobs: [{ ...current, state: 'running' }] });
-  assert.match(running, /Certificate order in progress[\s\S]*href="#jobs\/later"/);
-  assert.doesNotMatch(running, /No open work items|data-alert="renewal-due"/);
-  assert.ok(V.views.overview.busy(V.current.data));
-});
-
-test('active orders precede the oldest submitted order, then the newest stopped order on Overview and Alerts', () => {
-  const { V, overview } = renewalConsole();
+test('active orders precede the oldest submitted order, then the newest stopped order on Alerts', () => {
+  const { V } = renewalConsole();
   const alert = { id: 'a', condition: 'approval_missing', state: 'open', objectType: 'certificate',
     objectId: 'cert', objectName: 'Site', title: 'Approval missing', severity: 'warning' };
   const retry = (id, issueRecovery) => ({ ...renewalJob, id, issueRecovery, approvalQuestion: { action: 'retry', jobId: id } });
@@ -586,8 +522,8 @@ test('active orders precede the oldest submitted order, then the newest stopped 
   const check = (jobs, expected) => {
     const data = { jobs, alerts: [alert], certificates: [renewalCertificate] };
     const alerts = V.views.alerts.render(data).text;
-    const work = overview({}, data);
-    for (const html of [alerts, work]) assert.equal(html.includes('approve-alert-job'), !!expected);
+    assert.equal(alerts.includes('approve-alert-job'), !!expected);
+    V.current.data = data;
     if (expected === 'original') assert.match(alerts, /href="#jobs\/original"/);
     else assert.doesNotMatch(alerts, /collect the certificate/);
     V.actions.run('approve-alert-job', { dataset: { id: 'a' } });
@@ -708,15 +644,10 @@ test('renewal holds surface the missing extension without prompting for an unrel
   const cert = { ...renewalCertificate, renewalSource: 'held', renewalProblem: 'renewal_not_extended', renewalStartsAt: null };
   assert.equal(V.ui.certificateSchedule(cert), 'On hold');
   assert.equal(V.ui.certificateSchedule({ ...cert, paused: true }), 'Paused');
-  const table = V.certificateTable([cert], [], false).text;
-  assert.match(table, /did not extend the expiry date/);
-  assert.doesNotMatch(table, /Not scheduled|Approval needed/);
-  const { overview } = renewalConsole();
-  const alert = { id: 'alert', state: 'open', objectType: 'certificate', objectId: cert.id, severity: 'warning' };
-  const page = condition => overview(cert, { alerts: [{ ...alert, condition, title: 'CA warning' }] });
-  assert.match(page('expiring'), /Renewal on hold/);
-  assert.match(page('approval_due'), /Renewal on hold/);
-  assert.doesNotMatch(page('renewal_not_extended'), /Renewal on hold/);
+  // The server names the trouble, and the row leads to it.
+  const row = listOf('admin', { ...cert, status: { level: 'amber', code: 'act' }, next: { kind: 'repair', at: null }, trouble: { kind: 'renewal_not_extended', code: 'renewal_not_extended', title: 'x' } });
+  assert.match(row, /Not extended.*Check the CA account/s);
+  assert.doesNotMatch(row, /Approve/);
 });
 
 test('manual-only inventories offer a signing path instead of an empty issuer selector', () => {
@@ -921,15 +852,18 @@ function proxyBindingFixture() {
   return fixture;
 }
 
-test('Add consumer and the binding editor suggest only matching proxy templates', async () => {
+test('Add system and the binding editor suggest only matching proxy templates', async () => {
   const { kind, host, scope, bind, manifest } = proxyBindingFixture();
   const V = consoleFor('admin', ['model', 'views-certs']);
   let form;
   V.forms = { mount: (_, spec) => { form = spec; } };
   const adapters = [manifest];
   const connectionProfiles = [{ adapter: 'worker', id: 'p' }];
-  V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {} });
-  const summary = () => form.summary({ adapter: 'worker' }).text ?? '';
+  V.connections = { nameField: () => ({}), identitySummary: () => '', address: () => '' };
+  const summary = () => {
+    V.views['consumer-new'].bind({}, { adapters, connectionProfiles, hosts: [host] }, {}, { host: {} });
+    return form.summary.text;
+  };
   const offered = async () => (await bind()).fields().pemTemplate?.options.map(o => o.value).join(',');
   assert.match(summary(), /Other systemd service.*Service template.*Envoy HTTPS, Traefik HTTPS/s);
   assert.equal(await offered(), 'envoy.service,traefik.service');
@@ -955,7 +889,7 @@ test('Add consumer and the binding editor suggest only matching proxy templates'
     object[key] = saved;
   }
   scope.paths = [];
-  assert.match((await bind()).fields().kind.hint, /No matching service template.*Hosts/);
+  assert.match((await bind()).fields().kind.hint, /No matching service template.*Agents/);
 });
 
 test('proxy templates preserve the chosen TLS listeners and SNI without copying a manual or previous endpoint', async () => {
@@ -1038,18 +972,18 @@ test('Postfix explicitly pairs SMTP STARTTLS only for an available service templ
 });
 
 test('editing Postfix endpoints preserves the live check protocol and requires port 25 on every row', () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
+  const V = consoleFor('admin', ['model', 'pieces', 'views-certs', ...SYSTEM_SCRIPTS]);
   const option = 'option.probe_protocol';
   const kind = { kind: 'generic_unit', options: [{ name: option, label: 'Live check protocol', default: 'tls' }] };
   const b = { id: 'mail', label: 'Mail', kind: kind.kind, certificateId: 'cert', certificateName: 'Site', versions: [],
     params: { unit: 'postfix.service', [option]: 'smtp_starttls' }, endpoints: [{ host: 'mail.example.test', port: 25 }] };
-  V.current.data = { id: 'target', name: 'Lab', bindings: [b], capabilities: [], manifest: { capabilities: {}, binding_kinds: [kind] } };
+  const page = () => systemPage(V, { id: 'target', name: 'Lab', bindings: [b], manifest: { capabilities: {}, binding_kinds: [kind] } });
   let form;
   V.forms = { mount: (_, spec) => { form = spec; } };
   V.ui.openEditor = () => ({ querySelector: () => ({}) });
   V.ui.focusEditor = () => {};
   const edit = () => V.actions.run('edit-endpoints', { dataset: { consumer: 'target', binding: 'mail' } });
-  assert.match(V.views.consumer.render(V.current.data).text, /Live check protocol: SMTP STARTTLS/);
+  assert.match(page(), /Live check protocol<\/dt><dd>SMTP STARTTLS/);
   edit();
   const field = form.fields[0];
   assert.ok(field.required);
@@ -1059,7 +993,7 @@ test('editing Postfix endpoints preserves the live check protocol and requires p
   delete b.params[option];
   edit();
   assert.equal(form.fields[0].validate([{ port: 465 }]), '');
-  assert.match(V.views.consumer.render(V.current.data).text, /Live check protocol: Direct TLS/);
+  assert.match(page(), /Live check protocol<\/dt><dd>Direct TLS/);
 });
 
 test('switching back to manual PEM settings preserves the original selectors and endpoint', async () => {
@@ -1142,18 +1076,15 @@ test('current endpoint evidence takes precedence over a successful delivery to a
   for (const endpoints of [null, undefined, []]) {
     binding.endpoints = endpoints;
     assert.equal(V.model.bindingVerified(binding), false);
-    assert.equal(V.model.bindingLabel(binding)[1], 'Awaiting live check');
-    const screen = V.views.consumer.render(consumer).text;
-    assert.doesNotMatch(screen, /Serves version 2|old\.example\.test|class="status-chip[^"]*">Verified</);
-    assert.match(screen, /Awaiting live check/);
+    assert.equal(V.model.bindingLabel(binding)[1], 'Not seen yet');
   }
   for (const [current, label, matched = false] of [
-    [{ host: 'new.example.test', checkedAt: null, servedFingerprint: null }, 'Awaiting live check'],
+    [{ host: 'new.example.test', checkedAt: null, servedFingerprint: null }, 'Not seen yet'],
     [{ servedFingerprint: null, fingerprintMatch: false, nameMatch: false, error: 'timeout' }, 'Live check failed'],
-    [{ servedFingerprint: 'def', fingerprintMatch: false }, 'Serves a different certificate'],
-    [{ configuredReadAt: '2026-01-01T04:00:00Z' }, 'Awaiting live check'],
-    [{ chainResult: 'untrusted' }, 'Check the chain', true],
-    [{ nameMatch: false }, 'Name mismatch', true],
+    [{ servedFingerprint: 'def', fingerprintMatch: false }, 'Another certificate served'],
+    [{ configuredReadAt: '2026-01-01T04:00:00Z' }, 'Not seen yet'],
+    [{ chainResult: 'untrusted' }, 'Clients can refuse it: chain not trusted', true],
+    [{ nameMatch: false }, 'Clients can refuse it: wrong name', true],
   ]) {
     binding.endpoints = [{ ...endpoint, ...current }];
     const next = V.model.nextStep(binding);
@@ -1162,25 +1093,15 @@ test('current endpoint evidence takes precedence over a successful delivery to a
       rows: [{ binding, consumer, next }] };
     const page = V.views.certificate.render(certificate).text;
     assert.ok(page.includes(`${matched ? 1 : 0} of 1 verified on the current version by fingerprint`));
-    if (current.configuredReadAt) {
-      const result = V.views.consumer.render(consumer).text;
-      assert.match(result, /Prior check only/);
-      assert.doesNotMatch(result, /Serves version 2/);
-    }
-    for (const screen of [page, V.views.consumer.render(consumer).text]) {
-      assert.ok(screen.includes(label), label);
-      assert.match(screen, /href="#deployments\/d"/);
-      assert.doesNotMatch(screen, /All good\.|No problems|class="status-chip[^"]*">Verified</);
-    }
+    assert.ok(page.includes(label), label);
+    assert.match(page, /href="#deployments\/d"/);
+    assert.doesNotMatch(page, /All good\.|No problems|>Seen live</);
   }
-  binding.versions = [];
-  assert.doesNotMatch(V.views.consumer.render(consumer).text, /All good\./);
 });
 
 test('a stopped renewal cannot relabel a previous binding check as proof of the new version', () => {
   const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-certs', 'views-ops']);
   V.ui.clock.now = () => Date.parse('2026-01-03T00:00:00Z');
-  V.connections = { identitySummary: () => '' };
   const versions = [2, 1].map(number => ({ number, fingerprint: String(number).repeat(64), notAfter: '2026-03-01T00:00:00Z' }));
   const probe = Object.freeze({ bindingId: 'site', host: 'login.example.test', port: 443,
     configuredReadAt: '2026-01-01T10:00:00Z', checkedAt: '2026-01-01T10:01:00Z',
@@ -1190,37 +1111,27 @@ test('a stopped renewal cannot relabel a previous binding check as proof of the 
     versionNumber: 2, versionFingerprint: versions[0].fingerprint, issuedAt: '2026-01-02T10:00:00Z',
     bindings: [], endpoints: [], error: 'Credential rejected' };
   const binding = { id: 'site', label: 'Site', certificateId: 'cert', versions, deployment, endpoints: [probe] };
-  const consumer = { id: 'web', name: 'Web', capabilities: [], bindings: [binding] };
-  const render = () => V.views.consumer.render(consumer).text;
-  const prior = render();
-  assert.match(prior, /Served on the wire[\s\S]*Version 1\. Seen by this server/);
-  assert.match(prior, /status-chip neutral">Prior check only/);
-  assert.doesNotMatch(prior, /Serves version 2/);
+  const label = () => V.model.bindingLabel(binding)[1];
+  // What the place says about the check: a stopped delivery never counts the check of the version before as its own.
   assert.equal(V.model.bindingVerified(binding), false);
-
   // Even a new probe of the previous plan cannot prove this unplanned delivery.
   const later = { ...probe, checkedAt: '2026-01-02T10:01:00Z' };
   binding.endpoints = [later];
-  assert.match(render(), /Prior check only/);
+  assert.notEqual(label(), 'Verified');
+  assert.equal(V.model.bindingVerified(binding), false);
   deployment.bindings = [{ bindingId: 'site', verifiable: true }];
   binding.endpoints = [probe];
-  assert.match(render(), /Prior check only/);
-  binding.endpoints = [later];
+  assert.notEqual(label(), 'Verified');
+  assert.equal(V.model.bindingVerified(binding), false);
   const details = V.views.deployment.render({ ...deployment, versions, endpoints: [later], observations: [] }).text;
-  for (const screen of [render(), details]) {
-    assert.match(screen, /Does not serve version 2/);
-    assert.doesNotMatch(screen, /Serves version 2/);
-  }
+  assert.match(details, /Does not serve version 2/);
+  assert.doesNotMatch(details, /Serves version 2/);
   const live = { ...later, servedFingerprint: versions[0].fingerprint, chainResult: 'untrusted' };
-  binding.endpoints = [live];
-  assert.match(render(), /status-chip success">Serves version 2[\s\S]*Not trusted/);
+  assert.match(V.views.deployment.render({ ...deployment, versions, endpoints: [live], observations: [] }).text, /Serves version 2/);
   for (const change of [{ servedFingerprint: null }, { checkedAt: null }, { error: 'timeout' }, { fingerprintMatch: false }, { fingerprintMatch: null }]) {
     binding.endpoints = [{ ...live, ...change }];
-    assert.doesNotMatch(render(), /Serves version 2/);
+    assert.equal(V.model.bindingVerified(binding), false);
   }
-  binding.endpoints = [live];
-  deployment.versionFingerprint = '';
-  assert.doesNotMatch(render(), /Serves version 2/);
 });
 
 test('a stopped delivery links to the affected binding and job without offering an unsafe retry', async () => {
@@ -1264,7 +1175,7 @@ test('a stopped delivery links to the affected binding and job without offering 
 });
 
 test('a scoped preview preserves the server approval question and never requests installation policy', async () => {
-  const V = consoleFor('scoped', ['model', 'pieces', 'causes', 'causes/generic', 'views-teams', 'views-certs']);
+  const V = consoleFor('scoped', ['model', 'pieces', 'causes', 'causes/generic', 'views-teams', 'views-certs', ...SYSTEM_SCRIPTS]);
   V.connections = { identitySummary: () => '' };
   const versions = [{ id: 'v1', number: 1 }];
   const own = { id: 'b1', label: 'Site', certificateId: 'site', versions, endpoints: [] };
@@ -1281,9 +1192,11 @@ test('a scoped preview preserves the server approval question and never requests
     return answers[name];
   };
   V.current.data = await V.views.consumer.load({ id: 'web' });
-  const action = (id) => V.views.consumer.render(V.current.data, { binding: id }).text.match(/<button [^>]*data-action="deliver"[^>]*>/)[0];
-  assert.doesNotMatch(action('b1'), /disabled/);
-  assert.match(action('b2'), /disabled/);
+  const loaded = V.current.data;
+  const page = systemPage(V, loaded);
+  assert.match(page, /data-action="deliver"[^>]*data-binding="b1"/);
+  assert.doesNotMatch(page, /data-action="deliver"[^>]*data-binding="b2"/, 'the certificate of another team');
+  V.current.data = loaded;
   let dialog;
   V.pieces.confirmAction = (spec) => { dialog = spec; };
   V.actions.run('deliver', { dataset: { binding: 'b1', consumer: 'web' } });
@@ -1387,7 +1300,7 @@ test('the host page says whether the computer allows AD CS requests, and a certi
     /Windows agent<\/dt><dd><a href="#hosts\/h2">two\.example\.test/);
 });
 
-test('a host distinguishes its local selection from the latest binding check and links to the stopped delivery', () => {
+test('the technical details of a computer name the version of its Windows scripts', () => {
   const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
   const binding = { id: 'b', label: 'Site', certificateId: 'site', certificateName: 'Web', endpoints: [{ host: 'web.test', port: 444 }],
     deployment: { id: 'd', mode: 'deploy', state: 'failed', bindings: [{ bindingId: 'b' }], versionNumber: 3 } };
@@ -1396,20 +1309,12 @@ test('a host distinguishes its local selection from the latest binding check and
       observations: { bindings: [{ binding: 'test', result: { fingerprint: 'a'.repeat(64) } }] } },
     alerts: [], connectionProfiles: [{ id: 'p' }], consumers: [], services: [{ id: 'web', name: 'Web', bindings: [binding] }],
   };
-  const page = V.views.host.render(data).text;
-  for (const phrase of ['#consumers/web?binding=b', '#certificates/site', '#deployments/d', 'Failed', 'web.test:444', 'Reported selection'])
-    assert.ok(page.includes(phrase), phrase);
-  binding.endpoints = null;
   data.host.windows_payload_version = '1.1.29';
   assert.match(V.views.host.render(data).text, /1\.1\.29/);
-  binding.id = 'new';
-  const changed = V.views.host.render(data).text;
-  assert.match(changed, /Not in latest delivery/);
-  assert.doesNotMatch(changed, /#deployments\/d/);
 });
 
-test('new certificates keep the consumer, including through credential registration', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-certs', 'views-settings']);
+test('new certificates keep the system', () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-certs']);
   const consumer = { id: 'target', name: 'Site', connectionProfileId: 'reg' };
   const page = V.views['binding-new'].render({ consumer, certificates: [] }).text;
   assert.match(page, /#certificates\/new\?consumer=target/);
@@ -1428,28 +1333,14 @@ test('new certificates keep the consumer, including through credential registrat
   assert.doesNotMatch(create({ kind: 'other', place: 'other?application_id=selected' }), /selected/);
   assert.equal(V.views['certificate-new'].destination({ id: 'cert' }, { consumer: 'target' }), bind);
   assert.equal(V.views['certificate-new'].destination({ id: 'cert' }), '#certificates/cert');
-  const next = V.views['consumer-new'].destination({ ...consumer, binding: '?certificate=cert', setupConnection: 'reg' });
-  assert.equal(next, '#consumers/connections/reg?certificate=cert&consumer=target');
-  const profile = { id: 'reg', adapter: 'app', status: 'ok', deviceIdentity: 'id' };
-  const answers = { connectionProfiles: { connectionProfiles: [profile] },
-    adapters: { adapters: [{ type: 'app', capabilities: {}, connection: { credential_kind: 'certificate_assertion' } }] },
-    consumer };
-  V.api.call = async (name) => answers[name];
-  const load = () => V.views.connection.load({ id: 'reg', consumer: 'target', certificate: 'cert' });
-  assert.equal((await load()).continueBinding, bind);
-  profile.notContactedSinceRestore = true;
-  assert.ok(!(await load()).continueBinding);
-  profile.notContactedSinceRestore = false;
-  consumer.connectionProfileId = 'different';
-  assert.ok(!(await load()).continueBinding);
 });
 
 test('installer links come from the running release and are separate from one-time enrollment', () => {
-  const admin = consoleFor('admin', ['views-hosts']);
+  const admin = consoleFor('admin', ['model', 'parts', 'views-hosts', 'views-systems']);
   const list = { hosts: [], updates: {}, alerts: [], connectionProfiles: [] };
-  assert.match(admin.views.hosts.render(list).text, /Download agent/);
-  const viewer = consoleFor('viewer', ['views-hosts']);
-  assert.doesNotMatch(viewer.views.hosts.render(list).text, /Download agent/);
+  assert.match(admin.views.agents.render(list).text, /Install an agent/);
+  const viewer = consoleFor('viewer', ['model', 'parts', 'views-hosts', 'views-systems']);
+  assert.doesNotMatch(viewer.views.agents.render(list).text, /data-action="agent-downloads"/);
   admin.handlers.get('agent-downloads')();
   assert.match(admin.modal, /no installed agent packages/);
   admin.current.data = { workerPort: '9443', packages: [
@@ -1480,12 +1371,14 @@ test('installer links come from the running release and are separate from one-ti
   assert.doesNotMatch(admin.modal, /worker\.example\.test/);
   assert.match(admin.modal, /sudo vernimp-agent status/);
   assert.match(admin.modal, /pending/i);
-  assert.match(admin.modal, /inspect mode/i);
-  admin.app.internalCaFingerprint = 'c'.repeat(64);
-  admin.current.data = { values: { hosts: { agent_packages: admin.current.data.packages, worker_port: '8443' } } };
+  assert.match(admin.modal, /start in Inspect only/);
+  assert.match(admin.modal, /href="\/api\/v1\/agent-packages\/windows-amd64\?format=root"/);
+  assert.doesNotMatch(admin.modal, /internal-ca/);
+  const rootSha256 = 'c'.repeat(64);
+  admin.current.data = { values: { hosts: { agent_packages: admin.current.data.packages, worker_port: '8443', agent_root_sha256: rootSha256 } } };
   admin.handlers.get('agent-downloads')();
   assert.ok(admin.modal.includes('8443') && admin.modal.includes('Setup-Agent.ps1'));
-  assert.ok(admin.modal.includes(admin.app.internalCaFingerprint));
+  assert.ok(admin.modal.includes(rootSha256));
   assert.doesNotMatch(admin.modal, /no installed agent packages/);
 });
 
@@ -1501,23 +1394,24 @@ test('later observations override historical delivery success only for the affec
   const { model } = consoleFor('admin', ['model']);
   const good = { bindingId: 'a', checkedAt: '2026-01-02T00:00:00Z', fingerprintMatch: true, servedFingerprint: 'abc', nameMatch: true, chainResult: 'trusted' };
   const d = { state: 'succeeded', stage: 'verified', endpoints: [good, { ...good, bindingId: 'b', chainResult: 'untrusted' }] };
-  assert.equal(model.deliveryLabel(d, { bindingId: 'a' })[1], 'Verified');
-  assert.equal(model.deliveryLabel(d, { bindingId: 'b' })[1], 'Check the chain');
+  assert.equal(model.deliveryLabel(d, { bindingId: 'a' })[1], 'Seen live');
+  assert.equal(model.deliveryLabel(d, { bindingId: 'b' })[1], 'Clients can refuse it: chain not trusted');
   d.endpoints[1].error = 'timeout';
   assert.equal(model.deliveryLabel(d, { bindingId: 'b' })[1], 'Live check failed');
   d.endpoints[1].fingerprintMatch = false;
-  assert.equal(model.deliveryLabel(d, { bindingId: 'b' })[1], 'Serves a different certificate');
+  assert.equal(model.deliveryLabel(d, { bindingId: 'b' })[1], 'Another certificate served');
 });
 
 test('removal names one exact target, respects team access and warns about shared rollback', () => {
   const b = { id: 'active-slot', label: 'PEM files', versions: [], certificateId: 'test', certificateName: 'Test',
     params: { certificate_path: '/etc/server/certificate.pem', fullchain_path: '/etc/server/chain.pem', password_secret_id: 'hidden-ref' }, deployment: { state: 'pending', id: 'planned' } };
   for (const [role, teamManaged] of [['admin', false], ['viewer', false], ['scoped', true], ['scoped', false]]) {
-    const V = consoleFor(role, ['model', 'pieces', 'views-certs']);
-    const consumer = V.current.data = { id: 'site', name: 'Web', capabilities: [], bindings: [b, { ...b, id: 'other' }], teamManaged };
+    const V = consoleFor(role, ['model', 'pieces', 'views-certs', ...SYSTEM_SCRIPTS]);
+    const consumer = { id: 'site', name: 'Web', capabilities: [], bindings: [b, { ...b, id: 'other' }], teamManaged };
     let spec;
     V.pieces.confirmAction = s => { spec = s; };
-    const screen = V.views.consumer.render(consumer).text;
+    const screen = systemPage(V, consumer);
+    V.current.data = consumer;
     V.actions.run('remove-binding', { dataset: { consumer: 'site', binding: 'active-slot' } });
     assert.equal(screen.includes('data-action="remove-binding"'), role === 'admin' || teamManaged);
     assert.equal(!!spec, role === 'admin' || teamManaged);
@@ -1558,26 +1452,20 @@ test('a newly added binding cannot inherit a different binding’s verified deli
   const next = V.model.nextStep(binding);
   const certificate = { names: [], dnsProfiles: [], actions: {}, currentVersion: 1, versions, state: 'valid',
     rows: [{ binding, consumer, next }] };
-  for (const screen of [V.views.consumer.render(consumer), V.views.certificate.render(certificate)]) {
-    assert.match(screen.text, /Not in latest delivery/);
-    assert.doesNotMatch(screen.text, />Verified<|All good\.|version 1 on the system|The newest version is delivered|Delivery stages of version/);
-  }
+  const screen = V.views.certificate.render(certificate).text;
+  assert.match(screen, /Not in latest delivery/);
+  assert.doesNotMatch(screen, />Seen live<|All good\.|version 1 on the system|The newest version is delivered|Delivery stages of version/);
   assert.equal(next.kind, 'deliver');
   assert.equal(next.version, 1);
-  assert.match(V.views.consumer.render(consumer).text, /Choose a binding included in that delivery/);
   for (const state of ['failed', 'needs_attention', 'rolled_back', 'running']) {
     const other = { ...binding, deployment: { ...delivery, state } };
     assert.equal(V.model.nextStep(other).kind, state === 'running' ? 'wait' : 'deliver');
-    const page = V.views.consumer.render({ ...consumer, bindings: [other] }).text;
-    assert.doesNotMatch(page, /Retry delivery|Rolled back|Delivery stages of version/);
-    assert.match(page, /Not in latest delivery/);
+    assert.equal(V.model.bindingLabel(other)[1], 'Not in latest delivery');
   }
-  const collapsed = V.views.consumer.render({ ...consumer, bindings: [binding, { ...binding, id: 'two' }, { ...binding, id: 'three' }] });
-  assert.doesNotMatch(collapsed.text, />Verified<|Check live/);
   const seen = { ...binding.endpoints[0], bindingId: 'old', checkedAt: '2026-01-01T00:00:00Z',
     servedFingerprint: 'abc', fingerprintMatch: true, nameMatch: true, chainResult: 'trusted' };
   const original = { ...binding, id: 'old', deployment: { ...delivery, endpoints: [seen] }, endpoints: [seen] };
-  assert.match(V.views.consumer.render({ ...consumer, bindings: [original] }).text, />Verified</);
+  assert.equal(V.model.bindingLabel(original)[1], 'Seen live');
   assert.equal(V.model.nextStep(original).kind, 'none');
   const matching = { ...certificate, rows: [{ binding: original, consumer, next: V.model.nextStep(original) }] };
   const page = () => V.views.certificate.render(matching).text;
@@ -1590,19 +1478,18 @@ test('a newly added binding cannot inherit a different binding’s verified deli
   original.unresolvedImport = false;
   const aggregate = { ...original.deployment, bindings: [place, { ...place, bindingId: 'other' }],
     endpoints: [seen, { ...seen, bindingId: 'other' }] };
-  assert.match(V.views.deployments.render({ deployments: [aggregate] }).text, />Verified</);
+  assert.match(V.views.deployments.render({ deployments: [aggregate] }).text, />Seen live</);
 });
 
 test('an unplanned delivery still waits and an import still offers delivery', () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'views-certs']);
+  const V = consoleFor('viewer', ['model']);
   for (const [mode, state, action, label] of [
-    ['deploy', 'pending', 'wait', 'In progress'], ['import', 'succeeded', 'deliver', 'Imported, not selected'],
+    ['deploy', 'pending', 'wait', 'In progress'], ['import', 'succeeded', 'deliver', 'Copied, not used'],
   ]) {
     const deployment = { mode, state, stage: mode === 'import' ? 'imported' : 'issued', bindings: [], versionNumber: 1 };
     const binding = { id: 'site', versions: [{ number: 1 }], deployment, endpoints: [] };
     assert.equal(V.model.nextStep(binding).kind, action);
-    const screen = V.views.consumer.render({ bindings: [binding], capabilities: [] });
-    assert.ok(screen.text.includes(label));
+    assert.equal(V.model.bindingLabel(binding)[1], label);
   }
 });
 
@@ -1645,9 +1532,11 @@ test('the current hostname is a suggestion and the configured callback remains v
   const screen = V.views['settings-signin'].render(c, { embedded: true }).text;
   assert.ok(screen.includes(c.redirectUri));
   assert.ok(screen.includes('https://console.example.test/auth/callback'));
-  assert.match(screen, /public_url/);
-  assert.match(screen, /allowed_hosts/);
-  assert.match(screen, /Choose a protocol/);
+  assert.match(screen, /add the name to the allowed names and set the server address/);
+  assert.match(screen, /href="#settings\/server\/console"/);
+  assert.doesNotMatch(screen, /public_url|allowed_hosts/);
+  assert.match(screen, /Directory \(tenant\) ID|How to configure OpenID Connect/);
+  assert.match(screen, /Use SAML 2\.0 instead/);
   const oidc = V.views['settings-signin'].render({ ...c, protocol: 'oidc', tenantId: 'tenant', clientId: 'app' }, { embedded: true }).text;
   assert.match(oidc, /openid/);
   assert.match(oidc, /profile/);
@@ -1662,11 +1551,11 @@ test('the current hostname is a suggestion and the configured callback remains v
   const ready = V.views['settings-signin'].render({ ...mismatch, redirectUri: 'https://console.example.test/auth/callback', redirectUriIsIpAddress: false }).text;
   assert.doesNotMatch(ready, /disabled[^>]*data-action="signin-(test|activate)"/);
   assert.match(ready, /Review the test result/);
-  assert.match(screen, /Application Proxy.*separate registration.*href="#consumers\/connections"/);
+  assert.match(V.views['settings-signin'].render(c).text, /Application Proxy.*separate registration.*href="#consumers\/connections"/);
   assert.doesNotMatch(V.views['settings-signin'].render({ ...c, redirectUri: 'https://console.example.test/auth/callback', redirectUriIsIpAddress: false }, { embedded: true }).text, /signin-other-address/);
 });
 
-test('a certificate loads only its destinations without requesting individual consumers', async () => {
+test('a certificate loads only its destinations without requesting individual systems', async () => {
   const V = consoleFor('viewer', ['model', 'views-teams', 'views-certs']);
   const calls = [];
   const consumer = {
@@ -1714,7 +1603,7 @@ test('endpoint comparison labels the three exact leaves and keeps the host nickn
   assert.match(sections[3], /other\.example[\s\S]*Does not serve version 3/);
   assert.doesNotMatch(sections[3], /Local listener|New listener|Expected gateway|<script>/);
   const same = render({ ...ep, configuredFingerprint: a, servedFingerprint: a, servedNames: null, fingerprintMatch: true });
-  assert.match(same, /status-chip success">Serves version 3/);
+  assert.match(same, /class="state is-green"><svg(?:(?!<\/svg>)[^])*<\/svg><span>Serves version 3/);
   assert.equal(same.split('New listener').length - 1, 3);
   assert.equal(same.split('new.example.test').length - 1, 3);
   assert.match(render({ ...ep, servedNames: undefined }), /Name not recorded/);

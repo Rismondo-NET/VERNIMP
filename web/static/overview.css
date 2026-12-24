@@ -1,0 +1,133 @@
+/* The overview: one list of causes, what renews next and what was done. Colours come from theme.css. */
+.overview { container-type: inline-size; }
+.overview .panel-title:has(> h2 + p) { gap: var(--space-1) var(--space-4); }
+.overview .panel-title p { margin: 0; color: var(--muted); }
+/* The list says it already, with its repair. The banner about a restore stays until the list has its row. */
+body:has(.overview [data-restored]) #restore-banner { display: none; }
+
+/* A cause: what happened opens the rest of what is known. */
+.overview .work-row { padding-inline: var(--space-4); }
+.overview .work-row:first-child { border-top: 0; }
+/* The sign stands before the text, and all lines begin at one edge. */
+.overview .work-text > details > summary { position: relative; min-height: var(--control-height); padding: 0 0 0 18px; }
+.overview .work-text > details > summary::before { position: absolute; top: 7px; left: 0; margin: 0; }
+.overview .work-text > details > summary:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.overview .work-text p { max-width: 120ch; text-wrap: pretty; }
+.overview .work-left strong { color: var(--ink); font-size: var(--type-body); }
+.work-more {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-3) var(--space-2);
+}
+.work-row .work-more .cause-do { color: var(--ink); font-size: var(--type-body); }
+.work-more .cause-facts { margin: 0; }
+.overview .work-more a { color: var(--link); font-weight: var(--weight-regular); }
+.work-row:has(details[open]) > :is(.work-left, .work-act) { align-self: start; }
+.work-row:has(details[open]) > .work-left { line-height: var(--control-height); }
+.needs-more { border-top: 1px solid var(--line-soft); }
+.needs-more > summary {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  color: var(--link);
+}
+
+/* What happens without anybody. */
+.overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-6); align-items: start; }
+.overview-column { min-width: 0; }
+/* Two cards side by side below the list. */
+@container (min-width: 60rem) {
+  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-column { display: contents; }
+  .overview-column > :is([aria-labelledby='panel-needs-attention'], [aria-labelledby='panel-note'], .ways, p) { grid-column: 1 / -1; }
+}
+/* A wide window keeps the list, and beside it what needs nobody. */
+@container (min-width: 90rem) {
+  .overview-grid { grid-template-columns: minmax(0, 2fr) minmax(26rem, 1fr); }
+  .overview-column { display: block; }
+}
+.feed-lead {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  color: var(--muted);
+}
+.feed {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.feed li {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr) minmax(0, max-content);
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) var(--space-4);
+}
+.feed li + li, .feed-lead + .feed { border-top: 1px solid var(--line-soft); }
+.feed.is-note li { display: block; color: var(--muted); }
+.feed.is-done li { grid-template-columns: 16px minmax(0, 1fr) max-content; }
+.feed.is-done .state { align-self: start; margin-top: 3px; }
+.feed :is(a, span) { overflow-wrap: anywhere; }
+/* The whole line is the target of its one link. */
+.feed li { position: relative; }
+.feed:not(.is-note) a::after { position: absolute; inset: 0; content: ''; }
+.overview .panel-title a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: end;
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  margin-block: -10px;
+}
+.feed:not(.is-note) li > a {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.feed :is(.feed-at, .feed-end) { color: var(--muted); font-size: var(--type-supporting); font-variant-numeric: tabular-nums; }
+
+.ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+  margin: 0 0 var(--space-6);
+  padding: 0;
+  list-style: none;
+}
+.ways a {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  height: 100%;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+.ways a:hover { background: var(--hover); }
+.ways li:first-child a { border-color: var(--accent); }
+.ways span { color: var(--muted); }
+
+@media (max-width: 700px), (pointer: coarse) {
+  .overview { --control-height: 44px; }
+}
+@media (max-width: 700px) {
+  /* The thing gets the full width. How long is left stands beside its button. */
+  .overview .work-row { grid-template-columns: 20px auto minmax(0, 1fr); }
+  .overview .work-text { grid-column: 2 / -1; }
+  .overview .work-row > :is(.work-left, .work-act) { grid-row: 2; align-self: center; margin-top: var(--space-2); }
+  .overview .work-left { grid-column: 2; }
+  .overview .work-act { grid-column: 3; justify-content: end; }
+  .overview .work-row:not(:has(> .work-left)) > .work-act { grid-column: 2 / -1; }
+  .feed li { grid-template-columns: minmax(0, 1fr) max-content; }
+  .feed li .feed-at { grid-column: 1; grid-row: 2; }
+  .feed li .feed-end { grid-row: 2; }
+  .feed li > a { grid-column: 1 / -1; }
+  .feed.is-done li { grid-template-columns: 16px minmax(0, 1fr); }
+  .feed.is-done li > span:last-child { grid-column: 2; }
+}

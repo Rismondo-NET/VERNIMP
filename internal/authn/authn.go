@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
@@ -32,9 +34,11 @@ import (
 var (
 	ErrCredentials = errors.New("unknown user or wrong password")
 	ErrSession     = errors.New("no valid session")
-	ErrBootstrap   = errors.New("the bootstrap token is not valid")
-	ErrLastAdmin   = errors.New("this is the last enabled local administrator, the way in when the directory is not; create or enable another one first")
-	ErrWeak        = errors.New("the password must have at least 12 characters, the user name 1 to 64 of a-z, 0-9, dot, hyphen, underscore")
+	// ErrDirectoryDown says nothing about the password.
+	ErrDirectoryDown = errors.New("the directory could not check your password; try again when it answers")
+	ErrBootstrap     = errors.New("the bootstrap token is not valid")
+	ErrLastAdmin     = errors.New("this is the last enabled local administrator, the way in when the directory is not; create or enable another one first")
+	ErrWeak          = errors.New("the password must have at least 12 characters, the user name 1 to 64 of a-z, 0-9, dot, hyphen, underscore")
 )
 
 // Argon2id parameters.
@@ -52,9 +56,11 @@ const (
 	SessionIdle     = store.SessionIdle
 )
 
-// freeAttempts is how many failures are not slowed down.
+// freeAttempts is how many failures of one account at one address are not
+// slowed down, wideAttempts how many of one address or one account in total.
 const (
 	freeAttempts = 5
+	wideAttempts = 50
 	maxSlowdown  = 10 * time.Second
 )
 
@@ -73,8 +79,10 @@ type Service struct {
 	split              bool // platform-only sessions; no combined mutations or grant reader
 	preparedProjection string
 	failures           map[string]*failure
-	recovered          map[string]int64         // see fenceTokens
-	owed               map[string]bool          // tenants that have to follow, see SettleTenant
+	proven             map[string]time.Time // account and address that signed in, see attempt
+	recovered          map[string]int64     // see fenceTokens
+	owed               map[string]duty      // tenants that have to follow, see SettleTenant
+	duties             int
 	directories        map[string]chan struct{} // see enterDirectory
 	// hashing bounds concurrent Argon2 runs, which each use 64 MiB.
 	hashing chan struct{}
@@ -88,7 +96,7 @@ func New(db *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
 
 // NewForCell binds platform authentication to one cell's team grants.
 func NewForCell(platform, cell *store.DB, clk clock.Clock, aud *audit.Writer) *Service {
-	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, recovered: map[string]int64{}, hashing: make(chan struct{}, 4)}
+	s := &Service{DB: platform, cellDB: cell, Clock: clk, Audit: aud, failures: map[string]*failure{}, proven: map[string]time.Time{}, recovered: map[string]int64{}, hashing: make(chan struct{}, 4)}
 	// A missing password needs the full verification cost at login. There
 	// is no password to derive a key from at startup. Use a fresh salt and
 	// a random comparison value with the same format as a local credential.
@@ -283,63 +291,142 @@ func (s *Service) Bootstrap(ctx context.Context, token vault.Secret, username st
 	})
 }
 
-// failure counts the failed sign-ins of one account or one source.
+// attempt names what one password check is counted under.
+//
+// Tight is the account at this address. Wide holds the counts that people
+// share: everything from this address, and this account from everywhere. A wide
+// count starts to slow down much later, and never slows an account down at an
+// address where it signed in before. So somebody who guesses, behind a shared
+// address or from far away, does not hold up the people who know their password.
+type attempt struct {
+	tight string
+	wide  []string
+}
+
+func signInAttempt(username, source string) attempt {
+	account, address := "user:"+username, "source:"+ratelimit.SourceKey(source)
+	return attempt{tight: account + "\x00" + address, wide: []string{account, address}}
+}
+
+// confirmAttempt is the count of a signed-in person who confirms an action. It
+// is apart from sign-in: only somebody with a session of the account reaches it.
+func confirmAttempt(userID string) attempt { return attempt{tight: "confirm:" + userID} }
+
+// failure counts the failed password checks under one key.
 type failure struct {
-	n    int
+	n    float64 // a wide count forgets a part of a failure at a time
 	last time.Time
+	wide bool
 }
 
 const (
 	// failureMemory is how long without a failure it takes to be forgotten.
 	failureMemory = time.Hour
+	// wideMemory is how long it takes a wide count to forget one failure, so
+	// that the usual mistyped passwords of an office never add up.
+	wideMemory = time.Minute
 	// maxFailureKeys bounds the table. Entries are never dropped to make room
 	// unless they are old or have not yet reached the slowdown, so sending
 	// many names cannot erase the count of an account that is being attacked.
 	maxFailureKeys = 10000
+	// maxProven bounds the pairs of account and address that signed in.
+	maxProven = 4096
 )
 
-// slow delays a sign-in that follows repeated failures for the account or the
-// source address. It never locks an account out.
-func (s *Service) slow(ctx context.Context, keys ...string) error {
+// at is what is left of the count, and what it may reach before it slows down.
+func (f *failure) at(now time.Time) (n float64, free int) {
+	quiet := max(0, now.Sub(f.last)) // a clock that was set back forgives nothing and adds nothing
+	if quiet >= failureMemory {
+		return 0, freeAttempts
+	}
+	if f.wide {
+		return max(0, f.n-float64(quiet)/float64(wideMemory)), wideAttempts
+	}
+	return f.n, freeAttempts
+}
+
+// slow delays a password check that follows repeated failures. It never locks
+// an account or an address out.
+func (s *Service) slow(ctx context.Context, a attempt) error {
 	s.mu.Lock()
-	worst := 0
+	keys := []string{a.tight}
+	if _, proven := s.proven[a.tight]; !proven {
+		keys = append(keys, a.wide...)
+	}
+	worst := -1
 	now := s.Clock.Now()
 	for _, k := range keys {
-		if f, ok := s.failures[k]; ok && now.Sub(f.last) < failureMemory {
-			worst = max(worst, f.n)
+		if f := s.failures[k]; f != nil {
+			n, free := f.at(now)
+			worst = max(worst, int(math.Ceil(n))-free)
 		}
 	}
 	s.mu.Unlock()
-	if worst < freeAttempts {
+	if worst < 0 {
 		return nil
 	}
-	d := time.Second << min(worst-freeAttempts, 6)
+	d := time.Second << min(worst, 6)
 	return s.Clock.Sleep(ctx, min(d, maxSlowdown))
 }
 
-func (s *Service) count(ok bool, keys ...string) {
+// count records the result. A success clears the count of this account at this
+// address only: whoever has an account of their own must not be able to clear
+// what they did to others from the same address.
+func (s *Service) count(ok bool, a attempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Clock.Now()
-	for _, k := range keys {
-		if ok {
-			delete(s.failures, k)
-			continue
+	if ok {
+		delete(s.failures, a.tight)
+		if len(a.wide) > 0 {
+			s.prove(a.tight, now)
 		}
-		f := s.failures[k]
-		if f == nil {
-			s.makeRoom(now)
-			if len(s.failures) >= maxFailureKeys {
-				continue
+		return
+	}
+	s.failed(a.tight, false, now)
+	for _, k := range a.wide {
+		s.failed(k, true, now)
+	}
+}
+
+func (s *Service) failed(k string, wide bool, now time.Time) {
+	f := s.failures[k]
+	if f == nil {
+		s.makeRoom(now)
+		if len(s.failures) >= maxFailureKeys {
+			return
+		}
+		f = &failure{wide: wide}
+		s.failures[k] = f
+	}
+	n, _ := f.at(now)
+	f.n, f.last = n+1, now
+}
+
+// prove remembers that an account signed in from an address, the longest unused
+// pair giving way.
+func (s *Service) prove(k string, now time.Time) {
+	if _, known := s.proven[k]; !known && len(s.proven) >= maxProven {
+		oldest, at := "", now
+		for p, t := range s.proven {
+			if oldest == "" || t.Before(at) {
+				oldest, at = p, t
 			}
-			f = &failure{}
-			s.failures[k] = f
 		}
-		if now.Sub(f.last) >= failureMemory {
-			f.n = 0
+		delete(s.proven, oldest)
+	}
+	s.proven[k] = now
+}
+
+// forgive forgets the failures of an account whose password was just set again.
+func (s *Service) forgive(username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account := "user:" + username
+	for k := range s.failures {
+		if k == account || strings.HasPrefix(k, account+"\x00") {
+			delete(s.failures, k)
 		}
-		f.n++
-		f.last = now
 	}
 }
 
@@ -352,7 +439,7 @@ func (s *Service) makeRoom(now time.Time) {
 		return
 	}
 	for k, f := range s.failures {
-		if now.Sub(f.last) >= failureMemory {
+		if n, _ := f.at(now); n == 0 {
 			delete(s.failures, k)
 		}
 	}
@@ -367,7 +454,7 @@ func (s *Service) makeRoom(now time.Time) {
 	}
 	var weak []candidate
 	for k, f := range s.failures {
-		if f.n < freeAttempts {
+		if n, free := f.at(now); n < float64(free) {
 			weak = append(weak, candidate{k, f.last})
 		}
 	}
@@ -384,22 +471,9 @@ type Session struct {
 	User        store.User
 	Expires     time.Time
 
-	// Set only when creating a session with an administrator's password.
-	choices LoginChoices
+	// proof is what this sign-in proved. It counts as a confirmation.
+	proof Confirmation
 }
-
-// LoginChoices are the independent confirmations a local administrator may opt
-// into at password sign-in. Each is false unless the person chose it in that
-// sign-in, and none implies another. HostAdoption covers only adopting or
-// confirming one named pending host; it allows no delivery, order, update or
-// renewal.
-type LoginChoices struct {
-	OrderInstall bool
-	Renewal      bool
-	HostAdoption bool
-}
-
-func (c LoginChoices) any() bool { return c.OrderInstall || c.Renewal || c.HostAdoption }
 
 // CSRFToken derives the CSRF token of a session. It can be recomputed from the
 // cookie, and a cross-site page can read neither.
@@ -416,20 +490,9 @@ func CheckCSRF(sessionToken, presented string) bool {
 
 // Login verifies a password and creates a session.
 func (s *Service) Login(ctx context.Context, username string, password vault.Secret, source string) (Session, error) {
-	return s.LoginWithConfirmations(ctx, username, password, source, false, false)
-}
-
-// LoginWithConfirmations records the order and renewal choices at password
-// sign-in. It never grants host adoption; use LoginWithChoices for that.
-func (s *Service) LoginWithConfirmations(ctx context.Context, username string, password vault.Secret, source string, orderInstall, renewal bool) (Session, error) {
-	return s.LoginWithChoices(ctx, username, password, source, LoginChoices{OrderInstall: orderInstall, Renewal: renewal})
-}
-
-// LoginWithChoices records independent choices at password sign-in.
-func (s *Service) LoginWithChoices(ctx context.Context, username string, password vault.Secret, source string, choices LoginChoices) (Session, error) {
 	var out Session
-	keys := []string{"user:" + username, "source:" + source}
-	if err := s.slow(ctx, keys...); err != nil {
+	counted := signInAttempt(username, source)
+	if err := s.slow(ctx, counted); err != nil {
 		return out, err
 	}
 	u, err := store.GetUserByName(ctx, s.DB.SQL(), username)
@@ -445,7 +508,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 	}
 	// An account without a hash has no password at all, whatever was checked.
 	ok := password.Len() <= 1024 && s.verify(hash, password) && found && u.PasswordHash != "" && !u.Disabled
-	s.count(ok, keys...)
+	s.count(ok, counted)
 	if !ok {
 		name := username
 		if len(name) > 64 {
@@ -477,9 +540,7 @@ func (s *Service) LoginWithChoices(ctx context.Context, username string, passwor
 		return out, err
 	}
 	out.User = u
-	if u.Role == string(authz.Admin) && UserSource(u) == SourceLocal {
-		out.choices = choices
-	}
+	out.proof = Confirmation{Method: "password", At: s.Clock.Now()}
 	if err := s.openSession(ctx, &out, source); err != nil {
 		return Session{}, err
 	}
@@ -528,10 +589,14 @@ func directorySession(minutes int) time.Duration {
 // ends every session of the user at once. The last enabled local administrator
 // stays enabled. also runs in the same transaction, for what else follows from
 // the change; its error undoes everything.
-func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bool, also func(*sql.Tx, store.User) error) (store.User, error) {
+func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bool, also func(*sql.Tx, store.User) error, by ...Confirmed) (store.User, error) {
 	var u store.User
 	err := s.combinedTx(ctx, func(tx *sql.Tx) error {
 		var err error
+		detail := map[string]any{}
+		if err := confirmed(tx, detail, by); err != nil {
+			return err
+		}
 		if u, err = store.GetUser(ctx, tx, id); err != nil {
 			return err
 		}
@@ -561,8 +626,8 @@ func (s *Service) SetDisabled(ctx context.Context, actor, id string, disabled bo
 				return err
 			}
 		}
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: "user", ObjectID: u.ID,
-			Detail: map[string]any{"username": u.Username}})
+		detail["username"] = u.Username
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: action, ObjectType: "user", ObjectID: u.ID, Detail: detail})
 	})
 	return u, err
 }
@@ -622,34 +687,20 @@ func (s *Service) storeSession(ctx context.Context, tx *sql.Tx, out *Session, de
 	if err := s.bindLogin(ctx, tx, out); err != nil {
 		return err
 	}
-	if c := out.choices; c.any() {
-		res, err := tx.ExecContext(ctx, `UPDATE sessions SET order_install_confirm=?, renewal_confirm=?, host_adoption_confirm=? WHERE id_hash=? AND user_id=?`,
-			c.OrderInstall, c.Renewal, c.HostAdoption, id, out.User.ID)
-		if err != nil {
+	if !out.proof.At.IsZero() {
+		if err := s.remember(ctx, tx, id, out.User, signInMethod+out.proof.Method, out.proof.At); err != nil {
 			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.Join(ErrSession, err)
-		}
-		if c.OrderInstall {
-			detail["orderInstallConfirm"] = true
-		}
-		if c.Renewal {
-			detail["renewalConfirm"] = true
-		}
-		if c.HostAdoption {
-			detail["hostAdoptionConfirm"] = true
 		}
 	}
 	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: out.User.ID, Action: "session.sign_in", ObjectType: "user", ObjectID: out.User.ID, Detail: detail})
 }
 
 // Reauthenticate checks the password of the user of a session again, before an
-// action that has to come from a person at the console: it is counted and
-// slowed down like a sign-in, and refusals are audited in aggregate.
+// action that has to come from a person at the console: it is slowed down like
+// a sign-in, but counted apart from it, and refusals are audited in aggregate.
 func (s *Service) Reauthenticate(ctx context.Context, user store.User, password vault.Secret, source string) error {
-	keys := []string{"user:" + user.Username, "source:" + source}
-	if err := s.slow(ctx, keys...); err != nil {
+	counted := confirmAttempt(user.ID)
+	if err := s.slow(ctx, counted); err != nil {
 		return err
 	}
 	u, err := store.GetUser(ctx, s.DB.SQL(), user.ID)
@@ -657,7 +708,7 @@ func (s *Service) Reauthenticate(ctx context.Context, user store.User, password 
 		return err
 	}
 	ok := password.Len() <= 1024 && s.verify(u.PasswordHash, password) && !u.Disabled
-	s.count(ok, keys...)
+	s.count(ok, counted)
 	if !ok {
 		if err := s.Audit.Aggregate(ctx, audit.Event{Actor: user.ID, Action: "session.reauthenticate", Outcome: audit.OutcomeDenied,
 			Detail: map[string]any{"source": source}}); err != nil {
@@ -704,8 +755,8 @@ func (s *Service) authenticateCombined(ctx context.Context, token string) (store
 		_ = store.DeleteSession(ctx, s.DB.SQL(), h)
 		return store.User{}, ErrSession
 	}
-	if now.Sub(sess.LastSeen) > time.Minute {
-		if err := store.TouchSession(ctx, s.DB.SQL(), h, now); err != nil {
+	if dueTouch(sess.LastSeen, now) {
+		if err := touch(ctx, s.DB.SQL(), h, sess.LastSeen, now); err != nil {
 			return u, err
 		}
 	}

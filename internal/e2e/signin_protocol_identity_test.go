@@ -58,3 +58,26 @@ func TestSignInProtocolChangeKeepsTheDirectoryUser(t *testing.T) {
 	}
 	local.must(200, "GET", "/api/v1/users", nil)
 }
+
+// A certificate prepared for OpenID Connect stays behind when the protocol
+// changes. SAML has no use for it, so it can be discarded there too.
+func TestPreparedCertificateIsDiscardedUnderSAML(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, noDev: true})
+	local := w.admin()
+	prepareDirectory(w, local, pointAtDirectory(w))
+	if out := local.must(200, "GET", signInConfig, nil); out["unusedCertificate"] != nil {
+		t.Fatal("a certificate that can still be used is called unused")
+	}
+	s := pointAtSAML(w)
+	out := local.must(200, "PUT", signInConfig, s.settings(nil))
+	if out["unusedCertificate"] == nil {
+		t.Fatal("the prepared certificate is not shown")
+	}
+	w.user("operator").must(403, "DELETE", signInCert+"/prepared", nil)
+	local.must(200, "DELETE", signInCert+"/prepared", nil)
+	out = local.must(200, "GET", signInConfig, nil)
+	if out["unusedCertificate"] != nil || out["protocol"] != "saml" || w.count(`SELECT COUNT(*) FROM secrets WHERE purpose='sign_in_certificate'`) != 0 {
+		t.Fatalf("not discarded: %v", out)
+	}
+	local.must(404, "DELETE", signInCert+"/prepared", nil)
+}

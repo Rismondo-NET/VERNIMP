@@ -50,6 +50,7 @@ func (s *Server) workerAdminRoutes() []route {
 		{http.MethodGet, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.adcsDirectory, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/adcs-directory", false, authz.Manage, s.readADCSDirectory, scopeTenant, viaSession},
 		{http.MethodPut, "/api/v1/hosts/{id}/display-name", false, authz.Manage, s.renameHost, scopeTenant, viaSession},
+		{http.MethodPut, "/api/v1/hosts/{id}/certificates-elsewhere", false, authz.Manage, s.setHostCertificatesElsewhere, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/windows-roles", false, authz.Manage, s.workerRoles, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/mode", false, authz.Deploy, s.workerMode, scopeTenant, viaSession},
 		{http.MethodPost, "/api/v1/hosts/{id}/agent-update-policy", false, authz.Manage, s.workerAgentUpdatePolicy, scopeTenant, viaSession},
@@ -100,10 +101,28 @@ func workerAdminStatus(err error) (int, any, error) {
 type consoleWorkerHost struct {
 	workerchan.Host
 	SupportsInitialization bool `json:"supportsBindingInitialization"`
+	SeparatesHeld          bool `json:"separatesHeldServices"`
+	// Trouble: what to do something about first, see workerchan.Channel.Trouble.
+	Trouble string `json:"trouble,omitempty"`
+	// IdentityEnded: the agent cannot connect, whatever Trouble comes first.
+	IdentityEnded bool `json:"identity_ended,omitempty"`
+	// AgentRootLeft: why the agent does not use its tenant's root yet.
+	AgentRootLeft string `json:"agent_root_left,omitempty"`
+	// ClockOffset: how many seconds the host's clock is ahead of the server's,
+	// negative when it is behind. Left out while that does not matter.
+	ClockOffset int64 `json:"clock_offset_seconds,omitempty"`
 }
 
-func consoleWorker(h workerchan.Host) consoleWorkerHost {
-	return consoleWorkerHost{h, h.SupportsBindingInitialization()}
+func (s *Server) consoleWorker(h workerchan.Host) consoleWorkerHost {
+	now := s.Service.Clock.Now()
+	view := consoleWorkerHost{Host: h, SupportsInitialization: h.SupportsBindingInitialization(), SeparatesHeld: h.SeparatesHeldServices(), IdentityEnded: h.IdentityEnded(now), ClockOffset: int64(h.ClockOff / time.Second)}
+	if s.Service.Workers != nil {
+		view.Trouble = s.Service.Workers.Trouble(h)
+	}
+	if s.CellID != "" {
+		view.AgentRootLeft = h.AgentRootLeft()
+	}
+	return view
 }
 
 func (s *Server) workerHosts(c *call) (int, any, error) {
@@ -119,12 +138,18 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 		return workerAdminStatus(err)
 	}
 	var names []string
-	if s.WorkerNames != nil && authz.Allow(authz.Role(c.user.Role), authz.Manage) {
-		names = s.WorkerNames()
+	var root string
+	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
+		if s.WorkerNames != nil {
+			names = s.WorkerNames()
+		}
+		if ca := s.agentCA(); ca != nil {
+			root = ca.Fingerprint()
+		}
 	}
 	hosts := make([]consoleWorkerHost, len(h))
 	for i := range h {
-		hosts[i] = consoleWorker(h[i])
+		hosts[i] = s.consoleWorker(h[i])
 	}
 	p, err := store.GetAccessPolicy(c.r.Context(), s.db())
 	if err != nil {
@@ -137,11 +162,12 @@ func (s *Server) workerHosts(c *call) (int, any, error) {
 		Packages         []agentPackageInfo           `json:"agent_packages,omitempty"`
 		WorkerPort       string                       `json:"worker_port,omitempty"`
 		WorkerNames      []string                     `json:"worker_names,omitempty"`
+		RootSHA256       string                       `json:"agent_root_sha256,omitempty"`
 		AdoptionDisabled bool                         `json:"adoptionDisabled,omitempty"`
 		// UnassignedAdoptionDisabled: requests from networks in no configured
 		// environment are refused, and pending ones cannot be adopted.
 		UnassignedAdoptionDisabled bool `json:"unassignedAdoptionDisabled,omitempty"`
-	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
+	}{hosts, update, s.availablePackages(c), s.WorkerPort, names, root, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled}, nil
 }
 
 func (s *Server) workerHost(c *call) (int, any, error) {
@@ -208,16 +234,21 @@ func (s *Server) workerHost(c *call) (int, any, error) {
 		plans := linuxsteps.Build(inventory)
 		steps = &plans
 	}
+	elsewhere, err := s.hostCertificatesElsewhere(c.r.Context(), h.ID)
+	if err != nil {
+		return failed(err)
+	}
 	return ok(struct {
 		consoleWorkerHost
 		ServiceSteps               *[]linuxsteps.Plan              `json:"serviceSteps,omitempty"`
 		CertificateMatches         *map[string][]string            `json:"certificateMatches,omitempty"`
 		Destination                *store.WindowsDestinationPolicy `json:"destinationPolicy,omitempty"`
 		Observations               workerchan.InspectionView       `json:"observations"`
+		CertificatesElsewhere      []certificateElsewhereView      `json:"certificatesElsewhere"`
 		Update                     workerchan.AgentUpdateStatus    `json:"agent_updates"`
 		AdoptionDisabled           bool                            `json:"adoptionDisabled,omitempty"`
 		UnassignedAdoptionDisabled bool                            `json:"unassignedAdoptionDisabled,omitempty"`
-	}{consoleWorker(h), steps, matches, destination, v, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
+	}{s.consoleWorker(h), steps, matches, destination, v, elsewhere, update, disabled, disabled || s.WorkerUnassignedAdoptionDisabled || p.UnassignedDisabled})
 }
 
 func (s *Server) workerInventory(c *call) (int, any, error) {
@@ -437,6 +468,10 @@ const (
 	maxNamedEnrollmentLease = 80 << 10
 )
 
+// agentRootHeader carries what an agent says about its tenant's root (see
+// workerchan.ValidAgentRoot) and, in the answer to an idle poll, that root.
+const agentRootHeader = "Vernimp-Agent-Root"
+
 type workerRoute struct {
 	action string
 	max    int64
@@ -507,7 +542,11 @@ func (edge *Server) workerListener() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, method+" required")
 			return
 		}
-		if !s.hostAllowed(r.Host) {
+		// An agent that asked for its tenant's root in the handshake has to name
+		// the same host here. Such a name is never one of the allowed hosts, so
+		// it is worth nothing on a connection that was opened with another.
+		agentRoot := s.AgentRoots.Tenant(r.TLS.ServerName)
+		if agentRoot != "" && r.Host != r.TLS.ServerName || agentRoot == "" && !s.hostAllowed(r.Host) {
 			writeError(w, http.StatusMisdirectedRequest, "this host name is not served here")
 			return
 		}
@@ -582,7 +621,7 @@ func (edge *Server) workerListener() http.Handler {
 			var id string
 			switch route.via {
 			case viaAgentCertificate:
-				id = s.AgentIndex.Host(r.Context(), leaf)
+				id = s.AgentIndex.Host(r.Context(), leaf, agentRoot, route.action == "renew")
 			case viaEnrollmentCode, viaEnrollmentReceipt:
 				// Never let a presented host identity change cells by supplying
 				// another bootstrap credential. Installed clients bootstrap without TLS client auth.
@@ -610,6 +649,11 @@ func (edge *Server) workerListener() http.Handler {
 				}
 				decodeInput = func() (lifecycle.WorkerInput, error) { return in, nil }
 			}
+			// Whoever trusts one tenant's root is served by that tenant alone.
+			if agentRoot != "" && id != agentRoot {
+				refuse()
+				return
+			}
 			s = edge.agentCell(r.Context(), id)
 			if s == nil {
 				refuse()
@@ -625,7 +669,7 @@ func (edge *Server) workerListener() http.Handler {
 				}
 			}
 		}
-		result, err := s.Service.As(lifecycle.WorkerActor()).WorkerRequest(r.Context(), route.action, src, leaf, decodeInput)
+		result, err := s.Service.As(lifecycle.WorkerActor()).WorkerRequest(r.Context(), route.action, src, agentRoot != "", leaf, decodeInput)
 		if err != nil {
 			if edge.AgentIndex != nil && bootstrap {
 				s.workerBootstrap.Refund(src)
@@ -634,9 +678,11 @@ func (edge *Server) workerListener() http.Handler {
 			}
 			status, msg := http.StatusServiceUnavailable, "worker channel is unavailable"
 			switch {
-			case errors.Is(err, workerchan.ErrSuspended) && route.action == "poll":
+			case errors.Is(err, workerchan.ErrSuspended) && (route.action == "poll" || route.action == "renew"):
 				status, msg = http.StatusConflict, "worker request does not match the required state"
-				limiter.Refund(key)
+				if route.action == "poll" { // a refused renewal writes, and an agent asks for one every few minutes
+					limiter.Refund(key)
+				}
 			case errors.Is(err, workerchan.ErrAuth), errors.Is(err, workerchan.ErrSuspended):
 				status, msg = http.StatusUnauthorized, "worker authentication required"
 			case errors.Is(err, authz.ErrRole):
@@ -656,7 +702,7 @@ func (edge *Server) workerListener() http.Handler {
 			s.workerRefused(w, r, src, route.action, status, msg)
 			return
 		}
-		if (bootstrap && edge.AgentIndex != nil) || (!bootstrap && route.action != "agent" && route.action != "agent_proof") {
+		if !bootstrap || edge.AgentIndex != nil {
 			limiter.Refund(key)
 		}
 		switch v := result.(type) {
@@ -706,6 +752,9 @@ func (edge *Server) workerListener() http.Handler {
 				w.Header().Set("Vernimp-Agent-Rollback-Override", v.AgentRollbackOverride)
 			}
 			if v.ID == "" {
+				if len(v.AgentRoot) != 0 {
+					w.Header().Set(agentRootHeader, base64.StdEncoding.EncodeToString(v.AgentRoot))
+				}
 				setRequestHeaders()
 				s.setWorkerPollHeaders(r.Context(), w, v.Mode)
 				w.WriteHeader(http.StatusNoContent)
@@ -739,10 +788,17 @@ func (edge *Server) workerListener() http.Handler {
 		case agentproof.Proof:
 			writeJSON(w, http.StatusOK, v)
 		case lifecycle.WorkerAgentBinary:
+			defer v.File.Close()
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Length", strconv.Itoa(len(v.Data)))
+			w.Header().Set("Content-Length", strconv.FormatInt(v.File.Size, 10))
 			w.Header().Set("Vernimp-Agent-SHA256", v.SHA256)
-			_, _ = w.Write(v.Data)
+			// The file may take as long as the lease lasts, all other answers
+			// have the listener's WriteTimeout. Recorders have no deadline.
+			_ = http.NewResponseController(w).SetWriteDeadline(s.Service.Clock.Now().Add(workerchan.AgentUpdateLeaseDuration))
+			if _, err := io.CopyN(w, v.File, v.File.Size); err != nil {
+				// If this is not recorded, the outcome stays unknown.
+				_ = v.CutOff(context.WithoutCancel(r.Context()))
+			}
 		case []byte:
 			defer clear(v)
 			w.Header().Set("Content-Type", "application/octet-stream")
@@ -860,6 +916,7 @@ func decodeWorker(c *call, action string) (lifecycle.WorkerInput, error) {
 		err = decode(c, &out.Report)
 	case "renew":
 		err = decode(c, &struct{}{})
+		out.AgentPoll.Time = agentTime(c.r)
 	}
 	return out, err
 }

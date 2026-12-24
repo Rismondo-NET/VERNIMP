@@ -59,15 +59,19 @@ func New() *Adapter { return &Adapter{} }
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Check that this controller supports certificate inventory and replacement over Redfish. Grant only the controller permissions needed for those operations. Confirm the management address and trust before changing HTTPS.",
+			"Create a user for VERNIMP in the web interface of the controller. It needs the right to configure the controller and its certificates.",
 		},
-		Type: "redfish", DisplayName: "Redfish BMC",
+		SignIn: &adapters.SignIn{Port: 443, Credential: "User name and password", Format: "username:password"},
+		Type:   "redfish", DisplayName: "Redfish BMC",
 		BindingKinds: []adapters.BindingKind{{
 			Kind: KindHTTPS, Description: "BMC management HTTPS", Params: []string{ParamManager},
 			AffectsControlChannel: true, EndpointFromTarget: true,
+			Effect: "The management controller can restart if it does not load the certificate by itself. The server keeps running.",
 			Options: []adapters.BindingOption{{
-				Name: OptionDevice, Label: "Redfish certificate profile", Default: "dmtf",
+				Name: OptionDevice, Label: "Controller", Default: "dmtf",
 				Values: []string{"dmtf", "dmtf-reset", "ilo", "xclarity"},
+				Words: map[string]string{"dmtf": "Standard (iDRAC, Supermicro)", "dmtf-reset": "Standard, restart afterwards",
+					"ilo": "HPE iLO", "xclarity": "Lenovo XClarity"},
 			}},
 		}},
 		Capabilities: adapters.Capabilities{
@@ -208,6 +212,7 @@ func (a *Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, 
 	if active.leaf != nil {
 		fp := pki.Fingerprint(active.leaf)
 		st.Bindings[b.Key()], st.Fingerprints[b.Key()] = []string{fp}, fp
+		st.Leaves = map[string]*x509.Certificate{b.Key(): active.leaf}
 		if fp == name {
 			st.ObjectExists, st.ObjectFingerprint = true, fp
 		}
@@ -279,7 +284,7 @@ func atomicOnly() error {
 }
 
 func missing() error {
-	return cause.With(remote.Errorf(remote.Conflict, "the Redfish HTTPS certificate binding disappeared"), cause.RedfishHTTPSMissing, nil)
+	return cause.With(remote.Missing(remote.Conflict, "the Redfish HTTPS certificate binding disappeared"), cause.RedfishHTTPSMissing, nil)
 }
 
 func (m manager) allowsReset(reset string) bool {

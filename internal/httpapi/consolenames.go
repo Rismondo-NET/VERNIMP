@@ -51,7 +51,6 @@ func (s *Server) getConsoleAddress(c *call) (int, any, error) {
 type consoleAddressEdit struct {
 	revision string
 	selected string
-	server   bool
 }
 
 // Require exactly one revision and one address, with no duplicate keys.
@@ -78,11 +77,11 @@ func (in *consoleAddressEdit) UnmarshalJSON(raw []byte) error {
 				return errBadRequest
 			}
 			in.revision = value
-		case "selectedUrl", "serverUrl":
+		case "selectedUrl":
 			if hasAddress {
 				return errBadRequest
 			}
-			hasAddress, in.selected, in.server = true, value, key == "serverUrl"
+			hasAddress, in.selected = true, value
 		default:
 			return errBadRequest
 		}
@@ -98,12 +97,9 @@ func (s *Server) setConsoleAddress(c *call) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	view, err := s.as(c).SetConsoleAddress(c.r.Context(), in.selected, in.revision, in.server)
+	view, err := s.as(c).SetConsoleAddress(c.r.Context(), in.selected, in.revision)
 	if err != nil {
 		return failed(err)
-	}
-	if in.server && ((view.ServerURL != "" && view.ServerURL != view.PublicURL) || (view.ServerURL == "" && view.DefaultURL != view.PublicURL)) {
-		return 202, view, nil
 	}
 	return ok(view)
 }

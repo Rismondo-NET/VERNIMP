@@ -104,12 +104,12 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   const text = await page.text('#task-objects');
   assert.match(text, /Old portal[\s\S]*Archived · portal-old\.example\.test/);
   assert.match(text, /Edge gateway · Customer portal/);
-  assert.match(text, /Deliver a certificate · Needs attention/);
+  assert.match(text, /Deliver a certificate · Failed/);
   assert.match(text, /Force a new order of the certificate · Active/);
   assert.match(text, /Standing approval/);
   assert.equal(await page.exists('#task-objects img'), false, 'names are text');
   assert.deepEqual((await Promise.all(['service', 'host', 'request', 'job', 'alert', 'approval', 'ca_profile', 'dns_profile', 'team', 'notification_channel'].map(links))).flat(),
-    ['#consumers/cns_1?binding=bnd_1', '#hosts/host_1', '#requests', '#jobs/job_1', '#deployments/dep_1', '#approvals', '#approvals', '#settings/ca?profile=ca_1', '#settings/ca/vernimp/ca_2', '#settings/dns?profile=dns_1', '#settings/teams', '#settings/notifications/chn_1']);
+    ['#consumers/cns_1?binding=bnd_1', '#hosts/host_1', '#requests', '#jobs/job_1', '#alerts?alert=alr_1', '#approvals', '#approvals', '#settings/ca?profile=ca_1', '#settings/ca/vernimp/ca_2', '#settings/dns?profile=dns_1', '#settings/teams', '#settings/notifications/chn_1']);
   await looks('search-results');
   phase('groups');
 
@@ -181,7 +181,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait('window.gates.length === 2', 'the second question', 3000);
   assert.equal(await page.eval('window.gates[0].options.signal.aborted'), true, 'the first question is cancelled');
   await page.eval('window.gates[1].open()');
-  await says('No results. Searched tasks, pages, certificates, consumers, services, monitored endpoints, hosts');
+  await says('No results. Searched tasks, pages, certificates, systems, services, watched services, hosts');
   await page.eval('window.gates[0].open()');
   await page.eval('new Promise((done) => setTimeout(done, 300))');
   assert.equal(await page.exists('#task-objects a'), false, 'the late answer is dropped');
@@ -215,7 +215,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait(`document.querySelector('[data-kind=host] a')`, 'the host', 5000);
   assert.deepEqual(await links('host'), ['#hosts?host=host_1']);
   await page.fill('#task-query', 'nothing like it');
-  await says('No results. Searched tasks, pages, certificates, consumers, services, hosts, requests, jobs, open alerts, and approvals.');
+  await says('No results. Searched tasks, pages, certificates, systems, services, hosts, requests, jobs, open alerts, and approvals.');
   await close();
   phase('team');
 
@@ -230,15 +230,15 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
     await close();
   }
 
-  // The alerts drawer: nothing open, only cleared ones, and a list.
-  const alert = (id, cleared) => ({ id, objectType: 'certificate', objectId: 'cert_portal', objectName: 'Customer portal', condition: 'needs_attention', severity: 'error', title: 'Customer portal could not be renewed',
-    message: 'The CA refused the order.', state: 'open', openedAt: at, updatedAt: at, occurrences: 1, ...(cleared ? { cleared: true } : {}) });
-  for (const [name, alerts, expected] of [['alerts-none', [], /No open alerts/], ['alerts-cleared', [alert('a1', true)], /No new alerts/], ['alerts-list', [alert('a1'), { ...alert('a2'), title: 'Old portal could not be renewed' }], /could not be renewed/]]) {
-    await serve({ alerts: { alerts } });
+  // The bell: nothing waits, everything is hidden on the overview, and a list.
+  const matter = (id, hidden = false) => ({ id: `certificate:${id}:failed`, level: 'red', failed: true, hidden, title: 'Issuance failed', summary: 'The CA refused the order.', cause: { code: 'issuance_failed', summary: 'The CA refused the order.', evidence: {} }, nextStep: 'Read the cause.', page: 'certificates/' + id,
+    object: { type: 'certificate', id, name: id }, certificates: [{ id, name: id + '.example.test', endsAt: at, failed: true }], systems: [], firstEnd: at, since: at, nextAttemptAt: null, alerts: [], jobs: [] });
+  for (const [name, incidents, expected] of [['alerts-none', [], /^Nothing needs you$/], ['alerts-cleared', [matter('a1', true)], /^Nothing needs you\s*1 hidden by you\. Open the overview$/], ['alerts-list', [matter('a1'), matter('a2')], /^a1\.example\.test could not be renewed[^]*The certificate end(s|ed) on [^]*a2\.example\.test could not be renewed/]]) {
+    await serve({ incidents: { incidents, count: incidents.filter((i) => !i.hidden).length } });
     await load('#certificates', 'Certificates');
     await page.click('#open-alerts');
-    await page.wait(`document.querySelector('#alerts-preview')?.textContent.trim()`, name, 5000);
-    assert.match(await page.text('#alerts-preview'), expected);
+    await page.wait(`document.querySelector('#alerts-preview')?.textContent.trim() && !document.querySelector('#alerts-preview > [role=status]')`, name, 5000);
+    assert.match((await page.text('#alerts-preview')).trim(), expected);
     assert.ok(await page.eval(`(() => { const box = document.querySelector('#alerts-preview > :first-child'); const style = getComputedStyle(box);
       return !box.matches('.empty') || parseFloat(style.paddingInlineStart) >= 16; })()`), name + ' keeps its distance from the edge');
     if (capture) for (const scheme of ['light', 'dark']) { await page.scheme(scheme); await page.shot(`${name}-${scheme}`, { viewport: true }); }

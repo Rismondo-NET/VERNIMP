@@ -428,16 +428,16 @@ func TestAListenerThatWasSwitchedOffIsAnAlertAtOnce(t *testing.T) {
 			l := newListenWorld(t)
 			l.issueAll(l.listener(method, "example.test"), []string{"a.example.test"}, []string{"b.example.test"})
 			l.drive()
-			address, name := &l.cfg.HTTPValidationListen, "http_validation_listen"
+			address, name := &l.cfg.HTTPValidationListen, "HTTP-01 listener"
 			if method == "tls-alpn-01" {
-				address, name = &l.cfg.TLSValidationListen, "tls_validation_listen"
+				address, name = &l.cfg.TLSValidationListen, "TLS-ALPN-01 listener"
 			}
 			listen := *address
 			*address = ""
 			l.restart()
 			pass := l.nameChecks()
 			pass(10*time.Minute, 2)
-			if m := l.alertFor(cause.NameUnreachable)["message"].(string); !strings.Contains(m, "is off") || !strings.Contains(m, name) {
+			if m := l.alertFor(cause.NameUnreachable)["message"].(string); !strings.Contains(m, name+" of this server is off") || !strings.Contains(m, "Settings > Server settings > Listeners") {
 				t.Errorf("the alert says %q", m)
 			}
 			pass(6*time.Hour, 2)
@@ -743,6 +743,7 @@ func TestARenewalThatWaitsTooLongForItsNamesIsAnAlert(t *testing.T) {
 			l := newListenWorld(t)
 			l.issueAll(l.listener("tls-alpn-01", "example.test"), []string{a, b})
 			l.drive()
+			l.ca.ExpireAuthorizations(t, renewalVersion(l.world).Serial)
 			l.clk.Set(renewalVersion(l.world).NotAfter.AddDate(0, 0, -10))
 			other, orders := l.others(), l.orders()
 			l.app.Engine.Crash = func(_, at string, point engine.CrashPoint) bool {

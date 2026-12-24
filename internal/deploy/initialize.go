@@ -151,7 +151,7 @@ func (d *Deployer) readInitSubject(ctx context.Context, q store.Querier, r Initi
 		if err != nil {
 			return s, err
 		}
-		return s, fmt.Errorf("%w: this certificate version has been revoked or is on hold for ACME revocation", approval.ErrInvalid)
+		return s, fmt.Errorf("%w: this certificate version has been revoked, is on hold for ACME revocation, or its private key leaked", approval.ErrInvalid)
 	}
 	if s.consumer.Paused {
 		return s, fmt.Errorf("%w: the consumer is paused", approval.ErrUnavailable)

@@ -114,6 +114,12 @@
   --sidebar-dark-orange: #fbbf24;
   --sidebar-dark-info: #8dbbff;
 }
+/* On a phone, and wherever a finger points, every control has the size of a fingertip. */
+@media (pointer: coarse), (max-width: 700px) {
+  :root {
+    --control-height: 44px;
+  }
+}
 :root[data-theme='light'] {
   color-scheme: light;
   --ink: #293540;

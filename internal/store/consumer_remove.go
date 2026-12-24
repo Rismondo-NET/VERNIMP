@@ -38,6 +38,31 @@ type ConsumerUse struct {
 // InUse says whether anything still depends on the consumer.
 func (u ConsumerUse) InUse() bool { return u != ConsumerUse{} }
 
+// ConsumerDraft is a claimed certificate whose draft plans a delivery here.
+type ConsumerDraft struct {
+	SightingID      string `json:"sightingId"`
+	CertificateName string `json:"certificateName"`
+}
+
+// ConsumerDrafts lists what ConsumerUse counts as DiscoveryDrafts.
+func ConsumerDrafts(ctx context.Context, q Querier, id string) ([]ConsumerDraft, error) {
+	rows, err := q.QueryContext(ctx, `SELECT d.sighting_id,c.name FROM discovery_claims d JOIN certificates c ON c.id=d.certificate_id
+		WHERE CASE WHEN json_valid(d.draft) THEN json_extract(d.draft, '$.consumerId') END = ? ORDER BY c.name,d.sighting_id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConsumerDraft
+	for rows.Next() {
+		var d ConsumerDraft
+		if err := rows.Scan(&d.SightingID, &d.CertificateName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // GetConsumerUse counts what depends on the consumer at now. now decides which
 // approvals have expired.
 func GetConsumerUse(ctx context.Context, q Querier, id string, now time.Time) (ConsumerUse, error) {
@@ -89,10 +114,9 @@ func consumerApprovals(ctx context.Context, q Querier, id string, now time.Time)
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return 0, 0, err
 	}
-	// Live as the approval service reads it: active, not superseded, and not
-	// expired, a standing renewal approval without an end date included.
+	// Live as the approval service reads it: active, not superseded, not expired.
 	rows, err = q.QueryContext(ctx, `SELECT kind,action,objects,binding_ids FROM approvals
-		WHERE state='active' AND superseded_by='' AND (expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`, Ms(now))
+		WHERE state='active' AND superseded_by='' AND `+LiveApprovalExpiry, Ms(now))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -156,6 +180,10 @@ func approvalRefs(kind, action, objects string) ([]approvalRef, bool) {
 	return refs, true
 }
 
+// LiveApprovalExpiry is the condition for an approval that has not expired, with
+// the time now as its argument. Zero means no end date for these kinds only.
+const LiveApprovalExpiry = `(expires_ms>? OR (expires_ms=0 AND (kind='standing' AND action IN ('','expired_retention') OR action IN ('first_delivery','reissue_deliver'))))`
+
 // strictJSON decodes exactly one JSON value into v, refusing unknown fields
 // and trailing text.
 func strictJSON(text string, v any) bool {
@@ -164,10 +192,10 @@ func strictJSON(text string, v any) bool {
 	return d.Decode(v) == nil && d.Decode(new(json.RawMessage)) == io.EOF
 }
 
-// OpenConsumerAlerts lists the conditions of the consumer's open alerts.
-func OpenConsumerAlerts(ctx context.Context, q Querier, id string) ([]string, error) {
+// OpenObjectAlerts lists the conditions of an object's open alerts.
+func OpenObjectAlerts(ctx context.Context, q Querier, objectType, id string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT condition FROM alerts
-		WHERE object_type='consumer' AND object_id=? AND state='open' ORDER BY condition`, id)
+		WHERE object_type=? AND object_id=? AND state='open' ORDER BY condition`, objectType, id)
 	if err != nil {
 		return nil, err
 	}
@@ -183,21 +211,52 @@ func OpenConsumerAlerts(ctx context.Context, q Querier, id string) ([]string, er
 	return out, rows.Err()
 }
 
-// ClosedDeliveryHistory requires a completed delivery, not merely an old
-// attempt. A failed operation can still be waiting for reconciliation. Never
+// OpenAlertMessages are the messages of the open alerts of one condition, by object.
+func OpenAlertMessages(ctx context.Context, q Querier, objectType, condition string) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT object_id,message FROM alerts WHERE object_type=? AND condition=? AND state='open'`, objectType, condition)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, message string
+		if err := rows.Scan(&id, &message); err != nil {
+			return nil, err
+		}
+		out[id] = message
+	}
+	return out, rows.Err()
+}
+
+// OpenServiceApply is the one rule for a service reload that nothing settled
+// yet, for the row a of service_apply_journal. An applied reload is done. A
+// decision to restart remains open until the job records a new intent; it then
+// stays in the journal as part of the history.
+const OpenServiceApply = `(a.state='intended' OR (a.state='restart' AND NOT EXISTS (
+	SELECT 1 FROM service_apply_journal newer
+	WHERE newer.job_id=a.job_id AND newer.binding_id=a.binding_id AND newer.seq>a.seq)))`
+
+// ClosedDeliveryHistory requires a completed delivery or a completed rollback,
+// not merely an old attempt. A failed operation can still be waiting for reconciliation. Never
 // let an archive discard the live connection in that case.
 func ClosedDeliveryHistory(ctx context.Context, q Querier, id string, invalidated func(RetireOperation, string) bool) (bool, error) {
 	var count, settled int
 	err := q.QueryRowContext(ctx, `SELECT count(*), count(CASE WHEN
-		d.state='succeeded' AND d.mode IN ('deploy','import') AND d.rollback_job_id=''
-		AND j.state='succeeded' AND j.subject_type='deployment' AND j.subject_id=d.id
+		(d.state='succeeded' AND d.mode IN ('deploy','import') AND d.rollback_job_id=''
+			AND j.state='succeeded'
+		OR d.state='rolled_back' AND d.mode='deploy' AND r.state='succeeded'
+			AND r.subject_type='deployment' AND r.subject_id=d.id
+			AND NOT EXISTS (SELECT 1 FROM deployment_bindings p
+				WHERE p.deployment_id=d.id AND p.state NOT IN ('planned','restored')))
+		AND j.subject_type='deployment' AND j.subject_id=d.id
 		AND NOT EXISTS (SELECT 1 FROM jobs work
 			WHERE work.subject_type='deployment' AND work.subject_id=d.id
 			AND work.state IN ('queued','running','needs_attention'))
 		AND NOT EXISTS (SELECT 1 FROM service_apply_journal a
-			WHERE a.job_id=j.id AND a.state NOT IN ('confirmed','superseded'))
+			WHERE a.job_id IN (d.job_id,d.rollback_job_id) AND `+OpenServiceApply+`)
 		THEN 1 END)
-		FROM deployments d LEFT JOIN jobs j ON j.id=d.job_id
+		FROM deployments d LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN jobs r ON r.id=d.rollback_job_id
 		WHERE d.consumer_id=? AND NOT EXISTS (SELECT 1 FROM retired_deliveries r WHERE r.id=d.id)`, id).
 		Scan(&count, &settled)
 	if err != nil || count == 0 || count != settled {
@@ -210,8 +269,8 @@ func ClosedDeliveryHistory(ctx context.Context, q Querier, id string, invalidate
 			AND EXISTS (SELECT 1 FROM steps WHERE job_id=j.id AND seq=0 AND name='plan')
 			THEN j.id ELSE '' END
 		FROM deployments d JOIN jobs j ON j.id=d.job_id
-		JOIN worker_operations o ON o.delivery_id=d.id OR o.job_id=d.job_id
-		WHERE d.consumer_id=? AND d.state='succeeded' AND o.state<>'reported'`, id)
+		JOIN worker_operations o ON o.delivery_id=d.id OR o.job_id=d.job_id OR (d.rollback_job_id<>'' AND o.job_id=d.rollback_job_id)
+		WHERE d.consumer_id=? AND d.state IN ('succeeded','rolled_back') AND o.state<>'reported'`, id)
 	if err != nil {
 		return false, err
 	}
@@ -285,4 +344,21 @@ func DeleteConsumer(ctx context.Context, q Querier, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ConnectionConsumerNames lists the consumers in the inventory that deliver through the connection.
+func ConnectionConsumerNames(ctx context.Context, q Querier, id string) (names []string, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM active_consumers WHERE connection_profile_id=? ORDER BY name`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }

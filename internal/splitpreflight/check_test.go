@@ -376,7 +376,7 @@ func TestWorkAndIdleAgents(t *testing.T) {
 	debris := map[string][]string{
 		"steps":                 {"intended", "unknown", "retry", "waiting"},
 		"worker_operations":     {"leased", "offered", "unknown"},
-		"service_apply_journal": {"intended", "applied", "restart"},
+		"service_apply_journal": {"intended", "restart"},
 	}
 	for _, state := range []string{"succeeded", "failed", "cancelled", "needs_attention"} {
 		exec(t, db, `UPDATE jobs SET state=?`, state)
@@ -413,11 +413,14 @@ func TestListUnfinished(t *testing.T) {
 		}
 		return out
 	}
-	want := []Unfinished{{WorkRunning, "b", "b", "deploy"}, {WorkUnconfirmed, "a", "a", "inspect_host"}}
-	if got := list(10); !slices.Equal(got, want) {
+	same := func(a, b Unfinished) bool {
+		return a.Next.Equal(b.Next) && a.Kind == b.Kind && a.ID == b.ID && a.Job == b.Job && a.Name == b.Name
+	}
+	want := []Unfinished{{Kind: WorkRunning, ID: "b", Job: "b", Name: "deploy"}, {Kind: WorkUnconfirmed, ID: "a", Job: "a", Name: "inspect_host", Next: time.UnixMilli(1)}}
+	if got := list(10); !slices.EqualFunc(got, want, same) {
 		t.Fatalf("unfinished work %v, want %v", got, want)
 	}
-	if got := list(1); !slices.Equal(got, want[:1]) {
+	if got := list(1); !slices.EqualFunc(got, want[:1], same) {
 		t.Fatalf("limited list %v", got)
 	}
 }

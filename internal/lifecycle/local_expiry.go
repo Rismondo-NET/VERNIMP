@@ -138,14 +138,16 @@ type bindingDates struct {
 
 // A delivery may stop before it even records a plan. The most recent
 // successful TLS reading for a current endpoint can therefore belong to an
-// older delivery. Keep its actual expiry, but never treat it as new evidence.
+// older delivery. Keep its actual expiry, but treat it as new evidence only if
+// the check was made after the newest delivery stopped and no later one failed.
+// Checks are recorded with the newest plan, or with a delivery that has none.
 // Drive the history lookup by consumer and deployment so observations can
 // use their deployment index. Never infer a leaf from a delivery's goal.
 const bindingDatesSQL = `SELECT b.consumer_id,b.id,v.not_after_ms,c.paused OR cert.paused,d.state,
 	json_extract(ep.value,'$.host'),json_extract(ep.value,'$.port'),json_extract(ep.value,'$.sni'),
 	o.checked_ms,o.served_not_after_ms,
-	o.deployment_id=d.id AND o.rowid=latest.rowid AND o.checked_ms>=COALESCE(p.configured_read_ms,0)
-		AND p.superseded_by='',
+	(o.deployment_id=d.id OR o.checked_ms>d.updated_ms) AND o.rowid=latest.rowid
+		AND o.checked_ms>=COALESCE(p.configured_read_ms,0) AND COALESCE(p.superseded_by,'')='',
 	(SELECT l.not_after_ms-l.not_before_ms FROM versions l
 		WHERE l.certificate_id=b.certificate_id AND l.fingerprint=o.served_leaf_fp LIMIT 1),
 	EXISTS(SELECT 1 FROM ca_profiles ca WHERE ca.id=cert.ca_profile_id AND ca.source='` + store.CASourceManual + `')
@@ -159,7 +161,8 @@ const bindingDatesSQL = `SELECT b.consumer_id,b.id,v.not_after_ms,c.paused OR ce
 		WHEN (c.adapter,b.kind) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)) THEN '[]'
 		WHEN (c.adapter,b.kind) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)) THEN p.endpoints
 		ELSE b.endpoints END) ep ON ep.type='object'
-	LEFT JOIN observations latest ON latest.rowid=(` + store.LatestEndpointObservationSQL + `)
+	LEFT JOIN observations latest ON latest.rowid=(SELECT observed.rowid FROM observations observed
+		WHERE observed.deployment_id=COALESCE(p.deployment_id,d.id) AND ` + store.ObservedEndpointSQL + `)
 	LEFT JOIN observations o ON o.rowid=CASE WHEN latest.error='' AND latest.served_leaf_fp<>'' THEN latest.rowid
 		ELSE (SELECT x.rowid FROM deployments h CROSS JOIN observations x
 		WHERE ep.value IS NOT NULL AND h.consumer_id=b.consumer_id AND h.certificate_id=b.certificate_id
@@ -170,19 +173,26 @@ const bindingDatesSQL = `SELECT b.consumer_id,b.id,v.not_after_ms,c.paused OR ce
 		ORDER BY h.created_ms DESC,h.rowid DESC,x.rowid DESC LIMIT 1) END
 	ORDER BY b.id,ep.key`
 
-func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time, held bool) ([]bindingDates, error) {
-	var readOnly, fromTarget [][2]string
-	if s.Adapters != nil {
-		for _, m := range s.Adapters.Manifests() {
-			for _, k := range m.BindingKinds {
-				if k.ReadBackOnly {
-					readOnly = append(readOnly, [2]string{m.Type, k.Kind})
-				} else if k.EndpointFromTarget {
-					fromTarget = append(fromTarget, [2]string{m.Type, k.Kind})
-				}
+// endpointKinds lists the binding kinds, as pairs of adapter and kind, that have
+// no live check and those whose address the target names.
+func (s *Service) endpointKinds() (readOnly, fromTarget [][2]string) {
+	if s.Adapters == nil {
+		return nil, nil
+	}
+	for _, m := range s.Adapters.Manifests() {
+		for _, k := range m.BindingKinds {
+			if k.ReadBackOnly {
+				readOnly = append(readOnly, [2]string{m.Type, k.Kind})
+			} else if k.EndpointFromTarget {
+				fromTarget = append(fromTarget, [2]string{m.Type, k.Kind})
 			}
 		}
 	}
+	return readOnly, fromTarget
+}
+
+func (s *Service) bindingDates(ctx context.Context, tx *sql.Tx, policy store.Policy, now time.Time, held bool) ([]bindingDates, error) {
+	readOnly, fromTarget := s.endpointKinds()
 	rows, err := tx.QueryContext(ctx, bindingDatesSQL, deploy.ModeImport, deploy.ModeImport, store.JSONString(readOnly), store.JSONString(fromTarget), deploy.ModeImport)
 	if err != nil {
 		return nil, err
@@ -243,20 +253,19 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 	if err != nil {
 		return err
 	}
-	windows := map[string]*DeliveryWindowStatus{}
+	windows := map[string]time.Time{}
 	warnings := map[expiryKey]string{}
 	// Resuming work does not by itself make a reading current. Keep an
 	// existing stale warning until a successful check or endpoint removal.
 	stillStale := map[expiryKey]string{}
 	for _, c := range consumers {
-		w := ConsumerDeliveryWindow(c, now)
-		if w == nil {
-			continue
-		}
-		if w.State == "invalid" {
+		switch opens, short, closed := OutsideDeliveryWindow(c, now); {
+		case short:
+			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. The maintenance window of this consumer is shorter than 15 minutes, so no change fits. Make it longer."
+		case closed && opens.IsZero():
 			warnings[expiryKey{c.ID, windowInvalid}] = "Automatic delivery is blocked. Correct the maintenance window on this consumer."
-		} else if w.State == "outside_window" {
-			windows[c.ID] = w
+		case closed:
+			windows[c.ID] = opens
 		}
 	}
 	for _, b := range dates {
@@ -275,8 +284,8 @@ func (s *Service) bindingExpiry(ctx context.Context, tx *sql.Tx, policy store.Po
 		if !b.served.IsZero() && (end.IsZero() || !b.served.After(end)) {
 			end, what = b.served, "The certificate last observed on "+b.endpoint
 		}
-		if w := windows[b.consumer]; w != nil && !end.IsZero() && !w.OpensAt.Before(end) {
-			warnings[expiryKey{b.consumer, windowExpiry + b.id}] = fmt.Sprintf("%s expires at %s. The next maintenance window opens at %s. Review the delivery schedule.", what, end.Format(time.RFC3339), w.OpensAt.Format(time.RFC3339))
+		if opens := windows[b.consumer]; !opens.IsZero() && !end.IsZero() && !opens.Before(end) {
+			warnings[expiryKey{b.consumer, windowExpiry + b.id}] = fmt.Sprintf("%s expires at %s. The next maintenance window opens at %s. Review the delivery schedule.", what, end.Format(time.RFC3339), opens.Format(time.RFC3339))
 		}
 	}
 	open, err := store.ListAlertsByState(ctx, tx, "open")

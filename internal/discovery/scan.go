@@ -8,12 +8,14 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -78,23 +80,25 @@ func scanPlan(job engine.Job) (ScanInput, []scanEndpoint, error) {
 
 // remaining reads back observations committed in the same transaction as the
 // endpoint outcome. An open intent became unknown after interruption. A new
-// read is safe because a scan never changes the peer.
+// read is safe because a scan never changes the peer. An endpoint on which
+// VERNIMP itself failed comes last, so it is asked once more and holds up no
+// other.
 func (s *Service) remaining(ctx context.Context, job engine.Job, endpoints []scanEndpoint) ([]scanEndpoint, time.Time, error) {
 	if err := s.recoverAttempts(ctx, job.ID); err != nil {
 		return nil, time.Time{}, err
 	}
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT host,port,protocol,intent_ms,outcome FROM discovery_scan_attempts WHERE job_id=?`, job.ID)
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT host,port,protocol,intent_ms,outcome,cause_code FROM discovery_scan_attempts WHERE job_id=?`, job.ID)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	defer rows.Close()
-	done := map[scanEndpoint]bool{}
+	done, failed := map[scanEndpoint]bool{}, map[scanEndpoint]bool{}
 	var last time.Time
 	for rows.Next() {
 		var e scanEndpoint
 		var at int64
-		var outcome string
-		if err := rows.Scan(&e.Host, &e.Port, &e.Protocol, &at, &outcome); err != nil {
+		var outcome, code string
+		if err := rows.Scan(&e.Host, &e.Port, &e.Protocol, &at, &outcome, &code); err != nil {
 			return nil, last, err
 		}
 		if t := store.T(at); t.After(last) {
@@ -103,14 +107,21 @@ func (s *Service) remaining(ctx context.Context, job engine.Job, endpoints []sca
 		if outcome != outcomeUnknown {
 			done[e] = true
 		}
+		if code == cause.DiscoveryScanInternal {
+			failed[e] = true
+		}
 	}
-	pending := endpoints[:0]
+	var pending, again []scanEndpoint
 	for _, e := range endpoints {
-		if !done[e] {
+		switch {
+		case done[e]:
+		case failed[e]:
+			again = append(again, e)
+		default:
 			pending = append(pending, e)
 		}
 	}
-	return pending, last, rows.Err()
+	return append(pending, again...), last, rows.Err()
 }
 
 func (s *Service) recoverAttempts(ctx context.Context, jobID string) error {
@@ -165,6 +176,7 @@ func (s *Service) run(ctx context.Context, job engine.Job) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workers sync.WaitGroup
+	var internal atomic.Int32
 	var once sync.Once
 	var failure error
 	fail := func(err error) {
@@ -173,8 +185,13 @@ func (s *Service) run(ctx context.Context, job engine.Job) error {
 			cancel()
 		})
 	}
+	began, more := s.Clock.Now(), false
 dispatch:
 	for _, ep := range pending {
+		if s.Clock.Now().Sub(began) >= scanPass {
+			more = true
+			break
+		}
 		select {
 		case <-runCtx.Done():
 			break dispatch
@@ -197,9 +214,19 @@ dispatch:
 		last = at
 		workers.Go(func() {
 			defer func() { <-slots }()
-			got := s.probe(runCtx, dialer, ep, t)
+			var broken error
+			defer func() {
+				if broken != nil {
+					fail(broken)
+				}
+			}()
+			defer processwork.Contain(runCtx, &broken)
+			got := s.containedProbe(runCtx, dialer, ep, t)
 			if runCtx.Err() != nil {
 				return // Leave the open intent for recovery.
+			}
+			if got.code == cause.DiscoveryScanInternal {
+				internal.Add(1)
 			}
 			if err := s.saveAttempt(runCtx, id, got); err != nil {
 				fail(err)
@@ -213,12 +240,37 @@ dispatch:
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if more {
+		// What was looked at is recorded. The next pass goes on behind it.
+		return &engine.Wait{After: time.Second, Free: true, Reason: "the scan gives way to others and goes on in a moment"}
+	}
+	if n := internal.Load(); n > 0 {
+		// Everything else is recorded, but the scan is not complete.
+		return cause.With(remote.Errorf(remote.Terminal, "%d of %d endpoints were not checked because of an internal error of VERNIMP", n, len(endpoints)),
+			cause.DiscoveryScanInternal, map[string]any{"endpoints": n})
+	}
 	return nil
 }
+
+// scanPass is how long one pass of a scan dispatches. A scan can take hours.
+const scanPass = time.Minute
 
 type result struct {
 	outcome, code string
 	sighting      *Sighting
+}
+
+// containedProbe ends a probe that panics alone, so that one server cannot end
+// the scan of all others. That says nothing about the server.
+func (s *Service) containedProbe(ctx context.Context, dialer *netguard.Dialer, ep scanEndpoint, t trust) (got result) {
+	var failed error
+	defer func() {
+		if failed != nil {
+			got = result{outcome: outcomeUnknown, code: cause.DiscoveryScanInternal}
+		}
+	}()
+	defer processwork.Contain(ctx, &failed)
+	return s.probe(ctx, dialer, ep, t)
 }
 
 func (s *Service) probe(ctx context.Context, dialer *netguard.Dialer, ep scanEndpoint, t trust) result {

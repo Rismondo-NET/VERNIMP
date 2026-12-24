@@ -42,7 +42,7 @@ namespace Vernimp.Tests {
         $hash = [byte[]]::new(20)
         $hash[0] = $Number
         $leaf = [pscustomobject]@{
-            RawData = [byte[]]@($Number); HasPrivateKey = $true; Hash = $hash
+            RawData = [byte[]]@($Number); HasPrivateKey = $true; Hash = $hash; NotAfter = [DateTime]::new(2027, $Number, 15, 12, 0, 0, [DateTimeKind]::Utc)
             Thumbprint = [BitConverter]::ToString($hash).Replace('-', ''); Extensions = @{ '2.5.29.37' = 'server' }
         }
         $leaf | Add-Member ScriptMethod GetCertHash { return ,$this.Hash }
@@ -50,6 +50,7 @@ namespace Vernimp.Tests {
         return $leaf
     }
     function Get-Hex($Leaf) { return $Leaf.Thumbprint.ToLowerInvariant() }
+    function Get-PlaceFact($Leaf) { return (Get-Hex $Leaf) + '=' + $Leaf.NotAfter.ToUniversalTime().ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture) }
 
     # One host in memory with every service. Each change to it is a step. The agent can end after any
     # of them ($script:dieAt): from then on nothing of the host answers until the next start.
@@ -69,6 +70,7 @@ namespace Vernimp.Tests {
     function Set-FakeEntry([string] $Address, [int] $Port, [byte[]] $Hash, [string] $AppId, [string] $Mode = 'ip') {
         $script:entries["$Mode|$Address|$Port"] = @{ Mode = $Mode; Name = $Address; Port = $Port; Hash = $Hash; AppId = $AppId; Store = 'My'; Policy = 'standard'; Extended = '' }
     }
+    function Copy-FakeEntry($Entry) { $copy = $Entry.Clone(); $copy.Settings = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Entry.Policy)); $copy.Plain = $Entry.Policy -ceq 'standard'; return $copy }
     function Add-FakeUrl([string] $Url, [string] $Sid) {
         $script:urls.Add(@{ Url = $Url; Port = [int]([regex]::Match($Url, ':([0-9]+)/').Groups[1].Value); Sddl = "D:(A;;GX;;;$Sid)" })
     }
@@ -98,7 +100,7 @@ namespace Vernimp.Tests {
             "$script:wmsvc|IPAddress" = '*'
         }
         foreach ($key in $values.Keys) { $script:registry[$key] = $values[$key] }
-        $script:installed = @{ WMSvc = 'Running'; appproxysvc = 'Running' }
+        $script:installed = @{ WMSvc = 'Running'; appproxysvc = 'Running'; adfssrv = 'Running' }
         # HTTP.sys, and a report server that behaves as its documentation says: it creates a registration
         # only if there is none, and removes it with its last binding.
         $script:entries = @{}; $script:urls = [Collections.Generic.List[object]]::new()
@@ -115,16 +117,26 @@ namespace Vernimp.Tests {
         }
         # The bindings of the proxy and their certificate.
         $script:places = @('fs.example.test:443','fs.example.test:49443','localhost:443','EnterpriseRegistration.example.net:443')
+        $script:clientPort = 0
+        $script:oldPlaces = @{} # server and place => a certificate that no command of the present mode changes
         $script:proxy = $script:old.Thumbprint
+        # An AD FS farm of two servers. The first one is this host and the primary server.
+        $script:farm = [ordered]@{ 'fs1.example.test' = $script:old.Thumbprint; 'fs2.example.test' = $script:old.Thumbprint }
+        $script:communications = $script:old.Thumbprint
+        $script:adfsRole = 'PrimaryComputer'; $script:unreachable = $false; $script:classic = $true
+        $script:farmObjects = $false; $script:nodePlaces = @{}; $script:stuck = @()
+        $script:nodesWithoutKey = @(); $script:nodesWithoutRead = @(); $script:onProbe = {}
         $script:names = @{ $script:old.Thumbprint = @('fs.example.test'); $script:new.Thumbprint = @('*.example.test') }
     }
     function Get-Config {
         # Everything a certificate change can touch, without process numbers.
         $lines = @(
             foreach ($key in $script:registry.Keys) { $value = $script:registry[$key]; "registry $key=" + $(if ($value -is [byte[]]) { ConvertTo-WorkerHex $value } else { $value }) }
-            foreach ($entry in $script:entries.Values) { 'http ' + $entry.Mode + ' ' + $entry.Name + ' ' + $entry.Port + ' ' + $entry.AppId + '=' + (ConvertTo-WorkerHex $entry.Hash) }
+            foreach ($entry in $script:entries.Values) { 'http ' + $entry.Mode + ' ' + $entry.Name + ' ' + $entry.Port + ' ' + $entry.AppId + ' ' + $entry.Policy + ' ' + $entry.Extended + '=' + (ConvertTo-WorkerHex $entry.Hash) }
             foreach ($row in $script:rows) { 'row ' + $row.Application + ' ' + $row.Address + ' ' + $row.Port + '=' + $row.Hash }
             "proxy=$script:proxy"
+            foreach ($node in $script:farm.Keys) { "farm $node=" + $script:farm[$node] }
+            "communications=$script:communications"
             'places ' + ($script:places -join ' ')
             'rights ' + ($script:rights -join ' ')
         )
@@ -138,15 +150,16 @@ namespace Vernimp.Tests {
             'wmsvc' { ConvertTo-WorkerHex $script:registry["$script:wmsvc|SslCertificateHash"]; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq 8172) { ConvertTo-WorkerHex $entry.Hash } } }
             'reporting_services' { $script:rows.Hash; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq 443) { ConvertTo-WorkerHex $entry.Hash } } }
             'wap' { $script:proxy }
+            'adfs' { $script:farm.Values; $script:communications }
         }
-        $count = @{ sql_server = 1; wmsvc = 3; reporting_services = 3; wap = 1 }[$Kind]
+        $count = @{ sql_server = 1; wmsvc = 3; reporting_services = 3; wap = 1; adfs = 3 }[$Kind]
         return (@($values).Count -eq $count -and @($values | Where-Object { $_ -ine $hex }).Count -eq 0)
     }
     function New-TargetContext([string] $Directory) {
         $ctx = New-WorkerContext $Directory $null $null (New-WorkerClock)
         $ctx.ReadOnly = $false
         $ctx.FailureReason = $true; $ctx.FailureDetail = $true
-        $ctx.ConsoleRoles = 'reporting_services+sql_server+sql_server_restart+wap+wmsvc'
+        $ctx.ConsoleRoles = 'adfs+reporting_services+sql_server+sql_server_restart+wap+wmsvc'
         return $ctx
     }
     function Invoke-TargetLease([string] $Id, $Operation) {
@@ -249,7 +262,7 @@ Describe 'Services with their own certificate selection' {
         }
         . Set-HostFunction Get-WorkerLocalService { if ($script:installed.ContainsKey($Name)) { @{ Status = $script:installed[$Name] } } }
         # HTTP.sys
-        . Set-HostFunction Get-WorkerHttpSysPortEntries { Use-Host; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq $Port) { $entry.Clone() } } }
+        . Set-HostFunction Get-WorkerHttpSysPortEntries { Use-Host; foreach ($entry in $script:entries.Values) { if ($entry.Port -eq $Port) { Copy-FakeEntry $entry } } }
         . Set-HostFunction Get-WorkerHttpSysUrls { Use-Host; foreach ($url in $script:urls) { if ($url.Port -eq $Port) { $url } } }
         . Set-HostFunction Read-WorkerHttpSysExtended { $script:entries["$Mode|$Name|$Port"].Extended }
         . Set-HostFunction Set-WorkerServiceHttpSysEntry {
@@ -259,6 +272,14 @@ Describe 'Services with their own certificate selection' {
             if ((ConvertTo-WorkerHex $now.Hash) -cne (ConvertTo-WorkerHex $Entry.Hash)) { throw 'binding_previous_mismatch' }
             $now.Hash = $Hash
             Add-Step ('http ' + $Entry.Name)
+        }
+        . Set-HostFunction Set-WorkerServiceHttpSysSettings {
+            Use-Host
+            . $script:onWrite 'settings'
+            $now = $script:entries[$Entry.Mode + '|' + $Entry.Name + '|' + $Entry.Port]
+            if ((ConvertTo-WorkerHex $now.Hash) -cne (ConvertTo-WorkerHex $Entry.Hash) -or $now.Policy -cne $Entry.Policy) { throw 'binding_previous_mismatch' }
+            $now.Policy = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Settings))
+            Add-Step 'settings'
         }
         . Set-HostFunction Get-WorkerGatewayPortRefusal { '' }
         . Set-HostFunction Test-WorkerWinRMPort { $false }
@@ -287,30 +308,69 @@ Describe 'Services with their own certificate selection' {
                 Add-Step ('create ' + $a.Application)
             } else { throw 'unexpected method' }
         }
-        # Web Application Proxy
-        . Set-HostFunction Get-WorkerProxyBindings { Use-Host; foreach ($place in $script:places) { $name, $port = $place.Split(':'); [pscustomobject]@{ HostName = $name; PortNumber = [int]$port; CertificateHash = $script:proxy } } }
+        # AD FS and Web Application Proxy
+        . Set-HostFunction Get-WorkerFederationBindings { Use-Host; foreach ($place in $script:places) { $name, $port = $place.Split(':'); [pscustomobject]@{ HostName = $name; PortNumber = [int]$port; CertificateHash = $(if ($Kind -ceq 'adfs' -and $script:oldPlaces.ContainsKey("fs1.example.test $place")) { $script:oldPlaces["fs1.example.test $place"] } elseif ($Kind -ceq 'adfs') { $script:farm['fs1.example.test'] } else { $script:proxy }) } } }
+        . Set-HostFunction Get-WorkerLocalFqdn { 'fs1.example.test' }
         . Set-HostFunction Get-WorkerSystemCommand {
-            if ($ModuleName -cne 'WebApplicationProxy' -or $Name -cne 'Set-WebApplicationProxySslCertificate') { throw 'unexpected command' }
-            return {
-                param($Thumbprint, $Confirm, $ErrorAction, $WarningAction)
+            $script:command = $Name
+            # The TLS commands of AD FS change one server after the other.
+            $farm = {
+                param($Thumbprint, $Force, $Confirm, $ErrorAction, $WarningAction)
                 Use-Host
-                $script:commandArguments = "$Confirm $ErrorAction"
-                . $script:onWrite 'proxy'
-                $script:proxy = $Thumbprint
-                Add-Step 'proxy'
+                $script:commandArguments = "$script:command $Force $Confirm $ErrorAction"
+                # A server in $script:stuck keeps its certificate, and the command still returns normally.
+                foreach ($node in @($script:farm.Keys)) { . $script:onWrite $node; if ($node -cnotin $script:stuck) { $script:farm[$node] = $Thumbprint; Add-Step "farm $node" } }
+            }
+            switch -CaseSensitive ("$ModuleName $Name") {
+                'WebApplicationProxy Set-WebApplicationProxySslCertificate' { return {
+                    param($Thumbprint, $Confirm, $ErrorAction, $WarningAction)
+                    Use-Host
+                    $script:commandArguments = "$Confirm $ErrorAction"
+                    . $script:onWrite 'proxy'
+                    $script:proxy = $Thumbprint
+                    Add-Step 'proxy'
+                } }
+                'ADFS Set-AdfsSslCertificate' { return $farm }
+                'ADFS Set-AdfsAlternateTlsClientBinding' { return $farm }
+                'ADFS Set-AdfsCertificate' { return {
+                    param($CertificateType, $Thumbprint, [switch] $Confirm, $ErrorAction, $WarningAction)
+                    Use-Host
+                    if ($CertificateType -cne 'Service-Communications') { throw 'a token certificate was changed' }
+                    . $script:onWrite 'communications'
+                    $script:communications = $Thumbprint
+                    Add-Step 'communications'
+                } }
+                'ADFS Get-AdfsCertificate' { return { param($CertificateType, $ErrorAction) Use-Host; if ($CertificateType -cne 'Service-Communications') { throw 'a token certificate was read' }; [pscustomobject]@{ Thumbprint = $script:communications } } }
+                'ADFS Get-AdfsSyncProperties' { return { param($ErrorAction) Use-Host; [pscustomobject]@{ Role = $script:adfsRole } } }
+                'ADFS Get-AdfsProperties' { return { param($ErrorAction) Use-Host; if (!$script:clientPort) { throw 'AD FS did not answer' }; [pscustomobject]@{ TlsClientPort = $script:clientPort } } }
+                'ADFS Get-AdfsFarmInformation' { return { param($ErrorAction) Use-Host;
+                    # A server of 2025 answers with plain strings in the case of the computer name.
+                    [pscustomobject]@{ FarmNodes = @($script:farm.Keys | ForEach-Object { if ($script:farmObjects) { [pscustomobject]@{ FQDN = $_.ToUpperInvariant() } } else { $_.Replace('fs', 'FS').Replace('example', 'Example') } }) } } }
+                default { throw 'unexpected command' }
             }
         }
+        . Set-HostFunction Invoke-WorkerAdfsNodes {
+            Use-Host
+            . $script:onProbe $Thumbprint
+            if ($script:unreachable) { throw 'no connection' }
+            foreach ($node in $Nodes) {
+                [pscustomobject]@{ PSComputerName = $node; Key = $Thumbprint -and $node -cnotin $script:nodesWithoutKey; Classic = $script:classic; Read = $node -cnotin $script:nodesWithoutRead
+                    Rows = @(foreach ($place in $(if ($script:nodePlaces.ContainsKey($node)) { $script:nodePlaces[$node] } else { $script:places })) { $place.Replace(':', '|') + '=' + $(if ($script:oldPlaces.ContainsKey("$node $place")) { $script:oldPlaces["$node $place"] } else { $script:farm[$node] }) }) }
+            }
+        }
+        . Set-HostFunction Invoke-WorkerAdfsLocal { Use-Host; [pscustomobject]@{ Key = $true; Classic = $script:classic; Read = 'fs1.example.test' -cnotin $script:nodesWithoutRead } }
         . Set-HostFunction Get-WorkerSanDnsNames { $script:names[$Certificate.Thumbprint] }
         $bindings = @{
             sql_server = @{ kind = 'sql_server'; params = @{ instance = 'PROD01' } }
             reporting_services = @{ kind = 'reporting_services'; params = @{ instance = 'SSRS' } }
             wmsvc = @{ kind = 'wmsvc'; params = @{} }
             wap = @{ kind = 'wap'; params = @{} }
+            adfs = @{ kind = 'adfs'; params = @{ nodes = 'fs1.example.test,fs2.example.test' } }
         }
     }
 
     Context 'Delivery and return: <kind>' -ForEach @(
-        @{ kind = 'sql_server'; key = 'sql_server|PROD01' }, @{ kind = 'reporting_services'; key = 'reporting_services|SSRS' }, @{ kind = 'wmsvc'; key = 'wmsvc' }, @{ kind = 'wap'; key = 'wap' }
+        @{ kind = 'sql_server'; key = 'sql_server|PROD01' }, @{ kind = 'reporting_services'; key = 'reporting_services|SSRS' }, @{ kind = 'wmsvc'; key = 'wmsvc' }, @{ kind = 'wap'; key = 'wap' }, @{ kind = 'adfs'; key = 'adfs' }
     ) {
         BeforeEach { $binding = $bindings[$kind] }
 
@@ -335,7 +395,8 @@ Describe 'Services with their own certificate selection' {
             # The key right of the new certificate stays: this service had it.
             (Get-Config) -replace '(?m)^rights .*$','rights ' | Should -BeExactly $before
             # An older agent refuses a kind it does not know, but not a file it does not know.
-            [IO.File]::Exists((Join-Path $directory 'service-changes.jsonl')) | Should -BeTrue
+            [IO.File]::Exists((Join-Path $directory 'service-changes.jsonl')) | Should -Be ($kind -cne 'adfs')
+            [IO.File]::Exists((Join-Path $directory 'service-changes-2.jsonl')) | Should -Be ($kind -ceq 'adfs')
             [IO.File]::Exists((Join-Path $directory 'role-bindings.jsonl')) | Should -BeFalse
             [IO.File]::Exists((Join-Path $directory 'service-bindings.jsonl')) | Should -BeFalse
         }
@@ -371,7 +432,7 @@ Describe 'Services with their own certificate selection' {
         It 'writes nothing when the service changed between the check and the write' {
             # Another administrator is faster, by exactly the time between the record and the write.
             $script:onIntent = { $script:registry[$script:sqlValue] = Get-Hex $script:foreign; $script:rows[1].Hash = Get-Hex $script:foreign
-                $script:entries['ip|::|8172'].Hash = $script:foreign.Hash; $script:proxy = $script:foreign.Thumbprint; $script:theirs = Get-Config }
+                $script:entries['ip|::|8172'].Hash = $script:foreign.Hash; $script:proxy = $script:foreign.Thumbprint; $script:farm['fs2.example.test'] = $script:foreign.Thumbprint; $script:theirs = Get-Config }
             (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'binding_service_changed'
             Get-Config | Should -BeExactly $script:theirs
             $script:steps | Where-Object { $_ -cnotmatch '\A(?:intent|grant|writing|revoke|right_ended|closed unapplied)\z' } | Should -BeNullOrEmpty
@@ -399,19 +460,25 @@ Describe 'Services with their own certificate selection' {
             @{ step = 'back'; next = 'old' }, @{ step = 'start MSSQL$PROD01'; next = 'old' }, @{ step = 'started MSSQL$PROD01'; next = 'old' }, @{ step = 'start SQLAgent$PROD01'; next = 'old' }
             @{ step = 'started SQLAgent$PROD01'; next = 'old' }, @{ step = 'start ExampleReport'; next = 'old' }, @{ step = 'started ExampleReport'; next = 'old' }, @{ step = 'closed unapplied'; next = 'old' }
             @{ step = 'revoke'; next = 'old' }, @{ step = 'right_ended'; next = 'old' }) }
-        @{ title = 'Report server'; kind = 'reporting_services'; start = {}; steps = @(
+        @{ title = 'Report server'; kind = 'reporting_services'; policy = 'standard'; start = {}; steps = @(
             @{ step = 'intent'; next = 'old' }, @{ step = 'remove ReportServerWebService'; next = 'old' }, @{ step = 'remove ReportServerWebApp'; next = 'old' }
             @{ step = 'create ReportServerWebApp'; next = 'old' }, @{ step = 'create ReportServerWebService'; next = 'new' }, @{ step = 'closed applied'; next = 'new' }) }
+        @{ title = 'Report server with HTTP.sys settings'; kind = 'reporting_services'; policy = 'client certificates'; start = {}; steps = @(
+            @{ step = 'intent'; next = 'old' }, @{ step = 'remove ReportServerWebService'; next = 'old' }, @{ step = 'remove ReportServerWebApp'; next = 'old' }
+            @{ step = 'create ReportServerWebApp'; next = 'old' }, @{ step = 'create ReportServerWebService'; next = 'new' }, @{ step = 'settings'; next = 'new' }, @{ step = 'closed applied'; next = 'new' }) }
         @{ title = 'IIS Management Service'; kind = 'wmsvc'; start = {}; steps = @(
             @{ step = 'intent'; next = 'old' }, @{ step = 'http 0.0.0.0'; next = 'old' }, @{ step = 'http ::'; next = 'old' }, @{ step = 'registry'; next = 'new' }, @{ step = 'closed applied'; next = 'new' }) }
         @{ title = 'Web Application Proxy'; kind = 'wap'; start = {}; steps = @(
             @{ step = 'intent'; next = 'old' }, @{ step = 'proxy'; next = 'new' }, @{ step = 'closed applied'; next = 'new' }) }
+        @{ title = 'AD FS'; kind = 'adfs'; start = {}; steps = @(
+            @{ step = 'intent'; next = 'old' }, @{ step = 'farm fs1.example.test'; next = 'old' }, @{ step = 'farm fs2.example.test'; next = 'old' }, @{ step = 'communications'; next = 'new' }, @{ step = 'closed applied'; next = 'new' }) }
     ) {
         BeforeEach {
             $binding = $bindings[$kind]
             $script:onStart = $start
+            if ($kind -ceq 'reporting_services') { $script:entries['ip|0.0.0.0|443'].Policy = $policy }
             # HTTP.sys lists its entries in a fixed order.
-            Mock Get-WorkerHttpSysPortEntries { Use-Host; $keys = [string[]]@($script:entries.Keys); [Array]::Sort($keys, [StringComparer]::Ordinal); foreach ($name in $keys) { if ($script:entries[$name].Port -eq $Port) { $script:entries[$name].Clone() } } }
+            Mock Get-WorkerHttpSysPortEntries { Use-Host; $keys = [string[]]@($script:entries.Keys); [Array]::Sort($keys, [StringComparer]::Ordinal); foreach ($name in $keys) { if ($script:entries[$name].Port -eq $Port) { Copy-FakeEntry $script:entries[$name] } } }
         }
 
         It 'covers every step' {
@@ -427,6 +494,7 @@ Describe 'Services with their own certificate selection' {
                 [void][IO.Directory]::CreateDirectory($directory)
                 New-FakeHost
                 $script:onStart = $start
+                if ($kind -ceq 'reporting_services') { $script:entries['ip|0.0.0.0|443'].Policy = $policy }
                 $script:dieAt = $at
                 $ctx = New-TargetContext $directory
                 $journal = Open-WorkerJournal $directory
@@ -469,6 +537,7 @@ Describe 'Services with their own certificate selection' {
                 } else {
                     Test-Selected $script:new | Should -BeTrue -Because $because
                     @($journal.Written.Values) -join ',' | Should -BeExactly $newFp -Because $because
+                    if ($kind -ceq 'reporting_services') { $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly $policy -Because $because }
                 }
                 # Whatever comes next, the repair is over.
                 $state = (Get-Config) + (Get-Services)
@@ -486,6 +555,7 @@ Describe 'Services with their own certificate selection' {
                     'wmsvc' { $script:registry["$script:wmsvc|SslCertificateHash"] = [byte[]]$script:foreign.Hash }
                     'reporting_services' { $script:entries.Remove('ip|0.0.0.0|443'); $script:rows.Clear(); $script:rows.Add(@{ Application = 'ReportServerWebApp'; Hash = Get-Hex $script:foreign; Address = '0.0.0.0'; Port = 443 })
                         Set-FakeEntry '0.0.0.0' 443 $script:foreign.Hash '1d40ebc7-1983-4ac5-82aa-1e17a7ae9a0e' }
+                    'adfs' { $script:communications = $script:foreign.Thumbprint }
                     default { $script:proxy = $script:foreign.Thumbprint }
                 }
             } }
@@ -494,7 +564,7 @@ Describe 'Services with their own certificate selection' {
                     'sql_server' { $script:registry['SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL|PROD01'] = 'MSSQL17.PROD01'; $script:registry['SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL17.PROD01\MSSQLServer\SuperSocketNetLib|Certificate'] = $script:registry[$script:sqlValue] }
                     'wmsvc' { Set-FakeEntry '192.0.2.10' 8172 $script:old.Hash 'aaaaaaaa-0000-4000-8000-000000000001' }
                     'reporting_services' { $script:rows.Add(@{ Application = 'ReportServerWebApp'; Hash = Get-Hex $script:old; Address = '192.0.2.10'; Port = 443 }) }
-                    'wap' { $script:places += 'portal.example.test:443' }
+                    { $_ -cin @('wap','adfs') } { $script:places += 'portal.example.test:443' }
                 }
             } }
         ) {
@@ -504,6 +574,7 @@ Describe 'Services with their own certificate selection' {
                 [void][IO.Directory]::CreateDirectory($directory)
                 New-FakeHost
                 $script:onStart = $start
+                if ($kind -ceq 'reporting_services') { $script:entries['ip|0.0.0.0|443'].Policy = $policy }
                 $script:dieAt = $at
                 $ctx = New-TargetContext $directory
                 $journal = Open-WorkerJournal $directory
@@ -645,7 +716,7 @@ Describe 'Services with their own certificate selection' {
     # Whatever the agent had done when it ended: a host that it may not change keeps its selection, and
     # services that the agent stopped run again.
     Context 'A host that the agent may not change: <kind>, <why>' -ForEach @(
-        foreach ($kind in @('sql_server','reporting_services')) {
+        foreach ($kind in @('sql_server','reporting_services','adfs')) {
             @{ kind = $kind; why = 'local block'; offline = $false; forbid = { Write-WorkerText (Join-Path $directory 'roles-disabled') 'no' }; allow = { [IO.File]::Delete((Join-Path $directory 'roles-disabled')) } }
             @{ kind = $kind; why = 'read-only mode'; offline = $false; forbid = { $ctx.ReadOnly = $true }; allow = { $ctx.ReadOnly = $false } }
             @{ kind = $kind; why = 'the role was withdrawn'; offline = $false; forbid = { $ctx.ConsoleRoles = 'wmsvc' }; allow = { $ctx.ConsoleRoles = $script:allRoles } }
@@ -661,6 +732,9 @@ Describe 'Services with their own certificate selection' {
                 $directory = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
                 [void][IO.Directory]::CreateDirectory($directory)
                 New-FakeHost
+                # The report server loses these when it creates its registration again.
+                $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'
+                $settings = $script:entries['ip|0.0.0.0|443'].Policy
                 $ctx = New-TargetContext $directory
                 $script:allRoles = $ctx.ConsoleRoles
                 $journal = Open-WorkerJournal $directory
@@ -687,6 +761,7 @@ Describe 'Services with their own certificate selection' {
                 . $allow
                 [void](Start-NextAgent)
                 foreach ($open in @(Get-OpenChange)) { $open.held | Should -BeExactly 'binding_service_stop_uncertain' -Because $because }
+                $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly $settings -Because $because
             }
             $held | Should -BeGreaterThan 0
         }
@@ -795,12 +870,26 @@ Describe 'Services with their own certificate selection' {
             @{ what = 'the certificate loses the name for device registration'; reason = 'binding_certificate_names'; change = { $script:names[$script:old.Thumbprint] += 'enterpriseregistration.example.net' } }
             @{ what = 'there is no TLS binding'; reason = 'binding_service_unbound'; change = { $script:places = @() } }
             @{ what = 'it has more bindings than the agent reads'; reason = 'binding_service_too_many'; change = { $script:places += @(1..70 | ForEach-Object { "n$_.example.test:443" }) } }) }
+        @{ kind = 'adfs'; cases = @(
+            @{ what = 'AD FS is not installed'; reason = 'binding_federation_unavailable'; change = { $script:installed.Remove('adfssrv') } }
+            @{ what = 'this is a secondary server'; reason = 'binding_adfs_not_primary'; change = { $script:adfsRole = 'SecondaryComputer' } }
+            @{ what = 'the farm has another server'; reason = 'binding_adfs_farm_differs'; detail = 'fs1.example.test+fs2.example.test+fs3.example.test'; change = { $script:farm['fs3.example.test'] = $script:old.Thumbprint } }
+            @{ what = 'the farm lost a server'; reason = 'binding_adfs_farm_differs'; detail = 'fs1.example.test'; change = { $script:farm.Remove('fs2.example.test') } }
+            @{ what = 'AD FS does not let the agent read it'; reason = 'binding_adfs_farm_unreadable'; change = { $script:adfsRole = '' } }
+            @{ what = 'another server does not answer'; reason = 'binding_adfs_farm_unreadable'; change = { $script:unreachable = $true } }
+            @{ what = 'another server uses another certificate'; reason = 'binding_adfs_node_differs'; detail = 'fs2.example.test'; change = { $script:farm['fs2.example.test'] = $script:foreign.Thumbprint } }
+            @{ what = 'another server does not have the new one'; reason = 'binding_adfs_node_not_ready'; detail = 'fs2.example.test'; change = { $script:nodesWithoutKey = @('fs2.example.test') } }
+            @{ what = 'the service communications certificate would get a newer key'; reason = 'binding_service_key_type'; change = { $script:classic = $false } }
+            @{ what = 'the certificate lacks the service name'; reason = 'binding_certificate_names'; change = { $script:names[$script:new.Thumbprint] = @('other.example.test') } }
+            @{ what = 'there is no TLS binding'; reason = 'binding_service_unbound'; change = { $script:places = @() } }) }
     ) {
         It 'refuses before the first change when <_.what>' -ForEach $cases {
             $binding = $bindings[$kind]
             . $change
             $before = Get-Config
-            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly $reason
+            $result = (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result
+            $result.reason | Should -BeExactly $reason
+            [string]$result['detail'] | Should -BeExactly ([string]$_['detail'])
             Get-Config | Should -BeExactly $before
             $script:steps.Count | Should -Be 0
             @(Get-OpenChange).Count | Should -Be 0
@@ -1377,31 +1466,82 @@ Describe 'Services with their own certificate selection' {
             @(Get-OpenChange)[0].held | Should -BeExactly 'binding_service_unreadable'
         }
 
-        It 'holds the change while other settings of the registration are lost, <what>' -ForEach @(
+        It 'puts the settings of the registration back that the report server lost, <what>' -ForEach @(
             @{ what = 'after a complete run'; dieOn = ''; is = 'new' }
-            @{ what = 'when the agent ended before it compared them'; dieOn = 'create ReportServerWebService'; is = 'new' }
+            @{ what = 'when the agent ended before it put them back'; dieOn = 'create ReportServerWebService'; is = 'new' }
             @{ what = 'when it ended with the registration removed and went back'; dieOn = 'remove ReportServerWebApp'; is = 'old' }
         ) {
             $binding = $bindings.reporting_services
             $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'
             $script:dieOn = $dieOn
+            $report = try { Invoke-TargetBind 'op_deliver' $oldFp $newFp } catch { }
+            if (!$dieOn) { $report.status | Should -BeExactly 'ok' }
+            [void](Start-NextAgent)
+            @(Get-OpenChange).Count | Should -Be 0
+            Test-Selected $(if ($is -ceq 'new') { $script:new } else { $script:old }) | Should -BeTrue
+            $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly 'client certificates'
+            @([IO.Directory]::GetFiles($directory, 'service-settings-*')).Count | Should -Be 0
+            # The next renewal finds the settings again and keeps them too.
+            $before, $after = if ($is -ceq 'new') { $newFp, $oldFp } else { $oldFp, $newFp }
+            $journal = Open-WorkerJournal $directory
+            $journal.Imported[$newFp] = @{ Key = 'test-key' }
+            (Invoke-TargetBind 'op_next' $before $after).status | Should -BeExactly 'ok'
+            $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly 'client certificates'
+        }
+
+        It 'puts them back on every registration of the report server' {
+            $binding = $bindings.reporting_services
+            Set-FakeEntry '::' 443 $script:old.Hash '1d40ebc7-1983-4ac5-82aa-1e17a7ae9a0e'
+            $script:rows.Add(@{ Application = 'ReportServerWebService'; Hash = Get-Hex $script:old; Address = '::'; Port = 443 })
+            $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'; $script:entries['ip|::|443'].Policy = 'no TLS 1.0'
+            Mock Invoke-WorkerReportServerMethod {
+                [void]$script:rows.Remove(@($script:rows | Where-Object { $_.Application -ceq $Arguments.Application -and $_.Address -ceq $Arguments.IPAddress })[0])
+                if (!@($script:rows | Where-Object { $_.Address -ceq $Arguments.IPAddress }).Count) { $script:entries.Remove('ip|' + $Arguments.IPAddress + '|443') }
+            } -ParameterFilter { $Method -ceq 'RemoveSSLCertificateBindings' }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+            $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly 'client certificates'
+            $script:entries['ip|::|443'].Policy | Should -BeExactly 'no TLS 1.0'
+        }
+
+        It 'holds the change while the settings are not back: <what>' -ForEach @(
+            @{ what = 'HTTP.sys refuses them'; arrange = { $script:onWrite = { param($Place) if ($Place -ceq 'settings') { throw 'operation_failed' } } } }
+            @{ what = 'HTTP.sys accepts them and does not keep them'; arrange = { Mock Set-WorkerServiceHttpSysSettings {} } }
+            @{ what = 'a setting that can only be compared is lost'; arrange = { $script:entries['ip|0.0.0.0|443'].Extended = 'a' * 64 } }
+            @{ what = 'an earlier agent began the change and did not record them'; arrange = { $script:dieOn = 'create ReportServerWebService' }; between = { [IO.Directory]::GetFiles($directory, 'service-settings-*') | ForEach-Object { [IO.File]::Delete($_) } } }
+            @{ what = 'the record belongs to another change'; arrange = { $script:dieOn = 'create ReportServerWebService' }; between = { [IO.Directory]::GetFiles($directory, 'service-settings-*') | ForEach-Object { [IO.File]::WriteAllText($_, [IO.File]::ReadAllText($_).Replace('op_deliver', 'op_other')) } } }
+            @{ what = 'somebody made other settings after an interruption'; arrange = { $script:dieOn = 'create ReportServerWebService' }; between = { $script:entries['ip|0.0.0.0|443'].Policy = 'their settings' }; policy = 'their settings' }
+        ) {
+            $binding = $bindings.reporting_services
+            $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'
+            . $arrange
+            $extended = $script:entries['ip|0.0.0.0|443'].Extended
             try { [void](Invoke-TargetBind 'op_deliver' $oldFp $newFp) } catch { }
+            if ($between) { . $between }
             $journal = Start-NextAgent
-            $leaf, $fingerprint = if ($is -ceq 'new') { $script:new; $newFp } else { $script:old; $oldFp }
-            Test-Selected $leaf | Should -BeTrue
+            Test-Selected $script:new | Should -BeTrue
+            if ($policy) { $script:entries['ip|0.0.0.0|443'].Policy | Should -BeExactly $policy }
             (Read-Target).result.reason | Should -BeExactly 'binding_service_settings_changed'
             # A delivery does not take the selection for a result either.
             (Invoke-TargetBind 'op_next' $oldFp $newFp).result.reason | Should -BeExactly 'binding_service_settings_changed'
-            $journal.Written.Count | Should -Be 0
-            # Settings that cannot be read are not taken for unchanged ones.
-            $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'
+            (Open-WorkerJournal $directory).Written.Count | Should -Be 0
+            # An administrator restores them. Settings that cannot be read are not taken for unchanged ones.
+            $script:entries['ip|0.0.0.0|443'].Policy = 'client certificates'; $script:entries['ip|0.0.0.0|443'].Extended = $extended
             Mock Read-WorkerHttpSysExtended { throw 'binding_http_sys_extended_unreadable' }
-            [void](Start-NextAgent)
+            $journal = Start-NextAgent
             @(Get-OpenChange)[0].held | Should -BeExactly 'binding_service_settings_changed'
-            Mock Read-WorkerHttpSysExtended { '' }
+            Mock Read-WorkerHttpSysExtended { $script:entries["$Mode|$Name|$Port"].Extended }
             $journal = Start-NextAgent
             @(Get-OpenChange).Count | Should -Be 0
-            (Read-Target).result.fingerprint | Should -BeExactly $fingerprint
+            (Read-Target).result.fingerprint | Should -BeExactly $newFp
+        }
+
+        It 'changes nothing when the settings cannot be recorded' {
+            $binding = $bindings.reporting_services
+            $before = Get-Config
+            Mock Write-WorkerText { throw 'disk full' }
+            { Invoke-TargetBind 'op_deliver' $oldFp $newFp } | Should -Throw 'journal_fault'
+            Get-Config | Should -BeExactly $before
+            $script:steps.Count | Should -Be 0
         }
 
         It 'changes the IIS Management Service as its setup leaves it, without an application ID' {
@@ -1445,6 +1585,351 @@ Describe 'Services with their own certificate selection' {
         $binding = $bindings.wap
         (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
         $script:commandArguments | Should -BeExactly 'False Stop'
+    }
+
+    Context 'AD FS' {
+        BeforeEach { $binding = $bindings.adfs }
+
+        # The wrong command does not fail. It switches the sign-in mode of the farm and restarts AD FS.
+        It 'uses the command that keeps the sign-in mode: <what>' -ForEach @(
+            @{ what = 'port 49443'; command = 'Set-AdfsSslCertificate'; places = @('fs.example.test:443','fs.example.test:49443','localhost:443','EnterpriseRegistration.example.net:443') }
+            @{ what = 'another port'; command = 'Set-AdfsSslCertificate'; places = @('FS.example.test:443','fs.example.test:50443') }
+            @{ what = 'a service that is called certauth'; command = 'Set-AdfsSslCertificate'; places = @('certauth.example.test:443','certauth.example.test:49443') }
+            @{ what = 'certauth on port 443'; command = 'Set-AdfsAlternateTlsClientBinding'; places = @('fs.example.test:443','CertAuth.fs.example.test:443','localhost:443') }
+        ) {
+            $script:places = $places
+            $script:names[$script:new.Thumbprint] += 'certauth.fs.example.test'
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+            $script:commandArguments | Should -BeExactly "$command True False Stop"
+            (Invoke-TargetBind 'op_restore' $newFp $oldFp).status | Should -BeExactly 'ok'
+            $script:commandArguments | Should -BeExactly "$command True False Stop"
+        }
+
+        It 'refuses when the sign-in mode is not certain, and names the places: <what>' -ForEach @(
+            @{ what = 'both'; places = @('fs.example.test:443','fs.example.test:49443','certauth.fs.example.test:443'); detail = 'certauth.fs.example.test:443=<old>+fs.example.test:49443=<old>' }
+            @{ what = 'neither'; places = @('fs.example.test:443','localhost:443'); detail = 'fs.example.test:443=<old>+localhost:443=<old>' }
+            @{ what = 'certauth of another service'; places = @('fs.example.test:443','certauth.portal.example.test:443'); detail = 'fs.example.test:443=<old>+certauth.portal.example.test:443=<old>' }
+            @{ what = 'a place left behind on the other server only'; places = @('fs.example.test:443','certauth.fs.example.test:443'); other = @('fs.example.test:443','certauth.fs.example.test:443','fs.example.test:49443'); detail = 'certauth.fs.example.test:443=<old>+fs.example.test:49443=<old>' }
+        ) {
+            $script:places = $places
+            if ($_['other']) { $script:nodePlaces['fs2.example.test'] = $other }
+            $before = Get-Config
+            foreach ($report in @((Read-Target), (Invoke-TargetBind 'op_deliver' $oldFp $newFp))) {
+                $report.status | Should -BeExactly 'failed'
+                $report.result.reason | Should -BeExactly 'binding_adfs_mode_unclear'
+                $report.result.detail | Should -BeExactly $detail.Replace('<old>', (Get-PlaceFact $script:old))
+            }
+            Get-Config | Should -BeExactly $before
+            $script:steps.Count | Should -Be 0
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'sends what helps to find the place that is left over, and leaves out what it cannot read' {
+            $script:places = @('fs.example.test:443','certauth.fs.example.test:443','fs.example.test:49443')
+            $script:clientPort = 443
+            foreach ($node in @('fs1.example.test','fs2.example.test')) { $script:oldPlaces["$node fs.example.test:49443"] = $script:foreign.Thumbprint }
+            $certauth = 'certauth.fs.example.test:443=' + (Get-PlaceFact $script:old)
+            (Read-Target).result.detail | Should -BeExactly ($certauth + '+fs.example.test:49443=' + (Get-PlaceFact $script:foreign) + '+clientport=443')
+            # The log takes the same words.
+            { Write-WorkerLog @{ Directory = $directory; Clock = @{ Utc = { [DateTime]::new(2026, 12, 23, 0, 0, 0, [DateTimeKind]::Utc) } } } 'binding_adfs_mode_unclear' (Read-Target).result.detail } | Should -Not -Throw
+            # A certificate that is no longer in the store has no date here.
+            foreach ($node in @('fs1.example.test','fs2.example.test')) { $script:oldPlaces["$node fs.example.test:49443"] = 'ab' * 20 }
+            (Read-Target).result.detail | Should -BeExactly ($certauth + '+fs.example.test:49443=' + 'ab' * 20 + '+clientport=443')
+            # AD FS does not say the port, and the servers show different certificates at one place.
+            $script:clientPort = 0
+            $script:oldPlaces.Remove('fs2.example.test fs.example.test:49443')
+            (Read-Target).result.detail | Should -BeExactly ($certauth + '+fs.example.test:49443')
+        }
+
+        It 'names a place that an earlier mode left behind with its old certificate, before anything else' {
+            # The command of the present mode never updates this place, so waiting for it would never end.
+            $script:places = @('fs.example.test:443','certauth.fs.example.test:443','fs.example.test:49443')
+            foreach ($node in @('fs1.example.test','fs2.example.test')) { $script:oldPlaces["$node fs.example.test:49443"] = $script:foreign.Thumbprint }
+            (Read-Target).result.reason | Should -BeExactly 'binding_adfs_mode_unclear'
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'binding_adfs_mode_unclear'
+            # Removed by hand on every server: the next delivery works.
+            $script:places = @('fs.example.test:443','certauth.fs.example.test:443')
+            $script:names[$script:new.Thumbprint] += 'certauth.fs.example.test'
+            (Invoke-TargetBind 'op_next' $oldFp $newFp).status | Should -BeExactly 'ok'
+        }
+
+        It 'reads the servers of the farm in both forms that Windows gives' {
+            foreach ($objects in @($false, $true)) {
+                $script:farmObjects = $objects
+                (Read-Target).result.fingerprint | Should -BeExactly $oldFp
+            }
+        }
+
+        It 'does not call the farm current while <what>, although this server has the new certificate' -ForEach @(
+            @{ what = 'another server has the old one'; reason = 'binding_adfs_node_differs'; detail = 'fs2.example.test'; change = {} }
+            @{ what = 'another server does not answer'; reason = 'binding_adfs_farm_unreadable'; detail = ''; change = { $script:unreachable = $true } }
+        ) {
+            $script:farm['fs1.example.test'] = $script:new.Thumbprint
+            $script:communications = $script:new.Thumbprint
+            . $change
+            $before = Get-Config
+            $reports = @(
+                Read-Target
+                Invoke-TargetLease 'op_ask' @{ kind = 'read_binding'; binding = $binding; fingerprint = $newFp }
+                Invoke-TargetBind 'op_same' $newFp $newFp
+                Invoke-TargetBind 'op_deliver' $oldFp $newFp
+            )
+            foreach ($report in $reports) {
+                $report.status | Should -BeExactly 'failed'
+                $report.result.reason | Should -BeExactly $reason
+                [string]$report.result['detail'] | Should -BeExactly $detail
+            }
+            Get-Config | Should -BeExactly $before
+            # When every server has it, there is nothing to do.
+            $script:unreachable = $false
+            $script:farm['fs2.example.test'] = $script:new.Thumbprint
+            (Read-Target).result.fingerprint | Should -BeExactly $newFp
+            (Invoke-TargetBind 'op_again' $newFp $newFp).status | Should -BeExactly 'ok'
+            $script:steps.Count | Should -Be 0
+        }
+
+        It 'starts no write when reading the farm used up the time of the lease: <what>' -ForEach @(@{ what = 'delivery' }, @{ what = 'return' }) {
+            $from, $to = $oldFp, $newFp
+            if ($what -ceq 'return') {
+                (Invoke-TargetBind 'op_first' $oldFp $newFp).status | Should -BeExactly 'ok'
+                $from, $to = $newFp, $oldFp
+                $script:steps.Clear()
+            }
+            $before = Get-Selections
+            # The last check of the agent's right to write is at second 105. The read after it takes 19.
+            $script:onIntent = { $script:elapsed = $script:elapsedAtLease + 105; $script:onProbe = { $script:elapsed += 19 } }
+            $script:onWrite = { throw 'a write after the end of the lease' }
+            (Invoke-TargetBind 'op_deliver' $from $to).result.reason | Should -BeExactly 'lease_expired'
+            Get-Selections | Should -BeExactly $before
+            @($script:steps | Where-Object { $_ -clike 'farm *' -or $_ -ceq 'communications' }).Count | Should -Be 0
+            $script:steps | Should -Contain 'closed unapplied'
+            @(Get-OpenChange).Count | Should -Be 0
+            # Ordered again with a new lease, it works.
+            $script:onIntent = {}; $script:onProbe = {}; $script:onWrite = {}
+            (Invoke-TargetBind 'op_next' $from $to).status | Should -BeExactly 'ok'
+        }
+
+        It 'leaves room for the command, more for each server: <seconds> seconds left, <what>' -ForEach @(
+            @{ seconds = 49; what = 'too little'; ok = $false }, @{ seconds = 51; what = 'enough'; ok = $true }
+        ) {
+            # Two servers with 15 seconds each, 10 for service communications, and 10 that every lease keeps.
+            $script:onIntent = { $script:elapsed = $script:elapsedAtLease + 120 - $seconds }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly $(if ($ok) { 'ok' } else { 'failed' })
+            Test-Selected $(if ($ok) { $script:new } else { $script:old }) | Should -BeTrue
+        }
+
+        It 'asks again directly before the command, because loading its module takes time' {
+            $before = Get-Selections
+            Mock Get-WorkerSystemCommand { $script:elapsed += 100; { throw 'a write after the end of the lease' } } -ParameterFilter { $Name -ceq 'Set-AdfsSslCertificate' }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'lease_expired'
+            Get-Selections | Should -BeExactly $before
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'does not start the second command after the end of the lease, and goes back' {
+            $before = Get-Selections
+            $script:onWrite = { param($Node) if ($Node -ceq 'fs2.example.test') { $script:elapsed = $script:elapsedAtLease + 118 } }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'binding_adfs_out_of_time'
+            $script:steps | Should -Not -Contain 'communications'
+            Get-Selections | Should -BeExactly $before
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'asks for the time after it has loaded the second command, not before' {
+            $before = Get-Selections
+            Mock Get-WorkerSystemCommand { $script:elapsed = $script:elapsedAtLease + 121; { throw 'a write after the end of the lease' } } -ParameterFilter { $Name -ceq 'Set-AdfsCertificate' }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'binding_adfs_out_of_time'
+            Get-Selections | Should -BeExactly $before
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'leaves service communications alone while a server still has the old certificate, although the command succeeded' {
+            $before = Get-Selections
+            $script:stuck = @('fs2.example.test')
+            $result = (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result
+            $result.reason | Should -BeExactly 'binding_adfs_node_unchanged'
+            $result.detail | Should -BeExactly 'fs2.example.test'
+            $script:steps | Should -Not -Contain 'communications'
+            Get-Selections | Should -BeExactly $before
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'leaves service communications alone on the way back too, and finishes when the server follows' {
+            (Invoke-TargetBind 'op_first' $oldFp $newFp).status | Should -BeExactly 'ok'
+            $script:steps.Clear()
+            $script:stuck = @('fs2.example.test')
+            (Invoke-TargetBind 'op_restore' $newFp $oldFp).status | Should -BeExactly 'failed'
+            $script:steps | Should -Not -Contain 'communications'
+            $script:communications | Should -BeExactly $script:new.Thumbprint
+            Test-Selected $script:new | Should -BeTrue
+            $script:stuck = @()
+            (Invoke-TargetBind 'op_again' $newFp $oldFp).status | Should -BeExactly 'ok'
+            Test-Selected $script:old | Should -BeTrue
+        }
+
+        It 'holds a split farm after an interruption without a change of service communications' {
+            # The agent ends between the servers, and the way back does not reach the first one.
+            $script:dieOn = 'farm fs1.example.test'
+            try { [void](Invoke-TargetBind 'op_deliver' $oldFp $newFp) } catch { }
+            $script:stuck = @('fs1.example.test')
+            $journal = Start-NextAgent
+            @(Get-OpenChange).Count | Should -Be 1
+            $script:communications | Should -BeExactly $script:old.Thumbprint
+            $script:steps | Should -Not -Contain 'communications'
+            $script:stuck = @()
+            $journal = Start-NextAgent
+            @(Get-OpenChange).Count | Should -Be 0
+            Test-Selected $script:old | Should -BeTrue
+        }
+
+        It 'notes a change of service communications in its log' {
+            Mock Write-WorkerLog { $script:logged += @($Code) }
+            $script:logged = @()
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+            @($script:logged | Where-Object { $_ -ceq 'adfs_communications_changed' }).Count | Should -Be 1
+            Get-WorkerEventText 'adfs_communications_changed' | Should -Match 'restart'
+            $script:communications = $script:foreign.Thumbprint
+            $script:logged = @()
+            (Invoke-TargetBind 'op_restore' $newFp $oldFp).status | Should -BeExactly 'ok'
+            $script:logged | Should -Not -Contain 'adfs_communications_changed'
+        }
+
+        It 'notices that its second journal is missing after a restore' {
+            (Invoke-TargetBind 'op_first' $oldFp $newFp).status | Should -BeExactly 'ok'
+            $path = Join-Path $directory 'service-changes-2.jsonl'
+            [IO.File]::Delete($path)
+            $journal = Open-WorkerJournal $directory
+            $before = Get-Config
+            (Read-Target).result.reason | Should -BeExactly 'binding_adfs_record_missing'
+            foreach ($id in @('op_second','op_third')) {
+                $journal.Imported[$oldFp] = @{ Key = 'test-key' }
+                (Invoke-TargetBind $id $newFp $oldFp).result.reason | Should -BeExactly 'binding_adfs_record_missing'
+                $journal = Start-NextAgent
+            }
+            [IO.File]::Exists($path) | Should -BeFalse
+            Get-Config | Should -BeExactly $before
+            Test-WorkerAgentUpdateBlocked $journal | Should -BeTrue
+            Mock Get-WorkerCodeRelease { $script:offered }
+            foreach ($case in @(@('1.1.42', $false), @('1.1.43', $true))) { $script:offered = $case[0]; Test-WorkerReadsServiceBindings 'unused' $journal | Should -Be $case[1] -Because $case[0] }
+            # Other services of this host do not wait for it.
+            $binding = $bindings.wap
+            (Read-Target).result.fingerprint | Should -BeExactly $oldFp
+            # An administrator looks at the farm and releases it.
+            $binding = $bindings.adfs
+            Mock Test-WorkerInputRedirected { $false }
+            Mock Write-Host { $script:shown += "$Object`n" }
+            $script:shown = ''
+            { Clear-WorkerHttpSysAppIntents $ctx { 'no' } -Service } | Should -Throw 'worker_hold_clear_cancelled'
+            [IO.File]::Exists($path) | Should -BeFalse
+            Clear-WorkerHttpSysAppIntents $ctx { 'CLEAR' } -Service | Should -BeExactly 'AD FS'
+            $script:shown | Should -Match 'service-changes-2\.jsonl'
+            # The running agent takes the release over.
+            Test-WorkerAgentUpdateBlocked $journal | Should -BeFalse
+            (Read-Target).result.fingerprint | Should -BeExactly $newFp
+        }
+
+        It 'marks its second journal once, in a way that an older agent reads as an operation without a result' {
+            [void](Read-Target)
+            [IO.File]::Exists((Join-Path $directory 'service-changes-2.jsonl')) | Should -BeFalse
+            (Invoke-TargetBind 'op_first' $oldFp $newFp).status | Should -BeExactly 'ok'
+            (Invoke-TargetBind 'op_second' $newFp $oldFp).status | Should -BeExactly 'ok'
+            $rows = @([IO.File]::ReadAllLines((Join-Path $directory 'journal.jsonl')) | Where-Object { $_ -cmatch 'service_changes_2_started' } | ForEach-Object { ConvertFrom-Json $_ })
+            $rows.Count | Should -Be 1
+            @($rows[0].PSObject.Properties.Name | Sort-Object) -join ' ' | Should -BeExactly 'id phase'
+            $rows[0].phase | Should -BeExactly 'intent'
+        }
+
+        It 'leaves a service communications certificate of its own alone' {
+            $script:communications = $script:foreign.Thumbprint
+            # Only the service communications certificate needs a classic key.
+            $script:classic = $false
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+            $script:communications | Should -BeExactly $script:foreign.Thumbprint
+            @($script:farm.Values | Select-Object -Unique) | Should -BeExactly $script:new.Thumbprint
+            $script:steps | Should -Not -Contain 'communications'
+        }
+
+        It 'goes back when the service cannot read the new key on <node>' -ForEach @(@{ node = 'fs1.example.test' }, @{ node = 'fs2.example.test' }) {
+            $before = Get-Config
+            $script:nodesWithoutRead = @($node)
+            $result = (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result
+            $result.reason | Should -BeExactly 'binding_adfs_key_access'
+            $result.detail | Should -BeExactly $node
+            Get-Config | Should -BeExactly $before
+            @(Get-OpenChange).Count | Should -Be 0
+        }
+
+        It 'holds the change when a server is lost during it, and finishes when it is back' {
+            $script:onWrite = { param($Node) if ($Node -ceq 'fs2.example.test') { $script:unreachable = $true; throw 'no connection' } }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).result.reason | Should -BeExactly 'binding_service_unreadable'
+            @(Get-OpenChange)[0].held | Should -BeExactly 'binding_service_unreadable'
+            $script:onWrite = {}; $script:unreachable = $false
+            $journal = Start-NextAgent
+            @(Get-OpenChange).Count | Should -Be 0
+            Test-Selected $script:old | Should -BeTrue
+        }
+
+        It 'changes a farm of one server without a connection to others' {
+            $binding.params.nodes = 'fs1.example.test'
+            $script:farm.Remove('fs2.example.test')
+            Mock Invoke-WorkerAdfsNodes { throw 'unexpected' }
+            (Invoke-TargetBind 'op_deliver' $oldFp $newFp).status | Should -BeExactly 'ok'
+        }
+
+        It 'says before the change whether every server has the certificate' {
+            $ask = { Invoke-TargetLease ('op_ask_' + [Guid]::NewGuid().ToString('N')) @{ kind = 'read_binding'; binding = $binding; fingerprint = $newFp } }
+            (& $ask).result.fingerprint | Should -BeExactly $oldFp
+            $script:nodesWithoutKey = @('fs2.example.test')
+            $result = (& $ask).result
+            $result.reason | Should -BeExactly 'binding_adfs_node_not_ready'
+            $result.detail | Should -BeExactly 'fs2.example.test'
+            # A plain read asks only which certificate they use.
+            (Read-Target).result.fingerprint | Should -BeExactly $oldFp
+            $script:steps.Count | Should -Be 0
+        }
+
+        It 'refuses a list of servers that is <what>' -ForEach @(
+            @{ what = 'not sorted'; nodes = 'fs2.example.test,fs1.example.test' }, @{ what = 'doubled'; nodes = 'fs1.example.test,fs1.example.test' }, @{ what = 'in capitals'; nodes = 'FS1.example.test' }
+            @{ what = 'without a domain'; nodes = 'fs1' }, @{ what = 'empty'; nodes = '' }, @{ what = 'too long'; nodes = ((10..42 | ForEach-Object { "fs$_.example.test" }) -join ',') }
+        ) {
+            { Assert-WorkerBinding @{ kind = 'adfs'; params = @{ nodes = $nodes } } } | Should -Throw
+        }
+
+        It 'keeps its open change from an agent that cannot read it, and does not disturb that one' {
+            $script:dieOn = 'farm fs1.example.test'
+            try { [void](Invoke-TargetBind 'op_deliver' $oldFp $newFp) } catch { }
+            $script:dead = $false; $script:dieOn = ''
+            $journal = Open-WorkerJournal $directory
+            [IO.File]::Exists((Join-Path $directory 'service-changes.jsonl')) | Should -BeFalse
+            Mock Get-WorkerCodeRelease { $script:offered }
+            foreach ($case in @(@('1.1.42', $false), @('1.1.43', $true), @('', $false))) {
+                $script:offered = $case[0]
+                Test-WorkerReadsServiceBindings 'unused' $journal | Should -Be $case[1] -Because $case[0]
+            }
+            # Another service of this host does not wait for it.
+            $binding = $bindings.wmsvc
+            $journal.Imported[$newFp] = @{ Key = 'test-key' }
+            (Invoke-TargetBind 'op_other' $oldFp $newFp).status | Should -BeExactly 'ok'
+            @(Get-OpenChange).binding.kind | Should -BeExactly 'adfs'
+        }
+    }
+
+    It 'delivers to another service while a change of <held> is held' -ForEach @(@{ held = 'reporting_services' }, @{ held = 'wmsvc' }, @{ held = 'wap' }, @{ held = 'sql_server' }) {
+        $binding = $bindings[$held]
+        $script:onIntent = { $script:dieAt = $script:steps.Count + 2 }
+        try { [void](Invoke-TargetBind 'op_deliver' $oldFp $newFp) } catch { }
+        $script:onIntent = {}
+        $script:registry[$script:sqlValue] = Get-Hex $script:foreign; $script:proxy = $script:foreign.Thumbprint
+        $script:registry["$script:wmsvc|SslCertificateHash"] = [byte[]]$script:foreign.Hash
+        $script:rows.Add(@{ Application = 'ReportServerWebApp'; Hash = Get-Hex $script:old; Address = '192.0.2.10'; Port = 443 })
+        $journal = Start-NextAgent
+        $journal.Imported[$newFp] = @{ Key = 'test-key' }
+        @(Get-OpenChange)[0].held | Should -BeExactly 'binding_service_changed'
+        $binding = $bindings.adfs
+        (Invoke-TargetBind 'op_other' $oldFp $newFp).status | Should -BeExactly 'ok'
+        @(Get-OpenChange).binding.kind | Should -BeExactly $held
+        $binding = $bindings[$held]
+        (Read-Target).result.reason | Should -BeExactly 'binding_service_changed'
     }
 
     Context 'The record of an open change' {
@@ -1570,6 +2055,30 @@ Describe 'What identifies a state' {
     }
 }
 
+Describe 'What a farm server answers about a certificate' {
+    It 'finds the certificate with its key, and tells the kinds of keys apart' {
+        # Certificate objects of a made-up store. The question itself is the one that the other servers run.
+        $store = Join-Path $TestDrive 'store'
+        Mock Get-ChildItem { $script:leaves } -ParameterFilter { $LiteralPath -ceq $store }
+        Mock Get-CimInstance { [pscustomobject]@{ StartName = 'NT AUTHORITY\SYSTEM' } }
+        $thumbprint = 'A' * 40
+        $classic = [pscustomobject]@{ CspKeyContainerInfo = [pscustomobject]@{ KeyNumber = 'Exchange'; UniqueKeyContainerName = 'vernimp-no-such-key' } }
+        foreach ($case in @(
+            @{ leaves = @(); key = $false; classic = $false }
+            @{ leaves = @([pscustomobject]@{ Thumbprint = $thumbprint; HasPrivateKey = $false; PrivateKey = $null }); key = $false; classic = $false }
+            @{ leaves = @([pscustomobject]@{ Thumbprint = $thumbprint; HasPrivateKey = $true; PrivateKey = $null }); key = $true; classic = $false }
+            @{ leaves = @([pscustomobject]@{ Thumbprint = $thumbprint; HasPrivateKey = $true; PrivateKey = $classic }); key = $true; classic = $true }
+        )) {
+            $script:leaves = $case.leaves
+            $answer = & $script:WorkerAdfsProbe $thumbprint 0 $store
+            $answer.Key | Should -Be $case.key
+            $answer.Classic | Should -Be $case.classic
+            # A key file that cannot be read proves no right.
+            $answer.Read | Should -BeFalse
+        }
+    }
+}
+
 Describe 'The account that reads the key' {
     It 'is the identity of the service, not the account that other services can share' {
         Mock Get-WorkerRegistryValue { 1 }
@@ -1617,7 +2126,7 @@ Describe 'Reporting the service roles' {
         $directory = Join-Path $TestDrive 'consent'
         [void][IO.Directory]::CreateDirectory($directory)
         Save-WorkerRoleConsent $directory
-        [IO.File]::ReadAllText((Join-Path $directory 'delivery-consent.json')) | Should -Not -Match 'reporting_services|sql_server|wap|wmsvc'
+        [IO.File]::ReadAllText((Join-Path $directory 'delivery-consent.json')) | Should -Not -Match 'adfs|reporting_services|sql_server|wap|wmsvc'
         Test-WorkerRestartGrant $directory 'sql_server' '' | Should -BeFalse
         Test-WorkerRestartGrant $directory 'sql_server' 'sql_server' | Should -BeFalse
         Test-WorkerRestartGrant $directory 'sql_server' 'sql_server+sql_server_restart' | Should -BeTrue

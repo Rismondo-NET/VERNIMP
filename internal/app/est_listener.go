@@ -38,7 +38,7 @@ func (a *App) serveEST(ctx context.Context, requests *runtimeRequests) {
 		},
 		func() error {
 			return a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "est", ConditionESTListener,
-				"The EST listener on "+a.Config.ESTListen+" (est_listen) is not open. Devices cannot enroll or renew through EST.")
+				"The EST listener on "+a.Config.ESTListen+" is not open. Devices cannot enroll or renew through EST.")
 		},
 		func(ctx context.Context, l net.Listener) error {
 			srv := a.estServer()

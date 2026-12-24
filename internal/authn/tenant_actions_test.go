@@ -23,7 +23,7 @@ type tenantActs struct {
 	s             *Service
 	clk           *clock.Fake
 	idp           *samldouble.IdP
-	first, second TenantAccess
+	first, second splitCell
 	user          store.User
 	token         string
 }

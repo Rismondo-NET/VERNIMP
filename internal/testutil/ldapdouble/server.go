@@ -65,6 +65,8 @@ type Server struct {
 	Binds                              atomic.Int32
 	Flooded                            atomic.Int64 // bytes
 	Mapped, LowerMapped, GroupReplaced atomic.Bool
+	// ServiceReadsGroups lets the service account see who is in which group.
+	ServiceReadsGroups atomic.Bool
 }
 
 // Resolver maps only the test server's name to loopback.
@@ -316,7 +318,7 @@ func (s *Server) search(conn net.Conn, id, op *ber.Packet, bound string, opt Opt
 			}
 		}
 	}
-	if base == UserDN && scope == ldap.ScopeBaseObject && bound == UserDN {
+	if base == UserDN && scope == ldap.ScopeBaseObject && (bound == UserDN || bound == BindDN && s.ServiceReadsGroups.Load()) {
 		member := (s.Mapped.Load() && filter == "(memberOf="+ldap.EscapeFilter(GroupDN)+")") ||
 			(s.LowerMapped.Load() && filter == "(memberOf="+ldap.EscapeFilter(LowerGroupDN)+")")
 		if member {

@@ -87,6 +87,9 @@ type Service struct {
 	Keys                     *keystore.Keystore
 	Source                   Catalog
 	Dir, Repository, Version string
+	// PublicSource: Repository was chosen in the console and is not the one the
+	// root-owned configuration names, so every request has to say so.
+	PublicSource bool
 	// TokenDir is the tmpfs runtime directory that carries the read token to root.
 	TokenDir   string
 	CanCheck   func(context.Context) error
@@ -618,7 +621,7 @@ func (s *Service) Request(ctx context.Context, actor, action, version string, re
 	if err != nil {
 		return err
 	}
-	r := Request{ID: store.NewID("update"), Action: action, Version: version, ReleaseID: releaseID}
+	r := Request{ID: store.NewID("update"), Action: action, Version: version, ReleaseID: releaseID, PublicSource: s.PublicSource}
 	if action == "prepare" {
 		r.Token, err = s.token(ctx, p)
 		if err != nil {

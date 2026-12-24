@@ -190,6 +190,12 @@ func stagePlatform(ctx context.Context, source *sql.Tx, path string, keys *keyst
 		if err := stageConsoleAddresses(ctx, source, tx); err != nil {
 			return err
 		}
+		if err := store.StageServerSettings(ctx, source, tx); err != nil {
+			return err
+		}
+		if err := store.StageConfirmAgain(ctx, source, tx); err != nil {
+			return err
+		}
 		if err := store.StageMigrationDirectory(ctx, source, tx); err != nil {
 			return err
 		}

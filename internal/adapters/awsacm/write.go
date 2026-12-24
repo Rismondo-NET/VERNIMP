@@ -20,7 +20,7 @@ func (a *Adapter) Upload(ctx context.Context, t adapters.Target, b adapters.Bind
 	if err != nil {
 		return err
 	}
-	if current.fingerprint == fp {
+	if current.fingerprint == fp && !change.RepairChain {
 		return nil
 	}
 	if current.fingerprint != change.From {

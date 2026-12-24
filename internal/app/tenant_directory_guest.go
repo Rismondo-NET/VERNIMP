@@ -27,7 +27,7 @@ func (a *App) checkGuestCellTx(ctx context.Context, platform, cell *sql.Tx, targ
 // order. Success does not settle it or authorize a session.
 func (a *App) checkMigratedCellTx(ctx context.Context, platform, cell *sql.Tx, target authn.SAMLRevocationTarget, account store.SplitSAMLAccount, b store.SplitCellDirectoryBinding) error {
 	if account.State != store.SplitSAMLAccountEnabled || account.UserID != b.UserID || account.IDPTenant != b.IDPTenant || account.IDPSubject != b.IDPSubject ||
-		!target.Default || target.Generation != 1 || a.checkDirectoryFenceTx(ctx, platform, cell, target, b) != nil || len(a.splitCells) != 1 {
+		!target.Default || target.Generation != 1 || a.checkDirectoryFenceTx(ctx, platform, cell, target, b) != nil || len(a.cells()) != 1 {
 		return store.ErrConflict
 	}
 	var readOnly bool
@@ -38,7 +38,7 @@ func (a *App) checkMigratedCellTx(ctx context.Context, platform, cell *sql.Tx, t
 	if err != nil || u.ID != account.UserID || u.Disabled || u.Retired || u.Role != store.RequestOnlyRole {
 		return store.ErrConflict
 	}
-	child := a.splitCells[0]
+	child := a.cells()[0]
 	if child.Approvals == nil || child.Approvals.DB != child.DB || store.CheckSplitSAMLCellReconcile(ctx, cell, b, authn.SourceDirectory, store.SplitCellDirectoryPresent) != nil {
 		return store.ErrConflict
 	}
@@ -49,6 +49,9 @@ func (a *App) checkDirectoryFenceTx(ctx context.Context, platform, cell *sql.Tx,
 	return a.checkDirectoryGeneration(ctx, platform, cell, target, b, false)
 }
 
+// serving is a sign-in. It goes on while a restore waits for its review: people
+// sign in to do that review, and one tenant's hold is no matter of another. All
+// automatic work checks the holds itself.
 func (a *App) checkDirectoryGeneration(ctx context.Context, platform, cell *sql.Tx, target authn.SAMLRevocationTarget, b store.SplitCellDirectoryBinding, serving bool) error {
 	if ctx == nil || ctx.Err() != nil || a == nil || a.Platform == nil || a.Platform.DB == nil || platform == nil || cell == nil || platform == cell || a.chainAlert.Load() || !ownsPlatformTx(ctx, platform, a.Platform.DB.Path()) {
 		return store.ErrConflict
@@ -56,7 +59,7 @@ func (a *App) checkDirectoryGeneration(ctx context.Context, platform, cell *sql.
 	if target.State != authn.SAMLTargetActive || target.PlatformInstanceID != b.PlatformInstanceID || target.TenantID != b.TenantID || b.Source != authn.SourceDirectory {
 		return store.ErrConflict
 	}
-	if held, err := backup.Quarantined(ctx, platform); err != nil || held || backup.VerifyCurrentSchema(ctx, platform) != nil {
+	if held, err := backup.Quarantined(ctx, platform); err != nil || held && !serving || backup.VerifyCurrentSchema(ctx, platform) != nil {
 		return store.ErrConflict
 	}
 	id, _, err := store.GetInstance(ctx, platform)
@@ -72,7 +75,7 @@ func (a *App) checkDirectoryGeneration(ctx context.Context, platform, cell *sql.
 		return store.ErrConflict
 	}
 	var child *App
-	for _, c := range a.splitCells {
+	for _, c := range a.cells() {
 		if c == nil || c.Cell == nil {
 			return store.ErrConflict
 		}
@@ -93,7 +96,7 @@ func (a *App) checkDirectoryGeneration(ctx context.Context, platform, cell *sql.
 	if held, err := tenantChainHeld(ctx, platform, b.TenantID); err != nil || held {
 		return store.ErrConflict
 	}
-	if held, err := backup.Quarantined(ctx, cell); err != nil || held {
+	if held, err := backup.Quarantined(ctx, cell); err != nil || held && !serving {
 		return store.ErrConflict
 	}
 	return nil
@@ -123,7 +126,7 @@ func (a *App) guestReader(target authn.SAMLRevocationTarget, child *App, pin os.
 // platform writer. The caller retains the registry and file publication fences.
 func (a *App) guestPlatformReader(pin os.FileInfo) func(context.Context) (*store.DB, error) {
 	return func(ctx context.Context) (*store.DB, error) {
-		if a == nil || a.Platform == nil || a.Platform.DB == nil || !filepath.IsAbs(a.splitBase) || len(a.splitCells) == 0 {
+		if a == nil || a.Platform == nil || a.Platform.DB == nil || !filepath.IsAbs(a.splitBase) || len(a.cells()) == 0 {
 			return nil, store.ErrConflict
 		}
 		path := filepath.Join(filepath.Dir(a.splitBase), "platform.db")
@@ -131,7 +134,7 @@ func (a *App) guestPlatformReader(pin os.FileInfo) func(context.Context) (*store
 			return nil, store.ErrConflict
 		}
 		return openGuestReader(ctx, path, pin, func() bool {
-			for _, child := range a.splitCells {
+			for _, child := range a.cells() {
 				if child == nil || child.Cell == nil || child.Platform != a.Platform || child.admission.open() || child.chainAlert.Load() {
 					return false
 				}

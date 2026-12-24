@@ -4,6 +4,7 @@ package tenancy
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
@@ -49,39 +50,56 @@ type Cell struct {
 
 var ErrUnavailable = errors.New("tenancy: cell unavailable")
 
-// Registry is immutable after construction. Only fully wired cells are
-// published. There is no default lookup, even with exactly one cell.
+// Registry publishes only fully wired cells. The set of a split installation
+// changes as a whole when a tenant opens or closes; a published map is never
+// written. There is no default lookup, even with exactly one cell.
 type Registry struct {
 	platform *Platform
-	cells    map[TenantID]*Cell
+	cells    atomic.Pointer[map[TenantID]*Cell]
 }
 
 func NewRegistry(p *Platform, c *Cell) (*Registry, error) {
 	if !wired(p, c) || c.ID != Combined {
 		return nil, ErrUnavailable
 	}
-	return &Registry{platform: p, cells: map[TenantID]*Cell{c.ID: c}}, nil
+	r := &Registry{platform: p}
+	r.cells.Store(&map[TenantID]*Cell{c.ID: c})
+	return r, nil
 }
 
-// NewSplitRegistry publishes one immutable generation. Even a completely
+// NewSplitRegistry publishes the tenants that are open. Even a completely
 // quarantined installation can serve platform session operations.
 func NewSplitRegistry(p *Platform, cells ...*Cell) (*Registry, error) {
 	if !platformWired(p) || !p.Auth.PlatformOnly() {
 		return nil, ErrUnavailable
 	}
-	r := &Registry{platform: p, cells: make(map[TenantID]*Cell)}
-	for _, c := range cells {
-		if !wired(p, c) || c.ID == Combined || r.cells[c.ID] != nil {
-			return nil, ErrUnavailable
-		}
-		for _, peer := range r.cells {
-			if peer.DB == c.DB || peer.DB.Path() == c.DB.Path() || peer.Keys.Vault == c.Keys.Vault || peer.Audit == c.Audit {
-				return nil, ErrUnavailable
-			}
-		}
-		r.cells[c.ID] = c
+	r := &Registry{platform: p}
+	if err := r.Replace(cells...); err != nil {
+		return nil, err
 	}
 	return r, nil
+}
+
+// Replace publishes another set of open tenants on a split installation. A
+// refused set leaves the published one as it is.
+func (r *Registry) Replace(cells ...*Cell) error {
+	if r == nil || !r.platform.Auth.PlatformOnly() {
+		return ErrUnavailable
+	}
+	next := make(map[TenantID]*Cell, len(cells))
+	for _, c := range cells {
+		if !wired(r.platform, c) || c.ID == Combined || next[c.ID] != nil {
+			return ErrUnavailable
+		}
+		for _, peer := range next {
+			if peer.DB == c.DB || peer.DB.Path() == c.DB.Path() || peer.Keys.Vault == c.Keys.Vault || peer.Audit == c.Audit {
+				return ErrUnavailable
+			}
+		}
+		next[c.ID] = c
+	}
+	r.cells.Store(&next)
+	return nil
 }
 
 func platformWired(p *Platform) bool {
@@ -109,7 +127,11 @@ func (r *Registry) Resolve(id TenantID) (*Cell, error) {
 	if r == nil || id == "" {
 		return nil, ErrUnavailable
 	}
-	c := r.cells[id]
+	cells := r.cells.Load()
+	if cells == nil {
+		return nil, ErrUnavailable
+	}
+	c := (*cells)[id]
 	if !wired(r.platform, c) || c.ID != id || (id != Combined && !c.Available()) {
 		return nil, ErrUnavailable
 	}

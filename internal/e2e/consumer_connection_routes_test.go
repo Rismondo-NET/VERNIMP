@@ -11,6 +11,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/fortios"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/vernimpconsole"
+	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
@@ -108,7 +109,7 @@ func TestConnectionProfileDeletionClosesAlerts(t *testing.T) {
 	}
 	for _, condition := range conditions {
 		w.expect(w.alertFor(condition), "state", "closed")
-		w.expect(closed, condition, "connection deleted")
+		w.expect(closed, condition, audit.ObjectRemoved)
 	}
 }
 

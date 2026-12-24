@@ -1,8 +1,11 @@
 package e2e_test
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"math/big"
 	"net/http"
 	"path/filepath"
@@ -90,8 +93,8 @@ func TestACMDeliveryCreatesOneSlotAndReimportsInPlace(t *testing.T) {
 	}
 	c = w.admin()
 	places := objects(c.must(200, "POST", "/api/v1/connection-profiles/"+conn+"/inventory", nil)["inventory"].(map[string]any)["places"])
-	if len(places) != 1 || places[0]["name"] != arn {
-		t.Fatal("the recovered ARN was not available in connection inventory")
+	if len(places) != 1 || places[0]["name"] != "wildcard" || places[0]["binding"] != awsacm.Kind+"?slot=wildcard" || places[0]["dns_names"] == nil {
+		t.Fatalf("the connection inventory does not show the import by its name and DNS names: %v", places)
 	}
 	delete(input, "lossyRollbackAcknowledgements")
 	c.must(202, "POST", base+"/redeploy", input)
@@ -131,6 +134,126 @@ func TestACMDeliveryCreatesOneSlotAndReimportsInPlace(t *testing.T) {
 		t.Fatal("the missing ARN caused a fresh ACM import")
 	}
 	checkCloudSecrets(w, acmdouble.InitialKey, acmdouble.External, "synthetic-acm-assumed-session", "synthetic-acm-source-session")
+}
+
+// The guided flow imports a new certificate under a name. Later it finds the
+// place by that name and imports to the same ARN again.
+func TestSystemSetupImportsANewCertificateToACM(t *testing.T) {
+	w := cloudWorld(t)
+	c := w.admin()
+	d, conn, slots := configureACM(w, c, acmdouble.Options{}, false)
+	w.connID = conn
+	place := map[string]any{"kind": awsacm.Kind, "params": map[string]string{awsacm.ParamSlot: "shop"}}
+	setup, draft := w.draftSetup(c, map[string]any{"places": []map[string]any{place}, "certificateId": w.certID, "unattended": true})
+	if lost := replacesOf(draft); lost != nil && lost["notice"] != "" {
+		t.Fatalf("the review warns although nothing is there yet: %v", lost)
+	}
+	w.runSetup(c, setup)
+	w.drive()
+	out := w.readSetup(c, setup)
+	_, arn, _, err := slots.ACMSlot(w.ctx, conn, "shop")
+	if err != nil || out["state"] != "finished" || d.Latest(arn) == nil || pki.Fingerprint(d.Latest(arn)) != w.fingerprint() {
+		t.Fatalf("the first import stopped (%v): %v\n%s", err, setupStep(out, "place", 0), w.jobs())
+	}
+	if n, imports, invalid, _ := d.Counts(); n != 1 || imports != 1 || invalid != 0 {
+		t.Fatalf("attempts/imports/invalid signatures = %d/%d/%d", n, imports, invalid)
+	}
+	both := map[string]any{"kind": awsacm.Kind, "params": map[string]string{awsacm.ParamSlot: "shop", awsacm.ParamARN: arn}}
+	check := c.must(200, "POST", setups+"/check", w.setupBody(map[string]any{"places": []map[string]any{both}, "certificateId": w.certID, "unattended": true}))
+	if problems := objects(check["problems"]); len(problems) != 1 || problems[0]["place"] != float64(0) {
+		t.Fatalf("a place with a name and an ARN is not refused there: %v", problems)
+	}
+}
+
+// A replacement at an ARN needs the type and size of key that is there. A new
+// certificate gets it; another one is refused before anything is ordered.
+func TestSystemSetupKeepsTheKeyTypeAtAnARN(t *testing.T) {
+	w := cloudWorld(t)
+	c := w.admin()
+	d, conn, _ := configureACM(w, c, acmdouble.Options{}, false)
+	w.connID = conn
+	seed := func(bits int) string { return seedRSA(w, d, bits) }
+	plan := func(arn string) map[string]any {
+		return w.newPlan(map[string]any{"kind": awsacm.Kind, "params": map[string]string{awsacm.ParamARN: arn}})
+	}
+	arn, orders := seed(2048), w.orders()
+	existing := plan(arn)
+	delete(existing, "caProfileId")
+	delete(existing, "dnsProfileIds")
+	existing["certificateId"] = w.certID
+	for want, body := range map[string]map[string]any{"RSA 2048": existing, "RSA 1024": plan(seed(1024))} {
+		problems := objects(c.must(200, "POST", setups+"/check", w.setupBody(body))["problems"])
+		if len(problems) != 1 || problems[0]["place"] != float64(0) || problems[0]["code"] != "setup_key_differs" || !strings.Contains(fmt.Sprint(problems[0]["message"]), want) {
+			t.Fatalf("the key of the certificate that is there (%s) is not named: %v", want, problems)
+		}
+	}
+	setup, draft := w.draftSetup(c, plan(arn))
+	if problems := objects(reviewOf(draft)["problems"]); len(problems) != 0 || w.orders() != orders {
+		t.Fatalf("a new certificate is refused: %v", problems)
+	}
+	w.runSetup(c, setup)
+	w.drive()
+	out := w.readSetup(c, setup)
+	key, _ := d.Latest(arn).PublicKey.(*rsa.PublicKey)
+	if out["state"] != "finished" || key == nil || key.N.BitLen() != 2048 || w.orders() != orders+1 {
+		t.Fatalf("the replacement stopped: %v\n%s", setupStep(out, "place", 0), w.jobs())
+	}
+}
+
+// seedRSA puts a certificate that VERNIMP does not know into ACM.
+func seedRSA(w *world, d *acmdouble.Double, bits int) string {
+	w.t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	backupOK(w.t, err)
+	leaf := *foreignACMLeaf(w)
+	leaf.SignatureAlgorithm, leaf.PublicKey = x509.UnknownSignatureAlgorithm, &key.PublicKey
+	return d.Seed(signDiscoveryCertificate(w.t, &leaf, &leaf, key, key))
+}
+
+// What counts for a certificate that exists is the key of the version to
+// deliver, then the one its renewals get. An older version of the certificate
+// itself is no exception.
+func TestSystemSetupComparesTheKeyToDeliverAtAnARN(t *testing.T) {
+	w := cloudWorld(t)
+	c := w.admin()
+	d, conn, _ := configureACM(w, c, acmdouble.Options{}, false)
+	w.connID = conn
+	policy := func(key string) {
+		_, err := w.app.DB.SQL().ExecContext(w.ctx, `UPDATE certificates SET key_policy=? WHERE id=?`, key, w.certID)
+		backupOK(t, err)
+	}
+	renewed := func(key string) string {
+		policy(key)
+		c.must(202, "POST", "/api/v1/certificates/"+w.certID+"/force-renew", nil)
+		w.drive()
+		v, err := store.LatestVersion(w.ctx, w.app.DB.SQL(), w.certID)
+		backupOK(t, err)
+		leaf, err := pki.ParseCertificatesPEM([]byte(v.LeafPEM))
+		backupOK(t, err)
+		if got := pki.KeyPolicyOf(leaf[0].PublicKey); string(got) != key {
+			t.Fatalf("the renewal has %s, want %s\n%s", got, key, w.jobs())
+		}
+		return d.Seed(leaf[0])
+	}
+	older, newest := renewed("rsa-3072"), renewed("rsa-4096")
+	small, large := seedRSA(w, d, 3072), seedRSA(w, d, 4096)
+	for _, tc := range []struct{ name, policy, arn, want string }{
+		{"another key than the version has", "rsa-3072", small, "The one there has RSA 3072, “lab wildcard” has RSA 4096."},
+		{"renewals with another key", "rsa-3072", large, "“lab wildcard” have RSA 4096, but its renewals use RSA 3072."},
+		{"an older version of it", "rsa-4096", older, "The one there has RSA 3072, “lab wildcard” has RSA 4096."},
+		{"the same key", "rsa-4096", large, ""},
+		{"the version to deliver", "rsa-4096", newest, ""},
+	} {
+		policy(tc.policy)
+		plan := map[string]any{"places": []map[string]any{{"kind": awsacm.Kind, "params": map[string]string{awsacm.ParamARN: tc.arn}}}, "certificateId": w.certID, "unattended": true}
+		problems := objects(c.must(200, "POST", setups+"/check", w.setupBody(plan))["problems"])
+		if tc.want == "" && len(problems) == 0 {
+			continue
+		}
+		if tc.want == "" || len(problems) != 1 || problems[0]["code"] != cause.SetupKeyDiffers || !strings.Contains(fmt.Sprint(problems[0]["message"]), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, problems, tc.want)
+		}
+	}
 }
 
 func TestACMDeliveryParkedOnUnconfirmedSlotAndThrottling(t *testing.T) {

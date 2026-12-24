@@ -44,14 +44,19 @@ func (*Adapter) Manifest() adapters.Manifest {
 	m := adapters.Manifest{
 		Type: Type, DisplayName: "OPNsense",
 		Setup: []string{
-			"Use a dedicated API key and secret in key:secret format. Restrict access to certificate management and the services you intend to update.",
+			"In OPNsense, open System → Access → Users and create a user for VERNIMP. Allow certificates and the services that use them, for example HAProxy.",
+			"Create an API key for this user. The downloaded file holds the key and the secret.",
 		},
+		SignIn:       &adapters.SignIn{Port: 443, Credential: "API key and secret", Format: "key:secret"},
 		Capabilities: adapters.Capabilities{ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true},
 	}
 	for _, k := range bindingKinds {
 		m.BindingKinds = append(m.BindingKinds, adapters.BindingKind{
 			Kind: k.kind, Params: []string{ParamUUID}, Description: k.description, ReadBackOnly: k.kind == KindOpenVPN,
 		})
+		if k.kind == KindOpenVPN {
+			m.BindingKinds[len(m.BindingKinds)-1].Effect = "OpenVPN is reconfigured. Every OpenVPN instance can restart, and clients reconnect."
+		}
 	}
 	return m
 }

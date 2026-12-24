@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -100,5 +102,34 @@ func TestConsoleBackupPublishedWithoutSuccessAudit(t *testing.T) {
 			t.Fatal("the latest manual result did not survive a fresh status read")
 		}
 		s.ConsoleBackup = NewConsoleBackup(path, key, 1, "test", func() bool { return false })
+	}
+}
+
+// A backup that could not clean up behind itself is finished, and says so.
+func TestConsoleBackupReportsCleanup(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "source.db")
+	dbfixture.Seed(t, path)
+	db, err := store.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	clk := clock.NewFake(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC))
+	if err := store.CreateInstance(ctx, db.SQL(), store.NewID("inst"), clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{DB: db, Clock: clk, Audit: audit.New(db, clk)}
+	s.ConsoleBackup = NewInstallationBackup(t.TempDir(), func() bool { return false }, func(context.Context, string) (backup.Record, error) {
+		return backup.Record{Name: "finished"}, cause.With(errors.New("fixture"), "backup_retention_failed", nil)
+	})
+	actor := s.As(Actor{ID: "admin", Role: authz.Admin})
+	status, err := actor.ConsoleBackupStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := actor.CreateBackup(ctx, status.Revision)
+	if err != nil || rec.Name != "finished" || !strings.Contains(rec.Warning, "could not be removed") {
+		t.Fatalf("%+v (%v)", rec, err)
 	}
 }

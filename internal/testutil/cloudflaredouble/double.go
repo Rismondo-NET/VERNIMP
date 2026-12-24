@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 )
 
 // Token is the API token the double accepts.
@@ -48,6 +51,8 @@ type Faults struct {
 	// CreateStatus answers creates with this status and error code, applying
 	// nothing.
 	CreateStatus, CreateCode int
+	// Slow holds back every answer, in real time.
+	Slow time.Duration
 }
 
 type record struct{ ID, Zone, Name, Content string }
@@ -193,6 +198,10 @@ func page(w http.ResponseWriter, r *http.Request, n, limit int) (from, to int, i
 }
 
 func (d *Double) serve(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	slow := d.faults.Slow
+	d.mu.Unlock()
+	_ = clock.Real().Sleep(r.Context(), slow)
 	d.mu.Lock()
 	d.calls = append(d.calls, r.Method+" "+r.URL.Path)
 	f := d.faults

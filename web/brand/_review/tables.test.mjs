@@ -120,13 +120,13 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
     const V = window.Vernimp, demo = V.api.call, base = (await demo('certificates')).certificates[0];
     const day = (n) => new Date(Date.UTC(2026, 5, n)).toISOString();
     window.rows = [['web10', 3, 'Beta CA', '0a01'], ['web2', 1, 'Alpha CA', '0a02'], ['web1', 2, 'Beta CA', '0a03']].map(([name, n, ca, serial]) =>
-      ({ ...base, id: name, name, names: [name + '.example.test'], notAfter: day(n), caProfile: ca, serial, ownerTeamName: 'Team ' + n, totalBindings: n }));
+      ({ ...base, id: name, name, names: [name + '.example.test'], notAfter: day(n), servedNotAfter: day(n), caProfile: ca, serial, ownerTeamName: 'Team ' + n, totalBindings: n }));
     V.api.call = async (method, options) => method === 'certificates' ? { certificates: window.rows } : demo(method, options);
     await V.app.redraw();
   })()`);
   const order = () => page.eval("[...document.querySelectorAll('#certificate-rows tbody tr td:first-child strong')].map(e => e.textContent).join()");
   const labels = () => page.eval("[...document.querySelectorAll('#certificate-rows thead th')].map(e => e.firstElementChild?.firstChild.textContent || e.textContent).join()");
-  assert.equal(await order(), 'web2,web1,web10', 'soonest expiry first');
+  assert.equal(await order(), 'web2,web1,web10', 'all in the same state: soonest end first');
 
   // A heading is a button: Enter sorts, Enter again reverses, and focus stays on it.
   await page.eval("document.querySelector('#certificate-sort-name').focus()");
@@ -146,7 +146,7 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   assert.equal(hash, '#certificates?sort=name&q=web+alpha&ca=Alpha+CA');
   assert.equal(await order(), 'web2');
   await page.eval("location.hash = '#consumers'");
-  await page.wait("document.querySelector('#consumer-filter')", 'consumers', 5000);
+  await page.wait("document.querySelector('#system-filter')", 'systems', 5000);
   await page.eval('history.back()');
   await page.wait("document.querySelector('#certificate-filter')", 'certificates again', 5000);
   assert.equal(await page.eval('location.hash'), hash);
@@ -184,6 +184,12 @@ test('headings, columns, address and keyboard in the browser', async (t) => {
   // Narrow: the headings are gone, a list of orders takes over and nothing hidden takes focus.
   for (const width of [1000, 360]) {
     await page.size(width, 800);
+    // In a narrow window one button opens the choices.
+    if (width === 360) {
+      assert.equal(await page.visible('#certificate-order'), false);
+      await page.click('#certificate-narrow');
+      assert.equal(await page.eval("document.querySelector('#certificate-narrow').getAttribute('aria-expanded')"), 'true');
+    }
     assert.ok(await page.visible('#certificate-order'), 'order list at ' + width);
     assert.equal(await page.eval("getComputedStyle(document.querySelector('#certificate-sort-name')).visibility"), 'hidden');
     await page.fill('#certificate-order', '-expires');

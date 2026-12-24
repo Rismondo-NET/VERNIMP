@@ -8,7 +8,7 @@ import { openReissue } from './renewal-dialog.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 export async function signInWalk(c, ids) {
-  const { browser, server, dev, get, check, hash, signIn, submitForm, confirmDialog, ADMIN, OVERFLOW, CONTRAST, wait } = c;
+  const { browser, server, dev, get, askAgain, check, hash, signIn, submitForm, confirmDialog, ADMIN, OVERFLOW, CONTRAST, wait } = c;
   console.log('\n-- sign in with Microsoft --');
 
   const fixture = async (name) => {
@@ -51,7 +51,8 @@ export async function signInWalk(c, ids) {
   const choose = async (context, who) => {
     const popup = await directory(context);
     await popup.wait(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(who)})`, `the account ${who} at the directory`);
-    await popup.clickText(who);
+    // The click closes this window, which can overtake the answer to the command. So the click comes after the answer.
+    await popup.eval(`void setTimeout(() => [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(who)}).click(), 0)`);
     await windowGone(context);
   };
 
@@ -239,7 +240,7 @@ export async function signInWalk(c, ids) {
   await hash(person, `certificates/${ids.prodCertId}`);
   await person.click('[data-action=standing-approval]');
   await person.wait(`document.querySelector('#standing-form')`, 'the standing-approval form');
-  check('standing approval (Microsoft): no password field, and the dialog says a Microsoft window opens', !(await person.exists('#standing-form-password')) && /opens a Microsoft window/.test(await person.text('#modal')));
+  check('standing approval (Microsoft): no password field, and the dialog says a Microsoft window opens', !(await person.exists('#standing-form-ownPassword')) && /opens a Microsoft window/.test(await person.text('#modal')));
   await person.eval(`document.querySelectorAll('#standing-form [name=bindingIds]').forEach(b=>b.checked||b.click())`);
   await person.fill('#standing-form-reason', 'Check: given by a person of the directory');
   await look(person, 'dialog-standing-approval-microsoft');
@@ -256,15 +257,17 @@ export async function signInWalk(c, ids) {
   check('standing approval (Microsoft): given after signing in again, in the person\'s name', !!(await standingFor(ada.id)), JSON.stringify(await standingFor()));
 
   // The recent directory confirmation covers the next explicitly approved action.
+  await askAgain('1h');
   await hash(person, `certificates/${ids.prodCertId}`);
   await openReissue(person);
-  await confirmDialog(person, 'Reissue and deliver to Production firewall');
-  check('approval dialog (Microsoft): shows recent directory confirmation with no password or typed name', !(await person.exists('#approval-confirm')) && !(await person.exists('#approval-password')) && /Confirmed with your directory sign-in/.test(await person.text('#modal')), await person.text('#modal'));
+  await confirmDialog(person, 'Renew Production shop now');
+  check('approval dialog (Microsoft): shows recent directory confirmation with no password or typed name', !(await person.exists('#approval-confirm')) && !(await person.exists('#approval-password')) && /Confirmed \d\d:\d\d at Microsoft/.test(await person.text('#modal')), await person.text('#modal'));
   await person.click('#action-submit');
   const result = await person.wait(`document.querySelector('#action-error')?.textContent || document.querySelector('#modal').open===false`, 'the reissue request to finish', 60000);
   if (typeof result === 'string') throw new Error(`Microsoft reissue was refused: ${result}`);
   const forced = (await get('/api/v1/approvals')).approvals.find((a) => a.kind === 'single_use' && a.action === 'reissue_deliver' && a.createdBy === ada.id);
   check('approval dialog (Microsoft): reissue uses the approval from the recent confirmation', forced?.state === 'used', JSON.stringify(forced));
+  await askAgain('always');
 
   // A single-use approval the person has given and nothing has spent yet: the page has no button that
   // leaves one behind, so it is made with the console's own calls and confirmation.
@@ -305,7 +308,7 @@ export async function signInWalk(c, ids) {
   check('disable: the person is disabled, the unspent approval is revoked, the standing one stays', (await users()).find((u) => u.id === ada.id)?.disabled === true && approvalsAfter.find((a) => a.id === single.id)?.state === 'revoked' && !!(await standingFor(ada.id)));
   await wait(async () => (await openAlerts()).length === 1, 'the approver_disabled alert');
   await hash(admin, 'alerts');
-  check('alerts: the disabled approver is one alert that links to the certificate', await admin.exists(`[data-alert=approver_disabled] a[href="#certificates/${ids.prodCertId}"]`), await admin.text('[data-alert=approver_disabled]'));
+  check('alerts: the disabled approver is one alert that names the certificate and leads to its approval', /Production shop/.test(await admin.text('[data-alert=approver_disabled]')) && await admin.exists('[data-alert=approver_disabled] a[href^="#approvals"]'), await admin.text('[data-alert=approver_disabled]'));
   await look(admin, 'alerts-approver-disabled');
 
   // The person's open page learns it at its next request; signing in again does not work.
@@ -327,7 +330,7 @@ export async function signInWalk(c, ids) {
   await hash(admin, `certificates/${ids.prodCertId}`);
   await admin.click('[data-action=standing-approval]');
   await admin.wait(`document.querySelector('#standing-form')`, 'the standing-approval form');
-  if (await admin.exists('#standing-form-password')) await admin.fill('#standing-form-password', ADMIN.password);
+  if (await admin.exists('#standing-form-ownPassword')) await admin.fill('#standing-form-ownPassword', ADMIN.password);
   await admin.eval(`document.querySelectorAll('#standing-form [name=bindingIds]').forEach(b=>b.checked||b.click())`);
   await admin.click('#standing-form-submit');
   await admin.wait(`document.querySelector('#modal').open===false`, 'the dialog to close');

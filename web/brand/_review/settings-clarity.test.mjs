@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 // Renders the settings, connection and console-address views in a VM, without a browser.
 function consoleFor(role, scripts, document = undefined) {
@@ -9,8 +10,8 @@ function consoleFor(role, scripts, document = undefined) {
   const V = {
     views: {}, current: { data: {} }, api: { isSample: () => false, keyed: () => ({}) },
     actions: { register: (key, fn) => handlers.set(key, fn) },
-    app: { session: { user: { role } } }, settingsTitle: () => '', consumerTabs: () => '',
-    confirm: { note: () => '' }, consoleTLS: { panel: () => '' }, handlers,
+    app: { session: { user: { role } } }, settingsTitle: () => '',
+    confirm: { note: () => '' }, secure: { href: (id) => '#secure/system/' + id }, consoleTLS: { panel: () => '' }, handlers,
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, document, location: { origin: 'https://console.example.test' }, URL, URLSearchParams, Intl });
   for (const script of ['ui', 'tables', ...scripts]) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
@@ -35,7 +36,7 @@ test('DNS rows keep Test visible and put the credential change behind a keyboard
   const ok = rowOf(text, 'Lab DNS with');
   assert.match(visiblePart(ok), /data-action="test-dns"/);
   assert.doesNotMatch(visiblePart(ok), /data-action="replace-dns"/);
-  assert.match(ok, /<button type="button" popovertarget="dns-actions-a" aria-label="More actions for Lab DNS with a long descriptive name">More<\/button>/);
+  assert.match(ok, /<button type="button" class="icon-button" popovertarget="dns-actions-a" aria-label="More actions for Lab DNS with a long descriptive name"/);
   assert.match(ok, /id="dns-actions-a" class="connection-more" popover>[^]*data-action="replace-dns"/);
   const refused = rowOf(text, 'Refused DNS');
   assert.match(visiblePart(refused), /data-action="replace-dns"/, 'a refused credential shows its fix first');
@@ -63,7 +64,7 @@ test('CA rows keep the next step visible and put the rare actions behind More', 
     V.adcs = { availability: () => '' };
     V.issuingCA = { href: (id) => `#settings/ca/${id}` };
     V.templates = { templateButton: (p) => V.ui.button('Templates…', { action: 'certificate-templates', data: { id: p.id } }) };
-    V.caReissue = { button: (p) => V.ui.linkButton('Reissue certificates…', `#settings/ca/${p.id}/reissue`) };
+    V.caReissue = { button: (p) => role === 'admin' && V.ui.linkButton('Reissue certificates…', `#settings/ca/${p.id}/reissue`) };
     const text = V.views['settings-ca'].render({ caProfiles, entries }).text;
     return (id) => rowOf(text, `CA ${id}<`);
   };
@@ -83,88 +84,56 @@ test('CA rows keep the next step visible and put the rare actions behind More', 
     for (const action of hidden) assert.ok(menu.includes(action), `${id}: ${action} is behind More`);
     assert.equal(menu.includes(`data-action="${first}"`), false, `${id}: no action appears twice`);
   }
-  assert.doesNotMatch(admin('own'), /popover/, 'two actions need no menu');
+  assert.doesNotMatch(admin('own').split('popover>')[0], /href="#settings\/ca\/own\/reissue"|data-action="certificate-templates"/, 'nothing but the menu beside a name that is a link');
   assert.doesNotMatch(rows('viewer')('fresh'), /popover|data-action="(?:test|edit)-ca"/);
 });
 
-test('connection rows put every credential change behind More unless it was refused, and the empty list leads to Hosts', () => {
-  const V = consoleFor('admin', ['model', 'views-settings']);
-  const adapters = [{ type: 'pinned', display_name: 'Gateway', capabilities: {} },
-    { type: 'json', display_name: 'Cloud', capabilities: {}, connection: { outbound_hosts: ['api.example.test'] } }];
-  const base = { environment: 'lab', status: 'ok', pins: [], config: {}, host: 'gw.example.test', port: 443 };
-  const text = V.views.connections.render({ adapters, connectionProfiles: [
-    { ...base, id: 'p', name: 'Pinned gateway', adapter: 'pinned' },
-    { ...base, id: 'j', name: 'Cloud API', adapter: 'json' },
-    { ...base, id: 'r', name: 'Refused API', adapter: 'json', status: 'credential_rejected' },
-  ] }).text;
-  const pinned = rowOf(text, 'Pinned gateway');
-  const readonly = consoleFor('viewer', ['model', 'views-settings']).views.connections.render({ adapters, connectionProfiles: [
-    { ...base, id: 'p', name: 'Pinned gateway', adapter: 'pinned' },
-    { ...base, id: 'j', name: 'Cloud API', adapter: 'json' },
-  ] }).text;
-  assert.match(rowOf(readonly, 'Pinned gateway'), /Pinned keys/);
-  assert.match(readonly, /Cloud API/);
-  assert.doesNotMatch(readonly, /popovertarget="connection-actions-|data-action="replace-connection"/);
-  assert.match(visiblePart(pinned), /Pinned keys/);
-  assert.match(pinned, /popover>[^]*data-action="replace-connection"/);
-  const json = rowOf(text, 'Cloud API');
-  assert.doesNotMatch(visiblePart(json), /data-action="replace-connection"/);
-  assert.match(json, /popovertarget="connection-actions-j"[^]*popover>[^]*data-action="replace-connection"/);
-  const refused = rowOf(text, 'Refused API');
-  assert.match(visiblePart(refused), /data-action="replace-connection"/);
-  assert.match(refused, /popover>[^]*Edit connection…[^]*review=removal[^]*Review deletion…/);
-  assert.doesNotMatch(text, /data-action="delete-connection"/);
-  const empty = V.views.connections.render({ adapters, connectionProfiles: [] }).text;
-  assert.match(empty, /No connections yet[^]*href="#consumers\/connections\/new"[^]*href="#hosts"/);
+test('an address that is known opens its system only in the environment it is marked with, and says which one it is', async () => {
+  const V = consoleFor('admin', ['model', 'pieces', 'views-settings'], { querySelector: () => null });
+  const known = { id: 'a', name: 'Shop firewall', adapter: 'sample', host: 'FW.example.test', port: 443, environment: 'production' };
+  const calls = [], said = [];
+  let spec;
+  V.api.ApiError = class extends Error { constructor(message, fields) { super(message); Object.assign(this, fields); } };
+  V.api.call = async (name) => { calls.push(name); return { connectionProfiles: [known] }; };
+  V.forms = { mount: (_host, given) => { spec = given; } };
+  V.connections.form({}, { reuse: true, adapters: [{ type: 'sample', display_name: 'Sample', capabilities: {} }] });
+  const values = { adapter: 'sample', host: 'fw.example.test', port: 443, environment: 'lab', token: 'typed' };
+  await assert.rejects(spec.onSubmit(values, {}), (error) => error.field === 'environment' && error.message === 'Shop firewall has this address already and is marked Production. Choose Production to open it.');
+  assert.equal((await spec.onSubmit({ ...values, environment: 'production' }, {})).id, 'a');
+  assert.deepEqual(calls, ['connectionProfiles'], 'nothing is created');
 });
 
 test('a saved device can be checked explicitly and a rejected token gets a replacement action', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'views-settings']);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'views-settings', 'views-certs', ...SYSTEM_SCRIPTS]);
   const adapter = { type: 'sample', capabilities: {} };
-  assert.equal(V.connections.testOnSave(adapter)[0].value, undefined);
-  assert.equal(V.connections.testOnSave({ capabilities: { in_process: true } }).length, 0);
-  assert.equal(V.connections.testOnSave({ capabilities: { async_external_actor: true } }).length, 0);
   const profile = { id: 'target', name: 'Lab device', adapter: adapter.type, host: 'device.example.test',
     pins: [], port: 443, environment: 'lab', status: 'ok' };
-  const row = () => V.views.connections.render({ adapters: [adapter], connectionProfiles: [profile] }).text;
-  assert.match(row(), /data-action="test-connection"/);
-  let form, calls = 0;
-  const button = { focus() {} };
-  const host = { isConnected: true, querySelector: () => button };
-  V.forms = { mount(_host, spec) { form = spec; }, created() {} };
-  V.api.call = async (name, { params }) => {
-    calls++;
-    assert.equal(name, 'testConnection');
-    assert.equal(params.id, 'target');
-    throw { cause: { code: 'credential_rejected' } };
-  };
-  let saves = 0;
-  V.views['connection-new'].bind({}, { adapters: [adapter] }, {}, { host, onSaved: () => saves++ });
-  await form.onSuccess(profile, {});
-  assert.equal(calls, 0);
-  await form.onSuccess(profile, { testAfterSave: true });
-  assert.equal(calls, 1);
-  assert.equal(saves, 1);
-  assert.match(host.innerHTML, /was saved[^]*Credential rejected/);
-  button.onclick();
-  assert.equal(saves, 2);
+  const page = () => systemPage(V, null, { connection: { profile, adapter } });
+  assert.match(page(), /data-action="test-connection"/);
+  // A new connection goes on to its system. That page signs in, and says there if the credential is refused.
+  assert.equal(V.views['connection-new'].destination(profile), '#secure/system/target');
+  assert.equal(V.views['connection-new'].destination({ ...profile, certificateCredential: true }), '#consumers/connections/target');
+  assert.match(page(), /href="#secure\/system\/target"[^>]*>Add a certificate…/);
   profile.status = 'credential_rejected';
-  assert.doesNotMatch(row(), /data-action="test-connection"/);
-  assert.match(row(), /data-action="replace-connection"/);
+  // The replacement comes first. The stored credential can be tested again, for a refusal that was not its fault.
+  V.repair = { of: () => null, ask: () => '', step: () => null, control: () => '' };
+  assert.match(page(), /data-action="test-connection"[^>]*>Test the stored credential again…/);
+  assert.match(page(), /data-action="replace-connection"/);
+  assert.doesNotMatch(page(), /class="[^"]*primary[^"]*"[^>]*#secure/, 'nothing can be read before the credential works');
 });
 
 test('credential recovery reviews the stopped delivery before requesting its original job', async () => {
-  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/generic', 'views-settings', 'views-certs']);
+  const V = consoleFor('admin', ['model', 'pieces', 'causes', 'causes/generic', 'views-settings', 'views-certs', ...SYSTEM_SCRIPTS]);
   const failure = { code: 'credential_rejected', summary: 'The device rejected the previous credential.', evidence: { credentialReplaced: true } };
-  const alert = V.causes.block(failure, { href: '#consumers/c', hrefLabel: 'Open consumer' }).text;
+  const alert = V.causes.block(failure, { href: '#consumers/c', hrefLabel: 'Open system' }).text;
   assert.match(alert, /Review the stopped delivery[^]*href="#consumers\/c"/);
   assert.doesNotMatch(alert, /Replace the credential|Nothing calls/);
   const deployment = { id: 'd', jobId: 'j', versionId: 'v', versionNumber: 2, mode: 'deploy', consumerId: 'c',
     certificateName: 'Renewed', consumerName: 'Gateway', certificateId: 'crt', state: 'needs_attention', failure };
   const adapter = { type: 'sample', capabilities: {} };
   const profile = { id: 'p', adapter: 'sample', name: 'Lab device', host: 'gw.example.test', port: 443, environment: 'lab', pins: [], status: 'ok', stoppedDeliveries: [deployment] };
-  const list = V.views.connections.render({ adapters: [adapter], connectionProfiles: [profile] }).text;
-  assert.match(list, /One stopped delivery[^]*Gateway[^]*Renewed[^]*Version 2[^]*data-action="retry-credential-delivery"/);
+  const page = systemPage(V, null, { connection: { profile, adapter } });
+  assert.match(page, /One stopped delivery[^]*Gateway[^]*Renewed[^]*Version 2[^]*data-action="retry-credential-delivery"/);
   const consumer = { id: 'c', connectionProfileId: 'p', name: 'Gateway', bindings: [
     { id: 'b', label: 'Portal', certificateId: 'crt', reviewToken: 'review' },
     { id: 'other', label: 'Other service', certificateId: 'another' },
@@ -231,7 +200,7 @@ test('Windows suggestions use the shared confirmation and revision for the defau
   host.destinationPolicy.groupChoice = 'host';
   host.destinationPolicy.choice = 'admin';
   assert.match(render(), /Certificate requests · Console administrator chooses/);
-  assert.match(render(), /individual host setting takes precedence/);
+  assert.match(render(), /setting of this computer takes precedence/);
   host.destinationPolicy.locked = true;
   assert.match(render(), /Certificate requests · Paused/);
   assert.doesNotMatch(render(), /data-action="host-destination-policy"/);
@@ -397,11 +366,10 @@ test('the console address explains a missing eligible address once and leads to 
   assert.equal(count(none), 1);
   assert.doesNotMatch(none, /No eligible addresses/);
   assert.match(none, /data-action="show-console-certificate"/);
-  assert.match(none, /No installation default\./);
-  assert.doesNotMatch(none, /Installation default Not set/);
-  const withDefault = render({ publicUrl: 'https://vernimp.example.test', defaultUrl: 'https://vernimp.example.test', agentUrl: 'https://vernimp.example.test' });
-  assert.equal(count(withDefault), 1, 'shown in the server panel when agents follow the server address');
-  assert.match(withDefault, /Installation default <code class="break">https:\/\/vernimp.example.test<\/code>\./);
+  assert.match(none, /href="#settings\/server\/console\?setting=public_url"[^>]*>Set server address…/);
+  const withAddress = render({ publicUrl: 'https://vernimp.example.test', agentUrl: 'https://vernimp.example.test' });
+  assert.match(withAddress, /The console cannot confirm that a certificate covers this address\./);
+  assert.match(withAddress, /href="#settings\/server\/console\?setting=public_url"[^>]*>Change server address…/);
   assert.equal(count(render({ options: ['https://a.example.test'] })), 0);
 
   let focused = 0;

@@ -135,27 +135,30 @@ function Get-WorkerIisFtpSettings($Site) {
     $ssl = $Site.GetChildElement('ftpServer').GetChildElement('security').GetChildElement('ssl')
     return @{ Hash = [string]$ssl.GetAttributeValue('serverCertHash'); Store = [string]$ssl.GetAttributeValue('serverCertStoreName') }
 }
-function Get-WorkerNpsThumbprints {
+function Get-WorkerNpsPolicies {
     # The policy file also holds shared secrets. Read it in place, keep nothing but the matches,
-    # and never write, copy or report any other part. Only the EAP configuration is searched.
+    # and never write, copy or report any other part. Only the EAP configuration and the name of
+    # its policy are searched.
     $path = [IO.Path]::Combine([Environment]::SystemDirectory, 'ias\ias.xml')
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'operation_failed' }
     if ([IO.FileInfo]::new($path).Length -gt 16777216) { throw 'operation_failed' }
     $text = [IO.File]::ReadAllText($path)
-    try { return (Find-WorkerNpsThumbprints $text) } finally { $text = $null }
+    try { return (Find-WorkerNpsPolicies $text) } finally { $text = $null }
 }
-function Find-WorkerNpsThumbprints([string] $Text) {
+function Find-WorkerNpsPolicies([string] $Text) {
     # An EAP configuration stores the server certificate as a length of 20 and its SHA-1 hash.
-    $found = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($blob in [regex]::Matches($Text, '(?i)<msEAPConfiguration\b[^>]*>\s*([0-9a-f]{8,65536})\s*</msEAPConfiguration>')) {
-        foreach ($match in [regex]::Matches($blob.Groups[1].Value, '(?i)(?=14000000([0-9a-f]{40}))')) {
+    # It belongs to the last element with a name before it. Without one, all share one entry.
+    $policies = [ordered]@{}; $name = 'EAP'
+    foreach ($item in [regex]::Matches($Text, '(?i)<\w[^<>]*?\sname="([^"<>]+)"|<msEAPConfiguration\b[^>]*>\s*([0-9a-f]{8,65536})\s*</msEAPConfiguration>')) {
+        if ($item.Groups[1].Success) { $name = [Net.WebUtility]::HtmlDecode($item.Groups[1].Value); continue }
+        foreach ($match in [regex]::Matches($item.Groups[2].Value, '(?i)(?=14000000([0-9a-f]{40}))')) {
             # Two characters are one byte. Skip a match in the middle of a byte.
             if ($match.Index % 2) { continue }
-            [void]$found.Add($match.Groups[1].Value.ToUpperInvariant())
-            if ($found.Count -ge 256) { return $found }
+            if (!$policies.Contains($name)) { $policies[$name] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+            [void]$policies[$name].Add($match.Groups[1].Value.ToUpperInvariant())
         }
     }
-    return $found
+    return $policies
 }
 function Get-WorkerServiceStorePath([string] $Service) { return "SOFTWARE\Microsoft\Cryptography\Services\$Service\SystemCertificates\My\Certificates" }
 function Read-WorkerServiceStoreCertificate([string] $Service, [string] $Thumbprint) {
@@ -347,14 +350,15 @@ function Read-WorkerCatalogueService($Scan) {
         'nps' {
             if ($null -eq (Get-WorkerLocalService 'IAS')) { return }
             $Scan.found = $true
-            $unmatched = 0
-            foreach ($thumbprint in @(Get-WorkerNpsThumbprints)) {
+            $policies = Get-WorkerNpsPolicies
+            foreach ($name in $policies.Keys) {
                 # An EAP configuration can also name trusted roots. Only a certificate with a key
                 # in the personal store can be the server's own.
-                $own = @($Scan.certs | Where-Object { $_.Thumbprint -ceq $thumbprint -and $_.HasPrivateKey })
-                if ($own.Count -eq 1) { Add-WorkerServiceUse $Scan 'Network policy EAP' $own[0] } else { $unmatched++ }
+                $own = @($Scan.certs | Where-Object { $_.HasPrivateKey -and $policies[$name].Contains($_.Thumbprint) })
+                foreach ($certificate in $own) { Add-WorkerServiceUse $Scan "Network policy $name" $certificate }
+                # Says nothing about the other policies, so the service counts as read.
+                if (!$own.Count) { Add-WorkerServiceUse $Scan "Network policy $name" -Note 'missing' }
             }
-            if ($unmatched) { Set-WorkerServicePartial $Scan }
         }
         'sql_server' {
             $root = 'SOFTWARE\Microsoft\Microsoft SQL Server'

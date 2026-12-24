@@ -4,6 +4,7 @@
 package adapters
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -94,6 +95,8 @@ type BindingKind struct {
 	Params []string `json:"params"`
 	// OptionalParams lists selector fields that may be left blank in the form.
 	OptionalParams []string `json:"optional_params,omitempty"`
+	// OneOf: exactly one of Params names the place, each for another case.
+	OneOf []ParamChoice `json:"one_of,omitempty"`
 	// PEMTemplates guides setup only. The resulting binding uses the existing
 	// kind, file selectors and mandatory live endpoints.
 	PEMTemplates []PEMTemplate `json:"pem_templates,omitempty"`
@@ -104,7 +107,9 @@ type BindingKind struct {
 	// binding may then name no endpoint; it ends at "bound", never "verified".
 	EndpointOptional   bool `json:"endpoint_optional"`
 	EndpointFromTarget bool `json:"endpoint_from_target,omitempty"`
-	PublicEndpoint     bool `json:"public_endpoint,omitempty"` // public DNS view and public addresses only
+	// DefaultPort is the usual TLS port of the service. The console suggests it.
+	DefaultPort    int  `json:"default_port,omitempty"`
+	PublicEndpoint bool `json:"public_endpoint,omitempty"` // public DNS view and public addresses only
 	// ReadBackOnly places cannot be observed by a TLS probe.
 	ReadBackOnly bool `json:"read_back_only,omitempty"`
 	// CertificateStore: the place is a certificate store on the target, and
@@ -127,6 +132,13 @@ type BindingKind struct {
 	// together, so one that cannot be read stops the others. This place can be
 	// held on the target for longer. Its consumer has no other binding.
 	OwnConsumer bool `json:"own_consumer,omitempty"`
+	// Effect says in one sentence what a delivery does to the users of the
+	// service, for a review before anything is created. Empty: the adapter
+	// changes the selection and asks for no restart or reload.
+	Effect string `json:"effect,omitempty"`
+	// KeepsKey: a certificate here is replaced only by one with a key of the
+	// same type and size. It says so to a person, with the way around it.
+	KeepsKey string `json:"keeps_key,omitempty"`
 }
 
 // Snippet is text the operator applies on the target. In a binding kind,
@@ -158,7 +170,24 @@ type BindingOption struct {
 	Label   string   `json:"label"`
 	Default string   `json:"default"`
 	Values  []string `json:"values"`
+	// Words say in the console what a value means.
+	Words map[string]string `json:"words,omitempty"`
+	// Unlisted: the question has an answer already if the inventory lists the
+	// place, so it is asked only for a place somebody typed.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
+
+// ParamChoice is one of several ways to name a place, each with one parameter.
+type ParamChoice struct {
+	Param string `json:"param"`
+	// Label is the case, Field the name of what is entered for it.
+	Label string `json:"label"`
+	Field string `json:"field"`
+	Hint  string `json:"hint,omitempty"`
+}
+
+// Say returns the words for a value of the option.
+func (o BindingOption) Say(value string) string { return cmp.Or(o.Words[value], value) }
 
 const BindingOptionPrefix = "option."
 
@@ -167,12 +196,16 @@ type Field struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
 	Required    bool   `json:"required"`
-	Description string `json:"description"`
+	Description string `json:"description"` // the label, a noun
+	Hint        string `json:"hint,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 // Manifest describes an adapter.
 type Manifest struct {
+	// Setup is at most three short steps to the credential on the target.
 	Setup        []string      `json:"setup,omitempty"`
+	SignIn       *SignIn       `json:"sign_in,omitempty"`
 	Snippets     []Snippet     `json:"snippets,omitempty"`
 	Type         string        `json:"type"`
 	DisplayName  string        `json:"display_name"`
@@ -180,6 +213,13 @@ type Manifest struct {
 	ConfigSchema []Field       `json:"config_schema"`
 	Capabilities Capabilities  `json:"capabilities"`
 	Connection   *Connection   `json:"connection,omitempty"`
+}
+
+// SignIn says how a target is reached and what it accepts as a credential.
+type SignIn struct {
+	Port       int    `json:"port,omitempty"` // zero if the kind has no usual one
+	Credential string `json:"credential"`     // what the target calls it
+	Format     string `json:"format,omitempty"`
 }
 
 // Connection describes a connection with manifest-controlled hosts. A nil
@@ -286,6 +326,15 @@ type AtomicBindingAdapter interface {
 type ChangeCheck interface {
 	AtomicBindingAdapter
 	CheckChange(context.Context, Target, Binding, Change) error
+}
+
+// WriteCheck is implemented when a target can refuse or postpone one change
+// before it is written. The core asks before it records that the write begins,
+// so a refusal leaves the place as it was and is never undone. CheckWrite writes
+// nothing. Bind and Rollback refuse by themselves what must never be written.
+type WriteCheck interface {
+	Adapter
+	CheckWrite(context.Context, Target, Binding, Change) error
 }
 
 // UploadOutcomeAdapter is implemented when the target keeps every upload
@@ -426,6 +475,11 @@ type Binding struct {
 	Params map[string]string
 }
 
+// PlaceNamer names one place the way its administrator knows it.
+type PlaceNamer interface {
+	PlaceName(Binding) string
+}
+
 // BindingOverlap describes a shared resource that two pairings on the same
 // connection cannot both manage. An empty result allows the pairings.
 type BindingOverlap interface {
@@ -505,6 +559,10 @@ type Inventory struct {
 	// Review is advisory metadata for delivery preview only. Never use it
 	// to authorize a binding change or to prove an object can be retired.
 	Review *ReferenceReview `json:"-"`
+	// Held maps the key of a binding that the target could not read, because it
+	// holds a change there or cannot reach the service, to the reason. Only kinds
+	// with OwnConsumer appear here. Such a binding has no entry in Bindings.
+	Held map[string]error `json:"-"`
 }
 
 // ReferenceReview is supplied by adapters whose inventory includes both
@@ -532,6 +590,7 @@ type InventoryPlace struct {
 	ExternalURL string          `json:"external_url,omitempty"`
 	Thumbprint  string          `json:"thumbprint,omitempty"`
 	Subject     string          `json:"subject,omitempty"`
+	DNSNames    []string        `json:"dns_names,omitempty"` // if Objects does not hold them
 	NotAfter    time.Time       `json:"not_after,omitzero"`
 	Managed     bool            `json:"managed"`
 	Cause       *InventoryIssue `json:"cause,omitempty"`
@@ -560,6 +619,10 @@ type Change struct {
 	// Planned are the selections the plan recorded at this binding, as in
 	// Place.Current. Only atomic bindings carry them, also when restoring.
 	Planned []string
+	// RepairChain asks an atomic adapter to write although the certificate is
+	// selected already (From equals To), because the target reported that it
+	// does not hold the whole chain (State.StoredChains).
+	RepairChain bool
 	// OperationID identifies one recorded upload for UploadOutcomeAdapter. It
 	// stays the same for every repeat until the outcome is known.
 	OperationID string
@@ -587,15 +650,26 @@ type Plan struct {
 	ObjectExists bool     `json:"object_exists"`
 	Changes      []string `json:"changes"`
 	Places       []Place  `json:"places"`
+	// Held are the requested bindings without a place, see Inventory.Held. The
+	// others are planned without them. For a single binding Plan returns the
+	// reason as its error instead.
+	Held map[string]error `json:"-"`
 }
 
 // ErrPreviewNeedsInspection means the preview requires a complete host inspection.
-var ErrPreviewNeedsInspection = errors.New("inspect the host on its Hosts page, then preview again")
+var ErrPreviewNeedsInspection = errors.New("inspect the host on its page under Agents, then preview again")
 
 // InspectionPreviewer plans from recorded observations without contacting the target.
 type InspectionPreviewer interface {
 	PreviewFromInspection(context.Context, Target, Request, []Binding) (Plan, Inventory, time.Time, error)
 }
+
+// PlaceError marks a refusal that concerns one place alone: the target answered,
+// and the other places are not affected. Only kinds with OwnConsumer return it.
+type PlaceError struct{ Err error }
+
+func (e *PlaceError) Error() string { return e.Err.Error() }
+func (e *PlaceError) Unwrap() error { return e.Err }
 
 // State is the result of reading back.
 type State struct {
@@ -607,6 +681,18 @@ type State struct {
 	// target shows as selected there: the delivered one when it is among them,
 	// otherwise the only one. A place where the target cannot say has no entry.
 	Fingerprints map[string]string
+	// Leaves maps a binding key to the certificate that Fingerprints names. A
+	// target with a LossyRollbackNotice fills it, so that a person can be told
+	// which certificate is replaced for good.
+	Leaves map[string]*x509.Certificate `json:"-"`
+	// Refused maps a binding key to the reason why VERNIMP may not write there.
+	// It does not matter while nothing has to change.
+	Refused map[string]error `json:"-"`
+	// StoredChains maps a binding key to the certificates the target says it
+	// keeps behind the selected leaf. A target that does not say has no entry;
+	// an entry without certificates means it keeps none. This is a fact of its
+	// own and never part of Selects.
+	StoredChains map[string][]*x509.Certificate `json:"-"`
 	// EmptySelections marks bindings the target confirmed have no selection.
 	// An absent or blank fingerprint alone is insufficient to confirm that.
 	EmptySelections map[string]bool
@@ -645,6 +731,39 @@ func (s State) Selects(key, object string) bool {
 		}
 	}
 	return false
+}
+
+// MissingChain lists the delivered intermediates that the target reports not to
+// hold at the binding. A target that does not say what it holds is neither
+// complete nor incomplete: reported is false then, and nothing is listed.
+func (s State) MissingChain(key string, delivered pki.Bundle) (missing []*x509.Certificate, reported bool) {
+	stored, reported := s.StoredChains[key]
+	if !reported {
+		return nil, false
+	}
+	return MissingIntermediates(delivered, stored), true
+}
+
+// MissingIntermediates compares what clients need. A target may order the chain
+// differently, keep more certificates, or leave out a root: clients bring that.
+func MissingIntermediates(delivered pki.Bundle, stored []*x509.Certificate) []*x509.Certificate {
+	return slices.DeleteFunc(slices.Clone(delivered.Chain), func(c *x509.Certificate) bool {
+		return c.CheckSignatureFrom(c) == nil || slices.ContainsFunc(stored, c.Equal)
+	})
+}
+
+// ChainRepairNote is the plan entry for a selected certificate whose chain is
+// incomplete on the target.
+func ChainRepairNote(missing []*x509.Certificate) string {
+	names := make([]string, len(missing))
+	for i, c := range missing {
+		names[i] = c.Subject.CommonName
+		if names[i] == "" {
+			names[i] = c.Subject.String()
+		}
+	}
+	return "The certificate is already selected, but the target does not have its intermediate certificate " + strings.Join(names, ", ") +
+		". The delivery writes the same certificate again with its complete chain."
 }
 
 // Adapter is implemented by every target type. Errors are classified with
@@ -776,6 +895,29 @@ func (r *Registry) Get(t string) (Adapter, error) {
 // ReadBackOnly reports whether a saved listener is ineligible as proof.
 func (r *Registry) ReadBackOnly(adapter, kind string) bool {
 	return r != nil && r.readBackOnly[[2]string{adapter, kind}]
+}
+
+// PlaceName is how a sentence names one place of an adapter: its own words when
+// it has some, otherwise what the manifest calls the kind.
+func (r *Registry) PlaceName(adapter string, b Binding) string {
+	a, err := r.Get(adapter)
+	if err != nil {
+		return b.Kind
+	}
+	if n, ok := a.(PlaceNamer); ok {
+		return n.PlaceName(b)
+	}
+	return KindName(a.Manifest(), b.Kind)
+}
+
+// KindName is the manifest's description of a kind without its requirements.
+func KindName(m Manifest, kind string) string {
+	k, ok := m.BindingKind(kind)
+	if !ok || k.Description == "" {
+		return kind
+	}
+	name, _, _ := strings.Cut(k.Description, " (")
+	return name
 }
 
 // ReadBackOnlyKinds returns JSON pairs of adapter and kind for SQL queries.

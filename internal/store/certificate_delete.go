@@ -56,7 +56,7 @@ type CertificateUse struct {
 	OpenRequests int
 	// PendingCSRs are manual signing requests that wait for a certificate.
 	PendingCSRs int
-	// Enrollments are ACME clients or external CSRs the certificate belongs to.
+	// Enrollments are requests of SCEP and EST devices that are not finished.
 	Enrollments int
 	// LiveApprovals are active approvals that name the certificate, one of its
 	// versions, deliveries or jobs, plus every UnreadableApprovals. An approval
@@ -90,9 +90,7 @@ func GetCertificateUse(ctx context.Context, q Querier, id, deletion string, now 
 		(SELECT count(*) FROM certificate_requests WHERE state IN (?2,?3,?4)
 			AND CASE WHEN json_valid(input) THEN json_extract(input,'$.certificateId') END=?1),
 		(SELECT count(*) FROM manual_certificate_requests WHERE certificate_id=?1 AND version_id IS NULL),
-		(SELECT count(*) FROM csr_enrollments WHERE certificate_id=?1)
-			+(SELECT count(*) FROM certificate_public_csrs WHERE certificate_id=?1)
-			+(SELECT count(*) FROM scep_requests WHERE certificate_id=?1)`,
+		(SELECT count(*) FROM scep_requests WHERE certificate_id=?1 AND state IN ('pending','issuing'))`,
 		id, RequestSubmitted, RequestApproved, RequestRunning).
 		Scan(&u.Bindings, &u.Switches, &u.OpenJobs, &u.OpenOrders, &u.OpenRequests, &u.PendingCSRs, &u.Enrollments)
 	if err != nil {
@@ -124,7 +122,7 @@ func certificateApprovals(ctx context.Context, q Querier, id, deletion string, n
 		holds[part] = true
 	}
 	rows, err := q.QueryContext(ctx, `SELECT kind,action,objects,certificate_id,binding_ids FROM approvals
-		WHERE state='active' AND superseded_by='' AND (expires_ms>? OR (kind='standing' AND action='' AND expires_ms=0))`, Ms(now))
+		WHERE state='active' AND superseded_by='' AND `+LiveApprovalExpiry, Ms(now))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -307,7 +305,7 @@ func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion strin
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions WHERE certificate_id=?1)
 		OR EXISTS(SELECT 1 FROM acme_orders WHERE certificate_id=?1) OR EXISTS(SELECT 1 FROM deployments WHERE certificate_id=?1)
 		OR EXISTS(SELECT 1 FROM jobs WHERE subject_id=?1) OR EXISTS(SELECT 1 FROM request_links WHERE certificate_id=?1)
-		OR EXISTS(SELECT 1 FROM certificate_requests WHERE instr(input,?1)>0)
+		OR EXISTS(SELECT 1 FROM certificate_requests WHERE instr(input,?1)>0) OR EXISTS(SELECT 1 FROM scep_requests WHERE certificate_id=?1)
 		OR EXISTS(SELECT 1 FROM approvals WHERE (certificate_id=?1 OR instr(objects,?1)>0) AND action<>?2)`,
 		id, deletion).Scan(&out.Recorded); err != nil {
 		return out, err
@@ -318,6 +316,16 @@ func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion strin
 		res, err = tx.ExecContext(ctx, `UPDATE certificates SET name=?, paused=1, dns_profile_ids='[]', renew_before_days=0,
 			template_id=NULL, template_version_id=NULL, identity=NULL WHERE id=? AND name=? AND archived=1`, name+deletedSuffix(id), id, name)
 	} else {
+		// A signing request without a certificate is no history.
+		for _, statement := range []string{`DELETE FROM csr_enrollments WHERE certificate_id=?`, `DELETE FROM certificate_public_csrs WHERE certificate_id=?`} {
+			if _, err := tx.ExecContext(ctx, statement, id); err != nil {
+				return out, err
+			}
+		}
+		// No version is left that could have a marked key.
+		if _, err := UnmarkLeaked(ctx, tx, id); err != nil {
+			return out, err
+		}
 		res, err = tx.ExecContext(ctx, `DELETE FROM certificates WHERE id=? AND name=? AND archived=1`, id, name)
 	}
 	if err != nil {
@@ -329,4 +337,52 @@ func DeleteCertificate(ctx context.Context, tx *sql.Tx, id, name, deletion strin
 		return out, ErrConflict
 	}
 	return out, nil
+}
+
+// CertificateValidUntil is the end of the latest version of a certificate that
+// is neither expired nor revoked, or zero when none is left. A SCEP or EST
+// device can still renew with a version that was revoked as superseded (4).
+func CertificateValidUntil(ctx context.Context, q Querier, id string, now time.Time) (time.Time, error) {
+	var ms int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(max(v.not_after_ms),0) FROM versions v WHERE v.certificate_id=? AND `+versionStillValid, id, Ms(now)).Scan(&ms)
+	if err != nil || ms == 0 {
+		return time.Time{}, err
+	}
+	return T(ms), nil
+}
+
+// versionStillValid takes the time now. It is false for a revoked version.
+const versionStillValid = `v.not_after_ms>?
+		AND NOT EXISTS(SELECT 1 FROM issuing_ca_revocations r WHERE r.version_id=v.id AND (r.reason_code<>4 OR NOT EXISTS(SELECT 1 FROM scep_requests WHERE version_id=v.id)))
+		AND NOT EXISTS(SELECT 1 FROM acme_revocations r WHERE r.state='revoked' AND r.fingerprint=v.fingerprint AND (r.reason<>4 OR NOT EXISTS(SELECT 1 FROM scep_requests WHERE version_id=v.id)))
+		AND NOT EXISTS(SELECT 1 FROM adcs_requests WHERE revoked_ms IS NOT NULL AND job_id=v.order_id)`
+
+// KeylessValidity is how long a certificate is valid whose key is not stored
+// here, and whether it was issued for a certificate request.
+type KeylessValidity struct {
+	Until time.Time
+	CSR   bool
+}
+
+// KeylessCertificatesValid is CertificateValidUntil for all certificates
+// without a stored key, in one read for the certificate list.
+func KeylessCertificatesValid(ctx context.Context, q Querier, now time.Time) (map[string]KeylessValidity, error) {
+	rows, err := q.QueryContext(ctx, `SELECT v.certificate_id,max(v.not_after_ms),EXISTS(SELECT 1 FROM certificate_public_csrs p WHERE p.certificate_id=v.certificate_id)
+		FROM versions v WHERE v.key_secret_id='' AND `+versionStillValid+` GROUP BY v.certificate_id`, Ms(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]KeylessValidity{}
+	for rows.Next() {
+		var id string
+		var ms int64
+		var v KeylessValidity
+		if err := rows.Scan(&id, &ms, &v.CSR); err != nil {
+			return nil, err
+		}
+		v.Until = T(ms)
+		out[id] = v
+	}
+	return out, rows.Err()
 }

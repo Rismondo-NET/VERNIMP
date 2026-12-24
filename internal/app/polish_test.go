@@ -78,7 +78,7 @@ func TestARestartDoesNotReopenTheConsoleNamesAlert(t *testing.T) {
 	eventually(t, "the name without a certificate is reported", func() bool { _, _, open := history(a); return open == 1 })
 	now := s.clk.Now()
 	fp := seedVersion(t, a, newTestCA(t, now), []string{"console.example.org"}, now.Add(-time.Hour), now.Add(60*24*time.Hour))
-	if err := (consoleHost{a, a}).Select(context.Background(), "console.example.org", fp); err != nil {
+	if err := (consoleHost{a: a, cell: a}).Select(context.Background(), "console.example.org", fp); err != nil {
 		t.Fatal(err)
 	}
 	rows, occurrences, open := history(a)

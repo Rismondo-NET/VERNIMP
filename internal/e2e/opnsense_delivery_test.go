@@ -34,6 +34,9 @@ func TestOPNsenseInventoryUsesOnlyScopedSearchAndDiscardsPrivateFields(t *testin
 		t.Fatal("inventory did not report all discovered places and the one referenced certificate")
 	}
 	for _, place := range p.Inventory.Places {
+		if place.Name != "portal.example.test" {
+			t.Errorf("%s is shown as %q and not by the name in OPNsense", place.Binding, place.Name)
+		}
 		if strings.HasPrefix(place.Binding, "caddy?") {
 			if place.Cause == nil {
 				t.Error("unreadable place has no cause")

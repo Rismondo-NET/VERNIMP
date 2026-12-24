@@ -29,7 +29,7 @@
     binding_http_sys_app_not_applied: "HTTP.sys does not show the requested change",
     binding_http_sys_app_unsettled: "An earlier change on this port is unfinished",
     binding_http_sys_extended_changed: "Extended HTTP.sys settings changed with the certificate",
-    binding_service_payload_required: "This Windows service needs Windows worker payload 1.1.41 or later",
+    binding_service_payload_required: "This Windows service needs a newer Windows agent",
     binding_service_set_failed: "The service configuration did not take the new certificate",
     binding_service_restored: "The service did not run with the new certificate, and the previous one was restored",
     binding_service_down: "The service does not run",
@@ -39,7 +39,7 @@
     binding_service_changed: "Somebody else changed the certificate settings of the service",
     binding_service_unreadable: "The configuration of the service cannot be read completely",
     binding_service_not_restored: "The previous certificate could not be put back",
-    binding_service_blocked: "The previous certificate has to come back, and the agent may not write on this host",
+    binding_service_blocked: "The previous certificate has to come back, and the agent may not write on this computer",
     binding_service_restart_left: "The service may still run with another certificate",
     binding_service_unfinished: "A certificate change of the service was interrupted",
     binding_service_too_many: "The service has more bindings than the agent can read",
@@ -53,9 +53,23 @@
     binding_service_copies_differ: "The service uses more than one certificate",
     binding_service_shared_port: "The port may not belong to this service alone",
     binding_service_settings_changed: "Settings of the service registration changed",
-    binding_report_server_missing: "The host has no report server with this name",
+    binding_report_server_missing: "The computer has no report server with this name",
     binding_management_service_missing: "The IIS Management Service is not installed",
-    binding_federation_unavailable: "Web Application Proxy does not answer",
+    binding_federation_unavailable: "AD FS or Web Application Proxy does not answer",
+    binding_adfs_not_primary: "This computer is not the primary AD FS server",
+    binding_adfs_farm_unreadable: "The AD FS farm or one of its servers cannot be read",
+    binding_adfs_farm_differs: "The AD FS farm has other servers than the place names",
+    binding_adfs_node_not_ready: "Another AD FS server does not have the certificate yet",
+    binding_adfs_node_differs: "The AD FS servers do not use the same certificate",
+    binding_adfs_mode_unclear: "The sign-in mode of AD FS is not certain",
+    binding_adfs_node_unchanged: "An AD FS server did not take the certificate",
+    binding_adfs_out_of_time: "The AD FS farm took too long to change",
+    binding_adfs_record_missing: "The record of AD FS changes is missing on the computer",
+    binding_adfs_key_access: "AD FS cannot read the private key on every server",
+    binding_adfs_host_missing: "The list of AD FS servers does not contain this computer",
+    binding_adfs_node_restricted: "An AD FS server may not be changed through this computer",
+    delivery_window_closed: "The maintenance window is closed",
+    binding_adfs_node_short_name: "A computer with a short name may be an AD FS server",
     binding_certificate_names: "The certificate lacks a name of the service",
     binding_sstp_unavailable: "The RRAS SSTP configuration is unavailable",
     binding_sstp_selection_uncertain: "RRAS and HTTP.sys report different SSTP selections",
@@ -64,7 +78,7 @@
     binding_sstp_http_sys_changed: "The SSTP update changed the expected HTTP.sys registrations",
     binding_rds_module_missing: "The RemoteDesktop module is unavailable",
     binding_rds_role_missing: "The selected local RDS role is unavailable",
-    binding_rds_deployment_not_local: "The RDS deployment includes servers outside the enrolled host",
+    binding_rds_deployment_not_local: "The RDS deployment includes servers outside the enrolled computer",
     binding_rds_web_shared_port: "The RD Web Access registration is missing, shared, or changed",
     binding_rds_set_failed: "RDS did not confirm the role certificate update",
     binding_https_role_scope_changed: "The HTTPS registrations changed during the role update",
@@ -74,20 +88,101 @@
   // consent), the next step says what has to change first and no Retry is offered. The delivery can
   // be started again once that is done.
   const fixed = (text) => ({ retry: false, step: () => ({ text }) });
+  // The names a refusal carries: servers of an AD FS farm, places with a certificate, or services.
+  const named = (c) => String(c?.evidence?.hostDetail || '').split('+').filter(Boolean);
+  const list = (names) => names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  // A name goes into a command only when it cannot mean anything else there.
+  const server = (name) => /^[a-z0-9._-]+(?::[0-9]+)?$/i.test(name);
+  const service = (name) => /^[\w$.@ -]+$/.test(name);
+  const script = 'Run it in an elevated console, in the folder of the agent.';
+  // Indented by six: internal/cause reads the lines with four as labels.
+  const PLACES = {
+      host: (ctx, label) => ctx.host?.href && { href: ctx.host.href, label: label || `Open ${ctx.host.hostname}` },
+      hosts: (_ctx, label) => ({ href: '#hosts', label: label || 'Open Agents' }),
+      consumer: (ctx, label) => ctx.consumerHref && { href: ctx.consumerHref, label: label || 'Open system' },
+      certificate: (ctx, label) => ctx.certificateHref && { href: ctx.certificateHref, label: label || 'Open certificate' },
+  };
+  /**
+   * A Windows service that a person has to repair. `say` finishes the sentence "AD FS on fs1.example.test: …",
+   * `text` is the repair. `main` names the page where VERNIMP offers it ('binding' is the page's own button).
+   * `commands` are the ones for the host. `again` false: a retry of the same delivery can never succeed.
+   */
+  const tooShort = 'The maintenance window is shorter than 15 minutes, so this change does not fit. Make it longer.';
+  const repair = (say, text, { again = true, main = '', label = '', commands, compare, advice, waits } = {}) => ({
+      retry: false, again, waits, names: true,
+      say: (c) => typeof say === 'function' ? say(named(c), c) : say,
+      step: (c, ctx = {}) => {
+        const names = named(c);
+        const words = typeof text === 'function' ? text(names, c, ctx) : text;
+        return {
+          text: words, advice: advice?.(names),
+          after: again && !(waits && ctx.queued) ? window.Vernimp.ui.html`Then check again. VERNIMP reads first and continues the delivery if the cause is gone.${c.evidence?.opensAt
+            ? window.Vernimp.ui.html` It does not check by itself before the maintenance window opens, ${window.Vernimp.ui.when(c.evidence.opensAt)}.` : c.evidence?.windowTooShort && !waits ? ` It does not check by itself. ${tooShort}` : ''}` : '',
+          commands: commands?.(names, ctx) || [], compare: compare?.(names), main: main === 'binding', want: '', primary: true,
+          ...(PLACES[main] ? { want: 'link', ...PLACES[main](ctx, label) } : {}),
+        };
+      },
+  });
+  // A rollback that was refused leaves the new certificate in place.
+  const unchanged = (c) => c.evidence?.restore ? 'The previous certificate was not put back. Every server still uses the new one.' : 'Nothing was changed.';
   // The agent holds the change until the service shows a state the agent knows again.
   // It names the services that ran before the change and did not run when it checked.
-  const held = (text) => ({ retry: false, step: (c) => {
-    const left = String(c?.evidence?.hostDetail || '').split('+').filter(Boolean).join(', ');
-    const start = left ? ` These services ran before the change and did not run when the agent checked: ${left}. Start them in this order before you release the change.` : '';
-    return { text: `${text}${start} Then start the agent service again or deliver again: the agent checks once more. Status-Worker.ps1 on the host shows both states, and Clear-WorkerHold.ps1 -ServiceChange releases the change without that check.` };
-  } });
+  const held = (say, text, { commands, ...more } = {}) => repair(say, (names) => {
+    const stopped = names.length ? ` ${list(names)} ran before the change and ${names.length > 1 ? 'do' : 'does'} not run now. Start ${names.length > 1 ? 'them in this order' : 'it'}.` : '';
+    return `${typeof text === 'function' ? text(names) : text}${stopped} Until this is settled, the agent changes nothing on this service.`;
+  }, { ...more, commands: (names) => [
+    ...(commands || []),
+    ...(names.length && names.every(service) ? [{ title: names.length > 1 ? 'Start the services' : 'Start the service', text: names.map((name) => `Start-Service -Name '${name}'`).join('\n') }] : []),
+    { title: 'Compare the state before and after the change', text: '.\\Status-Worker.ps1', hint: script, folded: true },
+    { title: 'Keep the present state instead', text: '.\\Clear-WorkerHold.ps1 -ServiceChange', hint: `Releases the change without another check. Make sure that every service runs. ${script}`, folded: true },
+  ] });
+  const remoting = (names) => names.filter(server).map((name) => ({ title: `Check PowerShell remoting to ${name}`, text: `Test-WSMan -ComputerName ${name}` }));
+  const certificates = { title: 'Show the certificate places of AD FS', text: 'Get-AdfsSslCertificate' };
+  const registrations = { title: 'Show the certificate registrations', text: 'netsh http show sslcert' };
+  const elsewhere = 'Set this certificate with the configuration tool of the service. VERNIMP cannot change it here.';
+  /**
+   * What the agent read about user sign-in with certificates. AD FS keeps it on certauth and port 443, or on another
+   * port, and a farm that was switched once still has the place of the old way. The console recommends the place
+   * to remove only where the facts agree, and says what they do not show.
+   */
+  function signIn(parts) {
+    const { chip } = window.Vernimp.ui;
+    const port = Number(parts.find((part) => part.startsWith('clientport='))?.slice(11)) || 0;
+    const places = parts.filter((part) => !part.startsWith('clientport=')).map((part) => {
+      const [place, thumbprint = '', day = ''] = part.split('=');
+      return { place, thumbprint, expires: day && `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}T12:00:00Z`, day };
+    });
+    const known = parts.some((part) => part.includes('='));
+    const certauth = places.filter((p) => /^certauth\..+:443$/.test(p.place));
+    const ported = places.filter((p) => !p.place.endsWith(':443'));
+    const both = certauth.length > 0 && ported.length > 0;
+    const pair = both && certauth.length === 1 && ported.length === 1 ? [certauth[0], ported[0]] : null;
+    const set = both && port ? places.find((p) => p.place.endsWith(':' + port) && (port !== 443 || p === certauth[0])) : null;
+    const older = pair && pair[0].day && pair[1].day && pair[0].day !== pair[1].day ? pair[pair[0].day < pair[1].day ? 0 : 1] : null;
+    let left = null;
+    let why = '';
+    if (pair && set) {
+      const other = pair.find((p) => p !== set);
+      if (older === set) why = `AD FS is set to port ${port}, but the certificate there expires earlier. The facts disagree, so VERNIMP cannot tell which one is in use.`;
+      else [left, why] = [other, `AD FS is set to port ${port} for user sign-in${older ? ', and this certificate expires earlier' : ''}.`];
+    } else if (older && !port) [left, why] = [older, 'Its certificate expires earlier. AD FS renews only the place in use. VERNIMP could not read which port AD FS is set to.'];
+    else if (both) why = 'What VERNIMP read does not show which one is in use.';
+    const compare = known && places.map((p) => ({
+      place: p.place, thumbprint: p.thumbprint, expires: p.expires,
+      note: p === set ? chip('success', 'Port that AD FS is set to') : p === left ? chip('warning', 'Probably left over') : '',
+    }));
+    return { both, left, why, port, compare };
+  }
+  const farmList = (names) => names.length ? [{ title: 'Servers of the farm now', text: names.join(', ') }] : [];
   // Pairs, not an object literal: the label table above is the one list of codes (internal/cause checks it).
   const steps = Object.fromEntries([
-    ['worker_role_consent_required', fixed('Nothing was changed. Open Hosts, choose the computer and review Windows service roles. Wait for the agent to confirm before retrying.')],
-    ['binding_ldaps_dc_unavailable', fixed('Nothing was changed. Check that this host is the domain controller named in the binding and that AD DS runs there, then deliver again.')],
+    ['worker_role_consent_required', repair('this service may not be changed on the computer yet', () => window.Vernimp.ui.may('manage')
+      ? 'Nothing was changed. Allow the role of this service and wait until the agent confirms it.'
+      : 'Nothing was changed. Ask an administrator to allow the role of this service on the computer.', { main: 'host', label: 'Review service roles' })],
+    ['binding_ldaps_dc_unavailable', fixed('Nothing was changed. Check that this computer is the domain controller named in the place and that AD DS runs there, then deliver again.')],
     ['binding_ldaps_certificate_name', fixed('Nothing was changed. Choose a certificate that contains the domain controller’s exact DNS name, then deliver again.')],
-    ['binding_ldaps_store_ambiguous', fixed('Nothing was changed. Leave one LDAPS certificate in NTDS Personal on the host, then deliver again.')],
-    ['binding_ldaps_previous_key_missing', fixed('Nothing was changed. The certificate selected today has no usable machine key, so it could not be restored after a failure. Repair it on the host, then deliver again.')],
+    ['binding_ldaps_store_ambiguous', fixed('Nothing was changed. Leave one LDAPS certificate in NTDS Personal on the computer, then deliver again.')],
+    ['binding_ldaps_previous_key_missing', fixed('Nothing was changed. The certificate selected today has no usable machine key, so it could not be restored after a failure. Repair it on the computer, then deliver again.')],
     // NTDS Personal empty is no failure of the host: it is the place a first setup starts from. The check on
     // the binding tells apart a domain controller that already serves a certificate (it can be adopted) from
     // one that serves nothing (a first activation). Nothing is concluded from this answer alone.
@@ -95,8 +190,8 @@
       retry: false,
       step: (c, ctx = {}) => {
         const text = c.evidence?.servedFingerprint
-          ? 'Port 636 serves a certificate, but NTDS Personal is empty, so AD DS takes it from another store. Nothing was changed. Check LDAPS setup on the binding: if the served certificate can be adopted, an administrator pins it in NTDS Personal as a separate, approved first setup.'
-          : 'NTDS Personal is empty and port 636 presented no certificate VERNIMP could read. Nothing was changed. That alone does not show that LDAPS is off. Check LDAPS setup on the binding to find out what the domain controller serves and whether a first activation is possible.';
+          ? 'Port 636 serves a certificate, but NTDS Personal is empty, so AD DS takes it from another store. Nothing was changed. Check LDAPS setup on the place: if the served certificate can be adopted, an administrator pins it in NTDS Personal as a separate, approved first setup.'
+          : 'NTDS Personal is empty and port 636 presented no certificate VERNIMP could read. Nothing was changed. That alone does not show that LDAPS is off. Check LDAPS setup on the place to find out what the domain controller serves and whether a first activation is possible.';
         return ctx.setupHref ? { text, want: 'link', href: ctx.setupHref, label: 'Check LDAPS setup' } : { text };
       },
     }],
@@ -104,49 +199,95 @@
     ['binding_ldaps_selection_uncertain', {
       retry: false,
       step: (_c, ctx = {}) => {
-        const text = 'NTDS Personal and port 636 report different certificates, so the current selection is uncertain. Nothing further was written. Check which certificate the domain controller serves (Check live), settle NTDS Personal on the host, then deliver again.';
+        const text = 'NTDS Personal and port 636 report different certificates, so the current selection is uncertain. Nothing further was written. Check which certificate the domain controller serves (Check live), settle NTDS Personal on the computer, then deliver again.';
         return ctx.setupHref ? { text, want: 'link', href: ctx.setupHref, label: 'Check LDAPS setup' } : { text };
       },
     }],
-    ['binding_sstp_selection_uncertain', fixed('RRAS and HTTP.sys report different selections, so the current state is uncertain. Nothing further was written. Settle the SSTP certificate on the host, then deliver again.')],
-    ['binding_winrm_shared_port', fixed('Nothing was changed. Give WinRM its own HTTPS listener on the host, then deliver again.')],
-    ['binding_winrm_listener_missing', fixed('Nothing was changed. Create exactly one WinRM HTTPS listener for this binding on the host, then deliver again.')],
-    ['binding_sstp_shared_port', fixed('Nothing was changed. Make the port 443 registrations match the selected SSTP owner on the host, then deliver again.')],
-    ['binding_rds_module_missing', fixed('Nothing was changed. Install the RemoteDesktop PowerShell module on the host, then deliver again.')],
-    ['binding_rds_role_missing', fixed('Nothing was changed. The selected RDS role is not on this host. Choose a role that exists here, then deliver again.')],
-    ['binding_rds_deployment_not_local', fixed('Nothing was changed. This RDS deployment includes other servers; VERNIMP changes only the enrolled host. Manage it there, or bind a local role.')],
-    ['binding_iis_ssl_mode_mismatch', fixed('Nothing was changed. Align the IIS binding mode with the pairing, or create a new binding for the current mode.')],
-    ['binding_http_sys_app_payload_required', fixed('Nothing was changed. Update the agent on this host, wait for it to check in, then deliver again.')],
-    ['binding_http_sys_app_missing', fixed('Nothing was changed. Compare the binding with netsh http show sslcert on the host. VERNIMP replaces an existing registration and never creates one.')],
-    ['binding_http_sys_app_reserved', fixed('Nothing was changed. Use the binding type of the role that owns this registration.')],
-    ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare netsh http show sslcert on the host and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the binding again.')],
-    ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port with netsh http show sslcert and restore them. Then release the hold on the host with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.')],
-    ['binding_service_payload_required', fixed('Nothing was changed. Update the agent on this host, wait for it to check in, then deliver again.')],
-    ['binding_service_restored', fixed('The service runs with the previous certificate. Read the event log of the service on the host to find out why it refused the new one. A new delivery restarts the service again.')],
-    ['binding_service_down', held('Start the service on the host now. Its event log says why it does not run. If it does not start with the selected certificate, select the previous one.')],
-    ['binding_service_dependents', held('Start the stopped service on the host. The restarted service itself runs.')],
-    ['binding_service_stop_uncertain', held('Check the stopped service on the host and start it. If it does not start, set the previous certificate and start it again.')],
-    ['binding_service_stop_refused', fixed('The service runs with the previous certificate. Check on the host which service does not stop or is paused, then deliver again. Or remove the restart role and restart the service yourself.')],
-    ['binding_service_changed', held('The agent wrote nothing more. Check the certificate of the service on the host and set the one you want.')],
-    ['binding_service_unreadable', held('The agent wrote nothing more. Check on the host that the service and its management interface answer.')],
-    ['binding_service_not_restored', held('Set the certificate of the service on the host now, with its own configuration tool.')],
-    ['binding_service_blocked', held('Check the mode of this host, its service roles and a local block. The agent continues when it may write again. If the host is to stay as it is, set the certificate of the service on the host yourself.')],
-    ['binding_service_restart_left', held('Restart the service on the host at a suitable time and do not change its network settings after that. Nothing proves that it uses the selected certificate: it was not restarted, or somebody changed its network settings after its last start.')],
-    ['binding_service_too_many', fixed('Nothing was changed. Change the certificate on the host with the configuration tool of the service.')],
-    ['binding_sql_topology_unknown', fixed('Nothing was changed. Open Hosts, remove the role Restart SQL Server and deliver again. Then restart the instance yourself.')],
-    ['binding_service_identity', fixed('Nothing was changed. Run sc.exe sidtype with the name of the service and unrestricted on the host, restart the service, then deliver again.')],
-    ['binding_service_key_type', fixed('Nothing was changed. Choose a certificate with an RSA key for this service. If this one has an RSA key already, renew it and deliver the new version.')],
-    ['binding_sql_instance_missing', fixed('Nothing was changed. Compare the instance name with SQL Server Configuration Manager. Upper and lower case count.')],
-    ['binding_sql_clustered', fixed('Nothing was changed. Set the certificate of a clustered instance with SQL Server Configuration Manager on the cluster.')],
-    ['binding_service_unbound', fixed('Nothing was changed. Create the first certificate binding with the configuration tool of the service, then read the binding again.')],
-    ['binding_service_copies_differ', fixed('Nothing was changed. Select one certificate for all bindings of the service with its own configuration tool, then read the binding again.')],
-    ['binding_service_shared_port', fixed('Nothing was changed. Compare netsh http show sslcert and netsh http show urlacl on the host. Give the service a port of its own, or change its certificate with its own configuration tool.')],
-    ['binding_service_settings_changed', held('Compare netsh http show sslcert on the host with the intended settings and restore them.')],
-    ['binding_report_server_missing', fixed('Nothing was changed. Compare the name with Report Server Configuration Manager.')],
-    ['binding_management_service_missing', fixed('Nothing was changed. Install the service on the host, or remove this binding.')],
-    ['binding_federation_unavailable', fixed('Nothing was changed. Check on the host that the role is installed and its services run, then deliver again.')],
-    ['binding_certificate_names', fixed('Nothing was changed. Renew the certificate with every name that the service uses, then deliver the new version.')],
-    ['binding_iis_payload_required', fixed('Nothing was changed. Update the agent on this host, then deliver again.')],
+    ['binding_sstp_selection_uncertain', fixed('RRAS and HTTP.sys report different selections, so the current state is uncertain. Nothing further was written. Settle the SSTP certificate on the computer, then deliver again.')],
+    ['binding_winrm_shared_port', fixed('Nothing was changed. Give WinRM its own HTTPS listener on the computer, then deliver again.')],
+    ['binding_winrm_listener_missing', fixed('Nothing was changed. Create exactly one WinRM HTTPS listener for this place on the computer, then deliver again.')],
+    ['binding_sstp_shared_port', fixed('Nothing was changed. Make the port 443 registrations match the selected SSTP owner on the computer, then deliver again.')],
+    ['binding_rds_module_missing', fixed('Nothing was changed. Install the RemoteDesktop PowerShell module on the computer, then deliver again.')],
+    ['binding_rds_role_missing', fixed('Nothing was changed. The selected RDS role is not on this computer. Choose a role that exists here, then deliver again.')],
+    ['binding_rds_deployment_not_local', fixed('Nothing was changed. This RDS deployment includes other servers; VERNIMP changes only the enrolled computer. Manage it there, or choose a local role.')],
+    ['binding_iis_ssl_mode_mismatch', fixed('Nothing was changed. Align the mode of the IIS binding with the place, or create a new place for the current mode.')],
+    ['binding_http_sys_app_payload_required', fixed('Nothing was changed. Update the agent on this computer, wait for it to check in, then deliver again.')],
+    ['binding_http_sys_app_missing', fixed('Nothing was changed. Compare the place with netsh http show sslcert on the computer. VERNIMP replaces an existing registration and never creates one.')],
+    ['binding_http_sys_app_reserved', fixed('Nothing was changed. Use the type of place of the role that owns this registration.')],
+    ['binding_http_sys_app_unsettled', fixed('Nothing further was written. Compare netsh http show sslcert on the computer and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp there after checking. Then read the place again.')],
+    ['binding_http_sys_extended_changed', fixed('The new certificate is in place. Compare the settings of the registrations on this port with netsh http show sslcert and restore them. Then release the hold on the computer with Clear-WorkerHold.ps1, with -HttpSysApp for an HTTP.sys application.')],
+    ['binding_service_payload_required', repair('the agent is too old for this service', (_n, _c, ctx) => `Nothing was changed. Update the agent to ${ctx.kind === 'adfs' ? '1.1.43' : '1.1.41'} or later and wait until it checks in.`, { main: 'host', label: 'Update the Windows agent' })],
+    ['binding_service_restored', repair('the service did not run with the new certificate', 'The previous certificate is back and the service runs. Its event log says why it refused the new one. When the delivery continues, the service restarts again.')],
+    ['binding_service_down', held('the service does not run', (names) => `${names.length ? '' : 'Start it now. '}Its event log says why it stopped. If it does not start, select the previous certificate first.`)],
+    ['binding_service_dependents', held('a service that depends on it did not start again', 'Start the stopped service.')],
+    ['binding_service_stop_uncertain', held('a service is stopped, perhaps by the agent', 'Check it and start it. If it does not start, select the previous certificate first.')],
+    ['binding_service_stop_refused', repair('a service did not stop', 'The service runs with the previous certificate. Check which service does not stop or is paused. Or take away the restart role and restart the service yourself.')],
+    ['binding_service_changed', held('somebody else changed its certificate settings', 'The agent wrote nothing more. Set the certificate you want.')],
+    ['binding_service_unreadable', held('its configuration cannot be read', 'The agent wrote nothing more. Check that the service and its management interface answer.')],
+    ['binding_service_not_restored', held('the previous certificate could not be put back', 'Set the certificate of the service now, with its own configuration tool.')],
+    ['binding_service_blocked', held('the agent may not put the previous certificate back', 'Allow delivery and the role of this service on the computer, and remove a local block. Or set the certificate there yourself.', { main: 'host' })],
+    ['binding_service_restart_left', held('it may still run with another certificate', 'Restart the service at a suitable time and change none of its network settings after that.')],
+    ['binding_service_too_many', repair('it has more places than the agent can read', elsewhere, { again: false })],
+    ['binding_sql_topology_unknown', repair('it is unknown whether the instance belongs to a cluster', 'Nothing was changed. Take away the role Restart SQL Server, and restart the instance yourself after the delivery.', { main: 'host', label: 'Review service roles' })],
+    ['binding_service_identity', repair('the service has no identity of its own', 'Nothing was changed. Give it one and restart it.', { commands: (_n, ctx) => {
+      const name = ctx.kind === 'sql_server' && service(ctx.instance || '') ? ctx.instance === 'MSSQLSERVER' ? 'MSSQLSERVER' : `MSSQL$${ctx.instance}` : '';
+      return name ? [{ title: 'Give the service its own identity', text: `sc.exe sidtype '${name}' unrestricted` }] : [];
+    } })],
+    ['binding_service_key_type', repair('it cannot use the key of this certificate', 'Nothing was changed. Renew the certificate with an RSA key, then deliver the new version.', { again: false, main: 'certificate' })],
+    ['binding_sql_instance_missing', repair('there is no instance with this name', 'Nothing was changed. Remove this place and add it again with the name that SQL Server Configuration Manager shows. Upper and lower case count.', { again: false, main: 'binding' })],
+    ['binding_sql_clustered', repair('the instance belongs to a failover cluster', 'Nothing was changed. Set this certificate with SQL Server Configuration Manager on the cluster. VERNIMP cannot change it here.', { again: false })],
+    ['binding_service_unbound', repair('it has no certificate yet', 'Nothing was changed. Select the first certificate with the configuration tool of the service.')],
+    ['binding_service_copies_differ', repair('it uses more than one certificate', 'Nothing was changed. Select one certificate for all its bindings, with the configuration tool of the service.')],
+    ['binding_service_shared_port', repair('its port may belong to another service too', 'Nothing was changed. Give the service a port of its own.', { commands: () => [registrations, { title: 'Show the reserved addresses', text: 'netsh http show urlacl' }] })],
+    ['binding_service_settings_changed', held('settings of its registration changed', 'Compare them with the settings you want and restore them.', { commands: [registrations] })],
+    ['binding_report_server_missing', repair('there is no report server with this name', 'Nothing was changed. Remove this place and add it again with the name that Report Server Configuration Manager shows.', { again: false, main: 'binding' })],
+    ['binding_management_service_missing', repair('the service is not installed', 'Nothing was changed. Install it on the computer. If you do not need it, remove this place.')],
+    ['binding_adfs_not_primary', repair('this is not the primary server of the farm', 'Nothing was changed. Only the primary server changes the certificate, so create the AD FS place there. This server needs the certificate in its Windows Certificate Store.', { again: false, main: 'hosts', commands: () => [{ title: 'Find the primary server', text: 'Get-AdfsSyncProperties' }] })],
+    ['binding_adfs_farm_unreadable', repair((names) => names.length ? `${list(names)} cannot be read` : 'the farm or one of its servers cannot be read',
+      'Nothing was changed. Check that AD FS runs on every server, and that each one accepts PowerShell remoting from this one.',
+      { waits: true, commands: (names) => [{ title: 'Read the farm', text: 'Get-AdfsFarmInformation' }, ...remoting(names)] })],
+    ['binding_adfs_farm_differs', repair('the farm has other servers than this place names', 'Nothing was changed. Remove this place and add it again with the present servers.', { again: false, main: 'binding', commands: farmList })],
+    ['binding_adfs_node_not_ready', repair((names, c) => `${names.length ? list(names) : 'another server of the farm'} ${names.length > 1 ? 'do' : 'does'} not have this certificate yet`,
+      (names) => `AD FS still uses the previous certificate. Deliver this one to the Windows Certificate Store on ${names.length ? list(names) : 'every server of the farm'}.`,
+      { waits: true, main: 'certificate', label: 'Show destinations' })],
+    ['binding_adfs_node_differs', repair('the servers do not use the same certificate', (names) => `Nothing was changed. ${names.length ? `${list(names)} ${names.length > 1 ? 'differ' : 'differs'} from this server. ` : ''}Select the certificate you want: with Set-AdfsAlternateTlsClientBinding if the list shows certauth on port 443, otherwise with Set-AdfsSslCertificate. The other command switches the sign-in mode of the whole farm.`, { commands: () => [certificates] })],
+    ['binding_adfs_mode_unclear', repair('the sign-in mode is not certain', (names) => {
+      const { both, port } = signIn(names);
+      if (!both) return `Nothing was changed. AD FS has no certificate for user sign-in, neither on certauth and port 443 nor on another port.${port ? ` It is set to port ${port}.` : ''} Set the certificate once yourself.`;
+      return 'Nothing was changed. AD FS has two places where users sign in with a certificate. It uses only one of them, and the other one has to go.';
+    }, {
+      advice: (names) => {
+        const { both, left, why } = signIn(names);
+        if (!both) return null;
+        return left ? { title: 'Recommended.', text: `Remove ${left.place}. ${why}`, open: 'Not certain: whether somebody still signs in there.' }
+          : { title: 'No recommendation.', text: why, open: 'Find out which place your users need, and remove the other one.' };
+      },
+      compare: (names) => signIn(names).compare,
+      commands: (names) => {
+        const { both, left, compare } = signIn(names);
+        const remove = (place, title, folded) => ({ title, text: `netsh http delete sslcert hostnameport=${place}`, folded,
+          hint: folded ? 'Run it on every server of the farm. User sign-in with certificates stops at this place.' : '' });
+        const look = { title: 'Look at AD FS yourself first', text: 'Get-AdfsSslCertificate\nGet-AdfsProperties | Select-Object TlsClientPort', folded: !!left || !!compare };
+        if (left && server(left.place)) return [remove(left.place, 'On every server of the farm, in an elevated console and in a maintenance window', false), look];
+        const places = both ? names.filter((name) => !name.startsWith('clientport=')).map((name) => name.split('=')[0]).filter((name) => server(name) && (/^certauth\./.test(name) || !name.endsWith(':443'))) : [];
+        return [look, ...places.map((place) => remove(place, `If ${place} is left over`, true))];
+      },
+    })],
+    ['binding_adfs_node_unchanged', repair((names) => `${names.length ? list(names) : 'a server of the farm'} did not take the certificate`, 'The previous certificate is back on every server. Check the AD FS event log there, and PowerShell remoting from the primary server.', { commands: remoting })],
+    ['binding_adfs_out_of_time', repair('the farm took too long to change', 'The previous certificate is back on every server. Check why a server answers slowly.')],
+    ['binding_adfs_record_missing', repair('the record of its changes is missing', 'A change may have stopped halfway. Restore service-changes-2.jsonl in the state folder of the agent. If you do not have it, compare the certificates on every server, set the one you want, and release the change.', { commands: () => [certificates,
+      { title: 'Show the service communications certificate', text: 'Get-AdfsCertificate -CertificateType Service-Communications' },
+      { title: 'Release the change without the record', text: '.\\Clear-WorkerHold.ps1 -ServiceChange', hint: script, folded: true }] })],
+    ['binding_adfs_key_access', repair((names) => `the service cannot read the new private key${names.length ? ` on ${list(names)}` : ''}`, 'Give NT SERVICE\\adfssrv read access to the key there.')],
+    ['binding_adfs_host_missing', repair('its list of servers does not contain this computer', (_n, c) => `Nothing was changed. Remove this place and add it again with every server of the farm, ${c.evidence?.enrolledHost || 'this one'} included. If this computer joined with a short name, let it join with its complete one first.`, { again: false, main: 'binding' })],
+    ['binding_adfs_node_restricted', repair((_n, c) => `${c.evidence?.servers || 'a server of the farm'} may not be changed through this computer`, (_n, c) => `${unchanged(c)} Allow delivery there, on the page of that computer or in the local settings of the agent. If one is a production server, this computer has to join as production too.`, { main: 'hosts' })],
+    ['binding_adfs_node_short_name', repair((_n, c) => `a computer that joined with a short name may be ${c.evidence?.servers || 'a server of the farm'}`, (_n, c) => `${unchanged(c)} Let that computer join again with its complete DNS name, so that its settings count. If it no longer exists, remove it.`, { main: 'hosts' })],
+    ['delivery_window_closed', repair((_n, c) => c.evidence?.windowTooShort ? 'the maintenance window is too short' : 'the maintenance window closed before the change', (_n, c) => c.evidence?.windowTooShort ? tooShort : c.evidence?.opensAt
+      ? window.Vernimp.ui.html`Nothing was changed. The delivery continues when the window opens, ${window.Vernimp.ui.when(c.evidence.opensAt)}. To deliver earlier, change the maintenance window of the consumer.`
+      : 'Nothing was changed. The maintenance window cannot be read. Set it again on the consumer.', { waits: true, main: 'consumer' })],
+    ['binding_federation_unavailable', repair('the service does not answer', 'Nothing was changed. Check that the role is installed and that its services run.')],
+    ['binding_certificate_names', repair('the certificate lacks a name of the service', 'Nothing was changed. Renew the certificate with every name that the service uses, then deliver the new version.', { again: false, main: 'certificate' })],
+    ['binding_iis_payload_required', fixed('Nothing was changed. Update the agent on this computer, then deliver again.')],
   ]);
 
   register(Object.fromEntries(Object.entries(labels).map(([code, short]) => [

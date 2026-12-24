@@ -409,6 +409,9 @@ func TestOrdersForOneSetOfNamesAreBoundedAcrossCertificates(t *testing.T) {
 				t.Fatalf("ordered a fifth time for the same names\n%s", s.jobs())
 			}
 			s.alertSays("four times in the last seven days", "paused")
+			if title := s.clockAlert()["title"]; title != "Renewal paused after recent orders" {
+				t.Errorf("no clock is wrong, but the alert is called %q", title)
+			}
 			// A person still has the fifth.
 			s.admin().must(202, "POST", "/api/v1/certificates/"+first+"/force-renew", nil)
 			s.work()

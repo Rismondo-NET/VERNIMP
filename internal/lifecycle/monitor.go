@@ -12,7 +12,7 @@ import (
 )
 
 func monitorError(err error) error {
-	if errors.Is(err, monitor.ErrArchived) {
+	if errors.Is(err, monitor.ErrArchived) || errors.Is(err, monitor.ErrProbing) {
 		return conflictf("%s", err)
 	}
 	if errors.Is(err, monitor.ErrInvalid) {
@@ -27,6 +27,13 @@ func (a Acting) SaveMonitorEndpoint(ctx context.Context, id string, in monitor.E
 	}
 	out, err := a.s.Monitor.Save(ctx, a.who.ID, id, in, sightingID)
 	return out, monitorError(err)
+}
+
+func (a Acting) RemoveMonitorEndpoint(ctx context.Context, id string) error {
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	return monitorError(a.s.Monitor.Remove(ctx, a.who.ID, id))
 }
 
 func (a Acting) MonitorEndpoints(ctx context.Context) ([]monitor.Endpoint, error) {

@@ -28,6 +28,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/route53"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/windowsdns"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 // The package build sets these with -ldflags, independently of Go VCS stamping.
@@ -102,6 +103,8 @@ func main() {
 		err = runAcceptHead(ctx, os.Args[3:], os.Stdout, os.Stderr)
 	case len(os.Args) > 2 && os.Args[1] == "admin" && os.Args[2] == "recover":
 		err = runAdminRecover(os.Args[3:], os.Stdout, os.Stderr, clock.Real())
+	case len(os.Args) > 1 && os.Args[1] == "settings":
+		err = runSettings(ctx, os.Args[2:], os.Stdout, os.Stderr, clock.Real())
 	default:
 		err = run(ctx, os.Args[1:], os.Stderr, nil)
 	}
@@ -154,7 +157,9 @@ func runAcceptHead(ctx context.Context, args []string, stdout, logs io.Writer) e
 	// LoadCredential reads it, and whatever this run touches as root goes back
 	// to the service user.
 	cfg = app.OfflineConfig(cfg)
-	a, err := app.New(ctx, cfg, options(logging.New(logs, slog.LevelInfo)))
+	opt := options(logging.New(logs, slog.LevelInfo))
+	opt.Offline = true
+	a, err := app.New(ctx, cfg, opt)
 	if err != nil {
 		return err
 	}
@@ -224,6 +229,7 @@ func options(log *slog.Logger) app.Options {
 		Adapters:           builtin.Registry(),
 		PersistentAdapters: builtin.Persistent(),
 		WorkerAdapter:      builtin.WorkerAdapterType,
+		WorkerHold:         workerchan.AgentHold,
 		// Every DNS provider this binary is built with. The lab provider is
 		// marked lab only and is refused for anything else; "" is Cloudflare's
 		// own API address, which only code can choose.
@@ -289,7 +295,7 @@ func runWithListener(ctx context.Context, args []string, logs io.Writer, ready f
 		return err
 	}
 	if *path == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: vernimpd -config FILE | vernimpd init -config FILE | vernimpd audit accept-head -config FILE")
+		return fmt.Errorf("usage: vernimpd -config FILE | vernimpd init -config FILE | vernimpd audit accept-head -config FILE | vernimpd settings show -config FILE | vernimpd settings reset -config FILE SETTING")
 	}
 	cfg, err := app.LoadConfig(*path)
 	if err != nil {
@@ -300,8 +306,8 @@ func runWithListener(ctx context.Context, args []string, logs io.Writer, ready f
 		return err
 	}
 	log := logging.New(logs, slog.LevelInfo)
-	// A console edit may only change the public origin. Keep the original
-	// configuration, including listener, storage, key and network policy.
+	// Every round starts from the file. The settings saved in the console are
+	// in the database and are read again there.
 	for ctx.Err() == nil {
 		opt := options(log)
 		opt.ManagedUpdates = *managedUpdates
@@ -309,7 +315,7 @@ func runWithListener(ctx context.Context, args []string, logs io.Writer, ready f
 		if err != nil || !reload {
 			return err
 		}
-		log.Info("reloading the console address")
+		log.Info("restarting with the saved server settings")
 	}
 	return nil
 }
@@ -325,13 +331,13 @@ func serve(ctx context.Context, cfg app.Config, opt app.Options, ready func(net.
 	defer func() { err = errors.Join(err, a.Close()) }()
 	// Split cells already own their enrollment servers. The platform only routes requests.
 	if !opt.Split {
-		a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, cfg.ACMEValidationResolvers, cfg.ACMEGrantWarningDays)
-		if err := a.Service.EnableSCEP(a.API.PublicURL, cfg.ACMEGrantWarningDays, nil, nil); err != nil {
+		a.API.Enrollment = a.Service.EnableEnrollment(a.API.PublicURL, a.Config.ACMEValidationResolvers, a.Config.ACMEGrantWarningDays)
+		if err := a.Service.EnableSCEP(a.API.PublicURL, a.Config.ACMEGrantWarningDays, nil, nil); err != nil {
 			return false, err
 		}
 		a.API.SCEP = a.Service.SCEP
 	}
-	l, err := listen("tcp", cfg.Listen)
+	l, err := listen("tcp", a.Config.Listen)
 	if err != nil {
 		return false, err
 	}

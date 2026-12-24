@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+func databaseCopy(dir string) string { return filepath.Join(filepath.Dir(dir), databaseScratch) }
+
 // databaseCopier is the native host's copy step, which the tests reach without
 // the platform-specific type (this file is compiled on every platform).
 type databaseCopier interface {
@@ -95,7 +97,7 @@ func TestLinuxDatabaseInstanceSizeCapIsCheckedBeforeAndAfterTheCopy(t *testing.T
 		grow(t, filepath.Join(dir, dbName))
 		var started bool
 		h = seam(h, func(x *hostTuning) { x.afterDatabaseOpen = func(string) { started = true } })
-		if id, err := h.databaseInstance(ctx, dir, state); err == nil {
+		if id, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 			t.Fatalf("a database over the cap was read: %q", id)
 		} else if !strings.Contains(err.Error(), "limit") {
 			t.Fatalf("refused for another reason: %v", err)
@@ -112,7 +114,7 @@ func TestLinuxDatabaseInstanceSizeCapIsCheckedBeforeAndAfterTheCopy(t *testing.T
 		h, dir, state, root := setup(t)
 		database := filepath.Join(dir, dbName)
 		h = seam(h, func(x *hostTuning) { x.afterDatabaseOpen = func(string) { grow(t, database) } })
-		if id, err := h.databaseInstance(ctx, dir, state); err == nil {
+		if id, _, err := h.databaseInstance(ctx, dir, state, databaseCopy(dir)); err == nil {
 			t.Fatalf("a database that grew past the cap was read as its first gigabyte: %q", id)
 		} else if !strings.Contains(err.Error(), "limit") {
 			t.Fatalf("refused for another reason: %v", err)

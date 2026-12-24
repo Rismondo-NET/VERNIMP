@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -66,8 +68,10 @@ func (s *Server) certificateSnapshot(ctx context.Context, q store.Querier, archi
 	for _, id := range ids {
 		versions[id] = sn.heads[id].Version.ID
 	}
-	sn.bindingCounts, err = reports.CountBindingsByCertificate(ctx, q, versions, includeBindingIDs, s.Service.Adapters)
-	return sn, certs, err
+	if sn.bindingCounts, err = reports.CountBindingsByCertificate(ctx, q, versions, includeBindingIDs, s.Service.Adapters); err != nil {
+		return nil, nil, err
+	}
+	return sn, certs, s.loadCertificateFacts(ctx, sn, certs)
 }
 
 func (sn *snapshot) loadConsumerAlerts(ctx context.Context, q store.Querier) error {
@@ -155,6 +159,10 @@ func (s *Server) consumerSnapshot(ctx context.Context, bindings []store.Binding)
 type alertDelivery struct {
 	deployment store.Deployment
 	places     []store.DeploymentBinding
+	consumer   store.Consumer
+	// What follows a failed delivery, and how urgent that makes its alert.
+	redelivery *redeliveryView
+	urgency    string
 }
 
 func (s *Server) deliveryOwners(ctx context.Context, d store.Deployment) (store.Certificate, store.Consumer, error) {
@@ -198,7 +206,8 @@ func (s *Server) alertEvidence(ctx context.Context, a store.Alert) (*alertDelive
 	if err != nil {
 		return nil, err
 	}
-	if kind == "deploy_failed" && a.State == "open" && (d.State == deploy.StateSucceeded || d.State == deploy.StateRolledBack) {
+	if kind == "deploy_failed" && a.State == "open" && (d.State == deploy.StateSucceeded || d.State == deploy.StateRolledBack ||
+		d.SeparatedFrom != "" && d.State != deploy.StateNeedsAttention && d.State != deploy.StateFailed) {
 		// Completing a partial delivery can leave a sibling failure open.
 		id, _, err := store.UnresolvedDeliveryFailure(ctx, s.db(), d.ConsumerID, d.CertificateID)
 		if err != nil {
@@ -223,16 +232,78 @@ func (s *Server) alertEvidence(ctx context.Context, a store.Alert) (*alertDelive
 	// Older plans may list listeners that cannot prove this selection.
 	// Use the same policy for rollback and serving alerts as for delivery detail.
 	deploy.ApplyProbePolicy(s.Service.Adapters, consumer.Adapter, places)
-	return &alertDelivery{d, places}, nil
+	return &alertDelivery{deployment: d, places: places, consumer: consumer}, nil
 }
 
-func (s *Server) describeAlert(ctx context.Context, a store.Alert) (*causeView, string, string, error) {
-	evidence, err := s.alertEvidence(ctx, a)
+// profileKeys is the evidence that names the object of a rejected credential or a changed device.
+var profileKeys = map[string]string{"connection_profile": "connectionProfile", "dns_profile": "dnsProfile", "ca_profile": "caProfile"}
+
+func (s *Server) describeAlert(ctx context.Context, a store.Alert) (*causeView, string, notify.Explanation, error) {
+	deliveries, err := s.alertDeliveries(ctx, []store.Alert{a})
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", notify.Explanation{}, err
 	}
+	return s.describeAlertWith(ctx, deliveries[0], a)
+}
+
+// describeAlertWith is describeAlert with the evidence from alertDeliveries.
+func (s *Server) describeAlertWith(ctx context.Context, evidence *alertDelivery, a store.Alert) (*causeView, string, notify.Explanation, error) {
 	cv, severity, title := s.alertCause(ctx, evidence, a)
-	return cv, severity, title, nil
+	words, err := s.Service.Notifications.Explain(ctx, s.db(), a)
+	if err != nil {
+		return nil, "", words, err
+	}
+	words.Title = title
+	if a.ObjectType == "certificate" && strings.HasPrefix(words.Page, "settings/") && !authz.VisibleOwner(ctx, "") {
+		// Team access opens no settings page.
+		words.Page, words.PageName = "certificates/"+a.ObjectID, "certificate"
+		words.NextStep = "Ask an administrator to do this. " + words.NextStep
+	}
+	if slices.Contains(cause.HeldServices(), cv.Code) {
+		policy, err := store.GetPolicy(ctx, s.db())
+		if err != nil {
+			return nil, "", words, err
+		}
+		words.NextStep = cause.HeldNext(policy.ContinueHeld)
+	}
+	kind, _, _ := strings.Cut(a.Condition, ":")
+	if key := profileKeys[a.ObjectType]; key != "" && words.ObjectName != "" &&
+		(cv.Code == cause.CredentialRejected || cv.Code == cause.DeviceIdentityChanged) {
+		cv.Evidence[key] = words.ObjectName
+		cv.Summary = cause.Sentence(cause.Cause{Code: cv.Code, Evidence: cv.Evidence}, false)
+	}
+	// A more specific cause has its own next step in the console.
+	if cv.Code == kind || kind == deploy.ConditionDeviceIdentity {
+		cv.NextStep, cv.Page, cv.PageName = words.NextStep, words.Page, words.PageName
+	}
+	return cv, severity, words, nil
+}
+
+// alertPlace is the one service on a host that an open alert about delivery d is
+// about, nil for several or for a target without an agent. Who may not use the
+// connection learns nothing about the host.
+func (s *Server) alertPlace(ctx context.Context, a store.Alert, d *alertDelivery) (*alertPlace, error) {
+	if a.State != "open" || d == nil || !strings.HasPrefix(a.Condition, deploy.ConditionFailed) {
+		return nil, nil
+	}
+	open, err := store.OpenPlaces(ctx, s.db(), d.deployment.ID)
+	if err != nil || len(open) != 1 {
+		return nil, err
+	}
+	place := &alertPlace{DeliveryID: d.deployment.ID, Kind: open[0].Kind, Params: open[0].Params}
+	if !authz.VisibleOwner(ctx, "") {
+		consumer, err := store.GetConsumer(ctx, s.db(), d.deployment.ConsumerID)
+		if err != nil {
+			return nil, err
+		}
+		if err := authz.CheckTeamConnection(ctx, s.db(), consumer.OwnerTeamID, consumer.ConnectionProfileID); errors.Is(err, authz.ErrRole) {
+			return place, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	place.HostID, place.Hostname = open[0].HostID, open[0].Hostname
+	return place, nil
 }
 
 // Called only for a visible binding. The newest attempt may be unplanned.

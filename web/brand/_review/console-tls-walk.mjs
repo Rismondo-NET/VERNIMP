@@ -203,7 +203,7 @@ export async function consoleTLSWalk(page, url, capture) {
   await page.wait("!document.querySelector('#modal').open", 'pairing cancelled', 4000);
   // Consumer and Settings entry points must both pin the server's own listener.
   await page.eval("location.hash='#consumers/local-consumer/bind?certificate=new'");
-  await page.wait("location.hash.startsWith('#consumers/') && document.querySelector('#main h1')?.textContent.includes('HTTPS for') && document.querySelector('#console-tls-certificateId')?.value === 'new'", 'exact name on the console consumer', 5000);
+  await page.wait("location.hash.startsWith('#consumers/') && document.querySelector('#main h1')?.textContent.includes('HTTPS for') && document.querySelector('#console-tls-certificateId')?.value === 'new'", 'exact name on the console system', 5000);
   assert.equal(await page.exists('#binding-form'), false);
   await page.eval("location.hash='#consumers/local-consumer/bind?certificate=one'");
   await wait(review);

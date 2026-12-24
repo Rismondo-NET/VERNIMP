@@ -692,7 +692,6 @@ func TestSetNames(t *testing.T) {
 func TestReinstallRefusesAnEditedIdentity(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string][]string{
-		"listen":   {`"listen": "127.0.0.1:8443"`, `"listen": "127.0.0.1:9443"`},
 		"database": {`/var/lib/vernimp/vernimp.db`, `/var/lib/vernimp/other.db`},
 		"key":      {`/etc/vernimp/kek`, `/etc/vernimp/other`},
 		"tls":      {`"tls_cert": ""`, `"tls_cert": "/x"`},

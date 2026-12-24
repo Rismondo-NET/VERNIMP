@@ -85,18 +85,36 @@ type Identity struct {
 }
 
 func (c Client) Verify(ctx context.Context, cfg Config, username string, password, credential vault.Secret, pinned map[string]string) (Identity, error) {
-	return c.authenticate(ctx, cfg, username, password, credential, pinned, false)
+	return c.authenticate(ctx, cfg, username, password, credential, pinned, verify)
 }
+
+// Lookup reads who a person is and their groups with the service account. It
+// checks no password, so it never signs anybody in.
+func (c Client) Lookup(ctx context.Context, cfg Config, username string, credential vault.Secret, pinned map[string]string) (Identity, error) {
+	if cfg.Mode != SearchBind {
+		return Identity{}, LookupFailed
+	}
+	return c.authenticate(ctx, cfg, username, vault.Secret{}, credential, pinned, lookup)
+}
+
+// purpose is what a connection to the directory is for.
+type purpose int
+
+const (
+	verify purpose = iota
+	test
+	lookup
+)
 
 // Test verifies an account and learns the IDs of newly configured groups.
 // Previously tested IDs must still match.
 func (c Client) Test(ctx context.Context, cfg Config, username string, password, credential vault.Secret, pinned map[string]string) (Identity, error) {
-	return c.authenticate(ctx, cfg, username, password, credential, pinned, true)
+	return c.authenticate(ctx, cfg, username, password, credential, pinned, test)
 }
 
-func (c Client) authenticate(ctx context.Context, cfg Config, username string, password, credential vault.Secret, pinned map[string]string, testing bool) (Identity, error) {
+func (c Client) authenticate(ctx context.Context, cfg Config, username string, password, credential vault.Secret, pinned map[string]string, what purpose) (Identity, error) {
 	login := cfg.login(username)
-	if login == "" || !ValidPassword(password) {
+	if login == "" || what != lookup && !ValidPassword(password) {
 		return Identity{}, InvalidCredentials
 	}
 	rootCAs, err := roots(cfg.CAPEM)
@@ -116,7 +134,7 @@ func (c Client) authenticate(ctx context.Context, cfg Config, username string, p
 	dialer := c.Guard.Dialer(policy)
 	var last error = Unreachable
 	for i, address := range cfg.Servers {
-		who, err := c.verifyServer(ctx, dialer, address, hostAllowlist[i], rootCAs, cfg, login, password, credential, pinned, testing)
+		who, err := c.verifyServer(ctx, dialer, address, hostAllowlist[i], rootCAs, cfg, login, password, credential, pinned, what)
 		if ctx.Err() != nil {
 			return Identity{}, ctx.Err()
 		}
@@ -131,7 +149,7 @@ func (c Client) authenticate(ctx context.Context, cfg Config, username string, p
 	return Identity{}, last
 }
 
-func (c Client) verifyServer(ctx context.Context, dialer *netguard.Dialer, address, host string, roots *x509.CertPool, cfg Config, login string, password, credential vault.Secret, pinned map[string]string, testing bool) (Identity, error) {
+func (c Client) verifyServer(ctx context.Context, dialer *netguard.Dialer, address, host string, roots *x509.CertPool, cfg Config, login string, password, credential vault.Secret, pinned map[string]string, what purpose) (Identity, error) {
 	budget := c.timeout
 	if budget <= 0 {
 		budget = 5 * time.Second
@@ -168,7 +186,7 @@ func (c Client) verifyServer(ctx context.Context, dialer *netguard.Dialer, addre
 			return Identity{}, transportError(ctx, err, TLSFailure)
 		}
 	}
-	who, err := verifyBound(conn, cfg, login, password, credential, pinned, testing)
+	who, err := verifyBound(conn, cfg, login, password, credential, pinned, what)
 	if raw.exceeded.Load() {
 		return Identity{}, LookupFailed // not a reason to ask the next server
 	}
@@ -294,7 +312,7 @@ func confirmBoundADUser(conn *protocol.Conn, user *protocol.Entry) error {
 	return AccountRestriction
 }
 
-func verifyBound(conn *protocol.Conn, cfg Config, login string, password, credential vault.Secret, pinned map[string]string, testing bool) (Identity, error) {
+func verifyBound(conn *protocol.Conn, cfg Config, login string, password, credential vault.Secret, pinned map[string]string, what purpose) (Identity, error) {
 	var user *protocol.Entry
 	var err error
 	switch cfg.Mode {
@@ -326,6 +344,10 @@ func verifyBound(conn *protocol.Conn, cfg Config, login string, password, creden
 		if entryDN.EqualFold(serviceDN) {
 			return Identity{}, AccountRestriction
 		}
+		if what == lookup {
+			user = found
+			break
+		}
 		if err := bind(conn, found.DN, password, false); err != nil {
 			return Identity{}, err
 		}
@@ -345,7 +367,7 @@ func verifyBound(conn *protocol.Conn, cfg Config, login string, password, creden
 	if subject == "" {
 		return Identity{}, LookupFailed
 	}
-	matched, groupIDs, err := memberships(conn, cfg, user, pinned, testing)
+	matched, groupIDs, err := memberships(conn, cfg, user, pinned, what == test)
 	if err != nil {
 		return Identity{}, err
 	}

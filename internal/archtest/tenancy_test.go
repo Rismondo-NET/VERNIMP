@@ -151,6 +151,28 @@ func TestSplitActivationRequiresSupervisor(t *testing.T) {
 	})
 }
 
+// The exception is one program, not its directory and not a package that others can import.
+func TestSplitActivationOfTheWorkerTestServer(t *testing.T) {
+	const file, set = "internal/testutil/windowsworkerfixture/tenants.go", `func f(){ opt.Split = true }`
+	for path, want := range map[string]struct {
+		pkg   string
+		found bool
+	}{
+		file: {"main", false},
+		"internal/testutil/windowsworkerfixture/other.go": {"main", true},
+		"cmd/vernimpd/tenants.go":                         {"main", true},
+	} {
+		found, err := Check(fstest.MapFS{path: {Data: []byte("package " + want.pkg + "\n" + set)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(rules(t, found, RuleSplitActivation)) != 0; got != want.found {
+			t.Errorf("%s: reported %v, want %v", path, got, want.found)
+		}
+	}
+	checkBoundary(t, RuleSplitActivation, map[string]string{file: set}, nil) // the same file as a package
+}
+
 func TestStoreOpenBoundary(t *testing.T) {
 	const db = "import db \"" + module + "internal/store\"\n"
 	checkBoundary(t, RuleStoreOpen, map[string]string{
@@ -181,6 +203,15 @@ func TestStoreOpenBoundary(t *testing.T) {
 	}, nil)
 	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
 		stop: db + `func (a *App) stoppedSuspension(){ db.OpenSnapshot(ctx, path) }`,
+	})
+	const state, runtime = "internal/app/tenant_state.go", "internal/app/tenant_runtime.go"
+	checkBoundary(t, RuleStoreOpen, map[string]string{
+		state:   db + `func (a *App) readClosedTenant(){ db.OpenExisting(ctx, path) }`,
+		runtime: db + `func (a *App) reopenAfterUndo(){ db.OpenSnapshot(ctx, path) }`,
+	}, map[string]string{})
+	checkBoundary(t, RuleStoreOpen, nil, map[string]string{
+		state:   db + `func (a *App) readClosedTenant(){ db.OpenSnapshot(ctx, path) }`,
+		runtime: db + `func (a *App) followPin(){ db.OpenSnapshot(ctx, path) }`,
 	})
 	checkBoundary(t, RuleStoreOpen, map[string]string{
 		resume: db + `func (s splitStop) verifyStopped(){ db.OpenExisting(ctx, path) }`,

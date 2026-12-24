@@ -11,6 +11,7 @@ const (
 	CAEABRejected                = "ca_eab_rejected"
 	CAAForbidden                 = "caa_forbidden"
 	CertificateEnvironmentTooLow = "certificate_environment_too_low"
+	KeyLeaked                    = "key_leaked"
 )
 
 func init() {
@@ -20,6 +21,7 @@ func init() {
 		CACSRRefused:            "The certificate authority refused the certificate signing request.",
 		CAEABRequired:           "The CA registers accounts only with External Account Binding and this CA profile has no EAB credential; add the key ID and HMAC key from the CA to the profile.",
 		CAEABRejected:           "The CA refused the External Account Binding credential, so no account was registered; nothing calls it again until the key ID and HMAC key are replaced.",
+		KeyLeaked:               "This private key was reported as leaked. A new certificate needs a new key and a new request.",
 	})
 	registerSentences(map[string]func(Cause, bool) string{
 		CertificateEnvironmentTooLow: func(c Cause, _ bool) string {
@@ -35,6 +37,11 @@ func init() {
 		},
 	})
 }
+
+// KeyLeakedReason is what everybody hears who asks for a certificate with a key
+// that was reported as leaked: its holder, a client, and an administrator who
+// renews for the holder.
+func KeyLeakedReason() string { return Sentence(Cause{Code: KeyLeaked}, false) }
 
 // clockSentence says why renewal is not following this server's clock, and which
 // clocks that rests on.

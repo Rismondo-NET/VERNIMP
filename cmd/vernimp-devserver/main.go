@@ -20,6 +20,8 @@ import (
 	"syscall"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/builtin"
+	"github.com/Rismondo-NET/VERNIMP/internal/app"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/devserver"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider/acmedns"
@@ -50,12 +52,24 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	control := flags.String("control", "127.0.0.1:0", "loopback address of the control port")
 	burst := flags.Int("signin-burst", 0, "failed sign-ins a source may make at once (0: the server default)")
 	every := flags.Duration("signin-every", 0, "time to regain one sign-in attempt (0: the server default)")
+	newDatabase := flags.String("new-database", "", "make the empty database of this vernimpd configuration file and end")
 	verbose := flags.Bool("log", false, "write the server's log to standard error")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if *newDatabase != "" {
+		cfg, err := app.LoadConfig(*newDatabase)
+		if err != nil {
+			return err
+		}
+		a, err := app.New(ctx, cfg, app.Options{Create: true, Clock: clock.Real(), Adapters: builtin.Registry(), DNS: dnsprovider.NewRegistry()})
+		if err != nil {
+			return err
+		}
+		return a.Close()
 	}
 	var log io.Writer
 	if *verbose {

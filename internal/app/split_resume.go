@@ -9,7 +9,6 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
@@ -174,12 +173,15 @@ func (s splitStop) verifyStopped(ctx context.Context, pair *splitStartPair, keys
 		splitrecovery.CheckProposedHeads(ctx, filepath.Join(s.Origin.State, "reserved"), keys.Vault, w, s.First.Platform, s.First.Cell) != nil {
 		return false
 	}
+	if pair.restored, err = s.restored(keys.Vault); err != nil {
+		return false
+	}
 	platform, err := store.OpenSnapshot(ctx, s.platformPath())
 	if err != nil {
 		return false
 	}
 	defer func() { ok = platform.Close() == nil && ok }()
-	if !s.Files[0].inspect(ctx, platform, keys, s.First.Platform, nil) ||
+	if !s.Files[0].inspect(ctx, platform, keys, pair.restored, s.First.Platform, nil) ||
 		!splitPlatformReady(ctx, platform.SQL(), pair.activationHash) || verifySplitPlatformPairs(ctx, platform, keys) != nil {
 		return false
 	}
@@ -196,7 +198,7 @@ func (s splitStop) verifyStopped(ctx context.Context, pair *splitStartPair, keys
 		id := item.Role.TenantID
 		row, err := store.GetTenant(ctx, platform.SQL(), id)
 		if err != nil || row.Generation != 1 || row.Default != (i == 1) ||
-			(item.Suspended && row.State != "suspended") || (!item.Suspended && row.State != "active") {
+			(item.Suspended && !closedState(row.State)) || (!item.Suspended && row.State != "active") {
 			return false
 		}
 		if held, err := tenantChainHeld(ctx, platform.SQL(), id); err != nil || held {
@@ -222,7 +224,7 @@ func (s splitStop) verifyStopped(ctx context.Context, pair *splitStartPair, keys
 			ring.Zero()
 			return false
 		}
-		valid := item.inspect(ctx, cell, &keystore.Keystore{Vault: ring, Clock: keys.Clock}, previous, terminal)
+		valid := item.inspect(ctx, cell, &keystore.Keystore{Vault: ring, Clock: keys.Clock}, pair.restored, previous, terminal)
 		valid = valid && audit.CheckTenantHead(ctx, platform.SQL(), id, cell.SQL()) == nil
 		valid = valid && audit.CheckTenantStateReceipts(ctx, platform.SQL(), cell.SQL(), id, row.Generation) == nil
 		ring.Zero()
@@ -233,7 +235,7 @@ func (s splitStop) verifyStopped(ctx context.Context, pair *splitStartPair, keys
 	return ctx.Err() == nil && s.unchanged(pair)
 }
 
-func (item stoppedDatabase) inspect(ctx context.Context, db *store.DB, keys *keystore.Keystore, previous audit.Head, terminal func(*sql.Tx) bool) bool {
+func (item stoppedDatabase) inspect(ctx context.Context, db *store.DB, keys *keystore.Keystore, restored *restoredSet, previous audit.Head, terminal func(*sql.Tx) bool) bool {
 	if held, err := (&App{Cell: &tenancy.Cell{DB: db}}).chainAlertOpen(ctx); err != nil || held {
 		return false
 	}
@@ -245,10 +247,12 @@ func (item stoppedDatabase) inspect(ctx context.Context, db *store.DB, keys *key
 		if !view.Verified || view.Role != item.Role || view.InstanceID != item.Instance {
 			return tenancy.ErrUnavailable
 		}
-		if held, err := backup.Quarantined(ctx, tx); err != nil || held {
+		if held, err := restored.blocks(ctx, tx, item.hold()); err != nil || held {
 			return tenancy.ErrUnavailable
 		}
-		if item.Role.Role == "tenant" && !handoffWorkSafe(ctx, tx, !item.Suspended) {
+		// Work that a suspension cut off keeps its true state in a tenant that
+		// nobody opens. Its engine reads it back after the reactivation.
+		if item.Role.Role == "tenant" && !item.Suspended && !handoffWorkSafe(ctx, tx, true) {
 			return tenancy.ErrUnavailable
 		}
 		head, err := splitSnapshotHead(ctx, tx)

@@ -36,7 +36,8 @@ function views(files, capabilities = [], overrides = {}) {
     forms: { explain: (error) => error.message, mount: () => {} },
     settingsTitle: (_, text, action) => `${text}${action || ''}`,
   };
-  const context = { window: { Vernimp: app }, Event: class { constructor(type) { this.type = type; } } };
+  app.secure ??= { href: (id, { place, certificate, consumer } = {}) => `#secure/system/${id}?${new URLSearchParams({ ...(place && { place }), ...(certificate && { certificate }), ...(consumer && { consumer }) })}`.replace(/\?$/, '') };
+  const context = { window: { Vernimp: app }, URLSearchParams, Event: class { constructor(type) { this.type = type; } } };
   for (const file of files) vm.runInNewContext(readFileSync(staticFile(file), 'utf8'), context);
   return { app, toasts, elements };
 }
@@ -165,6 +166,17 @@ test('the empty ACME profile list invites only administrators to create one', ()
 const certificateFiles = ['tables.js', 'views-monitor.js', 'views-templates.js', 'views-certs.js'];
 const certificate = { id: 'cert_1', name: 'Web', names: ['web.example.test'], caProfile: 'Lab CA', environment: 'lab', totalBindings: 0, rows: [], versions: [] };
 
+test('an RSA 2048 key is kept for a certificate that has it and never offered to another', () => {
+  const { app } = views(certificateFiles, ['manage']);
+  const all = ['rsa-3072', 'ecdsa-p256', 'rsa-4096', 'ecdsa-p384', 'rsa-2048'];
+  const template = { id: 'default', keyPolicies: all, sanTypes: ['dns'], allowWildcard: true };
+  const keys = (source, current) => app.templates.renderCertificateNameFields([{ id: 'ca', source }], {}, new Map([['ca', [template]]]))
+    .key({ caProfileId: 'ca', templateId: 'default' }, current).options.map((o) => o.value);
+  assert.ok(keys('acme', 'rsa-2048').includes('rsa-2048'));
+  assert.ok(!keys('acme', 'rsa-3072').includes('rsa-2048'));
+  assert.ok(!keys('vernimp', 'rsa-2048').includes('rsa-2048'));
+});
+
 test('Remove stays in the list and the review explains the archive and a paused restore', () => {
   const { app } = views(certificateFiles, ['manage']);
   const { archiveAction } = app.certificateActions;
@@ -199,12 +211,3 @@ test('the archive confirmation names the destination and the restore confirmatio
   }
 });
 
-test('choosing a consumer for a certificate links to New binding, the page that opens', () => {
-  const { app } = views(certificateFiles, ['manage']);
-  const consumers = [{ id: 'fw', name: 'Lab firewall', connection: 'fortigate', adapter: 'FortiGate', environment: 'lab' }];
-  const page = app.views.consumers.render({ consumers, teams: [], selected: { id: 'cert_1', name: 'Web', environment: 'lab' } });
-  assert.match(page, /<a href="#consumers\/fw\/bind\?certificate=cert_1">New binding<span class="visually-hidden"> on Lab firewall<\/span><\/a>/);
-  assert.doesNotMatch(page, /Review binding/);
-  assert.match(page, /choose Save only to preview first or Save and deliver/);
-  assert.equal(app.views['binding-new'].title, 'New binding');
-});

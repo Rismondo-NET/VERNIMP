@@ -52,7 +52,7 @@ func TestWorkerRestoreSuspendsEvenAHostRevokedAfterTheBackup(t *testing.T) {
 		status, err = w.worker.Report(w.ctx, lease, struct{}{}, "failed")
 		wantWorkerStatus(t, 401, status, err)
 		status, err = w.worker.Renew(w.ctx)
-		wantWorkerStatus(t, 401, status, err)
+		wantWorkerStatus(t, 409, status, err)
 	}
 	checkSuspended()
 	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
@@ -137,26 +137,34 @@ func assertWorkerLeaseErased(t *testing.T, w *workerDelivery, id, state string) 
 }
 
 func TestWorkerExpiredIdentityParksDeliveryAndUpdatesSilentAlert(t *testing.T) {
-	w := workerSetup(t, false)
-	w.worker.Faults.NeverPoll = true
-	w.issue()
-	w.run(func() bool { return w.dep().ID != "" })
-	w.clk.Advance(workerchan.SilentAfter)
-	backupOK(t, w.app.Service.Workers.Sweep(w.ctx))
-	w.clk.Advance(internalca.WorkerValidity)
-	backupOK(t, w.app.Service.Workers.Sweep(w.ctx))
-	w.run(func() bool { return w.dep().State == engine.JobNeedsAttention })
-	if got := w.dep().FailureCode; got != cause.HostIdentityExpired {
-		t.Fatalf("wrong delivery cause: %s", got)
+	for reports, says := range map[string]string{
+		"":                        "Run the current setup on the computer. It updates the agent and keeps its key.", // an older agent
+		workerchan.AgentRootReady: "The agent gets a new one by itself when it reaches this server within 30 days; after that an administrator has to compare and resume it.",
+	} {
+		w := workerSetup(t, false)
+		w.worker.RootReport = reports
+		_, status, err := w.worker.Poll(w.ctx)
+		wantWorkerStatus(t, 204, status, err)
+		w.worker.Faults.NeverPoll = true
+		w.issue()
+		w.run(func() bool { return w.dep().ID != "" })
+		w.clk.Advance(workerchan.SilentAfter)
+		backupOK(t, w.app.Service.Workers.Sweep(w.ctx))
+		w.clk.Advance(internalca.WorkerValidity)
+		backupOK(t, w.app.Service.Workers.Sweep(w.ctx))
+		w.run(func() bool { return w.dep().State == engine.JobNeedsAttention })
+		if got := w.dep().FailureCode; got != cause.HostIdentityExpired {
+			t.Fatalf("wrong delivery cause: %s", got)
+		}
+		var message string
+		backupOK(t, w.app.DB.SQL().QueryRow(`SELECT message FROM alerts WHERE object_id=? AND condition=? AND state='open'`, w.worker.ID, workerchan.SilentCondition).Scan(&message))
+		if !strings.Contains(message, says) {
+			t.Fatalf("silent alert of an agent that reports %q did not say how the host comes back: %s", reports, message)
+		}
+		w.worker.Faults.NeverPoll = false
+		_, status, err = w.worker.Poll(w.ctx)
+		wantWorkerStatus(t, 401, status, err)
 	}
-	var message string
-	backupOK(t, w.app.DB.SQL().QueryRow(`SELECT message FROM alerts WHERE object_id=? AND condition=? AND state='open'`, w.worker.ID, workerchan.SilentCondition).Scan(&message))
-	if !strings.Contains(message, "enroll and confirm") {
-		t.Fatal("silent alert did not tell the operator to enroll again")
-	}
-	w.worker.Faults.NeverPoll = false
-	_, status, err := w.worker.Poll(w.ctx)
-	wantWorkerStatus(t, 401, status, err)
 }
 
 func TestWorkerIdentityExpiryAlertClosesOnRenewal(t *testing.T) {

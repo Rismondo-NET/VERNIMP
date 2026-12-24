@@ -82,11 +82,12 @@ func Definition() dnsprovider.Definition {
 		Help:        "Checks propagation at the zone’s name servers and removes only the TXT value it wrote.",
 		Tested:      "Lab tested with BIND, Knot DNS and PowerDNS for issuance and renewal.",
 		Fields: []dnsprovider.Field{
-			{Name: "server", Description: "host:port of the DNS server that takes dynamic updates (port 53 if omitted). Reached over TCP.", Required: true},
-			{Name: "key_name", Description: "The name of the TSIG key, as in the server's configuration.", Required: true},
-			{Name: "algorithm", Description: "hmac-sha256, hmac-sha384 or hmac-sha512.", Required: true},
-			{Name: "secret", Description: "The TSIG secret, base64.", Secret: true, Required: true},
-			{Name: "zone_overrides", Description: `Optional. A JSON object that names, per zone of this profile, the zone the server hosts it as, for example {"lab.example.org": "example.org"}.`},
+			{Name: "server", Description: "DNS server", Hint: "The server that takes dynamic updates over TCP. Port 53 if you enter none.", Placeholder: "ns1.example.net:53", Required: true},
+			{Name: "key_name", Description: "TSIG key name", Hint: "As in the configuration of the server.", Required: true},
+			{Name: "algorithm", Description: "TSIG algorithm", Required: true, Default: "hmac-sha256", Choices: dnsprovider.FixedChoices(
+				dnsprovider.Choice{Value: "hmac-sha256", Label: "hmac-sha256"}, dnsprovider.Choice{Value: "hmac-sha384", Label: "hmac-sha384"}, dnsprovider.Choice{Value: "hmac-sha512", Label: "hmac-sha512"})},
+			{Name: "secret", Description: "TSIG secret", Hint: "Base64, as in the configuration of the server.", Secret: true, Required: true},
+			{Name: "zone_overrides", Description: "Zone names on the server", Hint: "Only if the server hosts a zone of this profile under another name: a JSON object with the zone and that name.", Placeholder: `{"lab.example.org": "example.org"}`},
 		},
 		New: New,
 	}

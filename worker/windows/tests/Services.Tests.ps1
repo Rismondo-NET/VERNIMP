@@ -126,18 +126,25 @@ Describe 'Windows service catalogue' {
         $found.http_sys_app.uses.Count | Should -Be 1
         $found.http_sys_app.uses[0].place | Should -BeExactly 'ip 0.0.0.0:8443 app 11111111-2222-3333-4444-666666666666'
     }
-    It 'takes only the EAP certificate from the policy file and nothing else' {
+    It 'takes only the EAP certificate and the policy name from the policy file' {
         $script:installed.IAS = $true
         $root = 'AB' * 20
-        $text = '<Client Shared_Secret="do-not-read"/><x>14000000' + ('CD' * 20) + '</x><msEAPConfiguration xmlns:dt="x" dt:dt="bin.hex">0d00000014000000' +
-            $script:web.Thumbprint.ToLowerInvariant() + '0000' + '14000000' + $root + '</msEAPConfiguration>'
-        $script:thumbprints = @(Find-WorkerNpsThumbprints $text)
-        $script:thumbprints | Should -Be @($script:web.Thumbprint, $root)
-        Mock Get-WorkerNpsThumbprints { return $script:thumbprints }
+        $eap = { '<Properties><msEAPConfiguration xmlns:dt="x" dt:dt="bin.hex">' + (-join $args) + '</msEAPConfiguration></Properties>' }
+        $own = '0d00000014000000' + $script:web.Thumbprint.ToLowerInvariant() + '0000'
+        $text = '<Client name="ap" Shared_Secret="do-not-read"/><x>14000000' + ('CD' * 20) + '</x>' +
+            '<Wi-Fi name="Wi-Fi &amp; LAN">' + (& $eap $own '14000000' $root) + '</Wi-Fi><VPN name="VPN">' + (& $eap '14000000' $root) + '</VPN>' +
+            '<Plain name="Plain">' + (& $eap '1a000000') + '</Plain>'
+        $script:policies = Find-WorkerNpsPolicies $text
+        @($script:policies.Keys) | Should -Be @('Wi-Fi & LAN', 'VPN')
+        Mock Get-WorkerNpsPolicies { return $script:policies }
         $found = (Get-TestCatalogue).nps
-        $found.uses.Count | Should -Be 1
+        $found.uses.Count | Should -Be 2
+        $found.uses[0].place | Should -BeExactly 'Network policy Wi-Fi _ LAN'
         $found.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:web.RawData)
-        $found.state | Should -BeExactly 'partial'
+        $found.uses[1].place | Should -BeExactly 'Network policy VPN'
+        $found.uses[1].note | Should -BeExactly 'missing'
+        $found.uses[1].Contains('fingerprint') | Should -BeFalse
+        $found.state | Should -BeExactly 'read'
         ConvertTo-Json $script:catalogue -Depth 6 | Should -Not -Match ('do-not-read|' + $root + '|' + ('CD' * 20))
     }
     It 'reads Hyper-V Replica, SMB over QUIC, Reporting Services and the connector identity' {
@@ -237,7 +244,7 @@ Describe 'Windows service catalogue' {
     }
     It 'keeps one unreadable service from hiding the others and never reports the failure text' {
         $script:installed.IAS = $true; $script:installed.ADSync = $true; $script:installed.PRTGCoreService = $true
-        Mock Get-WorkerNpsThumbprints { throw 'C:\private\path secret text' }
+        Mock Get-WorkerNpsPolicies { throw 'C:\private\path secret text' }
         Mock Get-WorkerHttpSysPortEntries { throw 'secret text' }
         $found = Get-TestCatalogue
         $found.nps.state | Should -BeExactly 'unavailable'

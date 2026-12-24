@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
-	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
@@ -219,8 +218,12 @@ func (s *Service) testConnection(ctx context.Context, actor, id string) error {
 	if m.Connection != nil {
 		return s.doVerifyConnectionCertificate(ctx, actor, id, false)
 	}
-	if p.Status == store.StatusCredentialRejected {
-		return conflictf("replace the rejected credential before testing this connection")
+	// Nothing calls a system with a credential it rejected. This test is the one
+	// exception: an administrator asks for it, and it sends the credential once.
+	// The connection stays rejected until the system has accepted it.
+	rejected, sent := p.Status == store.StatusCredentialRejected, p
+	if rejected {
+		sent.Status, sent.StatusDetail = store.StatusOK, ""
 	}
 	event := audit.Event{Actor: actor, Action: "connection_profile.credential_tested", ObjectType: "connection_profile", ObjectID: id}
 	intent := event
@@ -244,10 +247,13 @@ func (s *Service) testConnection(ctx context.Context, actor, id string) error {
 		return nil
 	}
 	if err = check(false); err == nil {
-		err = s.Deployer.CheckDeviceCredential(ctx, p)
+		err = s.Deployer.CheckDeviceCredential(ctx, sent)
 		if err == nil {
 			err = check(true)
 		}
+	}
+	if err == nil && rejected {
+		return s.acceptCredential(ctx, event, p)
 	}
 	if err != nil {
 		event.Outcome = audit.OutcomeFailed
@@ -257,6 +263,29 @@ func (s *Service) testConnection(ctx context.Context, actor, id string) error {
 		return auditErr
 	}
 	return err
+}
+
+// acceptCredential puts a rejected connection back into use after the system
+// accepted the same stored credential. Stopped deliveries stay stopped: they are
+// offered for a retry like after a replacement.
+func (s *Service) acceptCredential(ctx context.Context, event audit.Event, tested store.ConnectionProfile) error {
+	event.Detail = map[string]any{"wasRejected": true}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		current, err := store.GetConnectionProfile(ctx, tx, tested.ID)
+		if err != nil {
+			return err
+		}
+		if current.AuthSecretID != tested.AuthSecretID || current.Status != tested.Status {
+			return conflictf("the connection changed during the test. Review it again")
+		}
+		if err := store.SetConnectionStatus(ctx, tx, tested.ID, store.StatusOK, ""); err != nil {
+			return err
+		}
+		if err := s.Audit.CloseAlert(ctx, tx, "connection_profile", tested.ID, store.StatusCredentialRejected); err != nil {
+			return err
+		}
+		return s.Audit.AppendTx(ctx, tx, event)
+	})
 }
 
 func (s *Service) doVerifyConnectionCertificate(ctx context.Context, actor, id string, activate bool) error {
@@ -338,7 +367,7 @@ func (s *Service) doVerifyConnectionCertificate(ctx context.Context, actor, id s
 		} else if err := store.SetConnectionStatus(ctx, tx, id, store.StatusOK, ""); err != nil {
 			return err
 		}
-		for _, condition := range []string{cause.CertificateRegistrationUnconfirmed, deploy.ConditionDeviceIdentity, backup.ConditionNotContacted} {
+		for _, condition := range []string{store.StatusCredentialRejected, cause.CertificateRegistrationUnconfirmed, deploy.ConditionDeviceIdentity, backup.ConditionNotContacted} {
 			if err := s.Audit.CloseAlert(ctx, tx, "connection_profile", id, condition); err != nil {
 				return err
 			}
@@ -407,7 +436,7 @@ func (s *Service) CheckConnectionCertificateExpiry(ctx context.Context) error {
 		if err != nil || len(certs) != 1 {
 			message = "The public connection credential certificate cannot be read; replace it and register the replacement."
 		} else if !certs[0].NotAfter.After(now.AddDate(0, 0, 30)) {
-			message = "The connection credential expires on " + certs[0].NotAfter.UTC().Format(time.RFC3339) + "; prepare a replacement, register its public certificate, and activate it before removing the previous credential in the tenant."
+			message = "The connection credential expires on " + certs[0].NotAfter.UTC().Format("2 Jan 2006") + "; prepare a replacement, register its public certificate, and activate it before removing the previous credential in the tenant."
 		}
 		err = s.DB.SQL().QueryRowContext(ctx, `SELECT message FROM alerts WHERE object_type='connection_profile'
 			AND object_id=? AND condition=? AND state='open'`, p.ID, connectionCertificateExpiry).Scan(&previous)

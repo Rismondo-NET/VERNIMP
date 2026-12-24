@@ -16,7 +16,6 @@ import (
 	"slices"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cellpath"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/erasure"
@@ -295,6 +294,9 @@ func (c *tenantCheck) origin(ctx context.Context) error {
 		return fault
 	}
 	c.witness = w
+	if c.pair.restored, err = s.restored(c.keys.Vault); err != nil {
+		return installationFault("the record of the restore does not verify")
+	}
 	return nil
 }
 
@@ -385,9 +387,12 @@ func (c *tenantCheck) tenant(ctx context.Context, platform *store.DB, i int) (er
 		return faultFiles
 	}
 	row, err := store.GetTenant(ctx, platform.SQL(), id)
-	if err != nil || row.Generation != 1 || row.Default != (i == 1) || (row.State == "suspended") != item.Suspended ||
-		row.State != "suspended" && row.State != "active" {
+	if err != nil || row.Generation != 1 || row.Default != (i == 1) || closedState(row.State) != item.Suspended ||
+		!closedState(row.State) && row.State != "active" {
 		return faultState
+	}
+	if err := c.pair.restored.missing(id); err != nil {
+		return err
 	}
 	if held, err := tenantChainHeld(ctx, platform.SQL(), id); err != nil || held {
 		return faultHeld
@@ -509,7 +514,7 @@ func (c *tenantCheck) database(ctx context.Context, db *store.DB, i int, keys *k
 		if !view.Verified || view.Role != item.Role || view.InstanceID != instance {
 			return faultChain
 		}
-		if held, err := backup.Quarantined(ctx, tx); err != nil || held {
+		if held, err := c.pair.restored.blocks(ctx, tx, item.hold()); err != nil || held {
 			return faultHeld
 		}
 		if terminal != nil && !terminal(tx, instance, head) {
@@ -795,7 +800,7 @@ func (l TenantLaunch) clearInterrupted(cfg Config) (err error) {
 	defer func() { err = errors.Join(err, locks.Release()) }()
 	stages := map[string][]string{
 		s.External: {".migration.decision.pending", ".runtime.pending"},
-		s.Records:  {stopWriteProbe, progressStage, ".live-" + hex.EncodeToString(l.Previous[:]) + ".receipt.pending"},
+		s.Records:  {stopWriteProbe, progressStage, restoredStage, ".live-" + hex.EncodeToString(l.Previous[:]) + ".receipt.pending"},
 	}
 	if l.First != "" {
 		stages[l.First] = []string{".migration.first-start.spent.pending"}
@@ -874,15 +879,14 @@ func (l TenantLaunch) lastKnown(ctx context.Context, s splitRuntimeStore, slot s
 	if raw, e := receipt.Read(ctx); e == nil {
 		var idle splitStop
 		if json.Unmarshal(raw, &idle) != nil || idle.splitRuntimeStore != records || idle.digest() != stopDigest(raw) ||
-			idle.Version != known.Version || idle.First != known.First || !slices.Equal(idle.Upgrades, known.Upgrades) || len(idle.Files) != len(known.Files) {
+			idle.Version != known.Version || idle.First != known.First || !slices.Equal(idle.Upgrades, known.Upgrades) {
 			return known, nil, fault
 		}
-		for i := range idle.Files {
-			if idle.Files[i].Role != known.Files[i].Role || idle.Files[i].Head.Seq < known.Files[i].Head.Seq {
-				return known, nil, fault
-			}
+		files, ok := mergeIdle(idle.Files, known.Files)
+		if !ok {
+			return known, nil, fault
 		}
-		known.Files = idle.Files
+		known.Files = files
 	} else if _, e := dir.Lstat("live-" + hex.EncodeToString(l.Previous[:]) + ".receipt"); errors.Is(e, os.ErrNotExist) {
 		receipt = nil
 	} else {
@@ -892,6 +896,32 @@ func (l TenantLaunch) lastKnown(ctx context.Context, s splitRuntimeStore, slot s
 		return known, nil, fault
 	}
 	return known, receipt, nil
+}
+
+// mergeIdle takes the exact idle image of every database and checks it against
+// the recorded heads. The heads can still name a tenant that was deleted just
+// before the image: it stays in the list, and only the verified registry can
+// say that it is gone.
+func mergeIdle(idle, known []stoppedDatabase) ([]stoppedDatabase, bool) {
+	if len(idle) < 2 || len(idle) > len(known) {
+		return nil, false
+	}
+	out := slices.Clone(known)
+	next := 0
+	for i := range out {
+		if next == len(idle) || idle[next].Role != out[i].Role {
+			if i < 2 {
+				return nil, false
+			}
+			continue
+		}
+		if idle[next].Head.Seq < out[i].Head.Seq {
+			return nil, false
+		}
+		out[i] = idle[next]
+		next++
+	}
+	return out, next == len(idle)
 }
 
 // recover verifies the files of the interrupted run. The platform's verified
@@ -932,6 +962,12 @@ func (c *tenantCheck) recover(ctx context.Context) (err error) {
 			hasDefault = row.ID == c.pair.tenant && !hasDefault
 			continue
 		}
+		if row.State == "deleted" {
+			// The run ended before it recorded that the tenant is gone. What
+			// is left of its files, the next start removes.
+			delete(last, row.ID)
+			continue
+		}
 		item, ok := last[row.ID]
 		delete(last, row.ID)
 		if !ok {
@@ -943,7 +979,7 @@ func (c *tenantCheck) recover(ctx context.Context) (err error) {
 				return installationFault("a registered tenant has no creation record")
 			}
 		}
-		item.Suspended = row.State == "suspended"
+		item.Suspended = closedState(row.State)
 		if _, err := cellpath.CellPath(c.stop.Origin.Original, row); err != nil {
 			return installationFault("a registered tenant has no valid location")
 		}

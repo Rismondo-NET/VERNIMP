@@ -14,7 +14,7 @@ Every example uses placeholder names such as `web01.example.net` and `vernimp-wo
 
 The agent changes nothing until three separate checks have passed.
 
-1. **The host enrolls, and an administrator confirms it.** A new host sends its public key and waits in **Hosts** as pending. It receives no work and no keys until an administrator compares its name, source address, environment and full key fingerprint with the machine, then confirms it.
+1. **The host enrolls, and an administrator confirms it.** A new host sends its public key and waits in **Agents** as pending. It receives no work and no keys until an administrator compares its name, source address, environment and full key fingerprint with the machine, then confirms it.
 2. **The host starts in Inspect only.** A confirmed host may report what is installed, but it may not change anything. An administrator switches it to **Allow delivery** when it is ready.
 3. **The local administrator decides the scope.** On Linux, the agent writes only to directories and controls only systemd units that a local root user has allowed. The console can see this scope but cannot change it. On Windows, the agent changes only the service bindings that you create in the console, and it refuses any binding whose current state it did not expect.
 
@@ -31,30 +31,30 @@ The host must reach the server's worker listener over HTTPS, for example `https:
 
 ## Download and verify the package
 
-1. Sign in to the console as an administrator. Open **Hosts → Download agent**.
+1. Sign in to the console as an administrator. Open **Agents → Install an agent…**.
 2. Choose the worker DNS name that the new host can reach. Download the Windows x64, Linux x64 or Linux ARM64 ZIP.
 3. Extract the whole ZIP into a new directory that only administrators can access.
 4. Compare the executable's SHA-256 digest with the release record you trust. `SHA256SUMS` in the ZIP detects a damaged download. It does not prove where the file came from.
 
-The ZIP contains `vernimp-setup.json` with the worker address, the public installation root and its SHA-256. It contains no enrollment code, private key or host permission. Keep it beside the executable.
+The ZIP contains `vernimp-setup.json` with the agent address, the public installation root and its SHA-256. It contains no enrollment code, private key or host permission. Keep it beside the executable.
 
-During setup you check the worker address and the root SHA-256 against **Hosts → Download agent**. Do this in a console that you reached independently, not one opened from a link inside the package.
+During setup you check the agent address and the root SHA-256 against **Agents → Install an agent…**. Do this in a console that you reached independently, not one opened from a link inside the package.
 
 ## Choose how a host enrolls
 
 | Method | Where to start | Best for |
 | --- | --- | --- |
-| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Hosts → Adopt…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. |
-| **One-use code** | **Hosts → Add a host** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
-| **Bulk code** | **Hosts → Bulk enrollment codes** | A fleet rollout. One code serves many hosts in one environment. |
+| **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Agents → Compare and confirm…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. |
+| **One-use code** | **Agents → More → Code for one computer…** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
+| **Bulk code** | **Agents → Codes for many computers** | A fleet rollout. One code serves many hosts in one environment. |
 
 When you create a bulk code, give it a descriptive name and choose one environment. Then choose either **Expires at a set time** or **No expiry**. A code without expiry works until you revoke it. The code value is shown once, so store it in your deployment system's secret store at once.
 
 - When the expiry passes, the code accepts no new requests. Requests it already sent still wait for review.
 - **Revoke…** stops the code and rejects its outstanding requests. Hosts that are already confirmed stay active.
-- Every host enrolled with a bulk code still waits in **Hosts** until an administrator confirms its key.
+- Every host enrolled with a bulk code still waits in **Agents** until an administrator confirms its key.
 
-Under **Hosts → Bulk enrollment codes**, expand **Devices** for a code to see the computers that used it. Follow the host link to review the request or the current identity. The list distinguishes an expired request from an expired identity. A host paused after a restore requires review before it can resume. **Uses** counts accepted submissions, including requests that were later rejected. Codes with the same name have separate device lists.
+Under **Agents → Codes for many computers**, expand **Devices** for a code to see the computers that used it. Follow the host link to review the request or the current identity. The list distinguishes an expired request from an expired identity. A host paused after a restore requires review before it can resume. **Uses** counts accepted submissions, including requests that were later rejected. Codes with the same name have separate device lists.
 
 **Delete…** immediately invalidates the code and rejects pending requests, including those for an expired code. Confirmed hosts remain enrolled, and a host that used the code still shows its name. The code itself is gone for good. **History** keeps the record of the deletion. To remove an individual host's access, revoke the host separately.
 
@@ -64,9 +64,9 @@ Your server administrator can turn adoption off. In that case every host needs a
 
 ### Adopt a host
 
-**Hosts → Adopt…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Adopt host**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
+**Agents → Compare and confirm…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Confirm computer**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
 
-A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, set `disable_unassigned_worker_adoption` in the server configuration. Requests from configured networks are not affected.
+A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, turn off **Hosts outside known networks** under **Settings → Server settings → Host enrollment**. Requests from configured networks are not affected.
 
 #### What an adopted unassigned address allows
 
@@ -90,12 +90,22 @@ A local administrator can instead tick **Host adoption and confirmation** under 
 ### Install with the wizard
 
 1. Run `VERNIMP-Setup.exe` from the extracted folder, with `vernimp-setup.json` beside it, and approve elevation.
-2. Compare the worker HTTPS address and root SHA-256 with **Hosts → Download agent** in your trusted console. Confirm only if both match.
+2. Compare the agent HTTPS address and root SHA-256 with **Agents → Install an agent…** in your trusted console. Confirm only if both match.
 3. Check the proposed DNS name.
-   - To request adoption, leave **Enrollment code** blank and choose **Request adoption**. Setup sends the request, installs the Windows service and shows **Adoption request sent** with the match code. You can close setup at once. The service finishes in the background after you adopt the computer in **Hosts**. If the wizard says the request **may have been sent**, check **Hosts** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
-   - To use a code, enter a one-use or bulk code and choose **Enroll host**.
-4. In the console, open **Hosts** and choose **Adopt…** (no code) or **Review…** (with a code). For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
-5. With a code, return to the wizard to finish installing the Windows service. Wait for the first contact in **Hosts**.
+   - Without a code, leave **Enrollment code** blank and choose **Ask to join**. Setup sends the request, installs the Windows service and shows **Request sent** with the match code. You can close setup at once. The service finishes in the background after you confirm the computer in **Agents**. If the wizard says the request **may have been sent**, check **Agents** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
+   - To use a code, enter a one-use or bulk code and choose **Connect with code**.
+4. In the console, open **Agents** and choose **Compare and confirm…**. For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
+5. With a code, return to the wizard to finish installing the Windows service. Wait for the first contact in **Agents**.
+
+On a computer that already had an agent, setup first says what it found and changes nothing before your choice:
+
+| Setup shows | When | What it does |
+| --- | --- | --- |
+| **Install the agent again** | The agent was uninstalled and its server still accepts this computer. | Installs the service with the kept identity. Nothing has to be confirmed again. |
+| **Connect this computer to another server?** | The agent belongs to another server than this package, for example after the former server was replaced. | Removes the former agent with its key and with everything it was allowed to do here. Then the computer connects like a new one. |
+| **Connect this computer again?** | The server no longer accepts this computer: it was removed there, or its request was rejected or expired. | Removes the old key. Then the computer connects like a new one. |
+
+Certificates in use stay in all three cases. If the customer of the computer is only suspended, choose **Cancel**: the agent continues when the customer is active again.
 
 The service is named `VERNIMPAgent` and runs as LocalSystem. The tray icon starts at each Windows sign-in and shows the connection, mode and last contact.
 
@@ -105,7 +115,7 @@ After the service is installed, interactive setup tries once to start the tray a
 
 ### Silent installation
 
-Run the configured installer elevated, with `vernimp-setup.json` beside it. The switches are case-sensitive. Replace `HEX` with the 64 hexadecimal digits of the root SHA-256 that you verified in **Hosts**.
+Run the configured installer elevated, with `vernimp-setup.json` beside it. The switches are case-sensitive. Replace `HEX` with the 64 hexadecimal digits of the root SHA-256 that you verified in **Agents**.
 
 For adoption, leave out `/CODEFILE`. From an address in one configured environment the environment is derived. From any other address the request is **Unassigned** unless that is turned off. The root fingerprint identifies the server and is public.
 
@@ -134,19 +144,21 @@ Silent setup installs and starts the service while the host waits for review. It
 
 | Exit code | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Request accepted, service installed | Review the host in **Hosts**. |
-| 1 | Unexpected failure | Check the host and **Hosts** before you retry. |
+| 0 | Request accepted, service installed | Review the host in **Agents**. |
+| 1 | Unexpected failure | Check the host and **Agents** before you retry. |
 | 10 | Invalid command line | Check the switches. Nothing was changed. |
 | 11 | Requirements not met | Check x64, elevation, Windows PowerShell 5.1, .NET Framework 4.8 and local policy. |
 | 12 | `vernimp-setup.json` missing or invalid | Extract a fresh ZIP into a new folder. |
-| 13 | Root SHA-256 missing or wrong | Check the value against **Hosts → Download agent**. |
+| 13 | Root SHA-256 missing or wrong | Check the value against **Agents → Install an agent…**. |
 | 14 | Code file refused | Check the file's path, owner and access list. |
 | 15 | No usable DNS name | Pass `/HOSTNAME`. |
-| 16 | An agent, worker task or agent state already exists | Check the existing installation and **Hosts** first. |
+| 16 | An agent, worker task or agent state already exists, belongs to another server, or its server no longer accepts it | Check the existing installation and **Agents** first. To update an agent or to connect the computer anew, open setup interactively. |
 | 20 | Request not sent | Check connectivity and trust. Local setup state was removed. |
 | 21 | Request refused | Check the enrollment method and the [source address](../RUNBOOK.md#the-host-does-not-appear-after-setup). Local setup state was removed. |
 | 22 | Request accepted, service not installed | Open setup interactively on the host to finish. Do not enroll again. |
-| 23 | Outcome unknown | The service keeps trying with its saved receipt. Check **Hosts**. Do not enroll again or reuse the code. |
+| 23 | Outcome unknown | The service keeps trying with its saved receipt. Check **Agents**. Do not enroll again or reuse the code. |
+
+If the agent was uninstalled before and its server still accepts the computer, silent setup installs it again with the kept identity and ends with 0.
 
 Exit codes 10 to 16 change nothing on the host.
 
@@ -169,7 +181,7 @@ If the inspection doesn't open, the agent window names the reason. In every case
 | This isn’t the installed tray | Exit this copy. Only the tray in the agent's program directory can start the inspection. To start that one without signing in again, press **Windows+R** and enter `"%ProgramFiles%\VERNIMP Agent\tray\vernimp-agent.exe" tray`. |
 | The installed tray can’t be checked | The agent may be updating. Wait a minute, then choose **Try again**. If this stays, exit the tray and start it again as described above. |
 
-To view the last report in the console, open **Hosts**, choose the computer and select **Inspect host** for a fresh read. A partial inspection can omit bindings. Neither action starts delivery.
+To view the last report in the console, open **Agents**, choose the computer and select **Inspect now** for a fresh read. A partial inspection can omit bindings. Neither action starts delivery.
 
 For the local command-line report, run the following in an administrator PowerShell window on the computer with the updated Windows agent.
 
@@ -188,7 +200,7 @@ From an ordinary PowerShell session:
 Get-Service -Name VERNIMPAgent
 ```
 
-`status` shows the host, worker address, version, mode, condition and last successful contact. The installer and service record their steps in `%ProgramData%\VERNIMP-Worker\agent-install.log`.
+`status` shows the host, agent address, version, mode, condition and last successful contact. The installer and service record their steps in `%ProgramData%\VERNIMP-Worker\agent-install.log`.
 
 In File Explorer, **Properties → Details** of `vernimp-agent.exe` shows the product name, file version and product version of the agent. This information is embedded in the file. It is not a signature and does not show who built it. Verify the download with its SHA-256 as described above. An Authenticode signature, if your publisher added one, appears on its own **Digital Signatures** tab. See [Windows agent version information and icon](../WINDOWS-AGENT-RESOURCES.md).
 
@@ -203,11 +215,13 @@ chmod +x ./vernimp-agent-linux-amd64
 sudo ./vernimp-agent-linux-amd64 install --setup ./vernimp-setup.json
 ```
 
-The installer shows the worker address, host name and root SHA-256. Compare them with **Hosts → Download agent** in your trusted console, and type `yes` only if they match. Nothing is written before that. Add `--hostname web01.example.net` if the system reports only a short name or a name that differs from the one you expect in **Hosts**.
+The installer shows the agent address, host name and root SHA-256. Compare them with **Agents → Install an agent…** in your trusted console, and type `yes` only if they match. Nothing is written before that. Add `--hostname web01.example.net` if the system reports only a short name or a name that differs from the one you expect in **Agents**.
 
 The installer creates the configuration, protected state, the agent service and an update watchdog. `/usr/local/bin/vernimp-agent` points to a root-owned executable in `/usr/local/lib/vernimp-agent`.
 
-Then enroll:
+**A host that already has an agent** takes the same command, with the current downloads. It updates the agent and keeps its key, its identity and its local scope, so there is nothing to enroll again. The installer says what comes next, for example that an administrator has to reinstate the host. It refuses to put an older version over a newer one. Only if the identity is of no more use, for example after you removed the host in the console, it asks whether to start again with a new key. `--silent` never does that by itself.
+
+Then enroll a new host:
 
 ```sh
 sudo vernimp-agent enroll --adopt
@@ -219,7 +233,7 @@ Or, with a one-use or bulk code, enter it at the hidden prompt:
 sudo vernimp-agent enroll
 ```
 
-Compare the printed match code, source address and host name with the pending host in **Hosts** before adopting or confirming it. The full public-key fingerprint is printed below the match code. The service then claims its identity and renews it before it expires.
+Compare the printed match code, source address and host name with the pending host in **Agents** before adopting or confirming it. The full public-key fingerprint is printed below the match code. The service then claims its identity and renews it before it expires.
 
 ### Silent installation
 
@@ -267,7 +281,7 @@ The command reads local state and the files named by delivery receipts. It makes
 
 This is a snapshot. Expired downloads can disappear from the cache while the file remains installed. The command checks up to 64 cached entries and 64 receipts, marks partial output and omits unsafe display names. It does not search for unrelated certificates.
 
-To see other certificates in allowed PEM files and in service configurations, use **Hosts → Inspect host**. The report can include files installed by someone else. The server sees neither the local download list nor pending changes through that inspection. Only **Check live** on the binding shows what a client receives.
+To see other certificates in allowed PEM files and in service configurations, choose **Inspect now** on the page of the computer. The report can include files installed by someone else. The server sees neither the local download list nor pending changes through that inspection. Only **Check live** on the binding shows what a client receives.
 
 ### Local delivery scope
 
@@ -290,8 +304,8 @@ The console shows the new scope after the next poll. System trust directories, s
 
 ## Inspect and confirm before delivery
 
-1. After the first authenticated contact, open the host in **Hosts**. Check the platform, version, last contact and, on Linux, the reported local scope.
-2. Choose **Inspect host**. The agent reports the certificates and bindings it can see. It only reads. On Linux, **Services with certificates** lists the services whose configuration names a certificate and what a delivery still needs. See [Linux services and their certificates](LINUX-SERVICES.md).
+1. After the first authenticated contact, open the host in **Agents**. Check the platform, version, last contact and, on Linux, the reported local scope.
+2. Choose **Inspect now**. The agent reports the certificates and bindings it can see. It only reads. On Linux, **Services with certificates** lists the services whose configuration names a certificate and what a delivery still needs. See [Linux services and their certificates](LINUX-SERVICES.md).
 3. Pair the certificate with a consumer for this host and add a binding (examples below).
 4. Choose **Preview** on the binding. Preview shows what a delivery would change, based on the latest inspection.
 5. Check the host and every binding paired on it. Then choose **Allow delivery…** on the host. A production host needs its own approval.
@@ -303,7 +317,7 @@ To stop deliveries to a host at any time, choose **Switch to inspect only…**. 
 
 ### Installed certificates
 
-After **Inspect host**, the host page lists the certificates the agent reported, soonest expiry first, with where the inspection saw each one in use. Newer Windows agents also report a name, the issuer and up to four DNS names for each certificate.
+After **Inspect now**, the host page lists the certificates the agent reported, soonest expiry first, with where the inspection saw each one in use. Newer Windows agents also report a name, the issuer and up to four DNS names for each certificate.
 
 - These details are display text from the host. They identify nothing: the fingerprint identifies the certificate, and VERNIMP never selects, pairs or verifies by name.
 - The name is one simple name, normally the common name. It is not a guaranteed subject or common name.
@@ -312,7 +326,7 @@ After **Inspect host**, the host page lists the certificates the agent reported,
 
 ### Windows services and their certificates
 
-**Inspect host** reads which services on a Windows host use a certificate. It changes nothing, reads no private key and no password, and runs no command from the console. Services with a delivery binding are listed under **Bindings and certificate use on this host**. All others are listed under **Other services with certificates** with their place, certificate, expiry and way of renewal. Those need Windows agent 1.1.40 or later.
+**Inspect now** reads which services on a Windows host use a certificate. It changes nothing, reads no private key and no password, and runs no command from the console. Services with a delivery binding are listed under **Places and certificate use on this computer**. All others are listed under **Other services with certificates** with their place, certificate, expiry and way of renewal. Those need Windows agent 1.1.40 or later.
 
 The **Tested** column says how each entry was tested. *Stand-in* means automated tests with substitutes for the Windows interface. No entry of the second table was tested on a server with the real role.
 
@@ -331,6 +345,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | SQL Server | Registry selection of each instance | The selection of the instance is changed. It serves the new certificate after a restart, which the agent does only with the service role **Restart SQL Server**. Needs agent 1.1.41 or later. Tested with stand-ins only. | Selection read back, service checked after a restart. The previous selection is restored. |
 | SQL Server Reporting Services and Power BI Report Server | WMI provider of the report server | All bindings of the report server are removed and created again with the new certificate, without a restart. Needs agent 1.1.41 or later. Tested with stand-ins only. | Its own list and HTTP.sys are read back and must agree. The previous certificate is restored. |
 | IIS Management Service (Web Deploy, port 8172) | Registry selection and port | The HTTP.sys registration and the selection that IIS Manager shows are changed, without a restart. Needs agent 1.1.41 or later. Tested with the service of Windows Server 2025. | Both are read back and must agree. The previous certificate is restored. |
+| AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | `Set-AdfsSslCertificate` or `Set-AdfsAlternateTlsClientBinding` on the primary server, for every server of the farm, without a restart. The service communications certificate follows if it is the same one. Needs agent 1.1.43 or later. Tested with stand-ins only. | Bindings of every server read back and compared. The previous certificate is restored. |
 | Web Application Proxy | HTTP.sys registrations of the proxy | `Set-WebApplicationProxySslCertificate` on this proxy, without a restart. Published applications keep their own selection. Needs agent 1.1.41 or later. Tested with stand-ins only. | Bindings read back, previous certificate restored |
 | Windows Certificate Store | Personal store | Import only. No service is switched. | Read back. There is no rollback. |
 
@@ -341,9 +356,9 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | WSUS, Configuration Manager site system, RD Web Access, AD CS web services, Citrix StoreFront | Application path in IIS, then the HTTPS bindings of that site | Delivered through the **IIS HTTPS site binding** of the site | Stand-in |
 | IIS FTP | FTP SSL settings of each site with an FTP binding | The live check has no FTPS probe. Needs an FTP site and an explicit-TLS check. | Stand-in |
 | IIS central certificate store | Registry, only whether it is on | The certificates are files on a share with its own account | Stand-in |
-| AD FS | `Get-AdfsSslCertificate`, `Get-AdfsCertificate` | Every farm node and proxy must change together. Token signing and decryption certificates also change what partners trust. Needs a farm with a proxy. | Stand-in |
+| AD FS token signing and token decryption | `Get-AdfsCertificate` | AD FS renews them itself unless somebody turned that off. A change also changes what every partner trusts. | Stand-in |
 | Exchange | IIS applications and the Exchange snapshot | Service assignment covers SMTP, IMAP, POP and connectors. Needs an Exchange server. | Stand-in |
-| Network Policy Server | Server certificate in the EAP settings of the local policies. Shared secrets in the same file are not kept or reported. The file location is not documented by Microsoft. | A wrong certificate locks out Wi-Fi, VPN and wired clients, and the change needs a restart. Needs an NPS server and a client that authenticates. | Stand-in |
+| Network Policy Server | Name of each local policy and the server certificate in its EAP settings. Shared secrets in the same file are not kept or reported. The file location is not documented by Microsoft. | A wrong certificate locks out Wi-Fi, VPN and wired clients, and the change needs a restart. Needs an NPS server and a client that authenticates. | Stand-in |
 | Hyper-V Replica | WMI replication settings | The host and each replicated machine select the certificate, and the partner must accept it. Needs two hosts. | Stand-in |
 | SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
 | DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
@@ -360,7 +375,7 @@ Not covered yet: Apache, nginx and Tomcat configuration files on Windows (Tomcat
 
 A certificate for an enrolled host can start in two ways:
 
-- **An administrator acts in the console.** Open the host's consumer and choose **Add a binding** (see [Binding examples](#binding-examples)). No request is involved.
+- **An administrator acts in the console.** Open the computer and choose **Add a certificate…** (see [Binding examples](#binding-examples)). No request is involved.
 - **Someone on the computer asks.** The agent sends or prepares a *device request*. It states only which computer asks and, optionally, a destination such as IIS or nginx. An administrator then decides in the console. A device request authorizes nothing by itself.
 
 The host must be **active**. A request can be made while it is in **Inspect only**, but the certificate is installed only after **Allow delivery…** and the usual approvals. The ten-character request code used here is separate from the enrollment code used during installation.
@@ -421,10 +436,10 @@ On Windows, the service sends at most one direct request between successful chec
 Open **Requests → From enrolled computers → Review…**. Only administrators see this list.
 
 1. Check the computer and the destination. The request proves which computer asked, not who asked. Anyone signed in to a shared Windows host can ask, so confirm separately who needs the certificate.
-2. Choose **Decline** to close it, or **Approve and continue**. Approval requires an active host and certificate requests that are not disabled in the server's `request_policy`.
+2. Choose **Decline** to close it, or **Approve and continue**. Approval requires an active host and certificate requests that are on under **Settings → Server settings**.
 3. Approval only records your decision and opens the destination choices for exactly that host. It issues no certificate, pairs nothing and installs nothing. Choose or create a certificate, pair it with a binding on that host's consumer, and approve the delivery where your policy requires it. If you leave early, open the request link again while signed in to continue.
 
-If `request_policy.disabled` is `true` in the server configuration, agents receive no codes and new requests are refused. Administrators can still review and decline the requests already waiting.
+If certificate requests are off under **Settings → Server settings**, agents receive no codes and new requests are refused. Administrators can still review and decline the requests already waiting.
 
 Treat the code as temporary private data. Keep it out of tickets, logs and scripts. Exclude the root-only Linux file `/var/lib/vernimp-agent/request-code.json` from backups.
 
@@ -449,7 +464,7 @@ If a service should use the certificate, add a binding for that service instead 
 
 ### Active Directory LDAPS
 
-On a domain controller, run **Inspect host** first, then choose **Active Directory LDAPS (TCP 636)** on that host's consumer. VERNIMP fills in the domain controller's DNS name from the enrolled host name. You cannot type another name.
+On a domain controller, run **Inspect now** first, then choose **Active Directory LDAPS (TCP 636)** on that host's consumer. VERNIMP fills in the domain controller's DNS name from the enrolled host name. You cannot type another name.
 
 - **The host must be enrolled with its full DNS name**, for example `dc01.corp.example`. With a short name, LDAPS cannot be added, and an existing LDAPS binding parks with `binding_ldaps_host_name_unknown`. Enroll the domain controller again with its full name.
 - **The certificate must contain that exact name** as a DNS name. A certificate without DNS names counts only if its common name is that exact name. Windows does not use a wildcard name alone for LDAPS. A wildcard next to the exact name is fine. Otherwise VERNIMP refuses the pairing, and before every delivery it parks with `binding_ldaps_certificate_name_missing`. In both cases this happens before the private key is sent.
@@ -479,7 +494,7 @@ A stopped or starting NTDS service gives `binding_ldaps_dc_unavailable`. That on
 
 #### Service roles on Windows
 
-Windows service worker 1.1.35 reports its service roles. A global administrator can change them in **Hosts → Windows service roles → Edit service roles**. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). IIS Management Service, Report server, SQL Server, its restart and Web Application Proxy can be allowed only there. The local settings never allow them, so a worker that runs as a scheduled task cannot deliver to them. From worker 1.1.35 a local administrator can block service changes with the service installer’s `-ReadOnly`. A refusal on an older worker left no block marker. Reapply that restriction using the updated installer before anyone assigns console roles to this host. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change. A block or read-only mode also stops the agent from putting a certificate back after an interrupted change. See [When a change is unfinished or held](#when-a-change-is-unfinished-or-held).
+Windows service worker 1.1.35 reports its service roles. A global administrator can change them with **Edit service roles** under **The agent on this computer → Services the agent may change** on the page of the computer. [Review the scope and confirmation](../RUNBOOK.md#change-windows-service-roles). IIS Management Service, Report server, SQL Server, its restart and Web Application Proxy can be allowed only there. The local settings never allow them, so a worker that runs as a scheduled task cannot deliver to them. From worker 1.1.35 a local administrator can block service changes with the service installer’s `-ReadOnly`. A refusal on an older worker left no block marker. Reapply that restriction using the updated installer before anyone assigns console roles to this host. The local `-EnableDelivery` choice removes that block. An existing console selection still limits which services the agent can change. A block or read-only mode also stops the agent from putting a certificate back after an interrupted change. See [When a change is unfinished or held](#when-a-change-is-unfinished-or-held).
 
 #### First LDAPS setup
 
@@ -502,7 +517,7 @@ After the console checks the selection, choose **Review delivery…** to review 
 This example renews the certificate on an existing HTTPS binding of the IIS site `Example Web` for `www.example.net` on port 443.
 
 1. In IIS, make sure the site already has the HTTPS binding. For an SNI binding (**Require Server Name Indication**) or a specific IP address, assign its first certificate by hand. VERNIMP replaces certificates on existing registrations. It does not create them.
-2. In **Consumers**, open the Windows host's consumer and choose **Add a binding**. Under **Where on the system**, choose **IIS HTTPS site binding**.
+2. In **Systems**, open the computer and choose **Add a certificate…**. Tick the site. If it is not in the list, open **The place is not listed** and choose **IIS HTTPS site binding**.
 3. Enter the binding values:
 
    | Field | Value |
@@ -527,8 +542,8 @@ IP:port          : 0.0.0.0:8443
 Application ID   : {7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10}
 ```
 
-1. Update the Windows agent to 1.1.40 or later. Under **Hosts → Windows service roles**, allow **HTTP.sys application**.
-2. Choose **Inspect host**. Under **Other services with certificates**, choose **Manage with VERNIMP** next to the registration. The binding is filled in from the inspection. You can also add it by hand: **Where on the system** is **HTTP.sys application (existing registration)**, with address `0.0.0.0`, port `8443` and the application ID.
+1. Update the Windows agent to 1.1.40 or later. On the page of the computer, under **The agent on this computer → Services the agent may change**, allow **HTTP.sys application**.
+2. Choose **Inspect now**. Under **Other services with certificates**, choose **Manage with VERNIMP** next to the registration. The binding is filled in from the inspection. You can also add it by hand: **Where on the system** is **HTTP.sys application (existing registration)**, with address `0.0.0.0`, port `8443` and the application ID.
 3. Enter an endpoint to check, then preview, approve and deliver.
 
 - `0.0.0.0:8443` and `[::]:8443` are two registrations. Add a binding for each one the application uses.
@@ -548,11 +563,15 @@ Do this before installing an agent older than 1.1.40 or removing the agent. Whil
 
 ### Services with their own certificate selection
 
-These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later. **Apart from the IIS Management Service they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
+These services keep their own setting for the certificate. The agent changes that setting, gives the account of the service read access to the new private key and reads the setting back. They need Windows agent 1.1.41 or later, AD FS needs 1.1.43. **Apart from the IIS Management Service they have been tested with stand-ins for the Windows interfaces only, never on a server with the real service.** Try the first delivery in a maintenance window.
 
-1. Under **Hosts → Windows service roles**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
-2. Choose **Inspect host**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
+1. On the page of the computer, under **The agent on this computer → Services the agent may change**, allow the service. Local consent on the computer is not enough. Allow its restart only if the agent may interrupt it whenever a new certificate is delivered.
+2. Choose **Inspect now**, then **Manage with VERNIMP** next to the service, or add the binding by hand.
 3. Preview. The preview says whether the service is restarted and what that ends for its users. Then approve and deliver.
+
+**Each of these services needs a consumer of its own**, one for each binding. A delivery reads and changes all bindings of a consumer together, and an agent before 1.1.43 stops all of them when it holds one. VERNIMP refuses to add such a binding to a consumer that has one, and to add any other binding beside it (`binding_needs_own_consumer`). Choose **Add a certificate…** and select the same host and service. VERNIMP sets up the separate consumer itself. The certificate can be the same.
+
+A consumer from before that has such a service together with others needs no change. From agent 1.1.43 on, a service that the agent holds gets a delivery of its own and the others go on. With an older agent the consumer shows **Update the agent on …**. See [A host holds one service](../RUNBOOK.md#a-host-holds-one-service).
 
 Change the certificate of the service in one place at a time. The agent compares the complete configuration directly before it writes and refuses if somebody else changed it (`binding_service_changed`). Windows has no way to lock these settings, so do not use the configuration tool of the service during a delivery.
 
@@ -585,7 +604,7 @@ If the service shows a state that the agent did not leave behind, the agent leav
 | `binding_service_down` | Start the service at once, then the others that are named. Its event log says why it does not run. If it does not start with the selected certificate, select the previous one. |
 | `binding_service_dependents` | Start the dependent service that is down. |
 | `binding_service_stop_uncertain` | Check the services that are named and start them. If SQL Server does not start, set the previous certificate and start it again. |
-| `binding_service_settings_changed` | Compare `netsh http show sslcert` with the settings you want, such as client certificates or TLS limits, and restore them. |
+| `binding_service_settings_changed` | The agent tried to put the settings back and they still differ. Compare `netsh http show sslcert` with the settings you want, such as client certificates or TLS limits, and restore them. |
 
 3. Restart the agent service or deliver again. The agent checks once more, and closes the change if the service shows the state before or after it.
 4. If you chose a third certificate, or want to keep the present state, first check that every named service runs. Then run `Clear-WorkerHold.ps1 -ServiceChange` in an elevated console and type `CLEAR`. It changes only the agent's journal and starts nothing.
@@ -594,7 +613,7 @@ If the service shows a state that the agent did not leave behind, the agent leav
 
 The binding names the instance, `MSSQLSERVER` for the default instance. Upper and lower case count.
 
-- SQL Server needs a consumer of its own, one for each instance. A delivery reads and changes all bindings of a consumer together, so a change that SQL Server holds would stop the other services too. VERNIMP refuses to add SQL Server to a consumer that has a binding, and to add any other binding to the consumer of SQL Server (`binding_needs_own_consumer`). Choose **Consumers → Add consumer** and select the same host. The certificate can be the same.
+- Each instance needs a consumer of its own.
 - The certificate needs an RSA key. VERNIMP refuses to pair SQL Server with an ECDSA certificate. Use a certificate of its own for SQL Server then.
 - The agent stores the key in the older Windows key provider, because Microsoft requires an exchange key (`AT_KEYEXCHANGE`) for SQL Server. IIS and the other services on the host keep working with the same certificate, and their key is stored there too from the next renewal on. If the certificate was installed before you added SQL Server, its key is in the newer provider. SQL Server then refuses it (`binding_service_key_type`), and the other services are not affected. Renew the certificate and deliver the new version.
 - The server connects to the TCP port you enter, usually 1433, starts encryption the way a SQL Server client does and reads the certificate. It does not sign in. An instance that forces strict encryption (TDS 8.0) cannot be checked this way.
@@ -612,7 +631,7 @@ The binding names the instance as Report Server Configuration Manager shows it, 
 - Both copies must name one certificate before the change (`binding_service_copies_differ`) and show the new one after it. If a step fails, the agent creates the previous bindings again.
 - VERNIMP creates no first binding (`binding_service_unbound`). Use Report Server Configuration Manager.
 - The port must belong to this report server alone: every HTTP.sys registration there has its application ID, and every URL is reserved for its own account. Otherwise the agent refuses (`binding_service_shared_port`). This also covers a report server that runs as `NETWORK SERVICE` or another account that several programs share. Give it an account of its own, or change its certificate with Report Server Configuration Manager.
-- The new registration has the default settings of the report server. If you changed settings such as client certificates with `netsh`, the agent holds the change with `binding_service_settings_changed`. Set them again, then start the agent service again or deliver again.
+- The report server creates the new registration with its default settings. From agent 1.1.43 on the agent puts back the ones that were there before, such as client certificates or TLS limits, and reads them back. It holds the change with `binding_service_settings_changed` only if they still differ. Set them yourself then, and start the agent service again or deliver again.
 
 #### IIS Management Service
 
@@ -623,11 +642,51 @@ The binding takes no values. There is one management service per host, on port 8
 - Microsoft documents a restart of the service after a change of its registry settings. If **Check live** still shows the previous certificate, restart the service once.
 - A port with a registration or a URL reservation of another program is refused (`binding_service_shared_port`). The setup of the service registers the port without an application ID. From agent 1.1.42 on this is accepted if the HTTPS reservation of the port lets this service listen and names nobody else. Do not change the port with another tool during a delivery.
 
+#### AD FS
+
+One binding on the primary server changes the TLS certificate of the whole farm. AD FS 2016 or later is needed, with a farm behavior level of 2016 or later.
+
+1. Enroll **every** server of the farm with its complete DNS name and allow delivery on each.
+2. On the primary server allow **AD FS** under **Services the agent may change** on the page of the computer. `Get-AdfsSyncProperties` names the primary server. In a farm on SQL Server, choose one server and always use that one.
+3. On every other server add a **Windows Certificate Store** binding for the certificate. It needs no service role.
+4. On the primary server add the **AD FS farm** binding in a consumer of its own. Enter every server of the farm, as `Get-AdfsFarmInformation` lists them. Under **Endpoints to check**, enter each server by its own address with the name of the federation service as SNI. A load balancer shows only one of them.
+5. If you have proxies, add their bindings too (see below).
+6. Preview and deliver, the first time in a maintenance window.
+
+**Check the sign-in mode first.** AD FS takes user certificates in one of two ways, and each has its own command. The wrong command does not fail: it switches the whole farm to the other way and restarts AD FS. The agent therefore changes a farm only if `Get-AdfsSslCertificate` shows exactly one of these on its servers, besides `sts.example.com:443`:
+
+| Place | Way | Command that keeps it |
+| --- | --- | --- |
+| `certauth.sts.example.com:443` | certauth on port 443 | `Set-AdfsAlternateTlsClientBinding` |
+| `sts.example.com:49443`, or another port that you chose | a port of its own | `Set-AdfsSslCertificate` |
+
+If both or neither are there, nothing is changed and the delivery needs attention with **The sign-in mode of AD FS is not certain** (`binding_adfs_mode_unclear`). The console shows each place with its certificate, its expiry and the port that AD FS is set to.
+
+- **Both.** The farm was switched once, and the place of the old way stayed. No later command updates it, so it still has its old certificate. If the set port (`TlsClientPort` in `Get-AdfsProperties`) and the expiry dates point to the same place, the console recommends which one to remove and gives the command, for example `netsh http delete sslcert hostnameport=sts.example.com:49443`. If they disagree, it recommends nothing: find out which way your users need. The recommendation comes from what was read, not from who signs in, and VERNIMP never runs the command. Run it on every server, check that `Get-AdfsSslCertificate` no longer shows the place, and select **Check again** in the delivery. VERNIMP then reads first and continues the delivery. AD FS has no command of its own for this. Do it in a maintenance window: this step was not tried on a real farm.
+- **Neither.** Set the certificate once yourself with the command for the way you want.
+
+- The certificate needs an RSA key and every name that AD FS uses now, such as `sts.example.com` and `certauth.sts.example.com` (`binding_certificate_names`).
+- The agent changes AD FS only when every other server has the certificate with its key. Until then the delivery waits with **Another AD FS server does not have the certificate yet** and tries again by itself. The delivery shows when it checks again and until about when. After that it needs attention. Deliver the certificate to the other server, then select **Check again**. Deliveries to other services of the primary server do not wait for it. If the maintenance window of the consumer closes in that time, the change waits for the next window.
+- The service communications certificate changes with it if it is the same one today. If it is another one, it stays, and you renew it in AD FS yourself. It cannot use a key of the newer Windows key provider, so VERNIMP stores the key of this certificate in the older one on every server. If the certificate was installed before you added AD FS, the change is refused with `binding_service_key_type`. Renew the certificate and deliver the new version.
+- The AD FS command gives the AD FS service of each server read access to the key. The agent checks this on every server before it changes the service communications certificate. If the right is missing, the previous certificate comes back (`binding_adfs_key_access`).
+- Token signing and token decryption certificates are not touched.
+- The agent never restarts AD FS. The servers change one after the other, so sign-ins can fail for a moment. If a server still serves the previous certificate, restart its service `adfssrv` once.
+- **After a change of the service communications certificate**, Windows asks for a restart of AD FS on every server. In a test on Windows Server 2025 the running server took the certificate over by itself after three seconds and wrote event 358 to the log **AD FS/Admin**. For the other servers of a farm this is not confirmed. Look for that event on each of them. If it is missing, restart `adfssrv` there, one server after the other. That settles it. The agent writes `adfs_communications_changed` to its own log when this is due.
+- If the command ends without an error but a server did not take the certificate, the previous one comes back everywhere, and the delivery names the server (`binding_adfs_node_unchanged`). If the farm took so long that the time of the operation was over halfway, the previous certificate comes back too (`binding_adfs_out_of_time`). If the time is over before the change starts, VERNIMP orders it again by itself.
+- The agent reads every server for each check. While one does not answer or has another certificate, VERNIMP does not call the farm current, even if the primary server has the new certificate.
+- After an incomplete restore of the state folder, the agent can say `binding_adfs_record_missing`: the record of AD FS changes, `service-changes-2.jsonl`, is missing. Restore that file. If you do not have it, compare the certificate on every server, set the one you want, and run `Clear-WorkerHold.ps1 -ServiceChange`. The agent cannot notice a folder that was restored completely from an earlier time. Check the farm yourself then.
+- The agent works as SYSTEM. AD FS has to accept that account for its administration, which it does by default (`AllowLocalAdminsServiceAdministration` or `AllowSystemServiceAdministration` is on), and the other servers have to accept PowerShell remoting (TCP 5985) from the computer account of the primary server. If not, the delivery ends with `binding_adfs_farm_unreadable`, before any change. Check `Get-AdfsProperties | Select-Object *Administration*` and `Test-WSMan <server>`. Even a read of the binding connects from the primary server to every server of the farm with that computer account. The account needs administrator rights on the other servers, so whoever controls the primary server controls the whole farm: protect it like the most sensitive of them.
+- If the farm gets another server or loses one, the next delivery is refused with `binding_adfs_farm_differs` and the present servers. Create the binding again: an approval covers only the servers it names.
+- VERNIMP refuses a farm with an enrolled server that is in inspect-only mode, suspended or blocks deliveries in its local settings, and a production server behind a primary server that is not enrolled as production (`binding_adfs_node_restricted`). It checks this again directly before the change and before a rollback. If a server became protected after the change, a rollback writes nothing. The delivery and its alert then say that the farm still uses the new certificate and which server is in the way.
+- A server enrolled with a short name such as `fs2` counts as the farm server `fs2.example.com`, and the change is refused (`binding_adfs_node_short_name`). Enroll that host again with its complete name.
+- It cannot know the settings of a server that is not enrolled. The preview and the approval name each of them.
+- If another server becomes the primary one, move the AD FS binding to it.
+
 #### Web Application Proxy
 
-The binding takes no values. It changes the certificate for AD FS sign-in on this proxy. VERNIMP does not change AD FS itself.
+The binding takes no values. It changes the certificate for AD FS sign-in on this proxy only.
 
-1. Install the new certificate on every AD FS server and select it with `Set-AdfsSslCertificate` on the primary server. A **Windows Certificate Store** binding on each server can install it.
+1. Deliver the new certificate to AD FS first, with an **AD FS farm** binding or with `Set-AdfsSslCertificate` on the primary server.
 2. Add a **Web Application Proxy** binding on every proxy, all for the same certificate. Under **Endpoints to check live**, enter each proxy by its own address with the name of the federation service as SNI.
 3. Deliver to the proxies.
 
@@ -645,7 +704,7 @@ ssl_certificate_key /etc/web-tls/server.key;
 ```
 
 1. Grant `/etc/web-tls` and `nginx.service` as shown in [Local delivery scope](#local-delivery-scope).
-2. In **Consumers**, open the Linux host's consumer and choose **Add a binding**. Under **Where on the system**, choose **Linux nginx certificate files and reload**.
+2. In **Systems**, open the computer and choose **Add a certificate…**. Tick the nginx site. If it is not in the list, open **The place is not listed** and choose **Linux nginx certificate files and reload**.
 3. Enter:
 
    | Field | Value |
@@ -665,7 +724,7 @@ The agent writes each file to a temporary file in the same directory, then renam
 Use the existing **Service that reads a PKCS#12 file** binding (`pkcs12_unit`) for a Java service that terminates TLS itself. The setup guide already covers the host and binding. The service configuration, credentials and local test stay under host administrator control. Try the entire sequence in staging first.
 
 1. Configure the service to load a dedicated PKCS#12 file on startup, with automatic selection of its only key and one password for the store and key. Use a static non-root account and private group. Exclude file watchers, JKS, shared stores, fixed aliases, multiple keys, client trust stores and certificate managers that could overwrite this file. Keep a working copy and confirm restart is acceptable. A restart can interrupt clients.
-2. Provision the same high-entropy password locally through your secret manager and under **Hosts → Store PKCS#12 password…**. This example uses a root-owned regular file at `/etc/portal-private/store.pass` readable only by root and the service group (`0640`, parent `0750`), outside the agent's grant. The Java check accepts 1 to 256 printable ASCII characters without spaces. Use at least 32 randomly generated characters. Enter the value without a line ending in VERNIMP. Only the local file may end with one LF or CRLF, and only if the service strips it too. Never pass the value in command arguments, JVM options, environment variables or logs. Save the returned **Password reference** for the binding.
+2. Provision the same high-entropy password locally through your secret manager and with **Store PKCS#12 password…** on the page of the computer. This example uses a root-owned regular file at `/etc/portal-private/store.pass` readable only by root and the service group (`0640`, parent `0750`), outside the agent's grant. The Java check accepts 1 to 256 printable ASCII characters without spaces. Use at least 32 randomly generated characters. Enter the value without a line ending in VERNIMP. Only the local file may end with one LF or CRLF, and only if the service strips it too. Never pass the value in command arguments, JVM options, environment variables or logs. Save the returned **Password reference** for the binding.
 3. Compile [CheckKeyStore.java](../../worker/java/CheckKeyStore.java) with a JDK supporting `--release 8` on a trusted build machine. Deploy only the class to a dedicated root-owned directory. The check opens the store as the service user, verifies a signature with the leaf and initialises Java's TLS key managers. It cannot check routing or the running listener.
 
    ```sh
@@ -687,7 +746,7 @@ Use the existing **Service that reads a PKCS#12 file** binding (`pkcs12_unit`) f
      /etc/portal-tls/service.p12 /etc/portal-private/store.pass
    ```
 
-5. After the next poll, confirm **PKCS#12 activation allowed** for the unit. Under **Consumers → Add a binding**, select the service binding, unit, reference and `/etc/portal-tls/service.p12`. Set UID `0`, GID `1201` and mode `0640`. An existing store must also have the permitted owner and group and open with the same password in the agent's PKCS#12 decoder. Use the actual host, TLS port and SNI under **Endpoints to check**.
+5. After the next poll, confirm **PKCS#12 activation allowed** for the unit. On the page of the system, choose **Add a certificate…**. Under **The place is not listed**, select the service, the unit and `/etc/portal-tls/service.p12`. Enter the password in the row of the place. Set UID `0`, GID `1201` and mode `0640`. An existing store must also have the permitted owner and group and open with the same password in the agent's PKCS#12 decoder. Use the actual host, TLS port and SNI under **Endpoints to check**.
 6. **Before approval, compare the exact absolute keystore path in the application, the local test command and the binding preview.** Stop on any difference. VERNIMP checks the directory grant and the unit separately. A delivery to another allowed directory could leave a working old file under test. Once all three paths match, approve and deliver. Under **Check live**, compare the served fingerprint with **Intended** and review the name and chain separately.
 7. On renewal, keep the same binding and password. Confirm the standing approval covers this certificate and binding where required. The agent replaces the file, checks it and restarts the unit on success. Repeat the live check. For failure or rollback, follow [the Java runbook](../RUNBOOK.md#check-a-java-keystore-binding).
 
@@ -730,7 +789,7 @@ The Postfix template has only synthetic coverage. Confirm the unit, configuratio
 
 1. Check the [local delivery scope](#local-delivery-scope) with the host administrator. Use a dedicated root-owned directory for each service, with two distinct, regular PEM files. Keep the existing working pair for the first preview. Confirm the service accepts the agent's PKCS#8 key format and that no other process rotates these files.
 2. Verify the unit's **local** configuration test against the same trusted configuration the service loads. For example, a host administrator might have pinned `/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` or `/usr/bin/doveconf -n -c /etc/dovecot/dovecot.conf`. Check the installed paths and version locally. The test runs as root under the agent's test unit with a limited environment. Only use trusted binaries, modules and configuration files. Keep test output private. A configuration parse alone cannot prove that the service account can read the key or that the listener serves it.
-3. After the next poll, open **Consumers → Add a binding → Other systemd service (PEM files) → Service template**. A matching unit and at least one directory must appear in the active host's report. The report cannot confirm a generic unit's exact profile, test or activation action. Check these on the host. A restart can interrupt clients.
+3. After the next poll, open the system and choose **Add a certificate… → The place is not listed → Other systemd service (PEM files)**, then the unit. A matching unit and at least one directory must appear in the active host's report. The report cannot confirm a generic unit's exact profile, test or activation action. Check these on the host. A restart can interrupt clients.
 4. Enter the actual **Full chain path** and **Private key path**. For Caddy, enter the dedicated account's numeric **Service account UID**. The key uses that UID for Caddy or root for Dovecot and Postfix, group 0 and mode `0600`. The chain uses root and mode `0644`. Check that directory traversal and local ownership rules permit this layout.
 5. Under **Endpoints to check**, enter the service's own address and TLS server name. Keep the port shown above. A proxy that terminates TLS needs its own binding. Only the Postfix template and the service list of the host select another protocol, for example for PostgreSQL, FTP or Zabbix, in `option.probe_protocol`. Manual and older bindings continue to use direct TLS, even on TCP 25. Discovery results never verify delivery.
 6. [Inspect and preview before allowing delivery](#inspect-and-confirm-before-delivery). After delivery, compare the live fingerprint, name and trust results. See [recovery for these templates](../RUNBOOK.md#check-a-caddy-dovecot-or-postfix-binding) if the live result differs.
@@ -745,8 +804,8 @@ Use these templates for a systemd service that terminates client TLS on this hos
 | **Envoy HTTPS** | `envoy.service` terminates downstream TLS. Trace the server name to the listener's filter chain and its local certificate chain and key files. Exclude upstream client credentials, inline keys and secrets supplied by the Secret Discovery Service (SDS). |
 
 1. Start with a working pair of regular files in a dedicated [allowed directory](#local-delivery-scope). Confirm a static, non-root service account, directory traversal, PKCS#8 key support and a local `generic_unit` grant for that exact unit. Check that the existing test validates the live configuration and the permitted reload or restart rereads both files even when configuration text is unchanged. A restart can interrupt clients. The agent replaces files individually before testing. Exclude setups where a watcher can activate a partial or untested pair.
-2. In **Hosts**, check the enrolled Linux host's last contact and scope, then choose **Inspect host**. In **Consumers → Add consumer**, select **Host agent** and this host, or open its existing consumer. Suggestions use the reported unit and directory scope. A unit name alone cannot establish the exact local profile, file ownership rules, test, activation or installed software. Confirm those locally.
-3. Choose **Add a binding**, select the certificate and choose **Other systemd service (PEM files) → Service template**. Select the matching proxy. Enter its **Full chain path**, **Private key path** and numeric **Service account UID**. The full chain uses root and mode `0644`. The key uses that UID and mode `0600`. Both use group 0. Check the local rules for both existing and replacement files.
+2. In **Agents**, check the enrolled Linux host's last contact and scope, then choose **Inspect now**. In **Systems**, open this computer. Suggestions use the reported unit and directory scope. A unit name alone cannot establish the exact local profile, file ownership rules, test, activation or installed software. Confirm those locally.
+3. On the page of the system, choose **Add a certificate… → The place is not listed → Other systemd service (PEM files)** and select the unit of the proxy. Enter its **Full chain path**, **Private key path** and numeric **Service account UID**. The full chain uses root and mode `0644`. The key uses that UID and mode `0600`. Both use group 0. Check the local rules for both existing and replacement files.
 4. Under **Endpoints to check**, use the address of this proxy instance as reachable from VERNIMP. For example, use host `edge01.example.test`, port `8443` and server name `shop.example.test` if that is where the site terminates TLS. Port `443` is a suggestion. The server name defaults to the host, so enter the actual client DNS name when it differs. Avoid the backend, admin interface and any load balancer that terminates TLS elsewhere.
 5. Review the pairing and choose **Create binding**. [Inspect, preview and check queued deliveries before allowing delivery](#inspect-and-confirm-before-delivery). Obtain the named approvals required in production. After delivery use **Check live**. Compare the intended SHA-256 with the certificate served at every endpoint. Only the server's live probe can verify delivery. Review the name and chain trust separately. Test the application route independently. See [proxy recovery](../RUNBOOK.md#check-a-traefik-or-envoy-binding) for a mismatch.
 
@@ -763,8 +822,8 @@ Use this binding when an OpenClaw Gateway system service with a static account t
    ```
 
    By default the agent runs no service command, because the gateway watches its TLS files. If your gateway does not watch them, add `--action restart`. A restart interrupts clients.
-3. After the next poll, check **Hosts → Local certificate delivery scope** for **OpenClaw Gateway TLS allowed**.
-4. In **Consumers**, open the Linux host's consumer and choose **Add a binding**. Under **Where on the system**, choose **OpenClaw Gateway TLS (Linux)**. Check the **Approved systemd unit**, then enter the same two paths. Leave the key owner, group and mode blank. The key then belongs to the service account with mode `0600`.
+3. After the next poll, check **Local certificate delivery scope** on the page of the computer for **OpenClaw Gateway TLS allowed**.
+4. In **Systems**, open the computer and choose **Add a certificate… → The place is not listed → OpenClaw Gateway TLS (Linux)**. Check the **Approved systemd unit**, then enter the same two paths. Leave the key owner, group and mode blank. The key then belongs to the service account with mode `0600`.
 5. Under **Endpoints to check**, enter the address and port where the gateway itself serves TLS, as set in its configuration. Preview, approve and deliver.
 
 ## Certificate requests to AD CS
@@ -777,7 +836,7 @@ A Windows agent on a domain-joined computer can request certificates from Micros
 - On an installed agent, run `VERNIMP-Setup.exe` again and choose **Allow requests**. **Stop allowing** withdraws it.
 - On a domain controller, setup shows the LDAPS page instead. Run `Install-Worker.ps1 -AllowCertificateRequests` from the installed worker folder in an elevated Windows PowerShell. `-RevokeCertificateRequests` withdraws it.
 
-**The agent must not be read-only.** An agent that runs as a Windows service follows the mode in the console, so **Allow delivery…** on the host is enough. An agent that runs as a scheduled task, installed with `Install-Worker.ps1`, also has a mode of its own on the computer. It starts read-only, and the console cannot change or show that. Such an agent reads the templates and reports that requests are allowed, but refuses each request with `worker_read_only`. `Status-Worker.ps1` shows it as **Local mode**. To change it, a local administrator extracts the Windows agent ZIP from **Hosts**, opens Windows PowerShell as administrator in that folder and runs the installer again with the values of the installation:
+**The agent must not be read-only.** An agent that runs as a Windows service follows the mode in the console, so **Allow delivery…** on the host is enough. An agent that runs as a scheduled task, installed with `Install-Worker.ps1`, also has a mode of its own on the computer. It starts read-only, and the console cannot change or show that. Such an agent reads the templates and reports that requests are allowed, but refuses each request with `worker_read_only`. `Status-Worker.ps1` shows it as **Local mode**. To change it, a local administrator extracts the Windows agent ZIP from **Agents**, opens Windows PowerShell as administrator in that folder and runs the installer again with the values of the installation:
 
 ```powershell
 .\Install-Worker.ps1 -ServerUrl 'https://vernimp.example.test:8443' -HostName 'enroll01.example.test' -RootFile "$env:ProgramData\VERNIMP-Worker\root.cer" -RootFingerprint '<SHA-256 of the root>' -EnableDelivery
@@ -826,7 +885,7 @@ If `adcs-operations.json` exists, a pair serves devices only with its own `devic
 
 A kind of name without an entry is refused. A pair with `devices` and without `allowed_suffixes` holds these limits for every other request too.
 
-**Check it.** Open the host in **Hosts**. **AD CS certificate requests** shows **Allowed on this computer**, **Not allowed on this computer**, **Limited by a local file** or **Local file cannot be used**. `Status-Worker.ps1` shows the same on the computer.
+**Check it.** Open the host in **Agents**. **AD CS certificate requests** shows **Allowed on this computer**, **Not allowed on this computer**, **Limited by a local file** or **Local file cannot be used**. `Status-Worker.ps1` shows the same on the computer.
 
 **What the agent reads.** For the AD CS form, the agent reads the enrollment services and certificate templates of its own forest over signed and encrypted LDAP. This changes nothing and works in **Inspect only** mode and without the permission above. It reports names, usages, periods, key settings, CA certificates and whether its computer account may enroll.
 
@@ -843,7 +902,7 @@ The Linux service runs with `ProtectSystem=strict`, `NoNewPrivileges` and a syst
 
 ## Updates
 
-**Hosts → Agent updates** shows the running version, the version the server carries and the host's update policy: **Automatic**, **Manual** or **Off**. A manual update needs a single-use approval that names the host, the version and the SHA-256.
+On the page of the computer, **Agent updates** shows the running version, the version the server carries and the host's update policy: **Automatic**, **Manual** or **Off**. A manual update needs a single-use approval that names the host, the version and the SHA-256.
 
 Update the server before the agents. An older server can refuse what a newer agent sends, see [Update the server before the agents](../RUNBOOK.md#update-the-server-before-the-agents).
 
@@ -855,6 +914,8 @@ On Linux, a root user must also allow each update locally with the version and S
 sudo vernimp-agent allow --update-sha256 HEX --update-version 1.2.3
 ```
 
+On Windows you can also run the current `VERNIMP-Setup.exe` on the host and choose **Update agent**, for example when the agent is too old to connect. The service keeps its key, its identity and what the computer allows. If the new version does not start, setup puts the previous one back. If it starts too late and has already changed the identity of the computer, it stays installed; run setup again.
+
 **Release signing is optional.** It applies only if your server and hosts are configured with publisher pins and you install signed releases. In that case the agent checks the release signature for the exact version and SHA-256 before it downloads anything, and refuses on any mismatch. Without pins, the agent trusts the digest it receives from its pinned server over mutual TLS. The Windows executable has no Authenticode signature unless your publisher signs it.
 
 ## License texts
@@ -864,6 +925,7 @@ Every agent contains its license, the copyright notice and the licenses of the t
 ## Roll back safely
 
 - **A failed agent update** rolls back by itself, as described above. A digest that was rolled back is not offered again without a specific manual approval.
+- **An older agent by hand** must be 1.1.43 or later once the Windows agent trusts [the root of its tenant](../RUNBOOK.md#the-root-that-agents-trust). Earlier releases do not know that root and cannot connect with it. The current installer refuses them, also with `-AllowDowngrade`. The installer of an earlier release does not know this, so never use `-AllowDowngrade` with one.
 - **A failed configuration test on Linux** restores the previous files before any reload.
 - **A failed reload or restart on Linux** restores the previous files and activates the unit once more. For a service without a live check, a unit that does not keep running after the restart counts as failed too. The delivery then ends with `linux_activation_failed`, and the previous certificate is in use again. Check the unit with `systemctl status` before you retry. The agent does not repeat the failed activation until the server has confirmed its report.
 - **An approved rollback** puts back the previous certificate set. It changes nothing if the files or binding were changed outside VERNIMP since the last delivery. On Linux the agent then reports `linux_file_set_changed`. On Windows it refuses the rollback.
@@ -902,17 +964,20 @@ Type `yes` to confirm, or add `--silent` for unattended removal. An unfinished c
 
 ### What stays
 
-On both platforms, removal keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later reinstall can pick the identity up again. Keep these directories protected, because they contain private key material.
+On both platforms, removal keeps the host identity, the journal and every certificate the agent delivered. On Linux, `/etc/vernimp-agent` and `/var/lib/vernimp-agent` also stay. Your services keep running with their current certificates, and a later setup picks the identity up again. Keep these directories protected, because they contain private key material.
 
-To retire a host permanently, also choose **Hosts → Remove host…** in the console and type the host name. This revokes the agent's identity. The host then stays under **Removed and rejected hosts** until an administrator chooses **Delete permanently…** there. Before enrolling the same machine afresh, move the retained agent state to protected, administrator-only storage.
+To retire a host permanently, also open the computer in the console, choose **Remove the agent…** in the menu of **The agent on this computer** and type the host name. This revokes the agent's identity. The host then stays under **Agents → Removed computers** until an administrator chooses **Delete permanently…** there. To connect the same computer again, run the setup. It finds that the server does not accept the key any more. On Windows choose **Connect again**. On Linux, type `yes`; the setup keeps the previous state aside and starts with a new key.
 
 ## Troubleshooting
 
 | You see | Check |
 | --- | --- |
 | Host stays pending | An administrator must confirm it within 24 hours. Compare the fingerprint on the host. |
-| Linux `authentication_refused` in `status` | Run `sudo vernimp-agent enroll` again. It reuses the saved key and receipt. Use `--new-code` only after **Hosts** shows no matching host. |
-| Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Hosts**. |
+| Linux `server_hold` in `status` | The host waits for a decision. Open it in the console and follow the notice at the top, usually **Compare and resume…**. The agent asks again within five minutes. |
+| Linux `clock_wrong` in `status` | Correct the time on the host. `status` shows how far it is off. The agent keeps its present identity and goes on by itself. |
+| The Windows agent says that the clock of this computer is wrong | Correct the time. The agent keeps its present identity and goes on by itself. |
+| Linux `authentication_refused` in `status` | Open the host in the console first and follow the notice at the top. If the host is not there any more, run the current setup again. If it still waits for its first confirmation, run `sudo vernimp-agent enroll` again. It reuses the saved key and receipt. Use `--new-code` only after **Agents** shows no matching host. |
+| Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Agents**. |
 | Tray shows a grey slash | The agent is waiting, updating or disconnected. A gap of more than 15 minutes counts as disconnected. |
 | Delivery refused with a cause code | Open the delivery in the console. The cause names the check that failed. |
 | **Send request** is unavailable | Choose an entry under **Destination** first. |
@@ -927,6 +992,6 @@ To retire a host permanently, also choose **Hosts → Remove host…** in the co
 | AD CS: the local file does not allow this CA and template | Add the pair to `adcs-operations.json` on the agent. |
 | AD CS: the agent has no limits for this device request | Add `devices` with every kind of name to the pair in `adcs-operations.json`. Email addresses, user principal names and account identifiers need this file. See [Limits for devices](#limits-for-devices). |
 | LDAPS delivery parks with `binding_ldaps_store_*` or `binding_ldaps_selection_uncertain` | Settle `NTDS\My` on the host. See [Active Directory LDAPS](#active-directory-ldaps). |
-| LDAPS is missing or **not confirmed** | Run **Inspect host** on the domain controller. See [Active Directory LDAPS](#active-directory-ldaps). |
+| LDAPS is missing or **not confirmed** | Run **Inspect now** on the domain controller. See [Active Directory LDAPS](#active-directory-ldaps). |
 
 Never delete agent state, reuse a one-use code or clear a journal to get past an error. For more on daily work, see [Operations](../operations/README.md).

@@ -4,12 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
-	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
 func TestSplitOlderCellAndMatchingAnchor(t *testing.T) {
@@ -207,74 +205,5 @@ func TestSplitReleaseTeamContext(t *testing.T) {
 	splitCheck(t, err)
 	if n != 2 || held || c.Available() {
 		t.Fatal("release must be team-neutral and final without re-enabling a running cell")
-	}
-}
-
-func TestSplitAccessAudit(t *testing.T) {
-	t.Parallel()
-	s, opt := splitSite(t, 2)
-	ctx := audit.WithActingTeam(t.Context(), "fixture-private-team")
-	a, err := New(ctx, s.cfg, opt)
-	splitCheck(t, err)
-	defer a.Close()
-	p, c, peer := a.Platform, a.splitCells[0], a.splitCells[1]
-	q := p.DB.SQL()
-	const root, user = "fixture-root", "fixture-user"
-	for id, role := range map[string]string{root: "admin", user: "viewer"} {
-		splitCheck(t, store.CreateUser(ctx, q, store.User{ID: id, Username: id, Role: role, Created: s.clk.Now()}))
-	}
-	splitCheck(t, store.CreateTenantMember(ctx, q, store.TenantMember{UserID: root, Target: store.PlatformTarget, Role: "admin", Created: s.clk.Now()}))
-	access, err := p.Access(c.Cell)
-	splitCheck(t, err)
-	if access.AddMember(ctx, user, user, "viewer") == nil {
-		t.Fatal("non-admin edited access")
-	}
-	_, err = c.DB.SQL().Exec(`CREATE TRIGGER block_member BEFORE INSERT ON audit_log WHEN NEW.action='access.member_added' BEGIN SELECT RAISE(ABORT,'fixture'); END`)
-	splitCheck(t, err)
-	if access.AddMember(ctx, root, user, "viewer") == nil {
-		t.Fatal("tenant audit failure ignored")
-	}
-	members, err := store.LocalMemberships(ctx, q, user)
-	splitCheck(t, err)
-	if len(members) != 0 {
-		t.Fatal("grant survived failed audit")
-	}
-	_, err = c.DB.SQL().Exec(`DROP TRIGGER block_member`)
-	splitCheck(t, err)
-	splitCheck(t, access.AddMember(ctx, root, user, "viewer"))
-	splitCheck(t, access.RemoveMember(ctx, root, user))
-	m := store.TenantRoleMapping{Target: string(c.ID), Role: "viewer", DisplayName: "fixture-private-name", DirectoryClaim: store.DirectoryClaim{Source: "ldap", Kind: "group", Value: "fixture-private-claim"}}
-	splitCheck(t, access.AddMapping(ctx, root, m))
-	splitCheck(t, access.RemoveMapping(ctx, root, m.DirectoryClaim))
-	for _, action := range []string{"access.member_added", "access.member_removed", "access.mapping_added", "access.mapping_removed"} {
-		var pair string
-		for _, db := range []*store.DB{p.DB, c.DB, peer.DB} {
-			var count int
-			var id, outcome, detail string
-			splitCheck(t, db.SQL().QueryRow(`SELECT count(*),coalesce(object_id,''),coalesce(outcome,''),coalesce(detail,'') FROM audit_log WHERE action=?`, action).Scan(&count, &id, &outcome, &detail))
-			if db == peer.DB {
-				if count != 0 {
-					t.Fatal("peer grant event")
-				}
-				continue
-			}
-			if count != 1 || id != string(c.ID) || strings.Contains(detail, "fixture-private") || strings.Contains(detail, string(peer.ID)) {
-				t.Fatal("wrong access projection")
-			}
-			var correlation string
-			splitCheck(t, db.SQL().QueryRow(`SELECT json_extract(detail,'$.correlationId') FROM audit_log WHERE action=?`, action).Scan(&correlation))
-			if db == p.DB {
-				pair = correlation
-				if pair == "" || outcome != "ok" {
-					t.Fatal("missing grant receipt")
-				}
-			} else if pair != correlation || outcome != "intended" {
-				t.Fatal("unpaired grant intent")
-			}
-		}
-	}
-	splitCheck(t, c.raiseChain(ctx, "fixture"))
-	if access.AddMember(ctx, root, user, "viewer") == nil {
-		t.Fatal("stale binding used after quarantine")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -66,7 +67,14 @@ func (k *Keystore) CheckKEK(ctx context.Context, db *store.DB) error {
 type Keystore struct {
 	Vault *vault.Vault
 	Clock clock.Clock
+	// Hold, when set, is asked before the key of a certificate opens. It
+	// refuses a key that the console of every tenant is served with, unless the
+	// use in ctx is allowed (package keyuse).
+	Hold func(ctx context.Context, q store.Querier, secretID string) error
 }
+
+// ErrHeld refuses the key of a certificate that serves the console.
+var ErrHeld = cause.With(errors.New("the console of all tenants uses this key, only a platform administrator can take it out"), cause.PlatformAdminNeeded, nil)
 
 // Put seals s for (objectID, purpose) and stores it through q.
 func (k *Keystore) Put(ctx context.Context, q store.Querier, objectID, purpose string, s vault.Secret) (string, error) {
@@ -84,6 +92,11 @@ func (k *Keystore) Put(ctx context.Context, q store.Querier, objectID, purpose s
 // Get opens the secret id. The caller states which object and purpose it
 // expects; a row belonging to anything else does not open.
 func (k *Keystore) Get(ctx context.Context, q store.Querier, id, objectID, purpose string) (vault.Secret, error) {
+	if purpose == PurposeCertificateKey && k.Hold != nil {
+		if err := k.Hold(ctx, q, id); err != nil {
+			return vault.Secret{}, err
+		}
+	}
 	row, err := store.GetSecret(ctx, q, id)
 	if err != nil {
 		return vault.Secret{}, fmt.Errorf("keystore: load: %w", err)

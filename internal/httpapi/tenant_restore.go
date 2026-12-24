@@ -28,6 +28,9 @@ func (s *Server) restoreTenant(c *call) (int, any, error) {
 	if !tenantRegistryID.MatchString(in.ID) || in.ID == c.tenant.ActiveTenantID || !(in.Operation == "checkpoint" && in.Point == "" || in.Operation == "restore" && in.Point != "" && len(in.Point) <= 128) {
 		return failed(errBadRequest)
 	}
+	if err := s.restoreReviewed(c); err != nil {
+		return failed(err)
+	}
 	point, err := s.TenantRestore(c.r.Context(), c.token, c.tenant.ActiveTenantID, in.ID, in.Operation, in.Point)
 	switch {
 	case errors.Is(err, authn.ErrSession):

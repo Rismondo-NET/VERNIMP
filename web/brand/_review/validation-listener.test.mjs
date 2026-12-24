@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { runConsoleWalk } from './console-walk.mjs';
 
-const off = 'the TLS-ALPN-01 listener of this server is off: set tls_validation_listen in the server configuration and restart the service';
+const off = 'the TLS-ALPN-01 listener of this server is off. A server administrator turns it on under Settings > Server settings > Listeners';
 const providers = [
   { id: 'first-dns', displayName: 'First DNS', labOnly: false, fields: [{ name: 'api_token', description: 'API token', secret: true, required: true }] },
   { id: 'http-01', displayName: 'HTTP-01 through this server', labOnly: false, challenge: 'http-01', fields: [],
@@ -79,7 +79,7 @@ await runConsoleWalk('validation-listener', async ({ page, dev, capture, phase }
     await page.settle();
   };
   await choose('TLS-ALPN-01');
-  assert.match(await page.text('#dns-form'), /The TLS-ALPN-01 listener of this server is off: set tls_validation_listen/);
+  assert.match(await page.text('#dns-form'), /The TLS-ALPN-01 listener of this server is off\. A server administrator turns it on/);
   await shot('form-off');
   await choose('HTTP-01 through');
   const form = await page.text('#dns-form');

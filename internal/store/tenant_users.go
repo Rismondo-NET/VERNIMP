@@ -42,7 +42,7 @@ func CheckTenantUser(ctx context.Context, q Querier, u User, role string) (Tenan
 }
 
 // PutTenantUser writes the copy of an account with its role in this tenant.
-// The caller holds the platform's write transaction in which it read u.
+// The caller read u inside tx, so that the latest writer has the latest state.
 func PutTenantUser(ctx context.Context, tx *sql.Tx, u User, role string) error {
 	state, err := CheckTenantUser(ctx, tx, u, role)
 	if err != nil {

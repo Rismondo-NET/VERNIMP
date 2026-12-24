@@ -792,7 +792,7 @@ func TestDeliveryIsNotEnabledOnASuspendedHost(t *testing.T) {
 	c.must(204, "POST", "/api/v1/restore/acknowledge", map[string]any{"inventoryReviewed": true})
 	w.singleUse(c, approval.ActionEnableWorkerDelivery, [2]string{"worker_host", w.worker.ID})
 	out := c.must(409, "POST", path+"/mode", map[string]string{"mode": "deliver"})
-	if text := fmt.Sprint(out); !strings.Contains(text, "suspended after a restore") {
+	if text := fmt.Sprint(out); !strings.Contains(text, "paused after a restore") {
 		t.Errorf("refusal: %v", out)
 	}
 	w.singleUse(c, approval.ActionConfirmWorker, [2]string{"worker_host", w.worker.ID})

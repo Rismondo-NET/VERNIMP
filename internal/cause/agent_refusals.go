@@ -81,7 +81,7 @@ var agentFailureSentences = map[string]string{
 	InitializeConsentRequired:                 "The host needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",
-	"worker_role_consent_required":            "This Windows service role is not allowed. Open Hosts and review Windows service roles on the affected computer.",
+	"worker_role_consent_required":            "This Windows service role is not allowed. Open the computer under Agents and review Windows service roles on the affected computer.",
 	"binding_ldaps_dc_unavailable":            "The NTDS service is unavailable or the selected DNS name does not identify this domain controller. Check NTDS and the binding’s DC FQDN.",
 	"binding_ldaps_probe_unavailable":         "The worker could not read the leaf on the domain controller’s local LDAPS listener. Check TCP 636 and the current LDAPS certificate.",
 	"binding_ldaps_store_unavailable":         "The worker could not open the NTDS Personal store. Check the AD DS role and access to the service store.",
@@ -140,7 +140,17 @@ var agentFailureSentences = map[string]string{
 	"binding_service_settings_changed":        "The certificate is in place, but settings of the HTTP.sys registration of the service, such as client certificates or TLS limits, are different from before the change or could not be read back. Compare netsh http show sslcert on the host with the intended settings and restore them.",
 	"binding_report_server_missing":           "The host has no report server with this name, or it has more than one version of it. Compare the name with Report Server Configuration Manager.",
 	"binding_management_service_missing":      "The IIS Management Service is not installed on this host.",
-	"binding_federation_unavailable":          "Web Application Proxy is not installed on this host, or its commands do not answer. Check that its services run.",
+	"binding_federation_unavailable":          "AD FS or Web Application Proxy is not installed on this host, or its commands do not answer. Check that its services run.",
+	"binding_adfs_not_primary":                "This host is not the primary AD FS server. Only the primary one changes the certificate, for every server of the farm. Create the AD FS binding on the primary server, and on this host a Windows Certificate Store binding.",
+	FederationFarmUnreadable:                  "The agent could not read the AD FS farm or one of its servers. It works as SYSTEM: AD FS has to run and accept that account for its administration (AllowSystemServiceAdministration or AllowLocalAdminsServiceAdministration), the farm behavior level has to be 2016 or later, and every other server has to accept PowerShell remoting from the computer account of this one.",
+	"binding_adfs_farm_differs":               "The AD FS farm does not have the servers that this binding names, so nobody approved a change of all of them. Create the binding again with the present servers.",
+	FederationNodeNotReady:                    "Another server of the AD FS farm does not have this certificate with its private key yet. Deliver it there with a Windows Certificate Store binding. The delivery to AD FS waits for that.",
+	"binding_adfs_node_differs":               "The servers of the AD FS farm do not use the same certificate. Select the one you want on the primary server, with the command that keeps the present sign-in mode: Set-AdfsAlternateTlsClientBinding if Get-AdfsSslCertificate shows certauth on port 443, otherwise Set-AdfsSslCertificate. The other command switches the mode of the whole farm and restarts AD FS.",
+	"binding_adfs_key_access":                 "The AD FS service cannot read the private key of the new certificate on every server of the farm. Give NT SERVICE\\adfssrv read access to that key, then deliver again.",
+	federationModeUnclear:                     "The places of AD FS do not show how users sign in with a certificate: on certauth and port 443, or on another port such as 49443. Nothing was changed, because the wrong command would switch the whole farm and restart AD FS. If both are there, one is left over from an earlier switch, usually the one with the older certificate. Remove it on every server with netsh http delete sslcert hostnameport=<name>:<port>, check Get-AdfsSslCertificate, and deliver again. If neither is there, set the certificate once yourself.",
+	"binding_adfs_node_unchanged":             "The AD FS command ended without an error, but a server of the farm did not take the new certificate. The previous certificate is back on every server. Check the AD FS event log and PowerShell remoting on the server that did not follow, then deliver again.",
+	"binding_adfs_out_of_time":                "The farm took too long to change, and the time of the operation was over before the service communications certificate could follow. The previous certificate is back on every server. Check why a server answers slowly, then deliver again.",
+	"binding_adfs_record_missing":             "The record of AD FS changes is missing on this host, for example after an incomplete restore, so a change may have stopped halfway. Restore service-changes-2.jsonl, or check the certificate on every server of the farm and run Clear-WorkerHold.ps1 -ServiceChange on this host.",
 	"binding_certificate_names":               "The certificate lacks a host name that the service uses now. Renew it with every name of the service, then deliver the new version.",
 	AgentArtifactUnavailable:                  "The Windows agent could not download the certificate. Check the worker connection and artifact response, then retry the delivery to get a new artifact lease.",
 	AgentBindingCertificateMissingOrAmbiguous: "The selected certificate is missing or ambiguous. Check the selected thumbprint against LocalMachine\\My. Restore the matching certificate or correct the selection on the host.",
@@ -217,7 +227,11 @@ func init() {
 				s = "The worker could not restore the previous certificate. " + s
 			}
 			// The agent sends names with these reasons only.
-			if names := text(c.Evidence, "hostDetail"); names != "" && strings.HasPrefix(code, "binding_service_") {
+			if names := namesOf(c.Evidence); names != "" && code == federationModeUnclear {
+				s += " Places found: " + strings.ReplaceAll(names, "+", ", ") + "."
+			} else if names != "" && strings.HasPrefix(code, "binding_adfs_") {
+				s += " Servers: " + strings.ReplaceAll(names, "+", ", ") + "."
+			} else if names != "" && strings.HasPrefix(code, "binding_service_") {
 				s += " These services ran before the change and did not run when the agent checked: " + strings.ReplaceAll(names, "+", ", ") + ". Start them in this order before you release the change on the host."
 			}
 			if held, _ := c.Evidence["held"].(bool); held {

@@ -21,7 +21,7 @@
   function selection(certificates) {
     return panel('Choose certificates', html`
       <p>Choose an action for at least two certificates. Pick one as the canary to change first. The rest follow in the order shown, one certificate at a time.</p>
-      <p>Each selection includes every consumer and binding. All need a trusted live check from the last 24 hours. Choose a stored version only if every consumer still serves an older version.</p>
+      <p>Each selection includes every system and binding. All need a trusted live check from the last 24 hours. Choose a stored version only if every system still serves an older version.</p>
       <div id="incident-selection">
         ${table(['Certificate', 'Action', 'First stage'], certificates.map(c => [
           html`<a class="break" href="${href(c.id)}">${c.name}</a> ${environment(c.environment)}
@@ -130,7 +130,7 @@
       const { connectionProfiles } = await api.call('connectionProfiles');
       for (const consumer of results.find(c => c?.id === fullId)?.destinations || []) {
         consumer.profile = model.connectionFor(consumer, consumer.manifest, connectionProfiles);
-        if (!consumer.profile) throw new api.ApiError('Connection unavailable. Review the consumer.', { status: 409 });
+        if (!consumer.profile) throw new api.ApiError('Connection unavailable. Review the system.', { status: 409 });
       }
     }
     return results;
@@ -184,7 +184,7 @@
         (version.importRestriction || !(Date.parse(version.notBefore) <= now && Date.parse(version.notAfter) > now))))
       return stop('No valid replacement version. Review the certificate.');
     const groups = model.versionTargets(c, version, now);
-    if (groups.size !== entry.steps.length) return stop('Consumer list changed. Review the certificate.');
+    if (groups.size !== entry.steps.length) return stop('The list of systems changed. Review the certificate.');
     const plan = { certificateId: entry.id, version, steps: entry.steps };
     const progress = model.versionProgress(plan, groups, now);
     let next;
@@ -194,17 +194,17 @@
           group.consumer.paused || group.consumer.adapterType !== step.adapterType ||
           group.consumer.connectionProfileId !== step.connectionProfileId ||
           JSON.stringify(step.tokens) !== JSON.stringify(group.tokens) || !step.tokens.every(nonempty))
-        return stop('Consumer or bindings changed or paused. Review the scope.');
+        return stop('A system or one of its places changed or was paused. Review the scope.');
       const blocked = reason => stop(step.name + ' · ' + reason);
       if (step.attempted && !result.done) return blocked(result.status);
       const { manifest, worker } = group.consumer;
-      if (!manifest?.capabilities) return blocked('Adapter unavailable. Check the consumer.');
+      if (!manifest?.capabilities) return blocked('Adapter unavailable. Check the system.');
       if (manifest.capabilities.async_external_actor) {
         if (!worker?.id || worker.state !== 'active' || (step.workerId && worker.id !== step.workerId))
-          return blocked('Could not confirm an active host. Check Hosts and review the connection.');
+          return blocked('Could not confirm an active host. Check Agents and review the connection.');
         if (model.deliveryHold(group.consumer))
-          return blocked(worker.mode === 'inspect' ? worker.hostname + ' is in Inspect only mode. Check Hosts before continuing.'
-            : 'Delivery mode unknown. Check Hosts before continuing.');
+          return blocked(worker.mode === 'inspect' ? worker.hostname + ' is in Inspect only mode. Check Agents before continuing.'
+            : 'Delivery mode unknown. Check Agents before continuing.');
       }
       if (step.attempted && group.bindings.some(b => !b.versions?.some(v => identity(v) === identity(version))))
         return blocked('The replacement is no longer available for every binding.');
@@ -244,8 +244,8 @@
       <p role="status" id="incident-status" tabindex="-1"><strong>${count} of ${rows.length} certificates verified.</strong>
         ${plan.busy ? 'Checking the selection…' : plan.error || (complete
           ? 'Review any revocation separately.' : next ? 'Review one action at a time.' : 'Stopped. Review the results below before continuing.')}</p>
-      <p>Every delivery includes all the listed services on one consumer. Check the service after the canary before confirming the next stage. Nothing is revoked here.</p>
-      ${table(['Stage', 'Consumers and bindings', 'Result', 'Review'], rows.map(({ entry, c, status, action }, i) => [
+      <p>Every delivery includes all the listed services on one system. Check the service after the canary before confirming the next stage. Nothing is revoked here.</p>
+      ${table(['Stage', 'Systems and places', 'Result', 'Review'], rows.map(({ entry, c, status, action }, i) => [
         html`<strong>${i + 1}${entry.canary ? ' · Canary' : ''}</strong>
           <div class="break"><a href="${href(entry.id)}">${entry.name}</a> ${c && environment(c.environment)}</div>
           <small class="break">${c?.caProfile} · ${entry.order ? 'Reissue, then deliver' : 'Deliver stored version'}</small>

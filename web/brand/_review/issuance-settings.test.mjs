@@ -17,7 +17,7 @@ function consoleFor(role, settings) {
       call: async (name, opts) => { calls.push([name, opts]); return settings; } },
   };
   const context = vm.createContext({ window: { Vernimp: V }, location: {}, URL, Intl });
-  for (const script of ['ui', 'tables', 'views-settings'])
+  for (const script of ['ui', 'tables', 'profile-retire', 'views-settings'])
     vm.runInContext(readFileSync(new URL('../../static/' + script + '.js', import.meta.url), 'utf8'), context);
   V.ui.openEditor = () => ({ querySelector: () => ({ querySelector: () => null }) });
   V.ui.focusEditor = () => {};
@@ -34,8 +34,12 @@ test('only global admins get profile changes, including for agent-backed DNS', a
   const { render, V, handlers, calls } = consoleFor('admin');
   assert.match(render('dns'), /Edit zones/);
   assert.match(render('ca'), /Delete profile/);
-  V.current.data.caProfiles[0].accountRegistered = true;
-  assert.doesNotMatch(render('ca'), /Delete profile/);
+  assert.doesNotMatch(render('ca') + render('dns'), /Retire profile/);
+  for (const list of ['caProfiles', 'dnsProfiles']) V.current.data[list][0].hasHistory = true;
+  for (const tab of ['ca', 'dns']) {
+    assert.match(render(tab), /Retire profile…/);
+    assert.doesNotMatch(render(tab), /Delete profile/);
+  }
   handlers['edit-dns-zones']({ dataset: { id: 'one' } });
   assert.deepEqual(V.form.fields[0].value, ['example.test']);
   await V.form.onSubmit({ zones: ['fixed.test'] }, {});

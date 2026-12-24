@@ -187,6 +187,21 @@ func (d *Double) RenewServer() {
 	})
 }
 
+// ReplaceCA gives the cluster a new CA and a server certificate of it, and
+// returns the certificate of the new CA. CAPEM stays the old one.
+func (d *Double) ReplaceCA() string {
+	d.t.Helper()
+	d.ca, d.caKey = Issue(d.t, d.clk, "Example cluster CA 2", nil, nil)
+	d.RenewServer()
+	return string(pki.EncodeCertificatesPEM(d.ca))
+}
+
+// Become makes the double answer as another cluster.
+func (d *Double) Become(uid string) (was string) {
+	d.locked(func() { was, d.uid = d.uid, uid })
+	return was
+}
+
 func (d *Double) token(expires time.Time) string {
 	d.t.Helper()
 	secret := make([]byte, 48)

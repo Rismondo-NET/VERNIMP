@@ -42,7 +42,8 @@ func TestFirstDeliveryMigrationKeepsExistingPairings(t *testing.T) {
 	}
 	must(CreateDeploymentBinding(ctx, q, DeploymentBinding{DeploymentID: "planned", BindingID: "existing", Key: "service", Kind: "service", State: BindPlanned}))
 	must(db.migrateThrough(ctx, 85, nil))
-	must(CreateBinding(ctx, q, Binding{ID: "later", ConsumerID: "cons", ConnectionProfileID: "conn", CertificateID: "cert", Kind: "other"}))
+	migrationFixtures(t, db, `INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,created_ms)
+        VALUES('later','cons','conn','cert','other',0)`)
 	for id, want := range map[string]string{"queued": "existing", "retry": "existing", "empty": "", "import": "absent", "planned": "absent"} {
 		var got, deployment string
 		must(q.QueryRowContext(ctx, `SELECT coalesce(json_extract(params,'$.delivery_targets'),'absent'), json_extract(params,'$.deployment_id') FROM jobs WHERE id=?`, id).Scan(&got, &deployment))
@@ -50,9 +51,9 @@ func TestFirstDeliveryMigrationKeepsExistingPairings(t *testing.T) {
 			t.Fatalf("job %s, targets %q, deployment %q", id, got, deployment)
 		}
 	}
-	b, err := GetBinding(ctx, q, "existing")
-	must(err)
-	if b.FirstDelivery != "" || b.Kind != "service" {
+	var first, kind string
+	must(q.QueryRowContext(ctx, "SELECT first_delivery, kind FROM bindings WHERE id='existing'").Scan(&first, &kind))
+	if first != "" || kind != "service" {
 		t.Fatal("migration changed existing delivery behaviour")
 	}
 	if _, err := q.ExecContext(ctx, "UPDATE bindings SET first_delivery='typo'"); err == nil {

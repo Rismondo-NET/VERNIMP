@@ -754,7 +754,7 @@ func TestRecordsThatAreNeededAreKept(t *testing.T) {
 			[]string{`UPDATE deployment_bindings SET state='verified' WHERE deployment_id='` + delivery + `'`}},
 		{"never confirmed", []string{operation("unknown", "held"), `UPDATE deployments SET state='failed'`},
 			[]string{`DELETE FROM worker_operations`, `UPDATE deployments SET state='succeeded'`}},
-		{"never confirmed", []string{`INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','applied',1)`},
+		{"never confirmed", []string{`INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','intended',1)`},
 			[]string{`DELETE FROM service_apply_journal`}},
 		{"latest report of a host agent", []string{operation("reported", ""),
 			`INSERT INTO worker_observations(operation_id,host_id,job_id,observed_ms,kind,binding,result) VALUES('op','host','` + job + `',1,'read_binding','b','{}')`},

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
+	"github.com/Rismondo-NET/VERNIMP/internal/keyuse"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -44,15 +46,20 @@ type managedSet struct {
 // listener and the names. The cell owns the certificates, their keys and the
 // selection: the installation itself, or its default tenant, which is the only
 // one that may choose what the console presents.
-type consoleHost struct{ a, cell *App }
+//
+// shared is set in an installation with tenants, see sharedConsole.
+type consoleHost struct {
+	a, cell *App
+	shared  *sharedConsole
+}
 
 // consoleCell is the owner of the console's selections. A default tenant that
 // did not start has none to offer, and the internal CA's certificate serves.
 func (a *App) consoleCell() *App {
-	if a.splitCells == nil {
+	if a.cells() == nil {
 		return a
 	}
-	for _, child := range a.splitCells {
+	for _, child := range a.cells() {
 		if child.Default {
 			return child
 		}
@@ -117,6 +124,15 @@ func (h consoleHost) Select(ctx context.Context, name, fingerprint string) error
 		}
 		version = v.version
 	}
+	if h.shared != nil {
+		if err := h.shared.admitSelection(ctx, name, version); err != nil {
+			return err
+		}
+	}
+	detail := map[string]any{"fingerprint": fingerprint, "internalCA": fingerprint == ""}
+	if h.shared != nil {
+		detail["correlationId"], detail["requestedBy"] = store.NewID("pair"), engine.Requester(ctx)
+	}
 	err := a.DB.Tx(ctx, func(tx *sql.Tx) error {
 		before := ""
 		if cur, err := store.GetConsoleSelection(ctx, tx, name); err == nil {
@@ -133,11 +149,15 @@ func (h consoleHost) Select(ctx context.Context, name, fingerprint string) error
 		if err != nil {
 			return err
 		}
-		return a.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: "console_certificate.selected", ObjectType: "console_name", ObjectID: name,
-			Detail: map[string]any{"fingerprint": fingerprint, "previous": before, "internalCA": fingerprint == ""}})
+		detail["previous"] = before
+		return a.Audit.AppendTx(ctx, tx, audit.Event{Actor: "system", Action: consoleSelected, ObjectType: "console_name", ObjectID: name, Detail: detail})
 	})
 	if err != nil {
 		return err
+	}
+	if h.shared != nil {
+		h.shared.unrecorded.Store(true)
+		h.shared.recordSelections(ctx)
 	}
 	if err := h.a.reloadManaged(ctx, a); err != nil {
 		return fmt.Errorf("the selection was recorded but could not be loaded: %w", err)
@@ -162,7 +182,7 @@ func (a *App) openVersion(ctx context.Context, fingerprint string) (openedVersio
 	if err != nil {
 		return openedVersion{}, err
 	}
-	key, err := a.Keys.Get(ctx, a.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
+	key, err := a.Keys.Get(keyuse.Here(ctx), a.DB.SQL(), v.KeySecretID, v.OrderID, keystore.PurposeCertificateKey)
 	if err != nil {
 		return openedVersion{}, errKeyMismatch
 	}
@@ -280,10 +300,10 @@ func (a *App) consoleCertificateFor(hello *tls.ClientHelloInfo) (*tls.Certificat
 	return nil, errors.New("the console has no certificate to present")
 }
 
-// caPermits says whether a CA certificate's name constraints allow it to sign
+// CAPermits says whether a CA certificate's name constraints allow it to sign
 // for a host name or address, as a verifier would read them. Without
 // constraints of a kind, nothing of that kind is excluded.
-func caPermits(ca *x509.Certificate, host string) bool {
+func CAPermits(ca *x509.Certificate, host string) bool {
 	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
 	if ip := net.ParseIP(host); ip != nil {
 		if len(ca.PermittedIPRanges) == 0 {
@@ -310,7 +330,7 @@ func caPermits(ca *x509.Certificate, host string) bool {
 // sign and the rest.
 func (a *App) splitSignable(hosts []string) (signable, unsigned []string) {
 	for _, h := range hosts {
-		if a.CA != nil && caPermits(a.CA.Certificate(), h) {
+		if a.CA != nil && CAPermits(a.CA.Certificate(), h) {
 			signable = append(signable, h)
 		} else {
 			unsigned = append(unsigned, h)
@@ -354,7 +374,7 @@ func (a *App) ConsoleNames(ctx context.Context) []httpapi.ConsoleName {
 		default:
 			n.Certificate = httpapi.NameNone
 			switch {
-			case fallbackKind == httpapi.NameInternalCA && (a.CA == nil || !caPermits(a.CA.Certificate(), lower)):
+			case fallbackKind == httpapi.NameInternalCA && (a.CA == nil || !CAPermits(a.CA.Certificate(), lower)):
 				n.Reason = "the internal CA of this installation may not sign this name"
 			case fallback == nil || fallback.Leaf == nil:
 				n.Reason = "the console has no certificate yet"
@@ -399,8 +419,7 @@ func (a *App) checkConsoleNames(ctx context.Context) {
 		}
 		return
 	}
-	msg := "The console has no certificate for these names: " + strings.Join(missing, "; ") + ". A client that checks certificates refuses the connection under them. " +
-		"Next step: issue a certificate that covers them and pair it to the console (a connection profile and a consumer of type vernimp_console, then one pairing per name)."
+	msg := "The console has no certificate for these names: " + strings.Join(missing, "; ") + ". A client that checks certificates refuses the connection under them."
 	if err := a.Audit.RaiseAlert(ctx, a.DB.SQL(), "system", "console", ConditionConsoleNames, msg); err != nil {
 		a.Log.Error("opening the console names alert failed", "error", err.Error())
 	}

@@ -38,9 +38,10 @@ import (
 //     by then, so the copies in the tenants say who used it: if another tenant
 //     has one, or cannot be asked, only a platform administrator deletes it.
 //
-// The change is made on the platform, which holds the write lock while every
-// tenant the account can enter ends its tokens and approvals. A tenant that is
-// not open catches up in ReconcileTenantUsers before it serves again.
+// The tenant in which the person acts and the platform change together: the
+// tenant's transaction is open while the platform decides and commits. Every
+// other tenant the account can enter follows after that commit (Owed) and
+// grants nothing until it has. One that is slow or damaged stops nobody else.
 
 const (
 	CreateAccount  = "user.created"
@@ -59,11 +60,6 @@ func (platformDisabledError) Error() string {
 }
 
 func (platformDisabledError) Is(target error) bool { return target == ErrSignInConflict }
-
-// ErrAccountPartly replaces the failure of an account change that was rolled
-// back on the platform after a tenant had already ended the account's access.
-// The failure itself is kept as text only, so that nothing answers with it.
-var ErrAccountPartly = errors.New("the change was not completed, but access may already have ended in some tenants: MCP tokens and approvals of this account can be revoked there. Check the account, then make the change again")
 
 var errAccountUsedElsewhere = fmt.Errorf("%w: this account may also have been used outside this tenant. A platform administrator deletes it", ErrSignInConflict)
 
@@ -99,7 +95,7 @@ type TenantDatabase struct {
 // TenantAccountWrite carries what the caller adds to a change.
 type TenantAccountWrite struct {
 	// Tenant returns an open tenant, or false for one that is not open and will
-	// catch up at its start. An error stops the change.
+	// catch up at its start.
 	Tenant func(context.Context, string) (TenantDatabase, bool, error)
 	// Confirmed checks the confirmation inside the transaction of the tenant in
 	// which the person acts, and Detail names it in that tenant's event.
@@ -247,176 +243,198 @@ func (s *Service) CheckTenantAccount(ctx context.Context, q, cell store.Querier,
 }
 
 // ChangeTenantAccount makes one change to an account of the session's tenant.
-// The second result is not nil when the change is made but a tenant has not
-// recorded its end; the tenant catches up at its next start.
+// unfinished is not nil when the change is made but a tenant has not followed.
+// That tenant is owed and serves nobody until it has.
 func (s *Service) ChangeTenantAccount(ctx context.Context, token, tenant string, actor store.User, change TenantAccountChange, w TenantAccountWrite) (out store.User, unfinished, err error) {
 	hash, err := s.accountPassword(change)
 	if err != nil {
 		return out, nil, err
 	}
-	pair := store.NewID("pair")
-	var open []TenantDatabase
-	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
+	ctx = audit.WithoutActingTeam(context.WithoutCancel(ctx))
+	own, ok, err := w.Tenant(ctx, tenant)
+	if err != nil {
+		return out, nil, err
+	}
+	if !ok {
+		return out, nil, store.ErrConflict
+	}
+	admit := func(tx *sql.Tx) (tenantIdentity, store.User, directory.Targets, error) {
 		id, _, err := s.tenantActor(ctx, tx, digest(token), actor.ID, tenant)
 		if err != nil {
-			return err
+			return id, store.User{}, nil, err
 		}
 		if id.user.Role != actor.Role || id.user.PasswordHash != actor.PasswordHash {
-			return ErrSession
+			return id, store.User{}, nil, ErrSession
 		}
-		own, ok, err := w.Tenant(ctx, tenant)
-		if err != nil {
-			return err
-		}
-		if !ok || !s.Audit.MatchesTenant(ctx, tx, tenant, own.DB, own.Audit) {
-			return store.ErrConflict
+		if !s.Audit.MatchesTenant(ctx, tx, tenant, own.DB, own.Audit) {
+			return id, store.User{}, nil, store.ErrConflict
 		}
 		u, access, err := s.CheckTenantAccount(ctx, tx, own.DB.SQL(), id.user, tenant, id.PlatformAdmin, change)
+		return id, u, access, err
+	}
+	var copies []string
+	if change.Action == DeleteAccount {
+		// Nobody can sign in with a retired account, so no copy is added between
+		// this and the change.
+		err := s.DB.Read(ctx, func(tx *sql.Tx) error {
+			id, _, _, err := admit(tx)
+			if err == nil {
+				copies, err = s.TenantsWithCopy(ctx, tx, change.UserID, tenant, id.PlatformAdmin, w.Tenant)
+			}
+			return err
+		})
 		if err != nil {
-			return err
+			return out, nil, err
 		}
-		before := access.RoleFor(tenant)
-		if change.Action == CreateAccount {
-			u = store.User{ID: store.NewID("usr"), Username: change.Username, PasswordHash: hash, Role: change.Role, Created: s.Clock.Now()}
-			if err := store.CreateUser(ctx, tx, u); err != nil {
-				return err
-			}
-			access = directory.Targets{tenant: authz.Role(change.Role)}
-		}
-		detail := map[string]any{"username": u.Username}
-		targets := []string{tenant}
-		switch change.Action {
-		case ChangeRole:
-			detail["previous_role"] = string(before)
-		case DisableAccount:
-			detail["platformAdmin"] = id.PlatformAdmin // see store.DisabledByPlatform
-			if u.Disabled && !id.PlatformAdmin {
-				// Disabling the account once more must not take the decision over,
-				// least of all when this is its first event.
-				held, err := store.DisabledByPlatform(ctx, tx, u.ID)
-				if err != nil {
-					return err
-				}
-				if held {
-					detail["heldByPlatform"] = true
-				}
-			}
-			targets = accountTenants(access)
-		case DeleteAccount:
-			detail["source"] = UserSource(u)
-			if u.DisplayName != "" {
-				detail["displayName"] = u.DisplayName
-			}
-			if targets, err = s.TenantsWithCopy(ctx, tx, u.ID, tenant, id.PlatformAdmin, w.Tenant); err != nil {
-				return err
-			}
-		default:
-			targets = accountTenants(access)
-		}
-		if err := s.applyAccountChange(ctx, tx, &u, access, tenant, hash, change); err != nil {
-			return err
-		}
-		if change.Role != "" {
-			detail["role"] = change.Role
-		}
-		if err := endAccountAccess(ctx, tx, u.ID); err != nil {
-			return err
-		}
-		ctx := audit.WithoutActingTeam(ctx)
-		e := audit.Event{Actor: actor.ID, Action: change.Action, ObjectType: "user", ObjectID: u.ID, Detail: withDetail(detail, "tenant", tenant, "correlationId", pair)}
-		if err := s.Audit.AppendTx(ctx, tx, e); err != nil {
-			return err
-		}
-		// Every tenant commits on its own, one after the other. The confirmation
-		// is checked in the transaction of the tenant in which the person acts, so
-		// that one goes first: a refusal then leaves no other tenant changed. No
-		// two of these transactions are open together, so their order is free.
-		targets = slices.Insert(slices.DeleteFunc(targets, func(id string) bool { return id == tenant }), 0, tenant)
-		away := map[string]string{}
-		for _, target := range targets {
-			cell, ok, err := w.Tenant(ctx, target)
+	}
+	var others []string
+	var before authz.Role
+	decided := false
+	err = own.DB.Tx(ctx, func(ct *sql.Tx) error {
+		err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
+			id, u, access, err := admit(tx)
 			if err != nil {
 				return err
 			}
-			if !ok {
-				if target == tenant {
-					return store.ErrConflict
-				}
-				if change.Action == DisableAccount {
-					// Enabled again before that tenant opens, the account would
-					// otherwise find its unused approvals there still in force.
-					away[target] = ""
-				}
-				continue
+			// A refusal leaves nothing changed anywhere.
+			if err := w.Confirmed(ctx, ct); err != nil {
+				return err
 			}
-			if !s.Audit.MatchesTenant(ctx, tx, target, cell.DB, cell.Audit) {
-				return store.ErrConflict
-			}
-			lost := change.Action == DisableAccount || change.Action == RetireAccount || change.Action == DeleteAccount || change.Action == ChangeRole && change.Role != string(authz.Admin)
-			err = cell.DB.Tx(ctx, func(ct *sql.Tx) error {
-				d := withDetail(detail, "correlationId", pair)
-				if target == tenant {
-					if err := w.Confirmed(ctx, ct); err != nil {
-						return err
-					}
-					w.Detail(d)
-				}
-				// Only what takes access away is written before the platform
-				// commits. What gives access follows in finishAccountChange.
-				if lost {
-					if err := store.WithdrawTenantUser(ctx, ct, u.ID, change.Role, change.Action == RetireAccount || change.Action == DeleteAccount); err != nil {
-						return err
-					}
-					if change.Action == DeleteAccount {
-						if err := deleteTenantCopy(ctx, ct, u.ID); err != nil {
-							return err
-						}
-					}
-					if err := cell.ApproverChanged(ctx, ct, actor.ID, u.ID, true); err != nil {
-						return err
-					}
-				}
-				if err := store.RevokeUserMCPTokens(ctx, ct, u.ID, s.Clock.Now()); err != nil {
+			before = access.RoleFor(tenant)
+			if change.Action == CreateAccount {
+				u = store.User{ID: store.NewID("usr"), Username: change.Username, PasswordHash: hash, Role: change.Role, Created: s.Clock.Now()}
+				if err := store.CreateUser(ctx, tx, u); err != nil {
 					return err
 				}
-				return cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor.ID, Action: change.Action, ObjectType: "user", ObjectID: u.ID, Outcome: "intended", Detail: d})
-			})
+				access = directory.Targets{tenant: authz.Role(change.Role)}
+			}
+			detail := map[string]any{"username": u.Username}
+			switch change.Action {
+			case ChangeRole:
+				detail["previous_role"] = string(before)
+			case DisableAccount:
+				detail["platformAdmin"] = id.PlatformAdmin // see store.DisabledByPlatform
+				if u.Disabled && !id.PlatformAdmin {
+					// Disabling the account once more must not take the decision over,
+					// least of all when this is its first event.
+					held, err := store.DisabledByPlatform(ctx, tx, u.ID)
+					if err != nil {
+						return err
+					}
+					if held {
+						detail["heldByPlatform"] = true
+					}
+				}
+				others = accountTenants(access)
+			case DeleteAccount:
+				detail["source"] = UserSource(u)
+				if u.DisplayName != "" {
+					detail["displayName"] = u.DisplayName
+				}
+				others = copies
+			default:
+				others = accountTenants(access)
+			}
+			others = slices.DeleteFunc(others, func(id string) bool { return id == tenant })
+			if err := s.applyAccountChange(ctx, tx, &u, access, tenant, hash, change); err != nil {
+				return err
+			}
+			if change.Role != "" {
+				detail["role"] = change.Role
+			}
+			if err := endAccountAccess(ctx, tx, u.ID); err != nil {
+				return err
+			}
+			detail["correlationId"] = store.NewID("pair")
+			e := audit.Event{Actor: actor.ID, Action: change.Action, ObjectType: "user", ObjectID: u.ID, Detail: withDetail(detail, "tenant", tenant)}
+			if err := s.Audit.AppendTx(ctx, tx, e); err != nil {
+				return err
+			}
+			if change.Action == DisableAccount {
+				// Enabled again before another tenant has followed, the account
+				// would otherwise find its unused approvals there still in force.
+				away := map[string]string{}
+				for _, id := range others {
+					away[id] = ""
+				}
+				if err := s.appendWithdrawal(ctx, tx, actor.ID, "the account was disabled", u, away); err != nil {
+					return err
+				}
+			}
+			for _, id := range others {
+				s.owe(id, change.Action != DisableAccount)
+			}
+			left, err := storedAccess(ctx, tx, u)
 			if err != nil {
 				return err
 			}
-			open = append(open, cell)
-		}
-		if err := s.appendWithdrawal(ctx, tx, actor.ID, "the account was disabled", u, away); err != nil {
-			return err
-		}
-		out = u
-		out.Role = string(before)
-		if change.Role != "" {
-			out.Role = change.Role
-		}
-		return nil
+			role := string(left.RoleFor(tenant))
+			if !authz.ValidAccountRole(authz.Role(role)) {
+				role = ""
+			}
+			out = u
+			w.Detail(detail)
+			// This transaction is open already, so nothing here waits for a lock,
+			// and a failure still leaves nothing changed anywhere.
+			return s.ownAccountChange(ctx, ct, own, actor.ID, u, role, change, detail)
+		})
+		decided = err == nil
+		return err
 	})
-	if err != nil {
-		if len(open) > 0 {
-			err = fmt.Errorf("%w: %v", ErrAccountPartly, err)
-		}
+	if !decided {
 		return store.User{}, nil, err
 	}
-	for _, cell := range open {
-		e := audit.Event{Actor: actor.ID, Action: change.Action, ObjectType: "user", ObjectID: out.ID, Outcome: audit.OutcomeOK, Detail: map[string]any{"username": out.Username, "correlationId": pair}}
-		if err := s.finishAccountChange(ctx, cell, actor.ID, out.ID, cell.ID == tenant, &e); err != nil {
-			unfinished = errors.Join(unfinished, err)
+	if err != nil { // the tenant could not commit
+		s.owe(tenant, true)
+		unfinished = err
+	}
+	if out.Role = string(before); change.Role != "" {
+		out.Role = change.Role
+	}
+	for _, id := range others {
+		cell, ok, err := w.Tenant(ctx, id)
+		if err == nil && ok {
+			err = s.SettleTenant(ctx, cell)
 		}
+		unfinished = errors.Join(unfinished, err)
 	}
 	return out, unfinished, nil
 }
 
+// ownAccountChange writes a change in the tenant in which it is made. role is what the account has there now.
+func (s *Service) ownAccountChange(ctx context.Context, ct *sql.Tx, cell TenantDatabase, actor string, u store.User, role string, change TenantAccountChange, detail map[string]any) error {
+	gone := change.Action == RetireAccount || change.Action == DeleteAccount
+	if gone || change.Action == DisableAccount || change.Action == ChangeRole && change.Role != string(authz.Admin) {
+		if err := store.WithdrawTenantUser(ctx, ct, u.ID, change.Role, gone); err != nil {
+			return err
+		}
+		if change.Action == DeleteAccount {
+			if err := deleteTenantCopy(ctx, ct, u.ID); err != nil {
+				return err
+			}
+		}
+		if err := cell.ApproverChanged(ctx, ct, actor, u.ID, true); err != nil {
+			return err
+		}
+	}
+	if err := store.RevokeUserMCPTokens(ctx, ct, u.ID, s.Clock.Now()); err != nil {
+		return err
+	}
+	if role != "" {
+		if err := store.PutTenantUser(ctx, ct, u, role); err != nil {
+			return err
+		}
+	}
+	if err := cell.ApproverChanged(ctx, ct, actor, u.ID, false); err != nil {
+		return err
+	}
+	return cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor, Action: change.Action, ObjectType: "user", ObjectID: u.ID, Detail: detail})
+}
+
 // TenantsWithCopy lists the tenants that know a retired account, own always
-// among them, or says why a tenant's administrator may not delete it. Nobody
-// can sign in with the account any more, so no copy is added while the
-// platform's write lock is held.
+// among them, or says why a tenant's administrator may not delete it.
 func (s *Service) TenantsWithCopy(ctx context.Context, q store.Querier, user, own string, platformAdmin bool, open func(context.Context, string) (TenantDatabase, bool, error)) ([]string, error) {
-	rows, err := store.ListTenants(ctx, q) // by ID: one lock order for every writer
+	rows, err := store.ListTenants(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +502,7 @@ func accountTenants(access directory.Targets) []string {
 			out = append(out, target)
 		}
 	}
-	slices.Sort(out) // one lock order for every writer
+	slices.Sort(out)
 	return out
 }
 
@@ -545,43 +563,7 @@ func endAccountAccess(ctx context.Context, tx *sql.Tx, user string) error {
 	return store.DeleteOpenConfirmations(ctx, tx, user)
 }
 
-// finishAccountChange brings the tenant's copy in line with what the platform
-// has committed and records e. create also adds a missing copy.
-func (s *Service) finishAccountChange(ctx context.Context, cell TenantDatabase, actor, user string, create bool, e *audit.Event) error {
-	ctx = audit.WithoutActingTeam(ctx)
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if !s.Audit.MatchesTenant(ctx, tx, cell.ID, cell.DB, cell.Audit) {
-			return store.ErrConflict
-		}
-		u, err := store.GetUser(ctx, tx, user)
-		if err != nil {
-			return err
-		}
-		access, err := storedAccess(ctx, tx, u)
-		if err != nil {
-			return err
-		}
-		role := string(access.RoleFor(cell.ID))
-		return cell.DB.Tx(ctx, func(ct *sql.Tx) error {
-			_, err := store.GetUser(ctx, ct, user)
-			missing := errors.Is(err, store.ErrNotFound)
-			if err != nil && !missing {
-				return err
-			}
-			if authz.ValidAccountRole(authz.Role(role)) && (create || !missing) {
-				if err := store.PutTenantUser(ctx, ct, u, role); err != nil {
-					return err
-				}
-			}
-			if err := cell.ApproverChanged(ctx, ct, actor, user, false); err != nil {
-				return err
-			}
-			return cell.Audit.AppendTx(ctx, ct, *e)
-		})
-	})
-}
-
-// ErrTenantBusy stops an account change while one of its tenants is being
+// ErrTenantBusy stops an account change while a tenant it needs is being
 // suspended or restored.
 var ErrTenantBusy = fmt.Errorf("%w: a tenant this account can enter is being changed. Try again in a moment", ErrSignInConflict)
 
@@ -603,22 +585,25 @@ func (s *Service) TenantRole(ctx context.Context, tenant, user string) (authz.Ro
 }
 
 // ChangeTenantPassword changes the password of the signed-in local account in
-// every tenant it can enter. The caller has just checked the old one.
-func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string, actor store.User, password vault.Secret, open func(context.Context, string) (TenantDatabase, bool, error)) (store.User, error) {
+// every tenant it can enter. The caller has just checked the old one. From the
+// commit on, no older token works in any of them (fenceTokens). unfinished is
+// as in RecoverAdmin.
+func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string, actor store.User, password vault.Secret, open func(context.Context, string) (TenantDatabase, bool, error)) (u store.User, unfinished, err error) {
 	if !s.PlatformOnly() || UserSource(actor) != SourceLocal {
-		return store.User{}, authz.ErrRole
+		return store.User{}, nil, authz.ErrRole
 	}
 	if err := CheckPassword(password); err != nil {
-		return store.User{}, err
+		return store.User{}, nil, err
 	}
 	if s.verify(actor.PasswordHash, password) {
-		return store.User{}, fmt.Errorf("%w: choose a different password", ErrSignInInvalid)
+		return store.User{}, nil, fmt.Errorf("%w: choose a different password", ErrSignInInvalid)
 	}
 	hash, err := s.hash(password)
 	if err != nil {
-		return store.User{}, err
+		return store.User{}, nil, err
 	}
-	ended := false
+	var seq int64
+	undo := func() {}
 	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		id, _, err := s.tenantActor(ctx, tx, digest(token), actor.ID, tenant)
 		if err != nil {
@@ -626,10 +611,6 @@ func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string
 		}
 		if id.user.PasswordHash != actor.PasswordHash {
 			return ErrSession
-		}
-		access, err := storedAccess(ctx, tx, id.user)
-		if err != nil {
-			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=?`, hash, actor.ID); err != nil {
 			return err
@@ -641,25 +622,17 @@ func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string
 		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor.ID, Action: ChangePassword, ObjectType: "user", ObjectID: actor.ID, Detail: map[string]any{"username": actor.Username}}); err != nil {
 			return err
 		}
-		for _, target := range accountTenants(access) {
-			cell, ok, err := open(ctx, target)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue // ReconcileTenantUsers ends the tokens before it serves
-			}
-			if err := s.revokeTenantTokens(ctx, tx, cell, actor.ID); err != nil {
-				return err
-			}
-			ended = true
+		if seq, err = store.LastAudit(ctx, tx); err != nil {
+			return err
 		}
+		undo = s.fenceTokens(actor.ID, seq)
 		return nil
 	})
-	if err != nil && ended {
-		err = fmt.Errorf("%w: %v", ErrAccountPartly, err)
+	if err != nil {
+		undo()
+		return actor, nil, err
 	}
-	return actor, err
+	return actor, s.endTenantTokens(context.WithoutCancel(ctx), actor.ID, seq, open), nil
 }
 
 // ReconcileTenantUsers runs before a tenant serves. It applies the recorded
@@ -668,94 +641,97 @@ func (s *Service) ChangeTenantPassword(ctx context.Context, token, tenant string
 // copies of disabled, retired, deleted and removed accounts, and tokens from
 // before the account's last change of credentials.
 func (s *Service) ReconcileTenantUsers(ctx context.Context, cell TenantDatabase) error {
+	return s.reconcileUsers(audit.WithoutActingTeam(ctx), cell, cell.DB.Tx)
+}
+
+func (s *Service) reconcileUsers(ctx context.Context, cell TenantDatabase, write tenantWrite) error {
 	const actor = "system"
-	ctx = audit.WithoutActingTeam(ctx)
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if err := s.settleTenant(ctx, tx, cell); err != nil {
-			return err
-		}
-		copies, err := store.ListUsers(ctx, cell.DB.SQL())
+	if _, err := s.settleTenant(ctx, cell, write); err != nil {
+		return err
+	}
+	return write(ctx, func(ct *sql.Tx) error {
+		copies, err := store.ListUsers(ctx, ct)
 		if err != nil {
 			return err
 		}
-		return cell.DB.Tx(ctx, func(ct *sql.Tx) error {
-			for _, have := range copies {
-				u, err := store.GetUser(ctx, tx, have.ID)
-				if errors.Is(err, store.ErrNotFound) {
+		// Read after the tenant's transaction has begun: see SettleTenant.
+		tx := s.DB.SQL()
+		for _, have := range copies {
+			u, err := store.GetUser(ctx, tx, have.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if IsSplitSAMLUser(u) {
+				continue // its withdrawals have their own replay
+			}
+			if u.Deleted() {
+				if have.Deleted() {
 					continue
 				}
-				if err != nil {
+				if err := errors.Join(store.WithdrawTenantUser(ctx, ct, u.ID, "", true), deleteTenantCopy(ctx, ct, u.ID), cell.ApproverChanged(ctx, ct, actor, u.ID, true)); err != nil {
 					return err
 				}
-				if IsSplitSAMLUser(u) {
-					continue // its withdrawals have their own replay
-				}
-				if u.Deleted() {
-					if have.Deleted() {
-						continue
-					}
-					if err := errors.Join(store.WithdrawTenantUser(ctx, ct, u.ID, "", true), deleteTenantCopy(ctx, ct, u.ID), cell.ApproverChanged(ctx, ct, actor, u.ID, true)); err != nil {
-						return err
-					}
-					if err := cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor, Action: DeleteAccount, ObjectType: "user", ObjectID: u.ID,
-						Detail: map[string]any{"username": have.Username, "why": "deleted while this tenant was not available"}}); err != nil {
-						return err
-					}
-					continue
-				}
-				changed, err := store.AccountChanged(ctx, tx, u.ID, cell.ID)
-				if err != nil {
+				if err := cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor, Action: DeleteAccount, ObjectType: "user", ObjectID: u.ID,
+					Detail: map[string]any{"username": have.Username, "why": "deleted on the platform"}}); err != nil {
 					return err
 				}
-				if changed > 0 {
-					if err := store.RevokeOlderMCPTokens(ctx, ct, u.ID, changed, s.Clock.Now()); err != nil {
-						return err
-					}
-				}
-				access, err := storedAccess(ctx, tx, u)
-				if err != nil {
-					return err
-				}
-				role := access.RoleFor(cell.ID)
-				// The roles of an LDAP account are as current as those of a local
-				// one: a directory that was switched off has no mappings left.
-				byLDAP := UserSource(u) == SourceLDAP
-				gone := u.Disabled || u.Retired || (!u.External() || byLDAP) && !authz.ValidAccountRole(role)
-				if have.Disabled && !gone && u.External() {
-					// Enabled again while it had no role here. The copy must not
-					// block a later sign-in; the role comes from the directory.
-					again := have.Role
-					if byLDAP {
-						again = string(role)
-					}
-					if err := store.PutTenantUser(ctx, ct, u, again); err != nil {
-						return err
-					}
-					continue
-				}
-				keep := u.External() || have.Role != string(authz.Admin) || role == authz.Admin
-				if byLDAP {
-					keep = !lowered(authz.Role(have.Role), role)
-				}
-				if have.Disabled || !gone && keep {
-					continue
-				}
-				next := string(role)
-				if gone {
-					next = ""
-				}
-				if err := store.WithdrawTenantUser(ctx, ct, u.ID, next, u.Retired); err != nil {
-					return err
-				}
-				if err := cell.ApproverChanged(ctx, ct, actor, u.ID, true); err != nil {
-					return err
-				}
-				if err := cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor, Action: "user.access_withdrawn", ObjectType: "user", ObjectID: u.ID,
-					Detail: map[string]any{"username": u.Username, "why": "changed while this tenant was not available"}}); err != nil {
+				continue
+			}
+			changed, err := store.AccountChanged(ctx, tx, u.ID, cell.ID)
+			if err != nil {
+				return err
+			}
+			if changed > 0 {
+				if err := store.RevokeOlderMCPTokens(ctx, ct, u.ID, changed, s.Clock.Now()); err != nil {
 					return err
 				}
 			}
-			return nil
-		})
+			access, err := storedAccess(ctx, tx, u)
+			if err != nil {
+				return err
+			}
+			role := access.RoleFor(cell.ID)
+			// The roles of an LDAP account are as current as those of a local
+			// one: a directory that was switched off has no mappings left.
+			byLDAP := UserSource(u) == SourceLDAP
+			gone := u.Disabled || u.Retired || (!u.External() || byLDAP) && !authz.ValidAccountRole(role)
+			if have.Disabled && !gone {
+				// Enabled again. The copy must not block a later sign-in; the
+				// role of an OIDC account comes from its directory.
+				again := string(role)
+				if u.External() && !byLDAP {
+					again = have.Role
+				}
+				if err := store.PutTenantUser(ctx, ct, u, again); err != nil {
+					return err
+				}
+				continue
+			}
+			keep := u.External() || have.Role != string(authz.Admin) || role == authz.Admin
+			if byLDAP {
+				keep = !lowered(authz.Role(have.Role), role)
+			}
+			if have.Disabled || !gone && keep {
+				continue
+			}
+			next := string(role)
+			if gone {
+				next = ""
+			}
+			if err := store.WithdrawTenantUser(ctx, ct, u.ID, next, u.Retired); err != nil {
+				return err
+			}
+			if err := cell.ApproverChanged(ctx, ct, actor, u.ID, true); err != nil {
+				return err
+			}
+			if err := cell.Audit.AppendTx(ctx, ct, audit.Event{Actor: actor, Action: "user.access_withdrawn", ObjectType: "user", ObjectID: u.ID,
+				Detail: map[string]any{"username": u.Username, "why": "changed on the platform"}}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

@@ -181,7 +181,10 @@ func TestDeleteCertificateNamesWhatHoldsIt(t *testing.T) {
 			VALUES('req','usr_admin','team','renew','submitted','lab',0,'{"certificateId":"cert_gone"}',0,0)`, `UPDATE certificate_requests SET state='rejected'`},
 		{"signing request", HoldCSR, "cancel the request", `CREATE TEMP TABLE copy AS SELECT * FROM secrets LIMIT 1; UPDATE copy SET id='sec_csr',object_id='req_3'; INSERT INTO secrets SELECT * FROM copy;
 			INSERT INTO manual_certificate_requests(id,certificate_id,csr_der,key_secret_id,created_ms) VALUES('req_3','cert_gone',x'00','sec_csr',0)`, `DELETE FROM manual_certificate_requests WHERE id='req_3'`},
-		{"external CSR", HoldEnrollment, "External CSR", `INSERT INTO certificate_public_csrs(certificate_id,der) VALUES('cert_gone',x'00')`, `DELETE FROM certificate_public_csrs`},
+		{"device request", HoldEnrollment, "request of its device", `INSERT INTO scep_profiles(id,name,ca_id,environment,policy,created_by,created_ms,updated_ms)
+			SELECT 'prf','Devices',ca_profile_id,'lab','{}','usr_admin',0,0 FROM certificates WHERE id='cert_gone';
+			INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,identity,key_type,state,certificate_id,created_ms,updated_ms)
+			VALUES('scr','prf','t','19','h','k','{}','rsa','pending','cert_gone',0,0)`, `UPDATE scep_requests SET state='refused'`},
 		{"standing approval", HoldApproval, "An active approval names it", grant + `('apr','standing','active','','{"scope":"x","confirmedBy":"","pairingCheck":""}','cert_gone','[]','usr_admin',0,0)`, `UPDATE approvals SET state='revoked'`},
 		{"approval of a version", HoldApproval, "An active approval names it", grant + `('apr','single_use','active','export_key','[{"type":"version","id":"ver_1"}]','','[]','usr_admin',0,` + future + `)`, `UPDATE approvals SET state='used'`},
 		{"unreadable approval", HoldApproval, "cannot read", grant + `('apr','single_use','active','issue','nonsense','','[]','usr_admin',0,` + future + `)`, `UPDATE approvals SET state='revoked'`},

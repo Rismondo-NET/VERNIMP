@@ -1,6 +1,7 @@
 package awsacm
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -16,12 +17,14 @@ import (
 type certificate struct {
 	arn, fingerprint string
 	leaf             *x509.Certificate
+	chain            []*x509.Certificate // as ACM returns it, without the leaf
 }
 
 type certificateSummary struct {
 	ARN        string `json:"CertificateArn"`
 	Type       string
 	DomainName string
+	Names      []string `json:"SubjectAlternativeNameSummaries"`
 	NotAfter   json.Number
 }
 
@@ -73,7 +76,10 @@ func (a *Adapter) Inventory(ctx context.Context, t adapters.Target) (adapters.In
 				b.Params = map[string]string{ParamSlot: slot}
 			}
 		}
-		p := adapters.InventoryPlace{Binding: b.Key(), Name: c.ARN, Subject: c.DomainName, Managed: c.Type == "IMPORTED"}
+		p := adapters.InventoryPlace{Binding: b.Key(), Name: cmp.Or(b.Params[ParamSlot], c.ARN), Subject: c.DomainName, DNSNames: c.Names, Managed: c.Type == "IMPORTED"}
+		if !p.Managed {
+			p.Cause = &adapters.InventoryIssue{Code: "acm_certificate_not_imported", Severity: "info", Summary: "Amazon issued this certificate and renews it. VERNIMP can replace only an imported one."}
+		}
 		if exp, err := c.NotAfter.Float64(); err == nil && exp > 0 {
 			p.NotAfter = time.Unix(int64(exp), 0).UTC()
 		}
@@ -152,7 +158,7 @@ func (a *Adapter) selectedARN(ctx context.Context, t adapters.Target, arn string
 	if c.Type != "IMPORTED" {
 		return certificate{}, problem(remote.Conflict, "acm_certificate_not_imported", "ACM can replace only an imported certificate. Select an imported ARN or create a new slot.")
 	}
-	var public struct{ Certificate string }
+	var public struct{ Certificate, CertificateChain string }
 	if err := a.acm(ctx, t, getCertificate, arnInput{arn}, &public); err != nil {
 		return certificate{}, err
 	}
@@ -163,7 +169,13 @@ func (a *Adapter) selectedARN(ctx context.Context, t adapters.Target, arn string
 		certs[0].SerialNumber.Cmp(serial) != 0 || certs[0].NotAfter.Unix() != int64(exp) {
 		return certificate{}, badResponse()
 	}
-	return certificate{arn: arn, fingerprint: pki.Fingerprint(certs[0]), leaf: certs[0]}, nil
+	chain := []*x509.Certificate{}
+	if public.CertificateChain != "" {
+		if chain, err = pki.ParseCertificatesPEM([]byte(public.CertificateChain)); err != nil {
+			return certificate{}, badResponse()
+		}
+	}
+	return certificate{arn: arn, fingerprint: pki.Fingerprint(certs[0]), leaf: certs[0], chain: chain}, nil
 }
 
 func (a *Adapter) locateSlot(ctx context.Context, t adapters.Target, b adapters.Binding, adopt bool) (certificate, error) {

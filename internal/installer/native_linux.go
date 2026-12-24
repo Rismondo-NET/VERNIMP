@@ -25,8 +25,8 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/instancelock"
 	"github.com/Rismondo-NET/VERNIMP/internal/logging"
-	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
+	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 	"golang.org/x/sys/unix"
 )
 
@@ -288,6 +288,9 @@ func (h linuxHost) checkEntrypoints(release string) error {
 	}
 	if err := protectedEntrypoint(h, exe); err != nil {
 		return err
+	}
+	if exe == removalTool && release == "" {
+		return nil // what an uninstall left has no release beside it
 	}
 	if err := protectedEntrypoint(h, path.Join(path.Dir(exe), "deploy/install.sh")); err != nil {
 		return err
@@ -623,7 +626,7 @@ func (linuxHost) startNoBlock(ctx context.Context, name string) error {
 }
 
 func (linuxHost) control(ctx context.Context, action, name string) error {
-	args := []string{action}
+	args := strings.Fields(action)
 	if name != "" {
 		args = append(args, "--", name)
 	}
@@ -653,11 +656,10 @@ func (h linuxHost) installedBundle(dir, arch string) (*Bundle, error) {
 }
 
 func (h linuxHost) moveData(from, to string) error {
-	if path.Dir(from) != path.Dir(to) {
-		return errors.New("purge requires a sibling directory")
-	}
-	if err := h.trustedParent(from); err != nil {
-		return err
+	for _, name := range []string{from, to} {
+		if err := h.trustedParent(name); err != nil {
+			return err
+		}
 	}
 	if err := mountedBelow(from); err != nil {
 		return err
@@ -665,7 +667,7 @@ func (h linuxHost) moveData(from, to string) error {
 	if err := h.renameNoReplace(from, to); err != nil {
 		return err
 	}
-	return syncDirectory(path.Dir(from))
+	return errors.Join(syncDirectory(path.Dir(to)), syncDirectory(path.Dir(from)))
 }
 
 func noReplaceUnavailable(err error) bool {
@@ -677,11 +679,8 @@ func (h linuxHost) renameNoReplace(from, to string) error {
 	if !noReplaceUnavailable(err) {
 		return err
 	}
-	// All writers are root here. Keep the fallback limited to trusted siblings;
+	// All writers are root here. Keep the fallback limited to trusted parents;
 	// a destination found by lstat (even a broken symlink) must never be replaced.
-	if path.Dir(from) != path.Dir(to) {
-		return err
-	}
 	if err := h.trustedParent(to); err != nil {
 		return err
 	}
@@ -837,26 +836,27 @@ func (h linuxHost) retainKey(from, to string, out io.Writer) error {
 	return errors.Join(reportErr, syncDirectory(path.Dir(from)))
 }
 
-func (h linuxHost) initialize(ctx context.Context, cfg app.Config, out io.Writer, clk clock.Clock, version string) (app.InitIdentity, error) {
+func (h linuxHost) initialize(ctx context.Context, cfg app.Config, run initRun) (app.InitIdentity, vault.Secret, error) {
 	var result app.InitIdentity
-	if err := h.prepareInit(cfg, out, clk); err != nil {
-		return result, err
+	var token vault.Secret
+	if err := h.prepareInit(cfg, run.out, run.clk); err != nil {
+		return result, token, err
 	}
 	// Init runs against a private root-owned directory. Ownership is applied
 	// only after the identity has been read and before the phase advances.
-	err := app.Init(ctx, cfg, app.InitOptions{Stdout: out, Log: logging.New(io.Discard, slog.LevelInfo), Clock: clk, Version: version, Identity: &result, Euid: func() int { return -1 }})
+	err := app.Init(ctx, cfg, app.InitOptions{Stdout: run.details, Token: &token, Log: logging.New(io.Discard, slog.LevelInfo), Clock: run.clk, Version: run.version, Identity: &result, Euid: func() int { return -1 }})
 	if err != nil {
-		return result, initFailure(err)
+		return result, token, initFailure(err)
 	}
-	return result, nil
+	return result, token, nil
 }
 
-func (linuxHost) health(ctx context.Context, clk clock.Clock, a Answers, ca []byte, v string) (bool, error) {
-	return checkHealth(ctx, clk, a, ca, v)
+func (h linuxHost) health(ctx context.Context, clk clock.Clock, a Answers, ca []byte, v string) (bool, error) {
+	return askConsole(h, a, func(a Answers) (bool, error) { return checkHealth(ctx, clk, a, ca, v) })
 }
 
-func (linuxHost) uncovered(ctx context.Context, clk clock.Clock, a Answers, ca []byte, v string) ([]string, error) {
-	result, err := verifiedHealth(ctx, clk, a, ca, v)
+func (h linuxHost) uncovered(ctx context.Context, clk clock.Clock, a Answers, ca []byte, v string) ([]string, error) {
+	result, err := askConsole(h, a, func(a Answers) (healthAnswer, error) { return verifiedHealth(ctx, clk, a, ca, v) })
 	return result.ConsoleNamesWithoutCertificate, err
 }
 
@@ -936,54 +936,44 @@ func (h linuxHost) removeDataMarker(dir string, expected fileState) error {
 // opened through the directory descriptor without following a link, must be a
 // regular single-link file (checked on the descriptor before the first read, so
 // a FIFO cannot hang root), and its bytes are copied through that same
-// descriptor, up to a size cap, into a root-only private directory. SQLite
+// descriptor, up to a size cap, into scratch, a root-only private directory. SQLite
 // opens that copy read-only and immutable, and the copy is removed on every
 // path. Nothing is written to the service's directory (no WAL, shared-memory or
 // journal file appears there). A write-ahead log that was never checkpointed is
 // not read: the instance row is written once at initialization, so a missing
 // row is reported, never guessed.
-func (h linuxHost) databaseInstance(ctx context.Context, dir string, expected fileState) (id string, err error) {
+func (h linuxHost) databaseInstance(ctx context.Context, dir string, expected fileState, scratch string) (id string, people int, err error) {
 	d, err := h.openDataDir(dir, expected)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer d.Close()
 	fd, err := unix.Openat(int(d.Fd()), dbName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return "", errors.New("no readable database file in the data directory")
+		return "", 0, errors.New("no readable database file in the data directory")
 	}
 	f := os.NewFile(uintptr(fd), dbName)
 	defer f.Close()
 	var st unix.Stat_t
 	if unix.Fstat(int(f.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size == 0 {
-		return "", errors.New("the database is not a regular single-link file")
+		return "", 0, errors.New("the database is not a regular single-link file")
 	}
 	if st.Size > maxDatabaseCopy {
-		return "", fmt.Errorf("the database is larger than the %d byte limit of this check", int64(maxDatabaseCopy))
+		return "", 0, fmt.Errorf("the database is larger than the %d byte limit of this check", int64(maxDatabaseCopy))
 	}
 	if h.afterDatabaseOpen != nil {
 		h.afterDatabaseOpen(dir)
 	}
-	scratch := path.Join(path.Dir(dir), databaseScratch)
 	defer func() {
 		if rmErr := h.remove(scratch, true); rmErr != nil {
-			id, err = "", errors.Join(errors.New("the temporary copy of the database could not be removed; remove "+scratch+" as root"), rmErr)
+			id, people, err = "", 0, errors.Join(errors.New("the temporary copy of the database could not be removed; remove "+scratch+" as root"), rmErr)
 		}
 	}()
 	copied, err := h.copyDatabase(scratch, f)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	db, err := store.OpenSnapshot(ctx, copied)
-	if err != nil {
-		return "", errors.New("the database could not be opened read-only")
-	}
-	defer db.Close()
-	found, _, err := store.GetInstance(ctx, db.SQL())
-	if err != nil || !instancePattern.MatchString(found) {
-		return "", errors.New("the database holds no valid instance ID")
-	}
-	return found, nil
+	return readInstance(ctx, copied)
 }
 
 // copyDatabase copies src into a new file in a new private directory and returns

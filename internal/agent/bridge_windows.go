@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -331,7 +332,8 @@ func startBridge(dir string) (*bridge, error) {
 	done := make(chan error, 1)
 	go func() {
 		lines := bufio.NewScanner(out)
-		lines.Buffer(make([]byte, 4096), 4096)
+		// The longest reply carries the root of the host's tenant.
+		lines.Buffer(make([]byte, 4096), 8192)
 		for lines.Scan() {
 			var reply Reply
 			if !decodeBridgeReply(lines.Bytes(), &reply) {
@@ -351,6 +353,8 @@ func startBridge(dir string) (*bridge, error) {
 	return &bridge{cmd: cmd, job: job, code: dir, input: in, reply: replies, done: done}, nil
 }
 
+const maxClockOffset = 10 * 366 * 24 * 60 * 60
+
 func decodeBridgeReply(data []byte, reply *Reply) bool {
 	if json.Unmarshal(data, reply) != nil {
 		return false
@@ -361,6 +365,8 @@ func decodeBridgeReply(data []byte, reply *Reply) bool {
 	if reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) || requestStatusLabel(reply.RequestStatus) == "" {
 		reply.RequestStatus = ""
 	}
+	// Shown and reported only. More than ten years fits no message.
+	reply.ClockOffset = max(-maxClockOffset, min(reply.ClockOffset, maxClockOffset))
 	reply.SuggestionsOff = reply.RequestDestinations == "auto"
 	reply.RequestDestinations = destinationOffer(reply.RequestDestinations)
 	if reply.RequestCode == "" || reply.Failure != "" || (reply.Status != 200 && reply.Status != 204) {
@@ -380,6 +386,7 @@ func validReply(reply Reply) bool {
 		len(reply.Mode) <= 64 && len(reply.LegacyMode) <= 64 && len(reply.ConsoleURL) <= 512 &&
 		len(reply.UpdatePolicy) <= 16 && (reply.UpdateAck == "" || updateIDPattern.MatchString(reply.UpdateAck)) &&
 		(reply.Update == nil || reply.Update.valid()) && (reply.RequestCode == "" || validRequestCode(reply.RequestCode)) &&
+		len(reply.AgentRoot) <= 4096 && slices.Contains([]string{"", "connection", "certificate", "clock"}, reply.RootFailure) &&
 		(reply.LdapsInitialize == "" || ldapsSetupPhase(reply.LdapsInitialize) != "")
 }
 

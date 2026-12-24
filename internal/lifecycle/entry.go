@@ -148,6 +148,8 @@ type ReissueChoice struct {
 	ApprovalID string `json:"approvalId"`
 	// item is the item of a CA reissue that the approval was given for.
 	item string
+	// change is what the order changes about its certificate.
+	change store.CertificateChange
 }
 
 func (a Acting) Reissue(ctx context.Context, certificateID, requestKey string, choice ReissueChoice) (engine.Job, bool, error) {
@@ -162,7 +164,13 @@ func (a Acting) Reissue(ctx context.Context, certificateID, requestKey string, c
 		(choice.Delivery == approval.ReissueAfter) != (choice.ApprovalID != "") {
 		return engine.Job{}, false, invalid("choose reissue only or supply the combined reissue approval")
 	}
-	return a.s.doForceRenew(ctx, a.who.ID, certificateID, requestKey, choice)
+	return a.s.doForceRenew(ctx, a.who.ID, certificateID, requestKey, choice, func(tx *sql.Tx, job string) error {
+		hold, err := a.s.RenewalHold(ctx, tx, certificateID, job)
+		if err == nil && hold != "" {
+			err = conflictf("%s", hold)
+		}
+		return err
+	})
 }
 
 // CreateCertificate creates a certificate entry.
@@ -353,6 +361,14 @@ func (a Acting) ClaimDiscovery(ctx context.Context, id string, in DiscoveryClaim
 	return a.s.doClaimDiscovery(ctx, a.who.ID, id, in)
 }
 
+// RemoveDiscoveryDraft drops the delivery that a claim proposes.
+func (a Acting) RemoveDiscoveryDraft(ctx context.Context, id string) error {
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	return a.s.doRemoveDiscoveryDraft(ctx, a.who.ID, id)
+}
+
 func (a Acting) ImportDiscoveryKey(ctx context.Context, id string, in DiscoveryImportInput) (ImportedVersion, error) {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return ImportedVersion{}, err
@@ -420,6 +436,9 @@ type RetryOptions struct {
 	Resolution           *deploy.ApplyResolution
 	ReviewedBindings     []string
 	RecoveryConnectionID string
+
+	automatic *Redelivery // the scheduler's own decision, made again in the transaction
+	repair    *repairStep // one of several that a repair continues together
 }
 
 // Retry resumes a failed or parked job. What a retry is follows from the job:
@@ -548,8 +567,8 @@ func (a Acting) ActivateConnectionCertificate(ctx context.Context, id string) er
 	return a.s.doVerifyConnectionCertificate(ctx, a.who.ID, id, true)
 }
 
-// TestConnectionCertificate reads the authenticated identity. Only fixed-host
-// registrations allow testing an already rejected credential.
+// TestConnectionCertificate reads the authenticated identity once, also with a
+// credential that was rejected. Success clears the rejection.
 func (a Acting) TestConnectionCertificate(ctx context.Context, id string) error {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return err
@@ -571,6 +590,28 @@ func (a Acting) ReplaceConnectionPins(ctx context.Context, id string, pins []str
 		return ConnectionPins{}, err
 	}
 	return a.s.doReplaceConnectionPins(ctx, a.who.ID, id, pins)
+}
+
+// ReplaceConnectionTrustedRoots replaces the CA certificates a connection
+// profile accepts, once the device was reached with them.
+func (a Acting) ReplaceConnectionTrustedRoots(ctx context.Context, id, rootsPEM string) error {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return err
+	}
+	return a.s.doReplaceConnectionTrustedRoots(ctx, a.who.ID, id, rootsPEM)
+}
+
+// ReviewTrustedRoots reads CA certificates before they are saved. It contacts
+// nothing and changes nothing.
+func (a Acting) ReviewTrustedRoots(ctx context.Context, id, rootsPEM string) ([]TrustedCertificate, error) {
+	if err := a.allow(authz.Manage); err != nil {
+		return nil, err
+	}
+	if _, err := a.s.trustedRootsProfile(ctx, a.s.DB.SQL(), id); err != nil {
+		return nil, err
+	}
+	certs, err := parseTrustedRoots(rootsPEM)
+	return trustedCertificates(certs), err
 }
 
 // CreateConsumer creates a consumer.
@@ -649,11 +690,11 @@ func (a Acting) SetPaused(ctx context.Context, objectType, id string, paused boo
 }
 
 // SetPolicy replaces the behaviour of renewals and rollbacks.
-func (a Acting) SetPolicy(ctx context.Context, p store.Policy) error {
+func (a Acting) SetPolicy(ctx context.Context, change func(*store.Policy) error) error {
 	if err := a.allow(authz.Manage); err != nil {
 		return err
 	}
-	return a.s.doSetPolicy(ctx, a.who.ID, p)
+	return a.s.doSetPolicy(ctx, a.who.ID, change)
 }
 
 // CreateApproval gives an approval.

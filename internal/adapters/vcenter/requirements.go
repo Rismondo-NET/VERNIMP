@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/remote"
@@ -80,6 +81,22 @@ func verifiesRSA(leaf *x509.Certificate, opts x509.VerifyOptions) (rsaChain, non
 		}
 	}
 	return false, len(chains) != 0
+}
+
+// CheckPlaceKey refuses a certificate whose own key vCenter does not take.
+func (*Adapter) CheckPlaceKey(_ adapters.Binding, key pki.KeyPolicy) error {
+	if key == "" || strings.HasPrefix(string(key), "rsa-") {
+		return nil
+	}
+	return unsuitableRSA()
+}
+
+// CheckPlaceIssuers refuses an authority that does not sign with RSA.
+func (*Adapter) CheckPlaceIssuers(_ adapters.Binding, issuers []*x509.Certificate) error {
+	if slices.ContainsFunc(issuers, func(cert *x509.Certificate) bool { return !allowedRSA(cert) }) {
+		return unsuitableRSA()
+	}
+	return nil
 }
 
 func unsuitableRSA() error {

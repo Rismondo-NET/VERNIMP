@@ -28,10 +28,12 @@ var _ adapters.BindingApplyAdapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Enter partition:username:password for a dedicated BIG-IP account. Limit certificate and key uploads and SSL profile changes to the intended partition.",
+			"Create a user for VERNIMP under System → Users that may manage certificates and client SSL profiles in the partition you use.",
 		},
-		Type: Type, DisplayName: "F5 BIG-IP",
-		BindingKinds: []adapters.BindingKind{{Kind: KindClientSSL, Description: "Existing client SSL profile (/partition/name). Staged certificate and key uploads stay on the device.", Params: []string{ParamProfile}}},
+		SignIn: &adapters.SignIn{Port: 443, Credential: "User name and password", Format: "partition:username:password"},
+		Type:   Type, DisplayName: "F5 BIG-IP",
+		BindingKinds: []adapters.BindingKind{{Kind: KindClientSSL, Description: "Client SSL profile", Params: []string{ParamProfile},
+			Effect: "New connections use the new certificate. The staged certificate and key uploads stay on the device."}},
 		ConfigSchema: []adapters.Field{},
 		Capabilities: adapters.Capabilities{ClaimNamespace: Type, ReceivesPrivateKey: true, CanRollback: true, SupportsDryRun: true, BindingScopeShared: true},
 	}
@@ -95,7 +97,18 @@ type fileInfo struct {
 	Fingerprint string `json:"fingerprint"`
 	Checksum    string `json:"checksum"`
 	Expiry      int64  `json:"expirationDate"`
+	Names       string `json:"subjectAlternativeName"`
 	Revision    int    `json:"revision"`
+}
+
+// dnsNames reads the DNS entries of "DNS:www.example.com, IP Address:192.0.2.1".
+func dnsNames(raw string) (names []string) {
+	for part := range strings.SplitSeq(raw, ",") {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(part), "DNS:"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func fingerprint(raw string) string {
@@ -310,7 +323,7 @@ func (a *Adapter) Plan(ctx context.Context, t adapters.Target, r adapters.Reques
 		}
 		values := st.Bindings[b.Key()]
 		if len(values) != 1 {
-			return adapters.Plan{}, remote.Errorf(remote.Conflict, "the planned BIG-IP profile disappeared")
+			return adapters.Plan{}, remote.Missing(remote.Conflict, "the planned BIG-IP profile disappeared")
 		}
 		place := adapters.Place{Key: b.Key(), Current: values, Replaces: values[0], ReplacesFingerprint: st.Fingerprints[b.Key()]}
 		if values[0] != name {
@@ -369,7 +382,7 @@ func (a *Adapter) Inventory(ctx context.Context, t adapters.Target) (adapters.In
 		if !found {
 			continue
 		}
-		inv.Objects = append(inv.Objects, adapters.Object{Name: s.Pair.Cert, Fingerprint: s.Fingerprint, NotAfter: time.Unix(cert.Expiry, 0).UTC()})
+		inv.Objects = append(inv.Objects, adapters.Object{Name: s.Pair.Cert, Fingerprint: s.Fingerprint, NotAfter: time.Unix(cert.Expiry, 0).UTC(), DNSNames: dnsNames(cert.Names)})
 		inv.Bindings[b.Key()] = []string{s.Pair.Cert}
 	}
 	return inv, nil

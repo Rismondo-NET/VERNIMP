@@ -33,6 +33,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/issuingca"
@@ -222,6 +223,14 @@ func advanceProof(t *testing.T, f fixture, core *lego.Core, kind string, present
 	wantProblem(t, err, "badCSR")
 	_, err = core.Orders.UpdateForCSR(o.Finalize, csrDER(t, leafKey, "another.example.test"))
 	wantProblem(t, err, "badCSR")
+	leaked := newKey(t, elliptic.P256())
+	f.markLeaked(t, leaked)
+	_, err = core.Orders.UpdateForCSR(o.Finalize, csrDER(t, leaked, "node.example.test"))
+	wantProblem(t, err, "badCSR")
+	if !strings.Contains(err.Error(), cause.KeyLeakedReason()) {
+		t.Fatalf("the client hears %v", err)
+	}
+	// The order stays ready for a CSR with another key.
 	der := csrDER(t, leafKey, "node.example.test")
 	o, err = core.Orders.UpdateForCSR(o.Finalize, der)
 	if err != nil || o.Status != "valid" || o.Certificate == "" {
@@ -270,6 +279,27 @@ func advanceProof(t *testing.T, f fixture, core *lego.Core, kind string, present
 		crl.RevokedCertificateEntries[0].SerialNumber.Cmp(certs[0].SerialNumber) != 0 {
 		t.Fatalf("certificate missing from signed CRL: %v", err)
 	}
+}
+
+// markLeaked reports the key at a certificate that has nothing else to do with it.
+func (f fixture) markLeaked(t *testing.T, key crypto.Signer) {
+	t.Helper()
+	other, err := f.server.PrepareCSR(f.ctx, "admin", CSRInput{CAID: f.caID, ValidityDays: 7, PEM: csrPEM(t, newKey(t, elliptic.P256()))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	print, err := pki.PublicKeyFingerprint(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkLeaked(f.ctx, f.server.db(), other.CertificateID, print, "admin", f.server.now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func csrPEM(t *testing.T, key crypto.Signer) string {
+	t.Helper()
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER(t, key, "node.example.test")}))
 }
 
 func (f fixture) tick(t *testing.T) {
@@ -688,5 +718,30 @@ func TestManualCSRKeyless(t *testing.T) {
 		if err != nil || len(data) == 0 || mime == "" {
 			t.Fatalf("download %s: %v", fmt, err)
 		}
+	}
+}
+
+// The person who submits a CSR hears it at once. One that was prepared before the
+// report is not signed.
+func TestManualCSRWithALeakedKey(t *testing.T) {
+	t.Parallel()
+	f := setup(t, clock.Real(), nil)
+	key := newKey(t, elliptic.P256())
+	request := CSRInput{CAID: f.caID, ValidityDays: 7, PEM: csrPEM(t, key)}
+	prepared, err := f.server.PrepareCSR(f.ctx, "admin", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.markLeaked(t, key)
+	_, again := f.server.PrepareCSR(f.ctx, "admin", request)
+	_, signed := f.server.SignCSR(f.ctx, "admin", prepared.CertificateID)
+	for _, err := range []error{again, signed} {
+		if !errors.Is(err, ErrInput) || !strings.Contains(err.Error(), cause.KeyLeakedReason()) {
+			t.Errorf("refusal: %v", err)
+		}
+	}
+	var versions int
+	if err := f.server.db().QueryRow("SELECT count(*) FROM versions").Scan(&versions); err != nil || versions != 0 {
+		t.Errorf("%d versions, %v", versions, err)
 	}
 }

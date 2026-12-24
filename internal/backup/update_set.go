@@ -157,7 +157,7 @@ func updateBinding(ctx context.Context, platform store.Querier, instance, reques
 		c, ok := cells[row.ID]
 		if !ok || row.ID == "" || row.ID == platformTarget || c.Generation != row.Generation || c.Generation < 1 ||
 			!instancePattern.MatchString(c.InstanceID) || seen[c.InstanceID] || row.SchemaVersion != version ||
-			(row.State != "active" && row.State != "suspended") || (row.Default && defaultFound) {
+			(row.State != "active" && row.State != "suspended" && row.State != "deleting") || (row.Default && defaultFound) {
 			return "", store.ErrConflict
 		}
 		seen[c.InstanceID] = true

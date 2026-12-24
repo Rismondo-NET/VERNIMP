@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { systemPage, SYSTEM_SCRIPTS } from './system-fixture.mjs';
 
 const fp = (c) => c.repeat(64);
-const SCRIPTS = ['model', 'pieces', 'causes', 'causes/generic', 'causes/binding', 'causes/windows_targets', 'causes/binding_initialization', 'forms', 'confirm', 'first-setup', 'views-certs'];
+const SCRIPTS = ['model', 'pieces', 'causes', 'causes/generic', 'causes/binding', 'causes/windows_targets', 'causes/binding_initialization', 'forms', 'confirm', 'first-setup', 'views-certs', ...SYSTEM_SCRIPTS];
 
 function consoleFor(role, { hash = '' } = {}) {
   const handlers = new Map();
@@ -73,7 +74,7 @@ function verified() {
 }
 const consumerOf = (b, extra = {}) => ({ id: 'cns_dc0000000001', name: 'DC01', adapter: 'Host agent', adapterType: 'hostagent', environment: 'lab', paused: false,
   capabilities: [], verificationNote: '', connection: 'agent', manifest, worker: host, jobs: [{ id: 'job_000000000001', kind: 'deploy', state: 'needs_attention' }], bindings: [b], ...extra });
-const render = (V, c, route = {}) => { V.current.data = c; return V.views.consumer.render(c, route).text; };
+const render = (V, c, route = {}) => systemPage(V, c, { route });
 const primaries = (text) => [...text.matchAll(/<(?:button|a)[^>]*class="primary"[^>]*>([^<]*)/g)].map((m) => m[1].trim());
 
 test('empty NTDS before the first setup: one instruction, one primary button, no red failure and no impossible actions', () => {
@@ -85,7 +86,7 @@ test('empty NTDS before the first setup: one instruction, one primary button, no
   assert.equal(next.waiting, true);
   const page = render(V, c, { id: c.id, binding: b.id });
   assert.deepEqual(primaries(page), ['Check LDAPS setup…'], 'exactly one primary action');
-  assert.equal((page.match(/class="next-step"/g) || []).length, 1, 'one next-step instruction');
+  assert.equal((page.match(/NTDS Personal is empty/g) || []).length, 1, 'the reason is said once');
   assert.match(page, /NTDS Personal is empty on dc01\.lab\.example\.test\. Check which certificate port 636 serves/);
   assert.doesNotMatch(page, /LDAPS is not set up/);
   assert.doesNotMatch(page, /Review the delivery before choosing rollback/);
@@ -151,8 +152,7 @@ test('unreachable after the write: Check live comes first, Retry second, the raw
   const page = render(V, c, { id: c.id, binding: b.id });
   assert.deepEqual(primaries(page), ['Check live']);
   assert.match(page, /data-action="retry-delivery"/);
-  assert.equal((page.match(/data-action="probe-binding"/g) || []).length, 1, 'Check live once');
-  assert.match(page, /<details class="system-said"><summary>What the system said<\/summary><p class="error-text">dial tcp/);
+  assert.match(page, /<details class="cause-raw"[^>]*><summary>What the system said<\/summary>/);
 });
 
 test('Redeploy and Allow delivery have no default button; Redeploy names the installed version', () => {
@@ -163,13 +163,6 @@ test('Redeploy and Allow delivery have no default button; Redeploy names the ins
   assert.match(certs, /is already installed here\. Redeploying it installs the same version again; nothing is ordered\./);
   assert.match(hosts, /noDefault: delivering,/);
   assert.match(approvals, /\(spec\.noDefault \|\| spec\.readFirst\) && \['action-submit', 'modal-title'\]\.includes\(target\)/);
-});
-
-test('consumer admin zone: Pause is offered once', () => {
-  const { V } = consoleFor('admin');
-  const c = consumerOf(emptyNtds(), { bindings: [], actions: { remove: { allowed: false, reason: 'Still in use: 2 recorded deliveries. Delivery history keeps the consumer; pause it instead.' } } });
-  const page = render(V, c, { id: c.id });
-  assert.equal((page.match(/data-action="pause-consumer"/g) || []).length, 1);
 });
 
 test('cause facts never show a machine word: known states are said in words, unknown ones are left out', () => {

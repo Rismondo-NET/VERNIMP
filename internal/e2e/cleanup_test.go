@@ -481,7 +481,7 @@ func TestKeysOfUnsettledDeliveriesStay(t *testing.T) {
 	w.exec(failed)
 	for _, hold := range []struct{ reason, add, remove string }{
 		{"A delivery of it is not finished", `UPDATE deployments SET state='pending' WHERE id='` + delivery + `'`, `UPDATE deployments SET state='failed' WHERE id='` + delivery + `'`},
-		{"never confirmed", `INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','applied',1)`, `DELETE FROM service_apply_journal`},
+		{"never confirmed", `INSERT INTO service_apply_journal(intent_id,job_id,binding_id,selection,state,intended_ms) VALUES('intent','` + job + `','b','s','intended',1)`, `DELETE FROM service_apply_journal`},
 		// A later delivery that succeeded settles what the target has, also if
 		// the place has another certificate by now.
 		{"never confirmed", operation, succeeded},

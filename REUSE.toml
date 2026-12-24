@@ -1,5 +1,5 @@
 # License information for every file of the repository (https://reuse.software).
-# No third-party source is copied into it; go.mod names the dependencies and
+# Only the Lato fonts are copied from others. go.mod names the dependencies and
 # THIRD-PARTY-NOTICES carries their licenses. internal/archtest checks both.
 version = 1
 
@@ -8,3 +8,9 @@ path = "**"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 the VERNIMP authors"
 SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = "web/static/fonts/Lato-*.ttf"
+precedence = "override"
+SPDX-FileCopyrightText = "2011-2015 tyPoland Lukasz Dziedzic, with Reserved Font Name Lato"
+SPDX-License-Identifier = "OFL-1.1"

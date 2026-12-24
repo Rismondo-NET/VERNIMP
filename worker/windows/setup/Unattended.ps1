@@ -4,16 +4,18 @@
 # against a fixed list and never reach a command line. The enrollment code is read only from the
 # protected file named by /CODEFILE=. Without it the host sends an adoption request.
 # The exit code is the only result:
-#   0  Request accepted (code or adoption). Service installed; the host waits for Confirm or Adopt in Hosts.
-#   1  Unexpected failure, or setup could not start. Check Hosts and the local state before retrying.
+#   0  Request accepted (with or without a code). Service installed; the computer waits for its confirmation in
+#      Agents. Also: the agent was uninstalled here before and is installed again with the identity it kept.
+#   1  Unexpected failure, or setup could not start. Check Agents and the local state before retrying.
 #  10  Invalid command line. 11 Requirements not met (x64, administrator, Windows PowerShell 5.1,
 #      .NET Framework 4.8, language mode or policy). 12 vernimp-setup.json missing or invalid.
 #  13  /ROOTSHA256= missing or not the package root. 14 Code file refused. 15 No usable DNS name.
-#  16  An agent service, worker task or state already exists. 10 to 16 change nothing.
+#  16  An agent service, worker task or state already exists, belongs to another server, or its server no
+#      longer accepts it. Run the setup interactively to connect the computer anew. 10 to 16 change nothing.
 #  20  Enrollment not sent (TLS or connection). 21 Refused by the server. Local state was removed.
 #  22  Request accepted but the service was not installed. The worker task keeps claiming with the
 #      saved receipt; run the setup EXE interactively to finish. Do not enroll again.
-#  23  Outcome unknown. Service installed and claiming with the saved receipt. Check Hosts; do not
+#  23  Outcome unknown. Service installed and claiming with the saved receipt. Check Agents; do not
 #      enroll again or reuse a one-use code.
 param([Parameter(Mandatory)][string] $ArgumentFile, [string] $SetupFile)
 $ErrorActionPreference = 'Stop'
@@ -102,15 +104,21 @@ function Invoke-SetupUnattended {
     catch { return $script:SetupExit.Requirements }
     try {
         $directory = Get-WorkerDirectory
-        if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Test-Path -LiteralPath $directory -ErrorAction Stop) -or (Get-OwnedWorkerTask $directory)) {
-            return $script:SetupExit.Existing
-        }
+        if ((Get-WorkerLocalService 'VERNIMPAgent') -or (Get-OwnedWorkerTask $directory)) { return $script:SetupExit.Existing }
+        # Uninstalling keeps the identity.
+        $kept = Get-SetupKept $directory
+        if ($null -eq $kept -and (Test-Path -LiteralPath $directory -ErrorAction Stop)) { return $script:SetupExit.Existing }
     } catch { return $script:SetupExit.Existing }
     # The package names the worker and its root. Its root must match the hash given separately.
     if (!$SetupFile) { return $script:SetupExit.Package }
     try { $configured = Read-SetupConfiguration $SetupFile $PSScriptRoot }
     catch { return $script:SetupExit.Package }
     if (!$arguments.RootSha256 -or $configured.Fingerprint -cne $arguments.RootSha256) { return $script:SetupExit.Root }
+    if ($null -ne $kept) {
+        if ($configured.Fingerprint -cnotin $kept.Roots -or (Test-SetupKeyRefused $directory)) { return $script:SetupExit.Existing }
+        try { Install-SetupService } catch { return $script:SetupExit.Service }
+        return $script:SetupExit.Pending
+    }
     $name = $arguments.HostName
     if (!$name) { $name = try { Get-WorkerLocalFqdn } catch { '' } }
     if (!$name) { return $script:SetupExit.Name }

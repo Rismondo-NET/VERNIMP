@@ -164,10 +164,10 @@ func (s *Issuer) ReplacementConflict(ctx context.Context, q store.Querier, jobID
 	}
 	switch {
 	case r.state == "submitting":
-		return fmt.Sprintf("AD CS job %s still holds a certificate request. Resume that job to continue with its saved request.", jobID), nil
+		return "The previous AD CS order still holds a certificate request. Resume that order to continue with its saved request.", nil
 	case r.id != 0 && !r.operatorID:
-		return fmt.Sprintf("AD CS job %s has unresolved CA request %d. Retry that job to read back the request before renewing.", jobID, r.id), nil
+		return fmt.Sprintf("The previous AD CS order has the unresolved CA request %d. Retry that order to read back the request before ordering another.", r.id), nil
 	default:
-		return fmt.Sprintf("AD CS job %s has an unresolved request without a confirmed ID. On the certificate page, enter the ID from CA history or approve resubmitting the saved request.", jobID), nil
+		return "The previous AD CS order has an unresolved request without a confirmed ID. On the certificate page, enter the ID from CA history or approve resubmitting the saved request.", nil
 	}
 }

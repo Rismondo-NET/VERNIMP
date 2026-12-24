@@ -36,10 +36,13 @@ func workerServer(t *testing.T, w *world) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(w.app.CA.Certificate())
 	s := httptest.NewUnstartedServer(w.app.API.WorkerHandler())
-	s.TLS = &tls.Config{Certificates: []tls.Certificate{crt}, ClientAuth: tls.RequestClientCert, ClientCAs: roots, Time: w.clk.Now, MinVersion: tls.VersionTLS12}
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{crt}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if leaf := w.app.API.AgentRoots.Certificate(hello.ServerName); leaf != nil {
+			return leaf, nil
+		}
+		return &crt, nil
+	}, ClientAuth: tls.RequestClientCert, Time: w.clk.Now, MinVersion: tls.VersionTLS12}
 	s.StartTLS()
 	t.Cleanup(s.Close)
 	return s
@@ -104,6 +107,9 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	path := "/api/v1/hosts/" + d.ID
 	w.admin().must(200, "GET", path, nil)
 	rename := map[string]string{"name": "Lab gateway", "currentName": ""}
+	for _, elsewhere := range []bool{true, false} {
+		w.admin().must(204, "PUT", path+"/certificates-elsewhere", map[string]bool{"elsewhere": elsewhere})
+	}
 	w.user("operator").must(403, "PUT", path+"/display-name", rename)
 	w.admin().must(204, "PUT", path+"/display-name", rename)
 	w.admin().must(409, "PUT", path+"/display-name", rename)
@@ -120,6 +126,9 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	change := map[string]string{"roles": "ldaps", "previous": "", "report": d.RoleReport}
 	w.admin().must(409, "POST", path+"/windows-roles", change)
 	w.admin().must(200, "POST", path+"/mode", map[string]string{"mode": "deliver"})
+	for _, host := range []string{path, "/api/v1/hosts/wrk_absent"} {
+		w.admin().must(400, "POST", host+"/windows-roles", map[string]string{"roles": "text", "previous": "", "report": d.RoleReport})
+	}
 	w.admin().must(200, "POST", path+"/windows-roles", change)
 	w.admin().must(409, "POST", path+"/windows-roles", change)
 	_, roleStatus, roleErr = d.Poll(w.ctx)

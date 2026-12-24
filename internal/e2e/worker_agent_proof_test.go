@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentproof"
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
@@ -149,6 +151,26 @@ func TestWorkerAgentProofIsRelayedBeforeDownloadOrCancelsAnUnsignedRelease(t *te
 	if h.Get("Vernimp-Agent-SHA256") != hash || string(got) != string(binary) {
 		t.Fatal("download does not match the signed manifest")
 	}
+
+	// 500 hosts behind one address get the release while the clock stands still,
+	// so the address gets no new requests. The others there are still answered.
+	updating, idle := clientFor(signedHost, true), clientFor(unsignedHost, true)
+	for i := range 500 {
+		request(updating, http.MethodGet, "agent-proof/1.2.3", "", fetch, http.StatusOK)
+		request(updating, http.MethodGet, "agent/1.2.3", "", fetch, http.StatusOK)
+		if i%50 == 49 {
+			request(idle, http.MethodPost, "poll", `{"agent_version":"1.2.2"}`, nil, http.StatusNoContent)
+		}
+	}
+	// What is refused still counts, with and without an identity.
+	w.clk.Advance(time.Minute)
+	stranger, foreign := clientFor(signedHost, false), map[string]string{"Vernimp-Agent-Lease": store.NewID("wls")}
+	for range 60 {
+		request(stranger, http.MethodGet, "agent/1.2.3", "", fetch, http.StatusUnauthorized)
+		request(updating, http.MethodGet, "agent/1.2.3", "", foreign, http.StatusConflict)
+	}
+	request(updating, http.MethodGet, "agent/1.2.3", "", fetch, http.StatusTooManyRequests)
+	w.clk.Advance(time.Minute)
 
 	// The same installed release without a root-recorded signature cancels
 	// the update for an agent that requires one, with a cause in the console.

@@ -11,19 +11,19 @@ import (
 func TestConsoleAddressEditRejectsAmbiguousValues(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
-		`{"revision":"r","serverUrl":"https://console.lab.test","serverUrl":""}`,
+		`{"revision":"r","serverUrl":"https://console.lab.test"}`,
 		`{"revision":"r","selectedUrl":"","selectedUrl":"https://console.lab.test"}`,
 		`{"revision":"r","revision":"r","selectedUrl":""}`,
-		`{"revision":"r","serverUrl":"","server\u0055rl":""}`,
+		`{"revision":"r","selectedUrl":"","selected\u0055rl":""}`,
 		`{"revision":"r","selectedUrl":"","serverUrl":""}`,
-		`{"revision":"r","serverUrl":null}`,
-		`{"revision":"r","serverUrl":[]}`,
-		`{"revision":"r","serverURL":""}`,
+		`{"revision":"r","selectedUrl":null}`,
+		`{"revision":"r","selectedUrl":[]}`,
+		`{"revision":"r","selectedURL":""}`,
 		`{"revision":"r","selectedUrl":"","unknown":""}`,
 		`{"revision":"r"}`,
 		`{"selectedUrl":""}`,
-		`{"revision":"","serverUrl":""}`,
-		`{"revision":"r","serverUrl":""} {}`,
+		`{"revision":"","selectedUrl":""}`,
+		`{"revision":"r","selectedUrl":""} {}`,
 		`null`,
 	} {
 		c := &call{r: httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))}
@@ -35,13 +35,13 @@ func TestConsoleAddressEditRejectsAmbiguousValues(t *testing.T) {
 
 func TestConsoleAddressEditAcceptsExplicitClears(t *testing.T) {
 	t.Parallel()
-	for body, server := range map[string]bool{
-		`{"revision":"r","serverUrl":""}`:   true,
-		`{"selectedUrl":"","revision":"r"}`: false,
+	for _, body := range []string{
+		`{"revision":"r","selectedUrl":""}`,
+		`{"selectedUrl":"","revision":"r"}`,
 	} {
 		c := &call{r: httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))}
 		var edit consoleAddressEdit
-		if err := decode(c, &edit); err != nil || edit.server != server || edit.revision != "r" || edit.selected != "" {
+		if err := decode(c, &edit); err != nil || edit.revision != "r" || edit.selected != "" {
 			t.Errorf("expected an explicit clear for %s, got %+v and %v", body, edit, err)
 		}
 	}

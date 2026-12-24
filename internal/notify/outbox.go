@@ -15,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -239,6 +240,11 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 			return r, err
 		}
 	}
+	if a.m.Report != nil {
+		if err := s.settleReport(ctx, tx, a, r); err != nil {
+			return r, err
+		}
+	}
 	if a.m.Group != nil {
 		if err := s.settleGroups(ctx, tx); err != nil {
 			return r, err
@@ -255,6 +261,9 @@ func (s *Service) finishTx(ctx context.Context, tx *sql.Tx, a attempt, r Result)
 	if r.State == Sent {
 		return r, s.aud.CloseAlert(ctx, tx, "notification_channel", a.channel, ConditionFailed)
 	}
+	if a.m.Report != nil {
+		return r, nil // The report has its own alert.
+	}
 	if next == nil && r.Cause != nil && a.m.Event != Test {
 		return r, s.aud.RaiseAlertEpisode(ctx, tx, "notification_channel", a.channel, ConditionFailed, r.Cause.Summary, map[string]any{"delivery_cause": r.Cause.Code})
 	}
@@ -267,25 +276,33 @@ func (s *Service) deliver(ctx context.Context, a attempt, p profile) (Result, er
 		limit = reportTimeout
 	}
 	ctx, stop := clock.WithTimeout(ctx, limit)
-	var r Result
-	ready := true
-	if a.m.Report != nil {
-		r, ready = s.addReport(ctx, &p, &a.m)
-	}
-	k := s.kind(p.Kind)
-	if !ready {
-		// The document could not be written. Nothing was sent.
-	} else if k == nil || validateProfile(p, k) != nil {
-		r = Result{}.failed(Parked, "configuration", "notification_configuration_failed", "The channel settings or secrets are invalid.")
-	} else {
-		r = k.send(ctx, s.wire, p, a.m)
-	}
+	r := s.attempt(ctx, &p, &a.m)
 	stop()
 	for field, secret := range p.secrets {
 		secret.Zero()
 		delete(p.secrets, field)
 	}
 	return s.recordOutcome(ctx, finishedAttempt{a, r})
+}
+
+func (s *Service) attempt(ctx context.Context, p *profile, m *Message) (r Result) {
+	var failed error
+	defer func() {
+		if failed != nil {
+			r = Result{}.failed(Unknown, "accepted", "notification_outcome_unknown", "Sending ended with an internal error before it was recorded whether the channel accepted this message.")
+		}
+	}()
+	defer processwork.Contain(ctx, &failed)
+	if m.Report != nil {
+		if r, ready := s.addReport(ctx, p, m); !ready {
+			return r // The document could not be written. Nothing was sent.
+		}
+	}
+	k := s.kind(p.Kind)
+	if k == nil || validateProfile(*p, k) != nil {
+		return Result{}.failed(Parked, "configuration", "notification_configuration_failed", "The channel settings or secrets are invalid.")
+	}
+	return k.send(ctx, s.wire, *p, *m)
 }
 
 func (s *Service) recordOutcome(ctx context.Context, f finishedAttempt) (Result, error) {
@@ -450,7 +467,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	if err := s.schedule(ctx); err != nil {
 		return err
 	}
-	if err := s.scheduleReports(ctx); err != nil {
+	if err := s.runReports(ctx); err != nil {
 		return err
 	}
 	type work struct {
@@ -512,7 +529,11 @@ func (s *Service) Tick(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for i, w := range batch {
 		wg.Add(1)
-		go func() { defer wg.Done(); _, errs[i] = s.deliver(ctx, w.a, w.p) }()
+		go func() {
+			defer wg.Done()
+			defer processwork.Contain(ctx, &errs[i])
+			_, errs[i] = s.deliver(ctx, w.a, w.p)
+		}()
 	}
 	wg.Wait()
 	return errors.Join(errs...)

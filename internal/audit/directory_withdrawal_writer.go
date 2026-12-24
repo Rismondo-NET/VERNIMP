@@ -22,7 +22,7 @@ type DirectoryWithdrawalEffects struct {
 // Roll back the entire transaction on any error. Reconcile uncertain commits
 // with a fresh reader; a successful append is not proof of commit or admission.
 func (w *Writer) AppendDirectoryWithdrawalTx(ctx context.Context, tx *sql.Tx, order DirectoryWithdrawalOrder, effects DirectoryWithdrawalEffects) error {
-	if ctx == nil || ctx.Err() != nil || tx == nil || w == nil || w.db == nil || w.clk == nil || w.tenants != nil || !order.valid() {
+	if ctx == nil || ctx.Err() != nil || tx == nil || w == nil || w.db == nil || w.clk == nil || w.tenants.Load() != nil || !order.valid() {
 		return store.ErrConflict
 	}
 	e := Event{Actor: "system:directory", Action: directoryWithdrawalAction, ObjectType: "user", ObjectID: order.UserID, Outcome: OutcomeOK,

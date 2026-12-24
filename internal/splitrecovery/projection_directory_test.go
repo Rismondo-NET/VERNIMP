@@ -318,7 +318,7 @@ func TestActivePlatformInventoryMACDirectory(t *testing.T) {
 
 func TestCheckMigratedCellInventoryDirectory(t *testing.T) {
 	db := cellInventoryDB(t)
-	cellInventoryExec(t, db.SQL(), `DELETE FROM main.agent_console_address; DELETE FROM main.platform_updates;
+	cellInventoryExec(t, db.SQL(), `DELETE FROM main.agent_console_address; DELETE FROM main.server_settings; DELETE FROM main.platform_updates;
 		INSERT INTO main.users(id,username,password_hash,role,created_ms) VALUES('a','first','','admin',1);
 		INSERT INTO main.users(id,username,password_hash,role,idp_tenant,idp_subject,display_name,created_ms)
 		VALUES('b','entra','','viewer','`+idfixture.UUID(501)+`','`+idfixture.UUID(503)+`','ENTRA',2)`)

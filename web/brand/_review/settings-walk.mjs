@@ -1,6 +1,7 @@
 // Real console, synthetic API answers only. A server proposal must cause no
 // write, even on a failed verification. All hosts here are fixture names.
 import assert from 'node:assert/strict';
+import { systemRule } from './system-answer.mjs';
 
 export async function settingsWalk(page, url, capture) {
   const firstRequest = page.requests.length;
@@ -8,7 +9,9 @@ export async function settingsWalk(page, url, capture) {
   const address = { defaultUrl: '', serverUrl: '', publicUrl: '', agentUrl: '', selectedUrl: '', options: [agent], revision: '1'.repeat(64) };
   const session = { user: { id: 'one', name: 'Lab administrator', role: 'admin', source: 'local' },
     confirmationRules: { revoke: { typedName: true } },
-    version: 'test', csrfToken: 'fixture-only', orderInstallConfirm: true, serverTime: '2026-12-11T09:00:00Z' };
+    version: 'test', csrfToken: 'fixture-only', serverTime: '2026-12-11T09:00:00Z',
+    recentConfirmation: { method: 'password', signIn: true, confirmedAt: '2026-12-11T08:50:00Z', expiresAt: '2026-12-11T09:50:00Z' } };
+  const { recentConfirmation, ...unconfirmed } = session;
   const updates = { hold: { active: false }, installedVersion: '1.0.0', state: 'Ready to install', repository: 'example/repo',
     actions: ['install', 'cancel'], candidate: { version: '2.0.0', releaseId: 2, size: 4000, commit: 'a'.repeat(40) } };
   const cert = { id: 'cert', name: 'Test certificate', names: ['shop.lab.example'], environment: 'production',
@@ -28,7 +31,11 @@ export async function settingsWalk(page, url, capture) {
       stage: 'verified', versionNumber: 2, versionFingerprint: version.fingerprint, bindings: [{ bindingId: b.id, state: 'verified', verifiable: true }], endpoints } };
   });
   const issued = { ...cert, currentVersion: 2, state: 'valid', versions: [version], notAfter: version.notAfter, renewalSource: 'ari',
-    renewalStartsAt: '2027-01-03T10:00:00Z', destinations: [{ ...proxy, bindings }], totalBindings: bindings.length };
+    renewalStartsAt: '2027-01-03T10:00:00Z', destinations: [{ ...proxy, bindings }], totalBindings: bindings.length,
+    status: { level: 'grey', code: 'not_seen' }, next: { kind: 'renew', at: '2027-01-03T10:00:00Z' },
+    places: bindings.map((b, i) => ({ bindingId: b.id, label: b.label, endpoint: b.endpoints[0].host + ':443', certificate: { id: cert.id, name: cert.name }, system: { id: 'cloud', name: proxy.name }, consumerId: proxy.id,
+      seen: i ? 'right' : 'never', currentVersion: 2, servedVersion: i ? 2 : 0, servedNotAfter: i ? version.notAfter : null, checkedAt: i ? session.serverTime : null, attemptedAt: session.serverTime,
+      chainResult: i ? 'trusted' : '', nameMatch: !!i, installed: 'version', installedVersion: 2, installedAt: session.serverTime })) };
   let inspectCertificate = false;
   const agentKinds = ['iis', 'rdgw', 'nginx', 'apache'].map((kind, i) => ({
     kind, description: kind, agent_platform: i < 2 ? 'windows' : 'linux',
@@ -51,7 +58,7 @@ export async function settingsWalk(page, url, capture) {
       match: (target, verb) => verb === method && new URL(target).pathname === '/api/v1/' + path,
       fulfill: { code, body },
     });
-    await page.rules([
+    const rules = [
       rule('GET', 'health', { status: 'ok', bootstrapRequired: false }),
       rule('GET', 'hosts/active', worker),
       rule('GET', 'hosts/enrollment-codes', { items: [] }),
@@ -88,7 +95,8 @@ export async function settingsWalk(page, url, capture) {
       rule('PUT', 'discovery/networks', {}),
       rule('GET', 'discovery/sources', { items: [], scanAllowlist: ranges, networkOverride: !!ranges.length, networkDefaults: [],
         networkPolicyChanged: false, networkRevision: '2'.repeat(64) }), rule('GET', 'discovery/policy', { expiringDays: 14 }),
-    ]);
+    ];
+    await page.rules([systemRule(rules), ...rules]);
   };
   const wait = selector => page.wait(`document.querySelector('${selector}')`, selector, 6000);
   const close = () => page.wait("!document.querySelector('#modal').open", 'closed dialog', 4000);
@@ -96,25 +104,14 @@ export async function settingsWalk(page, url, capture) {
   await page.size(1440, 900);
   await given(null);
   await page.goto(url + '/?fixture=install#settings/updates');
-  await wait('#signin-admin-options');
-  assert.equal(await page.eval("document.querySelector('#signin-admin-options').open"), false);
-  await page.click('#signin-admin-options > summary');
-  assert.equal(await page.eval("document.querySelector('#signin-admin-options').open"), true);
-  assert.equal(await page.eval("document.querySelector('#signin-order-install').checked"), false);
-  assert.equal(await page.eval("document.querySelector('#signin-renewal').checked"), false);
-  await page.check('#signin-renewal');
-  await page.check('#signin-order-install');
-    await page.click('#signin-admin-options > summary');
-    assert.equal(await page.eval("document.querySelector('#signin-admin-options').open"), false);
-    assert.equal(await page.eval("document.querySelector('.login-admin-state').getClientRects().length > 0"), true);
+  await wait('#sign-in-form');
+  assert.equal(await page.exists('#sign-in-form input[type=checkbox]'), false);
   await page.fill('#signin-username', 'fixture');
   await page.eval("document.querySelector('#signin-password').value = crypto.randomUUID()");
   await given(session);
   await page.click('#sign-in-submit');
   await wait('[data-action=update-install]');
-  assert.equal(JSON.parse(latest('POST', 'session').body).orderInstallConfirm, true);
-  assert.equal(JSON.parse(latest('POST', 'session').body).renewalConfirm, true);
-  assert.equal('hostAdoptionConfirm' in JSON.parse(latest('POST', 'session').body), false, 'orders and renewal never bring host adoption along');
+  assert.deepEqual(Object.keys(JSON.parse(latest('POST', 'session').body)).sort(), ['password', 'username']);
   const buttons = await page.eval(`[...document.querySelectorAll('[data-action=update-refresh],#update-actions button')].map(b=>{
     const {y, height} = b.getBoundingClientRect(); return [y, height];
   })`);
@@ -124,10 +121,10 @@ export async function settingsWalk(page, url, capture) {
   await page.click('[data-action=update-install]');
   await wait('#confirm-form-submit');
   assert.equal(await page.exists('#confirm-form input[type=password]'), false);
-  assert.match(await page.text('#modal-body'), /confirm with this sign-in/);
+  assert.match(await page.text('#modal-body'), /Confirmed .*when you signed in\./);
   await page.click('#confirm-form-submit');
   await close();
-  assert.deepEqual(JSON.parse(latest('POST', 'updates/install').body), { version: '2.0.0', releaseId: 2, confirmWithSession: true });
+  assert.deepEqual(JSON.parse(latest('POST', 'updates/install').body), { version: '2.0.0', releaseId: 2 });
 
   // Another tab replacing the session must not silently change who confirms.
   for (const replacement of [{ ...session, csrfToken: 'another-fixture' }, { ...session, user: { ...session.user, id: 'two' } }]) {
@@ -154,26 +151,7 @@ export async function settingsWalk(page, url, capture) {
   assert.deepEqual(JSON.parse(latest('PUT', 'settings/console-address').body), { selectedUrl: agent, revision: address.revision });
 
   const start = page.requests.length;
-  await page.click('[data-action=edit-server-url]');
-  assert.equal(await page.eval("document.querySelector('#server-change').getAttribute('aria-labelledby')"), 'modal-title');
-  await page.fill('#server-change-proposal', agent);
-  await page.click('#server-change-submit');
-  await wait('[data-save]');
-  assert.match(await page.text('#modal-body'), /Microsoft sign-in/);
-  assert.ok((await page.text('#modal-body')).includes(agent + '/api/v1/auth/entra/callback'));
-  assert.ok(page.requests.slice(start).every(req => req.method === 'GET'));
-  await given(session, [], { ...savedLink, serverUrl: agent }, { ...savedLink, serverUrl: agent, publicUrl: agent });
-  await page.click('[data-save]');
-  await close();
-  assert.deepEqual(JSON.parse(latest('PUT', 'settings/console-address').body), { serverUrl: agent, revision: address.revision });
-  await page.wait("document.querySelector('#main').textContent.includes('Agents use the server address')", 'verified server address', 5000);
-  await page.click('[data-action=edit-server-url]');
-  await page.fill('#server-change-proposal', '');
-  await page.click('#server-change-submit');
-  await wait('[data-save]');
-  assert.match(await page.text('#modal-body'), /disables inbound ACME enrollment/);
-  assert.match(await page.text('#modal-body'), /Agents will use/);
-  await page.click('[data-close]');
+  assert.equal(await page.eval("[...document.querySelectorAll('#main a')].find(a => a.textContent.startsWith('Set server address')).getAttribute('href')"), '#settings/server/console?setting=public_url');
   await page.eval("location.hash = '#discovery/sources'");
   await wait('[data-action=edit-network-ranges]');
   await page.size(390, 844);
@@ -201,7 +179,7 @@ export async function settingsWalk(page, url, capture) {
   await page.click('[data-save]');
   await close();
   await page.wait("document.querySelector('#main').textContent.includes('fd12::/64')", 'active ranges', 4000);
-  assert.equal(page.requests.slice(start).filter(r => r.method !== 'GET').length, 2, 'verification never repeats the change');
+  assert.equal(page.requests.slice(start).filter(r => r.method !== 'GET').length, 1, 'verification never repeats the change');
   await page.click('[data-action=edit-network-ranges]');
   await page.click('[data-reset]');
   await wait('[data-save]');
@@ -214,7 +192,7 @@ export async function settingsWalk(page, url, capture) {
   await wait('[data-action=issue]');
   await page.click('[data-action=issue]');
   await wait('#approval-reason');
-  assert.match(await page.text('#modal-body'), /confirm with this sign-in/);
+  assert.match(await page.text('#modal-body'), /Confirmed .*when you signed in\./);
   assert.equal(await page.exists('#approval-password'), false);
   assert.ok(!latest('POST', 'approvals'));
   await page.click('#action-submit');
@@ -223,7 +201,7 @@ export async function settingsWalk(page, url, capture) {
   assert.deepEqual(approval.objects, named);
   assert.equal(approval.action, 'issue');
   assert.equal(approval.kind, 'single_use');
-  assert.equal(approval.confirmWithSession, true);
+  assert.equal('confirmWithSession' in approval, false);
   assert.equal('password' in approval, false);
   assert.ok(latest('POST', 'certificates/cert/issue'));
   renewal = true;
@@ -241,23 +219,21 @@ export async function settingsWalk(page, url, capture) {
   assert.equal(once.action, 'renew');
   assert.equal(once.renewalJobId, parked.id);
   assert.equal(once.kind, 'single_use');
-  assert.equal(once.confirmWithSession, true);
   assert.deepEqual(page.requests.slice(beforeRenew).filter(r => r.method === 'POST').map(r => new URL(r.url).pathname),
     ['/api/v1/approvals/preview', '/api/v1/approvals']);
   inspectCertificate = true;
   await given(session);
   await page.goto(url + '/?fixture=issued#certificates/cert');
-  await wait('[data-detail=verified-proxy]');
-  assert.match(await page.text('#main .next-step'), /files.lab.example:443/);
+  await wait('[aria-labelledby=places] .place-rows > li');
+  assert.match(await page.text('[aria-labelledby=places] .place-rows > li'), /files.lab.example:443/, 'the place that nobody has seen comes first');
   assert.equal(await page.eval("document.querySelector('[data-detail=renewal-approval]').open"), false);
-  assert.equal(await page.eval("document.querySelector('[data-detail=verified-proxy]').open"), false);
+  assert.equal(await page.eval("document.querySelectorAll('[aria-labelledby=places] .place-rows > li').length"), 3);
   assert.equal(await page.eval("document.querySelectorAll('[data-action=probe-binding][data-binding=target0]').length"), 1);
   if (capture) await page.shot('certificate-review', { viewport: true });
   await page.size(390, 844);
   assert.equal(await page.eval('document.documentElement.scrollWidth <= innerWidth'), true);
-  await page.click('[data-detail=verified-proxy] summary');
-  assert.equal(await page.eval("document.querySelector('[data-detail=verified-proxy]').open"), true);
-  const review = '.page-title-actions a[href="#certificates/cert?remove=1"]';
+  await page.click('[popovertarget=certificate-more]');
+  const review = '#certificate-more:popover-open a[href="#certificates/cert?remove=1"]';
   assert.match(await page.text(review), /Remove from inventory/);
   await page.click(review);
   const target = '[data-action=remove-binding][data-binding=target2]';
@@ -280,19 +256,22 @@ export async function settingsWalk(page, url, capture) {
     assert.deepEqual(choices, os === 'windows' ? ['iis', 'rdgw'] : ['nginx', 'apache']);
   }
   await page.goto(url + '/?fixture=applications#consumers/proxy');
-  await wait('[data-detail=binding-target2] summary');
-  assert.match(await page.text('[data-detail=binding-target2] summary'), /portal.lab.example:443[\s\S]*application-2/);
+  await wait('#place-target2');
+  assert.match(await page.text('.place-rows > li:nth-child(3)'), /application-2[\s\S]*portal.lab.example:443/, 'two places with one name and address are told apart');
   if (capture) await page.shot('binding-list', { viewport: true });
   await page.size(390, 844);
   assert.equal(await page.eval('document.documentElement.scrollWidth <= innerWidth'), true);
-  await page.click('[data-detail=binding-target2] summary');
-  const remove = '[data-detail=binding-target2] [data-action=remove-binding]';
+  await page.click('#place-target2 > summary');
+  const remove = '.place-rows [data-action=remove-binding][data-binding=target2]';
+  await wait(remove);
+  await page.click('.place-rows [popovertarget=place-more-target2]');
   await page.click(remove);
   await wait('#action-submit');
   assert.match(await page.text('#modal-body'), /application-2/);
   await page.click('#action-cancel');
   await close();
   assert.ok(!latest('DELETE', 'consumers/proxy/bindings/target2'));
+  await page.click('.place-rows [popovertarget=place-more-target2]');
   await page.click(remove);
   await wait('#action-submit');
   await page.click('#action-submit');
@@ -302,21 +281,20 @@ export async function settingsWalk(page, url, capture) {
   await page.size(1280, 900);
 
   await page.goto(url + '/?fixture=update-alignment#hosts/active');
-  await wait('[data-action=update-host-agent]');
-  const y = await page.eval("[...document.querySelectorAll('[data-action=update-host-agent],[data-action=host-agent-update-policy]')].map(e=>e.getBoundingClientRect().top)");
-  assert.equal(y.length, 2);
-  assert.ok(Math.abs(y[0] - y[1]) <= 1, JSON.stringify(y));
+  await wait('#agent-more [data-action=host-agent-update-policy]');
+  assert.equal(await page.exists('[data-action=update-host-agent]:not(:disabled)'), false, 'the agent already has the version of this release');
   assert.ok(await page.exists('a[href="#requests?host=gateway.lab.example"]'));
+  await page.click('#main [popovertarget=agent-more]');
   await page.click('[data-action=revoke-host]');
   await wait('#approval-confirm');
-  assert.match(await page.text('#modal-body'), /Removing the host revokes/);
+  assert.match(await page.text('#modal-body'), /Removing the computer revokes/);
   await page.click('#action-cancel');
   await close();
   assert.ok(!latest('POST', 'hosts/active/revoke'));
-  await page.goto(url + '/?fixture=agent-setup#hosts');
+  await page.goto(url + '/?fixture=agent-setup#systems?show=agents');
   await wait('[data-action=agent-downloads]');
-  assert.ok(await page.exists('details:not([open]) a[href="#hosts/old"]'));
-  assert.equal(await page.eval(`document.querySelectorAll('a[href="#hosts/old"]').length`), 1);
+  assert.ok(await page.exists('details:not([open]) a[href="#systems/old"]'));
+  assert.equal(await page.eval(`document.querySelectorAll('a[href="#systems/old"]').length`), 1);
   await page.click('[data-action=agent-downloads]');
   await wait('a[href*="windows-amd64?format=configured"]');
   assert.match(await page.text('#modal-body'), /VERNIMP-Setup\.exe/);
@@ -334,20 +312,19 @@ export async function settingsWalk(page, url, capture) {
     await page.click('[data-action=standing-approval]');
     await wait('#standing-form-submit');
   };
-  await showApproval('login-renewal', { ...session, renewalConfirm: true });
-  assert.equal(await page.exists('#standing-form-password'), false);
+  await showApproval('login-renewal', session);
+  assert.equal(await page.exists('#standing-form-ownPassword'), false);
   await page.click('#standing-form-submit');
   await close();
   const consent = JSON.parse(latest('POST', 'approvals').body);
-  assert.equal(consent.confirmWithSession, true);
   assert.equal(consent.kind, 'standing');
   assert.equal('password' in consent, false);
-  await showApproval('login-fresh', session);
-  assert.ok(await page.visible('#standing-form-password'));
+  await showApproval('login-fresh', unconfirmed);
+  assert.ok(await page.visible('#standing-form-ownPassword'));
   await page.key('Escape', 27);
   await close();
-  await showApproval('login-entra', { ...session, user: { ...session.user, source: 'entra' } });
-  assert.equal(await page.exists('#standing-form-password'), false);
+  await showApproval('login-entra', { ...unconfirmed, user: { ...session.user, source: 'entra' } });
+  assert.equal(await page.exists('#standing-form-ownPassword'), false);
   assert.match(await page.text('#modal-body'), /Microsoft/);
   await page.key('Escape', 27);
   await close();
@@ -386,16 +363,6 @@ export async function settingsWalk(page, url, capture) {
     [['DELETE', '/api/v1/consumers/proxy/bindings/target2']]);
   await page.click('[data-action=archive-certificate]');
   await wait('#archive-confirmName');
-  await page.key('Escape', 27);
-  await close();
-  await given(session);
-  await page.goto(url + '/?fixture=archive-overview#overview');
-  const overviewRemove = '.overview-certificate-list [data-action=archive-certificate]';
-  await wait(certMore);
-  await page.click(certMore);
-  await wait(overviewRemove);
-  await page.click(overviewRemove);
-  await wait('#archive-confirmName');
   assert.match(await page.text('#modal-body'), /Remove Test certificate from inventory\?[\s\S]*Archived certificates[\s\S]*does not revoke[\s\S]*paused/);
   await page.key('Escape', 27);
   await close();
@@ -404,8 +371,9 @@ export async function settingsWalk(page, url, capture) {
   await page.click('#task-results a[href="#certificates"]');
   await wait('#main a[href="#certificates/cert"]');
   await page.click('#main a[href="#certificates/cert"]');
-  await wait('.page-title-actions [data-action=archive-certificate]');
-  await page.click('.page-title-actions [data-action=archive-certificate]');
+  await wait('[popovertarget=certificate-more]');
+  await page.click('[popovertarget=certificate-more]');
+  await page.click('#certificate-more:popover-open [data-action=archive-certificate]');
   await wait('#archive-confirmName');
   await page.key('Escape', 27);
   await close();
@@ -438,7 +406,7 @@ export async function settingsWalk(page, url, capture) {
   // Long names used to push the last column off screen, even on a desktop.
   const longName = { ...cert, name: 'staging-' + 'x'.repeat(57) + '.example.test', names: ['a'.repeat(50) + '.example.test'],
     state: 'valid', notAfter: version.notAfter, currentVersion: 2, caProfile: 'Example-CA-' + 'A'.repeat(53) };
-  for (const list of ['certificates', 'overview', 'archived']) {
+  for (const list of ['certificates', 'archived']) {
     const archived = list === 'archived';
     await given(session, [], savedLink, address, [{ ...longName, archived }]);
     await page.goto(url + '/?fixture=archive-width-' + list + '#' + (archived ? 'certificates' : list));
@@ -456,8 +424,8 @@ export async function settingsWalk(page, url, capture) {
   }
   await page.size(1280, 900);
 
-  // An ordinary login retains the existing fresh confirmation.
-  await given({ ...session, orderInstallConfirm: false });
+  // Without a confirmation that still counts the password is asked for.
+  await given(unconfirmed);
   await page.goto(url + '/?fixture=ordinary#settings/updates');
   await wait('[data-action=update-install]');
   await page.click('[data-action=update-install]');

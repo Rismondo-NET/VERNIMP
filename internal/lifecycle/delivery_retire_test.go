@@ -189,8 +189,10 @@ func (o *orphan) refused(who Acting, want error, contains string) {
 	}
 	d, err := store.GetDeployment(o.t.Context(), o.db.SQL(), orphanDelivery)
 	o.must(err)
-	if want == ErrConflict && o.s.DeliveryRetireAvailable(o.t.Context(), d) {
-		o.t.Fatal("the delivery view offers a retirement the action refuses")
+	if want == ErrConflict {
+		if ok, _ := o.s.DeliveryRetireAvailable(o.t.Context(), d); ok {
+			o.t.Fatal("the delivery view offers a retirement the action refuses")
+		}
 	}
 	if dep, job := o.state(); dep != deploy.StateNeedsAttention || job != engine.JobNeedsAttention {
 		o.t.Fatalf("a refused retirement changed the delivery %s and job %s", dep, job)
@@ -219,7 +221,7 @@ func TestAnOrphanedPlanWithAnInvalidatedNeverLeasedReadIsRetired(t *testing.T) {
 	if f.WorkerOperations != 0 || f.InvalidatedReads != 1 || f.Places != 0 || f.Pairings != 0 {
 		t.Fatalf("facts of the orphan: %+v", f)
 	}
-	if !o.s.DeliveryRetireAvailable(ctx, d) {
+	if ok, _ := o.s.DeliveryRetireAvailable(ctx, d); !ok {
 		t.Fatal("the delivery view does not offer to retire the orphan")
 	}
 	before := o.snapshot()

@@ -29,7 +29,7 @@ function fixture(overrides = {}, role = 'viewer', teams = [{}]) {
   };
   const calls = [];
   const V = {
-    app: { session: { user: { role } } }, teamAccess: async () => ({ teams }),
+    app: { session: { user: { role } } }, teamAccess: async () => ({ teams }), customerReports: { tabs: () => '' },
     api: {
       isSample: () => false,
       async call(name) {
@@ -41,7 +41,7 @@ function fixture(overrides = {}, role = 'viewer', teams = [{}]) {
     },
   };
   const context = { window: { Vernimp: V } };
-  for (const file of ['ui', 'model', 'pieces', 'views-overview', 'views-reports']) {
+  for (const file of ['ui', 'parts', 'model', 'pieces', 'views-overview', 'views-reports']) {
     const url = new URL(`../../static/${file}.js`, import.meta.url);
     runInNewContext(readFileSync(url, 'utf8'), context, { filename: file });
   }
@@ -122,13 +122,13 @@ test('empty reports link to service trust and distinguish missing evidence from 
   const { V, render, calls } = fixture({
     reportCertificates: { certificates: [] }, monitorEndpoints: { endpoints: [] }, alerts: { alerts: [] },
   });
-  const report = V.views.reports;
+  const report = V.views['reports-inventory'];
   assert.match(report.render(await report.load()).text, /href="#reports\/trust">Service trust/);
   const body = await render();
   assert.match(body, /No delivery probes to show/);
-  assert.match(body, /No monitored endpoints/);
+  assert.match(body, /No watched services/);
   assert.doesNotMatch(body, /Results unavailable/);
-  assert.deepEqual(calls, ['reportCertificates', 'alerts', 'monitorEndpoints', 'customerReports', 'reportCertificates', 'monitorEndpoints']);
+  assert.deepEqual(calls, ['reportCertificates', 'alerts', 'monitorEndpoints', 'reportCertificates', 'monitorEndpoints']);
 });
 
 test('an unfinished restore cannot display a previously trusted chain', async () => {

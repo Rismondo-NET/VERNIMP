@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -120,9 +121,18 @@ func (c CSRLeaf) window(now, chainEnd time.Time, caDays int) (time.Time, time.Ti
 	return start, end, nil
 }
 
+// CheckCSRLeaf is asked when a CSR is submitted and again before it is signed,
+// whichever protocol it came with.
 func (a *Authority) CheckCSRLeaf(ctx context.Context, q store.Querier, caID string, csr CSRLeaf) error {
 	if err := a.checkProfile(ctx, q, caID); err != nil {
 		return err
+	}
+	if csr.Request != nil {
+		if leaked, err := store.PublicKeyLeaked(ctx, q, csr.Request.PublicKey); err != nil {
+			return err
+		} else if leaked {
+			return fmt.Errorf("%w: %s", ErrCSRPolicy, cause.KeyLeakedReason())
+		}
 	}
 	g, err := store.ActiveIssuingCAGeneration(ctx, q, caID)
 	if err != nil {

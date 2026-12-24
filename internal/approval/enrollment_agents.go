@@ -19,19 +19,47 @@ const workerHostType = "worker_host"
 // enrollmentAgents returns the agent chosen with the CA, and the agents an
 // approval has to name. The list is empty when the chosen agent is the only one.
 func enrollmentAgents(ctx context.Context, q store.Querier, caProfileID string) (chosen string, named []string, err error) {
-	err = q.QueryRowContext(ctx, `SELECT host_id FROM adcs_profiles WHERE ca_profile_id=?`, caProfileID).Scan(&chosen)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, nil
-	}
+	all, err := enrollments(ctx, q, []string{caProfileID})
+	return all[caProfileID].chosen, all[caProfileID].named, err
+}
+
+// enrollment is the answer of enrollmentAgents.
+type enrollment struct {
+	chosen string
+	named  []string
+}
+
+// enrollments is enrollmentAgents for several CAs. One without agents has no
+// entry.
+func enrollments(ctx context.Context, q store.Querier, caProfileIDs []string) (map[string]enrollment, error) {
+	rows, err := q.QueryContext(ctx, `SELECT p.ca_profile_id,p.host_id,a.host_id FROM adcs_profiles p LEFT JOIN adcs_profile_agents a ON a.ca_profile_id=p.ca_profile_id
+		WHERE p.ca_profile_id IN (SELECT value FROM json_each(?)) ORDER BY a.host_id`, store.JSONString(caProfileIDs))
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	agents, err := store.ADCSAgents(ctx, q, caProfileID)
-	if err != nil || slices.Equal(agents, []string{chosen}) {
-		return chosen, nil, err
+	defer rows.Close()
+	out := map[string]enrollment{}
+	for rows.Next() {
+		var ca, chosen string
+		var agent sql.NullString
+		if err := rows.Scan(&ca, &chosen, &agent); err != nil {
+			return nil, err
+		}
+		e, known := out[ca]
+		if !known {
+			e = enrollment{chosen, []string{}}
+		}
+		if agent.Valid {
+			e.named = append(e.named, agent.String)
+		}
+		out[ca] = e
 	}
-	slices.Sort(agents)
-	return chosen, agents, nil
+	for ca, e := range out {
+		if slices.Equal(e.named, []string{e.chosen}) {
+			out[ca] = enrollment{chosen: e.chosen}
+		}
+	}
+	return out, rows.Err()
 }
 
 // WithEnrollmentAgents adds the agents that may still receive the request of

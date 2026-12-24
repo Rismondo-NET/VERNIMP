@@ -11,6 +11,7 @@ package cacatalogue
 
 import (
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 )
@@ -199,13 +200,13 @@ var rows = Catalogue{
 		ID: "step-ca", Name: "Smallstep step-ca", EAB: EABOptional,
 		DocsURL: "https://smallstep.com/docs/step-ca/provisioners/",
 		EABHelp: "Ask the CA administrator for the directory ending in /acme/{provisioner}/directory. Leave both EAB fields empty unless the service requires a binding.",
-		Notes:   "Choose an ACME provisioner with DNS-01 enabled. For a private address outside the lab, ask the server owner to allow this directory. Lab tested with step-ca 0.30.2 for issuance, recovery and renewal.",
+		Notes:   "Choose an ACME provisioner with DNS-01 enabled. For a private address outside the lab, list this directory under Settings > Server settings > Certificate authorities. Lab tested with step-ca 0.30.2 for issuance, recovery and renewal.",
 	},
 	{
 		ID: "vault-pki", Name: "HashiCorp Vault PKI", EAB: EABOptional,
 		DocsURL: "https://developer.hashicorp.com/vault/docs/secrets/pki/acme",
 		EABHelp: "Use the full ACME directory URL for the role. If EAB is required, ask for a key ID and HMAC key issued for this exact directory. Never enter a Vault token.",
-		Notes:   "Choose a role that permits the TLS names. Vault must see the DNS-01 records. For a private address outside the lab, ask the server owner to allow this directory.",
+		Notes:   "Choose a role that permits the TLS names. Vault must see the DNS-01 records. For a private address outside the lab, list this directory under Settings > Server settings > Certificate authorities.",
 	},
 	{
 		ID: "openbao-pki", Name: "OpenBao PKI", EAB: EABOptional,
@@ -217,7 +218,7 @@ var rows = Catalogue{
 		ID: "ejbca", Name: "EJBCA Enterprise", EAB: EABOptional,
 		DocsURL: "https://docs.keyfactor.com/ejbca/latest/acme",
 		EABHelp: "Use the directory ending in /ejbca/acme/{alias}/directory. If the alias requires EAB, ask for its symmetric HS256 key ID and HMAC key.",
-		Notes:   "Choose a TLS alias with DNS-01 that accepts connections without a client certificate. For a private address outside the lab, ask the server owner to allow this directory.",
+		Notes:   "Choose a TLS alias with DNS-01 that accepts connections without a client certificate. For a private address outside the lab, list this directory under Settings > Server settings > Certificate authorities.",
 	},
 	{
 		ID: "caddy", Name: "Caddy ACME server", EAB: EABNone,
@@ -258,6 +259,12 @@ func (c Catalogue) ByID(id string) (Entry, bool) {
 // ByDirectory finds the row of a directory URL, however its host is written.
 func (c Catalogue) ByDirectory(directoryURL string) (Entry, bool) {
 	want := normal(directoryURL)
+	// Other spellings of a path lead to the same directory: %64irectory,
+	// //directory or /./directory.
+	if u, err := url.Parse(want); err == nil && want != "" {
+		u.Path, u.RawPath = path.Clean("/"+u.Path), ""
+		want = normal(u.String())
+	}
 	i := slices.IndexFunc(c, func(e Entry) bool { return e.DirectoryURL != "" && normal(e.DirectoryURL) == want })
 	if i < 0 || want == "" {
 		return Entry{}, false

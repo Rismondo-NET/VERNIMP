@@ -50,7 +50,8 @@ func TestStandingApprovalRemoveEndDateRequiresAnAdministratorAndAuditsTheChange(
 	}
 	path := approvals + "/" + grantID + "/confirm"
 	change := map[string]any{"removeEndDate": true}
-	admin.must(400, "POST", path, change)
+	w.askAgain("always")
+	needsConfirmation(t, admin.must(400, "POST", path, change))
 	w.user("operator").must(403, "POST", path, with(change, "password", userPassword))
 	setMCP(admin, true)
 	token, _ := createMCPToken(t, admin, map[string]any{})
@@ -64,12 +65,14 @@ func TestStandingApprovalRemoveEndDateRequiresAnAdministratorAndAuditsTheChange(
 	before := w.approvals(admin)[grantID]
 	w.expect(before, "expiresAt", grant["expiresAt"])
 
-	updated := admin.must(200, "POST", path, with(change, "password", adminPassword))
+	// The sign-in counts for this as well, and the record says so.
+	w.askAgain("1h")
+	updated := admin.must(200, "POST", path, change)
 	w.expect(updated, "expiresAt", nil)
 	w.expect(updated, "id", grantID)
 	w.expect(updated, "createdAt", before["createdAt"])
 	w.expect(updated, "certificateId", w.certID)
-	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.reconfirmed' AND object_id=? AND json_type(detail,'$.old_expires_ms')='integer' AND json_type(detail,'$.new_expires_ms')='null'`, grantID); n != 1 {
+	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='approval.reconfirmed' AND object_id=? AND json_type(detail,'$.old_expires_ms')='integer' AND json_type(detail,'$.new_expires_ms')='null' AND json_extract(detail,'$.authentication_reused')=1`, grantID); n != 1 {
 		t.Fatalf("got %d audit records with the end-date change", n)
 	}
 	admin.must(400, "POST", path, with(change, "password", adminPassword))

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -18,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/discovery"
+	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -38,7 +40,9 @@ type DiscoveryDraftInput struct {
 }
 
 type DiscoveryClaimInput struct {
-	Name          string               `json:"name"`
+	Name string `json:"name"`
+	// Names are the DNS names to renew. Empty takes those of the sighting.
+	Names         []string             `json:"names"`
 	CAProfileID   string               `json:"caProfileId"`
 	Environment   string               `json:"environment"`
 	KeyPolicy     string               `json:"keyPolicy"`
@@ -73,24 +77,51 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 	if in.KeyPolicy != "" && !pki.KeyPolicy(in.KeyPolicy).Valid() {
 		return discovery.Claim{}, invalid("keyPolicy must be rsa-3072 or ecdsa-p256")
 	}
-	if _, err := certificateNames(x.Names); err != nil {
-		return discovery.Claim{}, discoveryRefusal(cause.DiscoveryClaimNames)
+	names := in.Names
+	if len(names) == 0 {
+		names = x.Names
+	}
+	if _, err := certificateNames(names); err != nil {
+		return discovery.Claim{}, claimNamesRefusal(cause.DiscoveryClaimNames, slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+			_, err := certificateNames([]string{name})
+			return err == nil
+		}))
+	}
+	if ca.Source == store.CASourceACME {
+		uncovered, err := s.uncoveredNames(ctx, names, in.DNSProfileIDs)
+		if err != nil {
+			return discovery.Claim{}, err
+		}
+		if len(uncovered) > 0 {
+			return discovery.Claim{}, claimNamesRefusal(cause.DiscoveryClaimDNS, uncovered)
+		}
 	}
 	// Use the same source, DNS proof and environment checks as a new certificate.
 	// Match before inserting it, keeping the definition, draft and claim atomic.
 	claim := discovery.Claim{SightingID: id}
-	input := CertificateInput{Name: in.Name, Names: x.Names, CAProfileID: ca.ID,
+	input := CertificateInput{Name: in.Name, Names: names, CAProfileID: ca.ID,
 		DNSProfileIDs: in.DNSProfileIDs, KeyPolicy: in.KeyPolicy, Environment: in.Environment}
 	_, err = s.prepareCertificate(ctx, actor, "", input, func(ctx context.Context, actor, kind, certID string, detail map[string]any, insert func(*sql.Tx) error) error {
 		detail["sighting"] = id
-		claim.CertificateID, claim.ClaimedAt = certID, s.Clock.Now()
+		claim.CertificateID, claim.CertificateName, claim.ClaimedAt = certID, in.Name, s.Clock.Now()
 		return s.created(ctx, actor, kind, certID, detail, func(tx *sql.Tx) error {
+			earlier, err := discovery.GetClaim(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if earlier != nil && !earlier.Archived {
+				return conflictf("%s already manages this certificate", earlier.CertificateName)
+			}
 			match, err := discovery.MatchSighting(ctx, tx, x)
 			if err != nil {
 				return err
 			}
 			if match.Status != "unmanaged" {
-				return conflictf("this sighting already has a managed certificate or candidate")
+				held := make([]string, len(match.Certificates))
+				for i, c := range match.Certificates {
+					held[i] = c.Name
+				}
+				return conflictf("VERNIMP already has a certificate for these names: %s. Open it to deliver it here", strings.Join(slices.Compact(held), ", "))
 			}
 			if in.Draft != nil {
 				claim.Draft, err = s.discoveryDraft(ctx, tx, x, *in.Draft)
@@ -98,13 +129,63 @@ func (s *Service) doClaimDiscovery(ctx context.Context, actor, id string, in Dis
 					return err
 				}
 			}
-			if err := insert(tx); err != nil {
+			if err := insert(tx); errors.Is(err, store.ErrConflict) {
+				return conflictf("a certificate called %s already exists. Choose another name", in.Name)
+			} else if err != nil {
 				return err
 			}
 			return discovery.SaveClaim(ctx, tx, claim)
 		})
 	})
 	return claim, err
+}
+
+func claimNamesRefusal(code string, names []string) error {
+	why := cause.Cause{Code: code, Evidence: map[string]any{"names": names}}
+	return cause.With(invalid("%s", cause.Sentence(why, false)), code, why.Evidence)
+}
+
+// uncoveredNames are the names that none of the DNS profiles can answer. An
+// unknown profile and every other finding are left to prepareCertificate.
+func (s *Service) uncoveredNames(ctx context.Context, names, profiles []string) ([]string, error) {
+	if len(profiles) == 0 {
+		return nil, nil
+	}
+	uncovered := func(names []string) bool {
+		_, _, err := s.PlanDNS(ctx, store.Certificate{Names: names, DNSProfileIDs: profiles})
+		var refusal *dnsplan.Error
+		return errors.As(err, &refusal) && len(refusal.Uncovered) > 0
+	}
+	if !uncovered(names) {
+		return nil, ctx.Err()
+	}
+	// The plan stops at the first name. Ask for each, so that all are named.
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !uncovered([]string{name}) }), ctx.Err()
+}
+
+// doRemoveDiscoveryDraft drops the planned delivery of a claim. The certificate
+// and the claim stay; nothing was delivered from a draft.
+func (s *Service) doRemoveDiscoveryDraft(ctx context.Context, actor, id string) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		claim, err := discovery.GetClaim(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if claim == nil {
+			return store.ErrNotFound
+		}
+		if claim.Draft == nil {
+			return nil
+		}
+		if err := discovery.RemoveDraft(ctx, tx, id); err != nil {
+			return err
+		}
+		detail := map[string]any{"certificate": claim.CertificateID, "mode": claim.Draft.Mode}
+		if claim.Draft.ConsumerID != "" {
+			detail["consumer"], detail["kind"] = claim.Draft.ConsumerID, claim.Draft.Kind
+		}
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "discovery.draft.removed", ObjectType: "discovery_sighting", ObjectID: id, Detail: detail})
+	})
 }
 
 func (s *Service) discoveryDraft(ctx context.Context, q store.Querier, x discovery.Sighting, in DiscoveryDraftInput) (*discovery.Draft, error) {
@@ -180,7 +261,7 @@ func importRestriction(policy pki.KeyPolicy, key crypto.PublicKey, expired bool)
 	switch public := key.(type) {
 	case *rsa.PublicKey:
 		bits := public.N.BitLen()
-		if (policy == pki.RSA3072 && bits >= 3072) || (policy == pki.RSA4096 && bits >= 4096) {
+		if (policy == pki.RSA2048 && bits >= 2048) || (policy == pki.RSA3072 && bits >= 3072) || (policy == pki.RSA4096 && bits >= 4096) {
 			return ""
 		}
 	case *ecdsa.PublicKey:

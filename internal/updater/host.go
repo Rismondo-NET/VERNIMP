@@ -49,7 +49,7 @@ type managedHost struct {
 	timing       Timing
 	paths        paths
 	arch         string
-	source       func() (releaseSource, error)
+	source       func(repository string) (releaseSource, error)
 	nonce        func() string
 	trust        func() (updates.Trust, error)
 	saveRotation func(*updates.Rotation) error
@@ -67,8 +67,8 @@ func newManagedHost(h *installer.UpdateHost, sys unitSystem, clk clock.Clock, t 
 	m := managedHost{inst: h, sys: sys, cfg: h.Config, clk: clk, timing: t, paths: defaultPaths(), arch: runtime.GOARCH, nonce: randomNonce}
 	m.report = selfReport()
 	m.trust, m.saveRotation, m.saveSignature = updates.LoadTrust, h.WriteReleaseRotation, h.WriteReleaseSignature
-	m.source = func() (releaseSource, error) {
-		return updates.NewGitHub(h.Config.UpdateRepository, clk, &netguard.Guard{})
+	m.source = func(repository string) (releaseSource, error) {
+		return updates.NewGitHub(repository, clk, &netguard.Guard{})
 	}
 	return m
 }
@@ -202,19 +202,30 @@ func runHost(ctx context.Context, h managedHost) error {
 		// A token that no request claims is an orphan of an earlier crash.
 		_ = removeOwned(h.paths.runtime, updates.TokenFile, h.inst.UID())
 	}
-	if h.cfg.UpdateRepository == "" {
+	repository := h.repository(*r)
+	if repository == "" {
 		return nil
 	}
-	if r.Action == "install" && state.Repository != h.cfg.UpdateRepository {
+	if r.Action == "install" && state.Repository != repository {
 		return errors.New("prepared repository differs from root configuration; cancel and prepare again")
 	}
 	if r.Action == "prepare" {
-		state.Repository = h.cfg.UpdateRepository
+		state.Repository = repository
 	}
 	if !have {
 		state.Instance = h.inst.Instance()
 	}
 	return machine.Apply(ctx, state, r)
+}
+
+// repository is where this request may load from: the repository of the
+// root-owned configuration, or the public one when an administrator chose it in
+// the console. The service cannot name any other source.
+func (h managedHost) repository(r updates.Request) string {
+	if r.PublicSource {
+		return updates.PublicRepository
+	}
+	return h.cfg.UpdateRepository
 }
 
 func validJournal(s State) bool {
@@ -271,7 +282,8 @@ func (h managedHost) cleanStaging() {
 func (h managedHost) Prepare(ctx context.Context, r updates.Request) (updates.Candidate, string, error) {
 	var empty updates.Candidate
 	token := r.Token
-	if updates.IsPublicRepository(h.cfg.UpdateRepository) {
+	repository := h.repository(r)
+	if updates.IsPublicRepository(repository) {
 		// The public repository is prepared anonymously. A token file that an
 		// older daemon queued is not read; Run removes it with the request.
 		token = vault.Secret{}
@@ -286,7 +298,7 @@ func (h managedHost) Prepare(ctx context.Context, r updates.Request) (updates.Ca
 			return empty, "", updates.ErrPrepareToken
 		}
 	}
-	g, err := h.source()
+	g, err := h.source(repository)
 	if err != nil {
 		return empty, "", updates.ErrSource
 	}

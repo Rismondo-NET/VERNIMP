@@ -74,14 +74,16 @@ const mixed = [
   cert('Exchange', { state: 'renewal_due', renewalStartsAt: at(-3), notAfter: at(12), totalBindings: 2, bindingIds: ['mail-tls', 'mail-other'], failedBindings: 1, inProgressBindings: 1 }),
   cert('VPN', { state: 'expired', environment: 'production', caProfile: 'Public ACME', renewalStartsAt: at(-32), notAfter: at(-1) }),
   cert('File transfer', { state: 'renewal_due', environment: 'production', caProfile: 'Offline signer',
-    renewalSource: 'manual', renewalStartsAt: at(-7), notAfter: at(23) }),
+    renewalSource: 'manual', renewalStartsAt: at(-7), notAfter: at(23), status: { level: 'amber', code: 'act' }, next: { kind: 'by_hand', at: at(-7) },
+    trouble: { kind: 'manual_csr_ready', code: 'manual_csr_ready', title: 'CSR ready' } }),
   cert('Webmail', { environment: 'staging', caProfile: 'Offline signer', renewalSource: 'manual',
     renewalStartsAt: at(12), notAfter: at(47), totalBindings: 1, bindingIds: ['web-tls'], notVerifiedBindings: 1 }),
   cert('Build agents', { renewalStartsAt: at(15), notAfter: at(45), totalBindings: 1, bindingIds: ['build-tls'], verifiedBindings: 1 }),
   cert('Identity service', { environment: 'production', caProfile: 'Internal CA', caProfileId: 'ca-internal',
     renewalStartsAt: at(12), notAfter: at(42), renewalProblem: 'clock_offset' }),
   cert('Operations dashboard', { environment: 'production', caProfile: 'Public ACME', renewalStartsAt: at(200), notAfter: at(230), approvalNeededBy: at(200) }),
-  cert('Pilot gateway', { state: 'paused', environment: 'production', caProfile: 'Public ACME', paused: true, renewalStartsAt: at(2), notAfter: at(27) }),
+  cert('Pilot gateway', { state: 'paused', environment: 'production', caProfile: 'Public ACME', paused: true, renewalStartsAt: at(2), notAfter: at(27),
+    status: { level: 'grey', code: 'paused' }, next: { kind: 'paused', at: null } }),
   cert('New proxy', { state: 'not_issued', currentVersion: 0, notAfter: null, renewalStartsAt: null }),
 ];
 const alert = (condition, objectType, objectId, title, message, fields = {}) => ({
@@ -107,12 +109,18 @@ const mixedAlerts = [
   alert('manual_csr_ready', 'certificate', 'File transfer', 'CSR ready', 'Sign the CSR and upload the new certificate.', { objectName: 'File transfer' }),
   caClock,
 ];
-const customerReports = [
-  { id: 'crp_1', revision: 1, customer: 'Example Customer', scope: 'names', domains: ['example.test', 'example.org', 'example.net', 'example.com'],
-    language: 'de', timeZone: 'Europe/Vienna', remarks: '', showTargets: false, certificates: 4, partial: 2, teamMissing: false },
-  { id: 'crp_2', revision: 3, customer: 'Old Customer', scope: 'team', teamId: 'gone', domains: [], language: 'en', timeZone: 'UTC',
-    remarks: '', showTargets: false, certificates: 0, partial: 0, teamMissing: true },
-];
+// What the server adds for the lists: a judgement of each certificate, and one row for each cause.
+const judged = (c) => ({ systems: [], servedNotAfter: null, lastCheckedAt: null, ...c,
+  renewal: c.source ? 'by_client' : c.paused ? 'paused' : c.renewalProblem ? 'on_hold' : c.approvalNeededBy ? 'approve' : c.renewalSource === 'manual' ? 'by_hand' : c.renewalStartsAt ? 'renew' : 'none',
+  status: c.status || (Date.parse(c.notAfter) <= Date.parse(serverTime) ? { level: 'red', code: 'ended' } : c.currentVersion === 0 ? { level: 'grey', code: 'not_issued' } : { level: 'green', code: 'ok' }),
+  next: c.next || (c.source ? { kind: 'by_client', at: null } : c.paused ? { kind: 'paused', at: null } : c.approvalNeededBy ? { kind: 'approve', at: c.approvalNeededBy } : c.renewalSource === 'manual' ? { kind: 'by_hand', at: Date.parse(c.renewalStartsAt) > Date.parse(serverTime) ? c.renewalStartsAt : null }
+    : c.renewalStartsAt ? { kind: 'renew', at: c.renewalStartsAt } : { kind: 'none', at: null }) });
+const incidentOf = (a, i) => { const c = mixed.find((x) => [a.objectId, a.certificateId, a.condition.split(':')[1]].includes(x.id)); return { id: a.condition.startsWith('approval') ? `certificate:${c.id}:approval` : 'alert:' + a.id, level: a.severity === 'error' ? 'red' : 'amber', failed: a.condition.startsWith('deploy_failed'),
+  title: a.title, summary: a.message, cause: a.cause || { code: a.condition, summary: a.message, severity: a.severity, evidence: {} }, nextStep: 'Read the alert.', page: c ? 'certificates/' + c.id : 'settings/ca', pageName: c ? 'certificate' : 'certificate authorities',
+  object: { type: a.objectType, id: a.objectId, name: a.objectName || a.objectId }, certificates: c ? [{ id: c.id, name: c.name, endsAt: c.notAfter, failed: false }] : [], systems: [], firstEnd: c?.notAfter || null, since: a.openedAt, nextAttemptAt: null, alerts: [{ id: a.id, condition: a.condition, objectId: a.objectId }], jobs: [] }; };
+// Two certificates need somebody although no alert is open.
+const bare = [['Pilot gateway', 'paused', 'is paused and will not be renewed'], ['New proxy', 'not_issued', 'is not issued yet']].map(([id, code, words]) => ({
+  ...incidentOf({ ...alert(code, 'certificate', id, `${id} ${words}`, 'VERNIMP does not renew it.'), objectName: id }), id: `certificate:${id}:${code}`, alerts: [] }));
 const mixedApprovals = [{ id: 'approval-identity', kind: 'standing', certificateId: 'Identity service', state: 'active', expiresAt: at(35) }];
 
 const dev = await startDevServer({ root, outDir, go: 'go' });
@@ -132,12 +140,13 @@ try {
     ['empty', [], [], [], []],
   ]) {
     const listed = certificates.length > 0;
+    const incidents = [...alerts.filter((a) => a.condition !== 'approval_missing').map(incidentOf), ...name === 'mixed' ? bare : []];
     const fixtureURL = `${dev.info.url}/?fixture=${name}`;
     const answers = {
       health: { status: 'ok', bootstrapRequired: false },
       session: { user: { id: 'operator', name: 'Lab administrator', role: 'admin' }, version: 'test', serverTime, csrfToken: 'fixture' },
       'setup-guide': { finished: listed },
-      'console/names': { names: [] }, certificates: { certificates }, deployments: { deployments }, alerts: { alerts },
+      'console/names': { names: [] }, certificates: { certificates: certificates.map(judged) }, deployments: { deployments }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
       consumers: { consumers: listed ? [{ id: 'target', name: 'Example FortiGate', attention: name === 'mixed' ? 'A delivery requires approval.' : '' }, { id: 'mail', name: 'Mail server' }] : [] },
       'ca-profiles': { caProfiles: listed ? [{ name: 'Public ACME' }] : [] },
       'dns-profiles': { dnsProfiles: listed ? [{ name: 'Lab DNS' }] : [] },
@@ -146,8 +155,7 @@ try {
       'backup-status': { lastBackup: null },
       'discovery/summary': { total: 0, byFinding: {} },
       'discovery/monitored-endpoints': { endpoints: name === 'mixed' ? monitored : [] },
-      'customer-reports': { provider: { revision: 0, name: '' }, reports: name === 'mixed' ? customerReports : [] },
-      policy: { backupMaxAgeDays: 7 }, approvals: { approvals }, hosts: { hosts: [] }, jobs: { jobs: [] },
+      policy: { backupMaxAgeDays: 7 }, approvals: { approvals }, hosts: { hosts: [] }, jobs: { jobs: [] }, requests: { requests: [] }, 'device-requests': { items: [] },
       updates: { hold: { active: false }, installedVersion: 'test' },
     };
     const stub = (unavailable = []) => page.rules(Object.entries(answers).map(([path, body]) => ({
@@ -156,20 +164,16 @@ try {
     })));
     await stub();
     for (const route of ['overview', 'reports']) {
-      await page.goto(fixtureURL + '#' + route);
-      await page.wait(`!document.querySelector('#shell').hidden && document.querySelector('#main h1')?.textContent === '${route === 'overview' ? 'Overview' : 'Reports'}'`, route);
+      await page.goto(fixtureURL + '#' + (route === 'reports' ? 'reports/inventory' : route));
+      await page.wait(`!document.querySelector('#shell').hidden && ${route === 'overview' ? "document.querySelector('#main .overview h1')" : "document.querySelector('#main h1')?.textContent === 'Reports'"}`, route);
       await page.wait(`(() => {
         const badge = document.querySelector('#alert-count');
-        return ${alerts.length} ? !badge.hidden && parseInt(badge.textContent, 10) === ${alerts.length} : badge.hidden;
+        return ${incidents.length} ? !badge.hidden && parseInt(badge.textContent, 10) === ${incidents.length} : badge.hidden;
       })()`, 'alert count for ' + name);
       if (name === 'one' && route === 'overview') {
-        assert.equal(await page.exists('.status-banner'), false);
-        assert.equal(await page.eval('document.querySelectorAll(\'.worklist [data-action="standing-approval"][data-id="gateway"]\').length'), 1);
-        assert.match(await page.text('.worklist-row[data-alert=approval-next-step]'), /Next step.*The next renewal is not covered/);
-        // Read-back-only bindings are neither verified nor a failed live check: the denominator is what a probe can check.
-        assert.match(await page.text('.overview-binding-figure'), /2 of 2 bindings verified live.*2 without live check \(read back only\)/);
-        assert.match(await page.text('.overview-certificate-list'), /2 of 2 bindings verified live.*2 without live check \(read back only\)/);
-        assert.doesNotMatch(await page.text('.overview-binding-figure'), /2 of 4/);
+        assert.equal(await page.text('#panel-needs-attention'), 'Nothing needs you');
+        assert.match(await page.text('#panel-renews'), /^It does not renew by itself$/);
+        assert.match(await page.eval("document.querySelector('#panel-renews').closest('section').textContent"), /1 after an approval \(the first by 9 Feb 2027\)/);
       }
       if (name === 'one' && route === 'reports') {
         assert.equal(await page.exists('.report-month'), false);
@@ -183,21 +187,19 @@ try {
         assert.match(await page.text('[aria-labelledby=report-bindings]'), /Verified live 2.*Without live check \(read back only\) 2/);
       }
       if (name === 'mixed' && route === 'overview') {
-        assert.match(await page.text('.overview-binding-figure'), /3 of 6 bindings verified live.*2 without live check \(read back only\).*1 failed.*1 in progress.*1 not verified/);
-        assert.match(await page.text('.worklist'), /Delivery failed: Exchange on Mail server/);
-        assert.match(await page.text('.worklist-row[data-alert=approval_due]'), /Warning.*The next renewal is not covered/);
-        assert.doesNotMatch(await page.text('.worklist'), /Build agents has no deliveries|Rolled back: Webmail|Example FortiGate needs attention/);
-        assert.match(await page.text('.worklist-row[data-alert=approval-next-step]'), /Next step.*Operations dashboard.*The next renewal is not covered/);
-        assert.equal(await page.exists('.worklist-row[data-alert=approval-next-step] .status-chip.warning'), false);
-        assert.match(await page.text('.worklist'), /CSR ready: File transfer.*Pilot gateway: expiry while paused/s);
-        assert.match(await page.text('.overview-certificate-list'), /Upload due/);
-        assert.equal(await page.eval('document.querySelector(\'.worklist a[href="#alerts?ca=ca-internal"]\')?.textContent'), 'Open CA profile alert');
+        const found = await page.eval("[...document.querySelectorAll('.work-text strong')].map((e) => e.textContent)");
+        assert.equal(await page.text('#panel-needs-attention'), found.length + ' things need you');
+        // Each alert of the fixture, and each certificate that no alert speaks for, once.
+        for (const thing of ['VPN', 'File transfer', 'Mail server', 'Internal CA', 'Build agents', 'Pilot gateway', 'New proxy']) assert.equal(found.filter((title) => title.includes(thing)).length, 1, thing + ': ' + found);
+        // The authority whose clock is wrong stands for its certificate.
+        assert.equal(found.filter((title) => title.includes('Identity service')).length, 0);
+        assert.match(await page.eval("document.querySelector('#panel-renews').closest('section').textContent"), /None of 10 renews by itself.*3 in the list above.*2 after an approval.*2 renewed by hand.*1 paused.*1 on hold.*1 without a planned renewal/s);
       }
       if (name === 'mixed' && route === 'reports') {
         assert.match(await page.text('#report-inventory'), /Certificates 10 .*1 expired.*3 expiring/);
         assert.match(await page.text('#report-renewals'), /Renewal work 4 .*2 due.*2 need approval/);
         assert.match(await page.text('#report-deliveries'), /Delivery endpoints 4 .*1 expiring.*1 unknown.*2 with TLS issues/);
-        assert.match(await page.text('#report-monitors'), /Monitored endpoints 4 .*1 expired.*3 unknown/);
+        assert.match(await page.text('#report-monitors'), /Watched services 4 .*1 expired.*3 unknown/);
         assert.match(await page.text('#report-detail tbody tr'), /VPN.*Expired/);
         assert.ok(await page.exists('#report-detail a[href="#certificates/File%20transfer"]'));
         await page.fill('#report-filter', 'month');
@@ -276,11 +278,6 @@ try {
           const dates = [...document.querySelectorAll('.report-agenda tbody time')].map((e) => Date.parse(e.dateTime));
           return dates.length > 8 && dates.every((at, i) => !i || dates[i - 1] <= at);
         })()`), true, 'the agenda is one list in time order, with the rest behind the summary');
-        assert.match(await page.text('[aria-labelledby=customer-reports]'), /Example Customer.*4 certificates.*2 certificates left out: only some names match.*Old Customer.*Team deleted/);
-        assert.equal(await page.eval(`(() => {
-          const rows = [...document.querySelectorAll('[aria-labelledby=customer-reports] tbody tr')];
-          return rows.map((row) => row.querySelector('[data-action=create-customer-report]').disabled).join();
-        })()`), 'false,true', 'a report without its team cannot be created');
         assert.equal(await page.eval("document.querySelectorAll('.report-timeline-chart g > title').length"),
           await page.eval("document.querySelectorAll('.report-timeline-labels span').length"));
       }
@@ -290,7 +287,7 @@ try {
         assert.equal(await page.text('.empty a'), 'Add certificate');
         assert.equal(await page.eval("document.querySelectorAll('.report-downloads a[download]').length"), 4);
       }
-      if (name === 'empty' && route === 'overview') assert.match(await page.text('.status-banner'), /Prepare your first delivery/);
+      if (name === 'empty' && route === 'overview') assert.deepEqual(await page.eval("[...document.querySelectorAll('.ways a')].map((a) => a.hash)"), ['#settings/setup', '#secure', '#discovery']);
       for (const width of [1920, 1280, 390]) {
         await page.size(width, width === 1920 ? 1080 : width === 1280 ? 900 : 844);
         for (const theme of ['light', 'dark']) {
@@ -310,8 +307,6 @@ try {
                 Math.max(...widths) - Math.min(...widths) < 1 &&
                 Math.max(...range.map((box) => box.bottom)) - Math.min(...range.map((box) => box.bottom)) < 1;
             })()`), 'download actions align, including the audit range');
-            assert.ok(await page.eval(`[...document.querySelectorAll('[aria-labelledby=customer-reports] tbody button')]
-              .every((b) => !b.getClientRects().length || b.getBoundingClientRect().height < 48)`), 'report actions stay on one line');
           }
           if (capture && (width >= 1280 || route === 'overview')) await page.shot(`${name}-${route}-${theme}-${width}`);
           if (name === 'mixed' && route === 'reports') {
@@ -329,41 +324,34 @@ try {
       answers.certificates = { certificates: [{ ...production, approvalGap: 'deliver' }] };
       answers.alerts = { alerts: [{ ...approvalDue, cause: { code: 'approval_due', evidence: { action: 'deliver' } } }] };
       await stub();
-      await page.goto(fixtureURL + '&gap=deliver#reports');
+      await page.goto(fixtureURL + '&gap=deliver#reports/inventory');
       await page.wait("document.querySelector('.report-agenda a.report-status-note')", 'delivery approval note');
       assert.equal(await page.text('.report-agenda a.report-status-note'), 'Delivery lacks approval');
       assert.match(await page.eval("document.querySelector('.report-agenda a.report-status-note').ariaLabel"), /^Delivery lacks approval/);
-      answers.certificates = { certificates: [{ ...production, state: 'renewal_due', renewalStartsAt: at(-1), approvalNeededBy: at(-1) }] };
+      const parked = { ...production, state: 'renewal_due', renewalStartsAt: at(-1), approvalNeededBy: at(-1) };
       const missing = alert('approval_missing', 'certificate', production.id, 'Approval missing', 'Renewal requires approval.');
+      answers.certificates = { certificates: [judged({ ...parked, status: { level: 'amber', code: 'act' } })] };
       answers.alerts = { alerts: [missing] };
+      answers.incidents = { incidents: [incidentOf(missing)] };
       await stub();
       await page.goto(fixtureURL + '#overview');
-      await page.wait("document.querySelector('#main h1')?.textContent === 'Overview'", 'parked renewal');
-      assert.match(await page.text('.worklist-row[data-alert=approval_missing]'), /Warning.*The approval deadline was/s);
-      assert.match(await page.text('.worklist-wait'), /10 Dec 2026.*10:00 CET/);
-      assert.equal(await page.exists('.worklist-row[data-alert=approval-next-step]'), false);
-      answers.alerts = { alerts: [missing,
-        alert('approval_missing', 'consumer', 'target', 'Approval missing', 'Renewal delivery requires approval.',
-          { certificateId: production.id, severity: 'error' }),
-      ] };
-      await stub();
-      await page.eval('Vernimp.app.reload()');
-      await page.wait("document.querySelector('.worklist-row[data-alert=approval_missing] .status-chip')?.textContent === 'Error'", 'most severe approval alert');
-      assert.equal(await page.eval("document.querySelectorAll('.worklist [data-action=standing-approval]').length"), 1);
-      answers.certificates = { certificates: [cert('Lab enrollment', {
+      await page.wait("document.querySelector('.work-row [data-action=standing-approval]')", 'parked renewal');
+      assert.equal(await page.eval("document.querySelectorAll('#main [data-action=standing-approval]').length"), 1);
+      assert.match(await page.text('.work-row'), /waits for an approval/);
+      answers.incidents = { incidents: [] };
+      answers.certificates = { certificates: [judged(cert('Lab enrollment', {
         state: 'client_renewed', source: 'csr', paused: true, renewalStartsAt: null, renewalSource: '', notAfter: at(12),
-      })] };
+      }))] };
       answers.deployments = { deployments: [] };
       answers.alerts = { alerts: [] };
       await stub();
-      await page.goto(fixtureURL + '#reports');
+      await page.goto(fixtureURL + '#reports/inventory');
       await page.wait("document.querySelector('#main h1')?.textContent === 'Reports'", 'client-renewed certificate report');
       assert.match(await page.text('.report-agenda'), /Lab enrollment.*Expiry.*Renewed by its client/s);
       assert.equal(await page.eval("document.querySelectorAll('.report-event-kind.is-renewal').length"), 0);
       await page.goto(fixtureURL + '#overview');
-      await page.wait("document.querySelector('.overview-certificate-list')?.textContent.includes('Lab enrollment')", 'client-renewed certificate overview');
-      assert.match(await page.text('.overview-certificate-list'), /Renewed by its client/);
-      assert.doesNotMatch(await page.text('#main'), /expiry while paused|Paused/i);
+      await page.wait("document.querySelector('#panel-renews')?.closest('section').textContent.includes('1 by the client that asked for it')", 'client-renewed certificate overview');
+      assert.doesNotMatch(await page.text('#main'), /paused/i);
     }
     if (name === 'mixed') {
       await page.size(880, 900);
@@ -380,20 +368,15 @@ try {
         assert.equal(await page.eval('getComputedStyle(document.activeElement).outlineStyle'), 'solid', 'agenda link has a focus ring');
         await page.key('Enter', 13, '\r');
         await page.wait(`document.activeElement?.dataset.alertId === ${JSON.stringify(a.id)}`, 'linked alert focused');
-        assert.ok((await page.text(`.worklist-row[data-alert-id="${a.id}"]`)).includes(a.message), 'alert retains its details');
-        await page.goto(fixtureURL + '#reports');
+        assert.ok((await page.text(`.work-row[data-alert-id="${a.id}"]`)).includes(a.message), 'alert retains its details');
+        await page.goto(fixtureURL + '#reports/inventory');
         await page.wait("document.querySelector('#main h1')?.textContent === 'Reports'", 'back to reports');
       }
       await page.goto(fixtureURL + '#alerts?ca=ca-internal');
       await page.wait("document.activeElement?.dataset.alertObject === 'ca-internal'", 'CA profile alert focused');
       await page.goto(fixtureURL + '#certificates');
       await page.wait("document.querySelector('#main h1')?.textContent === 'Certificates'", 'certificate lifecycle list');
-      assert.match(await page.text('#main'), /File transfer.*Upload due.*Pilot gateway.*Paused/s);
-      answers.alerts = { alerts: alerts.filter((a) => a.objectId !== 'mail') };
-      answers.deployments = { deployments: [{ ...failed, id: 'later-delivery', state: 'succeeded', bindings: [], endpoints: [] }, ...deployments] };
-      await stub();
-      await page.goto(fixtureURL + '#overview');
-      await page.wait("document.querySelector('.worklist')?.textContent.includes('Exchange: 1 binding failed')", 'failed binding remains open work after a later delivery to another binding');
+      assert.match(await page.text('#main'), /File transfer.*Waits for the CA.*Upload signed certificate.*Pilot gateway.*Paused/s);
     }
     if (name === 'empty') {
       const reportsAs = async (role, testName) => {
@@ -401,7 +384,7 @@ try {
         answers.session.user.role = role;
         await stub();
         page.clear();
-        await page.goto(`${dev.info.url}/?fixture=${testName}#reports`);
+        await page.goto(`${dev.info.url}/?fixture=${testName}#reports/inventory`);
         await page.wait("document.querySelector('#main h1')?.textContent === 'Reports'", testName);
         assert.deepEqual(page.problems, []);
       };
@@ -487,7 +470,7 @@ try {
       console.log('ok stale, missing, superseded and rolled-back probes, partial failure and recovery');
       await checkRequests();
       page.clear();
-      await page.goto(dev.info.url + '/?sample#reports');
+      await page.goto(dev.info.url + '/?sample#reports/inventory');
       await page.wait("document.querySelector('#report-detail')", 'sample reports');
       assert.equal(await page.exists('#main a[download], a[href*="view=compliance"], #report-monitors'), false);
       assert.ok(await page.exists('.report-audit fieldset[disabled]'));

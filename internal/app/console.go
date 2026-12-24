@@ -89,7 +89,7 @@ func (a *App) ensureConsoleCertificate(ctx context.Context) (due time.Time, issu
 	// reported as such (see checkConsoleNames).
 	hosts, unsigned := a.splitSignable(all)
 	if len(hosts) == 0 {
-		return time.Time{}, false, errors.New("the internal CA of this installation may sign none of the names in allowed_hosts")
+		return time.Time{}, false, errors.New("the internal CA of this installation may sign none of the allowed names of the console")
 	}
 	now := a.Service.Clock.Now()
 	due = row.NotAfter.Add(-ConsoleRenewBefore)
@@ -202,13 +202,11 @@ func (a *App) refreshConsoleCertificate(ctx context.Context) (next time.Duration
 }
 
 // keepConsoleCertificate renews the console certificate when it is due, until
-// ctx ends. The first round has already run at start.
-func (a *App) keepConsoleCertificate(ctx context.Context, next time.Duration) {
-	for {
-		if err := a.Service.Clock.Sleep(ctx, next); err != nil {
-			return
-		}
-		next, _ = a.refreshConsoleCertificate(ctx)
+// ctx ends. The first round has already run at start and said when it is due.
+func (a *App) keepConsoleCertificate(ctx context.Context, due time.Time) {
+	for a.Service.Clock.Sleep(ctx, due.Sub(a.Service.Clock.Now())) == nil {
+		next, _ := a.refreshConsoleCertificate(ctx)
+		due = a.Service.Clock.Now().Add(next)
 	}
 }
 

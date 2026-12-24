@@ -59,7 +59,7 @@ func TestRemovingAConsumerWithDeliveryHistoryIsRefused(t *testing.T) {
 	c := w.admin()
 	c.must(204, "DELETE", "/api/v1/consumers/"+w.consumerID+"/bindings/"+w.bindingID, nil)
 	device := w.dev.Calls("")
-	w.consumerRemovalRefused(c, "a delivery to it is recorded", "(pause the consumer instead)")
+	w.consumerRemovalRefused(c, "a delivery to it is recorded", "choose Remove from inventory on the consumer, which keeps the history")
 	if w.dev.Calls("") != device {
 		t.Fatal("a refused removal reached the device")
 	}

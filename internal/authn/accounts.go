@@ -107,11 +107,29 @@ func (s *Service) CheckAccountSession(ctx context.Context, q store.Querier, acto
 	return nil
 }
 
+// Confirmed is how a person confirmed the change of an account. Check runs
+// first in its transaction, while they still have the session that the change
+// may end. Detail says it in the audit entry.
+type Confirmed struct {
+	Check  func(*sql.Tx) error
+	Detail func(map[string]any)
+}
+
+func confirmed(tx *sql.Tx, detail map[string]any, by []Confirmed) error {
+	for _, c := range by {
+		if err := c.Check(tx); err != nil {
+			return err
+		}
+		c.Detail(detail)
+	}
+	return nil
+}
+
 // ChangeLocal changes one local account, or deletes one of either kind, after
 // fresh confirmation. Hash outside
 // the writer transaction. The target's sessions, tokens, approvals and audit
 // entry commit together, or all remain as they were.
-func (s *Service) ChangeLocal(ctx context.Context, actor store.User, token, action, id, role string, password vault.Secret, approvals func(*sql.Tx, bool) error) (store.User, error) {
+func (s *Service) ChangeLocal(ctx context.Context, actor store.User, token, action, id, role string, password vault.Secret, approvals func(*sql.Tx, bool) error, by ...Confirmed) (store.User, error) {
 	var out store.User
 	before, err := CheckLocalChange(ctx, s.DB.SQL(), actor, action, id, role)
 	if err != nil {
@@ -142,6 +160,9 @@ func (s *Service) ChangeLocal(ctx context.Context, actor store.User, token, acti
 			return fmt.Errorf("%w: this account changed. Reload Users and try again", ErrSignInConflict)
 		}
 		detail := map[string]any{"username": u.Username}
+		if err := confirmed(tx, detail, by); err != nil {
+			return err
+		}
 		switch action {
 		case ChangePassword, ResetPassword:
 			_, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=?`, hash, id)

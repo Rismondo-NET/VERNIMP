@@ -195,7 +195,7 @@ func (e *verifiedSplitEntry) refusePlatform(ctx context.Context, tx *sql.Tx, s *
 }
 
 func (e *verifiedSplitEntry) checkLogin(ctx context.Context, tx *sql.Tx, s *Service, out Session, g platformSAMLGrant, head audit.Head, fresh bool) bool {
-	if !IsSplitSAMLUser(out.User) || out.Projected || out.choices.any() || len(out.User.TeamGrants) != 0 || out.User.Role != string(g.role) ||
+	if !IsSplitSAMLUser(out.User) || out.Projected || !out.proof.At.IsZero() || len(out.User.TeamGrants) != 0 || out.User.Role != string(g.role) ||
 		out.PlatformAdmin != (g.target == store.PlatformTarget) || (!out.PlatformAdmin && (g.role != authz.Viewer || out.ActiveTenantID != g.target || !slices.Equal(out.TenantIDs, []string{g.target}))) ||
 		!e.matches(ctx, tx, store.FlowUsed) {
 		return false

@@ -178,7 +178,7 @@ func TestVCenterMissingBindingPlan(t *testing.T) {
 	d, target, req := vcenterDelivery(t)
 	d.SetFaults(vcenterdouble.Faults{Missing: true})
 	_, err := New().Plan(t.Context(), target, req, []adapters.Binding{{Kind: KindMachineSSL}})
-	if cause.Of(err).Code != cause.VCenterMachineSSLMissing {
+	if e, _ := remote.As(err); cause.Of(err).Code != cause.VCenterMachineSSLMissing || !e.Missing {
 		t.Fatalf("missing Machine SSL certificate: %v", err)
 	}
 }

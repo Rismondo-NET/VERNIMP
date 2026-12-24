@@ -253,3 +253,12 @@ func TestF5PreviewReportsIncompleteVirtualProfiles(t *testing.T) {
 		t.Fatalf("preview did not identify an incomplete virtual server profile list: %v", err)
 	}
 }
+
+func TestF5SaysThatAProfileIsMissing(t *testing.T) {
+	a, _, target, b := target(t)
+	b.Params = map[string]string{ParamProfile: "/" + f5double.Partition + "/gone"}
+	_, err := a.Plan(t.Context(), target, f5double.NewDelivery(t, clock.Real()), []adapters.Binding{b})
+	if e, ok := remote.As(err); !ok || !e.Missing {
+		t.Fatalf("a place the device does not have: %v", err)
+	}
+}

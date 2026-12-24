@@ -96,7 +96,7 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 	}
 	switch s.Condition {
 	case "pending_enrolment":
-		out.WriteString("The agent was waiting for enrollment. Review the request in Hosts.\n")
+		out.WriteString("The agent was waiting for enrollment. Review the request under Agents.\n")
 	case "connected":
 		if s.Mode == modeInspect {
 			out.WriteString("At last contact the host was in Inspect only. Deliveries wait in this mode.\n")
@@ -104,9 +104,14 @@ func linuxDiagnosticStatus(out *strings.Builder, state string) {
 	case "disconnected":
 		out.WriteString("The agent last reported a lost connection.\n")
 	case "authentication_refused":
-		out.WriteString("The server last refused authentication. Check the enrollment in Hosts.\n")
+		out.WriteString("The server last refused authentication. Check the enrollment under Agents.\n")
+	case "server_hold":
+		out.WriteString("The server paused this host. It goes on after an administrator chooses Compare and resume on its page under Agents.\n")
 	case "local_hold":
 		out.WriteString("The agent reported a hold on file changes. Check the pending change.\n")
+	}
+	if s.ClockOffset != 0 {
+		fmt.Fprintf(out, "The clock of this host is %s the server's. Correct the time. The agent then goes on by itself.\n", clock.Off(s.ClockOff()))
 	}
 }
 

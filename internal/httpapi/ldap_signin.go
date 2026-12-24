@@ -2,14 +2,12 @@ package httpapi
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/authn/ldap"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
-	"github.com/Rismondo-NET/VERNIMP/internal/ratelimit"
 )
 
 const (
@@ -221,7 +219,7 @@ func (s *Server) testLDAPSignIn(c *call, own bool) (int, any, error) {
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	refund, err := s.allowLDAPAttempt(c)
+	refund, err := s.admitConfirmation(c)
 	if err != nil {
 		return failed(err)
 	}
@@ -241,18 +239,8 @@ func (s *Server) testLDAPSignIn(c *call, own bool) (int, any, error) {
 	return failed(sessionRefusal(err))
 }
 
-func (s *Server) allowLDAPAttempt(c *call) (func(), error) {
-	limiter, _ := s.limiters()
-	key := ratelimit.SourceKey(source(c.r))
-	if ok, wait := limiter.Allow(key); !ok {
-		c.w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-		return nil, errTooManyRequests
-	}
-	return func() { limiter.Refund(key) }, nil
-}
-
 func directoryPasswordMissing() error {
-	return fmt.Errorf("%w: type your directory password again to confirm", errBadRequest)
+	return confirmationNeeded{"type your directory password again to confirm"}
 }
 
 func (s *Server) confirmLDAPPassword(c *call, password secretField, reauthID, purpose string) error {
@@ -263,7 +251,7 @@ func (s *Server) confirmLDAPPassword(c *call, password secretField, reauthID, pu
 	if reauthID != "" || password.value.IsZero() {
 		return directoryPasswordMissing()
 	}
-	refund, err := s.allowLDAPAttempt(c)
+	refund, err := s.admitConfirmation(c)
 	if err != nil {
 		return err
 	}

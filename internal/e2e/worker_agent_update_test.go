@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
@@ -9,14 +10,17 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/agentrelease"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
@@ -38,6 +42,165 @@ func selectAgentReleaseFixture(t *testing.T, w *world, version string, binary []
 	backupOK(t, os.WriteFile(filepath.Join(release, "release-manifest.json"), []byte(manifest), 0o644))
 	w.app.API.Service.Workers.AgentReleases = agentrelease.Catalog{Directory: base, Current: version}
 	return hash
+}
+
+// A fleet updates over a slow line: the server sends the program from its file
+// and holds no copy for each host, nor a connection for one that stalls.
+// shortDeadline checks the write deadline a handler sets and makes it one second.
+type shortDeadline struct {
+	http.ResponseWriter
+	t    *testing.T
+	want time.Time
+}
+
+func (d shortDeadline) SetWriteDeadline(at time.Time) error {
+	if !at.Equal(d.want) {
+		d.t.Errorf("write deadline %s, want %s", at, d.want)
+	}
+	return http.NewResponseController(d.ResponseWriter).SetWriteDeadline(clock.Real().Now().Add(time.Second))
+}
+
+func TestWorkerAgentDownloadsStayOutOfMemory(t *testing.T) {
+	w := newWorldWith(t, worldOptions{labNetworks: []string{"127.0.0.1/32"}, loopback: true, workers: true, noDev: true})
+	s := workerServer(t, w)
+	d := pendingWorker(t, w, s, "slow-update.lab.test", "lab")
+	activateWorker(t, w, d)
+	admin := w.admin()
+	admin.must(204, "POST", "/api/v1/hosts/automatic-agent-updates", map[string]bool{"enabled": true})
+	admin.must(204, "POST", "/api/v1/hosts/"+d.ID+"/agent-update-policy", map[string]string{"policy": "automatic"})
+	const hosts, size = 25, 8 << 20
+	hash := selectAgentReleaseFixture(t, w, "1.2.3", bytes.Repeat([]byte("vernimp!"), size/8))
+
+	// Every download has a connection of its own.
+	clientFor := func(http2 bool) *http.Client {
+		return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: http2, TLSClientConfig: &tls.Config{
+			RootCAs: d.Roots, Certificates: []tls.Certificate{d.Peer}, Time: w.clk.Now, MinVersion: tls.VersionTLS12}}}
+	}
+	client := clientFor(false)
+	send := func(server, method, path, body, lease string) *http.Response {
+		t.Helper()
+		r, err := http.NewRequestWithContext(w.ctx, method, server+workerPrefix+path, strings.NewReader(body))
+		backupOK(t, err)
+		r.Header.Set("Vernimp-Worker-Version", "1")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Vernimp-Agent-Update", "1")
+		} else {
+			r.Header.Set("Vernimp-Agent-Lease", lease)
+		}
+		out, err := client.Do(r)
+		backupOK(t, err)
+		return out
+	}
+	var job struct{ ID, Lease string }
+	poll := func() int {
+		t.Helper()
+		offer := send(s.URL, http.MethodPost, "poll", `{"agent_version":"1.2.2"}`, "")
+		defer offer.Body.Close()
+		job.ID, job.Lease = "", ""
+		if offer.StatusCode == http.StatusOK {
+			backupOK(t, json.NewDecoder(offer.Body).Decode(&job))
+		}
+		return offer.StatusCode
+	}
+	state := func() (state, code string) {
+		t.Helper()
+		backupOK(t, w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT state,cause_code FROM worker_agent_updates WHERE id=?`, job.ID).Scan(&state, &code))
+		return
+	}
+	download := func(server string, status int) *http.Response {
+		t.Helper()
+		out := send(server, http.MethodGet, "agent/1.2.3", "", job.Lease)
+		wantWorkerStatus(t, status, out.StatusCode, nil)
+		return out
+	}
+
+	// The download has five minutes, not the listener's limit for every answer
+	// (internal/app/worker.go). Here one second counts and not the minute.
+	ended := make(chan struct{}, 2)
+	limited := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.app.API.WorkerHandler().ServeHTTP(shortDeadline{rw, t, w.clk.Now().Add(5 * time.Minute)}, r)
+		ended <- struct{}{}
+	}))
+	limited.TLS, limited.Config.WriteTimeout, limited.EnableHTTP2 = s.TLS.Clone(), time.Minute, true
+	limited.TLS.NextProtos = nil // s speaks HTTP/1.1 only
+	limited.StartTLS()
+	defer limited.Close()
+	wait, cancel := clock.WithTimeout(w.ctx, 30*time.Second)
+	defer cancel()
+	for _, http2 := range []bool{false, true} {
+		client = clientFor(false)
+		if status := poll(); status != http.StatusOK {
+			t.Fatalf("the update is not offered: %d", status)
+		}
+		client = clientFor(http2)
+		stalled := download(limited.URL, http.StatusOK)
+		defer stalled.Body.Close()
+		select {
+		case <-ended:
+		case <-wait.Done():
+			t.Fatalf("a stalled download goes on for ever over %s", stalled.Proto)
+		}
+		if stalled.ProtoAtLeast(2, 0) != http2 {
+			t.Fatal(stalled.Proto)
+		}
+		if n, err := io.Copy(io.Discard, stalled.Body); err == nil {
+			t.Fatalf("%s: a download that was cut off looks complete after %d bytes", stalled.Proto, n)
+		}
+		if state, code := state(); state != "cancelled" || code != "agent_update_download_refused" {
+			t.Errorf("%s: a download that was cut off is %s %s", stalled.Proto, state, code)
+		}
+		w.clk.Advance(20 * time.Minute) // the wait before the next offer
+	}
+	client = clientFor(false)
+	if status := poll(); status != http.StatusOK {
+		t.Fatalf("the update is not offered again: %d", status)
+	}
+
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := heap()
+	var open []*http.Response
+	for range hosts { // the first bytes have arrived, the rest waits
+		open = append(open, download(s.URL, http.StatusOK))
+	}
+	during := heap()
+	t.Logf("%d open downloads of %d MiB: %.1f MiB more on the heap", hosts, size>>20, (float64(during)-float64(before))/(1<<20))
+	if during > before+2*size {
+		t.Errorf("%d open downloads hold %d MiB", hosts, (during-before)>>20)
+	}
+	for i, out := range open {
+		if i > 0 { // one host shows that the bytes are right
+			backupOK(t, out.Body.Close())
+			continue
+		}
+		sum := sha256.New()
+		n, err := io.Copy(sum, out.Body)
+		backupOK(t, err)
+		backupOK(t, out.Body.Close())
+		if n != size || out.ContentLength != size || fmt.Sprintf("%x", sum.Sum(nil)) != hash {
+			t.Fatalf("%d of %d bytes, or not the installed ones", n, out.ContentLength)
+		}
+	}
+
+	if state, _ := state(); state != "downloaded" {
+		t.Fatalf("a whole download is %s", state)
+	}
+
+	// Changed on the disk, with the same length.
+	changed := filepath.Join(w.app.API.Service.Workers.AgentReleases.Directory, "1.2.3", agentrelease.Binary)
+	backupOK(t, os.WriteFile(changed, make([]byte, size), 0o644))
+	refused := download(s.URL, http.StatusServiceUnavailable)
+	raw, err := io.ReadAll(refused.Body)
+	backupOK(t, err)
+	backupOK(t, refused.Body.Close())
+	if len(raw) > 200 || refused.Header.Get("Vernimp-Agent-SHA256") != "" {
+		t.Fatalf("a refusal of %d bytes", len(raw))
+	}
 }
 
 func TestWorkerAgentApprovalRefusesStanding(t *testing.T) {

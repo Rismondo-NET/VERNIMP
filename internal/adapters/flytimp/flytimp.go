@@ -34,13 +34,15 @@ var _ adapters.UploadOutcomeAdapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	return adapters.Manifest{
 		Setup: []string{
-			"Requires FLYTIMP 0.57.0 or later with its own HTTPS listener and a Console HTTPS address.",
-			"In FLYTIMP, create an API credential with only platform-certificate:read and platform-certificate:write, and enter the credential here. FLYTIMP limits it to 366 days.",
-			"Use the address and port of the FLYTIMP listener itself, not of a proxy in front of it.",
+			"In FLYTIMP 0.57.0 or later, open Automation → API access & reviews → Create credential. Select only platform-certificate:read and platform-certificate:write.",
+			"Copy the token. FLYTIMP shows it once, and it expires after 366 days at most.",
+			"Enter the address of FLYTIMP itself, not of a proxy in front of it.",
 		},
-		Type: Type, DisplayName: "FLYTIMP console",
+		SignIn: &adapters.SignIn{Port: 8443, Credential: "API token"},
+		Type:   Type, DisplayName: "FLYTIMP console",
 		BindingKinds: []adapters.BindingKind{{Kind: KindConsole, Description: "Console HTTPS certificate",
-			Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true}},
+			Params: []string{}, AffectsControlChannel: true, EndpointFromTarget: true,
+			Effect: "FLYTIMP does not restart. Sessions and running jobs continue."}},
 		Capabilities: adapters.Capabilities{
 			ReceivesPrivateKey: true, BindingAffectsControlChannel: true, CanRollback: true, SupportsDryRun: true,
 			CompensateOnProbeMismatch: true, VerificationPropagationDelay: 30 * time.Second,
@@ -249,6 +251,7 @@ func (*Adapter) ReadBack(ctx context.Context, t adapters.Target, name string, bi
 	key := bindings[0].Key()
 	out.Bindings[key], out.Fingerprints[key], out.Endpoints[key] = []string{p.fingerprint}, p.fingerprint, c.endpoint
 	out.ServedFingerprints[key] = c.served
+	out.Leaves = map[string]*x509.Certificate{key: p.leaf}
 	if p.fingerprint == name {
 		out.ObjectExists, out.ObjectFingerprint = true, name
 	}

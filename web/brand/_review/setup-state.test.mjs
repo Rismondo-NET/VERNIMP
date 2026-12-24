@@ -26,15 +26,16 @@ function fixture(answers = {}, role = 'admin') {
   };
   const document = { querySelector: (sel) => sel === '#modal' ? modal : sel === '#gate' ? { dataset: {} } : null };
   const ctx = vm.createContext({ window: { Vernimp: V }, document, location, URL, Intl });
-  for (const name of ['ui', 'model', 'views-hosts', 'views-settings', 'views-updates', 'views-signin', 'views-setup']) {
+  for (const name of ['ui', 'model', 'views-hosts', 'views-settings', 'views-updates', 'views-signin', 'views-discovery', 'views-setup']) {
     vm.runInContext(readFileSync(new URL('../../static/' + name + '.js', import.meta.url), 'utf8'), ctx);
     if (name === 'ui') Object.assign(V.ui, { openModal: () => editor, openEditor: () => editor, focusEditor(root) { V.focus = root; } });
   }
   V.settingsTitle = () => '';
+  V.views.secure = { load: async () => ({}), render: () => '', bind() {} };
   return { V, calls, editor, location, close: () => close(), run(name, dataset) { handlers[name]({ dataset }); } };
 }
 
-test('removal previews only this enrollment and retains both consumer links after revocation', async () => {
+test('removal previews only this enrollment and retains both system links after revocation', async () => {
   const a = { id: 'a', name: 'Site <one>', connectionProfileId: 'p', bindings: [{ id: 'b/1', label: 'Site', certificateName: 'a.test' }] };
   const b = { id: 'b', name: 'Second', connectionProfileId: 'p', bindings: [] };
   const { V, run, calls, close, location } = fixture({ consumers: { consumers: [a, b, { id: 'other', connectionProfileId: 'q' }] }, a, b });
@@ -45,13 +46,13 @@ test('removal previews only this enrollment and retains both consumer links afte
   assert.match(preview, /aria-labelledby="host-impact"><h3 id="host-impact"/);
   assert.match(preview, /href="#consumers\/a">Site &lt;one&gt;/);
   assert.match(preview, /href="#consumers\/a\?binding=b%2F1">Site · a.test/);
-  assert.match(preview, /href="#consumers\/b">Second<\/a>\s*<small>No bindings/);
+  assert.match(preview, /href="#consumers\/b">Second<\/a>\s*<small>No places/);
   assert.deepEqual(calls.map(c => c.name), ['consumers', 'consumer', 'consumer']);
   assert.equal(V.dialog.request()[0], 'revokeHost');
   V.dialog.after();
   const result = V.dialog.showResult().text;
   assert.ok(result.includes(preview));
-  assert.match(result, /role="status">Host removed/);
+  assert.match(result, /role="status">Computer removed/);
   assert.equal(location.hash, '#hosts/host');
   V.current.token++;
   location.hash = '#consumers/b';
@@ -71,7 +72,7 @@ test('missing or moved dependencies cannot be reported as an empty list', async 
   }
   const { V, run } = fixture({ consumers: { consumers: [] } });
   run('revoke-host', { id: 'host' });
-  assert.match((await V.dialog.details()).text, /No consumers/);
+  assert.match((await V.dialog.details()).text, /No certificate goes to this computer/);
   run('reject-host', { id: 'host' });
   assert.equal(V.dialog.detailsRequired, false);
 });
@@ -129,15 +130,58 @@ test('single-zone metadata drives setup, creation and editing with array request
   assert.deepEqual(calls.map(c => Array.from(c.options.body.zones)), [['a.test'], ['b.test']]);
 });
 
-test('guide visits are review history, settings and policy links describe the installation', async () => {
-  const setupGuide = { step: 'review', steps: { sources: 'saved', dns: 'deferred' } };
-  const { V } = fixture({ setupGuide, caProfiles: { caProfiles: [] }, dnsProfiles: { dnsProfiles: [{}] } });
+test('sign-in is open while a directory is set up and not switched on', async () => {
+  const signIn = { active: false, tenantId: '', roleSources: { groups: [] } }, ldap = { active: false, version: 0, directory: { servers: [], groups: [] } };
+  const answers = { setupGuide: { step: 'signin', steps: {} }, signInConfig: signIn, ldapConfig: ldap };
+  const { V } = fixture(answers);
   const view = V.views['settings-setup'];
-  const page = view.render(await view.load()).text;
-  assert.match(page, /aria-label="Guide progress"/);
-  assert.match(page, /Certificate sources<small>Reviewed/);
-  assert.match(page, /href="#settings\/ca">Certificate sources<\/a><\/dt><dd>None configured<\/dd>/);
-  assert.match(page, /href="#settings\/dns">DNS validation<\/a><\/dt><dd>1 configured<\/dd>/);
-  setupGuide.step = 'policies';
-  assert.match(view.render(await view.load()).text, /href="#settings\/users">Settings → Users<\/a>, use Certificate requests/);
+  const said = async () => {
+    const text = view.render(await view.load()).text;
+    return [text.match(/setup-goal">(?:<span class="state[^>]*><svg[^]*?<\/svg><span>(\w+))?/)[1], text.match(/value="(\w+)" data-setup-pick="signin" checked/)[1], text.match(/data-setup-action="(continue|defer)"/)[1]];
+  };
+  assert.deepEqual(await said(), ['Done', 'local', 'continue']);
+  signIn.tenantId = 'tenant';
+  assert.deepEqual(await said(), ['Open', 'microsoft', 'defer']);
+  signIn.active = true;
+  assert.deepEqual(await said(), ['Done', 'microsoft', 'continue']);
+  Object.assign(signIn, { active: false, tenantId: '' });
+  ldap.directory.servers = ['ldaps://dc.example.test'];
+  assert.deepEqual(await said(), ['Open', 'ldap', 'defer']);
+  ldap.active = true;
+  assert.deepEqual(await said(), ['Done', 'ldap', 'continue']);
+  answers.signInConfig = null;
+  assert.deepEqual((await said())[0], undefined, 'unknown settings are not called done');
+});
+
+test('a step reads as done only when the settings show it, and the last step names what was skipped', async () => {
+  const setupGuide = { step: 'sources', steps: { platform: 'saved', dns: 'deferred' } };
+  const answers = { setupGuide, caProfiles: { caProfiles: [] }, dnsProfiles: { dnsProfiles: [{ id: 'd', name: 'Test zone', zones: ['example.test'] }] } };
+  const { V } = fixture(answers);
+  const view = V.views['settings-setup'];
+  const show = async (step) => { setupGuide.step = step; return view.render(await view.load()).text; };
+  const sources = await show('sources');
+  assert.match(sources, /aria-label="Guide progress"/);
+  assert.match(sources, /Domain proof[^<]*<small[^>]*>Skipped/);
+  assert.match(sources, /setup-goal">[^]*?Open[^]*?Done when one source can sign/);
+  assert.match(await show('dns'), /setup-goal">[^]*?Done[^]*?Your sources do not ask for this/);
+  // A CA of one's own needs no proof, whatever was recorded for the step and wherever the guide stands.
+  answers.caProfiles.caProfiles = [{ id: 'own', name: 'Own CA', source: 'vernimp', environment: 'lab', status: 'ok' }];
+  for (const recorded of ['deferred', 'saved', 'untouched']) {
+    setupGuide.steps.dns = recorded;
+    for (const step of ['platform', 'sources', 'targets', 'notifications', 'signin', 'policies'])
+      assert.match(await show(step), /Domain proof<small class="">Not needed</, `${step}, ${recorded}`);
+    assert.doesNotMatch(await show('policies'), /id="setup-deferred"/);
+  }
+  setupGuide.steps.dns = 'deferred';
+  answers.caProfiles.caProfiles = [];
+  answers.caProfiles.caProfiles.push({ id: 'c', name: 'Test CA', source: 'acme', environment: 'staging', status: 'ok' });
+  assert.match(await show('sources'), /setup-goal">[^]*?Done[^]*?A source can sign/);
+  assert.match(await show('dns'), /setup-goal">[^]*?Done[^]*?A provider is listed/);
+  const first = await show('platform');
+  assert.doesNotMatch(first, /<details|vernimpd\.json/, 'nothing is needed before the first backup');
+  assert.match(first, /Domain proof<small class="">Skipped</);
+  assert.match(await show('policies'), /setup-goal"> <span>Could not load all rules/, 'rules that were not loaded are not called in effect');
+  const last = await show('policies');
+  assert.match(last, /id="setup-deferred"[^]*Domain proof/);
+  assert.match(last, /href="#settings\/users">Certificate requests<\/a>/);
 });

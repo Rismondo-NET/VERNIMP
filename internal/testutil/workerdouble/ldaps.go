@@ -49,6 +49,20 @@ type refusal struct{ reason, detail string }
 
 func (r refusal) Error() string { return "worker operation refused: " + r.reason }
 
+// farm is what the agent answers about an AD FS farm that is not as it should be.
+func (d *Double) farm(b workerchan.Binding) error {
+	if b.Kind != workerchan.FederationBinding {
+		return nil
+	}
+	if d.FarmUnreadable {
+		return refusal{reason: "binding_adfs_farm_unreadable"}
+	}
+	if d.FarmStale != "" {
+		return refusal{reason: "binding_adfs_node_differs", detail: d.FarmStale}
+	}
+	return nil
+}
+
 // EligibleLeaf is a leaf of LocalMachine\My that the agent may pin: a usable
 // key, the DC's name, valid now and server authentication.
 func EligibleLeaf(fingerprint string, managed bool) workerchan.LeafFacts {

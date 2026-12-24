@@ -134,6 +134,26 @@ func checkProgramOwner(key programKey, p agentPaths) (bool, error) {
 	return true, nil
 }
 
+// programVersion is the installed version, "" for an agent without an entry.
+func programVersion(r programRegistry, p agentPaths) (string, error) {
+	key, err := r.open()
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer key.Close()
+	if owned, err := checkProgramOwner(key, p); err != nil || !owned {
+		return "", err
+	}
+	version, _, err := key.GetStringValue("DisplayVersion")
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	return version, err
+}
+
 // registerProgram creates or refreshes the Installed apps entry. The
 // install date is set once and kept when a later version refreshes it.
 func registerProgram(r programRegistry, p agentPaths, version string, size int64, now time.Time) error {

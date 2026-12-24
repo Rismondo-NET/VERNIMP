@@ -139,15 +139,19 @@ func TestCheckSplitInventorySequence(t *testing.T) {
 func TestCheckSplitInventoryOccupied(t *testing.T) {
 	db := open(t)
 	for name, values := range map[string]string{
-		"tenants":              `(id,state,is_default,generation,schema_version,created_ms,state_ms) VALUES('gone','deleted',0,1,1,1,1)`,
-		"tenant_keys":          `VALUES('t',1,1,zeroblob(60),zeroblob(60),'active',1,NULL)`,
-		"tenant_members":       `VALUES('u','platform',NULL,'admin',1)`,
-		"tenant_role_mappings": `VALUES('platform',NULL,'ldap','group','g','g','admin',1)`,
-		"tenant_routes":        `VALUES('agent_host',zeroblob(32),'t',1)`,
-		"tenant_networks":      `VALUES('t','staging','device','192.0.2.0/24',1)`,
-		"device_claims":        `VALUES(zeroblob(32),'t',1)`,
-		"backup_sets":          `VALUES('s','complete',1,1)`,
-		"backup_set_members":   `VALUES('s','platform',NULL,'pending',NULL,NULL,NULL)`,
+		"tenants":                 `(id,state,is_default,generation,schema_version,created_ms,state_ms) VALUES('gone','deleted',0,1,1,1,1)`,
+		"tenant_keys":             `VALUES('t',1,1,zeroblob(60),zeroblob(60),'active',1,NULL)`,
+		"tenant_members":          `VALUES('u','platform',NULL,'admin',1)`,
+		"tenant_role_mappings":    `VALUES('platform',NULL,'ldap','group','g','g','admin',1)`,
+		"tenant_routes":           `VALUES('agent_host',zeroblob(32),'t',1)`,
+		"tenant_networks":         `VALUES('t','staging','device','192.0.2.0/24',1)`,
+		"device_claims":           `VALUES(zeroblob(32),'t',1)`,
+		"console_permits":         `VALUES('t','b','c','','u',1)`,
+		"console_keys":            `VALUES('t','f','k',1,1)`,
+		"listener_names":          `VALUES('t','a.example.test',0,'allowed','[]','u',1)`,
+		"shared_console_adoption": `VALUES(1,1)`,
+		"backup_sets":             `VALUES('s','complete',1,1)`,
+		"backup_set_members":      `VALUES('s','platform',NULL,'pending',NULL,NULL,NULL)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			tx := inventoryTx(t, db.SQL())

@@ -78,6 +78,31 @@ func TestSchedulerPairingsAndAdmission(t *testing.T) {
 	}
 }
 
+func TestABrokenDeliveryDoesNotHoldBackTheOtherConsumers(t *testing.T) {
+	f := newInitFixture(t)
+	ctx, s := t.Context(), f.s
+	s.Engine.Register(deploy.Kind, idleInitialization{})
+	c, err := store.GetCertificate(ctx, f.db.SQL(), "cert")
+	f.must(err)
+	v, err := store.LatestVersion(ctx, f.db.SQL(), "cert")
+	f.must(err)
+	pass, err := s.beginApprovalPass(ctx)
+	f.must(err)
+	f.must(s.deliverAll(ctx, pass, c, v))
+	// The job of the first consumer cannot be read any more.
+	f.exec(`UPDATE jobs SET params='invalid'`)
+	f.exec(`INSERT INTO consumers(id,name,adapter,connection_profile_id,environment,paused,created_ms)
+        VALUES('next','Z','inittest','conn','lab',0,0)`)
+	f.exec(`INSERT INTO bindings(id,consumer_id,connection_profile_id,certificate_id,kind,created_ms)
+        VALUES('second','next','conn','cert','second',0)`)
+	if err := s.deliverAll(ctx, pass, c, v); err == nil {
+		t.Fatal("the unreadable job was not reported")
+	}
+	if _, err := s.Engine.JobByKey(ctx, "deploy:"+v.ID+":next"); err != nil {
+		t.Fatalf("the second consumer got no delivery: %v", err)
+	}
+}
+
 func TestSchedulerExpiryOnlyChangesWhenNeeded(t *testing.T) {
 	for _, source := range []string{store.CASourceACME, store.CASourceManual} {
 		t.Run(source, func(t *testing.T) {
