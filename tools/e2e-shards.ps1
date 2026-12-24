@@ -34,7 +34,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $package = './internal/e2e'
-$goFlags = @()
+# All checkouts share the compiled packages: see tools/check.ps1.
+$goFlags = @('-trimpath')
 # Budgets per shard. The suite grows with every package; at 517 tests one race
 # shard of three needed just over 20 minutes on the shared runner host, and at
 # about 670 tests (2026-12-11) two of three race shards ran past 35 minutes.

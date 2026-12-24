@@ -34,6 +34,8 @@ On Windows, the console tests share a fresh development server build. Each test 
 
 Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
 
+The scripts compile with `-trimpath`, so that all checkouts on a computer share the compiled packages. Without it, every new worktree compiles all packages again. For Go commands of your own, add it with `go env -w GOFLAGS=-trimpath`, or keep the flags you already have there and add this one.
+
 ### Checking a view while editing
 
 Run the relevant console test file directly from the repository root. For example, the first-delivery view has an in-memory fixture that needs no device or server.

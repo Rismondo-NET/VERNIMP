@@ -74,11 +74,16 @@ Invoke-Step 'go version' { go version }
 # A filter inherited via go env can silently omit a child while the
 # containing test passes. Check the effective setting before any test.
 Invoke-Step 'unfiltered Go tests' {
-    $effective = go env GOFLAGS 2>$null
+    $script:effective = go env GOFLAGS 2>$null
     if ($LASTEXITCODE -ne 0 -or "$effective" -cmatch '(?:^|[\s"''])--?(?:test\.)?(?:skip|run|list|short|failfast|bench|fuzz)(?:=|[\s"'']|$)') {
         throw 'Full QA requires unfiltered Go test selection.'
     }
 }
+
+# Without -trimpath, the folder of the checkout is part of every compiled
+# package, and a new worktree compiles all of them again. With it, all checkouts
+# share the build cache. The scripts and tests started from here inherit it.
+$env:GOFLAGS = "$effective -trimpath".Trim()
 
 # In CI these steps run once, in a job of their own beside the tests.
 $hosted = $PSCmdlet.ParameterSetName -eq 'Hosted'
