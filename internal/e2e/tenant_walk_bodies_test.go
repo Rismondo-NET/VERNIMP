@@ -94,8 +94,8 @@ var walkBodies = map[string][]func(walkIDs) any{
 	"POST /api/v1/hosts/{id}/windows-roles": {func(id walkIDs) any {
 		return walkObject("roles", "ldaps", "previous", "", "report", "local:-")
 	}},
-	"PUT /api/v1/hosts/{id}/certificates-elsewhere": {func(walkIDs) any {
-		return walkObject("elsewhere", true)
+	"PUT /api/v1/certificates-elsewhere": {func(id walkIDs) any {
+		return walkObject("hostId", id("worker_hosts.id"), "covers", "computer", "value", "", "elsewhere", true)
 	}},
 	"PUT /api/v1/system-setups/{id}": {func(id walkIDs) any {
 		return walkSetup(id("connection_profiles.id"), id("ca_profiles.id"), id("dns_profiles.id"), "crossed.example.test")
@@ -175,6 +175,11 @@ var walkBodies = map[string][]func(walkIDs) any{
 	}, func(id walkIDs) any {
 		return walkObject("revision", 1, "period", "2026-01", "channelId", id("notification_channels.id"), "recipients", []string{"someone@example.test"}, "keep", true, "lastSend", walkObject("id", id("customer_report_sends.id"), "state", "sent"))
 	}},
+	"POST /api/v1/overview-mail/send": {func(id walkIDs) any {
+		return walkObject("channel_id", id("notification_channels.id"), "to", "someone@example.test")
+	}, func(id walkIDs) any {
+		return walkObject("rule_id", id("notification_rules.id"), "channel_id", id("notification_channels.id"), "to", "someone@example.test")
+	}},
 	"POST /api/v1/discovery/ct-watches": {func(id walkIDs) any {
 		return walkObject("sourceId", id("discovery_sources.id"), "domain", "crossed.example.test", "paused", true)
 	}},
@@ -226,7 +231,7 @@ var walkBodies = map[string][]func(walkIDs) any{
 		return walkObject("revision", "none", "environment", "lab", "action", "allow", "addresses", []string{"10.99.0.1"}, "ownPassword", adminPassword)
 	}},
 	"PUT /api/v1/settings/heartbeat": {func(id walkIDs) any {
-		return walkObject("enabled", false, "intervalMinutes", 5, "failureSuffix", "", "privateAddresses", []string{})
+		return walkObject("enabled", false, "intervalMinutes", 5, "failureSuffix", "")
 	}},
 }
 

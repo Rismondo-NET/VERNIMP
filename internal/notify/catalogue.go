@@ -49,6 +49,8 @@ var (
 		"console_certificate_places":  "Ask a platform administrator to keep or remove the permit of each system.",
 		"est_listener_closed":         askServer + "check the port of the EST listener. VERNIMP tries again every 30 seconds.",
 		"server_settings_not_applied": askServer + "review the settings that are not used.",
+		"host_silent refused":         askServer + "allow the network of these computers for agents, or correct their address.",
+		"host_silent everybody":       "Check the network between these computers and the server. If it works, ask the server administrator to check the address and port for agents.",
 		cause.BackupStale:             askPlatform,
 		"backup_set_incomplete":       askPlatform,
 		"backup_set_abandoned":        askPlatform,
@@ -153,6 +155,9 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 	}
 	if code == cause.ClockOffset && stringField(detail, "reason") == "order_limit" && stringField(detail, "difference") == "" {
 		kind = "orders"
+	}
+	if detail["ended"] == true {
+		kind = "ended"
 	}
 	if e, ok := explanations[code+" "+kind]; ok {
 		return e, true

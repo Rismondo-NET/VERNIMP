@@ -167,9 +167,8 @@ function Read-WorkerServiceStoreCertificate([string] $Service, [string] $Thumbpr
     if ($blob -isnot [byte[]] -or $blob.Length -gt 65536) { throw 'operation_failed' }
     return [Security.Cryptography.X509Certificates.X509Certificate2]::new($blob)
 }
-function Read-WorkerPublicCertificateFile([string] $Path) {
-    # No reparse point anywhere on the path, at most 64 KiB, and a certificate only: a file with a
-    # private key is not opened as one.
+function Read-WorkerSmallFile([string] $Path) {
+    # No reparse point anywhere on the path, and at most 64 KiB.
     for ($entry = $Path; $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
         if ([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint) { throw 'operation_failed' }
     }
@@ -181,8 +180,55 @@ function Read-WorkerPublicCertificateFile([string] $Path) {
     if ($length -eq 0 -or $length -gt 65536) { throw 'operation_failed' }
     $bytes = [byte[]]::new($length)
     [Array]::Copy($buffer, $bytes, $length)
+    return ,$bytes
+}
+function Read-WorkerPublicCertificateFile([string] $Path) {
+    # A certificate only: a file with a private key is not opened as one.
+    $bytes = Read-WorkerSmallFile $Path
     if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($bytes) -ne [Security.Cryptography.X509Certificates.X509ContentType]::Cert) { throw 'operation_failed' }
     return [Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
+}
+function Test-WorkerFolder([string] $Path) { return [IO.Directory]::Exists($Path) }
+function Get-WorkerConnectorTrust {
+    # Which certificate the Entra private network connector uses: its thumbprint, and whether that is
+    # the one it renewed itself, in the store of its account (Network Service), or the first one, in
+    # the store of the computer. Versions before 1.5.3829.0 used the second folder.
+    $base = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData), 'Microsoft')
+    $folder = [IO.Path]::Combine($base, 'Microsoft Entra Private Network Connector')
+    if (!(Test-WorkerFolder $folder)) { $folder = [IO.Path]::Combine($base, 'Microsoft AAD Application Proxy Connector') }
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $file = [IO.MemoryStream]::new((Read-WorkerSmallFile ([IO.Path]::Combine($folder, 'Config\TrustSettings.xml'))))
+    try {
+        $reader = [Xml.XmlReader]::Create($file, $settings)
+        try {
+            $document = [Xml.XmlDocument]::new()
+            $document.XmlResolver = $null
+            $document.Load($reader)
+        } finally { $reader.Dispose() }
+    } finally { $file.Dispose() }
+    # Exactly one record, with both fields in it. Halves of two records name nothing.
+    $records = $document.SelectNodes("//*[local-name()='CloudProxyTrust']")
+    if ($records.Count -ne 1) { throw 'operation_failed' }
+    $thumbprint, $user = foreach ($name in @('Thumbprint', 'IsInUserStore')) {
+        $nodes = $records[0].SelectNodes("*[local-name()='$name']")
+        if ($nodes.Count -ne 1 -or $nodes[0].SelectNodes('*').Count) { throw 'operation_failed' }
+        $nodes[0].InnerText.Trim()
+    }
+    if ($thumbprint -cnotmatch '\A[0-9A-Fa-f]{40}\z' -or $user -inotmatch '\A(?:true|false)\z') { throw 'operation_failed' }
+    return @{ Thumbprint = $thumbprint.ToUpperInvariant(); User = $user -ieq 'true' }
+}
+function Read-WorkerNetworkServiceCertificate([string] $Thumbprint) {
+    # The personal store of an account is a folder of serialized public store elements. Such an
+    # element can name a key container; the key is never opened.
+    $profilePath = [Environment]::ExpandEnvironmentVariables([string](Get-WorkerRegistryValue 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-20' 'ProfileImagePath'))
+    if ($profilePath -cnotmatch '\A[A-Za-z]:\\[^"<>|?*]{1,200}\z') { throw 'operation_failed' }
+    $bytes = Read-WorkerSmallFile ([IO.Path]::Combine($profilePath, 'AppData\Roaming\Microsoft\SystemCertificates\My\Certificates', $Thumbprint))
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($bytes) -ne [Security.Cryptography.X509Certificates.X509ContentType]::SerializedCert) { throw 'operation_failed' }
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
+    if ($cert.Thumbprint -cne $Thumbprint) { $cert.Dispose(); throw 'operation_failed' }
+    return $cert
 }
 function Get-WorkerPrtgCertificate {
     # The public certificate only. prtg.key in the same folder is never opened.
@@ -407,10 +453,22 @@ function Read-WorkerCatalogueService($Scan) {
         'entra_connector' {
             if ($null -eq (Get-WorkerLocalService 'WAPCSvc')) { return }
             $Scan.found = $true
-            foreach ($cert in $Scan.certs) {
-                if ([string]$cert.Issuer -cmatch '(?i)\bCN=connectorregistrationca\.msappproxy\.net\b') { Add-WorkerServiceUse $Scan 'Connector identity' $cert }
+            # The first certificate stays in the store of the computer after the connector has renewed it
+            # for its own account. Only the settings of the connector tell which one is in use.
+            $issued = @($Scan.certs | Where-Object { [string]$_.Issuer -ieq 'CN=connectorregistrationca.msappproxy.net' })
+            $trust = try { Get-WorkerConnectorTrust } catch { $null }
+            if ($null -eq $trust) {
+                foreach ($cert in $issued) { Add-WorkerServiceUse $Scan 'Connector identity' $cert }
+                Set-WorkerServicePartial $Scan
+                return
             }
-            if (!$Scan.rows.Count) { Set-WorkerServicePartial $Scan }
+            if (!$trust.User) { Add-WorkerServiceUse $Scan 'Connector certificate' -Thumbprint $trust.Thumbprint }
+            else {
+                $cert = try { Read-WorkerNetworkServiceCertificate $trust.Thumbprint } catch { $null }
+                if ($null -eq $cert) { Add-WorkerServiceUse $Scan 'Connector certificate' -Note 'missing'; Set-WorkerServicePartial $Scan }
+                else { try { Add-WorkerServiceUse $Scan 'Connector certificate' $cert } finally { $cert.Dispose() } }
+            }
+            foreach ($cert in $issued) { if ($cert.Thumbprint -cne $trust.Thumbprint) { Add-WorkerServiceUse $Scan 'Replaced certificate' $cert } }
         }
         'entra_connect' { Read-WorkerPresence $Scan @('ADSync') }
         'prtg' {

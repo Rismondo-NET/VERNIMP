@@ -45,7 +45,6 @@ var raisedAlerts = map[string][]alertCase{
 	`app/cells.go | kind | condition`:                                                          {{"tenant", "tenant-1", "device_claimed_by_other_tenant"}},
 	`app/console.go | "system" | ConditionConsoleCertificate`:                                  {{"system", "console", "console_certificate"}},
 	`app/consolehost.go | "system" | ConditionConsoleNames`:                                    {{"system", "console", "console_names"}},
-	`app/monitoring.go | "system" | condition`:                                                 {{"system", "destinations", cause.DestinationAddressesPending}, {"system", "destinations", cause.NotificationChannelUnusable}},
 	`lifecycle/revoked_in_use.go | "certificate" | cause.RevokedInUse`:                         {{"certificate", "a", cause.RevokedInUse}},
 	`lifecycle/leaked_key.go | "certificate" | cause.LeakedKey`:                                {{"certificate", "a", cause.LeakedKey}},
 	`lifecycle/redelivery.go | "consumer" | condition`:                                         {{"consumer", "target", "deploy_failed:b"}},
@@ -111,6 +110,7 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/scheduler_alerts.go | "certificate" | ConditionExpiring`:    {{"certificate", "a", "expiring"}},
 	`monitor/manual.go | "certificate" | cause.ManualCSRReady`:             {{"certificate", "a", cause.ManualCSRReady}},
 	`monitor/probe.go | ObjectType | condition`:                            {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.DiscoveryScanRefused}},
+	`monitor/probe.go | ObjectType | cause.DiscoveryExpired`:               {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}},
 	`monitor/probe.go | ObjectType | code`: {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}, {"monitored_endpoint", "endpoint", cause.DiscoveryExpiring},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryWeakKey}, {"monitored_endpoint", "endpoint", cause.DiscoveryWeakSignature}, {"monitored_endpoint", "endpoint", cause.DiscoveryNameMismatch},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryChainIncomplete}, {"monitored_endpoint", "endpoint", cause.DiscoveryChainUntrusted}, {"monitored_endpoint", "endpoint", cause.DiscoverySelfSigned},
@@ -339,7 +339,7 @@ func TestAlertOfUnknownConditionOrObjectStaysReadable(t *testing.T) {
 	}
 	m, err = s.alert(t.Context(), s.db.SQL(), "worker_host", "gone", "host_silent", map[string]any{"lastSeen": "2026-01-01T00:00:00Z"})
 	checkRouting(t, err)
-	if !strings.HasSuffix(m.Cause.Summary, "Last contact: 2026-01-01T00:00:00Z.") {
+	if !strings.HasSuffix(m.Cause.Summary, "Last contact: 1 January 2026, 00:00 UTC.") {
 		t.Fatalf("summary: %q", m.Cause.Summary)
 	}
 }
@@ -402,5 +402,19 @@ func TestAlertOpenedByOlderVersionGetsItsText(t *testing.T) {
 	checkRouting(t, err)
 	if m.Subject != "Failure: Test" || m.Event != Failure || m.Cause.Severity != "error" || m.Cause.Summary != explanations["clock_offset"].summary || !strings.Contains(m.URL, "settings/ca?profile=ca") {
 		t.Fatalf("%+v %+v", m, m.Cause)
+	}
+}
+
+// The reader of a message has no console that shows a time in local words.
+func TestMessageWritesTimesForPeople(t *testing.T) {
+	text := Message{Object: &Object{Type: "consumer", Name: "app.example.test"}, URL: "https://console.example.test/#alerts",
+		Cause: &MessageCause{Summary: "The delivery continues when the window opens at 2026-12-24T01:00:00Z, not on 2027-02-30T10:00:00Z.", Evidence: map[string]string{"expires_at": "2027-01-02T03:04:05Z"}}}.plainText()
+	for _, want := range []string{"opens at 24 December 2026, 01:00 UTC, not on 2027-02-30T10:00:00Z.", "2 January 2027, 03:04 UTC"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%q is missing in\n%s", want, text)
+		}
+	}
+	if len(isoTime.FindAllString(text, -1)) != 1 {
+		t.Errorf("a time as the API writes it is left in\n%s", text)
 	}
 }

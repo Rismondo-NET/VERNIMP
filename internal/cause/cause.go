@@ -43,9 +43,6 @@ const (
 	Expiring               = "expiring"
 	ChainProblem           = "chain_problem"
 	NameMismatch           = "name_mismatch"
-
-	DestinationAddressesPending = "destination_addresses_pending"
-	NotificationChannelUnusable = "notification_channel_unusable"
 )
 
 // Cause is a code and the evidence for it. Evidence keys are camelCase and hold

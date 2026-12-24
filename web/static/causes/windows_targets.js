@@ -283,8 +283,8 @@
     ['binding_adfs_node_restricted', repair((_n, c) => `${c.evidence?.servers || 'a server of the farm'} may not be changed through this computer`, (_n, c) => `${unchanged(c)} Allow delivery there, on the page of that computer or in the local settings of the agent. If one is a production server, this computer has to join as production too.`, { main: 'hosts' })],
     ['binding_adfs_node_short_name', repair((_n, c) => `a computer that joined with a short name may be ${c.evidence?.servers || 'a server of the farm'}`, (_n, c) => `${unchanged(c)} Let that computer join again with its complete DNS name, so that its settings count. If it no longer exists, remove it.`, { main: 'hosts' })],
     ['delivery_window_closed', repair((_n, c) => c.evidence?.windowTooShort ? 'the maintenance window is too short' : 'the maintenance window closed before the change', (_n, c) => c.evidence?.windowTooShort ? tooShort : c.evidence?.opensAt
-      ? window.Vernimp.ui.html`Nothing was changed. The delivery continues when the window opens, ${window.Vernimp.ui.when(c.evidence.opensAt)}. To deliver earlier, change the maintenance window of the consumer.`
-      : 'Nothing was changed. The maintenance window cannot be read. Set it again on the consumer.', { waits: true, main: 'consumer' })],
+      ? window.Vernimp.ui.html`Nothing was changed. The delivery continues when the window opens, ${window.Vernimp.ui.when(c.evidence.opensAt)}. To deliver earlier, change the maintenance window of the system.`
+      : 'Nothing was changed. The maintenance window cannot be read. Set it again on the system.', { waits: true, main: 'consumer' })],
     ['binding_federation_unavailable', repair('the service does not answer', 'Nothing was changed. Check that the role is installed and that its services run.')],
     ['binding_certificate_names', repair('the certificate lacks a name of the service', 'Nothing was changed. Renew the certificate with every name that the service uses, then deliver the new version.', { again: false, main: 'certificate' })],
     ['binding_iis_payload_required', fixed('Nothing was changed. Update the agent on this computer, then deliver again.')],

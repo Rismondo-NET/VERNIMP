@@ -274,7 +274,9 @@
     inspectHost: ['POST', '/api/v1/hosts/{id}/inspect'],
     adcsDirectory: ['GET', '/api/v1/hosts/{id}/adcs-directory'],
     readAdcsDirectory: ['POST', '/api/v1/hosts/{id}/adcs-directory'],
-    setHostCertificatesElsewhere: ['PUT', '/api/v1/hosts/{id}/certificates-elsewhere'],
+    hostCertificateElsewhereOptions: ['GET', '/api/v1/hosts/{id}/certificates-elsewhere'],
+    certificatesElsewhere: ['GET', '/api/v1/certificates-elsewhere'],
+    setCertificatesElsewhere: ['PUT', '/api/v1/certificates-elsewhere'],
     renameHost: ['PUT', '/api/v1/hosts/{id}/display-name'],
     setHostRoles: ['POST', '/api/v1/hosts/{id}/windows-roles'],
     setHostMode: ['POST', '/api/v1/hosts/{id}/mode'],
@@ -327,6 +329,8 @@
     notificationRules: ['GET', '/api/v1/notification-rules'],
     createNotificationRule: ['POST', '/api/v1/notification-rules'],
     updateNotificationRule: ['PUT', '/api/v1/notification-rules/{id}'],
+    overviewMail: ['GET', '/api/v1/overview-mail'],
+    sendOverviewMail: ['POST', '/api/v1/overview-mail/send'],
     customerReports: ['GET', '/api/v1/customer-reports'],
     createCustomerReport: ['POST', '/api/v1/customer-reports'],
     updateCustomerReport: ['PUT', '/api/v1/customer-reports/{id}'],
@@ -470,9 +474,9 @@
     ['historyPrint', ['/api/v1/reports/certificates?view=history&format=html', 'text/html']],
     ['auditCSV', ['/api/v1/reports/audit?format=csv', 'text/csv', 'vernimp-audit.csv']],
     ['auditJSONL', ['/api/v1/reports/audit?format=jsonl', 'application/x-ndjson', 'vernimp-audit.jsonl']],
-    // The server names these files after the customer and period.
-    ['customerReportPDF', ['/api/v1/customer-reports/{id}/document?format=pdf', 'application/pdf', 'certificate-report.pdf', true]],
-    ['customerReportCSV', ['/api/v1/customer-reports/{id}/document?format=csv', 'text/csv', 'certificate-report.csv', true]],
+    // The server names these files, after the customer and period or after itself.
+    ['customerReportPDF', ['/api/v1/customer-reports/{id}/document?format=pdf', 'application/pdf', 'certificate-report.pdf', /filename="?([a-z0-9][a-z0-9.-]{0,150})"?$/]],
+    ['customerReportCSV', ['/api/v1/customer-reports/{id}/document?format=csv', 'text/csv', 'certificate-report.csv', /filename="?([a-z0-9][a-z0-9.-]{0,150})"?$/]],
     ['requestChain', ['/api/v1/requests/{id}/certificate-chain', 'application/x-pem-file', 'certificate-chain.pem']],
     ['csrPEM', ['/api/v1/csr-requests/{id}/certificate/pem', 'application/x-pem-file', 'certificate.pem']],
     ['csrDER', ['/api/v1/csr-requests/{id}/certificate/der', 'application/pkix-cert', 'certificate.der']],
@@ -485,6 +489,7 @@
     ['agentRoot', ['/api/v1/agent-packages/{platform}?format=root', 'application/x-pem-file', 'vernimp-agent-root.pem']],
     ['agentInstaller', ['/api/v1/agent-packages/{platform}?format=exe', 'application/octet-stream', 'vernimp-agent-{platform}.exe']],
     ['agentConfigured', ['/api/v1/agent-packages/{platform}?format=configured&workerName={workerName}', 'application/zip', 'vernimp-agent-{platform}-setup.zip']],
+    ['agentSetup', ['/api/v1/agent-packages/{platform}?format=setup&workerName={workerName}', 'application/octet-stream', 'VERNIMP-Setup-Manual.exe', /filename="?(VERNIMP-Setup_[\w.-]{1,250}\.exe)"?$/]],
   ]);
 
   async function readFileResponse(response, file, delivered) {
@@ -501,7 +506,7 @@
         if (done) break;
         size += value.byteLength;
         // An agent package holds the executable, up to 32 MiB, and its scripts.
-        if (size > (/^vernimp-agent-/.test(filename) ? 64 : filename ? 32 : 4) * 1024 * 1024) throw invalid();
+        if (size > (/^vernimp-agent-|^VERNIMP-Setup/.test(filename) ? 64 : filename ? 32 : 4) * 1024 * 1024) throw invalid();
         parts.push(value);
       }
     } finally {
@@ -509,7 +514,7 @@
     }
     if (!size) throw invalid();
     const blob = new Blob(parts, { type });
-    const given = named && /filename="?([a-z0-9][a-z0-9.-]{0,150})"?$/.exec(response.headers.get('Content-Disposition'))?.[1];
+    const given = named?.exec(response.headers.get('Content-Disposition'))?.[1];
     return filename ? { filename: given || filename, blob } : { report: delivered(await blob.text()) };
   }
   // While the root updater holds the platform, the server answers every call except health, the update

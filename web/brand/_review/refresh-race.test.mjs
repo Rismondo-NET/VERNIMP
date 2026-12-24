@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const code = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n').match(/async function refresh\(\{ force = false \} = \{\}\) \{[^]*?\n {2}\}\n/)[0];
+const code = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n').match(/async function refresh\(\{ [^}]*\} = \{\}\) \{[^]*?\n {2}\}\n/)[0];
 
 function page() {
   const reads = [], drawn = [], marks = [], closing = [];

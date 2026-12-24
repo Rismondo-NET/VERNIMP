@@ -19,7 +19,7 @@ function fixture(answers = {}, role = 'admin') {
         if (answers[name] instanceof Error) throw answers[name];
         return answers[name];
       } },
-    actions: { register(name, fn) { handlers[name] = fn; } },
+    actions: { register(name, fn) { handlers[name] = fn; }, context: () => undefined },
     approvals: { perform(spec) { V.dialog = spec; } },
     pieces: { confirmAction(spec) { V.dialog = spec; } },
     forms: { mount(_, spec) { V.form = spec; } },

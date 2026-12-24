@@ -88,7 +88,6 @@ api:PUT /api/v1/settings/heartbeat
 setting:PUT /api/v1/settings/heartbeat#enabled
 setting:PUT /api/v1/settings/heartbeat#intervalMinutes
 setting:PUT /api/v1/settings/heartbeat#failureSuffix
-setting:PUT /api/v1/settings/heartbeat#privateAddresses
 setting:PUT /api/v1/settings/heartbeat#url
 api:PUT /api/v1/settings/metrics
 setting:PUT /api/v1/settings/metrics#includeCertificateNames
@@ -510,7 +509,7 @@ api:PUT /api/v1/connection-profiles/{id}/trusted-roots
 api:GET /api/v1/hosts/{id}
 api:POST /api/v1/hosts/{id}/confirm
 api:POST /api/v1/hosts/{id}/mode
-api:PUT /api/v1/hosts/{id}/certificates-elsewhere
+api:GET /api/v1/hosts/{id}/certificates-elsewhere
 api:PUT /api/v1/hosts/{id}/display-name
 api:POST /api/v1/hosts/{id}/windows-roles
 api:POST /api/v1/hosts/{id}/pkcs12-passwords
@@ -544,6 +543,10 @@ api:DELETE /api/v1/notification-channels/{id}
 api:GET /api/v1/notification-rules
 api:POST /api/v1/notification-rules
 api:PUT /api/v1/notification-rules/{id}
+`},
+	{step: "notifications", mode: "linked", evidence: "['Weekly mail', '#reports/weekly']", items: `
+api:GET /api/v1/overview-mail
+api:POST /api/v1/overview-mail/send
 `},
 	{step: "notifications", mode: "embedded", evidence: "'delete-notification-rule'", items: `
 api:DELETE /api/v1/notification-rules/{id}
@@ -593,6 +596,10 @@ api:GET /api/v1/customer-reports/{id}/report
 api:POST /api/v1/customer-reports/{id}/note
 api:POST /api/v1/customer-reports/{id}/send
 api:GET /api/v1/customer-reports/{id}/document
+`},
+	{step: "excluded", reason: "Which certificates VERNIMP does not warn about is decided when a warning is there, or on the page Renewal policy.", items: `
+api:GET /api/v1/certificates-elsewhere
+api:PUT /api/v1/certificates-elsewhere
 `},
 	{step: "policies", mode: "embedded", evidence: "editor('policy', 'Edit renewal policy')", items: `
 api:GET /api/v1/policy

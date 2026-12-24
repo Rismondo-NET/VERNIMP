@@ -357,3 +357,6 @@ dialog:has(.repair-dialog) {
 .repair-names {
   margin: var(--space-3) 0;
 }
+/* Handled elsewhere: each choice on its own line, so that they can be compared. */
+#host-elsewhere .radio-choices { flex-direction: column; }
+@media (max-width: 700px) { .panel .table-wrap button.link { min-height: 44px; } }

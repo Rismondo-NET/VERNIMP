@@ -144,6 +144,6 @@ func (h linuxHost) uninstall(ctx context.Context, c clock.Clock, args []string, 
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this host: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
+	_, err = fmt.Fprintf(out, "Uninstalled the agent. Kept %s and %s, and all delivered certificate files. The console still lists this computer: revoke its identity under Agents unless you reinstall. The setup brings the agent back with the same key and identity.\n", p.state, p.configDir)
 	return err
 }

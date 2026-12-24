@@ -659,7 +659,7 @@ func evidence(ev map[string]any) map[string]string {
 	}
 	for _, k := range []string{"due_at", "expires_at", "previous_expires_at", "renewal_starts_at", "issued_at", "next_attempt_at", "served_until"} {
 		if t, err := time.Parse(time.RFC3339, stringField(ev, k)); err == nil {
-			out[k] = date(t)
+			out[k] = t.UTC().Format(time.RFC3339)
 		}
 	}
 	// A failed order names its provider. The page of the certificate does too.

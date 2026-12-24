@@ -58,7 +58,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
   check('Team dialog saves the member grant and target connection', team?.memberSources[0]?.access === 'manage' && team.connectionProfileIds.includes(connection.id));
   await hash(page, 'certificates');
   check('Global administrator certificate actions include both CSR flows', await page.eval(`document.querySelector('#main a[href="#certificates/sign-csr"]') &&
-    document.querySelector('#main').textContent.includes('Create a CSR by hand')`));
+    document.querySelector('#main').textContent.includes('Create a manual CSR')`));
   await capture(page, 'certificate-actions-admin');
 
   const context = await browser.newContext();
@@ -68,7 +68,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     await signIn(scoped, member);
     await hash(scoped, 'certificates');
     check('Team manager certificate actions use team creation only', await scoped.eval(`!!document.querySelector('[data-action=team-certificate-new]') &&
-      !document.querySelector('#main a[href="#certificates/sign-csr"]') && !document.querySelector('#main').textContent.includes('Create a CSR by hand')`));
+      !document.querySelector('#main a[href="#certificates/sign-csr"]') && !document.querySelector('#main').textContent.includes('Create a manual CSR')`));
     await capture(scoped, 'certificate-actions-team-manager');
     await scoped.click('[data-action=team-certificate-new]');
     const allowedCertificates = ['Review scoped certificate'];

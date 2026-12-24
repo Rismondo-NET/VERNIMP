@@ -49,9 +49,6 @@ func (a Acting) SetHeartbeat(ctx context.Context, cfg heartbeat.Settings, url va
 		}
 	}
 	err := a.s.Heartbeat.Configure(ctx, a.who.ID, cfg, url)
-	if errors.Is(err, heartbeat.ErrPrivateAddresses) {
-		return invalid("%s", err)
-	}
 	if errors.Is(err, heartbeat.ErrInvalid) {
 		return invalid("provide an HTTPS URL without user information or a fragment, a 1 to 1440 minute interval, and an optional failure suffix such as /fail")
 	}

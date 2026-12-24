@@ -3,7 +3,6 @@ package netguard
 import (
 	"errors"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -55,22 +54,27 @@ func TestDestinationPolicyChecksEveryAnswer(t *testing.T) {
 	}
 }
 
-func TestDestinationSnapshotStoresExactUsablePrivateAnswers(t *testing.T) {
-	r := multiResolver{
-		netip.MustParseAddr("203.0.113.1"),
-		netip.MustParseAddr("::ffff:10.2.3.4"),
-		netip.MustParseAddr("fd00::1"),
-		netip.MustParseAddr("10.2.3.4"),
+func TestReceiverPolicyReachesPrivateNetworksOnly(t *testing.T) {
+	const host = "receiver.example.test"
+	ranges, err := RestrictedNetworks([]TenantRange{{Purpose: PurposeNotification, Prefix: netip.MustParsePrefix("10.40.0.0/27")}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	g := &Guard{Resolver: r}
-	got, err := g.SnapshotPrivateAddresses(t.Context(), "receiver.example.test")
-	if err != nil || !slices.Equal(got, []string{"10.2.3.4", "fd00::1"}) {
-		t.Fatalf("snapshot: %v, %v", got, err)
+	anywhere, tenant := ReceiverPolicy(host, nil, PurposeNotification), ReceiverPolicy(host, NewTenantScope(ranges), PurposeNotification)
+	for _, a := range []string{"10.40.0.9", "10.10.5.5", "172.16.9.9", "172.31.255.6", "fd12::6", "::ffff:10.10.5.5"} {
+		if err := anywhere.Check(host, netip.MustParseAddr(a)); err != nil {
+			t.Errorf("%s: %v", a, err)
+		}
+		if err := tenant.Check(host, netip.MustParseAddr(a)); (err == nil) != (a == "10.40.0.9") || err != nil && !errors.Is(err, ErrTenantNetwork) {
+			t.Errorf("%s for the tenant: %v", a, err)
+		}
 	}
-	g.Resolver = append(r, netip.MustParseAddr("fd00:ec2::254"))
-	got, err = g.SnapshotPrivateAddresses(t.Context(), "receiver.example.test")
-	if !errors.Is(err, ErrRefused) || len(got) != 0 {
-		t.Fatalf("snapshot with prohibited answer: %v, %v", got, err)
+	for _, a := range []string{"127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "fe80::1", "fd00:ec2::254", "100.64.0.1", "168.63.129.16", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "224.0.0.1", "240.0.0.1"} {
+		for _, p := range []Policy{anywhere, tenant} {
+			if p.Check(host, netip.MustParseAddr(a)) == nil {
+				t.Errorf("%s was allowed", a)
+			}
+		}
 	}
 }
 

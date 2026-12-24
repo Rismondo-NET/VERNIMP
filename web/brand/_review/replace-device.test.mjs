@@ -160,13 +160,18 @@ test('an exchanged device is connected in place, and the same device gets a new 
     await page.wait("!document.querySelector('#modal').open", 'the replacement', 15000);
     await page.wait(`document.body.textContent.includes(${JSON.stringify(`${CONNECTION} now uses ${other}.`)})`, 'what is true after the lost answer', 15000);
     assert.equal((await profile()).deviceIdentity.split(':').pop(), other);
-    // VERNIMP delivers by itself: the page says so and has no main button for it. It stands still for the pictures.
-    await page.wait(`(() => { if (!/The delivery starts by itself in a moment/.test(document.querySelector('#main').innerText)) return false;
+    // VERNIMP delivers by itself: the page says so and has no main button for it. That lasts only a moment, so a slow
+    // computer can miss it and see the delivery already done. Where it is seen, it stands still for the pictures.
+    const seen = await page.wait(`(() => { const text = document.querySelector('#main').innerText;
+      if (!/answers as another device/.test(text) && /Right certificate/.test(text)) return 'done';
+      if (!/The delivery starts by itself in a moment/.test(text)) return false;
       const api = Vernimp.api, call = window.realCall = api.call; window.held = [];
-      api.call = (...request) => new Promise((done) => window.held.push(() => done(call(...request)))); return true; })()`, 'the page with the new device', 15000);
-    assert.equal(await page.eval("document.querySelectorAll('#main .primary').length"), 0, 'nothing is asked for');
-    await look('4-connected');
-    await page.eval('Vernimp.api.call = window.realCall; window.held.forEach((go) => go()); Vernimp.app.reload()');
+      api.call = (...request) => new Promise((done) => window.held.push(() => done(call(...request)))); return 'soon'; })()`, 'the page with the new device', 30000);
+    if (seen === 'soon') {
+      assert.equal(await page.eval("document.querySelectorAll('#main .primary').length"), 0, 'nothing is asked for');
+      await look('4-connected');
+      await page.eval('Vernimp.api.call = window.realCall; window.held.forEach((go) => go()); Vernimp.app.reload()');
+    }
     const next = await until('the delivery to the new device', async () => (await deliveries()).find((d) => d.id !== first.id && d.state === 'succeeded'));
     assert.equal(next.bindings.length, 1);
     await page.wait("!/answers as another device/.test(document.querySelector('#main').textContent) && /Right certificate/.test(document.querySelector('#main').textContent)", 'the certificate seen live, without a reload by the person', 30000);

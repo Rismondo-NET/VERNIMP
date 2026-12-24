@@ -50,7 +50,7 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 		t.Fatalf("group %+v", m)
 	}
 	text := m.plainText()
-	for _, want := range []string{explanations["host_silent"].summary, m.NextAction, "- web-000.example.test", "Last contact: 2025-12-31T23:07:00Z.", "#hosts/h007", "And 10 more."} {
+	for _, want := range []string{explanations["host_silent"].summary, m.NextAction, "- web-000.example.test", "Last contact: 31 December 2025, 23:07 UTC.", "#hosts/h007", "And 10 more."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the message does not contain %q", want)
 		}

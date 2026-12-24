@@ -43,7 +43,7 @@ func environmentWord(c Cause) string {
 
 func init() {
 	registerFixedSentences(map[string]string{
-		ConsumerEnvironmentMismatch:        "The consumer takes its connection's environment.",
+		ConsumerEnvironmentMismatch:        "The system takes its connection's environment.",
 		ConnectionChanged:                  "The connection's environment changed while you were editing it. Reload the connection and try again.",
 		ConnectionInUseByHigherEnvironment: "A certificate bound through this connection uses a higher environment. Choose an environment that covers the certificate.",
 		DeviceNameUnresolved:               "The management host did not resolve to an address on the VERNIMP server, so nothing was sent to the device.",

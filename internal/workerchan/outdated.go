@@ -173,7 +173,7 @@ func (h Host) ClockWords() string {
 	if h.ClockOff == 0 {
 		return ""
 	}
-	return "The clock of the host is " + clock.Off(h.ClockOff) + " this server's. Correct the time on the host."
+	return "The clock of the computer is " + clock.Off(h.ClockOff) + " this server's. Correct the time on the computer."
 }
 
 // verifyWorker checks the identity of an agent. root is the tenant's agent root

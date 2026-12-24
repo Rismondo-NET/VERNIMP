@@ -6,8 +6,10 @@ import { agentAction } from './system-page.mjs';
 async function hostEnrolment({ page, check, hash, dialogGone, screenVariants }) {
   await hash(page, 'agents');
   await page.click('[data-action=agent-downloads]');
-  check('host downloads explain the release prerequisite and both installers', /no installed agent packages/.test(await page.text('#modal')) && /UseWindowsDnsName/.test(await page.text('#modal')) && /vernimp-agent enroll/.test(await page.text('#modal')));
+  // This build has no agent. The path with one is in agent-setup.test.mjs.
+  check('agent setup: a build without an agent says so and offers no download', /no agent for Windows|names no address/.test(await page.text('#modal')) && !(await page.exists('#modal a[download]')));
   await screenVariants(page, 'dialog-agent-downloads');
+  await page.click('#setup-more details:last-child > summary');
   await page.click('#modal [data-action=add-host]');
   await screenVariants(page, 'dialog-add-host');
   await page.fill('#host-enrollment-hostname', 'manual.example.test');
@@ -16,7 +18,7 @@ async function hostEnrolment({ page, check, hash, dialogGone, screenVariants }) 
   await page.click('#host-enrollment-submit');
   await page.wait(`document.querySelector('#enrollment-code')?.textContent.length===43`, 'the one-time enrollment code');
   const code = await page.text('#enrollment-code');
-  check('host enrollment: code is displayed once with copy, expiry and an independent root check', /cannot be shown again/.test(await page.text('#modal')) && /Expires in .* minutes/.test(await page.text('#enrollment-expiry')) && await page.exists('#copy-enrollment') && /separate trusted channel/.test(await page.text('#modal')));
+  check('host enrollment: code is displayed once with copy and expiry, and the dialog waits for the computer', /cannot be shown again/.test(await page.text('#modal')) && /Expires in .* minutes/.test(await page.text('#enrollment-expiry')) && await page.exists('#copy-enrollment') && /Waiting for the computer/.test(await page.text('#setup-status')));
   await page.key('Escape', 27);
   await dialogGone(page);
   check('host enrollment: closing removes the code and it never enters a URL or browser storage', !(await page.exists('#enrollment-code')) && !page.requests.some((r) => r.url.includes(code)) && await page.eval(`!JSON.stringify({...localStorage,...sessionStorage}).includes(${JSON.stringify(code)})`));

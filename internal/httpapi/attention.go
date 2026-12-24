@@ -12,7 +12,6 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
-	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -350,23 +349,6 @@ func (s *Server) serverMatters(c *call, f *fleet) (rows []*incidentView, err err
 		if title != "" {
 			rows = append(rows, said("backup_unconfirmed", incidentView{ID: "backup", Title: title, Summary: summary,
 				NextStep: "Check the archive, or make a new backup.", Page: "settings/backup", PageName: "backup"}))
-		}
-	}
-	if !f.limited {
-		channels, err := s.Service.Notifications.Channels(ctx)
-		if err != nil {
-			return nil, err
-		}
-		channels = slices.DeleteFunc(channels, func(ch notify.Channel) bool {
-			return !ch.PrivateAddressesUnusable || slices.ContainsFunc(f.incidents, func(row *incidentView) bool { return row.Object.ID == ch.ID })
-		})
-		if n := len(channels); n > 0 {
-			title := "1 notification channel cannot be used"
-			if n > 1 {
-				title = fmt.Sprintf("%d notification channels cannot be used", n)
-			}
-			rows = append(rows, said("channels_unusable", incidentView{ID: "channels", Title: title, Summary: "Its address is private and not allowed.",
-				NextStep: "Allow the address, or change it.", Page: "settings/notifications", PageName: "notifications"}))
 		}
 	}
 	if c.edge == nil || c.edge.Installation == nil || !c.platformAdmin() {

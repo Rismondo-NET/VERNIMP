@@ -155,7 +155,7 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
   font-size: var(--type-supporting);
 }
 .work-row .work-left { grid-column: 3; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.work-act { display: grid; grid-column: 4; }
+.work-act { display: grid; grid-column: 4; gap: var(--space-2); }
 .two-lines { line-height: 1.35; overflow-wrap: anywhere; }
 .two-lines .muted { font-size: var(--type-supporting); }
 .two-lines:has(.state) > .muted { padding-inline-start: 23px; }
@@ -182,7 +182,7 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
   :is(.state, .step-list li).is-running > .nav-icon { animation: vernimp-spin 1.6s linear infinite; }
 }
 /* The alerts are a list to read: their next step is a link, as in every other list. */
-.alert-list > .inventory-controls { padding: var(--space-5) var(--space-5) 0; }
+.alert-list > .table-list > .inventory-controls { padding: var(--space-5) var(--space-5) 0; }
 @media (min-width: 961px) { .alert-rows > .work-row { grid-template-columns: 20px minmax(0, 1fr) 12.5rem 10rem; } }
 @media (max-width: 960px) {
   .work-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
@@ -195,7 +195,7 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
   .answer .answer-says { font-size: var(--type-section); }
   .answer-next { padding: var(--space-4); }
   .work-row { padding-inline: var(--space-4); }
-  .alert-list > .inventory-controls { padding: var(--space-4) var(--space-4) 0; }
+  .alert-list > .table-list > .inventory-controls { padding: var(--space-4) var(--space-4) 0; }
   .alert-rows > .work-row > :is(.work-text, .work-left) { grid-column: 2 / -1; }
   .fold > summary { padding-inline: var(--space-4); }
   .fold > summary > .muted { flex-basis: 100%; padding-inline-start: calc(16px + var(--space-2)); }
@@ -234,8 +234,8 @@ td .row-actions:has(> [popovertarget]) { flex-wrap: nowrap; justify-content: fle
   }
 }
 /* A list whose name stands in the page title, too short for a search: its header row is the top of the panel. */
-.panel > .visually-hidden:first-child + .inventory-controls[hidden] ~ .inventory-rows { margin-top: calc(-1 * var(--panel-pad)); }
-.panel:has(> .visually-hidden:first-child + .inventory-controls[hidden]) { overflow: clip; }
+:is(.panel > .visually-hidden:first-child + .table-list, .table-list.panel) > .inventory-controls[hidden] ~ .inventory-rows { margin-top: calc(-1 * var(--panel-pad)); }
+.panel:is(.table-list, :has(> .visually-hidden:first-child + .table-list)):has(> .inventory-controls[hidden], > .table-list > .inventory-controls[hidden]) { overflow: clip; }
 /* Stacked rows of the other tables have their menu at the top as well. */
 @media (max-width: 800px) {
   .panel:not(.certificate-list, .compact-list) table.stack {

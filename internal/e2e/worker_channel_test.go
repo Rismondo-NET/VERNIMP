@@ -107,8 +107,18 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	path := "/api/v1/hosts/" + d.ID
 	w.admin().must(200, "GET", path, nil)
 	rename := map[string]string{"name": "Lab gateway", "currentName": ""}
-	for _, elsewhere := range []bool{true, false} {
-		w.admin().must(204, "PUT", path+"/certificates-elsewhere", map[string]bool{"elsewhere": elsewhere})
+	const elsewhere = "/api/v1/certificates-elsewhere"
+	whole := map[string]any{"hostId": d.ID, "covers": "computer", "value": "", "elsewhere": true}
+	w.user("operator").must(403, "PUT", elsewhere, whole)
+	w.admin().must(204, "PUT", elsewhere, whole)
+	if list := w.user("viewer").must(200, "GET", elsewhere, nil); len(list["choices"].([]any)) != 1 {
+		t.Fatalf("the list of what VERNIMP does not warn about: %v", list)
+	}
+	whole["elsewhere"] = false
+	w.admin().must(204, "PUT", elsewhere, whole)
+	w.admin().must(400, "PUT", elsewhere, map[string]any{"covers": "computer", "value": "", "elsewhere": true})
+	if ways := w.user("viewer").must(200, "GET", path+"/certificates-elsewhere?fingerprint="+strings.Repeat("a", 64), nil); len(ways["options"].([]any)) != 0 {
+		t.Fatalf("there are ways to silence a certificate that nothing uses: %v", ways)
 	}
 	w.user("operator").must(403, "PUT", path+"/display-name", rename)
 	w.admin().must(204, "PUT", path+"/display-name", rename)

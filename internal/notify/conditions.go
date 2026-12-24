@@ -21,16 +21,17 @@ import (
 type explanation struct{ title, summary, next string }
 
 const (
-	nextDelivery = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
-	nextEndpoint = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
-	nextBackup   = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
-	nextUpdate   = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
-	nextCA       = "Open the certificate authority and review its state."
-	nextMonitor  = "Open the monitored endpoint and review the certificate it serves."
-	nextADCS     = "Open the certificate and review the request in the history of the AD CS CA before requesting again."
-	nextTenant   = "Open [settings/tenants]. Check the tenant's database, key and backup, then restart the service."
-	nextListener = "Check that no other service uses the port, or choose another one in [settings/server]. VERNIMP tries again every 30 seconds."
-	nextRelease  = "Do not install this release. "
+	nextUnmanaged = "Let VERNIMP manage the certificate, replace it on the computer, or choose {Handled elsewhere}."
+	nextDelivery  = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
+	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
+	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
+	nextUpdate    = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
+	nextCA        = "Open the certificate authority and review its state."
+	nextMonitor   = "Open the monitored endpoint and review the certificate it serves."
+	nextADCS      = "Open the certificate and review the request in the history of the AD CS CA before requesting again."
+	nextTenant    = "Open [settings/tenants]. Check the tenant's database, key and backup, then restart the service."
+	nextListener  = "Check that no other service uses the port, or choose another one in [settings/server]. VERNIMP tries again every 30 seconds."
+	nextRelease   = "Do not install this release. "
 )
 
 // explanations is keyed by the condition without its suffix (the certificate
@@ -41,6 +42,7 @@ var explanations = map[string]explanation{
 	// Certificates.
 	"issuance_failed":  {"Issuance failed", "The certificate could not be issued.", "Open the certificate, read the cause of the failed order and correct it. An automatic renewal is tried again while the certificate is valid. Retry the order if you do not want to wait."},
 	"expiring":         {"Certificate expires soon", "The newest certificate version is close to expiry.", "Open the certificate and check why it has not been renewed. Renew it or upload a replacement before it expires."},
+	"expiring ended":   {"Certificate has ended", "The newest certificate version has ended.", "Open the certificate and check why it was not renewed. Renew it or upload a replacement."},
 	cause.RevokedInUse: {"Revoked certificate still in use", "A revoked certificate is still in use.", "Open the certificate and choose {Renew now}. The alert closes when a check shows the new version."},
 	cause.LeakedKey:    {"Leaked key still valid", "A leaked private key is still valid.", "Open the certificate and follow the steps under Replace the leaked key. The alert closes when every version with this key is revoked or expired."},
 	"approval_due":     {"Renewal needs approval soon", "The next renewal needs an approval before it can proceed.", "Open the certificate and give the required approval before the renewal is due."},
@@ -71,9 +73,12 @@ var explanations = map[string]explanation{
 	"name_mismatch": {"Certificate does not cover the name", "The address serves the intended certificate, but the certificate does not cover its name.",
 		"Open the system. Correct the name of the address or issue a certificate that covers it."},
 	cause.UnmanagedExpiring: {"Certificate outside VERNIMP expires soon", "A service on this computer uses a certificate that VERNIMP does not manage, and it expires soon.",
-		"Open the computer. Let VERNIMP manage the certificate, or replace it on the computer."},
-	"live_stale":    {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
-	"live_expiring": {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+		nextUnmanaged},
+	cause.UnmanagedExpiring + " ended": {"Certificate outside VERNIMP has ended", "A service on this computer uses a certificate that VERNIMP does not manage, and it has ended.",
+		nextUnmanaged},
+	"live_stale":          {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
+	"live_expiring":       {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
+	"live_expiring ended": {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
 	"delivery_window_expiry": {"Maintenance window opens too late", "A certificate expires before the next maintenance window can admit delivery.",
 		"Open the system and choose {Change the maintenance window}, or deliver the certificate now."},
 	"delivery_window_invalid": {"Invalid maintenance window", "The maintenance window is invalid.", "Open the system and choose {Change the maintenance window}. Automatic delivery waits until the window is correct."},
@@ -120,9 +125,14 @@ var explanations = map[string]explanation{
 		"Open the profile. Revoke the certificate it names at the CA and correct the template or the profile. Then choose {Go on}."},
 
 	// Agents.
-	"host_silent":          {"Agent does not contact VERNIMP", "The agent on this computer is not contacting VERNIMP. Deliveries to it wait.", "Check that the computer is running, its agent service is started and it can reach the agent address of this server."},
-	"worker_lease_unknown": {"Outcome of a step on the computer unknown", "The computer took a step and did not report the outcome. VERNIMP reads the result back before it repeats a change.", "Open the computer and check its connection and last report. Then check the certificate it serves."},
-	cause.HostSuspended:    {"Computer paused after a restore", "", "Open the computer. Compare its key fingerprint with the one shown on the computer, then choose {Compare and resume}."},
+	"host_silent": {"Agent does not contact VERNIMP", "The agent on this computer is not contacting VERNIMP. Deliveries to it wait.", "Check that the computer is running, its agent service is started and it can reach the agent address of this server."},
+	// What many silent computers have in common. Their number goes before the title.
+	"host_silent refused":   {"computers do not contact VERNIMP", "", "Open [settings/server] and add the network of these computers to the device networks of their environment, or correct their address."},
+	"host_silent everybody": {"computers do not contact VERNIMP", "", "Open [settings/server] and check the address and port for agents. Then check the firewall in front of this server."},
+	"host_silent network":   {"computers do not contact VERNIMP", "", "Check the connection, the firewall rules and the route between this network and the server."},
+	"host_silent several":   {"computers do not contact VERNIMP", "", "Look for what these computers have in common, such as an update, a shutdown or a firewall rule. Check on one of them that the agent service runs."},
+	"worker_lease_unknown":  {"Outcome of a step on the computer unknown", "The computer took a step and did not report the outcome. VERNIMP reads the result back before it repeats a change.", "Open the computer and check its connection and last report. Then check the certificate it serves."},
+	cause.HostSuspended:     {"Computer paused after a restore", "", "Open the computer. Compare its key fingerprint with the one shown on the computer, then choose {Compare and resume}."},
 	cause.HostIdentityExpiring: {"Agent identity expires soon", "",
 		"Check that the computer is running and that its agent service can reach the agent address of this server. The agent then renews by itself."},
 	cause.HostIdentityExpired: {"Agent identity expired", "The identity of the agent on this computer has expired. Deliveries to the computer wait.",
@@ -193,9 +203,6 @@ var explanations = map[string]explanation{
 		"Look in the firewall log for a client that opens many connections to this port, and block it. The alert closes after 10 minutes without a closed connection."},
 	"sign_in_certificate_expiry": {"Sign-in certificate needs renewal", "The certificate for sign-in with Microsoft expires soon or cannot be read. Sign-in stops when it expires.",
 		"Open [settings/signin] and choose {Prepare a replacement}. Register the new certificate in Entra, test it and activate it."},
-	cause.DestinationAddressesPending: {"Delivery is on hold", "Notifications are on hold for a channel because its destination address is not allowed yet.",
-		"Open [settings/notifications] and add the channel's private addresses."},
-	cause.NotificationChannelUnusable: {"Notification channel needs an edit", "Notifications are on hold for a channel because its destination cannot be used.", "Open [settings/notifications]. Edit the channel and save a usable destination."},
 	ConditionFailed: {"Notification delivery failed", "The notification channel could not confirm delivery.",
 		"Open [settings/notifications]. Check the channel and send a test message before relying on it again."},
 	"report_held": {"Report waits for an explanation", "The report names an interruption, but not its cause. It is sent as soon as somebody enters the cause.",

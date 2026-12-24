@@ -1885,10 +1885,6 @@ paths:
                   type: string
                   maxLength: 128
                   description: Path suffix such as /fail. Empty sends healthy heartbeats only.
-                privateAddresses:
-                  allOf:
-                  - $ref: '#/components/schemas/PrivateDestinationAddresses'
-                  description: Omit to keep the current list. Send an empty array to allow only public addresses.
                 url:
                   type: string
                   maxLength: 4096
@@ -11421,7 +11417,7 @@ paths:
       summary: Everything that needs somebody, one row per cause, and how many
       operationId: get_incidents
       description: >-
-        Built from the open alerts and the jobs that wait for a person. Every open alert the caller may see is in exactly one row; an alert that shares no repair with another is a row of its own. An alert that asks for an approval is left out once the approval is given. The alert and the job of one delivery or of one order are one row, also when their causes differ; the cause that blocks most is the one shown. A certificate that needs a person and has no row about that gets one without alerts and jobs, whatever other rows name it. Its renewal and what each of its systems serves are judged apart: a delivery or a rollback says nothing about the renewal, and only an order whose next attempt comes before the end stands in for a renewal that is overdue. A near end alone is no such need: it is one when the renewal is more than an hour overdue, or when less than a third of the lifetime is left and nothing is planned. An alert that only says that the certificate ends joins the row that says why. An order that waits for a decision at its certificate authority and a newest version that nothing delivers are such needs too. A restore under review is always said. Further rows are requests that the caller can decide, a setup of a system that waits for a person (unless a row about its job says so), a backup that is not confirmed, notification channels that cannot be used and, for a session of a platform administrator in tenant mode, the open alerts of the installation. count is the number for the console: the heading of the overview and the bell show it. Order: the restore, urgent rows, the earliest end date, then rows without one by age; hidden rows last. Reads only.
+        Built from the open alerts and the jobs that wait for a person. Every open alert the caller may see is in exactly one row; an alert that shares no repair with another is a row of its own. An alert that asks for an approval is left out once the approval is given. The alert and the job of one delivery or of one order are one row, also when their causes differ; the cause that blocks most is the one shown. A certificate that needs a person and has no row about that gets one without alerts and jobs, whatever other rows name it. Its renewal and what each of its systems serves are judged apart: a delivery or a rollback says nothing about the renewal, and only an order whose next attempt comes before the end stands in for a renewal that is overdue. A near end alone is no such need: it is one when the renewal is more than an hour overdue, or when less than a third of the lifetime is left and nothing is planned. An alert that only says that the certificate ends joins the row that says why. An order that waits for a decision at its certificate authority and a newest version that nothing delivers are such needs too. A restore under review is always said. Further rows are requests that the caller can decide, a setup of a system that waits for a person (unless a row about its job says so), a backup that is not confirmed, notification channels that cannot be used and, for a session of a platform administrator in tenant mode, the open alerts of the installation. count is the number for the console: the heading of the overview and the bell show it. Four or more computers whose agents went silent no more than ten minutes one after another are one row with the cause code computers_silent. It names what they have in common, counts only what the caller may see, and its since is the earliest last contact. Of these, a computer whose certificate ends within a week keeps its own row, and four or more of them are a second, red row. The rows in the systems are not joined: they stay about the one system. Order: the restore, urgent rows, the earliest end date, then rows without one by age; hidden rows last. Reads only.
       x-role: viewer
       responses:
         '200':
@@ -11614,7 +11610,7 @@ paths:
         An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
         Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
         Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
-        Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors.
+        Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors. A certificate that its service renews by itself opens it only when an inspection shows that this did not happen.
         Consumer warnings report a window opening at or after expiry, the last observed leaf nearing expiry, or missing or outdated endpoint evidence. Stored observations never verify a new delivery.
       operationId: get_alerts
       x-role: viewer
@@ -12404,6 +12400,61 @@ paths:
       responses:
         '204': {description: Rule deleted}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/overview-mail:
+    get:
+      summary: Show what became of the last summaries, and the overview mail as it would be now
+      operationId: get_overview_mail
+      description: Every summary rule without a team, environment or certificate filter sends this mail. The text comes from the same sources as the overview of the console and shows what the caller may read there.
+      x-role: viewer
+      parameters:
+        - {name: rule, in: query, description: Summary rule whose period and schedule the mail uses. Without it the mail covers the last week and names no schedule., schema: {type: string}}
+        - {name: channel, in: query, description: Channel of the rule. The mail covers the time since this channel accepted the last one. Without it the first channel of the rule., schema: {type: string}}
+      responses:
+        '200':
+          description: State of the last summary per rule and channel, and the mail
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sends, mail]
+                properties:
+                  sends: {type: array, items: {$ref: '#/components/schemas/NotificationSummaryState'}}
+                  mail:
+                    type: object
+                    additionalProperties: false
+                    required: [subject, text, html]
+                    properties:
+                      subject: {type: string}
+                      text: {type: string}
+                      html: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/overview-mail/send:
+    post:
+      summary: Send the overview mail as it is now to one address
+      operationId: send_overview_mail
+      description: The mail goes only to the given address, through the given mail channel. It is sent once and never repeated, and it does not count as the scheduled mail. If the last scheduled mail on this channel was given up, a new one to its regular recipients follows once this one is accepted. Refused while the instance is in restore quarantine.
+      x-role: admin
+      parameters: [{$ref: '#/components/parameters/CSRF'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [channel_id, to]
+              properties:
+                rule_id: {type: string, description: Summary rule whose period and schedule the mail uses. The channel must belong to it.}
+                channel_id: {type: string, description: A channel of the kind smtp.}
+                to: {type: string, maxLength: 254, description: One address.}
+      responses:
+        '200':
+          description: Sending attempted; inspect state for its outcome
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationResult'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/notification-outbox:
     get:
       summary: List recent notification outcomes newest first, without message bodies
@@ -12598,7 +12649,7 @@ paths:
   /api/v1/agent-packages/{platform}:
     get:
       summary: Download an agent kit from the running release
-      description: Administrator only. In tenant mode, administrator of the active tenant. The executables are the same for every tenant. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and the public root certificate and fingerprint that the agent will trust. Use format=root for that certificate alone, as PEM. In tenant mode it is the root of the active tenant. Every ZIP also contains SOURCE-AND-LICENSES.txt with the address of the source code and the license texts. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
+      description: Administrator only. In tenant mode, administrator of the active tenant. The executables are the same for every tenant. The default ZIP contains the manifest-checked executable and SHA256SUMS. For Windows, format=exe downloads the graphical NSIS installer embedded in this release when its agent matches the manifest. Use format=setup with one workerName to get the same bytes under a file name that says which server setup asks for its settings, VERNIMP-Setup_<name>_<port>_<first 16 digits of the root SHA-256>.exe. If that is longer than 200 characters, the file is called VERNIMP-Setup-Manual.exe and setup asks for the address and the SHA-256. Use format=configured with one workerName to get the matching installer or Linux binary, SHA256SUMS and vernimp-setup.json with the worker origin and the public root certificate and fingerprint that the agent will trust. Use format=root for that certificate alone, as PEM. In tenant mode it is the root of the active tenant. Every ZIP also contains SOURCE-AND-LICENSES.txt with the address of the source code and the license texts. No credentials, enrollment codes or host-specific grants are included. Missing packages return 404. A failed agent integrity check returns 409.
       x-role: admin
       parameters:
       - name: platform
@@ -12607,10 +12658,10 @@ paths:
         schema: {type: string, enum: [windows-amd64, linux-amd64, linux-arm64]}
       - name: format
         in: query
-        schema: {type: string, enum: [zip, exe, configured, root], default: zip}
+        schema: {type: string, enum: [zip, exe, setup, configured, root], default: zip}
       - name: workerName
         in: query
-        description: Required for configured packages. Choose one current worker_names entry returned by GET /api/v1/hosts.
+        description: Required for setup and configured. Choose one current worker_names entry returned by GET /api/v1/hosts.
         schema: {type: string}
       responses:
         '200':
@@ -12650,6 +12701,8 @@ paths:
                           state: {type: string}
                   worker_port: {type: string}
                   agent_root_sha256: {type: string, description: 'Administrators only. SHA-256 of the root that agents set up from here trust: the root of the tenant, or of the installation without tenants.'}
+                  agent_linux_setup_sha256: {type: object, additionalProperties: {type: string}, description: 'Administrators only. For each of worker_names, the SHA-256 of the setup script that GET /worker/v1/setup/{root} sends under that name.'}
+                  agent_windows_setup_file: {type: object, additionalProperties: {type: string}, description: 'Administrators only. For each of worker_names, the file name of the setup program that format=setup of GET /api/v1/agent-packages/windows-amd64 sends.'}
                   worker_names:
                     type: array
                     items: {type: string}
@@ -12819,17 +12872,74 @@ paths:
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/hosts/{id}/certificates-elsewhere:
+    get:
+      summary: Ways not to be warned about one certificate in use on a host
+      description: >-
+        For a certificate that a service of the host uses and nothing in VERNIMP renews or monitors: each service that uses
+        it, its issuer if the agent reported one, and the certificate itself. Each says how many warnings it ends now, on
+        this host and on every host. A choice already in force is left out. Empty if everything about the certificate is
+        quiet or no service uses it.
+      operationId: getCertificateElsewhereOptions
+      x-role: viewer
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: fingerprint, in: query, required: true, schema: {type: string}, description: SHA-256 fingerprint in lower case.}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [options]
+                properties:
+                  options:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [covers, value, here, everywhere]
+                      properties:
+                        covers: {type: string, enum: [service, issuer, certificate]}
+                        value: {type: string}
+                        name: {type: string, description: What people call it. Absent if a certificate has only an identifier for a name.}
+                        remains: {type: array, items: {type: string}, description: Services on this host that use the same certificate and keep warning about it.}
+                        here: {$ref: '#/components/schemas/CertificateWarningEffect'}
+                        everywhere: {$ref: '#/components/schemas/CertificateWarningEffect'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/certificates-elsewhere:
+    get:
+      summary: Everything VERNIMP does not warn about
+      description: >-
+        What administrators decided, with who, when and how many certificates each choice covers now.
+      operationId: listCertificatesElsewhere
+      x-role: viewer
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [choices]
+                properties:
+                  choices:
+                    type: array
+                    items: {$ref: '#/components/schemas/CertificateElsewhere'}
+        default: {$ref: '#/components/responses/Error'}
     put:
       summary: Turn warnings about certificates outside VERNIMP off or on
       description: >-
-        VERNIMP warns with unmanaged_expiring before a certificate expires that a service of the host uses and that
-        nothing in VERNIMP renews or monitors. This records that somebody renews it elsewhere, with who and when, and
-        closes the alert. Without a fingerprint it applies to every certificate on the host. A replacement is another
-        certificate and is watched again. Changes are recorded as worker.certificate_warnings_changed.
-      operationId: setHostCertificatesElsewhere
+        VERNIMP warns with unmanaged_expiring before a certificate expires that a service of a host uses and that nothing in
+        VERNIMP renews or monitors. This records that somebody renews it elsewhere, with who and when, and closes the alerts
+        that it covers. A choice about a service or an issuer also covers the certificates that come later. Changes are
+        recorded as worker.certificate_warnings_changed.
+      operationId: setCertificatesElsewhere
       x-role: admin
       parameters:
-        - {name: id, in: path, required: true, schema: {type: string}}
         - $ref: '#/components/parameters/CSRF'
       requestBody:
         required: true
@@ -12838,9 +12948,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [elsewhere]
+              required: [covers, value, elsewhere]
               properties:
-                fingerprint: {type: string, description: SHA-256 fingerprint in lower case. Empty or absent for the whole host.}
+                hostId: {type: string, description: The host. Empty or absent for every host.}
+                covers: {type: string, enum: [certificate, computer, service, issuer], description: computer needs a host.}
+                value: {type: string, description: 'The SHA-256 fingerprint, the service key of the inspection or the issuer name. Empty for computer.'}
                 elsewhere: {type: boolean, description: True stops the warnings. False starts them again.}
       responses:
         '204': {description: 'Saved, or the choice was already the requested one.'}
@@ -13449,6 +13561,35 @@ paths:
           headers:
             Vernimp-Agent-SHA256: {schema: {$ref: '#/components/schemas/WorkerFingerprint'}}
           content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+  /worker/v1/setup/{root}:
+    get:
+      summary: Load the setup for a computer that has no agent yet
+      description: >-
+        For the line that the console shows under Install an agent. It needs no identity and answers with public data only.
+        With the SHA-256 of an agent root it sends a shell script for the agent address in the Host header. The console shows
+        the SHA-256 of that script (agent_linux_setup_sha256 of GET /api/v1/hosts), and the line runs it only if it matches.
+        With .amd64 or .arm64 behind the root it sends the agent of the running release, which the script checks against the
+        SHA-256 it names. With .json behind the first 16 digits of the root it sends the public settings that the Windows
+        setup needs, the content of vernimp-setup.json for the address in the Host header. Digits with which more than one
+        root begins answer 404. In tenant mode the root selects the tenant. An unknown root and a suspended tenant answer 404. The
+        Host header counts for the script, the agent and the settings alike. A name that this server does not serve answers 421. A name
+        that it serves but that is not in the certificate for agents answers 404. At most 32 downloads run at once, more answer 503 with Retry-After.
+      security: []
+      parameters:
+        - {name: root, in: path, required: true, schema: {type: string, pattern: '^([0-9a-f]{64}(\.(amd64|arm64))?|[0-9a-f]{16}\.json)$'}}
+      responses:
+        '200':
+          description: The script, the agent or the settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, serverUrl, rootPem, rootSha256]
+            text/plain:
+              schema: {type: string}
             application/octet-stream:
               schema: {type: string, format: binary}
         default: {$ref: '#/components/responses/Error'}
@@ -14585,9 +14726,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [total, byFinding]
+                required: [total, byFinding, expiredInUse]
                 properties:
                   total: {type: integer, minimum: 0}
+                  expiredInUse:
+                    type: integer
+                    minimum: 0
+                    description: Unmanaged and candidate certificates that a network scan last saw at their place after they had ended. Replaced certificates and public logs do not count. 0 while no scan is active.
                   byFinding:
                     type: object
                     additionalProperties: {type: integer, minimum: 1}
@@ -14609,8 +14754,8 @@ paths:
       parameters:
       - name: match
         in: query
-        description: Outside includes unmanaged and candidate sightings.
-        schema: {type: string, enum: [outside, unmanaged, candidate, matched]}
+        description: Outside includes unmanaged and candidate sightings. Expired is the part of them that a network scan still saw in use after their end.
+        schema: {type: string, enum: [outside, unmanaged, candidate, matched, expired]}
       - name: finding
         in: query
         schema: {type: string}
@@ -15908,13 +16053,11 @@ components:
       properties:
         heartbeat:
           type: object
-          required: [enabled, intervalMinutes, failureSuffix, privateAddresses, urlConfigured, result]
+          required: [enabled, intervalMinutes, failureSuffix, urlConfigured, result]
           properties:
             enabled: {type: boolean}
             intervalMinutes: {type: integer}
             failureSuffix: {type: string}
-            privateAddresses: {$ref: '#/components/schemas/PrivateDestinationAddresses'}
-            privateAddressesPending: {type: boolean, description: True while the upgrade lookup holds heartbeat sends.}
             urlConfigured: {type: boolean}
             lastAttempt: {type: string, format: date-time}
             lastSuccess: {type: string, format: date-time}
@@ -16336,9 +16479,10 @@ components:
       allOf:
       - $ref: '#/components/schemas/DiscoveryCertificateFacts'
       - type: object
-        required: [certificateId, versionId]
+        required: [certificateId, name, versionId]
         properties:
           certificateId: {type: string}
+          name: {type: string, description: Name of the certificate in VERNIMP.}
           versionId: {type: string}
     DiscoveryManagedList:
       type: object
@@ -17140,15 +17284,38 @@ components:
         unassignedAdoptionDisabled: {type: boolean, description: True when unassigned adoption requests cannot be adopted.}
         certificatesElsewhere:
           type: array
-          description: The host detail only. Certificates that somebody renews outside VERNIMP, so VERNIMP does not warn about them. An entry without a fingerprint stands for every certificate on the host.
+          description: The host detail only. Certificates that somebody renews outside VERNIMP, so VERNIMP does not warn about them. Choices for every host are included.
+          items: {$ref: '#/components/schemas/CertificateElsewhere'}
+        certificateStates:
+          type: array
+          description: The host detail only. Certificates that open no warning, and why.
           items:
             type: object
             additionalProperties: false
-            required: [by, at]
+            required: [fingerprint, state]
             properties:
               fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
-              by: {type: string, description: Who made the choice.}
-              at: {type: string, format: date-time}
+              state: {type: string, enum: [elsewhere, unsure], description: unsure means that the inspection could not tell whether the certificate is still in use.}
+    CertificateWarningEffect:
+      type: object
+      additionalProperties: false
+      required: [ends]
+      properties:
+        ends: {type: integer, minimum: 0, description: How many warnings end now.}
+        services: {type: array, items: {type: string}, description: Services that become quiet. Only for an issuer.}
+    CertificateElsewhere:
+      type: object
+      additionalProperties: false
+      required: [covers, value, by, at]
+      properties:
+        hostId: {type: string, description: Absent for every host.}
+        host: {type: string}
+        covers: {type: string, enum: [certificate, computer, service, issuer]}
+        value: {type: string}
+        name: {type: string}
+        by: {type: string, description: Who made the choice.}
+        at: {type: string, format: date-time}
+        count: {type: integer, minimum: 0, description: How many certificates it covers now. Only in the list.}
     HostEnrollmentCode:
       type: object
       required: [id, name, environment, createdAt, uses, devices]
@@ -17655,23 +17822,12 @@ components:
         bindings_failed: {type: integer, minimum: 0}
         bindings_in_progress: {type: integer, minimum: 0}
         bindings_not_verified: {type: integer, minimum: 0}
-    PrivateDestinationAddresses:
-      type: array
-      items: {type: string}
-      description: >
-        RFC 1918 IPv4 or unique local IPv6 addresses and CIDR ranges. Zone IDs are refused and CIDRs are masked on save.
-        An empty list permits public addresses, which here excludes private ranges and unusable, broadcast, multicast,
-        loopback, link-local and metadata addresses, 100.64.0.0/10, 198.18.0.0/15, 240.0.0.0/4, 192.0.0.0/24,
-        fec0::/10, 2001:db8::/32, and local-use NAT64 64:ff9b:1::/48.
-        The guard checks embedded IPv4 addresses in standard forms including SIIT. Local-use NAT64 needs
-        a deployment-specific prefix to interpret. Entries cannot override a blocked address.
     NotificationSettings:
       type: object
       description: Non-secret fields declared by the selected kind. Replace this object on update.
       additionalProperties: false
       properties:
         host: {type: string}
-        private_addresses: {$ref: '#/components/schemas/PrivateDestinationAddresses'}
         port: {type: integer, minimum: 1, maximum: 65535}
         tls_mode: {type: string, enum: [starttls, implicit]}
         username: {type: string, description: Optional SMTP login; requires password when set.}
@@ -17713,8 +17869,6 @@ components:
         kind: {type: string}
         settings: {$ref: '#/components/schemas/NotificationSettings'}
         secret_set: {type: object, additionalProperties: {type: boolean}, description: Present keys are set. An absent key is unset.}
-        private_addresses_pending: {type: boolean, description: True while the upgrade lookup holds delivery.}
-        private_addresses_unusable: {type: boolean, description: True when a stored destination needs an administrator edit before delivery can resume.}
     CustomerReportProvider:
       type: object
       additionalProperties: false
@@ -17874,7 +18028,7 @@ components:
         installation_wide: {type: boolean, default: false, description: 'Also send alerts about objects that have no owner team or no environment, such as backups, sign-in, updates and shared systems. An alert about a connection that also serves certificates outside the rule omits certificate_ids. With certificate_ids but no team or environment, hosts, connections and CA, DNS and ACME profiles stay excluded. Ignored without a team, environment or certificate filter. Not allowed for an expiry digest.'}
         reminder_hours: {type: integer, minimum: 0, maximum: 168, default: 0, description: Hours after acceptance before reminding about an open error. Zero disables reminders. Positive values require immediate failure notifications.}
         channel_ids: {type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: {type: string}}
-        delivery: {type: string, enum: [immediately, summary], description: An expiry digest is the sole event in its own daily or weekly summary rule.}
+        delivery: {type: string, enum: [immediately, summary], description: 'A summary without a team, environment or certificate filter is the overview mail. An expiry digest is the sole event in its own daily or weekly summary rule.'}
         schedule: {$ref: '#/components/schemas/NotificationSchedule'}
         expiry_days: {type: integer, minimum: 1, maximum: 365, default: 30, description: Expiry digest look-ahead in calendar days.}
         send_empty: {type: boolean, default: false, description: Send an expiry digest even when no certificate matches.}
@@ -18031,8 +18185,61 @@ components:
         next_action: {type: string}
         url: {type: string}
         summary: {$ref: '#/components/schemas/NotificationDigest'}
+        overview: {$ref: '#/components/schemas/NotificationOverview'}
         expiry_window: {$ref: '#/components/schemas/NotificationExpiryWindow'}
         group: {$ref: '#/components/schemas/NotificationAlertGroup'}
+    NotificationOverview:
+      type: object
+      description: In a summary of a rule without filters. What the mail says, by section.
+      additionalProperties: false
+      required: [from, through, next, schedule, needs, done, solved, coming, unplanned, also, audit_head]
+      properties:
+        from: {type: string, format: date-time, description: Begin of the time that done and solved cover.}
+        through: {type: string, format: date-time, description: When the summary was written. The next one starts here.}
+        next: {type: string, format: date-time, description: When the next summary follows.}
+        schedule: {$ref: '#/components/schemas/NotificationSchedule'}
+        needs: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        first_end: {type: string, format: date-time, description: The earliest end among the items under needs.}
+        done: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        solved: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        coming: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        unplanned: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        also: {$ref: '#/components/schemas/NotificationOverviewPart'}
+        truncated: {type: boolean, description: There was more than even the counts have.}
+        audit_head: {type: object, additionalProperties: false, required: [seq, hash], properties: {seq: {type: integer}, hash: {type: string}}}
+    NotificationOverviewPart:
+      type: object
+      additionalProperties: false
+      required: [count, items]
+      properties:
+        count: {type: integer, minimum: 0, description: May be larger than the number of items.}
+        unread: {type: boolean, description: The source did not answer. The part is incomplete.}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, text, url]
+            properties:
+              title: {type: string}
+              text: {type: string}
+              at: {type: string, format: date-time}
+              url: {type: string}
+              page_name: {type: string, description: Name of the page the link opens.}
+    NotificationSummaryState:
+      type: object
+      description: What became of the last summary of a rule on one channel. The state is unknown if any attempt may have been accepted, also when a later one was refused.
+      additionalProperties: false
+      required: [rule_id, channel_id, state, at]
+      properties:
+        rule_id: {type: string}
+        channel_id: {type: string}
+        state: {$ref: '#/components/schemas/NotificationState'}
+        at: {type: string, format: date-time, description: When it reached this state.}
+        sent_at: {type: string, format: date-time, description: When the receiver last accepted a summary.}
+        next_at: {type: string, format: date-time, description: Next attempt with the same message.}
+        again_at: {type: string, format: date-time, description: When a new summary replaces one that was given up. Absent if that one may have arrived. A successful test of the channel brings it forward.}
+        cause: {type: string}
     NotificationAlertGroup:
       type: object
       description: Four or more waiting alerts with the same event, object type and cause. The message then has no object of its own.
@@ -22207,7 +22414,7 @@ components:
       additionalProperties: false
       required: [id, level, failed, urgent, installation, hidden, title, summary, cause, nextStep, page, object, certificates, systems, firstEnd, since, nextAttemptAt, alerts, jobs]
       properties:
-        id: {type: string, description: Stays the same while the cause stays.}
+        id: {type: string, description: Stays the same while the cause stays. The row of many silent computers gets another one when the first of them is back.}
         level: {type: string, enum: [red, amber]}
         failed: {type: boolean, description: A renewal or a delivery has failed.}
         urgent: {type: boolean, description: 'Comes before every date: a restore under review, a key or certificate that must not be used any longer, or an error without an end date.'}
