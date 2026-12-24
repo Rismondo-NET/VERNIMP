@@ -100,14 +100,14 @@ func mark(t *testing.T) {
     }
     Assert-WorkerCoverage @{ ShardCount = 1; ShardIndex = 1; WorkersPerShard = 2 }
     $diagnostics = @(& $script -Parallel @argsForPlan 6>&1)
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    if ($env:VERNIMP_LOCAL_QA_FAST -cne '0') {
         if (@($diagnostics -match 'E2E compile: [0-9]+ ms').Count -ne 1 -or
             @($diagnostics -match 'peak RSS: 1234 KiB').Count -ne 6 -or
             @($diagnostics -match 'slow test: TestCase').Count -lt 6) {
             throw 'Missing E2E timing or memory evidence.'
         }
     }
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    if ($env:VERNIMP_LOCAL_QA_FAST -cne '0') {
         # The log of a CI run gives the same weights, with its time stamps.
         $printed = @("$($diagnostics -join "`n")" -split "`n" -cmatch '^--- PASS: TestCase')
         if ($printed.Count -ne 13) { throw 'Missing the time of a test.' }
@@ -116,6 +116,15 @@ func mark(t *testing.T) {
         if ($again.Count -ne 2 -or $again.TestCase1 -ne 100) { throw 'Unexpected weights from a CI log.' }
     }
     Assert-WorkerCoverage ($argsForPlan + @{ Parallel = $true })
+    # Without a number of shards, the room of this computer decides it.
+    & $script 6>$null
+    Assert-WorkerCoverage @{}
+    $ast = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
+    . ([scriptblock]::Create($ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -ceq 'Get-WorkerRoom' }, $true).Extent.Text))
+    foreach ($case in @(4, 16GB, $true, 3), @(4, 6GB, $false, 3), @(4, 5GB, $true, 2), @(24, 9GB, $false, 8), @(64, 256GB, $true, 8), @(24, 3.5GB, $false, 3), @(1, 64GB, $false, 1), @(8, 0, $false, 1)) {
+        $got = Get-WorkerRoom $case[0] $case[1] $case[2]
+        if ($got -ne $case[3]) { throw "Room for $got workers with $($case[0]) processors and $($case[1]) bytes, not $($case[3])." }
+    }
     # A filter from outside or a listing with foreign lines must stop every run.
     $flags = $env:GOFLAGS
     foreach ($filter in '-run=TestCase1', '-short', '"-test.skip=TestCase1"') {
@@ -133,7 +142,7 @@ func mark(t *testing.T) {
         if ($message -cnotlike $fault.Value) { throw "Faulty test list: $message" }
     }
     Set-Content -LiteralPath "$pkg/shards_test.go" -Value $main
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    if ($env:VERNIMP_LOCAL_QA_FAST -cne '0') {
         # A zero exit without pass events must not count as coverage.
         Set-Content -LiteralPath "$pkg/empty-run" -Value 'test'
         $rejected = $false

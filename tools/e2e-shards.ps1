@@ -4,8 +4,10 @@
   Discover and verify the e2e test shards, then run all or one of them.
 .DESCRIPTION
   -Plan writes the shard matrix for GitHub Actions without running tests.
-  -ShardIndex runs one shard (one-based). -Parallel runs the shards in
-  separate Go processes. -WorkersPerShard splits each CI job into independent
+  -ShardIndex runs one shard (one-based). Without it all shards run, each in a
+  Go process of its own, as many at a time as this computer has room for.
+  -ShardCount 1 runs a single process. -Parallel starts all shards at once
+  whatever the room. -WorkersPerShard splits each CI job into independent
   Go processes. Linux runs with the race detector.
   -TimingLog reads verbose Go logs, or the logs of all E2E jobs of one CI run,
   and prints new weights.
@@ -46,6 +48,21 @@ if ($IsLinux) {
     $timeout = '60m'
 }
 
+# A worker waits a lot: it uses one to two processors and about 500 MB, up to
+# 1.7 GB with the race detector. CI runs three on four processors. In a job
+# object or container, only its own processors and memory count here.
+function Get-WorkerRoom([int] $Processors, [long] $FreeBytes, [bool] $Race) {
+    $byMemory = [Math]::Floor($FreeBytes / ($Race ? 2GB : 1GB))
+    [Math]::Clamp([int][Math]::Min([Math]::Floor($Processors * 3 / 4), $byMemory), 1, 8)
+}
+$room = 1
+if ($PSCmdlet.ParameterSetName -ceq 'All') {
+    [GC]::Collect() # measures the memory
+    $memory = [GC]::GetGCMemoryInfo()
+    $room = Get-WorkerRoom ([Environment]::ProcessorCount) ($memory.TotalAvailableMemoryBytes - $memory.MemoryLoadBytes) $IsLinux
+    if (!$PSBoundParameters.ContainsKey('ShardCount')) { $ShardCount = $room }
+}
+
 if ($ShardIndex -gt $ShardCount) {
     throw "Shard $ShardIndex is outside the configured range 1..$ShardCount."
 }
@@ -68,7 +85,7 @@ trap {
     break
 }
 $phase = [Diagnostics.Stopwatch]::StartNew()
-if ($runs -and $env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+if ($runs -and $env:VERNIMP_LOCAL_QA_FAST -cne '0') {
     $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-e2e-')
     $binary = Join-Path $buildDir.FullName 'e2e.test.exe'
     go -C $root test -c @goFlags -o $binary $package
@@ -210,7 +227,7 @@ if ($ReplayLog) {
 $selected = @($workers | Where-Object { !$ShardIndex -or $_.Index -eq $ShardIndex })
 $expected = if ($ShardIndex) { $WorkersPerShard } else { $workerCount }
 if ($selected.Count -ne $expected) { throw "Expected $expected workers, selected $($selected.Count)." }
-$throttle = if ($Parallel) { $workerCount } else { $WorkersPerShard }
+$throttle = if ($Parallel) { $workerCount } else { [Math]::Max($room, $WorkersPerShard) }
 if ($IsLinux) {
     $cpuStart = [long[]]((Get-Content -LiteralPath /proc/stat -TotalCount 1) -split '\s+' | Select-Object -Skip 1 -First 8)
 }

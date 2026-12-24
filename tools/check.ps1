@@ -5,7 +5,8 @@
 .DESCRIPTION
   Formatting, module tidiness, build, vet, the repository rules (one clock, no
   skipped tests, architecture), then the Go suite with its duration. Locally,
-  this runs all end-to-end shards (use -E2EParallel to run them concurrently).
+  this runs all end-to-end shards, as many at a time as the computer has room
+  for (-E2EParallel starts all of them at once, -E2EShardCount 1 only one).
   The race detector needs cgo and runs on Linux (CI, or this script under WSL).
   CI splits this script into jobs. -Preflight runs what needs no package suite,
   once. The jobs of -PackageSuite only test: "other" takes every package without

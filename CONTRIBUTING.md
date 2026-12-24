@@ -28,11 +28,13 @@ Run the full checks for the platforms your change affects. Keep all tests enable
 
 On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard runners, and a last one that needs all of them. One job does what needs no test suite: formatting, module tidiness, build, vet, the controls of the test split, the history scan and the Windows setup. The large packages `app`, `authn`, `backup`, `splitrecovery` and `store` are divided into groups, which four jobs share. One job tests all other packages. Each end-to-end job verifies the full assignment before running its three workers. Windows runners test the console, agent and worker. All jobs must pass: `tools/test-ci-gate.ps1` proves that a missing, skipped or cancelled job fails the run. No job uses a cache. The local command above still runs the complete suite for the current platform.
 
-Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
+The end-to-end tests run in several processes, as many as the processors and the free memory allow, at most eight. `-E2EShardCount 1` runs a single one. The runner builds one binary for all of them, with the race detector on Linux, and checks every assigned test name against the results.
+
+Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once.
 
 On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
 
-Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
+Unset the variable to disable these runner options. The value `0` also gives every end-to-end process a build of its own. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
 
 ### Checking a view while editing
 
