@@ -304,7 +304,7 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
         } else { Write-Host ('Installed code is unchanged. Digest: ' + (Get-WorkerCodeDigest $Directory)) }
         Set-WorkerMode $Directory $readOnly
         if ($Mode -ceq 'delivery') { Save-WorkerRoleConsent $Directory }
-        if ($Mode -ceq 'read-only') { [IO.File]::Delete((Join-Path $Directory 'delivery-consent.json')); Remove-WorkerInitializeConsent $Directory; Remove-WorkerEnrollmentConsent $Directory }
+        if ($Mode -ceq 'read-only') { Remove-WorkerHostConsent $Directory }
         Write-Host (Format-WorkerModeStatement $before $readOnly)
         $done = $true
     } finally {
@@ -320,10 +320,15 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
     }
     if ($restartFailed) { throw 'worker_task_restart_failed' }
 }
+# The words for a failure, or what the failure itself says where there are none. Never nothing.
+function Get-WorkerFailureText([string] $Message) {
+    $text = Get-WorkerEventText $Message
+    if ($text -ceq '') { return $Message }
+    return $text
+}
 function Get-WorkerUpgradeAdvice([string] $Message, [string] $Directory) {
     # What to say when a run on an existing installation did not finish.
-    $text = Get-WorkerEventText $Message
-    if ($text -ceq '') { $text = $Message }
+    $text = Get-WorkerFailureText $Message
     if ($Message -ceq 'worker_task_restart_failed') { $text } else { 'The upgrade did not finish. ' + $text }
     'This host already has a worker: do not uninstall it and do not delete anything in its state directory. Status-Worker.ps1 shows the installed version and mode. Correct the cause and run the installer again.'
     if ([IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))) {
@@ -463,9 +468,26 @@ function Test-WorkerInitializeConsent([string] $Directory, [datetime] $Utc) {
 function Assert-WorkerInitializeConsent([string] $Directory, [datetime] $Utc) {
     if (!(Test-WorkerInitializeConsent $Directory $Utc)) { throw 'worker_initialize_consent_required' }
 }
-function Remove-WorkerInitializeConsent([string] $Directory) {
-    # A consent left behind only allows what the server still has to approve on its own.
-    try { [IO.File]::Delete((Join-Path $Directory 'initialize-consent.json')) } catch { }
+function Remove-WorkerInitializeConsent([string] $Directory) { Remove-WorkerHostConsent $Directory @('initialize-consent.json') }
+function Close-WorkerInitializeConsent($Context) {
+    # The setup it was given for has ended, and that result stands. A consent left behind ends by itself within
+    # a day and only allows what the server still has to approve on its own. Returns whether it is gone.
+    try { Remove-WorkerInitializeConsent $Context.Directory; return $true }
+    catch {
+        try { Write-WorkerLog $Context 'worker_consent_not_withdrawn' } catch { }
+        return $false
+    }
+}
+# Withdraws what the administrator of this computer allowed on it. One that can't be removed does not keep the
+# others, and only what is gone counts as withdrawn.
+function Remove-WorkerHostConsent([string] $Directory, [string[]] $Names = @('delivery-consent.json','initialize-consent.json','enrollment-consent.json')) {
+    $left = $false
+    foreach ($name in $Names) {
+        $path = Join-Path $Directory $name
+        try { [IO.File]::Delete($path) } catch { $left = $true }
+        if ([IO.File]::Exists($path)) { $left = $true }
+    }
+    if ($left) { throw 'worker_consent_not_withdrawn' }
 }
 # The host administrator's consent to certificate requests through this computer's account. Without
 # it, and without adcs-operations.json, no server can make this agent request a certificate.
@@ -484,10 +506,7 @@ function Test-WorkerEnrollmentConsent([string] $Directory) {
         return ($consent.kinds -is [array] -and 'adcs' -cin $consent.kinds)
     } catch { return $false }
 }
-function Remove-WorkerEnrollmentConsent([string] $Directory) {
-    # Not swallowed: a consent that stays behind must not be reported as revoked.
-    [IO.File]::Delete((Join-Path $Directory 'enrollment-consent.json'))
-}
+function Remove-WorkerEnrollmentConsent([string] $Directory) { Remove-WorkerHostConsent $Directory @('enrollment-consent.json') }
 function Get-WorkerEnrollmentWarning {
     return @(
         'This allows VERNIMP to request certificates from Microsoft AD CS through this computer.'
@@ -1381,7 +1400,7 @@ $script:WorkerLocalEvents = @(
     'worker_mode_invalid','worker_mode_no_console','worker_system_path_unavailable','iis_hold_set','iis_hold_cleared','http_sys_app_cleared','http_sys_settings_unread','service_next_start',
     'service_change_held','service_change_cleared','service_key_right_left','adfs_communications_changed',
     'worker_hold_no_console','worker_hold_clear_cancelled','worker_hold_busy','transport_failed',
-    'ldaps_init_closed','worker_ldaps_init_no_console','worker_ldaps_init_close_cancelled','worker_ldaps_init_busy',
+    'worker_consent_not_withdrawn','ldaps_init_closed','worker_ldaps_init_no_console','worker_ldaps_init_close_cancelled','worker_ldaps_init_busy',
     'worker_ldaps_init_changed','worker_ldaps_init_unreadable','worker_ldaps_init_entry_present',
     'worker_ldaps_init_place_changed','worker_ldaps_init_place_unknown',
     'report_unknown','fatal','upgrade_dead_intent','pfx_rollback_uncertain','adcs_receipt_cleanup_failed'
@@ -1509,7 +1528,8 @@ $script:WorkerEventText = @{
     worker_hold_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). No hold was released. Run the script in an interactive elevated PowerShell console.'
     worker_hold_clear_cancelled = 'CLEAR was not typed. No hold was released.'
     worker_hold_busy = 'The worker is running an operation. No hold was released; run the script again.'
-    ldaps_init_closed = 'A host administrator closed an unfinished first LDAPS setup. The NTDS Personal store was not changed, and the local consent to a first setup was withdrawn.'
+    worker_consent_not_withdrawn = 'A permission given on this computer could not be withdrawn, because another program uses its file. It may still count. Close that program or wait a minute, then withdraw it again.'
+    ldaps_init_closed = 'A host administrator closed an unfinished first LDAPS setup. The NTDS Personal store was not changed.'
     worker_ldaps_init_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). The first LDAPS setup stays open. Run the script in an interactive elevated PowerShell console.'
     worker_ldaps_init_close_cancelled = 'CLEAR was not typed. The first LDAPS setup stays open.'
     worker_ldaps_init_busy = 'The worker is running an operation. The first LDAPS setup stays open; run the script again.'

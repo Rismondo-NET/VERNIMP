@@ -268,7 +268,7 @@
 
   function consentInstructions(flow) {
     return html`On <strong>${flow.hostName}</strong>, run <strong>VERNIMP-Setup.exe</strong> as administrator.
-      Under <strong>First LDAPS setup on this domain controller</strong>, type <code>INITIALIZE</code> and choose
+      If it opens with <strong>Delivery to services on this computer</strong>, allow delivery there first. Under <strong>First LDAPS setup on this domain controller</strong>, type <code>INITIALIZE</code> and choose
       <strong>Allow for 24 hours</strong>. Return here and check again.`;
   }
 

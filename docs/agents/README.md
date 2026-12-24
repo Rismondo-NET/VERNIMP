@@ -553,7 +553,16 @@ After the console checks the selection, choose **Review delivery…** to review 
 
 - **Check LDAPS setup…** only reads. If one certificate is already selected in `NTDS\My` and port 636 serves it, no first setup is needed: ordinary delivery rotates it.
 - **Adoption** pins the certificate port 636 already serves. Nothing is imported. **First activation** is offered only when port 636 serves nothing and Windows has no other certificate it could select; only then is the version imported with its private key.
-- **Local consent for first activation or older agents.** Run `VERNIMP-Setup.exe` again as an administrator. On **First LDAPS setup on this domain controller**, type `INITIALIZE` and choose **Allow for 24 hours**. **Revoke consent** withdraws it. The consent needs delivery to LDAPS to be allowed on the host already. It ends after 24 hours or with the first setup that completes. Renewals do not need it.
+- **Local consent for first activation or older agents.** Run `VERNIMP-Setup.exe` again as an administrator. On **First LDAPS setup on this domain controller**, type `INITIALIZE` and choose **Allow for 24 hours**. **Revoke consent** withdraws it. If the page says that this failed, another program uses the file and the consent may still count: try again. It ends after 24 hours or with the first setup that completes. Renewals do not need it.
+- **Delivery to LDAPS must be allowed.** To renew only LDAPS, allow delivery for this computer in the console and select only LDAPS under **Edit service roles**. Nothing has to be allowed on the computer for that.
+- **The decision on the computer.** On the LDAPS page of setup, **Delivery…** opens **Delivery to services on this computer**. Every Windows computer has this page. Without the domain controller role, **Delivery…** is on the page for certificate requests. It has three states:
+  - **Set in VERNIMP**: nothing is set on the computer. The selection in the console counts. Without one, only IIS, Remote Desktop Gateway and the Remote Desktop listener may be changed.
+  - **Stopped**: the agent changes the certificate of no Windows service, whatever is selected in the console. Setup then opens with this page.
+  - **Allowed on this computer**: the services that the page lists. On a domain controller this is more than LDAPS. A selection in the console counts instead of it.
+
+  To lift a stop, run `VERNIMP-Setup.exe` again as an administrator on that computer. The console can't do it.
+
+  **Stop delivery** also withdraws the permissions for the first LDAPS setup and for certificate requests. Requests listed in `adcs-operations.json` stay allowed until that file is removed. To allow delivery on the computer, type `ENABLE` and choose **Allow delivery**. An earlier selection in the console then counts again at once. Setup refuses to allow it while Module Logging or Transcription of PowerShell is on.
 - The start in the console asks for a reason and a fresh password or Microsoft sign-in, and creates a single-use approval that is spent on that one job at once. A first setup has no rollback.
 - If a first setup stays unfinished after its job has ended, and `NTDS\My` holds no entry of the agent, close the record with `Clear-WorkerHold.ps1 -LdapsSetup` in an elevated console (type `CLEAR`). It checks the store and port 636 again and changes nothing but the agent's journal.
 
@@ -879,7 +888,7 @@ A Windows agent on a domain-joined computer can request certificates from Micros
 
 - In the setup wizard, open **Enrollment code and certificate requests** and select **Allow certificate requests to Microsoft AD CS through this computer**. It is off by default. Silent setup never turns it on.
 - On an installed agent, run `VERNIMP-Setup.exe` again and choose **Allow requests**. **Stop allowing** withdraws it.
-- On a domain controller, setup opens with the LDAPS page. Choose **Certificate requests…** there first.
+- While delivery is stopped on the computer, setup opens with the page for delivery. On a domain controller it otherwise opens with the page for the first LDAPS setup. Choose **Certificate requests…** there first.
 
 **The agent must not be read-only.** An agent that runs as a Windows service follows the mode in the console, so **Allow delivery…** on the host is enough. An agent that runs as a scheduled task, installed with `Install-Worker.ps1`, also has a mode of its own on the computer. It starts read-only, and the console cannot change or show that. Such an agent reads the templates and reports that requests are allowed, but refuses each request with `worker_read_only`. `Status-Worker.ps1` shows it as **Local mode**. To change it, a local administrator extracts the Windows agent ZIP from **Agents**, opens Windows PowerShell as administrator in that folder and runs the installer again with the values of the installation:
 

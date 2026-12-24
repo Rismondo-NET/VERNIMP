@@ -2,7 +2,7 @@
 # Run in an in-process runspace. WizardData is supplied by the UI. No code
 # passes through command arguments, process environments or temporary files.
 # Unattended.ps1 dot-sources this file with -Phase Define for the functions only.
-param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Update', 'Remove', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'ShowLdaps', 'ShowAdcs', 'Define')][string] $Phase)
+param([ValidateSet('Server', 'Check', 'Enrol', 'Install', 'Update', 'Remove', 'Return', 'AllowLdaps', 'RevokeLdaps', 'AllowAdcs', 'RevokeAdcs', 'AllowDelivery', 'RevokeDelivery', 'ShowLdaps', 'ShowAdcs', 'ShowDelivery', 'Define')][string] $Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . "$PSScriptRoot/Windows.ps1"
@@ -228,37 +228,126 @@ function Test-SetupDomainController {
     try { return (Get-Service -Name NTDS -ErrorAction Stop).Status -eq 'Running' } catch { return $false }
 }
 
-# The local consent to the first LDAPS setup (initialize_binding), offered only on an active agent
-# service of a domain controller: the state it can take effect in. It is the same consent as
-# Install-Worker -AllowLdapsInitialization, from the same functions. Returns $null when it does not
-# apply. Reads only; never sets, extends or implies a consent.
-function Get-SetupLdapsConsent([string] $Directory) {
-    if (!(Test-SetupDomainController)) { return $null }
+# What this computer says about deliveries to its Windows services, on an active agent service.
+# Stopped: the agent changes none of them, whatever VERNIMP selects. Allowed: the services of the
+# local permission. Neither: the selection in VERNIMP counts, which setup can't see. Returns $null when it does
+# not apply. Reads only.
+function Get-SetupDeliveryConsent([string] $Directory) {
     Assert-WorkerStateTree $Directory -ServiceInstalled
     $identity = Read-WorkerIdentityState $Directory
     try {
         Assert-WorkerFingerprint $identity.public_key
         if ($identity.client -ceq '') { return $null }
-        # A domain controller can also be the CA. Its other page is one button away.
-        $result = @{ Step = 'Ldaps'; Other = 'ShowAdcs'; Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin }
-        $root = $identity.root
+        $result = @{ Step = 'Delivery'; Key = $identity.public_key; Name = $identity.hostname; Address = $identity.origin; Allowed = $true }
     } finally { $identity.receipt.Dispose() }
-    $result.RoleConsent = $true
-    try { Assert-WorkerRoleConsent $Directory 'ldaps' } catch { $result.RoleConsent = $false }
+    $result.DomainController = Test-SetupDomainController
+    $result.Stopped = Test-WorkerRoleBlock $Directory
+    try { Assert-WorkerRoleConsent $Directory 'ldaps' } catch { $result.Allowed = $false }
+    $result.Held = !$result.Stopped -and !$result.Allowed -and (Test-SetupHeldFile (Join-Path $Directory 'delivery-consent.json'))
+    $result.LocalFile = [IO.File]::Exists((Join-Path $Directory 'adcs-operations.json'))
+    # A stop withdraws these two, so one of them beside a stop is a stop that did not finish.
+    if ($result.Stopped -and @('delivery-consent.json', 'initialize-consent.json' | Where-Object { [IO.File]::Exists((Join-Path $Directory $_)) }).Count) { Set-SetupUnfinished $result }
+    # The next page: the first LDAPS setup is for domain controllers, and not while delivery is stopped.
+    $result.Other = if ($result.Stopped -or !$result.DomainController) { 'ShowAdcs' } else { 'ShowLdaps' }
+    return $result
+}
+
+# What another program keeps closed can still count for the agent, so its page does not call it not allowed.
+function Test-SetupHeldFile([string] $Path) {
+    if (![IO.File]::Exists($Path)) { return $false }
+    try { [IO.File]::OpenRead($Path).Dispose(); return $false } catch [IO.FileNotFoundException] { return $false } catch { return $true }
+}
+
+# Stopping can be repeated until everything is withdrawn. Nothing has to be allowed for that.
+function Set-SetupUnfinished($State) {
+    $State.Unfinished = $true
+    $State.Message = 'Delivery is stopped, but a permission of this computer could not be withdrawn yet' +
+        $(if ($State.DomainController) { ', for example the one for the first LDAPS setup or for certificate requests' }) + '. Choose Stop delivery again in a minute.'
+}
+
+# A decision is about the agent on the page. Setup can stay open while the computer gets another one.
+function Test-SetupOtherAgent($State, $Fields) {
+    if ([string]$Fields['Key'] -ceq $State.Key) { return $false }
+    $State.Message = 'The agent of this computer is no longer the one that this page showed. Check the computer and the address, then decide again. Nothing was changed.'
+    return $true
+}
+
+# Allows or withdraws it the way Install-Worker -EnableDelivery and -ReadOnly do on a computer with the agent
+# service, with the same functions. Withdrawing also ends the two other permissions of this computer, and works
+# while PowerShell records. The consent is written before a local stop is lifted: a failure in between allows nothing.
+function Set-SetupDeliveryConsent([string] $Directory, [bool] $Allow, $Fields) {
+    try { $lock = Open-WorkerOperationLock $Directory }
+    catch {
+        $state = Get-SetupDeliveryConsent $Directory
+        if ($null -ne $state) { $state.Message = 'The agent is running an operation. Nothing was changed. Try again in a minute.' }
+        return $state
+    }
+    $done = $false; $left = $true
+    try {
+        $state = Get-SetupDeliveryConsent $Directory
+        if ($null -eq $state) { return $null }
+        if (Test-SetupOtherAgent $state $Fields) { return $state }
+        if ($Allow) {
+            if ([string]$Fields['Confirmation'] -cne 'ENABLE') { $state.Message = 'Type ENABLE in capital letters to allow delivery. Nothing was changed.'; return $state }
+            if ((Get-WorkerLoggingRefusal (Get-WorkerInstallerLoggingPolicy)) -cne '') {
+                $state.Message = 'Delivery can''t be allowed while Module Logging or Transcription of PowerShell is on for this computer, or setup can''t read whether it is. They could record what the agent does. Turn them off in Group Policy or in the settings of PowerShell 7, then try again. Nothing was changed.'
+                return $state
+            }
+            # A permission for the first LDAPS setup from before the stop must not come back with this one.
+            if ($state.Stopped) {
+                try { Remove-WorkerInitializeConsent $Directory } catch { $state.Message = 'An earlier permission for the first LDAPS setup could not be withdrawn, because another program uses its file. Delivery stays stopped. Try again in a minute.'; return $state }
+            }
+        }
+        try {
+            if ($Allow) {
+                Save-WorkerRoleConsent $Directory
+                [IO.File]::Delete((Join-Path $Directory 'roles-disabled'))
+            } else {
+                # Stopping again only withdraws what was left.
+                if (!$state.Stopped) { Write-WorkerText (Join-Path $Directory 'roles-disabled') 'disabled' }
+                # A scheduled task left from before the service has a mode of its own. Neither keeps the other
+                # from being done.
+                try { Remove-WorkerHostConsent $Directory; $left = $false }
+                finally { if ($null -ne (Get-OwnedWorkerTask $Directory)) { Set-WorkerMode $Directory $true } }
+            }
+            $done = $true
+        } catch { }
+    } finally { $lock.Dispose() }
+    $state = Get-SetupDeliveryConsent $Directory
+    if ($null -eq $state) { return $null }
+    if (!$Allow -and !$done -and $state.Stopped) {
+        Set-SetupUnfinished $state
+        if (!$left) { $state.Message = 'Delivery is stopped and the permissions of this computer are withdrawn, but an old scheduled task of the agent could not be checked or set to inspect only. Choose Stop delivery again in a minute.' }
+        return $state
+    }
+    if (!$done -or $state.Allowed -ne $Allow -or $state.Stopped -eq $Allow) { $state.Message = 'Setup could not finish the change. This page shows what is allowed now. Try again.'; return $state }
+    if (!$Allow) { $state.Changed = 'Revoked' }
+    elseif ($state.DomainController) { $state = Get-SetupLdapsConsent $Directory; $state.Changed = 'Delivery' }
+    else { $state.Changed = 'Allowed' }
+    return $state
+}
+
+# The local consent to the first LDAPS setup (initialize_binding). While delivery is stopped it could not take
+# effect, so that decision comes first, on its own page. It is the same consent as Install-Worker
+# -AllowLdapsInitialization, from the same functions. Reads only; never sets, extends or implies a consent.
+# Other computers have only the decision before it: $null unless delivery is stopped there.
+function Get-SetupLdapsConsent([string] $Directory) {
+    $result = Get-SetupDeliveryConsent $Directory
+    if ($null -eq $result -or $result.Stopped) { return $result }
+    if (!$result.DomainController) { return $null }
+    # A domain controller can also be the CA. Its other page is one button away.
+    $result.Step = 'Ldaps'; $result.Other = 'ShowAdcs'
     $until = Get-WorkerInitializeConsentUntil $Directory (& (New-WorkerClock).Utc)
     $result.Until = if ($null -ne $until) { ConvertTo-WorkerUtc $until } else { '' }
+    $result.Unread = $null -eq $until -and (Test-SetupHeldFile (Join-Path $Directory 'initialize-consent.json'))
     $result.Warning = Get-WorkerInitializeWarning
-    # Without local LDAPS delivery the consent could not take effect. That separate consent is given
-    # with the installer from the Windows agent ZIP in Agents; these are the values it must repeat.
-    $quote = { param([string] $Value) "'" + $Value.Replace("'", "''") + "'" }
-    $result.DeliveryCommand = '.\Install-Worker.ps1 -ServerUrl ' + (& $quote $result.Address) + ' -HostName ' + (& $quote $result.Name) +
-        ' -RootFile ' + (& $quote (Join-Path $Directory 'root.cer')) + ' -RootFingerprint ' + (& $quote $root) + ' -EnableDelivery'
     return $result
 }
 
 # Allows (typed INITIALIZE, 24 hours, never over a consent in force) or revokes that consent under the
 # operation lock, as Install-Worker does. Every outcome returns the state read again afterwards.
 function Set-SetupLdapsConsent([string] $Directory, [bool] $Allow, $Fields) {
+    $left = $false
     try { $lock = Open-WorkerOperationLock $Directory }
     catch {
         $state = Get-SetupLdapsConsent $Directory
@@ -268,15 +357,18 @@ function Set-SetupLdapsConsent([string] $Directory, [bool] $Allow, $Fields) {
     try {
         $state = Get-SetupLdapsConsent $Directory
         if ($null -eq $state) { return $null }
+        if (Test-SetupOtherAgent $state $Fields) { return $state }
         if ($Allow) {
-            if (!$state.RoleConsent) { $state.Message = 'Delivery to LDAPS is not allowed on this computer. Nothing was changed.'; return $state }
+            if ($state.Step -cne 'Ldaps') { $state.Message = 'Delivery is stopped on this computer. Nothing was changed.'; return $state }
             if ($state.Until -cne '') { $state.Message = 'The first LDAPS setup is already allowed. Nothing was changed.'; return $state }
             if ([string]$Fields['Confirmation'] -cne 'INITIALIZE') { $state.Message = 'Type INITIALIZE in capital letters to allow the first LDAPS setup. Nothing was changed.'; return $state }
             Save-WorkerInitializeConsent $Directory (& (New-WorkerClock).Utc) 24
-        } else { Remove-WorkerInitializeConsent $Directory }
+        } else { try { Remove-WorkerInitializeConsent $Directory } catch { $left = $true } }
     } finally { $lock.Dispose() }
     $state = Get-SetupLdapsConsent $Directory
-    if ($null -ne $state) { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
+    if ($null -eq $state) { return $null }
+    if ($left) { $state.Message = 'The consent could not be revoked, because another program uses its file. It may still count. Try again in a minute.' }
+    elseif ($state.Step -ceq 'Ldaps') { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
     return $state
 }
 
@@ -288,13 +380,16 @@ function Get-SetupAdcsConsent([string] $Directory) {
     try {
         Assert-WorkerFingerprint $identity.public_key
         if ($identity.client -ceq '') { return $null }
-        return @{
-            Step = 'Adcs'; Other = $(if (Test-SetupDomainController) { 'ShowLdaps' } else { '' }); Name = $identity.hostname; Address = $identity.origin; Allowed = Test-WorkerEnrollmentConsent $Directory
+        $result = @{
+            Step = 'Adcs'; Key = $identity.public_key; Other = $(if ((Test-SetupDomainController) -and !(Test-WorkerRoleBlock $Directory)) { 'ShowLdaps' } else { 'ShowDelivery' }); Name = $identity.hostname; Address = $identity.origin; Allowed = Test-WorkerEnrollmentConsent $Directory
             LocalFile = [IO.File]::Exists((Join-Path $Directory 'adcs-operations.json')); Warning = Get-WorkerEnrollmentWarning
         }
+        $result.Unread = !$result.Allowed -and (Test-SetupHeldFile (Join-Path $Directory 'enrollment-consent.json'))
+        return $result
     } finally { $identity.receipt.Dispose() }
 }
-function Set-SetupAdcsConsent([string] $Directory, [bool] $Allow) {
+function Set-SetupAdcsConsent([string] $Directory, [bool] $Allow, $Fields) {
+    $left = $false
     try { $lock = Open-WorkerOperationLock $Directory }
     catch {
         $state = Get-SetupAdcsConsent $Directory
@@ -302,11 +397,15 @@ function Set-SetupAdcsConsent([string] $Directory, [bool] $Allow) {
         return $state
     }
     try {
-        if ($null -eq (Get-SetupAdcsConsent $Directory)) { return $null }
-        if ($Allow) { Save-WorkerEnrollmentConsent $Directory } else { Remove-WorkerEnrollmentConsent $Directory }
+        $state = Get-SetupAdcsConsent $Directory
+        if ($null -eq $state) { return $null }
+        if (Test-SetupOtherAgent $state $Fields) { return $state }
+        if ($Allow) { Save-WorkerEnrollmentConsent $Directory } else { try { Remove-WorkerEnrollmentConsent $Directory } catch { $left = $true } }
     } finally { $lock.Dispose() }
     $state = Get-SetupAdcsConsent $Directory
-    if ($null -ne $state) { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
+    if ($null -eq $state) { return $null }
+    if ($left) { $state.Message = 'The permission could not be withdrawn, because another program uses its file. It may still count. Try again in a minute.' }
+    else { $state.Changed = if ($Allow) { 'Allowed' } else { 'Revoked' } }
     return $state
 }
 
@@ -368,9 +467,11 @@ function Test-SetupOtherRoot($Kept, [string] $Root) {
     return $null -ne $Kept -and !$Kept.Roots[-1].StartsWith($Root, [StringComparison]::Ordinal)
 }
 
-# Asks the server of this agent once whether it still accepts the key. $true only for its clear no: the
-# computer was removed, its request rejected or expired, or its tenant is suspended.
-function Test-SetupKeyRefused([string] $Directory) {
+# Asks the server of this agent once whether it still accepts the key. Refused only for its clear no: the
+# computer was removed, its request rejected or expired, or its tenant is suspended. Known when it reads the
+# key of a confirmed agent and refuses only the empty request. That says nothing about the source address or
+# about a suspended computer. Otherwise empty: no answer, or one that says neither.
+function Get-SetupKeyAnswer([string] $Directory) {
     $identity = $null; $context = $null
     try {
         Initialize-WorkerTls
@@ -386,12 +487,25 @@ function Test-SetupKeyRefused([string] $Directory) {
             $answer = Invoke-WorkerRequest $context 'claim' @{ receipt = $identity.receipt }
         }
         Clear-WorkerSecrets $answer.Value
-        return $answer.Status -eq 401
-    } catch { return $false }
+        if ($answer.Status -eq 401) { return 'Refused' }
+        if ($answer.Status -eq 400 -and $identity.client -cne '') { return 'Known' }
+        return ''
+    } catch { return '' }
     finally {
         if ($null -ne $context) { foreach ($part in @($context.Client, $context.Root)) { if ($null -ne $part) { $part.Dispose() } } }
         if ($null -ne $identity) { $identity.receipt.Dispose() }
     }
+}
+
+function Test-SetupKeyRefused([string] $Directory) { return (Get-SetupKeyAnswer $Directory) -ceq 'Refused' }
+
+# The last page: whether the server answered, and on a domain controller what this computer says about delivery.
+function Get-SetupDone([string] $Directory) {
+    $page = $null
+    # The agent is installed, whatever this finds out.
+    try { $page = Get-SetupDeliveryConsent $Directory } catch { }
+    return @{ Step = 'Done'; Known = (Get-SetupKeyAnswer $Directory) -ceq 'Known'
+        Delivery = $(if ($null -eq $page -or !$page.DomainController -or $page.Allowed -or $page.Held) { '' } elseif ($page.Stopped) { 'Stopped' } else { 'Console' }) }
 }
 
 # Ends this computer's part in its former server: the service, the identity, its key and every local
@@ -663,9 +777,31 @@ function Start-SetupTray([double] $Limit = 10) {
 function Add-SetupTrayResult([hashtable] $Result) {
     $tray = Start-SetupTray
     foreach ($key in $tray.Keys) { $Result[$key] = $tray[$key] }
-    # Completion screens explain when the first LDAPS setup of a domain controller can be allowed.
+    # A page that waits for the confirmation says what a domain controller needs after it.
     $Result.DomainController = Test-SetupDomainController
     return $Result
+}
+
+# A Windows session that ends while setup is open leaves the folder of that setup behind. Setup works in its own
+# folder, and Windows does not rename a folder that a program works in: one that can be renamed is left over.
+# One without the wizard is just being filled. One with anything that this setup does not have itself is not touched.
+# Deletes the files in it and the folder, never a subtree. Clearing away is not what a person started setup for,
+# so a failure says nothing. The next setup tries again.
+function Remove-SetupLeftovers([string] $Folder = $PSScriptRoot) {
+    $names = '^VERNIMP Setup \{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}(\.old)?$'
+    $own = [IO.DirectoryInfo]::new($Folder)
+    if ($own.Name -cnotmatch $names) { return }
+    $known = @($own.GetFiles().Name) + 'arguments.txt'
+    foreach ($left in $own.Parent.GetDirectories('VERNIMP Setup {*')) {
+        if ($left.Name -ceq $own.Name -or $left.Name -cnotmatch $names -or $left.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        try {
+            $inside = @($left.GetFileSystemInfos().Name)
+            if (@($inside | Where-Object { $_ -cnotin $known }).Count -or (!$left.Extension -and 'Wizard.ps1' -cnotin $inside)) { continue }
+            if (!$left.Extension) { $left.MoveTo($left.FullName + '.old') }
+            foreach ($file in $left.GetFiles()) { $file.Delete() }
+            $left.Delete()
+        } catch { }
+    }
 }
 if ($Phase -eq 'Define') { return }
 
@@ -693,6 +829,7 @@ try {
     $failure = 'An installation already exists or could not be verified. Use Agents to check the agent or review recovery in the Windows agent guide.'
     $recovery = 'Check Windows Services and the identity in Agents. If service or tray setup was interrupted, use the matching support ZIP and follow Windows agent recovery. Do not enroll again.'
     $server = $WizardData.Server
+    if ($Phase -ceq 'Check') { Remove-SetupLeftovers }
     $directory = Get-WorkerDirectory
     $existing = Test-Path -LiteralPath $directory -ErrorAction Stop
     $service = Get-WorkerLocalService 'VERNIMPAgent'
@@ -740,8 +877,8 @@ try {
             Initialize-WorkerTls
             try { $waiting = Get-SetupServiceIdentity $directory }
             catch {
-                # An active service offers its local consents: the first LDAPS setup on a domain
-                # controller, and certificate requests to AD CS on every computer.
+                # An active service offers its local consents: delivery where it is stopped, the first LDAPS
+                # setup on a domain controller, and certificate requests to AD CS on every computer.
                 # Every other service state keeps the failure above.
                 if ([string]$_.Exception.Message -cne 'service_identity_active') { throw }
                 $ldaps = Get-SetupLdapsConsent $directory
@@ -756,12 +893,19 @@ try {
             $waiting.DomainController = Test-SetupDomainController
             return $waiting
         }
-        if ($Phase -cin @('ShowLdaps', 'ShowAdcs')) {
+        if ($Phase -cin @('ShowLdaps', 'ShowAdcs', 'ShowDelivery')) {
             $failure = 'Setup could not read what is allowed on this computer. Nothing was changed. Run setup again.'
             Initialize-WorkerTls
-            $page = if ($Phase -ceq 'ShowLdaps') { Get-SetupLdapsConsent $directory } else { Get-SetupAdcsConsent $directory }
+            $page = switch ($Phase) { 'ShowLdaps' { Get-SetupLdapsConsent $directory } 'ShowAdcs' { Get-SetupAdcsConsent $directory } 'ShowDelivery' { Get-SetupDeliveryConsent $directory } }
             if ($null -eq $page) { throw 'consent_not_applicable' }
             return $page
+        }
+        if ($Phase -cin @('AllowDelivery', 'RevokeDelivery')) {
+            $failure = 'Setup could not change whether VERNIMP may deliver to the services of this computer. Check the agent in Agents and Windows Services, then run setup again.'
+            Initialize-WorkerTls
+            $delivery = Set-SetupDeliveryConsent $directory ($Phase -ceq 'AllowDelivery') $WizardData
+            if ($null -eq $delivery) { throw 'delivery_consent_not_applicable' }
+            return $delivery
         }
         if ($Phase -cin @('AllowLdaps', 'RevokeLdaps')) {
             $failure = 'Setup could not change the local consent to the first LDAPS setup. Check the agent in Agents and Windows Services, then run setup again.'
@@ -773,7 +917,7 @@ try {
         if ($Phase -cin @('AllowAdcs', 'RevokeAdcs')) {
             $failure = 'Setup could not change whether this computer may request certificates. Check the agent in Agents and Windows Services, then run setup again.'
             Initialize-WorkerTls
-            $adcs = Set-SetupAdcsConsent $directory ($Phase -ceq 'AllowAdcs')
+            $adcs = Set-SetupAdcsConsent $directory ($Phase -ceq 'AllowAdcs') $WizardData
             if ($null -eq $adcs) { throw 'adcs_consent_not_applicable' }
             return $adcs
         }
@@ -785,7 +929,7 @@ try {
         if ($Phase -ceq 'Check') { return @{ Step = 'Return'; Name = $kept.Name; Address = $kept.Address } }
         $failure = 'The Windows service could not be installed. This computer keeps its identity. Run setup again.'
         Install-SetupService
-        return (Add-SetupTrayResult @{ Step = 'Done' })
+        return (Add-SetupTrayResult (Get-SetupDone $directory))
     }
     if ($Phase -ceq 'Return') { throw 'identity_changed' }
     if (!$existing -and $Phase -eq 'Check') {
@@ -848,7 +992,7 @@ try {
             Clear-SetupMarker
             # Once per successful install in this window. Its outcome never changes the step.
             if (!$ready) { $identity.Step = 'Submitted'; return (Add-SetupTrayResult $identity) }
-            return (Add-SetupTrayResult @{ Step = 'Done' })
+            return (Add-SetupTrayResult (Get-SetupDone $directory))
         }
     }
     $identity.Step = 'Review'

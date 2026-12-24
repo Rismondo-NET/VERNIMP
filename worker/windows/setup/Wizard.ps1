@@ -103,10 +103,21 @@ function Set-SetupLayout($Form, [double] $Width, [double] $Height) {
     $Form.Resources['ButtonSide'] = [Windows.Controls.Dock]$(if ($narrow) { 'Bottom' } else { 'Right' })
     $Form.Resources['OtherSide'] = [Windows.Controls.Dock]$(if ($narrow) { 'Top' } else { 'Left' })
     $Form.Resources['OtherMargin'] = [Windows.Thickness]$(if ($narrow) { '0,0,0,8' } else { '0,0,16,0' })
-    $Form.Resources['ReasonMargin'] = [Windows.Thickness]$(if ($narrow) { '0,0,0,10' } else { '0,0,16,0' })
     # On a very low screen the room belongs to the page. The title bar still says VERNIMP.
     $Form.FindName('Band').Visibility = if ($Height -lt 240 * $state.Scale) { 'Collapsed' } else { 'Visible' }
     $Form.FindName('StatusRow').MaxHeight = [Math]::Max(60, $Height * 0.3)
+    Set-SetupFooter $Form $narrow
+}
+
+# What is still missing stands beside the buttons. Where another page, stopping and allowing are offered at once there is
+# no room for it, so it stands above them and keeps its line when it is empty: nothing moves while somebody types.
+function Set-SetupFooter($Form, [bool] $Narrow) {
+    $reason = $Form.FindName('Reason')
+    $above = !$Narrow -and $state.Other -and $state.Stop -and $state.Permission
+    $Form.Resources['FootSide'] = [Windows.Controls.Dock]$(if ($Narrow -or $above) { 'Bottom' } else { 'Right' })
+    $Form.Resources['ReasonMargin'] = [Windows.Thickness]$(if ($Narrow -or $above) { '0,0,0,10' } else { '0,0,16,0' })
+    $reason.HorizontalAlignment = if ($above) { 'Right' } else { 'Stretch' }
+    $reason.Visibility = if ($reason.Text) { 'Visible' } elseif ($above) { 'Hidden' } else { 'Collapsed' }
 }
 
 function New-SetupWindow([string] $Folder) {
@@ -126,23 +137,23 @@ function New-SetupWindow([string] $Folder) {
     return $form
 }
 
-# Next is the step of the action button. Permission is the one step that a page about a permission offers, and Other the
-# step that shows the other such page. Empty means that there is none.
-$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Other = ''; Server = $null; Key = ''; Scale = 1.0 }
+# Next is the step of the action button. Permission is the one step that a page about a permission offers. Stop is a
+# second one, only beside allowing delivery. Other and Delivery show another such page. Empty means that there is none.
+$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Stop = ''; Other = ''; Delivery = ''; Server = $null; Key = ''; Scale = 1.0; Shown = 0 }
 $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
 foreach ($name in @('Heading','StateRow','StateShape','State','Intro','Ask','Address','Fingerprint',
     'Connect','ConfiguredUrl','ConfiguredRoot','RootConfirmed','ServerName','Optional','Code','CertificateRequests',
-    'Match','MatchCode','Facts','FactComputer','FactAddress','AccessRow','Access','Review','FullKey','Key','ServiceStep','Checked',
+    'Match','MatchCode','Facts','FactComputer','FactAddress','AccessRow','Access','DeliveryRow','DeliveryRule','ShowDelivery','Review','FullKey','Key','ServiceStep','Checked',
     'Roots','AgentAddress','AgentRoot','SetupAddress','SetupRoot','FileRow','File','Advice',
     'Page','Adcs','AdcsFile','AdcsWhat','AllowAdcs','RevokeAdcs','Other',
-    'Ldaps','LdapsConsent','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','AllowLdaps','RevokeLdaps',
-    'LdapsDelivery','LdapsDeliveryNote','LdapsDeliveryCommand','Tray','TrayNote','TrayCommandBox','TrayCommand','DcNote','DcNoteText',
+    'DeliveryWider','Ldaps','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','AllowLdaps','RevokeLdaps',
+    'Delivery','DeliveryNarrow','DeliveryStop','DeliveryWhat','DeliveryConfirm','DeliveryConfirmation','AllowDelivery','RevokeDelivery','Tray','TrayNote','TrayCommandBox','TrayCommand','DcNote','DcNoteText',
     'Progress','StatusRow','StatusShape','Status','Reason','CloseSetup','Action')) {
     $controls[$name] = $window.FindName($name)
 }
-$permissions = @('AllowLdaps','RevokeLdaps','AllowAdcs','RevokeAdcs')
-$panels = @('Ask','Connect','Match','Facts','Review','Roots','FileRow','Advice','Ldaps','Adcs','Tray','DcNote')
+$permissions = @('AllowLdaps','RevokeLdaps','AllowAdcs','RevokeAdcs','AllowDelivery','RevokeDelivery')
+$panels = @('Ask','Connect','Match','Facts','Review','Roots','FileRow','Advice','Ldaps','Adcs','Delivery','Tray','DcNote')
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(250)
 
@@ -198,11 +209,13 @@ function Update-SetupAction {
         $reason = 'Compare the fingerprint first.'
     } elseif ($state.Permission -ceq 'AllowLdaps' -and $controls.LdapsConfirmation.Text -cne 'INITIALIZE') {
         $reason = 'Type INITIALIZE first.'
+    } elseif ($state.Permission -ceq 'AllowDelivery' -and $controls.DeliveryConfirmation.Text -cne 'ENABLE') {
+        $reason = 'Type ENABLE first.'
     }
     $controls.Reason.Text = if ($state.Busy) { '' } else { $reason }
-    $controls.Reason.Visibility = if ($controls.Reason.Text) { 'Visible' } else { 'Collapsed' }
+    Set-SetupFooter $window ($window.Resources['TermSide'] -eq 'Top')
     $controls.Action.IsEnabled = !$state.Busy -and !$reason -and $state.Next
-    foreach ($name in $permissions) { $controls[$name].IsEnabled = !$state.Busy -and !$reason -and $state.Permission -ceq $name }
+    foreach ($name in $permissions) { $controls[$name].IsEnabled = !$state.Busy -and ((!$reason -and $state.Permission -ceq $name) -or $state.Stop -ceq $name) }
     $controls.Other.IsEnabled = !$state.Busy
 }
 
@@ -223,6 +236,9 @@ function Show-SetupFacts($Result, [bool] $Access = $false) {
     $controls.FactComputer.Text = $Result.Name
     $controls.FactAddress.Text = Format-SetupAddress $Result.Address
     $controls.AccessRow.Visibility = if ($Access) { 'Visible' } else { 'Collapsed' }
+    $controls.DeliveryRow.Visibility = if ($state.Delivery) { 'Visible' } else { 'Collapsed' }
+    $controls.DeliveryRule.Text = if ($Result['Allowed']) { 'Allowed on this computer' } elseif ($Result['Held']) { 'Can''t be read' } else { 'Set in VERNIMP' }
+    [Windows.Automation.AutomationProperties]::SetName($controls.ShowDelivery, 'Delivery to services: ' + $controls.DeliveryRule.Text + '. Change it...')
     $controls.Facts.Visibility = 'Visible'
 }
 # What a person compares with the console: the match code, or the whole fingerprint after a code.
@@ -260,12 +276,13 @@ function Show-SetupTray($Result) {
     $controls.Tray.Visibility = 'Visible'
 }
 
-# First activation needs local consent. Selecting the certificate in use can use the LDAPS role.
-function Show-SetupDcNote($Result) {
-    if ($Result['DomainController'] -ne $true) { $controls.DcNote.Visibility = 'Collapsed'; return }
-    $controls.DcNoteText.Text = 'Once this computer is confirmed and delivery to LDAPS is allowed, select the certificate already in use in VERNIMP. For first activation, or if an older server asks for local consent, run this setup again as an administrator. Consent lasts up to 24 hours. Renewals don''t need it.'
-    $controls.DcNote.Visibility = 'Visible'
+# What is left to do on a domain controller. Without $Text nothing is.
+function Show-SetupDcNote([string] $Text) {
+    Set-SetupText $controls.DcNoteText $Text
+    $controls.DcNote.Visibility = if ($Text) { 'Visible' } else { 'Collapsed' }
 }
+$dcConsole = 'If VERNIMP is to renew the LDAPS certificate of this domain controller, allow delivery for this computer in VERNIMP and select LDAPS there under **Edit service roles**.'
+$dcLater = $dcConsole + ' For the very first LDAPS setup, run this setup again as an administrator once the computer is confirmed.'
 
 function Format-SetupUntil([string] $Until) {
     $at = [DateTimeOffset]::Parse($Until, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
@@ -281,24 +298,67 @@ function Show-SetupLdaps($Result) {
     $controls.LdapsConfirmation.Clear()
     $controls.Ldaps.Visibility = 'Visible'
     $allowed = $Result.Until -cne ''
-    if (!$Result.RoleConsent) {
-        Set-SetupState 'State' 'Off' 'Not available'
-        Set-SetupText $controls.LdapsDeliveryNote 'Delivery to LDAPS is not allowed on this computer, so a consent could not take effect. To allow delivery, extract the Windows agent ZIP from **Agents** in VERNIMP, open Windows PowerShell as administrator in that folder and run this command. It asks you to type ENABLE. Then run this setup again.'
-        $controls.LdapsDeliveryCommand.Text = $Result.DeliveryCommand
-    } elseif ($allowed) {
+    if ($allowed) {
         $state.Permission = 'RevokeLdaps'
         Set-SetupState 'State' 'Ok' ('Allowed until ' + (Format-SetupUntil $Result.Until))
+    } elseif ($Result['Unread']) {
+        $state.Permission = 'RevokeLdaps'
+        Set-SetupState 'State' 'Wait' 'Can''t be read'
     } else {
         $state.Permission = 'AllowLdaps'
         Set-SetupState 'State' 'Off' 'Not allowed'
     }
-    $controls.LdapsDelivery.Visibility = if ($Result.RoleConsent) { 'Collapsed' } else { 'Visible' }
-    $controls.LdapsConsent.Visibility = if ($Result.RoleConsent) { 'Visible' } else { 'Collapsed' }
     $controls.LdapsConfirm.Visibility = if ($state.Permission -ceq 'AllowLdaps') { 'Visible' } else { 'Collapsed' }
     if ($Result['Message']) { Set-SetupStatus $Result.Message 'Error' }
+    elseif ($Result['Unread']) { Set-SetupStatus 'Another program uses the file of this consent. It may still count. To end it for certain, choose Revoke consent.' 'Error' }
     # The state on the page says until when.
     elseif ($Result['Changed'] -ceq 'Allowed' -and $allowed) { Set-SetupStatus 'It still needs its approval in the VERNIMP console.' 'Wait' "First LDAPS setup: $($controls.State.Text)." }
+    elseif ($Result['Changed'] -ceq 'Delivery') { Set-SetupStatus 'Delivery is now allowed on this computer. The first LDAPS setup needs the permission on this page as well.' 'Ok' }
     elseif ($Result['Changed'] -ceq 'Revoked') { Set-SetupStatus 'Consent revoked. A first LDAPS setup is refused until you allow it again.' 'Ok' }
+}
+
+# The separate, explicit decision about deliveries to Windows services. This computer can stop them all, allow a fixed
+# list, or leave the selection to VERNIMP. Stopping is offered whenever they are not stopped.
+function Show-SetupDelivery($Result) {
+    $controls.Heading.Text = 'Delivery to services on this computer'
+    $controls.DeliveryConfirmation.Clear()
+    $controls.Delivery.Visibility = 'Visible'
+    $controls.DeliveryWider.Text = if ($Result['DomainController']) { 'Allowing it here allows more than LDAPS.' } else { 'Allowing it here allows all of this.' }
+    $allow = 'Here you decide whether VERNIMP may change the certificates of the Windows services on this computer. '
+    if ($Result.Allowed) {
+        Set-SetupState 'State' 'Ok' 'Allowed on this computer'
+        Set-SetupText $controls.Intro ($allow + 'It may, for the services below.')
+        Set-SetupText $controls.DeliveryNarrow ($(if ($Result['DomainController']) { 'To allow only LDAPS, open this computer under **Systems** in VERNIMP, choose **Edit service roles** and select only LDAPS.' }
+            else { 'To allow only some of them, open this computer under **Systems** in VERNIMP, choose **Edit service roles** and select them.' }) + ' A selection there counts instead of this list.')
+    } elseif ($Result['Stopped']) {
+        Set-SetupState 'State' 'Off' 'Stopped'
+        Set-SetupText $controls.Intro ($allow + 'It may not: the agent changes none of them, whatever is selected in VERNIMP.')
+        Set-SetupText $controls.DeliveryNarrow 'A selection under **Edit service roles** in VERNIMP counts again as soon as you allow delivery, instead of this list. That includes a permission to restart SQL Server. While delivery is stopped, VERNIMP can only revoke that selection.'
+    } elseif ($Result['Held']) {
+        Set-SetupState 'State' 'Wait' 'Can''t be read'
+        Set-SetupText $controls.Intro ($allow + 'What is set here can''t be read now.')
+        Set-SetupText $controls.DeliveryNarrow 'A selection under **Edit service roles** in VERNIMP counts instead of what is set here.'
+    } else {
+        Set-SetupState 'State' 'Off' 'Set in VERNIMP'
+        Set-SetupText $controls.Intro ($allow + 'Nothing is set here, so the selection in VERNIMP counts. Without one, only IIS, Remote Desktop Gateway and the Remote Desktop listener may be changed.')
+        Set-SetupText $controls.DeliveryNarrow $(if ($Result['DomainController']) { '**To renew only LDAPS, don''t allow it here.** Allow delivery for this computer in VERNIMP, choose **Edit service roles** there and select only LDAPS.' }
+            else { '**To allow only some services, don''t allow it here.** Allow delivery for this computer in VERNIMP, choose **Edit service roles** there and select them.' })
+    }
+    $state.Permission = if ($Result.Allowed -or $Result['Unfinished'] -or $Result['Held']) { 'RevokeDelivery' } else { 'AllowDelivery' }
+    if ($state.Permission -ceq 'AllowDelivery' -and !$Result['Stopped']) { $state.Stop = 'RevokeDelivery' }
+    $file = 'The certificate requests listed in adcs-operations.json on this computer stay allowed until that file is removed.'
+    Set-SetupText $controls.DeliveryStop ('If you stop it, the agent no longer changes the certificate of any Windows service on this computer, IIS and Remote Desktop included. Stopping also withdraws ' +
+        $(if ($Result['DomainController']) { 'the permissions for the first LDAPS setup and for certificate requests. ' } else { 'the permission for certificate requests. ' }) +
+        $(if ($Result['LocalFile']) { $file + ' ' }) + 'To stop imports into the certificate stores as well, choose **Inspect only** for this computer in VERNIMP.')
+    $controls.DeliveryStop.Visibility = if (!$Result['Stopped']) { 'Visible' } else { 'Collapsed' }
+    $controls.DeliveryConfirm.Visibility = if ($state.Permission -ceq 'AllowDelivery') { 'Visible' } else { 'Collapsed' }
+    if ($Result['Message']) { Set-SetupStatus $Result.Message 'Error' }
+    elseif ($Result['Held']) { Set-SetupStatus 'Another program uses the file of this permission. It may still count. To end it for certain, choose Stop delivery.' 'Error' }
+    elseif ($Result['Changed'] -ceq 'Revoked') {
+        Set-SetupStatus ('Delivery stopped. ' + $(if ($Result['LocalFile']) { $(if ($Result['DomainController']) { 'The first LDAPS setup is no longer allowed either. ' }) + $file }
+            elseif ($Result['DomainController']) { 'The first LDAPS setup and certificate requests are no longer allowed on this computer either.' }
+            else { 'Certificate requests are no longer allowed on this computer either.' })) 'Ok'
+    } elseif ($Result['Changed'] -ceq 'Allowed') { Set-SetupStatus 'Delivery is now allowed on this computer.' 'Ok' }
 }
 
 # The separate, explicit consent to certificate requests, for an agent that is already active.
@@ -307,21 +367,22 @@ function Show-SetupAdcs($Result) {
     Set-SetupText $controls.Intro 'Here you decide whether VERNIMP may request certificates from Microsoft AD CS through this computer.'
     $controls.AdcsWhat.Text = $Result.Warning
     $controls.Adcs.Visibility = 'Visible'
-    $state.Permission = if ($Result.Allowed) { 'RevokeAdcs' } else { 'AllowAdcs' }
-    if ($Result.Allowed) { Set-SetupState 'State' 'Ok' 'Allowed' } else { Set-SetupState 'State' 'Off' 'Not allowed' }
+    $state.Permission = if ($Result.Allowed -or $Result['Unread']) { 'RevokeAdcs' } else { 'AllowAdcs' }
+    if ($Result.Allowed) { Set-SetupState 'State' 'Ok' 'Allowed' } elseif ($Result['Unread']) { Set-SetupState 'State' 'Wait' 'Can''t be read' } else { Set-SetupState 'State' 'Off' 'Not allowed' }
     $controls.AdcsFile.Visibility = if ($Result.LocalFile) { 'Visible' } else { 'Collapsed' }
     if ($Result.LocalFile) {
         # The file decides on its own, with or without this consent.
         Set-SetupState 'State' 'Wait' 'Limited by a local file'
-        $controls.AdcsFile.Text = 'Only the CAs and templates in adcs-operations.json on this computer. The setting here counts once that file is removed: ' + $(if ($Result.Allowed) { 'allowed.' } else { 'not allowed.' })
+        $controls.AdcsFile.Text = 'Only the CAs and templates in adcs-operations.json on this computer. The setting here counts once that file is removed: ' + $(if ($Result.Allowed) { 'allowed.' } elseif ($Result['Unread']) { 'it can''t be read now.' } else { 'not allowed.' })
     }
     if ($Result['Message']) { Set-SetupStatus $Result.Message 'Error' }
+    elseif ($Result['Unread']) { Set-SetupStatus 'Another program uses the file of this permission. It may still count. To end it for certain, choose Stop allowing.' 'Error' }
     elseif ($Result['Changed'] -ceq 'Allowed') { Set-SetupStatus 'Certificate requests allowed. VERNIMP shows it after the next contact with the agent.' 'Ok' }
     elseif ($Result['Changed'] -ceq 'Revoked') { Set-SetupStatus 'Certificate requests are no longer allowed.' 'Ok' }
 }
 
 # What a page offers ends with the page. A press that comes late, or from a program that held the button, starts nothing.
-function Clear-SetupOffer { $state.Next = ''; $state.Permission = ''; $state.Other = '' }
+function Clear-SetupOffer { $state.Next = ''; $state.Permission = ''; $state.Stop = ''; $state.Other = ''; $state.Delivery = '' }
 
 function Set-SetupResult($Result) {
     $state.Busy = $false
@@ -471,7 +532,7 @@ function Set-SetupResult($Result) {
                 Set-SetupText $controls.Intro 'The Windows service is installed and keeps trying with the saved request. Look for this computer in VERNIMP under **Systems**, **Agents**. Do not run setup again or send a second request.'
             }
             Show-SetupTray $Result
-            Show-SetupDcNote $Result
+            Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
         }
@@ -485,7 +546,7 @@ function Set-SetupResult($Result) {
             $controls.Heading.Text = 'Confirm this computer in VERNIMP'
             Set-SetupState 'State' 'Wait' 'Waiting for approval'
             Set-SetupText $controls.Intro ($confirmIn + $mayClose)
-            Show-SetupDcNote $Result
+            Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
         }
@@ -497,13 +558,16 @@ function Set-SetupResult($Result) {
             Set-SetupText $controls.Intro ($installed + ' of the VERNIMP Agent is installed. This setup has version ' + $Result.To + '. The agent stops for a moment. This computer keeps its identity and what VERNIMP may do on it.')
             $controls.Action.Content = 'Update agent'
         }
-        { $_ -cin @('Ldaps', 'Adcs') } {
+        { $_ -cin @('Ldaps', 'Adcs', 'Delivery') } {
             $state.ExitCode = 0
+            # What a decision on this page is about.
+            $state.Key = [string]$Result['Key']
+            # The first LDAPS setup rests on deliveries. The way to the decision about them is here.
+            if ($_ -ceq 'Ldaps') { $state.Delivery = 'ShowDelivery' }
             Show-SetupFacts $Result
-            if ($_ -ceq 'Ldaps') { Show-SetupLdaps $Result } else { Show-SetupAdcs $Result }
-            # A domain controller can also be the CA. Its other page is one button away.
+            switch -CaseSensitive ($_) { 'Ldaps' { Show-SetupLdaps $Result } 'Adcs' { Show-SetupAdcs $Result } 'Delivery' { Show-SetupDelivery $Result } }
+            # The other page about this computer is one button away.
             $state.Other = [string]$Result['Other']
-            $controls.Other.Content = if ($state.Other -ceq 'ShowAdcs') { 'Certificate requests...' } else { 'First LDAPS setup...' }
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
         }
@@ -512,10 +576,19 @@ function Set-SetupResult($Result) {
             $controls.CloseSetup.Content = 'Close'
             if ($Result.Step -eq 'Done') {
                 $state.ExitCode = 0
-                $controls.Heading.Text = 'Windows service installed'
-                Set-SetupText $controls.Intro 'In VERNIMP, open **Systems**, **Agents** and check the latest contact of this computer. The agent changes a certificate only where delivery is allowed.'
+                $controls.Heading.Text = 'The agent is installed'
+                Set-SetupState 'State' 'Ok' 'Installed'
+                if ($Result['Known']) {
+                    Set-SetupText $controls.Intro 'The VERNIMP server answered and knows this computer. Its latest contact is shown in VERNIMP under **Systems**, **Agents**. The agent changes a certificate only where delivery is allowed. You can close this window.'
+                } else {
+                    Set-SetupText $controls.Intro 'Setup could not confirm the connection yet. In VERNIMP, open **Systems**, **Agents** and check the latest contact of this computer. The agent keeps trying by itself.'
+                }
                 Show-SetupTray $Result
-                Show-SetupDcNote $Result
+                if ($Result['Delivery']) {
+                    $state.Other = 'ShowDelivery'
+                    Show-SetupDcNote $(if ($Result.Delivery -ceq 'Stopped') { 'Delivery to Windows services is stopped on this computer, LDAPS included. If VERNIMP is to renew the LDAPS certificate, choose **Delivery...** and allow it there.' }
+                        else { $dcConsole + ' Or choose **Delivery...** to decide on this computer.' })
+                } else { Show-SetupDcNote '' }
             } else {
                 $state.ExitCode = 2
                 $controls.Heading.Text = 'Setup needs attention'
@@ -527,9 +600,12 @@ function Set-SetupResult($Result) {
     if ($Result['Updated']) { Set-SetupStatus ('The agent was updated to version ' + $Result.Updated + '.') 'Ok' }
     # Enter answers only what is asked for on the page. What changes this computer needs a move to its button.
     $controls.Action.IsDefault = $Result.Step -cin @('Ask', 'Connect')
+    # On the last page there is nothing left to change, so Enter closes it.
+    $controls.CloseSetup.IsDefault = $Result.Step -ceq 'Done'
     Update-SetupAction
-    foreach ($name in $permissions) { $controls[$name].Visibility = if ($state.Permission -ceq $name) { 'Visible' } else { 'Collapsed' } }
+    foreach ($name in $permissions) { $controls[$name].Visibility = if ($name -cin @($state.Permission, $state.Stop)) { 'Visible' } else { 'Collapsed' } }
     $controls.Other.Visibility = if ($state.Other) { 'Visible' } else { 'Collapsed' }
+    $controls.Other.Content = switch -CaseSensitive ($state.Other) { 'ShowAdcs' { 'Certificate requests...' } 'ShowLdaps' { 'First LDAPS setup...' } 'ShowDelivery' { 'Delivery...' } }
     # One accent button at a time. Without another one it is Close.
     $main = $controls.Action.Visibility -eq 'Visible' -or $state.Permission -clike 'Allow*'
     $controls.CloseSetup.Style = $window.FindResource($(if ($main) { 'Secondary' } else { 'Primary' }))
@@ -541,6 +617,7 @@ function Set-SetupResult($Result) {
     # Above a message that has just appeared.
     if ($focus -cne 'Status') { $controls[$focus].BringIntoView() }
     if ($new -and $focus -cne 'Heading') { Send-SetupNotice $controls.Heading }
+    $state.Shown = [Environment]::TickCount
 }
 
 function Close-SetupStep {
@@ -560,6 +637,7 @@ function Start-SetupStep([string] $Phase) {
     foreach ($name in $panels) { $controls[$name].IsEnabled = $false }
     # Every phase gets the server that the first one found, and compares it with the agent again.
     $state.Fields = @{ Server = $state.Server }
+    if ($Phase -cin $permissions) { $state.Fields.Key = $state.Key } # of the agent on the page
     if ($Phase -eq 'Server') {
         if ($controls.Ask.Visibility -eq 'Visible') { $state.Fields.Address = $controls.Address.Text; $state.Fields.Fingerprint = $controls.Fingerprint.Text }
         if ($Program) { $state.Fields.Program = $Program }
@@ -584,7 +662,7 @@ function Start-SetupStep([string] $Phase) {
         Set-SetupStatus 'Installing the agent...'
     } elseif ($Phase -eq 'Update') {
         Set-SetupStatus 'Updating the agent. This can take two minutes...'
-    } elseif ($Phase -in @('ShowLdaps', 'ShowAdcs')) {
+    } elseif ($Phase -in @('ShowLdaps', 'ShowAdcs', 'ShowDelivery')) {
         Set-SetupStatus 'Reading what is allowed on this computer...'
     } elseif ($Phase -eq 'AllowLdaps') {
         Set-SetupStatus 'Saving the local consent...'
@@ -592,6 +670,12 @@ function Start-SetupStep([string] $Phase) {
         $controls.LdapsConfirmation.Clear()
     } elseif ($Phase -eq 'RevokeLdaps') {
         Set-SetupStatus 'Revoking the local consent...'
+    } elseif ($Phase -eq 'AllowDelivery') {
+        Set-SetupStatus 'Allowing delivery...'
+        $state.Fields.Confirmation = $controls.DeliveryConfirmation.Text
+        $controls.DeliveryConfirmation.Clear()
+    } elseif ($Phase -eq 'RevokeDelivery') {
+        Set-SetupStatus 'Stopping delivery...'
     } elseif ($Phase -in @('AllowAdcs', 'RevokeAdcs')) {
         Set-SetupStatus 'Saving the setting...'
     }
@@ -629,9 +713,10 @@ $controls.ServerName.Add_TextChanged($edited)
 $controls.Checked.Add_Checked({ Update-SetupAction }); $controls.Checked.Add_Unchecked({ Update-SetupAction })
 $controls.Action.Add_Click({ Start-SetupStep $state.Next })
 $controls.Other.Add_Click({ Start-SetupStep $state.Other })
-foreach ($name in $permissions) { $controls[$name].Add_Click({ param($sender) if ($state.Permission -ceq $sender.Name) { Start-SetupStep $sender.Name } }) }
-# Only the exact word enables the consent; nothing is preselected or remembered.
-$controls.LdapsConfirmation.Add_TextChanged({ Update-SetupAction })
+$controls.ShowDelivery.Add_Click({ Start-SetupStep $state.Delivery })
+foreach ($name in $permissions) { $controls[$name].Add_Click({ param($sender) if ($sender.Name -cin @($state.Permission, $state.Stop)) { Start-SetupStep $sender.Name } }) }
+# Only the exact word enables a consent; nothing is preselected or remembered.
+foreach ($name in @('LdapsConfirmation', 'DeliveryConfirmation')) { $controls[$name].Add_TextChanged({ Update-SetupAction }) }
 # A double click is one answer, and the page can change under the pointer after the first click. No button takes the second.
 $window.Add_PreviewMouseLeftButtonDown({
     param($sender, $eventArgs)
@@ -640,8 +725,13 @@ $window.Add_PreviewMouseLeftButtonDown({
     while ($part -is [Windows.Media.Visual] -and $part -isnot [Windows.Controls.Button]) { $part = [Windows.Media.VisualTreeHelper]::GetParent($part) }
     $eventArgs.Handled = $part -is [Windows.Controls.Button]
 })
-# The same for Enter that is held down.
-$window.Add_PreviewKeyDown({ param($sender, $eventArgs) if ($eventArgs.Key -eq 'Return' -and $eventArgs.IsRepeat) { $eventArgs.Handled = $true } })
+# The same for Enter that is held down, or that was pressed before the page was there and waited for it. The minute
+# lets a press through when the clock of Windows starts again from its lowest value, after 25 days.
+$window.Add_PreviewKeyDown({
+    param($sender, $eventArgs)
+    $early = [long]$state.Shown - $eventArgs.Timestamp
+    if ($eventArgs.Key -eq 'Return' -and ($eventArgs.IsRepeat -or ($early -gt 0 -and $early -lt 60000))) { $eventArgs.Handled = $true }
+})
 # A fingerprint is shown in groups and copied without them.
 foreach ($name in @('ConfiguredRoot', 'Key', 'AgentRoot', 'SetupRoot')) {
     [Windows.DataObject]::AddCopyingHandler($controls[$name], [Windows.DataObjectCopyingEventHandler] {

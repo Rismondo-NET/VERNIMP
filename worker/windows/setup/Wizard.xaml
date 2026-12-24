@@ -489,6 +489,11 @@
             <TextBlock Style="{StaticResource Term}">Access</TextBlock>
             <TextBox Name="Access" Style="{StaticResource Value}" AutomationProperties.Name="Access" Text="Reads certificates only, until an administrator allows delivery"/>
           </DockPanel></Border>
+          <Border Name="DeliveryRow" Style="{StaticResource Row}"><DockPanel>
+            <TextBlock Style="{StaticResource Term}" VerticalAlignment="Center">Delivery to services</TextBlock>
+            <Button Name="ShowDelivery" DockPanel.Dock="{DynamicResource ButtonSide}" HorizontalAlignment="Left">Delivery...</Button>
+            <TextBlock Name="DeliveryRule" VerticalAlignment="Center"/>
+          </DockPanel></Border>
         </StackPanel>
 
         <StackPanel Name="Review" Visibility="Collapsed" Margin="0,14,0,0">
@@ -534,17 +539,28 @@
         <TextBlock Name="Advice" Margin="0,16,0,12" Visibility="Collapsed"/>
 
         <StackPanel Name="Ldaps" Visibility="Collapsed" Margin="0,16,0,0">
-          <StackPanel Name="LdapsConsent">
-            <TextBlock Name="LdapsWhen">Allow it only when the first LDAPS setup is ready for approval in the VERNIMP console and this computer is in delivery mode there. In inspection mode the agent writes nothing. It ends after 24 hours or after the first setup that completes, whichever comes first.</TextBlock>
+          <StackPanel>
+            <TextBlock Name="LdapsWhen">Allow it only when the first LDAPS setup is ready for approval in the VERNIMP console and this computer is in delivery mode there and may deliver to LDAPS. In inspection mode the agent writes nothing. It ends after 24 hours or after the first setup that completes, whichever comes first.</TextBlock>
             <Border Style="{StaticResource Box}" Margin="0,12,0,0"><TextBlock Name="LdapsWhat"/></Border>
           </StackPanel>
           <StackPanel Name="LdapsConfirm" Visibility="Collapsed" Margin="0,8,0,8">
             <Label Target="{Binding ElementName=LdapsConfirmation}">_Type INITIALIZE to allow it for 24 hours</Label>
             <TextBox Name="LdapsConfirmation" MaxLength="16" FontFamily="Consolas" AutomationProperties.Name="Type INITIALIZE to allow the first LDAPS setup for 24 hours"/>
           </StackPanel>
-          <StackPanel Name="LdapsDelivery" Visibility="Collapsed">
-            <TextBlock Name="LdapsDeliveryNote" Margin="0,0,0,12"/>
-            <Border Style="{StaticResource Box}"><TextBox Name="LdapsDeliveryCommand" Style="{StaticResource Code}" AutomationProperties.Name="Command that allows delivery on this computer"/></Border>
+        </StackPanel>
+        <StackPanel Name="Delivery" Visibility="Collapsed" Margin="0,16,0,0">
+          <TextBlock Name="DeliveryNarrow" Margin="0,0,0,12"/>
+          <TextBlock Name="DeliveryStop" Margin="0,0,0,12"/>
+          <Border Style="{StaticResource Box}"><StackPanel Name="DeliveryWhat">
+            <TextBlock Margin="0,0,0,8"><Run Name="DeliveryWider" FontWeight="Bold"/> Once a delivery is approved in VERNIMP and this computer is in delivery mode there, VERNIMP may:</TextBlock>
+            <TextBlock Margin="0,0,0,8">Change the certificate of LDAPS, IIS, Remote Desktop Gateway, the Remote Desktop listener, a role of a Remote Desktop deployment, WinRM over HTTPS, SSTP and other applications that use HTTP.sys. SSTP and Remote Desktop deployments may restart. A wildcard certificate that SSTP and IIS share is changed only where someone chose that in VERNIMP.</TextBlock>
+            <TextBlock Margin="0,0,0,8">Import certificates with their private keys, and intermediate certificates, into the certificate stores of this computer. For the Remote Desktop listener, NETWORK SERVICE may then read the key.</TextBlock>
+            <TextBlock Margin="0,0,0,8">Remove the previous LDAPS certificate from the NTDS store. Its key and its copy in the store of this computer stay.</TextBlock>
+            <TextBlock>SQL Server, report servers, the IIS Management Service, AD FS and Web Application Proxy are not included. Each needs its own choice in VERNIMP.</TextBlock>
+          </StackPanel></Border>
+          <StackPanel Name="DeliveryConfirm" Margin="0,8,0,8">
+            <Label Target="{Binding ElementName=DeliveryConfirmation}">_Type ENABLE to allow delivery to these services</Label>
+            <TextBox Name="DeliveryConfirmation" MaxLength="16" FontFamily="Consolas" AutomationProperties.Name="Type ENABLE to allow delivery to these services"/>
           </StackPanel>
         </StackPanel>
         <StackPanel Name="Adcs" Visibility="Collapsed" Margin="0,16,0,0">
@@ -557,7 +573,7 @@
           <Border Name="TrayCommandBox" Style="{StaticResource Box}" Margin="0,8,0,0" Visibility="Collapsed"><TextBox Name="TrayCommand" Style="{StaticResource Code}" AutomationProperties.Name="Command that starts the VERNIMP tray"/></Border>
         </StackPanel>
         <StackPanel Name="DcNote" Visibility="Collapsed" Margin="0,8,0,8">
-          <TextBlock Style="{StaticResource Section}">First LDAPS setup on this domain controller</TextBlock>
+          <TextBlock Style="{StaticResource Section}">LDAPS on this domain controller</TextBlock>
           <TextBlock Name="DcNoteText" Margin="0,2,0,0"/>
         </StackPanel>
       </StackPanel>
@@ -570,16 +586,18 @@
         <DockPanel><ContentControl Name="StatusShape" Style="{StaticResource Shape}"/><TextBlock Name="Status" AutomationProperties.LiveSetting="Polite" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}"/></DockPanel>
       </ScrollViewer>
       <DockPanel>
-        <Button Name="Other" DockPanel.Dock="{DynamicResource OtherSide}" Margin="{DynamicResource OtherMargin}" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
-        <WrapPanel DockPanel.Dock="{DynamicResource ButtonSide}" HorizontalAlignment="Right" Margin="-8,-8,0,0">
+        <Button Name="Other" DockPanel.Dock="{DynamicResource OtherSide}" Margin="{DynamicResource OtherMargin}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed"/>
+        <WrapPanel DockPanel.Dock="{DynamicResource FootSide}" HorizontalAlignment="Right" Margin="-8,-8,0,0">
           <!-- The main button is always the last one. A button for a permission is named after the only step it can start, and
                Enter never presses it. -->
           <Button Name="RevokeLdaps" Margin="8,8,0,0" Visibility="Collapsed">Revoke consent</Button>
           <Button Name="RevokeAdcs" Margin="8,8,0,0" Visibility="Collapsed">Stop allowing</Button>
+          <Button Name="RevokeDelivery" Margin="8,8,0,0" Visibility="Collapsed">Stop delivery</Button>
           <Button Name="CloseSetup" Content="Cancel" IsCancel="True" Margin="8,8,0,0"/>
           <Button Name="Action" Style="{StaticResource Primary}" Margin="8,8,0,0" IsDefault="True" IsEnabled="False" Visibility="Collapsed"/>
           <Button Name="AllowLdaps" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow for 24 hours</Button>
           <Button Name="AllowAdcs" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow requests</Button>
+          <Button Name="AllowDelivery" Style="{StaticResource Primary}" Margin="8,8,0,0" Visibility="Collapsed">Allow delivery</Button>
         </WrapPanel>
         <TextBlock Name="Reason" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="{DynamicResource ReasonMargin}" Visibility="Collapsed"/>
       </DockPanel>

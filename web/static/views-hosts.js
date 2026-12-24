@@ -255,7 +255,7 @@
     const selected = (saved || current || '-').split('+');
     return panel('Windows service roles', html`
       ${!report ? html`<p>Roles not reported. Use the Windows agent service of version 1.1.35 or later. A scheduled task cannot receive role changes.</p>`
-        : report === 'blocked' ? html`<p class="notice">Delivery to Windows services is disabled on this computer. Only a local administrator can lift that block.</p>`
+        : report === 'blocked' ? html`<p class="notice">Delivery to Windows services is stopped on this computer. To allow it again, a local administrator runs <code>VERNIMP-Setup.exe</code> there.</p>`
         : html`<p>${report.startsWith('local:') ? 'Local settings' : 'Agent confirmed'} · <strong>${roleNames(current)}</strong></p>`}
       ${!current && saved && html`<p>Saved in the console · <strong>${roleNames(saved)}</strong>. This selection applies again when the agent can accept it.</p>
         ${saved !== '-' && h.mode === 'deliver' && may('manage') && !api.isSample() && button('Revoke saved roles…', { action: 'review-host-roles', data: { id: h.id, revoke: 'all' } })}`}
@@ -2125,7 +2125,7 @@
         ${may('manage') && html`<details class="destination"><summary>Local setup and removal</summary>
           ${h.linux ? html`<p>On this computer, run <code class="break">sudo vernimp-agent status</code> to check its connection, mode and local permissions.</p>`
             : html`<p>For the Windows agent service, open the tray and review Windows service roles above. Only for a scheduled task, run <code>Status-Worker.ps1</code> as administrator.</p>
-              <p>If LDAPS already serves a certificate and delivery is allowed, choose <strong>Check LDAPS setup…</strong> on the place to select it in the console. For first activation or older agents, reopen <code>VERNIMP-Setup.exe</code> as administrator and review <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the place again.</p>`}
+              <p>If LDAPS already serves a certificate and delivery is allowed, choose <strong>Check LDAPS setup…</strong> on the place to select it in the console. For first activation or older agents, reopen <code>VERNIMP-Setup.exe</code> as administrator. If delivery was stopped on this computer, it asks about that first. Then it shows <strong>First LDAPS setup on this domain controller</strong>. Consent ends after 24 hours or the first completed setup. Then check the place again.</p>`}
           <p>Before removal, pause deliveries and let work and updates finish. Resolve any unfinished setup first. Removing the computer here revokes its identity. ${h.linux
             ? html`To uninstall locally, run <code class="break">sudo vernimp-agent uninstall</code>.`
             : 'To uninstall locally, open Programs and Features and select VERNIMP Agent → Uninstall.'}</p>

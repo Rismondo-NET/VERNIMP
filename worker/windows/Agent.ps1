@@ -512,14 +512,6 @@ function Send-WorkerReport($Context, [string] $Body, [double] $Deadline) {
     Write-WorkerLog $Context 'report_unknown'
     return $false
 }
-function Clear-WorkerSecrets($Value, [int] $Depth = 0) {
-    # Disposes every secret holder in a decoded lease, wherever the decoder put it, so that a lease
-    # refused, already seen or expired does not leave its password or token behind.
-    if ($Depth -gt 12) { return }
-    if ($Value -is [Vernimp.Windows.Secret]) { $Value.Dispose() }
-    elseif ($Value -is [Collections.IDictionary]) { foreach ($item in @($Value.Values)) { Clear-WorkerSecrets $item ($Depth + 1) } }
-    elseif ($Value -is [object[]]) { foreach ($item in $Value) { Clear-WorkerSecrets $item ($Depth + 1) } }
-}
 function Invoke-WorkerLease($Context, $Journal, $Lease, [double] $Sent) {
     try { Invoke-WorkerLeaseUnguarded $Context $Journal $Lease $Sent }
     finally { Clear-WorkerSecrets $Lease }
