@@ -384,7 +384,7 @@ export async function startWalk(c) {
   await wait(async () => !(await get('/api/v1/alerts')).alerts.some((a) => a.state === 'open' && a.condition === 'backup_stale'), 'the backup warning to close on the server');
   await page.eval('Vernimp.app.reload()');
   await page.wait(`!/backup is|Backup needed/i.test(document.querySelector('.work-rows')?.textContent||'')`, 'the overview to reflect the closed alert');
-  check('overview: the certificate renews by itself and no failure is listed', /renews by itself/.test(await page.text('#panel-renews')) && !(await page.exists('.work-row.is-red')), await page.text('#main'));
+  check('overview: the certificate renews by itself and no failure is listed', /renews by itself/.test(await page.text('#renews-itself')) && !(await page.exists('.work-row.is-red')), await page.text('#main'));
   await hash(page, 'deployments');
   check('deliveries list: the delivery was seen live', /Seen live/.test(await page.text('#main table')));
 

@@ -9,7 +9,7 @@ import { SPACING } from './geometry-walk.mjs';
 
 const at = '2026-12-11T09:00:00Z';
 const root = { rootsPem: '-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n',
-  roots: [{ subject: 'CN=Example Root', fingerprint: 'ab'.repeat(32), notAfter: '2036-01-01T00:00:00Z' }] };
+  roots: [{ subject: 'CN=Example Root', fingerprint: 'ab'.repeat(32), publicKey: 'cd'.repeat(32), notAfter: '2036-01-01T00:00:00Z' }] };
 const template = (name, displayName, more = {}) => ({ name, displayName, problems: [], warnings: [], clientAuth: false, validityDays: 365, renewalDays: 42, minKeySize: 2048, keyPolicies: [], enroll: 'yes', ...more });
 const labCA = (templates, more = {}) => ({ config: 'ca.example.test\\Lab CA', name: 'Lab CA', ...root, templates, ...more });
 const directory = (...authorities) => ({ truncated: false, authorities });
@@ -200,7 +200,8 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   phase('silent');
 
   // The root decides the environment. An unlisted one counts as production, and the form says so before it is sent.
-  const unlisted = { supported: true, permission: 'on', jobId: 'j0', readAt: at, directory: directory({ ...labCA([web]), environment: 'production' }) };
+  const unlisted = { supported: true, permission: 'on', jobId: 'j0', readAt: at, directory: directory({ ...labCA([web]), environment: 'production',
+    roots: [...root.roots, { ...root.roots[0], subject: 'CN=Second Root', publicKey: 'ef'.repeat(32) }] }) };
   const refusal = { error: 'This CA counts as production.', cause: { code: 'ca_environment_required', evidence: { environment: 'production' } } };
   await serve({ hosts }, [answer('GET', 'hosts/one/adcs-directory', { body: unlisted }), answer('POST', 'ca-profiles/adcs', { code: 400, body: refusal })]);
   await editor('#settings/ca/adcs/new', 'Add Microsoft AD CS');
@@ -213,6 +214,9 @@ test('the AD CS editor in a browser', () => runConsoleWalk('adcs', async ({ page
   await seen('CN=Example Root');
   assert.equal(await value('environment'), 'production');
   assert.equal(await note(), true);
+  assert.match(await page.text('.adcs-choice'), /This is a test CA/);
+  await page.click('.adcs-root ~ details:not(.adcs-unfit) summary');
+  assert.match(await page.text('.adcs-choice'), new RegExp('Roots of internal CAs[^]*its own line[^]*CN=Example Root[^]*' + 'cd'.repeat(32) + '[^]*CN=Second Root[^]*' + 'ef'.repeat(32)));
   await looks('production');
   await pick('Web servers');
   await page.fill('#adcs-form [name=name]', 'Test AD CS');

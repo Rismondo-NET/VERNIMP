@@ -325,7 +325,7 @@
       <p role="status" id="setup-service-status"></p>
       <ul class="plain setup-inventory">${systems.map((a) => html`<li>
         <strong>${a.display_name}</strong>
-        <p>${a.capabilities.async_external_actor ? 'Enroll the host and allow the service locally.' :
+        <p>${a.capabilities.async_external_actor ? 'Enroll the computer and allow the service locally.' :
           a.capabilities.in_process ? 'Use the local console connection.' : 'Add or reuse a connection.'}</p>
         ${a.binding_kinds.map((kind) => html`<p data-service="${kind.kind}">${kind.description || kind.kind}
           <small>${verificationHint(kind)}${kind.affects_control_channel && ' A change affects the management connection.'}</small></p>`)}
@@ -375,7 +375,8 @@
     return html`${!channels ? html`<p>Could not load the notification settings.</p>` : !channels.length && html`<p>The first channel also gets rules for failures, approvals and a weekly summary.</p>`}
       ${channels?.length > 0 && listHost('notifications', notificationsList(values))}
       ${kinds ? now(editor('channel', 'Add a notification channel'), channels?.length === 0) : html`<p>No notification channel types are available.</p>`}
-      ${more([['Configure monitoring', '#settings/monitoring'], 'Be told when VERNIMP itself stops.'])}`;
+      ${more([['Weekly mail', '#reports/weekly'], 'One mail that says whether anything needs you. Read it, send one to yourself, or turn it off.'],
+        [['Configure monitoring', '#settings/monitoring'], 'Be told when VERNIMP itself stops.'])}`;
   }
 
   function policies(state, values) {

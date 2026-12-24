@@ -23,6 +23,7 @@ type Service struct {
 	Adapters   *adapters.Registry
 	UpdateWork func() (func(), bool)
 	Reports    ReportSource
+	Overview   OverviewSource
 	db         *store.DB
 	clk        clock.Clock
 	aud        *audit.Writer
@@ -346,6 +347,7 @@ func (s *Service) DeleteChannel(ctx context.Context, actor, id string) error {
 		for _, query := range []string{
 			`UPDATE notification_channels SET deleted=1,settings='{}' WHERE id=?`,
 			`DELETE FROM notification_rule_channels WHERE channel_id=?`,
+			`DELETE FROM notification_silence WHERE channel_id=?`,
 		} {
 			if _, err := tx.ExecContext(ctx, query, id); err != nil {
 				return err

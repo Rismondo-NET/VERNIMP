@@ -433,6 +433,20 @@ test('the review says what is ordered, where it goes, how it is checked and what
   assert.match(other, /It has no address to check the result/);
 });
 
+test('a row that is selected by its ID goes by the name the system gave it', async () => {
+  const ids = ['1', '2', '3', '4'].map((n) => `0000000${n}-1111-4222-8333-444444444444`);
+  const zone = { kind: 'captive_portal', description: 'Captive Portal zone HTTPS certificate', params: ['uuid'] };
+  const { V, inside } = flow();
+  const at = (id) => ({ binding: 'captive_portal?uuid=' + id });
+  const places = V.secureModel.connectionPlaces({ adapter: inside({ ...adapter, binding_kinds: [zone] }), connection,
+    answer: inside({ inventory: { places: [{ ...at(ids[0]), name: 'Guest network' }, { ...at(ids[1]), name: 'Twin' }, { ...at(ids[2]), name: 'Twin' }, { ...at(ids[3]), name: ids[3] }] } }) });
+  const names = V.secureModel.rowNames(places);
+  const text = (id, known) => V.secureModel.placeText(new Map([[zone.kind, zone]]), inside({ kind: zone.kind, params: { uuid: id } }), known);
+  assert.match(text(ids[0], names), /: Guest network$/);
+  for (const id of ids.slice(1)) assert.ok(text(id, names).endsWith(id), 'no name, or one that two rows have');
+  assert.ok(text(ids[0]).endsWith(ids[0]), 'in a window that did not read the system');
+});
+
 test('the review names everything that selects a place, and no stored credential', () => {
   const secret = { kind: 'tls_secret', description: 'TLS secret in a namespace', params: ['namespace', 'secret_name'] };
   const p12 = { kind: 'linux_pfx', description: 'Linux PKCS#12 file', params: ['pkcs12_path', 'password_secret_id'] };

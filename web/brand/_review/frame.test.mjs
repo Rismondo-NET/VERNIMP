@@ -314,7 +314,7 @@ test('an action from the search touches only its own dialog, and is offered wher
   const editor = (name) => page.wait(`document.querySelector('${secret}') && document.querySelector('#modal-title').textContent === ${JSON.stringify('Replace the credential of ' + name)}`, 'the editor of ' + name, 4000);
   const mine = () => page.eval(`({ hash: location.hash, value: document.querySelector('${secret}')?.value, focus: document.activeElement?.id, title: document.querySelector('#modal[open] #modal-title')?.textContent })`);
   const held = (n) => page.wait(`window.lab.held.length === ${n}`, n + ' answers held back', 4000);
-  const release = async (n) => { await page.eval(`window.lab.held[${n}]()`); await page.eval('new Promise((done) => setTimeout(done, 80))'); };
+  const release = async (n) => { await page.eval(`window.lab.held[${n}]()`); await page.idle(); };
   const hold = (name) => page.eval(`window.lab.held = []; window.lab.hold = '${name}'`);
   const connectionsFound = `(q) => window.lab.connections.concat({ id: 'con_alpha', name: 'Alpha' }).filter((p, i, all) => p.name.toLowerCase().includes(q) && all.findIndex((o) => o.id === p.id) === i)
     .map((p) => ({ id: p.id, name: p.name, type: 'supplied_secret' }))`;

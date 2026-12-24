@@ -26,7 +26,7 @@
 
   /** Where the new certificate is installed next. The address goes along. */
   function nextStep(x, certificateId = x.claim?.certificateId, draft = x.claim?.draft) {
-    if (draft?.consumerId) return ['Review the binding', path('#consumers', draft.consumerId) + '/bind?' + new URLSearchParams({ certificate: certificateId, sighting: x.id })];
+    if (draft?.consumerId) return ['Review the place', path('#consumers', draft.consumerId) + '/bind?' + new URLSearchParams({ certificate: certificateId, sighting: x.id })];
     const query = new URLSearchParams({ certificate: certificateId });
     if (x.protocol === 'tls' && address(x)) {
       query.set('at', address(x));

@@ -58,9 +58,11 @@ type DirectoryAuthority struct {
 }
 
 type DirectoryRoot struct {
-	Subject     string    `json:"subject"`
-	Fingerprint string    `json:"fingerprint"`
-	NotAfter    time.Time `json:"notAfter"`
+	Subject     string `json:"subject"`
+	Fingerprint string `json:"fingerprint"`
+	// PublicKey is the SHA-256 of the public key: the value that lists a root as a lab or staging root of this server.
+	PublicKey string    `json:"publicKey"`
+	NotAfter  time.Time `json:"notAfter"`
 }
 
 type DirectoryTemplate struct {
@@ -117,7 +119,7 @@ func ReadDirectory(agent string, raw workerchan.DirectoryResult, localFile bool,
 		view := DirectoryAuthority{Config: ca.Config, Name: ca.Name, Roots: []DirectoryRoot{}, Templates: []DirectoryTemplate{}}
 		roots := rootsOf(ca.Certificates, pool, now)
 		for _, root := range roots {
-			view.Roots = append(view.Roots, DirectoryRoot{Subject: root.Subject.String(), Fingerprint: pki.Fingerprint(root), NotAfter: root.NotAfter.UTC()})
+			view.Roots = append(view.Roots, DirectoryRoot{Subject: root.Subject.String(), Fingerprint: pki.Fingerprint(root), PublicKey: pki.SPKIFingerprint(root), NotAfter: root.NotAfter.UTC()})
 		}
 		if len(roots) == 0 {
 			view.Problem = "Active Directory does not contain the root certificate of this CA. Paste it below."

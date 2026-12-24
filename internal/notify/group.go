@@ -26,6 +26,8 @@ const (
 // so reminders and history work as for messages sent one by one.
 type groupRoute struct {
 	Members []string `json:"members"`
+	// Compares is true if the text says something about other computers.
+	Compares bool `json:"compares,omitempty"`
 }
 
 func groupable(m Message) bool {
@@ -59,40 +61,54 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 		return id, nil
 	}
 	reminder := strings.HasPrefix(eventID, "reminder:")
+	from, limit, silence, wait := groupFrom, groupLimit, aboutSilence(first), silenceWait(first)
+	if silence {
+		limit = crowdLimit
+		if event == Resolved {
+			from = 2
+		}
+	}
+	// One that is due, and still true, takes along those that only wait for
+	// others, but none that waits for the end of its hour.
 	// Messages of an earlier group that was split keep its attempts. They share
 	// a message again, but not with those that have not been tried yet.
-	rows, err := tx.QueryContext(ctx, `SELECT id,payload FROM notification_outbox WHERE channel_id=? AND event=? AND `+waiting+` AND attempts=?
+	rows, err := tx.QueryContext(ctx, `SELECT id,payload,next_ms<=? FROM notification_outbox WHERE channel_id=? AND event=? AND `+waiting+` AND next_ms<=max(?,created_ms+?) AND attempts=?
  AND (instr(event_id,'reminder:')=1)=? AND json_extract(payload,'$.object.type')=? AND json_extract(payload,'$.cause.code')=?
- ORDER BY rowid LIMIT ?`, channel, event, store.Ms(now), attempts, reminder, first.Object.Type, first.Cause.Code, groupLimit)
+ ORDER BY rowid LIMIT ?`, store.Ms(now), channel, event, store.Ms(now.Add(wait)), store.Ms(now), wait.Milliseconds(), attempts, reminder, first.Object.Type, first.Cause.Code, limit)
 	if err != nil {
 		return "", err
 	}
 	type member struct {
-		id string
-		m  Message
+		id  string
+		m   Message
+		due bool
 	}
 	list, err := listRows(rows, func(r rowScanner) (v member, err error) {
 		var body string
-		if err = r.Scan(&v.id, &body); err == nil {
+		if err = r.Scan(&v.id, &body, &v.due); err == nil {
 			err = json.Unmarshal([]byte(body), &v.m)
 		}
 		return
 	})
-	if err != nil || len(list) < groupFrom {
+	if err != nil || len(list) < from {
 		return id, err
 	}
-	members := list[:0]
+	members, due, limited := list[:0], false, false
 	for _, v := range list {
-		// A message that no longer qualifies is cancelled on its own turn.
-		ok, err := s.eligible(ctx, tx, v.id)
+		// A message that no longer qualifies is cancelled on its own turn. Those
+		// about silent computers can be thousands and end here, except the given one.
+		by, ok, err := s.eligible(ctx, tx, v.id, false)
+		if err == nil && !ok && silence && v.id != id {
+			err = s.withdraw(ctx, tx, v.id)
+		}
 		if err != nil {
 			return "", err
 		}
 		if ok {
-			members = append(members, v)
+			members, due, limited = append(members, v), due || v.due, limited || by.limited()
 		}
 	}
-	if len(members) < groupFrom {
+	if len(members) < from || !due {
 		return id, nil
 	}
 	first = members[0].m // the oldest message may no longer qualify
@@ -102,9 +118,9 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 		URL: s.consoleLink("alerts"), Cause: &c, Group: &g}
 	verb, _, _ := strings.Cut(first.Subject, ": ")
 	m.Subject = fmt.Sprintf("%s: %d %s", verb, len(members), objectWords[first.Object.Type].many())
-	var ids []string
+	var ids, objects []string
 	for i, v := range members {
-		ids = append(ids, v.id)
+		ids, objects = append(ids, v.id), append(objects, v.m.Object.ID)
 		if v.m.Cause.Summary != c.Summary {
 			// The details differ. They follow for each object.
 			if event == Resolved {
@@ -124,11 +140,16 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 			g.Alerts = append(g.Alerts, DigestItem{Object: *v.m.Object, Detail: v.m.Cause.Summary, At: v.m.OccurredAt, URL: v.m.URL, Cause: v.m.Cause})
 		}
 	}
+	if silence {
+		if err := s.sayTogether(ctx, tx, &m, objects, limited); err != nil {
+			return "", err
+		}
+	}
 	lead, err := s.queue(ctx, tx, channel, "system", m)
 	if err != nil {
 		return "", err
 	}
-	route, err := jsonText(groupRoute{Members: ids})
+	route, err := jsonText(groupRoute{Members: ids, Compares: silence && event != Resolved && !limited})
 	if err != nil {
 		return "", err
 	}
@@ -140,14 +161,15 @@ func (s *Service) group(ctx context.Context, tx *sql.Tx, id string) (string, err
 	return lead, err
 }
 
-// groupEligible rechecks every message of a group before each attempt.
-func (s *Service) groupEligible(ctx context.Context, tx *sql.Tx, route string) (bool, error) {
+// groupEligible rechecks every message of a group before each attempt. A text
+// that compares with other computers is not for a limited rule.
+func (s *Service) groupEligible(ctx context.Context, tx *sql.Tx, route string, repeat bool) (bool, error) {
 	var g groupRoute
 	if err := json.Unmarshal([]byte(route), &g); err != nil {
 		return false, err
 	}
 	for _, id := range g.Members {
-		if ok, err := s.eligible(ctx, tx, id); err != nil || !ok {
+		if by, ok, err := s.eligible(ctx, tx, id, repeat); err != nil || !ok || g.Compares && by.limited() {
 			return false, err
 		}
 	}
@@ -169,21 +191,22 @@ func (s *Service) releaseGroup(ctx context.Context, tx *sql.Tx, id string) error
 
 // settleGroups gives the messages of finished groups the outcome of the group.
 func (s *Service) settleGroups(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT g.id,g.state,g.event,g.result,m.id FROM notification_outbox g,json_each(g.route_rule,'$.members') j
- JOIN notification_outbox m ON m.id=j.value AND m.state='pending' AND m.next_ms IS NULL
- WHERE instr(g.event_id,?)=1 AND g.route_rule<>'' AND g.next_ms IS NULL AND g.state<>'sending' ORDER BY g.rowid,m.rowid`, groupPrefix)
+	const waiting = `SELECT m.id FROM json_each(%s,'$.members') j JOIN notification_outbox m ON m.id=j.value WHERE m.state='pending' AND m.next_ms IS NULL`
+	rows, err := tx.QueryContext(ctx, `SELECT g.state,g.event,g.result,g.route_rule FROM notification_outbox g
+ WHERE instr(g.event_id,?)=1 AND g.route_rule<>'' AND g.next_ms IS NULL AND g.state<>'sending' AND EXISTS(`+fmt.Sprintf(waiting, "g.route_rule")+`) ORDER BY g.rowid`, groupPrefix)
 	if err != nil {
 		return err
 	}
-	type settled struct{ group, state, event, result, member string }
+	type settled struct{ state, event, result, route string }
 	list, err := listRows(rows, func(r rowScanner) (v settled, err error) {
-		err = r.Scan(&v.group, &v.state, &v.event, &v.result, &v.member)
+		err = r.Scan(&v.state, &v.event, &v.result, &v.route)
 		return
 	})
 	if err != nil {
 		return err
 	}
 	now := s.clk.Now()
+	members := fmt.Sprintf(waiting, "?")
 	for _, v := range list {
 		if v.state == Sent {
 			v.result, err = jsonText(Result{State: Sent, Steps: []Step{},
@@ -192,12 +215,12 @@ func (s *Service) settleGroups(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 			if v.event == Failure {
-				if err := scheduleReminder(ctx, tx, v.member, now); err != nil {
+				if err := scheduleReminders(ctx, tx, now, members, v.route); err != nil {
 					return err
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state=?,result=?,updated_ms=? WHERE id=?`, v.state, v.result, store.Ms(now), v.member); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET state=?,result=?,updated_ms=? WHERE id IN (`+members+`)`, v.state, v.result, store.Ms(now), v.route); err != nil {
 			return err
 		}
 	}

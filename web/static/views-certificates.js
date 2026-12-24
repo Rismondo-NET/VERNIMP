@@ -167,7 +167,7 @@
       const some = certificates.length > 0;
       const create = manage ? linkButton('Certificate without a system…', '#certificates/new')
         : teams.some((team) => team.canCreateCertificate) && button(secure ? 'Certificate without a system…' : 'New certificate…', { action: 'team-certificate-new', tone: secure ? '' : 'primary' });
-      const rare = filled([secure && create, manage && linkButton('Create a CSR by hand…', V.monitor.manualHref()), may('sign_csr') && linkButton('Sign a CSR…', '#certificates/sign-csr'),
+      const rare = filled([secure && create, manage && linkButton('Create a manual CSR…', V.monitor.manualHref()), may('sign_csr') && linkButton('Sign a CSR…', '#certificates/sign-csr'),
         actions.managesInventory() && some && linkButton('Replace many at once…', '#certificates/incident')]);
       const more = rare.length > 0 && rowMenu('certificates-more', 'certificates', '', rare);
       const heading = title('Certificates', readOnly() ? 'Read only' : V.ui.role() === 'scoped' ? 'Certificates of your teams' : '', some && (secure || create || more) && html`${more}${secure ? add('primary') : create}`);
@@ -518,7 +518,7 @@
       c.reissueDelivery && c.currentVersion && d?.versionNumber !== c.currentVersion && deliver('Deliver…', c.currentVersion),
       redeliverButton({ consumer, binding: b }, 'Deliver a version again…'),
       d && linkButton('Last delivery', `#deployments/${encodeURIComponent(d.id)}`),
-      consumer.worker && linkButton('Open host', old.hostHref(consumer.worker)),
+      consumer.worker && linkButton('Open computer', old.hostHref(consumer.worker)),
     ]);
   }
   /** What is special about a place: paused, only read, a window, or a next step of its own. */
@@ -676,7 +676,7 @@
     if (!c.manual || !may('manage')) return '';
     if (route.consoleName) return html`<p class="next-step">${c.manual.pending ? `Upload the signed certificate to continue setting up HTTPS for ${route.consoleName}.`
       : linkButton('Review console HTTPS', V.consoleTLS.choose(route.consoleName, c.id, route.consumer))}</p>`;
-    return route.consumer && html`<p class="next-step">${c.manual.pending ? 'Return the signed certificate to continue setting up your service. ' : ''}${linkButton('Return to binding review', views['certificate-new'].destination(c, route))}</p>`;
+    return route.consumer && html`<p class="next-step">${c.manual.pending ? 'Return the signed certificate to continue setting up your service. ' : ''}${linkButton('Return to place review', views['certificate-new'].destination(c, route))}</p>`;
   }
 
   function moreOf(c, row, primary, visible) {

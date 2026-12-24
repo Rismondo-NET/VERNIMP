@@ -43,7 +43,7 @@ func (v AccessPolicyView) validateWindowsHostMove(c *AccessChange) error {
 			return nil
 		}
 	}
-	return conflictf("only active Windows hosts with an unexpired enrollment can move. Refresh the host list")
+	return conflictf("only active Windows computers with an unexpired enrollment can move. Refresh the list of computers")
 }
 
 func (a Acting) moveWindowsHost(ctx context.Context, tx *sql.Tx, m WindowsHostMove, revision int64) error {

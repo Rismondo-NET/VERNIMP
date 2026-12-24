@@ -148,12 +148,12 @@ test('the domain controller is the enrolled host, read-only, whatever a link or 
   assert.equal(dc.value, 'dc01.corp.example.test');
   assert.equal(dc.readOnly, true);
   assert.equal(dc.derivedValue, true, 'a typed or suggested value never replaces the enrolled name');
-  assert.match(textOf(dc.hint), /Set from the enrolled host/);
+  assert.match(textOf(dc.hint), /Taken from the computer/);
 });
 
 test('without an active enrolled host, or without a full DNS name, LDAPS cannot be paired and says why', async () => {
   for (const [hosts, words] of [
-    [[{ ...dcHost, state: 'revoked' }], /needs the active enrolled host of DC01 LDAPS/],
+    [[{ ...dcHost, state: 'revoked' }], /needs the active computer of DC01 LDAPS/],
     [[{ ...dcHost, hostname: 'dc01' }], /has no full DNS name/],
   ]) {
     const { V } = consoleFor('admin');
@@ -215,7 +215,7 @@ test('maintenance window editor validates times and explicitly removes the displ
   V.current.data = detail();
   const edit = () => V.actions.run('delivery-window', { dataset: { id: 'dc' } });
   edit();
-  assert.match(V.modal, /all bindings on this system/);
+  assert.match(V.modal, /all places on this system/);
   assert.equal(form.fields[1].showWhen({ days: 'off' }), false);
   for (const [startUtc, endUtc, fits] of [['01:00', '01:00', false], ['01:00', '01:14', false], ['01:00', '01:15', true], ['23:50', '00:04', false], ['23:50', '00:05', true]]) {
     assert.equal(form.fields[2].validate(endUtc, { startUtc }), fits ? '' : 'Choose an end time at least 15 minutes after the start.', `${startUtc} to ${endUtc}`);
@@ -271,7 +271,7 @@ test('a stored LDAPS binding the server refuses shows why and how to correct it,
   const { V } = consoleFor('admin');
   const placeProblem = {
     code: 'binding_ldaps_host_mismatch', severity: 'error',
-    summary: 'This LDAPS binding names the domain controller dc02.corp.example.test, but its system delivers to the enrolled host dc01.corp.example.test.',
+    summary: 'This LDAPS place names the domain controller dc02.corp.example.test, but its system delivers to the computer dc01.corp.example.test.',
     evidence: { dcFqdn: 'dc02.corp.example.test', enrolledHost: 'dc01.corp.example.test' },
   };
   const binding = { id: 'b1', kind: 'ldaps', label: ldapsKind.description, params: { dc_fqdn: 'dc02.corp.example.test' }, certificateId: 'other',
@@ -280,7 +280,7 @@ test('a stored LDAPS binding the server refuses shows why and how to correct it,
   assert.match(page, /data-cause="binding_ldaps_host_mismatch"/);
   assert.match(page, /names the domain controller dc02\.corp\.example\.test/);
   assert.match(page, /Remove this place, then add LDAPS on the intended domain controller/);
-  assert.match(page, /Enrolled host/);
+  assert.match(page, /Enrolled computer/);
   assert.match(page, /data-action="remove-binding"/, 'the way to correct it is on the binding; nothing is removed for the operator');
 });
 

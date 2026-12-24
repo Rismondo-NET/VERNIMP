@@ -357,6 +357,14 @@ type ReissueDelivery struct {
 	Approval Approval
 	IssueJob string
 	Changed  bool
+	Standing bool // a standing approval covers the delivery, not Approval itself
+}
+
+// Admits reports whether the delivery that n is about may start by itself: with
+// the approval of the order, or in production with a standing one that covers it
+// now. A single-use approval for a delivery waits for a person.
+func (r ReissueDelivery) Admits(n Need) bool {
+	return !r.Standing || !n.Production || n.Covering != nil && n.Covering.Kind == Standing
 }
 
 // DeliveryAfterReissue follows the version's persisted order back to the
@@ -383,6 +391,7 @@ func (s *Service) DeliveryAfterReissue(ctx context.Context, q store.Querier, v s
 	}
 	digest, err := standingScope(ctx, q, c)
 	mode, _, previous := r.Approval.reissueScope()
+	r.Standing = mode == ReissueStanding
 	r.Changed = digest != previous || mode == "" || r.Approval.State != StateUsed || r.Approval.UsedBy != r.IssueJob || r.Approval.CertificateID != c.ID
 	return r, err
 }
@@ -404,14 +413,13 @@ func (s *Service) AdmitReissueDelivery(ctx context.Context, tx *sql.Tx, v store.
 			return "", fmt.Errorf("%w: the approval does not name this binding", ErrRequired)
 		}
 	}
-	mode, _, _ := r.Approval.reissueScope()
 	a := r.Approval
-	if mode == ReissueStanding {
+	if !r.Admits(n) {
+		return "", &RequiredError{Scope: scope, Need: Need{Message: "the standing approval no longer covers this delivery"}}
+	}
+	if r.Standing {
 		if !n.Production {
 			return "", nil
-		}
-		if n.Covering == nil || n.Covering.Kind != Standing {
-			return "", &RequiredError{Scope: scope, Need: Need{Message: "the standing approval no longer covers this delivery"}}
 		}
 		a = *n.Covering
 	}

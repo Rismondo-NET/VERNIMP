@@ -118,7 +118,7 @@
     if (data.unavailable) return 'Certificate status is unavailable. Refresh before changing HTTPS.';
     if (!dns.length) return 'Add a DNS name to the server’s allowed hosts. An IP address cannot select a managed certificate.';
     if (!dns.some(n => n.name === name)) return 'This name is no longer available on the console.';
-    if (rows.some(r => r.name === name)) return 'This name already has a binding. Review it on the console address page.';
+    if (rows.some(r => r.name === name)) return 'This name already has a place. Review it on the console address page.';
     return policyProblem(profile, tlsEndpoint);
   }
 
@@ -143,7 +143,7 @@
         action = button('Issue…', { action: 'issue', data: { id: order.id }, tone: 'primary' });
       } else action = linkButton('Review issuance', certificateLink(order.id));
     } else if (!binding.versions.length && !['retry', 'wait', 'recover'].includes(next.kind)) {
-      note = 'No valid version is available for this binding.';
+      note = 'No valid version is available for this place.';
       action = linkButton('Review renewal', certificateLink(binding.certificateId));
     } else if (next.kind === 'deliver' && !binding.unresolvedImport) {
       if (binding.firstDelivery) note = next.note;
@@ -164,14 +164,14 @@
         : 'No certificate observed'} · ${target.chainResult === 'trusted' ? 'Chain trusted by server' : 'Trust unconfirmed'}
         · ${target.nameMatch === true ? 'Name matches' : 'Name unconfirmed'}
         ${target.servedNotAfter && html` · Served certificate expires ${date(target.servedNotAfter)}`}</small>`}
-      <div class="actions">${action}<a href="${detail}">Review binding</a></div>`;
+      <div class="actions">${action}<a href="${detail}">Review place</a></div>`;
   }
 
   function tlsPanel(data, certificate, consumer) {
     const { dns, rows, tlsEndpoint } = data;
     if (data.unavailable || !dns.length) return panel('Console certificate', html`<p class="notice">${blocked(data)}</p>
       ${data.unavailable && button('Refresh', { action: 'reload-view' })}`);
-    return panel('Console certificate', html`<p>Choose an issuer your browsers and MCP clients trust. Connect by DNS name. IP connections and worker certificates stay unchanged.</p>
+    return panel('Console certificate', html`<p>Choose an issuer your browsers and MCP clients trust. Connect by DNS name. IP connections and agent certificates stay unchanged.</p>
       ${table(['DNS name', 'Selected for HTTPS', 'Delivery'], dns.map(n => {
         const row = rows.find(r => r.name === n.name);
         const reason = !row && blocked(data, n.name);
@@ -183,7 +183,7 @@
             ${n.notAfter && html`<small>Expires ${date(n.notAfter)}</small>`}
             ${n.reason && html`<small>${n.reason}</small>`}`,
           row ? bindingStatus(row, n, tlsEndpoint) : reason || html`
-            ${n.certificate === 'managed' && html`<small>No direct binding. Another selection may cover this name.</small>`}
+            ${n.certificate === 'managed' && html`<small>No direct place. Another selection may cover this name.</small>`}
             ${linkButton('Set up certificate…', choose(n.name, certificate, consumer))}`,
         ];
       }), 'Console certificates by DNS name')}`);
@@ -240,7 +240,7 @@
     return { choices, excluded, similar };
   }
   const createLink = (name, consumer) => shared() ? '#certificates/new' : '#settings/address/certificate/new?' + new URLSearchParams({ name, ...(consumer && { consumer }) });
-  const conflict = () => new api.ApiError('Setup changed. Return to Console address and review the current binding before continuing.');
+  const conflict = () => new api.ApiError('Setup changed. Return to Console address and review the current place before continuing.');
 
   // A cancelled pairing can leave an empty destination. Reuse it on the next
   // visit. An unanswered write must be reconciled before another is attempted.
@@ -334,10 +334,10 @@
       const exact = choices.filter(c => exactName(c, name) && c.environment === tlsEndpoint.environment);
       const initial = certificate ? choices.find(c => c.id === certificate) : exact.length === 1 ? exact[0] : null;
       V.forms.mount(host, {
-        id: 'console-tls', labelledBy: 'console-tls-label', submit: available.length ? 'Review binding…' : 'Set up and review binding…',
+        id: 'console-tls', labelledBy: 'console-tls-label', submit: available.length ? 'Review place…' : 'Set up and review place…',
         cancel: { href: home(data.consumerId) },
         intro: html`<p id="console-tls-label">${available.length ? 'Review the certificate and destination.' :
-          `This saves the console ${data.profile ? 'system' : 'connection and system'}. If you cancel the binding review, you can reuse them later.`}</p>`,
+          `This saves the console ${data.profile ? 'system' : 'connection and system'}. If you cancel the place review, you can reuse them later.`}</p>`,
         fields: [
           { name: 'certificateId', label: 'Certificate', type: 'select', required: true, value: initial?.id || '',
             options: choices.map(c => ({ value: c.id,
@@ -364,12 +364,12 @@
             return await prepare(data, name, available.length === 1 ? { ...values, consumerId: available[0].id } : values, keyFor, active);
           } finally {
             if (!available.length && active() && data.profile)
-              $('#console-destination', host).textContent = data.createdId ? 'Console system saved. You can review this binding again.' : 'Connection saved. Return to Console address to check for other saved changes.';
+              $('#console-destination', host).textContent = data.createdId ? 'Console system saved. You can review this place again.' : 'Connection saved. Return to Console address to check for other saved changes.';
           }
         },
         onSuccess() {
           if (!active()) return;
-          toast('Binding saved. Review issuance or delivery for this name.');
+          toast('Place saved. Review issuance or delivery for this name.');
           location.hash = home(data.consumerId);
         },
       });
@@ -381,7 +381,7 @@
   const create = views['certificate-new'];
   views['console-certificate-new'] = {
     ...create, title: 'New console certificate', base: ({ name, consumer }) => choose(name, '', consumer), opener: ({ name, consumer }) => createLink(name, consumer),
-    description: 'Choose a certificate authority. You will review the binding before issuance.',
+    description: 'Choose a certificate authority. You will review the place before issuance.',
     load: (route, data) => data.reason ? { reason: data.reason } : create.load(route),
     unavailable: (data, route) => data.reason || create.unavailable(data, route),
     bind: (root, data, route, options) => create.bind(root, data, route, { ...options, consoleName: route.name }),

@@ -141,6 +141,18 @@ test('systems', async (t) => {
     assert.deepEqual((await next({ via: 'this_server' })).slice(0, 1), ['Choose a certificate…']);
   });
 
+  await t.test('a restore names the end of what is used here, not the first end of the whole installation', async () => {
+    const restored = (change) => run(`await make({ ...${JSON.stringify(change)}, status: { level: 'amber', code: 'act' }, incidents: [{ id: 'i1', level: 'amber', failed: false, title: 'VERNIMP was restored', summary: 'Renewals wait.', cause: { code: 'restored', summary: '', severity: 'warning', evidence: {} },
+        nextStep: '', page: '', object: { type: 'system', id: 'restore', name: '' }, firstEnd: '2041-02-03T00:00:00Z', certificates: [{ id: 'crt_elsewhere', name: 'elsewhere.example.test', endsAt: '2041-02-03T00:00:00Z' }, { id: 'crt_fw', name: 'fw.example.test', endsAt: '2042-05-06T00:00:00Z' }], systems: [], alerts: [], jobs: [] }] });
+      return words((await show()).querySelector('.answer'))`);
+    const none = await restored({ empty: true });
+    assert.match(none, /VERNIMP manages no certificate here/);
+    assert.doesNotMatch(none, /If nobody acts/);
+    assert.match(await restored({ place: { servedNotAfter: null } }), /If nobody acts, the certificate ends on 6 May 2042/);
+    // The cause names the first end of a certificate, which can be at another system that still serves the version before.
+    assert.match(await restored({ place: { servedNotAfter: '2043-07-08T00:00:00Z' } }), /If nobody acts, the certificate ends on 8 July? 2043/);
+  });
+
   await t.test('the main button is what removes the cause', async () => {
     const incident = (code, more = {}) => ({ id: 'i1', level: 'amber', failed: false, title: 'T', summary: 'Something is wrong.', cause: { code, summary: '', severity: 'error', evidence: {} }, nextStep: 'The step of the server.',
       page: 'consumers/cns_fw', object: { type: 'consumer', id: 'cns_fw', name: 'Edge firewall' }, certificates: [{ id: 'crt_fw', name: 'fw.example.test', endsAt: null, failed: false }], systems: [], alerts: [{ id: 'a1', condition: code + (code.startsWith('host_') ? '' : ':crt_fw') }], jobs: [], ...more });
@@ -212,7 +224,7 @@ test('systems', async (t) => {
     const end = new Date(Date.now() + 5 * 864e5).toISOString(), due = new Date(Date.now() + 36e5).toISOString();
     for (const planned of [true, false]) {
       const redelivery = { state: planned ? 'scheduled' : 'exhausted', restored: true, attempts: 1, limit: 10, nextAttemptAt: planned ? due : null, note: 'No further attempt follows.' };
-      const row = { ...incident('rejected', { failed: true, firstEnd: end, nextAttemptAt: redelivery.nextAttemptAt, jobs: [{ id: 'job_back', kind: 'deploy' }] }), level: 'red' };
+      const row = { ...incident('rejected', { failed: true, firstEnd: end, certificates: [{ id: 'crt_fw', name: 'fw.example.test', endsAt: end, failed: true }], nextAttemptAt: redelivery.nextAttemptAt, jobs: [{ id: 'job_back', kind: 'deploy' }] }), level: 'red' };
       row.cause.evidence = { redelivery };
       const got = await run(`await make({ place: { seen: 'old' }, status: { level: 'red', code: 'failed' }, incidents: [${JSON.stringify(row)}], binding: { redelivery: ${JSON.stringify(redelivery)} } });
         Object.assign(world.consumer.bindings[0].deployment, { jobId: 'job_back', state: 'rolled_back', failure: ${JSON.stringify(row.cause)} });
@@ -272,7 +284,8 @@ test('systems', async (t) => {
   });
 
   await t.test('the time of the next attempt names its delivery, and a past one is due', async () => {
-    const row = (more) => ({ id: 'connection_profile:con_s1:unreachable', level: 'red', title: 'T', summary: 'It does not answer.', cause: { code: 'x', evidence: {} }, nextStep: '', page: '', object: { type: 'connection_profile', id: 'con_s1', name: 'Edge firewall' }, certificates: [], systems: [], alerts: [], jobs: [], firstEnd: new Date(Date.now() + 5 * 864e5).toISOString(), ...more });
+    const end = new Date(Date.now() + 5 * 864e5).toISOString();
+    const row = (more) => ({ id: 'connection_profile:con_s1:unreachable', level: 'red', title: 'T', summary: 'It does not answer.', cause: { code: 'x', evidence: {} }, nextStep: '', page: '', object: { type: 'connection_profile', id: 'con_s1', name: 'Edge firewall' }, certificates: [{ id: 'crt_fw', name: 'fw.example.test', endsAt: end, failed: false }], systems: [], alerts: [], jobs: [], firstEnd: end, ...more });
     const says = (ms, system) => run(`await make({ status: { level: 'red', code: 'failed' }, incidents: [${JSON.stringify(row({ nextAttemptAt: new Date(Date.now() + ms).toISOString(), nextAttemptOf: { certificate: { id: 'c', name: 'mail.example.test' }, system } }))}] }); return words((await show()).querySelector('.answer'))`);
     const here = { id: 'con_s1', name: 'Edge firewall' }, there = { id: 's2', name: 'Mail relay' };
     const later = await says(36e5, here), due = await says(-6e4, here), elsewhere = await says(36e5, there);
@@ -354,7 +367,7 @@ test('systems', async (t) => {
     // The two lists and their dialogs.
     const lists = {
       systems: [['Consumers: add', to('#secure')], ['Consumers: pause', act('pause-consumer')], ['Consumers: rename', act('rename-consumer')], ['Consumers: retention', to('#consumers/retention')], ['Connections: add', to('#consumers/connections/new')]],
-      agents: [['Hosts: downloads', act('agent-downloads')], ['Hosts: add a host with a code', act('add-host')], ['Hosts: LDAPS overview', to('show=ldaps')], ['Hosts: codes for many', act('agent-codes')], ['Hosts: inspect', act('inspect-host')], ['Hosts: agent address', to('#settings/address')]],
+      agents: [['Hosts: downloads', act('agent-downloads')], ['Hosts: LDAPS overview', to('show=ldaps')], ['Hosts: codes for many', act('agent-codes')], ['Hosts: inspect', act('inspect-host')], ['Hosts: agent address', to('#settings/address')]],
     };
     for (const [name, list] of Object.entries(lists)) {
       await run(`await make(${JSON.stringify(name === 'agents' ? { host: {} } : {})}); const d = await Vernimp.views.${name}.load({}); Object.assign(Vernimp.current, { name: '${name}', params: {}, data: d }); Vernimp.ui.put(document.querySelector('#main'), Vernimp.views.${name}.render(d, {}))`);

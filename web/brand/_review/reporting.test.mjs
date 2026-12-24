@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
@@ -71,8 +72,8 @@ const monitored = [
 ];
 const mixed = [
   { ...production, renewalStartsAt: at(7), notAfter: at(37), approvalNeededBy: at(7) },
-  cert('Exchange', { state: 'renewal_due', renewalStartsAt: at(-3), notAfter: at(12), totalBindings: 2, bindingIds: ['mail-tls', 'mail-other'], failedBindings: 1, inProgressBindings: 1 }),
-  cert('VPN', { state: 'expired', environment: 'production', caProfile: 'Public ACME', renewalStartsAt: at(-32), notAfter: at(-1) }),
+  cert('Exchange', { state: 'renewal_due', renewalStartsAt: at(-3), notAfter: at(12), totalBindings: 2, bindingIds: ['mail-tls', 'mail-other'], failedBindings: 1, inProgressBindings: 1, next: { kind: 'repair', at: null, about: 'delivery' } }),
+  cert('VPN', { state: 'expired', environment: 'production', caProfile: 'Public ACME', renewalStartsAt: at(-32), notAfter: at(-1), next: { kind: 'repair', at: null, about: 'order' } }),
   cert('File transfer', { state: 'renewal_due', environment: 'production', caProfile: 'Offline signer',
     renewalSource: 'manual', renewalStartsAt: at(-7), notAfter: at(23), status: { level: 'amber', code: 'act' }, next: { kind: 'by_hand', at: at(-7) },
     trouble: { kind: 'manual_csr_ready', code: 'manual_csr_ready', title: 'CSR ready' } }),
@@ -125,7 +126,7 @@ const mixedApprovals = [{ id: 'approval-identity', kind: 'standing', certificate
 
 const dev = await startDevServer({ root, outDir, go: 'go' });
 let browser;
-try {
+test('the console with read-only fixtures in a browser', async () => {
   browser = await launch({ spki: dev.info.tlsSpkiSha256, shots });
   const page = await browser.newPage();
   const checkRequests = async () => {
@@ -146,12 +147,12 @@ try {
       health: { status: 'ok', bootstrapRequired: false },
       session: { user: { id: 'operator', name: 'Lab administrator', role: 'admin' }, version: 'test', serverTime, csrfToken: 'fixture' },
       'setup-guide': { finished: listed },
-      'console/names': { names: [] }, certificates: { certificates: certificates.map(judged) }, deployments: { deployments }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
+      'console/names': { names: [] }, systems: { systems: [] }, certificates: { certificates: certificates.map(judged) }, deployments: { deployments }, alerts: { alerts }, incidents: { incidents, count: incidents.length },
       consumers: { consumers: listed ? [{ id: 'target', name: 'Example FortiGate', attention: name === 'mixed' ? 'A delivery requires approval.' : '' }, { id: 'mail', name: 'Mail server' }] : [] },
       'ca-profiles': { caProfiles: listed ? [{ name: 'Public ACME' }] : [] },
       'dns-profiles': { dnsProfiles: listed ? [{ name: 'Lab DNS' }] : [] },
       'connection-profiles': { connectionProfiles: listed ? [{ name: 'Gateway' }] : [] },
-      'notification-channels': { channels: [] },
+      'notification-channels': { channels: [] }, 'notification-rules': { rules: [] },
       'backup-status': { lastBackup: null },
       'discovery/summary': { total: 0, byFinding: {} },
       'discovery/monitored-endpoints': { endpoints: name === 'mixed' ? monitored : [] },
@@ -172,7 +173,7 @@ try {
       })()`, 'alert count for ' + name);
       if (name === 'one' && route === 'overview') {
         assert.equal(await page.text('#panel-needs-attention'), 'Nothing needs you');
-        assert.match(await page.text('#panel-renews'), /^It does not renew by itself$/);
+        assert.equal(await page.text('#renews-itself'), 'The one certificate does not renew by itself');
         assert.match(await page.eval("document.querySelector('#panel-renews').closest('section').textContent"), /1 after an approval \(the first by 9 Feb 2027\)/);
       }
       if (name === 'one' && route === 'reports') {
@@ -193,7 +194,7 @@ try {
         for (const thing of ['VPN', 'File transfer', 'Mail server', 'Internal CA', 'Build agents', 'Pilot gateway', 'New proxy']) assert.equal(found.filter((title) => title.includes(thing)).length, 1, thing + ': ' + found);
         // The authority whose clock is wrong stands for its certificate.
         assert.equal(found.filter((title) => title.includes('Identity service')).length, 0);
-        assert.match(await page.eval("document.querySelector('#panel-renews').closest('section').textContent"), /None of 10 renews by itself.*3 in the list above.*2 after an approval.*2 renewed by hand.*1 paused.*1 on hold.*1 without a planned renewal/s);
+        assert.match(await page.eval("document.querySelector('#panel-renews').closest('section').textContent"), /1 of 10 renews by itself.*2 in the list above.*2 after an approval.*2 renewed by hand.*1 paused.*1 on hold.*1 without a planned renewal/s);
       }
       if (name === 'mixed' && route === 'reports') {
         assert.match(await page.text('#report-inventory'), /Certificates 10 .*1 expired.*3 expiring/);
@@ -481,7 +482,9 @@ try {
   }
   await checkRequests();
   console.log('ok binding totals without per-consumer requests');
-} finally {
+});
+
+after(async () => {
   if (browser) await browser.close();
   await dev.stop();
-}
+});

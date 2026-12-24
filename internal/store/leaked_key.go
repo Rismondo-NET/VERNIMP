@@ -75,7 +75,7 @@ func CertificateKeyLeaked(ctx context.Context, q Querier, fingerprint string) (b
 // LeakedVersions lists the versions with a leaked key of one certificate, or
 // with "" of all.
 func LeakedVersions(ctx context.Context, q Querier, certificateID string, now time.Time) ([]LeakedVersion, error) {
-	rows, err := q.QueryContext(ctx, `SELECT v.id,v.certificate_id,v.leaf_pem,l.key_sha256,l.reported_ms,l.reported_by,COALESCE(u.username,''),v.not_after_ms>?2 AND NOT (`+versionRevoked+`)
+	rows, err := q.QueryContext(ctx, `SELECT v.id,v.certificate_id,v.leaf_pem,l.key_sha256,l.reported_ms,l.reported_by,COALESCE(NULLIF(u.display_name,''),u.username,''),v.not_after_ms>?2 AND NOT (`+versionRevoked+`)
 		FROM leaked_keys l JOIN versions v ON v.certificate_id=l.certificate_id LEFT JOIN users u ON u.id=l.reported_by
 		WHERE ?1='' OR l.certificate_id=?1 ORDER BY v.certificate_id,v.id`, certificateID, Ms(now))
 	if err != nil {

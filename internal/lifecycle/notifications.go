@@ -35,6 +35,14 @@ func (a Acting) DeleteNotificationRule(ctx context.Context, id string) error {
 	return a.s.Notifications.DeleteRule(ctx, a.who.ID, id)
 }
 
+// SendOverviewMail sends the regular summary once to one address.
+func (a Acting) SendOverviewMail(ctx context.Context, channel, to string, r notify.Rule, o notify.Overview) (notify.Result, error) {
+	if err := a.allowWork(ctx, authz.Manage); err != nil {
+		return notify.Result{}, err
+	}
+	return a.s.Notifications.SendOverview(ctx, a.who.ID, channel, to, r, o)
+}
+
 func (a Acting) TestNotificationChannel(ctx context.Context, id string) (notify.Result, error) {
 	if err := a.allowWork(ctx, authz.Manage); err != nil {
 		return notify.Result{}, err

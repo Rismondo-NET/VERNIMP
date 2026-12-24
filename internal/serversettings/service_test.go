@@ -147,11 +147,14 @@ func TestSavedValueReplacesTheStartValueAfterARestart(t *testing.T) {
 		t.Fatalf("a value that stays is shown as pending: %+v", got)
 	}
 	b.boot()
+	// A person from a directory is named as people know them, not by the
+	// identifier that their account has for a user name.
+	b.must(store.CreateUser(t.Context(), b.db.SQL(), store.User{ID: "admin-1", Username: "entra:tenant:subject", IDPTenant: "tenant", IDPSubject: "subject", DisplayName: "Kim Example", Role: "admin", Created: b.clk.Now()}))
 	got := b.setting("tick_seconds")
 	if got.Pending != nil {
 		t.Errorf("still pending after the restart: %+v", got)
 	}
-	if got.Source != "console" || string(got.Value) != "5" || string(got.Start) != "0" || got.SavedBy != "admin-1" || got.SavedAt == "" {
+	if got.Source != "console" || string(got.Value) != "5" || string(got.Start) != "0" || got.SavedBy != "Kim Example" || got.SavedAt == "" {
 		t.Fatalf("after the restart: %+v", got)
 	}
 	var detail string

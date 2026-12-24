@@ -16,6 +16,18 @@
     return at < 0 ? { kind: String(key), params: {} } : { kind: key.slice(0, at), params: Object.fromEntries(new URLSearchParams(key.slice(at + 1))) };
   };
 
+  /** How the files of a place are stored. A link leaves it out, and it does not say which place is meant. */
+  const isStorage = (name) => /^(?:key|chain)_path$|_(?:uid|gid|mode)$/.test(name);
+  /** The place a link means. It may name only the kind, if there is one place of it, or leave out how the files are stored. */
+  function linkedPlace(places, kind, wanted) {
+    const exact = placeKey(kind, wanted);
+    if (places.some((p) => p.key === exact)) return exact;
+    const same = places.filter((p) => p.kind === kind);
+    const fits = Object.keys(wanted).length ? same.filter((p) => placeKey(kind, Object.fromEntries(Object.entries(p.params).filter(([k]) => !isStorage(k)))) === exact)
+      : same.filter((p) => !p.managed && !p.reason);
+    return fits.length === 1 ? fits[0].key : exact;
+  }
+
   const isAddress = (host) => /^[0-9.]+$/.test(host || '') || String(host).includes(':');
   /** Whether a DNS name of a certificate covers a host name. A wildcard stands for exactly one label. */
   function covers(pattern, name) {
@@ -77,10 +89,18 @@
     const short = text.replace(/^(?:server )?certificate of (?:the|one|an?) /i, '');
     return { label: short.replace(/^./, (c) => c.toUpperCase()), note: /^Windows Server \d|^read-back only$/.test(note) ? '' : note };
   }
-  /** A place the server named, by its kind and what selects it. */
-  const placeText = (kinds, p) => {
+  const rowId = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/i;
+  /** What the system calls its places that are selected by the ID of a row only. A name that two of them have tells nobody which one is meant. */
+  function rowNames(places) {
+    const named = places.filter((p) => p.kind && p.detail && !rowId.test(p.detail) && Object.values(p.params).some((v) => rowId.test(v)));
+    return new Map(named.filter((p) => named.every((x) => x === p || x.kind !== p.kind || x.detail !== p.detail)).map((p) => [p.key, p.detail]));
+  }
+  /** A place the server named, by its kind and what selects it. `names` are those of rowNames: they stand in for the ID of a row. */
+  const placeText = (kinds, p, names) => {
     const kind = kinds.get(p.kind);
-    return kind ? [placeWords(kind).label, paramWords(kind, p.params || {})].filter(Boolean).join(': ') : p.kind;
+    if (!kind) return p.kind;
+    const words = paramWords(kind, p.params || {});
+    return [placeWords(kind).label, rowId.test(words) && names?.get(placeKey(p.kind, p.params)) || words].filter(Boolean).join(': ');
   };
   /** The parameter that stands for a stored password, if a place of this kind has one. */
   const secretOf = (kind) => kind.params?.find((p) => /_secret_id$/.test(p)) || '';
@@ -284,5 +304,5 @@
     };
   }
 
-  V.secureModel = { placeWords, placeText, placeKey, parseKey, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
+  V.secureModel = { placeWords, placeText, rowNames, placeKey, parseKey, linkedPlace, covers, isAddress, systems, checkOf, managedPlaces, connectionPlaces, unreadPlaces, fillInKinds, missingOf, typedPlace, placeOfBinding, secretOf, withWaiting, hostPlaces, order, wantedNames, draftOf, wasSaved, takeRead, serverName, planOf };
 })();

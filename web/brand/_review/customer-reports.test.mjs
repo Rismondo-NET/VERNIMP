@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
@@ -20,7 +21,7 @@ const svg = (body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 
 
 const dev = await startDevServer({ root, outDir, go: 'go' });
 let browser;
-try {
+test('the reports page in a browser', async () => {
   const api = dev.client();
   const send = async (method, path, body, want) => {
     const answer = await api.call(method, '/api/v1/' + path, body);
@@ -404,8 +405,10 @@ try {
   assert.deepEqual(page.external(), []);
   assert.deepEqual(page.problems.filter((p) => !/Failed to load resource/.test(p)), []);
   console.log('ok reports');
-} finally {
+});
+
+after(async () => {
   if (browser) await browser.close();
   await dev.stop();
   if (!capture) rmSync(outDir, { recursive: true, force: true });
-}
+});

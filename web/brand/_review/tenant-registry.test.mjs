@@ -67,6 +67,13 @@ on('the list answers in one look and never shows an identifier', 40, async ({ pa
   assert.match(await row('Inverdale Fishing Cooperative and Harbour Authority of the Northern Islands'), /Active/);
 });
 
+on('every column fits from the narrowest table to the full page', 40, async ({ page }) => {
+  for (const width of [1081, 1100, 1279, 1280, 1400, 1440]) {
+    await page.size(width, 900);
+    assert.equal(await page.eval(`(() => { const box = document.querySelector('.tenant-registry .table-wrap'); return box.scrollWidth - box.clientWidth; })()`), 0, width + ' px');
+  }
+});
+
 on('each state offers only what is possible in it', 40, async ({ items }) => {
   assert.deepEqual(await items('Hallam Managed Services'), ['More actions for NAME', 'Details', 'Rename', 'Backup retention']);
   assert.deepEqual(await items('Aldermoor Logistics'), ['Open', 'More actions for NAME', 'Details', 'Rename', 'Private networks', 'Backup retention', 'Suspend tenant', 'Delete tenant']);
@@ -161,7 +168,7 @@ on('deleting needs a suspended tenant, its exact name and the own password, and 
   await t.menu('Birchwood Clinic', 'Delete tenant');
   await t.dialogSays('48 certificates with their private keys, 12 hosts, 21 systems, 4 connections, 1 issuing authority and 2 enrollment profiles');
   const text = await t.dialog();
-  for (const words of ['You can restore Birchwood Clinic until', 'Remove the agents from its 12 hosts first. Afterwards this server no longer answers them, and those that still run keep trusting the old root.', 'None is revoked', 'Nothing is removed from hosts and devices', 'The devices stay reserved', 'backup archives', 'Archives made for an update go with later updates', 'have not been published since the suspension'])
+  for (const words of ['You can restore Birchwood Clinic until', 'Remove the agents from its 12 hosts first. Afterwards this server no longer answers them, and those that still run keep trusting the old root.', 'None is revoked', 'Nothing is removed from computers and devices', 'The devices stay reserved', 'backup archives', 'Archives made for an update go with later updates', 'have not been published since the suspension'])
     assert.ok(text.includes(words), words);
   const fill = async (name, password) => {
     await t.page.fill('#modal input[name="name"]', name);

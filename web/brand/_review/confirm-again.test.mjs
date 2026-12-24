@@ -2,11 +2,12 @@
 // when it ended meanwhile. The setting decides how long. Real server, real browser.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { sleep } from './browser.mjs';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
-await runConsoleWalk('confirm again', async ({ page, browser, dev, capture, phase }) => {
+test('confirm again', () => runConsoleWalk('confirm again', async ({ page, browser, dev, capture, phase }) => {
   const { info } = dev;
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
@@ -199,4 +200,4 @@ await runConsoleWalk('confirm again', async ({ page, browser, dev, capture, phas
   await person.wait(`!document.querySelector('#modal').open`, 'the approval', 20000);
   assert.equal((await approvals()).find((a) => a.state === 'active').reason, 'Given at Microsoft.');
   phase('microsoft');
-});
+}));

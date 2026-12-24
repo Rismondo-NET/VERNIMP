@@ -2,10 +2,11 @@
 // for one zone, a setup that waits for an administrator, a place without a delivery, and a CA reissue without approvals.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
-await runConsoleWalk('dead ends', async ({ page, dev, capture, phase }) => {
+test('dead ends', () => runConsoleWalk('dead ends', async ({ page, dev, capture, phase }) => {
   const { info } = dev;
   const admin = { username: 'admin', password: randomUUID() }, member = { username: 'kim', password: randomUUID() };
   const client = dev.client();
@@ -217,4 +218,4 @@ await runConsoleWalk('dead ends', async ({ page, dev, capture, phase }) => {
   await go(`settings/ca/reissue/${old.id}`);
   await says('main', '/All ordered/', 'the end', 30000);
   assert.deepEqual((await must('GET', 'alerts')).alerts.filter((a) => a.condition === 'ca_reissue_waits' && a.state === 'open'), []);
-});
+}));

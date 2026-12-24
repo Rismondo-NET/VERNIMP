@@ -700,7 +700,7 @@ func linuxParseEnrol(args []string) (linuxEnrolOptions, error) {
 	var o linuxEnrolOptions
 	flags := linuxFlags("enroll")
 	flags.BoolVar(&o.newCode, "new-code", false, "replace an unknown or expired saved receipt")
-	flags.BoolVar(&o.adopt, "adopt", false, "request adoption without a code")
+	flags.BoolVar(&o.adopt, "adopt", false, "ask to join without a code")
 	flags.StringVar(&o.codeFile, "code-file", "", "protected file holding a one-use enrollment code")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || o.adopt && o.codeFile != "" {
 		return o, errLinuxEnrolUsage
@@ -813,7 +813,7 @@ func (t *linuxTransport) checkReceipt(ctx context.Context, newCode bool) error {
 		}
 	case http.StatusUnauthorized:
 		if !newCode {
-			return errors.New("the saved receipt is unknown or expired. Check this fingerprint under Agents. If no active or claimable host matches, create a fresh code and run sudo vernimp-agent enroll --new-code, or request adoption again with sudo vernimp-agent enroll --adopt --new-code")
+			return errors.New("the saved receipt is unknown or expired. Check this fingerprint under Agents. If no computer there matches, create a fresh code and run sudo vernimp-agent enroll --new-code, or ask without a code with sudo vernimp-agent enroll --adopt --new-code")
 		}
 	case http.StatusForbidden:
 		return errors.New("worker source address refused. Check the direct source IP under Agents and retry vernimp-agent enroll")
@@ -827,7 +827,7 @@ func (t *linuxTransport) checkReceipt(ctx context.Context, newCode bool) error {
 // is durable. A claim may have completed while the operator entered a code.
 func (e linuxEnrolment) submit(ctx context.Context, t *linuxTransport, code []byte, adopt, newKey bool) (bool, error) {
 	if adopt != (len(code) == 0) {
-		return false, errors.New("an enrollment request needs either a code or adoption")
+		return false, errors.New("a request to join has either a code or --adopt")
 	}
 	unlock, err := linuxTryLock(filepath.Join(e.state, "service.lock"))
 	if err != nil {
@@ -874,10 +874,10 @@ func (e linuxEnrolment) submit(ctx context.Context, t *linuxTransport, code []by
 	// asks for adoption. Either way the host stays pending until an
 	// administrator confirms it in the console.
 	body := map[string]any{"hostname": t.config.Hostname, "receipt": id.Receipt, "csr": base64.StdEncoding.EncodeToString(csr)}
-	refused := errors.New("enrollment was refused. Check the code, source address and any matching host under Agents")
+	refused := errors.New("enrollment was refused. Check the code, source address and any matching computer under Agents")
 	if adopt {
 		body["adoption"] = true
-		refused = errors.New("adoption was refused. Check that the console accepts adoption requests from this source address and any matching host under Agents, or enroll with a code")
+		refused = errors.New("the request to join was refused. Check that the console accepts requests without a code from this source address and any matching computer under Agents, or enroll with a code")
 	} else {
 		body["code"] = string(code)
 	}
@@ -906,7 +906,7 @@ func linuxPrintFingerprint(out io.Writer, key crypto.Signer) error {
 		return err
 	}
 	fp := linuxDigest(der)
-	_, err = fmt.Fprintf(out, "Match code: %s\nIn the console under Agents, compare this host's name, source address and match code with the pending request before adopting or confirming it.\nFull key fingerprint: %s\n", workerchan.MatchCode(fp), fp)
+	_, err = fmt.Fprintf(out, "Match code: %s\nIn the console under Agents, compare the name, address and match code of this computer before you confirm it.\nFull key fingerprint: %s\n", workerchan.MatchCode(fp), fp)
 	return err
 }
 

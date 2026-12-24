@@ -207,16 +207,6 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 	}
 	messages, messagesErr := s.messageUses(ctx)
 	now := store.Ms(s.Clock.Now())
-	// A connection of an agent, of the console itself or of a cloud service
-	// has no management address that this server connects to.
-	direct := func(adapter string) (address, checks bool) {
-		a, err := s.Adapters.Get(adapter)
-		if err != nil {
-			return false, false
-		}
-		m := a.Manifest()
-		return m.Connection == nil && !m.Capabilities.InProcess && !m.Capabilities.AsyncExternalActor, !m.Capabilities.InProcess
-	}
 	err := errors.Join(messagesErr,
 		read(`SELECT hostname,environment,address,'' FROM worker_hosts WHERE state IN ('active','suspended','pending') ORDER BY hostname,id`, nil, func(name, env, address, _ string) error {
 			add(UseHost, netguard.PurposeAgent, name, env, address)
@@ -227,7 +217,7 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 			return nil
 		}),
 		read(`SELECT name,environment,host,adapter FROM connection_profiles WHERE host<>'' ORDER BY name,id`, nil, func(name, env, host, adapter string) error {
-			if address, _ := direct(adapter); address {
+			if s.serverConnects(adapter) {
 				add(UseConnection, netguard.PurposeDevice, name, env, host)
 			}
 			return nil
@@ -235,7 +225,7 @@ func (s *Service) savedNetworkUses(ctx context.Context, q store.Querier) ([]Netw
 		read(`SELECT DISTINCT c.name,p.environment,json_extract(e.value,'$.host'),p.adapter
 			FROM bindings b JOIN consumers c ON c.id=b.consumer_id JOIN connection_profiles p ON p.id=b.connection_profile_id,
 			json_each(b.endpoints) e WHERE json_extract(e.value,'$.host') IS NOT NULL ORDER BY 1,3`, nil, func(name, env, host, adapter string) error {
-			if _, checks := direct(adapter); checks {
+			if a, err := s.Adapters.Get(adapter); err == nil && !a.Manifest().Capabilities.InProcess {
 				add(UseLiveCheck, netguard.PurposeDevice, name, env, host)
 			}
 			return nil

@@ -56,6 +56,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/graphdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/pebbletest"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/rfc2136double"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
 )
 
@@ -169,6 +170,8 @@ type Server struct {
 	graphConnection string
 	clk             clock.Clock
 	worker          *http.Server
+	asking          *workerdouble.Double // the last computer that asked to join without a code
+	asked           int                  // how many computers did
 	dnsFixtures     *dnsFixtures
 	directory       *entradouble.Double
 	shim            *shim
@@ -510,6 +513,10 @@ func (s *Server) controlHandler() http.Handler {
 			err = s.seedDNS(r.Context())
 		case "host-pending", "host-active", "host-silent":
 			err = s.seedHost(r.Context(), r.PathValue("name")[len("host-"):])
+		case "host-asks":
+			err = s.askToJoin(r.Context(), r.URL.Query().Get("name"))
+		case "host-reports":
+			err = s.reportHost(r.Context())
 		case "backup", "backup-stale":
 			result, err = s.makeBackup(r.Context(), r.PathValue("name") == "backup-stale")
 		case "renewal-window", "renewal-due":

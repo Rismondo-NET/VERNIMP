@@ -65,7 +65,7 @@
             { id: 'next', label: 'Next probe', fit: true, type: 'date', first: 'asc', value: (e) => e.nextProbeAt, cell: (e) => e.nextProbeAt ? when(e.nextProbeAt) : '—' },
             V.tables.plain('address', 'Address', (e) => e.address, { type: 'ip' }),
             V.tables.time('checked', 'Last check', (e) => e.latest?.checkedAt || e.lastCheckedAt),
-            V.tables.plain('issuer', 'Issuer', (e) => e.lastTrust?.issuer),
+            V.tables.issuerColumn(endpoints, (e) => e.lastTrust?.issuer, { optional: true }),
           ],
         })
           : empty('No watched services', may('manage')
@@ -124,6 +124,7 @@
           ? chip('warning', 'Match not confirmed') : 'Awaiting comparison';
       const checkNow = may('deploy') ? 'Choose Probe now to check again.' : 'An operator can run a new check.';
       const historyHref = history.length === 50 ? `${endpointHref(e.id)}?before=${history.at(-1).id}` : '';
+      const showIssuer = V.ui.issuers(history.map((h) => h.facts.issuer));
       const refused = o?.status === 'not_checked';
       const actions = html`${may('manage') && action('Edit endpoint…', 'monitor-edit')}
         ${may('manage') && !api.isSample() && action('Remove endpoint…', 'monitor-remove')}
@@ -158,7 +159,7 @@
         </dl><details data-detail="served-chain"><summary>Served chain (PEM)</summary><pre class="break">${observed.chainPem}</pre></details>`) : ''}
         ${panel('Fingerprint history', history.length
           ? html`${table(['Observed', 'SHA-256 fingerprint', 'Issuer', 'Expires'], history.map((h) => [
-              when(h.checkedAt), fingerprint(h.fingerprint), h.facts.issuer, date(h.facts.notAfter),
+              when(h.checkedAt), fingerprint(h.fingerprint), showIssuer(h.facts.issuer), date(h.facts.notAfter),
             ]), 'First observation and subsequent fingerprint changes')}
             ${historyHref && linkButton('Older observations', historyHref)}`
           : html`<p class="muted">The first successful check and later fingerprint changes will appear here.</p>`)}
@@ -170,7 +171,7 @@
   /** How the served certificate can be renewed: by VERNIMP, or by hand. */
   function renewal(e, served, x) {
     const manage = may('manage');
-    const byHand = manage && linkButton('Create manual CSR', manualHref(e.id));
+    const byHand = manage && linkButton('Create a manual CSR', manualHref(e.id));
     const claim = x?.claim && !x.claim.archived ? x.claim : null;
     const certificateLink = (id, name) => html`<a class="break" href="#certificates/${encodeURIComponent(id)}">${name}</a>`;
     if (!served) return html`<p>After the first successful check, VERNIMP can take over the renewal of the certificate it finds here.</p>

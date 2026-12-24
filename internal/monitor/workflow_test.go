@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/keystore"
 	"github.com/Rismondo-NET/VERNIMP/internal/netguard"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/dbfixture"
@@ -253,6 +255,84 @@ func TestCertificateEndsWhileTheServiceIsAway(t *testing.T) {
 	s.Clock.(*clock.Fake).Set(leaf.NotAfter.Add(time.Hour))
 	probeNow(t, s, e.ID)
 	checkFindings(t, s, e.ID, cause.DeviceUnreachable, cause.DiscoveryChainUntrusted, cause.DiscoveryExpired)
+}
+
+// An endpoint is looked at when its certificate ends, also if an older version
+// planned the next look for later. "Expires soon" becomes "expired", which is no
+// resolution, whether the service answers or not.
+func TestAlertFollowsTheEndOfTheCertificate(t *testing.T) {
+	t.Parallel()
+	for _, answers := range []bool{true, false} {
+		t.Run(fmt.Sprintf("answers %v", answers), func(t *testing.T) {
+			t.Parallel()
+			s, _ := testService(t)
+			ctx, now := t.Context(), s.Clock.Now()
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := s.DB.SQL().ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n, err := notify.New(s.DB, s.Clock, s.Audit, nil, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Audit.Observe(n.Observe)
+			exec(`INSERT INTO notification_channels(id,name,kind,settings) VALUES ('ch','Synthetic','webhook','{}')`)
+			exec(`INSERT INTO notification_rules(id,name,spec,since_ms) VALUES ('rule','Every change','{"events":["failure","warning","resolved"],"delivery":"immediately"}',0)`)
+			exec(`INSERT INTO notification_rule_channels(rule_id,channel_id) VALUES ('rule','ch')`)
+			root, rootKey := caCert(t, now, 1, nil, nil)
+			key := newTestKey(t)
+			leaf := leafCert(t, now, now.Add(3*24*time.Hour), []string{"printer.example"}, 2, key.Public(), root, rootKey)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			e, err := s.Save(ctx, "test", "", EndpointInput{Address: server.Listener.Addr().String(), SNI: "printer.example"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			probeNow(t, s, e.ID)
+			exec(`UPDATE monitored_endpoints SET next_probe_ms=?`, store.Ms(leaf.NotAfter.Add(20*24*time.Hour)))
+			if !answers {
+				server.Close()
+			}
+			told := func(code string) (events string) {
+				t.Helper()
+				if err := s.DB.SQL().QueryRowContext(ctx, `SELECT coalesce(group_concat(event,' '),'') FROM (SELECT event FROM notification_outbox WHERE json_extract(payload,'$.cause.code')=? ORDER BY rowid)`, code).Scan(&events); err != nil {
+					t.Fatal(err)
+				}
+				return events
+			}
+			look := func() {
+				t.Helper()
+				if err := s.Schedule(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Engine.Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clk := s.Clock.(*clock.Fake)
+			clk.Set(leaf.NotAfter.Add(-time.Minute))
+			look()
+			if told(cause.DiscoveryExpired) != "" || told(cause.DeviceUnreachable) != "" {
+				t.Fatal("it was looked at before its certificate has ended")
+			}
+			clk.Set(leaf.NotAfter.Add(time.Minute))
+			look()
+			if got := told(cause.DiscoveryExpiring); got != "warning" {
+				t.Errorf("about the coming end: %q, want one warning", got)
+			}
+			if got := told(cause.DiscoveryExpired); got != "failure" {
+				t.Errorf("about the end: %q, want one failure", got)
+			}
+			var next int64
+			if err := s.DB.SQL().QueryRowContext(ctx, `SELECT next_probe_ms FROM monitored_endpoints`).Scan(&next); err != nil || next <= store.Ms(clk.Now()) {
+				t.Errorf("the next look is due at once: %d %v", next, err)
+			}
+		})
+	}
 }
 
 func TestMonitoredSTARTTLSRefusalRetriesThenParks(t *testing.T) {

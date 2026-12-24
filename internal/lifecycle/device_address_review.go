@@ -12,7 +12,7 @@ import (
 )
 
 // DeviceAddressReview answers what a change would do before anyone confirms
-// it. It reads saved settings only: no DNS name is resolved and no device is
+// it. It reads saved settings and looks saved DNS names up. No device is
 // contacted. Addresses is the exact list to confirm, or empty while a line still
 // needs a decision.
 type DeviceAddressReview struct {
@@ -25,8 +25,9 @@ type DeviceAddressReview struct {
 	Replaces []DeviceAddressReplaced `json:"replaces"`
 	// Remaining lists what still allows a part of a removed network.
 	Remaining []string `json:"remaining"`
-	// Affected use an address inside the change. Names are saved with a DNS
-	// name, whose answer may or may not be inside it.
+	// Affected use an address inside an allowed network, also through a DNS name,
+	// or can no longer be reached once it is removed or moved. Names have no
+	// address now, so nobody knows whether they are inside it.
 	Affected []DeviceAddressUse `json:"affected"`
 	Names    []DeviceAddressUse `json:"names"`
 }
@@ -97,6 +98,9 @@ func (a Acting) ReviewDeviceAddresses(ctx context.Context, in DeviceAddressRevie
 		return out, invalid("enter 1 to %d addresses, networks or ranges", deviceChangeLimit)
 	}
 	state, err := a.reviewDeviceAddresses(ctx)
+	if err == nil {
+		err = a.s.lookUpNames(ctx, &state)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -199,6 +203,30 @@ func (s *Service) reviewDeviceLine(state deviceState, in DeviceAddressReviewQuer
 	return line, nil
 }
 
+// losing returns the uses that are reachable in env with networks and not
+// without them, each once. A paused network counts as if it were allowed, a
+// removed one gives no access that could be lost.
+func (s *Service) losing(state deviceState, env string, networks []netip.Prefix) []DeviceAddressUse {
+	without := *state.lists.Addresses[env]
+	without.Direct = slices.DeleteFunc(slices.Clone(without.Direct), func(p netip.Prefix) bool { return slices.Contains(networks, p) })
+	with := without
+	with.Direct = slices.Concat(without.Direct, slices.DeleteFunc(slices.Clone(networks), func(p netip.Prefix) bool {
+		return state.entries[netguard.FormatEntry(p)].state == "removed"
+	}))
+	out := []DeviceAddressUse{}
+	for _, use := range state.view.Environments[env].Uses {
+		if at, _ := state.addresses(use.Host); len(at) == 0 {
+			continue
+		}
+		_, before := s.refused(&state, env, use, &with)
+		_, after := s.refused(&state, env, use, &without)
+		if before == nil && after != nil {
+			out = append(out, use)
+		}
+	}
+	return out
+}
+
 func (s *Service) deviceImpact(state deviceState, in DeviceAddressReviewQuery, networks []netip.Prefix, out *DeviceAddressReview) {
 	uses := state.view.Environments[in.Environment].Uses
 	for _, network := range networks {
@@ -208,7 +236,6 @@ func (s *Service) deviceImpact(state deviceState, in DeviceAddressReviewQuery, n
 		}
 		switch in.Action {
 		case "allow":
-			out.Affected = append(out.Affected, usesInside(uses, network)...)
 			for _, inside := range state.replacedBy(in.Environment, network) {
 				shown := state.entries[inside].state
 				if shown == "restore" || shown == "defaults" {
@@ -227,25 +254,24 @@ func (s *Service) deviceImpact(state deviceState, in DeviceAddressReviewQuery, n
 					out.Remaining = append(out.Remaining, value)
 				}
 			}
-			for _, use := range usesInside(uses, network) {
-				if addr, _ := netip.ParseAddr(use.Host); !slices.ContainsFunc(out.Remaining, func(kept string) bool {
-					left, _ := netguard.ParseAddressList([]string{kept})
-					return left.Allows("", addr)
-				}) {
-					out.Affected = append(out.Affected, use)
-				}
-			}
 		}
 	}
-	if in.Action == "release" {
+	switch in.Action {
+	case "release":
 		return
+	case "allow":
+		out.Affected = state.usesReaching(uses, netguard.AddressList{Direct: networks})
+	case "remove":
+		out.Affected = s.losing(state, in.Environment, networks)
+	case "move":
+		out.Affected = s.losing(state, in.FromEnvironment, networks)
 	}
 	for _, env := range deviceOrder {
 		if env != in.Environment && env != in.FromEnvironment {
 			continue
 		}
 		for _, use := range state.view.Environments[env].Uses {
-			if _, err := netip.ParseAddr(use.Host); err != nil {
+			if at, _ := state.addresses(use.Host); len(at) == 0 {
 				out.Names = append(out.Names, use)
 			}
 		}

@@ -344,10 +344,10 @@
       group.incomplete = incomplete;
       group.tokens = bindings.map(b => b.reviewToken).sort();
       group.reason = incomplete || bindings.some(b => b.certificateId !== c.id || !b.reviewToken)
-        ? 'Incomplete binding list. Reload the certificate.'
+        ? 'The list of places is incomplete. Reload the certificate.'
         : consumer.paused ? 'Delivery paused'
-        : deliveryHold(consumer) ? 'Check host delivery mode'
-        : bindings.some(b => b.unresolvedImport || b.placeProblem) ? 'Resolve the binding problem first'
+        : deliveryHold(consumer) ? 'Check the delivery mode of the computer'
+        : bindings.some(b => b.unresolvedImport || b.placeProblem) ? 'Resolve the problem of this place first'
         : isActive(d) ? 'Delivery in progress'
         : isParked(d) ? 'Review the stopped delivery first'
         : !d?.id || d.consumerId !== consumer.id || d.certificateId !== c.id || !d.versionId ||
@@ -356,7 +356,7 @@
         : version.id === d.versionId || version.fingerprint === d.versionFingerprint ? 'Already delivered'
         : version.importRestriction || !(Date.parse(version.notAfter) > now) || Date.parse(version.notBefore) > now ||
           bindings.some(b => !b.versions?.some(v => v.id === version.id && v.number === version.number && v.fingerprint === version.fingerprint))
-          ? 'Version unavailable for these bindings' : '';
+          ? 'Version unavailable for these places' : '';
     }
     return groups;
   }
@@ -368,7 +368,7 @@
       const result = status => ({ step, group, status });
       if (step.refused) return result('Request refused. Check the delivery and approvals before making a new list.');
       if (step.attempted && !step.receipt) return result('Outcome unknown. Check Jobs before making another change.');
-      if (!group || JSON.stringify(group.tokens) !== JSON.stringify(step.tokens)) return result('Bindings changed. Review the certificate.');
+      if (!group || JSON.stringify(group.tokens) !== JSON.stringify(step.tokens)) return result('Places changed. Review the certificate.');
       if (!step.receipt) {
         if (d?.id !== step.previousId) return result('Previous delivery changed. Review the certificate.');
         return group.reason ? result(group.reason) : { ...result('Not started'), ready: true };
@@ -387,7 +387,7 @@
         if (b.unresolvedImport || b.placeProblem || evidence.d?.id !== d.id || evidence.d.jobId !== d.jobId ||
             evidence.d.versionId !== d.versionId || !placeOf(d, b.id) || evidence.rollback ||
             noLiveCheck(b) || evidence.place?.readBackOnly || !bindingVerified(b))
-          return result('Not verified. Review the binding and live checks.');
+          return result('Not verified. Review the place and live checks.');
         for (const e of b.endpoints) {
           const { problem, probe } = evidence.liveCheck(e);
           if (problem || (d.boundAt && !(Date.parse(probe.checkedAt) >= Date.parse(d.boundAt))) ||
@@ -397,7 +397,7 @@
           if (probe.chainResult !== 'trusted' || probe.nameMatch !== true)
             return result('Fingerprint verified. Check trust and the service name.');
           if (!recentCheck(probe.checkedAt, now))
-            return result('Live check older than 24 hours. Open the binding, choose Check live, then refresh results.');
+            return result('Live check older than 24 hours. Open the place, choose Check live, then refresh results.');
         }
       }
       return { ...result('Verified live · Trusted chain · Names match'), done: true };
@@ -420,7 +420,7 @@
       if (rollback?.refused) return result('Rollback refused. Review the delivery and approvals.');
       if (rollback && !rollback.jobId) return result('Rollback outcome unknown. Check Jobs and the delivery. Do not submit again.');
       if (!group || group.incomplete || JSON.stringify(group.tokens) !== JSON.stringify(step.tokens))
-        return result('Bindings changed or unavailable. Review the certificate.');
+        return result('Places changed or unavailable. Review the certificate.');
       if (!d || group.bindings.some(b => {
         const x = b.deployment;
         return b.certificateId !== plan.certificateId || !x || x.id !== receipt.deploymentId || x.jobId !== receipt.jobId ||
@@ -585,7 +585,7 @@
     const d = bindingDelivery(binding);
     const place = placeOf(d, binding.id);
     if (!d && isActive(binding.deployment))
-      return { kind: 'wait', note: 'A delivery to other bindings is in progress. This page updates by itself.' };
+      return { kind: 'wait', note: 'A delivery to other places is in progress. This page updates by itself.' };
     if (isActive(d)) return { kind: 'wait', note: d.state === 'rolling_back' ? 'Rolling back the selection and checking it. This page updates by itself.' : `Delivering version ${d.versionNumber}. This page updates by itself.` };
     const follow = redeliveryText(binding.redelivery);
     // Someone changed the selection after the rollback. The same job would stop again; a new delivery is a decision.
@@ -594,8 +594,8 @@
     if (isParked(d)) {
       const restriction = retryRestriction(d);
       if (restriction === 'replace') return { kind: 'review', note: nameBlockedBinding(d, binding)
-        ? 'This version lacks the exact DNS name for LDAPS. Removing this binding stops future deliveries here and leaves the installed certificate in place.'
-        : 'Review the affected LDAPS binding. Retrying this version cannot add the missing DNS name.' };
+        ? 'This version lacks the exact DNS name for LDAPS. Removing this place stops future deliveries here and leaves the installed certificate in place.'
+        : 'Review the affected LDAPS place. Retrying this version cannot add the missing DNS name.' };
       const setup = consumer && V.firstSetup?.stoppedFor?.(consumer, binding);
       if (setup?.update) return { kind: 'setup', label: 'Update the Windows agent', primary: true, retry: false, waiting: true, note: setup.note };
       if (setup) return { kind: 'setup', label: 'Check LDAPS setup…', primary: true, retry: restriction === '', waiting: setup.waiting, note: setup.note };
@@ -644,8 +644,8 @@
         note: 'Saved without delivery. Preview the changes, then choose Deliver when ready.' };
     if (!d && binding.deployment)
       return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number,
-        note: 'The latest delivery did not include this binding. Preview all affected bindings before confirming delivery.' };
-    if (!d) return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} has not been delivered to this binding.` };
+        note: 'The latest delivery did not include this place. Preview all affected places before confirming delivery.' };
+    if (!d) return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} has not been delivered to this place.` };
     if (d.state === 'rolled_back' && binding.redelivery)
       return { kind: 'deliver', label: 'Deliver again', primary: ['stopped', 'exhausted', 'off'].includes(binding.redelivery.state), version: newest.number,
         note: `Version ${d.versionNumber} was rolled back. ${follow}` };
@@ -656,12 +656,12 @@
     if (d.state === 'superseded' || d.supersededBy || place?.supersededBy)
       return { kind: 'review', note: 'Open the delivery to review its replacement.' };
     if (d.versionNumber < newest.number)
-      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. The latest delivery used version ${d.versionNumber}.` };
+      return { kind: 'deliver', label: 'Deliver', primary: true, version: newest.number, note: `Version ${newest.number} is available. ${binding.approvalNeeded ? 'Its delivery needs an approval.' : `The latest delivery used version ${d.versionNumber}.`}` };
     if (isUnchecked(binding) && d.state === 'succeeded')
-      return { kind: 'none', note: 'The files are on the host, and the agent loaded them into the service. VERNIMP cannot see which certificate the service uses. Connect a client to check it.' };
+      return { kind: 'none', note: 'The files are on the computer, and the agent loaded them into the service. VERNIMP cannot see which certificate the service uses. Connect a client to check it.' };
     if (place?.readBackOnly && !isStore({ kind: binding.kind }) && d.state === 'succeeded')
-      return { kind: 'none', note: 'VERNIMP read the selection back from the target. A TLS check cannot confirm this binding.' };
-    if (isStore({ kind: binding.kind }) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this binding.` };
+      return { kind: 'none', note: 'VERNIMP read the selection back from the target. A TLS check cannot confirm this place.' };
+    if (isStore({ kind: binding.kind }) && d.state === 'succeeded') return { kind: 'none', note: `Version ${d.versionNumber} is installed. The agent read the store back; there is no live TLS check for this place.` };
     if (hasNoEndpoint(place)) return { kind: 'none', note: 'The service has no live endpoint to check. Review the selection on the system.' };
     const problem = liveProblem(d, place, binding.endpoints || []);
     if (problem) return { kind: 'review', note: `${binding.label} · ${problem}. Review the endpoint and check live again.` };
@@ -773,20 +773,20 @@
     if (isActive(d)) return waiting('Delivery is in progress. Refresh the check when it finishes.');
     if (d.state === 'rolled_back') return waiting('The delivery was rolled back. Check the restored service before another delivery.');
     if (d.state !== 'succeeded') return waiting('Review the stopped delivery. Retry only after resolving the reported problem.');
-    if (d.mode !== 'deploy') return waiting('Import alone leaves the service unchanged. Review the binding and delivery.');
+    if (d.mode !== 'deploy') return waiting('Import alone leaves the service unchanged. Review the place and delivery.');
     if (binding) {
       const current = binding.versions?.[0];
       if (!current || current.id !== d.versionId || current.number !== certificate.currentVersion ||
           current.fingerprint !== d.versionFingerprint || binding.certificateId !== certificate.id)
-        return waiting('The current version for this binding could not be confirmed. Refresh the delivery status.');
+        return waiting('The current version for this place could not be confirmed. Refresh the delivery status.');
     }
     const places = binding ? [placeOf(d, binding.id)] : d.bindings;
     if (!places?.length || places.some((p) => !p || p.supersededBy))
-      return waiting('Open the system to review the latest delivery for this binding.');
+      return waiting('Open the system to review the latest delivery for this place.');
     if (places.some((p) => p.readBackOnly))
-      return { ...waiting('This binding supports read-back only. Choose a TLS service for the live test.'), readBackOnly: true };
+      return { ...waiting('This place supports read-back only. Choose a TLS service for the live test.'), readBackOnly: true };
     if (places.some((p) => !p.verifiable) || binding?.verification === 'none')
-      return waiting('This binding has no live check. Choose a service with a TLS endpoint for the test.');
+      return waiting('This place has no live check. Choose a service with a TLS endpoint for the test.');
     if (d.stage !== 'verified' || !d.verifiedAt || places.some((p) => p.state !== 'verified'))
       return waiting('The server has not verified this delivery. Open the system to check its endpoints.');
     const endpoints = binding ? binding.endpoints : d.endpoints;
@@ -799,9 +799,9 @@
     if (endpoints.some((e) => Date.parse(e.checkedAt) > now || now - Date.parse(e.checkedAt) >= V.ui.day))
       return waiting('Setup needs a live check from the last 24 hours. Run another check on the system, then refresh.');
     if (endpoints.some((e) => e.fingerprintMatch !== true || e.servedFingerprint !== d.versionFingerprint))
-      return waiting('The service shows another certificate. Review the host, port and TLS name.');
+      return waiting('The service shows another certificate. Review the host name, port and TLS name.');
     if (endpoints.some((e) => e.configuredFingerprint != null && e.configuredFingerprint !== d.versionFingerprint))
-      return waiting('The configured selection differs from the intended certificate. Review the binding.');
+      return waiting('The configured selection differs from the intended certificate. Review the place.');
     if (!(certificate.verifiedBindings >= places.length) ||
         d.rollbackEndpoints?.some((e) => places.some((p) => e.bindingId === p.bindingId)))
       return waiting('Current verification is incomplete. Check live again on the system.');
@@ -862,17 +862,17 @@
       {
         key: 'consumer', label: 'Choose the system that gets the certificate', done: consumers.length > 0 && bindings > 0,
         href: '#secure' + (certificates.length === 1 ? '?certificate=' + encodeURIComponent(firstCert.id) : ''),
-        note: consumers.length ? `${consumers.length} system${consumers.length === 1 ? '' : 's'}, ${bindings} binding${bindings === 1 ? '' : 's'}` : 'VERNIMP shows what it uses today and puts the certificate there.',
+        note: consumers.length ? `${consumers.length} system${consumers.length === 1 ? '' : 's'}, ${bindings} place${bindings === 1 ? '' : 's'}` : 'VERNIMP shows what it uses today and puts the certificate there.',
       },
       {
         key: 'issue', label: manual ? 'Upload the signed certificate' : 'Issue the certificate', href: firstCert ? `#certificates/${firstCert.id}` : '#certificates', done: bindings ? issued.some((c) => c.totalBindings > 0) : issued.length > 0,
         needs: certificates.length ? '' : 'Needs a certificate first.',
-        note: manual ? 'Have your CA sign the CSR and return the certificate and issuer chain.' : 'Open the certificate to review issuance and the selected bindings.',
+        note: manual ? 'Have your CA sign the CSR and return the certificate and issuer chain.' : 'Open the certificate to review issuance and the selected places.',
       },
       {
         key: 'deliver', label: 'See it delivered and verified', done: !!passed,
         href: attempt ? `#consumers/${encodeURIComponent(attempt.consumerId)}` : firstCert?.totalBindings ? `#certificates/${encodeURIComponent(firstCert.id)}` : '#consumers',
-        needs: issued.some((c) => c.totalBindings > 0) ? '' : 'Needs a current certificate with a binding first.',
+        needs: issued.some((c) => c.totalBindings > 0) ? '' : 'Needs a current certificate with a place first.',
         note: setupDelivery(attempt ? byId.get(attempt.certificateId) : firstCert, attempt).note,
       },
     ].filter((s) => {

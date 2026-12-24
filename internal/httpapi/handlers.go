@@ -1896,6 +1896,13 @@ func (s *Server) describeConsumer(c *call, sn *snapshot, consumer store.Consumer
 			}
 			dv.Endpoints = mine
 			bv.Deployment = &dv
+			if newest := sn.versions[b.CertificateID]; len(newest) > 0 && dv.VersionNumber < newest[0].Number && sn.now.Before(newest[0].NotAfter) {
+				byItself, byPerson, err := s.Service.RenewalApproved(ctx, consumer, newest[0], b.ID)
+				if err != nil {
+					return consumerDetail{}, err
+				}
+				bv.ApprovalNeeded, bv.StartedByPerson = !byItself && !byPerson, !byItself
+			}
 			if _, read := redeliveries[b.CertificateID]; !read {
 				if redeliveries[b.CertificateID], err = s.redeliveryViews(ctx, sn, consumer, b.CertificateID); err != nil {
 					return consumerDetail{}, err

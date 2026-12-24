@@ -72,13 +72,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Verify assignment and run two independent race workers
+      - name: Verify assignment and run three independent race workers
         shell: pwsh
         env:
           GOMAXPROCS: '2'
         run: |
           if (${{ matrix.shard }} -ne (1 + ${{ strategy.job-index }})) { throw 'Unexpected E2E shard' }
-          ./tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 2
+          ./tools/e2e-shards.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount ${{ strategy.job-total }} -WorkersPerShard 3
 
   checks:
     name: Checks, history and Windows setup

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/httpapi"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -172,6 +174,8 @@ type walk struct {
 	unknown       map[string]bool
 	differ, reach func(walkRoute, walker, walkAnswer, walkAnswer)
 	enough        func(walkRoute) bool // no further object is needed
+	check         func(walkRoute, walker, walkAnswer)
+	fail          func(format string, args ...any)
 }
 
 type walkAnswer struct {
@@ -183,7 +187,7 @@ type walkAnswer struct {
 
 func newWalk(t *testing.T, s *tenantSite, victim string, theirs, own walkStock) *walk {
 	t.Helper()
-	w := &walk{tenantSite: s, victim: victim, theirs: theirs, foreign: map[string]bool{}, routes: walkRoutes(t), objects: 2, unknown: map[string]bool{}}
+	w := &walk{tenantSite: s, victim: victim, theirs: theirs, foreign: map[string]bool{}, routes: walkRoutes(t), objects: 2, unknown: map[string]bool{}, fail: t.Errorf}
 	for id := range theirs.all {
 		if !own.all[id] {
 			w.foreign[id] = true
@@ -264,11 +268,15 @@ func (w *walk) run(who walker, routes []walkRoute) {
 			}
 			for i := range pair[0] {
 				theirs, absent := send[0](i), send[1](i)
-				if w.differ != nil && !theirs.same(absent) {
-					// The first request may have changed the walker's own tenant.
-					theirs, absent = send[0](i), send[1](i)
-				}
 				if w.differ != nil {
+					w.check(r, who, theirs)
+					w.check(r, who, absent)
+					if r.method != "GET" && !theirs.same(absent) {
+						// The first request may have changed the walker's own tenant.
+						theirs, absent = send[0](i), send[1](i)
+						w.check(r, who, theirs)
+						w.check(r, who, absent)
+					}
 					w.differ(r, who, theirs, absent)
 				} else {
 					w.reach(r, who, theirs, absent)
@@ -284,23 +292,70 @@ var walkGrowing = map[string]bool{"GET /api/v1/reports/audit": true, "GET /api/v
 
 func (w *walk) attack(who walker) {
 	w.t.Helper()
-	w.differ = func(r walkRoute, who walker, theirs, absent walkAnswer) {
-		for _, a := range []walkAnswer{theirs, absent} {
-			if l := w.leaks(a.body, a.sent); len(l) > 0 {
-				w.t.Errorf("%s: %s shows %v of the other tenant: %d %.300s", who.name, r.key, l, a.code, a.body)
-			}
-			if a.changed {
-				w.t.Errorf("%s: %s wrote to the other tenant: %d %.300s\nsent %.300s", who.name, r.key, a.code, a.body, a.sent)
-			}
-			if a.code >= 500 && a.code != http.StatusNotImplemented {
-				w.t.Errorf("%s: %s failed: %d %.300s\nsent %.300s", who.name, r.key, a.code, a.body, a.sent)
-			}
+	w.check = func(r walkRoute, who walker, a walkAnswer) {
+		if l := w.leaks(a.body, a.sent); len(l) > 0 {
+			w.fail("%s: %s shows %v of the other tenant: %d %.300s", who.name, r.key, l, a.code, a.body)
 		}
+		if a.changed {
+			w.fail("%s: %s wrote to the other tenant: %d %.300s\nsent %.300s", who.name, r.key, a.code, a.body, a.sent)
+		}
+		if a.code >= 500 && a.code != http.StatusNotImplemented {
+			w.fail("%s: %s failed: %d %.300s\nsent %.300s", who.name, r.key, a.code, a.body, a.sent)
+		}
+	}
+	w.differ = func(r walkRoute, who walker, theirs, absent walkAnswer) {
 		if !theirs.same(absent) && !r.public() && !walkGrowing[r.key] {
-			w.t.Errorf("%s: %s tells an object of the other tenant from none:\n%d %.300s\n%d %.300s\nsent %.300s", who.name, r.key, theirs.code, theirs.body, absent.code, absent.body, theirs.sent)
+			w.fail("%s: %s tells an object of the other tenant from none:\n%d %.300s\n%d %.300s\nsent %.300s", who.name, r.key, theirs.code, theirs.body, absent.code, absent.body, theirs.sent)
 		}
 	}
 	w.run(who, w.routes)
+}
+
+// The control: a fault that only the first answer has is found, although a
+// request that changes something is sent again.
+func TestTenantWalkChecksTheFirstAnswer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "other.db")
+	var open [2]*sql.DB
+	for i := range open {
+		db, err := sql.Open("sqlite", path)
+		cellOK(t, err)
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { cellOK(t, db.Close()) })
+		open[i] = db
+	}
+	db, watch := open[0], open[1]
+	theirs := store.NewID("cert")
+	for _, tc := range []struct {
+		method, want string
+		first        func(w http.ResponseWriter)
+	}{
+		{"GET", "", nil},
+		{"GET", "tells an object", func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) }},
+		{"POST", "", func(w http.ResponseWriter) { w.WriteHeader(http.StatusConflict) }}, // as after a change of the own tenant
+		{"POST", "failed", func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) }},
+		{"POST", "a name", func(w http.ResponseWriter) { fmt.Fprint(w, walkMark) }},
+		{"POST", "wrote", func(w http.ResponseWriter) {
+			_, err := db.ExecContext(t.Context(), "CREATE TABLE written (id)")
+			cellOK(t, err)
+			w.WriteHeader(http.StatusForbidden)
+		}},
+	} {
+		var said []string
+		w := &walk{tenantSite: &tenantSite{world: &world{clk: clock.NewFake(clock.Real().Now())}, t: t}, theirs: walkStock{ids: map[string][]string{"certificates.id": {theirs}}},
+			routes: []walkRoute{{tc.method + " /api/v1/certificates/{id}", tc.method, "/api/v1/certificates/{id}", &openapi3.Operation{}}},
+			watch:  watch, objects: 1, unknown: map[string]bool{}, fail: func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }}
+		requests := 0
+		w.attack(walker{"walker", cellClient{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if requests++; requests == 1 && tc.first != nil {
+				tc.first(w)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		})}})
+		if got := strings.Join(said, "\n"); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want %q, got %q after %d requests", tc.method, tc.want, got, requests)
+		}
+	}
 }
 
 // walkTenants lets people of one tenant walk against the other.

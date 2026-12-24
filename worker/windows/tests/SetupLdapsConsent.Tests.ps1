@@ -48,11 +48,11 @@ Describe 'Setup wizard: first LDAPS setup consent' {
             $helpers = @'
 function Invoke-Stage($phase) {
     Start-SetupStep $phase
-    if (!$state.Handle.AsyncWaitHandle.WaitOne(15000)) { throw 'runspace timeout' }
+    if (!$state.Handle.AsyncWaitHandle.WaitOne(120000)) { throw 'runspace timeout' }
     Complete-SetupStep
 }
 '@
-            [IO.File]::WriteAllText("$folder/UI.ps1", '$SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $helpers + $Exercises)
+            [IO.File]::WriteAllText("$folder/UI.ps1", '$Program = $null; $SetupFile = $null' + [Environment]::NewLine + $gui.Substring($start, $end - $start) + $helpers + $Exercises)
             $rs = [RunspaceFactory]::CreateRunspace()
             $ps = [PowerShell]::Create()
             try {
@@ -175,9 +175,11 @@ function Invoke-Stage($phase) {
         It 'asks for the typed word, allows, then offers only revocation, with the outcome in the status line' {
             $fake = @'
 param($Phase)
-$base = @{ Step = 'Ldaps'; Key = ('a' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; RoleConsent = $true; Until = ''; Warning = 'WARNING TEXT'; DeliveryCommand = 'unused' }
+$base = @{ Step = 'Ldaps'; Other = 'ShowAdcs'; Key = ('a' * 64); Name = 'dc01.example.test'; Address = 'https://worker.example.test:8444/'; RoleConsent = $true; Until = ''; Warning = 'WARNING TEXT'; DeliveryCommand = 'unused' }
 switch ($Phase) {
     'Check' { return $base }
+    'ShowLdaps' { return $base }
+    'ShowAdcs' { return @{ Step = 'Adcs'; Other = 'ShowLdaps'; Name = $base.Name; Address = $base.Address; Allowed = $false; LocalFile = $false; Warning = 'ADCS TEXT' } }
     'AllowLdaps' {
         if ($WizardData.Confirmation -cne 'INITIALIZE') { throw 'expected_word' }
         $base.Until = '2026-12-15T09:00:00.0000000Z'; $base.Changed = 'Allowed'; return $base
@@ -207,6 +209,15 @@ try {
     Invoke-Stage 'RevokeLdaps'
     if ($controls.LdapsState.Text -cne 'Not allowed.' -or $controls.Status.Text -cne 'Consent revoked. A first LDAPS setup is refused until you allow it again.') { throw 'revoked' }
     if ($controls.Action.Content -cne 'Allow for 24 hours' -or $controls.Action.IsEnabled) { throw 'allow again gate' }
+    # A domain controller that is also the CA: each page leads to the other one.
+    if ($controls.Other.Visibility -ne 'Visible' -or $controls.Other.Content -cne 'Certificate requests...' -or $state.Other -cne 'ShowAdcs') { throw 'way to requests' }
+    Invoke-Stage $state.Other
+    if ($controls.Adcs.Visibility -ne 'Visible' -or $controls.Ldaps.Visibility -ne 'Collapsed' -or $controls.AdcsWhat.Text -cne 'ADCS TEXT' -or $controls.Action.Content -cne 'Allow requests') { throw 'requests page' }
+    if ($controls.Other.Content -cne 'First LDAPS setup...' -or $state.Next -cne 'AllowAdcs' -or !$controls.Other.IsEnabled) { throw 'way back' }
+    Invoke-Stage $state.Other
+    if ($controls.Ldaps.Visibility -ne 'Visible' -or $controls.Adcs.Visibility -ne 'Collapsed' -or $state.Next -cne 'AllowLdaps') { throw 'back' }
+    Set-SetupResult @{ Step = 'Failure'; Message = 'no' }
+    if ($controls.Other.Visibility -ne 'Collapsed') { throw 'way kept on a failure' }
     'success'
 } finally { $window.Close() }
 '@

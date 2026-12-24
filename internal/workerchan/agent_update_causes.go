@@ -41,22 +41,22 @@ var updateCauseSentences = map[string]string{
 	updateSlotWaiting:                 "Waiting for a production update slot.",
 	updateSlotReleased:                "An administrator released the production slot. The trial outcome remains unresolved.",
 	cause.AgentUpdateRetriesExhausted: "The server stopped offering this release after the initial offer and three retries ended before download.",
-	cause.AgentUpdateRollbackRefused:  "This version was rolled back on this host earlier. To retry it, approve a manual single-use update.",
-	updatePolicyChanged:               "The host's software update policy stopped this update before download.",
+	cause.AgentUpdateRollbackRefused:  "This version was rolled back on this computer earlier. To retry it, approve a manual single-use update.",
+	updatePolicyChanged:               "The software update policy of this computer stopped this update before download.",
 	updateFleetDisabled:               "The server's automatic update policy stopped this update before download.",
-	updatePermissionChanged:           "The host or its approval no longer allows this update.",
-	updateRunningVersionChanged:       "The host reported a different running version before download.",
+	updatePermissionChanged:           "The computer or its approval no longer allows this update.",
+	updateRunningVersionChanged:       "The computer reported a different running version before download.",
 	updateProductionAutomatic:         "The production update policy in effect at the time refused this automatic update.",
-	updateReleaseHalted:               "A production host rolled back this agent release. An administrator can clear the halt under Settings, Agent updates, after reviewing the rollback.",
+	updateReleaseHalted:               "A production computer rolled back this agent release. An administrator can clear the halt under Settings, Agent updates, after reviewing the rollback.",
 	updateRolledBack:                  "The agent reported restoring its previous executable after the trial.",
-	updateOutcomeUnknown:              "The server has not received a trial outcome from the agent. Check the host before requesting another update.",
+	updateOutcomeUnknown:              "The server has not received a trial outcome from the agent. Check the computer before requesting another update.",
 	updateReleaseChanged:              "The server's installed agent release has a different version or SHA-256 from the one reviewed for this update. Reload the page of the computer and give a new approval for the installed release.",
 	updatePublisherProofMissing:       "The agent requires a publisher signature, but the server's installed release has none. Install a signed release on the server, then request the update again.",
 	"agent_update_cancelled_legacy":   "The update was cancelled before this server recorded cancellation reasons.",
 	"agent_update_cancelled_restore":  "Restoring the server ended this queued update.",
 }
 
-var ErrAgentUpdatesOff = errors.New("updates are off on this host")
+var ErrAgentUpdatesOff = errors.New("updates are off on this computer")
 var ErrAgentUpdateReleaseChanged = errors.New(updateCauseSentences[updateReleaseChanged])
 var ErrAgentUpdateReleaseHalted = errors.New(updateCauseSentences[updateReleaseHalted])
 

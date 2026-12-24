@@ -36,6 +36,33 @@ Describe 'Worker test shard planner and result aggregator' {
         $first[0].Files | Should -Not -Contain $files[0]
     }
 
+    It 'gives every file to both shells once over all parts, and what tests only Windows PowerShell to that one' {
+        $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.Tests.ps1' | ForEach-Object FullName)
+        $oneShell = @($testFiles | Where-Object { (Get-WorkerOneShellTestNames) -contains [IO.Path]::GetFileName($_) })
+        $oneShell.Count | Should -Be (Get-WorkerOneShellTestNames).Count
+        # The state that one shell writes and the other reads needs both of them as the writer.
+        $testFiles | Should -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')
+        $oneShell | Should -Not -Contain (Join-Path $PSScriptRoot 'Binary-Journal.Tests.ps1')
+        (Get-WorkerTestShardWeights 'pwsh.exe')['Binary-Journal.Tests.ps1'] | Should -BeGreaterThan 0
+        foreach ($parts in 1, 2, 3) {
+            $shards = @(foreach ($number in 1..$parts) { Get-WorkerTestPlan $testFiles "$number/$parts" })
+            @($shards.ShardId | Sort-Object -Unique).Count | Should -Be $shards.Count
+            @($shards | Where-Object Shell -CEQ 'powershell.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Sort-Object)
+            @($shards | Where-Object Shell -CEQ 'pwsh.exe' | ForEach-Object Files | Sort-Object) | Should -Be @($testFiles | Where-Object { $oneShell -notcontains $_ } | Sort-Object)
+        }
+        $first = @(Get-WorkerTestPlan $testFiles)
+        @($first.Weight) | Should -Be @($first.Weight | Sort-Object -Descending)
+        { Get-WorkerTestPlan $testFiles '3/2' } | Should -Throw 'There is no part 3/2.'
+    }
+
+    It 'names the file that a stopped shard was in' {
+        $files = 'C:\a b\One.Tests.ps1', 'C:\a b\Two.Tests.ps1', 'C:\a b\Three.Tests.ps1', 'C:\a b\Four.Tests.ps1'
+        $esc = [string][char]27
+        $output = "Running tests.`n$esc[32m[+] C:\a b\One.Tests.ps1$esc[0m 38s`n$esc[91m[-] C:\a b\Two.Tests.ps1 failed with:$esc[0m`n"
+        Get-WorkerTestProgress $files $output | Should -BeExactly 'Done: One, Two. Running: Three. Not reached: Four'
+        Get-WorkerTestProgress $files '' | Should -BeExactly 'Done: none. Running: One. Not reached: Two, Three, Four'
+    }
+
     It 'accepts a complete, passing shard set and rejects crashes, missing summaries, skips, failures, and missing files' {
         $root = Join-Path $TestDrive 'merge'
         $f1 = [IO.Path]::GetFullPath((Join-Path $root 'One.Tests.ps1'))

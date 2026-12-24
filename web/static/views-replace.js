@@ -84,7 +84,7 @@
         note: !p.used.length ? 'No service has received this certificate from VERNIMP.'
           : !p.replacement ? 'Starts after the order.'
           : p.open.length ? openNote(p)
-          : `${p.used.length === 1 ? 'The binding uses' : `All ${p.used.length} bindings use`} version ${p.replacement.number}${seen === p.used.length ? ', seen live' : ''}.` },
+          : `${p.used.length === 1 ? 'The place uses' : `All ${p.used.length} places use`} version ${p.replacement.number}${seen === p.used.length ? ', seen live' : ''}.` },
       { label: `Revoke version${plural} ${list(p.old)}`, state: p.done ? 'done' : p.replaced ? 'next' : 'todo',
         note: p.done ? 'No version with the leaked key is valid any more.'
           : !p.left.length ? `The CA did not confirm the revocation of version ${list(p.unconfirmed)}. Contact the CA to complete it.`

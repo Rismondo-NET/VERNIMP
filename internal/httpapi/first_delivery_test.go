@@ -10,6 +10,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
+	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
@@ -26,6 +27,7 @@ func TestFirstDeliveryChoiceHTTP(t *testing.T) {
 	ctx := t.Context()
 	s.Service.Adapters = adapters.NewRegistry(firstDeliveryAdapter{})
 	s.Service.Audit = audit.New(s.Service.DB, s.Service.Clock)
+	s.Service.Engine = engine.New(s.Service.DB, s.Service.Clock, s.Service.Audit, nil)
 	s.Service.Approvals = &approval.Service{DB: s.Service.DB, Clock: s.Service.Clock, Audit: s.Service.Audit}
 	admin := store.User{ID: "admin", Username: "admin", Role: "admin", Created: s.Service.Clock.Now()}
 	if err := store.CreateUser(ctx, s.db(), admin); err != nil {

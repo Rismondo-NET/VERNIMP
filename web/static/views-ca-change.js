@@ -6,7 +6,7 @@
   const caHref = (id) => '#settings/ca/vernimp/' + encodeURIComponent(id);
   const headings = ['Resolve before switching', 'Collect evidence', 'Schedule the change', 'Review historical use'];
   const issues = {
-    no_delivery: 'No delivery plan for this binding', superseded: 'Delivery superseded',
+    no_delivery: 'No delivery plan for this place', superseded: 'Delivery superseded',
     rollback: 'Review the rollback check', failed: 'Latest check failed', no_endpoint: 'No live endpoint',
     not_checked: 'Not checked, blocked by the scan allowlist',
   };
@@ -128,9 +128,9 @@
         ${key(s.configuredFingerprint) && !configured && identity('Read-back SHA-256', s.configuredFingerprint)}
         ${key(s.fingerprint) && identity('Last observed SHA-256', s.fingerprint)}`;
       add(risk ? 0 : gap ? 1 : 2, expiry,
-        html`<strong class="break">${s.name}</strong><small class="break">${monitor ? 'Monitor' : 'Binding'}${s.host && ' · ' + s.host + ':' + s.port}</small>
+        html`<strong class="break">${s.name}</strong><small class="break">${monitor ? 'Monitor' : 'Place'}${s.host && ' · ' + s.host + ':' + s.port}</small>
           ${s.sni && html`<small class="break">SNI ${s.sni}</small>`}`,
-        risk || gap || 'Test the replacement with clients', evidence, link(target, monitor ? 'Review endpoint' : 'Review binding'));
+        risk || gap || 'Test the replacement with clients', evidence, link(target, monitor ? 'Review endpoint' : 'Review place'));
     }
     return groups.map((rows) => rows.sort((a, b) => a.at - b.at).map((r) => r.cells));
   }
@@ -183,7 +183,7 @@
         ${!plan.services.length && html`<p>No linked services found in this inventory. Check external installations separately.</p>`}
         ${groups.map((rows, i) => rows.length > 0 && panel(headings[i],
           table(['CA, certificate or service', 'Reason', 'Evidence', 'Next step'], rows, headings[i]), { count: rows.length }))}
-        <p class="muted">Expiry review covers 30 days. Recheck bindings after 24 hours and monitors after two probe intervals. A service may have separate binding and monitoring checks. ${!may('manage') && 'Archived certificates are excluded.'}</p>
+        <p class="muted">Expiry review covers 30 days. Recheck places after 24 hours and monitors after two probe intervals. A service may have separate place and monitoring checks. ${!may('manage') && 'Archived certificates are excluded.'}</p>
       </div>`;
     },
     bind(root, plan) {

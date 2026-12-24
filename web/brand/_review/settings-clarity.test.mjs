@@ -174,7 +174,7 @@ test('Windows suggestions use the shared confirmation and revision for the defau
   assert.equal(dialog.change.action, 'access.configure');
   assert.equal(dialog.change.policy.enabled, true);
   assert.equal(dialog.change.policy.revision, 3);
-  assert.match(dialog.body.text, /Individual host settings take precedence/);
+  assert.match(dialog.body.text, /Individual computer settings take precedence/);
   policy.windowsDestinations.locked = true;
   assert.match(rowOf(users(), 'Windows tray suggestions'), /Certificate requests are off/);
   assert.doesNotMatch(users(), /data-feature="windowsDestinations"/);
@@ -247,7 +247,7 @@ test('Windows group membership is exclusive and changing or deleting a group req
       eligible: id !== 'one' && id !== 'four', choice: 'inherit' })) };
   V.current.data = { users: [], policy };
   const render = () => V.views['settings-users'].render(V.current.data).text;
-  assert.match(render(), /Windows host groups/);
+  assert.match(render(), /Windows computer groups/);
   assert.equal((render().match(/data-action="delete-windows-group"/g) || []).length, 1);
   let editor, dialog, sent;
   V.confirm.dialog = spec => { dialog = spec; };
@@ -282,7 +282,7 @@ test('Windows group membership is exclusive and changing or deleting a group req
   assert.equal(editor, undefined);
   policy.requests.enabled = true;
   V.app.session.user.role = 'operator';
-  assert.doesNotMatch(render(), /Windows host groups/);
+  assert.doesNotMatch(render(), /Windows computer groups/);
   run('windows-group', 'a');
   assert.equal(editor, undefined);
 });
@@ -327,7 +327,7 @@ test('Windows host move reviews the effective choices and confirms exactly one e
     run();
     await review('b');
     assert.equal(dialog.body.text.match(message).length, 2);
-    assert.match(dialog.body.text, /individual host setting stays in effect/);
+    assert.match(dialog.body.text, /individual computer setting stays in effect/);
   }
   editor = undefined;
   const blocked = () => {

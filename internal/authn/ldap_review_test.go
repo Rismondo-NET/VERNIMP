@@ -15,7 +15,7 @@ import (
 
 func TestLDAPSignInUsesCanonicalAccountSlowdown(t *testing.T) {
 	t.Parallel()
-	s, _ := newService(t)
+	s, clk := newService(t)
 	f := &Federation{Service: s}
 	const source = "192.0.2.1"
 	cfg, err := json.Marshal(ldap.Config{Mode: ldap.ADUPN, UPNSuffix: "example.test"})
@@ -29,11 +29,32 @@ func TestLDAPSignInUsesCanonicalAccountSlowdown(t *testing.T) {
 	for range freeAttempts {
 		s.count(false, (&Federation{Service: &Service{}}).ldapAttempt(store.LDAPIdentityTenant, "alice@example.test", source))
 	}
-	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	password := vault.SecretString("deliberately wrong")
 	defer password.Zero()
-	if _, err := f.LoginLDAP(ctx, "Alice", password, source); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("LDAP sign-in skipped the account slowdown: %v", err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.LoginLDAP(ctx, "Alice", password, source)
+		done <- err
+	}()
+	limit := clock.Real().After(time.Minute)
+	for clk.Waiters() == 0 {
+		select {
+		case <-limit:
+			t.Fatal("LDAP sign-in neither ended nor reached the account slowdown within a minute")
+		case err := <-done:
+			t.Fatalf("LDAP sign-in skipped the account slowdown: %v", err)
+		case <-clock.Real().After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-limit:
+		t.Fatal("LDAP sign-in went on after the request ended")
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the slowdown went on after the request ended: %v", err)
+		}
 	}
 }

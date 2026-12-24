@@ -74,7 +74,7 @@ func removedFrom(current, next store.TenantAssignment) (out store.TenantAssignme
 // tenantNetworkTaken refuses networks in which this server already connects
 // for somebody else. It names neither the tenant nor the object.
 func tenantNetworkTaken(p netip.Prefix) error {
-	return conflictf("another tenant already connects to addresses in %s. This server has one route to each address, so two tenants cannot connect to the same network. Assign it for hosts with an agent only, or enter a different range", netguard.FormatEntry(p))
+	return conflictf("another tenant already connects to addresses in %s. This server has one route to each address, so two tenants cannot connect to the same network. Assign it for computers with an agent only, or enter a different range", netguard.FormatEntry(p))
 }
 
 // TenantNetworkError puts a refusal of the store into words.
@@ -84,7 +84,7 @@ func TenantNetworkError(err error) error {
 		return tenantNetworkTaken(taken.Prefix)
 	}
 	if errors.Is(err, store.ErrDamagedNetworks) {
-		return conflictf("the saved networks of another tenant are damaged, so VERNIMP cannot tell which addresses are free. Assign the networks of that tenant again first, or assign these for hosts with an agent only")
+		return conflictf("the saved networks of another tenant are damaged, so VERNIMP cannot tell which addresses are free. Assign the networks of that tenant again first, or assign these for computers with an agent only")
 	}
 	return err
 }
@@ -169,7 +169,7 @@ func effect(uses []NetworkUse, before, after netguard.TenantNetworks) (stops, na
 }
 
 func installationUses(p netip.Prefix) error {
-	return conflictf("the installation itself uses a server in %s, for DNS, for installation alerts or as a private certificate authority. Enter a range without this server, or assign the network for hosts with an agent only", netguard.FormatEntry(p))
+	return conflictf("the installation itself uses a server in %s, for DNS, for installation alerts or as a private certificate authority. Enter a range without this server, or assign the network for computers with an agent only", netguard.FormatEntry(p))
 }
 
 // installationTargets compares the networks with the channels that the
@@ -208,7 +208,7 @@ func (out *TenantNetworkReview) others(ctx context.Context, platform store.Queri
 		return nil
 	}
 	if first == nil {
-		return conflictf("VERNIMP cannot compare these networks with those of the other tenants, because one of them is closed. Open it first, or assign the networks for hosts with an agent only")
+		return conflictf("VERNIMP cannot compare these networks with those of the other tenants, because one of them is closed. Open it first, or assign the networks for computers with an agent only")
 	}
 	uses, err := first.NetworkUses(ctx)
 	if err != nil {

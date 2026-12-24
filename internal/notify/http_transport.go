@@ -182,6 +182,9 @@ func notificationExplanation(m Message) string {
 }
 
 func notificationDetails(m Message) string {
+	if m.Overview != nil {
+		return m.mail.Text
+	}
 	if m.ExpiryWindow != nil {
 		return m.ExpiryWindow.text()
 	}

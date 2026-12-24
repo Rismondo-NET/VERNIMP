@@ -27,7 +27,7 @@ BeforeAll {
             $stdout = $child.StandardOutput.ReadToEndAsync()
             $stderr = $child.StandardError.ReadToEndAsync()
             # Allow for cold Windows PowerShell startup with the minimal environment on hosted runners.
-            if (!$child.WaitForExit(90000)) {
+            if (!$child.WaitForExit(300000)) {
                 $child.Kill() # Only the probe process created above.
                 $child.WaitForExit()
                 throw 'System path probe did not exit'

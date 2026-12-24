@@ -41,7 +41,7 @@
   // names settings that no tenant has.
   const installationMark = () => V.ui.label('Installation');
   /** What an alert about the installation says, without the general wording for its cause. */
-  const installationText = (a) => html`${a.message && a.message !== a.cause?.summary && html`<p class="worklist-context">${a.message}</p>`}<p class="worklist-context"><strong>Next step.</strong> ${a.nextStep}</p>`;
+  const installationText = (a) => html`${a.message && a.message !== a.cause?.summary && html`<p class="worklist-context">${V.ui.localTimes(a.message)}</p>`}<p class="worklist-context"><strong>Next step.</strong> ${a.nextStep}</p>`;
   /**
    * The alerts this session may see: those of the tenant and, for a platform administrator, those of the installation.
    * `missing` names the half that could not be read, so that a list never looks complete when it is not.
@@ -510,7 +510,7 @@
   /** One row per cause, as the server groups and orders them. */
   const causeRows = ({ incidents, certificates }, now) => incidents.map((i) => {
     const { title, said } = causeTitle(i);
-    const own = (i.installation ? i.summary : needsApproval(i, certificates, now) || V.causes.sentence(i.cause, i.summary))?.replace(/[^.!?…]$/, '$&.');
+    const own = (i.installation ? V.ui.localTimes(i.summary) : needsApproval(i, certificates, now) || V.causes.sentence(i.cause, i.summary))?.replace(/[^.!?…]$/, '$&.');
     const act = repairOf(i);
     return { key: i.id, level: i.level, failed: i.failed, end: i.firstEnd, hidden: i.hidden, restored: i.cause.code === 'restored',
       title: i.installation ? html`${title} ${installationMark()}` : title,
@@ -549,36 +549,132 @@
       ${rest.length > 0 && html`<details class="needs-more" data-detail="needs-more"><summary>${label}</summary><ul class="work-rows">${rest.map(draw)}</ul></details>`}</section>`;
   }
 
-  // Why a certificate does not renew by itself, in the words of the server. The list of certificates filters by the same.
-  const RULES = { approve: ['after an approval'], by_client: ['by the client that asked for it', 'by the clients that asked for them'], by_hand: ['renewed by hand'], paused: ['paused'], on_hold: ['on hold'], none: ['without a planned renewal'] };
+  // ---- the state of everything, one cell for each part ------------------------------------------
+  const partOf = (n, total, one, many) => n < total ? `${n} of ${total} ${n === 1 ? one : many}` : n === 1 ? `The only one ${one}` : `${n === 2 ? 'Both' : `All ${n}`} ${many}`;
+  const byTime = (a, b) => Date.parse(a) - Date.parse(b);
+  const oldWords = (at) => { const hours = Math.floor((clock.now() - Date.parse(at)) / 36e5); return hours < 1 ? 'less than an hour old' : hours < 48 ? `${count(hours, 'hour')} old` : `${Math.floor(hours / 24)} days old`; };
+  const renewsItself = (c) => c.renewal === 'renew' && c.next.kind === 'renew';
+  const SAFETY = ['the backup', 'backup copies', 'notification channels', 'who is told about the installation'];
+  const SIGNS = { green: 'In order', red: 'Failed', amber: 'Needs a look' };
+  /**
+   * The one rule for every sign. Red and amber come only from the rows of the list below that are about this part, and
+   * are never worse than those. Green needs that all that is counted here is good. The rest has no sign.
+   */
+  const signOf = (rows, good) => rows.some((i) => i.level === 'red') ? 'red' : rows.length ? 'amber' : good ? 'green' : 'grey';
 
-  /** What VERNIMP does next without anybody, and what it does not do by itself. */
-  function renewsNext({ certificates, incidents }, now) {
-    const named = new Set(incidents.flatMap((i) => i.certificates.map((c) => c.id)));
-    const by = (rule) => certificates.filter((c) => (c.renewal === 'renew' || RULES[c.renewal] ? c.renewal : 'none') === rule);
-    // What is broken above does not renew by itself before somebody has repaired it.
-    const itself = by('renew').filter((c) => !named.has(c.id)), above = by('renew').length - itself.length;
-    const total = certificates.length, left = total - itself.length;
-    if (above === total) return '';
-    const byDate = (list, at) => list.filter((c) => at(c) && !past(at(c), now)).sort((a, b) => Date.parse(at(a)) - Date.parse(at(b)));
-    const heading = left && total === 1 ? 'It does not renew by itself' : left ? `${itself.length || 'None'} of ${total} ${itself.length > 1 ? 'renew by themselves' : 'renews by itself'}` : total === 1 ? 'It renews by itself' : `${total === 2 ? 'Both' : `All ${total}`} renew by themselves`;
-    const [approval] = byDate(by('approve'), (c) => c.approvalNeededBy);
-    const reasons = [above > 0 && `${above} in the list above`, ...Object.entries(RULES).map(([rule, [one, many = one]]) => { const n = by(rule).length; return n > 0 &&
-      html`<a href="#certificates?state=${rule}">${n} ${n === 1 ? one : many}</a>${rule === 'approve' && approval && ` (the first by ${date(approval.approvalNeededBy)})`}`; })].filter(Boolean);
-    const systems = (c) => !c.systems.length ? 'No system' : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems`;
-    const row = (at, c, end) => html`<li>${at}<a href="${certificateLink(c.id)}" title="${c.name}">${c.name}</a><span class="feed-end">${end}</span></li>`;
-    const comes = (c) => c.renewal === 'approve' ? c.approvalNeededBy : c.next.at;
-    const next = [...certificates.filter((c) => c.next.kind === 'running').map((c) => row(html`<span class="feed-at">Now</span>`, c, 'in progress')),
-      ...byDate([...itself.filter((c) => c.next.kind === 'renew'), ...by('approve')], comes).map((c) => row(html`<time class="feed-at" datetime="${comes(c)}">${date(comes(c))}</time>`, c, c.renewal === 'approve' ? 'needs an approval' : systems(c)))];
-    return panel(heading, html`
-      ${left > 0 && html`<p class="feed-lead">${itself.length ? `The other ${left === 1 ? 'one' : left}: ` : ''}${reasons.map((r, k) => html`${k > 0 && ', '}${r}`)}.</p>`}
-      ${next.length > 0 ? html`<ul class="feed">${next.slice(0, 8)}</ul>` : itself.length > 0 && html`<p class="feed-lead">No date is known yet for the next one.</p>`}`,
-    { id: 'panel-renews', flush: true, actions: total > 8 && html`<a href="#certificates">All</a>` });
+  /** The cells: each one claim, its proof, and the page behind it with as many rows as the claim counts. */
+  function cellsOf({ certificates, systems = [], backup, notificationChannels: channels, notificationRules: rules = [], installation, incidents, silent }, now) {
+    const about = (is) => incidents.filter((i) => !i.hidden && is(i)), alerted = (is) => about((i) => i.alerts.some(is));
+    const cell = (topic, href, rows, good, claim, proof) => ({ topic, href, claim, level: signOf(rows, good), proof: rows.length ? `${causeTitle(rows[0]).title}${rows.length > 1 ? `, and ${rows.length - 1} more` : ''}` : proof });
+    /** How many of a list the server calls right. The page behind it filters by the same word. */
+    const counted = (key, list, words, proof) => {
+      const right = list.filter((x) => x.status.code === 'ok'), ids = new Set(list.map((x) => x.id)), page = '#' + key;
+      return cell(key === 'systems' ? 'Systems' : 'Certificates', right.length ? page + '?state=ok' : page, about((i) => i[key].some((x) => ids.has(x.id))),
+        right.length === list.length && !list.some((x) => x.leakedKeyValid), right.length < list.length ? partOf(right.length, list.length, 'is in order', 'are in order') : partOf(right.length, list.length, `is ${words}`, `are ${words}`), proof);
+    };
+    const [next] = certificates.filter(renewsItself).map((c) => c.next.at).filter((at) => at && !past(at, now)).sort(byTime);
+    const used = systems.filter((s) => s.certificates > 0), checked = used.map((s) => s.lastCheckedAt).filter(Boolean).sort(byTime).at(-1);
+    // A reader of single teams gets no word about the agents.
+    const computers = systems.some((s) => s.agent) ? systems.filter((s) => s.via === 'agent') : [], called = computers.map((s) => s.agent?.lastSeenAt).filter(Boolean).sort(byTime).at(-1);
+    const quiet = alerted((a) => a.condition === 'host_silent'), quietIds = new Set(quiet.flatMap((i) => i.alerts.map((a) => a.objectId)));
+    const report = computers.filter((s) => s.agent?.state === 'active' && s.agent.lastSeenAt && !quietIds.has(s.hostId)).length;
+
+    // What Safety knows, as { says, good } and the page where that is changed. A tenant has no backup of its own. The alert about an old backup can be turned
+    // off, so only one of the last 7 days is good. Only a rule without a limit sends every failure.
+    const kept = (href, made, what, none) => ({ href, says: made ? `${what} is ${oldWords(made)}` : none, good: !!made && now - Date.parse(made) <= 7 * DAY });
+    const told = (href, list, what, sent) => ({ href, says: sent.length ? `${what} go to ${count(sent.length, 'channel')}` : list.length ? 'No rule sends every failure' : `${what} appear only here`, good: sent.length > 0 });
+    const every = rules.filter((r) => r.events.includes('failure') && !r.team_id && !r.environment && !r.certificate_ids?.length).flatMap((r) => r.channel_ids), works = (c) => !c.private_addresses_pending;
+    const facts = [backup && kept('#settings/backup', backup.lastBackup?.authenticated && backup.lastBackup.createdAt, 'Backup', 'No verified backup yet'), installation?.backup && kept('#settings/installation', installation.backup.lastCopyAt, 'Backup copy', 'No backup copy yet'),
+      installation?.channels && told('#settings/installation', installation.channels, 'Server alerts', installation.channels.filter(works)), channels && told('#settings/notifications', channels, 'Failures', channels.filter((c) => works(c) && every.includes(c.id))),
+      silent.some((what) => SAFETY.includes(what)) && { href: backup ? '#settings/backup' : installation ? '#settings/installation' : '#settings/notifications', says: 'Not everything answered', good: false }].filter(Boolean).sort((a, b) => a.good - b.good);
+    const unsafe = alerted((a) => /backup/.test(a.condition) || a.objectType === 'notification_channel');
+    return [
+      counted('certificates', certificates, 'valid and seen live', next && `The next one renews on ${date(next)}`),
+      silent.includes('systems') ? { topic: 'Systems', href: '#systems', level: 'grey', claim: 'Did not answer', proof: 'Nothing is known about it right now' } : used.length > 0 && counted('systems', used, 'checked and right', checked && html`Last checked ${ago(checked)}`),
+      computers.length > 0 && cell('Computers', '#systems?type=agent', quiet, report === computers.length, partOf(report, computers.length, 'reports in', 'report in'), called && html`Last contact ${ago(called)}`),
+      facts.length > 0 && cell('Safety', unsafe[0] ? (unsafe[0].alerts.some((a) => a.objectType === 'notification_channel') ? '#settings/notifications' : '#settings/backup') : facts[0].href,
+        unsafe, facts.every((f) => f.good), facts[0].says, facts[1]?.says),
+    ].filter(Boolean);
   }
 
-  const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
-  /** "05:22" or "yesterday, 22:10", with the full date behind it. */
-  const doneAt = (iso) => html`<time datetime="${iso}" title="${dateTime(iso)}">${V.ui.calendarDays(iso) ? `${inDays(iso)}, ` : ''}${hour.format(new Date(iso))}</time>`;
+  const standing = (data, now) => html`<ul class="standing" aria-label="State">${cellsOf(data, now).map(({ topic, level, claim, proof, href }) => {
+    const words = html`<span class="visually-hidden">${topic}: </span>${claim}`;
+    return html`<li>${V.parts.state(level, SIGNS[level] && html`<span class="visually-hidden">${SIGNS[level]}</span>`)}<span class="standing-topic" aria-hidden="true">${topic}</span>
+      ${V.ui.hrefOpen(href) ? html`<a href="${href}">${words}</a>` : html`<strong>${words}</strong>`}<span class="standing-proof">${proof}</span></li>`;
+  })}</ul>`;
+
+  // ---- what comes next --------------------------------------------------------------------------
+  // Why a certificate does not renew by itself, in the words of the server. The list of certificates filters by the same.
+  const RULES = { approve: ['after an approval'], by_client: ['by the client that asked for it', 'by the clients that asked for them'], by_hand: ['renewed by hand'], paused: ['paused'], on_hold: ['on hold'], none: ['without a planned renewal'] };
+  const COMING = 10;
+
+  /** How many renew by themselves, and what the others wait for. */
+  function renewalCounts(certificates) {
+    const by = (rule) => certificates.filter((c) => (c.renewal === 'renew' || RULES[c.renewal] ? c.renewal : 'none') === rule);
+    // What waits for a repair does not renew by itself before somebody has done it.
+    const total = certificates.length, above = by('renew').filter((c) => c.next.kind === 'repair').length, itself = by('renew').length - above, left = total - itself;
+    if (!total || above === total) return '';
+    const [approval] = by('approve').map((c) => c.approvalNeededBy).filter((at) => at && !past(at, clock.now())).sort(byTime);
+    const reasons = [above > 0 && `${above} in the list above`, ...Object.entries(RULES).map(([rule, [one, many = one]]) => { const n = by(rule).length; return n > 0 &&
+      html`<a href="#certificates?state=${rule}">${n} ${n === 1 ? one : many}</a>${rule === 'approve' && approval && ` (the first by ${date(approval)})`}`; })].filter(Boolean);
+    const says = total === 1 ? `The one certificate ${left ? 'does not renew' : 'renews'} by itself` : left ? `${itself || 'None'} of ${total} ${itself > 1 ? 'renew by themselves' : 'renews by itself'}` : `${total === 2 ? 'Both' : `All ${total}`} renew by themselves`;
+    return html`<p class="feed-lead"><span id="renews-itself">${says}</span>.${left > 0 && html` ${itself > 0 && `The other ${left === 1 ? 'one' : left}: `}${reasons.map((r, k) => html`${k > 0 && ', '}${r}`)}.`}</p>`;
+  }
+
+  /**
+   * The next event of a certificate, as the server names it: { at, kind, says, note, end }. A renewal that VERNIMP does by
+   * itself is `own`, an order or a delivery under way is `work`, and what waits for somebody is `wait`.
+   */
+  function eventOf(c, now) {
+    const end = c.servedNotAfter || c.notAfter, ends = end && !past(end, now) && date(end), { kind, at } = c.next, on = at && !past(at, now) && date(at), delivery = c.next.about === 'delivery';
+    const event = (time, sort, says, note) => ({ at: time, kind: sort, says, note, end });
+    if (kind === 'running') return event('', 'work', 'Now', delivery ? 'is being delivered' : 'a new version is on order');
+    if (kind === 'attempt') return event(on ? at : '', 'work', on ? `Tries again ${on}` : 'Tries again now', delivery ? 'to deliver it' : 'to get a new version');
+    if (renewsItself(c)) return event(on ? at : '', 'own', on ? `Renews ${on}` : 'Renews now', ends && `would end ${ends}`);
+    // The list above has it, or its client renews it, or it is over.
+    if (kind === 'repair' || kind === 'by_client' || !ends) return null;
+    if (kind === 'approve' && !on) return event('', 'wait', at ? 'Approval is overdue' : 'Needs an approval', `ends ${ends}`);
+    if (kind === 'approve') return event(at, 'wait', 'Needs an approval', `for its ${delivery ? 'delivery' : 'renewal'}, by ${on}`);
+    if (kind === 'by_hand' && on) return event(at, 'wait', 'Renew it by hand', `from ${on}`);
+    return event(end, 'wait', `Ends ${ends}`, { by_hand: 'renewed by hand', paused: 'its renewal is paused', on_hold: 'its renewal is on hold' }[c.renewal] || 'no renewal is planned');
+  }
+
+  const month = new Intl.DateTimeFormat('en-GB', { month: 'short' });
+  /** The next events of the certificates, on one axis from today on. */
+  function comingUp({ certificates }, now) {
+    const time = (e) => e.at ? Date.parse(e.at) : now;
+    const events = certificates.map((c) => { const e = eventOf(c, now); return e && { ...e, name: c.name, href: certificateLink(c.id), place: !c.systems.length ? 'No system yet' : c.systems.length === 1 ? c.systems[0].name : `${c.systems.length} systems` }; }).filter(Boolean)
+      .sort((a, b) => time(a) - time(b) || a.name.localeCompare(b.name)), rows = events.slice(0, COMING), counts = renewalCounts(certificates);
+    if (!rows.length && !counts) return '';
+    const more = events.slice(COMING).filter((e) => time(e) <= now + 30 * DAY).length;
+
+    // Up to the last event. The ends that the renewals prevent are shown too, as long as they do not squeeze the events.
+    const last = Math.max(now + 60 * DAY, ...rows.map(time)), to = Math.max(last, Math.min(now + (last - now) * 1.6, Math.max(...rows.map((e) => Date.parse(e.end) || 0)))) + 3 * DAY, x = (t) => Math.max(0, Math.min(100, (t - now) / (to - now) * 100)), pct = (t) => `${x(t).toFixed(2)}%`;
+    // Ticks stand at fixed months, whatever today is. They name the year as soon as a month could come twice.
+    const step = [1, 2, 3, 6, 12, 24, 60, 120].find((m) => (to - now) / DAY / 30.4 / m <= 7) || 240, today = new Date(now), ticks = [];
+    for (let m = (Math.floor((today.getFullYear() * 12 + today.getMonth()) / step) + 1) * step, t; +(t = new Date(Math.floor(m / 12), m % 12, 1)) < to; m += step)
+      ticks.push([pct(+t), x(+t) > 8 && x(+t) < 94 && [step < 12 && month.format(t), (step >= 12 || to - now > 330 * DAY) && t.getFullYear()].filter(Boolean).join(' ')]);
+    const line = (cls, a, b) => x(b) > x(a) && html`<line class="${cls}" x1="${pct(a)}" x2="${pct(b)}" y1="0" y2="0" />`;
+    const track = (e) => {
+      const at = time(e), end = Date.parse(e.end) || at;
+      return html`<svg class="coming-line" aria-hidden="true">${ticks.map(([p]) => html`<line class="coming-month" x1="${p}" x2="${p}" y1="0" y2="100%" />`)}<svg y="50%" overflow="visible">
+        ${line('is-' + e.kind, now, at)}${line('coming-rest', at, end)}${end > at && end < to && html`<line class="coming-end" x1="${pct(end)}" x2="${pct(end)}" y1="-6" y2="6" />`}
+        <svg x="${pct(at)}" overflow="visible"><circle class="is-${e.kind}" r="6" /></svg></svg></svg>`;
+    };
+    const has = (kind) => rows.some((e) => e.kind === kind);
+    const key = [has('own') && ['own', 'VERNIMP renews it by itself'], has('work') && ['work', 'VERNIMP is working on it'], has('wait') && ['wait', 'Waits for somebody'], rows.some((e) => Date.parse(e.end) > time(e)) && ['end', 'Would end without the renewal']].filter(Boolean);
+    return panel('Coming up', html`${counts}
+      ${rows.length > 0 ? html`<div class="coming"><div class="coming-axis" aria-hidden="true"><span></span><svg height="18"><text x="0" y="13">Today</text>${ticks.map(([p, words]) => words && html`<text x="${p}" dx="6" y="13">${words}</text>`)}</svg><span></span></div>
+        <ol>${rows.map((e) => html`<li><div class="coming-name"><a href="${e.href}" title="${e.name}">${e.name}</a><small>${e.place}</small></div>${track(e)}<div class="coming-when">${e.at ? html`<time datetime="${e.at}">${e.says}</time>` : e.says}<small>${e.note}</small></div></li>`)}</ol></div>
+        ${(more > 0 || events.length > rows.length) && html`<p class="feed-lead coming-more">${more > 0 ? `${more} more in the next 30 days.` : 'Nothing else in the next 30 days.'}</p>`}
+        <p class="coming-key" aria-hidden="true">${key.map(([kind, words]) => html`<span class="is-${kind}">${words}</span>`)}</p>` : html`<p class="feed-lead">No date is known yet for the next one.</p>`}`,
+    { id: 'panel-renews', flush: true, actions: html`<a href="#certificates">All certificates</a>` });
+  }
+
+  const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }), dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+  /** "05:22", "yesterday, 22:10" or "22 Dec, 04:10", with the full date behind it. */
+  const doneAt = (iso) => { const days = V.ui.calendarDays(iso);
+    return html`<time datetime="${iso}" title="${dateTime(iso)}">${days ? `${days < -1 ? dayMonth.format(new Date(iso)) : inDays(iso)}, ` : ''}${hour.format(new Date(iso))}</time>`; };
 
   /** What was done by itself. One version of a certificate is one sentence, however many jobs it took. */
   function doneLately(jobs) {
@@ -600,8 +696,8 @@
       const where = to.has(undefined) ? '' : to.size === 1 ? ` to ${[...to.values()][0]}` : ` to ${to.size} systems`;
       return `was ${[renewed && 'renewed', delivered > 0 && `delivered${where}`].filter(Boolean).join(' and ')}${delivered > 0 && seen === delivered ? ', seen live' : ''}`;
     };
-    return panel('Done in the last 24 hours', !jobs ? html`<p class="feed-lead">What was done could not be read.</p>`
-      : done.size ? html`<ul class="feed is-done">${[...done.values()].slice(0, 8).map((one) => html`<li>${V.parts.state('green', '')}<span><a href="${certificateLink(one.c.id)}">${one.c.name}</a> ${what(one)}</span><span class="feed-end">${doneAt(one.at)}</span></li>`)}</ul>`
+    return panel('Done in the last 7 days', !jobs ? html`<p class="feed-lead">What was done could not be read.</p>`
+      : done.size ? html`<ul class="feed">${[...done.values()].slice(0, 8).map((one) => html`<li>${V.parts.state('green', '')}<span><a href="${certificateLink(one.c.id)}">${one.c.name}</a> ${what(one)}</span><span class="feed-end">${doneAt(one.at)}</span></li>`)}</ul>`
         : html`<p class="feed-lead">No renewal or delivery finished by itself.</p>`,
     { id: 'panel-done', flush: true, actions: html`<a href="#activity?show=jobs">All</a>` });
   }
@@ -619,18 +715,12 @@
   }
 
   /** What is good to know and needs nobody now. */
-  function footLine({ backup, notificationChannels: channels, discovery, installation }) {
-    const last = backup?.lastBackup;
-    const told = (list, what, page) => list && (list.length ? html`${what} go to <a href="${page}">${count(list.length, 'channel')}</a>`
-      : html`${what} appear only in this console${may('manage') && html`. <a href="${page}">Add a channel</a>`}`);
+  function footLine({ discovery }) {
     const parts = [
-      last?.authenticated && html`<a href="#settings/backup">Last verified backup</a> ${when(last.createdAt)}`,
-      installation?.backup && V.installation.copyText(installation.backup),
-      told(installation?.channels, 'Alerts about the server', '#settings/installation'),
-      told(channels, 'Alerts', '#settings/notifications'),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
+      discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
-    return parts.length > 0 && panel('Good to know', html`<ul class="feed is-note">${parts.map((part) => html`<li>${part}</li>`)}</ul>`, { id: 'panel-note', flush: true });
+    return parts.length > 0 && panel('Good to know', html`<p class="feed-lead">${parts.map((part, n) => html`${n > 0 && '. '}${part}`)}</p>`, { id: 'panel-note', flush: true });
   }
 
   views.overview = {
@@ -641,14 +731,14 @@
       // A source that says "not for you" has answered. Any other failure is named in the heading.
       const silent = [];
       const ask = (what, reading) => reading.catch((error) => { if (error.status !== 403) silent.push(what); return null; });
-      const [{ certificates }, { incidents, count: waiting }, finished, backup, notify, discovery, serverChannels, copies] = await Promise.all([
-        load('certificates'), load('incidents'),
-        ask('what was done', load('finishedJobs', { since: new Date(clock.now() - DAY).toISOString() })),
-        V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', load('notificationChannels')), ask('discovery', V.discovery.summary()),
+      const [{ certificates }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, serverChannels, copies] = await Promise.all([
+        load('certificates'), load('incidents'), ask('systems', load('systems')),
+        ask('what was done', load('finishedJobs', { since: new Date(clock.now() - 7 * DAY).toISOString() })),
+        V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])), ask('discovery', V.discovery.summary()),
         ...platform ? [ask('who is told about the installation', load('installationChannels')), ask('backup copies', load('installationBackup'))] : [],
       ]);
       const guide = manage && !certificates.length && !api.isSample() ? await ask('the setup guide', load('setupGuide')) : null;
-      return { certificates: certificates.filter((c) => !c.archived), incidents, count: waiting, jobs: finished?.jobs, backup, notificationChannels: notify?.channels,
+      return { certificates: certificates.filter((c) => !c.archived), incidents, count: waiting, systems: inventory?.systems, jobs: finished?.jobs, backup, notificationChannels: notify?.[0].channels, notificationRules: notify?.[1].rules,
         discovery, silent: silent.sort(), installation: platform ? { channels: serverChannels?.channels, backup: copies } : null, guide };
     },
     busy: (data) => data.certificates.some((c) => c.next.kind === 'running'),
@@ -660,10 +750,10 @@
       const main = mainOf(open);
       return html`<div class="overview">
         ${title('Overview', fresh && 'No certificate is managed yet. Start with one system, and VERNIMP renews its certificate from then on.', may('manage') && certificates.length > 0 && linkButton('Add a certificate…', '#secure', main ? '' : 'primary'))}
-        <div class="overview-grid">
-          <div class="overview-column">${!fresh && needs(rows, now, main, answerOf(open, data, now), !data.count && !silent.length)}${!certificates.length && begin(data.guide)}${certificates.length > 0 && doneLately(data.jobs)}</div>
-          <div class="overview-column">${certificates.length > 0 && renewsNext(data, now)}${footLine(data)}</div>
-        </div>
+        ${certificates.length > 0 && standing(data, now)}
+        ${!fresh && needs(rows, now, main, answerOf(open, data, now), !data.count && !silent.length)}${!certificates.length && begin(data.guide)}
+        <div class="overview-low">${comingUp(data, now)}${certificates.length > 0 && doneLately(data.jobs)}</div>
+        ${footLine(data)}
       </div>`;
     },
   };

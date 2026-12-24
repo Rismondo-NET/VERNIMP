@@ -26,11 +26,11 @@
   const partName = (p) => V.causes.serviceName(p.kind, p.params) || model.placeLabel({ kind: p.kind, description: p.label });
   /** The other side of a delivery that a held service left, or that such a service has. */
   function partNote(d) {
-    if (d.separatedFrom) return html`<div class="notice" role="note"><p>The host held <strong>${partName(d.separatedService)}</strong>, so it continues here on its own.
+    if (d.separatedFrom) return html`<div class="notice" role="note"><p>The computer held <strong>${partName(d.separatedService)}</strong>, so it continues here on its own.
       <a href="#deployments/${d.separatedFrom}">Open the delivery to the other services</a></p></div>`;
     const parts = (d.separated || []).filter((p) => !p.supersededBy);
     if (!parts.length) return '';
-    return html`<div class="notice" role="note">${parts.map((p) => html`<p><strong>${partName(p)}</strong> was held on the host and continues in a delivery of its own: ${V.parts.toned(model.deliveryLabel(p, p.state === 'succeeded' ? { state: 'verified' } : null))}
+    return html`<div class="notice" role="note">${parts.map((p) => html`<p><strong>${partName(p)}</strong> was held on the computer and continues in a delivery of its own: ${V.parts.toned(model.deliveryLabel(p, p.state === 'succeeded' ? { state: 'verified' } : null))}
       <a href="#deployments/${p.deliveryId}">Open delivery<span class="visually-hidden"> to ${partName(p)}</span></a></p>`)}</div>`;
   }
   const labelOf = (d) => model.deliveryLabel(d, deliveryPlace(d));
@@ -192,8 +192,8 @@
       const withCause = V.causes.wants(d.failure) === 'retry';
       const needsRepair = model.isParked(d) && (continues || V.causes.waitsForCredential(d.failure) || d.failure?.code === 'device_identity_changed');
       const primary = readOnly ? '' : replace
-        ? pairing ? linkButton('Review LDAPS binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(pairing.id)}`, 'primary')
-          : linkButton('Review bindings', `#consumers/${d.consumerId}`, 'primary')
+        ? pairing ? linkButton('Review LDAPS place', `#consumers/${d.consumerId}?binding=${encodeURIComponent(pairing.id)}`, 'primary')
+          : linkButton('Review places', `#consumers/${d.consumerId}`, 'primary')
         : needsRepair ? '' // the cause below has the repair as its button
         : waiting
         ? (setup && V.firstSetup.control(d.setupConsumer, setup)) || linkButton('Open system', `#consumers/${d.consumerId}`, 'primary')
@@ -212,7 +212,7 @@
           ...(d.objectName ? [['Certificate object on the system', html`<code>${d.objectName}</code>`]] : []),
           ['Certificate', html`<a href="#certificates/${d.certificateId}">${d.certificateName}</a>`, `Version ${d.versionNumber}`],
           ['System', systemLink(d)],
-          ...(d.worker ? [['Host', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
+          ...(d.worker ? [['Computer', html`<a href="#hosts/${d.worker.id}">${d.worker.hostname}</a>`]] : []),
           ['Job', d.jobUnavailable ? 'Details unavailable' : html`<a href="#jobs/${d.jobId}">Open the job and its steps</a>`, d.rollbackJobId ? html`Rollback job: <a href="#jobs/${d.rollbackJobId}">open</a>` : ''],
           ['Last change', when(d.updatedAt, { utc: true })],
         ])}
@@ -229,19 +229,19 @@
           ? html`<strong>Nothing is left to deliver.</strong> Retire this attempt to close the job. No approval or retry is needed. The history stays and nothing is sent to the target.`
           : waiting ? setup ? V.firstSetup.stoppedFor(d.setupConsumer, setup).note : 'Open the system to check LDAPS before the delivery.'
           : replace ? pairing && (may('manage') || d.teamManaged)
-            ? html`To stop delivering this certificate, choose <strong>Remove binding…</strong> on the LDAPS binding. The service keeps its installed certificate.`
-            : 'Review the LDAPS binding with its owner. Retrying this version cannot add the missing DNS name.'
+            ? html`To stop delivering this certificate, choose <strong>Remove place…</strong> on the LDAPS place. The service keeps its installed certificate.`
+            : 'Review the LDAPS place with its owner. Retrying this version cannot add the missing DNS name.'
           : d.failure?.code === 'service_apply_unknown'
           ? html`<a href="#jobs/${d.jobId}">Review activation in the job</a> before starting another delivery.`
-          : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} bindings.`}`
-            : 'Review the job and the affected bindings before starting another delivery.'}
+          : retry ? html`Retry resumes this job with version ${d.versionNumber}. It never orders a certificate. ${d.bindings.length > 1 && `This job covers ${d.bindings.length} places.`}`
+            : 'Review the job and the affected places before starting another delivery.'}
           ${!may('manage') && !waiting && !replace && ' An administrator must grant any missing production approval.'}</p>`}
         ${places.map((p, i) =>
           panel(p ? (pieces.storePlace(p) ? model.placeLabel({ kind: p.kind }) : pieces.serviceOf(p.kind, p.params || pieces.placeParams(p)).service || placeTitle(p)) : 'Delivery', html`${p?.supersededBy && p.supersededBy !== d.supersededBy && html`<p>${p.supersededBy === model.DEVICE_REPLACED ? 'The device was replaced.' : html`Replaced by ${successorLink(p.supersededBy)}.`}</p>`}
             ${pieces.deliveryBody(d, { retry: withCause ? retryButton : '', again: againButton, binding: p ? null : onlyBinding, cause: !d.jobUnavailable && i === 0 && (closable || !retirable) && !waiting, repair: closable, waiting, place: p, versions: d.versions, worker: d.worker, propagation: d.propagation, job: d.job, endpoints: p ? d.endpoints.filter((e) => e.bindingId === p.bindingId) : d.endpoints })}
             ${!readOnly && d.actions?.checkUpload?.allowed && p?.state === 'binding' && !p.supersededBy &&
               button('Check upload', { action: 'check-parked-upload', data: { binding: p.bindingId } })}`,
-            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !d.consumerRemoved && !retirable && linkButton('Open binding', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
+            { id: 'place-' + (p ? p.bindingId : 'none'), actions: p && !d.consumerRemoved && !retirable && linkButton('Open place', `#consumers/${d.consumerId}?binding=${encodeURIComponent(p.bindingId)}`) }),
         )}
         ${d.observations.length > 0 && panel('Every check made',
             table([fit('Time'), 'Endpoint', 'Served on the wire', fit('Fingerprint'), fit('Chain'), fit('Name')],
@@ -282,7 +282,7 @@
     const root = openModal(html`<h2 id="modal-title">${stop ? 'Stop this delivery?' : close ? 'Close this delivery?' : 'Retire this delivery?'}</h2>
       <p>Delivery of <strong class="break">${d.certificateName}</strong>, version ${d.versionNumber}, to <strong class="break">${d.consumerName}</strong>. ${stop ? 'No write has started.' : close ? d.state === 'superseded' ? 'It stopped, and a later delivery replaced it.' : 'It stopped and was rolled back.' : 'It stopped, and every place it planned was removed before it changed anything.'}</p>
       <ul class="spaced-list" id="retire-effects">
-        ${stop && html`<li>This stops the entire attempt${d.bindings.length > 1 && ` across ${d.bindings.length} bindings`}. All bindings stay in place for future deliveries.</li>`}
+        ${stop && html`<li>This stops the entire attempt${d.bindings.length > 1 && ` across ${d.bindings.length} places`}. All places are kept for future deliveries.</li>`}
         <li>Its record, plan and history stay in Deliveries and History.</li>
         ${unconfirmed && html`<li>The result of its last change was never confirmed. The history keeps saying so.</li>`}
         <li>${stop ? 'The job is cancelled. You can’t retry it.' : 'It is not retried. Its job is cancelled.'}</li>
@@ -344,7 +344,7 @@
       retireKey.forget(params, action);
       if (!submit.isConnected) return;
       closeModal();
-      toast(`${stop ? 'Delivery stopped. All bindings stay in place.' : `Delivery ${done}.`} Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
+      toast(`${stop ? 'Delivery stopped. All places are kept.' : `Delivery ${done}.`} Its history is kept and nothing was sent to ${d.consumerName}.${result?.alertClosed === true ? ' Its delivery alert was closed.' : ''}`, { tone: 'success' });
       V.app.refreshAlerts?.();
       V.app.reload();
     };
@@ -644,8 +644,8 @@
           j.approvalId ? ['Runs under approval', html`<a href="#approvals?q=${encodeURIComponent(j.approvalId)}">Open the approval</a>`, 'Production work runs only under an approval that names it.'] : null,
         ].filter(Boolean))}
         ${selection(j) && html`<p class="notice" role="status">This job only selects the current certificate.
-          ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open binding</a>`}`
-            : expired ? 'The 24-hour retry period has ended. Ask the host administrator to check the agent journal and LDAPS selection before a new review.'
+          ${j.state === 'succeeded' ? html`Check LDAPS again before reviewing delivery. ${setupHref(j) && html`<a href="${setupHref(j)}">Open place</a>`}`
+            : expired ? 'The 24-hour retry period has ended. Ask the administrator of the computer to check the agent journal and LDAPS selection before a new review.'
               : showRetry ? 'You can resume this job for 24 hours after approval. Delivery needs a separate review.' : 'Delivery needs a separate review.'}</p>`}
         ${j.kind === 'discovery_ct_poll' && j.cause?.code === 'discovery_ct_poll_stopped' && html`<p class="notice">This attempt cannot resume.
           <a href="#discovery/ct-watches">Open domain watches</a>, check that the watch is active and start a new check with the current settings.</p>`}
@@ -666,7 +666,7 @@
         </div>`}
         ${!joined && waiting && showRetry && html`<p class="notice" id="job-waiting-approval" role="status"><strong>Waiting for an approval.</strong> An administrator must approve the named production action. Review the recorded steps before continuing.</p>`}
         ${!joined && !pendingPoll && !ctScheduled(j) && !stopped && !closed && j.error && (j.kind === 'issue' && j.state === 'cancelled' ? html`<p class="notice" role="status">${j.error}</p>` : html`<p class="delivery-error"><strong>Cause.</strong> ${j.error}</p>`)}
-        ${model.superseded(j.delivery?.deployment) && html`<p class="notice">Another delivery has replaced one or more bindings. Review the replacement on the delivery page.</p>`}
+        ${model.superseded(j.delivery?.deployment) && html`<p class="notice">Another delivery has replaced one or more places. Review the replacement on the delivery page.</p>`}
         ${j.closing && html`<p class="next-step" role="status" id="job-closing"><strong>Next step.</strong> ${j.closing.allowed
           ? html`<a href="#deployments/${j.subjectId}">Open the delivery</a> and choose <strong>Close delivery…</strong> to end this job.` : j.closing.reason}</p>`}
         ${!joined && !recovery && showRetry && html`<p class="next-step" role="status"><strong>Next step.</strong> ${waiting
@@ -706,7 +706,7 @@
     if (decision === 'stop_waiting') {
       return pieces.confirmAction({
         heading: 'Stop waiting for activation',
-        body: html`<p>VERNIMP will check the configured certificate and the TLS endpoint before releasing the binding. If the expected certificate is already served, the job can continue to verification.</p>
+        body: html`<p>VERNIMP will check the configured certificate and the TLS endpoint before releasing the place. If the expected certificate is already served, the job can continue to verification.</p>
           <div class="field"><label for="activation-stop-reason">Reason <span class="field-flag">required</span></label>
             <textarea id="activation-stop-reason" maxlength="500" rows="3" required aria-required="true"></textarea></div>`,
         confirm: 'Stop waiting for activation',
@@ -734,8 +734,8 @@
     return pieces.confirmAction({
       heading: repeat ? 'Restart the affected service again' : 'Confirm the service was restarted',
       body: repeat
-        ? html`<p>VERNIMP will send one more restart for this binding. The affected service may be briefly unavailable.</p>`
-        : html`<p>Use this after checking the restart on the target. VERNIMP will continue with the normal verification for this binding.</p>`,
+        ? html`<p>VERNIMP will send one more restart for this place. The affected service may be briefly unavailable.</p>`
+        : html`<p>Use this after checking the restart on the target. VERNIMP will continue with the normal verification for this place.</p>`,
       confirm: repeat ? 'Restart again' : 'Confirm restart',
       done: repeat ? 'Restart queued.' : 'Restart confirmation recorded.',
       question: { action: 'retry', jobId: job },

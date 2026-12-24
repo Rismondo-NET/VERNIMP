@@ -21,11 +21,11 @@
   function selection(certificates) {
     return panel('Choose certificates', html`
       <p>Choose an action for at least two certificates. Pick one as the canary to change first. The rest follow in the order shown, one certificate at a time.</p>
-      <p>Each selection includes every system and binding. All need a trusted live check from the last 24 hours. Choose a stored version only if every system still serves an older version.</p>
+      <p>Each selection includes every system and place. All need a trusted live check from the last 24 hours. Choose a stored version only if every system still serves an older version.</p>
       <div id="incident-selection">
         ${table(['Certificate', 'Action', 'First stage'], certificates.map(c => [
           html`<a class="break" href="${href(c.id)}">${c.name}</a> ${environment(c.environment)}
-            <small class="break">${c.names.join(', ')} · ${c.caProfile} · Version ${c.currentVersion} · Bindings ${c.totalBindings}</small>`,
+            <small class="break">${c.names.join(', ')} · ${c.caProfile} · Version ${c.currentVersion} · Places ${c.totalBindings}</small>`,
           html`<label><span class="visually-hidden">Action for ${c.name}</span>
             <select data-incident="${c.id}"><option value="">Exclude</option>
               ${c.renewalSource !== 'manual' && html`<option value="order">Reissue, then deliver</option>`}
@@ -33,7 +33,7 @@
             </select></label>`,
           html`<label class="check"><input type="radio" name="incident-canary" value="${c.id}" disabled>
             <span>Canary<span class="visually-hidden"> for ${c.name}</span></span></label>`,
-        ]), 'Issued certificates with bindings managed by VERNIMP')}
+        ]), 'Issued certificates with places managed by VERNIMP')}
         <p role="status" id="incident-count"></p>
         <div class="actions"><button type="button" class="primary" id="incident-review" disabled>Review rollout</button>
           ${linkButton('Cancel', '#certificates')}</div>
@@ -152,7 +152,7 @@
             !d.endpoints.some(p => endpoint(p) === endpoint(e) && p.checkedAt === e.checkedAt &&
               p.servedFingerprint === e.servedFingerprint && p.fingerprintMatch === true &&
               p.chainResult === 'trusted' && p.nameMatch === true && !p.error)))
-        return 'Missing or inconsistent delivery evidence. Review the binding and check live.';
+        return 'Missing or inconsistent delivery evidence. Review the place and check live.';
     }
     return '';
   }
@@ -201,13 +201,13 @@
       if (!manifest?.capabilities) return blocked('Adapter unavailable. Check the system.');
       if (manifest.capabilities.async_external_actor) {
         if (!worker?.id || worker.state !== 'active' || (step.workerId && worker.id !== step.workerId))
-          return blocked('Could not confirm an active host. Check Agents and review the connection.');
+          return blocked('Could not confirm an active computer. Check Agents and review the connection.');
         if (model.deliveryHold(group.consumer))
           return blocked(worker.mode === 'inspect' ? worker.hostname + ' is in Inspect only mode. Check Agents before continuing.'
             : 'Delivery mode unknown. Check Agents before continuing.');
       }
       if (step.attempted && group.bindings.some(b => !b.versions?.some(v => identity(v) === identity(version))))
-        return blocked('The replacement is no longer available for every binding.');
+        return blocked('The replacement is no longer available for every place.');
       if (!step.attempted) {
         if (!ordering && !result.ready) return blocked(result.status);
         if (!step.previousId || !step.previousJob || !step.previousVersion || !/^[a-f0-9]{64}$/i.test(step.previousFingerprint))
@@ -294,7 +294,7 @@
       if (!allowed()) return linkButton('Certificates', '#certificates');
       return html`${title('Incident rollout', 'Confirm each order and delivery separately. Existing approvals and automatic renewal policies still apply.')}
         ${current() && results ? progress(current(), results) : certificates?.length >= 2 ? selection(certificates)
-          : html`<p role="status">You need at least two issued certificates with bindings in the managed inventory.</p>${linkButton('Certificates', '#certificates')}`}`;
+          : html`<p role="status">You need at least two issued certificates with places in the managed inventory.</p>${linkButton('Certificates', '#certificates')}`}`;
     },
     bind(main, data) {
       if (data.results) $('#incident-status', main)?.focus();

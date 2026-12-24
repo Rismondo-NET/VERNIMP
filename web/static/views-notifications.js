@@ -187,7 +187,8 @@
     const current = rules.find((r) => r.id === el.dataset.id);
     const s = current?.schedule;
     const expiry = current?.events.includes('expiry_digest');
-    const frequencies = [{ value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }];
+    const daily = { value: 'daily', label: 'Daily' };
+    const frequencies = [{ value: 'weekly', label: 'Weekly' }, daily, { value: 'monthly', label: 'Monthly' }];
     const scheduled = (v) => v.delivery === 'summary' || v.delivery === 'expiry_digest';
     const frequency = (v) => v.delivery === 'expiry_digest' ? v.expiry_frequency : v.frequency;
     const teamOptions = teams.map((team) => ({ value: team.id, label: team.name }));
@@ -202,7 +203,8 @@
       id: 'notification-rule-form', submit: 'Save rule', redrawOn: ['delivery'],
       fields: (values) => [
         { name: 'name', label: 'Name', type: 'text', required: true, value: current?.name },
-        { name: 'delivery', label: 'When to send', type: 'select', required: true, value: expiry ? 'expiry_digest' : current?.delivery || 'immediately', options: [{ value: 'immediately', label: 'At once' }, { value: 'summary', label: 'In a summary' }, { value: 'expiry_digest', label: 'Expiry digest' }] },
+        { name: 'delivery', label: 'When to send', type: 'select', required: true, value: expiry ? 'expiry_digest' : current?.delivery || 'immediately', options: [{ value: 'immediately', label: 'At once' }, { value: 'summary', label: 'In a summary' }, { value: 'expiry_digest', label: 'Expiry digest' }],
+          hint: 'Without a filter below, the summary is the weekly mail: what needs you, what was done and what comes next. See it under Reports.' },
         { name: 'events', label: 'Events', type: 'choices', required: true, value: expiry ? ['summary'] : current?.events || ['failure', 'warning', 'approval_due'],
           options: (eventOptions?.[values.delivery] || Object.keys(events).filter((key) => key !== 'summary' || values.delivery === 'summary'))
             .map((value) => ({ value, label: events[value] || value })), showWhen: (v) => v.delivery !== 'expiry_digest' },
@@ -218,7 +220,7 @@
         { name: 'installation_wide', label: 'Also send alerts about VERNIMP and shared systems', type: 'checkbox', value: current?.installation_wide ?? false, showWhen: filtered,
           hint: `Without this, the rule never sends alerts about ${V.ui.inTenant() ? '' : 'backups, restores, the audit log, updates, sign-in, the server address, '}notification channels, discovery scans, domain watches and watched services without a certificate. With an owner team, this also applies to CAs, DNS providers, ACME profiles, and agents or connections that no single team uses. A shared connection is named without its certificates. A rule with selected certificates needs an owner team or environment before it sends alerts about agents, connections, CAs, DNS providers or ACME profiles.` },
         { name: 'frequency', label: 'Frequency', type: 'select', required: true, value: !expiry && s?.frequency || 'weekly', options: frequencies, showWhen: (v) => v.delivery === 'summary' },
-        { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [{ value: 'daily', label: 'Daily' }, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
+        { name: 'expiry_frequency', label: 'Frequency', type: 'select', required: true, value: expiry ? s.frequency : 'daily', options: [daily, frequencies[0]], showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'expiry_days', label: 'Look ahead (days)', type: 'number', required: true, min: 1, max: 365, value: current?.expiry_days ?? 30,
           hint: 'Include renewal alerts, inventory and watched services. If a service still serves a different certificate, its observed expiry appears separately.', showWhen: (v) => v.delivery === 'expiry_digest' },
         { name: 'send_empty', label: 'Send even when no certificates match', type: 'checkbox', value: current?.send_empty ?? false, showWhen: (v) => v.delivery === 'expiry_digest' },

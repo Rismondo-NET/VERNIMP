@@ -1,13 +1,14 @@
 // The renewal options and the rename dialog of the certificate page, in a browser: what opens, where the focus
 // goes, how a refusal is shown, and what is sent.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 const at = '2026-12-11T09:00:00Z';
 const expires = '2027-02-20T08:00:00Z';
 
-await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => {
+test('renewal-rename', () => runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => {
   const binding = { id: 'b1', label: 'Public site', kind: 'service', certificateId: 'cert', certificateName: 'Corp wildcard',
     endpoints: [{ host: 'shop.example.test', port: 443 }], versions: [{ id: 'v1', number: 1 }],
     deployment: { id: 'd1', versionNumber: 1, state: 'succeeded', stage: 'bound', bindings: [{ bindingId: 'b1' }] } };
@@ -319,4 +320,4 @@ await runConsoleWalk('renewal-rename', async ({ page, dev, capture, phase }) => 
   await page.click('#action-cancel');
   await closed();
   phase('rename with a standing approval');
-});
+}));

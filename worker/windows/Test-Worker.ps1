@@ -6,7 +6,11 @@
 [CmdletBinding()]
 param(
     [switch] $InChild,
-    [string] $ShardSpec = ''
+    [string] $ShardSpec = '',
+    # '1/2' runs the first half of the parallel suite and '2/2' the rest, for two machines.
+    [ValidatePattern('\A[1-9]/[1-9]\z')] [string] $Part = '1/1',
+    # Below the limit of the workflow, so that the suite can still say what it stopped.
+    [ValidateRange(1, 240)] [int] $LimitMinutes = 20
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'The worker suite requires Windows.' }
@@ -28,20 +32,79 @@ function Stop-WorkerTestShard([Diagnostics.Process] $Process) {
     else { $Process.Kill() }
 }
 
+function Start-WorkerTestShard($Shard, [string] $Name, [string] $RunRoot, [string] $ScriptPath, [hashtable] $Modules) {
+    $temp = (New-Item -ItemType Directory -Path (Join-Path $RunRoot $Name) -ErrorAction Stop).FullName
+    $specPath = Join-Path $RunRoot ('s-' + $Shard.ShardId + '.json')
+    $resultPath = Join-Path $RunRoot ('r-' + $Shard.ShardId + '.json')
+    $specJson = ConvertTo-Json -Depth 4 -InputObject ([ordered]@{
+        Shell      = $Shard.Shell
+        ShardId    = $Shard.ShardId
+        Kind       = $Shard.Kind
+        Files      = @($Shard.Files)
+        ResultPath = $resultPath
+    })
+    [IO.File]::WriteAllText($specPath, $specJson, [Text.UTF8Encoding]::new($false))
+
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $Shard.Shell
+    $psi.Arguments = ('-NoLogo -NoProfile -NonInteractive -File "{0}" -InChild -ShardSpec "{1}"' -f $ScriptPath, $specPath)
+    $psi.WorkingDirectory = Split-Path -Parent $ScriptPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables['TEMP'] = $temp
+    $psi.EnvironmentVariables['TMP'] = $temp
+    $psi.EnvironmentVariables['PSModulePath'] = $Modules[$Shard.Shell]
+    $psi.EnvironmentVariables['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
+    $psi.EnvironmentVariables['POWERSHELL_UPDATECHECK'] = 'Off'
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $process = [Diagnostics.Process]::Start($psi)
+    return [PSCustomObject]@{
+        Shell         = $Shard.Shell
+        ShardId       = $Shard.ShardId
+        Kind          = $Shard.Kind
+        AssignedFiles = @($Shard.Files)
+        ResultPath    = $resultPath
+        Process       = $process
+        StdoutTask    = $process.StandardOutput.ReadToEndAsync()
+        StderrTask    = $process.StandardError.ReadToEndAsync()
+        Stopwatch     = $watch
+        Stopped       = $false
+    }
+}
+
+function Write-WorkerTestStartTime([string] $ModulePath) {
+    # Many tests start a Windows PowerShell of their own. On a CI machine one such
+    # start has taken a minute, here it takes a second. What it costs before the
+    # tests compete for the processor tells whether the machine or the load is slow.
+    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'))
+    $psi.Arguments = '-NoLogo -NoProfile -NonInteractive -File "{0}"' -f (Join-Path $PSScriptRoot 'Windows.ps1')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['PSModulePath'] = $ModulePath
+    foreach ($start in 'first', 'second') {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $process = [Diagnostics.Process]::Start($psi)
+        try {
+            if (!$process.WaitForExit(120000)) { $process.Kill(); $null = $process.WaitForExit(5000) }
+            Write-Host ('== {0} start of Windows PowerShell with the worker: {1:N1}s, exit={2}' -f $start, $watch.Elapsed.TotalSeconds, $process.ExitCode)
+        } finally { $process.Dispose() }
+    }
+}
+
 function Invoke-WorkerFastParallelSuite {
     param(
         [Parameter(Mandatory)] [string] $ScriptPath,
-        [Parameter(Mandatory)] [string] $TestsDir
+        [Parameter(Mandatory)] [string] $TestsDir,
+        [Parameter(Mandatory)] [string] $Part,
+        [Parameter(Mandatory)] [int] $LimitMinutes
     )
     . (Join-Path $TestsDir 'fixtures/WorkerShards.ps1')
     $testFiles = @(Get-ChildItem -LiteralPath $TestsDir -Recurse -File -Filter '*.Tests.ps1' | Sort-Object FullName | ForEach-Object FullName)
     if ($testFiles.Count -eq 0) { throw "No worker test files found under $TestsDir." }
-
-    $cpuCount = [Math]::Max(1, [Environment]::ProcessorCount)
-    $shellPlans = @(
-        @{ Shell = 'powershell.exe'; Label = 'ps51'; PureShards = [Math]::Max(1, [Math]::Min(4, [int][Math]::Floor($cpuCount / 4))) },
-        @{ Shell = 'pwsh.exe';       Label = 'ps7';  PureShards = [Math]::Max(1, [Math]::Min(3, [int][Math]::Floor($cpuCount / 6))) }
-    )
 
     # Give the shards and the processes they start only Pester and the modules of
     # the shell itself. A build host can have hundreds of other modules, and every
@@ -50,17 +113,13 @@ function Invoke-WorkerFastParallelSuite {
     if ($pester.Count -eq 0) { throw 'Pester 5.9.1 was not found.' }
     $pesterRoot = Split-Path -Parent (Split-Path -Parent $pester[0].ModuleBase)
     $windowsModules = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules'
-    $shellPlans[0].Modules = @($pesterRoot, $windowsModules)
-    $shellPlans[1].Modules = @($pesterRoot, (Join-Path (Split-Path -Parent (Get-Command pwsh.exe -CommandType Application | Select-Object -First 1).Source) 'Modules'), $windowsModules)
-
-    # Binary takeover starts a fresh Windows PowerShell for each scenario.
-    # On a four-core runner it can take longer than all other files combined.
-    # The third shard keeps the matrices of ServiceTargets apart from the rest.
-    $weights = Get-WorkerTestShardWeights
-    if ($cpuCount -ge 4) {
-        $weights['Binary-Takeover.Tests.ps1'] = ($weights.Values | Measure-Object -Sum).Sum
-        foreach ($plan in $shellPlans) { $plan.PureShards = [Math]::Max(3, $plan.PureShards) }
+    $modules = @{
+        'powershell.exe' = @($pesterRoot, $windowsModules) -join [IO.Path]::PathSeparator
+        'pwsh.exe'       = @($pesterRoot, (Join-Path (Split-Path -Parent (Get-Command pwsh.exe -CommandType Application | Select-Object -First 1).Source) 'Modules'), $windowsModules) -join [IO.Path]::PathSeparator
     }
+    $plan = @(Get-WorkerTestPlan -TestFiles $testFiles -Part $Part)
+    # Every test process keeps about one core busy, and starts others.
+    $slots = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount))
 
     # Keep per-shard TEMP paths short so legacy Windows PowerShell 5.1 / csc.exe
     # callers (e.g. Binary-Takeover) stay well below the 260-character MAX_PATH limit.
@@ -69,81 +128,42 @@ function Invoke-WorkerFastParallelSuite {
     $jobs = [Collections.Generic.List[object]]::new()
     $trustBefore = @(Get-WorkerTestTrustSnapshot)
     $suiteWatch = [Diagnostics.Stopwatch]::StartNew()
+    $limitMs = $LimitMinutes * 60000
     $suiteExit = 0
-    $shardSeq = 0
     try {
-        foreach ($plan in $shellPlans) {
-            $shards = @(Split-WorkerTestShards -TestFiles $testFiles -PureShardCount $plan.PureShards -Weights $weights)
-            Write-Host ("== Worker tests ({0}, fast parallel: {1} shards, {2} files)" -f $plan.Shell, $shards.Count, $testFiles.Count)
-            foreach ($shard in $shards) {
-                $shardId = '{0}-s{1}' -f $plan.Label, $shard.Index
-                $shardTemp = Join-Path $runRoot ('t' + $shardSeq)
-                $shardSeq++
-                $null = [IO.Directory]::CreateDirectory($shardTemp)
-                $specPath = Join-Path $runRoot ('s-' + $shardId + '.json')
-                $resultPath = Join-Path $runRoot ('r-' + $shardId + '.json')
-                $specJson = ConvertTo-Json -Depth 4 -InputObject ([ordered]@{
-                    Shell      = $plan.Shell
-                    ShardId    = $shardId
-                    Kind       = $shard.Kind
-                    Files      = @($shard.Files)
-                    ResultPath = $resultPath
-                })
-                [IO.File]::WriteAllText($specPath, $specJson, [Text.UTF8Encoding]::new($false))
-
-                $psi = [Diagnostics.ProcessStartInfo]::new()
-                $psi.FileName = $plan.Shell
-                $psi.Arguments = ('-NoLogo -NoProfile -NonInteractive -File "{0}" -InChild -ShardSpec "{1}"' -f $ScriptPath, $specPath)
-                $psi.WorkingDirectory = Split-Path -Parent $ScriptPath
-                $psi.UseShellExecute = $false
-                $psi.CreateNoWindow = $true
-                $psi.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-                $psi.RedirectStandardOutput = $true
-                $psi.RedirectStandardError = $true
-                $childPsModulePath = $plan.Modules -join [IO.Path]::PathSeparator
-                $psi.EnvironmentVariables['TEMP'] = $shardTemp
-                $psi.EnvironmentVariables['TMP'] = $shardTemp
-                $psi.EnvironmentVariables['PSModulePath'] = $childPsModulePath
-                $psi.EnvironmentVariables['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
-                $psi.EnvironmentVariables['POWERSHELL_UPDATECHECK'] = 'Off'
-
-                $proc = [Diagnostics.Process]::new()
-                $proc.StartInfo = $psi
-                $sw = [Diagnostics.Stopwatch]::StartNew()
-                $null = $proc.Start()
-                $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-                $stderrTask = $proc.StandardError.ReadToEndAsync()
-                $jobs.Add([PSCustomObject]@{
-                    Shell         = $plan.Shell
-                    ShardId       = $shardId
-                    Kind          = $shard.Kind
-                    AssignedFiles = @($shard.Files)
-                    ResultPath    = $resultPath
-                    Process       = $proc
-                    StdoutTask    = $stdoutTask
-                    StderrTask    = $stderrTask
-                    Stopwatch     = $sw
-                })
+        Write-WorkerTestStartTime $modules['powershell.exe']
+        Write-Host ('== Worker tests, part {0}: {1} shards, at most {2} at a time, limit {3} minutes' -f $Part, $plan.Count, $slots, $LimitMinutes)
+        $waiting = [Collections.Generic.Queue[object]]::new()
+        foreach ($shard in $plan) { $waiting.Enqueue($shard) }
+        $running = [Collections.Generic.List[object]]::new()
+        while ($waiting.Count + $running.Count -gt 0) {
+            while ($waiting.Count -gt 0 -and $running.Count -lt $slots) {
+                $job = Start-WorkerTestShard $waiting.Dequeue() ('t' + $jobs.Count) $runRoot $ScriptPath $modules
+                $jobs.Add($job); $running.Add($job)
             }
+            $null = $running[0].Process.WaitForExit(200)
+            foreach ($job in @($running)) {
+                if ($job.Process.HasExited) { $job.Stopwatch.Stop(); $null = $running.Remove($job) }
+            }
+            if ($suiteWatch.ElapsedMilliseconds -lt $limitMs) { continue }
+            foreach ($job in $running) {
+                $job.Stopwatch.Stop()
+                $job.Stopped = $true
+                try { Stop-WorkerTestShard $job.Process; $null = $job.Process.WaitForExit(5000) } catch { }
+            }
+            break
         }
 
-        # A hang guard only. GitHub runs all shards of both shells on four cores.
-        $deadlineMs = 1260000
-        foreach ($job in $jobs) {
-            $remaining = [Math]::Max(1, $deadlineMs - [int]$suiteWatch.ElapsedMilliseconds)
-            if (!$job.Process.WaitForExit($remaining)) {
-                try { Stop-WorkerTestShard $job.Process } catch { }
-                try { $job.Process.WaitForExit(5000) | Out-Null } catch { }
-            }
-            $job.Stopwatch.Stop()
-        }
-
-        foreach ($plan in $shellPlans) {
-            $shellJobs = @($jobs | Where-Object { $_.Shell -ceq $plan.Shell })
+        foreach ($shell in @('powershell.exe','pwsh.exe')) {
+            $expected = @($plan | Where-Object { $_.Shell -ceq $shell } | ForEach-Object { $_.Files })
+            if ($expected.Count -eq 0) { continue }
             $outcomes = [Collections.Generic.List[object]]::new()
             $failedLogs = [Collections.Generic.List[string]]::new()
+            foreach ($shard in @($waiting | Where-Object { $_.Shell -ceq $shell })) {
+                Write-Host ('  [{0}] NOT STARTED within the {1} minutes for the whole suite: {2}' -f $shard.ShardId, $LimitMinutes, (Format-WorkerTestFiles $shard.Files))
+            }
 
-            foreach ($job in $shellJobs) {
+            foreach ($job in @($jobs | Where-Object { $_.Shell -ceq $shell })) {
                 $exitVal = if ($job.Process.HasExited) { $job.Process.ExitCode } else { 124 }
                 $stdoutText = ''
                 $stderrText = ''
@@ -159,21 +179,26 @@ function Invoke-WorkerFastParallelSuite {
                     AssignedFiles = @($job.AssignedFiles)
                     Summary       = $summary
                 })
-                $dur = if ($null -ne $summary -and $null -ne $summary.DurationSeconds) { [double]$summary.DurationSeconds } else { $job.Stopwatch.Elapsed.TotalSeconds }
+                if ($job.Stopped) {
+                    Write-Host ('  [{0}] STOPPED after {1:N0}s by the limit of {2} minutes for the whole suite. {3}' -f $job.ShardId, $job.Stopwatch.Elapsed.TotalSeconds, $LimitMinutes, (Get-WorkerTestProgress $job.AssignedFiles $stdoutText))
+                }
                 $passedText = if ($null -ne $summary) { "$($summary.PassedCount)/$($summary.TotalCount)" } else { 'no-summary' }
-                Write-Host ("  [{0}] {1} ({2}): exit={3} tests={4} files={5} in {6:N2}s" -f $job.ShardId, $job.Kind, $job.Shell, $exitVal, $passedText, $job.AssignedFiles.Count, $dur)
-                if ($null -ne $summary) { foreach ($slow in @($summary.SlowTests)) { if ($slow) { Write-Host "      $slow" } } }
+                Write-Host ("  [{0}] {1} ({2}): exit={3} tests={4} files={5} in {6:N0}s" -f $job.ShardId, $job.Kind, $job.Shell, $exitVal, $passedText, $job.AssignedFiles.Count, $job.Stopwatch.Elapsed.TotalSeconds)
+                if ($null -ne $summary) {
+                    Write-Host ('      seconds: ' + $summary.FileSeconds)
+                    foreach ($slow in @($summary.SlowTests)) { if ($slow) { Write-Host "      $slow" } }
+                }
                 if ($exitVal -ne 0 -or $null -eq $summary -or $summary.Result -cne 'Passed' -or [int]$summary.FailedCount -ne 0 -or [int]$summary.SkippedCount -ne 0 -or [int]$summary.NotRunCount -ne 0) {
                     $failedLogs.Add("--- shard $($job.ShardId) ($($job.Shell)) exit=$exitVal ---`n$stdoutText`n$stderrText")
                 }
             }
 
-            $merged = Merge-WorkerShardResults -ExpectedFiles $testFiles -ShardOutcomes @($outcomes)
+            $merged = Merge-WorkerShardResults -ExpectedFiles $expected -ShardOutcomes @($outcomes)
             Write-Host ("== Worker tests ({0}) summary: Tests Passed: {1}, Failed: {2}, Skipped: {3}, Inconclusive: {4}, NotRun: {5} (files: {6}/{7})" -f `
-                $plan.Shell, $merged.Passed, $merged.Failed, $merged.Skipped, $merged.Inconclusive, $merged.NotRun, $merged.ExecutedCount, $testFiles.Count)
+                $shell, $merged.Passed, $merged.Failed, $merged.Skipped, $merged.Inconclusive, $merged.NotRun, $merged.ExecutedCount, $expected.Count)
             if (!$merged.Ok) {
                 $suiteExit = 1
-                foreach ($errLine in $merged.Errors) { Write-Host "FAILED ($($plan.Shell)): $errLine" }
+                foreach ($errLine in $merged.Errors) { Write-Host "FAILED ($shell): $errLine" }
                 foreach ($logChunk in $failedLogs) { Write-Host $logChunk }
             }
         }
@@ -207,11 +232,12 @@ if (!$InChild) {
         if (Test-Path -LiteralPath $dir) { $env:PSModulePath = $dir + [IO.Path]::PathSeparator + $env:PSModulePath }
     }
     if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
-        $suiteExit = Invoke-WorkerFastParallelSuite -ScriptPath $PSCommandPath -TestsDir (Join-Path $PSScriptRoot 'tests')
+        $suiteExit = Invoke-WorkerFastParallelSuite -ScriptPath $PSCommandPath -TestsDir (Join-Path $PSScriptRoot 'tests') -Part $Part -LimitMinutes $LimitMinutes
         $global:LASTEXITCODE = $suiteExit
         if ($suiteExit -ne 0) { exit $suiteExit }
         return
     }
+    if ($Part -cne '1/1') { throw 'Only the parallel suite (VERNIMP_LOCAL_QA_FAST=1) has parts.' }
     $suiteExit = 0
     foreach ($shell in @('powershell.exe','pwsh.exe')) {
         Write-Host "== Worker tests ($shell)"
@@ -254,6 +280,8 @@ if ($ShardSpec) {
         NotRunCount       = [int]$result.NotRunCount
         DurationSeconds   = [Math]::Round($result.Duration.TotalSeconds, 3)
         ExecutedFiles     = @($executed)
+        FileSeconds       = @($result.Containers | Sort-Object Duration -Descending |
+            ForEach-Object { '{0} {1:N0}' -f ([string]$_.Item -replace '\A.*[\\/]|\.Tests\.ps1\z'), $_.Duration.TotalSeconds }) -join ', '
         SlowTests         = @($result.Tests | Where-Object { $_.Duration.TotalSeconds -ge 10 } | Sort-Object Duration -Descending | Select-Object -First 5 |
             ForEach-Object { '{0:N0}s {1}' -f $_.Duration.TotalSeconds, $_.ExpandedPath })
     }

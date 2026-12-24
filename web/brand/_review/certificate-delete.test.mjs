@@ -1,12 +1,13 @@
 // Deleting an archived certificate permanently, in a browser: who is offered it, what holds it, what the dialog says
 // is lost, the approval in production, and what is sent.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 const at = '2026-12-11T09:00:00Z';
 
-await runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase }) => {
+test('certificate-delete', () => runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase }) => {
   const version = (number, notAfter) => ({ id: `v${number}`, number, issuedAt: '2026-09-01T08:00:00Z', notAfter, fingerprint: String(number).repeat(64), serial: `0${number}` });
   const archived = { id: 'cert', name: 'Old portal', names: ['portal.example.test'], environment: 'lab', state: 'valid', archived: true, paused: true,
     versions: [{ ...version(2, '2027-02-20T08:00:00Z'), ownedAcme: true }, version(1, '2026-11-20T08:00:00Z')], currentVersion: 2, notAfter: '2027-02-20T08:00:00Z',
@@ -155,4 +156,4 @@ await runConsoleWalk('certificate-delete', async ({ page, dev, capture, phase })
   assert.equal(await page.exists('#main button[data-action]:not([data-action=copy-value])'), false);
   if (capture) await page.shot('deleted-page', { viewport: true });
   phase('deleted');
-});
+}));

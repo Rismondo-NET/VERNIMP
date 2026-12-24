@@ -34,6 +34,10 @@ Describe 'Windows service catalogue' {
         $script:sql = New-TestLeaf 'sql.example.test'
         $script:connector = New-TestLeaf 'connector' 'connectorregistrationca.msappproxy.net'
         $script:hosted = New-TestLeaf 'hosted.example.test'
+        $script:renewed = New-TestLeaf 'connector' 'connectorregistrationca.msappproxy.net'
+        function Get-TestTrust([string] $Thumbprint, [string] $User) {
+            return '<?xml version="1.0"?><ConnectorTrustSettingsFile xmlns:xsd="http://www.w3.org/2001/XMLSchema"><CloudProxyTrust><Thumbprint>' + $Thumbprint + '</Thumbprint><IsInUserStore>' + $User + '</IsInUserStore></CloudProxyTrust></ConnectorTrustSettingsFile>'
+        }
     }
     BeforeEach {
         $script:certs = @($script:web, $script:sql, $script:connector)
@@ -149,6 +153,10 @@ Describe 'Windows service catalogue' {
     }
     It 'reads Hyper-V Replica, SMB over QUIC, Reporting Services and the connector identity' {
         $script:installed.vmms = $true; $script:installed.WAPCSvc = $true
+        $script:files = @{}
+        Mock Test-WorkerFolder { return ($Path -ceq 'C:\ProgramData\Microsoft\Microsoft Entra Private Network Connector') }
+        Mock Read-WorkerSmallFile { if ($script:files.ContainsKey($Path)) { return ,[byte[]]$script:files[$Path] }; throw 'no such file' }
+        $script:files['C:\ProgramData\Microsoft\Microsoft Entra Private Network Connector\Config\TrustSettings.xml'] = [Text.Encoding]::UTF8.GetBytes((Get-TestTrust $script:connector.Thumbprint 'false'))
         $script:cim.hyperv_replica = [pscustomobject]@{ RecoveryServerEnabled = $true; AllowedAuthenticationType = 2; CertificateThumbPrint = $script:web.Thumbprint }
         $script:cim.smb_quic = [pscustomobject]@{ Name = 'files.example.test'; Thumbprint = $script:sql.Thumbprint; StoreName = 'My' }
         $script:registry['names:SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\RS'] = @('SSRS')
@@ -159,6 +167,76 @@ Describe 'Windows service catalogue' {
         $found.reporting_services.uses[0].place | Should -BeExactly 'SSRS ReportServerWebService ip 0.0.0.0:443'
         $found.entra_connector.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:connector.RawData)
         foreach ($name in @('hyperv_replica','smb_quic','reporting_services','entra_connector')) { $found[$name].state | Should -BeExactly 'read' }
+    }
+    Context 'the certificate the Entra private network connector uses' {
+        BeforeEach {
+            $script:installed.WAPCSvc = $true
+            $script:files = @{}
+            Mock Test-WorkerFolder { return ($Path -ceq 'C:\ProgramData\Microsoft\Microsoft Entra Private Network Connector') }
+            Mock Read-WorkerSmallFile { if ($script:files.ContainsKey($Path)) { return ,[byte[]]$script:files[$Path] }; throw 'no such file' }
+            $script:trust = 'C:\ProgramData\Microsoft\Microsoft Entra Private Network Connector\Config\TrustSettings.xml'
+            $script:registry['SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-20|ProfileImagePath'] = 'C:\Profiles\NetworkService'
+            $script:own = 'C:\Profiles\NetworkService\AppData\Roaming\Microsoft\SystemCertificates\My\Certificates\' + $script:renewed.Thumbprint
+            $script:serialized = $script:renewed.Export([Security.Cryptography.X509Certificates.X509ContentType]::SerializedCert)
+        }
+        It 'is the renewed one of the Network Service account, and the first one is left over' {
+            $script:files[$script:trust] = [Text.Encoding]::UTF8.GetBytes([char]0xFEFF + (Get-TestTrust $script:renewed.Thumbprint.ToLowerInvariant() 'true'))
+            $script:files[$script:own] = $script:serialized
+            $found = (Get-TestCatalogue).entra_connector
+            $found.state | Should -BeExactly 'read'
+            @($found.uses.place) | Should -Be @('Connector certificate', 'Replaced certificate')
+            $found.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:renewed.RawData)
+            $found.uses[1].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:connector.RawData)
+        }
+        It 'is the first one while the computer store is named' {
+            $script:files[$script:trust] = [Text.Encoding]::UTF8.GetBytes((Get-TestTrust $script:connector.Thumbprint 'false'))
+            $found = (Get-TestCatalogue).entra_connector
+            $found.state | Should -BeExactly 'read'
+            @($found.uses.place) | Should -Be @('Connector certificate')
+            $found.uses[0].fingerprint | Should -BeExactly (Get-WorkerSha256 $script:connector.RawData)
+        }
+        It 'says nothing about a certificate of an issuer whose name only looks alike: <issuer>' -ForEach @(
+            @{ issuer = 'connectorregistrationca.msappproxy.net.example.test' }, @{ issuer = 'x.connectorregistrationca.msappproxy.net' }, @{ issuer = 'connectorregistrationca.msappproxy.net,O=Example' }
+        ) {
+            $script:certs = @($script:web, (New-TestLeaf 'other.example.test' $issuer))
+            $script:files[$script:trust] = [Text.Encoding]::UTF8.GetBytes((Get-TestTrust $script:web.Thumbprint 'false'))
+            @((Get-TestCatalogue).entra_connector.uses.place) | Should -Be @('Connector certificate')
+        }
+        It 'is read from the folder of versions with the earlier name only when the new one is not there' {
+            Mock Test-WorkerFolder { $false }
+            $script:files[$script:trust.Replace('Entra Private Network', 'AAD Application Proxy')] = [Text.Encoding]::UTF8.GetBytes((Get-TestTrust $script:connector.Thumbprint 'false'))
+            @((Get-TestCatalogue).entra_connector.uses.place) | Should -Be @('Connector certificate')
+        }
+        It 'is named as missing when the store does not give it: <why>' -ForEach @(
+            @{ why = 'no file'; user = 'true' }, @{ why = 'another certificate'; user = 'true' }, @{ why = 'not a certificate'; user = 'true' }, @{ why = 'not in the computer store'; user = 'false' }
+        ) {
+            $script:files[$script:trust] = [Text.Encoding]::UTF8.GetBytes((Get-TestTrust $script:renewed.Thumbprint $user))
+            if ($why -ceq 'another certificate') { $script:files[$script:own] = $script:web.Export([Security.Cryptography.X509Certificates.X509ContentType]::SerializedCert) }
+            if ($why -ceq 'not a certificate') { $script:files[$script:own] = [byte[]](1, 2, 3) }
+            $found = (Get-TestCatalogue).entra_connector
+            $found.state | Should -BeExactly 'partial'
+            @($found.uses.place) | Should -Be @('Connector certificate', 'Replaced certificate')
+            $found.uses[0].note | Should -BeExactly 'missing'
+            $found.uses[0].Contains('fingerprint') | Should -BeFalse
+        }
+        It 'stays open when the settings do not say it: <why>' -ForEach @(
+            @{ why = 'no file' }, @{ why = 'no thumbprint' }, @{ why = 'two thumbprints' }, @{ why = 'no store' }, @{ why = 'two halves of a record' }, @{ why = 'a second record' }, @{ why = 'a field with parts' }, @{ why = 'a DTD' }, @{ why = 'no XML' }
+        ) {
+            $text = switch ($why) {
+                'no thumbprint' { Get-TestTrust '' 'true' }
+                'two thumbprints' { (Get-TestTrust $script:renewed.Thumbprint 'true').Replace('<IsInUserStore>', '<Thumbprint>' + $script:connector.Thumbprint + '</Thumbprint><IsInUserStore>') }
+                'no store' { Get-TestTrust $script:renewed.Thumbprint 'maybe' }
+                'two halves of a record' { (Get-TestTrust $script:renewed.Thumbprint 'true').Replace('<IsInUserStore>', '</CloudProxyTrust><CloudProxyTrust><IsInUserStore>') }
+                'a second record' { (Get-TestTrust $script:renewed.Thumbprint 'true').Replace('</CloudProxyTrust>', '</CloudProxyTrust><CloudProxyTrust/>') }
+                'a field with parts' { (Get-TestTrust $script:renewed.Thumbprint 'true').Replace('>true<', '><b>true</b><') }
+                'a DTD' { (Get-TestTrust $script:renewed.Thumbprint 'true').Replace('?><Conn', '?><!DOCTYPE x [<!ENTITY a "b">]><Conn') }
+                'no XML' { $script:renewed.Thumbprint }
+            }
+            if ($text) { $script:files[$script:trust] = [Text.Encoding]::UTF8.GetBytes($text) }
+            $found = (Get-TestCatalogue).entra_connector
+            $found.state | Should -BeExactly 'partial'
+            @($found.uses.place) | Should -Be @('Connector identity')
+        }
     }
     It 'does not report a replica server that uses Kerberos only' {
         $script:installed.vmms = $true

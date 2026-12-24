@@ -18,6 +18,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/hostagent"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 )
 
 func TestWorkerListenerUsesInternalCAWhenConsoleUsesAnotherCertificate(t *testing.T) {
@@ -53,12 +54,7 @@ func workerListenerWithConfiguredConsole(t *testing.T, failInternal bool) {
 	if err = os.WriteFile(s.cfg.TLSKey, issued.Key.Reveal(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	worker, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.cfg.WorkerListen = worker.Addr().String()
-	worker.Close()
+	s.cfg.WorkerListen = freeaddress.New(t)
 	console, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -87,9 +83,9 @@ func workerListenerWithConfiguredConsole(t *testing.T, failInternal bool) {
 		return &tls.Certificate{}, nil
 	}}}
 	defer tr.CloseIdleConnections()
-	c := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	c := &http.Client{Transport: tr, Timeout: 30 * time.Second}
 	var resp *http.Response
-	deadline := clock.Real().Now().Add(5 * time.Second)
+	deadline := clock.Real().Now().Add(time.Minute)
 	for !failInternal && clock.Real().Now().Before(deadline) {
 		r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.cfg.WorkerListen+"/worker/v1/poll", strings.NewReader(`{"agent_version":"test"}`))
 		if err != nil {

@@ -58,7 +58,7 @@ export async function deliveryMaintenanceWalk(page, url) {
     await page.click('[data-action=stop-delivery]');
     await wait('#retire-submit');
     assert.equal(await page.eval('document.activeElement.id'), 'retire-cancel');
-    assert.match(await page.text('#modal-body'), /Web, version 3.*Lab site.*All bindings stay/);
+    assert.match(await page.text('#modal-body'), /Web, version 3.*Lab site.*All places are kept/);
   };
   await page.size(1280, 900);
   await openStop('stop-refused', route('POST', stop, { error: 'A job started. Review the job.' }, 409));

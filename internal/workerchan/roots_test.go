@@ -128,3 +128,22 @@ func TestAgentRootsRenewServerCertificates(t *testing.T) {
 		t.Error("an error changed the published certificates")
 	}
 }
+
+func TestTenantOfRoot(t *testing.T) {
+	r, _, _ := testRoots(t)
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := r.root("alpha"), r.root("beta")
+	for ask, want := range map[string]string{alpha.Fingerprint(): "alpha", alpha.Fingerprint()[:16]: "alpha", beta.Fingerprint()[:16]: "beta",
+		"": "", alpha.Fingerprint() + "0": "", alpha.Fingerprint()[1:17]: ""} {
+		if got := r.TenantOf(ask); got != want {
+			t.Errorf("%q: tenant %q, want %q", ask, got, want)
+		}
+	}
+	// Two roots that start alike: nobody guesses.
+	r.published.Store(&map[string]*agentRoot{"a": {tenant: "alpha", root: alpha}, "b": {tenant: "beta", root: alpha}})
+	if got := r.TenantOf(alpha.Fingerprint()[:16]); got != "" {
+		t.Errorf("an ambiguous root belongs to %q", got)
+	}
+}

@@ -29,24 +29,27 @@ Deliveries also follow the console's approval rules. A production host, certific
 
 The host must reach the server's worker listener over HTTPS, for example `https://vernimp-worker.example.net:9443`. The worker listener can use a different address, port and certificate from the console.
 
-## Download and verify the package
+## Install an agent
 
-1. Sign in to the console as an administrator. Open **Agents → Install an agent…**.
-2. Choose the worker DNS name that the new host can reach. Download the Windows x64, Linux x64 or Linux ARM64 ZIP.
-3. Extract the whole ZIP into a new directory that only administrators can access.
-4. Compare the executable's SHA-256 digest with the release record you trust. `SHA256SUMS` in the ZIP detects a damaged download. It does not prove where the file came from.
+1. Sign in to the console as an administrator. Open **Systems → Agents → Install an agent…** and choose **Windows** or **Linux**.
+2. On Windows, choose **Download for Windows**, copy the one file to the computer and open it. On Linux, copy the line and run it in a terminal on the computer.
+3. Leave the dialog open. The computer appears in it with its name, address and match code. Compare them with the screen of the computer and choose **Confirm computer**. The dialog then waits for the first contact and says **connected**.
 
-The ZIP contains `vernimp-setup.json` with the agent address, the public installation root and its SHA-256. It contains no enrollment code, private key or host permission. Keep it beside the executable.
+If nothing arrives after three minutes, the dialog opens a list of what to check, with the address and port of your server. You can close the dialog at any time. A computer that asked to join waits under **Agents**.
 
-During setup you check the agent address and the root SHA-256 against **Agents → Install an agent…**. Do this in a console that you reached independently, not one opened from a link inside the package.
+The Windows setup is the same file on every VERNIMP server of one release, so its SHA-256 is the one in the release record. The dialog shows it. Only the name of the file belongs to your server, for example `VERNIMP-Setup_vernimp-worker.example.net_9443_0123456789abcdef.exe`: the agent address, its port and the first 16 digits of the root SHA-256. This guide calls the file `VERNIMP-Setup.exe`. Setup asks the server in the name for the public settings: the agent address, the root certificate and its SHA-256. It uses them only if the address and the digits match the name, and shows them to you before it does anything. They contain no enrollment code, private key or permission.
+
+Keep the name. An addition like ` (1)` or ` - Copy` does no harm. If the file has another name, setup takes the settings from a file `vernimp-setup.json` beside it. Without one it asks for the agent address and the root SHA-256, which the dialog shows.
+
+The Linux line loads a script from the agent address and starts it only if its SHA-256 is the one that the line names. The script checks the SHA-256 of the agent in the same way before it runs it. Both digests come from the console, so the line needs no trust in the network. It belongs to one version of VERNIMP. After an update of the server, copy it again. The computer needs `curl` and `sha256sum`. Without them, use the ZIP under **Other ways** and see [Install by hand](#install-by-hand).
 
 ## Choose how a host enrolls
 
 | Method | Where to start | Best for |
 | --- | --- | --- |
 | **Adoption** | No code. Leave the code blank or use `--adopt`. Approve it with **Agents → Compare and confirm…**. | Individual hosts. On a network the server knows, the server derives the environment from the source address. From any other network the request waits as **Unassigned** and you choose the environment when you adopt it. |
-| **One-use code** | **Agents → More → Code for one computer…** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
-| **Bulk code** | **Agents → Codes for many computers** | A fleet rollout. One code serves many hosts in one environment. |
+| **One-use code** | **Agents → Install an agent… → Other ways → Code for one computer…** | One prepared host. The code is tied to that host name, source address and environment, and lasts ten minutes. |
+| **Bulk code** | **Agents → Install an agent… → Other ways → Code for many computers…** | A fleet rollout. One code serves many hosts in one environment. |
 
 When you create a bulk code, give it a descriptive name and choose one environment. Then choose either **Expires at a set time** or **No expiry**. A code without expiry works until you revoke it. The code value is shown once, so store it in your deployment system's secret store at once.
 
@@ -66,7 +69,7 @@ Your server administrator can turn adoption off. In that case every host needs a
 
 **Agents → Compare and confirm…** shows the host name, source address, environment and a **match code**: the first 16 characters of the public key fingerprint in four groups, for example `3F9A 21C4 77DE 0B12`. The Windows wizard and `vernimp-agent enroll` show the same code. Compare the name, address and match code with the computer, tick the confirmation and choose **Confirm computer**. You do not type the fingerprint. The full fingerprint is under **Full key fingerprint**, and the console submits the exact key it shows. If the computer sent a new request in the meantime, adoption is refused and you review the new request.
 
-A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, turn off **Hosts outside known networks** under **Settings → Server settings → Host enrollment**. Requests from configured networks are not affected.
+A request from a source address that belongs to no configured environment is listed as **Unassigned**. Compare the name, the address and the match code with the computer, then choose its environment in the dialog. Adopting it always needs a single-use approval that names the host and the chosen environment, also for lab and staging. Production needs a production approval. The server limits outstanding unassigned requests to 64, and to 4 per address. To refuse them, turn off **Computers outside known networks** under **Settings → Server settings → Computer enrollment**. Requests from configured networks are not affected.
 
 #### What an adopted unassigned address allows
 
@@ -89,12 +92,12 @@ A local administrator can instead tick **Host adoption and confirmation** under 
 
 ### Install with the wizard
 
-1. Run `VERNIMP-Setup.exe` from the extracted folder, with `vernimp-setup.json` beside it, and approve elevation.
-2. Compare the agent HTTPS address and root SHA-256 with **Agents → Install an agent…** in your trusted console. Confirm only if both match.
+1. Open the downloaded setup and approve elevation. Its name says which server it asks, so keep it. If the address of your server is too long for a file name, the file is called `VERNIMP-Setup-Manual.exe`: the dialog then shows the address and the root SHA-256 to copy. Setup asks for both before it looks at the computer, and so does every setup whose name does not say its server. If Windows warns about an unknown publisher, choose **More info** and **Run anyway** for a file that you downloaded from your console. Setup has no publisher signature. If Windows says **Access is denied**, see [Microsoft Defender blocks the setup or the agent](#microsoft-defender-blocks-the-setup-or-the-agent).
+2. Compare the agent HTTPS address and root SHA-256 with **Agents → Install an agent…** in your trusted console. Confirm only if both match. If setup cannot reach the server, it names the address and offers **Try again**. Nothing has changed on the computer then.
 3. Check the proposed DNS name.
    - Without a code, leave **Enrollment code** blank and choose **Ask to join**. Setup sends the request, installs the Windows service and shows **Request sent** with the match code. You can close setup at once. The service finishes in the background after you confirm the computer in **Agents**. If the wizard says the request **may have been sent**, check **Agents** and do not send a second request. If the service could not be installed, choose **Install service** to try again; setup never sends a second request.
    - To use a code, enter a one-use or bulk code and choose **Connect with code**.
-4. In the console, open **Agents** and choose **Compare and confirm…**. For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
+4. In the console, the open dialog shows the computer. Otherwise open the computer under **Agents** and choose **Compare and confirm…**. For adoption, compare the host name, source address and match code. For a code, compare the full public key fingerprint. Confirm only a match, and reject anything you did not expect.
 5. With a code, return to the wizard to finish installing the Windows service. Wait for the first contact in **Agents**.
 
 On a computer that already had an agent, setup first says what it found and changes nothing before your choice:
@@ -102,10 +105,10 @@ On a computer that already had an agent, setup first says what it found and chan
 | Setup shows | When | What it does |
 | --- | --- | --- |
 | **Install the agent again** | The agent was uninstalled and its server still accepts this computer. | Installs the service with the kept identity. Nothing has to be confirmed again. |
-| **Connect this computer to another server?** | The agent belongs to another server than this package, for example after the former server was replaced. | Removes the former agent with its key and with everything it was allowed to do here. Then the computer connects like a new one. |
+| **The agent trusts another root certificate** | The setup is for another root than the one that the agent trusts. | Nothing. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run setup again later. If the agent has asked its server to join and its service is not installed yet, the page says how to finish or cancel that. To use the server of the setup instead, [remove the agent completely](#windows-remove-the-agent-completely) first. Then choose **Check again**. |
 | **Connect this computer again?** | The server no longer accepts this computer: it was removed there, or its request was rejected or expired. | Removes the old key. Then the computer connects like a new one. |
 
-Certificates in use stay in all three cases. If the customer of the computer is only suspended, choose **Cancel**: the agent continues when the customer is active again.
+Certificates in use stay in every case. If the customer of the computer is only suspended, choose **Cancel**: the agent continues when the customer is active again.
 
 The service is named `VERNIMPAgent` and runs as LocalSystem. The tray icon starts at each Windows sign-in and shows the connection, mode and last contact.
 
@@ -113,23 +116,25 @@ Select the tray icon to open the agent window with the pages **Status**, **Conne
 
 After the service is installed, interactive setup tries once to start the tray as the signed-in user, without administrator rights. The last page says what happened. If setup could not confirm the start, it shows a command to run with **Windows+R**. Otherwise the tray starts at the next Windows sign-in. Silent setup never starts the tray.
 
-### Silent installation
+### Silent installation on Windows
 
-Run the configured installer elevated, with `vernimp-setup.json` beside it. The switches are case-sensitive. Replace `HEX` with the 64 hexadecimal digits of the root SHA-256 that you verified in **Agents**.
+For many computers, distribute the downloaded `VERNIMP-Setup.exe` with Intune, Configuration Manager, a startup script or Ansible and run it elevated. **Many computers** in the dialog shows the complete line for your server, with the name of your file. The examples here name the server with `/SERVER`, so they work with any file name. The switches are case-sensitive. `HEX` stands for the 64 hexadecimal digits of the root SHA-256. It is always needed and decides which server setup trusts.
 
 For adoption, leave out `/CODEFILE`. From an address in one configured environment the environment is derived. From any other address the request is **Unassigned** unless that is turned off. The root fingerprint identifies the server and is public.
 
 ```text
-VERNIMP-Setup.exe /S /ROOTSHA256=HEX
+VERNIMP-Setup.exe /S /SERVER=https://vernimp-worker.example.net:9443 /ROOTSHA256=HEX
 ```
 
 For code enrollment, pass only the path to the protected file. A code in a command line could be recorded in shell history and deployment logs. If you are installing by hand, open the wizard and enter the code directly. This silent example also sets the host name explicitly.
 
 ```text
-VERNIMP-Setup.exe /S /ROOTSHA256=HEX /HOSTNAME=web01.example.net /CODEFILE="C:\VernimpDeploy\enrollment.txt"
+VERNIMP-Setup.exe /S /SERVER=https://vernimp-worker.example.net:9443 /ROOTSHA256=HEX /HOSTNAME=web01.example.net /CODEFILE="C:\VernimpDeploy\enrollment.txt"
 ```
 
 Leave out `/HOSTNAME` to use the computer's DNS name. Setup accepts each switch once and refuses anything else.
+
+You can leave out `/SERVER` if the file keeps the name that it was downloaded with.
 
 The code file must be a regular local file that holds only the code. Only SYSTEM, Administrators and the account running setup may own it or have access to it. Setup refuses the file otherwise. One way to prepare such a folder:
 
@@ -148,19 +153,47 @@ Silent setup installs and starts the service while the host waits for review. It
 | 1 | Unexpected failure | Check the host and **Agents** before you retry. |
 | 10 | Invalid command line | Check the switches. Nothing was changed. |
 | 11 | Requirements not met | Check x64, elevation, Windows PowerShell 5.1, .NET Framework 4.8 and local policy. |
-| 12 | `vernimp-setup.json` missing or invalid | Extract a fresh ZIP into a new folder. |
-| 13 | Root SHA-256 missing or wrong | Check the value against **Agents → Install an agent…**. |
+| 12 | Setup does not know its server, or the server does not know the root | Keep the name of the downloaded file or pass `/SERVER`. If the name is right, download the setup again. A damaged name or a damaged `vernimp-setup.json` also ends with 12. |
+| 13 | Root SHA-256 missing, or not the root of this server | Compare all 64 digits with **Agents → Install an agent…**. |
 | 14 | Code file refused | Check the file's path, owner and access list. |
 | 15 | No usable DNS name | Pass `/HOSTNAME`. |
-| 16 | An agent, worker task or agent state already exists, belongs to another server, or its server no longer accepts it | Check the existing installation and **Agents** first. To update an agent or to connect the computer anew, open setup interactively. |
+| 16 | An agent, worker task or agent state already exists, trusts another root certificate than this setup, or its server no longer accepts it | Check the existing installation and **Agents** first. To update an agent or to connect the computer anew, open setup interactively. It says so if the root is another one, and [what to do then](#install-with-the-wizard). |
+| 17 | The server could not be reached for its settings, also when they are in a file beside the setup | Check that the computer reaches the agent address and port, then run setup again. |
 | 20 | Request not sent | Check connectivity and trust. Local setup state was removed. |
 | 21 | Request refused | Check the enrollment method and the [source address](../RUNBOOK.md#the-host-does-not-appear-after-setup). Local setup state was removed. |
-| 22 | Request accepted, service not installed | Open setup interactively on the host to finish. Do not enroll again. |
+| 22 | Request accepted, service not installed | Open setup interactively on the host to finish. It names what Windows said. A possible cause is a [block by Microsoft Defender](#microsoft-defender-blocks-the-setup-or-the-agent). Do not enroll again. |
 | 23 | Outcome unknown | The service keeps trying with its saved receipt. Check **Agents**. Do not enroll again or reuse the code. |
 
 If the agent was uninstalled before and its server still accepts the computer, silent setup installs it again with the kept identity and ends with 0.
 
-Exit codes 10 to 16 change nothing on the host.
+Exit codes 10 to 17 change nothing on the host.
+
+### Microsoft Defender blocks the setup or the agent
+
+Windows then says **Access is denied** or that an administrator blocked the program. Defender is one possible cause, and the event log below shows whether it was. The setup and `vernimp-agent.exe` have no publisher signature and are not widely known. Two attack surface reduction rules of Microsoft Defender can block such programs:
+
+| Rule | ID |
+| --- | --- |
+| Block executable files from running unless they meet a prevalence, age, or trusted list criterion | `01443614-cd74-433a-b99e-2ecdc07bfc25` |
+| Use advanced protection against ransomware | `c1db55ab-c21a-4637-bb3f-a12568109d35` |
+
+To see which rule it was, open the event log **Applications and Services Logs → Microsoft → Windows → Windows Defender → Operational** on the computer. Event 1121 names the rule and the file.
+
+The person who manages Defender in your organization can let the programs pass in one of two ways. Leave the rules themselves on.
+
+- **Allow the files by SHA-256.** Add an indicator with the action **Allow** for the setup and one for `vernimp-agent.exe`. The dialog shows both values under **Nothing arrives?**. They are the same on every server, but each release has new ones, so add them again before an update.
+- **Exclude the paths from these two rules.** This stays valid after an update. Use exclusions for the single rule, not for the whole antivirus:
+
+  | Path | What it is |
+  | --- | --- |
+  | The folder of the setup, for example `C:\VernimpDeploy\VERNIMP-Setup_*.exe` | The downloaded setup. Use a folder that only administrators can write to. |
+  | `C:\Program Files\VERNIMP Setup *\vernimp-agent.exe` | The agent while setup runs. The folder has a new name each time and is deleted afterwards. |
+  | `C:\Program Files\VERNIMP Agent\vernimp-agent.exe` | The installed agent |
+  | `C:\Program Files\VERNIMP Agent\tray\vernimp-agent.exe` | The tray icon |
+
+Microsoft lists both ways for both rules in its [overview](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-overview) and describes the rules in its [reference](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference). VERNIMP has not tested them, so try one computer first.
+
+Then run the setup again. If only the service was blocked, setup says so, and **Install service** goes on from there without a second request.
 
 ### Check the Windows agent
 
@@ -206,9 +239,21 @@ In File Explorer, **Properties → Details** of `vernimp-agent.exe` shows the pr
 
 ## Linux
 
-### Install interactively
+### Install with one line
 
-Use the executable for your architecture. Substitute `arm64` for `amd64` on ARM64.
+Run the line from **Agents → Install an agent… → Linux**. Root needs no `sudo`; for others the line uses it and asks for the password. It installs the service, sends the request and prints the match code. If the computer does not know its complete DNS name, it asks for it. To set another name, add `--hostname web01.example.net` directly after `vernimp` in the line.
+
+For many computers, **Many computers** shows the same line for a tool that runs as root. The output has the match code of the computer. While the request waits, `sudo vernimp-agent enroll --adopt` shows it again without sending a second request. If every computer needs a code, the line reads it from `/run/vernimp/enrollment`, under the rules for [code files](#silent-installation-on-linux).
+
+On a computer that already has an agent of this server, the line updates it and keeps its key and its name.
+
+If the agent trusts another root certificate than the line, the line stops before it changes anything and shows both addresses and both root SHA-256 values. If the agent belongs to this server or customer, it takes the new root by itself while it runs and has contact, at the earliest one hour after the server started. Run the line again later. To use the server of the line instead, [remove the agent completely](#linux-remove-the-agent-completely) first.
+
+The same root at another address is accepted only if the server there proves to have that root, so the computer must reach it.
+
+### Install by hand
+
+Download **Agent with the settings of this server (.zip)** under **Other ways** and extract it into a directory that only root can change. Use the executable for your architecture. Substitute `arm64` for `amd64` on ARM64.
 
 ```sh
 chmod +x ./vernimp-agent-linux-amd64
@@ -235,7 +280,7 @@ sudo vernimp-agent enroll
 
 Compare the printed match code, source address and host name with the pending host in **Agents** before adopting or confirming it. The full public-key fingerprint is printed below the match code. The service then claims its identity and renews it before it expires.
 
-### Silent installation
+### Silent installation on Linux
 
 ```sh
 sudo ./vernimp-agent-linux-amd64 install --setup ./vernimp-setup.json \
@@ -363,7 +408,7 @@ The **Tested** column says how each entry was tested. *Stand-in* means automated
 | SMB over QUIC | SMB certificate mapping | The live check has no QUIC probe. Needs a file server and a QUIC client. | Stand-in |
 | DirectAccess (IP-HTTPS) | HTTP.sys registration with a known application ID. That ID is not documented by Microsoft. | Clients can lose the connection that manages them. Needs a DirectAccess server. | Stand-in |
 | Routing and Remote Access (IKEv2) | Service is running. The certificate is not read. | Needs a VPN server and an IKEv2 client | Stand-in |
-| Microsoft Entra private network connector | Certificate issued by the connector registration service | The connector renews it itself | Stand-in |
+| Microsoft Entra private network connector | `TrustSettings.xml` of the connector names the certificate in use and its store: the one of the computer, or the one of Network Service. Certificates of the connector registration service that it replaced are reported as **Replaced certificate** (payload 1.1.44). | The connector renews it itself | Stand-in |
 | PRTG | `cert\prtg.crt` in the program folder. The key file is not opened. | The service reads files and needs a restart. Needs a PRTG server. | Stand-in |
 | Horizon Connection Server | Friendly name `vdm` in the personal store | Needs a restart and a Connection Server | Stand-in |
 | Windows Admin Center, Microsoft Entra Connect, Veeam Backup & Replication, Citrix Delivery Controller | Service is installed. The certificate is not read. | No confirmed way to read the selection | Stand-in |
@@ -508,7 +553,7 @@ After the console checks the selection, choose **Review delivery…** to review 
 
 - **Check LDAPS setup…** only reads. If one certificate is already selected in `NTDS\My` and port 636 serves it, no first setup is needed: ordinary delivery rotates it.
 - **Adoption** pins the certificate port 636 already serves. Nothing is imported. **First activation** is offered only when port 636 serves nothing and Windows has no other certificate it could select; only then is the version imported with its private key.
-- **Local consent for first activation or older agents.** Run `VERNIMP-Setup.exe` again as an administrator. On **First LDAPS setup on this domain controller**, type `INITIALIZE` and choose **Allow for 24 hours**. From an elevated Windows PowerShell in the extracted package, `.\Install-Worker.ps1 -AllowLdapsInitialization` does the same, and `-RevokeLdapsInitialization` withdraws it. The consent needs delivery to LDAPS to be allowed on the host already. It ends after 24 hours or with the first setup that completes. Renewals do not need it.
+- **Local consent for first activation or older agents.** Run `VERNIMP-Setup.exe` again as an administrator. On **First LDAPS setup on this domain controller**, type `INITIALIZE` and choose **Allow for 24 hours**. **Revoke consent** withdraws it. The consent needs delivery to LDAPS to be allowed on the host already. It ends after 24 hours or with the first setup that completes. Renewals do not need it.
 - The start in the console asks for a reason and a fresh password or Microsoft sign-in, and creates a single-use approval that is spent on that one job at once. A first setup has no rollback.
 - If a first setup stays unfinished after its job has ended, and `NTDS\My` holds no entry of the agent, close the record with `Clear-WorkerHold.ps1 -LdapsSetup` in an elevated console (type `CLEAR`). It checks the store and port 636 again and changes nothing but the agent's journal.
 
@@ -543,7 +588,7 @@ Application ID   : {7f3c1a52-0b6e-4d18-9c47-2a5d8e6b9f10}
 ```
 
 1. Update the Windows agent to 1.1.40 or later. On the page of the computer, under **The agent on this computer → Services the agent may change**, allow **HTTP.sys application**.
-2. Choose **Inspect now**. Under **Other services with certificates**, choose **Manage with VERNIMP** next to the registration. The binding is filled in from the inspection. You can also add it by hand: **Where on the system** is **HTTP.sys application (existing registration)**, with address `0.0.0.0`, port `8443` and the application ID.
+2. Choose **Inspect now**. Under **Other services with certificates**, choose **Manage with VERNIMP** next to the registration. **Add a certificate** opens with the registration chosen from the inspection. You can also add it by hand: **Where on the system** is **HTTP.sys application (existing registration)**, with address `0.0.0.0`, port `8443` and the application ID.
 3. Enter an endpoint to check, then preview, approve and deliver.
 
 - `0.0.0.0:8443` and `[::]:8443` are two registrations. Add a binding for each one the application uses.
@@ -807,7 +852,7 @@ Use these templates for a systemd service that terminates client TLS on this hos
 2. In **Agents**, check the enrolled Linux host's last contact and scope, then choose **Inspect now**. In **Systems**, open this computer. Suggestions use the reported unit and directory scope. A unit name alone cannot establish the exact local profile, file ownership rules, test, activation or installed software. Confirm those locally.
 3. On the page of the system, choose **Add a certificate… → The place is not listed → Other systemd service (PEM files)** and select the unit of the proxy. Enter its **Full chain path**, **Private key path** and numeric **Service account UID**. The full chain uses root and mode `0644`. The key uses that UID and mode `0600`. Both use group 0. Check the local rules for both existing and replacement files.
 4. Under **Endpoints to check**, use the address of this proxy instance as reachable from VERNIMP. For example, use host `edge01.example.test`, port `8443` and server name `shop.example.test` if that is where the site terminates TLS. Port `443` is a suggestion. The server name defaults to the host, so enter the actual client DNS name when it differs. Avoid the backend, admin interface and any load balancer that terminates TLS elsewhere.
-5. Review the pairing and choose **Create binding**. [Inspect, preview and check queued deliveries before allowing delivery](#inspect-and-confirm-before-delivery). Obtain the named approvals required in production. After delivery use **Check live**. Compare the intended SHA-256 with the certificate served at every endpoint. Only the server's live probe can verify delivery. Review the name and chain trust separately. Test the application route independently. See [proxy recovery](../RUNBOOK.md#check-a-traefik-or-envoy-binding) for a mismatch.
+5. Review the pairing and choose **Create place**. [Inspect, preview and check queued deliveries before allowing delivery](#inspect-and-confirm-before-delivery). Obtain the named approvals required in production. After delivery use **Check live**. Compare the intended SHA-256 with the certificate served at every endpoint. Only the server's live probe can verify delivery. Review the name and chain trust separately. Test the application route independently. See [proxy recovery](../RUNBOOK.md#check-a-traefik-or-envoy-binding) for a mismatch.
 
 ### OpenClaw Gateway on Linux
 
@@ -834,7 +879,7 @@ A Windows agent on a domain-joined computer can request certificates from Micros
 
 - In the setup wizard, select **Allow certificate requests to Microsoft AD CS through this computer**. It is off by default. Silent setup never turns it on.
 - On an installed agent, run `VERNIMP-Setup.exe` again and choose **Allow requests**. **Stop allowing** withdraws it.
-- On a domain controller, setup shows the LDAPS page instead. Run `Install-Worker.ps1 -AllowCertificateRequests` from the installed worker folder in an elevated Windows PowerShell. `-RevokeCertificateRequests` withdraws it.
+- On a domain controller, setup opens with the LDAPS page. Choose **Certificate requests…** there first.
 
 **The agent must not be read-only.** An agent that runs as a Windows service follows the mode in the console, so **Allow delivery…** on the host is enough. An agent that runs as a scheduled task, installed with `Install-Worker.ps1`, also has a mode of its own on the computer. It starts read-only, and the console cannot change or show that. Such an agent reads the templates and reports that requests are allowed, but refuses each request with `worker_read_only`. `Status-Worker.ps1` shows it as **Local mode**. To change it, a local administrator extracts the Windows agent ZIP from **Agents**, opens Windows PowerShell as administrator in that folder and runs the installer again with the values of the installation:
 
@@ -954,6 +999,16 @@ For unattended removal, run the registered quiet uninstall command from an eleva
 
 The service, tray and program files are removed. Windows may remove files in use at the next restart.
 
+### Windows: remove the agent completely
+
+Uninstalling keeps the identity of the agent, so that a later setup goes on with it. Delete the identity too only to connect the computer to another server or customer. An agent that only has to take a new root of its own server does that by itself.
+
+1. Uninstall **VERNIMP Agent** as above. If setup says that its service isn't installed yet, or that the agent was uninstalled, there is nothing to uninstall.
+2. In the console, choose **Agents → Install an agent… → Other ways** and download **Agent and scripts (.zip)**. Extract it into a folder that only administrators can change.
+3. In that folder, run `.\Uninstall-Worker.ps1` in Windows PowerShell as an administrator. It deletes the key and the data of the agent. It stops and says why if a change is unfinished. If Windows says that the script is not digitally signed, run `Unblock-File *.ps1` in that folder first: Windows marks downloaded files.
+
+Certificates in use stay. Then run the setup of the other server, or choose **Check again** if it is still open. The computer joins as a new one. You do not have to remove the old computer in the console first. It stays listed until you remove it there, and what was assigned to it does not move to the new one.
+
 ### Linux: command line
 
 ```sh
@@ -961,6 +1016,21 @@ sudo vernimp-agent uninstall
 ```
 
 Type `yes` to confirm, or add `--silent` for unattended removal. An unfinished change or update blocks removal. The command removes the systemd units and installed executables.
+
+### Linux: remove the agent completely
+
+Do this only to connect the computer to another server or customer. An agent that only has to take a new root of its own server does that by itself.
+
+1. Run `sudo vernimp-agent uninstall` as above. If it stops, resolve what it names first. If the command no longer exists, go on only if the setup of the other server has just said that the agent was uninstalled.
+2. After it has finished, delete the key and the data of the agent:
+
+   ```sh
+   sudo rm -rf /var/lib/vernimp-agent /etc/vernimp-agent
+   ```
+
+   This also deletes the publisher pins in `release-keys.json`. Copy that file first if you want to keep them.
+
+Certificate files stay. Then run the setup of the other server. As on Windows, the old entry in the console does not have to be removed first.
 
 ### What stays
 
@@ -972,11 +1042,13 @@ To retire a host permanently, also open the computer in the console, choose **Re
 
 | You see | Check |
 | --- | --- |
+| Windows setup says that the identity of the agent can't be read | Setup cannot tell which server the agent belongs to, so it changes nothing. The file can be in use for a moment: choose **Check again** first. Then restore `C:\ProgramData\VERNIMP-Worker\identity.json` from a backup of this computer. Do not delete the folder by hand: it can hold the record of an unfinished change. `Uninstall-Worker.ps1` needs this file too, so this release cannot remove such an agent without a backup. |
 | Host stays pending | An administrator must confirm it within 24 hours. Compare the fingerprint on the host. |
 | Linux `server_hold` in `status` | The host waits for a decision. Open it in the console and follow the notice at the top, usually **Compare and resume…**. The agent asks again within five minutes. |
 | Linux `clock_wrong` in `status` | Correct the time on the host. `status` shows how far it is off. The agent keeps its present identity and goes on by itself. |
 | The Windows agent says that the clock of this computer is wrong | Correct the time. The agent keeps its present identity and goes on by itself. |
 | Linux `authentication_refused` in `status` | Open the host in the console first and follow the notice at the top. If the host is not there any more, run the current setup again. If it still waits for its first confirmation, run `sudo vernimp-agent enroll` again. It reuses the saved key and receipt. Use `--new-code` only after **Agents** shows no matching host. |
+| Windows says **Access is denied** or that an administrator blocked the setup or `vernimp-agent.exe` | See [Microsoft Defender blocks the setup or the agent](#microsoft-defender-blocks-the-setup-or-the-agent). |
 | Windows exit 22 or 23 | Do not enroll again. Open setup interactively, or check **Agents**. |
 | Tray shows a grey slash | The agent is waiting, updating or disconnected. A gap of more than 15 minutes counts as disconnected. |
 | Delivery refused with a cause code | Open the delivery in the console. The cause names the check that failed. |

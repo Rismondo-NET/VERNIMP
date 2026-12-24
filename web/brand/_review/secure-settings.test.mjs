@@ -2,10 +2,11 @@
 // no loopback double here, a cloud account and a keystore on a Linux server, are answered in the page.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
-await runConsoleWalk('secure settings', async ({ page, dev, capture, phase }) => {
+test('secure settings', () => runConsoleWalk('secure settings', async ({ page, dev, capture, phase }) => {
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
   await client.call('POST', '/api/v1/bootstrap', { ...admin, token: dev.info.bootstrapToken });
@@ -116,4 +117,4 @@ await runConsoleWalk('secure settings', async ({ page, dev, capture, phase }) =>
   await seen(`window.sent.some(([n]) => n === 'createSystemSetup')`, 'the plan again');
   assert.deepEqual(await sent('createLinuxPFXPassword'), []);
   phase('keystore');
-});
+}));

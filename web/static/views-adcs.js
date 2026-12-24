@@ -186,6 +186,9 @@
               <ul class="plain">${unfit.map((t) => html`<li>${t.displayName}${t.name !== t.displayName && html` <small>${t.name}</small>`}${t.problems.map((text) => html`<small>${text}</small>`)}</li>`)}</ul></details>`}
             ${!ca && (authority.roots.length ? html`<p class="field-legend">Root certificate</p>
               ${authority.roots.map((r) => html`<div class="adcs-root"><strong>${r.subject}</strong><small>SHA-256 ${V.ui.fingerprint(r.fingerprint)}</small><small>Valid until ${V.ui.date(r.notAfter)}</small></div>`)}
+              ${authority.environment === 'production' && html`<details><summary>This is a test CA</summary>
+                <p class="hint">Then list its root as a lab or staging root under Settings → Server settings → Roots of internal CAs. ${authority.roots.length > 1 ? 'Enter each value there on its own line. They are' : 'Enter this value there. It is'} the SHA-256 of the public key, not of the certificate.</p>
+                ${authority.roots.map((r) => html`<div class="adcs-root"><strong>${r.subject}</strong><code class="break">${r.publicKey}</code></div>`)}</details>`}
               <p class="hint">Compare the fingerprint with your CA before you save. VERNIMP trusts this certificate for this CA.</p>`
               : authority.problem && html`<p class="notice">${authority.problem}</p>`)}`}
           ${templates.length > 0 && html`<p class="hint">The check covers the Enroll permission on the template. The CA can still refuse a request for its own reasons.</p>`}
@@ -294,7 +297,7 @@
     const candidates = usable(hosts);
     let ids = [...chosen];
     const hostOf = (id) => hosts.find((h) => h.id === id);
-    const nameOf = (id) => { const h = hostOf(id); return h ? h.display_name || h.hostname : known.find((a) => a.id === id)?.name || 'Removed host'; };
+    const nameOf = (id) => { const h = hostOf(id); return h ? h.display_name || h.hostname : known.find((a) => a.id === id)?.name || 'Removed computer'; };
     const agents = () => ids.map((id) => ({ id, name: nameOf(id) }));
 
     function enhance(wrap, form, show) {
@@ -308,7 +311,7 @@
         const [tone, permission] = PERMISSION[h?.adcs_permission || ''] || [];
         const move = (to, label) => html`<button type="button" id="${base}-${label}-${i}" data-adcs-move="${to}" data-id="${id}" aria-label="Move ${name} ${label}">${label === 'up' ? '↑' : '↓'}</button>`;
         return html`<li><div><strong>${name}</strong>
-            <small>${h ? html`${V.ui.ENVIRONMENTS[h.environment] || h.environment} · last contact ${when(h.last_seen, { none: 'never' })}` : 'This host no longer exists.'}</small>
+            <small>${h ? html`${V.ui.ENVIRONMENTS[h.environment] || h.environment} · last contact ${when(h.last_seen, { none: 'never' })}` : 'This computer no longer exists.'}</small>
             ${mismatch(id) ? html`<small class="adcs-warning">It belongs to another environment than this CA.</small>` : saved?.cause && html`<small class="adcs-warning">Not available now: ${saved.text}</small>`}
             ${h && permission && html`<small class="${tone && 'adcs-warning'}">${permission}</small>`}</div>
           <div class="actions">${i > 0 && move(i - 1, 'up')}${i < ids.length - 1 && move(i + 1, 'down')}
@@ -387,7 +390,7 @@
       const settings = profile?.adcs || {};
       const active = usable(hosts);
       if (!active.length && !profile) {
-        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the host, allow delivery and wait for its first check-in.</p>
+        put(host, html`<p>AD CS needs a domain-joined Windows computer with the VERNIMP agent. Add the computer, allow delivery and wait for its first check-in.</p>
           <div class="actions">${linkButton('Open Agents', '#agents')}</div>`);
         return;
       }
@@ -411,7 +414,7 @@
         fields: [
           { name: 'name', label: 'Name', type: 'text', required: true, value: profile?.name },
           { ...V.settingsFields.environment(profile?.environment), validate: fits },
-          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, list the root as a lab or staging root under Settings → Server settings → Certificate authorities.'),
+          environmentNote('production', 'This CA counts as production', 'Its root certificate is not listed as a lab or staging root on this server. Each certificate needs an approval. For a test CA, list the public key of its root under Settings → Server settings → Roots of internal CAs. If the agent read this CA, the value is under “This is a test CA” below its root certificate.'),
           environmentNote('staging', 'This CA belongs to staging', 'Its root certificate is listed as a staging root on this server.'),
           environmentNote('lab', 'This CA belongs to the lab', 'Its root certificate is listed as a lab root on this server.'),
           { name: 'hostIds', label: 'Windows agents', type: 'custom', required: true, enhance: keep('agents', agents.enhance),

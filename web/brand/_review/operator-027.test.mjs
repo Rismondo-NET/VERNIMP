@@ -310,7 +310,7 @@ test('a host renders reported names as text, separate from the VERNIMP record, a
   const page = V.views.host.render({ host, alerts: [], connectionProfiles: [], consumers: [], known }).text;
   assert.doesNotMatch(page, /<script>/);
   assert.match(page, /<strong class="break">&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/strong>/);
-  assert.match(page, /Issuer: CA &quot;one&quot;/);
+  assert.match(page, /Issuer: <span class="break" title="CA &quot;one&quot;">CA &quot;one&quot;<\/span>/);
   assert.match(page, /DNS: a\.example, b\.example, c\.example, d\.example <span title="[^"]+">\+ more<\/span>/);
   assert.match(page, /VERNIMP certificate: <a href="#certificates\/cert">Intranet<\/a>, version 2/);
   assert.match(page, /Place in VERNIMP: <a href="#consumers\/site\?binding=bind">Site<\/a>/);
@@ -382,7 +382,7 @@ test('a stopped wildcard delivery links only to its own LDAPS binding and never 
   for (const other of [[], [binding, { ...binding, id: 'second' }], [{ ...binding, kind: 'iis' }],
     [{ ...binding, certificateId: 'other' }], [{ ...binding, deployment: { ...attempt, id: 'later' } }],
     [{ ...binding, params: { dc_fqdn: 'other.lab.example' } }]]) {
-    assert.doesNotMatch(view(other), /Review LDAPS binding|Remove binding…|retry-delivery/);
+    assert.doesNotMatch(view(other), /Review LDAPS place|Remove place…|retry-delivery/);
   }
 });
 
@@ -490,7 +490,7 @@ test('retirement supersedes approval guidance and preserves the original deliver
   const history = V.views.deployment.render(closed).text;
   assert.match(history, /Delivery retired/);
   assert.match(history, /Open system/);
-  assert.doesNotMatch(history, /Retry delivery|Retire delivery…|Open binding|Needs attention/);
+  assert.doesNotMatch(history, /Retry delivery|Retire delivery…|Open place|Needs attention/);
   assert.equal(V.model.latestDeliveries([closed]).length, 0);
   V.api.call = async (endpoint) => {
     assert.equal(endpoint, 'deployment', 'history does not require the deleted system');
@@ -520,7 +520,7 @@ test('successful deliveries remain readable after the system leaves inventory', 
   assert.match(page, /Previous listener/);
   assert.match(page, /saved-object/);
   assert.match(page, /#jobs\/job/);
-  assert.doesNotMatch(page, /Delivery retired|#consumers\/|Open binding|Retry delivery|Roll back delivery|Check upload|Stop delivery/);
+  assert.doesNotMatch(page, /Delivery retired|#consumers\/|Open place|Retry delivery|Roll back delivery|Check upload|Stop delivery/);
 });
 
 test('an undone first LDAPS setup that does not read as before offers no retry and says what to check', () => {
@@ -541,7 +541,7 @@ test('an undone first LDAPS setup that does not read as before offers no retry a
   assert.deepEqual([changed.want, changed.href, changed.label], ['link', '#consumers/c?binding=b&setup=1', 'Check LDAPS setup']);
   const unknown = CODES[code].step(cause('unknown'), {});
   assert.match(unknown.text, /what port 636 serves could not be read afterwards/);
-  assert.match(unknown.text, /Open the binding to check its LDAPS setup\.$/, 'without the binding, the way there is named');
+  assert.match(unknown.text, /Open the place to check its LDAPS setup\.$/, 'without the binding, the way there is named');
   assert.doesNotMatch(changed.text + unknown.text, /verified|try again later|retry the job/i);
   // The earlier unfinished setup names the administrator's way out once its job has ended.
   assert.match(CODES.binding_ldaps_initialize_pending.step().text, /Clear-WorkerHold\.ps1 -LdapsSetup/);

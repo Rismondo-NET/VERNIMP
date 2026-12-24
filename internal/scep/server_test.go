@@ -543,6 +543,11 @@ func TestTripleDESOnlyWhereAccepted(t *testing.T) {
 	d.wantRefusal(d.send(d.message(wire.PKCSReq, nil, wrapping{content: tripleDES(t, d.csr(), d.ra[0])})), wire.BadAlg, causeTripleDES)
 
 	old, secret := w.profile("Old devices", AuthStatic, func(in *ProfileInput) { in.Allow3DES = true })
+	for p, want := range map[*Profile]bool{&strict: false, &old: true} {
+		if _, _, caps := w.get(*p, "operation=GetCACaps"); slices.Contains(strings.Fields(string(caps)), "DES3") != want {
+			t.Fatalf("%s announces %q", p.Name, caps)
+		}
+	}
 	d = w.device(old, 1, secret, "printer.example.test")
 	envelope := tripleDES(t, d.csr(), d.ra[0])
 	// The rest stays as strict as it is elsewhere.

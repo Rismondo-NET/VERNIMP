@@ -20,7 +20,9 @@ import (
 type CertificateInUse struct {
 	Fingerprint string `json:"fingerprint"`
 	// Name is what the certificate is called, empty when the agent did not say.
-	Name     string    `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Issuer is the name of the issuer, empty when the agent did not say.
+	Issuer   string    `json:"issuer,omitempty"`
 	NotAfter time.Time `json:"notAfter"`
 	// Installed: the certificate is in the inventory of the host, so it can be
 	// taken over from there.
@@ -38,6 +40,25 @@ type PlaceInUse struct {
 	Place   string `json:"place,omitempty"`
 	// Kind is the binding kind that can change this place, empty if none can.
 	Kind string `json:"kind,omitempty"`
+}
+
+const (
+	connector = "entra_connector"
+	// connectorInUse is the certificate that the settings of the Entra private
+	// network connector name.
+	connectorInUse = "Connector certificate"
+	// connectorUnsure is a certificate of the connector while nothing says
+	// whether it is the one in use: from an agent before 1.1.44, or when the
+	// agent cannot read the settings.
+	connectorUnsure = "Connector identity"
+	// replaced is a certificate that the connector had: its settings name another.
+	replaced = "Replaced certificate"
+)
+
+// Unsure reports whether the inspection could not tell if the certificate at
+// this place is still in use.
+func (p PlaceInUse) Unsure() bool {
+	return p.Service == connector && p.Place == connectorUnsure
 }
 
 // KeepCertificatesInUse takes the last inspection of a host into the list of the
@@ -110,6 +131,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		u := at(c.Fingerprint)
 		u.NotAfter, u.Installed = c.NotAfter, true
 		if d := c.Details; d != nil {
+			u.Issuer = d.Issuer
 			names := append([]string{d.CommonName}, d.DNSNames...)
 			names = append(names, d.Name, d.FriendlyName)
 			if i := slices.IndexFunc(names, func(n string) bool { return n != "" }); i >= 0 {
@@ -130,6 +152,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 			u.Places = append(u.Places, p)
 		}
 	}
+	replacedBy := map[string]string{}
 	if d := r.Discovery; d != nil {
 		for _, u := range d.Uses {
 			// AD FS keeps the token certificate it has replaced until it ends. A
@@ -149,6 +172,10 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 				continue
 			}
 			for _, u := range s.Uses {
+				if u.Place == replaced {
+					replacedBy[u.Fingerprint] = s.Service
+					continue
+				}
 				p := PlaceInUse{Service: s.Service, Label: ServiceLabel(s.Service), Place: u.Place}
 				if windowsPlace(s.Service) {
 					p.Kind = s.Service
@@ -175,7 +202,7 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 	}
 	for _, old := range last {
 		kept := slices.DeleteFunc(slices.Clone(old.Places), func(p PlaceInUse) bool {
-			return r.complete(p, named[p]) || known[old.Fingerprint] != nil && slices.Contains(known[old.Fingerprint].Places, p)
+			return replacedBy[old.Fingerprint] == p.Service || r.complete(p, named[p]) || known[old.Fingerprint] != nil && slices.Contains(known[old.Fingerprint].Places, p)
 		})
 		if len(kept) == 0 && known[old.Fingerprint] == nil {
 			continue
@@ -186,6 +213,9 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		}
 		if u.Name == "" {
 			u.Name = old.Name
+		}
+		if u.Issuer == "" {
+			u.Issuer = old.Issuer
 		}
 		if u.Seen.IsZero() {
 			u.Seen = old.Seen
@@ -212,7 +242,22 @@ func (r InventoryResult) complete(p PlaceInUse, named bool) bool {
 		return true
 	}
 	state := r.reading(p)
+	switch {
+	case p.Unsure() && r.namesConnector():
+		return true
+	case p.Service == connector && p.Place == connectorInUse:
+		// An agent before 1.1.44 reads the service without knowing this place.
+		return named || state == "absent"
+	}
 	return state == "read" || state == "absent"
+}
+
+// namesConnector reports whether the agent read which certificate the Entra
+// private network connector uses, also when it could not read that certificate.
+func (r InventoryResult) namesConnector() bool {
+	return r.Discovery != nil && slices.ContainsFunc(r.Discovery.Services, func(s ServiceCertificates) bool {
+		return s.Service == connector && slices.ContainsFunc(s.Uses, func(u ServiceUseSeen) bool { return u.Place == connectorInUse })
+	})
 }
 
 // ldapsCandidate is a certificate in the store that LDAPS picks from.

@@ -76,7 +76,11 @@ func sightingOrder(x Sighting, by string, names map[string]string) any {
 		}
 		return x.Place
 	case "issuer":
-		return x.Issuer
+		// By the short name the list shows. The full text orders issuers with the same one.
+		if x.Issuer == "" {
+			return ""
+		}
+		return issuerName(x.Issuer) + "\n" + x.Issuer
 	case "key":
 		return x.KeyType
 	case "expires":

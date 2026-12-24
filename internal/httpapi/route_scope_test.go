@@ -41,6 +41,7 @@ var sourcePlace = map[routeSource]func(e classified) bool{
 	viaAgentCertificate: func(e classified) bool {
 		return strings.HasPrefix(e.path, workerPrefix) && e.path != workerPrefix+"enrol" && e.path != workerPrefix+"claim"
 	},
+	viaAgentRoot:         func(e classified) bool { return e.path == workerPrefix+workerSetupPath+"{root}" },
 	viaEnrollmentCode:    func(e classified) bool { return e.path == workerPrefix+"enrol" },
 	viaEnrollmentReceipt: func(e classified) bool { return e.path == workerPrefix+"claim" },
 	viaMCPToken:          func(e classified) bool { return e.path == "/mcp" },

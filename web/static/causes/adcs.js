@@ -21,7 +21,7 @@
     adcs_issued_out_of_band: plain('alert', 'AD CS marked the request issued out of band', 'Verify the request ID in CA history and revoke its certificate at the CA.'),
     adcs_request_revoked: plain('alert', 'AD CS reports that the request was revoked', 'Check the revocation in CA history.'),
     adcs_candidate_denied: plain('alert', 'the CA denied the entered request ID', 'Check CA history for the original request and update the ID on the certificate page.'),
-    adcs_client_unavailable: plain('alert', 'Windows enrollment is unavailable', 'Check ICertRequest on the enrolled Windows host.'),
+    adcs_client_unavailable: plain('alert', 'Windows enrollment is unavailable', 'Check ICertRequest on the Windows computer with the agent.'),
     adcs_request_pending: plain('clock', 'waiting for approval at the AD CS CA', 'The certificate page shows the request ID for the CA manager.'),
     adcs_request_unknown: plain('alert', 'the AD CS outcome is unknown', 'Check CA history. The AD CS request panel shows the available recovery actions.'),
     adcs_request_denied: plain('alert', 'AD CS denied the request', 'Review the CA disposition on the certificate page.'),
@@ -31,7 +31,7 @@
     adcs_device_repeated: plain('alert', 'the CA already received this request', 'Let the device create a new request.'),
     adcs_device_closed: plain('alert', 'an administrator closed the request', 'Let the device create a new request.'),
     adcs_agent_update: plain('clock', 'the Windows agent is too old for SCEP and EST devices', 'Update the agent under Agents. The request waits until then.', '#hosts', 'Open Agents'),
-    worker_read_only: plain('lock', 'the Windows agent is set to read-only on its computer', 'If the agent runs as a scheduled task, a local administrator runs Install-Worker.ps1 again there with -EnableDelivery and types ENABLE. The agent guide has the command. If it runs as a service, allow delivery for the host in the console.', '#hosts', 'Open Agents'),
-    worker_logging_policy: plain('lock', 'the Windows logging policy refused enrollment', 'Review the local Windows worker logging policy.'),
+    worker_read_only: plain('lock', 'the Windows agent is set to read-only on its computer', 'If the agent runs as a scheduled task, a local administrator runs Install-Worker.ps1 again there with -EnableDelivery and types ENABLE. The agent guide has the command. If it runs as a service, allow delivery for the computer in the console.', '#hosts', 'Open Agents'),
+    worker_logging_policy: plain('lock', 'the Windows logging policy refused enrollment', 'Review the local Windows agent logging policy.'),
   });
 })();

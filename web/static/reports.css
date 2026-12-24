@@ -202,6 +202,37 @@
 .rp-paper.is-letter {
   min-height: 1056px;
 }
+/* The weekly mail as a mail program shows it, light or dark. */
+.rp.is-mail {
+  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-areas: 'doc side';
+  grid-template-rows: auto;
+}
+.is-mail .rp-says {
+  flex-wrap: wrap;
+}
+.is-mail .rp-says > :first-child {
+  flex: 1 1 24rem;
+}
+.rp-subject {
+  max-width: 660px;
+  margin: 0 auto var(--space-3);
+  overflow-wrap: anywhere;
+}
+.rp-subject span {
+  display: block;
+  color: var(--ink);
+  font-size: var(--type-supporting);
+}
+.rp-mail {
+  max-width: 660px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.rp.is-mail:not(:has(.rp-side)) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'doc';
+}
 .rp-none {
   margin: 0;
   padding: var(--space-6);

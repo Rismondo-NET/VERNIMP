@@ -65,7 +65,7 @@ func TestSplitTablePlanBoundaries(t *testing.T) {
 		SplitNotifications: {
 			"notification_channels", "notification_secrets", "notification_rules", "notification_rule_channels",
 			"notification_alert_state", "notification_alert_throttle", "notification_collected",
-			"notification_deferred_alerts", "notification_outbox", "notification_reminders",
+			"notification_deferred_alerts", "notification_outbox", "notification_reminders", "notification_silence",
 		},
 		SplitHeartbeat:    {"heartbeat_settings"},
 		SplitMetrics:      {"metrics_access"},

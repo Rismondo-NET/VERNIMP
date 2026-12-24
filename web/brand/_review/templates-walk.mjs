@@ -4,7 +4,8 @@ import { SPACING } from './geometry-walk.mjs';
 export async function templatesWalk({ page, get, check, hash, submitForm, selectLabel, dialogGone }) {
   await page.size(1280, 900);
   await hash(page, 'settings/ca');
-  await page.clickText('Create VERNIMP CA', '#main');
+  await page.click('#main [popovertarget=ca-more]');
+  await page.clickText('Create VERNIMP CA…', '#main');
   await page.wait("document.querySelector('#issuing-ca-form')", 'the issuing CA form');
   await selectLabel(page, '#issuing-ca-form-environment', 'Lab');
   await page.fill('#issuing-ca-form-name', 'Lab issuing CA');

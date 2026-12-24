@@ -45,6 +45,7 @@ const (
 	viaAgentCertificate  routeSource = "agent-certificate"  // worker listener, client certificate
 	viaEnrollmentCode    routeSource = "enrollment-code"    // single or bulk code; adoption without a code has none
 	viaEnrollmentReceipt routeSource = "enrollment-receipt" // collecting the agent certificate
+	viaAgentRoot         routeSource = "agent-root"         // setup without an identity: the public SHA-256 of the root in the path
 	viaDeviceCode        routeSource = "device-code"        // requests from the tray, without a session
 	viaMCPToken          routeSource = "mcp-token"
 	viaACMEProfile       routeSource = "acme-profile" // /acme/{profile}/

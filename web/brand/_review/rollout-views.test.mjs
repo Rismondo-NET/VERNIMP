@@ -329,7 +329,7 @@ test('the host panel gives the current wait reason without promising automatic u
     code: 'agent_update_retries_exhausted', sentence: 'Automatic offers have ended.',
   };
   const exhausted = V.views.host.render(data).text;
-  assert.match(exhausted, /Set this host to Manual and approve the update/);
+  assert.match(exhausted, /Set this computer to Manual and approve the update/);
   assert.match(exhausted, /Set to Manual…/);
   assert.doesNotMatch(exhausted, />Update agent…</);
 });
@@ -353,7 +353,7 @@ test('update settings show the occupied slots, lowered limit, and restore source
   }
   assert.doesNotMatch(content, />wau_(first|second)</);
   const stalled = V.causes.block({ code: 'agent_update_slot_stalled', summary: 'Agent trial is unresolved.', severity: 'warning' }).text;
-  assert.match(stalled, /Check the host, then release the slot with a reason/);
+  assert.match(stalled, /Check the computer, then release the slot with a reason/);
 });
 test('host inspection distinguishes service candidates, local results and server verification', () => {
   const V = consoleViews();

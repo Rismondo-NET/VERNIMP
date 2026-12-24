@@ -2,9 +2,11 @@
 // double: one confirmation, delivered to the same systems, renewing as before. It counts what a person has to do.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { poll } from './browser.mjs';
 import { runConsoleWalk } from './console-walk.mjs';
 
-await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase }) => {
+test('change a certificate', () => runConsoleWalk('change a certificate', async ({ page, dev, capture, phase }) => {
   const { info } = dev;
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
@@ -36,14 +38,10 @@ await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase 
   const { scopeHash } = await must('POST', 'approvals/preview', { action: 'standing', certificateId: cert });
   await approve({ kind: 'standing', scopeHash, certificateId: cert, bindingIds, actions: ['renew', 'deliver'], expiresInMinutes: 0 });
   await must('POST', `certificates/${cert}/issue`);
-  const until = async (what, done) => {
-    for (let n = 0; n < 200; n++) {
-      const c = await must('GET', 'certificates/' + cert);
-      if (done(c)) return c;
-      await new Promise((next) => setTimeout(next, 250));
-    }
-    throw new Error(what);
-  };
+  const until = (what, done) => poll(what, async () => {
+    const c = await must('GET', 'certificates/' + cert);
+    return done(c) && c;
+  }, 60000);
   await until('first delivery', (c) => c.currentVersion === 1 && c.verifiedBindings === 2);
   phase('certificate in service');
 
@@ -100,7 +98,7 @@ await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase 
   await page.click(`${form}-submit`);
   await seen(`document.querySelector('${review}')`, 'the review again');
   // The sign-in confirms it: nothing is asked again.
-  assert.match(await page.text(review), /Confirmed \d\d:\d\d when you signed in\./);
+  assert.match(await page.text(review), /Confirmed (\d+ \w+ \d{4}, \d\d:\d\d [^ ]+|\d\d:\d\d) when you signed in\./); // with the day and the zone once midnight has passed
   assert.equal(await page.exists(`${review}-ownPassword`), false);
   await click(`${review}-submit`);
   await seen(`!document.querySelector('#modal[open]')`, 'the order');
@@ -110,7 +108,7 @@ await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase 
   phase('delivered');
   assert.deepEqual([changed.names, changed.pendingChange], [[name('portal'), name('new')], undefined]);
   const active = async () => (await must('GET', 'approvals')).approvals.filter((a) => a.kind === 'standing' && a.state === 'active').length;
-  for (let n = 0; n < 200 && !await active(); n++) await new Promise((next) => setTimeout(next, 250));
+  await poll('the approval that goes on', active, 60000);
   assert.equal(await active(), 1);
   phase('approval kept');
   assert.equal((await must('GET', 'certificates')).certificates.length, 1);
@@ -121,10 +119,9 @@ await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase 
   await page.click(more);
   await page.click('[data-action=change-certificate]');
   await seen(`document.querySelector('${form}-caProfileId')`, 'the dialog again');
+  await page.answers();
   await page.fill(`${form}-caProfileId`, nextCA);
-  await seen(`document.querySelector('${form}-keyPolicy option[value=ecdsa-p256]')`, 'the templates of the other CA');
-  for (let n = 0; n < 40 && !page.requests.some((r) => r.url.includes(`${nextCA}/templates`)); n++) await new Promise((next) => setTimeout(next, 50));
-  await new Promise((next) => setTimeout(next, 300));
+  await seen('window.answers.certificateTemplates', 'the templates of the other CA'); // they draw the fields again
   await page.fill(`${form}-keyPolicy`, 'ecdsa-p256');
   await page.click(`${form}-submit`);
   await seen(`document.querySelector('${review}')`, 'its review');
@@ -170,4 +167,4 @@ await runConsoleWalk('change a certificate', async ({ page, dev, capture, phase 
   await page.click('.certificate-next [data-action=change-certificate]');
   await seen(`document.querySelector('${form}-names')?.value === ${JSON.stringify(names[0])}`, 'the names to correct');
   phase('stopped');
-});
+}));

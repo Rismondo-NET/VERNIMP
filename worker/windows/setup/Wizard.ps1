@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
-# NSIS passes only its fixed path to vernimp-setup.json beside the installer, and only when that file exists.
-param([string] $SetupFile)
+# NSIS passes only its own path, whose name says where the settings are, and that of vernimp-setup.json if it is beside it.
+param([string] $SetupFile, [string] $Program)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 # Use the wizard's own taskbar group and WPF icon before creating any windows.
@@ -31,13 +31,14 @@ function New-SetupWindow([string] $Folder) {
 
 $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
-foreach ($name in @('Heading','Intro','Connect','Manual','ManualRoot','Configured','ConfiguredUrl','ConfiguredRoot','RootConfirmed','Address','ServerName','RootFile','Browse','Fingerprint','Code',
-    'Review','HostDetails','MatchCode','Key','Mode','Move','MoveFrom','MoveTo','ServiceStep','Checked','CheckedText','Status','Action','CloseSetup','Tray','TrayNote','TrayCommand',
+foreach ($name in @('Heading','Intro','Ask','Connect','ConfiguredUrl','ConfiguredRoot','RootConfirmed','Address','ServerName','Fingerprint','Code',
+    'Review','HostDetails','MatchCode','Key','Mode','ServiceStep','Checked','CheckedText','Status','Action','CloseSetup','Other','Tray','TrayNote','TrayCommand',
     'Ldaps','LdapsHost','LdapsState','LdapsWhen','LdapsWhat','LdapsConfirm','LdapsConfirmation','LdapsDelivery','LdapsDeliveryNote','LdapsDeliveryCommand','DcNote','DcNoteText',
     'CertificateRequests','Adcs','AdcsHost','AdcsState','AdcsWhat')) {
     $controls[$name] = $window.FindName($name)
 }
-$state = @{ ExitCode = 1602; Busy = $false; Next = 'Enrol'; Configured = $null }
+$panels = @('Ask','Connect','Review','Ldaps','Adcs')
+$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Other = ''; Server = $null }
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(250)
 
@@ -54,7 +55,6 @@ function Get-SetupMatchCode([string] $Key) {
 }
 
 function Show-SetupIdentity($Result) {
-    $controls.Connect.Visibility = 'Collapsed'
     $controls.Review.Visibility = 'Visible'
     $controls.HostDetails.Text = $Result.Name + [Environment]::NewLine + $Result.Address
     $controls.MatchCode.Text = Get-SetupMatchCode $Result.Key
@@ -106,7 +106,6 @@ function Show-SetupLdaps($Result) {
     $controls.LdapsWhen.Text = 'Allow it only when the first LDAPS setup is ready for approval in the VERNIMP console and this computer is in delivery mode in Agents. In inspection mode the agent writes nothing. The consent ends 24 hours after you allow it, or after the first setup that completes, whichever comes first.'
     $controls.LdapsConfirmation.Clear()
     $controls.Action.IsDefault = $false
-    $controls.Action.Visibility = 'Visible'
     $controls.CloseSetup.Content = 'Close'
     $controls.LdapsConfirm.Visibility = 'Collapsed'
     $controls.LdapsDelivery.Visibility = 'Collapsed'
@@ -122,7 +121,6 @@ function Show-SetupLdaps($Result) {
         $state.Next = 'RevokeLdaps'
         $controls.LdapsState.Text = 'Allowed until ' + (Format-SetupUntil $Result.Until) + '.'
         $controls.Action.Content = 'Revoke consent'
-        $controls.Action.IsEnabled = $true
         [void]$controls.LdapsState.Focus()
     } else {
         $state.Next = 'AllowLdaps'
@@ -146,8 +144,6 @@ function Show-SetupAdcs($Result) {
     $controls.AdcsHost.Text = $Result.Name + [Environment]::NewLine + $Result.Address
     $controls.AdcsWhat.Text = $Result.Warning
     $controls.Action.IsDefault = $false
-    $controls.Action.IsEnabled = $true
-    $controls.Action.Visibility = 'Visible'
     $controls.CloseSetup.Content = 'Close'
     if ($Result.Allowed) {
         $state.Next = 'RevokeAdcs'
@@ -166,62 +162,104 @@ function Show-SetupAdcs($Result) {
     [void]$controls.AdcsState.Focus()
 }
 
+# On a domain controller setup has two pages about what is allowed here. Each leads to the other one.
+function Show-SetupOther($Result) {
+    $state.Other = [string]$Result['Other']
+    if ($state.Other -ceq '') { return }
+    $controls.Other.Content = if ($state.Other -ceq 'ShowAdcs') { 'Certificate requests...' } else { 'First LDAPS setup...' }
+    $controls.Other.Visibility = 'Visible'
+}
+
 function Set-SetupResult($Result) {
     $state.Busy = $false
     $controls.CloseSetup.IsEnabled = $true
-    $controls.Connect.IsEnabled = $true
-    $controls.Review.IsEnabled = $true
-    $controls.Ldaps.IsEnabled = $true
-    $controls.Adcs.IsEnabled = $true
+    $controls.Other.IsEnabled = $true
+    foreach ($name in $panels) { $controls[$name].IsEnabled = $true }
     $controls.Status.Text = ''
+    if ($Result.Step -notin @('Server', 'Correct', 'Pending')) {
+        # Every page starts from the same state. These three stay on the page that is open.
+        foreach ($name in $panels) { $controls[$name].Visibility = 'Collapsed' }
+        $state.ExitCode = 1602
+        $controls.Other.Visibility = 'Collapsed'
+        $controls.Action.Visibility = 'Visible'
+        $controls.Action.IsDefault = $true
+        $controls.Action.IsEnabled = $true
+        $controls.CloseSetup.Content = 'Cancel'
+    }
     switch ($Result.Step) {
+        'Server' {
+            $state.Server = $Result.Server
+            Start-SetupStep 'Check'
+            return
+        }
+        'Ask' {
+            $state.Next = 'Server'
+            $controls.Heading.Text = 'Which server is this setup for?'
+            $controls.Intro.Text = 'The name of this file doesn''t say which server it belongs to. In VERNIMP, open Systems, Agents and choose Install an agent. It shows both values.'
+            $controls.Ask.Visibility = 'Visible'
+            $controls.Action.Content = 'Continue'
+            if ($Result['Message']) { $controls.Status.Text = $Result.Message }
+            [void]$controls.Address.Focus()
+        }
         'Connect' {
-            $controls.Heading.Text = 'Connect this computer'
             $state.Next = 'Enrol'
-            $controls.Move.Visibility = 'Collapsed'
-            $controls.CloseSetup.Content = 'Cancel'
-            $controls.Intro.Text = 'In VERNIMP, open Systems, Agents and choose Install an agent. It shows the values below. The agent only reads certificates until you allow delivery there.'
+            $state.Server = $Result.Server
+            $controls.Heading.Text = 'Connect this computer'
+            $controls.Intro.Text = 'This setup belongs to the VERNIMP server below. Compare the fingerprint with the one in VERNIMP under Systems, Agents, Install an agent. The agent only reads certificates until you allow delivery there.'
             $controls.Connect.Visibility = 'Visible'
             $controls.ServerName.Text = $Result.Name
-            if ($Result['Configured']) {
-                $state.Configured = $Result.Configured
-                $controls.Intro.Text = 'This package names the VERNIMP server and its root certificate. Compare the fingerprint with the one in VERNIMP under Systems, Agents, Install an agent. The agent only reads certificates until you allow delivery there.'
-                $controls.Manual.Visibility = 'Collapsed'
-                $controls.ManualRoot.Visibility = 'Collapsed'
-                $controls.Configured.Visibility = 'Visible'
-                $controls.ConfiguredUrl.Text = $Result.Configured.ServerUrl
-                $controls.ConfiguredRoot.Text = $Result.Configured.Fingerprint
-                $controls.Action.IsEnabled = [bool]$controls.RootConfirmed.IsChecked
-                [void]$controls.ServerName.Focus()
-            } else {
-                $controls.Action.IsEnabled = $true
-                [void]$controls.Address.Focus()
-            }
+            $controls.ConfiguredUrl.Text = $Result.Server.ServerUrl
+            $controls.ConfiguredRoot.Text = $Result.Server.Fingerprint
+            $controls.Action.IsEnabled = [bool]$controls.RootConfirmed.IsChecked
+            [void]$controls.ServerName.Focus()
             Update-SetupAction
             if ($Result['Message']) { $controls.Status.Text = $Result.Message }
         }
-        'Move' {
-            $state.Next = 'Move'
-            $state.Moving = $Result.Configured
-            $controls.Heading.Text = 'Connect this computer to another server?'
-            $controls.Intro.Text = 'The agent on this computer belongs to another VERNIMP server than this package.'
-            $controls.Move.Visibility = 'Visible'
-            $controls.MoveFrom.Text = $Result.From
-            $controls.MoveTo.Text = $Result.Configured.ServerUrl
-            $controls.Action.Content = 'Change server'
-            $controls.Action.IsDefault = $false
-            $controls.Action.IsEnabled = $true
-            [void]$controls.CloseSetup.Focus()
+        'Unreachable' {
+            $state.Next = 'Check'
+            $controls.Heading.Text = 'No settings from the VERNIMP server'
+            $controls.Intro.Text = $Result.Message
+            $controls.Action.Content = 'Try again'
+            [void]$controls.Action.Focus()
         }
         'Again' {
-            $state.Next = 'Move'
-            $state.Moving = $Result.Configured
+            $state.Next = 'Remove'
+            $state.Key = $Result.Key
             $controls.Heading.Text = 'Connect this computer again?'
             $controls.Intro.Text = 'The server at ' + $Result.Address + ' no longer accepts ' + $Result.Name + '. The computer was removed there, or its request was rejected or expired. Setup can delete the old key and connect the computer as a new one. An administrator then confirms it under Agents. Certificates in use stay as they are.' + [Environment]::NewLine + [Environment]::NewLine + 'If only its customer is suspended in VERNIMP, choose Cancel. The agent continues by itself when the customer is active again.'
-            $controls.CloseSetup.Content = 'Cancel'
             $controls.Action.Content = 'Connect again'
             $controls.Action.IsDefault = $false
-            $controls.Action.IsEnabled = $true
+            [void]$controls.CloseSetup.Focus()
+        }
+        { $_ -cin @('Other', 'Unreadable') } {
+            # Whose agent this is, setup can't know. It removes nothing.
+            $state.Next = 'Check'
+            $state.ExitCode = 2
+            if ($Result.Step -ceq 'Unreadable') {
+                $controls.Heading.Text = 'The identity of the agent can''t be read'
+                $controls.Intro.Text = @(
+                    'Setup can''t tell which server the agent on this computer belongs to. Nothing was changed. The file is:'
+                    $Result.File
+                    'It can be in use for a moment, so choose Check again first. If that doesn''t help, restore the file from a backup of this computer.'
+                    'The agent guide (docs/agents/README.md) says more under "Troubleshooting".'
+                ) -join ([Environment]::NewLine + [Environment]::NewLine)
+            } else {
+                $controls.Heading.Text = 'The agent trusts another root certificate'
+                $controls.Intro.Text = @(
+                    'The agent on this computer trusts another root certificate than this setup. Nothing was changed.'
+                    'The agent: ' + $Result.Address + ', root certificate SHA-256 ' + $Result.Root
+                    'This setup: ' + $Result.Server.ServerUrl + ', root certificate SHA-256 ' + $(if ($Result.Server.Fingerprint.Length -lt 64) { 'starting with ' }) + $Result.Server.Fingerprint
+                    $(switch ($Result.Agent) {
+                        'Service' { 'If the agent belongs to the server or customer of this setup, it takes the new root by itself while it runs and has contact. Check in Windows Services that VERNIMP Agent runs, and in VERNIMP under Systems, Agents that this computer has contact. Run this setup again later.' }
+                        'Task' { 'The agent has asked its server to join, but its Windows service isn''t installed yet. To finish, confirm this computer there under Agents, then open the setup of that server again and choose Install service. To cancel, reject the request there.' }
+                        default { 'The agent was uninstalled. Only an agent that runs can take a new root, so what is left of it can''t be used with the server of this setup.' }
+                    })
+                    'To use the server of this setup, this computer first has to be released from the other server. The agent guide (docs/agents/README.md) says how under "Windows: remove the agent completely". Then choose Check again.'
+                ) -join ([Environment]::NewLine + [Environment]::NewLine)
+            }
+            $controls.Action.Content = 'Check again'
+            $controls.Action.IsDefault = $false
+            $controls.CloseSetup.Content = 'Close'
             [void]$controls.CloseSetup.Focus()
         }
         'Return' {
@@ -229,12 +267,11 @@ function Set-SetupResult($Result) {
             $controls.Heading.Text = 'Install the agent again'
             $controls.Intro.Text = 'The agent was uninstalled, but ' + $Result.Name + ' kept its access to ' + $Result.Address + '. Setup installs the agent with that access. To use another server, download the agent there and run that setup.'
             $controls.Action.Content = 'Install agent'
-            $controls.Action.IsEnabled = $true
             [void]$controls.Action.Focus()
         }
         'Correct' {
             $controls.Status.Text = $Result.Message
-            $controls.Action.IsEnabled = !$state.Configured -or [bool]$controls.RootConfirmed.IsChecked
+            $controls.Action.IsEnabled = [bool]$controls.RootConfirmed.IsChecked
         }
         'Review' {
             $state.Next = 'Install'
@@ -244,11 +281,11 @@ function Set-SetupResult($Result) {
                 $controls.Heading.Text = 'Request sent'
                 $controls.Intro.Text = 'The request reached the server, but the Windows service is not installed yet. Install it now. It finishes setup in the background once an administrator confirms this computer in Agents.'
                 $controls.Checked.Visibility = 'Collapsed'
-                $controls.Action.IsEnabled = $true
-                if ($Result['ServiceFailed']) { $controls.Status.Text = 'The Windows service could not be installed. Choose Install service to try again. Do not send a second request.' }
+                if ($Result['ServiceFailed']) { $controls.Status.Text = $Result.ServiceFailed }
             } else {
                 $controls.Heading.Text = 'Confirm this computer'
                 $controls.Intro.Text = 'In VERNIMP under Agents, open the pending computer. Check its DNS name and source IP. Compare the public key fingerprint below before you confirm.'
+                $controls.Action.IsEnabled = [bool]$controls.Checked.IsChecked
             }
             Show-SetupIdentity $Result
             $controls.Action.Content = 'Install service'
@@ -296,19 +333,13 @@ function Set-SetupResult($Result) {
             $installed = if ($Result.From) { 'Version ' + $Result.From } else { 'An older version' }
             $controls.Intro.Text = $installed + ' of the VERNIMP Agent is installed. This setup has version ' + $Result.To + '. The agent stops for a moment. This computer keeps its identity and what VERNIMP may do on it.'
             $controls.Action.Content = 'Update agent'
-            $controls.Action.IsEnabled = $true
             [void]$controls.Action.Focus()
         }
-        'Ldaps' { Show-SetupLdaps $Result }
-        'Adcs' { Show-SetupAdcs $Result }
+        'Ldaps' { Show-SetupLdaps $Result; Show-SetupOther $Result }
+        'Adcs' { Show-SetupAdcs $Result; Show-SetupOther $Result }
         default {
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
-            $controls.Connect.Visibility = 'Collapsed'
-            $controls.Review.Visibility = 'Collapsed'
-            $controls.Ldaps.Visibility = 'Collapsed'
-            $controls.Adcs.Visibility = 'Collapsed'
-            $controls.Move.Visibility = 'Collapsed'
             if ($Result.Step -eq 'Done') {
                 $state.ExitCode = 0
                 $controls.Heading.Text = 'Windows service installed'
@@ -339,39 +370,32 @@ function Start-SetupStep([string] $Phase) {
     $state.Busy = $true
     $controls.Action.IsEnabled = $false
     $controls.CloseSetup.IsEnabled = $false
-    $controls.Connect.IsEnabled = $false
-    $controls.Review.IsEnabled = $false
-    $controls.Ldaps.IsEnabled = $false
-    $controls.Adcs.IsEnabled = $false
-    $state.Fields = @{}
-    if ($Phase -eq 'Check' -and $SetupFile) {
-        $state.Fields.SetupFile = $SetupFile
-    } elseif ($Phase -eq 'Enrol' -and $state.Configured) {
-        $controls.Status.Text = if ($controls.Code.SecurePassword.Length -gt 0) { 'Checking the packaged root certificate and connecting...' } else { 'Checking the packaged root certificate and sending the request...' }
-        # The address and fingerprint shown read-only; Steps uses only the root it wrote.
-        $state.Fields = @{
-            Configured = $true; RootConfirmed = [bool]$controls.RootConfirmed.IsChecked
-            Address = $state.Configured.ServerUrl; Name = $controls.ServerName.Text
-            Fingerprint = $state.Configured.Fingerprint
-            Code = $controls.Code.SecurePassword
-            CertificateRequests = [bool]$controls.CertificateRequests.IsChecked
-        }
-        $controls.Code.Clear()
+    $controls.Other.IsEnabled = $false
+    foreach ($name in $panels) { $controls[$name].IsEnabled = $false }
+    # Every phase gets the server that the first one found, and compares it with the agent again.
+    $state.Fields = @{ Server = $state.Server }
+    if ($Phase -in @('ShowLdaps', 'ShowAdcs')) {
+        $controls.Status.Text = 'Reading what is allowed on this computer...'
+    } elseif ($Phase -eq 'Server') {
+        if ($controls.Ask.Visibility -eq 'Visible') { $state.Fields.Address = $controls.Address.Text; $state.Fields.Fingerprint = $controls.Fingerprint.Text }
+        if ($Program) { $state.Fields.Program = $Program }
+        if ($SetupFile) { $state.Fields.SetupFile = $SetupFile }
+    } elseif ($Phase -eq 'Check') {
+        $controls.Status.Text = 'Checking this computer...'
     } elseif ($Phase -eq 'Enrol') {
         $controls.Status.Text = if ($controls.Code.SecurePassword.Length -gt 0) { 'Checking the root certificate and connecting...' } else { 'Checking the root certificate and sending the request...' }
-        $state.Fields = @{
-            Address = $controls.Address.Text; Name = $controls.ServerName.Text
-            Fingerprint = $controls.Fingerprint.Text; File = $controls.RootFile.Text
-            Code = $controls.Code.SecurePassword
-            CertificateRequests = [bool]$controls.CertificateRequests.IsChecked
-        }
+        # The server shown read-only. Steps uses only the root it wrote.
+        $state.Fields.RootConfirmed = [bool]$controls.RootConfirmed.IsChecked
+        $state.Fields.Name = $controls.ServerName.Text
+        $state.Fields.Code = $controls.Code.SecurePassword
+        $state.Fields.CertificateRequests = [bool]$controls.CertificateRequests.IsChecked
         $controls.Code.Clear()
     } elseif ($Phase -eq 'Install') {
         $controls.Status.Text = 'Checking activation before installing the Windows service...'
         $state.Fields.Key = $controls.Key.Text
-    } elseif ($Phase -eq 'Move') {
+    } elseif ($Phase -eq 'Remove') {
         $controls.Status.Text = 'Removing the former agent. This can take a minute...'
-        $state.Fields.Configured = $state.Moving
+        $state.Fields.Key = $state.Key # of the agent on the page
     } elseif ($Phase -eq 'Return') {
         $controls.Status.Text = 'Installing the agent...'
     } elseif ($Phase -eq 'Update') {
@@ -418,14 +442,10 @@ $controls.LdapsConfirmation.Add_TextChanged({ if (!$state.Busy -and $state.Next 
 $controls.Checked.Add_Unchecked({ $controls.Action.IsEnabled = $false })
 $controls.RootConfirmed.Add_Checked({ if (!$state.Busy) { $controls.Action.IsEnabled = $true } })
 $controls.RootConfirmed.Add_Unchecked({ $controls.Action.IsEnabled = $false })
-$controls.Browse.Add_Click({
-    $picker = [Microsoft.Win32.OpenFileDialog]::new()
-    $picker.Filter = 'Internal root certificate|*.pem;*.cer;*.crt'
-    if ($picker.ShowDialog($window)) { $controls.RootFile.Text = $picker.FileName }
-})
 $controls.Action.Add_Click({ Start-SetupStep $state.Next })
+$controls.Other.Add_Click({ Start-SetupStep $state.Other })
 $window.Add_Closing({ param($sender, $eventArgs) $eventArgs.Cancel = $state.Busy })
-$window.Add_ContentRendered({ Start-SetupStep 'Check' })
+$window.Add_ContentRendered({ Start-SetupStep 'Server' })
 [void]$window.ShowDialog()
 $controls.Code.Clear()
 exit $state.ExitCode

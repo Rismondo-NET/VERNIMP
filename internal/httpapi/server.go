@@ -139,6 +139,7 @@ type Server struct {
 	anonymous                       *ratelimit.Limiter // requests without a valid session, before the session lookup
 	dnsPlans                        *ratelimit.Limiter // saved and draft DNS plans can do resolver I/O
 	auditExports                    atomic.Int32
+	setupDownloads                  atomic.Int32
 	versions                        store.VersionIndex // fingerprints and serials for search
 }
 
@@ -272,7 +273,7 @@ func Routes() []Route {
 		Route{http.MethodPost, "/.well-known/est/{profile}/simpleenroll", scopeTenant, viaESTProfile},
 		Route{http.MethodPost, "/.well-known/est/{profile}/simplereenroll", scopeTenant, viaESTProfile})
 	for _, d := range workerDownloads {
-		out = append(out, Route{http.MethodGet, workerPrefix + d.path + "{version}", d.route.scope, d.route.via})
+		out = append(out, Route{http.MethodGet, workerPrefix + d.path + "{" + d.last + "}", d.route.scope, d.route.via})
 	}
 	return out
 }
@@ -537,6 +538,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/notification-rules/{id}", false, authz.Manage, s.updateNotificationRule, scopeTenant, viaSession},
 		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule, scopeTenant, viaSession},
 		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox, scopeTenant, viaSession},
+		{get, "/api/v1/overview-mail", false, authz.Read, s.overviewMail, scopeTenant, viaSession},
+		{post, "/api/v1/overview-mail/send", false, authz.Manage, s.sendOverviewMail, scopeTenant, viaSession},
 
 		{get, "/api/v1/incidents", false, authz.Read, s.listIncidents, scopeTenant, viaSession},
 		{get, "/api/v1/repairs", false, authz.Read, s.readRepair, scopeTenant, viaSession},

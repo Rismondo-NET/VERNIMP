@@ -2,7 +2,8 @@
 export async function issuingCaWalk({ page, get, check, hash, submitForm, selectLabel, confirmDialog, submitDialog, approve, dialogGone, wait, OVERFLOW }) {
   console.log('\n-- VERNIMP issuing CA --');
   await hash(page, 'settings/ca');
-  await page.clickText('Create VERNIMP CA', '#main');
+  await page.click('#main [popovertarget=ca-more]');
+  await page.clickText('Create VERNIMP CA…', '#main');
   await page.wait("document.querySelector('#issuing-ca-form')", 'the issuing CA wizard');
   check('CA wizard: the default root environment is production', await page.eval("document.querySelector('#issuing-ca-form-environment').value === 'production'"));
   await page.check('#issuing-ca-form-useCustomUrls');

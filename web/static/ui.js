@@ -64,6 +64,11 @@
   });
   const date = (iso) => (iso ? dateFormat.format(new Date(iso)) : 'Never');
   const dateTime = (iso) => (iso ? timeFormat.format(new Date(iso)) : 'Never');
+  /** A sentence of the server has its times in UTC. The console shows every time the same way. */
+  const localTimes = (text) => String(text || '').replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z(?![\w-])/g, (at) => {
+    const time = Date.parse(at); // the 30th of February stays as it is
+    return time && new Date(time).toISOString().slice(0, 10) === at.slice(0, 10) ? dateTime(at) : at;
+  });
   const utcText = (iso) =>
     new Date(iso).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z').replace('Z', ' UTC');
   /** A local time with the UTC time as its title. `utc: true` writes the UTC time out as well. */
@@ -199,7 +204,7 @@
         ${names.length > 3 && html`<details><summary>${names.length - 3} more</summary>${names.slice(3).join(', ')}</details>`}
         ${more === true && html`<span class="muted"> (partial list)</span>`}</div>`}
       ${!title && !cn && !subject && !names.length && html`<span class="muted">Name not recorded</span>`}
-      ${!leaf && (cn || subject || names.length > 0) && html`<small>Names from the last host inspection</small>`}
+      ${!leaf && (cn || subject || names.length > 0) && html`<small>Names from the last inspection</small>`}
     </div>${fingerprint(fp, none)}`;
   }
 
@@ -247,14 +252,14 @@
     </section>`;
   };
   /**
-   * A column that is only as wide as its content and keeps its first line on one line: dates, states,
-   * environments, counts. The remaining width goes to the columns that carry names and text.
+   * A column that keeps its first line on one line: dates, states, environments, counts. All columns share the
+   * free width by the length of their content; only the one with the row actions stays as narrow as it can.
    */
   const fit = (label) => ({ label, fit: true });
   /**
    * A table whose rows become labelled blocks on narrow screens. A column is a label, or fit(label).
-   * An unlabelled column holds row actions and always fits. { label, head, sort } gives a heading its own
-   * content and says how the rows are ordered by it: tables.js builds sortable headings that way.
+   * An unlabelled column holds row actions and always fits. { label, head, sort, edge } gives a heading its own
+   * content, says how the rows are ordered by it and adds the edge that changes its width: tables.js builds them.
    */
   const table = (columns, rows, caption) => {
     const cols = columns.map((c) => (typeof c === 'object' && c ? c : { label: c, fit: c === '' }));
@@ -265,7 +270,7 @@
         </caption>
         <thead role="rowgroup">
           <tr role="row">
-            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}</th>`)}
+            ${cols.map((c) => html`<th scope="col" role="columnheader" class="${c.fit ? 'fit' : ''}" ${c.edge && html`aria-label="${c.label}"`} ${c.sort && html`aria-sort="${c.sort}"`}>${c.head || c.label}${c.edge}</th>`)}
           </tr>
         </thead>
         <tbody role="rowgroup">
@@ -579,10 +584,61 @@
   const KEYS = { 'ecdsa-p256': 'ECDSA P-256', 'ecdsa-p384': 'ECDSA P-384', 'rsa-2048': 'RSA 2048', 'rsa-3072': 'RSA 3072', 'rsa-4096': 'RSA 4096' };
   /** The name of a key type, as the forms offer it. */
   const keyName = (key) => KEYS[key] || key;
+  /** The attributes of a distinguished name, as [[type, value, joined to the next one], ...], or null when the text cannot be read with certainty. */
+  function nameParts(text) {
+    const part = /\s*([a-z][a-z\d-]*|(?:oid\.)?\d+(?:\.\d+)+)\s*=(?:\s*"((?:[^"\\]|""|\\.)*)"\s*|((?:[^"\\,+;]|\\[ "#+,;<=>\\])*))([,+;]|$)/iy;
+    const parts = [];
+    for (;;) {
+      const [, type, quoted, plain, more] = part.exec(text) || [];
+      if (!type) return null;
+      parts.push([type.toLowerCase(), quoted === undefined ? plain.trim().replace(/\\(.)/g, '$1') : quoted.replace(/""/g, '"').replace(/\\(.)/g, '$1'), more === '+']);
+      if (!more) return parts;
+    }
+  }
+  /** Equal for two spellings of one name: from the CN to the country or the other way round, and what "+" joins in any order. */
+  function sameName(parts) {
+    const steps = [[]];
+    for (const [type, value, joined] of parts) {
+      steps.at(-1).push(JSON.stringify([type, value]));
+      if (!joined) steps.push([]);
+    }
+    const said = steps.slice(0, -1).map((step) => step.sort().join('+'));
+    return [said.join(), said.toReversed().join()].sort()[0];
+  }
+  /** An issuer: { text, name, same, owner, unit }, `same` as above. A text without one clear CN or O is its own name. */
+  function readIssuer(text) {
+    const parts = nameParts(text), all = (type) => (parts || []).filter(([t]) => t === type).map(([, value]) => value);
+    const cn = all('cn'), o = all('o'), clear = [cn, o].every((list) => list.length < 2 && list.every((v) => v && !v.startsWith('#')));
+    if (!clear || !(cn.length + o.length)) return { text, name: text, same: text, owner: '', unit: '' };
+    const [name = ''] = cn, [owner = ''] = o;
+    const said = !owner || name.toLowerCase().includes(owner.split(/[\s,]/)[0].toLowerCase());
+    return { text, name: name && !said ? `${owner} ${name}` : name || owner, same: sameName(parts), owner, unit: all('ou').join(', ') };
+  }
+  /** "Let's Encrypt YR1" for "CN=YR1,O=Let's Encrypt,C=US". A name that already says whose it is stands alone, and any other text stays as it is. */
+  const issuerName = (text) => readIssuer(text || '').name;
+  /**
+   * How a list shows its issuers. `texts` are all of them. Different issuers with the same short name get their organization,
+   * their unit or else the full text. Returns a function (text, none) for one cell; the full text is its tooltip.
+   */
+  function issuers(texts) {
+    const read = [...new Set(texts)].filter(Boolean).map(readIssuer), labels = new Map();
+    const distinct = (list, words) => new Set(list.map(words)).size === new Set(list.map((x) => x.same)).size;
+    const behind = (...more) => (x) => { const said = more.map((m) => x[m]).filter(Boolean).join(', '); return said ? `${x.name} (${said})` : x.name; };
+    for (const group of Map.groupBy(read, (x) => x.name).values()) {
+      const words = [behind(), behind('owner'), behind('unit'), behind('owner', 'unit')].find((w) => distinct(group, w)) || ((x) => x.text);
+      for (const x of group) labels.set(x.text, words(x));
+    }
+    // A name can look like another one with its organization behind it, and also like the full text of another one.
+    const alike = () => [...Map.groupBy(read, (x) => labels.get(x.text)).values()].filter((group) => !distinct(group, (x) => labels.get(x.text))).flat();
+    for (let left = alike(); left.length; left = alike()) for (const x of left) labels.set(x.text, x.text);
+    return (text, none = 'Unknown') => html`<span class="break" title="${text}">${labels.get(text) || issuerName(text) || none}</span>`;
+  }
+  /** One issuer that stands alone. */
+  const issuer = (text, none) => issuers([])(text, none);
 
   V.ui = {
-    keyName,
-    $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
+    keyName, issuerName, issuer, issuers,
+    $, html, put, escape, Markup, nextId, clock, day, span, calendarDays, inDays, durationWords, date, dateTime, localTimes, utcText, when, ago, agoText, chip, label, shape, state, environment, rememberFocus,
     ENVIRONMENTS, CERTIFICATE_STATES, shownState, certificateState, certificateStatus, pausedNearExpiry, certificateSchedule,
     expiryState, expiryInner, expiry, fingerprint, shortFp, sameLeaf, namedVersion, leafIdentity, title, tabs, empty, facts, panel, table, fit, slug,
     may, drawFor, inTenant, tenantName, settingOpen, hrefOpen, settingLink, tenantDirectoryReadOnly, canManageTenants, canConvertTenants, role, roleReason, accessWords, roleNames: ROLE_NAMES, button, linkButton, rowMenu, rowMore, rowActions, rowMenuOpen, openModal, closeModal, openEditor, activeEditor, stillOpen, requestModalClose, clearEditorDraft, focusEditor, toast, hideToast, routeChanged,

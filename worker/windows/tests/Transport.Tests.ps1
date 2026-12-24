@@ -5,6 +5,7 @@ BeforeAll {
     . "$base/State.ps1"
     . "$base/Windows.ps1"
     . "$base/Agent.ps1"
+    . "$PSScriptRoot/fixtures/Bridge.ps1"
     Assert-WorkerRuntime
     Initialize-WorkerTls
     $exe = $env:VERNIMP_WORKER_FIXTURE
@@ -25,20 +26,22 @@ BeforeAll {
     $server.StartInfo.RedirectStandardOutput = $true
     $server.StartInfo.RedirectStandardError = $true
     $null = $server.Start()
+    # Read all the time, or the fixture stops at its next message once the pipe is full.
+    $serverErrors = $server.StandardError.ReadToEndAsync()
     # A loaded machine can take much longer to start the process than to answer.
-    function Read-FixtureLine([int] $Milliseconds = 15000) {
+    function Read-FixtureLine([string] $Command = 'start') {
         $read = $server.StandardOutput.ReadLineAsync()
-        if (!$read.Wait($Milliseconds)) { throw 'loopback fixture timed out' }
-        if ([string]::IsNullOrEmpty($read.Result)) { throw ('loopback fixture exited: ' + $server.StandardError.ReadToEnd()) }
+        if (!$read.Wait(120000)) { throw ('loopback fixture timed out on ' + $Command) }
+        if ([string]::IsNullOrEmpty($read.Result)) { $null = $serverErrors.Wait(5000); throw ('loopback fixture exited on ' + $Command + ': ' + $(if ($serverErrors.IsCompleted) { $serverErrors.Result })) }
         return $read.Result
     }
     function Set-Fixture([string]$Command) {
         $server.StandardInput.WriteLine($Command)
         $server.StandardInput.Flush()
-        $answer = Read-FixtureLine
+        $answer = Read-FixtureLine $Command
         if ($answer -cne 'ok') { throw "Loopback fixture rejected a test step: $answer" }
     }
-    $setup = (Read-FixtureLine 60000) | ConvertFrom-Json
+    $setup = (Read-FixtureLine) | ConvertFrom-Json
     $raw = [Convert]::FromBase64String($setup.root)
     $rootFile = Join-Path $TestDrive 'root.cer'
     [IO.File]::WriteAllBytes($rootFile, $raw)
@@ -74,7 +77,7 @@ Describe 'Loopback worker channel with actual Go server code' {
         function Read-Fixture([string] $Command) {
             $server.StandardInput.WriteLine($Command)
             $server.StandardInput.Flush()
-            return (Read-FixtureLine)
+            return (Read-FixtureLine $Command)
         }
         # The console's view of a preflight job once the engine has finished it, or the last one read.
         function Read-SettledPreflight([string] $Job) {
@@ -491,22 +494,9 @@ function Get-WorkerCertificates {
     } finally { $store.Dispose() }
 }
 '@).Replace('__STORE__', $storeName))
-        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
-        $info = [Diagnostics.ProcessStartInfo]::new($powershell, ('-NoLogo -NoProfile -NonInteractive -File "' + (Join-Path $bridgeCode 'Binary-Worker.ps1') + '"'))
-        $info.WorkingDirectory = $bridgeState
-        $info.UseShellExecute = $false
-        $info.RedirectStandardInput = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $bridge = [Diagnostics.Process]::Start($info)
-        $stderr = $bridge.StandardError.ReadToEndAsync()
+        $bridge = Start-TestBridge $bridgeCode $bridgeState
         function Send-Bridge([hashtable] $Request) {
-            $bridge.StandardInput.WriteLine((ConvertTo-Json -InputObject $Request -Compress))
-            $bridge.StandardInput.Flush()
-            $read = $bridge.StandardOutput.ReadLineAsync()
-            if (!$read.Wait(90000)) { throw 'bridge timed out' }
-            if ([string]::IsNullOrEmpty($read.Result)) { $null = $stderr.Wait(5000); throw ('bridge exited on ' + $Request.action + ': ' + $stderr.Result) }
-            $reply = ConvertFrom-Json -InputObject $read.Result
+            $reply = Send-TestBridge $bridge $Request
             if ($reply.PSObject.Properties['failure']) { throw ('bridge ' + $Request.action + ': ' + $reply.failure) }
             return $reply
         }
@@ -550,9 +540,7 @@ function Get-WorkerCertificates {
             $outcome.older = Invoke-BridgeInspection
         } finally {
             Set-Fixture 'normal'
-            try { $bridge.StandardInput.Close() } catch { }
-            if (!$bridge.WaitForExit(30000)) { $bridge.Kill(); $bridge.WaitForExit() }
-            $bridge.Dispose()
+            Stop-TestBridge $bridge
         }
         $outcome.older.PSObject.Properties['details'] | Should -BeNullOrEmpty
         $outcome.current.PSObject.Properties['details'] | Should -Not -BeNullOrEmpty -Because 'the server advertises certificate-details with an explicit inspection inventory lease'
@@ -691,22 +679,9 @@ function Get-WorkerCertificates {
     try { return ,[Security.Cryptography.X509Certificates.X509Certificate2Collection]::new($store.Certificates) } finally { $store.Dispose() }
 }
 '@).Replace('__HOST__', $setup.hostname).Replace('__STORE__', $storeName))
-        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
-        $info = [Diagnostics.ProcessStartInfo]::new($powershell, ('-NoLogo -NoProfile -NonInteractive -File "' + (Join-Path $bridgeCode 'Binary-Worker.ps1') + '"'))
-        $info.WorkingDirectory = $bridgeState
-        $info.UseShellExecute = $false
-        $info.RedirectStandardInput = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $bridge = [Diagnostics.Process]::Start($info)
-        $stderr = $bridge.StandardError.ReadToEndAsync()
+        $bridge = Start-TestBridge $bridgeCode $bridgeState
         function Send-Bridge([hashtable] $Request) {
-            $bridge.StandardInput.WriteLine((ConvertTo-Json -InputObject $Request -Compress))
-            $bridge.StandardInput.Flush()
-            $read = $bridge.StandardOutput.ReadLineAsync()
-            if (!$read.Wait(90000)) { throw 'bridge timed out' }
-            if ([string]::IsNullOrEmpty($read.Result)) { $null = $stderr.Wait(5000); throw ('bridge exited on ' + $Request.action + ': ' + $stderr.Result) }
-            $reply = ConvertFrom-Json -InputObject $read.Result
+            $reply = Send-TestBridge $bridge $Request
             if ($reply.PSObject.Properties['failure']) { throw ('bridge ' + $Request.action + ': ' + $reply.failure) }
             return $reply
         }
@@ -748,9 +723,7 @@ function Get-WorkerCertificates {
             $outcome.after = Invoke-BridgePreflight 'without_initialization'
         } finally {
             Set-Fixture 'normal'
-            try { $bridge.StandardInput.Close() } catch { }
-            if (!$bridge.WaitForExit(30000)) { $bridge.Kill(); $bridge.WaitForExit() }
-            $bridge.Dispose()
+            Stop-TestBridge $bridge
         }
         $outcome.named.Failed | Should -BeFalse
         $outcome.named.View.status | Should -BeExactly 'observed'

@@ -1,6 +1,7 @@
 ; NSIS is the elevated bootstrap. The native wizard receives no arbitrary
-; command line arguments, only the fixed path of vernimp-setup.json beside
-; the EXE, and runs the same policy-checked enrolment as the ZIP.
+; command line arguments, only the path of this EXE, whose name says where the
+; settings are, and that of vernimp-setup.json beside it. It runs the same
+; policy-checked enrolment as the ZIP.
 ; With /S, setup is unattended: no window, no prompt, the exit code is the
 ; result. The raw parameters go to a file in the new protected folder and
 ; Unattended.ps1 parses them against a fixed list. They never reach a
@@ -96,11 +97,11 @@ Section
   IfErrors failed
   !insertmacro Payload
   IfErrors failed
-  ; Forward only the fixed package file beside this installer, never caller arguments.
-  ; The wizard treats its content as untrusted data and fails visibly if it is unusable.
-  StrCpy $R1 ""
+  ; Forward only these two paths, never caller arguments. Read-SetupName in Steps.ps1
+  ; reads the name of this EXE. The content of the file is untrusted data.
+  StrCpy $R1 ' -Program "$EXEPATH"'
   IfFileExists "$EXEDIR\vernimp-setup.json" 0 +2
-  StrCpy $R1 ' -SetupFile "$EXEDIR\vernimp-setup.json"'
+  StrCpy $R1 '$R1 -SetupFile "$EXEDIR\vernimp-setup.json"'
   StrCmp $Unattended 1 unattended
   ; Start the WPF host without allocating a console. The wizard owns the UI.
   nsExec::Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -File "$INSTDIR\Wizard.ps1"$R1'
