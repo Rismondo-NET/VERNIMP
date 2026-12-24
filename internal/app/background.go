@@ -45,14 +45,6 @@ func (a *App) registerBackground(ctx context.Context, scheduler *processwork.Sch
 			}
 		})
 	}
-	destinations := a.destinationPass()
-	g.Add("destinations", 0, func(ctx context.Context) time.Duration {
-		if !a.enterBackground(ctx) {
-			return interval
-		}
-		defer a.admission.leave()
-		return destinations(ctx)
-	})
 	schedule := a.Service.SchedulerPass(interval)
 	every("schedule", interval, func(ctx context.Context) {
 		if !a.work.enter() {

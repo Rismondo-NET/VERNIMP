@@ -71,12 +71,11 @@
       return html`${heading}
         ${panel('Channels', channels.length ? html`<ul class="worklist">${channels.map((c) => {
           const latest = messages.find((m) => m.channel_id === c.id && (m.state === 'sent' || failed(m)));
-          return html`<li class="worklist-row" id="channel-${c.id}">${c.private_addresses_unusable ? chip('warning', 'Edit needed') : latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested')}
+          return html`<li class="worklist-row" id="channel-${c.id}">${latest ? state(latest.state, latest.result) : chip('neutral', 'Not tested')}
             <div class="worklist-body"><div class="worklist-title">${c.name}</div>
               <p>${kinds.find((k) => k.id === c.kind)?.name || c.kind}. Receives every installation alert when it opens and when it closes.</p>
               ${latest?.result?.cause && html`<p>${latest.result.cause.summary}</p>`}</div>
-            <div class="worklist-wait" aria-hidden="true"></div>
-            <div class="worklist-buttons">${act('Send a test message', 'test-installation-channel', c.id)} ${act('Edit…', 'edit-installation-channel', c.id)} ${act('Delete…', 'delete-installation-channel', c.id)}</div></li>`;
+            <div class="worklist-buttons">${act('Send a test message', 'test-installation-channel', c.id)}${V.ui.rowMore(`installation-channel-actions-${c.id}`, c.name, html`${act('Edit…', 'edit-installation-channel', c.id)}${act('Delete…', 'delete-installation-channel', c.id)}`)}</div></li>`;
         })}</ul>` : empty('No channels yet', 'Alerts about the installation appear only in this console. Add a channel so that they reach someone. Channels of a tenant do not receive them.'),
         { flush: true, actions: act('Add a channel…', 'edit-installation-channel', '', 'primary') })}
         ${namesPanel(names)}

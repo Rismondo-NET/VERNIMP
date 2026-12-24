@@ -13,7 +13,6 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
-	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/processwork"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
@@ -126,13 +125,7 @@ func (s *Service) claim(ctx context.Context, tx *sql.Tx, id string) (attempt, pr
 	if ok, err := s.eligible(ctx, tx, id); err != nil {
 		return attempt{}, profile{}, err
 	} else if !ok {
-		// Stop a scheduled replay without claiming that the first attempt
-		// was cancelled. The receiver may already have accepted that one.
-		_, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=NULL,updated_ms=?,
-			state=CASE WHEN state='unknown' THEN state ELSE 'cancelled' END,
-			result=CASE WHEN state='unknown' THEN result ELSE
-			'{"state":"cancelled","steps":[],"cause":{"code":"notification_route_changed","severity":"info","summary":"The alert or routing scope changed before delivery."}}' END
-			WHERE id=? AND state IN ('pending','retrying','unknown')`, store.Ms(s.clk.Now()), id)
+		err := stopWaiting(ctx, tx, s.clk.Now(), "notification_route_changed", "The alert or routing scope changed before delivery.", `id=?`, id)
 		if err == nil {
 			err = s.releaseGroup(ctx, tx, id)
 		}
@@ -298,6 +291,11 @@ func (s *Service) attempt(ctx context.Context, p *profile, m *Message) (r Result
 			return r // The document could not be written. Nothing was sent.
 		}
 	}
+	if m.Overview != nil {
+		if err := s.addOverview(p, m); err != nil {
+			return Result{}.failed(Parked, "message", "notification_message_invalid", "The summary could not be written and was not sent.")
+		}
+	}
 	k := s.kind(p.Kind)
 	if k == nil || validateProfile(*p, k) != nil {
 		return Result{}.failed(Parked, "configuration", "notification_configuration_failed", "The channel settings or secrets are invalid.")
@@ -370,14 +368,6 @@ func (s *Service) test(ctx context.Context, actor, id string, message func(conte
 		c, err := s.channel(ctx, tx, id)
 		if err != nil {
 			return err
-		}
-		if c.PrivateAddressesUnusable {
-			local = Result{}.failed(Parked, "configuration", cause.NotificationChannelUnusable, "Edit the channel. Correct the host or replace the HTTPS URL.")
-			return nil
-		}
-		if c.PrivateAddressesPending {
-			local = Result{}.failed(Parked, "configuration", "notification_addresses_pending", "Delivery is on hold. Add the allowed private addresses or wait for DNS to recover.")
-			return nil
 		}
 		m, err := message(ctx, tx, c)
 		if err != nil {
@@ -477,7 +467,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	var batch []work
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.clk.Now()
-		// A channel change or an address hold can end a group between ticks.
+		// A channel change can end a group between ticks.
 		if err := s.settleGroups(ctx, tx); err != nil {
 			return err
 		}
@@ -491,10 +481,8 @@ func (s *Service) Tick(ctx context.Context) error {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT min(n.rowid) AS oldest FROM notification_outbox n WHERE n.next_ms<=?
-   AND EXISTS(SELECT 1 FROM notification_channels c WHERE c.id=n.channel_id AND c.deleted=0 AND c.private_addresses_pending=0)
+   AND EXISTS(SELECT 1 FROM notification_channels c WHERE c.id=n.channel_id AND c.deleted=0)
    AND NOT EXISTS(SELECT 1 FROM notification_outbox a WHERE a.channel_id=n.channel_id AND a.state='sending')
-   AND NOT EXISTS(SELECT 1 FROM notification_outbox a WHERE a.channel_id=n.channel_id
-     AND a.released_from_address_hold=1 AND a.next_ms IS NOT NULL AND a.rowid<n.rowid)
    GROUP BY n.channel_id ORDER BY oldest LIMIT ?`, store.Ms(s.clk.Now()), deliveryBatch)
 		if err != nil {
 			return err

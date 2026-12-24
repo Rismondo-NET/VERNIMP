@@ -101,7 +101,7 @@ func TestSplitEntryHeartbeat(t *testing.T) {
 	alerts := count()
 	endpoint := vault.NewSecret([]byte("https://127.0.0.1:1/fixture"))
 	defer endpoint.Zero()
-	cellOK(t, beta.Configure(w.ctx, "admin", heartbeat.Settings{Enabled: true, IntervalMinutes: 1, FailureSuffix: "/failed", PrivateAddresses: []string{}}, endpoint))
+	cellOK(t, beta.Configure(w.ctx, "admin", heartbeat.Settings{Enabled: true, IntervalMinutes: 1, FailureSuffix: "/failed"}, endpoint))
 	cellOK(t, beta.Tick(w.ctx, func(context.Context) (bool, bool) { return false, true }))
 	failed, err := beta.Status(w.ctx)
 	cellOK(t, err)

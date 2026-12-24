@@ -383,12 +383,8 @@ func (s *Server) alertCause(ctx context.Context, delivery *alertDelivery, a stor
 		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case "notification_failed":
 		return &causeView{Code: kind, Severity: "error", Summary: a.Message, Evidence: map[string]any{}}, "error", title
-	case cause.DestinationAddressesPending:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case cause.TenantNetworkMissing:
 		return &causeView{Code: kind, Severity: severity, Summary: a.Message, Evidence: map[string]any{}}, severity, title
-	case cause.NotificationChannelUnusable:
-		return &causeView{Code: kind, Severity: "warning", Summary: a.Message, Evidence: map[string]any{}}, "warning", title
 	case cause.ErasureLedgerInvalid, cause.ErasureWALUnconfirmed, cause.ErasuresAfterBackupUnknown:
 		// The sentence says what happened; the alert's message, with the
 		// backup time or the reason, follows as a fact.

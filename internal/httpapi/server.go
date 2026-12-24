@@ -537,6 +537,8 @@ func (s *Server) routes() []route {
 		{put, "/api/v1/notification-rules/{id}", false, authz.Manage, s.updateNotificationRule, scopeTenant, viaSession},
 		{del, "/api/v1/notification-rules/{id}", false, authz.Manage, s.deleteNotificationRule, scopeTenant, viaSession},
 		{get, "/api/v1/notification-outbox", false, authz.Read, s.notificationOutbox, scopeTenant, viaSession},
+		{get, "/api/v1/overview-mail", false, authz.Read, s.overviewMail, scopeTenant, viaSession},
+		{post, "/api/v1/overview-mail/send", false, authz.Manage, s.sendOverviewMail, scopeTenant, viaSession},
 
 		{get, "/api/v1/incidents", false, authz.Read, s.listIncidents, scopeTenant, viaSession},
 		{get, "/api/v1/repairs", false, authz.Read, s.readRepair, scopeTenant, viaSession},

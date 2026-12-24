@@ -51,6 +51,27 @@ The report answers one question for its reader: were the certificates in order? 
 - An address outside the names of the certificate appears as an internal address. System names appear only in the CSV file, and only with **Name the systems in the CSV file** under **Advanced**.
 - Global readers can read and download reports. Administrators change and send them. Accounts limited to teams have no access, because a report has its own selection. The audit log records `customer_report.created`, `.updated`, `.deleted`, `.explained`, `.send` with the SHA-256 of the files, `.provider.updated`, `.retention.changed`, and `report.export.requested` for each download.
 
+## Get one mail a week that says whether anything needs you
+
+Open **Reports → Weekly mail**. The page shows the mail as it would be now, when the next one goes out, and whether the mail server accepted the last one.
+
+**Turn it on.** If a mail server is set up, choose **Turn on…**, check the day and time and confirm. Without one, choose **Set up mail and turn on…**, enter the server and the recipients once, and the mail goes out every Monday at 07:00 in the time zone of your browser. The first notification channel has always come with a weekly summary. That summary is this mail, so on most installations it is already on. Turning on makes a rule of its own and leaves the summaries of other channels as they are.
+
+**What it says.** The first sentence and the subject say how many things need you, with the same number as the Overview. Then follow the certificates that end without a planned renewal, what was solved or cleared, what was renewed and delivered, and what is due before the next mail, including approvals that end. **Done** has every renewal that is complete and every delivery that was seen live. It adds **started by a person** where that is so. A renewal is complete once it is delivered everywhere it is required, and only the mail of that period calls it renewed. A mail covers the time from the last accepted mail to the moment it is written, so a late one has the current state and the next one continues from there. The last line has the head of the audit log. If all is well, it says **Nothing needs you.** and stays short. If a part could not be read, the mail names that part and does not say that all is well. It never quotes text from a device or a CA. The mail has text and HTML, no attachment, no pictures and no tracking.
+
+- **Every week → Change…** offers every day, every week or every month, with the hour and the time zone. The next mail still has everything since the last one. Other events or another channel start afresh. **Recipients → Change…** opens the mail server. Its recipients get the alerts too. For other recipients, add another mail channel under **Settings → Notifications** and select it here.
+- **Send one now to me…** sends the mail as it is now to one address. Nobody else gets it, and the schedule stays.
+- **Turn off…** ends the mail. One that still waits for another attempt is cancelled, also when you delete the rule under **Settings → Notifications**. Alerts are not affected. If other summaries go out by mail, the page names them and leaves them on. Turning it on again starts with Monday at 07:00.
+- **The last mail was not sent** means that VERNIMP gave up on it, with the cause below. It writes one new mail six hours later, or soon after a mail to you or a test message got through. It does not send the old one as well. If the regular time comes first, the regular mail takes its place. An alert stays open until the channel works.
+- After a mail that was not sent, **Send one now to me…** says for the chosen mail server whether VERNIMP then also sends the mail that it could not send through it.
+- **It is not known whether the last mail arrived** means that the mail server broke off after it had the message. VERNIMP repeats that message at most once, with the same Message-ID. It writes no new one, even if the repeat is refused. Use **Send one now to me…** to see whether mail gets through, or ask a recipient.
+- Teams, Slack, ntfy, Gotify and syslog channels of the same rule get the same text. A webhook gets it in `overview`, next to `summary`.
+- A summary rule with an owner team, an environment or selected certificates is not this mail. It keeps its list of events.
+- Links in the mail need the server address under **Settings → Server**.
+- Each tenant has its own mail with its own data. Global readers see the page, administrators change it. Accounts limited to teams have no access.
+
+**After the update to 0.1.44**, every weekly or monthly summary without a filter is this mail. The day, the time and the recipients stay as they were.
+
 ## Save a compliance or live check report as PDF
 
 In **Reports → All certificates → Downloads**, choose **Print / PDF** for **Certificate compliance** or **Live check history**. The report opens in a new tab. Check the UTC snapshot or period and the totals. Select **Print or save PDF…** or use the browser’s Print command. Choose a local PDF destination, landscape orientation and all pages. Turn off browser headers and footers to keep the console URL out of the page margins. Check the preview for repeated column headings and **End of report** on the last page. If the report is incomplete, reopen it before printing. For a large history, try a shorter period.
@@ -2545,15 +2566,25 @@ Automatic endpoint checks and stale-reading warnings follow the latest delivery 
 
 ## Route notifications and repeat open errors
 
+Enter the server or URL of a channel and save it. A server in your own network needs no extra permission, and neither does the receiver of the external heartbeat under **Settings → Monitoring**. VERNIMP refuses only addresses that are never a receiver: loopback, link-local and other special-purpose addresses, and those of cloud metadata services. An added tenant also reaches only the networks assigned to it. Messages that an earlier version held back for a missing entry in **Allowed private addresses** are sent after the update. Mail, webhooks and the heartbeat always need TLS with a certificate that is valid for the server name.
+
 Every alert message names the object, says what is wrong and what to do, and links to the page of that object, on every kind of channel. An agent that stops reporting is named by its host name with its last contact, for example. A resolved message repeats the problem that ended. Messages never quote text from a device or a CA. Open the link for those details. Alerts that were open before the upgrade use the new text in their next reminder and when they resolve.
 
 When four or more alerts of the same kind wait for a channel, they are sent as one message, for example **Failure: 12 hosts**. It lists up to 50 objects with their own links. The same applies to reminders and resolved alerts. **Recent messages** shows the shared message and each alert it covered. If one of the alerts no longer qualifies for the channel before a retry, the shared message is cancelled and the others are sent again. The attempts already made still count. A webhook receives the list in `group`, and `object` is absent.
 
 An agent counts as silent five minutes after its last contact, or five minutes after the server started if that is later. A restart or an outage of the server therefore does not report every agent. Only agents that stay away afterwards are reported.
 
+**When four or more computers go silent at once**, **Overview** and **Alerts** show one row for all of them, not one for each. The row joins alerts that opened no more than ten minutes one after another. It says how many are silent, since when, what they have in common and where to look first:
+
+- If no other computer has contact either, the cause is probably at this server or in front of it. The button leads to the address and port for agents.
+- If a whole network is silent, the row names the network.
+- If VERNIMP refuses the addresses of the computers, the button leads to the device networks.
+
+A person with a limited view sees only the computers they may see, without a comparison with others. A computer whose certificate ends within a week keeps a row of its own with that date. From four on they share one red row. Each computer still has its own alert, and the page of each computer shows it.
+
 **Agent identity expires soon** and **Agent identity expired** are explained under [Agent identity](#agent-identity).
 
-In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary. **Expiry digest** has a separate daily or weekly schedule. Changing the delivery mode or channel kind keeps **Cancel** available.
+In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary, daily, weekly or monthly. Without a filter it is the [weekly mail](#get-one-mail-a-week-that-says-whether-anything-needs-you). **Expiry digest** has a separate daily or weekly schedule. Another name, day or time keeps what a summary has collected. Changing the delivery mode or channel kind keeps **Cancel** available.
 
 **Owner team**, **Environment** and **Only these certificates** narrow the same rule. A message must match all three filters that you set. Every certificate named in a shared alert must match. A delivery must also match the consumer. Requests use the requesting team and environment even before a new certificate exists.
 
@@ -2569,7 +2600,7 @@ Turn on **Also send alerts about VERNIMP and shared systems** to add them to the
 
 **After the upgrade**, existing rules keep their filters and the option is off. A rule limited to an environment starts to receive alerts about agents, CAs, DNS providers and ACME profiles of that environment. A rule limited to a team starts to receive alerts about the agents and connections that only this team uses. If every rule has a filter, nobody received backup, update or sign-in failures before the upgrade, and nobody does until you turn on the option or add a rule without filters. Check **Settings → Notifications** for the warning after the upgrade. The rule that sends these failures needs **Failures** among its events. A summary that is still waiting to be sent during the upgrade can be cancelled. The next one follows as scheduled.
 
-Review **every rule** listed for a channel before sending it to a team. Rules are additive. The first channel starts with two unrestricted rules. Restrict or remove both if that destination should receive only team messages. For a new audience, create a separate channel. Previously queued messages can still arrive after a rule is deleted. The server rechecks the scope recorded on new messages before each attempt, including a scheduled replay after an uncertain result. If the message no longer qualifies, **Outcome unknown** remains visible with no further attempt scheduled. A change in the matching inventory, including agents, connections, CAs, DNS providers and ACME profiles, can cancel a queued digest. The next scheduled digest uses the new inventory.
+Review **every rule** listed for a channel before sending it to a team. Rules are additive. The first channel starts with two unrestricted rules. Restrict or remove both if that destination should receive only team messages. For a new audience, create a separate channel. Previously queued alerts can still arrive after a rule is deleted. A summary that still waits is cancelled. The server rechecks the scope recorded on new messages before each attempt, including a scheduled replay after an uncertain result. If the message no longer qualifies, **Outcome unknown** remains visible with no further attempt scheduled. A change in the matching inventory, including agents, connections, CAs, DNS providers and ACME profiles, can cancel a queued digest. The next scheduled digest uses the new inventory.
 
 For **At once → Failures**, set **Repeat open errors (hours)** to 1–168 or leave it blank to turn reminders off. Each channel needs an accepted failure for that open condition. Repeated rules use the shortest matching interval, measured from the last acceptance. A restart or missed interval produces at most one reminder per condition and channel. Reminders use the latest safe alert details. Closing or reclassifying the alert ends the series. Warnings, expiry errors, unconfirmed messages and failures from before this upgrade do not start a series.
 

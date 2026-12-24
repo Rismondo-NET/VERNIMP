@@ -27,8 +27,12 @@ type Message struct {
 	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
 	Group          *AlertGroup   `json:"group,omitempty"`
 	Report         *ReportRef    `json:"customer_report,omitempty"`
-	mail           *customer.Copy
-	removed        bool // the object of the alert is gone
+	// Overview is what a summary of everything says. Its mail has nothing else.
+	Overview *Overview `json:"overview,omitempty"`
+	// Recipient replaces those of the mail channel for one single mail.
+	Recipient string `json:"recipient,omitempty"`
+	mail      *customer.Copy
+	removed   bool // the object of the alert is gone
 }
 
 // AlertGroup lists the alerts of one kind that share a message.
@@ -78,11 +82,15 @@ type DigestItem struct {
 	At     time.Time     `json:"at"`
 	URL    string        `json:"url"`
 	Cause  *MessageCause `json:"cause,omitempty"`
+	event  string        // that was collected
 }
 
 const ConditionFailed = "notification_failed"
 
 func (m Message) plainText() string {
+	if m.Overview != nil {
+		return m.mail.Text
+	}
 	var b strings.Builder
 	if m.Object != nil {
 		fmt.Fprintf(&b, "%s: %s\n", objectWord(m.Object.Type), m.Object.Name)

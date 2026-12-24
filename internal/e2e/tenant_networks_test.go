@@ -645,17 +645,22 @@ func TestTenantNeverSeesDNSServersOfTheInstallation(t *testing.T) {
 func TestTenantNetworksAgainstInstallationAlerts(t *testing.T) {
 	s := newNetworkSite(t)
 	c := s.enter("alpha")
-	channel := func(name, host string, private ...string) {
+	channel := func(name, host string) {
 		c.must(t, 201, "POST", "/api/v1/installation/notification-channels", map[string]any{"name": name, "kind": "smtp", "settings": map[string]any{
-			"host": host, "port": 25, "tls_mode": "starttls", "from": "vernimp@example.test", "to": []string{"ops@example.test"}, "private_addresses": private}})
+			"host": host, "port": 25, "tls_mode": "starttls", "from": "vernimp@example.test", "to": []string{"ops@example.test"}}})
 	}
-	channel("Mail", "10.91.0.25", "10.91.0.0/16")
+	channel("Mail", "10.91.0.25")
 	s.refused("beta", 409, "the installation itself uses a server in 10.91.0.0/24", network("10.91.0.0/24", "lab", true))
 	if review := s.assign("beta", network("10.91.0.0/24", "lab", false), network("10.92.0.0/24", "lab", true)); review["installation"] != float64(0) {
 		t.Fatalf("review: %v", review)
 	}
+	// The address of a webhook is in its stored URL.
+	c.must(t, 201, "POST", "/api/v1/installation/notification-channels", map[string]any{"name": "Hook", "kind": "webhook", "settings": map[string]any{}, "secrets": map[string]any{"url": "https://10.94.0.9/alerts"}})
+	s.refused("beta", 409, "the installation itself uses a server in 10.94.0.0/24", network("10.94.0.0/24", "lab", true))
+	c.must(t, 200, "PUT", "/api/v1/settings/heartbeat", map[string]any{"enabled": true, "intervalMinutes": 5, "failureSuffix": "", "url": "https://10.95.0.9/ping"})
+	s.refused("beta", 409, "another tenant already connects to addresses in 10.95.0.0/24", network("10.95.0.0/24", "lab", true))
 	s.a.API.SessionCell(s.ctx, "alpha").Service.Guard.Resolver = failingDNS{errors.New("no answer")}
-	channel("Relay", "relay.example.test", "10.93.0.0/16")
+	channel("Relay", "relay.example.test")
 	if review := s.assign("beta", network("10.93.0.0/24", "lab", true)); review["installation"] != float64(1) || review["stops"] != "" {
 		t.Fatalf("review with a name that gives no answer: %v", review)
 	}

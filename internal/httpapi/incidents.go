@@ -248,7 +248,11 @@ func (s *Server) findIncidents(c *call, f *fleet) error {
 	for _, row := range f.incidents {
 		f.finish(row)
 	}
+	if err := s.joinSilent(c.r.Context(), c.readsServer(), f); err != nil {
+		return err
+	}
 	sortIncidents(f.incidents)
+	sortIncidents(f.single)
 	return nil
 }
 
@@ -709,22 +713,10 @@ func (f *fleet) reach(m *member) (out reach) {
 }
 
 func (s *Server) listIncidents(c *call) (int, any, error) {
-	f, certificates, err := s.certificateViews(c, false, false)
+	rows, _, err := s.whatNeedsSomebody(c)
 	if err != nil {
 		return failed(err)
 	}
-	rows := f.needSomebody(certificates)
-	others, err := s.serverMatters(c, f)
-	if err != nil {
-		return failed(err)
-	}
-	if rows, err = s.addSetups(c, f, append(rows, others...)); err != nil {
-		return failed(err)
-	}
-	if err := s.markHidden(c, rows); err != nil {
-		return failed(err)
-	}
-	sortIncidents(rows)
 	count := 0
 	for _, row := range rows {
 		if !row.Hidden {
@@ -735,4 +727,26 @@ func (s *Server) listIncidents(c *call) (int, any, error) {
 		}
 	}
 	return ok(map[string]any{"incidents": list(rows), "count": count})
+}
+
+// whatNeedsSomebody are the rows of the Overview and the certificates behind
+// them. The certificates are answered even when the rows could not be read.
+func (s *Server) whatNeedsSomebody(c *call) ([]*incidentView, []certificateView, error) {
+	f, certificates, err := s.certificateViews(c, false, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := f.needSomebody(certificates)
+	others, err := s.serverMatters(c, f)
+	if err != nil {
+		return nil, certificates, err
+	}
+	if rows, err = s.addSetups(c, f, append(rows, others...)); err != nil {
+		return nil, certificates, err
+	}
+	if err := s.markHidden(c, rows); err != nil {
+		return nil, certificates, err
+	}
+	sortIncidents(rows)
+	return rows, certificates, nil
 }

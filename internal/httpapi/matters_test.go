@@ -102,30 +102,25 @@ func TestTheNumberCountsEveryMatterOnce(t *testing.T) {
 	run(t, s, `INSERT INTO worker_hosts(id,hostname,address,environment,fingerprint,state,created_ms,csr) VALUES('h1','web-01.example.test','192.0.2.10','lab','f1','active',0,''),('h2','web-02.example.test','192.0.2.11','lab','f2','active',0,'')`)
 	run(t, s, `INSERT INTO device_requests(id,host_id,destination,created_ms) VALUES('d1','h1','',0)`)
 	run(t, s, `INSERT INTO device_requests(id,host_id,destination,created_ms,decision,decided_ms,decided_by) VALUES('d2','h2','',0,'approve',1,'admin')`)
-	run(t, s, `INSERT INTO notification_channels(id,name,kind,settings,private_addresses_unusable) VALUES('c1','One','webhook','{}',1),('c2','Two','webhook','{}',1),('c3','Three','webhook','{}',0)`)
-	raise(t, s, "notification_channel", "c2", "notification_failed", nil)
 
 	got := admin()
 	if row := got.row("requests"); !strings.HasPrefix(row.Title, "3 requests wait") || row.Page != "requests" || row.Level != levelAmber {
 		t.Errorf("requests: %+v", row)
 	}
-	if row := got.row("channels"); !strings.HasPrefix(row.Title, "1 notification channel ") || row.Page != "settings/notifications" {
-		t.Errorf("a channel with an alert of its own is counted twice, or not at all: %+v", row)
-	}
-	if len(got.Incidents) != 3 {
+	if len(got.Incidents) != 1 {
 		t.Errorf("rows %v", got.ids())
 	}
 
 	// Who may not decide, or may not read the settings, is not told about them.
 	viewer := mattersOf(t, s, factCall(t.Context(), store.User{ID: "v", Role: string(authz.Viewer)}, ""))
-	if slices.Contains(viewer.ids(), "requests") || !slices.Contains(viewer.ids(), "channels") {
+	if len(viewer.Incidents) != 0 {
 		t.Errorf("a viewer: %v", viewer.ids())
 	}
 	for access, want := range map[string]string{authz.TeamRead: "", authz.TeamManage: "2 requests wait for a decision"} {
 		grants := []store.TeamGrant{{TeamID: "a", Access: access}}
 		ctx := authz.WithReadScope(t.Context(), authz.Scope{Global: authz.Scoped, Teams: grants})
 		team := mattersOf(t, s, factCall(ctx, store.User{ID: "u", Role: string(authz.Scoped), TeamGrants: grants}, ""))
-		if team.row("requests").Title != want || slices.Contains(team.ids(), "channels") {
+		if team.row("requests").Title != want {
 			t.Errorf("%s in one team: %v %q", access, team.ids(), team.row("requests").Title)
 		}
 	}

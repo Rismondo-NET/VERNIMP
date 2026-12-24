@@ -161,8 +161,6 @@
       }),
     },
     notification_failed: plain('alert', 'a notification could not be delivered', 'Open the notification settings, look at the channel’s last result and send a test message.', '#settings/notifications', 'Open notifications'),
-    destination_addresses_pending: serverSummary,
-    notification_channel_unusable: serverSummary,
     audit_chain: serverSummary,
   });
 })();

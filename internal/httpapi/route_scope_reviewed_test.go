@@ -139,6 +139,7 @@ GET /api/v1/notification-channels/{id} tenant session
 GET /api/v1/notification-outbox tenant session
 GET /api/v1/notification-rules tenant session
 GET /api/v1/notification-rules/{id} tenant session
+GET /api/v1/overview-mail tenant session
 GET /api/v1/policy tenant session
 GET /api/v1/policy/renewal-default tenant session
 GET /api/v1/repairs tenant session
@@ -370,6 +371,7 @@ POST /api/v1/mcp/tokens/{id}/delete tenant session
 POST /api/v1/notification-channels tenant session
 POST /api/v1/notification-channels/{id}/test tenant session
 POST /api/v1/notification-rules tenant session
+POST /api/v1/overview-mail/send tenant session
 POST /api/v1/repairs tenant session
 POST /api/v1/requests tenant session
 POST /api/v1/requests/{id}/approve tenant session +platform

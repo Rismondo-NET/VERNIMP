@@ -106,6 +106,7 @@ func reviewedState(path, name string) bool {
 		"internal/notify/conditions.go":                 "explanations systemObjects objectWords objectQueries",
 		"internal/notify/http_transport.go":             "trustedRoots",
 		"internal/notify/installation.go":               "installationAlerts",
+		"internal/notify/overview_mail.go":              "overviewSource overviewTemplate",
 		"internal/notify/scope.go":                      "sharedObjects",
 		"internal/notify/syslog.go":                     "sdEscape cefHeader cefValue",
 		"internal/pki/import.go":                        "ErrPFXPassword",

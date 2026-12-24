@@ -9,8 +9,7 @@ func init() {
 		admin.must(200, "PUT", "/api/v1/settings/metrics", map[string]any{"includeCertificateNames": false})
 		admin.must(200, "PUT", "/api/v1/settings/heartbeat", map[string]any{
 			"enabled": false, "intervalMinutes": 5, "failureSuffix": "/fail",
-			"privateAddresses": []string{"192.168.241.8"},
-			"url":              "https://monitor.example.test/ping",
+			"url": "https://monitor.example.test/ping",
 		})
 		scraper.must(404, "GET", "/metrics", nil)
 		result := admin.must(201, "POST", metricsTokenPath, nil)
