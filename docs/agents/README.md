@@ -1014,7 +1014,7 @@ Uninstalling keeps the identity of the agent, so that a later setup goes on with
 
 1. Uninstall **VERNIMP Agent** as above. If setup says that its service isn't installed yet, or that the agent was uninstalled, there is nothing to uninstall.
 2. In the console, choose **Agents → Install an agent… → Other ways** and download **Agent and scripts (.zip)**. Extract it into a folder that only administrators can change.
-3. In that folder, run `.\Uninstall-Worker.ps1` in Windows PowerShell as an administrator. It deletes the key and the data of the agent. It stops and says why if a change is unfinished. If Windows says that the script is not digitally signed, run `Unblock-File *.ps1` in that folder first: Windows marks downloaded files.
+3. In that folder, run `.\Uninstall-Worker.ps1` in Windows PowerShell as an administrator. It deletes the key and the data of the agent. It stops and says why if a change is unfinished or the records of the agent can't be read. Check the services it names, or all services with a certificate from VERNIMP if it names none, then use `-Force`. If it says that a file can't be deleted, the key is still there: free the file and run the script again. If Windows says that the script is not digitally signed, run `Unblock-File *.ps1` in that folder first: Windows marks downloaded files.
 
 Certificates in use stay. Then run the setup of the other server, or choose **Check again** if it is still open. The computer joins as a new one. You do not have to remove the old computer in the console first. It stays listed until you remove it there, and what was assigned to it does not move to the new one.
 

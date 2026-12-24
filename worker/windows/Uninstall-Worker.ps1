@@ -10,7 +10,9 @@ Set-StrictMode -Version 3
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
 # Work that only this agent can finish keeps its key and its journal.
 function Assert-WorkerSettled([string] $Directory) {
-    $open = @(Get-WorkerUnsettled $Directory (Open-WorkerJournal $Directory))
+    try { $journal = Open-WorkerJournal $Directory }
+    catch { throw 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.' }
+    $open = @(Get-WorkerUnsettled $Directory $journal)
     if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' Status-Worker.ps1 shows more. Let the worker finish it, or check it yourself and use -Force. Clear-WorkerHold.ps1 closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS or Web Application Proxy.') }
 }
 $lock = $null; $operationLock = $null
@@ -35,16 +37,22 @@ try {
         Unregister-WorkerTask $directory
     } $operationLock
     $lock = $locks.Instance; $operationLock = $locks.Operation
-    $journal = Open-WorkerJournal $directory
-    if ($null -ne $journal.Import) {
-        Repair-WorkerJournal $journal
+    # Only -Force gets here with records that can't be read. Then the person is told to check the services.
+    $read = { try { Open-WorkerJournal $directory } catch { if (!$Force) { throw } } }
+    $journal = & $read
+    if ($null -ne $journal -and $null -ne $journal.Import) {
+        try { Repair-WorkerJournal $journal }
+        catch { throw ('An unfinished certificate import can''t be undone: SHA-256 ' + $journal.Import.fingerprint + ' The key and the records of the agent are still there. Check that nothing protects or uses the files in ' + $directory + ', then run this again.') }
+        $journal = & $read
     }
-    foreach ($line in @(Get-WorkerUnsettled $directory (Open-WorkerJournal $directory))) { Write-Host ('Not settled. ' + $line) }
-    Remove-WorkerIdentity $state.key
-    # Leave identity and locks until last; partial failure can be inspected.
+    foreach ($line in @(Get-WorkerUnsettled $directory $journal)) { Write-Host ('Not settled. ' + $line) }
+    # The key goes after the records and before the file that names it: whatever stops this, it can be run again.
     foreach ($entry in Get-ChildItem -LiteralPath $directory -Force) {
-        if ($entry.Name -notin @('identity.json','instance.lock','operation.lock')) { [IO.File]::Delete($entry.FullName) }
+        if ($entry.Name -in @('identity.json','instance.lock','operation.lock')) { continue }
+        try { [IO.File]::Delete($entry.FullName) }
+        catch { throw ('This file can''t be deleted: ' + $entry.FullName + ' The key of the agent is still there. Check who uses or protects the file, then run this again.') }
     }
+    Remove-WorkerIdentity $state.key
     $operationLock.Dispose(); $operationLock = $null
     [IO.File]::Delete((Join-Path $directory 'operation.lock'))
     [IO.File]::Delete((Join-Path $directory 'identity.json'))
@@ -53,7 +61,7 @@ try {
     [IO.Directory]::Delete($directory)
     Write-Host 'Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP.'
 } catch {
-    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'Another agent *') { Write-Host $_.Exception.Message }
+    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *') { Write-Host $_.Exception.Message }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1
 } finally {
