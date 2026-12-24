@@ -54,15 +54,16 @@ export async function discoveryWalk({ page, check, hash, dialogGone, approve, OV
   };
   await hash(page, 'discovery');
   check('discovery: navigation opens the empty inventory with a way to scan jobs',
-    /No sightings yet/.test(await body()) && await page.exists('#main a[href="#discovery/scan-jobs"]'));
+    /Find certificates that VERNIMP does not manage yet/.test(await body()) && await page.exists('#main a[href="#discovery/scan-jobs"]'));
   check('discovery: the empty inventory distinguishes endpoint checks, log watches and host inspection',
-    await page.visible('#main [data-action=monitor-add]') && await page.exists('#main a[href="#agents"]') &&
-    /public issuances/.test(await body()) && /As an administrator/.test(await body()));
+    await page.visible('#main a[href="#discovery/monitored-endpoints"]') && await page.exists('#main a[href="#agents"]') &&
+    /The logs cannot tell which certificate is in use/.test(await body()) && /As an administrator/.test(await body()));
   await page.shot('discovery-empty-1280');
   await page.size(390, 844);
-  check('discovery: empty inventory fits at 390 px and explains the limits of an empty list',
-    (await page.eval(OVERFLOW)).scroll <= 0 && /still be in use/.test(await body()));
+  check('discovery: empty inventory fits at 390 px and says what a scan does',
+    (await page.eval(OVERFLOW)).scroll <= 0 && /It changes nothing/.test(await body()));
   await page.size(1280, 900);
+  await hash(page, 'discovery/monitored-endpoints');
   await page.click('#main [data-action=monitor-add]');
   await page.fill('#monitor-endpoint-form-address', 'example.test:443');
   await page.fill('#monitor-endpoint-form-expiryDays', '7, 7');

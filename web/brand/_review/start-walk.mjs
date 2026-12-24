@@ -177,7 +177,7 @@ export async function startWalk(c) {
   console.log('\n-- set-up --');
   // A new administrator lands in the setup guide.
   await hash(page, 'overview');
-  check('overview: without a certificate it offers the ways to begin', /No certificate is managed yet/.test(await page.text('#main h1')) && (await page.eval(`[...document.querySelectorAll('.ways a')].map((a) => a.hash).join()`)).endsWith('#secure,#discovery'), await page.text('#main'));
+  check('overview: without a certificate it offers the ways to begin', /No certificate is managed yet/.test(await page.text('#main .page-title')) && (await page.eval(`[...document.querySelectorAll('.ways a')].map((a) => a.hash).join()`)).endsWith('#secure,#discovery'), await page.text('#main'));
   await page.shot('overview-empty-dark-1280');
   await hash(page, 'reports/inventory');
   check('reports: empty inventory offers an administrator a certificate form', /No certificate events in the next 90 days/.test(await page.text('#main')) &&
@@ -266,7 +266,7 @@ export async function startWalk(c) {
   await submitForm(page, 'connection-form');
   await page.wait(`/^#secure\\/system\\//.test(location.hash) && document.querySelector('[data-place]')`, 'what the new system uses today', 30000);
   const connection = (await get('/api/v1/connection-profiles')).connectionProfiles[0];
-  check('connection: saving leads to the certificate of the system, whose places were read from it', /Secure Lab firewall/.test(await page.text('#main h1')) && await page.eval(`document.querySelectorAll('[data-place]').length`) > 1, await page.text('#main'));
+  check('connection: saving leads to the certificate of the system, whose places were read from it', /Add a certificate to Lab firewall/.test(await page.text('#main h1')) && await page.eval(`document.querySelectorAll('[data-place]').length`) > 1, await page.text('#main'));
   check('connection: the first sign-in after saving records the device', !!connection.deviceIdentity);
   await hash(page, `consumers/connections/${connection.id}`);
   const reached = await page.text('#main');
@@ -340,7 +340,7 @@ export async function startWalk(c) {
   await page.shot('secure-wrong-password-dark-1280');
   await page.fill('#secure-password', ADMIN.password);
   await page.click(start);
-  await page.wait(`/is secured|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the firewall to be secured', 90000);
+  await page.wait(`/serves the new certificate|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the firewall to be secured', 90000);
   check('secured: the page says what was seen on the wire, by which certificate', /serves the new certificate/.test(await page.text('#main')) && await page.exists(`#main a[href="#certificates/${certificateId}"]`), await page.text('#main'));
   await page.shot('secure-done-dark-1280');
   const paired = (await approvalsNow()).find((x) => x.action === 'pair');

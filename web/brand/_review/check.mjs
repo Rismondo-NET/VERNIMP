@@ -395,7 +395,7 @@ async function walk({ part, name, dev, server, browser }) {
     const error = await p.text(`#${formId}-error`);
     if (error) throw new Error(`form ${formId} refused: ${error}`);
   };
-  const chips = (p, selector = '#main') => p.eval(`[...document.querySelectorAll(${JSON.stringify(selector + ' .state')})].map(c=>c.textContent.replace(/\\s+/g,' ').trim())`);
+  const chips = (p, selector = '#main') => p.eval(`[...document.querySelectorAll(${JSON.stringify(`${selector} :is(.state, .tag)`)})].map(c=>c.textContent.replace(/\\s+/g,' ').trim())`);
   const confirmDialog = async (p, expectHeading) => {
     await p.wait(`document.querySelector('#modal').open`, 'the dialog to open');
     // The dialog asks the server first whether this needs an approval; it is ready when it knows.

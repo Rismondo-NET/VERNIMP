@@ -247,7 +247,7 @@ export async function productionWalk(c) {
   await page.click('#binding-form-submit');
   await confirmDialog(page, 'Approve: Pair Production shop');
   const pair = await text('#modal');
-  check('pairing (production): the dialog says it is a production action and names both objects with Production', /This changes something in production/.test(pair) && (await page.eval(`[...document.querySelectorAll('#modal .approval-objects .status-chip')].filter(c=>c.textContent.trim()==='Production').length`)) >= 2, pair.slice(0, 400));
+  check('pairing (production): the dialog says it is a production action and names both objects with Production', /This changes something in production/.test(pair) && (await page.eval(`[...document.querySelectorAll('#modal .approval-objects .tag')].filter(c=>c.textContent.trim()==='Production').length`)) >= 2, pair.slice(0, 400));
   check('pairing (production): approves the named objects without requiring a typed name', !(await page.exists('#approval-confirm')));
   await approve(page);
   await dialogGone(page);
@@ -375,8 +375,8 @@ export async function productionWalk(c) {
   await contrastHere('standing approval expiry warning');
   await page.fill('#standing-form-reason', 'Check: unattended renewal of the production shop');
   await page.click('#standing-form-submit');
-  await page.wait(`/refused/i.test(document.querySelector('[data-field=password] .field-error')?.textContent||'')`, 'the refusal of the standing approval at the password field');
-  check('standing approval: a wrong password is refused at the cleared, focused password field, the form keeps what was typed', /Nothing was approved/.test(await text('[data-field=password] .field-error')) && (await text('#standing-form-error')) === '' && (await page.eval(`document.activeElement?.id`)) === 'standing-form-password' && (await page.eval(`document.querySelector('#standing-form-ownPassword').value`)) === '' && (await page.eval(`document.querySelector('#standing-form-reason').value`)).startsWith('Check:') && (await page.eval(`document.querySelector('#standing-form [name=bindingIds]').checked`)), await text('[data-field=password] .field-error'));
+  await page.wait(`/refused/i.test(document.querySelector('[data-field=ownPassword] .field-error')?.textContent||'')`, 'the refusal of the standing approval at the password field');
+  check('standing approval: a wrong password is refused at the cleared, focused password field, the form keeps what was typed', /Nothing was approved/.test(await text('[data-field=ownPassword] .field-error')) && (await text('#standing-form-error')) === '' && (await page.eval(`document.activeElement?.id`)) === 'standing-form-ownPassword' && (await page.eval(`document.querySelector('#standing-form-ownPassword').value`)) === '' && (await page.eval(`document.querySelector('#standing-form-reason').value`)).startsWith('Check:') && (await page.eval(`document.querySelector('#standing-form [name=bindingIds]').checked`)), await text('[data-field=ownPassword] .field-error'));
   await sleep(7000);
   await page.fill('#standing-form-ownPassword', ADMIN.password);
   await page.click('#standing-form-submit');

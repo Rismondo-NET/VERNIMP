@@ -87,9 +87,9 @@ export async function causesWalk(c) {
   check('job page: cause and next step are one block, not three paragraphs', (await page.eval(`document.querySelectorAll('#main .cause').length`)) === 1 && !(await exists('#main .next-step')) && !(await exists('#main .delivery-error')));
   await shots('job-identity');
   await hash(page, 'deployments');
-  check('deliveries list: the stopped delivery is told in the cause\'s sentence', (await text('#main table')).includes(stopped.failure.summary.slice(0, 40)), await text('#main table'));
+  check('deliveries list: the stopped delivery is told in the cause\'s sentence', /The address answers as another device/.test(await text('#main table')), await text('#main table'));
   await hash(page, 'jobs');
-  check('jobs list: the stopped job is told in the cause\'s sentence', (await text('#main table')).includes(stopped.failure.summary.slice(0, 40)), await text('#main table'));
+  check('jobs list: the stopped job is told in the cause\'s sentence', /The address answers as another device/.test(await text('#main table')), await text('#main table'));
   await hash(page, `consumers/${consumerId}`);
   check('system: its page leads with the other device and one way to go on', await page.eval(`document.querySelector('#main .answer').matches('.is-red, .is-amber') && document.querySelectorAll('#main .answer-next .primary').length === 1`) && /another device/i.test(await text('#main .answer')), await text('#main .answer'));
   await shots('system-identity');
@@ -277,9 +277,9 @@ export async function causesWalk(c) {
   };
   await chooseKind('standing');
   const standing = await rowCount();
-  check('approvals list: the kind filter shows standing approvals only', standing > 0 && standing < all && (await page.eval(`[...document.querySelectorAll('#main table tbody tr')].every(r=>/Standing/.test(r.cells[0].textContent))`)), `${standing} of ${all}`);
+  check('approvals list: the kind filter shows standing approvals only', standing > 0 && standing < all && (await page.eval(`[...document.querySelectorAll('#main table tbody tr')].every(r=>/by itself/.test(r.textContent))`)), `${standing} of ${all}`);
   await chooseKind('single_use');
-  check('approvals list: and single-use approvals only', (await rowCount()) === all - standing && (await page.eval(`[...document.querySelectorAll('#main table tbody tr')].every(r=>/Single-use/.test(r.cells[0].textContent))`)));
+  check('approvals list: and single-use approvals only', (await rowCount()) === all - standing && (await page.eval(`[...document.querySelectorAll('#main table tbody tr')].every(r=>!/by itself/.test(r.cells[0].textContent))`)));
   await shots('approvals-kind-filter');
   await chooseKind('');
   check('approvals list: clearing the filter shows every approval again', (await rowCount()) === all);

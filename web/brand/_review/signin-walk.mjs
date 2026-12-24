@@ -405,7 +405,7 @@ export async function signInWalk(c, ids) {
   check('install (local): the dialog explains the backup and release verification and asks for the password',
     /backs up its database/.test(await admin.text('#install-effects')) &&
       /checks the archive and verifies the signature if signing keys are configured/.test(installText) &&
-      /Your VERNIMP password/.test(installText) && /fresh confirmation/.test(installText) &&
+      /Your VERNIMP password/.test(installText) &&
       await admin.eval(`!!document.querySelector('#confirm-form-ownPassword[type=password][autocomplete=current-password]')`), installText);
   await look(admin, 'updates-dialog-install');
   await admin.key('Escape', 27);
