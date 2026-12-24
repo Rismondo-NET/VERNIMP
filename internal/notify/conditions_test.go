@@ -21,6 +21,14 @@ import (
 // alertCase is one kind of alert: the object it is raised on and its condition.
 type alertCase struct{ kind, id, condition string }
 
+// evidence is what the alert itself says of its object, if no row names it.
+func (c alertCase) evidence() map[string]any {
+	if c.kind == "found_certificate" {
+		return map[string]any{"certificateName": "wiki.example.test", "sighting": "sight_1"}
+	}
+	return map[string]any{}
+}
+
 // raisedAlerts names what each place in the source raises. A new place, or a
 // changed one, fails TestEveryRaisedAlertIsExplained until it is listed here
 // and conditions.go gives it a text, a name and a link.
@@ -101,16 +109,17 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/local_expiry.go | "certificate" | ConditionExpiring`:                            {{"certificate", "a", "expiring"}},
 	`lifecycle/local_expiry.go | "consumer" | key.condition`: {{"consumer", "target", "live_stale:bind"}, {"consumer", "target", "live_expiring:bind"},
 		{"consumer", "target", "delivery_window_expiry:bind"}, {"consumer", "target", "delivery_window_invalid"}},
-	`lifecycle/host_certificates.go | "worker_host" | k.condition`:         {{"worker_host", "host-1", "unmanaged_expiring:" + strings.Repeat("a", 64)}},
-	`lifecycle/managed_probe.go | "consumer" | condition`:                  {{"consumer", "target", "live_expiring:bind"}},
-	`lifecycle/renewal.go | "certificate" | conditionClockSkew`:            {{"certificate", "a", "clock_skew"}},
-	`lifecycle/renewal.go | "certificate" | conditionRenewalNotExtended`:   {{"certificate", "a", "renewal_not_extended"}},
-	`lifecycle/renewal.go | "certificate" | conditionRenewalTooSoon`:       {{"certificate", "a", "renewal_too_soon"}},
-	`lifecycle/tenant_networks.go | "system" | cause.TenantNetworkMissing`: {{"system", "tenant_networks", cause.TenantNetworkMissing}},
-	`lifecycle/scheduler_alerts.go | "certificate" | ConditionExpiring`:    {{"certificate", "a", "expiring"}},
-	`monitor/manual.go | "certificate" | cause.ManualCSRReady`:             {{"certificate", "a", cause.ManualCSRReady}},
-	`monitor/probe.go | ObjectType | condition`:                            {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.DiscoveryScanRefused}},
-	`monitor/probe.go | ObjectType | cause.DiscoveryExpired`:               {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}},
+	`lifecycle/host_certificates.go | "worker_host" | k.condition`:             {{"worker_host", "host-1", "unmanaged_expiring:" + strings.Repeat("a", 64)}},
+	`lifecycle/found_certificates.go | foundCertificate | cause.FoundExpiring`: {{"found_certificate", strings.Repeat("a", 64), cause.FoundExpiring}},
+	`lifecycle/managed_probe.go | "consumer" | condition`:                      {{"consumer", "target", "live_expiring:bind"}},
+	`lifecycle/renewal.go | "certificate" | conditionClockSkew`:                {{"certificate", "a", "clock_skew"}},
+	`lifecycle/renewal.go | "certificate" | conditionRenewalNotExtended`:       {{"certificate", "a", "renewal_not_extended"}},
+	`lifecycle/renewal.go | "certificate" | conditionRenewalTooSoon`:           {{"certificate", "a", "renewal_too_soon"}},
+	`lifecycle/tenant_networks.go | "system" | cause.TenantNetworkMissing`:     {{"system", "tenant_networks", cause.TenantNetworkMissing}},
+	`lifecycle/scheduler_alerts.go | "certificate" | ConditionExpiring`:        {{"certificate", "a", "expiring"}},
+	`monitor/manual.go | "certificate" | cause.ManualCSRReady`:                 {{"certificate", "a", cause.ManualCSRReady}},
+	`monitor/probe.go | ObjectType | condition`:                                {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.DiscoveryScanRefused}},
+	`monitor/probe.go | ObjectType | cause.DiscoveryExpired`:                   {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}},
 	`monitor/probe.go | ObjectType | code`: {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}, {"monitored_endpoint", "endpoint", cause.DiscoveryExpiring},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryWeakKey}, {"monitored_endpoint", "endpoint", cause.DiscoveryWeakSignature}, {"monitored_endpoint", "endpoint", cause.DiscoveryNameMismatch},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryChainIncomplete}, {"monitored_endpoint", "endpoint", cause.DiscoveryChainUntrusted}, {"monitored_endpoint", "endpoint", cause.DiscoverySelfSigned},
@@ -140,7 +149,7 @@ var raisedAlerts = map[string][]alertCase{
 var alertLinks = map[string]string{
 	"acme_profile_account": "settings/acme/enroll", "agent_release": "settings/updates", "approval": "approvals", "ca_profile": "settings/ca?profile=ca", "ca_profile issuing": "settings/ca/vernimp/issuing",
 	"certificate": "certificates/a", "connection_profile": "consumers/connections/p", "consumer": "consumers/target", "customer_report": "reports/report/2026-11", "discovery_ct_watch": "discovery/ct-watches/watch",
-	"discovery_scan_job": "discovery/scan-jobs", "dns_profile": "settings/dns?profile=dns", "dns_record": "settings/dns?profile=dns", "job": "jobs/issue-a",
+	"discovery_scan_job": "discovery/scan-jobs", "dns_profile": "settings/dns?profile=dns", "dns_record": "settings/dns?profile=dns", "found_certificate": "discovery/sightings/sight_1", "job": "jobs/issue-a",
 	"monitored_endpoint": "discovery/monitored-endpoints/endpoint", "notification_channel": "settings/notifications", "release": "settings/updates", "scep_profile": "settings/scep/scep", "sign_in": "settings/signin", "system_setup": "secure/setup",
 	"tenant": "settings/tenants", "worker_host": "hosts/host-1",
 }
@@ -245,7 +254,7 @@ func TestEveryRaisedAlertIsExplained(t *testing.T) {
 		for _, c := range raisedAlerts[call] {
 			code, _, _ := strings.Cut(c.condition, ":")
 			covered[code] = true
-			m, err := s.alert(ctx, s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
+			m, err := s.alert(ctx, s.db.SQL(), c.kind, c.id, c.condition, c.evidence())
 			checkRouting(t, err)
 			at := c.kind + "/" + c.condition
 			entry, ok := explain(code, c.kind, nil)
@@ -375,7 +384,7 @@ func TestTenantAlertLinksOpenInTheTenant(t *testing.T) {
 	}
 	for _, cases := range raisedAlerts {
 		for _, c := range cases {
-			m, err := s.alert(t.Context(), s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
+			m, err := s.alert(t.Context(), s.db.SQL(), c.kind, c.id, c.condition, c.evidence())
 			checkRouting(t, err)
 			for _, page := range serverPages {
 				if strings.Contains(m.URL, "#"+page) || strings.Contains(m.NextAction, pageNames[page]) {

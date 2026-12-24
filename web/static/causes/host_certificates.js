@@ -7,6 +7,7 @@
 
   register({
     unmanaged_expiring: { icon: 'clock', short: 'a certificate outside VERNIMP expires' },
+    found_expiring: { icon: 'clock', short: 'a found certificate expires' },
   });
 
   // Where the repair is on the host itself. Any other service has one sentence in the host page's list.
@@ -87,7 +88,7 @@
     const { html, table, fit, button, when, may } = V.ui;
     const change = (label, name, data) => may('manage') && !V.api.isSample() && button(html`${label}<span class="visually-hidden"> about ${name}</span>`, { action: 'host-certificate-watch', data, tone: 'link' });
     const now = (n) => n ? many(n) : html`<span class="muted">None</span>`;
-    return html`<p>These are certificates outside VERNIMP that services on your computers use. Certificates that VERNIMP manages always warn.</p>
+    return html`<p>These are certificates outside VERNIMP that services on your computers use or that a scan found. Certificates that VERNIMP manages always warn.</p>
       ${choices.length ? table(['Certificates', 'Computers', fit('Covers now'), 'Chosen by', ''], choices.map((c) => [html`<div>${choiceWords(c)}</div>`,
         c.hostId ? html`<a class="break" href="#hosts/${encodeURIComponent(c.hostId)}">${c.host || 'Computer'}</a>` : 'All computers', now(c.count), html`${c.by}<small>${when(c.at)}</small>`,
         change('Warn again', c.name || c.host || 'this certificate', { id: c.hostId || '', covers: c.covers, value: c.value })]), 'Chosen by an administrator')

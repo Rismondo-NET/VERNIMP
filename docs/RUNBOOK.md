@@ -1545,7 +1545,23 @@ One host opens at most 20 of these alerts, for the certificates that expire firs
 - **Handled elsewhere…** asks what somebody else renews: each certificate of the service, each certificate from the issuer, or only this one, on this computer or on all of them. Before saving it says how many warnings end now, and which service on this computer uses the same certificate and still warns. What is quiet already is not offered. A choice about a service or an issuer also covers the certificates that come later, so nobody is warned if their renewal fails. VERNIMP 0.1.44 and later know the issuer after the next inspection. After a choice about one certificate, its replacement gets its own warning.
 - **Turn off for this computer…** under **Agent diagnostics** on the page of the computer stops the warning for every certificate there that VERNIMP does not manage.
 
-**Settings → Renewal policy → Certificates VERNIMP does not warn about** lists every choice with who made it, when, and how many certificates it covers now. **Warn again** takes it back.
+**Settings → Renewal policy → Certificates VERNIMP does not warn about** lists every choice with who made it, when, and how many certificates it covers now. A certificate counts once for each choice that covers it, whether an agent reported it or a scan found it. What a scan found counts for 31 days after it was last seen. **Warn again** takes it back.
+
+### A found certificate expires soon
+
+A scan finds certificates that nobody renews. **Found certificate expires soon** opens once for each certificate, however many places serve it, when less time is left than **Warn this many days before a certificate expires**. A short-lived certificate warns in the last third of its life. The alert names the certificate, its end, the first places and the time of the last check. After the end its title is **Found certificate has ended**.
+
+The alert says what a place served at its last check, never what it serves now. A check counts if VERNIMP really asked, at most 31 days ago. A check that VERNIMP refused, or that has not ended, changes nothing. The cleanup of old records does not change what a place served last. After the update to this version, a place warns once its next check has really seen the certificate. The alert closes when the last check of every place saw another certificate or got no answer, when the scan is paused or deleted, when the address is taken out of the scan, or when VERNIMP manages the certificate. If VERNIMP has the certificate only in the archive, the warning stays, because nothing renews it.
+
+There is no such alert while a watched service or a computer has an open alert about the end of the certificate. If a watched service opens its alert later, the one about the found certificate closes. If somebody chooses **Handled elsewhere…** for only one computer, a place that a scan found still warns. Certificates known only from public logs never open one.
+
+While 20 alerts are open for certificates that expire soon, no other one opens for those. The next one to end comes first. The same counts for certificates that have ended. Open alerts stay, so there can be more than 20 after certificates end. The first alert says how many more certificates there are. A certificate that ended more than 31 days ago opens no alert. **Discovery** lists them all. Alerts that open together go out as one message from four alerts on.
+
+VERNIMP looks after every run of a scan and every five minutes. Choose **Open found certificate**:
+
+- **Let VERNIMP manage it…** takes the certificate over.
+- **Watch this service…** checks the place regularly. The watched service then warns instead.
+- **Handled elsewhere…** stops the warning, for this certificate or for each certificate from its issuer. The choice counts for all computers too, and it is in the same list under **Settings → Renewal policy**. **Warn again** takes it back.
 
 ### The certificate of the Microsoft Entra private network connector
 

@@ -508,7 +508,7 @@ test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, captur
         claim: { certificateId: certificate.id, draft: { ...endpoint, mode: 'adapter', consumerId: consumer.id,
           kind: 'service', params: { site: 'Example & Co' } } } };
       Object.assign(answers, {
-        'discovery/sightings/s1': sighting, 'discovery/sources': { items: [] }, 'discovery/monitored-endpoints': { endpoints: [] },
+        'discovery/sightings/s1': sighting, 'discovery/sources': { items: [] }, 'discovery/monitored-endpoints': { endpoints: [] }, 'certificates-elsewhere': { choices: [] },
         'consumers/target': consumer, consumers: { consumers: [consumer] }, 'certificates/cert': certificate,
         certificates: { certificates: [{ ...certificate, id: 'other', name: 'Other' }, certificate] },
         adapters: { adapters: [{ type: 'test', capabilities: {}, binding_kinds: [

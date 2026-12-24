@@ -256,6 +256,12 @@ func (s *Service) probe(ctx context.Context, j engine.Job) error {
 			return err
 		}
 		if got == nil {
+			// It was asked and showed no certificate, unless VERNIMP refused.
+			if !refusedHere(code) {
+				if err := s.Discovery.RecordNoAnswer(ctx, tx, current.Host, current.Port, current.Protocol, current.SNI); err != nil {
+					return err
+				}
+			}
 			return s.unreachable(ctx, tx, j, current, code)
 		}
 		if err := s.Discovery.RecordProbe(ctx, tx, *got, current.SNI); err != nil {
@@ -263,6 +269,12 @@ func (s *Service) probe(ctx context.Context, j engine.Job) error {
 		}
 		return s.observed(ctx, tx, j, current, expected, got.Fingerprint, got.ChainPEM, got.Facts)
 	})
+}
+
+// refusedHere: a refusal by VERNIMP says nothing about the system. It is no failure
+// of it, and store.MonitorStatus reads it as not checked.
+func refusedHere(code string) bool {
+	return code == cause.MonitorAddressRefused || code == cause.DiscoveryScanRefused
 }
 
 func jitter(wait time.Duration, id, sample string) time.Duration {
@@ -278,9 +290,7 @@ func (s *Service) reschedule(ctx context.Context, tx *sql.Tx, e Endpoint, sample
 }
 
 func (s *Service) unreachable(ctx context.Context, tx *sql.Tx, j engine.Job, e Endpoint, code string) error {
-	// A refusal by VERNIMP says nothing about the system. It is no failure of
-	// it, and store.MonitorStatus reads it as not checked.
-	refused := code == cause.MonitorAddressRefused || code == cause.DiscoveryScanRefused
+	refused := refusedHere(code)
 	failures := e.failures
 	wait := time.Duration(e.IntervalSeconds) * time.Second
 	status := "needs_attention"

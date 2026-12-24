@@ -37,6 +37,7 @@ var pageSources = []struct {
 	{"discovery/ct-watches/", []string{"views-discovery.js"}},
 	{"discovery/monitored-endpoints/", []string{"views-monitor.js"}},
 	{"discovery/scan-jobs", []string{"views-discovery.js"}},
+	{"discovery/sightings/", []string{"views-discovery.js", "causes/host_certificates.js"}},
 	{"discovery/sources", []string{"views-discovery.js"}},
 	{"reports/", []string{"views-customer-reports.js"}},
 	{"history", []string{"views-ops.js"}},
@@ -146,7 +147,7 @@ func TestAlertTextsMatchTheConsole(t *testing.T) {
 		for _, cases := range raisedAlerts {
 			for _, c := range cases {
 				at := tenant + " " + c.kind + "/" + c.condition
-				got, err := s.Explain(t.Context(), s.db.SQL(), store.Alert{ObjectType: c.kind, ObjectID: c.id, Condition: c.condition})
+				got, err := s.Explain(t.Context(), s.db.SQL(), store.Alert{ObjectType: c.kind, ObjectID: c.id, Condition: c.condition, RenewalEvidence: c.evidence()})
 				checkRouting(t, err)
 				if got.Title == "" || strings.Contains(got.Title, "_") || got.Summary == "" || got.NextStep == "" || got.Page == "" || got.PageName == "" || got.ObjectName == "" || got.Removed {
 					t.Errorf("%s: %+v", at, got)
@@ -158,7 +159,7 @@ func TestAlertTextsMatchTheConsole(t *testing.T) {
 					text = tenantNext[code]
 				}
 				checkText(t, at, text, got.Page)
-				m, err := s.alert(t.Context(), s.db.SQL(), c.kind, c.id, c.condition, map[string]any{})
+				m, err := s.alert(t.Context(), s.db.SQL(), c.kind, c.id, c.condition, c.evidence())
 				checkRouting(t, err)
 				if page, _, _ := strings.Cut(got.Page, "?binding="); m.Title != got.Title || m.NextAction != got.NextStep || !strings.Contains(m.URL, "/#"+page) {
 					t.Errorf("%s: the message and the console differ: %+v and %+v", at, m, got)

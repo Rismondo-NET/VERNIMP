@@ -478,7 +478,7 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	rolledBack := false
 	var services, host string
 	switch code {
-	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
+	case cause.ManualCSRReady, "chain_problem", "name_mismatch", "expiring", cause.UnmanagedExpiring, cause.FoundExpiring, "live_stale", "live_expiring", "delivery_window_expiry", "delivery_window_invalid", "renewal_not_extended", cause.ApprovalMissing, ApprovalDue, cause.HostIdentityExpiring, cause.HostIdentityCopied, cause.HostIdentityReturned, cause.NameUnreachable:
 		sev = "warning"
 	case cause.SetupWaits:
 		sev = "warning"
@@ -623,6 +623,9 @@ func (s *Service) alert(ctx context.Context, q store.Querier, kind, id, conditio
 	}
 	if code == cause.UnmanagedExpiring {
 		summary = unmanagedSummary(ev, o.Name, summary)
+	}
+	if code == cause.FoundExpiring {
+		summary = foundSummary(ev, o.Name, summary)
 	}
 	m.Cause = &MessageCause{Code: code, Severity: sev, Summary: at(services, host, summary), Evidence: safe}
 	switch {

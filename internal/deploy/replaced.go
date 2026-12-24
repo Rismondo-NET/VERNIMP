@@ -65,13 +65,14 @@ func replacedAt(connectionID string, a adapters.Adapter, key string, st adapters
 	r := &store.Replaced{ConnectionID: connectionID, Key: key, Current: slices.Clone(st.Bindings[key]), Fingerprint: st.Fingerprints[key], Notice: a.Manifest().Capabilities.LossyRollbackNotice}
 	slices.Sort(r.Current)
 	if leaf := st.Leaves[key]; leaf != nil {
-		r.Issuer, r.Names, r.NotAfter = issuerName(leaf), leaf.DNSNames, leaf.NotAfter.UTC()
+		r.Issuer, r.Names, r.NotAfter = IssuerName(leaf), leaf.DNSNames, leaf.NotAfter.UTC()
 		r.SelfSigned = bytes.Equal(leaf.RawIssuer, leaf.RawSubject)
 	}
 	return r
 }
 
-func issuerName(leaf *x509.Certificate) string {
+// IssuerName is the one name that people know an issuer by, as an agent reports it.
+func IssuerName(leaf *x509.Certificate) string {
 	switch {
 	case leaf.Issuer.CommonName != "":
 		return leaf.Issuer.CommonName

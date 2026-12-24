@@ -133,9 +133,9 @@
       onSuccess: () => done('Warnings stopped. Settings, Renewal policy lists what is quiet.') });
   });
   V.actions.register('host-certificate-watch', async (el) => {
-    const { id, covers, value } = el.dataset;
+    const { id, covers, value, quiet } = el.dataset;
     await setElsewhere({ ...(id && { hostId: id }), covers, value, elsewhere: false });
-    toast('VERNIMP warns again.');
+    toast(quiet ? 'Choice removed. The other choice still keeps this certificate quiet.' : 'VERNIMP warns again.');
     return V.app.reload();
   });
   function serviceCatalogue(discovery, h, services = []) {

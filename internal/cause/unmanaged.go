@@ -1,6 +1,9 @@
 package cause
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // UnmanagedExpiring: a service on a host uses a certificate that VERNIMP does
 // not manage, and it ends soon or has ended.
@@ -22,4 +25,26 @@ func UnmanagedSentence(services, computer, name, end string, ended bool) string 
 		ends = "ended"
 	}
 	return services + " on " + computer + " " + verb + " " + what + " " + ends + " on " + end + ". VERNIMP does not manage it."
+}
+
+// FoundExpiring: places on the network served a certificate at their last check
+// that VERNIMP does not manage, and it ends soon or has ended.
+const FoundExpiring = "found_expiring"
+
+// FoundSentence says where a certificate was served at the last check, never
+// that it is served now. places names some of the count places. others is how
+// many more certificates like it have no alert of their own.
+func FoundSentence(name, end string, ended bool, checked, places string, count, others int) string {
+	ends, last := "ends", "At the last check on "
+	if ended {
+		ends = "ended"
+	}
+	if count > 1 {
+		last = "At the last checks, up to "
+	}
+	text := "The certificate " + name + " " + ends + " on " + end + ". " + last + checked + ", it was served at " + places + ". VERNIMP does not manage it."
+	if others > 0 {
+		text += " More like it without an alert of their own: " + strconv.Itoa(others) + ". Discovery lists them all."
+	}
+	return text
 }

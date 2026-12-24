@@ -81,7 +81,7 @@ func combinedTables() []projectionTable {
 		{"discovery_policy", "id:i expiring_days:i", `s."id"`, -1},
 		{"discovery_scan_attempts", "id:i job_id:t host:t port:i protocol:t intent_ms:i outcome_ms:i? outcome:t cause_code:t sighting_id:t?", `s."id"`, -1},
 		{"discovery_scan_jobs", "id:t name:t settings:t paused:i revision:i next_run_ms:i?", `s."id" COLLATE BINARY`, -1},
-		{"discovery_sightings", "id:t source_id:t place:t host:t port:i protocol:t fingerprint:t spki_fingerprint:t facts:t chain_pem:t first_seen_ms:i last_seen_ms:i ct_tbs:t", `s."id" COLLATE BINARY`, -1},
+		{"discovery_sightings", "id:t source_id:t place:t host:t port:i protocol:t fingerprint:t spki_fingerprint:t facts:t chain_pem:t first_seen_ms:i last_seen_ms:i ct_tbs:t serving:i", `s."id" COLLATE BINARY`, -1},
 		{"discovery_sources", "id:t kind:t name:t settings:t revision:i ct_token_secret_id:t? ct_endpoint_revision:i", `s."id" COLLATE BINARY`, -1},
 		{"dns_profiles", "id:t name:t provider:t credential_secret_id:t zones:t environment:t allow_loopback:i status:t status_detail:t created_ms:i retired_ms:i?", `s."id" COLLATE BINARY`, -1},
 		{"dns_records", "id:t order_id:t dns_profile_id:t name:t value:t state:t created_ms:i updated_ms:i", `s."id" COLLATE BINARY`, -1},

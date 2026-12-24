@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters"
@@ -43,7 +44,12 @@ type Service struct {
 	// TenantNetworks limits scans to the discovery ranges of the cell's
 	// tenant. nil is the combined cell: the allowlist alone decides.
 	TenantNetworks *netguard.TenantScope
+
+	scanned atomic.Bool // a run ended since TakeScanned
 }
+
+// TakeScanned reports once that a run of a scan has ended.
+func (s *Service) TakeScanned() bool { return s.scanned.Swap(false) }
 
 type Source struct {
 	ID              string          `json:"id"`
@@ -237,12 +243,20 @@ func (s *Service) Record(ctx context.Context, in Observation) (Sighting, error) 
 	return out, err
 }
 
+// recordSighting saves what a source saw. A certificate from the network is the
+// answer of its place until the next one.
 func recordSighting(ctx context.Context, q store.Querier, x *Sighting) error {
+	serving := x.SourceID == NetworkSource
+	if serving {
+		if err := notServing(ctx, q, x.Place, x.Fingerprint); err != nil {
+			return err
+		}
+	}
 	var first, last int64
 	err := q.QueryRowContext(ctx, `INSERT INTO discovery_sightings
-		(id,source_id,place,host,port,protocol,fingerprint,spki_fingerprint,facts,chain_pem,first_seen_ms,last_seen_ms,ct_tbs)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(source_id,place,fingerprint) DO UPDATE SET
+		(id,source_id,place,host,port,protocol,fingerprint,spki_fingerprint,facts,chain_pem,first_seen_ms,last_seen_ms,ct_tbs,serving)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(source_id,place,fingerprint) DO UPDATE SET serving=excluded.serving,
 		first_seen_ms=MIN(first_seen_ms,excluded.first_seen_ms),
 		host=CASE WHEN excluded.last_seen_ms>=last_seen_ms THEN excluded.host ELSE host END,
 		port=CASE WHEN excluded.last_seen_ms>=last_seen_ms THEN excluded.port ELSE port END,
@@ -253,7 +267,7 @@ func recordSighting(ctx context.Context, q store.Querier, x *Sighting) error {
 		last_seen_ms=MAX(last_seen_ms,excluded.last_seen_ms)
 		RETURNING id,first_seen_ms,last_seen_ms`,
 		x.ID, x.SourceID, x.Place, x.Host, x.Port, x.Protocol, x.Fingerprint, x.SPKIFingerprint, store.JSONString(x.Facts), x.ChainPEM,
-		store.Ms(x.FirstSeen), store.Ms(x.LastSeen), x.ctTBS).Scan(&x.ID, &first, &last)
+		store.Ms(x.FirstSeen), store.Ms(x.LastSeen), x.ctTBS, serving).Scan(&x.ID, &first, &last)
 	x.FirstSeen, x.LastSeen = store.T(first), store.T(last)
 	return err
 }

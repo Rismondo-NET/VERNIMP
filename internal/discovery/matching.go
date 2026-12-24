@@ -17,7 +17,9 @@ type MatchCandidate struct {
 	CertificateID string `json:"certificateId"`
 	VersionID     string `json:"versionId,omitempty"`
 	Name          string `json:"name"`
-	imported      bool
+	// Archived: VERNIMP keeps the certificate and does not renew it.
+	Archived bool `json:"archived,omitempty"`
+	imported bool
 }
 
 type Match struct {
@@ -77,7 +79,7 @@ func loadMatches(ctx context.Context, q store.Querier) (matchIndex, error) {
 	if m.claims, err = claimedBy(ctx, q); err != nil {
 		return m, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT v.id,v.certificate_id,c.name,v.fingerprint,v.leaf_pem,i.version_id IS NOT NULL
+	rows, err := q.QueryContext(ctx, `SELECT v.id,v.certificate_id,c.name,v.fingerprint,v.leaf_pem,i.version_id IS NOT NULL,c.archived
 		FROM versions v JOIN certificates c ON c.id=v.certificate_id LEFT JOIN discovery_imports i ON i.version_id=v.id
 		ORDER BY c.id,v.created_ms DESC,v.id`)
 	if err != nil {
@@ -87,7 +89,7 @@ func loadMatches(ctx context.Context, q store.Querier) (matchIndex, error) {
 	for rows.Next() {
 		var c MatchCandidate
 		var fingerprint, pem string
-		if err := rows.Scan(&c.VersionID, &c.CertificateID, &c.Name, &fingerprint, &pem, &c.imported); err != nil {
+		if err := rows.Scan(&c.VersionID, &c.CertificateID, &c.Name, &fingerprint, &pem, &c.imported, &c.Archived); err != nil {
 			return m, err
 		}
 		certs, err := pki.ParseCertificatesPEM([]byte(pem))

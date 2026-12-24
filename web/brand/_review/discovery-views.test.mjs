@@ -443,3 +443,31 @@ test('retry and replaced CT settings have different next steps', () => {
   assert.match(render('queued', 'discovery_ct_poll_failed'), /slow down.*try again/s);
   assert.match(render('needs_attention', 'discovery_ct_poll_stopped'), /Run a new check/);
 });
+
+test('a found certificate can be left to somebody else, and the page says who chose that', () => {
+  const page = (role, x, quiet = []) => discoveryViews(role)['discovery-sighting'].render({ sighting: { ...sighting, issuerName: 'Example CA', ...x }, certificates: [], monitors: [], quiet }, {}).text;
+  const offered = /data-action="found-certificate-elsewhere"/;
+  assert.match(page('admin'), offered);
+  for (const role of ['viewer', 'operator']) assert.doesNotMatch(page(role), offered, role);
+  assert.doesNotMatch(page('admin', { sourceId: 'ct_crtsh' }), offered, 'a public log does not warn');
+  // VERNIMP renews it, so its own warnings stay. One in the archive is nobody's.
+  const held = (archived) => ({ match: { status: 'matched', rule: 'fingerprint', certificates: [{ certificateId: 'c', name: 'Wiki', ...(archived && { archived }) }] } });
+  assert.doesNotMatch(page('admin', held()), /found-certificate-elsewhere|archive/);
+  assert.match(page('admin', held(true)), /In the archive[^]*Restore it first[^]*found-certificate-elsewhere/);
+  const choice = { covers: 'issuer', value: 'Example CA', by: 'Alex Example', at: time };
+  const quiet = page('admin', {}, [choice]);
+  assert.match(quiet, /does not warn about certificates from[^]*Example CA[^]*Alex Example[^]*data-action="host-certificate-watch"/);
+  assert.doesNotMatch(quiet, offered);
+  assert.match(page('viewer', {}, [choice]), /Alex Example/);
+  assert.doesNotMatch(page('viewer', {}, [choice]), /host-certificate-watch/);
+  // Each choice that counts is there, with its own way back.
+  const both = page('admin', {}, [choice, { ...choice, covers: 'certificate', value: sighting.fingerprint, by: 'Kim Example' }]);
+  assert.match(both, /Alex Example[^]*Kim Example/);
+  assert.equal(both.match(/<div>VERNIMP does not warn about [^]*?\.<\/div>/g).length, 2, 'one element each, so that a narrow page keeps the sentence together');
+  assert.deepEqual([...both.matchAll(/data-action="host-certificate-watch"[^>]*data-covers="(\w+)"[^>]*data-quiet="still"/g)].map((m) => m[1]), ['issuer', 'certificate']);
+  assert.doesNotMatch(quiet, /data-quiet/, 'nothing else keeps it quiet');
+  // A choice for one computer, or about another issuer, does not count here.
+  for (const other of [{ ...choice, hostId: 'h' }, { ...choice, value: 'Other CA' }, { ...choice, covers: 'service' }]) assert.match(page('admin', {}, [other]), offered);
+  // Without the list the page cannot know, so it offers nothing.
+  assert.doesNotMatch(page('admin', {}, null), offered);
+});

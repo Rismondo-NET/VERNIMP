@@ -195,6 +195,9 @@
   };
 
   const canMonitor = (x) => network(x) && x.presentedCerts > 0;
+  const inArchive = (x) => x.match.status === 'matched' && x.match.certificates?.length > 0 && x.match.certificates.every((c) => c.archived);
+  /** The choices that keep this certificate quiet. A choice for one computer says nothing about the network. */
+  const quietBy = (x, choices) => (choices || []).filter((c) => !c.hostId && (c.covers === 'certificate' ? c.value === x.fingerprint : c.covers === 'issuer' && c.value === x.issuerName));
   const matchHelp = {
     unmanaged: 'VERNIMP does not know this certificate.',
     candidate: 'A certificate in VERNIMP has the same names. Whether it is the same certificate is not confirmed.',
@@ -208,7 +211,7 @@
     return { observed: 'Certificate observed', unreachable: 'Unreachable', needs_attention: V.parts.NEEDS_YOU, not_checked: 'Not checked' }[status] || 'See the last checks';
   }
 
-  function nextSteps(x, monitors) {
+  function nextSteps(x, monitors, quiet) {
     const manage = may('manage');
     const claim = x.claim && !x.claim.archived ? x.claim : null;
     const draft = claim?.draft;
@@ -247,9 +250,20 @@
         x.precertificate ? 'A precertificate and the final certificate have different fingerprints. Confirm the final certificate with the issuer or service owner.'
           : 'Compare the observed leaf fingerprint with the versions on each candidate before choosing a service.',
         cert ? linkButton('Open candidate', certPath(cert)) : 'Review the candidates above']);
+    } else if (inArchive(x)) {
+      choices.push(['Renew it again', 'VERNIMP has this certificate in the archive and does not renew it. Restore it first.', cert ? linkButton('Open certificate', certPath(cert)) : 'Review the matching certificates below']);
     } else {
       choices.push(['Review delivery', 'Open the certificate to see its destinations and check what each service presented. A new place requires permission to pair the certificate.',
         cert ? linkButton('Open certificate', certPath(cert)) : 'Review the matching certificates above']);
+    }
+    const chosen = quietBy(x, quiet);
+    for (const choice of chosen) {
+      const about = choice.covers === 'issuer' ? html`certificates from <strong class="break">${choice.value}</strong>` : 'this certificate';
+      choices.push(['Handled elsewhere', html`<div>VERNIMP does not warn about ${about}. Chosen by ${choice.by}, ${when(choice.at)}.</div>`,
+        manage && button(html`Warn again<span class="visually-hidden"> about ${about}</span>`, { action: 'host-certificate-watch', data: { id: '', covers: choice.covers, value: choice.value, ...(chosen.length > 1 && { quiet: 'still' }) } })]);
+    }
+    if (!chosen.length && manage && network(x) && quiet && (x.match.status !== 'matched' || inArchive(x))) {
+      choices.push(['Leave it to somebody else', 'If somebody else renews this certificate, turn off the warning before it ends.', action('Handled elsewhere…', 'found-certificate-elsewhere', { id: x.id })]);
     }
     return panel('Next steps', html`
       ${!manage && html`<p>${access()}</p>`}
@@ -264,16 +278,17 @@
     title: ({ sighting }) => itemName(sighting),
     async load({ id }) {
       const [sighting, names] = await Promise.all([load('discoverySighting', { id }), sourceNames()]);
-      const [{ certificates }, monitors] = await Promise.all([
+      const [{ certificates }, monitors, quiet] = await Promise.all([
         sighting.match.status === 'candidate' && may('manage') ? load('certificates') : { certificates: [] },
         canMonitor(sighting) ? load('monitorEndpoints').then((r) => r.endpoints, () => null) : [],
+        network(sighting) ? load('certificatesElsewhere').then((r) => r.choices, () => null) : null,
       ]);
       // The system a draft plans to deliver to, by name.
       const planned = sighting.claim?.draft?.consumerId
         ? await load('consumer', { id: sighting.claim.draft.consumerId }).catch(() => null) : null;
-      return { sighting, names, certificates, monitors, planned };
+      return { sighting, names, certificates, monitors, planned, quiet };
     },
-    render({ sighting: x, names = {}, certificates, monitors, planned }, route) {
+    render({ sighting: x, names = {}, certificates, monitors, planned, quiet }, route) {
       const chain = V.pieces.CHAIN[x.chainResult] || ['neutral', 'No served chain observed'];
       const matches = x.match.certificates || [];
       const claim = x.claim;
@@ -282,15 +297,15 @@
         ? html`<a href="#discovery/scan-jobs">Review scan runs</a>`
         : html`<a href="#discovery/ct-watches">Review domain watches</a>`}`;
       return html`${title(itemName(x), place, linkButton('All found certificates', inventoryHref(route)))}
-        ${facts([['State', matchState(x.match.status), MATCH_RULE[x.match.rule]],
+        ${facts([['State', inArchive(x) ? V.parts.state('grey', 'In the archive') : matchState(x.match.status), MATCH_RULE[x.match.rule]],
           ['Last seen', when(x.lastSeen), network(x) ? 'At this endpoint' : 'In public logs'], ['Expires', when(x.notAfter)],
           ['Chain result', chip(...chain)]])}
         ${x.findings.length ? panel('Findings', html`${ipMismatch(x) && html`<p>The scan checked <strong>${x.host}</strong>. A DNS name or wildcard cannot cover an IP address.
           To check what users see, use the service’s DNS name in <a href="#discovery/monitored-endpoints">Watched services</a>.
           An inventory match identifies the certificate independently of this check.</p>`}${x.findings.map(causeBlock)}`, { count: x.findings.length })
           : html`<p class="muted">No findings in the recorded evidence.</p>`}
-        ${nextSteps(x, monitors)}
-        ${panel('Certificate management', html`${!claim && html`<p>${matchHelp[x.match.status]}</p>`}
+        ${nextSteps(x, monitors, quiet)}
+        ${panel('Certificate management', html`${!claim && html`<p>${inArchive(x) ? 'VERNIMP holds this certificate in the archive. It is not renewed.' : matchHelp[x.match.status]}</p>`}
           ${matches.length > 0 && (!claim || x.match.status === 'matched' || certificates.some((c) => c.currentVersion === 0 && x.match.rule !== 'claim')) && html`<ul class="plain spaced">
             ${matches.map((m) => {
               const cert = certificates.find((c) => c.id === m.certificateId);
@@ -332,6 +347,23 @@
       `;
     },
   };
+
+  V.actions.register('found-certificate-elsewhere', () => {
+    const { sighting: x } = V.current.data;
+    const options = [{ covers: 'certificate', value: x.fingerprint, name: itemName(x) }, ...(x.issuerName ? [{ covers: 'issuer', value: x.issuerName }] : [])];
+    const effect = (v) => `${options[Number(v.what)].covers === 'certificate' ? 'Its replacement is another certificate, so VERNIMP warns about that one again.'
+      : 'Later ones are quiet too, also when nobody renews them.'} The choice counts for every scan and all computers.`;
+    const root = openModal(html`<h2 id="modal-title">Handled elsewhere</h2>
+      <p>Choose what somebody else renews. VERNIMP stops warning about it.</p><div id="elsewhere-form"></div>`);
+    V.forms.mount($('#elsewhere-form', root), { id: 'found-elsewhere', labelledBy: 'modal-title', submit: 'Stop warning', onCancel: closeModal,
+      fields: [
+        { name: 'what', label: 'Certificates', type: 'radio', required: true, flag: false, value: '0', options: options.map((o, i) => ({ value: String(i), label: V.hostCertificates.choiceWords(o) })) },
+        { name: 'effect', label: 'What changes', type: 'display', flag: false, value: effect({ what: 0 }) },
+      ],
+      onChange: (v) => put(root.querySelector('#found-elsewhere-effect'), effect(v)),
+      onSubmit: (v) => { const { covers, value } = options[Number(v.what)]; return api.call('setCertificatesElsewhere', { body: { covers, value, elsewhere: true } }); },
+      onSuccess: () => { closeModal(); toast('Warnings stopped. Settings, Renewal policy lists what is quiet.'); return V.app.reload(); } });
+  });
 
   const PROTOCOLS = {
     tls: 'TLS', ldaps: 'LDAPS', smtp_starttls: 'SMTP STARTTLS', imap_starttls: 'IMAP STARTTLS',

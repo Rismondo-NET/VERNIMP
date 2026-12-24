@@ -54,6 +54,7 @@ func (s *Service) Retrying(ctx context.Context, tx *sql.Tx, job engine.Job) ([]s
 }
 
 func (s *Service) Finished(ctx context.Context, job engine.Job, _ string, err error) error {
+	defer s.scanned.Store(true)
 	db := s.DB.SQL()
 	if err == nil {
 		return s.Audit.CloseAlert(ctx, db, scanObject, job.SubjectID, cause.DiscoveryScanFailed)
@@ -228,7 +229,7 @@ dispatch:
 			if got.code == cause.DiscoveryScanInternal {
 				internal.Add(1)
 			}
-			if err := s.saveAttempt(runCtx, id, got); err != nil {
+			if err := s.saveAttempt(runCtx, id, ep.place(), got); err != nil {
 				fail(err)
 			}
 		})
@@ -324,7 +325,7 @@ func (s *Service) probeWithName(ctx context.Context, dialer *netguard.Dialer, ep
 	return result{outcome: outcomeObserved, sighting: &x}
 }
 
-func (s *Service) saveAttempt(ctx context.Context, id int64, got result) error {
+func (s *Service) saveAttempt(ctx context.Context, id int64, place string, got result) error {
 	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var sighting any
 		if got.sighting != nil {
@@ -332,6 +333,10 @@ func (s *Service) saveAttempt(ctx context.Context, id int64, got result) error {
 				return err
 			}
 			sighting = got.sighting.ID
+		} else if got.outcome == outcomeNoAnswer || got.outcome == outcomeUnavailable {
+			if err := notServing(ctx, tx, place, ""); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE discovery_scan_attempts SET outcome_ms=?,outcome=?,cause_code=?,sighting_id=? WHERE id=?`,
 			store.Ms(s.Clock.Now()), got.outcome, got.code, sighting, id)
