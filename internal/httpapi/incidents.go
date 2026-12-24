@@ -248,7 +248,11 @@ func (s *Server) findIncidents(c *call, f *fleet) error {
 	for _, row := range f.incidents {
 		f.finish(row)
 	}
+	if err := s.joinSilent(c.r.Context(), c.readsServer(), f); err != nil {
+		return err
+	}
 	sortIncidents(f.incidents)
+	sortIncidents(f.single)
 	return nil
 }
 

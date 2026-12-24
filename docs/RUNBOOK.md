@@ -2553,6 +2553,14 @@ When four or more alerts of the same kind wait for a channel, they are sent as o
 
 An agent counts as silent five minutes after its last contact, or five minutes after the server started if that is later. A restart or an outage of the server therefore does not report every agent. Only agents that stay away afterwards are reported.
 
+**When four or more computers go silent at once**, **Overview** and **Alerts** show one row for all of them, not one for each. The row joins alerts that opened no more than ten minutes one after another. It says how many are silent, since when, what they have in common and where to look first:
+
+- If no other computer has contact either, the cause is probably at this server or in front of it. The button leads to the address and port for agents.
+- If a whole network is silent, the row names the network.
+- If VERNIMP refuses the addresses of the computers, the button leads to the device networks.
+
+A person with a limited view sees only the computers they may see, without a comparison with others. A computer whose certificate ends within a week keeps a row of its own with that date. From four on they share one red row. Each computer still has its own alert, and the page of each computer shows it.
+
 **Agent identity expires soon** and **Agent identity expired** are explained under [Agent identity](#agent-identity).
 
 In **Settings → Notifications → Rules** or the **Notifications** step of setup, add or edit a rule. Choose **At once** for up to seven events. **In a summary** also offers Summary. **Expiry digest** has a separate daily or weekly schedule. Changing the delivery mode or channel kind keeps **Cancel** available.
