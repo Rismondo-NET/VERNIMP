@@ -1287,7 +1287,7 @@ test('delivery job recovery follows the original action, team and approval role'
 });
 
 test('the host page says whether the computer allows AD CS requests, and a certificate names the agent that sent one', async () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts', 'views-adcs']);
+  const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-hosts', 'views-adcs']);
   const page = (permission) => V.views.host.render({ host: { id: 'host', hostname: 'server.test', state: 'active', mode: 'deliver', adcs_permission: permission },
     alerts: [], connectionProfiles: [], consumers: [], services: [] }).text;
   assert.match(page('on'), /AD CS certificate requests[^]*Allowed on this computer/);
@@ -1301,7 +1301,7 @@ test('the host page says whether the computer allows AD CS requests, and a certi
 });
 
 test('the technical details of a computer name the version of its Windows scripts', () => {
-  const V = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
+  const V = consoleFor('viewer', ['model', 'pieces', 'causes', 'views-hosts']);
   const binding = { id: 'b', label: 'Site', certificateId: 'site', certificateName: 'Web', endpoints: [{ host: 'web.test', port: 444 }],
     deployment: { id: 'd', mode: 'deploy', state: 'failed', bindings: [{ bindingId: 'b' }], versionNumber: 3 } };
   const data = {

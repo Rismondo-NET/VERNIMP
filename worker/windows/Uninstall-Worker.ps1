@@ -7,17 +7,21 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot/Clock.ps1"
 . "$PSScriptRoot/Wire.ps1"
 . "$PSScriptRoot/State.ps1"
+# After a rollback the files of an older agent are beside this script, so it builds the command itself.
+$status = 'powershell -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'Status-Worker.ps1') + '"'
+$clear = 'powershell -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'Clear-WorkerHold.ps1') + '"'
 try { Assert-WorkerRuntime; Assert-WorkerAdmin } catch { Write-Host $_.Exception.Message; exit 1 }
 # Work that only this agent can finish keeps its key and its journal.
 function Assert-WorkerSettled([string] $Directory) {
     try { $journal = Open-WorkerJournal $Directory }
     catch { throw 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.' }
     $open = @(Get-WorkerUnsettled $Directory $journal)
-    if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' Status-Worker.ps1 shows more. Let the worker finish it, or check it yourself and use -Force. Clear-WorkerHold.ps1 closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS, Web Application Proxy or Network Policy Server.') }
+    if ($open.Count) { throw ('An unfinished change is recorded. Removing the worker removes that record. ' + ($open -join ' ') + ' To see more, run ' + $status + ' in an elevated console. Let the worker finish it, or check it yourself and use -Force. ' + $clear + ' closes only a held change of IIS, with -HttpSysApp a change of an HTTP.sys application, with -LdapsSetup the first LDAPS setup, and with -ServiceChange a change of SQL Server, a report server, the IIS Management Service, AD FS, Web Application Proxy or Network Policy Server.') }
 }
 $lock = $null; $operationLock = $null
 try {
     $directory = Get-WorkerDirectory
+    if ($null -ne (Get-WorkerLocalService 'VERNIMPAgent')) { throw 'The agent runs as a Windows service. Nothing was removed. Uninstall VERNIMP Agent in Windows first. To delete its identity and records too, run this script again afterwards from Agent and scripts (.zip), which the console offers under Agents.' }
     Assert-WorkerStateTree $directory
     Initialize-WorkerTls # the identity file and the journal are read by the C# decoder
     if (!$Force) {
@@ -25,7 +29,7 @@ try {
         catch { throw 'A worker operation is in flight. Stopping it can interrupt a delivery. Wait and retry; use -Force only when you accept that risk.' }
     }
     # The shared secrets of a cut-off delivery do not wait for an identity or a journal that can be read.
-    $clean = { try { Remove-WorkerNpsFiles } catch { Write-Host ('Look into the folders VERNIMP-Worker-NPS-... in ' + (Get-WorkerNpsParent) + ' and delete them. They can hold the shared secrets of Network Policy Server.') } }
+    $clean = { try { Remove-WorkerNpsFiles } catch { Write-Host ('Look into the folders VERNIMP-Worker-NPS-... in ' + [IO.Path]::Combine([Environment]::SystemDirectory, 'config\systemprofile') + ' and delete them. They can hold the shared secrets of Network Policy Server.') } }
     & $clean
     $state = Read-WorkerIdentityState $directory
     if (!$Force) { Assert-WorkerSettled $directory }
@@ -65,7 +69,7 @@ try {
     [IO.Directory]::Delete($directory)
     Write-Host 'Worker removed. Delivered certificates and bindings were not changed. Revoke the host separately in VERNIMP.'
 } catch {
-    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *') { Write-Host $_.Exception.Message }
+    if ($_.Exception.Message -clike 'A worker operation is in flight.*' -or $_.Exception.Message -clike 'The worker is still running.*' -or $_.Exception.Message -clike 'An unfinished change is recorded.*' -or $_.Exception.Message -clike 'The agent runs as a Windows service.*' -or $_.Exception.Message -clike 'Another agent *' -or $_.Exception.Message -clike 'This file can''t be deleted: *' -or $_.Exception.Message -clike 'An unfinished certificate import can''t be undone: *' -or $_.Exception.Message -clike 'The records of the agent can''t be read, *') { Write-Host $_.Exception.Message }
     else { Write-Host 'Uninstall did not finish. Inspect the worker task and protected state before retrying.' }
     exit 1
 } finally {

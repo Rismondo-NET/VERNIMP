@@ -371,7 +371,7 @@ Describe 'Network Policy Server' {
             $script:nps | Should -BeExactly $after
             Get-Imports | Should -Be 1
             $lines = @(Get-WorkerServiceHoldLines @(Get-Open)[0]) -join "`n"
-            foreach ($word in @('Wi-Fi & LAN','nps.msc','RADIUS clients','Clear-WorkerHold.ps1 -ServiceChange')) { $lines.Contains($word) | Should -BeTrue -Because $word }
+            foreach ($word in @('Wi-Fi & LAN','nps.msc','RADIUS clients','Clear-WorkerHold.ps1" -ServiceChange')) { $lines.Contains($word) | Should -BeTrue -Because $word }
         }
         It 'lets no other policy change while one is held, names that one, and still reads the others' {
             $script:onImport = { $script:nps = $script:nps.Replace('anybody', 'somebody') }

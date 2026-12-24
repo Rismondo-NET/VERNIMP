@@ -323,16 +323,17 @@ function Update-WorkerInstallation([string] $Source, [string] $Directory, $Clock
     if ($restartFailed) { throw 'worker_task_restart_failed' }
 }
 # The words for a failure, or what the failure itself says where there are none. Never nothing.
-function Get-WorkerFailureText([string] $Message) {
-    $text = Get-WorkerEventText $Message
+function Get-WorkerFailureText([string] $Message, [string] $Folder = $PSScriptRoot) {
+    $text = Get-WorkerEventText $Message $Folder
     if ($text -ceq '') { return $Message }
     return $text
 }
 function Get-WorkerUpgradeAdvice([string] $Message, [string] $Directory) {
-    # What to say when a run on an existing installation did not finish.
-    $text = Get-WorkerFailureText $Message
+    # What to say when a run on an existing installation did not finish. The installed scripts know every record
+    # on this host. The ones of the release that was refused may not.
+    $text = Get-WorkerFailureText $Message $Directory
     if ($Message -ceq 'worker_task_restart_failed') { $text } else { 'The upgrade did not finish. ' + $text }
-    'This host already has a worker: do not uninstall it and do not delete anything in its state directory. Status-Worker.ps1 shows the installed version and mode. Correct the cause and run the installer again.'
+    'This host already has a worker: do not uninstall it and do not delete anything in its state directory. To see the installed version and mode, run ' + (Get-WorkerScriptCommand 'Status-Worker' '' $Directory) + ' in an elevated console. Correct the cause and run the installer again.'
     if ([IO.File]::Exists((Join-Path $Directory 'upgrade.pending'))) {
         'upgrade.pending is present: a swap was neither completed nor undone. The worker does not load a half-replaced set; running the installer again restores the previous one first.'
     }
@@ -1133,7 +1134,7 @@ function Get-WorkerLdapsInitStatus($Journal) {
         'An unfinished first LDAPS setup is recorded (' + $open.mode + ', certificate SHA-256 ' + $open.written + ', phase ' + $open.Phase + ').'
         if ($open.Phase -ceq 'recovering') { 'The agent was removing its own NTDS entry again and has not yet shown that it is gone.' }
         'LDAPS reads, changes and agent updates wait until this is settled. Review the original job in VERNIMP before retrying it. If NTDS Personal holds this certificate alongside others, recovery waits for an administrator to review the entries and check what port 636 serves. The agent never removes other entries.'
-        'If only other entries remain, the next LDAPS operation or preflight can close the record. If the store is empty and the job will not be retried, a host administrator can use Clear-WorkerHold.ps1 -LdapsSetup once port 636 shows what it showed before setup. Do not delete the journal.'
+        'If only other entries remain, the next LDAPS operation or preflight can close the record. If the store is empty and the job will not be retried, a host administrator can run ' + (Get-WorkerScriptCommand 'Clear-WorkerHold' '-LdapsSetup') + ' in an elevated console once port 636 shows what it showed before setup. Do not delete the journal.'
         return
     }
     $last = $Journal['LdapsInitLast']
@@ -1517,8 +1518,8 @@ $script:WorkerEventText = @{
     upgrade_dead_intent = 'An operation without a result was found. It is not replayed and stays in the journal; the server settles it by reading the host.'
     worker_operation_unresolved = 'The journal holds an interrupted import. Nothing was changed. Start the worker task and let it recover, then run the installer again.'
     worker_downgrade_refused = 'The installed code is from a newer release than this installer, or its release number cannot be read. The requested release was not installed. Use the newer release, or add -AllowDowngrade after reading the downgrade notes.'
-    worker_ldaps_initialize_open = 'An unfinished first LDAPS setup is recorded on this host, and the requested release is older than the installed one or its release number cannot be read. An older release does not know that setup and could change LDAPS under it, so it was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the setup; let it be settled, then run the installer again.'
-    worker_service_binding_open = 'An unfinished certificate change of an HTTP.sys application or a service is recorded on this host, and the requested release does not know that record or its release number cannot be read. It was not installed, also not with -AllowDowngrade. Status-Worker.ps1 shows the record. For an HTTP.sys application, read the binding from VERNIMP again, or check the port and run Clear-WorkerHold.ps1 -HttpSysApp. For a service, follow the text of the record and run Clear-WorkerHold.ps1 -ServiceChange. Then run the installer again.'
+    worker_ldaps_initialize_open = 'An unfinished first LDAPS setup is recorded on this host, and the requested release is older than the installed one or its release number cannot be read. An older release does not know that setup and could change LDAPS under it, so it was not installed, also not with -AllowDowngrade. To see the setup, run {Status-Worker} in an elevated console. Let it be settled, then run the installer again.'
+    worker_service_binding_open = 'An unfinished certificate change of an HTTP.sys application or a service is recorded on this host, and the requested release does not know that record or its release number cannot be read. It was not installed, also not with -AllowDowngrade. To see the record, run {Status-Worker} in an elevated console. For an HTTP.sys application, read the binding from VERNIMP again, or check the port and run {Clear-WorkerHold -HttpSysApp} there. For a service, follow the text of the record and run {Clear-WorkerHold -ServiceChange} there. Then run the installer again.'
     worker_tenant_root = 'This agent trusts the root certificate of its tenant. Releases before 1.1.43 do not know that root and could not connect to VERNIMP any more, so the requested release was not installed, also not with -AllowDowngrade. The installed agent goes on. To replace it, use release 1.1.43 or later: Hosts in the console offers the current one.'
     worker_release_incomplete = 'This copy of the release is missing worker files. Nothing was changed.'
     worker_upgrade_failed = 'The code could not be replaced. The previous set is back in place.'
@@ -1539,10 +1540,10 @@ $script:WorkerEventText = @{
     binding_http_sys_app_missing = 'HTTP.sys has no registration with this address, port and application ID.'
     binding_http_sys_app_reserved = 'Write refused: IIS, RD Gateway or another Windows role uses this HTTP.sys registration or keeps its own copy of the selection. Renew it through that role.'
     binding_http_sys_app_set_failed = 'HTTP.sys did not accept the new certificate for this registration.'
-    binding_http_sys_app_not_applied = 'HTTP.sys does not show exactly the requested change on this port. Nothing was undone. Further changes of this port are held. Compare netsh http show sslcert, repair the port, then deliver again or run Clear-WorkerHold.ps1 -HttpSysApp.'
-    binding_http_sys_app_unsettled = 'Refused: an earlier certificate change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert and repair the port, or run Clear-WorkerHold.ps1 -HttpSysApp after checking.'
+    binding_http_sys_app_not_applied = 'HTTP.sys does not show exactly the requested change on this port. Nothing was undone. Further changes of this port are held. Compare netsh http show sslcert, repair the port, then deliver again or run {Clear-WorkerHold -HttpSysApp} in an elevated console.'
+    binding_http_sys_app_unsettled = 'Refused: an earlier certificate change on this port is unfinished, and the port does not show the registrations recorded before it. Compare netsh http show sslcert and repair the port, or run {Clear-WorkerHold -HttpSysApp} in an elevated console after checking.'
     binding_http_sys_extended_unreadable = 'Write refused: extended settings of an HTTP.sys registration on this port, such as HTTP/2 limits, could not be read, so whether a change keeps them cannot be checked.'
-    binding_http_sys_extended_changed = 'HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Nothing was undone. Compare the settings, then release the hold with Clear-WorkerHold.ps1 (with -HttpSysApp for an HTTP.sys application).'
+    binding_http_sys_extended_changed = 'HTTP.sys has the new certificate, but extended settings of a registration on this port, such as HTTP/2 limits, are different or could not be read back. Nothing was undone. Compare the settings, then release the hold in an elevated console: for IIS run {Clear-WorkerHold} there, and for an HTTP.sys application run {Clear-WorkerHold -HttpSysApp} instead.'
     binding_service_set_failed = 'The change did not complete. The configuration of the service shows the same state as before.'
     binding_service_restored = 'The service did not keep running with the new certificate. The previous selection is back and the service runs. Check the event log of the service.'
     binding_service_stop_refused = 'The service, or one that depends on it, did not stop or was not in a state to be restarted. The previous selection is in place, and nothing that ran before is left stopped. Check these services, then deliver again.'
@@ -1553,11 +1554,11 @@ $script:WorkerEventText = @{
     binding_service_unreadable = 'Held or refused: the agent cannot read the complete configuration of the service, so it does not know which certificate is in use and does not change it. Check that the service and its management interface answer.'
     binding_service_not_restored = 'Held: the change did not complete, and the agent could not put the previous state back. Set the certificate of the service with its own configuration tool now.'
     binding_service_blocked = 'Held: the previous certificate or the settings of the HTTP.sys registration have to be put back, and the agent is not allowed to write now. It continues by itself when the host is in deliver mode, has the role and has no local block.'
-    binding_service_restart_left = 'Held: the agent cannot prove that the service runs with the selected certificate. Somebody may have changed the network settings of the service after its last start, or selected another certificate in between. Restart the service, then the agent. If you know that the service uses the selected certificate, run Clear-WorkerHold.ps1 -ServiceChange.'
+    binding_service_restart_left = 'Held: the agent cannot prove that the service runs with the selected certificate. Somebody may have changed the network settings of the service after its last start, or selected another certificate in between. Restart the service, then the agent. If you know that the service uses the selected certificate, run {Clear-WorkerHold -ServiceChange} in an elevated console.'
     binding_service_unfinished = 'A certificate change of this service was interrupted. The agent settles it at its next start, or with the next delivery.'
     binding_service_too_many = 'Refused: the service has more bindings than the agent reads completely. Change its certificate with its own configuration tool.'
     binding_sql_topology_unknown = 'Refused before any change: the agent cannot tell whether this SQL Server instance belongs to a failover cluster or an availability group, so it must not restart it. Remove the role Restart SQL Server from this host, deliver again, and restart the instance yourself.'
-    service_change_held = 'An unfinished certificate change of a service is held. Status-Worker.ps1 shows the service, the reason and both states. Correct the cause. The next start of the agent or the next delivery checks again, and Clear-WorkerHold.ps1 -ServiceChange releases it after a check.'
+    service_change_held = 'An unfinished certificate change of a service is held. To see the service, the reason and both states, run {Status-Worker} in an elevated console. Correct the cause. The next start of the agent or the next delivery checks again. To release it after your own check, run {Clear-WorkerHold -ServiceChange} there.'
     service_change_cleared = 'A host administrator released a held certificate change of a service.'
     service_key_right_left = 'A service no longer uses a certificate, and the read access to its private key that the agent gave to the service could not be taken back. Check the key file.'
     binding_service_key = 'Refused: the account of the service could not be given read access to the private key.'
@@ -1580,7 +1581,7 @@ $script:WorkerEventText = @{
     binding_adfs_mode_unclear = 'Refused before any change: the places of AD FS do not show in which way users sign in with a certificate, on certauth and port 443 or on another port such as 49443. The wrong command would switch the whole farm and restart AD FS. If both are there, one is left over from an earlier switch, usually the one with the older certificate. Remove it on every server with netsh http delete sslcert hostnameport=<name>:<port>. If neither is there, set the certificate once yourself.'
     binding_adfs_node_unchanged = 'The AD FS command ended without an error, but a server of the farm did not take the certificate. The previous certificate is back. Check the AD FS event log and PowerShell remoting on that server, then deliver again.'
     binding_adfs_out_of_time = 'The farm took too long to change, so the time of the operation was over before the service communications certificate could follow. The previous certificate is back. Check why a server answers slowly, then deliver again.'
-    binding_adfs_record_missing = 'Refused: the record of AD FS changes (service-changes-2.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or compare Get-AdfsSslCertificate on every server and Get-AdfsCertificate -CertificateType Service-Communications, set the certificate you want, and run Clear-WorkerHold.ps1 -ServiceChange.'
+    binding_adfs_record_missing = 'Refused: the record of AD FS changes (service-changes-2.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or compare Get-AdfsSslCertificate on every server and Get-AdfsCertificate -CertificateType Service-Communications, set the certificate you want, and run {Clear-WorkerHold -ServiceChange} in an elevated console.'
     binding_nps_missing = 'Network Policy Server is not installed on this host.'
     binding_nps_not_running = 'Refused: the service Network Policy Server (IAS) does not run, so its certificate can be neither confirmed nor changed. Start it, then choose Check again in VERNIMP.'
     binding_nps_policy_missing = 'Network Policy Server has no network policy with this name and an EAP certificate. It was renamed or deleted, or no longer uses EAP.'
@@ -1591,10 +1592,10 @@ $script:WorkerEventText = @{
     binding_nps_not_applied = 'Network Policy Server did not take the change. Its configuration is the one from before. Check the policy in nps.msc.'
     binding_nps_stopped = 'The agent selected the certificate in the network policy, but Network Policy Server did not run afterwards. The agent never starts it. Start it with Start-Service -Name IAS, then choose Check again in VERNIMP. If it does not keep running, read its event log.'
     binding_nps_replaced = 'Not applied: the agent selected the certificate, but 20 seconds later the network policy had another one or was gone. Somebody else changed it. Check the policy in nps.msc.'
-    binding_nps_differs = 'Held: the configuration of Network Policy Server is not the one from before the change and not exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. The agent changes no policy of this server until this is released. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then run Clear-WorkerHold.ps1 -ServiceChange.'
+    binding_nps_differs = 'Held: the configuration of Network Policy Server is not the one from before the change and not exactly the one that the agent wrote. Somebody edited it during the delivery, or the import changed more than the certificate. The agent changes no policy of this server until this is released. In nps.msc compare the network policies, RADIUS clients and connection request policies with your documentation or a backup, and select the certificate you want in the policy. Then run {Clear-WorkerHold -ServiceChange} in an elevated console.'
     binding_nps_changed = 'Refused: somebody changed the configuration of Network Policy Server directly before the import. The agent changed nothing.'
-    binding_nps_held = 'Refused: a change of a network policy on this server is not settled, and each import replaces the whole configuration. Status-Worker.ps1 names the policy and says what to do.'
-    binding_nps_record_missing = 'Refused: the record of changes to Network Policy Server (service-changes-3.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or check in nps.msc that each network policy has the certificate you want, and run Clear-WorkerHold.ps1 -ServiceChange.'
+    binding_nps_held = 'Refused: a change of a network policy on this server is not settled, and each import replaces the whole configuration. To see the policy and what to do, run {Status-Worker} in an elevated console.'
+    binding_nps_record_missing = 'Refused: the record of changes to Network Policy Server (service-changes-3.jsonl) is missing on this host, for example after an incomplete restore. A change may have stopped halfway. Restore the file, or check in nps.msc that each network policy has the certificate you want, and run {Clear-WorkerHold -ServiceChange} in an elevated console.'
     adfs_communications_changed = 'The service communications certificate of AD FS changed too. The agent did not restart AD FS. AD FS is known to load it by itself on the primary server (event 358). For the other servers this is not known. Look for that event on each one, or restart the service adfssrv there at a suitable time.'
     binding_adfs_key_access = 'The AD FS service cannot read the private key of the new certificate on a server of the farm. The previous certificate is back. Check the rights of NT SERVICE\adfssrv on that key.'
     binding_certificate_names = 'Refused: the certificate lacks a host name that the service uses now.'
@@ -1618,8 +1619,8 @@ $script:WorkerEventText = @{
     binding_iis_not_applied = 'IIS and HTTP.sys did not confirm the requested certificate selection. Inspect both before releasing the write hold.'
     hold_state_unreadable = 'The worker could not read holds.json. Check the file and inspect the affected IIS registrations before releasing a hold.'
     worker_system_path_unavailable = 'The worker could not resolve a safe Windows system folder. Check the configured Windows directory locations.'
-    binding_iis_write_held = 'Write refused: an earlier IIS write to this address and port did not pass its checks. A host administrator releases the hold with Clear-WorkerHold.ps1 after checking.'
-    iis_hold_set = 'IIS writes to this address and port are now held. Check netsh http show sslcert and the IIS bindings, then release the hold with Clear-WorkerHold.ps1.'
+    binding_iis_write_held = 'Write refused: an earlier IIS write to this address and port did not pass its checks. A host administrator releases the hold after checking: run {Clear-WorkerHold} in an elevated console.'
+    iis_hold_set = 'IIS writes to this address and port are now held. Check netsh http show sslcert and the IIS bindings, then release the hold: run {Clear-WorkerHold} in an elevated console.'
     iis_hold_cleared = 'A host administrator released an IIS write hold.'
     worker_hold_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). No hold was released. Run the script in an interactive elevated PowerShell console.'
     worker_hold_clear_cancelled = 'CLEAR was not typed. No hold was released.'
@@ -1629,7 +1630,7 @@ $script:WorkerEventText = @{
     worker_ldaps_init_no_console = 'CLEAR could not be asked because there is no console to answer on (a non-interactive session, or piped or redirected input). The first LDAPS setup stays open. Run the script in an interactive elevated PowerShell console.'
     worker_ldaps_init_close_cancelled = 'CLEAR was not typed. The first LDAPS setup stays open.'
     worker_ldaps_init_busy = 'The worker is running an operation. The first LDAPS setup stays open; run the script again.'
-    worker_ldaps_init_changed = 'The record of the first LDAPS setup changed while the question stood. Nothing was closed; run Status-Worker.ps1 and the script again.'
+    worker_ldaps_init_changed = 'The record of the first LDAPS setup changed while the question stood. Nothing was closed. Run {Status-Worker} in an elevated console, then the script again.'
     worker_ldaps_init_unreadable = 'The NTDS Personal store could not be read, or the NTDS service is not running on this domain controller. Absence is never concluded from a failed read: the first LDAPS setup stays open.'
     worker_ldaps_init_entry_present = 'The NTDS Personal store holds the certificate this agent added for the first LDAPS setup. Only that setup, retried from VERNIMP, finishes or undoes it; the record stays open. Nothing was changed.'
     worker_ldaps_init_place_changed = 'The NTDS Personal store is empty, but port 636 does not show what it showed before the first LDAPS setup (a certificate is served that was not, or another one). The record stays open: check port 636 and LocalMachine\My, then run the script again.'
@@ -1639,11 +1640,13 @@ $script:WorkerFlagText = @{
     disable_http2 = 'Disable HTTP/2'; disable_ocsp_stapling = 'Disable OCSP Stapling'; disable_quic = 'Disable QUIC'
     disable_tls13_over_tcp = 'Disable TLS 1.3 over TCP'; disable_legacy_tls = 'Disable Legacy TLS'
 }
-function Get-WorkerEventText([string] $Code) {
+function Get-WorkerEventText([string] $Code, [string] $Folder = $PSScriptRoot) {
     # $Code is a log word: a code, or code:detail with the detail's names joined by '+'.
     $name, $detail = $Code -split ':', 2
     if (!$script:WorkerEventText.ContainsKey([string]$name)) { return '' }
     $text = $script:WorkerEventText[$name]
+    # {Script -Option} stands for the complete command.
+    $text = [regex]::Replace($text, '\{([A-Za-z-]+)(?: (-[A-Za-z]+))?\}', { param($match) Get-WorkerScriptCommand $match.Groups[1].Value $match.Groups[2].Value $Folder })
     if ($name -like 'binding_http_sys_other_*') { if ($detail) { $text += ' Entries: ' + $detail.Replace('+', ', ') + '.' } }
     elseif ($name -like 'iis_hold_*' -or $name -cin @('binding_iis_write_held','http_sys_settings_unread')) { if ($detail) { $text += ' Address and port: ' + $detail + '.' } }
     elseif ($name -like 'binding_service_*') { if ($detail) { $text += ' Ran before the change and did not run when the agent looked: ' + $detail.Replace('+', ', ') + '. Start them in this order before you release the change.' } }

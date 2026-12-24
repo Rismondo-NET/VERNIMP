@@ -79,7 +79,7 @@ func TestServiceBindingNoticeCountsAndLimits(t *testing.T) {
 		t.Errorf("two open changes: %q", notice)
 	}
 	write(serviceBindingJournal, strings.Repeat(row("0.0.0.0"), (4<<20)/len(row("0.0.0.0"))+1))
-	if notice := serviceBindingNotice(dir); notice != unreadableServiceBindings {
+	if notice := serviceBindingNotice(dir); notice != unreadableServiceBindings() {
 		t.Errorf("a record over the limit: %q", notice)
 	}
 }
