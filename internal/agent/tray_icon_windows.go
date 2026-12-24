@@ -51,27 +51,33 @@ type trayIconInfo struct {
 	mask, rgba windows.Handle
 }
 
-func makeTrayIcon(glyph trayGlyph, highContrast bool) windows.Handle {
-	rawSize, _, _ := traySystemMetrics.Call(49) // SM_CXSMICON
-	return sizedTrayIcon(glyph, highContrast, min(max(int(rawSize), 16), 128))
-}
-
-func sizedTrayIcon(glyph trayGlyph, highContrast bool, size int) windows.Handle {
-	art, ok := trayArtwork(glyph, highContrast)
+func makeTrayIcon(glyph trayGlyph, theme trayTheme) windows.Handle {
+	art, ok := trayArtwork(glyph, theme)
 	if !ok {
 		return 0
 	}
-	return artIcon(art, size)
+	rawSize, _, _ := traySystemMetrics.Call(49) // SM_CXSMICON
+	return artIcon(art, min(max(int(rawSize), 16), 128))
 }
 
 // brandIcon is the mark alone, for a window that shows no agent status.
 func brandIcon(highContrast bool, size int) windows.Handle {
-	art, ok := trayArtwork(trayOffline, highContrast)
+	art, ok := plainArtwork(highContrast)
 	if !ok {
 		return 0
 	}
-	art.plain = true
 	return artIcon(art, size)
+}
+
+// plainArtwork is the mark on its dark tile, in both themes.
+func plainArtwork(highContrast bool) (trayArt, bool) {
+	theme := themeDark
+	if highContrast {
+		theme = themeContrast
+	}
+	art, ok := trayArtwork(trayOffline, theme)
+	art.plain = true
+	return art, ok
 }
 
 func artIcon(art trayArt, size int) windows.Handle {
@@ -129,7 +135,8 @@ type trayArt struct {
 	plain bool
 }
 
-func trayArtwork(glyph trayGlyph, highContrast bool) (trayArt, bool) {
+// trayArtwork is the mark with a status badge, for a taskbar of the theme.
+func trayArtwork(glyph trayGlyph, theme trayTheme) (trayArt, bool) {
 	var brand struct {
 		Colours   struct{ Graphite, White, Accent string }
 		MarkSmall struct {
@@ -150,7 +157,7 @@ func trayArtwork(glyph trayGlyph, highContrast bool) (trayArt, bool) {
 		jaw:   [4]trayVertex{m.JawTop, m.JawInner, {64, m.JawNotch}, {64, m.Chin}},
 		eye:   m.Eye,
 	}
-	if highContrast {
+	if theme == themeContrast {
 		background, _, _ := traySystemColor.Call(5) // COLOR_WINDOW
 		foreground, _, _ := traySystemColor.Call(8) // COLOR_WINDOWTEXT
 		art.tile, art.mark = trayRGB(background), trayRGB(foreground)
@@ -169,8 +176,11 @@ func trayArtwork(glyph trayGlyph, highContrast bool) (trayArt, bool) {
 			colors[i] = 0xff000000 | uint32(rgb)
 		}
 		art.tile, art.mark, art.eyes = colors[0], colors[1], colors[2]
-		// Dark console palette: muted, info, success, red.
-		art.badge = [...]uint32{0xff98a2ad, 0xff93c0ff, 0xff51e286, 0xffff8f8f}[glyph]
+		if theme == themeLight { // A light taskbar gets the dark mark on a light tile.
+			art.tile, art.mark = 0xffffffff, colors[0]
+		}
+		c2 := statusColors(theme)
+		art.badge = 0xff000000 | [...]uint32{c2.waiting, c2.focus, c2.success, c2.refused}[glyph]
 	}
 	return art, true
 }
@@ -244,35 +254,36 @@ func (art *trayArt) appSample(x, y float64) uint32 {
 	return art.tile
 }
 
-// Use the notification icon's same mark and status symbol in the window.
-func statusArtwork(glyph trayGlyph, contrast bool, size int, canvas uint32) []uint32 {
-	art, ok := trayArtwork(glyph, contrast)
+// markArtwork is the mark without a tile, for the sidebar.
+func markArtwork(contrast bool, size int, canvas uint32) []uint32 {
+	art, ok := plainArtwork(contrast)
 	if !ok {
 		return nil
 	}
-	return artPixels(art, size, canvas)
-}
-
-func brandArtwork(contrast bool, size int, canvas uint32) []uint32 {
-	art, ok := trayArtwork(trayOffline, contrast)
-	if !ok {
-		return nil
-	}
-	art.plain = true
-	return artPixels(art, size, canvas)
-}
-
-func artPixels(art trayArt, size int, canvas uint32) []uint32 {
-	pixels := make([]uint32, size*size)
-	for y := range size {
-		for x := range size {
-			c := art.pixel(x, y, size)
-			// art.pixel returns premultiplied components.
-			for _, shift := range []uint{0, 8, 16} {
-				base := (canvas >> shift & 255) * (255 - c>>24) / 255
-				pixels[y*size+x] |= min(255, base+(c>>shift&255)) << shift
-			}
+	return drawPixels(size, func(x, y float64) uint32 {
+		// The mark is 128 units wide, mirrored about its middle.
+		mx, my := min(x, 1-x)*128, y*128
+		switch {
+		case trayContains(art.brow[:], mx, my), trayContains(art.jaw[:], mx, my):
+			return art.mark
+		case !contrast && trayContains(art.eye[:], mx, my):
+			return art.eyes
 		}
+		return canvas
+	})
+}
+
+// drawPixels averages 4 by 4 opaque samples for each pixel of a unit square.
+func drawPixels(size int, sample func(x, y float64) uint32) []uint32 {
+	const n = 4
+	pixels := make([]uint32, size*size)
+	for i := range pixels {
+		var r, g, b uint32
+		for k := range n * n {
+			c := sample((float64(i%size)+(float64(k%n)+0.5)/n)/float64(size), (float64(i/size)+(float64(k/n)+0.5)/n)/float64(size))
+			r, g, b = r+c>>16&255, g+c>>8&255, b+c&255
+		}
+		pixels[i] = r/(n*n)<<16 | g/(n*n)<<8 | b/(n*n)
 	}
 	return pixels
 }
@@ -322,56 +333,70 @@ func symbolLine(x, y, half float64, points ...float64) bool {
 	return false
 }
 
-// toneSymbol is a filled disc with a shape of its own for each tone, so the
-// meaning does not depend on the colour.
+// toneSymbol has a shape of its own for each tone, so the meaning does not
+// depend on the colour.
 func toneSymbol(tone trayTone, size int, bg, ink uint32) []uint32 {
+	const half = 1.2
 	return drawSymbol(size, bg, ink, func(x, y float64) bool {
-		if x*x+y*y > 11*11 {
-			return false
+		ring := func() bool {
+			d := x*x + y*y
+			return d >= (10.5-half)*(10.5-half) && d <= (10.5+half)*(10.5+half)
 		}
-		const half, dot = 1.25, 1.6
 		switch tone {
-		case toneSuccess: // check mark
-			return !symbolLine(x, y, half, -4.6, 0.4, -1.6, 3.6, 4.8, -3.4)
-		case toneWaiting: // clock
-			return !symbolLine(x, y, half, 0, -5.6, 0, 0.6, 3.8, 3.2)
-		case toneRefused: // exclamation mark
-			return !symbolLine(x, y, half, 0, -5.4, 0, 1.2) && !symbolLine(x, y, dot, 0, 5.2, 0, 5.2)
-		case toneOffline: // stroke, as on the tray icon
-			return !symbolLine(x, y, half, -4.4, 4.4, 4.4, -4.4)
+		case toneSuccess: // check mark in a circle
+			return ring() || symbolLine(x, y, half, -4.8, 0.3, -1.5, 3.6, 4.8, -3.3)
+		case toneWaiting: // filled diamond with soft corners
+			return symbolRound(x+y, x-y, 9.6, 3)
+		case toneRefused: // exclamation mark in a triangle
+			return symbolLine(x, y, half, 0, -9.6, 9.9, 8.4, -9.9, 8.4, 0, -9.6) || symbolLine(x, y, half, 0, -3, 0, 2.4) || symbolLine(x, y, half, 0, 5.3, 0, 5.7)
+		case toneEnded: // stroke through a circle
+			return ring() || symbolLine(x, y, half, -7.2, 7.2, 7.2, -7.2)
 		}
-		return !symbolLine(x, y, half, -3, -3.2, -2.1, -5.1, 0, -5.9, 2.1, -5.1, 3, -3.2, 2.1, -1.4, 0.4, 0, 0, 1.6) && // question mark
-			!symbolLine(x, y, dot, 0, 5.4, 0, 5.4)
+		return ring() || symbolLine(x, y, half, -3, -2.6, -2.1, -4.4, 0, -5.2, 2.1, -4.4, 3, -2.6, 2.1, -0.9, 0.4, 0.5, 0, 1.8) || // question mark
+			symbolLine(x, y, half, 0, 5.2, 0, 5.4)
 	})
 }
 
-func chevronSymbol(size int, bg, ink uint32) []uint32 {
-	return drawSymbol(size, bg, ink, func(x, y float64) bool { return symbolLine(x, y, 1.6, -8, -4, 0, 4, 8, -4) })
+// symbolRound reports a point in a square around the middle with round corners.
+func symbolRound(x, y, half, radius float64) bool {
+	dx, dy := max(x, -x)-(half-radius), max(y, -y)-(half-radius)
+	if dx > radius || dy > radius {
+		return false
+	}
+	return dx <= 0 || dy <= 0 || dx*dx+dy*dy <= radius*radius
 }
 
-// statusGlyph draws a page of the sidebar, or the close button for any other
-// number, with the line weight of the text.
-func statusGlyph(page, size int, bg, ink uint32) []uint32 {
-	const half = 0.9
-	ring := func(x, y, r float64) bool {
-		d := x*x + y*y
-		return d >= (r-half)*(r-half) && d <= (r+half)*(r+half)
-	}
+// chevronSymbol points down, or forward to the details.
+func chevronSymbol(size int, bg, ink uint32, forward bool) []uint32 {
 	return drawSymbol(size, bg, ink, func(x, y float64) bool {
+		if forward {
+			x, y = y, x
+		}
+		return symbolLine(x, y, 1.5, -8, -4, 0, 4, 8, -4)
+	})
+}
+
+// statusGlyph draws a page of the sidebar from an 18-point space, or the
+// close button for any other number, with the line weight of the text.
+func statusGlyph(page, size int, bg, ink uint32) []uint32 {
+	const half = 0.7
+	return drawSymbol(size, bg, ink, func(x, y float64) bool {
+		x, y = (x+12)*0.75, (y+12)*0.75
+		ring := func(cx, cy, r float64) bool {
+			d := (x-cx)*(x-cx) + (y-cy)*(y-cy)
+			return d >= (r-half)*(r-half) && d <= (r+half)*(r+half)
+		}
+		line := func(points ...float64) bool { return symbolLine(x, y, half, points...) }
 		switch page {
 		case statusOverview:
-			return ring(x, y, 10) || symbolLine(x, y, half, -9, 0, -4, 0, -2, -5, 2, 5, 4, 0, 9, 0)
-		case statusConnection:
-			return ring(x+7, y+7, 2.7) || ring(x-7, y+7, 2.7) || ring(x+7, y-7, 2.7) || ring(x-7, y-7, 2.7) ||
-				symbolLine(x, y, half, -4, -4, 4, -4, 4, 4, -4, 4, -4, -4)
+			return ring(9, 9, 7.2) || line(4.5, 9.4, 6.5, 9.4, 8.1, 5.8, 10.1, 11.8, 11.4, 9.4, 13.5, 9.4)
+		case statusCertificates:
+			return line(3, 3, 15, 3, 15, 11.5, 3, 11.5, 3, 3) || line(6, 6, 12, 6) || line(6, 8.5, 10, 8.5) ||
+				ring(12.5, 12.5, 2.3) || line(11.3, 14.4, 11.3, 17, 12.5, 16.2, 13.7, 17, 13.7, 14.4)
 		case statusRequests:
-			return ring(x-3.5, y-4, 2.8) || symbolLine(x, y, half, 0, 5, -7, 5, -7, -8, 7, -8, 7, 1) ||
-				symbolLine(x, y, half, -4, -4, 4, -4) || symbolLine(x, y, half, -4, -1, -1, -1) ||
-				symbolLine(x, y, half, 2, 7, 2, 10) || symbolLine(x, y, half, 5, 7, 5, 10)
-		case statusSystem:
-			return symbolLine(x, y, half, -8, -7, 8, -7, 8, 4, -8, 4, -8, -7) || symbolLine(x, y, half, 0, 4, 0, 8) || symbolLine(x, y, half, -4, 8, 4, 8)
+			return line(4, 2, 11, 2, 14, 5, 14, 10) || line(4, 2, 4, 16, 9, 16) || line(7, 7, 11, 7) || line(7, 10, 10, 10) || ring(13, 13, 2.4)
 		}
-		return symbolLine(x, y, half, -6, -6, 6, 6) || symbolLine(x, y, half, 6, -6, -6, 6)
+		return line(4, 4, 14, 14) || line(14, 4, 4, 14)
 	})
 }
 

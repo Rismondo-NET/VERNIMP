@@ -17,23 +17,23 @@ import (
 )
 
 // Every refusal before the elevated window opens has the same two facts.
-const nothingInspected = "Nothing was inspected and nothing was sent."
+const nothingInspected = "Nothing was read and nothing was sent."
 
 var (
-	noticeForeignTray = trayNotice{title: "This isn’t the installed tray", tone: toneRefused,
+	noticeForeignTray = trayNotice{page: statusCertificates, title: "This isn’t the installed tray", tone: toneRefused,
 		text: nothingInspected + " Exit this tray. The installed tray starts at the next Windows sign-in."}
-	noticeUnreadableTray = trayNotice{title: "The installed tray can’t be checked", tone: toneRefused, retry: true,
+	noticeUnreadableTray = trayNotice{page: statusCertificates, title: "The installed tray can’t be checked", tone: toneRefused, retry: true,
 		text: nothingInspected + " The agent may be updating. Wait a minute, then try again. If this stays, exit this tray. The installed tray starts at the next Windows sign-in."}
-	noticeReplacedTray = trayNotice{title: "The agent was updated", tone: toneWaiting,
-		text: nothingInspected + " This older tray closes and starts again as the installed version. Then open the inspection again."}
-	noticeStuckTray = trayNotice{title: "The updated tray didn’t start", tone: toneRefused, retry: true,
+	noticeReplacedTray = trayNotice{page: statusCertificates, title: "The agent was updated", tone: toneWaiting,
+		text: nothingInspected + " This older tray closes and starts again as the installed version. Then choose Show certificates… again."}
+	noticeStuckTray = trayNotice{page: statusCertificates, title: "The updated tray didn’t start", tone: toneRefused, retry: true,
 		text: nothingInspected + " Try again, or exit this older tray. The installed tray starts at the next Windows sign-in."}
-	noticeOpenInspection = trayNotice{title: "An inspection is already open", tone: toneWaiting,
-		text: "Close the Certificates and bindings window before you open another."}
-	noticeDeclined = trayNotice{title: "Administrator access wasn’t allowed", tone: toneRefused, retry: true,
+	noticeOpenInspection = trayNotice{page: statusCertificates, title: "The window is already open", tone: toneWaiting,
+		text: "Use the window Certificates on this computer, or close it before you open another."}
+	noticeDeclined = trayNotice{page: statusCertificates, title: "Administrator access wasn’t allowed", tone: toneRefused, retry: true,
 		text: nothingInspected + " The Windows prompt was declined, or this account can’t approve it. Choose Try again, or ask an administrator."}
 	noticeLostDraft = trayNotice{page: statusRequests, title: "The selection can’t be used", tone: toneRefused,
-		text: "Nothing was sent. A request may be waiting, or the selection expired. Check your requests, then inspect again."}
+		text: "Nothing was sent. A request may be waiting, or the selection expired. Check your requests, then show the certificates again."}
 )
 
 // Windows reports a declined prompt with its own code. Give every other
@@ -42,7 +42,7 @@ func inspectionRefused(err error) trayNotice {
 	if errors.Is(err, windows.ERROR_CANCELLED) {
 		return noticeDeclined
 	}
-	n := trayNotice{title: "Windows didn’t start the inspection", tone: toneRefused, retry: true,
+	n := trayNotice{page: statusCertificates, title: "Windows didn’t open the certificates", tone: toneRefused, retry: true,
 		text: nothingInspected + " Windows gave no reason. Try again."}
 	var code windows.Errno
 	if errors.As(err, &code) && code != 0 {
@@ -106,7 +106,7 @@ func (w *trayWindow) showInstalledDiagnostics() trayNotice {
 	if pipeErr == nil {
 		args += " " + id
 	}
-	process, err := w.elevate(w.hwnd, paths.trayExecutable(), args, paths.trayDir())
+	process, err := w.elevate(w.owner(), paths.trayExecutable(), args, paths.trayDir())
 	if err != nil {
 		if pipeErr == nil {
 			windows.CloseHandle(pipe)
@@ -171,7 +171,7 @@ func inventoryFailure(err error) string {
 	reason := err.Error()
 	first, size := utf8.DecodeRuneInString(reason)
 	reason = string(unicode.ToUpper(first)) + strings.TrimSuffix(reason[size:], ".") + "."
-	return reason + "\n\nNothing was sent. Close this window, wait a minute, then open it again from the tray."
+	return reason + "\n\nNothing was sent. Close this window, wait a minute, then choose Show certificates… in the tray again."
 }
 
 func runInventoryWindow(read func() inventoryView, selection *draftReview, hidden func(*inventoryControls)) error {
@@ -199,7 +199,7 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 			return 1
 		case trayHover:
 			if _, own := controls.texts[w]; own {
-				controls.hover(w, l == 1)
+				controls.hover(w, controls.list, l == 1)
 			}
 			return 0
 		case trayPaintPicker:
@@ -207,8 +207,15 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 			return 0
 		case 0x1a, 0x15: // settings or system colours changed
 			if controls.hwnd != 0 {
-				controls.styleFrame()
-				trayRedraw.Call(hwnd, 0, 0, 0x85) // invalidate, erase and include children
+				controls.followLook()
+			}
+		case 7: // WM_SETFOCUS
+			controls.resumeFocus()
+			return 0
+		case 6: // WM_ACTIVATE: a change may have come while another account's desktop was open.
+			controls.activate(w&0xffff != 0)
+			if controls.hwnd != 0 && controls.currentLook() != controls.look {
+				controls.followLook()
 			}
 		case 0x2e0: // WM_DPICHANGED: the window moved to a display with another scale.
 			controls.rescale(windowDPI(hwnd))
@@ -237,17 +244,19 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 			}
 			return 0
 		case 0x111: // WM_COMMAND
-			if w >= inventoryTab && w < inventoryTab+3 && l != 0 && l == controls.tabs[w-inventoryTab] {
-				controls.changeSection(int(w - inventoryTab))
+			if at := int(w) - inventoryTab; at >= 0 && at < len(controls.tabs) && l != 0 && l == controls.tabs[at] {
+				if at != controls.mode {
+					controls.changeSection(at)
+				}
 				return 0
 			}
 			if l != 0 && l == controls.list && w>>16 == 1 {
 				controls.selectRow()
 				return 0
 			}
-			if w == 1 { // Enter on the focused Review button only.
+			if w == 1 { // Enter on a focused button only.
 				focus, _, _ := trayFocused.Call()
-				if focus != 0 && focus == controls.review {
+				if usableControl(focus) && (focus == controls.review || focus == controls.request || focus == controls.cancel) {
 					traySend.Call(focus, 0xf5, 0, 0)
 				}
 				return 0
@@ -256,7 +265,15 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 				controls.pickerCommand(l, w>>16)
 				return 0
 			}
-			if w == inventoryReview && l != 0 && l == controls.review && controls.canReview() {
+			if w == inventoryRequest && l == controls.request && usableControl(l) {
+				controls.startRequest()
+				return 0
+			}
+			if w == inventoryCancel && l == controls.cancel && usableControl(l) {
+				controls.cancelRequest()
+				return 0
+			}
+			if w == inventoryReview && l == controls.review && usableControl(l) && controls.canReview() {
 				c := controls.view.choices[controls.selected]
 				selection.draft = controls.draft
 				selection.selection = requesttrack.Selection(controls.view.status.RequestScope, c.destination, c.fingerprint, c.place)
@@ -280,8 +297,8 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 	}
 	defer func() { unregisterTrayClass.Call(uintptr(unsafe.Pointer(name)), module) }()
 	const useDefault = 0x80000000
-	hwnd, _, err := createTrayWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("VERNIMP  ·  Certificates and bindings on this computer"))),
-		0x02cf0000, useDefault, 0, inventoryWidth, inventoryHeight, 0, 0, module, 0)
+	hwnd, _, err := createTrayWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Certificates on this computer"))),
+		0x02cf0000, useDefault, 0, inventoryWidth+16, inventoryHeight+39, 0, 0, module, 0)
 	if hwnd == 0 {
 		return err
 	}
@@ -304,6 +321,7 @@ func runInventoryWindow(read func() inventoryView, selection *draftReview, hidde
 		traySend.Call(hwnd, wmChangeUIState, 3, 0) // UIS_INITIALIZE
 		trayShow.Call(hwnd, windows.SW_SHOWNORMAL)
 		trayFocus.Call(hwnd) // The list takes over once it has something to show.
+		controls.dropKeys()  // An Enter from the Windows prompt is not for this window.
 	}
 	go func() {
 		result <- read()

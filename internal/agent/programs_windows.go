@@ -208,11 +208,10 @@ func unregisterProgram(r programRegistry, p agentPaths) error {
 // programIconImage renders the tray's brand tile without a status badge.
 // PNG entries in an ICO are read by every supported Windows release.
 func programIconImage() ([]byte, error) {
-	art, ok := trayArtwork(trayOffline, false)
+	art, ok := plainArtwork(false)
 	if !ok {
 		return nil, errors.New("the VERNIMP brand mark is unavailable")
 	}
-	art.plain = true
 	sizes := []int{16, 24, 32, 48, 64, 256}
 	images := make([][]byte, 0, len(sizes))
 	for _, size := range sizes {

@@ -4,13 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/requesttrack"
-	"golang.org/x/sys/windows"
 )
 
 type trayAttempt struct {
@@ -93,111 +90,61 @@ func (w *trayWindow) refreshHistory(ctx context.Context, s Status, name *uint16,
 	}
 }
 
+// guidance names the state of a request and what to do next. Only what
+// VERNIMP confirmed counts.
 func (a trayAttempt) guidance() (string, string) {
 	switch a.decision {
 	case "pending":
-		return "Pending", "Wait for an administrator to review this request. You don’t need to send it again."
+		return "Waiting for approval", "An administrator decides on this request. You do not need to send it again."
 	case "approved":
-		return "Approved", "No certificate is linked yet. Check with an administrator before sending another request."
+		return "Approved", "No certificate is linked yet. Ask an administrator before you send another request."
 	case "defined":
-		return "Defined", "An administrator chose a certificate. Issuance hasn’t started."
+		return "Certificate chosen", "An administrator chose a certificate. It has not been ordered yet."
 	case "issuing":
-		return "Issuing", "The certificate order is in progress. Installation still needs a separate step."
+		return "Being issued", "The certificate is ordered. Installing it is a separate step."
 	case "issued":
-		return "Issued", "The certificate is ready. An administrator still needs to pair the destination."
+		return "Issued", "The certificate is ready. An administrator still has to choose where it goes."
 	case "paired":
-		return "Paired", "The destination is linked. Delivery hasn’t started."
+		return "Place chosen", "The certificate has its place on this computer. The delivery has not started."
 	case "sending":
-		return "Delivering", "Delivery is in progress. Wait for the next check-in."
+		return "Being delivered", "The delivery is in progress. Wait for the next contact."
 	case "bound":
-		return "Delivered", "The destination was updated. A live match hasn’t been confirmed."
+		return "Delivered", "The certificate is installed. VERNIMP has not confirmed yet that visitors receive it."
 	case "readback":
-		return "Read back only", "The configured certificate matched. No live endpoint was checked."
+		return "Installed", "The certificate is set on this computer. VERNIMP did not check what visitors receive."
 	case "verified":
-		return "Verified live", "The last live check matched the certificate fingerprint. Trust is checked separately."
+		return "In use", "VERNIMP connected to the service and received this certificate. Whether visitors trust it is checked separately."
 	case "blocked":
-		return "Needs attention", "Ask an administrator to review this request before sending another."
+		return "Needs attention", "Ask an administrator to check this request before you send another."
 	case "changed":
-		return "Changed", "The linked destination or delivery changed. Ask an administrator to review it."
+		return "Changed", "The place or the delivery of this certificate changed. Ask an administrator to check it."
 	case "declined":
-		return "Declined", "Ask an administrator why this request was declined before you send another."
+		return "Declined", "An administrator declined this request. Ask why before you send another."
 	default:
 		if a.receipt == sendAccepted {
-			return "Unknown", "Sent for review. Wait for a check-in or ask an administrator for the decision."
+			return "Decision unknown", "The request was sent for approval. Wait for the next contact or ask an administrator for the decision."
 		}
-		return "Unknown", "Wait for a check-in. If the result stays unknown, ask an administrator before resending."
+		return "Decision unknown", "Wait for the next contact. If the state stays unknown, ask an administrator before you send it again."
 	}
 }
 
-func (a trayAttempt) label() string {
-	state, _ := a.guidance()
-	// The picker is narrower than the detail row. Keep its one-line label
-	// short, retaining the full evidence and next step in the selected row.
+func (a trayAttempt) tone() trayTone {
 	switch a.decision {
 	case "verified":
-		state = "Live match"
-	case "readback":
-		state = "Read back"
-	case "blocked":
-		state = "Stopped"
+		return toneSuccess
+	case "blocked", "changed", "declined":
+		return toneRefused
+	case "", "unknown":
+		return toneUnknown
 	}
-	return fmt.Sprintf("#%d · %s · %s", a.number, a.at.UTC().Format("2 Jan 15:04 UTC"), state)
+	return toneWaiting
 }
 
-func (p *statusWindow) setHistory(h trayHistory) {
-	if p.history == h {
-		return
+func (a trayAttempt) row(now time.Time) requestRow {
+	sent := "Sent " + a.at.In(time.Local).Format("2 Jan 2006")
+	if day := a.at.In(time.Local); day.Format(time.DateOnly) == now.In(time.Local).Format(time.DateOnly) {
+		sent = "Sent today, " + day.Format("15:04")
 	}
-	p.history = h
-	traySend.Call(p.historyPicker, 0x14b, 0, 0) // CB_RESETCONTENT
-	add := func(i int, text string) bool {
-		index, _, _ := traySend.Call(p.historyPicker, 0x143, 0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))))
-		return index == uintptr(i)
-	}
-	p.historyReady = false
-	if h.entries[0].tag == "" {
-		return
-	}
-	// Only the form needs a placeholder. In the detail view every item
-	// is a real submission, and Back returns to the form without a write.
-	offset := 0
-	if h.selected == 0 {
-		if !add(0, "View previous requests…") {
-			return
-		}
-		offset = 1
-	}
-	for i, a := range h.entries {
-		if a.tag == "" {
-			break
-		}
-		if !add(i+offset, a.label()) {
-			return
-		}
-	}
-	selected := uintptr(max(0, h.selected-1))
-	index, _, _ := traySend.Call(p.historyPicker, 0x14e, selected, 0)
-	p.historyReady = index == selected
-}
-
-func (w *trayWindow) selectHistory() {
-	p := &w.panel
-	if !p.historyReady || p.page != statusRequests || p.browser || p.outcome == sendPending || p.review.draft != 0 {
-		return
-	}
-	index, _, _ := traySend.Call(p.historyPicker, 0x147, 0, 0)
-	if p.history.selected != 0 {
-		index++
-	}
-	if index == 0 || index > uintptr(len(p.history.entries)) {
-		return
-	}
-	a := p.history.entries[index-1]
-	w.stateMu.Lock()
-	if a.tag != "" && w.outcome != sendPending && w.history.entries[index-1].tag == a.tag {
-		w.history.selected = int(index)
-		w.outcome, w.submittedDestination = a.receipt, a.destination
-	}
-	w.stateMu.Unlock()
-	w.updateStatus()
+	state, _ := a.guidance()
+	return requestRow{name: destinationLabel(submittedChoice(a.destination)), sent: sent, state: state, tone: a.tone()}
 }

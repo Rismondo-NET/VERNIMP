@@ -223,7 +223,7 @@ func reviewedState(path, name string) bool {
 		"internal/agent/tray.go":                      "statusPages",
 		"internal/agent/tray_icon_windows.go":         "gdi32 createTrayDIB createTrayBitmap deleteTrayBitmap createTrayIcon freeTrayIcon traySystemMetrics traySystemColor traySystemParams",
 		"internal/agent/tray_paint_windows.go":        "statusStock statusBrushColor statusTextColor statusBackColor statusBackMode statusText statusFill statusPixels statusSelect trayControlHook",
-		"internal/agent/tray_panel_windows.go":        "traySend trayDialogMessage traySetText trayGetText trayEnable trayShow trayPlace trayFocus trayFocused trayRedraw trayClientRect regularMetrics compactMetrics statusType",
+		"internal/agent/tray_panel_windows.go":        "traySend trayDialogMessage traySetText trayGetText trayEnable trayShow trayPlace trayFocus trayFocused trayRedraw trayClientRect statusType",
 		"internal/agent/tray_windows.go":              "user32 shell32 kernel32 registerTrayClass unregisterTrayClass createTrayWindow destroyTrayWindow defTrayWindowProc getTrayMessage dispatchTrayMessage postTrayMessage postTrayQuit registerTrayMessage createTrayMenu appendTrayMenu destroyTrayMenu trackTrayMenu foregroundTrayWindow getTrayCursor trayMessageBox notifyIcon getNotifyIconRect openConsoleURL getTrayModule freeTrayConsole",
 		"internal/agent/uninstall_linux.go":           "linuxInFlight",
 		"internal/agent/uninstall_windows.go":         "shellExecuteEx",

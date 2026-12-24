@@ -31,11 +31,11 @@ const (
 // submitted as an empty destination with the plain "send" command. The tray
 // lists the same entries in its own order, see destinationChoices.
 var trayDestinations = [...]struct{ key, label string }{
-	{"auto", "An administrator chooses"},
+	{"auto", "An administrator decides"},
 	{"windows_store", "Windows certificate store"},
 	{"windows_ldaps", "Active Directory LDAPS"},
-	{"iis", "IIS website (HTTPS)"},
-	{"rdp_listener", "Remote Desktop listener"},
+	{"iis", "Website in IIS"},
+	{"rdp_listener", "Remote Desktop"},
 	{"rdgw", "Remote Desktop Gateway"},
 	{"winrm_https", "WinRM over HTTPS"},
 	{"sstp", "SSTP VPN"},
@@ -75,7 +75,7 @@ func destinationChoices(offer string) []string {
 func destinationChoiceLabel(key string) string {
 	switch key {
 	case "":
-		return "Choose a destination…"
+		return "Choose…"
 	case "auto", "windows_store":
 		return destinationLabel(key)
 	}
@@ -169,7 +169,7 @@ func requestStatusLabel(state string) string {
 	case "none":
 		return "No request on record"
 	case "pending":
-		return "Waiting for review"
+		return "Waiting for approval"
 	case "approved":
 		return "Approved"
 	case "declined":

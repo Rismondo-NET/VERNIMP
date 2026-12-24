@@ -98,9 +98,10 @@ func (c inventoryChoice) preview(host, certificate string, draft inventoryDraft)
 		{"Service", c.label()},
 		{"Certificate", certificate},
 		{"SHA-256", c.fingerprint},
-		{"", "Review it in the tray before you send it. The console uses the purpose and a digest to find this certificate and service in its latest inspection. No private key is sent."},
 	}
 }
+
+const inventoryPromise = "Review it in the tray before you send it. VERNIMP uses the purpose and a digest to find this certificate and service in its latest inspection. No private key is sent."
 
 func (d inventoryDraft) proposal(selection string) string {
 	if d == 0 {
@@ -137,7 +138,7 @@ func (w *trayWindow) reviewInventory(r draftReview) bool {
 	w.updateStatus()
 	s := w.snapshot()
 	if p.outcome != sendReady || !r.available(s, w.clock.Now()) || !offersDestination(p.offer, r.draft.destination()) ||
-		p.last.rows[0][1] != r.host || p.last.rows[1][1] != r.server {
+		p.last.host != r.host || p.last.server != r.server {
 		return false
 	}
 	for _, attempt := range p.history.entries {
