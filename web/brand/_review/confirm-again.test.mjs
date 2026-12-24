@@ -185,7 +185,7 @@ await runConsoleWalk('confirm again', async ({ page, browser, dev, capture, phas
   await must('PUT', 'settings/confirm-again', { value: '8h', ownPassword: admin.password });
   await person.click('[data-action=standing-approval]');
   await person.wait(`document.querySelector('#modal [data-confirmed]')`, 'the quiet line', 8000);
-  assert.match(await person.text('#modal [data-confirmed]'), /^Confirmed \d\d:\d\d when you signed in at Microsoft\.$/);
+  assert.match(await person.text('#modal [data-confirmed]'), /^Confirmed (.+ )?\d\d:\d\d when you signed in at Microsoft\.$/);
   await person.fill('#standing-form-reason', 'Given at Microsoft.');
   await must('PUT', 'settings/confirm-again', { value: 'always' });
   await person.click('#standing-form-submit');

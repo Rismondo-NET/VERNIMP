@@ -248,7 +248,7 @@ func (s *Service) view(ctx context.Context) (View, error) {
 			return id, nil // deleted, or the server administrator
 		}
 		if err == nil {
-			names[id] = u.Username
+			names[id] = u.Name()
 		}
 		return names[id], err
 	}

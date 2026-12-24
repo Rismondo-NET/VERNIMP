@@ -80,8 +80,11 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
 	f.must(admin.SetHostCertificatesElsewhere(t.Context(), "host", npsLeaf, true))
 	expiryAlert(f, condition, false)
+	// The person is named as people know them, not by the account of a directory.
+	_, err = f.db.SQL().ExecContext(t.Context(), "UPDATE users SET display_name='Kim Example' WHERE id='admin'")
+	f.must(err)
 	choices, err := store.HostCertificateChoices(t.Context(), f.db.SQL(), "host")
-	if err != nil || len(choices) != 1 || choices[0].ActorName != "admin" || !choices[0].Created.Equal(f.clk.Now()) {
+	if err != nil || len(choices) != 1 || choices[0].ActorName != "Kim Example" || !choices[0].Created.Equal(f.clk.Now()) {
 		t.Fatalf("who and when: %+v %v", choices, err)
 	}
 	// Its replacement is another certificate, so it is watched again.

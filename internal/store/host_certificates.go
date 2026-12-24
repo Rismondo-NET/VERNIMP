@@ -18,7 +18,7 @@ type HostCertificateChoice struct {
 
 // HostCertificateChoices lists the choices of one host, or of all with an empty id.
 func HostCertificateChoices(ctx context.Context, q Querier, hostID string) ([]HostCertificateChoice, error) {
-	rows, err := q.QueryContext(ctx, `SELECT x.host_id,x.fingerprint,x.actor,COALESCE(u.username,x.actor),x.created_ms
+	rows, err := q.QueryContext(ctx, `SELECT x.host_id,x.fingerprint,x.actor,COALESCE(NULLIF(u.display_name,''),u.username,x.actor),x.created_ms
 		FROM host_certificate_choices x LEFT JOIN users u ON u.id=x.actor
 		WHERE ?='' OR x.host_id=? ORDER BY x.host_id,x.fingerprint`, hostID, hostID)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/adapters/truenas"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/lifecycle"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/entradouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -345,4 +346,115 @@ func TestDeviceAddressesMoveRechecksUses(t *testing.T) {
 		t.Fatal("offered to move an enrolled address")
 	}
 	c.must(409, "PUT", deviceAddressPath, move(check))
+}
+
+// A connection saved with a DNS name belongs to the network it leads to. One
+// that this server never connects to is not listed at all.
+func TestDeviceAddressesPlaceNamesWhereTheyLead(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, workers: true, productionDevices: []string{"10.250.11.0/24", "10.250.12.0/24"}})
+	admin := w.admin()
+	w.app.Service.Guard.Resolver = &addressAnswers{names: map[string][]string{
+		"nas.example.test": {"10.250.11.8", "10.250.12.3"}, "away.example.test": {"10.250.11.9", "10.251.0.9"}}}
+	for name, adapter := range map[string]string{"nas.example.test": fortios.Type, "away.example.test": fortios.Type, "gone.example.test": fortios.Type, "wrk_1.vernimp.invalid": "hostagent"} {
+		if err := store.CreateConnectionProfile(w.ctx, w.app.DB.SQL(), store.ConnectionProfile{ID: store.NewID("conn"), Name: name, Adapter: adapter, Host: name, Port: 443, Environment: "production", Created: w.clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := admin.must(200, "GET", deviceAddressPath, nil)
+	names := func(value any) (out []string) {
+		for _, use := range objects(value) {
+			out = append(out, use["host"].(string))
+		}
+		return out
+	}
+	for _, entry := range objects(view["entries"]) {
+		want := []string{"away.example.test", "nas.example.test"}
+		switch entry["address"] {
+		case "10.250.12.0/24":
+			want = want[1:]
+		case "127.0.0.0/8":
+			want = nil
+		}
+		if got := names(entry["uses"]); !slices.Equal(got, want) {
+			t.Errorf("%v is used by %v, want %v", entry["address"], got, want)
+		}
+	}
+	other := objects(view["other"])
+	if len(other) != 2 || other[0]["host"] != "away.example.test" || other[0]["problem"] != "not_listed" || other[0]["address"] != "10.251.0.9" ||
+		other[1]["host"] != "gone.example.test" || other[1]["problem"] != "no_address" {
+		t.Errorf("not reachable: %v", other)
+	}
+	review := admin.must(200, "POST", deviceAddressPath+"/review", map[string]any{"environment": "production", "action": "allow", "addresses": []string{"10.251.0.0/24"}})
+	if affected, unknown := names(review["affected"]), names(review["names"]); !slices.Equal(affected, []string{"away.example.test"}) || !slices.Equal(unknown, []string{"gone.example.test"}) {
+		t.Errorf("review: affected %v, unknown %v", affected, unknown)
+	}
+}
+
+// What the preview of a change says is what the connections do afterwards.
+func TestDeviceAddressPreviewFollowsTheConnections(t *testing.T) {
+	w := newWorldWith(t, worldOptions{noCA: true, productionDevices: []string{"10.250.11.0/24"}})
+	admin := w.admin()
+	names := map[string][]string{"both.example.test": {"10.71.1.8", "10.71.2.3"}, "half.example.test": {"10.71.1.9", "10.251.0.9"},
+		"kept.example.test": {"10.250.11.9"}, "translated.example.test": {"64:ff9b::afa:b08"}}
+	w.app.Service.Guard.Resolver = &addressAnswers{names: names}
+	for name := range names {
+		if err := store.CreateConnectionProfile(w.ctx, w.app.DB.SQL(), store.ConnectionProfile{ID: store.NewID("conn"), Name: name, Adapter: fortios.Type, Host: name, Port: 443, Environment: "production", Created: w.clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hosts := func(value any) (out []string) {
+		for _, use := range objects(value) {
+			out = append(out, use["host"].(string))
+		}
+		return out
+	}
+	usedBy := func(view map[string]any, address string) []string {
+		for _, entry := range objects(view["entries"]) {
+			if entry["address"] == address {
+				return hosts(entry["uses"])
+			}
+		}
+		t.Fatalf("%s is not listed", address)
+		return nil
+	}
+	both := []string{"10.71.1.0/24", "10.71.2.0/24"}
+	edit := deviceEdit(admin.must(200, "GET", deviceAddressPath, nil), "production", "allow", both[0])
+	saved := admin.must(200, "PUT", deviceAddressPath, confirmed(with(edit, "addresses", both)))
+	if got := usedBy(saved, both[0]); !slices.Equal(got, []string{"both.example.test", "half.example.test"}) {
+		t.Errorf("the answer to the change names %v", got)
+	}
+	if got := usedBy(saved, "10.250.11.0/24"); !slices.Equal(got, []string{"kept.example.test", "translated.example.test"}) {
+		t.Errorf("the installation's network is used by %v", got)
+	}
+	if got := hosts(saved["other"]); !slices.Equal(got, []string{"half.example.test"}) {
+		t.Errorf("not reachable: %v", got)
+	}
+	for _, change := range []map[string]any{
+		{"environment": "production", "action": "remove", "addresses": both},
+		{"environment": "production", "action": "remove", "addresses": both[:1]},
+		{"environment": "staging", "fromEnvironment": "production", "action": "move", "addresses": both[1:]},
+	} {
+		if got := hosts(admin.must(200, "POST", deviceAddressPath+"/review", change)["affected"]); !slices.Equal(got, []string{"both.example.test"}) {
+			t.Errorf("%s %v: loses %v", change["action"], change["addresses"], got)
+		}
+	}
+}
+
+// A range that a tenant has only for its agents reaches no device. The page
+// names the agent as its use and says why the connection has none.
+func TestDeviceAddressesOfAgentsOnly(t *testing.T) {
+	s := newNetworkSite(t)
+	beta := s.enter("beta")
+	s.assign("beta", network("10.87.2.0/24", "lab", false))
+	s.agent(beta, "web.example.test", "10.87.2.17", "lab")
+	cellOK(t, store.CreateConnectionProfile(s.ctx, s.cell("beta"), store.ConnectionProfile{ID: store.NewID("conn"), Name: "firewall", Adapter: fortios.Type, Host: "10.87.2.9", Port: 443, Environment: "lab", Created: s.clk.Now()}))
+	view := beta.must(t, 200, "GET", deviceAddressPath, nil)
+	entries, other := objects(view["entries"]), objects(view["other"])
+	entries = slices.DeleteFunc(entries, func(e map[string]any) bool { return e["address"] != "10.87.2.0/24" })
+	if len(entries) != 1 || entries[0]["agentsOnly"] != true || len(objects(entries[0]["uses"])) != 1 || objects(entries[0]["uses"])[0]["host"] != "10.87.2.17" {
+		t.Errorf("entries %v", entries)
+	}
+	if len(other) != 1 || other[0]["host"] != "10.87.2.9" || other[0]["problem"] != "agents_only" || other[0]["address"] != "10.87.2.9" {
+		t.Errorf("not reachable: %v", other)
+	}
 }

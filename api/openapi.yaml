@@ -2707,7 +2707,7 @@ paths:
                           state: {type: string, enum: [allowed, held, removed]}
                     remaining: {type: array, description: Entries that still allow part of a removed network., items: {type: string}}
                     affected: {type: array, description: Saved objects with an address inside the change., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
-                    names: {type: array, description: Saved objects with a DNS name in the affected environments., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+                    names: {type: array, description: Saved objects in the affected environments whose DNS name has no address now., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/settings/device-addresses/reauth:
     post:
@@ -16371,7 +16371,7 @@ components:
               agentsOnly: {type: boolean, description: Hosts with an agent may report from this network. The server does not connect to it.}
               state: {type: string, enum: [allowed, held, removed]}
               uses: {type: array, items: {$ref: '#/components/schemas/DeviceAddressUse'}}
-        other: {type: array, description: Saved objects with a DNS name or an address that is not listed., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
+        other: {type: array, description: Saved objects that the server cannot reach because their name has no address or leads to one that is not listed., items: {$ref: '#/components/schemas/DeviceAddressUse'}}
         environments:
           type: object
           required: [production, staging, lab]
@@ -16395,6 +16395,8 @@ components:
         name: {type: string}
         host: {type: string}
         environment: {type: string, description: Empty for an agent that is not assigned yet.}
+        problem: {type: string, enum: [no_address, not_listed, agents_only], description: Only in the list other.}
+        address: {type: string, description: The address that is refused.}
     ConsoleAddress:
       type: object
       additionalProperties: false

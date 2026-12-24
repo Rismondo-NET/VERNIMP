@@ -40,8 +40,8 @@ type DeviceAddressView struct {
 	// Entries is every address and network of the installation and the console
 	// in one list, with the saved objects that use an address inside it.
 	Entries []DeviceAddressEntry `json:"entries"`
-	// Other is every saved object that no active entry of its environment
-	// explains: it uses a DNS name, or an address that is not listed.
+	// Other is every saved object that this server cannot reach: its name has no
+	// address, or it leads to one that is not listed in its environment.
 	Other []DeviceAddressUse `json:"other"`
 }
 
@@ -69,6 +69,10 @@ type DeviceAddressUse struct {
 	Host string `json:"host"`
 	// Environment is empty for an agent that is not assigned yet.
 	Environment string `json:"environment"`
+	// Problem is no_address, not_listed or agents_only for an object in Other.
+	// Address is the one that is refused.
+	Problem string `json:"problem,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 type DeviceAddressChange struct {
@@ -106,7 +110,8 @@ type deviceState struct {
 	view    DeviceAddressView
 	lists   authz.DeviceLists
 	entries map[string]deviceEntry
-	order   []string // keys of entries in address order
+	order   []string                // keys of entries in address order
+	names   map[string][]netip.Addr // where saved DNS names lead now; nil if not looked up
 	last    string
 }
 
@@ -243,7 +248,7 @@ func (s *Service) deviceState(ctx context.Context, q store.Querier, withUses boo
 	}
 	slices.SortFunc(state.order, func(a, b string) int { return compareNetworks(state.entries[a].network, state.entries[b].network) })
 	if withUses {
-		if err := state.loadUses(ctx, q, store.Ms(s.Clock.Now())); err != nil {
+		if err := state.loadUses(ctx, q, store.Ms(s.Clock.Now()), s.serverConnects); err != nil {
 			return state, err
 		}
 		state.view.Revision = deviceDigest([]any{revision, state.view.Environments})
@@ -268,6 +273,76 @@ func usesInside(uses []DeviceAddressUse, network netip.Prefix) []DeviceAddressUs
 	return out
 }
 
+// addresses is where host leads. known is false for a name nobody looked up.
+func (d *deviceState) addresses(host string) (out []netip.Addr, known bool) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr}, true
+	}
+	out, known = d.names[host]
+	return out, known
+}
+
+func (use DeviceAddressUse) isAgent() bool {
+	return use.Kind == "agent" || use.Kind == "enrollment" || use.Kind == "unassigned agent"
+}
+
+// usesReaching returns the uses with an address in list, also through a name
+// that leads there now. It is for display: what a change may do never depends
+// on an answer of a DNS server.
+func (d *deviceState) usesReaching(uses []DeviceAddressUse, list netguard.AddressList) []DeviceAddressUse {
+	out := []DeviceAddressUse{}
+	for _, use := range uses {
+		if at, _ := d.addresses(use.Host); slices.ContainsFunc(at, func(a netip.Addr) bool { return list.Allows(use.Host, a) }) {
+			out = append(out, use)
+		}
+	}
+	return out
+}
+
+// refused is the first address of a use that its own connection would refuse
+// with list in env, or no address. Every address has to be allowed.
+func (s *Service) refused(d *deviceState, env string, use DeviceAddressUse, list *netguard.AddressList) (netip.Addr, error) {
+	policy := s.Environments.DevicePolicy(env, true)
+	if use.isAgent() {
+		policy = s.Environments.AgentPolicy(env)
+	}
+	policy.Within = list
+	at, _ := d.addresses(use.Host)
+	for _, a := range at {
+		if err := policy.Check(use.Host, a); err != nil {
+			return a, err
+		}
+	}
+	return netip.Addr{}, nil
+}
+
+// lookUpNames finds out where the saved DNS names lead now.
+func (s *Service) lookUpNames(ctx context.Context, state *deviceState) error {
+	var found []NetworkUse
+	for _, group := range state.view.Environments {
+		for _, use := range group.Uses {
+			if _, err := netip.ParseAddr(use.Host); err != nil && !slices.ContainsFunc(found, func(u NetworkUse) bool { return u.host == use.Host }) {
+				found = append(found, NetworkUse{host: use.Host})
+			}
+		}
+	}
+	if err := s.resolveUses(ctx, found); err != nil {
+		return err
+	}
+	state.names = map[string][]netip.Addr{}
+	for _, u := range found {
+		state.names[u.host] = nil
+		if u.Unresolved || s.Environments.Restricted() && s.hiddenName(u.host, u.Addresses, nil) {
+			continue
+		}
+		for _, a := range u.Addresses {
+			state.names[u.host] = append(state.names[u.host], a)
+		}
+	}
+	s.listDevices(state)
+	return nil
+}
+
 func (s *Service) listDevices(state *deviceState) {
 	state.view.Entries, state.view.Other = []DeviceAddressEntry{}, []DeviceAddressUse{}
 	for _, env := range deviceOrder {
@@ -278,9 +353,16 @@ func (s *Service) listDevices(state *deviceState) {
 			source = "assigned"
 		}
 		slices.SortFunc(installed, compareNetworks)
+		agents := slices.DeleteFunc(slices.Clone(uses), func(use DeviceAddressUse) bool { return !use.isAgent() })
 		for _, network := range installed {
-			state.view.Entries = append(state.view.Entries, DeviceAddressEntry{Address: netguard.FormatEntry(network), Environment: env,
-				Source: source, State: "allowed", AgentsOnly: s.Environments.Restricted() && s.outsideTenant(env, network), Uses: usesInside(uses, network)})
+			entry := DeviceAddressEntry{Address: netguard.FormatEntry(network), Environment: env, Source: source, State: "allowed",
+				AgentsOnly: s.Environments.Restricted() && s.outsideTenant(env, network)}
+			served := uses
+			if entry.AgentsOnly {
+				served = agents
+			}
+			entry.Uses = state.usesReaching(served, netguard.AddressList{Prefixes: []netip.Prefix{network}})
+			state.view.Entries = append(state.view.Entries, entry)
 		}
 		for _, value := range state.order {
 			entry := state.entries[value]
@@ -292,45 +374,67 @@ func (s *Service) listDevices(state *deviceState) {
 				shown = "held"
 			}
 			state.view.Entries = append(state.view.Entries, DeviceAddressEntry{Address: value, Environment: env,
-				Source: "console", State: shown, Uses: usesInside(uses, entry.network)})
+				Source: "console", State: shown, Uses: state.usesReaching(uses, netguard.AddressList{Direct: []netip.Prefix{entry.network}})})
 		}
 		for _, use := range uses {
-			addr, err := netip.ParseAddr(use.Host)
-			listed := err == nil && state.lists.Addresses[env].Allows("", addr)
-			if !listed && !slices.Contains(state.view.Other, use) {
+			if at, known := state.addresses(use.Host); known && len(at) == 0 {
+				use.Problem = "no_address"
+			} else if a, err := s.refused(state, env, use, state.lists.Addresses[env]); err != nil {
+				use.Problem, use.Address = "not_listed", a.Unmap().String()
+				if s.Environments.AgentsOnly(env, a) {
+					use.Problem = "agents_only"
+				}
+			}
+			if use.Problem != "" && !slices.Contains(state.view.Other, use) {
 				state.view.Other = append(state.view.Other, use)
 			}
 		}
 	}
 	// An unassigned agent is offered to every environment: one list is enough.
 	state.view.Other = slices.DeleteFunc(state.view.Other, func(use DeviceAddressUse) bool {
-		addr, err := netip.ParseAddr(use.Host)
-		return use.Environment == "" && err == nil && slices.ContainsFunc(deviceOrder, func(env string) bool { return state.lists.Addresses[env].Allows("", addr) })
+		return use.Environment == "" && use.Problem != "no_address" && slices.ContainsFunc(deviceOrder, func(env string) bool {
+			_, err := s.refused(state, env, use, state.lists.Addresses[env])
+			return err == nil
+		})
 	})
+}
+
+// serverConnects reports whether this server itself connects to the address of
+// a connection. Those of an agent, of a cloud service or of the console have none.
+func (s *Service) serverConnects(adapter string) bool {
+	a, err := s.Adapters.Get(adapter)
+	if err != nil {
+		return false
+	}
+	m := a.Manifest()
+	return m.Connection == nil && !m.Capabilities.InProcess && !m.Capabilities.AsyncExternalActor
 }
 
 // Show every potential user of a changed list without resolving unrelated
 // names. The review version includes those users, so a new enrollment or
 // changed check destination requires reviewing the current impact.
-func (d *deviceState) loadUses(ctx context.Context, q store.Querier, now int64) error {
+func (d *deviceState) loadUses(ctx context.Context, q store.Querier, now int64, connects func(adapter string) bool) error {
 	rows, err := q.QueryContext(ctx, `
-        SELECT environment,'connection',name,host FROM connection_profiles WHERE host<>''
-        UNION ALL SELECT p.environment,'check',c.name,json_extract(e.value,'$.host')
+        SELECT environment,'connection',name,host,adapter FROM connection_profiles WHERE host<>''
+        UNION ALL SELECT p.environment,'check',c.name,json_extract(e.value,'$.host'),''
         FROM bindings b JOIN consumers c ON c.id=b.consumer_id JOIN connection_profiles p ON p.id=b.connection_profile_id,
         json_each(b.endpoints) e WHERE json_extract(e.value,'$.host') IS NOT NULL
-        UNION ALL SELECT environment,'agent',hostname,address FROM worker_hosts WHERE environment_unassigned=0 AND state<>'revoked'
-        UNION ALL SELECT environment,'enrollment',hostname,address FROM worker_enrolments WHERE expires_ms>?
-        UNION ALL SELECT '','unassigned agent',hostname,address FROM worker_hosts WHERE environment_unassigned=1 AND state='pending'
+        UNION ALL SELECT environment,'agent',hostname,address,'' FROM worker_hosts WHERE environment_unassigned=0 AND state<>'revoked'
+        UNION ALL SELECT environment,'enrollment',hostname,address,'' FROM worker_enrolments WHERE expires_ms>?
+        UNION ALL SELECT '','unassigned agent',hostname,address,'' FROM worker_hosts WHERE environment_unassigned=1 AND state='pending'
         ORDER BY 1,2,3,4`, now)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var env string
+		var env, adapter string
 		var use DeviceAddressUse
-		if err := rows.Scan(&env, &use.Kind, &use.Name, &use.Host); err != nil {
+		if err := rows.Scan(&env, &use.Kind, &use.Name, &use.Host, &adapter); err != nil {
 			return err
+		}
+		if use.Kind == "connection" && !connects(adapter) {
+			continue
 		}
 		if env == "" && use.Kind == "unassigned agent" {
 			for _, group := range d.view.Environments {
@@ -552,6 +656,9 @@ func (a Acting) DeviceAddresses(ctx context.Context) (DeviceAddressView, error) 
 		return DeviceAddressView{}, err
 	}
 	state, err := a.reviewDeviceAddresses(ctx)
+	if err == nil {
+		err = a.s.lookUpNames(ctx, &state)
+	}
 	return state.view, err
 }
 
@@ -612,6 +719,9 @@ func (a Acting) CheckDeviceAddress(ctx context.Context, in DeviceAddressQuery) (
 		return out, invalid("this host has too many addresses. Use a more specific name or an IP address")
 	}
 	state, err := a.reviewDeviceAddresses(ctx)
+	if err == nil {
+		err = s.lookUpNames(ctx, &state)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -702,6 +812,7 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 	}
 	change := deviceDigest([]any{a.who.ID, in})
 	var publish func(bool)
+	var shown deviceState
 	err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := a.deviceAdmin(ctx, tx); err != nil {
 			return err
@@ -717,7 +828,7 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 			return err
 		}
 		if state.last == change {
-			out = state.view
+			shown = state
 			return nil
 		}
 		if in.Revision != state.view.Revision {
@@ -805,7 +916,7 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 		if err := s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "device_addresses." + in.Action, ObjectType: "device_addresses", ObjectID: in.Environment, Detail: detail}); err != nil {
 			return err
 		}
-		out = next.view
+		shown = next
 		publish = s.Environments.LiveDevices.Publishing(next.lists)
 		return nil
 	})
@@ -813,7 +924,9 @@ func (a Acting) ChangeDeviceAddresses(ctx context.Context, in DeviceAddressChang
 		publish(err == nil)
 	}
 	if err != nil {
-		return DeviceAddressView{}, err
+		return out, err
 	}
-	return out, nil
+	// The change is saved. Without an answer for the names it is still the answer.
+	_ = s.lookUpNames(ctx, &shown)
+	return shown.view, nil
 }

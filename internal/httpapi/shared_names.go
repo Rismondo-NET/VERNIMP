@@ -110,7 +110,7 @@ func (s *Server) decider(c *call, id string) (string, error) {
 	if errors.Is(err, store.ErrNotFound) {
 		return "Unknown account", nil
 	}
-	return u.Username, err
+	return u.Name(), err
 }
 
 func (s *Server) sharedNames(c *call) (int, any, error) {

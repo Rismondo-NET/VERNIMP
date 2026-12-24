@@ -66,14 +66,18 @@
           </div>
           ${table(['Address or network', fit('Environment'), fit('Source'), 'Used by', ''],
             listed.map((entry) => [addressCell(entry), environment(entry.environment), source(entry), usedBy(entry.uses), rowActions(entry)]),
-            'Allowed device addresses and networks')}`
-          : empty('No device addresses', 'Add the networks or addresses of the devices, services and agents that VERNIMP manages.', add('primary')), { count: listed.length })}
-        <p class="hint">${listed.some((entry) => entry.source === 'assigned')
+            'Allowed device addresses and networks')}
+          <p class="panel-note">${listed.some((entry) => entry.source === 'assigned')
           ? 'The platform administrator assigns the private networks of this tenant and changes them. VERNIMP doesn’t connect to devices in networks for agents only.'
-          : html`Installation entries are changed under ${V.ui.settingLink('#settings/server/devices', 'Server settings')}.`} The console can hold ${view.limit} entries for each environment. A network counts as one.</p>
-        ${view.other.length > 0 && panel('Not matched to an entry', html`
-          <p>These connections, checks and agents use a DNS name or an address that is not listed. VERNIMP checks what a name resolves to before every connection.</p>
-          <details><summary>Show ${plural(view.other.length, 'item')}</summary>${useList(view.other, true)}</details>`, { count: view.other.length })}
+          : html`Installation entries are changed under ${V.ui.settingLink('#settings/server/devices', 'Server settings')}.`} The console can hold ${view.limit} entries for each environment. A network counts as one.</p>`
+          : empty('No device addresses', 'Add the networks or addresses of the devices, services and agents that VERNIMP manages.', add('primary')), { count: listed.length })}
+        ${view.other.length > 0 && panel('Not reachable', html`
+          <p>These have no connection until their address is listed.</p>
+          ${table(['Name', fit('Environment'), 'Why'], view.other.map((use) => [useName(use), use.environment ? environment(use.environment) : 'Not assigned',
+            use.problem === 'no_address' ? html`No address found for <span class="break">${use.host}</span>. Check the name and the DNS server.`
+              : use.problem === 'agents_only' ? html`${code(use.address)} is in a network for agents only. The platform administrator can assign it for devices.`
+              : use.address === use.host ? html`${code(use.address)} is not listed` : html`<span class="break">${use.host}</span> leads to ${code(use.address)}, which is not listed`]),
+            'Connections, checks and agents without a listed address')}`, { count: view.other.length })}
         ${reserved.length > 0 && panel('Reserved addresses', html`
           <p>A removed address has no access. It stays reserved for its environment, so that no other environment takes it over by accident. Release it to make it available to all environments.</p>
           ${table(['Address or network', fit('Environment'), ''], reserved.map((entry) => [code(entry.address), environment(entry.environment), rowActions(entry)]), 'Reserved device addresses')}`, { count: reserved.length })}`;
@@ -148,10 +152,10 @@
         <p>${result.wide.map((network) => html`${code(network)} is ${size(network)}. `)}Any host in ${result.wide.length === 1 ? 'it' : 'them'} counts as a ${label} device, and an agent that asks to join from ${result.wide.length === 1 ? 'it' : 'them'} is assigned to ${label}. List only the networks your devices are in where you can.</p></div>`}
       ${result.replaces.length > 0 && html`<p data-device-replaces>The new network replaces ${result.replaces.map((r, i) => html`${i > 0 && ', '}${code(r.address)}${r.state === 'removed' ? ' (removed earlier, allowed again)' : r.state === 'held' ? ' (paused, allowed again)' : ''}`)}.</p>`}
       ${result.remaining.length > 0 && html`<p class="notice" data-device-remaining>${result.remaining.map((r, i) => html`${i > 0 && ', '}${code(r)}`)} still ${result.remaining.length === 1 ? 'allows' : 'allow'} a part of this in ${label}.</p>`}
-      ${result.affected.length > 0 ? html`<div data-device-affected><strong>${ends ? 'These lose access' : 'Already saved with an address in here'} (${result.affected.length})</strong>${useList(result.affected, true)}</div>`
-        : action !== 'release' && html`<p class="hint">No saved connection, check or agent uses one of these addresses directly.</p>`}
-      ${result.names.length > 0 && html`<details data-device-names><summary>Saved with a DNS name (${result.names.length})</summary>
-        <p class="hint">The console does not resolve these names here. Check whether one of them leads to an address in this change.</p>${useList(result.names, true)}</details>`}`;
+      ${result.affected.length > 0 ? html`<div data-device-affected><strong>${ends || action === 'move' ? 'These lose access' : 'Already saved with an address in here'} (${result.affected.length})</strong>${useList(result.affected, true)}</div>`
+        : action !== 'release' && html`<p class="hint">${ends || action === 'move' ? 'No saved connection, check or agent loses access.' : 'No saved connection, check or agent uses one of these addresses.'}</p>`}
+      ${result.names.length > 0 && html`<details data-device-names><summary>No address found (${result.names.length})</summary>
+        <p class="hint">VERNIMP could not find out where these names lead. Check whether one of them leads to an address in this change.</p>${useList(result.names, true)}</details>`}`;
   }
 
   const VERBS = {
