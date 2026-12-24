@@ -13,7 +13,11 @@ import (
 // datedPlan is the plan on the CA's dates, before the clock is considered, with
 // the clock evidence the scheduler stores.
 func (s *Service) datedPlan(ctx context.Context, c store.Certificate, v store.Version) (RenewalPlan, error) {
-	e, err := s.observeRenewalClock(ctx, v, s.Clock.Now())
+	ordered, err := orderedAt(ctx, s.DB.SQL(), v)
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	e, err := s.observeRenewalClock(ctx, v, ordered, s.Clock.Now())
 	if err != nil {
 		return RenewalPlan{}, err
 	}
@@ -28,7 +32,7 @@ func (s *Service) datedPlanWithEvidence(ctx context.Context, c store.Certificate
 	if s.Issuer == nil {
 		s.Issuer = &acme.Issuer{DB: s.DB, Clock: s.Clock}
 	}
-	facts, err := s.readRenewalFacts(ctx, []store.Certificate{c}, map[string]store.VersionHead{c.ID: {Version: v}})
+	facts, err := s.readRenewalFacts(ctx, renewalFacts{}, []store.Certificate{c}, map[string]store.VersionHead{c.ID: {Version: v}})
 	return facts.dated(c, v, share, clockEvidence{ordered, disagree, setback}), err
 }
 

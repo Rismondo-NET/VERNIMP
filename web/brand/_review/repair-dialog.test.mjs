@@ -41,9 +41,15 @@ const request = async (path, body, method = 'POST') => {
   assert.ok(status < 300, `${path} returned ${status}: ${js(result)}`);
   return result;
 };
+// When each step of the two newest jobs began and ended, so that a slow one names itself.
+const stepsOfNewest = async () => (await Promise.all((await get('jobs')).jobs.slice(0, 2).map(async (job) => {
+  const { kind, createdAt, steps = [] } = await get('jobs/' + job.id);
+  const at = (time) => time ? `${((Date.parse(time) - Date.parse(createdAt)) / 1000).toFixed(1)} s` : 'open';
+  return `\n${kind}: ` + steps.map((s) => `${s.name} ${s.state} ${at(s.intentAt)} to ${at(s.finishedAt)}`).join(', ');
+}))).join('');
 const until = (what, read, ok, timeout = 20000) => {
   let last; // `read` can start something, so the message does not ask again
-  return poll(async () => `${what}: ${js(last)?.slice(0, 1500)}\nThe newest jobs: ${js((await get('jobs')).jobs.slice(0, 4))}`, async () => {
+  return poll(async () => `${what}: ${js(last)?.slice(0, 1500)}\nThe newest jobs: ${js((await get('jobs')).jobs.slice(0, 4))}${await stepsOfNewest()}`, async () => {
     last = await read();
     return ok(last) && last;
   }, timeout);

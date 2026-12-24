@@ -145,7 +145,7 @@ func (s *Service) renewalDefaultChange(ctx context.Context, share int) (RenewalD
 	if err != nil {
 		return out, err
 	}
-	facts, err := s.readRenewalFacts(ctx, certs, heads)
+	facts, err := s.readRenewalFacts(ctx, renewalFacts{}, certs, heads)
 	if err != nil {
 		return out, err
 	}

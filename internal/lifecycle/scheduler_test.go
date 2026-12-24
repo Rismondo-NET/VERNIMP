@@ -299,7 +299,12 @@ func TestSchedulerEndsOnlyCurrentClockPause(t *testing.T) {
 			VALUES(?, 'issue', ?, 'certificate','cert','needs_attention',?,0,0,0)`,
 			tc.id, "issue:cert:after:"+tc.version+":"+tc.id, tc.code)
 	}
-	f.must(f.s.endClockPause(ctx, "cert", "ver_new"))
+	f.s.Issuer = &acme.Issuer{DB: f.db, Clock: f.clk, Audit: f.s.Audit}
+	c, err := store.GetCertificate(ctx, f.db.SQL(), "cert")
+	f.must(err)
+	v, err := store.GetVersion(ctx, f.db.SQL(), "ver_new")
+	f.must(err)
+	f.must(f.s.endClockPause(ctx, c, v))
 	for id, want := range map[string]string{"current": engine.JobCancelled, "older": engine.JobNeedsAttention, "approval": engine.JobNeedsAttention} {
 		job, err := f.s.Engine.Job(ctx, id)
 		f.must(err)
@@ -346,5 +351,134 @@ func TestSchedulerCleanupRespectsIssueLock(t *testing.T) {
 		t.Fatal("cleanup leaked lock")
 	} else {
 		release()
+	}
+}
+
+// The policy is read once for a pass. An order, or the end of a pause, still
+// follows what somebody saved while the pass was running.
+func TestAPassActsOnThePolicyOfNow(t *testing.T) {
+	for _, tc := range []struct{ name, before, saved, want string }{
+		{"no longer due", "66", "NULL", ""},
+		{"still due", "66", "65", engine.JobQueued},
+		{"due by now", "NULL", "66", engine.JobNeedsAttention},
+		{"not due", "NULL", "17", engine.JobCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInitFixture(t)
+			s := f.s
+			s.Issuer, s.Deployer = &acme.Issuer{DB: f.db, Clock: f.clk, Audit: s.Audit}, nil
+			f.clk.Advance(48 * time.Hour)
+			f.exec(`UPDATE bindings SET first_delivery='hold'`)
+			f.exec(`UPDATE certificates SET renew_before_days=0`)
+			f.exec(`UPDATE versions SET received_ms=not_before_ms,created_ms=not_before_ms`)
+			f.exec(`INSERT INTO renewal_info(version_id,next_read_ms) VALUES('ver_new',?)`, store.Ms(f.clk.Now().Add(time.Hour)))
+			now := f.clk.Now() // heard just now, so the pass does not ask the CA
+			f.must(store.AddCATimeObservation(t.Context(), f.db.SQL(), "ca", store.CATimeObservation{Sent: now, Received: now, Date: now}, 16))
+			f.exec(`UPDATE policy SET renewal_share=` + tc.before)
+			paused := tc.before == "NULL"
+			if paused {
+				f.exec(`INSERT INTO jobs(id,kind,idempotency_key,subject_type,subject_id,state,cause_code,next_run_ms,created_ms,updated_ms)
+					VALUES('paused','issue','issue:cert:after:ver_new:1','certificate','cert','needs_attention',?,0,0,0)`, cause.ClockOffset)
+			}
+			// The pass closes this alert after it has read the policy.
+			f.must(s.Audit.RaiseAlert(t.Context(), f.db.SQL(), "ca_profile", "ca", cause.IssuingCATrustChanged, "old"))
+			saved := false
+			f.db.AfterCommit(func(context.Context) {
+				if !saved {
+					saved = true
+					f.exec(`UPDATE policy SET renewal_share=` + tc.saved)
+				}
+			})
+			f.must(s.Schedule(t.Context()))
+			if !saved {
+				t.Fatal("nothing was saved during the pass")
+			}
+			jobs, err := s.issueJobs(t.Context(), "cert")
+			f.must(err)
+			got := ""
+			if len(jobs) == 1 {
+				got = jobs[0].State
+			}
+			if len(jobs) > 1 || got != tc.want {
+				t.Errorf("%d jobs, state %q, want %q", len(jobs), got, tc.want)
+			}
+		})
+	}
+}
+
+// The date can come while a pass is running that found nothing due. That pass
+// orders nothing on the policy it had read: somebody may have moved the date.
+func TestAPassThatFoundNothingDueOrdersNothing(t *testing.T) {
+	f := newInitFixture(t)
+	ctx, s := t.Context(), f.s
+	s.Issuer, s.Deployer = &acme.Issuer{DB: f.db, Clock: f.clk, Audit: s.Audit}, nil
+	f.exec(`UPDATE bindings SET first_delivery='hold'`)
+	f.exec(`UPDATE certificates SET renew_before_days=0`)
+	f.exec(`UPDATE versions SET received_ms=not_before_ms,created_ms=not_before_ms`)
+	f.exec(`UPDATE policy SET renewal_share=66`)
+	c, err := store.GetCertificate(ctx, f.db.SQL(), "cert")
+	f.must(err)
+	v, err := store.LatestVersion(ctx, f.db.SQL(), "cert")
+	f.must(err)
+	plan, err := s.RenewalPlan(ctx, c, v)
+	f.must(err)
+	f.clk.Advance(plan.OrderAt().Sub(f.clk.Now()) - time.Millisecond)
+	now := f.clk.Now()
+	f.exec(`INSERT INTO renewal_info(version_id,next_read_ms) VALUES('ver_new',?)`, store.Ms(now.Add(time.Hour)))
+	f.must(store.AddCATimeObservation(ctx, f.db.SQL(), "ca", store.CATimeObservation{Sent: now, Received: now, Date: now}, 16))
+	// The pass closes the first alert before it plans and the second one after.
+	f.must(s.Audit.RaiseAlert(ctx, f.db.SQL(), "ca_profile", "ca", cause.IssuingCATrustChanged, "old"))
+	f.must(s.Audit.RaiseAlert(ctx, f.db.SQL(), "certificate", "cert", conditionRenewalTooSoon, "old"))
+	saved, came := false, false
+	f.db.AfterCommit(func(ctx context.Context) {
+		first, err := store.AlertOpen(ctx, f.db.SQL(), "ca_profile", "ca", cause.IssuingCATrustChanged)
+		f.must(err)
+		second, err := store.AlertOpen(ctx, f.db.SQL(), "certificate", "cert", conditionRenewalTooSoon)
+		f.must(err)
+		if !first && !saved {
+			saved = true
+			f.exec(`UPDATE policy SET renewal_share=17`)
+		}
+		if !second && !came {
+			came = true
+			f.clk.Advance(2 * time.Millisecond)
+		}
+	})
+	for range 2 {
+		f.must(s.Schedule(ctx))
+		if !saved || !came {
+			t.Fatalf("policy saved %t, date came %t", saved, came)
+		}
+		if jobs, err := s.issueJobs(ctx, "cert"); err != nil || len(jobs) != 0 {
+			t.Fatalf("%d jobs, %v", len(jobs), err)
+		}
+	}
+	// Once the date of the new policy has come, the renewal is ordered.
+	plan, err = s.RenewalPlan(ctx, c, v)
+	f.must(err)
+	f.clk.Advance(plan.OrderAt().Sub(f.clk.Now()))
+	now = f.clk.Now()
+	f.exec(`UPDATE renewal_info SET next_read_ms=?`, store.Ms(now.Add(time.Hour)))
+	f.must(store.AddCATimeObservation(ctx, f.db.SQL(), "ca", store.CATimeObservation{Sent: now, Received: now, Date: now}, 16))
+	f.must(s.Schedule(ctx))
+	if jobs, err := s.issueJobs(ctx, "cert"); err != nil || len(jobs) != 1 {
+		t.Fatalf("at its date: %d jobs, %v", len(jobs), err)
+	}
+}
+
+// Alerts that ask to approve a renewal end once the certificate is paused.
+func TestAPausedCertificateAsksForNoApproval(t *testing.T) {
+	f := newInitFixture(t)
+	ctx, s := t.Context(), f.s
+	s.Issuer, s.Deployer = &acme.Issuer{DB: f.db, Clock: f.clk, Audit: s.Audit}, nil
+	for _, condition := range []string{ConditionApproval, ConditionApprovalDue} {
+		f.must(s.Audit.RaiseAlert(ctx, f.db.SQL(), "certificate", "cert", condition, "old"))
+	}
+	f.exec(`UPDATE certificates SET paused=1`)
+	f.must(s.Schedule(ctx))
+	for _, condition := range []string{ConditionApproval, ConditionApprovalDue} {
+		if open, err := store.AlertOpen(ctx, f.db.SQL(), "certificate", "cert", condition); err != nil || open {
+			t.Errorf("%s: open %t, %v", condition, open, err)
+		}
 	}
 }

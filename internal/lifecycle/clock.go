@@ -148,16 +148,16 @@ func (s *Service) clockAlerts(ctx context.Context, all map[string]*clockState) e
 // endClockPause withdraws the parked renewal of a version once the clock allows
 // ordering again and no renewal is due: there is then nothing for a person to
 // attend to, and the renewal is submitted anew when its time comes.
-func (s *Service) endClockPause(ctx context.Context, certificateID, versionID string) error {
+func (s *Service) endClockPause(ctx context.Context, c store.Certificate, v store.Version) error {
 	// Most passes have no parked renewal. Avoid decoding the certificate's
 	// complete issuance history to find out.
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT id,idempotency_key FROM jobs
 		WHERE kind=? AND subject_id=? AND state=? AND cause_code=? ORDER BY rowid DESC`,
-		acme.Kind, certificateID, engine.JobNeedsAttention, causes.ClockOffset)
+		acme.Kind, c.ID, engine.JobNeedsAttention, causes.ClockOffset)
 	if err != nil {
 		return err
 	}
-	prefix := fmt.Sprintf("issue:%s:after:%s:", certificateID, versionID)
+	prefix := fmt.Sprintf("issue:%s:after:%s:", c.ID, v.ID)
 	var ids []string
 	for rows.Next() {
 		var id, key string
@@ -171,6 +171,12 @@ func (s *Service) endClockPause(ctx context.Context, certificateID, versionID st
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if plan, err := s.RenewalPlan(ctx, c, v); err != nil || !plan.idle(s.Clock.Now()) {
+		return err // something changed since the pass read it
 	}
 	for _, id := range ids {
 		if err := s.Engine.Cancel(ctx, id, "system", "the clock allows renewal again; it is ordered when it is due"); err != nil {

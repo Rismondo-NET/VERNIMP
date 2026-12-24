@@ -17,8 +17,8 @@ type scheduledAlerts map[scheduledAlert]string
 
 func (s *Service) openScheduledAlerts(ctx context.Context) (scheduledAlerts, error) {
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT object_id,condition,message FROM alerts
-		WHERE object_type='certificate' AND state='open' AND condition IN (?,?,?,?)`,
-		ConditionExpiring, conditionRenewalTooSoon, conditionClockSkew, conditionRenewalNotExtended)
+		WHERE object_type='certificate' AND state='open' AND condition IN (?,?,?,?,?,?)`,
+		ConditionExpiring, conditionRenewalTooSoon, conditionClockSkew, conditionRenewalNotExtended, ConditionApprovalDue, ConditionApproval)
 	if err != nil {
 		return nil, err
 	}

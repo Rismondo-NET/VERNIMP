@@ -93,36 +93,58 @@ func (s *Service) ApproverChanged(ctx context.Context, tx *sql.Tx, actor, userID
 // stored: one is open for each standing approval in force whose giver is
 // disabled or no longer a global administrator, and for no other.
 func (s *Service) checkApprovers(ctx context.Context, tx *sql.Tx) error {
+	missing, over, err := s.approverAlerts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, m := range missing {
+		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "approval", m.approval, ConditionApproverDisabled, m.message, map[string]any{"certificate": m.certificate}); err != nil {
+			return err
+		}
+	}
+	for id := range over {
+		if err := s.Audit.CloseAlert(ctx, tx, "approval", id, ConditionApproverDisabled); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type approverAlert struct{ approval, certificate, message string }
+
+// approverAlerts returns the alerts that are missing or say something else by
+// now, and the open ones, by approval, that are over.
+func (s *Service) approverAlerts(ctx context.Context, tx *sql.Tx) (missing []approverAlert, open map[string]string, err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE kind='standing' AND state='active' AND superseded_by='' AND `+liveExpiry+`
 		AND NOT EXISTS (SELECT 1 FROM users WHERE users.id=`+responsibleApprover+` AND `+activeGlobalAdmin+`)
 		ORDER BY created_ms, id`, store.Ms(s.Clock.Now()))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	due, err := collect(rows)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	open := map[string]string{}
+	open = map[string]string{}
 	ids, err := tx.QueryContext(ctx, `SELECT object_id,message FROM alerts WHERE object_type='approval' AND condition=? AND state='open'`, ConditionApproverDisabled)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for ids.Next() {
 		var id, message string
 		if err := ids.Scan(&id, &message); err != nil {
 			ids.Close()
-			return err
+			return nil, nil, err
 		}
 		open[id] = message
 	}
 	if err := errors.Join(ids.Err(), ids.Close()); err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, a := range due {
 		matches, err := a.scopeMatches(ctx, tx)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if !matches {
 			continue
@@ -141,16 +163,9 @@ func (s *Service) checkApprovers(ctx context.Context, tx *sql.Tx) error {
 		if exists && previous == message {
 			continue
 		}
-		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "approval", a.ID, ConditionApproverDisabled, message, map[string]any{"certificate": a.CertificateID}); err != nil {
-			return err
-		}
+		missing = append(missing, approverAlert{a.ID, a.CertificateID, message})
 	}
-	for id := range open {
-		if err := s.Audit.CloseAlert(ctx, tx, "approval", id, ConditionApproverDisabled); err != nil {
-			return err
-		}
-	}
-	return nil
+	return missing, open, nil
 }
 
 // collect reads and closes a result of approval rows.

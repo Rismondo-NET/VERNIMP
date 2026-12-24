@@ -112,6 +112,21 @@ func (s *Issuer) replacementID(ctx context.Context, ca store.CAProfile, names []
 	return id, nil
 }
 
+// RenewalInfoDue says whether RefreshRenewalInfo would read now. It holds up no
+// writer; the reservation still decides.
+func (s *Issuer) RenewalInfoDue(ctx context.Context, versionID string) (due bool, err error) {
+	now := s.Clock.Now()
+	err = s.DB.SQL().QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM renewal_info WHERE version_id=? AND next_read_ms>? AND next_read_ms<=?)`,
+		versionID, store.Ms(now), latestRenewalRead(now)).Scan(&due)
+	return due, err
+}
+
+// latestRenewalRead: a next read further away than the longest interval was
+// reserved on a clock that has since been set back. It is not waited for.
+func latestRenewalRead(now time.Time) int64 {
+	return store.Ms(now.Add(renewalPoll + ClockStepTolerance))
+}
+
 // RefreshRenewalInfo makes only credential-free, guarded GETs. It is not an
 // issuance action and does not touch the account, order journal or DNS. Reserve
 // the poll before the call to avoid concurrent reads and immediate replays after
@@ -131,8 +146,6 @@ func (s *Issuer) RefreshRenewalInfo(ctx context.Context, ca store.CAProfile, v s
 	// not silence a new CA instruction for a day. Recheck the version and
 	// policy here in case they changed during the scheduler's pass.
 	reserved := store.Ms(now.Add(time.Minute))
-	// A next read further away than the longest interval was reserved on a clock
-	// that has since been set back; it is not waited for.
 	var lastRead sql.NullInt64
 	var lastProblem string
 	err := s.DB.SQL().QueryRowContext(ctx, `INSERT INTO renewal_info(version_id,next_read_ms)
@@ -141,7 +154,7 @@ func (s *Issuer) RefreshRenewalInfo(ctx context.Context, ca store.CAProfile, v s
 		AND ?=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC, rowid DESC LIMIT 1)
 		ON CONFLICT(version_id) DO UPDATE SET next_read_ms=excluded.next_read_ms WHERE next_read_ms<=? OR next_read_ms>?
 		RETURNING read_ms,problem`, v.ID, reserved, v.CertificateID, ca.ID, v.ID, store.Ms(now),
-		store.Ms(now.Add(renewalPoll+ClockStepTolerance))).Scan(&lastRead, &lastProblem)
+		latestRenewalRead(now)).Scan(&lastRead, &lastProblem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

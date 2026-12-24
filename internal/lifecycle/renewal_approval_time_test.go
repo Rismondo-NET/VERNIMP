@@ -110,7 +110,7 @@ func TestRenewalApprovalIsJudgedAtOrderAt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.renewalNotice(ctx, pass, c, "v1", p, clk.Now(), 1); err != nil {
+			if err := s.renewalNotice(ctx, nil, pass, c, "v1", p, clk.Now(), 1); err != nil {
 				t.Fatal(err)
 			}
 			open, err := store.HasOpenAlert(ctx, q, ConditionApprovalDue)
@@ -150,7 +150,7 @@ func TestRenewalApprovalIsJudgedAtOrderAt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.renewalNotice(ctx, pass, c, "v1", p, clk.Now(), 1); err != nil {
+			if err := s.renewalNotice(ctx, nil, pass, c, "v1", p, clk.Now(), 1); err != nil {
 				t.Fatal(err)
 			}
 			for _, condition := range []string{ConditionApprovalDue, ConditionApproval} {
