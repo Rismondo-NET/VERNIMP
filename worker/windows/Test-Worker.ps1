@@ -231,13 +231,13 @@ if (!$InChild) {
     foreach ($dir in $moduleDirs) {
         if (Test-Path -LiteralPath $dir) { $env:PSModulePath = $dir + [IO.Path]::PathSeparator + $env:PSModulePath }
     }
-    if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
+    if ($env:VERNIMP_LOCAL_QA_FAST -cne '0') {
         $suiteExit = Invoke-WorkerFastParallelSuite -ScriptPath $PSCommandPath -TestsDir (Join-Path $PSScriptRoot 'tests') -Part $Part -LimitMinutes $LimitMinutes
         $global:LASTEXITCODE = $suiteExit
         if ($suiteExit -ne 0) { exit $suiteExit }
         return
     }
-    if ($Part -cne '1/1') { throw 'Only the parallel suite (VERNIMP_LOCAL_QA_FAST=1) has parts.' }
+    if ($Part -cne '1/1') { throw 'Only the parallel suite has parts, not the one of VERNIMP_LOCAL_QA_FAST=0.' }
     $suiteExit = 0
     foreach ($shell in @('powershell.exe','pwsh.exe')) {
         Write-Host "== Worker tests ($shell)"

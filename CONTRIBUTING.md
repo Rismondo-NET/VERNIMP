@@ -30,9 +30,11 @@ On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard
 
 Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
 
-On Windows, the console tests share a fresh development server build. Each test file starts its own server. Both PowerShell editions split the worker tests into groups with separate temporary directories. New files run in the group that handles host state until reviewed.
+On Windows, the console tests share a fresh development server build. Each test file starts its own server.
 
 Unset the variable to disable these runner options. In both modes, tests can copy a freshly initialized database or archive into their own temporary directories. Each run executes the tests again.
+
+The worker tests always run in groups with separate temporary directories, at most four at a time, unless the variable is `0`. Files that test only Windows PowerShell then run in that edition alone. New files run in the group that handles host state until reviewed. With `0`, every file runs in both editions, one after the other.
 
 ### Checking a view while editing
 

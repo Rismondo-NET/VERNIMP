@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # Deterministic shard planning and strict result aggregation for opt-in parallel
-# execution of the Windows worker Pester suite (VERNIMP_LOCAL_QA_FAST=1).
+# execution of the Windows worker Pester suite (the default, except with VERNIMP_LOCAL_QA_FAST=0).
 
 # Seconds under Windows PowerShell 5.1 and PowerShell 7 on the four cores of a CI
 # machine. The first column and the sums of the second are half of what the run of
