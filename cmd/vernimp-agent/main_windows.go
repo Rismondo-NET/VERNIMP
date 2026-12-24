@@ -58,7 +58,7 @@ func run(args []string) error {
 		if err := agent.Install(c, version); err != nil {
 			return err
 		}
-		fmt.Println("VERNIMPAgent installed and running. The existing worker identity and journal were kept.")
+		fmt.Println("VERNIMP Agent installed and running. The identity of this computer and the journal were kept.")
 		return nil
 	case "uninstall":
 		if warning := strings.TrimSpace(agent.UninstallNotice()); warning != "" {
@@ -68,7 +68,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("VERNIMPAgent removed. The worker identity and journal were kept.")
+		fmt.Println("VERNIMP Agent removed. The identity of this computer and the journal were kept.")
 		if result.RestartPending {
 			fmt.Println("Windows removes the remaining agent files at the next restart.")
 		}

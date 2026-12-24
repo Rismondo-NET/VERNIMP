@@ -998,7 +998,7 @@ On a domain controller, check `Status-Worker.ps1` before removal. If the first L
 
 1. Open **Control Panel → Programs and Features** (on newer Windows versions also listed under **Installed apps**).
 2. Select **VERNIMP Agent → Uninstall** and approve elevation.
-3. Confirm the removal. **Cancel** leaves the agent installed.
+3. Read what stays on the computer and select **Uninstall**. **Cancel** leaves the agent installed. Where Windows has no such dialog, the button is called **OK**.
 
 For unattended removal, run the registered quiet uninstall command from an elevated PowerShell:
 

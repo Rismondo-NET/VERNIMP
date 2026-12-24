@@ -162,6 +162,15 @@ type trayWindow struct {
 	reloadAsked bool
 }
 
+// leaveProgramFolder moves the tray's current folder out of the agent's own,
+// where setup and updates start it. Windows keeps a program's current folder,
+// so an uninstall while the tray runs could not remove it.
+func leaveProgramFolder() {
+	if system, err := windows.GetSystemDirectory(); err == nil {
+		_ = os.Chdir(system)
+	}
+}
+
 // RunTray runs once per interactive Windows session, on its own message-loop
 // thread. Polling the local status pipe never blocks the Windows UI thread.
 func RunTray(c clock.Clock, version string) error {
@@ -172,6 +181,7 @@ func RunTray(c clock.Clock, version string) error {
 	if session == 0 {
 		return errors.New("the VERNIMP tray requires an interactive Windows session")
 	}
+	leaveProgramFolder()
 	useTrayDPI() // Before the first window or metric of this process.
 	// The same executable also serves console commands. Release its console
 	// immediately when the shell starts it at logon.
