@@ -111,6 +111,7 @@ var raisedAlerts = map[string][]alertCase{
 	`lifecycle/scheduler_alerts.go | "certificate" | ConditionExpiring`:    {{"certificate", "a", "expiring"}},
 	`monitor/manual.go | "certificate" | cause.ManualCSRReady`:             {{"certificate", "a", cause.ManualCSRReady}},
 	`monitor/probe.go | ObjectType | condition`:                            {{"monitored_endpoint", "endpoint", cause.DeviceUnreachable}, {"monitored_endpoint", "endpoint", cause.MonitorAddressRefused}, {"monitored_endpoint", "endpoint", cause.DiscoveryScanRefused}},
+	`monitor/probe.go | ObjectType | cause.DiscoveryExpired`:               {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}},
 	`monitor/probe.go | ObjectType | code`: {{"monitored_endpoint", "endpoint", cause.DiscoveryExpired}, {"monitored_endpoint", "endpoint", cause.DiscoveryExpiring},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryWeakKey}, {"monitored_endpoint", "endpoint", cause.DiscoveryWeakSignature}, {"monitored_endpoint", "endpoint", cause.DiscoveryNameMismatch},
 		{"monitored_endpoint", "endpoint", cause.DiscoveryChainIncomplete}, {"monitored_endpoint", "endpoint", cause.DiscoveryChainUntrusted}, {"monitored_endpoint", "endpoint", cause.DiscoverySelfSigned},

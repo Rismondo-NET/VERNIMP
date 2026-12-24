@@ -201,7 +201,14 @@ func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
 	if e.Latest.Completeness != "incomplete" || e.Latest.Facts.ChainResult != tlsprobe.ChainIncomplete {
 		t.Fatal("missing served intermediate was not detected")
 	}
+	// The next look is at its end, however long the interval is.
+	if _, err := s.DB.SQL().ExecContext(ctx, `UPDATE monitored_endpoints SET interval_seconds=?`, 30*24*3600); err != nil {
+		t.Fatal(err)
+	}
 	e = probeNow(t, s, e.ID)
+	if e.NextProbeAt.Before(short.NotAfter) || e.NextProbeAt.After(short.NotAfter.Add(24*time.Hour)) {
+		t.Fatalf("it ends %v, the next look is %v", short.NotAfter, e.NextProbeAt)
+	}
 	var open int
 	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM alerts WHERE object_id=? AND condition=?`, e.ID, cause.DiscoveryExpiring).Scan(&open); err != nil || open != 1 {
 		t.Fatalf("expiry alert count = %d, err = %v", open, err)
@@ -220,6 +227,32 @@ func TestMonitorLiveFindingsRecoverAndRetainFingerprintHistory(t *testing.T) {
 	if err != nil || len(summaries) != 1 || summaries[0].LastStatus != "observed" || summaries[0].LastExpiry == "" {
 		t.Fatalf("missing endpoint summary: %v %v", summaries, err)
 	}
+}
+
+// Nothing answers while the certificate ends. "Expires soon" would be wrong then.
+func TestCertificateEndsWhileTheServiceIsAway(t *testing.T) {
+	t.Parallel()
+	s, _ := testService(t)
+	ctx, now := t.Context(), s.Clock.Now()
+	root, rootKey := caCert(t, now, 1, nil, nil)
+	key := newTestKey(t)
+	leaf := leafCert(t, now, now.Add(3*24*time.Hour), []string{"printer.example"}, 2, key.Public(), root, rootKey)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}}
+	server.StartTLS()
+	defer server.Close()
+	e, err := s.Save(ctx, "test", "", EndpointInput{Address: server.Listener.Addr().String(), SNI: "printer.example"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DiscoveryChainUntrusted, cause.DiscoveryExpiring)
+	server.Close()
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DeviceUnreachable, cause.DiscoveryChainUntrusted, cause.DiscoveryExpiring)
+	s.Clock.(*clock.Fake).Set(leaf.NotAfter.Add(time.Hour))
+	probeNow(t, s, e.ID)
+	checkFindings(t, s, e.ID, cause.DeviceUnreachable, cause.DiscoveryChainUntrusted, cause.DiscoveryExpired)
 }
 
 func TestMonitoredSTARTTLSRefusalRetriesThenParks(t *testing.T) {

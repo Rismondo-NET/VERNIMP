@@ -154,6 +154,9 @@ func explain(code, kind string, detail map[string]any) (explanation, bool) {
 	if code == cause.ClockOffset && stringField(detail, "reason") == "order_limit" && stringField(detail, "difference") == "" {
 		kind = "orders"
 	}
+	if detail["ended"] == true {
+		kind = "ended"
+	}
 	if e, ok := explanations[code+" "+kind]; ok {
 		return e, true
 	}
