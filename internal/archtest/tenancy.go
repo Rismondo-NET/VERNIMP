@@ -132,7 +132,7 @@ var storeOwners = map[storeOwner]string{
 	{"internal/app/split_stage.go", "verifyStagedPlatform", "OpenReadOnly"}:                "verify the unpublished platform after writer close under its existing offline lock",
 	{"internal/app/tenant_provision.go", "initializeTenantCell", "Open"}:                   "initialize only an exclusively created generation under its offline lock before platform publication",
 	{"internal/app/cells.go", "openLinked", "OpenExisting"}:                                "own an existing split platform or tenant under its instance lock, without creating or migrating it",
-	{"internal/store/store.go", "openSQLite", "sql.Open"}:                                  "open the configured SQLite connection",
+	{"internal/store/store.go", "openSQLite", "sql.OpenDB"}:                                "open the configured SQLite connection",
 	{"internal/store/store.go", "OpenMigrationReference", "sql.Open"}:                      "construct the reference schema",
 	{"internal/app/app.go", "openCombined", "Open"}:                                        "create the combined database for init, under the instance lock",
 	{"internal/app/app.go", "openCombined", "OpenUpgrading"}:                               "own the existing combined database under the instance lock, without ever creating it",

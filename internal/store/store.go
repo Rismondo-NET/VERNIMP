@@ -155,11 +155,11 @@ func openSQLite(ctx context.Context, path string, q url.Values) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := sql.Open("sqlite", dsn)
+	c, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return openPool(ctx, path, h)
+	return openPool(ctx, path, sql.OpenDB(keptConnector{c}))
 }
 
 func openPool(ctx context.Context, path string, h *sql.DB) (*DB, error) {

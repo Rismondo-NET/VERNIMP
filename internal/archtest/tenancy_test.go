@@ -27,7 +27,7 @@ func TestReviewedBoundaryBypasses(t *testing.T) {
 		"internal/app/app.go":             db + `func (decoy) buildPlatform(){db.Open(ctx,path)}`,
 		"internal/tenancy/registry.go":    db + `func helper(){db.Open(ctx,path)}`,
 	}, map[string]string{
-		"internal/store/store.go": `import "database/sql";func openSQLite(){sql.Open("sqlite",dsn)}`,
+		"internal/store/store.go": `import "database/sql";func openSQLite(){sql.OpenDB(c)}`,
 	})
 }
 

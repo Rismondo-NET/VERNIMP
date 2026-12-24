@@ -81,7 +81,7 @@ type liveDriverConn interface {
 }
 
 type liveConn struct {
-	liveDriverConn
+	*keptConn
 	owner   *liveConnector
 	refused atomic.Bool
 }
@@ -108,7 +108,7 @@ func (c *liveConnector) Open(name string) (driver.Conn, error) {
 	if !ok || conn.RegisterAuthorizer(authorizeLive) != nil {
 		return nil, errors.Join(ErrConflict, raw.Close())
 	}
-	live := &liveConn{liveDriverConn: conn, owner: c}
+	live := &liveConn{keptConn: keepStatements(conn), owner: c}
 	conn.RegisterCommitHook(func() (result int32) {
 		result = 1
 		defer func() {
