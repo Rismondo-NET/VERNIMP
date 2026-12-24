@@ -627,6 +627,87 @@ func TestCustomerReportCorrectedBeforeItLeaves(t *testing.T) {
 	}
 }
 
+// Addresses that a resending saves count at once for every period that still
+// waits, not only for the one that was sent.
+func TestCustomerReportKeptAddressesReachWhatWaits(t *testing.T) {
+	w := newReportMails(t, notifydouble.SMTPOptions{})
+	m14Version(w.world, m14AddCertificate(w.world, "x", "shop.customer.example.test"), w.clk.Now().AddDate(0, 0, 90))
+	dead := id(w.world, w.admin().must(201, "POST", channelPath, map[string]any{"name": "Dead", "kind": "smtp",
+		"settings": map[string]any{"host": "127.0.0.1", "port": 1, "tls_mode": "starttls", "from": "reports@example.test", "to": []string{"ops@example.test"}}}))
+	report := w.admin().must(201, "POST", reportList, map[string]any{"customer": "Customer Ltd", "scope": "all", "language": "en", "timeZone": "UTC",
+		"delivery": map[string]any{"frequency": "monthly", "day": 1, "channelId": dead, "recipients": []string{"former@customer.example.test"}}})
+	path, first := reportList+"/"+report["id"].(string), w.clk.Now().UTC().Format("2006-01")
+	w.at(report["nextAt"])
+	second := w.clk.Now().UTC().Format("2006-01")
+	notifyTick(w.world)
+	earlier, _ := w.last()
+	w.at(objects(w.admin().must(200, "GET", reportList, nil)["reports"])[0]["nextAt"])
+	notifyTick(w.world)
+	if last, _ := w.last(); last["period"] != second || last["state"] != "queued" {
+		t.Fatalf("the second period does not wait: %v", last)
+	}
+	var state string
+	if err := w.app.DB.SQL().QueryRowContext(w.ctx, `SELECT state FROM customer_report_sends WHERE id=?`, earlier["id"]).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	earlier["state"] = state
+	w.admin().must(200, "POST", path+"/send", map[string]any{"revision": report["revision"], "period": first, "channelId": w.channel,
+		"recipients": []string{"current@customer.example.test"}, "fresh": true, "keep": true, "lastSend": seen(earlier)})
+	for range 4 {
+		w.clk.Advance(6 * time.Hour)
+		notifyTick(w.world)
+	}
+	all := w.sent()
+	if len(all) != 2 {
+		t.Fatalf("%d emails, want both periods", len(all))
+	}
+	for _, m := range all {
+		if to := m.header.Get("To"); to != "<current@customer.example.test>" {
+			t.Fatalf("a report went to %s", to)
+		}
+	}
+	if last, open := w.last(); last["period"] != second || last["state"] != "sent" || open != nil {
+		t.Fatalf("report %v, alerts %v", last, open)
+	}
+}
+
+// Two people write into the same report at the same time, one the cause and one
+// the message. Both texts stay, and the report leaves with them.
+func TestCustomerReportKeepsBothTexts(t *testing.T) {
+	// Letters outside ASCII make the server look into the fonts, after it has read the report.
+	const cause, message = "The agent in Zürich had stopped.", "We moved the café."
+	for _, late := range []string{"message", "cause"} {
+		t.Run(late+" saved last", func(t *testing.T) {
+			w := newReportMails(t, notifydouble.SMTPOptions{})
+			w.expiredPortal()
+			report := w.admin().must(201, "POST", reportList, map[string]any{"customer": "Customer Ltd", "scope": "names", "domains": []string{"customer.example.test"}, "language": "en", "timeZone": "UTC",
+				"delivery": map[string]any{"frequency": "monthly", "day": 1, "channelId": w.channel, "recipients": []string{"it@customer.example.test"}}})
+			path, month := reportList+"/"+report["id"].(string), w.clk.Now().UTC().Format("2006-01")
+			w.at(report["nextAt"])
+			notifyTick(w.world)
+			key := objects(w.admin().must(200, "GET", path+"/report?period="+month, nil)["interruptions"])[0]["key"]
+			write := map[string]map[string]any{
+				"cause":   {"revision": 1, "period": month, "cause": cause, "covers": []any{key}},
+				"message": {"revision": 1, "period": month, "message": message},
+			}
+			early := map[string]string{"message": "cause", "cause": "message"}[late]
+			hook := &changeFonts{w.app.Service.ReportFiles.Fonts, func() { w.admin().must(204, "POST", path+"/note", write[early]) }}
+			w.app.Service.ReportFiles.Fonts = hook
+			w.admin().must(204, "POST", path+"/note", write[late])
+			if hook.once != nil {
+				t.Fatal("the other text was not saved in between")
+			}
+			notifyTick(w.world)
+			if last, open := w.last(); last["state"] != "sent" || open != nil || len(w.sent()) != 1 {
+				t.Fatalf("report %v, alerts %v, %d emails", last, open, len(w.sent()))
+			}
+			if text := w.sent()[0].parts[0]; !strings.Contains(text, cause) || !strings.Contains(text, message) {
+				t.Fatalf("a text is lost:\n%s", text)
+			}
+		})
+	}
+}
+
 // A report that is changed to another customer never sends what was made for the
 // previous one, and forgets what was written for it.
 func TestCustomerReportForAnotherCustomer(t *testing.T) {

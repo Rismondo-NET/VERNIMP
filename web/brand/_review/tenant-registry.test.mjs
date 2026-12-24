@@ -29,7 +29,7 @@ const on = (name, count, run) => test(name, async () => {
     tenant: (name) => state.tenants.find((x) => x.name === name),
     row: (name) => page.eval(`(${row})(${q(name)})?.innerText.replace(/\\s+/g, ' ') || ''`),
     until: (name, words) => page.wait(`(${row})(${q(name)})?.innerText.includes(${q(words)})`, `${name}: ${words}`, 12000),
-    items: (name) => page.eval(`[...(${row})(${q(name)}).querySelectorAll('button')].map((b) => b.textContent.trim())`),
+    items: (name) => page.eval(`[...(${row})(${q(name)}).querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label').replace(${q(name)}, 'NAME'))`),
     menu: async (name, item) => {
       await page.eval(`[...(${row})(${q(name)}).querySelectorAll('button')].find((b) => b.textContent.trim() === ${q(item)}).click()`);
       await page.wait(`!document.querySelector('#modal').innerText.includes('Reading what')`, 'the contents of the tenant', 8000);
@@ -68,10 +68,10 @@ on('the list answers in one look and never shows an identifier', 40, async ({ pa
 });
 
 on('each state offers only what is possible in it', 40, async ({ items }) => {
-  assert.deepEqual(await items('Hallam Managed Services'), ['More', 'Details', 'Rename', 'Backup retention']);
-  assert.deepEqual(await items('Aldermoor Logistics'), ['Open', 'More', 'Details', 'Rename', 'Private networks', 'Backup retention', 'Suspend tenant', 'Delete tenant']);
-  assert.deepEqual(await items('Birchwood Clinic'), ['Reactivate', 'More', 'Details', 'Rename', 'Private networks', 'Backup retention', 'Delete tenant']);
-  assert.deepEqual(await items('Dunmore Foods'), ['Restore', 'More', 'Details', 'Backup retention']);
+  assert.deepEqual(await items('Hallam Managed Services'), ['More actions for NAME', 'Details', 'Rename', 'Backup retention']);
+  assert.deepEqual(await items('Aldermoor Logistics'), ['Open', 'More actions for NAME', 'Details', 'Rename', 'Private networks', 'Backup retention', 'Suspend tenant', 'Delete tenant']);
+  assert.deepEqual(await items('Birchwood Clinic'), ['Reactivate', 'More actions for NAME', 'Details', 'Rename', 'Private networks', 'Backup retention', 'Delete tenant']);
+  assert.deepEqual(await items('Dunmore Foods'), ['Restore', 'More actions for NAME', 'Details', 'Backup retention']);
 });
 
 on('a suspension says what it stops, shows its progress and can be undone until it is done', 40, async (t) => {

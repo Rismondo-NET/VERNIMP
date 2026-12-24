@@ -610,7 +610,7 @@
       }
     },
     render({ requests, teams, host, disabled, destinations, admin, issuerMissing, devices = [], approved = [], devicesUnavailable }) {
-      if (host && admin) return html`${title('Certificate for ' + host, html`${admin.destination ? html`<a href="#requests">Back to Requests</a>` : html`<a href="#requests">Open Requests</a>`}${admin.machine && html` · <a href="#hosts/${encodeURIComponent(admin.machine.id)}">Open ${admin.machine.hostname}</a>`}`)}${adminActions(admin)}`;
+      if (host && admin) return html`${title('Certificate for ' + host, html`${admin.destination ? html`<a href="#requests">Back to Requests</a>` : html`<a href="#requests">Open Requests</a>`}${admin.machine && html` · <a href="#hosts/${encodeURIComponent(admin.machine.id)}">Open ${admin.machine.hostname}</a>`}`, '', '')}${adminActions(admin)}`; // about one computer, not one of the lists
       const mine = requests.filter((r) => r.mine);
       const review = requests.filter((r) => !r.mine);
       const available = !disabled && (destinations || teams).length > 0;

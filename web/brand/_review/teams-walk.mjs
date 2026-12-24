@@ -119,7 +119,7 @@ export async function teamsWalk({ page, browser, server, enter, signIn, check, h
     await page.wait(`document.querySelector('#secure-confirm button[type=submit]')`, 'the approval of the administrator');
     if (await page.exists('#secure-password')) await page.fill('#secure-password', ADMIN.password);
     await page.click('#secure-confirm button[type=submit]');
-    await scoped.wait(`/The certificate is on|is secured/.test(document.querySelector('#main h1')?.textContent)`, 'the end on the page of the team manager', 60000);
+    await scoped.wait(`/serves the new certificate/.test(document.querySelector('#main h1')?.textContent)`, 'the end on the page of the team manager', 60000);
     const own = (await get('/api/v1/consumers')).consumers.find((item) => item.ownerTeamId === team.id);
     check('What the team set up belongs to the team and is seen live', !!own && own.connectionProfileId === connection.id && /serves the new certificate/.test(await scoped.text('#main')), JSON.stringify(own));
     await hash(scoped, `systems/${own.id}`);

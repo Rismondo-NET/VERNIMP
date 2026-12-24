@@ -44,7 +44,6 @@ export async function hostsWalk(c) {
   await screenVariants(page, 'dialog-review-host');
   await page.fill('#review-fingerprint', pending.fingerprint);
   await page.click('#host-confirm');
-  await submitDialog(page);
   await dialogGone(page);
   const confirmed = (await get('/api/v1/hosts')).hosts.find((h) => h.id === pending.id);
   check('host review: a matching fingerprint activates the host and creates its connection', confirmed.state === 'active' && !!confirmed.connection_profile_id);

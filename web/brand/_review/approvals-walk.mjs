@@ -403,14 +403,14 @@ export async function productionWalk(c) {
   check('remove end date: updates the same approval and clears the warning', (await approvalsNow()).find((a) => a.id === standing.id)?.expiresAt === null && !(await page.exists('#standing-renewal-warning')));
   await hash(page, 'approvals');
   const rowText = await text('#main table');
-  check('approvals screen: the standing approval is listed active, with its scope, approver, and No end date', /Active/.test(rowText) && /Unattended renewal of Production shop/.test(rowText) && /admin/.test(rowText) && /Production firewall/.test(rowText) && /No end date/.test(rowText), rowText.slice(0, 600));
+  check('approvals screen: the standing approval is listed active, with its scope, approver, and No end date', /Valid/.test(rowText) && /VERNIMP may renew Production shop by itself/.test(rowText) && /admin/.test(rowText) && /Production firewall/.test(rowText) && /No end date/.test(rowText), rowText.slice(0, 600));
   check('approvals screen: the used single-use approvals say what they were used for', /Used/.test(rowText) && /job_/.test(await text('#main')), rowText.slice(0, 600));
   await shots('approvals', { narrow: true });
   await contrastHere('approvals screen');
-  await page.fill('#approval-state', 'used');
-  await page.wait(`document.querySelector('#approval-state')?.value==='used' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
+  await page.click('#approval-scope-used');
+  await page.wait(`document.querySelector('#approval-scope-used')?.getAttribute('aria-pressed')==='true' && [...document.querySelectorAll('#main tbody tr')].length>0 && [...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`, 'the filtered list');
   check('approvals screen: the filter narrows the list by state', (await page.eval(`[...document.querySelectorAll('#main tbody tr')].every(r=>/Used/.test(r.textContent))`)) && (await page.eval(`document.querySelectorAll('#main tbody tr').length`)) >= 2);
-  await page.fill('#approval-state', '');
+  await page.click('#approval-scope-all');
 
   // The same approval seen five days before it expires, through a rewritten answer.
   const soonPage = await browser.newPage();
@@ -444,7 +444,7 @@ export async function productionWalk(c) {
   await hash(page, 'approvals');
   check('approvals screen: the standing approval lists the job that ran under it', await page.eval(`(() => {
     const row = [...document.querySelectorAll('#main tbody tr')].find((r) => r.textContent.includes(${JSON.stringify(standing.id)}));
-    return !!row?.querySelector('[data-label="Used for"] a[href="#jobs/${second.jobId}"]');
+    return !!row?.querySelector('a[href="#jobs/${second.jobId}"]');
   })()`), await text('#main table'));
 
   // ===========================================================================================
@@ -690,7 +690,7 @@ export async function productionWalk(c) {
   };
   await openReview();
   const reviewText = await text('#main');
-  check('first delivery (production): the review names the certificate, the system, the change and how it is checked afterwards, and says what is production', /Nothing has changed yet/.test(reviewText) && /Waiting shop/.test(reviewText) && /Production firewall/.test(reviewText) && /During the change/.test(reviewText) && /Afterwards VERNIMP reads the setting back/.test(reviewText) && await page.exists('.secure-summary .status-chip'), reviewText.slice(0, 900));
+  check('first delivery (production): the review names the certificate, the system, the change and how it is checked afterwards, and says what is production', /Nothing has changed yet/.test(reviewText) && /Waiting shop/.test(reviewText) && /Production firewall/.test(reviewText) && /During the change/.test(reviewText) && /Afterwards VERNIMP reads the setting back/.test(reviewText) && await page.eval(`[...document.querySelectorAll('.secure-summary .tag')].some((tag) => tag.textContent.trim() === 'Production')`), reviewText.slice(0, 900));
   // Renewal without asking again is a choice of its own. The standing approval is given further down.
   check('first delivery (production): the review offers renewal without a further approval as a choice', await page.exists('#secure-unattended'));
   if (await page.eval(`document.querySelector('#secure-unattended').checked`)) await page.click('#secure-unattended');
@@ -707,7 +707,7 @@ export async function productionWalk(c) {
   await page.wait(`/Each new version waits for an approval/.test(document.querySelector('#main').textContent) && document.querySelector('#secure-confirm button[type=submit]')`, 'the review without unattended renewal');
   if (await page.exists('#secure-password')) await page.fill('#secure-password', ADMIN.password);
   await page.click('#secure-confirm button[type=submit]');
-  await page.wait(`/is secured|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the production system to be secured', 120000);
+  await page.wait(`/serves the new certificate|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the production system to be secured', 120000);
   check('first delivery (production): no standing approval was given with it', !(await approvalsNow()).some((a) => a.kind === 'standing' && a.certificateId === waitingCert.id));
 
   // ===========================================================================================
@@ -741,8 +741,8 @@ export async function productionWalk(c) {
   const depId = (await newestDeployment(ids.prodConsumerId)).id;
   await restored.rules([{ match: (u) => new RegExp(`/api/v1/deployments/${depId}$`).test(u), rewrite: (j) => ({ ...j, state: 'rolled_back', cause: 'A check failed.', bindings: j.bindings.map((b) => ({ ...b, restoredUnverified: true })) }) }]);
   await restored.goto(server.url + `/#deployments/${depId}`);
-  await restored.wait(`!document.querySelector('#shell').hidden && /Restored, not verified|restored, not verified/i.test(document.querySelector('#main')?.textContent||'')`, 'a place restored but not verified');
-  check('rollback without proof: shown as "Restored, not verified", not as a plain success or failure', /Restored, not verified/.test(await restored.text('#main')) && /nothing proves what it serves now/.test(await restored.text('#main')), await restored.text('#main'));
+  await restored.wait(`!document.querySelector('#shell').hidden && /Rolled back, not seen live/.test(document.querySelector('#main')?.textContent||'')`, 'a place restored but not verified');
+  check('rollback without proof: shown as "Rolled back, not seen live", not as a plain success or failure', /Rolled back, not seen live/.test(await restored.text('#main')) && /nothing proves what it serves now/.test(await restored.text('#main')), await restored.text('#main'));
   await restored.shot('deployment-restored-unverified-dark-1280');
   await restored.close();
 

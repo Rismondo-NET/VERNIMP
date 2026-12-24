@@ -159,7 +159,7 @@ function Invoke-Stage($phase) {
             $text = $steps.Extent.Text
             $body = $text.Substring($text.IndexOf("if (`$Phase -eq 'Define') { return }"))
             $body | Should -Match ([regex]::Escape("if ([string]`$_.Exception.Message -cne 'service_identity_active') { throw }"))
-            $body | Should -Match ([regex]::Escape("if (`$Phase -cnotin @('Check', 'Enrol', 'Install')) { throw 'unexpected_phase' }"))
+            $body | Should -Match ([regex]::Escape("if (`$Phase -cnotin @('Check', 'Enrol', 'Install', 'Return')) { throw 'unexpected_phase' }"))
             $service = $body.Substring(0, $body.IndexOf("throw 'existing_service'"))
             $service | Should -Match "Phase -cin @\('AllowLdaps', 'RevokeLdaps'\)"
             # Unattended setup asks nothing and never touches this consent.
@@ -255,7 +255,7 @@ try {
             $exercises = @'
 try {
     Set-SetupResult @{ Step = 'Done'; DomainController = $true }
-    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.DcNoteText.Text -notmatch 'run this setup again as an administrator' -or $controls.DcNoteText.Text -notmatch 'adopted') { throw 'done note' }
+    if ($controls.DcNote.Visibility -ne 'Visible' -or $controls.DcNoteText.Text -notmatch 'run this setup again as an administrator' -or $controls.DcNoteText.Text -notmatch 'already in use') { throw 'done note' }
     if ($controls.Action.Visibility -ne 'Collapsed') { throw 'no action on done' }
     Set-SetupResult @{ Step = 'Done'; DomainController = $false }
     if ($controls.DcNote.Visibility -ne 'Collapsed') { throw 'note on member server' }

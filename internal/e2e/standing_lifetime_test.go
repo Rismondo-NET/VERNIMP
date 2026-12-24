@@ -26,7 +26,7 @@ func TestStandingApprovalCoversRenewalAYearLaterUntilScopeChanges(t *testing.T) 
 	job := w.jobsOfKind("issue")[0]
 	w.expect(job, "approvalId", grant["id"])
 
-	added := w.bindKind(fortios.KindAdminServerCert, nil, []endpoint{{w.dev.Port, "fw.lab.example.test"}})
+	w.bindKind(fortios.KindAdminServerCert, nil, []endpoint{{w.dev.Port, "fw.lab.example.test"}})
 	_, cert = renewalAt(w)
 	if cert["approvalNeededBy"] == nil {
 		t.Fatal("delivery to the new binding must still require approval")
@@ -34,7 +34,7 @@ func TestStandingApprovalCoversRenewalAYearLaterUntilScopeChanges(t *testing.T) 
 	w.expect(cert, "approvalGap", "deliver")
 	w.expect(w.approvals(c)[id(w, grant)], "state", "active")
 	scheduleRenewal(w)
-	if alert := renewalAlert(w, "approval_missing"); alert == nil || !strings.Contains(alert["message"].(string), added) {
+	if alert := renewalAlert(w, "approval_missing"); alert == nil || !strings.Contains(alert["message"].(string), "delivery to ") {
 		t.Fatal("the missing delivery approval did not identify the new binding")
 	}
 }

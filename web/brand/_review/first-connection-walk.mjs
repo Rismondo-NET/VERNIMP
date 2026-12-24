@@ -179,6 +179,7 @@ export async function firstConnectionWalk({ page, check, hash, selectLabel, serv
   check('first connection: nothing was saved for an address that is not allowed', !saves().some((q) => q.body.includes('10.245.71.29')));
   check('first connection: a private address needs an explicit choice', await page.eval(`!document.querySelector('${form} [data-pick-address]').checked`));
   await page.check(`${form} [data-pick-address]`);
+  await page.wait(`document.querySelector('${form} [data-address-password]')`, 'the question for the password');
   await page.fill(`${form} [data-address-password]`, ADMIN.password);
   await page.click(`${form} [data-save-address]`);
   await page.wait(`/The address is allowed/.test(document.querySelector('${form} [data-certificate-status]').textContent)`, 'address accepted on the same form');

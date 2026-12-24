@@ -124,7 +124,7 @@ export async function causesWalk(c) {
   await page.wait(`document.querySelector('#secure-confirm')`, 'the review of the second place');
   if (await exists('#secure-password')) await page.fill('#secure-password', ADMIN.password);
   await page.click('#secure-confirm button[type=submit]');
-  await page.wait(`/is secured|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the second place to be done', 90000);
+  await page.wait(`/serves the new certificate|The certificate is on/.test(document.querySelector('#main h1')?.textContent)`, 'the second place to be done', 90000);
   const added = (await get(`/api/v1/consumers/${consumerId}`)).bindings.filter((b) => !consumerNow.bindings.some((old) => old.id === b.id));
   if (added.length !== 1) throw new Error('Expected exactly one new inspection binding');
   check('second place: a place that no address shows is said to be read back, not seen on the network', /The network does not show it|Not checked over the network/.test(await text('#main')), await text('#main'));

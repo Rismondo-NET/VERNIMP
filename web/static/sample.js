@@ -167,12 +167,12 @@
         endpoints: [], rollbackEndpoints: [], failure: null, ...extra,
       };
     };
-    const fwPlace = place('bnd_fw_admin', 'system.global/admin-server-cert', 'system.global/admin-server-cert', 'verified', { previous: ['vernimp-fw-v2'], replaces: 'vernimp-fw-v2' });
+    const fwPlace = place('bnd_fw_admin', 'system.global/admin-server-cert', 'system.global/admin-server-cert', 'verified', { label: 'Administrative HTTPS listener', previous: ['vernimp-fw-v2'], replaces: 'vernimp-fw-v2' });
     const fwDelivery = delivery('dep_fw3', 'crt_fw', 'cns_fw', 3, {
       bindings: [fwPlace], previousBinding: { 'system.global/admin-server-cert': 'vernimp-fw-v2' },
       endpoints: [endpoint('bnd_fw_admin', 'fw.example.test', versions.crt_fw[0].fingerprint, versions.crt_fw[0].fingerprint)],
     });
-    const vpnPlace = place('bnd_vpn_auth', 'user.setting/auth-cert', 'user.setting/auth-cert', 'bound', { previous: ['vernimp-vpn-v1'], replaces: 'vernimp-vpn-v1' });
+    const vpnPlace = place('bnd_vpn_auth', 'user.setting/auth-cert', 'user.setting/auth-cert', 'bound', { label: 'Authentication portal', previous: ['vernimp-vpn-v1'], replaces: 'vernimp-vpn-v1' });
     const vpnDelivery = delivery('dep_vpn2', 'crt_vpn', 'cns_vpn', 2, {
       stage: 'bound', state: 'needs_attention', verifiedAt: null, bindings: [vpnPlace],
       error: 'The endpoint vpn.example.test:10428 served another certificate after the change.',

@@ -71,7 +71,7 @@ export async function checkBindingOptions(adapters) {
 export function checkServiceApplyOptions() {
   const handlers = new Map();
   const V = {
-    api: { keyed: () => () => 'review' },
+    parts: { toned: () => '', state: () => '', moment: () => '', next: () => '', fold: () => '' }, api: { keyed: () => () => 'review' },
     ui: {
       html, button: (label, { data }) => `<button data-decision="${data.decision}">${label}</button>`,
       may: () => true, roleReason: () => '', when: () => '', facts: () => '', chip: () => '',

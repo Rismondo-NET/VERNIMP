@@ -145,7 +145,7 @@ async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
     await hash(page, route.replace(host, host.toUpperCase()));
     check('An administrator opening an agent link gets the direct certificate choices, not a team request',
       await page.visible('[data-action=choose-device-certificate][data-use=new]') && !await page.visible('[data-action=new-portal-request]') &&
-      await page.eval(`document.querySelector('#main h1').textContent.startsWith('Certificate for')`));
+      await page.eval(`document.querySelector('#main h1').textContent.startsWith('Certificate for')`), await main());
     check('Only the inspected services and the store are offered, nothing preselected without a request',
       await page.eval(`[...document.querySelectorAll('#request-place option')].map(o => o.value).join()`) === ',windows_store,iis' && await place() === '');
 
@@ -220,8 +220,8 @@ async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
 
     // Review of an incoming request: the dialog footer stays reachable, and a decision that lost a race says so once.
     await hash(page, 'requests');
-    check('An administrator’s list is titled Requests and has no disabled New request', await page.eval(`document.querySelector('#main h1').textContent === 'Requests' &&
-      ![...document.querySelectorAll('#main button')].some(b => b.disabled && b.textContent.includes('New request'))`));
+    check('An administrator’s list is the tab Requests of Approvals and has no disabled New request', await page.eval(`document.querySelector('#main h1').textContent === 'Approvals' && document.querySelector('.section-tabs [aria-current=page]')?.textContent.trim() === 'Requests' &&
+      ![...document.querySelectorAll('#main button')].some(b => b.disabled && b.textContent.includes('New request'))`), await main());
     await page.click('[data-action=review-device-request][data-id=drq]');
     await page.wait(`document.querySelector('#modal[open] [data-decision=approve]')`, 'device request review');
     check('Review names the requested destination', (await page.text('#modal-body')).includes('Requested: Active Directory LDAPS'));

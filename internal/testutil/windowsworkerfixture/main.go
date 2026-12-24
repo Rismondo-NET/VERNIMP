@@ -79,6 +79,10 @@ func newApp(ctx context.Context, dir, database string, clk clock.Clock, probePor
 	kekFile := filepath.Join(dir, "kek")
 	check(os.WriteFile(kekFile, kek, 0o600))
 	clear(kek)
+	// A server does not make its own database.
+	empty, err := store.Open(ctx, filepath.Join(dir, database))
+	check(err)
+	check(empty.Close())
 	a, err := app.New(ctx, app.Config{
 		Database: filepath.Join(dir, database), KEKFile: kekFile,
 		BootstrapTokenFile: filepath.Join(dir, "bootstrap"), WorkerListen: "127.0.0.1:0",

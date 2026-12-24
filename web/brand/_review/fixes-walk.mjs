@@ -692,10 +692,8 @@ export async function reinstateWalk(c, restored, restoredApi, suspended) {
   await p.fill('#review-fingerprint', '1'.repeat(64));
   check('reinstate: a fingerprint that does not match is refused in the dialog, and the held one is shown in part', /Do not confirm/.test(await p.text('#host-match')) && (await p.text('#review-held')).includes('…') && (await p.eval(`document.querySelector('#host-confirm').disabled`)));
   await p.fill('#review-fingerprint', lab.fingerprint);
+  // Without an approval the comparison is the only dialog.
   await p.click('#host-confirm');
-  await confirmDialog(p, `Resume ${lab.hostname}`);
-  check('reinstate (lab host): no approval is asked for', !(await p.exists('.approval-expected')));
-  await submitDialog(p);
   await dialogGone(p);
   check('reinstate (lab host): the server holds the host as active again', (await hostsNow()).find((h) => h.id === lab.id).state === 'active');
   if (production) {

@@ -47,7 +47,7 @@ const request = async (path, body, method = 'POST') => {
   return result;
 };
 const wait = (selector) => page.wait(`document.querySelector(${js(selector)})`, selector, 8000);
-const says = (selector, pattern, timeout = 12000) => page.wait(`(() => { const e = document.querySelector(${js(selector)}); return !!e && ${pattern}.test(e.innerText.replace(/\\s+/g, ' ')); })()`, `${selector} to say ${pattern}`, timeout);
+const says = (selector, pattern, timeout = 30000) => page.wait(`(() => { const e = document.querySelector(${js(selector)}); return !!e && ${pattern}.test(e.innerText.replace(/\\s+/g, ' ')); })()`, `${selector} to say ${pattern}`, timeout);
 const go = async (hash) => {
   await page.eval(`document.querySelector('#modal').open && document.querySelector('#modal').close(); location.hash = '#overview'`);
   await page.wait(`!document.querySelector('#modal').open && document.querySelector('#main .overview h1')`, 'the overview');

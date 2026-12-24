@@ -86,16 +86,7 @@ func (a Acting) SaveCustomerReport(ctx context.Context, in customer.Definition, 
 				return err
 			}
 		}
-		// What waits follows the new settings.
-		if err := a.s.takeBack(ctx, tx, out, "", now); err != nil {
-			return err
-		}
-		if out.Scheduled() {
-			err = customer.Release(ctx, tx, out.ID, "", now)
-		} else {
-			err = a.s.endWaiting(ctx, tx, out.ID, "", now)
-		}
-		if err != nil {
+		if err := a.s.followSettings(ctx, tx, out, now); err != nil {
 			return err
 		}
 		return a.s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: action, ObjectType: "customer_report", ObjectID: out.ID,
@@ -114,6 +105,18 @@ func (s *Service) printable(what string, texts ...string) error {
 		return invalid("%s has characters that the PDF cannot show: %s. Write them in Latin, Greek or Cyrillic letters", what, missing)
 	}
 	return nil
+}
+
+// followSettings makes what still waits follow the saved settings, so that no
+// period leaves for an address that is no longer listed.
+func (s *Service) followSettings(ctx context.Context, tx *sql.Tx, d customer.Definition, now time.Time) error {
+	if err := s.takeBack(ctx, tx, d, "", now); err != nil {
+		return err
+	}
+	if d.Scheduled() {
+		return customer.Release(ctx, tx, d.ID, "", now)
+	}
+	return s.endWaiting(ctx, tx, d.ID, "", now)
 }
 
 // takeBack replaces what no mail server has yet, for one period or for all, so
@@ -277,25 +280,25 @@ func (a Acting) SaveReportNote(ctx context.Context, id, period string, in Report
 	if err != nil {
 		return err
 	}
+	var written customer.Note
 	if in.Message != nil {
-		if r.Note.Message, err = customer.Text("the message", *in.Message, 2000); err != nil {
+		if written.Message, err = customer.Text("the message", *in.Message, 2000); err != nil {
 			return err
 		}
 	}
 	if in.Cause != nil {
-		if r.Note.Cause, err = customer.Text("the cause", *in.Cause, 1000); err != nil {
+		if written.Cause, err = customer.Text("the cause", *in.Cause, 1000); err != nil {
 			return err
 		}
-		r.Note.Covers = nil
 	}
-	if err := s.printable("the text", r.Note.Message, r.Note.Cause); err != nil {
+	if err := s.printable("the text", written.Message, written.Cause); err != nil {
 		return err
 	}
 	labels := map[*customer.Interruption]string{}
 	for _, i := range r.Down {
 		// The cause explains only what its author saw.
-		if in.Cause != nil && r.Note.Cause != "" && slices.Contains(in.Covers, i.Key) {
-			r.Note.Covers = append(r.Note.Covers, i.Key)
+		if written.Cause != "" && slices.Contains(in.Covers, i.Key) {
+			written.Covers = append(written.Covers, i.Key)
 		}
 		if label, ok := in.Labels[i.Key]; ok && i.Certificate != nil {
 			if err := s.printable("the name", label); err != nil {
@@ -304,11 +307,20 @@ func (a Acting) SaveReportNote(ctx context.Context, id, period string, in Report
 			labels[i] = label
 		}
 	}
-	waiting := len(r.Unexplained()) > 0
 	err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 		now := s.Clock.Now()
 		if _, err := reportAsRead(ctx, tx, id, in.Revision); err != nil {
 			return err
+		}
+		// Somebody else can have written the other text since the report was read.
+		if r.Note, err = customer.ReadNote(ctx, tx, d, r.Period.Key()); err != nil {
+			return err
+		}
+		if in.Message != nil {
+			r.Note.Message = written.Message
+		}
+		if in.Cause != nil {
+			r.Note.Cause, r.Note.Covers = written.Cause, written.Covers
 		}
 		if err := customer.SaveNote(ctx, tx, d, r.Period.Key(), r.Note); err != nil {
 			return err
@@ -321,7 +333,7 @@ func (a Acting) SaveReportNote(ctx context.Context, id, period string, in Report
 		if err := s.takeBack(ctx, tx, d, r.Period.Key(), now); err != nil {
 			return err
 		}
-		if !waiting {
+		if len(r.Unexplained()) == 0 {
 			if err := customer.Release(ctx, tx, id, r.Period.Key(), now); err != nil {
 				return err
 			}
@@ -478,6 +490,11 @@ func (a Acting) SendCustomerReport(ctx context.Context, id string, in ReportSend
 				kept, err := keepRecipients(ctx, tx, d, in.ChannelID, send.Recipients, now)
 				if err != nil {
 					return err
+				}
+				if kept.Revision != d.Revision {
+					if err := s.followSettings(ctx, tx, kept, now); err != nil {
+						return err
+					}
 				}
 				out.Revision = kept.Revision
 			}

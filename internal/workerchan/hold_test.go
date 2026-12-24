@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
+	"github.com/Rismondo-NET/VERNIMP/internal/internalca"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -30,10 +31,11 @@ func TestAPollIsHeldForTheNextStepOfARunningJob(t *testing.T) {
 	f := newGateFixture(t, *ldaps())
 	held := &sleepClock{Fake: f.clk}
 	f.c.Clock, f.c.Hold = held, AgentHold
+	const behind = internalca.WorkerBackdate - time.Second
 	poll := func() Lease {
 		t.Helper()
 		held.slept = 0
-		l, err := f.c.PollHeld(t.Context(), f.p, "1", "", AgentPoll{})
+		l, err := f.c.PollHeld(t.Context(), f.p, "1", "", AgentPoll{Time: f.clk.Now().Add(-behind)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,6 +66,10 @@ func TestAPollIsHeldForTheNextStepOfARunningJob(t *testing.T) {
 	}
 	if l := poll(); l.Operation.Kind != Inventory || held.slept != 8 {
 		t.Fatalf("got %q after %d waits", l.Operation.Kind, held.slept)
+	}
+
+	if h, err := GetHost(t.Context(), f.c.DB.SQL(), f.p.id); err != nil || h.ClockOff != 0 {
+		t.Fatalf("the wait counts as an error of the host's clock: %s, %v", h.ClockOff, err)
 	}
 
 	// The job that never offers anything ends the wait within the time an agent gives a request.

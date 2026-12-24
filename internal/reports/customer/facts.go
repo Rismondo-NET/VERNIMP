@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"maps"
 	"math"
 	"slices"
@@ -1217,13 +1216,8 @@ func (r *Report) Unexplained() (out []*Interruption) {
 }
 
 func (b *builder) texts(ctx context.Context) error {
-	var covers string
-	err := b.src.DB.QueryRowContext(ctx, `SELECT cause,message,covers FROM customer_report_notes WHERE report_id=? AND period=? AND language=?`,
-		b.ID, b.Period.Key(), b.Language).Scan(&b.Note.Cause, &b.Note.Message, &covers)
-	if err == nil {
-		err = json.Unmarshal([]byte(covers), &b.Note.Covers)
-	}
-	if err != nil && err != sql.ErrNoRows {
+	var err error
+	if b.Note, err = ReadNote(ctx, b.src.DB, b.Definition, b.Period.Key()); err != nil {
 		return err
 	}
 	labels := map[string]string{}

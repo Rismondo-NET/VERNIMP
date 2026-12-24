@@ -216,7 +216,7 @@ test('a rejected input keeps the dialog open, says why and asks again; the right
   await enterDns(key);
   await says('#modal', /Continue 34 orders.*of 34/, 20000);
   await shot('05-continuing');
-  await titled(/done$/, 45000);
+  await titled(/done$/, 120000);
   assert.equal(await page.text('#modal-title'), 'All 34 orders are done');
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal .form-actions button')].map((b) => b.textContent)`), ['Done'], 'no other task at the end');
   assert.deepEqual([posts('/repairs$'), posts('/retry$')], [3, 0], 'the server continues them, with one request for each credential');

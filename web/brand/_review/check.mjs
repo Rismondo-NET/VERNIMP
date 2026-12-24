@@ -248,17 +248,6 @@ async function signInDesign({ browser, server, check }) {
       document.activeElement.id === 'signin-password' && document.activeElement.type === 'password' &&
       document.activeElement.required && document.activeElement.labels[0].textContent === 'Password'`));
     await page.key('Tab', 9);
-    check('sign-in: administrator options start collapsed and keyboard accessible', await page.eval(`
-      document.activeElement.matches('#signin-admin-options:not([open]) > summary') &&
-      !document.querySelector('#signin-admin-options input:checked')`));
-    await page.key('Enter', 13, '\r');
-    await page.key('Tab', 9);
-    for (const [id, choice] of [['signin-order-install', 'orders and updates'], ['signin-host-adoption', 'host adoption and confirmation'], ['signin-renewal', 'standing approvals']]) {
-      check('sign-in: Tab reaches the unchecked choice for ' + choice, await page.eval(`
-        document.activeElement.id === '${id}' && document.activeElement.type === 'checkbox' &&
-        !document.activeElement.checked && !!document.activeElement.labels[0].textContent.trim()`));
-      await page.key('Tab', 9);
-    }
     check('sign-in: Tab reaches the submit button', await page.eval(`document.activeElement.id === 'sign-in-submit'`));
     await page.key('Tab', 9);
     check('sign-in: Tab reaches administrator recovery', await page.eval(`document.activeElement.matches('[data-action=show-admin-recovery]')`));

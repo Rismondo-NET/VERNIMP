@@ -22,6 +22,7 @@ const OPTIONAL_AT = { // omitempty in one view only
   'incidents.incidents[].cause': new Set(['nextStep', 'page', 'pageName']),
   'certificate.places[]': new Set(['servedFingerprint']),
   'systems.systems[]': new Set(['seen', 'address', 'incident', 'place', 'reason', 'agent', 'hostId', 'connectionId']),
+  'adapters.adapters[].binding_kinds[]': new Set(['keeps_key']),
   'adapters.adapters[].binding_kinds[].options[]': new Set(['words']),
   'finishedJobs.jobs[]': new Set(['subjectName']),
   'alerts.alerts[]': new Set(['certificateId', 'certificateName', 'clearToken', 'cleared']),

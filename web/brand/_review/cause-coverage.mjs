@@ -116,7 +116,7 @@ export async function causeCoverage(c) {
       queuedRetryWords: queuedWords('queued'),
       parkedRetryWords: queuedWords('needs_attention'),
       unknownText: holder.textContent,
-      observedStep: jobHolder.textContent.includes('Selection read back'),
+      observedStep: jobHolder.textContent.includes('Read back from the system'),
       clearJob: has('job', job(clear), 'retry-job'),
       wrappedJob: has('job', job(wrapped), 'retry-job'),
       wrappedDeployment: has('deployment', deployment(failedRollback), 'retry-delivery'),

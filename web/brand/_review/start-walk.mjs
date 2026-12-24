@@ -386,7 +386,7 @@ export async function startWalk(c) {
   await page.wait(`!/backup is|Backup needed/i.test(document.querySelector('.work-rows')?.textContent||'')`, 'the overview to reflect the closed alert');
   check('overview: the certificate renews by itself and no failure is listed', /renews by itself/.test(await page.text('#panel-renews')) && !(await page.exists('.work-row.is-red')), await page.text('#main'));
   await hash(page, 'deployments');
-  check('deliveries list: the delivery is Verified', /Verified/.test(await page.text('#main table')));
+  check('deliveries list: the delivery was seen live', /Seen live/.test(await page.text('#main table')));
 
   // Preview and import-only are dialogs that explain before anything is written.
   await hash(page, `consumers/${consumerId}`);
@@ -430,7 +430,7 @@ export async function startWalk(c) {
   check('rollback checked: the cause names its evidence as labelled facts, with fingerprints in the usual style', await page.eval(`!!document.querySelector('.work-row .cause-facts dt') && !!document.querySelector('.work-row .cause-facts .fingerprint')`));
   await page.shot('overview-attention-dark-1280');
   await hash(page, 'alerts');
-  check('alerts: an open alert for the failed delivery, with its cause', /Delivery failed|Endpoint does not serve|not_serving|Delivery/.test(await page.text('#main')) && (await page.eval(`document.querySelectorAll('.worklist-row').length`)) >= 1, await page.text('#main'));
+  check('alerts: an open alert for the failed delivery, with its cause', /Delivery failed|Endpoint does not serve|not_serving|Delivery/.test(await page.text('#main')) && (await page.eval(`document.querySelectorAll('.alert-rows .work-row').length`)) >= 1, await page.text('#main'));
 
   // =========================================================================================
   // 6. Retry: a stopped delivery is retried with the same certificate, never reissued.
@@ -502,8 +502,8 @@ export async function startWalk(c) {
   await hash(page, 'history');
   check('history: lists who did what, including the rollback', /rollback|deployment/i.test(await page.text('#main table')) && /admin/.test(await page.text('#main table')));
   await page.click('[data-action=verify-audit]');
-  await page.wait(`/Intact|Broken/.test(document.querySelector('#verify-result')?.textContent||'')`, 'the chain verification');
-  check('history: the hash chain verifies as intact', /Intact/.test(await page.text('#verify-result')), await page.text('#verify-result'));
+  await page.wait(`document.querySelector('#verify-result :is(.verify-ok, .verify-bad)')`, 'the chain verification');
+  check('history: the hash chain verifies as intact', /The history is intact/.test(await page.text('#verify-result')), await page.text('#verify-result'));
   await page.fill('#audit-filter', 'certificate.created');
   await page.wait("/ matching/.test(document.querySelector('#audit-filter-count').textContent)", 'the searched history');
   check('history: the filter narrows the list', (await page.eval(`document.querySelectorAll('#audit-rows tbody tr').length`)) >= 1 && (await page.eval(`document.querySelectorAll('#audit-rows tbody tr').length`)) < 40);

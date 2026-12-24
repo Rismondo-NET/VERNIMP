@@ -425,6 +425,22 @@ func Prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	return err
 }
 
+// ReadNote returns what is written for one period in the language of the
+// report, an empty note if nothing is.
+func ReadNote(ctx context.Context, q store.Querier, d Definition, period string) (Note, error) {
+	var n Note
+	var covers string
+	err := q.QueryRowContext(ctx, `SELECT cause,message,covers FROM customer_report_notes WHERE report_id=? AND period=? AND language=?`,
+		d.ID, period, d.Language).Scan(&n.Cause, &n.Message, &covers)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, nil
+	}
+	if err != nil {
+		return n, err
+	}
+	return n, json.Unmarshal([]byte(covers), &n.Covers)
+}
+
 // SaveNote stores the cause and the message of one period in the language of
 // the report. The cause explains exactly the interruptions in covers.
 func SaveNote(ctx context.Context, tx *sql.Tx, d Definition, period string, n Note) error {

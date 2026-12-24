@@ -309,7 +309,7 @@ test('systems', async (t) => {
   await t.test('an administrator reads computer and system, never the words of the parts behind them', async () => {
     for (const [change, params] of [[{}, { binding: 'bnd_fw_admin' }], [{ profile: { status: 'credential_rejected' } }, {}], [{ empty: true }, {}], [{ alone: true, empty: true }, {}]]) {
       const text = await run(`await make(${JSON.stringify(change)}); return words(await show(${JSON.stringify(params)}))`);
-      assert.doesNotMatch(text, /.{0,40}\b(hosts?|workers?|systems?|bindings?|endpoints?|enroll\w*)\b.{0,30}/i, JSON.stringify(change));
+      assert.doesNotMatch(text, /.{0,40}\b(hosts?|workers?|consumers?|bindings?|endpoints?|enroll\w*)\b.{0,30}/i, JSON.stringify(change));
     }
   });
 
