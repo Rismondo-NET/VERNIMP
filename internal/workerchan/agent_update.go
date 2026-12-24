@@ -38,6 +38,7 @@ type AgentPoll struct {
 	LinuxReceiptKeys        []string
 	LinuxReceiptQuarantined bool
 	Root                    string    // see ValidAgentRoot
+	TrustRoots              string    // see validTrustRoots
 	Time                    time.Time // of the host's clock, zero from an older agent
 }
 

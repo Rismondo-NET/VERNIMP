@@ -73,6 +73,7 @@ var confirmationRules = map[string]ConfirmationRule{
 	ActionACMERenewGrant:  {Fresh: true, Why: lastingAccess},
 	ActionSCEPGrant:       {Fresh: true, Why: lastingAccess},
 	ActionCATemplateLogon: {Fresh: true, Why: "whoever gets such a certificate can sign in to Windows with it"},
+	ActionTrustRoot:       {Fresh: true, Why: "a computer that trusts a root accepts every certificate of its CA"},
 	ServerSettingsAccess:  {Fresh: true, Why: "serversettings.Definitions says it for each setting"},
 }
 

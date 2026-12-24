@@ -297,6 +297,7 @@ function New-WorkerClock {
     It 'says what keeps the former agent from coming back: <what>' -ForEach @(
         @{ what = 'nothing'; stuck = $false; make = {} }
         @{ what = 'only a change of a service'; stuck = $false; make = { Add-ServiceIntent $journal (Start-Operation $journal) $sql } }
+        @{ what = 'only a change of a trusted root'; stuck = $false; make = { Set-WorkerRootReceipt $state $new 'Added by VERNIMP 0123456789abcdef' 'removing' } }
         @{ what = 'an import'; stuck = $true; make = { Add-WorkerJournal $journal @{ phase = 'import_intent'; id = (Start-Operation $journal); fingerprint = $new; key = 'VernimpDelivery-' + '0' * 32; had_leaf = $false; prior_key = $null; intermediates = @() } } }
         @{ what = 'records that can''t be read'; stuck = $true; make = { [IO.File]::AppendAllText($journal.Path, '{"id":') } }
         @{ what = 'an upgrade that was cut off'; stuck = $true; make = { [IO.File]::WriteAllText((Join-Path $state 'upgrade.pending'), 'x') } }
@@ -419,6 +420,9 @@ function New-WorkerClock {
         @{ what = 'a held change of IIS'; says = 'The last certificate change of IIS on 192.0.2.10:443 did not pass its check (2026-12-24 08:00 UTC)*'; make = {
             Set-WorkerIisHold $state @{ ip = '192.0.2.10'; port = '443' } 'binding_iis_commit_failed' 'op_1' ([datetime]::new(2026, 12, 24, 8, 0, 0, [DateTimeKind]::Utc)) } }
         @{ what = 'a record of held changes that can''t be read'; says = "The record of held IIS changes (holds.json) can't be read.*"; make = { [IO.File]::WriteAllText((Join-Path $state 'holds.json'), '{') } }
+        @{ what = 'a root certificate that was being added'; says = "Adding a trusted root certificate is unfinished.*certlm.msc*Added by VERNIMP 0123456789abcdef: SHA-256 $('2' * 64)"; make = { Set-WorkerRootReceipt $state $old ('Added by VERNIMP ' + 'f' * 16) 'added'; Set-WorkerRootReceipt $state $new 'Added by VERNIMP 0123456789abcdef' 'adding' } }
+        @{ what = 'a root certificate that was being removed'; says = "Removing a trusted root certificate is unfinished.*SHA-256 $('2' * 64)"; make = { Set-WorkerRootReceipt $state $new 'Added by VERNIMP 0123456789abcdef' 'removing' } }
+        @{ what = 'a record of roots that can''t be read'; says = "The record of trusted roots (roots.json) can't be read.*Added by VERNIMP."; make = { [IO.File]::WriteAllText((Join-Path $state 'roots.json'), '{') } }
         @{ what = 'a certificate request'; says = 'A certificate request to Microsoft AD CS could not be confirmed as finished. Check it on the CA: ca1.lab.example\Lab CA  request 27'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{"ca_config":"ca1.lab.example\\Lab CA","template":"Web","request_id":27,"poll":1}') } }
         @{ what = 'a certificate request without a number'; says = '*could not be confirmed as finished. Check it on the CA: ca1.lab.example\Lab CA  request number unknown'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{"ca_config":"ca1.lab.example\\Lab CA","template":"Web","request_id":0}') } }
         @{ what = 'a certificate request that can''t be read'; says = '*could not be confirmed as finished. Check it on the CA: adcs-intent_1.json'; make = { [IO.File]::WriteAllText((Join-Path $state 'adcs-intent_1.json'), '{}') } }
@@ -450,6 +454,8 @@ function New-WorkerClock {
         $id = Start-Operation $journal; Add-ServiceIntent $journal $id $sql 'S-1-5-80-1'; Stop-Operation $journal $id
         Add-WorkerServiceEvent $journal @{ phase = 'service_closed'; id = $id; binding = $sql; outcome = 'applied' }
         Save-WorkerIisHolds $state @()
+        # A root that VERNIMP added is finished.
+        Set-WorkerRootReceipt $state $new 'Added by VERNIMP 0123456789abcdef' 'added'
         [IO.File]::WriteAllText((Join-Path $state 'ADCS-Operations.json'), '{}')
         # Operations that were cut off, and that the agent settled when it came back.
         $id = Start-Operation $journal

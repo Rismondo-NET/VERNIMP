@@ -1022,7 +1022,7 @@ Certificates in use stay. Then run the setup of the other server, or choose **Ch
 
 **Connect again** in the setup removes the service of the former agent and deletes none of its records. Its folder `C:\ProgramData\VERNIMP-Worker` is emptied into one beside it, whose name ends in `.before-` and the first 16 digits of the former agent's key (`public_key` in `identity.json`). The page **Connect this computer** shows the full path. What was allowed on this computer belongs to the former agent, so allow it again for the new one.
 
-If setup named an unfinished change, check it yourself. The new agent does not know of it.
+If setup named an unfinished change, check it yourself. The new agent does not know of it. Root certificates that the former agent added stay trusted, and the new agent does not remove them, see [Trust a root certificate on Windows computers](../RUNBOOK.md#trust-a-root-certificate-on-windows-computers).
 
 VERNIMP never deletes such a folder. Delete it when the computer works again and nothing in it is needed. Its `identity.json` names the two things that stay in Windows: the private key of the former agent (`key`) and the SHA-256 of its certificate in **Local Computer → Personal** (`client`). `client` is empty if the agent was never confirmed: then there is no certificate. The new agent uses neither. The list of certificate requests in the tray goes with the service, as with every uninstall.
 

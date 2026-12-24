@@ -1699,3 +1699,156 @@ function Set-WorkerBindingHash($Binding, $Certificate, [scriptblock] $MayWrite, 
     }
     throw 'binding_unknown'
 }
+
+# Trusted root certificates (operations trust_root and read_root). VERNIMP removes only an entry that it can
+# prove it added: roots.json in the protected directory holds a receipt with a mark, and the entry carries the
+# same mark as its friendly name. Any other entry is somebody else's, also one without a mark or with another.
+# The receipt is written before the change. States: adding, added, removing.
+function Read-WorkerRootReceipts([string] $Directory) {
+    $path = Join-Path $Directory 'roots.json'
+    $receipts = @{}
+    if (![IO.File]::Exists($path)) { return $receipts }
+    try {
+        $state = ConvertFrom-WorkerJson ([IO.File]::ReadAllBytes($path))
+        Assert-WorkerShape $state @('roots')
+        foreach ($entry in $state.roots) {
+            Assert-WorkerShape $entry @('fingerprint','mark','state')
+            Assert-WorkerFingerprint $entry.fingerprint
+            Assert-WorkerPattern $entry.mark '\AAdded by VERNIMP [0-9a-f]{16}\z'
+            Assert-WorkerPattern $entry.state '\A(?:adding|added|removing)\z'
+            $receipts[$entry.fingerprint] = @{ fingerprint = $entry.fingerprint; mark = $entry.mark; state = $entry.state }
+        }
+    } catch { throw 'trust_root_write_failed' }
+    return $receipts
+}
+function Set-WorkerRootReceipt([string] $Directory, [string] $Fingerprint, [string] $Mark, [string] $State) {
+    # An empty state drops the receipt.
+    $receipts = Read-WorkerRootReceipts $Directory
+    if ($State) { $receipts[$Fingerprint] = @{ fingerprint = $Fingerprint; mark = $Mark; state = $State } } else { $receipts.Remove($Fingerprint) }
+    try { Write-WorkerText (Join-Path $Directory 'roots.json') (ConvertTo-Json -Compress -Depth 4 -InputObject @{ roots = @($receipts.Values) }) }
+    catch { throw 'trust_root_write_failed' }
+}
+function Get-WorkerRootLabel([string] $Fingerprint, [bool] $Machine, [string] $Store) {
+    # The friendly name of the entry of this computer, nothing if there is no entry.
+    $own = [Vernimp.Windows.RegistryStore]::Open($Store, $Machine, $false)
+    try {
+        $entry = Find-WorkerInStore $own $Fingerprint
+        if ($null -eq $entry) { return }
+        try { return [string]$entry.FriendlyName } finally { $entry.Dispose() }
+    } finally { $own.Dispose() }
+}
+function Test-WorkerStoreHas([string] $Fingerprint, [bool] $Machine, [string] $Store) {
+    $all = Open-WorkerStore $Store $false $Machine
+    try {
+        $entry = Find-WorkerInStore $all $Fingerprint
+        if ($null -eq $entry) { return $false }
+        $entry.Dispose()
+        return $true
+    } finally { $all.Dispose() }
+}
+function Read-WorkerRootTrust([string] $Fingerprint, [string] $Directory, [bool] $Machine = $true, [string] $Store = 'Root', [string] $Distrusted = 'Disallowed') {
+    $receipt = (Read-WorkerRootReceipts $Directory)[$Fingerprint]
+    if ($null -ne $receipt -and $receipt.state -cne 'added') { throw 'trust_root_unfinished' }
+    return @{
+        trusted = (Test-WorkerStoreHas $Fingerprint $Machine $Store) -and !(Test-WorkerStoreHas $Fingerprint $Machine $Distrusted)
+        added = $null -ne $receipt -and (Get-WorkerRootLabel $Fingerprint $Machine $Store) -ceq $receipt.mark
+    }
+}
+function Open-WorkerRootCertificate($Root, [datetime] $Utc) {
+    # The server checked and approved this root. The agent does not take its word for it.
+    $certificate = $null; $chain = $null; $good = $false
+    try {
+        $raw = [Convert]::FromBase64String($Root.certificate)
+        if ((Get-WorkerSha256 $raw) -cne $Root.fingerprint -or
+            [Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($raw) -ne 'Cert') { throw 'trust_root_invalid' }
+        $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($raw)
+        $basic = $certificate.Extensions['2.5.29.19']
+        $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+        $chain.ChainPolicy.RevocationMode = 'NoCheck'
+        [void]$chain.Build($certificate)
+        $good = (Get-WorkerSha256 $certificate.RawData) -ceq $Root.fingerprint -and
+            [Convert]::ToBase64String($certificate.SubjectName.RawData) -ceq [Convert]::ToBase64String($certificate.IssuerName.RawData) -and
+            $null -ne $basic -and ([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($basic, $basic.Critical)).CertificateAuthority -and
+            $Utc -ge $certificate.NotBefore.ToUniversalTime() -and $Utc -lt $certificate.NotAfter.ToUniversalTime() -and
+            # Windows checks the signature here. Whether it trusts the root already does not matter yet.
+            $chain.ChainElements.Count -eq 1 -and 'NotSignatureValid' -cnotin @($chain.ChainStatus | ForEach-Object { [string]$_.Status })
+    } catch { $good = $false }
+    finally {
+        if ($null -ne $chain) { $chain.Dispose() }
+        if (!$good -and $null -ne $certificate) { $certificate.Dispose() }
+    }
+    if (!$good) { throw 'trust_root_invalid' }
+    return $certificate
+}
+function Remove-WorkerRootEntry([string] $Fingerprint, [string] $Mark, [bool] $Machine, [string] $Store) {
+    $own = [Vernimp.Windows.RegistryStore]::Open($Store, $Machine, $true)
+    try {
+        $entry = Find-WorkerInStore $own $Fingerprint
+        if ($null -eq $entry) { return }
+        try { if ($entry.FriendlyName -ceq $Mark) { $own.Remove($entry) } } finally { $entry.Dispose() }
+    } finally { $own.Dispose() }
+}
+function Test-WorkerRootsUnfinished($Context) {
+    # Whether a change was interrupted that the agent may finish now.
+    if ($Context.ReadOnly -or (Test-WorkerRoleBlock $Context.Directory)) { return $false }
+    try { return @((Read-WorkerRootReceipts $Context.Directory).Values | Where-Object { $_.state -cne 'added' }).Count -gt 0 } catch { return $false }
+}
+function Complete-WorkerRootTrust([string] $Directory, [scriptblock] $MayWrite, [bool] $Machine = $true, [string] $Store = 'Root') {
+    # Ends every change whose receipt says adding or removing: the entry of VERNIMP goes, and only once
+    # that was read back the receipt goes too. An entry of somebody else stays.
+    foreach ($receipt in @((Read-WorkerRootReceipts $Directory).Values)) {
+        if ($receipt.state -ceq 'added') { continue }
+        & $MayWrite
+        try {
+            Remove-WorkerRootEntry $receipt.fingerprint $receipt.mark $Machine $Store
+            if ((Get-WorkerRootLabel $receipt.fingerprint $Machine $Store) -ceq $receipt.mark) { throw 'still there' }
+            Set-WorkerRootReceipt $Directory $receipt.fingerprint '' ''
+        } catch { throw 'trust_root_unfinished' }
+    }
+}
+function Invoke-WorkerRootTrust($Root, [datetime] $Utc, [string] $Directory, [scriptblock] $MayWrite, [bool] $Machine = $true, [string] $Store = 'Root', [string] $Distrusted = 'Disallowed') {
+    $fingerprint = $Root.fingerprint
+    if ($Root.action -ceq 'remove') {
+        Complete-WorkerRootTrust $Directory $MayWrite $Machine $Store
+        $receipt = (Read-WorkerRootReceipts $Directory)[$fingerprint]
+        if ($null -ne $receipt) {
+            & $MayWrite
+            Set-WorkerRootReceipt $Directory $fingerprint $receipt.mark 'removing'
+            Complete-WorkerRootTrust $Directory $MayWrite $Machine $Store
+        }
+        return (Read-WorkerRootTrust $fingerprint $Directory $Machine $Store $Distrusted)
+    }
+    $certificate = Open-WorkerRootCertificate $Root $Utc
+    try {
+        if (Test-WorkerStoreHas $fingerprint $Machine $Distrusted) { throw 'trust_root_distrusted' }
+        Complete-WorkerRootTrust $Directory $MayWrite $Machine $Store
+        $seen = Read-WorkerRootTrust $fingerprint $Directory $Machine $Store $Distrusted
+        if ($seen.trusted) { return $seen }
+        # The entry of somebody else is there, and Windows does not use it. Another one would not help.
+        if (!$seen.added -and $null -ne (Get-WorkerRootLabel $fingerprint $Machine $Store)) { throw 'trust_root_not_used' }
+        & $MayWrite
+        $mark = 'Added by VERNIMP ' + [Guid]::NewGuid().ToString('N').Substring(0, 16)
+        if ($seen.added) {
+            Set-WorkerRootReceipt $Directory $fingerprint (Read-WorkerRootReceipts $Directory)[$fingerprint].mark 'removing'
+            Complete-WorkerRootTrust $Directory $MayWrite $Machine $Store
+        }
+        Set-WorkerRootReceipt $Directory $fingerprint $mark 'adding'
+        $added = $false
+        try {
+            # The mark is written with the entry. The call adds nothing if an entry is there by now.
+            $certificate.FriendlyName = $mark
+            $added = [Vernimp.Windows.RegistryStore]::AddNew($Store, $Machine, $certificate)
+        } catch { } # read back below
+        if ((Get-WorkerRootLabel $fingerprint $Machine $Store) -ceq $mark -and
+            (Test-WorkerStoreHas $fingerprint $Machine $Store) -and !(Test-WorkerStoreHas $fingerprint $Machine $Distrusted)) {
+            try { Set-WorkerRootReceipt $Directory $fingerprint $mark 'added' } catch { throw 'trust_root_unfinished' }
+            return (Read-WorkerRootTrust $fingerprint $Directory $Machine $Store $Distrusted)
+        }
+        # Leave nothing behind. The lease may be over by now, but this only takes back what was just written.
+        Complete-WorkerRootTrust $Directory { } $Machine $Store
+        $seen = Read-WorkerRootTrust $fingerprint $Directory $Machine $Store $Distrusted
+        if ($seen.trusted) { return $seen } # somebody else was first
+        # Windows kept the entry but does not use it, for example under a policy.
+        throw $(if ($added) { 'trust_root_not_used' } else { 'trust_root_write_failed' })
+    } finally { $certificate.Dispose() }
+}

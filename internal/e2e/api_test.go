@@ -485,6 +485,8 @@ var minimumRole = map[string]string{
 	"POST /api/v1/ca-profiles/{id}/reissue":        "admin",
 	"POST /api/v1/ca-profiles/{id}/reissue/review": "admin",
 	"POST /api/v1/ca-profiles/{id}/reissue/reauth": "admin",
+	"GET /api/v1/ca-profiles/{id}/trust":           "viewer",
+	"POST /api/v1/ca-profiles/{id}/trust":          "admin",
 	"GET /api/v1/ca-reissues":                      "viewer",
 	"POST /api/v1/ca-reissues":                     "admin",
 	"POST /api/v1/ca-reissues/review":              "admin",

@@ -24,14 +24,14 @@ const (
 )
 
 func readOnly(kind string) bool {
-	return kind == Inventory || kind == ReadBinding || kind == PreflightBinding || kind == ADCSDirectory
+	return kind == Inventory || kind == ReadBinding || kind == PreflightBinding || kind == ADCSDirectory || kind == ReadRoot
 }
 
 // hostWrites selects every operation of a host (host_id=?) that readOnly does
 // not call a read, including one without a kind. Narrowing a host to inspection
 // invalidates these and keeps its reads, preflights among them.
 const hostWrites = `host_id=? AND json_extract(operation,'$.kind') IS NOT 'inventory' AND json_extract(operation,'$.kind') IS NOT 'read_binding'
-	AND json_extract(operation,'$.kind') IS NOT 'preflight_binding' AND json_extract(operation,'$.kind') IS NOT 'adcs_directory'`
+	AND json_extract(operation,'$.kind') IS NOT 'preflight_binding' AND json_extract(operation,'$.kind') IS NOT 'adcs_directory' AND json_extract(operation,'$.kind') IS NOT 'read_root'`
 
 func (h Host) requireDelivery() error {
 	if h.Mode == ModeDeliver {

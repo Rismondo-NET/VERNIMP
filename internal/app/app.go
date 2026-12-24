@@ -672,6 +672,7 @@ func (a *App) wireCell(ctx context.Context, opt Options, envs authz.Environments
 		svc.Workers, svc.WorkerAdapter, deployer.Workers = workers, opt.WorkerAdapter, workers
 		workers.BindWindow = deployer.BindWindow
 		eng.Register(workerchan.InspectionKind, workers.InspectionHandler())
+		eng.Register(workerchan.TrustRootKind, workers.TrustRootHandler())
 		// Explicit preflights of a binding, and the evidence an approval of
 		// its first setup names.
 		eng.Register(workerchan.PreflightJobKind, workers.PreflightHandler())

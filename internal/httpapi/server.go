@@ -367,6 +367,8 @@ func (s *Server) routes() []route {
 		{get, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Read, s.getCertificateTemplate, scopeTenant, viaSession},
 		{put, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.saveCertificateTemplate, scopeTenant, viaSession},
 		{del, "/api/v1/ca-profiles/{id}/templates/{templateId}", false, authz.Manage, s.deleteCertificateTemplate, scopeTenant, viaSession},
+		{get, "/api/v1/ca-profiles/{id}/trust", false, authz.Read, s.rootTrust, scopeTenant, viaSession},
+		{post, "/api/v1/ca-profiles/{id}/trust", false, authz.Manage, s.changeRootTrust, scopeTenant, viaSession},
 		{post, "/api/v1/ca-profiles/{id}/template-assignments", false, authz.Manage, s.assignCertificateTemplates, scopeTenant, viaSession},
 		{post, "/api/v1/issuing-cas/{id}/template-logon", false, authz.Manage, s.enableCATemplateLogon, scopeTenant, viaSession},
 		{get, "/api/v1/ca-catalogue", false, authz.Read, s.listCACatalogue, scopeTenant, viaSession},

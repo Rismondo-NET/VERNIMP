@@ -5824,6 +5824,67 @@ paths:
         '421': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/Error'}
         '500': {$ref: '#/components/responses/Error'}
+  /api/v1/ca-profiles/{id}/trust:
+    get:
+      summary: Show on which Windows computers with an agent the roots of a CA are trusted
+      operationId: get_root_trust
+      description: "Lists the root certificates of a VERNIMP CA, an AD CS CA or a private ACME directory, and every computer of the tenant with what its agent saw last. A Linux computer has the block trust_windows_only. Contacts nobody. A member of a team gets the roots without the computers."
+      x-role: viewer
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RootTrust'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '421': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+    post:
+      summary: Trust a root of a CA on computers, or remove one that VERNIMP added
+      operationId: change_root_trust
+      description: "Only for Windows computers. Starts one job for each computer. `trust` needs a single-use approval that names the root, every CA under it and every computer, in every environment; `remove` needs one where production is involved. The agent checks the certificate itself, writes it, and reports what the computer trusts afterwards. A root is changed only from the CA that it is recorded for, and with several CAs under one root the strictest environment decides. If the CAs under the root change before an agent takes the change, it stops with the cause trust_cas_changed. A root that VERNIMP did not add is never removed. A stopped change is not retried as a job but started again here. Removing a root that no agent has taken yet withdraws it without a job. MCP clients cannot do this."
+      x-role: admin
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, fingerprint, computers]
+              properties:
+                action: {type: string, enum: [trust, remove]}
+                fingerprint: {type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the root certificate}
+                computers: {type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: {type: string}, description: IDs of the computers}
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs: {type: array, items: {type: string}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '421': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}/template-assignments:
     post:
       summary: Change the pinned template for selected certificates
@@ -13637,6 +13698,7 @@ paths:
         - {name: Vernimp-Agent-Enrollment, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the AD CS submit_csr and retrieve_request operations.}
         - {name: Vernimp-Agent-Enrollment-Recovery, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for reoffered or explicitly authorized AD CS submissions. Requires Vernimp-Agent-Enrollment.}
         - {name: Vernimp-Worker-DNS, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the dns_challenge operation.}
+        - {name: Vernimp-Trust-Roots, in: header, schema: {type: string, enum: ['on', blocked]}, description: Whether the Windows computer lets the agent change its trusted roots. Without it the agent gets no trust_root and no read_root operation.}
         - {name: Vernimp-Worker-Payload, in: header, schema: {type: string, pattern: '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'}, description: Version of the running Windows PowerShell worker payload.}
         - {name: Vernimp-Agent-Update, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for agent_update.}
         - {name: Vernimp-Agent-Update-ID, in: header, schema: {$ref: '#/components/schemas/WorkerID'}, description: The installed trial or restored update attempt being reconciled by this poll.}
@@ -17942,7 +18004,7 @@ components:
           additionalProperties: false
           required: [kind]
           properties:
-            kind: {type: string, enum: [inventory, import_pfx, bind, read_binding, agent_update, dns_challenge, submit_csr, retrieve_request]}
+            kind: {type: string, enum: [inventory, import_pfx, bind, read_binding, agent_update, dns_challenge, submit_csr, retrieve_request, trust_root, read_root]}
             fingerprint: {type: string, pattern: '^([0-9a-f]{64})?$'}
             current: {$ref: '#/components/schemas/WorkerFingerprint'}
             previous: {type: string, pattern: '^([0-9a-f]{64})?$'}
@@ -17973,6 +18035,15 @@ components:
                 name: {type: string, maxLength: 251, pattern: '^_acme-challenge(\.[a-z0-9-]+)*$', description: Owner relative to the zone.}
                 value: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
                 action: {type: string, enum: [present, remove]}
+            root:
+              type: object
+              description: Required for trust_root and read_root. The agent answers with trusted and added, as it read them back.
+              additionalProperties: false
+              required: [fingerprint]
+              properties:
+                action: {type: string, enum: [install, remove], description: Only for trust_root.}
+                fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+                certificate: {type: string, format: byte, description: DER root certificate. Only to install.}
             binding_passwords:
               type: object
               description: PKCS#12 passwords indexed by host-scoped vault reference for the authorized Linux selectors in this lease.
@@ -22154,6 +22225,82 @@ components:
         country: {type: string}
         state: {type: string}
         locality: {type: string}
+    RootTrust:
+      type: object
+      additionalProperties: false
+      required: [roots, computers]
+      properties:
+        roots:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [fingerprint, name, notAfter, current, available, cas]
+            properties:
+              fingerprint: {type: string, description: SHA-256 of the root certificate}
+              name: {type: string}
+              notAfter: {type: string, format: date-time}
+              current: {type: boolean, description: The CA issues under this root now}
+              available: {type: boolean, description: Computers can be told to trust it. Otherwise it can only be removed.}
+              cas:
+                type: array
+                description: The other CAs here that issue under the same root
+                items: {$ref: '#/components/schemas/RootCA'}
+        computers:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, environment, platform, roots]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              environment: {type: string}
+              platform: {type: string, enum: ['', windows, linux]}
+              lastSeen: {type: string, format: date-time}
+              block: {type: string, description: Cause code of why nothing can be changed on this computer now}
+              blockText: {type: string}
+              delivered:
+                type: object
+                description: How many unexpired certificates of each CA with one of these roots VERNIMP delivered to this computer, by CA ID
+                additionalProperties: {type: integer}
+              roots:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [fingerprint, state, requested, jobId]
+                  properties:
+                    fingerprint: {type: string}
+                    state: {type: string, enum: [waiting, removing, trusted, not_trusted, not_checked, failed]}
+                    removal: {type: boolean, description: The change that failed was a removal}
+                    before: {type: boolean, description: 'The root was there before VERNIMP, which never removes it'}
+                    seen: {type: string, format: date-time, description: When the agent last read it back}
+                    requested: {type: string, format: date-time}
+                    cause: {type: string}
+                    causeText: {type: string}
+                    jobId: {type: string}
+                    ca:
+                      description: The CA that the root is recorded for, if it is another one. Only there it can be changed.
+                      allOf:
+                      - $ref: '#/components/schemas/RootCA'
+    RootCA:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string, description: Empty if the CA was deleted}
+    JobRootTrust:
+      type: object
+      additionalProperties: false
+      description: Where a stopped change of a trusted root is started again. The job itself cannot be retried.
+      required: [caProfileId, caName, fingerprint, computer]
+      properties:
+        caProfileId: {type: string}
+        caName: {type: string}
+        fingerprint: {type: string, description: SHA-256 of the root certificate}
+        computer: {type: string, description: ID of the computer}
     CertificateTemplateAssignment:
       type: object
       additionalProperties: false
@@ -23719,6 +23866,14 @@ components:
           items:
             type: string
           description: For device_replace, the roots from the check of the replacement.
+        trustRoot:
+          type: string
+          description: For trust_root and untrust_root, the SHA-256 of the root certificate.
+        workerHostIds:
+          type: array
+          maxItems: 500
+          items: {type: string}
+          description: For trust_root and untrust_root, the computers.
       required:
       - action
     ApprovalPlace:
@@ -24345,6 +24500,8 @@ components:
           description: The approval a production job runs under; empty when none is needed.
         approvalQuestion:
           $ref: '#/components/schemas/JobApprovalQuestion'
+        rootTrust:
+          $ref: '#/components/schemas/JobRootTrust'
         cause:
           description: Why a failed or parked job stopped, in words and evidence. Null when it has not.
           allOf:
@@ -24429,6 +24586,8 @@ components:
           description: The approval a production job runs under; empty when none is needed.
         approvalQuestion:
           $ref: '#/components/schemas/JobApprovalQuestion'
+        rootTrust:
+          $ref: '#/components/schemas/JobRootTrust'
         cause:
           description: Why a failed or parked job stopped, in words and evidence. Null when it has not.
           allOf:

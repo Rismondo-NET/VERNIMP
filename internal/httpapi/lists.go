@@ -60,6 +60,7 @@ var jobTitles = map[string]string{
 	"read_back_delivery":  "Read the selected certificate",
 	"inspect_host":        "Inspect a computer",
 	"windows_dns_cleanup": "Remove a Windows DNS challenge",
+	"trust_root":          "Change a trusted root on a computer",
 }
 
 // jobStates holds the console's word for each state and how urgent it is.

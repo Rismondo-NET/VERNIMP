@@ -2558,6 +2558,77 @@ textarea:not([hidden]) + .device-trust {
   margin: 0;
 }
 
+/* Trust on computers: name and state side by side, below each other on a phone */
+.root-trust-list {
+  gap: 0;
+  padding-block: 0;
+  list-style: none;
+}
+/* What has the focus stays above the footer, which sticks to the end of the dialog. */
+dialog:has(#root-trust) {
+  scroll-padding-block: var(--space-4) 8rem;
+}
+.root-trust-list > li + li {
+  border-top: 1px solid var(--line);
+}
+.root-trust-list > li:only-child:not(:has(.root-trust-row)) {
+  padding-block: var(--space-3);
+}
+.root-trust-list .root-trust-row {
+  display: flex;
+  gap: var(--space-2) var(--space-3);
+  min-height: 44px;
+  margin: 0;
+  padding-block: var(--space-2);
+}
+.root-trust-list .root-trust-fixed {
+  padding-inline-start: calc(18px + var(--space-3));
+}
+.root-trust-name {
+  flex: 0 1 18rem;
+  min-width: 0;
+}
+.root-trust-state {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.root-trust-row small {
+  display: block;
+  color: var(--muted);
+}
+.root-trust-state small {
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.root-trust-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+.root-trust-offer > p {
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .root-trust-row {
+    flex-wrap: wrap;
+  }
+  .root-trust-name {
+    flex: 1 1 calc(100% - 3rem);
+  }
+  .root-trust-state {
+    flex-basis: 100%;
+    padding-inline-start: calc(18px + var(--space-3));
+  }
+  li.root-trust-row > .root-trust-state {
+    padding-inline-start: 0;
+  }
+  #root-trust :is(#root-trust-search, #root-trust-count) {
+    flex: 1 1 100%;
+  }
+}
+
 .reissue-target {
   display: block;
 }

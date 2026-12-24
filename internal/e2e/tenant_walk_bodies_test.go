@@ -357,7 +357,7 @@ var walkFields = map[string]string{
 	"certificateId": "certificates.id", "certificateIds": "certificates.id", "replacesCertificateId": "certificates.id", "certificate_ids": "certificates.id",
 	"consumerId": "consumers.id", "bindingId": "bindings.id", "bindingIds": "bindings.id", "versionId": "versions.id", "deploymentId": "deployments.id",
 	"teamId": "teams.id", "ownerTeamId": "teams.id", "teamIds": "teams.id", "team_id": "teams.id",
-	"hostId": "worker_hosts.id", "agentHostId": "worker_hosts.id", "hostIds": "worker_hosts.id", "adapterHostId": "worker_hosts.id", "workerHostId": "worker_hosts.id",
+	"hostId": "worker_hosts.id", "agentHostId": "worker_hosts.id", "hostIds": "worker_hosts.id", "adapterHostId": "worker_hosts.id", "workerHostId": "worker_hosts.id", "workerHostIds": "worker_hosts.id", "computers": "worker_hosts.id",
 	"templateId": "certificate_templates.id", "channelIds": "notification_channels.id", "channelId": "notification_channels.id", "channel_ids": "notification_channels.id",
 	"jobId": "jobs.id", "approvalId": "approvals.id", "sightingId": "discovery_sightings.id", "sourceId": "discovery_sources.id", "alertIds": "alerts.id", "alertId": "alerts.id",
 	"requestId": "certificate_requests.id", "profileId": "scep_profiles.id", "endpointId": "monitored_endpoints.id", "userId": "users.id", "versionIds": "versions.id", "currentConnectionProfileId": "connection_profiles.id", "eabId": "acmes_eab.id", "setupId": "system_setups.id",

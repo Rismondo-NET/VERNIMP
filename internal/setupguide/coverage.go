@@ -818,6 +818,10 @@ setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#sanTypes
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#acmeProfile
 setting:PUT /api/v1/ca-profiles/{id}/templates/{templateId}#adcsTemplate
 `},
+	{step: "excluded", reason: "A CA and an adopted computer have to exist first, and every change needs its own approval. The page of the CA offers it.", items: `
+api:GET /api/v1/ca-profiles/{id}/trust
+api:POST /api/v1/ca-profiles/{id}/trust
+`},
 	{step: "excluded", reason: "These actions maintain existing objects after setup. Edit verification endpoints on the binding under Systems, or delete an unused template from its CA profile.", items: `
 api:PUT /api/v1/consumers/{id}/bindings/{bindingId}/endpoints
 api:DELETE /api/v1/ca-profiles/{id}/templates/{templateId}

@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.45'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.46'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -151,8 +151,8 @@ function Assert-WorkerLease($Lease) {
     Assert-WorkerId $Lease.lease
     if ($Lease.lease_seconds -isnot [long] -or $Lease.lease_seconds -lt 1 -or $Lease.lease_seconds -gt $script:WorkerV1.Lease) { throw 'protocol_lease_time' }
     $op = $Lease.operation
-    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment','initialize')
-    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|adcs_directory|preflight_binding|initialize_binding)\z'
+    Assert-WorkerShape $op @('kind') @('fingerprint','bindings','binding','previous','password','artifact_token','dns','enrollment','initialize','root')
+    Assert-WorkerPattern $op.kind '\A(?:inventory|import_pfx|bind|read_binding|dns_challenge|submit_csr|retrieve_request|adcs_directory|preflight_binding|initialize_binding|trust_root|read_root)\z'
     switch ($op.kind) {
         'inventory' {
             Assert-WorkerShape $op @('kind') @('fingerprint','bindings')
@@ -209,6 +209,19 @@ function Assert-WorkerLease($Lease) {
             # adopt_served pins the served leaf itself; first_activation pins a leaf where none was served.
             if (($op.initialize -ceq 'adopt_served' -and $op.previous -cne $op.fingerprint) -or
                 ($op.initialize -ceq 'first_activation' -and $op.previous -cne '')) { throw 'protocol_value' }
+        }
+        'trust_root' {
+            Assert-WorkerShape $op @('kind','root')
+            Assert-WorkerShape $op.root @('action','fingerprint') @('certificate')
+            Assert-WorkerPattern $op.root.action '\A(?:install|remove)\z'
+            Assert-WorkerFingerprint $op.root.fingerprint
+            if (($op.root.action -ceq 'install') -ne $op.root.Contains('certificate')) { throw 'protocol_value' }
+            if ($op.root.Contains('certificate')) { Assert-WorkerPattern $op.root.certificate '\A[A-Za-z0-9+/]{4,21848}={0,2}\z' }
+        }
+        'read_root' {
+            Assert-WorkerShape $op @('kind','root')
+            Assert-WorkerShape $op.root @('fingerprint')
+            Assert-WorkerFingerprint $op.root.fingerprint
         }
         'dns_challenge' {
             Assert-WorkerShape $op @('kind','dns')
@@ -433,6 +446,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 $request.Headers.Add('Vernimp-Windows-Roles', $roleReport.Roles)
                 if ($roleReport.Extra) { $request.Headers.Add('Vernimp-Windows-Extra-Roles', $roleReport.Extra) }
                 if ($roleReport.Services) { $request.Headers.Add('Vernimp-Windows-Service-Roles', $roleReport.Services) }
+                $request.Headers.Add('Vernimp-Trust-Roots', $(if (Test-WorkerRoleBlock $Context.Directory) { 'blocked' } else { 'on' }))
             }
             $request.Headers.Add('Vernimp-Agent-Enrollment', '1')
             $request.Headers.Add('Vernimp-Agent-Enrollment-Recovery', '1')

@@ -352,7 +352,7 @@
   }
 
   // ---- jobs -----------------------------------------------------------------------------------
-  const KIND_WORDS = { discovery_ct_poll: 'Read public logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a replaced certificate', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a place for the first time', preflight_binding: 'Check a place before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a computer', windows_dns_cleanup: 'Remove a Windows DNS challenge' };
+  const KIND_WORDS = { discovery_ct_poll: 'Read public logs', discovery_scan: 'Scan for certificates', retire_import: 'Remove a replaced certificate', issue: 'Order a certificate', deploy: 'Deliver a certificate', initialize_binding: 'Set up a place for the first time', preflight_binding: 'Check a place before its first setup', rollback: 'Roll back a delivery', read_back_delivery: 'Read the selected certificate', inspect_host: 'Inspect a computer', windows_dns_cleanup: 'Remove a Windows DNS challenge', trust_root: 'Change a trusted root on a computer' };
   const JOB_STATE = {
     queued: ['neutral', 'Waiting'],
     running: ['info', 'In progress'],
@@ -362,7 +362,7 @@
     cancelled: ['neutral', 'Cancelled'],
   };
   const jobState = (state) => JOB_STATE[state] || ['neutral', String(state || '').replaceAll('_', ' ')];
-  const toApprove = (j) => model.isParked(j) && (!!j.approvalQuestion || j.cause?.code === 'approval_missing');
+  const toApprove = (j) => model.isParked(j) && j.kind !== 'trust_root' && (!!j.approvalQuestion || j.cause?.code === 'approval_missing');
   const jobLabel = (j) => V.parts.toned(toApprove(j) ? ['warning', 'Waits for approval'] : jobState(j.state));
   const selection = (job) => job.kind === 'initialize_binding' && job.subjectType === 'binding';
   const jobTitle = (job) => selection(job) ? 'Select the current LDAPS certificate' : KIND_WORDS[job.kind] || job.kind;
@@ -395,7 +395,7 @@
     succeeded: ['success', 'Done'],
     failed_terminal: ['error', 'Failed'],
   };
-  const STEP_NAMES = { account: 'Sign in at the CA', order: 'Place the order', authorize: 'Prepare the proof of the names', validate: 'Prove the names', finalize: 'Request the certificate', download: 'Fetch the certificate', cleanup: 'Remove the proof',
+  const STEP_NAMES = { change_root: 'Change the trusted roots', account: 'Sign in at the CA', order: 'Place the order', authorize: 'Prepare the proof of the names', validate: 'Prove the names', finalize: 'Request the certificate', download: 'Fetch the certificate', cleanup: 'Remove the proof',
     plan: 'Plan', stage: 'Prepare the certificate', import: 'Copy it to the system', chain: 'Complete its chain', bind: 'Put it into use', apply: 'Load it into the service', verify: 'Check it live', bind_control: 'Put it into use for the management access', apply_control: 'Load it for the management access', verify_control: 'Check the management access live',
     check: 'Check', initialize: 'Set up', restore: 'Restore the previous certificate', probe: 'Check it live', read_back: 'Read what is in use', prepare_csr: 'Prepare the request', enroll_csr: 'Request the certificate', retire_import: 'Remove the replaced certificate', confirm_retirement: 'Check that it is gone', scan: 'Scan', poll: 'Read the public logs' };
   const stepWords = (name) => STEP_NAMES[name] || String(name).replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase());
@@ -623,12 +623,12 @@
       const repairFirst = !fix && joined && showNext && V.causes.repairFirst(j.cause, causeContext);
       const retryButton = showRetry ? button(retryLabel, { action: 'retry-job', data: { job: j.id, kind: j.kind, mode: j.delivery?.mode || '', label: `${jobTitle(j)}: ${(j.names.get(j.subjectType + j.subjectId) || {}).name || j.subjectId}` }, tone: repairFirst || (fix && !fix.ready) ? '' : 'primary', allowed: retryAllowed, reason: retryReason }) : '';
       // A waiting job can go ahead now. A pause that the other side asked for is kept.
-      const waits = j.state === 'queued' && !ctScheduled(j) && Date.parse(j.nextRunAt) > V.ui.clock.now();
+      const waits = j.state === 'queued' && j.kind !== 'trust_root' && !ctScheduled(j) && Date.parse(j.nextRunAt) > V.ui.clock.now();
       const limited = j.cause?.code === 'device_rate_limited';
       const runNow = waits && button('Try now', { action: 'run-job-now', data: { job: j.id }, tone: repairFirst || fix ? '' : 'primary', allowed: retryAllowed && !limited,
         reason: retryAllowed ? 'The other side asked for a pause. The job continues by itself.' : retryReason });
       const once = showRetry && j.renewalCertificate && V.approvals.renewalButton(j.renewalCertificate, j);
-      const act = once ? html`${once}${retryButton}` : fix && !fix.ready ? html`${V.repair.control(fix)}${retryButton}` : retryButton;
+      const act = j.rootTrust ? V.rootTrust.again(j) : once ? html`${once}${retryButton}` : fix && !fix.ready ? html`${V.repair.control(fix)}${retryButton}` : retryButton;
       // With a cause from the server, the cause, the next step and its button are one block; without, the old three lines.
       const inBlock = showNext && joined && ['retry', 'approve'].includes(V.causes.wants(j.cause, { approve: act }));
       return html`${title(jobTitle(j),

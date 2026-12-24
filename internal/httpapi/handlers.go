@@ -35,6 +35,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
+	"github.com/Rismondo-NET/VERNIMP/internal/workerchan"
 )
 
 var idempotencyKey = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -2656,6 +2657,15 @@ type jobView struct {
 	// Cause says why a failed or parked job stopped, in words and evidence.
 	Cause            *causeView           `json:"cause"`
 	ApprovalQuestion *jobApprovalQuestion `json:"approvalQuestion"`
+	// RootTrust says where a stopped change of a trusted root is started again.
+	RootTrust *jobRootTrust `json:"rootTrust,omitempty"`
+}
+
+type jobRootTrust struct {
+	CAProfileID string `json:"caProfileId"`
+	CAName      string `json:"caName"`
+	Fingerprint string `json:"fingerprint"`
+	Computer    string `json:"computer"`
 }
 
 type jobApprovalQuestion struct {
@@ -2680,7 +2690,7 @@ func viewJob(j engine.Job) jobView {
 	if j.State == engine.JobQueued {
 		v.NextRunAt = stamp(j.NextRun)
 	}
-	if j.State == engine.JobNeedsAttention && j.CauseCode == lifecycle.ConditionApproval {
+	if j.State == engine.JobNeedsAttention && j.CauseCode == lifecycle.ConditionApproval && j.Kind != workerchan.TrustRootKind {
 		v.ApprovalQuestion = &jobApprovalQuestion{Action: "retry", JobID: j.ID}
 		if j.SubjectType == "certificate" && j.Params["action"] == "renew" && j.ApprovalID == "" {
 			v.ApprovalQuestion = &jobApprovalQuestion{Action: "standing", CertificateID: j.SubjectID}
@@ -2709,6 +2719,15 @@ func (s *Server) jobViews(ctx context.Context, visible []engine.Job) ([]jobView,
 		v.IssueRecovery = recovery[j.ID]
 		if v.IssueRecovery == "closed" {
 			v.ApprovalQuestion = nil
+		}
+		if j.Kind == workerchan.TrustRootKind && (j.State == engine.JobFailed || j.State == engine.JobNeedsAttention) {
+			ca, err := store.GetCAProfile(ctx, s.db(), j.Params["ca_profile"])
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				v.RootTrust = &jobRootTrust{CAProfileID: ca.ID, CAName: ca.Name, Fingerprint: j.Params["root"], Computer: j.SubjectID}
+			}
 		}
 		out[i] = v
 	}

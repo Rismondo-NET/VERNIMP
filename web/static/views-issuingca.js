@@ -258,16 +258,22 @@
         });
         profiles = Array.isArray(result?.profiles) ? result.profiles.filter((p) => p.caId === ca.id) : undefined;
       }
-      return { ca, revocations, profiles };
+      // So may the notice about computers that trust only the previous root.
+      const trust = ca.activeGeneration > 1 && may('manage') && V.rootTrust?.offers({ ...ca, source: 'vernimp' })
+        ? await api.call('rootTrust', { params: { id } }).catch((error) => {
+          if (error.status === 401 || error.status === 403 || error.updateHold) throw error;
+          return null;
+        }) : null;
+      return { ca, revocations, profiles, trust };
     },
-    render({ ca, revocations, profiles }, { resume, continuation = '' } = {}) {
+    render({ ca, revocations, profiles, trust }, { resume, continuation = '' } = {}) {
       const heading = ca.pendingGeneration ? 'Review signed certificate'
         : ca.activeGeneration ? 'Renew CA certificate' : 'Activate CA';
       const action = ca.pendingGeneration ? linkButton(heading, href(ca.id) + '/upload' + continuation, 'primary')
         : ca.activeGeneration ? linkButton(heading, href(ca.id) + '/renew')
         : button(heading, { action: 'activate-issuing-root', tone: 'primary', allowed: may('manage'), reason: roleReason('manage') });
       const plan = may('read') && !api.isSample() && linkButton('Plan CA change', href(ca.id) + '/change-plan');
-      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${plan}${ca.activeGeneration && V.caReissue?.button(ca)}${may('manage') && action}`)}
+      return html`${title(ca.name, rootCA(ca) ? 'VERNIMP root CA' : 'VERNIMP subordinate CA', html`${V.ui.rowActions('issuing-ca-more', ca.name, may('manage') && action, [ca.activeGeneration && V.rootTrust?.button({ ...ca, source: 'vernimp' }), ca.activeGeneration && V.caReissue?.button(ca), plan])}`)}
         ${facts([
           ['State', state(ca), ca.pendingGeneration && ca.activeGeneration ? 'Generation ' + ca.pendingGeneration + ' is awaiting its signed certificate.' : ''],
           ['Environment', ca.pendingGeneration && !ca.activeGeneration ? 'Assigned at activation' : environment(ca.environment)],
@@ -275,6 +281,7 @@
           ['CA certificate expires', Number.isFinite(Date.parse(ca.notAfter)) ? dateTime(ca.notAfter) : ca.activeGeneration ? 'Unknown' : 'After activation'],
           ca.activeGeneration && ['Certificates', html`<a href="#certificates?ca=${encodeURIComponent(ca.name)}">Show certificates from this CA</a>`],
         ].filter(Boolean))}
+        ${V.rootTrust?.notice(ca, trust)}
         ${resume && may('manage') && html`<div class="actions">${ca.activeGeneration
           ? linkButton('Continue to certificate', resume, 'primary')
           : html`<p>Activate this CA to use it.</p>${linkButton('Back to certificate setup', resume)}`}</div>`}
@@ -479,7 +486,7 @@
       : html`${title('Renew CA certificate', ca.name, linkButton('Back to CA', href(ca.id)))}
         ${ca.activeGeneration && !ca.pendingGeneration
           ? panel('Generation ' + (ca.activeGeneration + 1), html`<p>Publication URLs apply to new certificates. Existing certificates continue to use their original URLs.</p>
-            ${rootCA(ca) && html`<p>Distribute the renewed root certificate to the clients that will trust it and keep the previous root trusted until its certificates expire.</p>`}
+            ${rootCA(ca) && html`<p>Computers must trust the renewed root as well. After the renewal, open the CA and choose Trust on computers. Keep the previous root trusted until its certificates expire.</p>`}
             <div id="issuing-ca-renew"></div>`, { id: 'issuing-renew-form-title' })
           : panel('Renewal unavailable', html`<p>Complete the pending activation before starting another generation.</p>`)}`,
     bind(root, ca) {

@@ -158,7 +158,7 @@ func checkPlatformUpgrade94(t *testing.T, interrupt bool) {
 		case "jobs":
 			before.columns, added = append(before.columns, "yielded"), []any{int64(0)}
 		case "worker_hosts":
-			before.columns, added = append(before.columns, "certificates_in_use"), append(added, "")
+			before.columns, added = append(before.columns, "certificates_in_use", "trust_roots"), append(added, "", "") // and 0149
 		}
 		for i := range before.rows {
 			before.rows[i] = append(before.rows[i], added...)

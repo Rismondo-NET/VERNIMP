@@ -77,6 +77,7 @@ var conditionPages = map[string]string{
 	cause.CRLRestoreHold:         "settings/backup",
 	cause.AgentUpdateSlotStalled: "settings/updates",
 	cause.CAReissueWaits:         "settings/ca/reissue/", // and the CA
+	"trusted_root_failed":        "settings/ca",
 }
 
 // issuanceNext is what to do about a failed order whose cause is a DNS provider

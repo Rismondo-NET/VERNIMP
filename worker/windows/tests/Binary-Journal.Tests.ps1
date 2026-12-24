@@ -107,6 +107,37 @@ function Invoke-WorkerOperation($Context, $Lease, $Deadline, $Journal, $Effect) 
         $restart.legacy_mode | Should -BeNullOrEmpty
     }
 
+    It 'finishes an interrupted change of the trusted roots only after the console allowed it' {
+        Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
+        $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json
+        $identity.client = ''
+        Write-WorkerText (Join-Path $state 'identity.json') (ConvertTo-Json -InputObject $identity -Compress)
+        $receipt = Join-Path $state 'roots.json'
+        [IO.File]::WriteAllText($receipt, '{"roots":[{"fingerprint":"' + ('a' * 64) + '","mark":"Added by VERNIMP 0123456789abcdef","state":"removing"}]}')
+        # The trusted roots of the computer that runs the test are not touched.
+        [IO.File]::AppendAllText((Join-Path $code 'Agent.ps1'), @'
+
+function Complete-WorkerRootTrust($Directory, $MayWrite) { Set-WorkerRootReceipt $Directory ('a' * 64) '' '' }
+'@)
+        [IO.File]::AppendAllText((Join-Path $code 'Wire.ps1'), @'
+
+$script:fixturePoll = 0
+function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs) {
+    if ($Route -ne 'poll') { throw 'unexpected test request' }
+    $script:fixturePoll++
+    return @{ Status = 204; RetryAfter = 0; Mode = @('inspect','deliver','deliver')[$script:fixturePoll - 1]; ConsoleRoles = ''; ConsoleUrl = 'https://console.lab' }
+}
+'@)
+        $poll = @{ action = 'poll'; version = 'test'; budget_ms = 10000 }
+        $settle = @{ action = 'settle'; budget_ms = 10000 }
+        $answers = @(Invoke-TestBridge -Action 'inspect fixture' -Requests @(@{ action = 'init' }, $poll, $settle) -BridgeEnvironment)
+        $answers[1].settle | Should -BeFalse
+        [IO.File]::ReadAllText($receipt) | Should -Match 'removing'
+        $answers = @(Invoke-TestBridge -Action 'deliver fixture' -Requests @(@{ action = 'init' }, $poll, $poll, $settle, $poll) -BridgeEnvironment)
+        @($answers[1, 2, 4].settle) | Should -Be @($false, $true, $false)
+        [IO.File]::ReadAllText($receipt) | Should -Not -Match 'removing'
+    }
+
     It 'writes an open service change back only after the console allowed it' {
         Write-WorkerText (Join-Path $state 'binary-mode-test') 'use the binary fixture'
         $identity = Get-Content -LiteralPath (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json

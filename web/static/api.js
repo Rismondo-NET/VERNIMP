@@ -119,6 +119,8 @@
     createCaProfile: ['POST', '/api/v1/ca-profiles'],
     caCatalogue: ['GET', '/api/v1/ca-catalogue'],
     setCaEab: ['PUT', '/api/v1/ca-profiles/{id}/eab'],
+    rootTrust: ['GET', '/api/v1/ca-profiles/{id}/trust'],
+    changeRootTrust: ['POST', '/api/v1/ca-profiles/{id}/trust'],
     caReissue: ['GET', '/api/v1/ca-profiles/{id}/reissue'],
     startCAReissue: ['POST', '/api/v1/ca-profiles/{id}/reissue'],
     reviewCAReissue: ['POST', '/api/v1/ca-profiles/{id}/reissue/review'],

@@ -381,7 +381,11 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 				return err
 			}
 		case inspectionSubject:
-			if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
+			if o.Root != nil {
+				if err := c.authorizeRoot(ctx, tx, j, h, o); err != nil {
+					return err
+				}
+			} else if !inspectionOperation(j, h, o) && !preflightOperation(j, h, o) {
 				return ErrInvalid
 			}
 		case "binding":
@@ -448,6 +452,9 @@ func (c *Channel) call(ctx context.Context, connectionID string, o Operation, ca
 	case errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict):
 		if o.Kind == DNSChallenge {
 			return nil, remote.Errorf(remote.Terminal, "the Windows DNS worker or record does not match the authorized DNS profile")
+		}
+		if o.Root != nil {
+			return nil, remote.Errorf(remote.Terminal, "the computer or its root no longer matches this job")
 		}
 		return nil, remote.Errorf(remote.Terminal, "worker delivery does not identify an approved binding")
 	case err != nil:
@@ -579,6 +586,17 @@ func (c *Channel) authorize(ctx context.Context, tx *sql.Tx, r record, h identit
 		err := c.authorizeDNS(ctx, tx, j, h, *o.DNS)
 		var parked *engine.Parked
 		if errors.As(err, &parked) || errors.Is(err, ErrInvalid) || errors.Is(err, store.ErrNotFound) {
+			return ErrConflict
+		}
+		return err
+	}
+	if o.Root != nil {
+		if r.delivery != "" {
+			return ErrConflict
+		}
+		err := c.authorizeRoot(ctx, tx, j, h, o)
+		var parked *engine.Parked
+		if errors.As(err, &parked) || errors.Is(err, ErrInvalid) {
 			return ErrConflict
 		}
 		return err
@@ -727,7 +745,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
 		return Lease{}, ErrInvalid
 	}
-	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || !ValidAgentRoot(agentPoll.Root) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
+	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || !ValidAgentRoot(agentPoll.Root) || !validTrustRoots(agentPoll.TrustRoots) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
 		return Lease{}, ErrInvalid
 	}
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
@@ -763,8 +781,8 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			agentPoll.WindowsRoleReport = rolesBlocked
 		}
 		now := c.Clock.Now()
-		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=? WHERE id=?`,
-			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, agentPoll.Root, clockOffMS(agentPoll.Time, now), h.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE worker_hosts SET last_seen_ms=?,agent_version=?,receipt_digest=NULL,agent_update_supported=?,windows_payload_version=?,windows_role_report=?,adcs_permission=?,agent_root=?,clock_off_ms=?,trust_roots=? WHERE id=?`,
+			store.Ms(now), version, agentPoll.Supported, agentPoll.WindowsPayloadVersion, agentPoll.WindowsRoleReport, agentPoll.ADCSPermission, agentPoll.Root, clockOffMS(agentPoll.Time, now), agentPoll.TrustRoots, h.ID); err != nil {
 			return err
 		}
 		// From its first use the current identity is the only one.
@@ -774,7 +792,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			}
 		}
 		out.AgentRoot = c.offerRoot(p, agentPoll.Root)
-		h.WindowsRoleReport = agentPoll.WindowsRoleReport
+		h.WindowsRoleReport, h.TrustRoots = agentPoll.WindowsRoleReport, agentPoll.TrustRoots
 		if h.WindowsRoles != "" && h.roleCapable() {
 			if !validWindowsRoles(h.WindowsRoles) {
 				return ErrConflict
@@ -853,8 +871,9 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 			AND (? OR json_extract(operation,'$.kind')<>'submit_csr' OR COALESCE(json_extract(operation,'$.enrollment.poll'),0)=0)
 			AND (? OR json_extract(operation,'$.kind')<>?)
 			AND (? OR json_extract(operation,'$.kind')<>?)
+			AND (json_extract(operation,'$.root') IS NULL OR ? AND offered_ms>?)
 			AND NOT EXISTS(SELECT 1 FROM worker_operations WHERE host_id=? AND `+openLease+`) ORDER BY offered_ms,id LIMIT 1`,
-			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, agentPoll.ADCSPermission != "", ADCSDirectory, h.ID, store.Ms(now)))
+			h.ID, agentPoll.Enrollment, agentPoll.EnrollmentRecovery, agentPoll.DNSChallenge, DNSChallenge, agentPoll.ADCSPermission != "", ADCSDirectory, agentPoll.TrustRoots != "", store.Ms(now.Add(-trustRootWait)), h.ID, store.Ms(now)))
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.offerAgentUpdate(ctx, tx, h, version, agentPoll, &out)
 		}
@@ -1000,7 +1019,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		}
 		// Record a write's outcome even if its approval changed after
 		// lease. Only the lease may authorize a side effect.
-		if r.delivery == "" && o.Kind != InitializeBinding {
+		if r.delivery == "" && o.Kind != InitializeBinding && o.Kind != TrustRoot {
 			if err := c.authorize(ctx, tx, r, h, o); err != nil {
 				return err
 			}
@@ -1018,6 +1037,11 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE worker_operations SET state='reported',result=?,reported_status=? WHERE id=?`, result, report.Status, r.id); err != nil {
 			return err
+		}
+		if o.Root != nil {
+			if err = c.recordRoot(ctx, tx, r, o, result); err != nil {
+				return err
+			}
 		}
 		if o.Enrollment != nil {
 			// The device waits. Read the answer now and not at the next check.

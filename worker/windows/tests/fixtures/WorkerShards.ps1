@@ -35,6 +35,7 @@ function Get-WorkerTestShardWeights([string] $Shell = 'powershell.exe') {
         'Dns'                   = @(5, 6)
         'FailureReasons'        = @(5, 5)
         'Operations'            = @(4, 2)
+        'Roots'                 = @(4, 3)
         'Bindings'              = @(3, 2)
         'CertificateDetails'    = @(3, 2)
         'SetupLdapsConsent'     = @(3, 3)
@@ -61,7 +62,7 @@ function Get-WorkerOneShellTestNames {
 function Get-WorkerHostStateTestNames {
     # Tests that create/remove per-run HKCU registry keys, CurrentUser certificate stores,
     # or start the loopback Go fixture are conservatively kept in one serial shard per shell.
-    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Safety.Tests.ps1')
+    return @('Transport.Tests.ps1', 'AgentRoot.Tests.ps1', 'Pfx.Tests.ps1', 'Roots.Tests.ps1', 'Safety.Tests.ps1')
 }
 
 function Split-WorkerTestShards {

@@ -143,6 +143,9 @@ type Scope struct {
 	Device, DeviceKey string // the new device of a replacement
 	DeviceCAs         []string
 	WorkerHost        string
+	WorkerHosts       []string // of a trusted root, see TrustRoot
+	TrustRoot         string   // the SHA-256 of the root certificate
+	TrustCAs          []string // other CAs with the same root, whose certificates are trusted with it
 	AgentRelease      AgentRelease
 	DNSProfiles       []string
 	Bindings          []string
@@ -272,6 +275,16 @@ func (s Scope) Named() []Ref {
 		}
 	case ActionCATemplateLogon:
 		add("ca_profile", s.CAProfile)
+	case ActionTrustRoot, ActionUntrustRoot:
+		add(TrustRootType, s.TrustRoot)
+		add(caProfileType, s.CAProfile)
+		for _, id := range s.TrustCAs {
+			add(caProfileType, id)
+		}
+		add(workerHostType, s.WorkerHost)
+		for _, id := range s.WorkerHosts {
+			add(workerHostType, id)
+		}
 	case ActionImportExisting, ActionCertificateDelete:
 		add("certificate", s.Certificate)
 	case ActionExportKey:
@@ -637,6 +650,16 @@ func productionObjects(ctx context.Context, q store.Querier, sc Scope, environme
 	} else if err := check("worker_hosts", "worker host", sc.WorkerHost); err != nil {
 		return nil, err
 	}
+	for _, id := range sc.WorkerHosts {
+		if err := check("worker_hosts", "worker host", id); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range sc.TrustCAs {
+		if err := check("ca_profiles", "CA profile", id); err != nil {
+			return nil, err
+		}
+	}
 	if sc.Action == ActionInitializeBinding {
 		// The device of the binding is involved in its first setup.
 		for _, id := range sc.Bindings {
@@ -805,7 +828,10 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		}
 		sc.RequireSingleUse = true
 	}
-	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit
+	if trustAction(sc.Action) && requiresConsole(ctx, sc) {
+		return Need{}, invalid("change the trusted roots of a computer in the console")
+	}
+	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit || sc.Action == ActionTrustRoot
 	if sc.Action == ActionRollbackCompensating {
 		n.Message = "the compensating rollback of a delivery runs on the approval the delivery ran under; it needs none of its own"
 		return n, nil
@@ -839,6 +865,8 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 			why = "adopting a host from a network in no configured environment requires approval in every environment"
 		} else if sc.Action == ActionDeviceReplace {
 			why = "a replaced device gets the certificates and private keys of the recorded one, so it is named in an approval in every environment"
+		} else if sc.Action == ActionTrustRoot {
+			why = "a computer that trusts a root accepts every certificate of its CA, so it is named in an approval in every environment"
 		} else if sc.Action == ActionInitializeBinding {
 			why = "the first setup of a service binding requires its own approval in every environment"
 		} else {
@@ -896,6 +924,8 @@ func (s *Service) Need(ctx context.Context, q store.Querier, sc Scope) (Need, er
 		description = "a manual agent update"
 	} else if !n.Production && sc.Action == ActionConfirmWorker {
 		description = "the adoption of a host from an unassigned network"
+	} else if !n.Production && sc.Action == ActionTrustRoot {
+		description = "a change of what computers trust"
 	} else if !n.Production && sc.Action == ActionInitializeBinding {
 		description = "the first setup of a service binding"
 	}
@@ -1072,7 +1102,7 @@ func (s *Service) CheckRetry(ctx context.Context, q store.Querier, job engine.Jo
 
 func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc Scope, byPerson bool) (string, error) {
 	sc.Action = job.Params["action"]
-	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit || sc.Action == ActionInitializeBinding
+	sc.RequireSingleUse = sc.RequireSingleUse || sc.Action == ActionADCSResubmit || sc.Action == ActionInitializeBinding || sc.Action == ActionTrustRoot
 	// The compensating rollback of a delivery runs on that delivery's admission,
 	// whatever has happened to the approval since: revoked, expired or worded
 	// without it. Leaving a failed production change in place because an approval
@@ -1207,6 +1237,7 @@ func (s *Service) check(ctx context.Context, q store.Querier, job engine.Job, sc
 				}
 			case a.Kind == SingleUse && a.State == "used" && (a.UsedBy == job.ID || a.UsedBy == job.Params["covers_job"] || root.ID != "" && a.UsedBy == root.ID) &&
 				(!templateBoundAction(a.Action) || a.templateVersion() == sc.TemplateVersionID) && a.coversAgents(sc) &&
+				(!trustAction(sc.Action) || a.spentOnRoot(sc)) &&
 				((sc.Action != ActionAgentUpdate && sc.Action != ActionADCSResubmit && sc.Action != ActionRetireImport && sc.Action != ActionInitializeBinding) ||
 					(a.UsedBy == job.ID && a.names(sc))):
 				if !byPerson || s.Clock.Now().Before(a.Used.Add(RetryWindow)) {
@@ -1308,7 +1339,8 @@ var allActions = []string{ActionIssue, ActionForceRenew, ActionReissueDeliver, A
 	ActionImportExisting, ActionExportKey,
 	ActionRetireImport, ActionImportOnly, ActionPair, ActionFirstDelivery, ActionPinChange, ActionCredentialReplace, ActionDeviceReplace, ActionDNSTest, ActionConfirmWorker, ActionEnableWorkerDelivery,
 	ActionAgentUpdate, ActionCAActivate, ActionCARevoke, ActionACMERevoke, ActionADCSResubmit, ActionConfirmUploadNotApplied,
-	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant}
+	ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionTemplateAssign, ActionCATemplateLogon, ActionCertificateDelete, ActionExpiredKeyErase, ActionSCEPGrant,
+	ActionTrustRoot, ActionUntrustRoot}
 
 func ADCSResubmitScope(job, certificate, ca, host string) Scope {
 	return Scope{Action: ActionADCSResubmit, Job: job, Certificate: certificate, CAProfile: ca, WorkerHost: host, RequireSingleUse: true}
@@ -1458,6 +1490,12 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 			if in.Action == ActionTemplateAssign {
 				limit = 102
 			}
+			if trustAction(in.Action) {
+				if err := checkTrustObjects(ctx, in.Objects); err != nil {
+					return err
+				}
+				limit = 1 + MaxTrustHosts + maxTrustCAs
+			}
 			if len(in.Objects) == 0 || len(in.Objects) > limit {
 				return invalid("name the objects the action is for")
 			}
@@ -1471,6 +1509,11 @@ func (s *Service) draft(ctx context.Context, q store.Querier, actor string, in C
 					continue
 				}
 				if in.Action == ActionDeviceReplace && slices.Contains([]string{DeviceType, DeviceKeyType, DeviceCAType}, o.Type) {
+					a.Objects = append(a.Objects, o)
+					continue
+				}
+				// The CA that a root was recorded for can be deleted. A removal names it all the same.
+				if trustAction(in.Action) && (o.Type == TrustRootType || o.Type == caProfileType && in.Action == ActionUntrustRoot) {
 					a.Objects = append(a.Objects, o)
 					continue
 				}

@@ -60,6 +60,8 @@
     scep_grant_create: 'Approve enrollment through a SCEP or EST profile',
     scep_enroll: 'Enroll and renew through SCEP or EST',
     export_key: 'Download the private key for this certificate version',
+    trust_root: 'Trust a root certificate on computers',
+    untrust_root: 'Remove a root certificate from the trusted roots of computers',
   };
   /** The unattended actions a standing approval can allow, in the words of the person who gives it. */
   const STANDING_WORDS = {
@@ -89,6 +91,7 @@
     scep_settings: 'Profile settings',
     acme_account: 'ACME account',
     certificate_request: 'Certificate request',
+    trust_root: 'Root certificate',
   };
   /** The server writes the place a pairing creates as the kind, a space and its parameters as JSON. */
   const placeName = (id, name) => {
@@ -206,6 +209,7 @@
         (o) => html`<li>
           <span class="approval-type">${TYPE_WORDS[o.type] || o.type}</span>
           ${o.type === 'agent_release' ? agentRelease(o.id) : o.type === 'ca_certificate' ? caCertificate(o.id) : html`<strong>${o.name}</strong>`}
+          ${o.type === 'trust_root' && html`<small>SHA-256 ${V.ui.fingerprint(o.id)}</small>`}
           ${o.type === 'adoption_environment' ? '' : o.environment ? environment(o.environment) : ''}
           ${!o.named && html`<small>also involved, so this is a production action</small>`}
         </li>`,
@@ -404,6 +408,8 @@
               ? html`<p class="approval-lead"><strong>Private-key approval required.</strong> Allowing delivery lets ${target} receive certificates and their private keys, so VERNIMP requires a named approval.</p>`
               : need.action === 'confirm_worker' && unassigned
                 ? html`<p class="approval-lead"><strong>Named approval required.</strong> This computer comes from a network that belongs to no environment, so adopting it always needs a named approval.</p>`
+                : need.action === 'trust_root'
+                  ? html`<p class="approval-lead"><strong>Named approval required.</strong> A computer that trusts a root accepts every certificate of its CA, so this needs a named approval in every environment.</p>`
                 : html`<p class="approval-lead"><strong>Named approval required.</strong> This action decides where a private key may go, so it needs a named approval in every environment.</p>`;
         const technical = html`<details class="destination approval-technical" data-detail="approval-technical"><summary>Technical details</summary>
           ${need.message && html`<p class="muted">The server’s reason: ${need.message}</p>`}

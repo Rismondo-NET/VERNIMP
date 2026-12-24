@@ -2267,6 +2267,50 @@ An approval for a production certificate holds until its order is placed or the 
 
 **History** records `ca_reissue.started`, `ca_reissue.paused`, `ca_reissue.resumed`, `ca_reissue.approved`, `ca_reissue.stopped`, `ca_reissue.finished` and, for each certificate, `certificate.reissue_ordered`.
 
+## Trust a root certificate on Windows computers
+
+A server with a certificate of an internal CA is trusted only by computers that know the root of this CA. The agent of VERNIMP can add it to the trusted roots of Windows computers. Linux computers stand in the same list as **Not possible**: add the root there with the tools of the distribution.
+
+**Before you start.** A computer that trusts a root accepts every certificate of its CA, for every name. Compare the SHA-256 with a source outside VERNIMP. Only a global administrator can do this, and in tenant mode only with the CAs and computers of the open tenant. Each computer needs:
+
+- an agent of this version or later, running as a service. The older agent that runs as a scheduled task cannot do it.
+- **Allow delivery**. An agent in **Inspect only** changes nothing.
+- no local block of changes by VERNIMP, see [Service roles on Windows](agents/README.md#service-roles-on-windows).
+
+1. Open **Settings → Certificate authorities** and choose **Trust on computers…** in the menu **…** of the CA. For a VERNIMP CA it is also in the menu on its own page. It exists for VERNIMP CAs, Microsoft AD CS and private ACME directories. Computers know the roots of public CAs already, and for a CA signed by hand VERNIMP does not know the root. For AD CS and private directories, the dialog offers the self-signed roots from the settings of the CA. A root signed with SHA-1 is not offered.
+2. Check the name, the SHA-256 and the end of the root. Select the computers and choose **Trust on … computers…**.
+3. Approve it with your password. The approval names this root, every CA under it that VERNIMP knows, and these computers. It is used once and needed in every environment.
+
+The list shows the state of each computer:
+
+- **Trusted:** the agent read it back on the computer. The time says when. VERNIMP does not look again by itself. If VERNIMP did not add the root, the list says so, and VERNIMP never removes it.
+- **Not checked:** VERNIMP was never asked to change the root there, so it does not know whether the computer trusts it. **Not trusted** means that the agent looked and the root was not there.
+- **Waiting** or **Removing:** the agent does it when it next contacts VERNIMP. A computer can be away. After seven days VERNIMP stops waiting and says so. You can take back a change that still waits.
+- **Failed** or **Not removed:** the cause is below. Correct it, then select the computer and repeat the change. An alert for the computer stays open until then. The job itself cannot be retried: **Try again…** on its page opens this list with the computer selected, and the change needs a new approval.
+- **Not possible:** the reason is below, for example an agent that is too old, or a Linux computer.
+
+**Remove a root.** Select the computers and choose **Remove from … computers…**. The agent removes only a root that VERNIMP added there. Before you confirm, the dialog names the other CAs in VERNIMP under the same root and says how many valid certificates of them VERNIMP delivered to these computers. It cannot know what else uses the root. If a production computer or CA is involved, this needs an approval too. Connections to servers with certificates of this CA can then fail on these computers.
+
+**Several CAs under one root.** A root is changed from the CA that added it; the list of another CA says which one that is. If one of the CAs is for production, the change counts as production. The confirmation names all of them. If another CA with this root is added or one goes before an agent takes the change, VERNIMP stops it, and it needs a new confirmation or approval. If the CA that added the root was deleted, it can be removed from another CA under the same root.
+
+**After the renewal of a VERNIMP root CA**, its new root is not trusted by itself. The page of the CA shows how many computers trust only the previous root. **Review computers…** opens the list with those selected that can be changed now, and nothing changes before you approve it. Keep the previous root until no certificate below it is in use.
+
+**What it does not cover.** The root goes into the list of Windows. Programs that keep their own list, such as Firefox and Java, may not use it. Running services often read the list only at their start. If you delete a CA or remove a computer from VERNIMP, or uninstall the agent, trusted roots stay on the computer. Remove them first if they should go.
+
+**Where it is on the computer.** Under **Trusted Root Certification Authorities** of the local computer (`certlm.msc`), with the friendly name `Added by VERNIMP` and 16 characters. If somebody removes it there, VERNIMP does not add it again.
+
+The agent keeps a receipt for each root before it adds it: `roots.json` in `C:\ProgramData\VERNIMP-Worker`. Only the receipt proves that the root is VERNIMP’s; a name alone does not. If a change was interrupted, for example by a power failure, the agent takes an addition back or completes a removal at its next start or before its next change. Until then the list says that it is not finished.
+
+**After an uninstall** of the agent, the roots stay trusted. What happens to the receipts depends on how you go on:
+
+- **Uninstall in Installed apps, then setup with the kept identity:** the receipts stay in the folder. The agent goes on with them: it removes its roots when you ask for it, and it ends a change that was interrupted.
+- **Connect again** in the setup: the receipts are set aside with the other records of the former agent. The new agent does not know them, so these roots count as added by somebody else.
+- **`Uninstall-Worker.ps1`:** the receipts are deleted.
+
+In the last two cases, remove a root by hand that should go: open `certlm.msc` and look under **Trusted Root Certification Authorities** for a friendly name that begins with `Added by VERNIMP`. If a change of a root is unfinished, the setup names it with its SHA-256 before it sets the records aside, and `Uninstall-Worker.ps1` stops. Let the agent finish it first, or check the root by hand.
+
+**History** records `worker.root_trust_requested`, `worker.root_removal_requested` and `worker.root_withdrawn` with the computer, the SHA-256 and the approval.
+
 ## Change several certificates during an incident
 
 An administrator can open **Certificates → More → Replace certificates…** and there the **step-by-step checklist**, called **Incident rollout**, to replace several managed certificates, one at a time. This is a checklist for one tab and sign-in. It adds no standing permission, scheduled task or setup setting. It does not lock the inventory or suspend normal renewal, delivery or automatic rollback policies. Coordinate other operators and scheduled work before starting.
