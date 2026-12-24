@@ -242,6 +242,33 @@ export async function operator027Walk(page, url, capture) {
   const afterSave = page.requests.slice(page.requests.indexOf(saves[0]) + 1);
   assert.ok(afterSave.some(r => roleRead.match(r.url, r.method)), 'saving roles reloads the host');
 
+  // Delivery is stopped on the computer: the saved services can still be reduced, one at a time.
+  const stopped = { ...savedHost, windows_role_report: 'blocked' };
+  await given(session, [
+    rule('GET', 'hosts/web', stopped),
+    rule('POST', 'approvals/preview', { action: 'enable_worker_delivery', required: 'none', production: false,
+      named: [{ type: 'worker_host', id: 'web' }], productionObjects: [], covered: false, places: [] }),
+    rule('POST', rolePath, stopped),
+  ]);
+  await page.goto(url + '/?fixture=stopped-roles#hosts/web');
+  await wait('[data-action=review-host-roles]');
+  await page.click('section[aria-labelledby="windows-service-roles"] summary');
+  await page.click('[name=service-role][value=rdgw]');
+  if (capture) {
+    await page.eval(`(() => {
+      const editor = document.querySelector('#host-service-roles');
+      for (let d = editor; d; d = d.parentElement.closest('details')) d.open = true;
+      editor.closest('section').scrollIntoView();
+    })()`);
+    await page.shot('stopped-roles', { viewport: true });
+  }
+  await page.click('[data-action=review-host-roles]');
+  await wait('#action-submit:not([disabled])');
+  if (capture) await page.shot('stopped-roles-review', { viewport: true });
+  await page.click('#action-submit');
+  await closed();
+  assert.deepEqual(latest(rolePath), { roles: 'iis+ldaps+rdp_listener', previous: stopped.windows_roles, report: 'blocked' });
+
   // ---- 3. Retiring an orphaned stopped delivery ----------------------------------------------
   const delivery = (retire) => ({ id: 'dep', certificateId: 'cert', certificateName: 'Intranet', consumerId: 'site', consumerName: 'Intranet site',
     versionNumber: 3, mode: 'deploy', state: 'needs_attention', stage: 'issued', jobId: 'job', objectName: '', bindings: [], endpoints: [],

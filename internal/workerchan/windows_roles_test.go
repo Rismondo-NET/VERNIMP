@@ -69,7 +69,27 @@ func TestWindowsRolePolicy(t *testing.T) {
 			t.Fatal("cannot replace grants on a blocked or downgraded agent")
 		}
 	}
-	if _, err = c.SetWindowsRoles(ctx, "admin", p.id, "-", "ldaps", "blocked", admit); err != nil {
+	// It can give up one of them or all. That holds when the local block ends.
+	offer.WindowsRoleReport = "local:iis+rdgw+rdp_listener"
+	poll()
+	if _, err = c.SetWindowsRoles(ctx, "admin", p.id, "iis+ldaps", "ldaps", offer.WindowsRoleReport, admit); err != nil {
+		t.Fatal(err)
+	}
+	offer.WindowsRoleReport = "blocked"
+	poll()
+	if _, err = c.SetWindowsRoles(ctx, "admin", p.id, "iis+rdgw", "iis+ldaps", "blocked", admit); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a blocked agent got a new role in exchange: %v", err)
+	}
+	if _, err = c.SetWindowsRoles(ctx, "admin", p.id, "iis", "iis+ldaps", "blocked", admit); err != nil {
+		t.Fatal(err)
+	}
+	offer.WindowsRoleReport = "local:iis+rdgw+rdp_listener"
+	if got := poll().WindowsRoles; got != "iis" {
+		t.Fatalf("roles %q when the local block ended", got)
+	}
+	offer.WindowsRoleReport = "blocked"
+	poll()
+	if _, err = c.SetWindowsRoles(ctx, "admin", p.id, "-", "iis", "blocked", admit); err != nil {
 		t.Fatal(err)
 	}
 	offer.WindowsRoleReport = "local:iis+rdgw+rdp_listener"

@@ -140,11 +140,15 @@ func (c *Channel) SetWindowsRoles(ctx context.Context, actor, id, roles, previou
 		if err := ready(ctx, tx); err != nil {
 			return err
 		}
-		// Removing every previously saved grant is safe even if a local veto
-		// or a downgrade prevents the agent from accepting a new selection.
-		revoke := roles == "-" && h.WindowsRoles != "" && h.Linux == nil
-		if !h.active(c.Clock.Now()) || h.ConnectionID == "" || h.Mode != ModeDeliver || (!h.roleCapable() && !revoke) ||
-			slices.ContainsFunc(strings.Split(roles, "+"), func(role string) bool { return !h.knowsRole(role) }) ||
+		added, err := h.AddedWindowsRoles(roles)
+		if err != nil {
+			return ErrConflict
+		}
+		// Removing previously saved grants is safe even if a local veto or a
+		// downgrade prevents the agent from accepting a new selection.
+		fewer := h.WindowsRoles != "" && len(added) == 0
+		if !h.active(c.Clock.Now()) || h.ConnectionID == "" || h.Mode != ModeDeliver || (!h.roleCapable() && !fewer) ||
+			slices.ContainsFunc(added, func(role string) bool { return !h.knowsRole(role) }) ||
 			h.WindowsRoles != previous || h.WindowsRoleReport != report || roles == previous {
 			return ErrConflict
 		}

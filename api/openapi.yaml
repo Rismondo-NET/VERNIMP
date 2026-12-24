@@ -12963,7 +12963,7 @@ paths:
   /api/v1/hosts/{id}/windows-roles:
     post:
       summary: Replace the allowed Windows service roles for one delivering host
-      description: Requires a current Windows agent report except to revoke all previously saved roles. For a missing report send an empty string. Production requires a single-use enable_worker_delivery approval that names the host and, as windows_role objects, exactly the roles that the change adds. A stale report or policy, or an unfinished write, prevents the change.
+      description: Requires a current Windows agent report except to remove some or all of the previously saved roles. For a missing report send an empty string. Production requires a single-use enable_worker_delivery approval that names the host and, as windows_role objects, exactly the roles that the change adds. A stale report or policy, or an unfinished write, prevents the change.
       x-role: admin
       parameters: [{$ref: '#/components/parameters/WorkerHostID'}, {$ref: '#/components/parameters/CSRF'}]
       requestBody:
