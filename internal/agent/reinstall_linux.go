@@ -15,6 +15,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
 // existing reports what a previous installation left on this host. config is nil
@@ -130,6 +131,14 @@ func (h linuxHost) replace(ctx context.Context, c clock.Clock, config linuxConfi
 	}
 	enrolled, aside, err := h.settle(ctx, c, config, old, again, silent, in, out)
 	if err == nil && aside != "" {
+		// The pins of the publisher stay, and so does the newest key they led to.
+		rotation := filepath.Join(h.paths.state, publisherRotationFile)
+		accepted, unread := linuxReadPrivate(rotation, updates.SignatureLimit)
+		if unread == nil {
+			err = linuxAtomic(filepath.Join(h.paths.configDir, publisherRotationFile), accepted, 0600)
+		} else if !errors.Is(unread, os.ErrNotExist) {
+			err = fmt.Errorf("%s cannot be read: %w. Nothing was changed", rotation, unread)
+		}
 		// The state goes first: without it, the setup can run again at any point.
 		moves := []string{h.paths.state, h.paths.root}
 		if old == nil {

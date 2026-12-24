@@ -67,6 +67,10 @@ func (u linuxUpdater) publisher() (publisherGate, error) {
 		return publisherGate{}, err
 	}
 	rotation, err := record(u.path(publisherRotationFile))
+	if err == nil && rotation == nil {
+		// Kept by the setup when it set the previous state aside.
+		rotation, err = record(filepath.Join(filepath.Dir(pinsPath), publisherRotationFile))
+	}
 	if err != nil {
 		return publisherGate{}, err
 	}
