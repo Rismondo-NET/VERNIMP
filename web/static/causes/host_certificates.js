@@ -6,7 +6,7 @@
   const CODE = 'unmanaged_expiring';
 
   register({
-    unmanaged_expiring: { icon: 'clock', short: 'a certificate outside VERNIMP expires soon',
+    unmanaged_expiring: { icon: 'clock', short: 'a certificate outside VERNIMP expires',
       // The server writes the date in UTC. Here it stands as everywhere else in the console.
       headline: (c) => String(c.summary || '').replace(/\d{4}-\d\d-\d\dT[\d:]+Z/, (at) => V.ui.dateTime(at)) },
   });

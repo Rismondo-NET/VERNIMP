@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/acmeserver"
@@ -65,12 +66,33 @@ func (s *Service) checkExpiry(ctx context.Context, open scheduledAlerts, policy 
 	if !near {
 		return s.closeScheduledAlert(ctx, open, v.CertificateID, ConditionExpiring)
 	}
-	message := "the newest version expires " + v.NotAfter.UTC().Format(time.RFC3339)
+	ended := left <= 0
+	message := newestExpiryMessage(v.NotAfter, ended)
 	if manual {
-		message = "The newest manual certificate version is due to expire or has expired."
+		message = "The newest manual certificate version is due to expire."
+		if ended {
+			message = "The newest manual certificate version has ended."
+		}
 	}
 	if open[scheduledAlert{v.CertificateID, ConditionExpiring}] == message {
 		return nil
 	}
-	return s.Audit.RaiseAlert(ctx, s.DB.SQL(), "certificate", v.CertificateID, ConditionExpiring, message)
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "certificate", v.CertificateID, ConditionExpiring, message, expiryEvidence(ended)); err != nil {
+			return err
+		}
+		return store.SetAlertEvidence(ctx, tx, "certificate", v.CertificateID, ConditionExpiring, expiryEvidence(ended))
+	})
 }
+
+func newestExpiryMessage(end time.Time, ended bool) string {
+	verb := "expires "
+	if ended {
+		verb = "ended "
+	}
+	return "the newest version " + verb + end.UTC().Format(time.RFC3339)
+}
+
+// expiryEvidence tells the title of an alert whether the certificate ends soon
+// or has ended.
+func expiryEvidence(ended bool) map[string]any { return map[string]any{"ended": ended} }

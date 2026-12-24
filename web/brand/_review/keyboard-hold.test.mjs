@@ -377,7 +377,7 @@ test('keyboard workflows and the update hold', async t => {
     const rows = await page.eval("[...document.querySelectorAll('#alerts-preview li')].map(li => li.innerText)");
     assert.equal(rows.length, 5);
     for (const [i, words] of [
-      ['Gateway certificate', 'Served certificate near expiry', 'Gateway 01 · vpn.example.test:443', 'Expired 10 Dec 2026', 'Last checked 11 Dec 2026'],
+      ['Gateway certificate', 'Served certificate has ended', 'Gateway 01 · vpn.example.test:443', 'Expired 10 Dec 2026', 'Last checked 11 Dec 2026'],
       ['Mail certificate', 'Certificate expires soon', 'Expires 14 Dec 2026', 'From the stored certificate'],
       ['<b>Portal</b>', 'Endpoint check out of date', 'Expiry not known', 'Never checked'],
       ['Directory 01', 'Invalid maintenance window'],

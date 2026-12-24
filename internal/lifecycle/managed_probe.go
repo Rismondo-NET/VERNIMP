@@ -259,8 +259,12 @@ func expiryEndpoint(host string, port int, sni string) string {
 	return endpoint
 }
 
-func servedExpiryMessage(endpoint string, end time.Time) string {
-	return fmt.Sprintf("The certificate last observed on %s expires at %s. Check the served version and its renewal.", endpoint, end.UTC().Format(time.RFC3339))
+func servedExpiryMessage(endpoint string, end time.Time, ended bool) string {
+	verb := "expires"
+	if ended {
+		verb = "ended"
+	}
+	return fmt.Sprintf("The certificate last observed on %s %s at %s. Check the served version and its renewal.", endpoint, verb, end.UTC().Format(time.RFC3339))
 }
 
 // Each fresh probe supplies the expiry of the leaf presented on the wire,
@@ -297,7 +301,8 @@ func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingPr
 	}
 	consumer, condition := result.Deployment.ConsumerID, liveExpiring+result.Place.BindingID
 	if !soonest.IsZero() {
-		message := servedExpiryMessage(endpoint, soonest)
+		ended := !soonest.After(s.Clock.Now())
+		message := servedExpiryMessage(endpoint, soonest, ended)
 		return s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			// A check may finish as the operator unpairs the service.
 			b, err := store.GetBinding(ctx, tx, result.Place.BindingID)
@@ -310,7 +315,10 @@ func (s *Service) checkServedExpiry(ctx context.Context, result deploy.BindingPr
 			if b.ConsumerID != consumer || b.CertificateID != result.Deployment.CertificateID {
 				return nil
 			}
-			return s.Audit.RaiseAlert(ctx, tx, "consumer", consumer, condition, message)
+			if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "consumer", consumer, condition, message, expiryEvidence(ended)); err != nil {
+				return err
+			}
+			return store.SetAlertEvidence(ctx, tx, "consumer", consumer, condition, expiryEvidence(ended))
 		})
 	}
 	if complete {

@@ -150,14 +150,14 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 			}
 			count++
 			services := placeLabels(places)
-			verb := "expires"
-			if !u.NotAfter.After(now) {
+			verb, ended := "expires", !u.NotAfter.After(now)
+			if ended {
 				verb = "expired"
 			}
 			name := cmp.Or(u.Name, u.Fingerprint[:16]+"…")
 			warnings[key{h.id, unmanagedExpiring + u.Fingerprint}] = warning{
 				fmt.Sprintf("%s on %s uses the certificate %s, which %s on %s. VERNIMP does not manage it.", services, h.hostname, name, verb, u.NotAfter.UTC().Format(time.RFC3339)),
-				map[string]any{"service": services, "certificateName": name, "expires_at": u.NotAfter.UTC().Format(time.RFC3339)},
+				map[string]any{"service": services, "certificateName": name, "expires_at": u.NotAfter.UTC().Format(time.RFC3339), "ended": ended},
 			}
 		}
 	}
@@ -172,6 +172,9 @@ func (s *Service) unmanagedExpiry(ctx context.Context, tx *sql.Tx, policy store.
 	}
 	for k, w := range warnings {
 		if err := s.Audit.RaiseAlertEpisode(ctx, tx, "worker_host", k.host, k.condition, w.message, w.evidence); err != nil {
+			return err
+		}
+		if err := store.SetAlertEvidence(ctx, tx, "worker_host", k.host, k.condition, w.evidence); err != nil {
 			return err
 		}
 	}
