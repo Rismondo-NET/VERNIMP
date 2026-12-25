@@ -37,7 +37,7 @@ const (
 	clientAuthRemedy  = "Enable Allow client authentication on the AD CS profile if this usage is required, or remove Client Authentication from the template."
 )
 
-var confirmedFailureCauses = []string{cause.ADCSCAError, cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate}
+var confirmedFailureCauses = []string{cause.ADCSCAError, cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate, cause.ADCSProfileChanged}
 
 type Transport interface {
 	Enroll(context.Context, string, workerchan.Operation) (workerchan.EnrollmentResult, error)
@@ -506,7 +506,7 @@ func (s *Issuer) updateRequest(ctx context.Context, q store.Querier, jobID strin
 }
 
 func certificateIssued(code string) bool {
-	return code == cause.ADCSInvalidCertificate || code == cause.ADCSIssuedOutOfBand
+	return code == cause.ADCSInvalidCertificate || code == cause.ADCSIssuedOutOfBand || code == cause.ADCSProfileChanged
 }
 
 func (s *Issuer) failConfirmed(ctx context.Context, job engine.Job, r request, code, reason string) error {

@@ -39,7 +39,7 @@ var raisedAlerts = map[string][]alertCase{
 	`acmeserver/maintenance.go | validationAlertObject | grantExpiryCondition`: {{"acme_profile_account", "enroll/account-1", "acme_grant_expiring"}},
 	`acmeserver/validation.go | validationAlertObject | validationCondition`:   {{"acme_profile_account", "enroll/account-1", "acme_validation_failed"}},
 	`adcs/issuer.go | "certificate" | condition`: {{"certificate", "a", cause.ADCSCAError}, {"certificate", "a", cause.ADCSIssuedOutOfBand},
-		{"certificate", "a", cause.ADCSRevoked}, {"certificate", "a", cause.ADCSInvalidCertificate}},
+		{"certificate", "a", cause.ADCSRevoked}, {"certificate", "a", cause.ADCSInvalidCertificate}, {"certificate", "a", cause.ADCSProfileChanged}},
 	`adcs/issuer.go | "certificate" | conditionIssuance`:                                       {{"certificate", "a", "issuance_failed"}},
 	`app/anchor.go | "system" | ConditionAuditChain`:                                           {{"system", "audit", "audit_chain"}},
 	`app/anchor.go | "tenant" | ConditionTenantAuditChain`:                                     {{"tenant", "tenant-1", "tenant_audit_chain"}},

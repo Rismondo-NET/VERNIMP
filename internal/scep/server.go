@@ -388,7 +388,7 @@ func (s *Server) check(ctx context.Context, q store.Querier, in *ProfileInput) (
 		return ca, err
 	}
 	n := in.Names
-	if len(policy.AllowedNamePatterns) > 0 && len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes)+len(n.Subject[fieldEmail]) > 0 {
+	if len(policy.AllowedNamePatterns) > 0 && len(n.CommonNames)+len(n.IPRanges)+len(n.EmailDomains)+len(n.UPNSuffixes)+len(n.URIPrefixes)+len(n.Subject[fieldEmail])+len(n.Intune) > 0 {
 		return ca, input("this CA only issues its configured DNS names. Remove the other kinds of names or choose another CA")
 	}
 	return ca, nil
@@ -599,14 +599,28 @@ func (s *Server) UpdateProfile(ctx context.Context, actor, id string, in Profile
 		if in.onlyTurnsOff(p) {
 			return s.turnOff(ctx, tx, actor, p)
 		}
+		if len(p.managed()) != 0 && in.Authorization != AuthIntune {
+			return input("a profile whose names Intune manages stays with Microsoft Intune. Create a new profile, because Intune needs a new profile for it too")
+		}
+		fixed := input("which names Intune manages cannot be changed after a profile is created. Create a new profile, because Intune needs a new profile for it too")
+		if len(p.managed()) != 0 && len(in.managed()) == 0 {
+			return fixed // otherwise the check asks for names on a list
+		}
 		ca, err := s.check(ctx, tx, &in)
 		if err != nil {
 			return err
+		}
+		if !slices.Equal(in.managed(), p.managed()) {
+			return fixed
 		}
 		// Open reports and answers belong to the app registration. A profile
 		// that lost it would hand out certificates Intune does not know.
 		if p.Intune != nil && in.unconnected() {
 			return input("a connected profile needs both IDs. Enter those of another app registration, or turn the profile off")
+		}
+		// A profile with managed names stays with its Entra tenant even before any request.
+		if len(p.managed()) != 0 && p.Intune != nil && (in.Intune == nil || in.Intune.TenantID != p.Intune.TenantID) {
+			return input("a profile whose names Intune manages stays with its Entra tenant. Create a new profile, because Intune needs a new profile for it too")
 		}
 		// The tenant decided about these certificates and waits for their reports.
 		if p.Intune != nil && in.Intune != nil && in.Intune.TenantID != p.Intune.TenantID {

@@ -118,6 +118,9 @@ func (s *Server) intuneDevices(ctx context.Context, p Profile) (d intuneDevices,
 		return d, "The root certificate of the issuing CA is not known.", nil
 	}
 	if d.subject, d.dnsName = p.intuneSubject(); d.subject == "" {
+		if p.manages(managedCommonName) {
+			return d, "Intune manages the common names, but none on the list of this profile fits a whole group of devices. Empty that list, or allow a name with an asterisk, for example Device-*.", nil
+		}
 		return d, "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*, or a DNS name with at most 28 characters after the asterisk, for example *.devices.example.test.", nil
 	}
 	for _, size := range []string{"2048", "4096"} { // Intune offers no 3072
@@ -209,11 +212,26 @@ func offered(d *workerchan.DirectoryResult, config, template string) int64 {
 // intuneSubject puts the device ID in place of the asterisk of the first allowed
 // name that takes it. A VERNIMP CA adds a DNS common name as alternative name.
 // AD CS gets the request unchanged, so there the device has to send both.
+// A common name that Intune manages needs no pattern, so it is the ID alone. A
+// profile with managed names also needs its mark, see checkMark.
 func (p Profile) intuneSubject() (subject, dnsName string) {
+	if subject, dnsName = p.intuneName(); subject != "" && len(p.managed()) != 0 {
+		subject += ",OU=" + p.ID
+	}
+	return subject, dnsName
+}
+
+func (p Profile) intuneName() (subject, dnsName string) {
+	if p.manages(managedCommonName) && len(p.Names.CommonNames) == 0 {
+		return "CN=" + intuneDevice, ""
+	}
 	for _, pattern := range p.Names.CommonNames {
 		if strings.Count(pattern, "*") == 1 && len(pattern)-1+intuneDeviceLength <= 64 && intunePlain.MatchString(strings.Replace(pattern, "*", "", 1)) {
 			return "CN=" + strings.Replace(pattern, "*", intuneDevice, 1), ""
 		}
+	}
+	if p.manages(managedCommonName) { // the list of common names counts for every request
+		return "", ""
 	}
 	for _, name := range p.Names.DNS {
 		if domain, ok := strings.CutPrefix(name, "*"); ok && len(domain)+intuneDeviceLength <= 64 {

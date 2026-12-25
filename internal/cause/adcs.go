@@ -7,6 +7,7 @@ const (
 	ADCSUnknown            = "adcs_request_unknown"
 	ADCSDenied             = "adcs_request_denied"
 	ADCSInvalidCertificate = "adcs_invalid_certificate"
+	ADCSProfileChanged     = "adcs_profile_changed"
 	ADCSProfileEnvironment = "adcs_profile_environment"
 	ADCSAgentNamePolicy    = "adcs_agent_name_policy"
 	ADCSAgentDeviceLimits  = "adcs_agent_device_limits"
@@ -38,6 +39,7 @@ func init() {
 		ADCSUnknown:               "The AD CS outcome is unknown. Read back the original request.",
 		ADCSDenied:                "The AD CS CA denied the request.",
 		ADCSInvalidCertificate:    "AD CS returned a certificate that could not be accepted.",
+		ADCSProfileChanged:        "The profile was changed while the CA worked on this request. Revoke the certificate at the CA.",
 		ADCSProfileEnvironment:    "The AD CS trust anchors do not match the profile environment.",
 		ADCSAgentNamePolicy:       "The Windows agent refused a name or usage in the enrollment request.",
 		ADCSAgentDeviceLimits:     "The Windows agent has no limits of its own for this request of a SCEP or EST device.",

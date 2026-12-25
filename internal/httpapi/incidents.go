@@ -137,7 +137,7 @@ func repair(code string) string {
 // failure reports the alerts of a renewal or a delivery that failed.
 func failure(kind string) bool {
 	switch kind {
-	case cause.IssuanceFailed, "deploy_failed", cause.ADCSCAError, cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate:
+	case cause.IssuanceFailed, "deploy_failed", cause.ADCSCAError, cause.ADCSIssuedOutOfBand, cause.ADCSRevoked, cause.ADCSInvalidCertificate, cause.ADCSProfileChanged:
 		return true
 	}
 	return false

@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"time"
@@ -72,6 +73,8 @@ type material struct {
 	Subject   []byte `json:"subject,omitempty"`
 	SAN       []byte `json:"san,omitempty"`
 	CSR       []byte `json:"csr,omitempty"`
+	// Intune is the tenant whose Intune confirmed this very request.
+	Intune string `json:"intune,omitempty"`
 }
 
 // operate answers one PKI message. An error other than the named ones is an
@@ -449,6 +452,11 @@ func (s *Server) attempt(ctx context.Context, tx *sql.Tx, p Profile, m *message,
 	if p.ordered() || p.Authorization == AuthIntune {
 		stored.CSR = r.csr.Raw
 	}
+	// The tests prove the check for errValidate above: no Intune request comes this
+	// far without a yes. Asking again here only guards against a later mistake.
+	if r.validated && p.Authorization == AuthIntune && p.Intune != nil {
+		stored.Intune = p.Intune.TenantID // enroll has compared it with the one that was asked
+	}
 	row.material = []byte(store.JSONString(stored))
 	now := store.Ms(s.now())
 	if _, err := tx.ExecContext(ctx, `INSERT INTO scep_requests(id,profile_id,transaction_id,message_type,request_hash,key_hash,replaces,identity,key_type,material,state,challenge_id,challenge_hash,signer_hash,created_ms,updated_ms)
@@ -751,6 +759,9 @@ func (s *Server) admit(ctx context.Context, q store.Querier, p Profile) (string,
 // issue signs for row in the caller's transaction and links the inventory. The
 // request ID is the idempotency key of the CA.
 func (s *Server) issue(ctx context.Context, tx *sql.Tx, p Profile, row *record, certificate, grant string) error {
+	if err := p.checkConfirmed(row.material); err != nil {
+		return err
+	}
 	var stored material
 	if err := json.Unmarshal(row.material, &stored); err != nil {
 		return err
@@ -1020,6 +1031,9 @@ type Request struct {
 	RenewsRevoked bool   `json:"renewsRevoked,omitempty"`
 	DecidedBy     string `json:"decidedBy,omitempty"`
 	Report        string `json:"report,omitempty"`
+	// ConfirmedByIntune says that Intune confirmed the names of an accepted
+	// request. It does not say which variable of Intune a name comes from.
+	ConfirmedByIntune bool `json:"namesConfirmedByIntune,omitempty"`
 	// ADCSRequestID is the number of the request at the AD CS CA, and CAMessage
 	// the reason the CA gave for a refusal.
 	ADCSRequestID int32     `json:"adcsRequestId,omitempty"`
@@ -1042,9 +1056,9 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 			SELECT 1 FROM line JOIN versions v ON v.id=line.version WHERE EXISTS(SELECT 1 FROM `+revocations+` WHERE level=2 AND reason<>4)),
 		q.decided_by,q.report_state,COALESCE(a.request_id,0),CASE WHEN a.state='denied' THEN a.disposition ELSE '' END,COALESCE(j.cause_code,''),
 		COALESCE(q.state='issuing' AND j.state='needs_attention' AND NOT `+orderEnded+`,0),COALESCE(j.cause_evidence,'{}'),
-		COALESCE(a.state IN ('unknown','parked') AND a.request_id=0 OR a.operator_request_id=1,0),q.created_ms,q.updated_ms
+		COALESCE(a.state IN ('unknown','parked') AND a.request_id=0 OR a.operator_request_id=1,0),?3 AND q.challenge_hash<>'' AND q.state IN ('issuing','issued'),q.created_ms,q.updated_ms
 		FROM scep_requests q LEFT JOIN versions v ON v.id=q.version_id LEFT JOIN adcs_requests a ON a.job_id=q.job_id LEFT JOIN jobs j ON j.id=q.job_id WHERE q.profile_id=?1
-		ORDER BY q.state='pending' DESC,q.created_ms DESC,q.rowid DESC LIMIT 500`, profile, p.Authorization == AuthIntune)
+		ORDER BY q.state='pending' DESC,q.created_ms DESC,q.rowid DESC LIMIT 500`, profile, p.Authorization == AuthIntune, len(p.managed()) != 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1057,7 +1071,7 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		var end sql.NullInt64
 		var created, updated int64
 		if err := rows.Scan(&r.ID, &r.Transaction, &kind, &raw, &r.KeyType, &r.KeyHash, &r.State, &r.Cause, &r.CertificateID, &r.VersionID, &end,
-			&r.Revoked, &r.RenewsRevoked, &r.DecidedBy, &r.Report, &r.ADCSRequestID, &r.CAMessage, &stopped, &parked, &evidence, &unresolved, &created, &updated); err != nil {
+			&r.Revoked, &r.RenewsRevoked, &r.DecidedBy, &r.Report, &r.ADCSRequestID, &r.CAMessage, &stopped, &parked, &evidence, &unresolved, &r.ConfirmedByIntune, &created, &updated); err != nil {
 			return nil, err
 		}
 		var who identity
@@ -1068,6 +1082,8 @@ func (s *Server) Requests(ctx context.Context, profile string) ([]Request, error
 		r.Identity, r.Renewal, r.Message = *who.inventory(), kind == "17", causeText(r.Cause)
 		if r.Cause == OrderNotSent {
 			r.Message = notSentText(stopped)
+		} else if r.Cause == OrderProfileChanged && r.ADCSRequestID != 0 {
+			r.Message = fmt.Sprintf("The profile was changed while the CA worked on this request. Revoke the certificate at the CA (request %d). The device can ask again.", r.ADCSRequestID)
 		}
 		if parked {
 			why := causes.Cause{Code: cmp.Or(stopped, causes.Parked)}

@@ -34,15 +34,16 @@ import (
 // the device. After all but OrderNotSent the CA has seen the CSR, and the same
 // CSR is never sent again.
 const (
-	OrderDenied   = "adcs_denied"
-	OrderUnusable = "adcs_certificate"
-	OrderFailed   = "adcs_failed"
-	OrderClosed   = "adcs_closed"
-	OrderNotSent  = "adcs_not_sent"
-	OrderRepeated = "adcs_repeated" // the CA had the CSR before, for another request
+	OrderDenied         = "adcs_denied"
+	OrderUnusable       = "adcs_certificate"
+	OrderProfileChanged = "adcs_profile_changed"
+	OrderFailed         = "adcs_failed"
+	OrderClosed         = "adcs_closed"
+	OrderNotSent        = "adcs_not_sent"
+	OrderRepeated       = "adcs_repeated" // the CA had the CSR before, for another request
 )
 
-var finalOrders = []string{OrderDenied, OrderUnusable, OrderFailed, OrderClosed}
+var finalOrders = []string{OrderDenied, OrderUnusable, OrderProfileChanged, OrderFailed, OrderClosed}
 
 // ErrDeviceOrder says that the profile does not allow an order any more.
 var ErrDeviceOrder = fmt.Errorf("%w: the enrollment profile no longer allows this request", approval.ErrUnavailable)
@@ -82,14 +83,16 @@ var (
 // ordered says that another CA issues the certificates, through a job.
 func (p Profile) ordered() bool { return p.Issuer != issuerVernimp }
 
-// allow checks a request against the profile. An AD CS CA gets it unchanged, so
-// nothing can be added to it there.
+// allow checks a request against the profile. A DNS common name without any
+// alternative name is added as one, because verifiers ignore the common name. An
+// AD CS CA gets the request unchanged, so nothing can be added to it there.
 func (p Profile) allow(r *request) error {
-	if p.Issuer != issuerADCS {
-		return p.Settings.allow(r)
-	}
-	if p.Authorization != AuthIntune && slices.ContainsFunc(r.identity.SANs, namesAccount) {
-		return refuse(wire.BadRequest, causeAccount)
+	if p.Issuer == issuerADCS {
+		if p.Authorization != AuthIntune && slices.ContainsFunc(r.identity.SANs, namesAccount) {
+			return refuse(wire.BadRequest, causeAccount)
+		}
+	} else if cn := r.identity.commonName(); len(r.identity.SANs) == 0 && namepolicy.ValidDNSName(cn) && p.Names.allowsDNS(cn) {
+		r.identity.SANs = []pki.SAN{{Type: pki.SANDNS, Value: strings.ToLower(cn)}}
 	}
 	return p.allowAsSent(r)
 }
@@ -333,7 +336,8 @@ func (s *Server) restrictToADCS(ctx context.Context, q store.Querier, ca string,
 	return nil
 }
 
-// limits returns the entries of the profile that allow a request.
+// limits returns the entries of the profile that allow a request. Where Intune
+// alone allowed a value, that value is the limit.
 func (s Settings) limits(r *request) approval.DeviceLimits {
 	out := approval.DeviceLimits{Usages: s.ExtendedUsage}
 	first := func(to *[]string, entries []string, allows func(string) bool, write func(string) string) {
@@ -344,6 +348,12 @@ func (s Settings) limits(r *request) approval.DeviceLimits {
 		}
 	}
 	same := func(entry string) string { return entry }
+	or := func(kind string, entries []string, value string) []string {
+		if len(entries) == 0 && s.manages(kind) {
+			return []string{value}
+		}
+		return entries
+	}
 	cn := r.identity.commonName()
 	named := cn == ""
 	for _, san := range r.identity.SANs {
@@ -368,12 +378,22 @@ func (s Settings) limits(r *request) approval.DeviceLimits {
 		}
 	}
 	if !named {
-		first(&out.CommonNames, s.Names.CommonNames, func(p string) bool { return glob(p, cn) }, same)
+		first(&out.CommonNames, or(managedCommonName, s.Names.CommonNames, cn), func(p string) bool { return glob(p, cn) }, same)
 	}
 	for _, a := range r.identity.Subject {
 		if a.Type != "CN" {
-			first(&out.Subject, s.Names.Subject[a.Type], func(p string) bool { return glob(p, a.Value) }, func(p string) string { return a.Type + "=" + p })
+			first(&out.Subject, or(managedSubject, s.Names.Subject[a.Type], a.Value), func(p string) bool { return glob(p, a.Value) }, func(p string) string { return a.Type + "=" + p })
 		}
+	}
+	return out
+}
+
+// limits adds the mark of the profile, so that the agent needs to know nothing
+// about it.
+func (p Profile) limits(r *request) approval.DeviceLimits {
+	out := p.Settings.limits(r)
+	if mark := "OU=" + p.ID; len(p.managed()) != 0 && !slices.Contains(out.Subject, mark) {
+		out.Subject = append(out.Subject, mark)
 	}
 	return out
 }
@@ -445,7 +465,7 @@ func (s *Server) DeviceOrder(ctx context.Context, q store.Querier, job engine.Jo
 		return out, err
 	}
 	if _, err = s.issuer(ctx, q, p); err == nil {
-		err = errors.Join(p.allow(csr), p.checkContent(csr.csr))
+		err = errors.Join(p.allow(csr), p.checkContent(csr.csr), p.checkConfirmed(row.material))
 	}
 	if err == nil && row.kind != "17" {
 		err = s.checkRevoked(ctx, q, p.ID, row.key, "")
@@ -507,52 +527,53 @@ func (s *Server) deviceCSR(ctx context.Context, q store.Querier, job engine.Job,
 
 // CheckDeviceCertificate says why a device must not get a certificate that an
 // AD CS CA issued for its order. The template can add, drop or replace what the
-// CSR asked for.
-func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, job engine.Job, leaf *x509.Certificate) (string, error) {
+// CSR asked for. profileChanged is true only when the certificate matches the
+// request and usages, and the stored request itself no longer fits the profile.
+func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, job engine.Job, leaf *x509.Certificate) (why string, profileChanged bool, err error) {
 	p, row, err := s.deviceRequest(ctx, q, job)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if digestOf(leaf.RawSubjectPublicKeyInfo) != row.key {
-		return "AD CS returned a certificate for a different key", nil
+		return "AD CS returned a certificate for a different key", false, nil
 	}
 	if leaf.IsCA {
-		return "AD CS returned a CA certificate", nil
+		return "AD CS returned a CA certificate", false, nil
 	}
 	const names = "AD CS returned names that differ from the request. Set the subject of the template to Supply in the request"
 	issued := request{keyType: row.keyType}
 	if issued.identity.Subject, _, err = parseSubject(leaf.RawSubject); err != nil {
-		return names, nil
+		return names, false, nil
 	}
 	csr, err := s.deviceCSR(ctx, q, job, row)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	hasKeyUsage := false
 	for _, e := range leaf.Extensions {
 		// The template may set the same extension to a value of its own.
 		copied := func(asked pkix.Extension) bool { return asked.Id.Equal(e.Id) && bytes.Equal(asked.Value, e.Value) }
 		if unknownExtension(e.Id) && slices.ContainsFunc(csr.csr.Extensions, copied) {
-			return "AD CS copied an extension from the request that VERNIMP does not know (" + e.Id.String() + ")", nil
+			return "AD CS copied an extension from the request that VERNIMP does not know (" + e.Id.String() + ")", false, nil
 		}
 		switch {
 		case e.Id.Equal(oidSAN):
 			issued.identity.SANs, err = parseSANs(&x509.CertificateRequest{DNSNames: leaf.DNSNames, EmailAddresses: leaf.EmailAddresses,
 				IPAddresses: leaf.IPAddresses, URIs: leaf.URIs}, e.Value)
 			if err != nil {
-				return names, nil
+				return names, false, nil
 			}
 		case e.Id.Equal(oidAccountSID):
-			return "AD CS added a Windows account identifier (SID) to the certificate, which can then sign in as that account", nil
+			return "AD CS added a Windows account identifier (SID) to the certificate, which can then sign in as that account", false, nil
 		case e.Id.Equal(oidSubjectKeyID):
 			if !identifiesKey(e.Value, leaf.RawSubjectPublicKeyInfo) {
-				return workerchan.ForeignKeyIdentifier, nil
+				return workerchan.ForeignKeyIdentifier, false, nil
 			}
 		case e.Id.Equal(oidKeyUsage):
 			hasKeyUsage = true
 		case e.Id.Equal(oidApplications):
 			if !p.allowsApplications(e.Value) {
-				return "AD CS returned application policies that the enrollment profile does not allow", nil
+				return "AD CS returned application policies that the enrollment profile does not allow", false, nil
 			}
 		}
 	}
@@ -562,10 +583,7 @@ func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, jo
 	issuedNames, wanted := issued.identity, requested
 	issuedNames.Subject, wanted.Subject = nil, nil
 	if extra || issued.identity.commonName() != requested.commonName() || !issuedNames.equal(wanted) {
-		return names, nil
-	}
-	if p.allow(&issued) != nil {
-		return "AD CS returned names that the enrollment profile does not allow any more", nil
+		return names, false, nil
 	}
 	usages := slices.Clone(leaf.UnknownExtKeyUsage)
 	for _, u := range leaf.ExtKeyUsage {
@@ -582,16 +600,30 @@ func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, jo
 	// the agent, which knows nothing about the key.
 	for _, policy := range leaf.PolicyIdentifiers {
 		if last := len(attested) - 1; len(policy) == len(attested) && policy[:last].Equal(attested[:last]) && policy[last] >= attested[last] && policy[last] <= attested[last]+2 {
-			return "AD CS says in the certificate that the key is in a TPM, which nobody has checked. Turn off key attestation on the template", nil
+			return "AD CS says in the certificate that the key is in a TPM, which nobody has checked. Turn off key attestation on the template", false, nil
 		}
 	}
 	if !p.allowsUsages(usages) {
-		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", nil
+		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", false, nil
 	}
 	if !hasKeyUsage || leaf.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment|x509.KeyUsageKeyAgreement) == 0 || !p.allowsKeyUsage(leaf.KeyUsage) {
-		return "AD CS returned a key usage that the enrollment profile does not allow, or none", nil
+		return "AD CS returned a key usage that the enrollment profile does not allow, or none", false, nil
 	}
-	return "", nil
+	// Whenever the profile manages names, AD CS must return the profile mark
+	// exactly once, independent of any other name or list rule.
+	if p.checkMark(issued.identity) != nil {
+		return "AD CS returned a subject without the ID of the enrollment profile (OU=" + p.ID + "), or with it more than once. The CA and the template must take the subject over from the request", false, nil
+	}
+	// The certificate matches the request and usages. If the stored request itself
+	// no longer fits the profile, withhold only this certificate without stopping
+	// the profile for other devices.
+	if p.allow(csr) != nil || p.checkConfirmed(row.material) != nil {
+		return "The profile was changed while the CA worked on this request", true, nil
+	}
+	if p.allow(&issued) != nil {
+		return "AD CS returned names that the enrollment profile does not allow", false, nil
+	}
+	return "", false, nil
 }
 
 // finalOrder refuses a CSR that a CA already had, whatever became of it.
