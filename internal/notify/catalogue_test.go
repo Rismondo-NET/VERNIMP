@@ -40,7 +40,7 @@ var pageSources = []struct {
 	{"discovery/sources", []string{"views-discovery.js"}},
 	{"reports/", []string{"views-customer-reports.js"}},
 	{"history", []string{"views-ops.js"}},
-	{"hosts/", []string{"views-systems.js", "views-hosts.js"}},
+	{"hosts/", []string{"views-systems.js", "views-hosts.js", "causes/host_certificates.js"}},
 	{"jobs/", []string{"views-ops.js"}},
 	{"settings/acme/", []string{"views-acmes.js"}},
 	{"settings/address", []string{"views-address.js", "views-console-tls.js"}},

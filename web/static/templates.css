@@ -71,6 +71,9 @@ dialog:has([data-template-editor]) {
 .adcs-root + .adcs-root {
   margin-top: var(--space-2);
 }
+.adcs-root code {
+  display: block;
+}
 .adcs-choice :is(.adcs-unfit, .adcs-root) small,
 .adcs-agents small {
   display: block;

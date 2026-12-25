@@ -171,7 +171,7 @@ test('inventory search, role limits, local filters, progressive rows and keyboar
   await page.fill('#task-query', 'needle');
   await asked();
   await page.eval(`window.late = window.complete; window.fail = window.slow = false; Vernimp.app.session = {user:{role:'scoped',id:'team'}}; window.late()`);
-  await page.eval('new Promise(done => setTimeout(done, 100))');
+  await page.idle();
   assert.equal(await page.exists('#task-objects a'), false);
   await page.key('Escape', 27);
   await open();

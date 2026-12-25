@@ -69,7 +69,13 @@ func (s *Service) syncFindings(ctx context.Context, tx *sql.Tx, id string, findi
 			if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, ObjectType, id, code, message, f.Evidence); err != nil {
 				return err
 			}
-		} else if err := s.Audit.CloseAlert(ctx, tx, ObjectType, id, code); err != nil {
+			continue
+		}
+		reason := ""
+		if _, ended := findings[cause.DiscoveryExpired]; ended && code == cause.DiscoveryExpiring {
+			reason = audit.AlertReplaced
+		}
+		if err := s.Audit.CloseAlertWithReason(ctx, tx, ObjectType, id, code, reason); err != nil {
 			return err
 		}
 	}
@@ -121,6 +127,23 @@ func (s *Service) queue(ctx context.Context, actor, id string, automatic bool) (
 }
 
 func (s *Service) scheduleProbes(ctx context.Context) error {
+	// When a certificate ends, its alert must no longer say "soon". The next look
+	// can be planned for later: the interval varies by a tenth, and older versions
+	// did not plan for the end. A pass with nothing to do writes nothing: a write
+	// expires the restore point of an idle tenant.
+	const ended = ` FROM monitored_endpoints AS e WHERE paused=0 AND next_probe_ms>?1
+ AND id IN (SELECT object_id FROM alerts WHERE object_type=?2 AND condition=?3 AND state='open')
+ AND (SELECT unixepoch(json_extract(facts,'$.notAfter')) FROM monitor_observations WHERE endpoint_id=e.id AND revision=e.revision AND status='observed'
+  ORDER BY observation_id DESC LIMIT 1)*1000<=?1`
+	args := []any{store.Ms(s.Clock.Now()), ObjectType, cause.DiscoveryExpiring}
+	var late bool
+	err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+ended+`)`, args...).Scan(&late)
+	if err == nil && late {
+		_, err = s.DB.SQL().ExecContext(ctx, `UPDATE monitored_endpoints SET next_probe_ms=?1 WHERE id IN (SELECT id`+ended+`)`, args...)
+	}
+	if err != nil {
+		return err
+	}
 	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT e.id FROM monitored_endpoints e
  WHERE e.paused=0 AND e.next_probe_ms<=? AND NOT EXISTS (
   SELECT 1 FROM jobs j WHERE j.kind=? AND j.subject_id=e.id AND j.state IN ('queued','running')
@@ -329,7 +352,7 @@ func (s *Service) endedUnseen(ctx context.Context, tx *sql.Tx, e Endpoint) error
 	if err := json.Unmarshal([]byte(raw), &facts); err != nil || facts.NotAfter.After(s.Clock.Now()) {
 		return err
 	}
-	if err := s.Audit.CloseAlert(ctx, tx, ObjectType, e.ID, cause.DiscoveryExpiring); err != nil {
+	if err := s.Audit.CloseAlertWithReason(ctx, tx, ObjectType, e.ID, cause.DiscoveryExpiring, audit.AlertReplaced); err != nil {
 		return err
 	}
 	return s.Audit.RaiseAlertWithEvidence(ctx, tx, ObjectType, e.ID, cause.DiscoveryExpired, cause.Sentence(cause.Cause{Code: cause.DiscoveryExpired}, false),

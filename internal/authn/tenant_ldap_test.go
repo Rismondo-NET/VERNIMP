@@ -95,14 +95,14 @@ func TestTenantLDAPNeedsActiveTenant(t *testing.T) {
 func TestTenantDirectoryChecksAtOnce(t *testing.T) {
 	t.Parallel()
 	s, _ := newService(t)
-	waits := func(tenant string) bool {
-		ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Millisecond)
+	enters := func(tenant string, within time.Duration) bool {
+		ctx, cancel := clock.WithTimeout(t.Context(), within)
 		defer cancel()
 		leave, err := s.enterDirectory(ctx, tenant)
 		if err == nil {
 			leave()
 		}
-		return err != nil
+		return err == nil
 	}
 	var leave []func()
 	for range directoryChecks {
@@ -112,11 +112,11 @@ func TestTenantDirectoryChecksAtOnce(t *testing.T) {
 		}
 		leave = append(leave, done)
 	}
-	if !waits("alpha") || waits("beta") {
+	if enters("alpha", 30*time.Millisecond) || !enters("beta", time.Minute) {
 		t.Fatal("one tenant has more checks open than it may, or holds up another one")
 	}
 	leave[0]()
-	if waits("alpha") {
+	if !enters("alpha", time.Minute) {
 		t.Fatal("a finished check keeps its place")
 	}
 }

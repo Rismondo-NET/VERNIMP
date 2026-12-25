@@ -323,8 +323,12 @@ type bindingView struct {
 	// RevokedInUse are the revoked versions this binding still uses. With several
 	// endpoints it can be more than one.
 	RevokedInUse []revokedUse `json:"revokedInUse,omitempty"`
-	// ApprovalNeeded: the requested first delivery waits for an approval.
+	// ApprovalNeeded: the requested first delivery, or that of a newer version,
+	// waits for an approval.
 	ApprovalNeeded bool `json:"approvalNeeded,omitempty"`
+	// StartedByPerson: a newer version than the one delivered last does not go
+	// to this place by itself.
+	StartedByPerson bool `json:"startedByPerson,omitempty"`
 	// Redelivery follows a delivery of the newest version that was rolled back
 	// or met no answer.
 	Redelivery *redeliveryView `json:"redelivery,omitempty"`

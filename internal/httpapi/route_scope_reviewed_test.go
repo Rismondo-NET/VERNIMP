@@ -71,6 +71,7 @@ GET /api/v1/ca-profiles/{id}/retirement tenant session
 GET /api/v1/ca-profiles/{id}/templates tenant session
 GET /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
 GET /api/v1/certificates tenant session
+GET /api/v1/certificates-elsewhere tenant session
 GET /api/v1/certificates/{id} tenant session
 GET /api/v1/certificates/{id}/deletion tenant session
 GET /api/v1/certificates/{id}/dns-plan tenant session
@@ -115,6 +116,7 @@ GET /api/v1/hosts tenant session
 GET /api/v1/hosts/enrollment-codes tenant session
 GET /api/v1/hosts/{id} tenant session
 GET /api/v1/hosts/{id}/adcs-directory tenant session
+GET /api/v1/hosts/{id}/certificates-elsewhere tenant session
 GET /api/v1/hosts/{id}/inventory tenant session
 GET /api/v1/incidents tenant session
 GET /api/v1/installation/alerts platform none
@@ -139,6 +141,7 @@ GET /api/v1/notification-channels/{id} tenant session
 GET /api/v1/notification-outbox tenant session
 GET /api/v1/notification-rules tenant session
 GET /api/v1/notification-rules/{id} tenant session
+GET /api/v1/overview-mail tenant session
 GET /api/v1/policy tenant session
 GET /api/v1/policy/renewal-default tenant session
 GET /api/v1/repairs tenant session
@@ -190,6 +193,7 @@ GET /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
 GET /scep/{profile} tenant scep-profile +platform
 GET /worker/v1/agent-proof/{version} tenant agent-certificate +platform
 GET /worker/v1/agent/{version} tenant agent-certificate +platform
+GET /worker/v1/setup/{root} tenant agent-root
 HEAD /acme/{profile}/new-nonce tenant acme-profile +platform
 HEAD /pki/ca_{id}-g{generation}.crl tenant issuing-ca +platform
 HEAD /pki/ca_{id}-g{generation}.crt tenant issuing-ca +platform
@@ -370,6 +374,7 @@ POST /api/v1/mcp/tokens/{id}/delete tenant session
 POST /api/v1/notification-channels tenant session
 POST /api/v1/notification-channels/{id}/test tenant session
 POST /api/v1/notification-rules tenant session
+POST /api/v1/overview-mail/send tenant session
 POST /api/v1/repairs tenant session
 POST /api/v1/requests tenant session
 POST /api/v1/requests/{id}/approve tenant session +platform
@@ -445,6 +450,7 @@ PUT /api/v1/ca-profiles/{id} tenant session
 PUT /api/v1/ca-profiles/{id}/adcs tenant session
 PUT /api/v1/ca-profiles/{id}/eab tenant session
 PUT /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
+PUT /api/v1/certificates-elsewhere tenant session
 PUT /api/v1/certificates/{id}/archived tenant session
 PUT /api/v1/certificates/{id}/name tenant session +platform
 PUT /api/v1/certificates/{id}/owner-team tenant session
@@ -474,7 +480,6 @@ PUT /api/v1/discovery/policy tenant session
 PUT /api/v1/discovery/scan-jobs/{id} tenant session
 PUT /api/v1/dns-profiles/{id}/credential tenant session
 PUT /api/v1/dns-profiles/{id}/zones tenant session
-PUT /api/v1/hosts/{id}/certificates-elsewhere tenant session
 PUT /api/v1/hosts/{id}/display-name tenant session
 PUT /api/v1/installation/backup platform none
 PUT /api/v1/installation/confirm-again platform none

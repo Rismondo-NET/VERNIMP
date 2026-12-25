@@ -55,7 +55,7 @@ test('Preview opens exact existing bindings and prefills only unpaired services 
     { key: 'portal', state: 'unpaired' },
   ]);
   assert.match(html, /Replaced by this delivery.*#consumers\/device\?binding=existing" data-action="cancel-editor"/s);
-  assert.match(html, /Needs a separate binding.*Service &lt;profile&gt; · entry = A\+B C.*Review the full list/s);
+  assert.match(html, /Needs a separate place.*Service &lt;profile&gt; · entry = A\+B C.*Review the full list/s);
   assert.match(html, /Bound on another system.*#consumers\/other\?binding=owned/s);
   assert.match(html, /Bound to another certificate.*#consumers\/device\?binding=other-cert/s);
   assert.match(html, /this entry stays.*#consumers\/device\?binding=list/s);
@@ -77,8 +77,8 @@ test('Ambiguous, missing and unsupported selections never propose a binding', as
     { key: 'unknown?<unsafe>', state: 'unpaired' },
     { key: 'portal?extra=wrong', state: 'unpaired' },
   ]);
-  assert.match(html, /Selection or binding uncertain.*preview again/s);
-  assert.doesNotMatch(html, /<unsafe>|href=|Review new binding|Needs a separate binding|No other uses/);
+  assert.match(html, /Selection or place uncertain.*preview again/s);
+  assert.doesNotMatch(html, /<unsafe>|href=|Review new place|Needs a separate place|No other uses/);
 });
 
 test('A restricted preview keeps ordinary notes and renders no device-wide actions', async () => {

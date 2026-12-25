@@ -58,7 +58,7 @@ test('compares systems and endpoints, counting each binding once and separating 
   b.consumer.id = 'east';
   b.consumer.name = 'East <proxy>';
   const page = panel(consoleView(), certificate([a, b]));
-  assert.match(page, /Compare 2 bindings across 2 systems · 1 with older versions/);
+  assert.match(page, /Compare 2 places across 2 systems · 1 with older versions/);
   assert.equal((page.match(/data-label="Intended">Version 2/g) || []).length, 3);
   assert.match(page, /data-label="Configured">Version 1 <strong>· Older version/);
   assert.match(page, /data-label="Live check">Version 1 <strong>· Older version<\/strong><small>Fingerprint differs/);
@@ -167,12 +167,12 @@ test('uses only scoped destinations for this certificate and offers renewal navi
 test('empty scope and incomplete destinations stay distinct, with no management view for external sources', () => {
   const V = consoleView();
   const c = certificate([]);
-  assert.match(panel(V, c), /No managed bindings are visible/);
+  assert.match(panel(V, c), /No managed places are visible/);
   const partial = panel(V, { ...c, totalBindings: 3 });
-  assert.match(partial, /binding list may be incomplete/);
-  assert.doesNotMatch(partial, /No managed bindings|3 bindings/);
+  assert.match(partial, /place list may be incomplete/);
+  assert.doesNotMatch(partial, /No managed places|3 places/);
   const changed = panel(V, { ...certificate([row('one')]), bindingIds: ['replaced'] });
-  assert.match(changed, /binding list may be incomplete/);
+  assert.match(changed, /place list may be incomplete/);
   assert.doesNotMatch(changed, /replaced/);
   for (const source of ['csr', 'acme_server']) {
     assert.doesNotMatch(V.views.certificate.render({ ...c, source }).text, /Certificate dependencies/);

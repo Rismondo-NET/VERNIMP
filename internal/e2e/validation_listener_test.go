@@ -66,7 +66,7 @@ type listenWorld struct {
 	index atomic.Pointer[challenge.Index]
 	front atomic.Value // http.Handler in front of the HTTP-01 listener, if any
 	asked atomic.Int64 // HTTP requests that reached port 80
-	meet  atomic.Bool  // orders wait for each other in overlap
+	meet  atomic.Int32 // orders that wait for the others in overlap
 }
 
 type anyHandler struct{ http.Handler }
@@ -528,17 +528,18 @@ func (l *listenWorld) overlap(reverse []string, orders int, crash func(step stri
 		if kind == acme.Kind && step == "authorize" && at == engine.AfterIntent {
 			mu.Lock()
 			waiting++
-			l.meet.Store(waiting < orders)
 			if waiting == orders {
 				l.direct(reverse)
 				close(open)
 			}
 			mu.Unlock()
+			l.meet.Add(1)
 			select {
 			case <-open:
-			case <-clock.Real().After(30 * time.Second):
+			case <-clock.Real().After(2 * time.Minute):
 				l.t.Error("the orders did not meet")
 			}
+			l.meet.Add(-1)
 		}
 		return crash != nil && crash(step, at)
 	}
@@ -606,20 +607,33 @@ func TestOverlappingTLSOrdersAreAllIssued(t *testing.T) {
 	}
 }
 
-// turn starts what is due. The clock moves only while no step runs, or while the
-// orders wait for the last one to come to the same point: a request must not take
-// longer than a name is held.
+// turn starts what is due. The clock moves only while no step runs but those
+// that wait for the last order to come to the same point: a request must not
+// take longer than a name is held.
 func (l *listenWorld) turn() {
 	l.t.Helper()
 	if _, err := l.app.Engine.Tick(l.ctx); err != nil {
 		l.t.Fatal(err)
 	}
 	_ = clock.Real().Sleep(l.ctx, 2*time.Millisecond)
-	if l.app.Engine.Running() == 0 || l.meet.Load() {
-		// The CA works in real time. On a busy machine a faster clock would let
-		// a name expire while the CA still validates it.
-		_ = clock.Real().Sleep(l.ctx, 20*time.Millisecond)
+	if l.app.Engine.Running() == int(l.meet.Load()) {
+		l.validated()
 		l.clk.Advance(time.Second)
+	}
+}
+
+// validated waits until the CA has looked at every name it was asked to. It
+// works in real time, and a clock that moves on meanwhile would let a name
+// expire before the CA has seen it.
+func (l *listenWorld) validated() {
+	l.t.Helper()
+	limit := clock.Real().After(2 * time.Minute)
+	for l.ca.Validating() > 0 {
+		select {
+		case <-limit:
+			l.t.Fatalf("the CA did not finish %d challenges within two minutes", l.ca.Validating())
+		case <-clock.Real().After(time.Millisecond):
+		}
 	}
 }
 
@@ -723,7 +737,7 @@ func TestAnOrderIsNotOvertakenForEver(t *testing.T) {
 		if l.versionCount() == 1 {
 			return
 		}
-		_ = clock.Real().Sleep(l.ctx, 20*time.Millisecond) // the CA validates in real time
+		l.validated()
 		l.clk.Advance(time.Second)
 		if err := other.CleanUp(l.ctx, name, value); err != nil {
 			t.Fatal(err)

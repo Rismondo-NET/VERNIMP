@@ -223,7 +223,7 @@ func (r localInventory) usedBy(i int) string {
 	}
 	for _, s := range r.Discovery.Services {
 		for _, u := range s.Uses {
-			if name := inventoryService(s.Service); u.Fingerprint == fp && !slices.Contains(services, name) {
+			if name := inventoryService(s.Service); u.Fingerprint == fp && u.Place != "Replaced certificate" && !slices.Contains(services, name) {
 				services = append(services, name)
 			}
 		}

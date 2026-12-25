@@ -299,7 +299,7 @@ test('viewer, incomplete inventory, missing grant, paused system, changed scope 
   const { V, c, plan, run, page } = fixture();
   const reason = () => V.model.versionTargets(c, versions[0], now).get('east').reason;
   c.totalBindings++;
-  assert.match(reason(), /Incomplete/);
+  assert.match(reason(), /list of places is incomplete/);
   c.totalBindings--;
   c.rows[0].consumer.paused = true;
   assert.match(reason(), /paused/);
@@ -314,7 +314,7 @@ test('viewer, incomplete inventory, missing grant, paused system, changed scope 
   };
   await run('change-version-step');
   assert.equal(called, false);
-  assert.match(page(), /Bindings changed/);
+  assert.match(page(), /Places changed/);
 });
 
 async function changedList(westReply = true) {
@@ -485,7 +485,7 @@ test('rollback stops on other jobs, unavailable services, missing permission and
   V.api.call = async () => west;
   await run('rollback-version-step', 'west');
   assert.equal(writes.length, 0);
-  assert.match(page(), /Bindings changed/);
+  assert.match(page(), /Places changed/);
 });
 
 test('cancel, stale preview and loss of permission during confirmation leave no request', async () => {

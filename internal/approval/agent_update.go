@@ -18,7 +18,7 @@ func checkAgentUpdatesEnabled(ctx context.Context, q store.Querier, host string)
 		return err
 	}
 	if mode == "off" {
-		return invalid("updates are off on this host. Change the update policy to give an approval")
+		return invalid("updates are off on this computer. Change the update policy to give an approval")
 	}
 	return nil
 }

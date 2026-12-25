@@ -557,17 +557,43 @@ func (s *Service) rate(ctx context.Context, q store.Querier, v store.Version, r 
 // DeliveryApproved reports whether an automatic delivery of the version to the
 // consumer has the approval it needs.
 func (s *Service) DeliveryApproved(ctx context.Context, consumer store.Consumer, v store.Version) (bool, error) {
+	need, err := s.deliveryNeed(ctx, consumer, v)
+	return need.Covered(), err
+}
+
+func (s *Service) deliveryNeed(ctx context.Context, consumer store.Consumer, v store.Version) (approval.Need, error) {
 	q := s.DB.SQL()
 	cert, err := store.GetCertificate(ctx, q, v.CertificateID)
 	if err != nil {
-		return false, err
+		return approval.Need{}, err
 	}
 	scope, err := s.firstScope(ctx, q, cert, consumer, v)
 	if err != nil {
-		return false, err
+		return approval.Need{}, err
 	}
-	need, err := s.Approvals.Need(ctx, q, scope)
-	return need.Covered(), err
+	return s.Approvals.Need(ctx, q, scope)
+}
+
+// RenewalApproved says about a version that a renewal issued and a place that
+// was served before whether the scheduler delivers it there by itself, and
+// whether a person could do so without another approval.
+func (s *Service) RenewalApproved(ctx context.Context, consumer store.Consumer, v store.Version, binding string) (byItself, byPerson bool, err error) {
+	r, err := s.Approvals.DeliveryAfterReissue(ctx, s.DB.SQL(), v)
+	if err != nil {
+		return false, false, err
+	}
+	need, err := s.deliveryNeed(ctx, consumer, v)
+	if err != nil {
+		return false, false, err
+	}
+	switch byPerson = need.Covered(); {
+	case r.Changed, r.Choice == approval.ReissueLater:
+	case r.Choice == approval.ReissueAfter:
+		byItself = r.Admits(need) && slices.Contains(r.Approval.BindingIDs, binding)
+	default:
+		byItself = byPerson
+	}
+	return byItself, byPerson, nil
 }
 
 // firstScope is automaticScope for the delivery of the version that comes first.

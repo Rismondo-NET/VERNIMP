@@ -224,3 +224,100 @@ func TestReissueUsesStandingDeliveryOrLeavesDeliveryForLater(t *testing.T) {
 	}
 	w.expect(w.deployment(), "versionNumber", float64(2))
 }
+
+// A place that was served before says when nothing covers the delivery of the
+// renewed version. The approval of the order covers it as well.
+func TestRenewedVersionSaysThatItsDeliveryNeedsAnApproval(t *testing.T) {
+	w := productionWorld(t, options{})
+	c := w.admin()
+	cert := "/api/v1/certificates/" + w.certID
+	standing := w.standing(c, 600, "renew", "deliver")
+	w.singleUse(c, "issue", [2]string{"certificate", w.certID})
+	w.issue()
+	w.drive()
+	w.expect(w.deployment(), "stage", "verified")
+	w.expect(w.bindingView(w.consumerID, w.bindingID), "approvalNeeded", nil)
+	c.must(200, "POST", approvals+"/"+id(w, standing)+"/revoke", w.approvalRevokeBody(id(w, standing)))
+	w.singleUse(c, "force_renew", [2]string{"certificate", w.certID})
+	c.must(202, "POST", cert+"/force-renew", nil)
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(1))
+	w.expect(w.bindingView(w.consumerID, w.bindingID), "approvalNeeded", true)
+
+	if _, err := w.app.DB.SQL().ExecContext(w.ctx, `UPDATE consumers SET paused=1 WHERE id=?`, w.consumerID); err != nil {
+		t.Fatal(err)
+	}
+	preview := c.must(200, "POST", approvals+"/preview", map[string]any{"action": "reissue_deliver", "certificateId": w.certID})
+	grant := w.approve(c, map[string]any{"kind": "single_use", "action": "reissue_deliver", "objects": preview["named"]})
+	c.must(202, "POST", cert+"/force-renew", map[string]any{"delivery": "after_reissue", "approvalId": grant["id"]})
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(1))
+	w.expect(w.bindingView(w.consumerID, w.bindingID), "approvalNeeded", nil)
+}
+
+// A single-use approval lets a person deliver. The delivery that a reissue
+// leaves to the standing approval starts by itself only with a standing one, and
+// the page says which of the two is true.
+func TestRenewedVersionSaysWhoStartsItsDelivery(t *testing.T) {
+	w := productionWorld(t, options{})
+	c := w.admin()
+	cert := "/api/v1/certificates/" + w.certID
+	says := func(approvalNeeded, startedByPerson any) {
+		t.Helper()
+		b := w.bindingView(w.consumerID, w.bindingID)
+		w.expect(b, "approvalNeeded", approvalNeeded)
+		w.expect(b, "startedByPerson", startedByPerson)
+	}
+	reissue := func() {
+		t.Helper()
+		preview := c.must(200, "POST", approvals+"/preview", map[string]any{"action": "reissue_deliver", "certificateId": w.certID})
+		grant := w.approve(c, map[string]any{"kind": "single_use", "action": "reissue_deliver", "objects": preview["named"]})
+		c.must(202, "POST", cert+"/force-renew", map[string]any{"delivery": "after_reissue", "approvalId": grant["id"]})
+	}
+	pause := func(paused int) {
+		t.Helper()
+		if _, err := w.app.DB.SQL().ExecContext(w.ctx, `UPDATE consumers SET paused=? WHERE id=?`, paused, w.consumerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver := func() {
+		t.Helper()
+		w.singleUse(c, "deliver", [2]string{"certificate", w.certID}, [2]string{"consumer", w.consumerID})
+	}
+	standing := w.standing(c, 600, "renew", "deliver")
+	w.singleUse(c, "issue", [2]string{"certificate", w.certID})
+	w.issue()
+	w.drive()
+	w.expect(w.deployment(), "stage", "verified")
+
+	pause(1)
+	reissue()
+	w.drive()
+	says(nil, nil)
+	c.must(200, "POST", approvals+"/"+id(w, standing)+"/revoke", w.approvalRevokeBody(id(w, standing)))
+	says(true, true)
+	deliver()
+	says(nil, true)
+	pause(0)
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(1))
+	c.must(202, "POST", "/api/v1/consumers/"+w.consumerID+"/deploy", map[string]any{"bindingId": w.bindingID})
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(2))
+
+	// Another place joined after the order was approved: a person starts it, with
+	// an approval that covers all places if there is one.
+	reissue()
+	w.bindKind(fortios.KindAuthCert, nil, []endpoint{{w.dev.AuthPort, "auth.lab.example.test"}})
+	w.drive()
+	w.expect(w.get(cert), "reissueDelivery", "scope_changed")
+	says(true, true)
+	deliver()
+	says(nil, true)
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(2))
+	c.must(202, "POST", "/api/v1/consumers/"+w.consumerID+"/deploy", map[string]any{"bindingId": w.bindingID})
+	w.drive()
+	w.expect(w.deployment(), "versionNumber", float64(3))
+	says(nil, nil)
+}

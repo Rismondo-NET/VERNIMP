@@ -16,6 +16,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 )
 
 // missingAddress is no address of any machine that runs the tests.
@@ -78,7 +79,7 @@ func TestTheConfirmedConsoleAddressStays(t *testing.T) {
 		}
 		return all
 	}
-	port := freeAddress(t)
+	port := freeaddress.New(t)
 	taken := occupy(t, "127.0.0.1:0").Addr().String()
 	for _, tc := range []struct {
 		name  string
@@ -166,7 +167,7 @@ func TestAListenerThatIsNotAllowedDoesNotRestartTheServer(t *testing.T) {
 	s := newInitializedSite(t)
 	s.cfg.AllowPublicListen = true
 	a := bootSettings(t, s, constructionOptions(s))
-	_, port, err := net.SplitHostPort(freeAddress(t))
+	_, port, err := net.SplitHostPort(freeaddress.New(t))
 	splitCheck(t, err)
 	confirmSettings(t, a, map[string]any{"listen": "0.0.0.0:" + port})
 	splitCheck(t, a.Close())
@@ -206,7 +207,7 @@ func TestRestartsForAListenerAreBounded(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
 	a := bootSettings(t, s, constructionOptions(s))
-	address := freeAddress(t)
+	address := freeaddress.New(t)
 	confirmSettings(t, a, map[string]any{"worker_listen": address})
 	splitCheck(t, a.Close())
 	var waits []time.Duration
@@ -255,7 +256,7 @@ func TestNoRestartForAListenerThatWouldNotBeUsed(t *testing.T) {
 	s := newInitializedSite(t)
 	a := bootSettings(t, s, constructionOptions(s))
 	defer func() { splitCheck(t, a.Close()) }()
-	address := freeAddress(t)
+	address := freeaddress.New(t)
 	taken := occupy(t, address)
 	confirmSettings(t, a, map[string]any{"worker_listen": address})
 	splitCheck(t, a.Close())

@@ -68,7 +68,7 @@
   const destinationName = (value) => ({
     auto: 'Let the administrator choose', files: 'Certificate and key files',
     openclaw: 'OpenClaw gateway', tomcat: 'Tomcat',
-  })[value] || V.model.PLACE_LABELS[requestPlace(value)] || 'Service on this host';
+  })[value] || V.model.PLACE_LABELS[requestPlace(value)] || 'Service on this computer';
 
   V.requestDestinationName = destinationName;
 
@@ -143,7 +143,7 @@
         : html`<div class="field">
           <label for="device-destination">What will use this certificate?</label>
           <select id="device-destination">${destinations.map((d) => html`<option value="${d}">${destinationName(d)}</option>`)}</select>
-          <small>If your service is missing, choose “Let the administrator choose”. The administrator can inspect the host first.</small>
+          <small>If your service is missing, choose “Let the administrator choose”. The administrator can inspect the computer first.</small>
         </div>`);
       choice.hidden = false;
       $(autoOnly ? '#device-auto' : '#device-destination').focus();
@@ -238,7 +238,7 @@
         if (!form.isConnected) return;
         reset();
         field.value = '';
-        say(`That destination is no longer offered for ${hostname}, and the choices could not be read again. Enter the code again to see what the host offers now.`);
+        say(`That destination is no longer offered for ${hostname}, and the choices could not be read again. Enter the code again to see what the computer offers now.`);
         field.focus();
       }
     }
@@ -280,8 +280,8 @@
       const { hosts } = await api.call('hosts');
       const matches = (hosts || []).filter(h => h.state !== 'revoked' && matchesHost(h, host) && (!device || h.id === device));
       if (matches.length !== 1) return { destination, reason: matches.length
-        ? 'Several hosts have this name. Check their addresses under Agents.'
-        : 'No enrolled host has this name. Check the name or enroll the server under Agents.' };
+        ? 'Several computers have this name. Check their addresses under Agents.'
+        : 'No computer with the agent has this name. Check the name or enroll the server under Agents.' };
       const [machine] = matches;
       if (machine.state !== 'active' || !machine.connection_profile_id)
         return { destination, machine, reason: 'Finish enrollment under Agents before choosing a certificate.' };
@@ -292,7 +292,7 @@
       const profile = connectionProfiles.find(p => p.id === machine.connection_profile_id);
       const adapter = adapters.find(a => a.type === profile?.adapter && a.capabilities?.async_external_actor);
       if (!profile || !adapter || details.id !== machine.id || details.state !== 'active' || details.connection_profile_id !== profile.id)
-        return { destination, machine, reason: 'The agent connection changed. Review the host before continuing.' };
+        return { destination, machine, reason: 'The agent connection changed. Review the computer before continuing.' };
       const services = consumers.filter(c => c.connectionProfileId === profile.id);
       const platform = platformOf(details);
       const linux = platform === 'linux';
@@ -325,12 +325,12 @@
     const lead = html`<strong>Requested: ${requested.label}.</strong>`;
     switch (requested.state) {
       case 'available': return html`<p class="next-step" id="requested-destination">${lead} It is preselected below.</p>`;
-      case 'auto': return html`<p class="next-step" id="requested-destination">${lead} Choose the destination below${linux ? '' : ', or inspect the host first to see which services it has'}.</p>`;
-      case 'unconfirmed': return html`<div class="notice" id="requested-destination" role="status"><p>${lead} ${name} hasn’t been inspected${inspection?.state === 'reported' ? ' for this service' : ' yet'}, so it isn’t confirmed. Inspect the host to confirm it, or choose another destination below.</p>
+      case 'auto': return html`<p class="next-step" id="requested-destination">${lead} Choose the destination below${linux ? '' : ', or inspect the computer first to see which services it has'}.</p>`;
+      case 'unconfirmed': return html`<div class="notice" id="requested-destination" role="status"><p>${lead} ${name} hasn’t been inspected${inspection?.state === 'reported' ? ' for this service' : ' yet'}, so it isn’t confirmed. Inspect the computer to confirm it, or choose another destination below.</p>
         ${inspect && html`<div class="actions">${inspect}</div>`}</div>`;
       case 'absent': return html`<div class="notice" id="requested-destination" role="status"><p>${lead} It wasn’t found on ${name} during the last inspection${requested.at ? html` (${when(requested.at)})` : ''}. Confirm with the requester, inspect again, or choose another destination below.</p>
         ${inspect && html`<div class="actions">${inspect}</div>`}</div>`;
-      case 'not_allowed': return html`<p class="notice" id="requested-destination" role="status">${lead} It isn’t allowed on ${name}. A root administrator allows Linux services on the host with <code>vernimp-agent allow</code>; until then choose another destination below.</p>`;
+      case 'not_allowed': return html`<p class="notice" id="requested-destination" role="status">${lead} It isn’t allowed on ${name}. A root administrator allows Linux services on the computer with <code>vernimp-agent allow</code>; until then choose another destination below.</p>`;
       default: return html`<p class="notice" id="requested-destination" role="status">${lead} ${name} can’t serve it${machine.linux ? ' on Linux' : ''}. Confirm with the requester or choose another destination below.</p>`;
     }
   }
@@ -362,7 +362,7 @@
             ${available.map(c => html`<option value="${c.id}">${c.name}</option>`)}</select></div>`}
         ${available.length === 1 && html`<p>Service · <a href="#consumers/${encodeURIComponent(available[0].id)}">${available[0].name}</a></p>`}
         ${!services.length && html`<p>Continuing adds <strong>${name}</strong> to your systems so VERNIMP can deliver to this computer.</p>`}
-        ${services.length > 0 && !available.length ? html`<p>Delivery is paused for every service on this host. <a href="${hostLink}">Review services</a></p>` : html`
+        ${services.length > 0 && !available.length ? html`<p>Delivery is paused for every service on this computer. <a href="${hostLink}">Review services</a></p>` : html`
           <div class="field"><label for="request-place">Destination</label>
             <select id="request-place">
               <option value="">Choose in the next step</option>
@@ -399,7 +399,7 @@
     }
     if (kind && V.model.consumerConflict(consumer, { kind })) {
       error.hidden = false;
-      error.textContent = V.model.consumerConflictText(consumer, { kind }) + '. Add another one for this host under Systems, then come back and choose it here.';
+      error.textContent = V.model.consumerConflictText(consumer, { kind }) + '. Add another one for this computer under Systems, then come back and choose it here.';
       error.focus();
       return;
     }
@@ -449,7 +449,7 @@
     const heading = html`<strong>${purpose || 'Proposal'}</strong> · ${service}`;
     if (!purpose || !['latest', 'outdated'].includes(p.inventory) || !p.place ||
         !/^[0-9a-f]{64}$/.test(p.fingerprint) || !Number.isFinite(Date.parse(p.observedAt))) {
-      return html`${heading}<small>Selection unavailable. Inspect the host and confirm the request.</small>`;
+      return html`${heading}<small>Selection unavailable. Inspect the computer and confirm the request.</small>`;
     }
     const age = ui.clock.now() - Date.parse(p.observedAt);
     const latest = p.inventory === 'latest' && age >= 0 && age <= ui.day;
@@ -457,7 +457,7 @@
       <small>${latest ? 'Inspection at last refresh' : 'Outdated inspection'} · ${when(p.observedAt)}</small>
       <div class="break">${p.place}</div>
       <div>SHA-256 ${ui.fingerprint(p.fingerprint)}</div>
-      ${!latest && html`<small>Check the current binding under Agents before continuing.</small>`}`;
+      ${!latest && html`<small>Check the current place under Agents before continuing.</small>`}`;
   }
 
   function deviceRoute(d) {
@@ -470,7 +470,7 @@
     if (r.deliveryId) return html`<a href="#certificates/${cert}">Certificate</a> · <a href="#deployments/${encodeURIComponent(r.deliveryId)}">Review delivery</a>`;
     if (r.progress === 'changed') return linkButton('Review certificate', '#certificates/' + cert);
     const consumer = '#consumers/' + encodeURIComponent(r.consumerId);
-    if (!r.bindingId) return linkButton('Choose the service binding', consumer + '/bind?' + new URLSearchParams({
+    if (!r.bindingId) return linkButton('Choose the place', consumer + '/bind?' + new URLSearchParams({
       certificate: r.certificateId, request: r.id, ...(r.destination && r.destination !== 'auto' ? { requested: r.destination } : {}),
     }));
     return html`<a href="#certificates/${cert}">Certificate</a> · <a href="${consumer}?binding=${encodeURIComponent(r.bindingId)}">Review delivery</a>`;
@@ -513,7 +513,7 @@
       ${d.proposal ? html`<div>${environment(d.environment)} ${deviceSuggestion(d)}</div>
         <p>The computer suggested this certificate and service. Confirm who needs the change and check the live service. Approval alone cannot renew or adopt a certificate.</p>`
         : html`<p>Requested: <strong>${destinationName(d.destination)}</strong> · ${environment(d.environment)}</p>
-          <p>This request identifies the computer only. On shared Windows hosts, any signed-in user can ask. Confirm who needs the certificate before approving.</p>`}
+          <p>This request identifies the computer only. On shared Windows computers, any signed-in user can ask. Confirm who needs the certificate before approving.</p>`}
       ${disabled ? html`<p class="notice">${paused} You can still decline this request.</p>`
         : html`<p data-approval-info>Approval opens the certificate choices. You can continue later in Requests. Nothing is issued or installed until you complete those steps.</p>`}
       <p id="decision-error" tabindex="-1" role="alert" hidden></p>
@@ -628,7 +628,7 @@
         ${manager && pendingDevices(devices, devicesUnavailable)}
         ${manager && approvedDevices(approved)}
         ${host && !disabled && !issuerMissing && html`<p class="notice">${available ? 'Confirm the server and team before submitting. The link only filters your authorized choices.'
-          : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code shown by the host’s agent.`}</p>`}
+          : `Your account (${roleName}) doesn’t have team access to request certificates for ${host}. You can still send a request with the code that the agent on the computer shows.`}</p>`}
         ${review.length > 0 && panel('Review requests', rows(review, 'Review requests'), { count: review.length })}
         ${quietTeam ? panel(manager ? 'Team requests' : 'My requests', html`<p class="muted">No team requests yet. ${!disabled && ui.may('manage') ? html`Create a team in <a href="#settings/teams">Settings → Teams</a> to let its members request certificates.` : ''}</p>`, { count: 0 })
           : html`<section class="panel">${rows(mine, 'My requests', { available, disabled, host, issuerMissing, admin: manager })}</section>`}`;
@@ -669,7 +669,7 @@
             hint: host ? 'Use the names clients connect to. Enter one DNS name per line.' : 'Enter one DNS name per line.' },
           { name: 'consumerId', label: 'Installation', type: 'select', noPlaceholder: !host, value: consumerId, required: !!host, derivedValue: true,
             options: [...(host ? [] : [{ value: '', label: 'I will install it myself' }]), ...consumers.map((c) => ({ value: c.id, label: [c.name, c.hostname, c.environment].filter(Boolean).join(' · ') }))],
-            hint: consumerId ? 'VERNIMP generates and stores the private key. After issuance an administrator must approve the binding and delivery separately.' : 'For self-installation, generate a signing request on the system that holds the key.' },
+            hint: consumerId ? 'VERNIMP generates and stores the private key. After issuance an administrator must approve the place and delivery separately.' : 'For self-installation, generate a signing request on the system that holds the key.' },
           { ...V.settingsFields.environment(env), derivedValue: true, ...(target && { options: [{ value: env, label: ui.ENVIRONMENTS[env] || env }] }) },
           { name: 'caProfileId', label: 'Certificate authority', type: 'select', required: true, options: options(profiles),
             derivedValue: true, value: caId, hint: team && !profiles.length ? 'Ask your administrator to assign an issuing CA for this environment to your team.' : '' },
@@ -760,7 +760,7 @@
       ${req.consumerRequested && html`<p class="notice">${req.progress === 'verified' ? 'The last live check matched the fingerprint. Name and trust are separate results.'
         : req.progress === 'readback' ? 'The configuration matched. No live endpoint was checked.'
         : req.state !== 'done' ? 'Pairing and delivery require separate actions.'
-        : !req.progress || req.progress === 'issued' ? 'Issued. Binding and delivery still require a separate action.'
+        : !req.progress || req.progress === 'issued' ? 'Issued. Place and delivery still require a separate action.'
         : 'Progress applies to the destination linked to this request.'}
         ${req.state === 'done' && req.consumerId && req.certificateId && ui.may('manage') && continuation(req)}</p>`}
       ${req.canDownload && html`<p>${V.app?.session?.activeTenantId ? V.fileButton('requestChain', 'Download certificate and chain', { id: req.id, primary: true }) : html`<a class="button primary" href="${requestPath(req.id)}" download>Download certificate and chain</a>`}</p>`}

@@ -124,7 +124,7 @@ var errLinuxServerCertificate = errors.New("worker request failed: the server ce
 type linuxClockError time.Duration
 
 func (e linuxClockError) Error() string {
-	return "the clock of this host is " + clock.Off(time.Duration(e)) + " the server's. Correct the time and try again"
+	return "the clock of this computer is " + clock.Off(time.Duration(e)) + " the server's. Correct the time and try again"
 }
 
 // linuxClockOff reports a certificate of root that lacks nothing but the time,

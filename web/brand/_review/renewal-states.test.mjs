@@ -204,7 +204,7 @@ test('a certificate in use says where, since when, how that is known and when it
   assert.doesNotMatch(said([unseen])[1], /seen live|since/);
   assert.doesNotMatch(said([place({}, { id: 'y' }), unseen])[1], /since/);
   assert.match(said([unseen])[1], /No live check is available/);
-  assert.match(said([place({}, { id: 'y' }), unseen])[1], /1 of 2 bindings seen live\. The others have no live check/);
+  assert.match(said([place({}, { id: 'y' }), unseen])[1], /1 of 2 places seen live\. The others have no live check/);
   // It promises no renewal by itself when something stands in its way.
   for (const [more, consumer, next] of [
     [{ paused: true }, {}, /Renewal is paused\.$/], [{ renewalSource: 'held' }, {}, /Renewal is on hold\.$/],
@@ -274,7 +274,7 @@ test('the steps for a leaked key follow the mark and what is observed, for every
   assert.match(words(first), /1NewestKey leaked/);
   assert.match(words(first), /Delivery blocked/);
   const second = text(V, c([v(2), old(1)], [place(2)]));
-  assert.match(words(second), /The binding uses version 2, seen live\./);
+  assert.match(words(second), /The place uses version 2, seen live\./);
   assert.deepEqual(primaries(second), ['Revoke version 1…']);
   // The head, the list, the overview row and the reports share one state. It is never green while the key is valid.
   const state = (more) => plain(V.ui.certificateState({ state: 'valid', leakedKeyValid: true, ...more }));

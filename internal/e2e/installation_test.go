@@ -136,7 +136,10 @@ func exerciseInstallationAlerts(t *testing.T) *world {
 	_, err = q.ExecContext(ctx, `INSERT INTO console_permits(tenant_id,binding_id,certificate_id,granted_by,granted_ms) VALUES('alpha','bnd_1','crt_1','update',1)`)
 	cellOK(t, err)
 	do(platform, 200, "PUT", consolePlaces+"bnd_1", map[string]any{"keep": true}, alpha)
-	if names := objects(do(platform, 200, "GET", sharedNames, nil, alpha)["listenerNames"]); len(names) != 1 || names[0]["state"] != "allowed" || names[0]["decidedBy"] != "admin" {
+	// A person is named as people know them, not by the account of a directory.
+	_, err = q.ExecContext(ctx, "UPDATE users SET display_name='Kim Example' WHERE username='admin'")
+	cellOK(t, err)
+	if names := objects(do(platform, 200, "GET", sharedNames, nil, alpha)["listenerNames"]); len(names) != 1 || names[0]["state"] != "allowed" || names[0]["decidedBy"] != "Kim Example" {
 		t.Fatalf("%v", names)
 	}
 

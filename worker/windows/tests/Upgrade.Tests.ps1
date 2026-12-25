@@ -388,13 +388,20 @@ function Get-WorkerAgentVersion { 'fixture' }
 function Read-WorkerMode { $true }
 function Get-WorkerSystemLoggingPolicy { @{ ModuleLogging = $false; ScriptBlockLogging = $false; Transcription = $false } }
 function Read-WorkerIisHolds { @{ ip = '127.0.0.1'; port = '443'; since = 'fixture'; reason = 'check_not_completed' } }
+# The script says only that the state is unreadable. The test wants to know why.
+function Write-Host($Object) {
+    if ($Error.Count) { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'reason'), ($Error | Out-String)) }
+    Microsoft.PowerShell.Utility\Write-Host $Object
+}
 function Open-WorkerJournal {}
 function Get-WorkerLdapsInitStatus {}
 '@)
         $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         $output = & $shell -NoLogo -NoProfile -NonInteractive -File (Join-Path $fixture 'Status-Worker.ps1') 2>&1
         $text = $output | Out-String
-        $LASTEXITCODE | Should -Be $expected -Because $text
+        $code = $LASTEXITCODE
+        $reason = Join-Path $fixture 'reason'
+        $code | Should -Be $expected -Because ($text + $(if ([IO.File]::Exists($reason)) { [IO.File]::ReadAllText($reason) }))
         $text | Should -Not -Match 'unavailable service details'
         if ($expected) {
             $text.Trim() | Should -BeExactly 'Worker state is missing or unreadable, or directory permissions are unsafe.'

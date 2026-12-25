@@ -202,7 +202,7 @@
     if (!place || !ui.canManageTenants()) return;
     V.approvals.perform({
       heading: about(`Remove the permit of ${place.name}`),
-      body: html`<p>${place.name} receives no new certificate or key of the console. It keeps the current one until that expires.</p><p>To deliver to it again, remove its binding and pair it again.</p>`,
+      body: html`<p>${place.name} receives no new certificate or key of the console. It keeps the current one until that expires.</p><p>To deliver to it again, remove its place and pair it again.</p>`,
       confirm: 'Remove permit', tone: 'danger', hasKey: false,
       request: () => ['decideConsolePlace', { params: { id: place.bindingId }, body: { keep: false } }], done: 'Permit removed.', after: reload,
     });

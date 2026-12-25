@@ -172,6 +172,7 @@ func (h linuxHost) prepare(o linuxInstallOptions) (linuxConfig, linuxSetup, erro
 }
 
 func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o linuxInstallOptions, input io.Reader, out io.Writer) error {
+	seen := h.seen()
 	found, old, err := h.existing()
 	if err != nil {
 		return err
@@ -189,35 +190,56 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 	}
 	if old != nil {
 		if version != old.InstalledVersion && !linuxVersionIncreases(old.InstalledVersion, version) {
-			return fmt.Errorf("the agent on this host has version %s, and this is %s. Download the current one under Agents in the console. Nothing was changed", old.InstalledVersion, version)
+			return fmt.Errorf("the agent on this computer has version %s, and this is %s. Download the current one under Agents in the console. Nothing was changed", old.InstalledVersion, version)
 		}
 		// The local grants stay, and nothing else of the previous configuration.
 		config.Paths, config.PathRules, config.Units, config.ServicesOff = old.Paths, old.PathRules, old.Units, old.ServicesOff
 	}
 	config.InstalledDigest, config.InstalledVersion = linuxDigest(image), version
+	if found && old == nil && o.silent {
+		return errors.New("This agent cannot go on with its identity: its configuration is missing or cannot be read (" + h.paths.config + "). Nothing was changed. To start again with a new key, " + linuxByHand)
+	}
+	again := "" // why the agent cannot go on, for the question before a new key
+	if old != nil {
+		other, otherRoot, err := h.otherServer(ctx, c, config, old, setup.sha256)
+		switch {
+		case err != nil:
+			return err
+		case otherRoot:
+			return errors.New(linuxOtherRoot + " Nothing was changed.\n" + other + h.advice())
+		case other != "" && o.silent:
+			return errors.New("This agent cannot go on with its identity: " + other + ". Nothing was changed. To start again with a new key, " + linuxByHand)
+		case other != "":
+			again = "This agent cannot go on with its identity: " + other + "."
+		}
+	}
 	in := bufio.NewReaderSize(input, 64) // one for both questions
 	switch {
 	case o.silent:
 		_, _ = fmt.Fprintf(out, "Agent address:    %s\nHostname:         %s\nRoot SHA-256:     %s (matches --root-sha256)\n", config.Server, config.Hostname, setup.sha256)
 	case o.setup != "":
 		if found {
-			_, _ = fmt.Fprintln(out, "This host already has an agent. The setup updates it. Its key, its identity and what it may change on this host stay.")
+			_, _ = fmt.Fprintln(out, "This computer already has an agent. The setup updates it. Its key, its identity and what it may change on this computer stay.")
 		}
 		// Nothing is written before the administrator confirms the pins.
 		if err := linuxConfirmSetup(in, out, setup, config.Hostname); err != nil {
 			return err
 		}
 	}
-	enrolled := false
-	if found {
-		enrolled, err = h.replace(ctx, c, config, old, setup.rootPEM, image, o.silent, in, out)
-	} else {
-		var unlock func()
-		if unlock, err = h.lock(ctx, c); err == nil {
-			err = h.write(ctx, config, setup.rootPEM, image)
-			unlock()
-		}
+	unlock, err := h.lock(ctx, c)
+	if err != nil {
+		return err
 	}
+	enrolled := false
+	switch {
+	case h.seen() != seen: // the checks and the answers were about another state
+		err = errors.New("the agent on this computer changed while the setup was waiting. Nothing was changed. Run the setup again")
+	case found:
+		enrolled, err = h.replace(ctx, c, config, old, again, setup.rootPEM, image, o.silent, in, out)
+	default:
+		err = h.write(ctx, config, setup.rootPEM, image)
+	}
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -226,7 +248,7 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		return err
 	}
 	if !o.silent {
-		_, err = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+". Next, set the scope with vernimp-agent allow and submit an enrollment code with vernimp-agent enroll.")
+		_, err = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+". Next, run vernimp-agent enroll to ask to join with a code, or vernimp-agent enroll --adopt without one.")
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "Installed the agent, systemd service and update watchdog. Configuration is in", h.paths.config, "and protected state is in", h.paths.state+".")
@@ -240,13 +262,13 @@ func (h linuxHost) install(ctx context.Context, c clock.Clock, version string, o
 		if o.codeFile != "" {
 			hint = "vernimp-agent enroll --code-file PATH"
 		}
-		return fmt.Errorf("the agent is installed, but enrollment did not complete: %w. Check Agents in the console and resume with %s", err, hint)
+		return fmt.Errorf("the agent is installed, but it has not joined: %w. Check Agents in the console and resume with %s", err, hint)
 	}
-	what := "Adoption requested"
+	what := "This computer asked to join"
 	if o.codeFile != "" {
-		what = "Enrollment submitted"
+		what = "This computer asked to join with the code"
 	}
-	_, err = fmt.Fprintln(out, what+". The host stays pending until an administrator confirms this fingerprint under Agents. Set the local scope with vernimp-agent allow.")
+	_, err = fmt.Fprintln(out, what+". An administrator confirms it under Agents in the console. It only inspects until you allow delivery on its page.")
 	return err
 }
 

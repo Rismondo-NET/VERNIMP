@@ -2,10 +2,11 @@
 // system to a certificate seen on the wire, then another place of the same system. It counts what a person has to do.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
-await runConsoleWalk('secure a system', async ({ page, dev, capture, phase }) => {
+test('secure a system', () => runConsoleWalk('secure a system', async ({ page, dev, capture, phase }) => {
   const { info } = dev;
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
@@ -182,4 +183,4 @@ await runConsoleWalk('secure a system', async ({ page, dev, capture, phase }) =>
   assert.match(await main(), /Finished on/);
   assert.doesNotMatch(await main(), /serves the new certificate/);
   await looks('secure-lost');
-});
+}));

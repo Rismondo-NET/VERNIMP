@@ -16,6 +16,9 @@ import (
 
 func (r Rule) scoped() bool { return r.TeamID != "" || r.Environment != "" }
 
+// limited is true for a rule that may not name every object.
+func (r Rule) limited() bool { return r.scoped() || len(r.CertificateIDs) > 0 }
+
 // A notification can name several certificates (e.g. a shared consumer).
 // Never authorize the full payload from just one matching certificate.
 func (r Rule) covers(ctx context.Context, q store.Querier, m Message) (bool, error) {
@@ -238,7 +241,19 @@ func (r Rule) digestScope(ctx context.Context, q store.Querier) (string, error) 
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel string, m Message) (string, error) {
+// queuedRoute keeps the original restrictions with a queued message, even when
+// the rule is later removed. A message about a silent computer waits, and until
+// then another rule may be the one that covers it.
+type queuedRoute struct {
+	Rule
+	Also []Rule `json:"also,omitempty"`
+}
+
+func (r Rule) restrictions() Rule {
+	return Rule{ID: r.ID, RuleInput: RuleInput{Events: r.Events, CertificateIDs: r.CertificateIDs, TeamID: r.TeamID, Environment: r.Environment, InstallationWide: r.InstallationWide}}
+}
+
+func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel string, m Message, also ...Rule) (string, error) {
 	id, err := s.queue(ctx, tx, channel, "system", m)
 	if err != nil {
 		return id, err
@@ -250,32 +265,43 @@ func (s *Service) queueRule(ctx context.Context, tx *sql.Tx, r Rule, channel str
 			return "", err
 		}
 	}
-	// Retain the original restrictions even when the rule is later removed.
-	route, err := jsonText(Rule{ID: r.ID, RuleInput: RuleInput{CertificateIDs: r.CertificateIDs, TeamID: r.TeamID, Environment: r.Environment, InstallationWide: r.InstallationWide}})
+	stored := queuedRoute{Rule: r.restrictions()}
+	for _, other := range also {
+		stored.Also = append(stored.Also, other.restrictions())
+	}
+	route, err := jsonText(stored)
 	if err != nil {
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE notification_outbox SET route_rule=?,digest_scope=? WHERE id=?`, route, stamp, id)
+	if err == nil && silenceWait(m) > 0 {
+		err = holdSilence(ctx, tx, channel, id, m)
+	}
 	return id, err
 }
 
-func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	var rule, stamp, raw, eventID, channel string
-	err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(payload,'$.customer_report.send'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&raw)
+// eligible rechecks a message before each attempt, and returns the rule that
+// sends it. A repeat is one whose last outcome is unknown.
+func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string, repeat bool) (by Rule, ok bool, err error) {
+	var rule, stamp, raw, eventID, channel, state string
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(payload,'$.customer_report.send'),'') FROM notification_outbox WHERE id=? AND event=?`, id, CustomerReport).Scan(&raw)
 	if err == nil {
-		return customer.StillSends(ctx, tx, raw)
+		ok, err = customer.StillSends(ctx, tx, raw)
+		return by, ok, err
 	} else if err != sql.ErrNoRows {
-		return false, err
+		return by, false, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel)
+	err = tx.QueryRowContext(ctx, `SELECT route_rule,digest_scope,payload,event_id,channel_id,state FROM notification_outbox WHERE id=? AND state IN ('pending','retrying','unknown') AND route_rule<>''`, id).Scan(&rule, &stamp, &raw, &eventID, &channel, &state)
 	if err == sql.ErrNoRows {
-		return true, nil
+		return by, true, nil
 	}
 	if err != nil {
-		return false, err
+		return by, false, err
 	}
+	repeat = repeat || state == Unknown
 	if strings.HasPrefix(eventID, groupPrefix) {
-		return s.groupEligible(ctx, tx, rule)
+		ok, err = s.groupEligible(ctx, tx, rule, repeat)
+		return by, ok, err
 	}
 	reminder := strings.HasPrefix(eventID, "reminder:")
 	if reminder {
@@ -283,36 +309,62 @@ func (s *Service) eligible(ctx context.Context, tx *sql.Tx, id string) (bool, er
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_reminders n JOIN alerts a USING(object_type,object_id,condition)
    JOIN notification_alert_state f USING(object_type,object_id,condition) WHERE n.message_id=? AND a.state='open' AND f.severity='error' AND json_extract(f.payload,'$.event')='failure')`, id).Scan(&active)
 		if err != nil || !active {
-			return false, err
+			return by, false, err
 		}
 	}
-	var original Rule
-	if err := json.Unmarshal([]byte(rule), &original); err != nil {
-		return false, err
+	var route queuedRoute
+	if err := json.Unmarshal([]byte(rule), &route); err != nil {
+		return by, false, err
 	}
+	var m Message
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return by, false, err
+	}
+	for _, original := range append([]Rule{route.Rule}, route.Also...) {
+		if ok, err := stillSends(ctx, tx, original, channel, stamp, m, reminder, repeat); ok || err != nil {
+			return original, ok, err
+		}
+	}
+	return by, false, nil
+}
+
+// stillSends says whether a rule, as it was when the message was queued, still
+// sends it to the channel.
+func stillSends(ctx context.Context, tx *sql.Tx, original Rule, channel, stamp string, m Message, reminder, repeat bool) (bool, error) {
 	r, err := ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, original.ID))
 	if err == store.ErrNotFound {
 		// Deleting a rule leaves previously queued ordinary sends intact.
-		if reminder {
+		if reminder || strings.HasPrefix(m.EventID, "summary:") || strings.HasPrefix(m.EventID, ExpiryDigest+":") {
 			return false, nil
 		}
 		r = original
 	} else if err != nil {
 		return false, err
 	} else if !slices.Contains(r.ChannelIDs, channel) || (reminder && r.ReminderHours == 0) ||
-		r.TeamID != original.TeamID || r.InstallationWide != original.InstallationWide || r.Environment != original.Environment || !slices.Equal(r.CertificateIDs, original.CertificateIDs) {
+		r.TeamID != original.TeamID || r.InstallationWide != original.InstallationWide || r.Environment != original.Environment || !slices.Equal(r.CertificateIDs, original.CertificateIDs) ||
+		(aboutSilence(m) && (r.Delivery == Collected || !slices.Contains(r.Events, m.Event))) {
 		return false, nil
 	}
 	if stamp != "" {
 		current, err := r.digestScope(ctx, tx)
 		return stamp == current, err
 	}
-	var m Message
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return false, err
-	}
 	if m.Summary != nil || m.ExpiryWindow != nil {
 		return !r.scoped(), nil
 	}
-	return r.covers(ctx, tx, m)
+	if aboutSilence(m) {
+		if len(original.Events) == 0 {
+			original.Events = r.Events // queued by an older version
+		}
+		if ok, err := silenceStands(ctx, tx, channel, original, m, repeat); !ok || err != nil {
+			return false, err
+		}
+	}
+	ok, err := r.covers(ctx, tx, m)
+	if !ok && err == nil && m.Event == Resolved && aboutSilence(m) {
+		// A computer that was removed has no environment any more. The rule
+		// covered it when its alert ended.
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM worker_hosts WHERE id=?)`, m.Object.ID).Scan(&ok)
+	}
+	return ok, err
 }

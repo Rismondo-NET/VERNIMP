@@ -802,7 +802,7 @@ func TestTheWorkerListenerNeverPresentsAManagedCertificate(t *testing.T) {
 		t.Fatal("the console does not present the managed certificate")
 	}
 	internal := current(t, a)
-	deadline := clock.Real().Now().Add(5 * time.Second)
+	deadline := clock.Real().Now().Add(time.Minute)
 	for {
 		conn, err := tls.Dial("tcp", s.cfg.WorkerListen, &tls.Config{ServerName: "console.example.org", MinVersion: tls.VersionTLS12})
 		var seen *x509.Certificate

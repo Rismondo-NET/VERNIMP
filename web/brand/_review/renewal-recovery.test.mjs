@@ -2,12 +2,13 @@
 // revoked or a key leaks. Real console and API on the loopback lab doubles only. All credentials are disposable.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test as step } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launch } from './browser.mjs';
+import { launch, poll } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -87,14 +88,10 @@ const shot = async (name) => {
   }
 };
 const binding = async () => (await get('consumers/' + consumer)).bindings[0];
-const settled = async (what, ok) => {
-  for (let i = 0; i < 150; i++) {
-    const b = await binding();
-    if (ok(b)) return b;
-    await new Promise((done) => setTimeout(done, 200));
-  }
-  assert.fail(`waited for ${what}: ${js((await binding()).deployment)}`);
-};
+const settled = (what, ok) => poll(async () => `${what}: ${js((await binding()).deployment)}`, async () => ok(await binding()), 60000);
+/** The next scheduler pass opens or closes the alert. */
+const alert = (condition, open) => poll(`the alert ${condition} to be ${open ? 'open' : 'closed'}`,
+  async () => (await get('alerts')).alerts.some((a) => a.condition === condition && a.state === 'open') === open, 60000);
 
 // The pictures show an inventory in use: most certificates are issued, some are due, a few are not ordered yet.
 const inventory = async (caProfileId, dnsProfileId) => {
@@ -108,12 +105,10 @@ const inventory = async (caProfileId, dnsProfileId) => {
   }
   const issued = made.filter((_, i) => i % 9 !== 8);
   for (const id of issued) await request(`certificates/${id}/issue`);
-  for (let i = 0; i < 600; i++) {
+  await poll('the inventory', async () => {
     const { certificates } = await get('certificates');
-    if (issued.every((id) => certificates.find((c) => c.id === id)?.currentVersion)) break;
-    assert.ok(i < 599, `issued ${certificates.filter((c) => c.currentVersion).length} of ${issued.length}`);
-    await new Promise((done) => setTimeout(done, 500));
-  }
+    return issued.every((id) => certificates.find((c) => c.id === id)?.currentVersion);
+  }, 300000);
   for (const id of issued.slice(3, 5)) await request(`certificates/${id}/paused`, { paused: true }, 'PUT');
 };
 
@@ -144,7 +139,7 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await dev?.stop();
-  rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await rm(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 // The form reads the certificate by itself. The person confirms its key.
@@ -215,7 +210,7 @@ test('a leaked key is replaced first and revoked after the new version is verifi
   await go('#certificates');
   await page.wait(`[...document.querySelectorAll('#main tr')].some((r) => /fw certificate/.test(r.textContent) && /Key leaked/.test(r.textContent))`, 'the state in the list');
   await shot('05e-list-key-leaked');
-  for (let i = 0; i < 200 && !(await get('alerts')).alerts.some((x) => x.condition === 'leaked_key' && x.state === 'open'); i++) await new Promise((done) => setTimeout(done, 200));
+  await alert('leaked_key', true);
   await go('#overview');
   await says('#main', /Leaked key still valid/);
   await shot('05b-overview-leaked-key');
@@ -235,7 +230,7 @@ test('a leaked key is replaced first and revoked after the new version is verifi
   await page.click('[data-leaked=replace]');
   await confirm('Renew and deliver');
   await says('#main', /Version 2 has a different key/);
-  await says('#main', /The binding uses version 2/);
+  await says('#main', /The place uses version 2/);
   await shot('05-replaced');
   // Going back would bring the leaked key back. The dialog says so before.
   await go('#consumers/' + consumer + '?binding=' + (await binding()).id);
@@ -244,11 +239,11 @@ test('a leaked key is replaced first and revoked after the new version is verifi
   await says('#modal', /The private key of this certificate leaked\. The alert stays open until it is revoked or expired\./);
   await shot('05f-rollback-leaked-key');
   await go('#certificates/' + certificate + '?leaked=1');
-  await says('#main', /The binding uses version 2/);
+  await says('#main', /The place uses version 2/);
   // A reload keeps the steps.
   await page.eval('window.beforeReload = true; location.reload()');
   await page.wait('!window.beforeReload', 'the reload');
-  await says('#main', /The binding uses version 2, seen live\./);
+  await says('#main', /The place uses version 2, seen live\./);
   await page.click('[data-action=revoke-leaked]');
   await wait('#acknowledge');
   assert.match(await page.text('#modal'), /Key compromise/);
@@ -259,15 +254,14 @@ test('a leaked key is replaced first and revoked after the new version is verifi
   await says('#main', /Leaked key replaced/);
   await shot('06-old-version-revoked');
   assert.equal((await get('alerts')).alerts.filter((a) => a.condition === 'revoked_in_use').length, 0);
-  for (let i = 0; i < 100 && (await get('alerts')).alerts.some((a) => a.condition === 'leaked_key' && a.state === 'open'); i++) await new Promise((done) => setTimeout(done, 200));
-  assert.equal((await get('alerts')).alerts.filter((a) => a.condition === 'leaked_key' && a.state === 'open').length, 0);
+  await alert('leaked_key', false);
 });
 
 test('the overview shows the renewal and leads to its certificate', async () => {
   await go('#overview');
   await page.wait(`/fw certificate was (renewed and )?delivered to .*, seen live/.test(document.querySelector('#panel-done')?.closest('section').textContent.replace(/\\s+/g, ' '))`, 'the renewal in what was done');
   await shot('07-overview-renewed');
-  await page.click('.feed.is-done a');
+  await page.click('.feed a');
   await says('#main h1', /fw certificate/);
 });
 
@@ -312,8 +306,7 @@ test('a revoked version in use is reported, and one button replaces it', async (
   await says('#main .answer', /^Example firewall still uses a revoked certificate/);
   await page.wait(`document.querySelector('#main .primary')?.textContent.trim() === 'Renew now…'`, 'the main button');
   await shot('11-revoked-in-use');
-  // The next scheduler pass opens the alert.
-  for (let i = 0; i < 200 && !(await get('alerts')).alerts.some((x) => x.condition === 'revoked_in_use' && x.state === 'open'); i++) await new Promise((done) => setTimeout(done, 200));
+  await alert('revoked_in_use', true);
   await go('#overview');
   await says('#main', /Revoked certificate still in use/);
   assert.equal(await page.eval(`[...document.querySelectorAll('.work-row strong')].filter((e) => /revoked/i.test(e.textContent)).length`), 1, 'one item for it');
@@ -324,8 +317,7 @@ test('a revoked version in use is reported, and one button replaces it', async (
   await confirm('Renew and deliver');
   await settled('the replacement', (b) => b.deployment?.stage === 'verified' && b.deployment.versionNumber === 4 && !b.revokedInUse?.length);
   await says('#main .answer', /^Example firewall serves the right certificate/);
-  for (let i = 0; i < 50 && (await get('alerts')).alerts.some((a) => a.condition === 'revoked_in_use' && a.state === 'open'); i++) await new Promise((done) => setTimeout(done, 200));
-  assert.equal((await get('alerts')).alerts.filter((a) => a.condition === 'revoked_in_use' && a.state === 'open').length, 0);
+  await alert('revoked_in_use', false);
 });
 
 test('an order names the DNS provider that does not answer, and its repair comes before the retry', async () => {
@@ -386,12 +378,8 @@ test('a leaked key that the requester holds is not ordered again, and the page s
   assert.equal(sent.status, 201, js(sent.body));
   const { id } = sent.body;
   await request(`requests/${id}/approve`);
-  let made;
-  for (let i = 0; i < 150 && !made?.currentVersion; i++) {
-    made = (await get('certificates')).certificates.find((c) => c.name === 'Appliance portal');
-    await new Promise((done) => setTimeout(done, 200));
-  }
-  assert.equal(made?.currentVersion, 1);
+  const made = await poll('the first version', async () => (await get('certificates')).certificates.find((c) => c.name === 'Appliance portal' && c.currentVersion), 60000);
+  assert.equal(made.currentVersion, 1);
   await go('#certificates/' + made.id);
   await page.wait(`/^Appliance/.test(document.querySelector('#main h1')?.textContent || '')`, 'the certificate page');
   await more('Replace a leaked key…');

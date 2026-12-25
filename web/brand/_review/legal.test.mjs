@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
@@ -13,7 +14,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const outDir = mkdtempSync(join(tmpdir(), 'vernimp-legal-'));
 const dev = await startDevServer({ root, outDir, go: 'go' });
 let browser;
-try {
+test('the source code offer and the license texts in a browser', async () => {
   const admin = { username: 'admin', password: randomUUID() };
   assert.equal((await dev.client().call('POST', '/api/v1/bootstrap', { ...admin, token: dev.info.bootstrapToken })).status, 201);
   browser = await launch({ spki: dev.info.tlsSpkiSha256, shots: process.env.VERNIMP_LEGAL_SHOTS || join(outDir, 'screens') });
@@ -56,7 +57,9 @@ try {
   await page.shot('sidebar');
   assert.deepEqual(page.state.problems, []);
   console.log('License and source: sign-in page, legal page and sidebar passed');
-} finally {
+});
+
+after(async () => {
   await browser?.close();
   await dev.stop();
-}
+});

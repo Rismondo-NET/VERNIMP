@@ -44,8 +44,8 @@ test('switch reviews one issued candidate and saves only the reviewed pairing', 
   V.form.onSuccess(review);
   const spec = V.confirmation;
   assert.match(spec.body.text, /installed certificate stays in place/);
-  assert.match(spec.body.text, /1 other binding/);
-  assert.match(spec.body.text, /excludes this new binding/);
+  assert.match(spec.body.text, /1 other place/);
+  assert.match(spec.body.text, /excludes this new place/);
   assert.doesNotMatch(spec.body.text, /never-display/);
   assert.equal(spec.question.bindingId, 'old');
   assert.equal(spec.question.versionId, 'v2');
@@ -69,7 +69,7 @@ test('removal previews standing renewal impact and offers a separate review', as
   } };
   await V.run('remove-binding');
   assert.match(V.confirmation.body.text, /no longer cover this certificate/);
-  assert.match(V.confirmation.body.text, /1 other binding/);
+  assert.match(V.confirmation.body.text, /1 other place/);
   assert.equal(typeof V.confirmation.followUp, 'function');
   assert.equal(V.confirmation.request()[0], 'removeBinding');
 });

@@ -126,8 +126,8 @@ func mailHead(b *bytes.Buffer, id string, from *mail.Address, to []*mail.Address
 	}
 }
 
-// reportBytes writes a text part and the report files. Replies go to the
-// provider's contact address, not to the channel's sender.
+// reportBytes writes the text and the files, if there are any. Replies to a
+// report go to the provider's contact address, not to the channel's sender.
 func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Time) ([]byte, error) {
 	if strings.ContainsAny(m.mail.Subject, "\r\n\x00") || !label.MatchString(m.ID) {
 		return nil, ErrInvalid
@@ -141,8 +141,7 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 		}
 		fmt.Fprintf(&b, "\r\nReply-To: %s", reply)
 	}
-	parts := multipart.NewWriter(&b)
-	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject), parts.Boundary())
+	fmt.Fprintf(&b, "\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", mime.BEncoding.Encode("UTF-8", m.mail.Subject))
 	// The same text twice: a mail program shows the last form it knows.
 	var both bytes.Buffer
 	forms := multipart.NewWriter(&both)
@@ -162,7 +161,15 @@ func reportBytes(m Message, from *mail.Address, to []*mail.Address, now time.Tim
 	if err := forms.Close(); err != nil {
 		return nil, err
 	}
-	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())}})
+	kind := fmt.Sprintf("multipart/alternative; boundary=%q", forms.Boundary())
+	if len(m.mail.Files) == 0 {
+		fmt.Fprintf(&b, "Content-Type: %s\r\n\r\n", kind)
+		_, err := b.Write(both.Bytes())
+		return b.Bytes(), err
+	}
+	parts := multipart.NewWriter(&b)
+	fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", parts.Boundary())
+	text, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}})
 	if err != nil {
 		return nil, err
 	}

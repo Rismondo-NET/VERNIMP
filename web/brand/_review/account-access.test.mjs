@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
@@ -13,7 +14,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const outDir = mkdtempSync(join(tmpdir(), 'vernimp-account-'));
 const dev = await startDevServer({ root, outDir, go: 'go' });
 let browser;
-try {
+test('accounts, sign-in and paused requests in a browser', async () => {
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
   const post = async (path, body, status) => {
@@ -154,10 +155,12 @@ try {
   assert.equal(await page.exists('[data-action=enable-user][data-name=guest]'), false);
   await reviewPausedRequests(page, fixture, wait, closed);
   assert.deepEqual(await page.external(), []);
-} finally {
+});
+
+after(async () => {
   if (browser) await browser.close();
   await dev.stop();
-}
+});
 
 async function reviewPausedRequests(page, fixture, wait, closed) {
   const options = { disabled: true, teams: [], productionReview: true };

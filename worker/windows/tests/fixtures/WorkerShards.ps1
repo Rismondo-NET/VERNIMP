@@ -2,42 +2,60 @@
 # Deterministic shard planning and strict result aggregation for opt-in parallel
 # execution of the Windows worker Pester suite (VERNIMP_LOCAL_QA_FAST=1).
 
-function Get-WorkerTestShardWeights {
-    return @{
-        'Upgrade.Tests.ps1'              = 25.1
-        'Binary-Takeover.Tests.ps1'      = 16.2
-        'Transport.Tests.ps1'            = 16.0
-        'LdapsRecovery.Tests.ps1'        = 13.5
-        'InventoryCapacity.Tests.ps1'    = 13.2
-        'LdapsInitialization.Tests.ps1'  = 12.0
-        'AgentRoot.Tests.ps1'            = 13.0
-        'SetupWizard.Tests.ps1'          = 10.6
-        'Safety.Tests.ps1'               = 9.4
-        'Pfx.Tests.ps1'                  = 8.2
-        'WindowsTargets.Tests.ps1'       = 8.1
-        'Guards.Tests.ps1'               = 6.6
-        'ServiceTargets.Tests.ps1'       = 150.0
-        'HttpSysApp.Tests.ps1'           = 6.0
-        'Discovery.Tests.ps1'            = 4.9
-        'Roles.Tests.ps1'                = 3.6
-        'ClockWait.Tests.ps1'            = 3.2
-        'Services.Tests.ps1'             = 2.9
-        'HeldBindings.Tests.ps1'         = 1.2
-        'Operations.Tests.ps1'           = 2.4
-        'IisWrites.Tests.ps1'            = 2.2
-        'Adcs.Tests.ps1'                 = 1.9
-        'SystemPaths.Tests.ps1'          = 1.5
-        'SetupLdapsConsent.Tests.ps1'    = 1.5
-        'Dns.Tests.ps1'                  = 1.1
-        'FailureReasons.Tests.ps1'       = 0.9
-        'Bindings.Tests.ps1'             = 0.7
-        'CertificateDetails.Tests.ps1'   = 0.6
-        'UnattendedSetup.Tests.ps1'      = 0.5
-        'InventoryDetailsFit.Tests.ps1'  = 0.4
-        'WindowsTargetsNative.Tests.ps1' = 0.2
-        'SetupAgent.Tests.ps1'           = 0.1
-        'WorkerShards.Tests.ps1'         = 0.2
+# Seconds under Windows PowerShell 5.1 and PowerShell 7 on the four cores of a CI
+# machine. The first column and the sums of the second are half of what the run of
+# 2026-12-24 took with eight processes at a time. Upgrade and the two Binary files
+# are estimates. The suite prints the seconds of every file, so a later run can replace these.
+function Get-WorkerTestShardWeights([string] $Shell = 'powershell.exe') {
+    $seconds = @{
+        'Binary-Takeover'       = @(350, 0)
+        'Binary-Journal'        = @(240, 240)
+        'ServiceTargets'        = @(503, 133)
+        'Upgrade'               = @(300, 52)
+        'Pfx'                   = @(165, 26)
+        'AgentRoot'             = @(90, 31)
+        'Transport'             = @(76, 44)
+        'HttpSysApp'            = @(41, 12)
+        'InventoryCapacity'     = @(37, 15)
+        'SystemPaths'           = @(28, 43)
+        'SetupWizard'           = @(24, 14)
+        'Guards'                = @(21, 17)
+        'Discovery'             = @(20, 8)
+        'LdapsRecovery'         = @(20, 23)
+        'AdcsDevices'           = @(19, 20)
+        'Adcs'                  = @(19, 9)
+        'LdapsInitialization'   = @(16, 22)
+        'WindowsTargets'        = @(14, 8)
+        'AdcsDirectory'         = @(13, 7)
+        'ClockWait'             = @(12, 8)
+        'Safety'                = @(10, 17)
+        'IisWrites'             = @(9, 3)
+        'Roles'                 = @(7, 2)
+        'Services'              = @(6, 2)
+        'Dns'                   = @(5, 6)
+        'FailureReasons'        = @(5, 5)
+        'Operations'            = @(4, 2)
+        'Bindings'              = @(3, 2)
+        'CertificateDetails'    = @(3, 2)
+        'SetupLdapsConsent'     = @(3, 3)
+        'InventoryDetailsFit'   = @(2, 1)
+        'SetupAdcsConsent'      = @(1, 4)
+        'HeldBindings'          = @(1, 1)
+        'SetupAgent'            = @(1, 1)
+        'UnattendedSetup'       = @(1, 1)
+        'WindowsTargetsNative'  = @(1, 1)
+        'WorkerShards'          = @(1, 1)
     }
+    $weights = @{}
+    foreach ($name in $seconds.Keys) { $weights[$name + '.Tests.ps1'] = [double]$seconds[$name][[int]($Shell -ceq 'pwsh.exe')] }
+    return $weights
+}
+
+function Get-WorkerOneShellTestNames {
+    # What is under test here runs in Windows PowerShell 5.1 in every case. The cases in
+    # which the shell of the test writes or reads the state itself are in Binary-Journal,
+    # which both shells run.
+    return @('Binary-Takeover.Tests.ps1')
 }
 
 function Get-WorkerHostStateTestNames {
@@ -134,6 +152,47 @@ function Split-WorkerTestShards {
         throw 'Shard partition does not match discovered test files.'
     }
     return @($shards)
+}
+
+function Get-WorkerTestPlan {
+    # The shards of both shells, the longest first. With parts, each machine
+    # makes the same plan and takes its own shards.
+    param(
+        [Parameter(Mandatory)] [string[]] $TestFiles,
+        [string] $Part = '1/1'
+    )
+    $number, $parts = $Part.Split('/') | ForEach-Object { [int]$_ }
+    if ($number -lt 1 -or $number -gt $parts) { throw "There is no part $Part." }
+    $oneShell = Get-WorkerOneShellTestNames
+    $all = @(foreach ($shell in @(
+        @{ Name = 'powershell.exe'; Label = 'ps51'; Shards = 5; Files = $TestFiles },
+        @{ Name = 'pwsh.exe'; Label = 'ps7'; Shards = 3; Files = @($TestFiles | Where-Object { $oneShell -notcontains [IO.Path]::GetFileName($_) }) }
+    )) {
+        foreach ($shard in @(Split-WorkerTestShards -TestFiles $shell.Files -PureShardCount $shell.Shards -Weights (Get-WorkerTestShardWeights $shell.Name))) {
+            [PSCustomObject]@{ Shell = $shell.Name; ShardId = '{0}-s{1}' -f $shell.Label, $shard.Index; Kind = $shard.Kind; Weight = $shard.Weight; Files = $shard.Files }
+        }
+    })
+    $load = [double[]]::new($parts)
+    foreach ($shard in @($all | Sort-Object @{ Expression = 'Weight'; Descending = $true }, @{ Expression = 'ShardId' })) {
+        $least = 0
+        for ($i = 1; $i -lt $parts; $i++) { if ($load[$i] -lt $load[$least]) { $least = $i } }
+        $load[$least] += $shard.Weight
+        if ($least -eq $number - 1) { $shard }
+    }
+}
+
+function Format-WorkerTestFiles([string[]] $Files) {
+    return (@($Files | ForEach-Object { [IO.Path]::GetFileName($_) -replace '\.Tests\.ps1\z' }) -join ', ')
+}
+
+function Get-WorkerTestProgress([string[]] $Files, [string] $Output) {
+    # Pester runs the files in the given order and names each one when it is done.
+    $done = @($Files | Where-Object { $Output -match ('(?m)\[[+-]\] ' + [regex]::Escape($_)) })
+    $left = @($Files | Where-Object { $done -notcontains $_ })
+    $text = 'Done: ' + $(if ($done.Count -gt 0) { Format-WorkerTestFiles $done } else { 'none' })
+    if ($left.Count -gt 0) { $text += '. Running: ' + (Format-WorkerTestFiles $left[0]) }
+    if ($left.Count -gt 1) { $text += '. Not reached: ' + (Format-WorkerTestFiles $left[1..($left.Count - 1)]) }
+    return $text
 }
 
 function Merge-WorkerShardResults {

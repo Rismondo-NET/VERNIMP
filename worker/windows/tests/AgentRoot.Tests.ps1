@@ -8,6 +8,7 @@ BeforeAll {
     . "$base/State.ps1"
     . "$base/Windows.ps1"
     . "$base/Agent.ps1"
+    . "$PSScriptRoot/fixtures/Bridge.ps1"
     Assert-WorkerRuntime
     Initialize-WorkerTls
     $exe = $env:VERNIMP_WORKER_FIXTURE
@@ -28,18 +29,20 @@ BeforeAll {
     $server.StartInfo.RedirectStandardOutput = $true
     $server.StartInfo.RedirectStandardError = $true
     $null = $server.Start()
-    function Read-FixtureLine([int] $Milliseconds = 15000) {
+    # Read all the time, or the fixture stops at its next message once the pipe is full.
+    $serverErrors = $server.StandardError.ReadToEndAsync()
+    function Read-FixtureLine([string] $Command = 'start') {
         $read = $server.StandardOutput.ReadLineAsync()
-        if (!$read.Wait($Milliseconds)) { throw 'loopback fixture timed out' }
-        if ([string]::IsNullOrEmpty($read.Result)) { throw ('loopback fixture exited: ' + $server.StandardError.ReadToEnd()) }
+        if (!$read.Wait(120000)) { throw ('loopback fixture timed out on ' + $Command) }
+        if ([string]::IsNullOrEmpty($read.Result)) { $null = $serverErrors.Wait(5000); throw ('loopback fixture exited on ' + $Command + ': ' + $(if ($serverErrors.IsCompleted) { $serverErrors.Result })) }
         return $read.Result
     }
     function Read-Fixture([string] $Command) {
         $server.StandardInput.WriteLine($Command)
         $server.StandardInput.Flush()
-        return (Read-FixtureLine)
+        return (Read-FixtureLine $Command)
     }
-    $setup = (Read-FixtureLine 60000) | ConvertFrom-Json
+    $setup = (Read-FixtureLine) | ConvertFrom-Json
     function New-TestRoot([string] $Text) { return [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($Text)) }
     $installationRoot = New-TestRoot $setup.root
     $tenantRoot = New-TestRoot $setup.tenantroot
@@ -60,7 +63,8 @@ BeforeAll {
     try { $empty.Open('ReadWrite') } finally { $empty.Dispose() }
     $made = [Collections.Generic.List[object]]::new()
     # An enrolled and confirmed agent that was installed with this root.
-    function New-TestAgent([string] $Name, $Root) {
+    # Waiting: only its request is sent.
+    function New-TestAgent([string] $Name, $Root, [switch] $Waiting) {
         $directory = [IO.Directory]::CreateDirectory((Join-Path $TestDrive $Name)).FullName
         Step-TestTime 0.02 # each enrollment in its own window of the shared address
         $clock = New-WorkerClock
@@ -79,6 +83,7 @@ BeforeAll {
             receipt = $agent.State.receipt; csr = [Convert]::ToBase64String($csr.Der) }
         $answer.Status | Should -Be 202
         Save-WorkerPending $context $agent.State $answer.Value
+        if ($Waiting) { return $agent }
         Read-Fixture ('confirm ' + $agent.State.id + ' ' + $csr.Fingerprint) | Should -BeExactly 'ok'
         $answer = Invoke-WorkerRequest $context 'claim' @{ receipt = $agent.State.receipt }
         $answer.Status | Should -Be 200
@@ -202,6 +207,63 @@ Describe 'The root of an agent of a tenant' {
         (Send-TestPoll $agent 'ready').Status | Should -Be 204
     }
 }
+Describe 'The settings that the name of the setup selects' {
+    BeforeAll {
+        $steps = [Management.Automation.Language.Parser]::ParseFile("$base/setup/Steps.ps1", [ref]$null, [ref]$null)
+        foreach ($name in @('Read-SetupName', 'Read-SetupConfiguration', 'Get-SetupSettings', 'Get-SetupKept', 'Test-SetupOtherRoot')) {
+            . ([scriptblock]::Create($steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $false).Extent.Text))
+        }
+        $root = Get-WorkerSha256 $tenantRoot.RawData
+        $url = ([Uri]$setup.url).AbsoluteUri
+        $port = ([Uri]$setup.url).Port
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'setup')).FullName
+    }
+    It 'come from the server, as often as asked, and only with the root of the name' {
+        $named = Read-SetupName "C:\Downloads\VERNIMP-Setup_127.0.0.1_${port}_$($root.Substring(0, 16)) (1).exe"
+        foreach ($ask in @($named.Fingerprint, $root)) {
+            $settings = Get-SetupSettings $named.ServerUrl $ask $folder
+            $settings.ServerUrl | Should -BeExactly $url
+            $settings.Fingerprint | Should -BeExactly $root
+            (Read-WorkerRoot (Join-Path $folder 'vernimp-root.pem') $root).Dispose()
+        }
+        # Another root that starts the same, a root that is not served, and the root of the installation.
+        foreach ($other in @(($root.Substring(0, 16) + '0' * 48), ('0' * 16), (Get-WorkerSha256 $installationRoot.RawData))) {
+            { Get-SetupSettings $url $other $folder } | Should -Throw 'setup_unknown'
+        }
+    }
+    It 'are refused with another address in them, and a server that is not there is no answer' {
+        Read-Fixture 'port 9' | Should -BeExactly 'ok'
+        try { { Get-SetupSettings $url $root $folder } | Should -Throw 'setup_unknown' }
+        finally { Read-Fixture "port $port" | Should -BeExactly 'ok' }
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start(); $closed = $listener.LocalEndpoint.Port; $listener.Stop()
+        { Get-SetupSettings "https://127.0.0.1:$closed/" $root $folder } | Should -Throw 'setup_unreachable'
+    }
+    It 'show the setup of another customer at the same address, and the agent here works on' {
+        $other = Get-WorkerSha256 ([Convert]::FromBase64String($setup.otherroot))
+        $named = Read-SetupName "C:\Downloads\VERNIMP-Setup_127.0.0.1_${port}_$($other.Substring(0, 16)).exe"
+        $active = New-TestAgent 'moved.lab.test' $installationRoot
+        (Switch-WorkerRoot $active.Context $active.State $setup.tenantroot 10000 $false $storeName).Status | Should -Be 200
+        $agents = @((New-TestAgent 'waiting.lab.test' $tenantRoot -Waiting), (New-TestAgent 'active.lab.test' $tenantRoot), $active)
+        foreach ($suspended in @($false, $true)) {
+            if ($suspended) {
+                Read-Fixture 'suspend' | Should -BeExactly 'ok'
+                { Get-SetupSettings $named.ServerUrl $named.Fingerprint $folder } | Should -Throw 'setup_unknown'
+            } else {
+                $settings = Get-SetupSettings $named.ServerUrl $named.Fingerprint $folder
+                $settings.Fingerprint | Should -BeExactly $other
+            }
+            foreach ($agent in $agents) {
+                $kept = Get-SetupKept $agent.Context.Directory
+                $kept.Address | Should -BeExactly $named.ServerUrl
+                Test-SetupOtherRoot $kept $named.Fingerprint | Should -BeTrue
+                Test-SetupOtherRoot $kept (Get-SetupSettings $url $root $folder).Fingerprint | Should -BeFalse
+            }
+        }
+        (Send-TestPoll $agents[1] 'ready').Status | Should -Be 204
+        (Invoke-WorkerRequest $agents[0].Context 'claim' @{ receipt = $agents[0].State.receipt }).Status | Should -Be 202
+    }
+}
 Describe 'An identity that has ended' {
     It 'is only good for a new one, and after 30 days only once the host is reinstated' {
         $agent = New-TestAgent 'ended.lab.test' $installationRoot
@@ -290,32 +352,15 @@ function New-WorkerClock {
     return $clock
 }
 '@).Replace('__STORE__', $storeName).Replace('__HOURS__', $time.File))
-        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
-        $info = [Diagnostics.ProcessStartInfo]::new($powershell, ('-NoLogo -NoProfile -NonInteractive -File "' + (Join-Path $code 'Binary-Worker.ps1') + '"'))
-        $info.WorkingDirectory = $state
-        $info.UseShellExecute = $false
-        $info.RedirectStandardInput = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
         $script:bridge = $null
         function Start-Bridge {
-            $script:bridge = [Diagnostics.Process]::Start($info)
-            $script:bridgeErrors = $script:bridge.StandardError.ReadToEndAsync()
+            $script:bridge = Start-TestBridge $code $state
             return Send-Bridge @{ action = 'init' }
         }
-        function Stop-Bridge {
-            try { $script:bridge.StandardInput.Close() } catch { }
-            if (!$script:bridge.WaitForExit(30000)) { $script:bridge.Kill(); $script:bridge.WaitForExit() }
-            $script:bridge.Dispose()
-        }
+        function Stop-Bridge { Stop-TestBridge $script:bridge; $script:bridge = $null }
         function Send-Bridge([hashtable] $Request) {
-            $script:bridge.StandardInput.WriteLine((ConvertTo-Json -InputObject $Request -Compress))
-            $script:bridge.StandardInput.Flush()
-            $read = $script:bridge.StandardOutput.ReadLineAsync()
-            if (!$read.Wait(90000)) { throw 'bridge timed out' }
-            if ([string]::IsNullOrEmpty($read.Result)) { $null = $script:bridgeErrors.Wait(5000); throw ('bridge exited on ' + $Request.action + ': ' + $script:bridgeErrors.Result) }
             $reply = @{}
-            foreach ($property in (ConvertFrom-Json -InputObject $read.Result).PSObject.Properties) { $reply[$property.Name] = $property.Value }
+            foreach ($property in (Send-TestBridge $script:bridge $Request).PSObject.Properties) { $reply[$property.Name] = $property.Value }
             return $reply
         }
         $poll = @{ action = 'poll'; version = '1.1.43'; budget_ms = 10000; agent_updates = $true; agent_root = 'ready' }

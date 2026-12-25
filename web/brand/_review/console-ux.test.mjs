@@ -1,6 +1,7 @@
 // Headless Edge against the local devserver, with a different read-only session
 // fixture for each role. --screens uses an isolated temporary directory.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { deviceRequestWalk } from './device-request-walk.mjs';
 import { settingsWalk } from './settings-walk.mjs';
@@ -10,7 +11,7 @@ import { deliveryMaintenanceWalk } from './delivery-maintenance-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 import { systemRule } from './system-answer.mjs';
 
-await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
+test('console-ux', () => runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
   const setAnswers = (answers, extra = []) => {
     const rules = Object.entries(answers).map(([path, body]) => ({
       match: (url, method) => method === 'GET' && new URL(url).pathname === '/api/v1/' + path,
@@ -69,7 +70,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       'console/names': { names: [] }, 'setup-guide': { finished: false }, certificates: { certificates: [] }, incidents: { incidents: [] }, jobs: { jobs: [] }, 'device-requests': { items: [] }, consumers: { consumers: [] },
       'ca-profiles': { caProfiles: [] }, 'dns-profiles': { dnsProfiles: [] }, 'connection-profiles': { connectionProfiles: [] },
       alerts: { alerts: [] }, deployments: { deployments: [] }, 'backup-status': { lastBackup: null },
-      'notification-channels': { channels: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
+      'notification-channels': { channels: [] }, 'notification-rules': { rules: [] }, teams: { teams: [] }, approvals: { approvals: [] }, hosts: { hosts: [] },
       'hosts/enrollment-codes': { items: [] },
       'discovery/summary': { total: 0, byFinding: {} }, updates: { hold: { active: false }, installedVersion: 'test' },
       adapters: { adapters: [] }, 'team-access': { teams: [] }, requests: { requests: [] }, 'requests/options': { teams: [] },
@@ -173,7 +174,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
         await page.click('#find-task');
         await page.fill('#task-query', 'download agent');
         await page.key('Enter', 13, '\r');
-        await page.wait("location.hash === '#systems?show=agents' && document.querySelector('#modal-title')?.textContent === 'Download an agent'", 'package chooser', 5000);
+        await page.wait("location.hash === '#systems?show=agents' && document.querySelector('#modal-title')?.textContent === 'Install an agent'", 'package chooser', 5000);
         assert.equal(page.requests.some((request) => new URL(request.url).pathname.startsWith('/api/v1/agent-packages/')), false);
         await page.key('Escape', 27);
         const codePath = '/api/v1/hosts/enrollment-codes';
@@ -181,7 +182,8 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
           match: (url, method) => method === 'POST' && new URL(url).pathname === codePath,
           fulfill: { code: 201, body: { id: 'bulk-test', name: 'Test batch', environment: 'staging', code: 'fixture-only', uses: 0 } },
         }]);
-        await page.click('[data-action=agent-codes]');
+        await page.click('[data-action=agent-downloads]');
+        await page.click('#setup-more details:last-child > summary');
         await page.click('#modal [data-action=new-enrollment-code]');
         await page.wait("document.querySelector('#host-enrollment-code-name')", 'bulk code form');
         await page.fill('#host-enrollment-code-name', 'Test batch');
@@ -533,7 +535,7 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
       await setAnswers(readiness);
       await page.goto(dev.info.url + '/?fixture=readiness#overview');
       await page.wait("document.querySelector('#panel-renews')", 'renewal summary', 5000);
-      assert.equal(await page.text('#panel-renews'), '1 of 2 renews by itself');
+      assert.equal(await page.text('#renews-itself'), '1 of 2 renews by itself');
       assert.match(await page.text('.work-rows'), /Shop waits for an approval/);
       assert.equal(await page.text('[data-action=standing-approval]'), 'Approve delivery…');
       const apps = Array.from({ length: 14 }, (_, i) => ({
@@ -747,4 +749,4 @@ await runConsoleWalk('console-ux', async ({ page, dev, capture, phase }) => {
     await page.key('Escape', 27);
   }
   phase('overview');
-});
+}));

@@ -20,6 +20,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/authn"
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 )
 
 // A daemon runs the real serving loop on real ports, including TLS, the
@@ -36,17 +37,6 @@ type daemon struct {
 	ready    chan net.Addr
 	done     chan struct{}
 	err      error
-}
-
-// freeAddress is a port nobody uses now.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 func startDaemon(t *testing.T, listen string) *daemon {
@@ -217,7 +207,7 @@ func (d *daemon) uses(key string, value any, source string) {
 }
 
 func TestDaemonAppliesSavedSettingsAndTriesANewAddress(t *testing.T) {
-	first := freeAddress(t)
+	first := freeaddress.New(t)
 	d := startDaemon(t, first)
 
 	// An edit of the administrator-owned file cannot enter the running
@@ -253,7 +243,7 @@ func TestDaemonAppliesSavedSettingsAndTriesANewAddress(t *testing.T) {
 
 	// A new port and address: tried at once, confirmed only through the new
 	// address.
-	second := freeAddress(t)
+	second := freeaddress.New(t)
 	_, port, _ := net.SplitHostPort(second)
 	public := "https://console.lab.test:" + port
 	d.save(map[string]any{"listen": second, "public_url": public}, 200)
@@ -279,7 +269,7 @@ func TestDaemonAppliesSavedSettingsAndTriesANewAddress(t *testing.T) {
 	}
 
 	// A change that is taken back returns to the confirmed values.
-	third := freeAddress(t)
+	third := freeaddress.New(t)
 	_, port, _ = net.SplitHostPort(third)
 	d.save(map[string]any{"listen": third, "public_url": "https://console.lab.test:" + port}, 200)
 	d.origin = "https://console.lab.test:" + port
@@ -310,7 +300,7 @@ func TestSettingsCommandsShowAndResetBesideTheService(t *testing.T) {
 			t.Errorf("accepted %q", args)
 		}
 	}
-	listen := freeAddress(t)
+	listen := freeaddress.New(t)
 	d := startDaemon(t, listen)
 	d.save(map[string]any{"tick_seconds": 7, "staging_zones": []string{"lab.example.test"}}, 200)
 	d.wait(listen)

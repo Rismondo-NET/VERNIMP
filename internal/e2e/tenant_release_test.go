@@ -40,6 +40,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/splitrecovery"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/entradouble"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/samldouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/testutil/workerdouble"
 	"github.com/Rismondo-NET/VERNIMP/internal/vault"
@@ -443,14 +444,6 @@ func (s *releaseSite) gone(c *client, certs ...string) {
 	s.expect(c.must(200, "GET", "/api/v1/audit/verify", nil), "ok", true)
 }
 
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	cellOK(t, err)
-	defer l.Close()
-	return l.Addr().String()
-}
-
 // newReleaseSite initializes a server the way the installer does and creates
 // the first administrator with the printed token.
 func newReleaseSite(t *testing.T) (*releaseSite, func()) {
@@ -459,13 +452,13 @@ func newReleaseSite(t *testing.T) (*releaseSite, func()) {
 	for _, dir := range []string{"data", "key"} {
 		cellOK(t, os.Mkdir(filepath.Join(w.dir, dir), 0700))
 	}
-	listen := freeAddress(t)
+	listen := freeaddress.New(t)
 	w.cfg = app.Config{Database: filepath.Join(w.dir, "data", "vernimp.db"), KEKFile: filepath.Join(w.dir, "key", "kek"), Listen: listen, PublicURL: "https://" + listen,
 		AllowedHosts: []string{"127.0.0.1"}, DeviceAllowCIDRs: []string{"127.0.0.2/32"}, TickSeconds: 1}
 	w.srv = &httptest.Server{URL: w.cfg.PublicURL}
 	var printed bytes.Buffer
 	cellOK(t, app.Init(w.ctx, w.cfg, app.InitOptions{Stdout: &printed, Log: logging.New(w.logs, slog.LevelWarn), Clock: clock.Real(), Version: releaseVersion}))
-	w.cfg.WorkerListen = freeAddress(t) // enabled after the installation, as documented
+	w.cfg.WorkerListen = freeaddress.New(t) // enabled after the installation, as documented
 	a, err := app.New(w.ctx, w.cfg, releaseOptions(w.logs))
 	cellOK(t, err)
 	w.app = a

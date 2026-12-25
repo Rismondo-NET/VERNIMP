@@ -17,9 +17,9 @@ To turn the inspection off or on again, run `sudo vernimp-agent allow --service-
 
 ## Set up a delivery
 
-1. Choose **Manage with VERNIMP** beside the certificate. **Open services** lists the services that are ready. The others are listed with the reason.
-2. Choose the service, the consumer and the certificate. The binding form opens with the unit, the file paths, their owner and mode, and the port from the configuration. Check them before you save.
-3. Preview and deliver as described in [Inspect and confirm before delivery](README.md#inspect-and-confirm-before-delivery).
+1. Choose **Manage with VERNIMP** beside the certificate. **Add a certificate** opens with this service chosen. The other services of the computer are listed too, those that cannot be used with the reason.
+2. Choose the names and the certificate authority, or a certificate that VERNIMP already manages. The unit, the file paths, their owner and mode, and the port come from the configuration of the service. Check them in the review.
+3. Start it there, or preview and deliver as described in [Inspect and confirm before delivery](README.md#inspect-and-confirm-before-delivery).
 
 To allow a service from the list, use its ID:
 

@@ -308,6 +308,9 @@ func (s *Service) SetPolicy(ctx context.Context, actor string, days int) error {
 	})
 }
 
+// MatchExpired asks for certificates without a held version that a service still used after their end.
+const MatchExpired = "expired"
+
 type SightingFilter struct {
 	Finding   string
 	Match     string
@@ -345,12 +348,21 @@ func (s *Service) Sightings(ctx context.Context, f SightingFilter) ([]Sighting, 
 type Summary struct {
 	Total     int            `json:"total"`
 	ByFinding map[string]int `json:"byFinding"`
+	// ExpiredInUse is 0 when no scan is active: what was seen once is no news.
+	ExpiredInUse int `json:"expiredInUse"`
 }
 
 func (s *Service) Summary(ctx context.Context) (Summary, error) {
 	out := Summary{ByFinding: map[string]int{}}
+	var scans bool
+	if err := s.DB.SQL().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery_scan_jobs WHERE paused=0)`).Scan(&scans); err != nil {
+		return out, err
+	}
 	err := s.visitSightings(ctx, SightingFilter{Match: "outside"}, func(x Sighting) bool {
 		out.Total++
+		if scans && x.usedAfterEnd() {
+			out.ExpiredInUse++
+		}
 		counted := make(map[string]bool, len(x.Findings))
 		for _, finding := range x.Findings {
 			if counted[finding.Code] {
@@ -362,6 +374,11 @@ func (s *Service) Summary(ctx context.Context) (Summary, error) {
 		return true
 	})
 	return out, err
+}
+
+// usedAfterEnd leaves out replaced certificates and those only a public log knows. They expire too, and nobody has to act.
+func (x *Sighting) usedAfterEnd() bool {
+	return x.SourceID == NetworkSource && x.latestAtPlace && x.LastSeen.After(x.NotAfter)
 }
 
 func (s *Service) visitSightings(ctx context.Context, f SightingFilter, visit func(Sighting) bool) error {
@@ -402,11 +419,16 @@ func (s *Service) visitSightings(ctx context.Context, f SightingFilter, visit fu
 		}
 		x.ChainPEM = ""
 		x.Match = matches.match(x)
-		if f.Match == "outside" && x.Match.Status == "matched" {
-			continue
-		}
-		if f.Match != "" && f.Match != "outside" && x.Match.Status != f.Match {
-			continue
+		switch f.Match {
+		case "":
+		case "outside", MatchExpired:
+			if x.Match.Status == "matched" || f.Match == MatchExpired && !x.usedAfterEnd() {
+				continue
+			}
+		default:
+			if x.Match.Status != f.Match {
+				continue
+			}
 		}
 		x.assess(now, days, matches.keys)
 		x.Findings = unexpectedIssuers(x.Findings, x.Facts, watches)
@@ -531,6 +553,7 @@ func (x *Sighting) assess(now time.Time, days int, keys keyIndex) {
 
 type Managed struct {
 	CertificateID string        `json:"certificateId"`
+	Name          string        `json:"name"`
 	VersionID     string        `json:"versionId"`
 	Fingerprint   string        `json:"fingerprint"`
 	Findings      []cause.Cause `json:"findings"`
@@ -555,7 +578,7 @@ func (s *Service) Managed(ctx context.Context) ([]Managed, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.certificate_id,v.id,v.fingerprint,v.leaf_pem,v.chain_pem
+	rows, err := s.DB.SQL().QueryContext(ctx, `SELECT v.certificate_id,c.name,v.id,v.fingerprint,v.leaf_pem,v.chain_pem
 		FROM certificates c JOIN versions v ON v.id=(SELECT id FROM versions WHERE certificate_id=c.id ORDER BY created_ms DESC,rowid DESC LIMIT 1)
 		WHERE c.archived=0 ORDER BY c.name,c.id`)
 	if err != nil {
@@ -567,7 +590,7 @@ func (s *Service) Managed(ctx context.Context) ([]Managed, error) {
 	for rows.Next() {
 		var m Managed
 		var leafPEM, chainPEM string
-		if err := rows.Scan(&m.CertificateID, &m.VersionID, &m.Fingerprint, &leafPEM, &chainPEM); err != nil {
+		if err := rows.Scan(&m.CertificateID, &m.Name, &m.VersionID, &m.Fingerprint, &leafPEM, &chainPEM); err != nil {
 			return nil, err
 		}
 		certs, err := pki.ParseCertificatesPEM([]byte(leafPEM + "\n" + chainPEM))

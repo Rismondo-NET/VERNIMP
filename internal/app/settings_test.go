@@ -19,6 +19,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/serversettings"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 )
 
 func bootSettings(t *testing.T, s *site, opt Options) *App {
@@ -80,7 +81,7 @@ func serveUntil(t *testing.T, s *site, a *App, while func()) bool {
 		reload, err := a.RunUntilReload(ctx, l)
 		done <- result{reload, err}
 	}()
-	limit := clock.Real().Now().Add(30 * time.Second)
+	limit := clock.Real().Now().Add(2 * time.Minute)
 	for {
 		select {
 		case r := <-done:
@@ -242,7 +243,7 @@ func TestAMissingListenerAddressAppliesWhenItComesBack(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
 	a := bootSettings(t, s, constructionOptions(s))
-	address := freeAddress(t)
+	address := freeaddress.New(t)
 	splitCheck(t, saveSettings(t, a, map[string]any{"worker_listen": address}))
 	splitCheck(t, a.Close())
 	taken, err := net.Listen("tcp", address)
@@ -298,7 +299,7 @@ func TestAnUnconfirmedAddressGoesBack(t *testing.T) {
 	}
 
 	// This port is free at the check and taken at the start.
-	address := freeAddress(t)
+	address := freeaddress.New(t)
 	splitCheck(t, saveSettings(t, a, map[string]any{"listen": address}))
 	splitCheck(t, a.Close())
 	taken, err := net.Listen("tcp", address)

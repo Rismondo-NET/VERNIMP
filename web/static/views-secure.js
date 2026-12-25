@@ -115,6 +115,9 @@
   // What a person chose on a system page, kept while the page is open in this tab: going back finds it again.
   // It holds no secret.
   const drafts = new Map();
+  /** The names of the places as each connection reported them in this window. The server keeps only what selects a place. */
+  const reported = new Map();
+  const placeOf = ({ setup, kinds }, p) => logic.placeText(kinds, p, (!p.system || p.system === setup.review.system) && reported.get(setup.connectionProfileId));
 
   async function systemData({ connection, host, team, setup }) {
     if (api.isSample()) return { refused: true };
@@ -180,6 +183,7 @@
     try {
       const answer = await load('connectionInventory', { id: connection.id });
       let places = logic.connectionPlaces({ answer, adapter, connection, managed });
+      reported.set(connection.id, logic.rowNames(places));
       if (!places.length) places = unread().places;
       // A place that did not name its certificate still serves one where VERNIMP connects anyway.
       const own = places.find((p) => !p.certificate?.names.length && p.controlChannel && p.check !== 'readback');
@@ -210,11 +214,11 @@
     const left = Date.parse(notAfter) - clock.now();
     return html`<span title="${date(notAfter)}">${left <= 0 ? html`${chip('error', state.label)} ${state.text}` : left < SOON ? html`${chip('warning', 'Expires soon')} ${state.text}` : `Expires ${state.text}`}</span>`;
   }
-  const certificateToday = (p) => {
+  const certificateToday = (p, issuer) => {
     const c = p.certificate;
     if (!c) return html`<span class="muted">${p.read ? 'No certificate selected' : 'Not read'}</span>`;
     return html`<span class="break">${c.certificateName || c.title || 'Certificate without a name'}${c.names.length > 1 && !c.certificateName && html` <span class="muted">+${c.names.length - 1}</span>`}</span>
-      <small class="break">${c.selfSigned ? 'Self-signed' : c.issuer || ''}</small>`;
+      <small class="break">${c.selfSigned ? 'Self-signed' : issuer(c.issuer, '')}</small>`;
   };
   const CHECKS = {
     target: 'Checked at the address of the connection.',
@@ -234,7 +238,7 @@
       ${V.snippets.markup(allow, p.key)}`;
   }
 
-  function placeRow(draft, p, names) {
+  function placeRow(draft, p, names, issuer) {
     const on = draft.chosen.has(p.key);
     const id = 'place-' + draft.places.indexOf(p);
     const problem = draft.placeErrors[p.key];
@@ -242,7 +246,7 @@
     return html`<li class="secure-place ${on ? 'is-on' : ''}">
       <label class="secure-pick"><input type="checkbox" id="${id}" data-place="${p.key}" ${on && html`checked`} />
         <span class="secure-name">${placeName(p)}</span>
-        <span class="secure-now">${certificateToday(p)}</span>
+        <span class="secure-now">${certificateToday(p, issuer)}</span>
         <span class="secure-when">${p.certificate?.notAfter && ends(p.certificate.notAfter)}</span></label>
       ${on && html`<div class="secure-check">${!p.endpoint ? html`<p>${CHECKS[p.check]}</p>`
         : editing ? html`<div class="secure-address" role="group" aria-label="Address of ${p.label}">
@@ -281,6 +285,7 @@
     if (isReading(draft)) return html`<p class="secure-wait" role="status">${read.state === 'asking' ? html`Waiting for ${data.name} to report its services. This can take a minute.${data.host?.last_seen && html` It last reported ${when(data.host.last_seen)}.`}` : html`Reading which certificates ${data.name} uses…`}</p>`;
     const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
     const managed = draft.places.filter((p) => p.managed && !p.managed.unfinished);
+    const issuer = V.ui.issuers(open.map((p) => p.certificate?.issuer));
     const unfinished = draft.places.filter((p) => p.managed?.unfinished);
     const blocked = draft.places.filter((p) => !p.managed && (p.reason || !p.kind));
     const kinds = read.state === 'failed' && read.cause && !draft.manual ? [] : logic.fillInKinds({ adapter: data.adapter, platform: platformOf(data) });
@@ -298,7 +303,7 @@
       ${(!failed || draft.manual) && html`
         ${unfinished.length > 0 && html`<p class="secure-label">Not finished</p><ul class="secure-list">${unfinished.map((p) => { const s = p.managed.unfinished; return html`<li><a class="secure-row" href="${s.id ? setupHref(s.id) : '#certificates/' + encodeURIComponent(p.managed.certificateId)}">
           <span class="secure-name">${placeName(p)}<small>${p.managed.certificateName} was not delivered here yet</small></span><span class="secure-tail">${s.id && chip(...setupState(s))}<span class="secure-go">Continue</span></span></a></li>`; })}</ul>`}
-        ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names))}</ul>`
+        ${open.length > 0 ? html`<ul class="secure-places" aria-label="Places on ${data.name}">${open.map((p) => placeRow(draft, p, names, issuer))}</ul>`
           : !unfinished.length && (!kinds.length || managed.length) ? html`<p class="secure-note"><strong>${managed.length ? 'VERNIMP already renews every certificate it found here.' : 'No place for a certificate was found.'}</strong></p>` : ''}
         ${kinds.length > 0 && typedPlaceMarkup(data, draft, kinds, open.length === 0)}
         ${managed.length > 0 && html`<details class="secure-more" data-detail="secure-managed"><summary>${count(managed.length, 'place')} VERNIMP already renews</summary>
@@ -517,9 +522,8 @@
         const open = draft.places.filter((p) => !p.managed && !p.reason && p.kind);
         if (params.place && arrives()) {
           const { kind, params: wanted } = logic.parseKey(params.place);
-          // A link may name only the kind of place. Then the one place of that kind is meant, or the person fills it in.
           const same = open.filter((p) => p.kind === kind);
-          const at = !Object.keys(wanted).length && same.length === 1 ? same[0].key : logic.placeKey(kind, wanted);
+          const at = logic.linkedPlace(draft.places, kind, wanted);
           const manifest = !draft.places.some((p) => p.key === at) && model.bindingKinds({ agentPlatform: platformOf(data) }, data.adapter).find((k) => k.kind === kind);
           if (manifest?.params?.some((p) => !wanted[p] && !manifest.optional_params?.includes(p))) Object.assign(draft, { typedKind: kind, typedOpen: !same.length });
           else if (manifest) { draft.places.push(logic.typedPlace(manifest, wanted, { connection: target, managed: data.managed })); draft.manual = true; }
@@ -755,9 +759,10 @@
   const problemBlock = (p, more) => V.causes.block(p.code ? causeOf(p) : null, { text: p.message, here: location.hash, ...more });
 
   /** What one approval allows, with the names of what it is about. */
-  function approvalWords(a, { setup, kinds }) {
+  function approvalWords(a, data) {
+    const { setup } = data;
     const r = setup.review;
-    const place = r.places[a.place] && logic.placeText(kinds, r.places[a.place]);
+    const place = r.places[a.place] && placeOf(data, r.places[a.place]);
     const certificate = html`<strong>${r.certificate.name}</strong>`;
     switch (a.action) {
       case 'enable_worker_delivery': return html`Let VERNIMP change certificates on <strong>${r.system}</strong>`;
@@ -808,13 +813,14 @@
     }
   }
 
-  function renewalWords(r, kinds) {
+  function renewalWords(data) {
+    const r = data.setup.review;
     if (!r.unattended && r.production.length) return r.certificate.id ? 'Each new version waits for an approval before it is installed here.' : 'Each renewal waits for an approval.';
     const more = r.standing && reached(r) > r.places.length;
     const added = r.previous && reached(r) - r.previous.places;
     const actions = r.previous ? r.standing.actions.filter((a) => !r.previous.actions.includes(a)) : [];
     return html`${r.certificate.signedByHand ? 'Request each new version and upload it before this one expires. VERNIMP reminds you. It then goes to' : 'By itself, in time before it expires. Each new version goes to'} ${more ? html`these ${reached(r)} places:
-        <ul class="plain">${r.standing.places.map((p) => html`<li>${p.system}, ${logic.placeText(kinds, p)}</li>`)}${r.standing.others > 0 && html`<li>${count(r.standing.others, 'place')} of other teams</li>`}</ul>` : 'the same places.'}
+        <ul class="plain">${r.standing.places.map((p) => html`<li>${p.system}, ${placeOf(data, p)}</li>`)}${r.standing.others > 0 && html`<li>${count(r.standing.others, 'place')} of other teams</li>`}</ul>` : 'the same places.'}
       ${r.standing && html`<small>${r.standing.expiresAt ? html`The approval ends ${date(r.standing.expiresAt)}.` : 'The approval has no end date.'}</small>`}
       ${r.previous && html`<small>${added > 0 ? `${added === 1 ? 'This place joins' : `These ${added} places join`} the approval that exists for its renewal.` : 'There is an approval for this already.'}
         ${actions.length > 0 && ` It then also covers: ${list(actions.map((a) => (V.approvals.ACTION_WORDS[a] || a).toLowerCase()))}.`}${r.previous.approverDisabled && ' Whoever gave it may no longer approve, so yours replaces it.'}
@@ -822,11 +828,12 @@
   }
 
   /** What is lost for good, named before anyone confirms it. The adapter says why, and what helps. */
-  function lossWords(r, kinds) {
+  function lossWords(data) {
+    const r = data.setup.review;
     const lost = r.places.filter((p) => p.replaces);
     return lost.length > 0 && html`<div class="notice secure-loss">${lost.map((p) => {
       const { issuer, notAfter, fingerprint, notice } = p.replaces;
-      const where = r.places.length > 1 ? html` for ${logic.placeText(kinds, p)}` : '';
+      const where = r.places.length > 1 ? html` for ${placeOf(data, p)}` : '';
       if (!notice) return html`<p><strong>There is no certificate yet${where}.</strong> VERNIMP can replace the new one later, but it does not remove it again.</p>`;
       return html`<p><strong>${fingerprint ? html`The certificate used now${where} cannot be brought back` : html`This cannot be undone${where}`}.</strong>
         ${fingerprint && html`It is${issuer && html` from ${issuer} and`} valid until ${date(notAfter)} (fingerprint <code>${fingerprint.slice(0, 16).toUpperCase().match(/../g).join(':')}…</code>). `}${notice}</p>`;
@@ -836,10 +843,11 @@
   const beyondTeam = (r) => r.beyondTeam.length > 0 && html`<p class="notice">This goes beyond what ${r.ownerTeam} may do: ${list(r.beyondTeam)}. Only a global administrator can go on with it.</p>`;
 
   /** The facts a person agrees to, all from the review of the server. */
-  function reviewFacts({ setup, kinds }) {
+  function reviewFacts(data) {
+    const { setup, kinds } = data;
     const r = setup.review;
     const c = r.certificate;
-    const text = (p) => logic.placeText(kinds, p);
+    const text = (p) => placeOf(data, p);
     const effectOf = (p) => kinds.get(p.kind)?.effect || 'No restart. The system switches to the new certificate.';
     const effects = [...new Set(r.places.map(effectOf))];
     const own = r.port ? html`<code>${model.addressOf(r)}</code>` : r.system;
@@ -856,7 +864,7 @@
       ['During the change', effects.length === 1 ? effects[0] : html`<ul class="plain">${effects.map((what) => html`<li>${list(r.places.filter((p) => effectOf(p) === what).map(text))}: ${what}</li>`)}</ul>`],
       ['Afterwards', html`${live.length > 0 && html`VERNIMP connects to ${live.map((x, i) => html`${i > 0 && (i === live.length - 1 ? ' and ' : ', ')}${x}`)} and checks that the new certificate is served.`}
         ${quiet.length > 0 && html`${live.length > 0 && html`<br>${list(quiet.map(text))}: `}VERNIMP reads the setting back. ${quiet.some((p) => p.check === 'none') ? 'It has no address to check the result over the network.' : 'The network does not show it.'}`}`],
-      ['Renewal', renewalWords(r, kinds)],
+      ['Renewal', renewalWords(data)],
       V.approvals.agentsRow(r.agents),
       ['Production', r.production.length ? html`${V.ui.label('Production', 'warning')} ${list(r.production.map((o) => `${objectWords[o.type] || ''} ${o.name}`.trim()))}`
         : `No. Nothing here is marked as production.${c.issuerEnvironment === 'staging' ? ' Browsers do not trust a certificate from a staging authority.' : ''}`],
@@ -878,7 +886,7 @@
     return html`<form id="secure-confirm" class="secure-confirm" novalidate>
       ${lapsed && html`<p class="notice">An approval for this ${{ revoked: 'was revoked', rejected: 'was rejected' }[lapsed.state] || 'expired'} ${when(lapsed.at)}, before it was used.</p>`}
       ${again && html`<p class="notice"><strong>Read this once more.</strong> ${again.message}</p>`}
-      ${lossWords(setup.review, data.kinds)}
+      ${lossWords(data)}
       ${draft && setup.review.production.length > 0 && (!setup.plan.unattended || approvals.some((a) => a.action === 'standing')) && html`<label class="secure-dns"><input type="checkbox" id="secure-unattended" ${setup.plan.unattended && html`checked`} /><span>Renew and install by itself</span></label>`}
       ${approvals.length > 0 && html`<h3 class="secure-label">${allowed ? 'With this you approve' : 'This needs approval'}</h3>
         <ul class="secure-approvals">${allows(setup).map((a) => html`<li>${approvalWords(a, data)}</li>`)}</ul>`}
@@ -897,7 +905,7 @@
     if (setup.state !== 'draft' && setup.needs !== 'approval') return '';
     return panel('Review', html`${setup.review.places.length > 0 && reviewFacts(data)}
       ${!setup.mayManage && setup.state === 'draft' ? html`<p>${setup.author} prepared this. An administrator, or a manager of the team that owns it, can start it.</p>`
-        : problems.length ? html`${problems.map((p) => problemBlock(p, { extra: setup.review.places.length > 1 && setup.review.places[p.place] && html`<p>${logic.placeText(data.kinds, setup.review.places[p.place])}</p>` }))}
+        : problems.length ? html`${problems.map((p) => problemBlock(p, { extra: setup.review.places.length > 1 && setup.review.places[p.place] && html`<p>${placeOf(data, setup.review.places[p.place])}</p>` }))}
           <div class="actions">${button('Discard', { action: 'secure-discard', data: { id: setup.id }, tone: 'link' })}${linkButton('Change', changeHref(setup), 'primary')}</div>`
         : confirmMarkup(data)}`);
   }
@@ -960,7 +968,7 @@
 
   /** One step in words. The state is the server's; the certificate adds times and names. */
   function stepText(step, data) {
-    const { setup, cert, kinds } = data;
+    const { setup, cert } = data;
     const issuer = setup.review.certificate.issuer || 'The authority';
     const row = rowOf(step, data);
     const waits = step.action === 'approve' ? 'Waits for an approval.' : step.action === 'confirm' && 'Waits for you. See the review above.';
@@ -978,7 +986,7 @@
         const { consumer, binding } = row || {};
         const worker = consumer?.worker;
         const seen = binding?.endpoints?.find((e) => e.fingerprintMatch);
-        return [logic.placeText(kinds, p), waits || (step.state === 'seen' ? seen ? html`${binding.deployment?.boundAt && html`Installed ${when(binding.deployment.boundAt)}. `}<code>${model.addressOf(seen)}</code> serves the new certificate. Seen ${when(seen.checkedAt)}.` : 'The new certificate is served.'
+        return [placeOf(data, p), waits || (step.state === 'seen' ? seen ? html`${binding.deployment?.boundAt && html`Installed ${when(binding.deployment.boundAt)}. `}<code>${model.addressOf(seen)}</code> serves the new certificate. Seen ${when(seen.checkedAt)}.` : 'The new certificate is served.'
           : step.state === 'done' ? setup.review.places[step.place]?.check === 'none' ? 'Installed. Not checked over the network, because VERNIMP has no address for it.' : 'Installed and read back on the system. The network does not show it.'
           : step.state === 'working' ? worker?.last_seen && clock.now() - Date.parse(worker.last_seen) > 3 * 60e3 ? html`Waiting for ${worker.hostname}. Its agent last reported ${when(worker.last_seen)}.` : 'Installing and checking…'
           : step.opensAt && html`Waits for the maintenance window${consumer && html` of <a href="#consumers/${encodeURIComponent(consumer.id)}">${consumer.name}</a>`}, which opens ${when(step.opensAt)}.`)];

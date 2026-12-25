@@ -1,12 +1,13 @@
 // From the link that the installer prints to a signed-in console, against the real local server.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { CONTRAST, OVERFLOW } from './layout-audit.mjs';
 
 const admin = { username: 'first.admin', password: 'correct-horse-battery' };
 const NEW_LINK = 'sudo /opt/vernimp/current/vernimp-installer setup-link';
 
-await runConsoleWalk('first-administrator', async ({ page, dev, capture, phase }) => {
+test('first-administrator', () => runConsoleWalk('first-administrator', async ({ page, dev, capture, phase }) => {
   const { url, bootstrapToken: token } = dev.info;
   const form = (what) => page.wait(`document.querySelector('#bootstrap-form')`, what, 5000);
   const type = async (values = admin) => {
@@ -224,4 +225,4 @@ await runConsoleWalk('first-administrator', async ({ page, dev, capture, phase }
   assert.match(await page.text('#sign-in-status'), /already set up, so the link is not needed/);
   assert.equal(await page.eval(`location.hash`), '');
   phase('signed in');
-});
+}));

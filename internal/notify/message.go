@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,8 +28,12 @@ type Message struct {
 	ExpiryWindow   *ExpiryWindow `json:"expiry_window,omitempty"`
 	Group          *AlertGroup   `json:"group,omitempty"`
 	Report         *ReportRef    `json:"customer_report,omitempty"`
-	mail           *customer.Copy
-	removed        bool // the object of the alert is gone
+	// Overview is what a summary of everything says. Its mail has nothing else.
+	Overview *Overview `json:"overview,omitempty"`
+	// Recipient replaces those of the mail channel for one single mail.
+	Recipient string `json:"recipient,omitempty"`
+	mail      *customer.Copy
+	removed   bool // the object of the alert is gone
 }
 
 // AlertGroup lists the alerts of one kind that share a message.
@@ -78,11 +83,15 @@ type DigestItem struct {
 	At     time.Time     `json:"at"`
 	URL    string        `json:"url"`
 	Cause  *MessageCause `json:"cause,omitempty"`
+	event  string        // that was collected
 }
 
 const ConditionFailed = "notification_failed"
 
 func (m Message) plainText() string {
+	if m.Overview != nil {
+		return m.mail.Text
+	}
 	var b strings.Builder
 	if m.Object != nil {
 		fmt.Fprintf(&b, "%s: %s\n", objectWord(m.Object.Type), m.Object.Name)
@@ -105,8 +114,15 @@ func (m Message) plainText() string {
 	if m.ExpiryWindow != nil {
 		b.WriteString(m.ExpiryWindow.text())
 	}
-	fmt.Fprintf(&b, "\nConsole: %s\n", m.URL)
-	return b.String()
+	// The sentences of a cause and its evidence carry times as the API does.
+	text := isoTime.ReplaceAllStringFunc(b.String(), func(v string) string {
+		at, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return v
+		}
+		return date(at)
+	})
+	return fmt.Sprintf("%s\nConsole: %s\n", text, m.URL)
 }
 
 func (g AlertGroup) text(shared *MessageCause) string {
@@ -164,4 +180,8 @@ func writeCause(b *strings.Builder, c *MessageCause) {
 	}
 }
 
-func date(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+var isoTime = regexp.MustCompile(`\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z\b`)
+
+// date is how a message writes a time. Its reader has no console that shows it
+// in local time.
+func date(t time.Time) string { return t.UTC().Format("2 January 2006, 15:04 UTC") }

@@ -81,7 +81,7 @@ test('Targets describes installed services and their proof before a connection i
   assert.match(result, /Configuration only/);
   assert.match(result, /public endpoint/);
   assert.match(result, /Without an endpoint/);
-  assert.match(result, /Enroll the host/);
+  assert.match(result, /Enroll the computer/);
   assert.equal(view.calls.some(({ options }) => options?.body), false);
   assert.match(await consoleViews({ setupGuide }).review(), /Could not load supported services/);
   assert.match(await consoleViews({ setupGuide, adapters: { adapters: [] } }).review(), /No delivery adapters/);

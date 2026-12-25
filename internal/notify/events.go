@@ -183,6 +183,9 @@ func (s *Service) observeAlert(ctx context.Context, tx *sql.Tx, a audit.Event, a
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_alert_state WHERE object_type=? AND object_id=? AND condition=?`, args...); err != nil {
 			return err
 		}
+		if stringField(a.Detail, "reason") == audit.AlertReplaced {
+			return nil // The other alert has its own message.
+		}
 		m.Event = Resolved
 		m.Subject = "Resolved: " + m.Object.Name
 		m.Cause = &MessageCause{Code: m.Cause.Code, Severity: "info", Summary: "The alert is no longer open. It reported: " + m.Cause.Summary, Evidence: m.Cause.Evidence}
@@ -264,7 +267,7 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 	}
 	var throttled bool
 	sent := map[string]bool{}
-	for _, r := range rs {
+	for i, r := range rs {
 		if !slices.Contains(r.Events, m.Event) {
 			continue
 		}
@@ -275,7 +278,10 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 		if !ok {
 			continue
 		}
-		if condition != nil && !throttled {
+		// The record of each channel limits the messages about silent computers.
+		// Summaries have none and keep the hourly limit.
+		recorded := aboutSilence(m) && r.Delivery != Collected
+		if condition != nil && !throttled && !recorded {
 			key := *condition
 			if m.Event == Resolved {
 				key += ":resolved" // keep one resolution without consuming the opening allowance
@@ -283,6 +289,9 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 			allowed, err := s.throttle(ctx, tx, *m.Object, key, m.OccurredAt)
 			if err != nil {
 				return err
+			}
+			if !allowed && aboutSilence(m) {
+				continue
 			}
 			if !allowed {
 				if m.Event == Resolved {
@@ -315,7 +324,13 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 				continue
 			}
 			sent[id] = true
-			msg, err := s.queueRule(ctx, tx, r, id, m)
+			var also []Rule
+			if aboutSilence(m) {
+				if also, err = alsoSending(ctx, tx, rs[i+1:], id, m); err != nil {
+					return err
+				}
+			}
+			msg, err := s.queueRule(ctx, tx, r, id, m, also...)
 			if err != nil {
 				return err
 			}
@@ -327,6 +342,21 @@ func (s *Service) route(ctx context.Context, tx *sql.Tx, m Message, condition *s
 		}
 	}
 	return nil
+}
+
+// alsoSending returns the rules that would send this message to the channel too.
+func alsoSending(ctx context.Context, tx *sql.Tx, rs []Rule, channel string, m Message) (also []Rule, err error) {
+	for _, r := range rs {
+		if r.Delivery == Collected || !slices.Contains(r.Events, m.Event) || !slices.Contains(r.ChannelIDs, channel) {
+			continue
+		}
+		if _, ok, err := r.limit(ctx, tx, m); err != nil {
+			return nil, err
+		} else if ok {
+			also = append(also, r)
+		}
+	}
+	return also, nil
 }
 
 func (s *Service) throttle(ctx context.Context, tx *sql.Tx, o Object, condition string, at time.Time) (bool, error) {
@@ -659,7 +689,7 @@ func evidence(ev map[string]any) map[string]string {
 	}
 	for _, k := range []string{"due_at", "expires_at", "previous_expires_at", "renewal_starts_at", "issued_at", "next_attempt_at", "served_until"} {
 		if t, err := time.Parse(time.RFC3339, stringField(ev, k)); err == nil {
-			out[k] = date(t)
+			out[k] = t.UTC().Format(time.RFC3339)
 		}
 	}
 	// A failed order names its provider. The page of the certificate does too.

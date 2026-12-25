@@ -22,6 +22,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/clock"
 	"github.com/Rismondo-NET/VERNIMP/internal/scep"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 )
 
 func TestESTListenAddressIsChecked(t *testing.T) {
@@ -49,14 +50,6 @@ func TestESTListenAddressIsChecked(t *testing.T) {
 			t.Errorf("address for %q and %q = %q, want %q", tc.listen, tc.public, got, tc.want)
 		}
 	}
-}
-
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	splitCheck(t, err)
-	defer l.Close()
-	return l.Addr().String()
 }
 
 // runEST opens the EST listener of a, as RunUntilReload does.
@@ -191,7 +184,7 @@ func TestESTStaysInItsTenant(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, opt := splitSite(t, 3)
-	s.cfg.PublicURL, s.cfg.ESTListen = "https://console.lab.test:8443", freeAddress(t)
+	s.cfg.PublicURL, s.cfg.ESTListen = "https://console.lab.test:8443", freeaddress.New(t)
 	a, err := New(ctx, s.cfg, opt)
 	splitCheck(t, err)
 	closed := false
@@ -283,7 +276,7 @@ func TestOneClientCannotCloseTheESTListener(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
 	cfg := s.cfg
-	cfg.PublicURL, cfg.ESTListen = "https://console.lab.test:8443", freeAddress(t)
+	cfg.PublicURL, cfg.ESTListen = "https://console.lab.test:8443", freeaddress.New(t)
 	a, err := New(t.Context(), cfg, constructionOptions(s))
 	splitCheck(t, err)
 	defer a.Close()

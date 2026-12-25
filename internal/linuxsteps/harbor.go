@@ -20,9 +20,9 @@ func (j *job) harborRefusal() string {
 	case !slices.Contains(j.service.Configs, u.Config):
 		return "The place of harbor.yml is not known, so the steps are not known."
 	case u.Layout != linuxservices.LayoutPEM || u.Key == "" || u.Key == u.Certificate || u.Chain != "":
-		return "Harbor needs a PEM file with the certificate and its chain, and a separate file with the key. Set them in harbor.yml, then inspect the host again."
+		return "Harbor needs a PEM file with the certificate and its chain, and a separate file with the key. Set them in harbor.yml, then inspect the computer again."
 	case u.CertFile == nil || u.KeyFile == nil:
-		return "The agent could not read the owner and mode of the current files. Check that they exist, then inspect the host again."
+		return "The agent could not read the owner and mode of the current files. Check that they exist, then inspect the computer again."
 	}
 	return ""
 }
@@ -80,7 +80,7 @@ func (j *job) harbor(report *workerchan.LinuxServices, uids, gids []int) []Step 
 		}
 	}
 	steps = append(steps, grant, Step{Title: "Set up the delivery in VERNIMP",
-		Text: "Add a binding of the type Linux PEM certificate and key files, with " + cert + " for the certificate with its chain and " + key + " for the key. Then deliver. VERNIMP writes the files and does not restart Harbor, so Harbor keeps the previous certificate until the next step."})
+		Text: "Add a place of the type Linux PEM certificate and key files, with " + cert + " for the certificate with its chain and " + key + " for the key. Then deliver. VERNIMP writes the files and does not restart Harbor, so Harbor keeps the previous certificate until the next step."})
 	run := Step{Title: "After each delivery, let Harbor read the new files",
 		Text: "Do this after every renewal too. The script applies every change in harbor.yml since its last run, not only the certificate, and it writes the configuration of Harbor again. Changes that somebody made in the generated files are lost. " +
 			"Harbor is then unavailable until all of its containers run again. Continue only if each command succeeds.",
@@ -92,7 +92,7 @@ func (j *job) harbor(report *workerchan.LinuxServices, uids, gids []int) []Step 
 			{Text: "Start Harbor again.", Command: compose("up", "-d")},
 			{Text: "Check that every container runs.", Command: compose("ps")},
 		},
-		Undo: &Undo{Text: "Roll the binding back in VERNIMP, which restores the previous files. Then run the commands of this step again."}}
+		Undo: &Undo{Text: "Roll the delivery back in VERNIMP, which restores the previous files. Then run the commands of this step again."}}
 	if len(u.Names) > 0 && u.Port > 0 {
 		at := u.Names[0] + ":" + strconv.Itoa(u.Port)
 		run.Commands = append(run.Commands, Command{Text: "Compare the fingerprint with the version in VERNIMP.",

@@ -3,6 +3,7 @@ package notify
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -14,20 +15,25 @@ import (
 
 // A broken link, a firewall rule or the agent port of this server silences many
 // computers within minutes. Each keeps its own alert, so that teams,
-// environments and tenants see theirs and no others. The overview shows one row
-// for all of them.
+// environments and tenants see theirs and no others. What a person gets about
+// them is joined: one message, one row on the overview, one reminder.
 //
-// This starts at groupFrom, as for joint messages, however large the installation
+// This starts at groupFrom, as for any alerts, however large the installation
 // is: a share would call 5 of 2,000 single cases. Its size only decides what is
 // said about the cause.
 const (
 	conditionSilent = "host_silent"
 
+	// crowdLimit is above every fleet one server can have.
+	crowdLimit = 5000
 	// crowdGap is the longest pause between two alerts of one crowd. Old
 	// alerts of computers that nobody uses any more stay apart from it.
 	crowdGap = 10 * time.Minute
 	// lateAfter is more than two polls. Such a computer is about to go silent.
 	lateAfter = 90 * time.Second
+	// A message waits this long for others of its kind, see silenceWait.
+	silenceHeld = 2 * time.Minute
+	returnHeld  = 5 * time.Minute
 )
 
 // SilentTogether finds the crowds in alerts of silent computers, given when
@@ -201,4 +207,208 @@ func networkOf(address string) string {
 		return ""
 	}
 	return p.String()
+}
+
+func aboutSilence(m Message) bool {
+	return m.Object != nil && m.Object.Type == "worker_host" && m.Cause != nil && m.Cause.Code == conditionSilent
+}
+
+// silenceWait is how long a message about a silent computer, or about its
+// return, stays in the outbox, so that others can go with it. The first one that
+// is due takes all along, see group.
+func silenceWait(m Message) time.Duration {
+	switch {
+	case !aboutSilence(m) || strings.HasPrefix(m.EventID, "reminder:"):
+		return 0
+	case m.Event == Resolved:
+		return returnHeld
+	}
+	return silenceHeld
+}
+
+// endAlone says whether the rule wants the end of a silence without a failure
+// told before.
+func (r Rule) endAlone() bool {
+	return slices.Contains(r.Events, Resolved) && !slices.Contains(r.Events, Failure)
+}
+
+// holdSilence sets when a message about a silent computer is due. A failure also
+// waits until an hour after the channel was last told of one of this computer,
+// and an end without a failure told until an hour after the last end.
+func holdSilence(ctx context.Context, tx *sql.Tx, channel, id string, m Message) error {
+	_, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=max(next_ms+?,coalesce(
+ (SELECT CASE WHEN ?=? THEN told_ms WHEN open=0 THEN ended_ms END+? FROM notification_silence WHERE channel_id=? AND host_id=?),0)) WHERE id=?`,
+		silenceWait(m).Milliseconds(), m.Event, Failure, alertInterval.Milliseconds(), channel, m.Object.ID, id)
+	return err
+}
+
+// silenceStands says whether a queued message about a silent computer is still
+// true. A failure must be about the silence that lasts. An end must be the
+// latest one, and the channel must wait for it, unless the rule wants the end
+// alone or this one may have arrived already and is repeated.
+func silenceStands(ctx context.Context, tx *sql.Tx, channel string, rule Rule, m Message, repeat bool) (ok bool, err error) {
+	const alert = `EXISTS(SELECT 1 FROM alerts WHERE object_type='worker_host' AND object_id=? AND condition=? AND `
+	at := store.Ms(m.OccurredAt)
+	if m.Event != Resolved {
+		err = tx.QueryRowContext(ctx, `SELECT `+alert+`state='open' AND opened_ms<=?)`, m.Object.ID, conditionSilent, at).Scan(&ok)
+		return ok, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT NOT `+alert+`(state='open' OR closed_ms>?))
+ AND (? OR EXISTS(SELECT 1 FROM notification_silence WHERE channel_id=? AND host_id=? AND open=1))`,
+		m.Object.ID, conditionSilent, at, repeat || rule.endAlone(), channel, m.Object.ID).Scan(&ok)
+	return ok, err
+}
+
+// recordSilence keeps what a channel was told, or may have been told, by a
+// message about one or many silent computers. A record without an open silence
+// is of use only for the hourly limits.
+func recordSilence(ctx context.Context, tx *sql.Tx, a attempt, now time.Time) error {
+	told, ended := store.Ms(now), int64(0)
+	if a.m.Event == Resolved {
+		told, ended = 0, told
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notification_silence(channel_id,host_id,told_ms,ended_ms,open)
+ SELECT channel_id,json_extract(payload,'$.object.id'),?2,?3,?2>0 FROM notification_outbox WHERE json_extract(payload,'$.object.type')='worker_host'
+  AND id IN (SELECT ?1 UNION ALL SELECT j.value FROM notification_outbox g,json_each(g.route_rule,'$.members') j WHERE g.id=?1)
+ ON CONFLICT(channel_id,host_id) DO UPDATE SET told_ms=max(told_ms,excluded.told_ms),ended_ms=max(ended_ms,excluded.ended_ms),open=excluded.open`, a.id, told, ended); err != nil {
+		return err
+	}
+	if told > 0 {
+		// A computer can be back before this was known. Its end was queued as one
+		// without a failure told, and waits no longer for the hour of the last end.
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_outbox SET next_ms=min(next_ms,created_ms+?) WHERE next_ms>? AND state='pending' AND channel_id=? AND event=?
+ AND json_extract(payload,'$.cause.code')=? AND json_extract(payload,'$.object.id') IN (SELECT host_id FROM notification_silence WHERE channel_id=? AND open=1)`,
+			returnHeld.Milliseconds(), told, a.channel, Resolved, conditionSilent, a.channel); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM notification_silence WHERE open=0 AND max(told_ms,ended_ms)<=?`, store.Ms(now.Add(-alertInterval)))
+	return err
+}
+
+// presentHosts are the computers that were neither revoked nor removed.
+func presentHosts(ctx context.Context, q store.Querier) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM worker_hosts WHERE deleted_ms IS NULL AND state<>'revoked'`)
+	if err != nil {
+		return nil, err
+	}
+	present := map[string]bool{}
+	_, err = listRows(rows, func(r rowScanner) (id string, err error) {
+		err = r.Scan(&id)
+		present[id] = true
+		return
+	})
+	return present, err
+}
+
+// sayTogether puts what the computers have in common in front of their list.
+func (s *Service) sayTogether(ctx context.Context, tx *sql.Tx, m *Message, hosts []string, limited bool) error {
+	verb, _, _ := strings.Cut(m.Subject, ": ")
+	if m.Event != Resolved {
+		what, err := s.Silence(ctx, tx, hosts, true, limited)
+		if err != nil {
+			return err
+		}
+		m.Subject, m.Title, m.NextAction, m.URL = verb+": "+what.Title, what.Title, what.NextStep, s.consoleLink(what.Page)
+		m.Cause.Summary = what.Summary
+		if !what.Since.IsZero() {
+			m.Cause.Summary += " No contact since " + date(what.Since) + "."
+		}
+		return nil
+	}
+	present, err := presentHosts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	back := 0
+	for _, id := range hosts {
+		if present[id] {
+			back++
+		}
+	}
+	if back == 0 {
+		return nil // no return: the alerts ended because a person took the computers out
+	}
+	m.Title, m.URL = returned(back), s.consoleLink(silentHostList)
+	m.Subject, m.Cause.Summary = verb+": "+m.Title, "Their alerts are no longer open."
+	if gone := len(hosts) - back; gone > 0 {
+		m.Cause.Summary = fmt.Sprintf("These alerts are no longer open. Computers that were revoked or removed: %d.", gone)
+	}
+	m.NextAction = "Open the list of silent computers to see whether others are still without contact."
+	return nil
+}
+
+func returned(n int) string {
+	if n == 1 {
+		return "1 computer contacts VERNIMP again"
+	}
+	return fmt.Sprintf("%d computers contact VERNIMP again", n)
+}
+
+// joinSilence makes one entry of every crowd in the open alerts of a summary.
+func (s *Service) joinSilence(ctx context.Context, q store.Querier, items []DigestItem, limited bool) ([]DigestItem, error) {
+	return foldSilence(items, false, nil, func(hosts []string, first *DigestItem) error {
+		what, err := s.Silence(ctx, q, hosts, true, limited)
+		first.Detail, first.URL = what.Title, s.consoleLink(what.Page)
+		first.Cause.Summary = what.Summary + " " + what.NextStep
+		return err
+	})
+}
+
+// joinSilenceEvents does the same for what happened since the last summary.
+// That is over, so it says nothing about the cause. The end of a computer that
+// was revoked or removed is no return and stays as it is.
+func (s *Service) joinSilenceEvents(ctx context.Context, q store.Querier, items []DigestItem) ([]DigestItem, error) {
+	present, err := presentHosts(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, resolved := range []bool{false, true} {
+		items, err = foldSilence(items, resolved, present, func(hosts []string, first *DigestItem) error {
+			first.Detail = fmt.Sprintf("Failure: %d computers lost contact", len(hosts))
+			if resolved {
+				first.Detail = "Resolved: " + returned(len(hosts))
+			}
+			first.URL, first.Cause.Summary = s.consoleLink(silentHostList), first.Detail+"."
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+// foldSilence replaces every crowd of failures, or of returns, by one item.
+func foldSilence(items []DigestItem, resolved bool, present map[string]bool, join func([]string, *DigestItem) error) ([]DigestItem, error) {
+	var at []int
+	var opened []time.Time
+	for i, item := range items {
+		if aboutSilence(Message{Object: &item.Object, Cause: item.Cause}) && (item.Cause.Severity == "info") == resolved && (!resolved || present[item.Object.ID]) {
+			at, opened = append(at, i), append(opened, item.At)
+		}
+	}
+	drop := map[int]bool{}
+	out := slices.Clone(items)
+	for _, crowd := range SilentTogether(opened) {
+		var hosts []string
+		for _, k := range crowd {
+			hosts = append(hosts, items[at[k]].Object.ID)
+		}
+		slices.Sort(hosts)
+		if hosts = slices.Compact(hosts); len(hosts) < groupFrom {
+			continue
+		}
+		for _, k := range crowd[1:] {
+			drop[at[k]] = true
+		}
+		first := &out[at[crowd[0]]]
+		first.Object = Object{Type: "system", ID: "computers", Name: "Computers"}
+		first.Cause = &MessageCause{Code: conditionSilent, Severity: first.Cause.Severity}
+		if err := join(hosts, first); err != nil {
+			return nil, err
+		}
+	}
+	i := -1
+	return slices.DeleteFunc(out, func(DigestItem) bool { i++; return drop[i] }), nil
 }

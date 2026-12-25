@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/notify"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
 )
 
@@ -47,6 +49,22 @@ type actReason struct {
 	Decision bool   `json:"decision"`
 }
 
+// agentTrouble is the alert that says what workerchan.Channel.Trouble names. The
+// state of a system does not wait until the alert opens. A wrong clock has no
+// alert of its own; the page of the system says it. A silent agent is not here:
+// its open alert is among the incidents, so state and alert begin together.
+func agentTrouble(h fleetHost) string {
+	switch h.trouble {
+	case "copied":
+		return cause.HostIdentityCopied
+	case "restore":
+		return cause.HostSuspended
+	case "setup", "reinstate", "returns":
+		return cause.HostIdentityExpired
+	}
+	return ""
+}
+
 type agentView struct {
 	State      string  `json:"state"`
 	LastSeenAt *string `json:"lastSeenAt"`
@@ -65,6 +83,7 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 	c := condition{paused: len(f.members[id]) > 0}
 	var places []int
 	var certificates []string
+	var trouble string
 	for _, member := range f.members[id] {
 		consumer := f.consumers[member]
 		v.Consumers = append(v.Consumers, nameRef{member, consumer.Name})
@@ -99,6 +118,8 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 			if h.state == "pending" {
 				c.act, c.decision, v.Reason = true, true, &actReason{"New computer", true}
 			}
+			trouble = agentTrouble(h)
+			c.act = c.act || trouble != ""
 		}
 	}
 	// Nobody said what it is, so it is treated as production.
@@ -133,6 +154,9 @@ func (s *Server) systemView(f *fleet, id string) systemDetail {
 	v.Place = f.reasonPlace(v.Status, places)
 	if v.Status.Code != "act" {
 		v.Reason = nil
+	} else if v.Reason == nil && len(out.Incidents) == 0 {
+		title, _ := notify.Words(store.Alert{Condition: trouble, ObjectType: "worker_host"})
+		v.Reason = &actReason{title, false}
 	} else if v.Reason == nil {
 		v.Reason = &actReason{out.Incidents[0].Title, c.decision}
 	}

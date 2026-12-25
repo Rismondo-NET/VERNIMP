@@ -1,12 +1,13 @@
 // Search (Ctrl+K) in a browser: groups with a count, every result within reach, where a result leads, the keyboard,
 // and what happens to answers that are late, superseded or missing. Last, the three states of the alerts drawer.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
 const at = '2026-12-11T09:00:00Z';
 
-await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
+test('search', () => runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   const fingerprint = '1a2b3c4d' + '5e'.repeat(28);
   const version = (number, notAfter) => ({ id: `ver_${number}`, number, issuedAt: '2026-09-01T08:00:00Z', notAfter, fingerprint: number === 1 ? fingerprint : String(number).repeat(64), serial: `0${number}` });
   const cert = { id: 'cert_portal', name: 'Customer portal', names: ['portal.example.test'], environment: 'lab', state: 'valid',
@@ -100,7 +101,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await says('132 results');
   assert.deepEqual(asked, [{ q: 'portal' }]);
   assert.deepEqual(await page.eval(`[...document.querySelectorAll('#task-objects h3')].map((h) => h.textContent)`),
-    ['Certificates 120', 'Services 1', 'Hosts 1', 'Requests 1', 'Jobs 1', 'Open alerts 1', 'Approvals 2', 'CA profiles 2', 'DNS providers 1', 'Teams 1', 'Notification channels 1']);
+    ['Certificates 120', 'Services 1', 'Computers 1', 'Requests 1', 'Jobs 1', 'Open alerts 1', 'Approvals 2', 'CA profiles 2', 'DNS providers 1', 'Teams 1', 'Notification channels 1']);
   const text = await page.text('#task-objects');
   assert.match(text, /Old portal[\s\S]*Archived · portal-old\.example\.test/);
   assert.match(text, /Edge gateway · Customer portal/);
@@ -163,7 +164,11 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
     window.fetch = async (url, options) => {
       if (window.gated && String(url).includes('/api/v1/search')) {
         await new Promise((open) => window.gates.push({ open, options }));
-        if (window.deaf) return real(url, { ...options, signal: undefined });
+        if (window.deaf) {
+          const answer = await real(url, { ...options, signal: undefined }), body = await answer.text();
+          window.arrived = (window.arrived || 0) + 1;
+          return new Response(body, answer);
+        }
       }
       return real(url, options);
     };
@@ -181,9 +186,10 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait('window.gates.length === 2', 'the second question', 3000);
   assert.equal(await page.eval('window.gates[0].options.signal.aborted'), true, 'the first question is cancelled');
   await page.eval('window.gates[1].open()');
-  await says('No results. Searched tasks, pages, certificates, systems, services, watched services, hosts');
+  await says('No results. Searched tasks, pages, certificates, systems, services, watched services, computers');
   await page.eval('window.gates[0].open()');
-  await page.eval('new Promise((done) => setTimeout(done, 300))');
+  await page.wait('window.arrived === 2', 'the late answer');
+  await page.idle();
   assert.equal(await page.exists('#task-objects a'), false, 'the late answer is dropped');
   await looks('search-none');
   await page.eval('window.gated = false');
@@ -215,7 +221,7 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
   await page.wait(`document.querySelector('[data-kind=host] a')`, 'the host', 5000);
   assert.deepEqual(await links('host'), ['#hosts?host=host_1']);
   await page.fill('#task-query', 'nothing like it');
-  await says('No results. Searched tasks, pages, certificates, systems, services, hosts, requests, jobs, open alerts, and approvals.');
+  await says('No results. Searched tasks, pages, certificates, systems, services, computers, requests, jobs, open alerts, and approvals.');
   await close();
   phase('team');
 
@@ -245,4 +251,4 @@ await runConsoleWalk('search', async ({ page, dev, capture, phase }) => {
     await page.scheme('light');
   }
   phase('alerts drawer');
-});
+}));

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/letsencrypt/challtestsrv"
+	"github.com/letsencrypt/pebble/v2/acme"
 	"github.com/letsencrypt/pebble/v2/ca"
 	"github.com/letsencrypt/pebble/v2/db"
 	"github.com/letsencrypt/pebble/v2/va"
@@ -132,6 +133,26 @@ func (s *Server) AuthorizationName(url string) string {
 	a.RLock()
 	defer a.RUnlock()
 	return a.Identifier.Value
+}
+
+// Validating counts the challenges the CA was asked to look at and still does.
+func (s *Server) Validating() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open := map[string]bool{} // a challenge that was polled is there more than once
+	for _, path := range s.requests {
+		id, ok := strings.CutPrefix(path, "/chalZ/")
+		c := s.orders.GetChallengeByID(id)
+		if !ok || c == nil {
+			continue
+		}
+		c.RLock()
+		if c.Status == acme.StatusProcessing {
+			open[id] = true
+		}
+		c.RUnlock()
+	}
+	return len(open)
 }
 
 // SetDate makes the Date header of every response the CA's clock as now reports

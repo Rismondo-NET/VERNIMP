@@ -212,10 +212,10 @@ async function adminAgentWalk({ page, check, hash, host, OVERFLOW, CONTRAST }) {
     active.state = 'active';
     hosts.push({ ...active, id: 'other', connection_profile_id: 'other' });
     await hash(page, route);
-    check('A repeated host name does not select a machine', (await main()).includes('Several hosts have this name') && await page.visible('#main a[href="#hosts"]'));
+    check('A repeated host name does not select a machine', (await main()).includes('Several computers have this name') && await page.visible('#main a[href="#hosts"]'));
     hosts.pop();
     await hash(page, route + '.unrelated');
-    check('A similar name never matches a managed service', (await main()).includes('No enrolled host has this name'));
+    check('A similar name never matches a managed service', (await main()).includes('No computer with the agent has this name'));
     check('No identifiers or raw server prefixes on the agent pages', !rawIds.test(await main()));
 
     // Review of an incoming request: the dialog footer stays reachable, and a decision that lost a race says so once.

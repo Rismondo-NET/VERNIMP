@@ -119,7 +119,7 @@ test('the progress says what is done, what failed and where, and offers pause an
   assert.match(p.text(), /Running[^]*3 orders at a time[^]*1 of 5[^]*1 with a problem[^]*New CA[^]*Key type: as before/);
   assert.match(p.text(), /max="5" value="2" aria-label="2 of 5 certificates finished"/);
   assert.match(p.text(), /Order failed[^]*The CA refused &lt;b&gt;[^]*href="#jobs\/j2"/);
-  assert.match(p.text(), /1 of 2 bindings verified/);
+  assert.match(p.text(), /1 of 2 places verified/);
   assert.match(p.text(), /Replaced certificates stay valid[^]*under Versions on the page of each certificate/);
   assert.equal(p.view.busy(p.V.current.data), true);
   assert.equal(p.forms.length, 0, 'no second reissue while one is open');

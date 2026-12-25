@@ -1,4 +1,4 @@
-/* The overview: one list of causes, what renews next and what was done. Colours come from theme.css. */
+/* The overview: the state of everything, one list of causes, what comes next and what was done. Colours come from theme.css. */
 .overview { container-type: inline-size; }
 .overview .panel-title:has(> h2 + p) { gap: var(--space-1) var(--space-4); }
 .overview .panel-title p { margin: 0; color: var(--muted); }
@@ -34,20 +34,110 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
   color: var(--link);
 }
 
+/* The state of each part. All cells are one card, and the whole cell is its link. */
+.standing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0 0 var(--space-6);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  list-style: none;
+}
+.standing li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 2px var(--space-3);
+  align-content: start;
+  padding: var(--space-4) var(--space-5);
+  /* A line to the left and above. The card cuts off those at its edge. */
+  box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line);
+}
+.standing li:has(a):hover { background: var(--hover); }
+.standing .state { grid-row: 1 / span 3; align-self: start; margin-top: 2px; }
+.standing :is(.standing-topic, .standing-proof) { color: var(--muted); font-size: var(--type-supporting); text-wrap: pretty; }
+.standing li > :is(a, strong) { color: var(--ink); font-size: var(--type-section); font-weight: var(--weight-semibold); line-height: var(--leading-title); text-decoration: none; }
+.standing a::after { position: absolute; inset: 0; content: ''; }
+.standing li:has(a:focus-visible) { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: var(--card-radius); }
+.standing a:focus-visible { outline: 0; }
+/* No cell is left alone in its row: two and two, or three. */
+@container (min-width: 40rem) and (max-width: 63.99rem) {
+  .standing { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .standing li { grid-column: span 2; }
+  .standing li:first-child:last-child { grid-column: span 6; }
+  .standing:has(> li:nth-child(2):last-child, > li:nth-child(4)) > li { grid-column: span 3; }
+}
+@container (min-width: 64rem) {
+  .standing { grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; grid-template-columns: none; }
+}
+
 /* What happens without anybody. */
-.overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-6); align-items: start; }
-.overview-column { min-width: 0; }
-/* Two cards side by side below the list. */
-@container (min-width: 60rem) {
-  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .overview-column { display: contents; }
-  .overview-column > :is([aria-labelledby='panel-needs-attention'], [aria-labelledby='panel-note'], .ways, p) { grid-column: 1 / -1; }
-}
-/* A wide window keeps the list, and beside it what needs nobody. */
+.overview-low { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--space-6); align-items: start; }
+.overview-low > * { min-width: 0; }
 @container (min-width: 90rem) {
-  .overview-grid { grid-template-columns: minmax(0, 2fr) minmax(26rem, 1fr); }
-  .overview-column { display: block; }
+  .overview-low:has(> :nth-child(2)) { grid-template-columns: minmax(0, 2fr) minmax(26rem, 1fr); }
 }
+/* Name, line and words of a row stand in the same three columns as the axis above them. */
+.coming { padding-bottom: var(--space-2); }
+.coming ol { margin: 0; padding: 0; list-style: none; }
+.coming li, .coming-axis {
+  display: grid;
+  grid-template-columns: 17rem minmax(0, 1fr) 12.5rem;
+  gap: 0 var(--space-4);
+  align-items: center;
+  padding-inline: var(--space-4);
+}
+.coming li { position: relative; min-height: 48px; border-top: 1px solid var(--line-soft); line-height: 1.35; }
+.coming li:hover { background: var(--hover); }
+.feed-lead + .coming { border-top: 1px solid var(--line-soft); }
+.coming svg { display: block; width: 100%; overflow: visible; }
+.coming-axis { padding-top: var(--space-2); }
+.coming-axis text { fill: var(--muted); font: var(--weight-medium) var(--type-metadata) / 1 var(--font-ui); }
+.coming-name { min-width: 0; }
+.coming-name a { display: block; overflow: hidden; color: var(--link); text-overflow: ellipsis; white-space: nowrap; }
+.coming-name a::after { position: absolute; inset: 0; content: ''; }
+.coming small { display: block; overflow: hidden; color: var(--muted); font-size: var(--type-metadata); text-overflow: ellipsis; }
+.coming-when { font-variant-numeric: tabular-nums; }
+.coming .coming-line { height: 48px; }
+/* Without room for three columns the line stands below the words, and the dates in them say what an axis would. */
+@container (max-width: 63.99rem) {
+  .coming-axis { display: none; }
+  .coming li { grid-template-columns: minmax(0, 1fr) max-content; padding-block: var(--space-2); }
+  .coming .coming-line { grid-column: 1 / -1; grid-row: 2; height: 24px; }
+  .coming-when { text-align: end; }
+  .coming-name a { white-space: normal; overflow-wrap: anywhere; }
+}
+.coming-month { stroke: var(--line); }
+.coming-line line:is(.is-own, .is-work, .is-wait) { stroke-width: 3; }
+.coming-line line.is-own { stroke: var(--green); }
+.coming-line line.is-work { stroke: var(--info); }
+.coming-line line.is-wait { stroke: var(--control-line); }
+.coming-rest { stroke: var(--control-line); stroke-width: 2; stroke-dasharray: 2 4; }
+.coming-end { stroke: var(--control-line); stroke-width: 2; }
+.coming-line circle { stroke: var(--surface); stroke-width: 3; paint-order: stroke; }
+.coming-line circle.is-own { fill: var(--green); }
+.coming-line circle.is-work { fill: var(--info); }
+.coming-line circle.is-wait { fill: var(--surface); stroke: var(--control-line); stroke-width: 2.5; }
+.coming-more { border-top: 1px solid var(--line-soft); }
+.coming-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: var(--type-supporting);
+}
+.coming-key span { display: inline-flex; gap: var(--space-2); align-items: center; }
+.coming-key span::before { width: 10px; height: 10px; border-radius: 50%; background: var(--green); content: ''; }
+.coming-key .is-work::before { background: var(--info); }
+.coming-key .is-wait::before { border: 2.5px solid var(--control-line); background: none; }
+.coming-key .is-end::before { width: 2px; height: 12px; border-radius: 0; background: var(--control-line); }
 .feed-lead {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -60,19 +150,17 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
 }
 .feed li {
   display: grid;
-  grid-template-columns: 7.5rem minmax(0, 1fr) minmax(0, max-content);
+  grid-template-columns: 16px minmax(0, 1fr) max-content;
   gap: var(--space-1) var(--space-3);
   align-items: baseline;
   padding: var(--space-2) var(--space-4);
 }
-.feed li + li, .feed-lead + .feed { border-top: 1px solid var(--line-soft); }
-.feed.is-note li { display: block; color: var(--muted); }
-.feed.is-done li { grid-template-columns: 16px minmax(0, 1fr) max-content; }
-.feed.is-done .state { align-self: start; margin-top: 3px; }
+.feed li + li { border-top: 1px solid var(--line-soft); }
+.feed .state { align-self: start; margin-top: 3px; }
 .feed :is(a, span) { overflow-wrap: anywhere; }
 /* The whole line is the target of its one link. */
 .feed li { position: relative; }
-.feed:not(.is-note) a::after { position: absolute; inset: 0; content: ''; }
+.feed a::after { position: absolute; inset: 0; content: ''; }
 .overview .panel-title a {
   display: inline-flex;
   align-items: center;
@@ -81,13 +169,7 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
   min-height: var(--control-height);
   margin-block: -10px;
 }
-.feed:not(.is-note) li > a {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.feed :is(.feed-at, .feed-end) { color: var(--muted); font-size: var(--type-supporting); font-variant-numeric: tabular-nums; }
+.feed .feed-end { color: var(--muted); font-size: var(--type-supporting); font-variant-numeric: tabular-nums; }
 
 .ways {
   display: grid;
@@ -124,10 +206,6 @@ body:has(.overview [data-restored]) #restore-banner { display: none; }
   .overview .work-left { grid-column: 2; }
   .overview .work-act { grid-column: 3; justify-content: end; }
   .overview .work-row:not(:has(> .work-left)) > .work-act { grid-column: 2 / -1; }
-  .feed li { grid-template-columns: minmax(0, 1fr) max-content; }
-  .feed li .feed-at { grid-column: 1; grid-row: 2; }
-  .feed li .feed-end { grid-row: 2; }
-  .feed li > a { grid-column: 1 / -1; }
-  .feed.is-done li { grid-template-columns: 16px minmax(0, 1fr); }
-  .feed.is-done li > span:last-child { grid-column: 2; }
+  .feed li { grid-template-columns: 16px minmax(0, 1fr); }
+  .feed li > span:last-child { grid-column: 2; }
 }

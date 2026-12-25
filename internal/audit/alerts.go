@@ -69,6 +69,10 @@ func (w *Writer) CloseAlert(ctx context.Context, q store.Querier, objectType, ob
 // ObjectRemoved is the reason that CloseRemovedObject records.
 const ObjectRemoved = "object removed"
 
+// AlertReplaced is the reason to close an alert that another one replaces, such
+// as "expires soon" once the certificate has ended. It is no resolution.
+const AlertReplaced = "replaced by another alert"
+
 // CloseRemovedObject closes every open alert of an object that is being removed,
 // and returns their conditions. Call it while the object still exists: a team
 // rule finds its messages through it. The messages lead to the alerts instead of

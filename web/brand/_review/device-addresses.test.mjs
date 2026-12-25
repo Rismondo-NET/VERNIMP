@@ -2,10 +2,11 @@
 // review that offers corrections, and what a change affects. The addresses are saved, never contacted.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
-await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) => {
+test('device addresses', () => runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) => {
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
   const request = async (path, body) => {
@@ -266,5 +267,23 @@ await runConsoleWalk('device addresses', async ({ page, dev, capture, phase }) =
   })()`);
   assert.match(words, /Lab has no access to this entry now, because it is paused\./);
   assert.doesNotMatch(words, /lose access|loses access/);
+
+  // ---- a name without an address: nobody knows, and the page says so where it says who loses access ----
+  const unknown = await page.eval(`(() => {
+    const names = (count) => Array.from({ length: count }, (_, i) => ({ kind: 'connection', name: 'edge-' + i, host: 'edge-' + i + '.example.test', environment: 'lab' }));
+    const say = (action, state, count) => {
+      const host = document.createElement('div');
+      Vernimp.ui.put(host, Vernimp.devices.effect({ addresses: ['10.36.0.0/16'], entries: [{ address: '10.36.0.0/16', environment: 'lab', state }], lines: [], wide: [], replaces: [], remaining: [], affected: [], names: names(count) }, action, 'lab', 'staging'));
+      return { words: host.textContent.replace(/\\s+/g, ' '), folded: !!host.querySelector('details') };
+    };
+    return { remove: say('remove', 'allowed', 2), move: say('move', 'allowed', 6), allow: say('allow', 'allowed', 1), none: say('remove', 'allowed', 0) };
+  })()`);
+  assert.match(unknown.remove.words, /Apart from the names below, no saved connection, check or agent loses access\..*Unknown whether these lose access \(2\).*edge-1/);
+  assert.equal(unknown.remove.folded, false, 'two names are not hidden');
+  assert.match(unknown.move.words, /Apart from the names below.*Unknown whether these lose access \(6\)/);
+  assert.equal(unknown.move.folded, true);
+  assert.match(unknown.allow.words, /Apart from the names below, no saved connection, check or agent uses one of these addresses\..*Unknown whether these use the addresses \(1\)/);
+  assert.match(unknown.none.words, /No saved connection, check or agent loses access\./);
+  assert.doesNotMatch(unknown.none.words, /Unknown/);
   phase('change');
-});
+}));

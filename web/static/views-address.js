@@ -29,7 +29,7 @@
           ${publicUrl ? html`<p>Agents use the server address below.${selectedUrl && html` The saved preference ${address(selectedUrl)} is inactive.`}</p>`
             : html`${stale && html`<p class="notice">The saved address ${address(selectedUrl)} is no longer covered by an allowed name and a valid console certificate.</p>`}
               ${blockedIn === 'agent' ? noEligible()
-                : html`<p>Choose an HTTPS address that Windows hosts can reach and trust. Changes take effect on the next successful agent check-in without restarting the server.</p>`}`}`,
+                : html`<p>Choose an HTTPS address that Windows computers can reach and trust. Changes take effect on the next successful agent check-in without restarting the server.</p>`}`}`,
           { actions: admin() && (canChoose || selectedUrl) && button(canChoose ? 'Choose agent address…' : 'Clear saved preference…',
             { action: 'choose-agent-url', tone: canChoose ? 'primary' : '' }) })}
         ${panel('Server address', html`<p>${address(publicUrl)}</p>
@@ -108,7 +108,7 @@
   }
 
   function rangeProblem(entries) {
-    if (entries.length > 128) return 'Use up to 128 private networks or individual hosts.';
+    if (entries.length > 128) return 'Use up to 128 private networks or individual addresses.';
     const seen = new Set();
     for (const [index, entry] of entries.entries()) {
       const [ip, bits] = entry.split('/');
@@ -118,7 +118,7 @@
       if (bits !== undefined && +bits < (v6 ? 48 : 16))
         return `Use a smaller network on line ${index + 1}. The largest allowed is ${v6 ? '/48' : '/16'}.`;
       const canonical = network(entry);
-      if (!canonical) return `Enter the network address on line ${index + 1}, or remove the prefix to allow just one host.`;
+      if (!canonical) return `Enter the network address on line ${index + 1}, or remove the prefix to allow just one address.`;
       if (seen.has(canonical)) return `The entry on line ${index + 1} is already listed.`;
       seen.add(canonical);
     }
@@ -215,7 +215,7 @@
     });
     V.forms.mount($('#network-editor', root), {
       id: 'server-change', labelledBy: 'modal-title', submit: 'Review changes', onCancel: closeModal,
-      fields: [{ name: 'proposal', value: draft, label: 'Allowed networks and hosts', type: 'list', rows: 5, flag: false,
+      fields: [{ name: 'proposal', value: draft, label: 'Allowed networks and addresses', type: 'list', rows: 5, flag: false,
         hint: 'One private IP or network per line. Use /16 or narrower for IPv4 and /48 or narrower for IPv6. Clear the list to block all checks.',
         validate: rangeProblem }],
       async onSubmit({ proposal }) {

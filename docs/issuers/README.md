@@ -11,8 +11,8 @@ It assumes a running VERNIMP server and an administrator account. If you don't h
 | ACME with DNS-01 | Your CA speaks ACME (RFC 8555): Let's Encrypt, Google Trust Services, ZeroSSL, SSL.com, a commercial or private CA | A TXT record that VERNIMP writes through a DNS provider | Yes | **Settings → Certificate authorities → Add an ACME CA**, then **Settings → DNS providers** |
 | ACME with HTTP-01 or TLS-ALPN-01 | You cannot change DNS automatically, and the names lead to VERNIMP or to a proxy in front of it. No wildcards | An answer that VERNIMP gives the CA on port 80 or 443 | Yes, while the names keep leading to VERNIMP | Same CA profile. **Settings → DNS providers → HTTP-01 through this server** or **TLS-ALPN-01 through this server** |
 | ACME with names the CA has already validated | The CA validates your domains in advance, for example through an account-level domain validation | The CA's existing validation. VERNIMP changes no DNS records | Yes, while the CA keeps accepting the validation | Same CA profile. Choose **Use only names already validated by the CA** on the certificate |
-| Microsoft AD CS | An enterprise CA in Active Directory signs your internal certificates | The CA template and the enrolling computer's permissions | Yes | **Settings → Certificate authorities → Add Microsoft AD CS** |
-| VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → Create VERNIMP CA** |
+| Microsoft AD CS | An enterprise CA in Active Directory signs your internal certificates | The CA template and the enrolling computer's permissions | Yes | **Settings → Certificate authorities → Add Microsoft AD CS…** |
+| VERNIMP CA | You want a private root or subordinate CA managed by VERNIMP | The CA's own name policy | Yes | **Settings → Certificate authorities → Create VERNIMP CA…** |
 | Manual CSR | Your CA has no supported automation, or signing is offline | Whatever process your CA uses | No. VERNIMP prepares each renewal request and you return the signed certificate | **Certificates → Create manual CSR** |
 
 **Settings → Setup guide → Certificate source** offers the same forms and applies the same checks. It asks only for what it cannot propose. Everything else is under **Optional details**.
@@ -190,12 +190,12 @@ VERNIMP generates the key and the signing request. A VERNIMP Windows agent on a 
 1. Enroll the Windows agent, confirm it in **Agents** and choose **Allow delivery**. See the [agent guide](../agents/README.md).
 2. Duplicate the **Web Server** template. Set **Subject Name** to **Supply in the request**. Keep **Server Authentication** and remove client authentication and enrollment agent policies. On **Security**, grant the agent's computer account, for example `EXAMPLE\ENROLL01$`, **Read** and **Enroll**. Remove **Enroll** and **Autoenroll** from broad groups. Publish the template on the CA.
 3. Allow certificate requests on that computer. A local administrator selects **Allow certificate requests to Microsoft AD CS through this computer** during agent setup, or runs `VERNIMP-Setup.exe` again and chooses **Allow requests**. The server cannot grant this. See [Certificate requests to AD CS](../agents/README.md#certificate-requests-to-ad-cs).
-4. Open **Settings → Certificate authorities → Add Microsoft AD CS**. Enter a **Name** and the **Environment** and add the agent under **Windows agents**. The agent reads the CAs and their templates from Active Directory. This changes nothing there.
+4. Open **Settings → Certificate authorities → Add Microsoft AD CS…**. Enter a **Name** and the **Environment** and add the agent under **Windows agents**. The agent reads the CAs and their templates from Active Directory. This changes nothing there.
 5. Choose the **CA**, then the **Template** by its display name. The internal name is shown below it. **Templates that cannot be used** lists the others with the reason. The check covers the **Enroll** permission on the template. It does not see the request permission and restrictions on the CA itself, a group change that the computer has not picked up yet (usually until its next restart), or differences between domain controllers. The CA can still refuse a request for these reasons. A template that needs approval by a CA manager can be chosen, but each renewal waits for that person.
 6. The choice fills in the root certificate, the renewal days and the client authentication setting. Compare the fingerprint of the root with your CA before you save. List the **Allowed DNS names** or **Allowed DNS suffixes**.
 7. Define a certificate with this profile and issue it. Keys are ECDSA P-256 or RSA 3072.
 
-**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, enter the SHA-256 fingerprint of the root's public key (SPKI) under **Settings → Server settings → Certificate authorities → Roots of internal CAs**. This command prints it:
+**A CA counts as production unless its root is listed.** The form sets the environment and says so when you choose the CA. In production, issuing needs an approval. For a lab or staging CA, enter the SHA-256 fingerprint of the root's public key (SPKI) under **Settings → Server settings → Certificate authorities → Roots of internal CAs**. For AD CS, the form shows this value under **This is a test CA**, below the root certificate. If the CA has more than one root, list all of them, one on each line. For any other root, this command prints it:
 
 ```bash
 openssl x509 -in root.pem -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
@@ -236,7 +236,7 @@ Certificates for Wi-Fi, VPN or 802.1X that a RADIUS server checks without Active
 
 ### VERNIMP CA
 
-1. Open **Settings → Certificate authorities → Create VERNIMP CA**.
+1. Open **Settings → Certificate authorities → Create VERNIMP CA…**.
 2. Choose **Self-signed root** or **Subordinate CA**, the environment, the **CA signing key**, the **Issued certificate validity in days** and the **Issued certificate use**. Limit what it can sign with **Allowed DNS name patterns** and, under **Advanced**, **Permitted DNS domains**.
 3. Check the suggested publication URLs for the CA certificate and revocation list. Use custom addresses if clients reach them elsewhere. They must stay reachable for the lifetime of every certificate that references them.
 4. Lab and staging roots are active immediately. A production root starts as a draft. Select **Activate CA** on its page and confirm the single-use approval. For a subordinate, select **Download CSR**, have the parent CA sign it, then use **Upload signed certificate** with the parent chain through the root.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"time"
 	_ "time/tzdata" // rule zones work on installations without OS zoneinfo
@@ -65,7 +66,7 @@ func defaultRules(id string) []RuleInput {
 	}
 }
 
-func (s Schedule) location() (*time.Location, error) {
+func (s Schedule) Location() (*time.Location, error) {
 	if s.TimeZone == "" || s.TimeZone == "Local" {
 		return nil, invalid("time_zone", "must be UTC or a named IANA zone")
 	}
@@ -96,7 +97,7 @@ func (s Schedule) validate() error {
 	default:
 		return invalid("frequency", "must be daily, weekly or monthly")
 	}
-	_, err := s.location()
+	_, err := s.Location()
 	return err
 }
 
@@ -104,7 +105,7 @@ func (s Schedule) validate() error {
 // hour it chooses the first occurrence; in a gap it uses the first available
 // wall time after the requested hour. Calendar arithmetic is local, not 168h.
 func (s Schedule) next(after time.Time) (time.Time, error) {
-	loc, err := s.location()
+	loc, err := s.Location()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -200,7 +201,7 @@ func (r RuleInput) validate() error {
 		if r.ExpiryDays != nil && (*r.ExpiryDays < 1 || *r.ExpiryDays > 365) {
 			return invalid("expiry_days", "must be between 1 and 365")
 		}
-	} else if r.ExpiryDays != nil || r.SendEmpty || (r.Schedule != nil && r.Schedule.Frequency == "daily") {
+	} else if r.ExpiryDays != nil || r.SendEmpty {
 		return invalid("expiry digest settings", "require the expiry digest event")
 	}
 	switch r.Delivery {
@@ -308,13 +309,24 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 			return out, err
 		}
 	}
+	now := s.clk.Now()
+	goesOn := false
+	if id != "" {
+		old, err := ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, id))
+		if err != nil {
+			return out, err
+		}
+		goesOn = old.goesOn(in)
+		if err := stopSummaries(ctx, tx, now, id, in.ChannelIDs); err != nil {
+			return out, err
+		}
+	}
 	channels := in.ChannelIDs
 	in.ChannelIDs = nil // membership is normalized for deletion and routing
 	payload, err := jsonText(in)
 	if err != nil {
 		return out, err
 	}
-	now := s.clk.Now()
 	var next time.Time
 	if in.Schedule != nil {
 		next, err = in.Schedule.next(now)
@@ -329,7 +341,7 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 		res, err = tx.ExecContext(ctx, `INSERT INTO notification_rules(id,name,spec,next_ms,since_ms) VALUES(?,?,?,?,?)`, id, in.Name, payload, store.NullMs(next), store.Ms(now))
 	} else {
 		action = "notification.rule.updated"
-		res, err = tx.ExecContext(ctx, `UPDATE notification_rules SET name=?,spec=?,next_ms=?,since_ms=? WHERE id=?`, in.Name, payload, store.NullMs(next), store.Ms(now), id)
+		res, err = tx.ExecContext(ctx, `UPDATE notification_rules SET name=?,spec=?,next_ms=?,since_ms=CASE WHEN ? THEN since_ms ELSE ? END WHERE id=?`, in.Name, payload, store.NullMs(next), goesOn, store.Ms(now), id)
 	}
 	if err != nil {
 		return out, conflict(err)
@@ -339,6 +351,15 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 			err = store.ErrNotFound
 		}
 		return out, err
+	}
+	if goesOn { // what was collected, and until when each channel has it, stays
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_rule_channels WHERE rule_id=? AND channel_id NOT IN (SELECT value FROM json_each(?))`, id, store.JSONString(channels)); err != nil {
+			return out, err
+		}
+		if err := s.change(ctx, tx, actor, action, "notification_rule", id); err != nil {
+			return out, err
+		}
+		return ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, id))
 	}
 	for _, stmt := range []string{`DELETE FROM notification_rule_channels WHERE rule_id=?`, `DELETE FROM notification_collected WHERE rule_id=?`} {
 		if _, err := tx.ExecContext(ctx, stmt, id); err != nil {
@@ -362,6 +383,24 @@ func (s *Service) saveRuleTx(ctx context.Context, tx *sql.Tx, actor, id string, 
 	return ruleRow(tx.QueryRowContext(ctx, selectRule+` WHERE r.id=?`, id))
 }
 
+// goesOn reports a summary that says the same as before, at another time or
+// through fewer channels. The others then have a next one without a gap.
+func (r Rule) goesOn(in RuleInput) bool {
+	old := r.RuleInput
+	if old.Delivery != Collected || in.Delivery != Collected ||
+		slices.ContainsFunc(in.ChannelIDs, func(id string) bool { return !slices.Contains(old.ChannelIDs, id) }) {
+		return false
+	}
+	old.Name, old.Schedule, old.ChannelIDs = in.Name, in.Schedule, in.ChannelIDs
+	for _, v := range []*RuleInput{&old, &in} {
+		for _, list := range []*[]string{&v.Events, &v.CertificateIDs} {
+			*list = append([]string{}, *list...)
+			slices.Sort(*list)
+		}
+	}
+	return reflect.DeepEqual(old, in)
+}
+
 func (s *Service) DeleteRule(ctx context.Context, actor, id string) error {
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM notification_rules WHERE id=?`, id)
@@ -374,6 +413,9 @@ func (s *Service) DeleteRule(ctx context.Context, actor, id string) error {
 		}
 		if n == 0 {
 			return store.ErrNotFound
+		}
+		if err := stopSummaries(ctx, tx, s.clk.Now(), id, []string{}); err != nil {
+			return err
 		}
 		return s.change(ctx, tx, actor, "notification.rule.deleted", "notification_rule", id)
 	})

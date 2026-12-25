@@ -5,7 +5,8 @@
 // "localhost", under which the development server's stand-in directory answers).
 // Only the process id started here is ever stopped.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,11 +16,24 @@ const fastMode = () => process.env.VERNIMP_LOCAL_QA_FAST === '1';
 export const patience = process.env.CI ? 3 : 1;
 
 /**
+ * Asks `fn` until its answer is truthy, and returns that answer. `ms` is what this may take here; CI gets more.
+ * An error of `fn` ends the wait at once. `what` says what was waited for: words, or a function that finds them at the end.
+ */
+export async function poll(what, fn, ms = 30000, every = 100) {
+  for (const end = Date.now() + ms * patience; ; await sleep(every)) {
+    const late = Date.now() > end; // asked once more after the end, so a machine that stood still gets its answer
+    const answer = await fn();
+    if (answer) return answer;
+    if (late) throw new Error(`timed out waiting for ${typeof what === 'function' ? await what() : what}`);
+  }
+}
+
+/**
  * The debugging port and path Edge writes to DevToolsActivePort. Edge may still hold the file open while
  * it writes it (EBUSY or EPERM on Windows) or have written only the first line: both are read again,
  * a bounded number of times. Exported for its test.
  */
-export async function readActivePort(file, { attempts = 150, wait = 100, read = readFileSync, exists = existsSync, pause = sleep, failed = () => null } = {}) {
+export async function readActivePort(file, { attempts = 150 * patience, wait = 100, read = readFileSync, exists = existsSync, pause = sleep, failed = () => null } = {}) {
   let last = 'it was not written';
   for (let i = 0; i < attempts; i++) {
     // Edge could not be started at all (for example EBUSY or EACCES on its executable): no file will come.
@@ -53,10 +67,10 @@ export function stopTree(child) {
   if (child.exitCode === null) child.kill();
 }
 
-/** Removes the temporary profile; Edge's last writes can hold files for a moment. */
-export function removeProfile(profile, remove = rmSync) {
+/** Removes the temporary profile; Edge's last writes can hold files for a moment. rmSync of Node 24 does not wait for them (EPERM at once), rm does. */
+export async function removeProfile(profile, remove = rm) {
   try {
-    remove(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await remove(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     return true;
   } catch {
     console.log('left temporary profile', profile);
@@ -66,7 +80,7 @@ export function removeProfile(profile, remove = rmSync) {
 
 // A renderer can stop replying while the test file is still loading.
 // Bound each command independently. Never log request arguments or page data.
-export function browserCommands(socket, notify, timeout = 30000) {
+export function browserCommands(socket, notify, timeout = 30000 * patience) {
   let next = 0;
   let closed = false;
   const pending = new Map();
@@ -97,6 +111,9 @@ export function browserCommands(socket, notify, timeout = 30000) {
   });
 }
 
+/** A page whose requests take longer than this does not come to rest. */
+export const IDLE = 20000 * patience;
+
 /** Network activity for one attached page. The harness replays events with a synthetic clock. */
 export function pageNetwork() {
   const inFlight = new Map();
@@ -114,15 +131,17 @@ export function pageNetwork() {
       // its own requests on commit. The incoming document may already be in flight.
       if (previous && previous !== loaderId) {
         for (const [requestId, request] of inFlight) {
-          if (request.frameId === id && request.loaderId === previous && !heldIds.has(requestId)) {
-            inFlight.delete(requestId);
-          }
+          if (request.frameId !== id || request.loaderId !== previous) continue;
+          if (heldIds.has(requestId)) request.gone = true;
+          else inFlight.delete(requestId);
         }
       }
     }
     if (method === 'Page.frameDetached') loaders.delete(p.frameId);
     if (method === 'Network.requestWillBeSent') {
-      inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId });
+      // The path says which request it is. An identifier in it, or a query, does not belong in a log.
+      const path = p.request ? p.request.method + ' ' + p.request.url.replace(/^\w+:\/\/[^/]*|[?#].*$/g, '').replace(/[a-z0-9]+_[0-9a-f]{12,}/g, 'ID').slice(0, 120) : p.requestId;
+      inFlight.set(p.requestId, { frameId: p.frameId, loaderId: p.loaderId, path });
     }
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       const request = inFlight.get(p.requestId);
@@ -134,16 +153,21 @@ export function pageNetwork() {
     }
   }
 
-  function hasActiveRequest() {
-    if (replies) return true;
-    for (const id of inFlight.keys()) if (!heldIds.has(id)) return true;
-    return false;
+  /** A held response goes on. Edge says nothing more about it when its document has been replaced meanwhile. */
+  function release(id) {
+    heldIds.delete(id);
+    if (inFlight.get(id)?.gone) inFlight.delete(id);
   }
 
+  /** The requests without an answer. One that a test holds back on purpose does not count. */
+  const open = () => [...inFlight].filter(([id]) => !heldIds.has(id)).map(([, { path }]) => path);
+
   async function waitForIdle(now = Date.now, pause = sleep) {
-    const limit = now() + 2000;
+    const limit = now() + IDLE;
     let waited = false;
-    while (now() < limit && hasActiveRequest()) {
+    while (open().length || replies) {
+      // Going on would let an answer of the last step arrive in the next one.
+      if (now() >= limit) throw new Error(`The page is not idle after ${IDLE / 1000} s: ${open().length} requests are open (${open().slice(0, 5).join(', ')}), ${replies} answers of the test are on their way`);
       waited = true;
       await pause(10);
     }
@@ -172,7 +196,7 @@ export function pageNetwork() {
     }
   }
 
-  return { observe, heldIds, waitForIdle, fulfill };
+  return { observe, heldIds, release, waitForIdle, fulfill };
 }
 
 /**
@@ -203,26 +227,21 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
   // A failed start is an 'error' event, not an exception: without a listener it would end this process.
   let startError = null;
   child.once('error', (error) => { startError = error; });
-  const exited = new Promise((done) => child.once('exit', done));
   // Until the connection stands, a failure stops what was started here and removes its profile, so no
   // Edge is left running headless and no profile is left behind.
   let socket;
   try {
-    const portOpts = fastMode()
-      ? { wait: 25, attempts: 600, failed: () => startError }
-      : { failed: () => startError };
-    const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), portOpts);
+    const { port, path } = await readActivePort(join(profile, 'DevToolsActivePort'), { failed: () => startError });
     socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
     await new Promise((done, fail) => {
-      const timer = setTimeout(() => fail(new Error('Edge connection timed out')), 15000);
+      const timer = setTimeout(() => fail(new Error('Edge connection timed out')), 15000 * patience);
       socket.onopen = () => { clearTimeout(timer); done(); };
       socket.onerror = socket.onclose = () => { clearTimeout(timer); fail(new Error('the DevTools connection to Edge failed')); };
     });
   } catch (error) {
     try { socket?.close(); } catch { /* not open */ }
     stopTree(child);
-    await sleep(300);
-    removeProfile(profile);
+    await removeProfile(profile);
     throw error;
   }
 
@@ -244,19 +263,12 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
 
   /** The window a page opened, once it shows an address that matches. */
   async function popup(match, what = 'a window to open', context, timeout = 30000) {
-    const until = Date.now() + timeout * patience;
-    while (Date.now() < until) {
-      const { targetInfos } = await send('Target.getTargets');
-      const found = targetInfos.find((t) => t.type === 'page' && (!context || t.browserContextId === context) && match(t.url));
-      if (found) {
-        const page = await attach(found.targetId, { width: 520, height: 720, scheme: 'dark' });
-        page.state.origin = new URL(found.url).origin;
-        await page.settle();
-        return page;
-      }
-      await sleep(150);
-    }
-    throw new Error(`timed out waiting for ${what}`);
+    const found = await poll(what, async () => (await send('Target.getTargets')).targetInfos
+      .find((t) => t.type === 'page' && (!context || t.browserContextId === context) && match(t.url)), timeout);
+    const page = await attach(found.targetId, { width: 520, height: 720, scheme: 'dark' });
+    page.state.origin = new URL(found.url).origin;
+    await page.settle();
+    return page;
   }
 
   /** The addresses of the pages that are open. */
@@ -269,7 +281,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const cdp = (method, params) => send(method, params, sessionId);
     const state = { problems: [], requests: [], rules: [], origin: '' };
-    const { observe, heldIds, waitForIdle, fulfill } = pageNetwork();
+    const { observe, heldIds, release, waitForIdle, fulfill } = pageNetwork();
     let intercepting = false;
     const onMessage = (message) => {
       if (message.sessionId !== sessionId) return;
@@ -302,7 +314,7 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         try {
           await rule.holdResponse;
         } finally {
-          if (p.networkId) heldIds.delete(p.networkId);
+          if (p.networkId) release(p.networkId);
         }
         return cdp('Fetch.continueResponse', { requestId: p.requestId });
       }
@@ -356,42 +368,41 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         await page.settle();
       },
       async settle() {
-        if (fastMode()) {
-          for (let i = 0; i < 333; i++) {
-            if ((await page.eval('document.readyState')) === 'complete') break;
-            await sleep(15);
-          }
-          await settleFast();
-          return;
-        }
-        for (let i = 0; i < 100; i++) {
-          if ((await page.eval('document.readyState')) === 'complete') break;
-          await sleep(50);
-        }
-        await sleep(150);
+        await poll('the page to load', () => page.eval(`document.readyState === 'complete'`), 30000, 15);
+        if (fastMode()) await settleFast(); else await sleep(150);
       },
       async eval(expression) {
         const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true });
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
         return r.result.value;
       },
-      /** Waits for an expression to become truthy; says what it waited for when it does not. */
+      /**
+       * Waits for an expression to become truthy; says what it waited for when it does not. The expression only
+       * reads: it runs many times. The report names the place, not the text of the page, which is no log content.
+       */
       async wait(expression, what, timeout = 30000) {
-        const until = Date.now() + timeout * patience;
-        const pollMs = fastMode() ? 15 : 120;
         let last;
-        while (Date.now() < until) {
+        const said = async () => {
+          const place = await page.eval(`JSON.stringify({ page: location.hash, gate: document.querySelector('#gate')?.hidden === false, dialogs: document.querySelectorAll('dialog[open]').length, alerts: document.querySelectorAll('[role=alert]').length })`).catch(() => 'no answer');
+          return `${what} (last: ${JSON.stringify(last)?.slice(0, 200)}, at ${place})`;
+        };
+        return poll(said, async () => {
           try {
-            last = await page.eval(expression);
-            if (last) return last;
+            return last = await page.eval(expression);
           } catch (error) {
-            last = error.message;
+            // The page can be on its way to another one, or not have the element yet. Nothing mends these:
+            if (/^SyntaxError|Edge disconnected|Edge did not respond|Could not send/.test(error.message)) throw error;
+            last = error.message.split('\n', 1)[0];
           }
-          await sleep(pollMs);
-        }
-        const seen = await page.eval(`(document.querySelector('#gate')?.hidden===false ? '[gate] '+document.querySelector('#gate-body').innerText : (document.querySelector('#main')?.innerText||'')).replace(/\\s+/g,' ').slice(0,700)`).catch(() => '');
-        throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)?.slice(0, 200)}). The page said: ${seen}`);
+        }, timeout, fastMode() ? 15 : 120);
       },
+      /**
+       * What the page does with an answer it already has is done afterwards, on a machine of any speed: tasks and frames
+       * run in their order. For a test that says that something does not happen.
+       */
+      idle: () => page.eval('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done))))'),
+      /** Keeps the newest answer of each API call in window.answers, by its name, until the page loads again. */
+      answers: () => page.eval(`(() => { const call = Vernimp.api.call; window.answers = {}; Vernimp.api.call = async (name, ...rest) => window.answers[name] = await call(name, ...rest); })()`),
       text: (selector) => page.eval(`(document.querySelector(${JSON.stringify(selector)})?.textContent || '').replace(/\\s+/g,' ').trim()`),
       exists: (selector) => page.eval(`!!document.querySelector(${JSON.stringify(selector)})`),
       visible: (selector) => page.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e && !e.closest('[hidden]') && e.getClientRects().length>0})()`),
@@ -418,11 +429,11 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
       },
       async scheme(value) {
         await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
-        if (fastMode()) await waitFrames(); else await sleep(150);
+        if (fastMode()) await page.idle(); else await sleep(150);
       },
       async size(width, height) {
         await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-        if (fastMode()) await waitFrames(); else await sleep(150);
+        if (fastMode()) await page.idle(); else await sleep(150);
       },
       async shot(name, { viewport = false } = {}) {
         if (viewport) {
@@ -448,11 +459,8 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
         await send('Target.closeTarget', { targetId }).catch(() => {});
       },
     };
-    async function waitFrames() {
-      await page.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-    }
     async function settleFast() {
-      await page.eval('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))))');
+      await page.idle();
       if (await waitForIdle()) {
         await page.eval('new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))');
       }
@@ -461,19 +469,9 @@ export async function launch({ spki, shots, profileRoot = tmpdir(), flags = [] }
   }
 
   async function close() {
-    await Promise.race([send('Browser.close').catch(() => {}), sleep(3000)]);
-    if (fastMode()) {
-      await Promise.race([exited, sleep(1200)]);
-      if (child.exitCode === null) {
-        stopTree(child); // only the process started above, with the processes it started
-        await Promise.race([exited, sleep(300)]);
-      }
-    } else {
-      await sleep(1200);
-      stopTree(child); // only the process started above, with the processes it started
-      await sleep(300);
-    }
-    removeProfile(profile);
+    send('Browser.close').catch(() => {});
+    await poll('Edge to end', () => child.exitCode !== null, 5000).catch(() => stopTree(child)); // only the process started above, with the processes it started
+    await removeProfile(profile);
   }
   return { newPage, newContext, disposeContext, popup, pages, close, pid: child.pid };
 }

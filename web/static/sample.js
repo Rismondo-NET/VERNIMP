@@ -190,7 +190,7 @@
     });
     const consumerBase = (id, name, connection, extra = {}) => ({
       id, name, connectionProfileId: id === 'cns_fw' ? 'con_s1' : 'con_vpn', adapter: 'FortiGate (FortiOS REST API)', adapterType: 'fortios', environment: 'staging', connection,
-      paused: false, attention: null, attentionCause: null, capabilities: ['Receives the private key.', 'Some bindings change the certificate of the connection VERNIMP uses to manage it.'],
+      paused: false, attention: null, attentionCause: null, capabilities: ['Receives the private key.', 'Some places change the certificate of the connection VERNIMP uses to manage it.'],
       verificationNote: 'Only the check made by this server sets Verified. It proves which certificate the listener serves, not that a sign-in over it works.', ...extra,
     });
     const validVersions = (id) => versions[id].filter((v) => Date.parse(v.notAfter) > now);
@@ -204,7 +204,7 @@
       return {
         ...base, bindings,
         actions: {
-          remove: { allowed: false, reason: 'This system has a binding and recorded deliveries. Pause scheduling to stop future deliveries.' },
+          remove: { allowed: false, reason: 'This system has a place and recorded deliveries. Pause scheduling to stop future deliveries.' },
           move: { allowed: false, reason: 'Keep this system on its original connection. Prepare a replacement for another destination.' },
           preview: { allowed: true }, deploy: { allowed: true }, redeploy: { allowed: true },
           retry: id === 'cns_vpn' ? { allowed: true } : { allowed: false, reason: 'No step has failed.' },
@@ -288,8 +288,9 @@
       ] },
       approvals: { approvals, limits, objectLabels: { 'certificate:crt_prod': 'shop.example.test', 'ca_profile:ca_s1': 'Staging CA (sample)' } },
       hosts: { hosts: [] },
+      certificatesElsewhere: { choices: [{ hostId: '', covers: 'service', value: 'nps', name: 'Network Policy Server (RADIUS)', by: session.user.name, at: at(-3 * day), count: 2 }] },
       updates: { state: 'Up to date', installedVersion: 'sample', changedAt: '0001-01-01T00:00:00Z', lastCheck: '0001-01-01T00:00:00Z', nextCheck: '0001-01-01T00:00:00Z', daily: false, tokenConfigured: false, repository: '', hold: { active: false, since: '0001-01-01T00:00:00Z', effects: [] } },
-      notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] },
+      notificationKinds: { kinds: [] }, notificationChannels: { channels: [] }, notificationRules: { rules: [] }, notificationOutbox: { messages: [] }, overviewMail: { sends: [], mail: null },
       customerReports: { provider: { revision: 1, name: 'Example Services', contact: 'Service desk', email: 'service@example.test', phone: '', website: 'https://example.test', logoType: '', logo: '' },
         reports: [{ id: 'crp_sample', revision: 1, customer: 'Example Customer', scope: 'names', domains: ['example.test'], language: 'en', timeZone: 'Europe/Vienna', showTargets: false, own: false, paper: 'a4', annex: false,
           delivery: { frequency: 'monthly', day: 1, channelId: 'nch_sample', recipients: ['it@example.test'], sendUnexplained: false },

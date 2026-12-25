@@ -9,15 +9,6 @@
   const device = (a) => a && !a.connection && !a.capabilities.async_external_actor && !a.capabilities.in_process;
   const nameFor = (name) => `${name.slice(0, 52).trimEnd()} replacement`;
 
-  function connectionActions(p, adapter, consumer) {
-    if (!admin() || !adapter || adapter.capabilities.in_process) return '';
-    return html`${consumer && button('Move consumer…', { action: 'move-consumer', data: { id: consumer.id } })}
-      ${device(adapter) && p.deviceIdentity && button('Change port…', { action: 'replace-connection', data: { id: p.id, name: p.name, format: 'token', port: p.port, host: p.host } })}
-      ${device(adapter) && !p.anotherDeviceAnswers && button(p.deviceIdentity ? 'Change address or device…' : 'Change address…', { action: 'change-management-address', data: { id: p.id } })}`;
-  }
-  /** The repair of a connection whose address answers as another device. */
-  const connectDevice = (p, adapter) => admin() && device(adapter) && html`<div class="actions">${button('This is the replacement…',
-    { action: 'change-management-address', data: { id: p.id }, tone: 'primary' })}</div>`;
   const managed = (c) => !c.archived && !c.source && c.renewalSource !== 'manual' && !c.manual;
   const CHANGE = 'Change certificate…';
   /** Changes names, CA, DNS providers or key of a certificate where it is. */
@@ -282,7 +273,7 @@
     const scope = html`<p>${saved && html`<strong>${saved.name} saved.</strong> `}${c.name} uses <strong>${original?.name || c.connection}</strong> · ${environment(c.environment)}</p>`;
     if (!options.length || (target && !options.some(o => o.value === target))) {
       put(host, html`${scope}<p role="status">${worker
-        ? 'Choose an active host on the same platform in this environment. Check enrollment and inventory under Agents.'
+        ? 'Choose an active computer on the same platform in this environment. Check enrollment and inventory under Agents.'
         : 'No matching destination is ready. Check the system type, environment and connection status.'}</p>
         <p>${c.ownerTeamId ? 'The owner team needs access to the destination.' : 'For a system without an owner team, choose a connection without team grants.'}</p>
         <div class="actions">${c.ownerTeamId && linkButton('Review team access', '#settings/teams')}
@@ -294,7 +285,7 @@
     const copy = { ...V.connections.nameField('replacementName', 'Replacement system name'), value: nameFor(c.name) };
     edit(root, {
       id: 'move-consumer', submit: separate ? 'Create replacement' : 'Move system',
-      intro: html`${scope}${separate ? html`<p>This system is still in use. Its bindings, approvals, schedule and history stay here. The replacement starts paused. Add and approve its bindings separately.</p>`
+      intro: html`${scope}${separate ? html`<p>This system is still in use. Its places, approvals, schedule and history stay here. The replacement starts paused. Add and approve its places separately.</p>`
         : html`<p>This system has no active links. Its name, owner and scheduling settings stay the same. Nothing changes on either system.</p>`}`,
       fields: [
         { name: 'connectionProfileId', label: 'New connection', type: 'select', required: true,
@@ -306,7 +297,7 @@
         environment: c.environment, ownerTeamId: c.ownerTeamId || '', ...(separate && { replacementName: v.replacementName }),
       }, keyFor),
       onSuccess: (result) => showResult(`#consumers/${encodeURIComponent(result.id)}`, separate
-        ? 'Replacement created paused. Add bindings and review scheduling.' : 'System moved. The original connection is still available.'),
+        ? 'Replacement created paused. Add places and review scheduling.' : 'System moved. The original connection is still available.'),
     });
   }
 
@@ -356,7 +347,7 @@
         ${places.length ? html`<ul class="plain spaced" id="change-places">${places.map((p) => html`<li class="break"><strong>${p.consumer}</strong> · ${label(p)}
           ${p.problem ? html`<p class="error-text">It cannot use the changed certificate: ${p.problem}</p>`
             : p.later ? html`<small>Gets it once deliveries to it are resumed.</small>` : window(p) && html`<small>Gets it in its maintenance window.</small>`}
-          ${p.uncovered?.length && html`<p class="notice"><strong>Still checked as ${p.uncovered.join(', ')}.</strong> The new certificate does not cover ${p.uncovered.length === 1 ? 'that name' : 'those names'}. If clients use a new name there, change the endpoint of this binding afterwards.</p>`}</li>`)}</ul>`
+          ${p.uncovered?.length && html`<p class="notice"><strong>Still checked as ${p.uncovered.join(', ')}.</strong> The new certificate does not cover ${p.uncovered.length === 1 ? 'that name' : 'those names'}. If clients use a new name there, change the endpoint of this place afterwards.</p>`}</li>`)}</ul>`
           : html`<p>It is not used on any system yet.</p>`}
         ${blocked ? html`<p role="alert">Go back and choose something that every system can use, or remove the certificate from that system first.</p>`
           : html`${c.currentVersion > 0 && html`<p>Every system keeps the present certificate until the new one is delivered there. If the CA refuses the order, nothing changes.</p>`}
@@ -463,5 +454,5 @@
     ui.focusEditor(root);
   });
 
-  V.replacements = { connectionActions, connectDevice, changeAction, pendingChange };
+  V.replacements = { changeAction, pendingChange };
 })();

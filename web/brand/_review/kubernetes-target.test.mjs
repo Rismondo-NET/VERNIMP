@@ -3,7 +3,8 @@
 // The manifest comes from the real loopback server. What the cluster would say is invented.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { sleep } from './browser.mjs';
+import { test } from 'node:test';
+import { poll } from './browser.mjs';
 import { runConsoleWalk } from './console-walk.mjs';
 import { SPACING } from './geometry-walk.mjs';
 
@@ -18,7 +19,7 @@ const listed = [
 const notAllowed = { code: 'kubernetes_list_not_allowed', severity: 'info', evidence: {}, summary: 'The service account may not list secrets, and does not need to. Enter the namespace and the secret name.' };
 const consumer = { id: 'con_test', name: 'Shop cluster', adapter: 'Kubernetes', adapterType: 'kubernetes', connectionProfileId: 'conn_test', connection: 'Cluster one', environment: 'staging', bindings: [], deployments: [], jobs: [] };
 
-await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) => {
+test('kubernetes target', () => runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) => {
   const admin = { username: 'admin', password: randomUUID() };
   const client = dev.client();
   for (const [path, body] of [['bootstrap', { ...admin, token: dev.info.bootstrapToken }], ['session', admin]]) {
@@ -40,13 +41,8 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   ]);
   const seen = (expression, what) => page.wait(expression, what, 8000);
   const value = (selector) => page.eval(`document.querySelector(${JSON.stringify(selector)}).value`);
-  const sent = async (path) => {
-    for (let i = 0; i < 80; i++, await sleep(100)) {
-      const request = page.requests.findLast((r) => r.method === 'POST' && new URL(r.url).pathname === '/api/v1/' + path);
-      if (request) return JSON.parse(request.body);
-    }
-    assert.fail(`nothing was sent to ${path}: ${await page.text('#modal')}`);
-  };
+  const sent = async (path) => JSON.parse((await poll(async () => `a request to ${path}: ${await page.text('#modal')}`,
+    () => page.requests.findLast((r) => r.method === 'POST' && new URL(r.url).pathname === '/api/v1/' + path))).body);
   const looks = async (name) => {
     for (const width of [1280, 390]) {
       await page.size(width, 900);
@@ -168,4 +164,4 @@ await runConsoleWalk('kubernetes target', async ({ page, dev, capture, phase }) 
   await page.click(`${b} details:not(.snippet) > summary`);
   await looks('kubernetes-binding-chosen');
   phase('listed');
-});
+}));

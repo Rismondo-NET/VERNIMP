@@ -75,7 +75,7 @@
         return html`Certificate object <code>${d.objectName}</code> is on the system.`;
       case 'bound':
         if (store)
-          return html`Installed with its private key and read back on the host. No service was changed.
+          return html`Installed with its private key and read back on the computer. No service was changed.
             ${place.configuredFingerprint && html`Read-back SHA-256 <code title="${place.configuredFingerprint}">${shortFp(place.configuredFingerprint)}…</code>.`}`;
         return place
           ? html`Selected in <code>${place.binding}</code>.
@@ -85,10 +85,10 @@
           : '';
       case 'verified': {
         const endpoints = d.endpoints?.filter((e) => !place || e.bindingId === place.bindingId) || [];
-        if (store) return 'A certificate store has no live check. The read-back on the host is the last step.';
-        if (model.isUnchecked(place)) return 'VERNIMP cannot see over the network which certificate this service uses. The agent read the files back on the host, which is the last step.';
-        if (place?.readBackOnly) return 'VERNIMP confirms the selection through the target API. Wire verification is unavailable for this binding.';
-        if (!endpoints.length) return place && place.verifiable === false ? 'This binding names no endpoint, so there is nothing to check on the wire.' : '';
+        if (store) return 'A certificate store has no live check. The read-back on the computer is the last step.';
+        if (model.isUnchecked(place)) return 'VERNIMP cannot see over the network which certificate this service uses. The agent read the files back on the computer, which is the last step.';
+        if (place?.readBackOnly) return 'VERNIMP confirms the selection through the target API. Wire verification is unavailable for this place.';
+        if (!endpoints.length) return place && place.verifiable === false ? 'This place names no endpoint, so there is nothing to check on the wire.' : '';
         const checked = endpoints.filter((e) => e.checkedAt);
         return checked.length
           ? `${checked.length} of ${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'} checked live by this server for this delivery.`
@@ -121,7 +121,7 @@
         const label = store && STORE_STAGE_LABELS[row.key] || (row.key === 'verified' ? 'Live check' : row.label);
         const isWaiting = row.state === 'current' && job?.state === 'queued';
         const text = isWaiting && worker && row.key !== 'issued' && row.key !== 'verified'
-          ? 'Waiting for the host to ask'
+          ? 'Waiting for the computer to ask'
           : isWaiting && propagation && row.key === 'verified' && d.boundAt
             ? html`Waiting for the service to serve it${job.nextRunAt && html`, checking again at ${when(job.nextRunAt)}`}` : normal;
         return html`<li class="${css}" ${row.state === 'current' && html`aria-current="step"`}>
@@ -269,7 +269,7 @@
     const list = (place ? endpoints : endpoints ?? d.endpoints) || [];
     const after = (d.rollbackEndpoints || []).filter((e) => !place || e.bindingId === place.bindingId);
     return html`${proofChain(d, place, { worker, propagation, job, waiting, said })}
-    ${worker && html`<p class="muted">Last host contact: ${when(worker.last_seen, { none: 'Not reported' })}.</p>`}
+    ${worker && html`<p class="muted">Last contact with the computer: ${when(worker.last_seen, { none: 'Not reported' })}.</p>`}
     ${said && resumed ? V.causes.earlier(d.failure) : said && V.causes.block(why, { wide: true, step: !repair, text: d.error || d.cause, queued: job?.state === 'queued', nextRunAt: job?.nextRunAt, stepRetry: why?.evidence?.stepRetry || job?.cause?.evidence?.stepRetry,
       again, rebind, prominent, ...serviceOf(binding?.kind || place?.kind, binding?.params || placeParams(place), worker), tone: d.state === 'rolled_back' ? 'warning' : 'error', retry, key: `${d.id}-${place?.bindingId || 'all'}`, certificateHref: `#certificates/${d.certificateId}`, consumerHref: `#consumers/${d.consumerId}`, setupHref: setupHref(d, place) })}
     ${list.map((e) => endpointBlock(e, d, versions, worker))}

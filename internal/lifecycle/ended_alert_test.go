@@ -71,3 +71,30 @@ func TestAlertsSayThatACertificateHasEnded(t *testing.T) {
 	check(false)
 	f.alertWords(ConditionExpiring, "Certificate expires soon")
 }
+
+// An older version said "expired" in the alert, but kept the title "expires soon"
+// and did not store that the certificate has ended. Nobody is told again.
+func TestEndedAlertOfAnOlderVersionGetsItsTitle(t *testing.T) {
+	f := newInitFixture(t)
+	expiryNotifications(f)
+	condition := unmanagedExpiring + npsLeaf
+	end := f.clk.Now().Add(5 * 24 * time.Hour)
+	seenAt(f, "one", npsInventory(end, npsLeaf))
+	f.watch()
+	var soon string
+	f.must(f.db.SQL().QueryRowContext(t.Context(), `SELECT payload FROM notification_alert_state WHERE condition=?`, condition).Scan(&soon))
+	f.clk.Set(end.Add(time.Hour))
+	f.watch()
+	f.exec(`UPDATE alerts SET renewal_evidence=json_remove(renewal_evidence,'$.ended') WHERE condition=?`, condition)
+	f.exec(`UPDATE notification_alert_state SET payload=? WHERE condition=?`, soon, condition)
+	f.alertWords(condition, "Certificate outside VERNIMP expires soon")
+	f.watch()
+	f.alertWords(condition, "Certificate outside VERNIMP has ended")
+	expiryCount(f, "notification_outbox", 1)
+	expiryCount(f, "audit_log WHERE action='alert.opened'", 1)
+	updated := expiryAlert(f, condition, true).Updated
+	f.watch()
+	if again := expiryAlert(f, condition, true).Updated; !again.Equal(updated) {
+		t.Error("the alert is written again every minute")
+	}
+}

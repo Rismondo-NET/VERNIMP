@@ -123,7 +123,7 @@ func TestDirectoryFindsTheRootBySignature(t *testing.T) {
 	if broken.Problem == "" || broken.RootsPEM != "" || len(broken.Roots) != 0 {
 		t.Fatalf("a CA without a usable certificate must ask for the root: %+v", broken)
 	}
-	if len(good.Roots) != 1 || good.Roots[0].Fingerprint != pki.Fingerprint(root.crt) || good.RootsPEM != string(pki.EncodeCertificatesPEM(root.crt)) {
+	if len(good.Roots) != 1 || good.Roots[0].Fingerprint != pki.Fingerprint(root.crt) || good.Roots[0].PublicKey != pki.SPKIFingerprint(root.crt) || good.RootsPEM != string(pki.EncodeCertificatesPEM(root.crt)) {
 		t.Fatalf("wrong root: %+v", good.Roots)
 	}
 	if len(good.Templates) != 2 || good.Templates[0].Name != "Web" || good.Templates[1].Name != "Old" {

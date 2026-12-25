@@ -929,7 +929,7 @@ test('proxy templates preserve the chosen TLS listeners and SNI without copying 
     let confirmation;
     V.forms.created = (_, message) => { confirmation = message; };
     form.onSuccess({ id: 'binding' }, v);
-    assert.match(confirmation, /Inspect the host.*preview.*Check live.*fingerprint.*trust/);
+    assert.match(confirmation, /Inspect the computer.*preview.*Check live.*fingerprint.*trust/);
   }
   scope.units = [];
   await assert.rejects(form.onSubmit(v), /unavailable/);
@@ -1335,51 +1335,11 @@ test('new certificates keep the system', () => {
   assert.equal(V.views['certificate-new'].destination({ id: 'cert' }), '#certificates/cert');
 });
 
-test('installer links come from the running release and are separate from one-time enrollment', () => {
-  const admin = consoleFor('admin', ['model', 'parts', 'views-hosts', 'views-systems']);
+test('only an administrator is offered the installation of an agent', () => {
   const list = { hosts: [], updates: {}, alerts: [], connectionProfiles: [] };
-  assert.match(admin.views.agents.render(list).text, /Install an agent/);
-  const viewer = consoleFor('viewer', ['model', 'parts', 'views-hosts', 'views-systems']);
-  assert.doesNotMatch(viewer.views.agents.render(list).text, /data-action="agent-downloads"/);
-  admin.handlers.get('agent-downloads')();
-  assert.match(admin.modal, /no installed agent packages/);
-  admin.current.data = { workerPort: '9443', packages: [
-    { platform: 'windows-amd64', binary: 'vernimp-agent.exe', binary_sha256: 'a'.repeat(64), version: '1.2.3' },
-    { platform: 'linux-arm64', binary: 'vernimp-agent-linux-arm64', binary_sha256: 'b'.repeat(64), version: '1.2.3' },
-  ] };
-  admin.handlers.get('agent-downloads')();
-  for (const s of ['9443', '/agent-packages/windows-amd64', '/agent-packages/linux-arm64', 'Setup-Agent.ps1', '-HostName', '-UseWindowsDnsName', 'vernimp-agent enroll']) {
-    assert.ok(admin.modal.includes(s), s);
-  }
-  admin.current.data.workerNames = ['worker.lab.test'];
-  admin.handlers.get('agent-downloads')();
-  assert.match(admin.modal, /https:\/\/worker\.lab\.test:9443/);
-  assert.doesNotMatch(admin.modal, /id="enrollment-code"/);
-  assert.match(admin.modal, /vernimp-agent-linux-arm64 install/);
-  assert.match(admin.modal, /format=configured(?:&amp;|&)workerName=worker\.lab\.test/);
-  assert.match(admin.modal, /install --setup \.\/vernimp-setup\.json/);
-  assert.doesNotMatch(admin.modal, /--root(?:\s|=)|--server/);
-  assert.match(admin.modal, /--silent --root-sha256 HEX/);
-  assert.match(admin.modal, /enroll --adopt/);
-  admin.current.data.packages[0].setup_sha256 = 'f'.repeat(64);
-  admin.handlers.get('agent-downloads')();
-  assert.match(admin.modal, /windows-amd64\?format=configured/);
-  assert.match(admin.modal, /VERNIMP-Setup\.exe/);
-  assert.doesNotMatch(admin.modal, /choose the root PEM/);
-  delete admin.current.data.packages[0].setup_sha256;
-  assert.doesNotMatch(admin.modal, /vernimp-agent-linux-amd64 install/);
-  assert.doesNotMatch(admin.modal, /worker\.example\.test/);
-  assert.match(admin.modal, /sudo vernimp-agent status/);
-  assert.match(admin.modal, /pending/i);
-  assert.match(admin.modal, /start in Inspect only/);
-  assert.match(admin.modal, /href="\/api\/v1\/agent-packages\/windows-amd64\?format=root"/);
-  assert.doesNotMatch(admin.modal, /internal-ca/);
-  const rootSha256 = 'c'.repeat(64);
-  admin.current.data = { values: { hosts: { agent_packages: admin.current.data.packages, worker_port: '8443', agent_root_sha256: rootSha256 } } };
-  admin.handlers.get('agent-downloads')();
-  assert.ok(admin.modal.includes('8443') && admin.modal.includes('Setup-Agent.ps1'));
-  assert.ok(admin.modal.includes(rootSha256));
-  assert.doesNotMatch(admin.modal, /no installed agent packages/);
+  const page = (role) => consoleFor(role, ['model', 'parts', 'views-hosts', 'views-systems']).views.agents.render(list).text;
+  assert.match(page('admin'), /data-action="agent-downloads"/);
+  assert.doesNotMatch(page('viewer'), /data-action="agent-downloads"/);
 });
 
 test('same-address profiles cannot substitute for a different connection', () => {

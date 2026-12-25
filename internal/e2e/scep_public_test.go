@@ -19,7 +19,9 @@ import (
 
 func publicSCEP(t *testing.T) (*world, *client) {
 	t.Helper()
-	w := newWorld(t)
+	// Shorter than the 90 renewal days of the profile: the CA uses the wall
+	// clock, so a device on a slow machine would otherwise renew too early.
+	w := newWorldWith(t, worldOptions{caValidity: 60 * 24 * time.Hour})
 	w.clk.StepBack(time.Hour) // the CMS library signs with the wall clock
 	w.configure(options{noBinding: true})
 	enableSCEP(w)

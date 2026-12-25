@@ -61,13 +61,13 @@ func init() {
 		PreflightCandidatesPresent:       "The domain controller could select a certificate from Local Computer Personal. Check what port 636 serves and which services use these certificates before making changes.",
 		PreflightServedNotTarget:         "The chosen version differs from the certificate on port 636. Only the certificate currently served can be adopted.",
 
-		InitializeKindUnsupported:  "First setup is unavailable for this binding type.",
-		InitializeAgentUnsupported: "Update the agent on this host to use first setup. Nothing was sent to the host.",
-		InitializeLeafUsage:        "First setup requires a certificate that explicitly allows server authentication. Nothing was sent to the host.",
-		InitializeAdoptOtherLeaf:   "Adoption keeps the certificate currently served. The selected version differs, so nothing was sent to the host.",
+		InitializeKindUnsupported:  "First setup is unavailable for this type of place.",
+		InitializeAgentUnsupported: "Update the agent on this computer to use first setup. Nothing was sent to the computer.",
+		InitializeLeafUsage:        "First setup requires a certificate that explicitly allows server authentication. Nothing was sent to the computer.",
+		InitializeAdoptOtherLeaf:   "Adoption keeps the certificate currently served. The selected version differs, so nothing was sent to the computer.",
 		InitializeAlreadySelected:  "A certificate is already selected. Use ordinary delivery to replace it.",
-		InitializeStateChanged:     "The binding changed after approval. No further changes were made. Check LDAPS setup again and review the new result.",
+		InitializeStateChanged:     "The place changed after approval. No further changes were made. Check LDAPS setup again and review the new result.",
 		InitializeNoRollback:       "Rollback is unavailable for first setup. Check the job outcome and the certificate on port 636 before taking further action.",
-		InitializeNotConfirmed:     "The host reported success, but the agent could not confirm the selected certificate. Check NTDS Personal and port 636 before retrying.",
+		InitializeNotConfirmed:     "The computer reported success, but the agent could not confirm the selected certificate. Check NTDS Personal and port 636 before retrying.",
 	})
 }

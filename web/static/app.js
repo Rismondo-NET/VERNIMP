@@ -7,7 +7,7 @@
   const { api } = V;
   const views = (V.views = V.views || {});
 
-  const app = (V.app = { session: null, mode: 'live', expired: false, reload: () => refresh({ force: true }), redraw: () => navigate() });
+  const app = (V.app = { session: null, mode: 'live', expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
   const current = (V.current = { name: '', params: {}, data: null, json: '', token: 0, loadedAt: 0 });
 
   const sampleRequested = () => new URLSearchParams(location.search).has('sample');
@@ -211,6 +211,7 @@
     if (a === 'reports' && b === 'inventory' && !c) return { name: 'reports-inventory', params: {} };
     // Team members see their certificates here. The reports of an installation cover more than one team.
     if (a === 'reports' && !V.ui.may('read')) return { name: 'reports-inventory', params: {}, ...(b && { redirect: '#reports' }) };
+    if (a === 'reports' && b === 'weekly' && !c) return { name: 'weekly-mail', params: {} };
     if (a === 'reports' && (!b || /^[A-Za-z0-9_]{1,64}$/.test(b)) && (!c || /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/.test(c)) && !d) {
       const month = selected.get('month') || '';
       return { name: 'reports', params: { id: b || '', period: c || '', month: /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : '' } };
@@ -292,7 +293,7 @@
   // Page shortcuts and inventory results only navigate. The destination checks access again.
   const sectionHints = {
     overview: 'Work that needs attention and upcoming expiry',
-    certificates: 'Versions, renewal dates and bindings',
+    certificates: 'Versions, renewal dates and places',
     systems: 'Servers and devices with certificates: consumers, connections and hosts',
     hosts: 'Computers of your team',
     agents: 'Install and update agents, enrollment codes, new and removed hosts',
@@ -315,7 +316,7 @@
         ['Add a certificate…', 'Choose a server or firewall and let VERNIMP renew its certificate', '#secure'],
         ['New certificate…', 'Choose names and a certificate authority', '#certificates/new'],
         ['Add connection…', 'Set up FortiGate or Microsoft Entra Application Proxy', '#consumers/connections/new'],
-        ['Create manual CSR…', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
+        ['Create a manual CSR…', 'Prepare a certificate signing request for an external issuer', V.monitor.manualHref()],
       ] : []),
       ...(V.ui.may('sign_csr') ? [['Sign a CSR…', 'Review a certificate signing request', '#certificates/sign-csr']] : []),
       ...(manages && !api.isSample() ? [
@@ -676,7 +677,8 @@
   const outdated = (now = clock.now()) => new Date(current.drawnAt).toDateString() !== new Date(now).toDateString() ||
     (current.json.match(/\d{4}-\d\d-\d\dT[\d:.]+Z/g) || []).some((at) => Date.parse(at) > current.drawnAt && Date.parse(at) <= now);
 
-  async function refresh({ force = false } = {}) {
+  /** `behind`: also while a dialog is open that does not depend on the page. */
+  async function refresh({ force = false, behind = false } = {}) {
     const view = views[current.name];
     if (app.mode === 'sample' || !view || app.expired) return;
     // A held page may have no data to redraw. The drawer can still read status.
@@ -684,7 +686,7 @@
       if (heldDrawer()) await updateBanner();
       return;
     }
-    if ($('#modal').open) {
+    if ($('#modal').open && !behind) {
       // Check the session on a requested refresh without redrawing an editor and losing the draft.
       if (force && V.ui.activeEditor()) {
         try {
@@ -718,7 +720,7 @@
       const json = JSON.stringify(data);
       // The reading pause, editing or a sign-in may have begun during the request, or a new search of a table.
       // A dialog that was opened meanwhile is about the page as it was, so the page is read again after it.
-      if ($('#modal').open) $('#modal').addEventListener('close', () => refresh(), { once: true });
+      if ($('#modal').open && !behind) $('#modal').addEventListener('close', () => refresh(), { once: true });
       else if ((json !== current.json || force || outdated()) && !holding() && asked === V.tables.asked()) {
         Object.assign(current, { data, json });
         // A rename changes the page's own name: the window title follows at once.
@@ -947,7 +949,7 @@
   async function readMatters() {
     if (V.ui.role() !== 'requester') return (await api.call('incidents')).incidents;
     return (await api.call('installationAlerts')).alerts.filter((a) => a.state === 'open' && !a.cleared).map((a) => ({ ...a, level: a.severity === 'error' ? 'red' : 'amber', installation: true,
-      summary: a.message || a.cause?.summary, object: { type: a.objectType, name: a.objectName }, certificates: [], systems: [], alerts: [a] }));
+      summary: V.ui.localTimes(a.message || a.cause?.summary), object: { type: a.objectType, name: a.objectName }, certificates: [], systems: [], alerts: [a] }));
   }
   /** The bell only leads there: each row opens the page with the repair. Hiding a row belongs to the overview. */
   function mattersList(open, hidden) {

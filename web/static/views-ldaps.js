@@ -56,7 +56,7 @@
         if (observations?.host_id === host.id) host.observations = observations;
         else record.error = 'Could not read the saved inventory.';
         if (!unique || !supported || profile.environment !== host.environment) {
-          record.error = 'Check the enrolled host and its target connection.';
+          record.error = 'Check the computer and its connection.';
         } else {
           const recent = jobs.find(j => j.kind === 'preflight_binding' && j.subjectType === 'worker_host' && j.subjectId === host.id);
           for (const summary of consumers.filter(c => c.connectionProfileId === id)) {
@@ -101,7 +101,7 @@
 
   function roleNote(h) {
     const report = h.windows_role_report;
-    if (h.state === 'suspended') return 'Host paused after restore.';
+    if (h.state === 'suspended') return 'Computer paused after restore.';
     if (report === 'blocked') return 'Windows service delivery blocked locally.';
     if (h.mode !== 'deliver') return 'Inspect only. Delivery is disabled.';
     if (!report) return 'LDAPS permission not reported.';
@@ -125,7 +125,7 @@
     const local = listener.length === 1 && digest(listener[0].fingerprint);
     const role = roleNote(h);
     const problem = error || (coverage === 'absent' && 'The last inspection found no LDAPS service.') ||
-      (h.state !== 'active' && role) || (!h.hostname.includes('.') && 'The enrolled host needs a full DNS name.');
+      (h.state !== 'active' && role) || (!h.hostname.includes('.') && 'The computer needs a full DNS name.');
     // Keep only names for observed leaves, not the entire certificate store of every machine.
     const fingerprints = new Set([local, digest(readBack?.result?.fingerprint)]);
     for (const { b, check } of bindings) {
@@ -139,10 +139,10 @@
       supportsBindingInitialization: h.supportsBindingInitialization },
       role, coverage, at: inspection.at, stale: old(inspection.at, now), local, leaves, services, problem,
       selection: digest(readBack?.result?.fingerprint), selectedAt: readBack?.observed_at };
-    if (!evidence) return { ...row, group: 'unknown', problem: error || 'Inspect the host to identify its services.' };
+    if (!evidence) return { ...row, group: 'unknown', problem: error || 'Inspect the computer to identify its services.' };
     if (!bindings.length) {
-      const review = problem || (h.windows_role_report === 'blocked' && role) || (row.stale && 'Inspect the host again before setting up LDAPS.') ||
-        (coverage !== 'read' && 'Inspection incomplete. Review the host before adding a binding.');
+      const review = problem || (h.windows_role_report === 'blocked' && role) || (row.stale && 'Inspect the computer again before setting up LDAPS.') ||
+        (coverage !== 'read' && 'Inspection incomplete. Review the computer before adding a place.');
       return { ...row, group: review ? 'fix' : 'setup', problem: review };
     }
     row.items = bindings.map(item => step(item, row, now, jobsMissing));
@@ -162,13 +162,13 @@
     const live = endpoint ? evidence.liveCheck(e) : {};
     const result = { name: c.name, paused: c.paused, b, check, binding, probe: live.probe, issue: live.problem,
       stale: !!live.probe && old(live.probe.checkedAt, now) };
-    const plan = (group, note, label = 'Review binding', href = binding) => ({ ...result, group, note, label, href });
+    const plan = (group, note, label = 'Review place', href = binding) => ({ ...result, group, note, label, href });
     const job = (j, note) => plan(active(j) ? 'running' : 'fix', note, 'Open job', '#jobs/' + encodeURIComponent(j.id));
     if (b.placeProblem || b.params?.dc_fqdn?.toLowerCase() !== host.hostname.toLowerCase())
-      return plan('fix', b.placeProblem?.summary || 'Check the exact domain controller name on the binding.');
+      return plan('fix', b.placeProblem?.summary || 'Check the exact domain controller name on the place.');
     if (d && ((d.consumerId && d.consumerId !== c.id) || (d.certificateId && d.certificateId !== b.certificateId)))
-      return plan('fix', 'Delivery details changed. Refresh and review this binding.');
-    if (problem) return plan('fix', problem, 'Review host', '');
+      return plan('fix', 'Delivery details changed. Refresh and review this place.');
+    if (problem) return plan('fix', problem, 'Review computer', '');
     if (b.unresolvedImport) return plan('fix', 'Resolve the uncertain import before continuing.');
     if (selection) return job(selection, active(selection) ? 'Selecting the current certificate.' : 'Selection stopped. Review the original job.');
     if (model.isActive(b.deployment)) return plan('running', 'Delivery or rollback in progress.', 'Follow delivery', '#deployments/' + encodeURIComponent(b.deployment.id));
@@ -182,13 +182,13 @@
     if (c.paused) return plan('fix', 'Scheduling paused.', 'Open system', '#consumers/' + encodeURIComponent(c.id));
     // Setup can still be checked in Inspect only. Nothing here changes mode or roles.
     if (role && (host.mode !== 'inspect' || host.windows_role_report === 'blocked' || (d && !stopped)))
-      return plan('fix', role, 'Review host', '');
+      return plan('fix', role, 'Review computer', '');
     if (!d || stopped || d.mode === 'import') {
-      if (!V.firstSetup.supported(c, b)) return plan('fix', 'First setup is unavailable for this binding.');
-      if (host.supportsBindingInitialization === false) return plan('fix', 'Review the Windows agent version.', 'Review host', '');
+      if (!V.firstSetup.supported(c, b)) return plan('fix', 'First setup is unavailable for this place.');
+      if (host.supportsBindingInitialization === false) return plan('fix', 'Review the Windows agent version.', 'Review computer', '');
       const admin = V.firstSetup.canCheck();
       const setup = admin ? V.firstSetup.href(c.id, b.id) : binding;
-      const review = (group, note, saved = false) => plan(group, note, admin ? (saved ? 'Review saved check' : 'Open LDAPS setup') : 'View binding',
+      const review = (group, note, saved = false) => plan(group, note, admin ? (saved ? 'Review saved check' : 'Open LDAPS setup') : 'View place',
         saved && admin ? setup + '&check=' + encodeURIComponent(check.jobId) : setup);
       if (unavailable || jobsMissing) return review('fix', 'Could not confirm the last setup check. Refresh the overview.');
       if (!check) return review(stopped && !stopped.waiting ? 'fix' : 'setup', stopped?.note || 'Check port 636 and NTDS Personal before delivery.');
@@ -210,18 +210,18 @@
     if (d.versionNumber !== latest.number || d.versionId !== latest.id || d.certificateId !== b.certificateId ||
         !digest(d.versionFingerprint) || d.versionFingerprint !== latest.fingerprint)
       return plan('fix', 'The delivery no longer matches the intended version.');
-    if (!endpoint) return plan('fix', 'Confirm the binding endpoint and TLS name on port 636.');
-    if (Date.parse(e.servedNotAfter) <= now) return plan('fix', 'The observed certificate has expired. Review the binding.');
+    if (!endpoint) return plan('fix', 'Confirm the place endpoint and TLS name on port 636.');
+    if (Date.parse(e.servedNotAfter) <= now) return plan('fix', 'The observed certificate has expired. Review the place.');
     if (e.error || e.fingerprintMatch === false || (e.servedFingerprint && e.servedFingerprint !== d.versionFingerprint) ||
         (e.configuredFingerprint != null && e.configuredFingerprint !== d.versionFingerprint))
-      return plan('fix', 'The live check failed or the certificate differs. Review the binding.');
+      return plan('fix', 'The live check failed or the certificate differs. Review the place.');
     if (!model.bindingVerified(b) || b.verification === 'none' || live.problem || old(e.checkedAt, now) ||
         (row.selection && Date.parse(row.selectedAt) > Date.parse(e.checkedAt) && row.selection !== digest(e.servedFingerprint)) ||
         (row.local && Date.parse(row.at) > Date.parse(e.checkedAt) && row.local !== digest(e.servedFingerprint)))
-      return plan('verify', 'A current server check is needed.', may('deploy') ? 'Open live check' : 'View binding');
+      return plan('verify', 'A current server check is needed.', may('deploy') ? 'Open live check' : 'View place');
     if (e.chainResult !== 'trusted' || e.nameMatch !== true)
       return plan('fix', 'Fingerprint matches. Review chain trust and the TLS name.');
-    return plan('done', 'Fingerprint and TLS name match. Chain trusted.', 'View binding');
+    return plan('done', 'Fingerprint and TLS name match. Chain trusted.', 'View place');
   }
 
   function leaf(row, item, fp, name, source, at) {
@@ -258,23 +258,23 @@
     const d = model.bindingDelivery(b);
     const coverage = { read: 'Read', absent: 'Absent', partial: 'Partial', unavailable: 'Unavailable', truncated: 'Truncated', unsupported: 'Unsupported' };
     const next = item ? linkButton(item.label, item.href || hostLink)
-      : problem || !V.firstSetup.canCheck() ? linkButton('Review host', hostLink)
-      : services.length ? services.map(c => linkButton(services.length === 1 ? 'Add LDAPS binding' : `Bind on ${c.name}`,
+      : problem || !V.firstSetup.canCheck() ? linkButton('Review computer', hostLink)
+      : services.length ? services.map(c => linkButton(services.length === 1 ? 'Add LDAPS place' : `Add to ${c.name}`,
         `#consumers/${encodeURIComponent(c.id)}/bind?kind=ldaps&place=ldaps`))
       : linkButton('Add a system', V.secure.href(h.connection_profile_id, { place: 'ldaps' }));
     const selected = row.selection && leaf(row, item, row.selection, '', 'Agent read-back', row.selectedAt);
     return [
       html`<a class="break" href="${hostLink}"><strong>${h.hostname}</strong></a>${h.display_name && html`<small class="break">${h.display_name}</small>`}
         <small>${h.environment} · ${role || 'LDAPS role reported'}</small>
-        ${selected && html`<details data-detail="selection-${h.id}-${b?.id}"><summary>Last binding read</summary>${selected}</details>`}
+        ${selected && html`<details data-detail="selection-${h.id}-${b?.id}"><summary>Last place read</summary>${selected}</details>`}
         <small>Inspection · ${coverage[row.coverage] || 'Not reported'}${row.at && html` · ${timestamp(row.at)}${row.stale && ' · Out of date'}`}</small>`,
       served(row, item),
       b ? html`<a class="break" href="${item.binding}">${b.certificateName}</a>${b.versions?.length > 0 && ` · Version ${b.versions[0].number}`}
         <small class="break">${item.name} · ${b.params?.dc_fqdn || 'Missing DNS name'}</small>
         ${d && V.firstSetup.waitingCause(d.failure?.code) && html`<small>Waiting for version ${d.versionNumber}</small>`}
-        ${item.paused && html`<small>Scheduling paused</small>`}` : problem ? 'Unconfirmed' : 'No LDAPS binding',
+        ${item.paused && html`<small>Scheduling paused</small>`}` : problem ? 'Unconfirmed' : 'No LDAPS place',
       html`${row.items?.length > 1 && html`<strong>${groups[item.group]}</strong>`}
-        <div class="break">${item ? item.note : problem || (V.firstSetup.canCheck() ? 'Choose a certificate with the exact host name.' : 'An administrator can add a binding.')}</div>
+        <div class="break">${item ? item.note : problem || (V.firstSetup.canCheck() ? 'Choose a certificate with the exact host name.' : 'An administrator can add a place.')}</div>
         <div class="actions">${next}</div>`,
     ];
   }
@@ -297,22 +297,22 @@
       const total = rows.filter(r => r.group !== 'unknown').length;
       const complete = rows.filter(r => r.group === 'done').length;
       return html`<div id="ldaps-overview">
-        ${title('LDAPS overview', 'Saved observations for enrolled Windows hosts. Only this server’s live check verifies port 636. Opening the overview contacts no hosts.',
+        ${title('LDAPS overview', 'Saved observations for Windows computers with the agent. Only this server’s live check verifies port 636. Opening the overview contacts no computer.',
           ui.button('Refresh overview', { action: 'reload-view' }))}
         ${jobsMissing && html`<p class="notice" role="status">Could not load recent jobs. Refresh before continuing setup.</p>`}
         ${!V.firstSetup.canCheck() && html`<p class="hint">A global administrator can review setup checks and configure delivery.</p>`}
-        ${rows.length ? html`<p role="status"><strong>${complete} of ${total} LDAPS hosts verified and trusted</strong> · Last 24 hours · All visible bindings per host</p>
-          <nav class="section-tabs" aria-label="Filter LDAPS hosts">
+        ${rows.length ? html`<p role="status"><strong>${complete} of ${total} LDAPS computers verified and trusted</strong> · Last 24 hours · All visible places per computer</p>
+          <nav class="section-tabs" aria-label="Filter LDAPS computers">
             <a href="${path}" ${!selected && html`aria-current="page"`}>All (${rows.length})</a>
             ${counts.filter(([key, list]) => list.length || key === selected).map(([key, list]) =>
               html`<a href="${route(key)}" ${selected === key && html`aria-current="page"`}>${groups[key]} (${list.length})</a>`)}
           </nav>
           ${counts.filter(([key, list]) => selected ? key === selected : list.length).map(([key, list]) =>
-            panel(groups[key], list.length ? html`${key === 'unknown' && html`<p>These hosts lack LDAPS evidence and are excluded from progress.</p>`}
-              ${table(['Host', 'Observed on port 636', 'Intended certificate', 'Next step'],
+            panel(groups[key], list.length ? html`${key === 'unknown' && html`<p>These computers lack LDAPS evidence and are excluded from progress.</p>`}
+              ${table(['Computer', 'Observed on port 636', 'Intended certificate', 'Next step'],
                 list.flatMap(row => (row.items || [null]).map(item => cells(row, item, selected))), groups[key])}`
-              : ui.empty('No hosts in this group', 'Choose another group or view all hosts.', linkButton('Show all', path)), { count: list.length }))}`
-          : ui.empty('No LDAPS hosts to show', 'Open an enrolled Windows computer and review its last inspection.', linkButton('Open Agents', '#systems?show=agents'))}
+              : ui.empty('No computers in this group', 'Choose another group or view all computers.', linkButton('Show all', path)), { count: list.length }))}`
+          : ui.empty('No LDAPS computers to show', 'Open an enrolled Windows computer and review its last inspection.', linkButton('Open Agents', '#systems?show=agents'))}
       </div>`;
     },
   };

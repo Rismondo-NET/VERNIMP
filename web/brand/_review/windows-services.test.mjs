@@ -27,7 +27,7 @@ test('each service names its place, certificate, expiry and way of renewal, soon
   assert.ok(out.indexOf('IIS FTP') < out.indexOf('Instance MSSQLSERVER'), 'soonest expiry first');
   assert.match(out, /Expired/);
   assert.match(out, /Partly read/);
-  assert.match(out, /The selected certificate is not in a certificate store the agent can read/);
+  assert.match(out, /could not read the selected certificate, so VERNIMP cannot tell when it ends/);
   assert.match(out, /Renews with the IIS binding of the same site/);
   assert.match(out, /Renews when this instance is a place in VERNIMP/);
   assert.match(out, /Veeam Backup &amp; Replication/);

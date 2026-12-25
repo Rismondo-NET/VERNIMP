@@ -1,6 +1,7 @@
 // The validation listeners in the console: the form without a credential, a listener that is off,
 // the test of a name, and the method of each name of a certificate. Loopback devserver, invented names.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 
 const off = 'the TLS-ALPN-01 listener of this server is off. A server administrator turns it on under Settings > Server settings > Listeners';
@@ -22,7 +23,7 @@ const plan = { cnamesChecked: true, problem: '', domains: [
   { ...common, domain: 'shop.example.test', names: ['*.shop.example.test'], method: 'dns-01', challenge: '_acme-challenge.shop.example.test', record: '_acme-challenge.shop.example.test', profileId: zone.id, profile: zone.name, zone: 'example.test', check: 'authoritative' },
 ] };
 
-await runConsoleWalk('validation-listener', async ({ page, dev, capture, phase }) => {
+test('validation-listener', () => runConsoleWalk('validation-listener', async ({ page, dev, capture, phase }) => {
   const answers = {
     health: { status: 'ok', bootstrapRequired: false },
     session: { user: { id: 'admin', name: 'admin', role: 'admin', source: 'local' }, version: 'test', serverTime: '2026-12-23T09:00:00Z' },
@@ -106,4 +107,4 @@ await runConsoleWalk('validation-listener', async ({ page, dev, capture, phase }
   await page.eval("document.querySelector('#plan-preview').scrollIntoView()");
   await shot('certificate');
   phase('certificate');
-});
+}));

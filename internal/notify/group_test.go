@@ -24,11 +24,13 @@ func groupFixture(t *testing.T, hosts int) (*Service, *clock.Fake, *routingRecei
 	return s, clk, rec, r
 }
 
+// raiseSilent opens the alerts and lets the time pass that their messages wait.
 func (s *Service) raiseSilent(ctx context.Context, t *testing.T, hosts int) {
 	t.Helper()
 	for i := range hosts {
 		checkRouting(t, s.aud.RaiseAlertWithEvidence(ctx, s.db.SQL(), "worker_host", fmt.Sprintf("h%03d", i), "host_silent", "excluded", map[string]any{"lastSeen": fmt.Sprintf("2025-12-31T23:%02d:00Z", i%60)}))
 	}
+	s.clk.(*clock.Fake).Advance(silenceHeld)
 }
 
 func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
@@ -46,11 +48,11 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	if m.Group == nil {
 		m = rec.messages[0]
 	}
-	if m.Group == nil || m.Subject != "Failure: 60 computers" || m.Event != Failure || m.Group.Count != 60 || len(m.Group.Alerts) != groupShown || !m.Group.Truncated {
+	if m.Group == nil || m.Subject != "Failure: 60 computers do not contact VERNIMP" || m.Event != Failure || m.Group.Count != 60 || len(m.Group.Alerts) != groupShown || !m.Group.Truncated {
 		t.Fatalf("group %+v", m)
 	}
 	text := m.plainText()
-	for _, want := range []string{explanations["host_silent"].summary, m.NextAction, "- web-000.example.test", "Last contact: 2025-12-31T23:07:00Z.", "#hosts/h007", "And 10 more."} {
+	for _, want := range []string{"All are in 192.0.2.0/24.", m.NextAction, "- web-000.example.test", "Last contact: 31 December 2025, 23:07 UTC.", "#hosts/h007", "And 10 more."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the message does not contain %q", want)
 		}
@@ -69,7 +71,7 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	for range 3 {
 		checkRouting(t, s.Tick(ctx))
 	}
-	if len(rec.messages) != 2 || rec.messages[0].Subject != "Still open: 60 computers" && rec.messages[1].Subject != "Still open: 60 hosts" {
+	if len(rec.messages) != 2 || rec.messages[0].Subject != "Still open: 60 computers do not contact VERNIMP" && rec.messages[1].Subject != "Still open: 60 computers do not contact VERNIMP" {
 		t.Fatalf("reminders: %d messages, first %q", len(rec.messages), rec.messages[0].Subject)
 	}
 
@@ -78,10 +80,11 @@ func TestManyAlertsOfOneKindShareAMessage(t *testing.T) {
 	for i := range 60 {
 		checkRouting(t, s.aud.CloseAlert(ctx, s.db.SQL(), "worker_host", fmt.Sprintf("h%03d", i), "host_silent"))
 	}
+	clk.Advance(returnHeld)
 	for range 3 {
 		checkRouting(t, s.Tick(ctx))
 	}
-	if len(rec.messages) != 1 || rec.messages[0].Subject != "Resolved: 60 computers" || rec.messages[0].Cause.Severity != "info" {
+	if len(rec.messages) != 1 || rec.messages[0].Subject != "Resolved: 60 computers contact VERNIMP again" || rec.messages[0].Cause.Severity != "info" {
 		t.Fatalf("resolved: %d messages, first %+v", len(rec.messages), rec.messages[0])
 	}
 }

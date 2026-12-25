@@ -67,7 +67,7 @@ var Definitions = []Definition{
 	{Key: "est_listen", Name: "EST", Group: GroupListeners, grants: moreReach},
 
 	{Key: "disable_worker_adoption", Name: "Enrollment without a code", Group: GroupAgents, grants: turnedOff, Asks: hostsJoin},
-	{Key: "disable_unassigned_worker_adoption", Name: "Hosts outside known networks", Group: GroupAgents, grants: turnedOff, Asks: hostsJoin},
+	{Key: "disable_unassigned_worker_adoption", Name: "Computers outside known networks", Group: GroupAgents, grants: turnedOff, Asks: hostsJoin},
 
 	{Key: "device_allow_cidrs", Name: "Production", Group: GroupDevices, Confirm: true, Reviewed: true, grants: moreNetworks},
 	{Key: "staging_device_networks", Name: "Staging", Group: GroupDevices, Confirm: true, Reviewed: true, grants: moreNetworks, Asks: noApproval},
@@ -119,7 +119,7 @@ var Definitions = []Definition{
 
 // groupNames are the groups an alert can name, as the console calls them.
 var groupNames = map[string]string{
-	GroupConsole: "Console access", GroupListeners: "Listeners", GroupAgents: "Host enrollment", GroupDevices: "Device networks",
+	GroupConsole: "Console access", GroupListeners: "Listeners", GroupAgents: "Computer enrollment", GroupDevices: "Device networks",
 	GroupDiscovery: "Discovery", GroupCAs: "Certificate authorities", GroupDNS: "DNS", GroupRequests: "Certificate requests",
 	GroupUpdates: "Updates", GroupBackground: "Background work",
 }

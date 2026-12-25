@@ -20,13 +20,17 @@ foreach ($required in 'console-ux.test.mjs', 'console-ldaps.test.mjs', 'first-de
     if ($required -notin $files.Name) { throw "Missing console tests in $required" }
 }
 $paths = $files.FullName
+$reporter = ([Uri](Join-Path $review 'results.mjs')).AbsoluteUri
+$report = [IO.Path]::GetTempFileName()
 Write-Host "Console discovery elapsed $($discovery.ElapsedMilliseconds) ms"
-$previous = $env:VERNIMP_TEST_SERVER
+$previous = $env:VERNIMP_TEST_SERVER, $env:TEMP, $env:TMP
 $buildDir = $null
 try {
     if ($env:VERNIMP_LOCAL_QA_FAST -ceq '1') {
         # Share only the binary. Each test file still starts its own server.
+        # What a test that was stopped leaves behind goes with this folder.
         $buildDir = [IO.Directory]::CreateTempSubdirectory('vernimp-console-')
+        $env:TEMP = $env:TMP = $buildDir.FullName
         $env:VERNIMP_TEST_SERVER = Join-Path $buildDir.FullName 'vernimp-devserver.exe'
         Invoke-ConsolePhase 'shared devserver build' {
             go -C $root build -o $env:VERNIMP_TEST_SERVER ./cmd/vernimp-devserver
@@ -34,13 +38,32 @@ try {
         }
     }
     Invoke-ConsolePhase 'Node' {
-        node --test --test-timeout=300000 @paths
-        if ($LASTEXITCODE -ne 0) { throw "Console tests failed with exit code $LASTEXITCODE." }
+        # Each file has an Edge and a server. More than two at a time starve on the four cores of the CI machine.
+        # A file that leaves something open would otherwise hold the whole job until its limit.
+        # A walk through many pages is one test. It takes up to 90 seconds here, and CI can need three times as long.
+        node --test --test-concurrency=2 --test-force-exit --test-timeout=600000 `
+            --test-reporter=spec --test-reporter-destination=stdout "--test-reporter=$reporter" "--test-reporter-destination=$report" @paths
+        $code = $LASTEXITCODE
+        $results = [IO.File]::ReadAllText($report) | ConvertFrom-Json -AsHashtable
+        # A file that was skipped, or that ended without a test, is no success either.
+        $bad = @(foreach ($name in $files.Name) {
+            $r = $results[$name]
+            if (!$r -or $r.passed + $r.failed -eq 0) { "$name has no result" }
+            elseif ($r.failed) { "$name failed $($r.failed) of $($r.passed + $r.failed), first: $($r.first)" }
+            elseif ($r.skipped + $r.todo) { "$name has $($r.skipped) skipped and $($r.todo) todo tests" }
+        })
+        $bad | ForEach-Object { Write-Host "FAILED: $_" }
+        if ($code -ne 0 -or $bad) { throw "Console tests failed: $($bad.Count) of $($files.Count) files, exit code $code." }
     }
 }
 finally {
     Invoke-ConsolePhase 'cleanup' {
-        $env:VERNIMP_TEST_SERVER = $previous
-        if ($buildDir) { $buildDir.Delete($true) }
+        [IO.File]::Delete($report)
+        $env:VERNIMP_TEST_SERVER, $env:TEMP, $env:TMP = $previous
+        if ($buildDir) {
+            $left = @($buildDir.GetDirectories('vernimp-check-*', 'AllDirectories'))
+            if ($left) { Write-Host "Browser profiles left behind: $($left.Count)" }
+            try { $buildDir.Delete($true) } catch { Write-Host "Left $buildDir`: $($_.Exception.Message)" }
+        }
     }
 }

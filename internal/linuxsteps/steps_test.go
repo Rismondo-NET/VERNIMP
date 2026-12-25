@@ -201,7 +201,7 @@ func TestOwnersAndNames(t *testing.T) {
 	open.KeyFile = owner(0, 0, "0644")
 	p := plans(t, service("nginx", "nginx.service", open))[0]
 	has(t, p, "sudo test '!' -e /etc/nginx-tls/a.key && sudo install -o 0 -g 0 -m 0600 -- /etc/ssl/a.key /etc/nginx-tls/a.key")
-	if !strings.Contains(p.Steps[1].Text, "Every account on the host can read the current file with the key") {
+	if !strings.Contains(p.Steps[1].Text, "Every account on the computer can read the current file with the key") {
 		t.Error("the loss of world access is not mentioned")
 	}
 }

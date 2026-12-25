@@ -6,13 +6,17 @@
   const CODE = 'unmanaged_expiring';
 
   register({
-    unmanaged_expiring: { icon: 'clock', short: 'a certificate outside VERNIMP expires',
-      // The server writes the date in UTC. Here it stands as everywhere else in the console.
-      headline: (c) => String(c.summary || '').replace(/\d{4}-\d\d-\d\dT[\d:]+Z/, (at) => V.ui.dateTime(at)) },
+    unmanaged_expiring: { icon: 'clock', short: 'a certificate outside VERNIMP expires' },
   });
 
   // Where the repair is on the host itself. Any other service has one sentence in the host page's list.
   const GUIDES = {
+    entra_connector: () => V.ui.html`<p>The connector gets its certificate from Microsoft. It cannot be replaced by hand.</p><ol>
+      <li>On the computer, check that the service Microsoft Entra private network connector (WAPCSvc) runs and that it reaches Microsoft.</li>
+      <li>If the certificate has ended, register the connector again. Run PowerShell as administrator: <code>Import-Module MicrosoftEntraPrivateNetworkConnectorPSModule</code>, then <code>Register-MicrosoftEntraPrivateNetworkConnector</code></li>
+      <li>Restart the service: <code>Restart-Service -Name WAPCSvc</code></li>
+      <li>Choose Inspect now in VERNIMP. The warning closes when the connector uses a new certificate.</li>
+    </ol>`,
     nps: (ev) => V.ui.html`<ol>
       <li>Install the new certificate, with its private key, in the personal store of the computer.${ev.connection && V.ui.may('manage') && V.ui.html` VERNIMP can do that at every renewal: <a href="${V.secure.href(ev.connection, { place: 'windows_store' })}">Put it in the certificate store…</a>`}</li>
       <li>On the computer, run <code>nps.msc</code>. Open Policies, then Network Policies.</li>
@@ -39,24 +43,54 @@
       ${byHand.map((p) => {
         const steps = GUIDES[p.service]?.(ev);
         const words = steps || html`<p>${V.hostServiceRenewal?.(p.service) || 'Replace the certificate in the settings of the service.'} Then choose Inspect now.</p>`;
-        return html`<details class="host-certificate-guide" data-detail="guide-${ev.fingerprint}-${p.service}" ${!ev.canManage && html`open`}><summary>Replace it in ${p.label}</summary>${words}</details>`;
+        return html`<details class="host-certificate-guide" data-detail="guide-${ev.fingerprint}-${p.service}" ${!ev.canManage && html`open`}><summary>${p.service === 'entra_connector' ? 'Repair the renewal of' : 'Replace it in'} ${p.label}</summary>${words}</details>`;
       })}
       ${ev.observedAt && html`<p class="muted">Read from the computer ${V.ui.when(ev.observedAt)}.</p>`}</div>`;
   }
 
   V.hostCertificates = {
     evidenceOf,
+    /** The alert behind a row of the system page, if it is about such a certificate. */
+    ofIncident: (i) => i.cause?.code === CODE && i.cause.evidence?.fingerprint ? { condition: CODE, state: 'open', cause: i.cause, objectName: i.object.name } : null,
     alertExtra: (a) => { const ev = evidenceOf(a); return ev ? guide(ev) : ''; },
-    /** The buttons of the alert. Everybody else keeps Open agent. */
-    alertButtons(a) {
+    /** The buttons of the alert. Everybody else keeps Open agent. `tone` is that of the first button. */
+    alertButtons(a, tone = 'primary') {
       const { html, may } = V.ui;
       const ev = evidenceOf(a);
       if (!ev || a.state !== 'open' || !may('manage')) return '';
-      return html`${ev.canManage && html`<a class="button primary" href="${reviewHref(ev)}">Let VERNIMP manage it…</a>`}
+      return html`${ev.canManage && V.ui.linkButton('Let VERNIMP manage it…', reviewHref(ev), tone)}
         ${elsewhereButton({ id: ev.hostId, hostname: a.objectName }, ev.fingerprint, ev.certificateName)}`;
     },
     elsewhereButton: (...args) => elsewhereButton(...args),
+    choiceWords: (...args) => choiceWords(...args),
+    many: (n) => many(n),
+    list: (...args) => list(...args),
   };
-  const elsewhereButton = (h, fingerprint, name) => V.ui.button(V.ui.html`Handled elsewhere…${name && V.ui.html`<span class="visually-hidden"> for ${name}</span>`}`,
-    { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint, name: name || '' } });
+  const HANDLED = 'Handled elsewhere…';
+  const elsewhereButton = (h, fingerprint, name, tone) => V.ui.button(V.ui.html`${HANDLED}${name && V.ui.html`<span class="visually-hidden"> for ${name}</span>`}`,
+    { action: 'host-certificate-elsewhere', data: { id: h.id, host: h.hostname, fingerprint, name: name || '' }, tone });
+
+  // ---- what VERNIMP does not warn about ---------------------------------------------------------
+  const many = (n) => `${n} certificate${n === 1 ? '' : 's'}`;
+  // This file loads before the pages, so the actions behind the buttons are in views-hosts.js.
+  /** What a choice covers. The certificate itself has a name only while a computer still reports it. */
+  function choiceWords(c) {
+    const { html, shortFp } = V.ui;
+    if (c.covers === 'computer') return 'All certificates outside VERNIMP';
+    if (c.covers === 'service') return html`Each certificate of <strong class="break">${c.name || c.value}</strong>`;
+    if (c.covers === 'issuer') return html`Each certificate from <strong class="break">${c.name || c.value}</strong>`;
+    return html`Only this certificate${c.name && html`: <strong class="break">${c.name}</strong>`} <small>SHA-256 ${shortFp(c.value)}</small>`;
+  }
+
+  /** Everything that is quiet, on the page Renewal policy. */
+  function list({ choices }) {
+    const { html, table, fit, button, when, may } = V.ui;
+    const change = (label, name, data) => may('manage') && !V.api.isSample() && button(html`${label}<span class="visually-hidden"> about ${name}</span>`, { action: 'host-certificate-watch', data, tone: 'link' });
+    const now = (n) => n ? many(n) : html`<span class="muted">None</span>`;
+    return html`<p>These are certificates outside VERNIMP that services on your computers use. Certificates that VERNIMP manages always warn.</p>
+      ${choices.length ? table(['Certificates', 'Computers', fit('Covers now'), 'Chosen by', ''], choices.map((c) => [html`<div>${choiceWords(c)}</div>`,
+        c.hostId ? html`<a class="break" href="#hosts/${encodeURIComponent(c.hostId)}">${c.host || 'Computer'}</a>` : 'All computers', now(c.count), html`${c.by}<small>${when(c.at)}</small>`,
+        change('Warn again', c.name || c.host || 'this certificate', { id: c.hostId || '', covers: c.covers, value: c.value })]), 'Chosen by an administrator')
+        : html`<p class="muted">Nothing yet. A warning about a certificate outside VERNIMP has the button Handled elsewhere.</p>`}`;
+  }
 })();

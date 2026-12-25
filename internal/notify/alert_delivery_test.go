@@ -35,9 +35,9 @@ func TestGroupTakesNothingFromAnExcludedMessage(t *testing.T) {
 	s, clk, rec, _ := groupFixture(t, 6)
 	ctx := t.Context()
 	checkRouting(t, s.aud.RaiseAlertWithEvidence(ctx, s.db.SQL(), "worker_host", "h000", "host_silent", "excluded", map[string]any{"lastSeen": "2025-12-01T00:00:00Z"}))
+	excluded := clk.Now()
 	clk.Advance(time.Minute)
 	s.raiseSilent(ctx, t, 6)
-	excluded := clk.Now().Add(-time.Minute)
 	_, err := s.db.SQL().ExecContext(ctx, `UPDATE worker_hosts SET environment='production' WHERE id='h000'`)
 	checkRouting(t, err)
 	for range 3 {

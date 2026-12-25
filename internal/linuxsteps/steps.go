@@ -100,7 +100,7 @@ type job struct {
 	use     workerchan.LinuxServiceUse
 	places  []workerchan.LinuxServiceUse
 	files   []file // certificate or keystore first
-	open    bool   // everybody on the host can read the current key
+	open    bool   // everybody on the computer can read the current key
 	refused string
 }
 
@@ -210,39 +210,39 @@ func (j *job) refusal() string {
 	case s == nil || s.Refusal("") != "" || s.Delivery.Container != (u.Container != ""):
 		return "The agent does not deliver to this service."
 	case s.ID == strongswanID:
-		return "strongSwan reads private keys only from its own directories, so these steps cannot move the files. If the path contains a symbolic link, replace it with a copy of the file, then inspect the host again."
+		return "strongSwan reads private keys only from its own directories, so these steps cannot move the files. If the path contains a symbolic link, replace it with a copy of the file, then inspect the computer again."
 	case s.Delivery.Container && len(j.containers()) != len(j.places):
 		return "The name of a container does not fit a grant, so the agent cannot restart it."
 	case s.Delivery.Container && j.keystore():
 		return "The steps for a container cover PEM files only."
 	case !s.Delivery.Container && j.found.Unit == "":
-		return "No single systemd unit was found for this service. Load the unit, then inspect the host again."
+		return "No single systemd unit was found for this service. Load the unit, then inspect the computer again."
 	case !s.Delivery.Container && (!s.Matches(j.found.Unit) || s.Refusal(j.found.Unit) != ""):
 		return "The agent has no verified test and activation for this unit."
 	case u.Config == "" && !s.OnCommandLine():
-		return "The service uses its standard location, and no configuration line names it. If the service has a setting for the path, set it, then inspect the host again."
+		return "The service uses its standard location, and no configuration line names it. If the service has a setting for the path, set it, then inspect the computer again."
 	case slices.Contains(u.Blockers, "key_unknown") || u.Layout == linuxservices.LayoutPEM && u.Key == "":
 		return "The configuration does not name a private key file, so the steps are not known."
 	case u.Layout == linuxservices.LayoutPEM && (u.Key == u.Certificate || u.Key == u.Chain):
 		return "The configuration names one file for the private key and for a certificate, so the steps are not known."
 	case s.ID == postfixID && u.Layout != linuxservices.LayoutPEM || slices.Contains(u.Blockers, "key_order"):
-		return "This service needs the certificate and the key in separate files. Set them up that way, then inspect the host again."
+		return "This service needs the certificate and the key in separate files. Set them up that way, then inspect the computer again."
 	case !slices.Contains([]string{linuxservices.LayoutPEM, linuxservices.LayoutCombined, linuxservices.LayoutPKCS12, linuxservices.LayoutJKS}, u.Layout):
 		return "The format of the file is not known, so the steps are not known."
 	case j.keystore() && s.ID == openldapID:
-		return "OpenLDAP reads PEM files, and this file is a keystore. Set up PEM files, then inspect the host again."
+		return "OpenLDAP reads PEM files, and this file is a keystore. Set up PEM files, then inspect the computer again."
 	case j.keystore() && u.Key != "":
-		return "The configuration names a keystore and a separate private key. Remove the setting that the service does not use, then inspect the host again."
+		return "The configuration names a keystore and a separate private key. Remove the setting that the service does not use, then inspect the computer again."
 	case u.Layout != linuxservices.LayoutPEM && u.Chain != "" && u.Chain != u.Certificate:
-		return "The configuration names a separate file for the chain, but a delivery writes the chain into the file with the key. Remove the setting for the chain, then inspect the host again."
+		return "The configuration names a separate file for the chain, but a delivery writes the chain into the file with the key. Remove the setting for the chain, then inspect the computer again."
 	case j.openldap() && u.Chain != "":
-		return "The steps for cn=config cover the certificate and the key only, and this service also names a file for the chain. Put the chain into the certificate file and remove its setting, then inspect the host again."
+		return "The steps for cn=config cover the certificate and the key only, and this service also names a file for the chain. Put the chain into the certificate file and remove its setting, then inspect the computer again."
 	case s.ID == gitlabID && (j.keystore() || u.Chain != ""):
-		return "GitLab reads one PEM file with the certificate and its chain, and one with the key. Set them up that way, then inspect the host again."
+		return "GitLab reads one PEM file with the certificate and its chain, and one with the key. Set them up that way, then inspect the computer again."
 	case s.ID == gitlabID && slices.ContainsFunc(j.places, func(p workerchan.LinuxServiceUse) bool { return gitlabSetting(p.Config) == "" }):
-		return "A configuration file that GitLab does not generate names this certificate. Change the path there or in gitlab.rb, then inspect the host again."
+		return "A configuration file that GitLab does not generate names this certificate. Change the path there or in gitlab.rb, then inspect the computer again."
 	case private == nil:
-		return "The agent could not read the owner and mode of the current files. Check that they exist, then inspect the host again."
+		return "The agent could not read the owner and mode of the current files. Check that they exist, then inspect the computer again."
 	}
 	return ""
 }
@@ -418,9 +418,9 @@ func (j *job) steps(report *workerchan.LinuxServices, uids, gids []int) []Step {
 	}
 	password := ""
 	if j.keystore() {
-		password = "On the page of this host, choose Store PKCS#12 password… and enter the password of the keystore. The binding needs it. "
+		password = "On the page of this computer, choose Store PKCS#12 password… and enter the password of the keystore. The place needs it. "
 	}
-	steps = append(steps, Step{Title: "Set up the delivery in VERNIMP", Text: password + "Choose Inspect now. The service then appears with the new path. Choose Manage with VERNIMP, set up the binding and deliver. " +
+	steps = append(steps, Step{Title: "Set up the delivery in VERNIMP", Text: password + "Choose Inspect now. The service then appears with the new path. Choose Manage with VERNIMP, set up the place and deliver. " +
 		"Do this soon: until the first delivery, nothing renews the files in the new directory."})
 	return append(steps, j.retire(report))
 }
@@ -429,7 +429,7 @@ func (j *job) openNote() string {
 	if !j.open {
 		return ""
 	}
-	return " Every account on the host can read the current file with the key, and the copy ends that. If the service then cannot read it, give the copy the group of the service and mode 0640, and add the number of that group to --gids in the vernimp-agent command below."
+	return " Every account on the computer can read the current file with the key, and the copy ends that. If the service then cannot read it, give the copy the group of the service and mode 0640, and add the number of that group to --gids in the vernimp-agent command below."
 }
 
 func (j *job) copy() Step {
@@ -744,7 +744,7 @@ func (j *job) retire(report *workerchan.LinuxServices) Step {
 		}
 	}
 	if len(others) > 0 {
-		step.Text += fmt.Sprintf(" On this host, %s still uses the certbot certificate %s. Move it first, and keep certbot running for it until then.", strings.Join(others, ", "), name)
+		step.Text += fmt.Sprintf(" On this computer, %s still uses the certbot certificate %s. Move it first, and keep certbot running for it until then.", strings.Join(others, ", "), name)
 		return step
 	}
 	active := renewalDir + name + ".conf"

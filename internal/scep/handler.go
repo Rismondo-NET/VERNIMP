@@ -132,6 +132,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if p.AllowRenewal {
 			caps = append(caps, "Renewal")
 		}
+		// Without this name, a device that has nothing better stops before it sends a request.
+		if p.Allow3DES {
+			caps = append(caps, "DES3")
+		}
 		s.write(w, "text/plain", []byte(strings.Join(caps, "\n")+"\n"))
 	case "GetCACert":
 		data, kind, err := s.caCertificates(r.Context(), p)

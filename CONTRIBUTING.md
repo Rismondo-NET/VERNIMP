@@ -26,7 +26,7 @@ Run the full checks for the platforms your change affects. Keep all tests enable
 
 ### Running the parallel checks
 
-On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard runners, and a last one that needs all of them. One job does what needs no test suite: formatting, module tidiness, build, vet, the controls of the test split, the history scan and the Windows setup. The large packages `app`, `authn`, `backup`, `splitrecovery` and `store` are divided into groups, which four jobs share. One job tests all other packages. Each end-to-end job verifies the full assignment before running its two workers. Windows runners test the console, agent and worker. All jobs must pass: `tools/test-ci-gate.ps1` proves that a missing, skipped or cancelled job fails the run. No job uses a cache. The local command above still runs the complete suite for the current platform.
+On pull requests to `main`, GitHub Actions runs 13 jobs side by side on standard runners, and a last one that needs all of them. One job does what needs no test suite: formatting, module tidiness, build, vet, the controls of the test split, the history scan and the Windows setup. The large packages `app`, `authn`, `backup`, `splitrecovery` and `store` are divided into groups, which four jobs share. One job tests all other packages. Each end-to-end job verifies the full assignment before running its three workers. Windows runners test the console, agent and worker. All jobs must pass: `tools/test-ci-gate.ps1` proves that a missing, skipped or cancelled job fails the run. No job uses a cache. The local command above still runs the complete suite for the current platform.
 
 Set `VERNIMP_LOCAL_QA_FAST=1` before running the checks. On Linux, up to three independent tests run concurrently per package, and two in each of the two groups that run at once. The E2E test runner builds one race-enabled binary for the selected workers and checks every assigned test name against the results.
 
@@ -58,7 +58,7 @@ $weights = ./tools/e2e-shards.ps1 -TimingLog $logs
 $weights | Set-Content -LiteralPath ./tools/e2e-weights.json -Encoding utf8NoBOM
 ```
 
-The checkout must have the same tests as the run. Each must have passed exactly once. The slowest tenth receive weights relative to the mean of the others. Compare the old and new balance with the logs of a second green run and `-ReplayLog $logs -ShardCount 5 -WorkersPerShard 2`: the largest `RecordedSeconds` should fall.
+The checkout must have the same tests as the run. Each must have passed exactly once. The slowest tenth receive weights relative to the mean of the others. Compare the old and new balance with the logs of a second green run and `-ReplayLog $logs -ShardCount 5 -WorkersPerShard 3`: the largest `RecordedSeconds` should fall.
 
 For the package jobs, the logs contain lines such as `store group 4/4 passed, 168 including subtests in 318601 ms.` Enter the median of several green runs in `$groupSeconds` in [check.ps1](tools/check.ps1). Split a group that takes longer than about ten minutes: its log lists the slowest tests.
 

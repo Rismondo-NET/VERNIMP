@@ -10,12 +10,12 @@ const use = (provider, place, extra = {}) => ({ provider, place, fingerprint, ..
 
 function fixture(role = 'admin') {
   const V = {
-    secure: { href: (id, { place }) => `#secure/system/${id}?place=${place}` }, views: {}, current: {}, app: { session: { user: { role } } }, actions: { register() {} },
+    secure: { href: (id, { place } = {}) => `#secure/system/${id}` + (place ? `?${new URLSearchParams({ place })}` : '') }, views: {}, current: {}, app: { session: { user: { role } } }, actions: { register() {} },
     api: { isSample: () => false, keyed: () => ({}), ApiError: class ApiError extends Error {} },
     settingsFields: { environment: () => ({ options: [] }) }, connections: { nameField: () => ({ name: 'name' }), identitySummary: () => '', address: () => 'Host asks for work' },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, URL, URLSearchParams, Intl, Option: class {}, clearTimeout() {} });
-  for (const script of ['ui', 'parts', 'tables', 'forms', 'model', 'pieces', 'causes', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
+  for (const script of ['ui', 'parts', 'tables', 'forms', 'model', 'pieces', 'causes', 'secure-model', 'host-issuers', 'views-hosts', 'views-certs', 'views-monitor', 'views-templates']) {
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   }
   V.ui.clock.now = () => Date.parse('2026-12-13T10:00:00Z');
@@ -119,7 +119,6 @@ test('one host and fingerprint, separate selectors, exact managed matches and un
     { state: 'revoked' }, { notAfter: '2026-12-01T00:00:00Z' }].map((x, i) => ({ ...f.cert, id: 'excluded' + i, ...x })));
   await f.render();
   assert.equal(f.boxes.length, 5);
-  assert.match(f.page, /Manage with VERNIMP/);
   assert.match(f.page, /Already managed · Local · other/);
   assert.match(f.page, /Only an identified local listener/);
   assert.match(f.page, /cannot deliver to this service on this computer/);
@@ -292,8 +291,7 @@ test('host entry uses the inspection and highlights only an available current fi
   await f.render();
   assert.doesNotMatch(f.page, /Matches this fingerprint/);
   const html = f.V.views.host.render({ host: f.host, alerts: [], connectionProfiles: [], consumers: [] }).text;
-  assert.equal(html.split('#hosts/h/certificates/' + fingerprint + '?inspection=j').length - 1, 3);
-  assert.match(html, /Manage with VERNIMP/);
+  assert.equal(html.split('#hosts/h/certificates/' + fingerprint + '?inspection=j').length - 1, 1, 'its dependencies');
 });
 
 test('a replaced inspection in the editor lookup blocks even when the observation times coincide', async () => {
@@ -732,6 +730,36 @@ test('the link to manage a service certificate needs the inspection that lists i
   const g = linuxFixture([nginx()]);
   g.host.observations.inventory.job_id = '';
   assert.doesNotMatch(g.hostPage(), link);
+});
+
+// Every link leads to the same flow, and that flow finds the place the link means among those of the same inspection.
+const manageLinks = (page) => [...page.matchAll(/<a[^>]*href="([^"]+)"[^>]*>Manage with VERNIMP/g)].map((m) => {
+  const [path, query] = m[1].replaceAll('&amp;', '&').split('?');
+  return { path, place: new URLSearchParams(query).get('place') };
+});
+const meant = (f, place) => {
+  const { parseKey, hostPlaces, linkedPlace } = f.V.secureModel;
+  const places = hostPlaces({ host: f.host, adapter: f.adapter });
+  const { kind, params } = parseKey(place);
+  return places.find((p) => p.key === linkedPlace(places, kind, params));
+};
+test('Manage with VERNIMP leads to Add a certificate, at the service it stands beside', () => {
+  const f = fixture();
+  const links = manageLinks(f.V.views.host.render({ host: f.host, alerts: [], connectionProfiles: [], consumers: [] }).text);
+  assert.deepEqual([...new Set(links.map((l) => l.path))], ['#secure/system/p']);
+  assert.deepEqual(links.filter((l) => l.place).map((l) => meant(f, l.place).detail), ['One Web, one.example.test, port 443', 'Two, port 8443']);
+  assert.equal(links.filter((l) => !l.place).length, 1, 'a certificate of two services leaves the choice to the person');
+  f.host.connection_profile_id = '';
+  assert.equal(manageLinks(f.V.views.host.render({ host: f.host, alerts: [], connectionProfiles: [], consumers: [] }).text)[0].path, '#secure/host/h');
+
+  const owned = site({ key_file: { uid: 0, gid: 33, mode: '0640' } });
+  const g = linuxFixture([nginx([owned])]);
+  const [service] = manageLinks(g.hostPage());
+  assert.doesNotMatch(service.place, /site\.key/, 'the path of the key stays out of the address');
+  const place = meant(g, service.place);
+  assert.equal(place.params.key_path, owned.key);
+  assert.equal(place.params.key_gid, '33');
+  assert.doesNotMatch(linuxFixture([nginx()], 'read', 'viewer').hostPage(), /Manage with VERNIMP/);
 });
 
 test('blocked, uncheckable and container services are explained and cannot be selected', async () => {

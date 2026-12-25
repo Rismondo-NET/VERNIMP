@@ -12,6 +12,7 @@ import (
 
 	"github.com/Rismondo-NET/VERNIMP/internal/backup"
 	"github.com/Rismondo-NET/VERNIMP/internal/store"
+	"github.com/Rismondo-NET/VERNIMP/internal/testutil/freeaddress"
 	"github.com/Rismondo-NET/VERNIMP/internal/updates"
 )
 
@@ -54,7 +55,7 @@ func TestRestoredSettingsThatGrantAccessWait(t *testing.T) {
 	s := newInitializedSite(t)
 	opt := Options{Clock: s.clk, LoopbackForTests: true}
 	a := bootSettings(t, s, opt)
-	_, port, err := net.SplitHostPort(freeAddress(t))
+	_, port, err := net.SplitHostPort(freeaddress.New(t))
 	splitCheck(t, err)
 	public := "0.0.0.0:" + port
 	values := maps.Clone(granted)
@@ -96,7 +97,7 @@ func TestRestoredSettingsThatGrantAccessWait(t *testing.T) {
 func TestARestoreKeepsWhatIsNarrowerThanTheFile(t *testing.T) {
 	t.Parallel()
 	s := newInitializedSite(t)
-	_, port, err := net.SplitHostPort(freeAddress(t))
+	_, port, err := net.SplitHostPort(freeaddress.New(t))
 	splitCheck(t, err)
 	s.cfg.DeviceAllowCIDRs, s.cfg.ScanAllowCIDRs = []string{"10.0.0.0/8"}, []string{"10.0.0.0/8"}
 	s.cfg.StagingZones, s.cfg.AllowPublicListen, s.cfg.ESTListen = []string{"example.test"}, true, "0.0.0.0:"+port

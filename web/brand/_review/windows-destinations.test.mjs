@@ -120,7 +120,7 @@ test('a new binding offers the active host’s inspected services, the store fir
   const kind = fields().kind;
   assert.deepEqual(plain(kind.options.map((o) => o.value)), ['windows_store', 'iis', 'sstp']);
   assert.equal(kind.options[0].label, 'Windows Certificate Store (Local Computer → Personal)');
-  assert.equal(kind.options[1].label, 'IIS website (HTTPS binding) · found on this host');
+  assert.equal(kind.options[1].label, 'IIS website (HTTPS binding) · found on this computer');
   assert.equal(kind.options[2].label, 'SSTP VPN (Routing and Remote Access) · not confirmed');
   assert.ok(!kind.options.some((o) => /LDAPS|Gateway/.test(o.label)), 'absent services are left out');
   assert.match(page, /href="#hosts\/h1">web01\.example\.test<\/a>/);
@@ -149,7 +149,7 @@ test('without a usable inspection every supported service stays available and th
   }
   const { V } = consoleFor('admin');
   const missing = await bindingPage(V, answers({ hosts: [{ ...activeHost, state: 'suspended' }] }));
-  assert.match(missing.page, /No active host is linked to this system/);
+  assert.match(missing.page, /No active computer is linked to this system/);
   assert.ok(!missing.calls.some(([name]) => name === 'host'));
 });
 
@@ -159,7 +159,7 @@ test('SQL Server is offered only in a system of its own', async () => {
   const { V } = consoleFor('admin');
   const empty = await bindingPage(V, replies([]));
   assert.ok(empty.fields().kind.options.some((o) => o.value === 'sql_server'));
-  assert.match(empty.fields({ certificateId: 'cert', kind: 'sql_server' }).kind.hint.text, /This system then takes no other binding/);
+  assert.match(empty.fields({ certificateId: 'cert', kind: 'sql_server' }).kind.hint.text, /This system then takes no other place/);
   assert.doesNotMatch(empty.page, /consumer of its own/);
 
   const shared = await bindingPage(V, replies([{ id: 'b', kind: 'iis' }]));
@@ -286,7 +286,7 @@ test('New certificate… is always offered and keeps the chosen place for the wa
   const back = V.views['certificate-new'].destination({ id: 'fresh' }, route);
   assert.equal(back, '#consumers/web/bind?certificate=fresh&kind=iis&place=iis%3Fsite%3DDefault%2BWeb%2BSite%26port%3D443');
   fields({ certificateId: 'cert' });
-  assert.equal(spec.submit, 'Create binding');
+  assert.equal(spec.submit, 'Create place');
 });
 
 test('switching from binding to a new certificate keeps the requested destination until a service is chosen', async () => {
@@ -350,7 +350,7 @@ test('several certificates can share the store, but one certificate is paired wi
   const { V } = consoleFor('admin');
   const consumer = { bindings: [{ id: 'b1', kind: 'windows_store', certificateId: 'other', certificateName: 'Mail' }] };
   const { spec, fields } = await bindingPage(V, answers({ consumer }));
-  assert.match(fields({ certificateId: 'cert', kind: 'windows_store' }).kind.hint.text, /Already in this store: Mail\. Each certificate is its own binding/);
+  assert.match(fields({ certificateId: 'cert', kind: 'windows_store' }).kind.hint.text, /Already in this store: Mail\. Each certificate is its own place/);
   const again = fields({ certificateId: 'other', kind: 'windows_store' }).kind.hint.text;
   assert.match(again, /already in this store/);
   assert.match(again, /href="#consumers\/web\?binding=b1"/);

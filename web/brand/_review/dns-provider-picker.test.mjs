@@ -1,6 +1,7 @@
 // The searchable provider list in the DNS form: order, search, keyboard, focus, field help and the
 // request that is sent. Loopback devserver, invented providers and values.
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runConsoleWalk } from './console-walk.mjs';
 
 const token = { name: 'api_token', description: 'API token', secret: true, required: true, hint: 'Give the token access to this one zone.' };
@@ -13,7 +14,7 @@ const providers = [
   named('lab-dns', 'Lab server', { labOnly: true }),
 ];
 
-await runConsoleWalk('dns-provider-picker', async ({ page, dev, capture, phase }) => {
+test('dns-provider-picker', () => runConsoleWalk('dns-provider-picker', async ({ page, dev, capture, phase }) => {
   const answers = {
     health: { status: 'ok', bootstrapRequired: false },
     session: { user: { id: 'admin', name: 'admin', role: 'admin', source: 'local' }, version: 'test', serverTime: '2026-12-11T09:00:00Z' },
@@ -101,4 +102,4 @@ await runConsoleWalk('dns-provider-picker', async ({ page, dev, capture, phase }
   const sent = page.requests.filter((r) => r.method === 'POST');
   assert.equal(sent.length, 1);
   phase('submit');
-});
+}));

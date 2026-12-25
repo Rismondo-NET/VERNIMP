@@ -135,5 +135,5 @@ func (c *Channel) closeRetryAlertsForProductionDefault(ctx context.Context, tx *
 
 func (c *Channel) closeRetryAlertForPolicy(ctx context.Context, tx *sql.Tx, host, policy string) error {
 	return c.Audit.CloseAlertWithReason(ctx, tx, "worker_host", host, cause.AgentUpdateRetriesExhausted,
-		"The host's effective agent update policy changed to "+policy+".")
+		"The agent update policy that applies to this computer changed to "+policy+".")
 }

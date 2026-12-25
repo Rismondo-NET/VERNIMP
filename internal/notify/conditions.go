@@ -21,16 +21,17 @@ import (
 type explanation struct{ title, summary, next string }
 
 const (
-	nextDelivery = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
-	nextEndpoint = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
-	nextBackup   = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
-	nextUpdate   = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
-	nextCA       = "Open the certificate authority and review its state."
-	nextMonitor  = "Open the monitored endpoint and review the certificate it serves."
-	nextADCS     = "Open the certificate and review the request in the history of the AD CS CA before requesting again."
-	nextTenant   = "Open [settings/tenants]. Check the tenant's database, key and backup, then restart the service."
-	nextListener = "Check that no other service uses the port, or choose another one in [settings/server]. VERNIMP tries again every 30 seconds."
-	nextRelease  = "Do not install this release. "
+	nextUnmanaged = "Let VERNIMP manage the certificate, replace it on the computer, or choose {Handled elsewhere}."
+	nextDelivery  = "Open the system, read the cause of the latest delivery and correct it. Then retry the delivery."
+	nextEndpoint  = "Open the system and choose {Check live}. Then check the listener and its certificate chain."
+	nextBackup    = "Open [settings/backup]. Check free disk space and the last result, then choose {Back up now}."
+	nextUpdate    = "Open [settings/updates] and read the result. Inspect the updater unit on the server if it does not continue."
+	nextCA        = "Open the certificate authority and review its state."
+	nextMonitor   = "Open the monitored endpoint and review the certificate it serves."
+	nextADCS      = "Open the certificate and review the request in the history of the AD CS CA before requesting again."
+	nextTenant    = "Open [settings/tenants]. Check the tenant's database, key and backup, then restart the service."
+	nextListener  = "Check that no other service uses the port, or choose another one in [settings/server]. VERNIMP tries again every 30 seconds."
+	nextRelease   = "Do not install this release. "
 )
 
 // explanations is keyed by the condition without its suffix (the certificate
@@ -72,9 +73,9 @@ var explanations = map[string]explanation{
 	"name_mismatch": {"Certificate does not cover the name", "The address serves the intended certificate, but the certificate does not cover its name.",
 		"Open the system. Correct the name of the address or issue a certificate that covers it."},
 	cause.UnmanagedExpiring: {"Certificate outside VERNIMP expires soon", "A service on this computer uses a certificate that VERNIMP does not manage, and it expires soon.",
-		"Open the computer. Let VERNIMP manage the certificate, or replace it on the computer."},
+		nextUnmanaged},
 	cause.UnmanagedExpiring + " ended": {"Certificate outside VERNIMP has ended", "A service on this computer uses a certificate that VERNIMP does not manage, and it has ended.",
-		"Open the computer. Let VERNIMP manage the certificate, or replace it on the computer."},
+		nextUnmanaged},
 	"live_stale":          {"Live check out of date", "The last live check is missing or out of date.", "Open the system and check that the address can be reached. Then choose {Check live}."},
 	"live_expiring":       {"Served certificate near expiry", "The last observed certificate is close to expiry or has expired.", "Open the system and check why it still serves this certificate. Deliver the newest version."},
 	"live_expiring ended": {"Served certificate has ended", "The last observed certificate has ended.", "Open the system and check why it still serves this certificate. Deliver the newest version."},

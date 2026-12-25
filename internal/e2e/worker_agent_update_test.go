@@ -430,7 +430,7 @@ func TestWorkerAgentUpdateUsesSeparateProductionApprovalsAndReadback(t *testing.
 	w.expect(latest, "state", "cancelled")
 	w.expect(latest["cause"].(map[string]any), "code", "update_rollback_digest_refused")
 	w.expect(latest["cause"].(map[string]any), "sentence",
-		"This version was rolled back on this host earlier. To retry it, approve a manual single-use update.")
+		"This version was rolled back on this computer earlier. To retry it, approve a manual single-use update.")
 	w.clk.Advance(time.Hour)
 	poll("1.2.2", nil, http.StatusNoContent)
 }
@@ -454,7 +454,7 @@ func TestWorkerAgentOffRefusesApprovalPreviewAndCreation(t *testing.T) {
 				"objects": []map[string]string{{"type": "worker_host", "id": d.ID}, {"type": "agent_release", "id": "1.2.3 sha256:" + hash}},
 			}),
 		} {
-			if !strings.Contains(fmt.Sprint(out), "updates are off on this host") {
+			if !strings.Contains(fmt.Sprint(out), "updates are off on this computer") {
 				t.Fatalf("%s gave no Off explanation: %v", name, out)
 			}
 		}

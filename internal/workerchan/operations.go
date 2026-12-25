@@ -173,10 +173,10 @@ func (c *Channel) Sweep(ctx context.Context) error {
 			if !h.LastSeen.IsZero() {
 				last = h.LastSeen.UTC().Format(time.RFC3339)
 			}
-			message := "The host is not polling; deliveries wait for it to reconnect. Last seen: " + last + "."
+			message := "The computer does not report; deliveries wait until its agent reports again. Last seen: " + last + "."
 			evidence := map[string]any{"lastSeen": last}
 			if !c.addressAllowed(h.Host) {
-				message = "Requests of this host are refused because its address " + h.Address + " is in no network that is allowed for its environment. Deliveries wait. Last seen: " + last + "."
+				message = "Requests of this computer are refused because its address " + h.Address + " is in no network that is allowed for its environment. Deliveries wait. Last seen: " + last + "."
 				evidence["address"] = h.Address
 			}
 			if !c.Clock.Now().Before(h.NotAfter) {

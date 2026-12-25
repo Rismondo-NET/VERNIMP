@@ -53,7 +53,7 @@ func (c *Channel) linuxReceiptInstructions(ctx context.Context, tx *sql.Tx, h id
 		}
 		if !open {
 			if err := c.Audit.RaiseAlert(ctx, tx, "worker_host", h.ID, LinuxReceiptQuarantined,
-				"The Linux agent quarantined an unreadable rollback receipt. Review the quarantined receipt on the host."); err != nil {
+				"The Linux agent quarantined an unreadable rollback receipt. Review the quarantined receipt on the computer."); err != nil {
 				return nil, err
 			}
 		}

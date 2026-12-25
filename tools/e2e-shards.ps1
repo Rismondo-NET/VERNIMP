@@ -15,7 +15,7 @@
 param(
     [ValidateRange(1, 256)]
     [int] $ShardCount = 4,
-    [ValidateRange(1, 2)]
+    [ValidateRange(1, 3)]
     [int] $WorkersPerShard = 1,
     [Parameter(Mandatory, ParameterSetName = 'Plan')]
     [switch] $Plan,

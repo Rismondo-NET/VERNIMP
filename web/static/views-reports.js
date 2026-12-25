@@ -116,7 +116,7 @@
       ${donut('report-status', 'Certificate status', 'certificate', Object.entries(CERTIFICATE_STATES).map(([key, [tone, label]]) =>
         [key === 'renewal_due' ? dueLabel : label, statusCounts.get(key) || 0, key === 'paused' ? 'paused' : tone]))}
       ${authorityChart(certificates)}
-      ${donut('report-bindings', 'Binding verification', 'binding', [
+      ${donut('report-bindings', 'Place verification', 'place', [
         ['Verified live', bindings.verified, 'success'],
         ['Without live check (read back only)', bindings.unprobed, 'info'],
         ['Failed', bindings.failed, 'error'],
@@ -362,11 +362,11 @@
         id: 'inventory', label: 'Certificates', rows: inventory, heading: 'Inventory by expiry',
         note: inventory.length ? expirySummary(inventory, now) : 'No certificates in inventory',
         description: 'Latest versions, earliest expiry first. Verified live means the fingerprint matched. Trust and name checks are separate.',
-        columns: ['Certificate', 'Inventory expiry', 'Status', 'Bindings'],
+        columns: ['Certificate', 'Inventory expiry', 'Status', 'Places'],
         cells: ({ c }) => [certificateName(c), html`${when(c.notAfter, { none: 'No expiry date' })}
           ${pausedNearExpiry(c, now) && html`<small>${chip('warning', 'Within 30 days')}</small>`}`,
           html`${certificateStatus(c)}${alertFor(c)}`, bindingStatus(c)],
-        empty: empty('No certificates to report', may('manage') ? 'Add a certificate to track its status and binding verification.'
+        empty: empty('No certificates to report', may('manage') ? 'Add a certificate to track its status and place verification.'
           : 'Certificates will appear here when they are available to you.',
           may('manage') ? V.ui.linkButton('Add certificate', '#certificates/new') : html`<a href="#certificates">Open certificates</a>`),
       },
@@ -390,10 +390,10 @@
       {
         id: 'deliveries', label: 'Delivery endpoints', rows: probes, heading: 'Delivery probe results',
         note: probes?.length ? expirySummary(probes, now, probes.filter(probeIssue).length) : 'No probe endpoints in delivery plans',
-        description: 'Last checks from the newest plan for each current binding. Fingerprints compare against the delivery version. Open an endpoint to inspect the delivery.',
+        description: 'Last checks from the newest plan for each current place. Fingerprints compare against the delivery version. Open an endpoint to inspect the delivery.',
         columns: ['Endpoint', 'Served expiry', 'Inventory expiry', 'Fingerprint', 'Trust and name'],
         cells: probeCells,
-        empty: html`<p>No delivery endpoints to report. A binding without a probe cannot confirm a served expiry. <a href="#deployments">Open deliveries</a></p>`,
+        empty: html`<p>No delivery endpoints to report. A place without a probe cannot confirm a served expiry. <a href="#deployments">Open deliveries</a></p>`,
       },
     ];
     if (monitors !== undefined) groups.push({
@@ -428,7 +428,7 @@
     ];
     if (group.id === 'inventory') filters.push(
       ['revoked', 'Revoked', ({ c }) => c.state === 'revoked'],
-      ['failed', 'Failed bindings', ({ c }) => c.failedBindings > 0],
+      ['failed', 'Failed places', ({ c }) => c.failedBindings > 0],
     );
     if (group.id === 'deliveries') filters.push(['tls', 'TLS issues', probeIssue]);
     const selected = filters.find(([id]) => id === filter) || filters[0];
@@ -533,7 +533,7 @@
     return html`${sample && html`<p class="muted">Downloads are available on a signed-in instance.</p>`}
       <div class="report-downloads">
         <div class="report-download-row">
-          <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates and binding verification counts.</p></div>
+          <div><h3>Certificate inventory</h3><p>All visible certificates, including those outside the table filter. Includes renewal dates and place verification counts.</p></div>
           <div class="report-download-actions">
             ${link('CSV', 'certificate inventory', '/api/v1/reports/certificates?format=csv', 'inventoryCSV')}
             ${link('JSON', 'certificate inventory', '/api/v1/reports/certificates?format=json', 'inventoryJSON')}
@@ -633,14 +633,15 @@
     return { row, checked, missing, chain };
   }
 
-  function trustCells({ row, checked, missing, chain }, now) {
+  const observedIssuer = ({ row: { e, deliveryId }, missing }) => (missing ? '' : deliveryId ? e.servedIssuer : e.lastTrust?.issuer);
+  function trustCells(item, now, issuer) {
+    const { row, checked, missing, chain } = item;
     const { e, c, deliveryId, consumer, version, conflict } = row;
     const service = deliveryId
       ? html`<a href="#deployments/${encodeURIComponent(deliveryId)}"><strong>${V.model.addressOf(e)}</strong></a>
           <small>${consumer} · Version ${version}</small>`
       : html`<a href="#discovery/monitored-endpoints/${encodeURIComponent(e.id)}"><strong>${e.name}</strong></a>
           <small>${e.address} · ${e.protocol}</small>`;
-    const issuer = deliveryId ? e.servedIssuer : e.lastTrust?.issuer;
     const roots = !deliveryId && e.lastTrust?.trustRoots;
     const name = deliveryId ? e.nameMatch : e.lastTrust?.nameMatches;
     const comparison = !deliveryId ? (e.certificateId ? 'See endpoint' : 'No linked certificate')
@@ -650,7 +651,7 @@
       html`${service}${e.sni && e.sni !== e.host && html`<small>TLS name ${e.sni}</small>`}
         ${missing && html`<small>${chip('neutral', missing)}</small>`}
         ${validTime(checked) && html`<small>Checked ${when(checked)}</small>`}`,
-      html`<span class="break">${missing || !issuer ? 'Unknown' : issuer}</span>
+      html`${issuer(observedIssuer(item))}
         ${c?.caProfile && html`<small>Configured CA · ${c.caProfile}</small>`}`,
       missing ? 'Unknown' : observedExpiry(row.expiry, now),
       missing ? 'Unknown' : html`${chain ? chip(...V.pieces.CHAIN[chain]) : 'Unknown'}
@@ -663,13 +664,13 @@
   function trustPanel(heading, rows, description, emptyText, now) {
     if (!rows) return panel(heading, html`<p role="status">Results unavailable. ${V.ui.button('Try again', { action: 'reload-view' })}</p>`);
     if (!rows.length) return panel(heading, html`<p>${emptyText}</p>`);
-    const evidence = rows.map(trustEvidence);
+    const evidence = rows.map(trustEvidence), issuer = V.ui.issuers(evidence.map(observedIssuer));
     const trusted = evidence.filter((x) => x.chain === 'trusted').length;
     const unknown = evidence.filter((x) => !x.chain).length;
     return panel(heading, html`<p class="muted report-description">${description}</p>
       <p><strong>Chain checks</strong> · ${trusted} trusted · ${rows.length - trusted - unknown} failed · ${unknown} unknown</p>
       ${table(['Service', 'Observed issuer', 'Served expiry', 'Chain at check', 'TLS name', 'Fingerprint'],
-        evidence.map((item) => trustCells(item, now)), heading + ' · VERNIMP probe results')}`, { count: rows.length });
+        evidence.map((item) => trustCells(item, now, issuer)), heading + ' · VERNIMP probe results')}`, { count: rows.length });
   }
 
   V.views['service-trust'] = {
@@ -683,8 +684,8 @@
       return html`<div class="reports-page service-trust">${title('Service trust',
         'Each result describes what VERNIMP saw at the time of the check. Trust on other machines, browsers and applications is unknown.')}
         ${trustPanel('Delivery endpoints', probes,
-          'Addresses come from the latest delivery plan for each current binding and may have changed since. The issuer comes from a stored leaf with the observed fingerprint. A match alone does not establish trust.',
-          'No delivery probes to show. A binding without a live check has no observed trust result.', now)}
+          'Addresses come from the latest delivery plan for each current place and may have changed since. The issuer comes from a stored leaf with the observed fingerprint. A match alone does not establish trust.',
+          'No delivery probes to show. A place without a live check has no observed trust result.', now)}
         ${monitors !== undefined && trustPanel('Watched services', monitors,
           'The issuer comes from the served leaf. Open a service to review the chain and any linked fingerprint comparison.',
           html`No watched services. <a href="#discovery/monitored-endpoints">Review monitoring</a>`, now)}

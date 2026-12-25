@@ -3,13 +3,14 @@
 // key is the path of its management address. All credentials are disposable.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, request as forward } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test as step } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launch, patience, sleep } from './browser.mjs';
+import { launch, poll } from './browser.mjs';
 import { startDevServer } from './devserver.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -40,12 +41,12 @@ const request = async (path, body, method = 'POST') => {
   assert.ok(status < 300, `${path} returned ${status}: ${js(result)}`);
   return result;
 };
-const until = async (what, read, ok, timeout = 20000) => {
-  for (const end = Date.now() + timeout * patience; ; await sleep(200)) {
-    const value = await read();
-    if (ok(value)) return value;
-    if (Date.now() > end) assert.fail(`waited for ${what}: ${js(value)?.slice(0, 1500)}\nThe newest jobs: ${js((await get('jobs')).jobs.slice(0, 4))}`);
-  }
+const until = (what, read, ok, timeout = 20000) => {
+  let last; // `read` can start something, so the message does not ask again
+  return poll(async () => `${what}: ${js(last)?.slice(0, 1500)}\nThe newest jobs: ${js((await get('jobs')).jobs.slice(0, 4))}`, async () => {
+    last = await read();
+    return ok(last) && last;
+  }, timeout);
 };
 const wait = (selector, timeout = 12000) => page.wait(`document.querySelector(${js(selector)})?.getClientRects().length`, selector, timeout);
 const says = (selector, pattern, timeout = 10000) => page.wait(`(() => { const e = document.querySelector(${js(selector)}); return !!e && ${pattern}.test(e.innerText.replace(/\\s+/g, ' ')); })()`, `${selector} to say ${pattern}`, timeout);
@@ -96,7 +97,7 @@ const shot = async (name) => {
   }
   for (const scheme of ['light', 'dark']) {
     await page.scheme(scheme);
-    await sleep(200); // buttons fade their colours
+    await page.eval(`Promise.allSettled(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished))`); // colours that fade
     if (await page.eval(`document.querySelector('#modal').open`)) assert.deepEqual(await page.eval(PALE), [], `${name}, ${scheme}: too pale`);
   }
 };
@@ -177,7 +178,7 @@ after(async () => {
   await browser?.close();
   await dev?.stop();
   gate?.server.close();
-  rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await rm(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 const orderOf = async (certificate) => (await get('jobs')).jobs.find((j) => j.kind === 'issue' && j.subjectId === certificate);
@@ -205,6 +206,7 @@ test('a rejected input keeps the dialog open, says why and asks again; the right
   assert.equal(await page.text('#repair-form-submit'), 'Replace and check');
   await shot('02-enter');
   page.clear();
+  await page.answers(); // none from before this input
   await enterDns('wrong-one');
   await says('#modal', /rejected.*Enter another one\./, 20000);
   await wait('#repair-form');
@@ -212,7 +214,13 @@ test('a rejected input keeps the dialog open, says why and asks again; the right
   await says('#modal', /the other 33 orders continue\./);
   await shot('04-rejected');
   assert.equal(turned['wrong-one'], 1, 'the provider was asked once');
-  const settled = () => until('34 orders that stopped again', orders, (jobs) => jobs.filter((j) => ['failed', 'needs_attention'].includes(j.state)).length === 34, 30000).then(() => sleep(2000));
+  // All of them stopped again on the server. The dialog sends what it shows, so it has to know that too, from an
+  // answer after this input.
+  const settled = async () => {
+    await until('34 orders that stopped again', orders, (jobs) => jobs.filter((j) => ['failed', 'needs_attention'].includes(j.state)).length === 34, 30000);
+    await page.wait(`window.answers.repair.items.filter((x) => x.canContinue).length === 34`, 'the dialog to know the 34 orders', 30000);
+    await page.eval('delete window.answers.repair');
+  };
   await settled();
   await enterDns('wrong-two');
   await says('#modal', /rejected.*Enter another one\./, 20000);
@@ -499,8 +507,8 @@ test('a silent provider is checked until it answers, and a delivery outside its 
   await wait('#repair-go', 30000);
   await titled(/^Check whether Example DNS answers$/);
   await shot('15-silent');
-  // While somebody reads, the order goes on by itself. The click then follows what the server does.
-  await sleep(2500);
+  // While somebody reads, the order goes on by itself until its last attempt. The click then follows what the server does.
+  await until('the last attempt by itself', () => orderOf(id), (job) => job.state === 'needs_attention', 60000);
   await page.click('#repair-go');
   await page.wait(`document.querySelector('#modal .error-text')?.textContent && document.querySelector('#repair-go')?.textContent === 'Check again'`, 'the check that failed', 20000);
   await shot('16-still-silent');
@@ -550,7 +558,7 @@ test('the dialog says what the server says: proven, open, ended, not started, no
     await titled(title);
     const reads = await page.eval('reads');
     assert.ok(reads > 1, 'it was followed until it ended');
-    await sleep(2000);
+    await page.eval('new Promise((done) => setTimeout(done, 1600))'); // later than the next read, which would come after 1500 ms
     assert.equal(await page.eval('reads'), reads, 'nothing is polled any more');
     await close();
   }
@@ -658,8 +666,10 @@ test('a viewer and a team member read what stopped and get no action', async () 
     const p = await browser.newPage({ context });
     await signIn(p, user);
     await p.eval(`location.hash = '#deployments/${d.id}'`);
-    await p.settle();
-    await sleep(800);
+    // A member's console leads from there to their own requests. The address changes only when that has happened.
+    const address = user === viewer ? `#deployments/${d.id}` : '#requests';
+    await p.wait(`location.hash === ${js(address)} && Vernimp.current.hash === location.hash && Vernimp.current.data && document.querySelector('#main h1')`, 'the delivery, or the own requests');
+    await p.idle();
     assert.equal(await p.exists('#main [data-action=open-repair]'), false, user.username);
     p.clear();
     await p.eval(`Vernimp.repairDialog.open({ type: 'connection_profile', id: ${js(at.connection)}, kind: 'credential', name: 'Example firewall', delivery: ${js(d.id)} })`);

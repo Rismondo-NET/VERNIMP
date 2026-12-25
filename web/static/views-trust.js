@@ -60,12 +60,12 @@
     render({ health }) {
       const value = health.internalCaFingerprint || '';
       const sample = api.isSample();
-      return html`${V.settingsTitle('trust', 'How a browser or a worker learns to trust this server.')}
-        ${V.ui.may('manage') && !sample && V.ui.settingOpen('address') && html`<p>For browsers and MCP clients, you can <a href="#settings/address">use a certificate from a trusted issuer</a> for the console’s DNS name. Workers keep using the internal CA.</p>`}
+      return html`${V.settingsTitle('trust', 'How a browser or an agent learns to trust this server.')}
+        ${V.ui.may('manage') && !sample && V.ui.settingOpen('address') && html`<p>For browsers and MCP clients, you can <a href="#settings/address">use a certificate from a trusted issuer</a> for the console’s DNS name. Agents keep using the internal CA.</p>`}
         ${panel(
           'The CA of this server',
           value
-            ? html`<p>This CA signs worker certificates and the default console certificate. Clients need to trust it when the console presents that default certificate.</p>
+            ? html`<p>This CA signs agent certificates and the default console certificate. Clients need to trust it when the console presents that default certificate.</p>
                 <div id="ca-fingerprint">${fingerprintLine(value)}</div>
                 <p class="notice" id="ca-compare"><strong>Compare before you trust.</strong> Read the value on the server yourself, or have the person who looks after the server read it to you. A fingerprint taken from the page that offers the certificate proves nothing.</p>
                 <div class="actions">

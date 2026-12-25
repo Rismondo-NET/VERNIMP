@@ -27,8 +27,8 @@
   const REISSUE = { running: ['info', 'Running'], paused: ['warning', 'Paused'], stopped: ['neutral', 'Stopped'], finished: ['success', 'All ordered'] };
 
   function detail(item) {
-    if (item.state === 'delivering') return html`${item.verifiedBindings} of ${item.bindings} bindings verified. Maintenance windows and approvals apply.`;
-    if (item.state === 'done') return item.bindings ? 'Verified on every binding.' : 'Issued. It has no binding.';
+    if (item.state === 'delivering') return html`${item.verifiedBindings} of ${item.bindings} places verified. Maintenance windows and approvals apply.`;
+    if (item.state === 'done') return item.bindings ? 'Verified on every place.' : 'Issued. It has no place.';
     return html`<span class="break">${item.reason}</span>${item.needs === 'certificate' && html`<small><a href="#certificates/${encodeURIComponent(item.certificateId)}" aria-label="Open ${item.name}">Open the certificate</a></small>`}`;
   }
 

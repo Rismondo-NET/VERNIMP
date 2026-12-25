@@ -64,7 +64,7 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	expiryCount(f, "notification_outbox", 1)
 	var mail string
 	f.must(f.db.SQL().QueryRowContext(t.Context(), `SELECT payload FROM notification_outbox`).Scan(&mail))
-	for _, want := range []string{"Network Policy Server on ", "wifi.example.test", end.UTC().Format(time.RFC3339)} {
+	for _, want := range []string{"Network Policy Server on ", "wifi.example.test", end.UTC().Format("2 January 2006, 15:04 UTC")} {
 		if !strings.Contains(mail, want) {
 			t.Fatalf("the message does not name %q: %s", want, mail)
 		}
@@ -78,19 +78,24 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	}
 
 	admin := f.s.As(Actor{ID: "admin", Role: authz.Admin})
-	f.must(admin.SetHostCertificatesElsewhere(t.Context(), "host", npsLeaf, true))
+	only := store.HostCertificateChoice{HostID: "host", Covers: store.CoversCertificate, Value: npsLeaf}
+	f.must(admin.SetCertificateWarnings(t.Context(), only, true))
 	expiryAlert(f, condition, false)
-	choices, err := store.HostCertificateChoices(t.Context(), f.db.SQL(), "host")
-	if err != nil || len(choices) != 1 || choices[0].ActorName != "admin" || !choices[0].Created.Equal(f.clk.Now()) {
+	// The person is named as people know them, not by the account of a directory.
+	_, err = f.db.SQL().ExecContext(t.Context(), "UPDATE users SET display_name='Kim Example' WHERE id='admin'")
+	f.must(err)
+	choices, err := store.HostCertificateChoices(t.Context(), f.db.SQL())
+	if err != nil || len(choices) != 1 || choices[0].ActorName != "Kim Example" || !choices[0].Created.Equal(f.clk.Now()) {
 		t.Fatalf("who and when: %+v %v", choices, err)
 	}
 	// Its replacement is another certificate, so it is watched again.
 	seenAt(f, "two", npsInventory(end, otherLeaf))
 	f.watch()
 	expiryAlert(f, unmanagedExpiring+otherLeaf, true)
-	f.must(admin.SetHostCertificatesElsewhere(t.Context(), "host", "", true))
+	all := store.HostCertificateChoice{HostID: "host", Covers: store.CoversComputer}
+	f.must(admin.SetCertificateWarnings(t.Context(), all, true))
 	expiryAlert(f, unmanagedExpiring+otherLeaf, false)
-	f.must(admin.SetHostCertificatesElsewhere(t.Context(), "host", "", false))
+	f.must(admin.SetCertificateWarnings(t.Context(), all, false))
 	expiryAlert(f, unmanagedExpiring+otherLeaf, true)
 	expiryCount(f, "audit_log WHERE action='worker.certificate_warnings_changed'", 3)
 
@@ -185,7 +190,7 @@ func TestUnreadServiceKeepsItsWarning(t *testing.T) {
 	f.s = &Service{DB: f.db, Clock: f.clk, Audit: f.s.Audit, Engine: f.s.Engine, Workers: f.s.Workers}
 	f.clk.Set(end.Add(time.Hour))
 	f.watch()
-	if a := expiryAlert(f, condition, true); !strings.Contains(a.Message, "expired on "+end.UTC().Format(time.RFC3339)) {
+	if a := expiryAlert(f, condition, true); !strings.Contains(a.Message, "ended on "+end.UTC().Format(time.RFC3339)) {
 		t.Fatalf("the known end is lost: %s", a.Message)
 	}
 	c, err := f.s.UnmanagedHostCertificate(t.Context(), "host", npsLeaf)
@@ -212,8 +217,16 @@ func TestOneHostHasFewWarnings(t *testing.T) {
 	for i := range warningsPerHost + 5 {
 		expiryAlert(f, unmanagedExpiring+leaf(i), i < warningsPerHost)
 	}
+	// The next one takes the place of the one that ends. That one ends all the same.
+	options, err := f.s.WarningOptions(t.Context(), "host", leaf(0))
+	f.must(err)
+	for _, o := range options {
+		if want := map[string]int{store.CoversService: warningsPerHost, store.CoversCertificate: 1}[o.Covers]; o.Here.Ends != want || o.Everywhere.Ends != want {
+			t.Fatalf("%s ends %d here and %d everywhere, want %d", o.Covers, o.Here.Ends, o.Everywhere.Ends, want)
+		}
+	}
 	// Whoever settles one sees the next.
-	f.exec(`INSERT INTO host_certificate_choices(host_id,fingerprint,actor,created_ms) VALUES('host',?,'admin',1)`, leaf(0))
+	f.exec(`INSERT INTO host_certificate_choices(id,host_id,covers,value,actor,created_ms) VALUES('x','host','certificate',?,'admin',1)`, leaf(0))
 	f.watch()
 	expiryAlert(f, unmanagedExpiring+leaf(0), false)
 	expiryAlert(f, unmanagedExpiring+leaf(warningsPerHost), true)

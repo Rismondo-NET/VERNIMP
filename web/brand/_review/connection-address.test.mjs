@@ -71,7 +71,8 @@ test('device addresses show installation, console, paused and reserved entries a
   const entry = (address, source, state, uses = []) => ({ address, environment: 'production', source, state, uses });
   const view = { limit: 256, environments: {}, entries: [entry('10.0.10.0/24', 'installation', 'allowed'), entry('10.22.0.0/16', 'console', 'allowed', [agent]),
     entry('10.33.1.1', 'console', 'held'), entry('10.44.1.1', 'console', 'removed')],
-  other: [{ kind: 'connection', name: 'By name', host: 'fw.example.test', environment: 'production' }] };
+  other: [{ kind: 'connection', name: 'By name', host: 'fw.example.test', environment: 'production', problem: 'no_address' },
+    { kind: 'connection', name: 'Itself', host: 'edge.example.test', address: '127.0.0.1', environment: 'production', problem: 'loopback' }] };
   const { text: markup } = V.views['settings-devices'].render(view);
   const offered = (address) => [...markup.matchAll(/data-device-change="(\w+)" data-address="([^"]+)"/g)].filter((m) => m[2] === address).map((m) => m[1]);
   assert.deepEqual(offered('10.0.10.0/24'), [], 'the installation is changed in its configuration');
@@ -81,7 +82,8 @@ test('device addresses show installation, console, paused and reserved entries a
   assert.deepEqual([...markup.matchAll(/data-device-pick value="([^"]+)"/g)].map((m) => m[1]), ['10.22.0.0/16']);
   assert.match(markup, /1 entry is paused/);
   assert.match(markup, /&lt;test&gt;/);
-  assert.match(markup, /Not matched to an entry[\s\S]*fw\.example\.test/);
+  assert.match(markup, /Not reachable[\s\S]*No address found for[^.]*fw\.example\.test/);
+  assert.match(markup.replace(/<[^>]+>/g, ''), /edge\.example\.test leads to 127\.0\.0\.1, this server itself\. Correct the address, or allow a loopback address/);
   assert.match(markup, /Reserved addresses[\s\S]*10\.44\.1\.1/);
   const none = V.views['settings-devices'].render({ ...view, entries: [], other: [] }).text;
   assert.equal((none.match(/data-add-devices/g) || []).length, 1, 'one way to start');
