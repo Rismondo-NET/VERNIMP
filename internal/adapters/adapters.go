@@ -614,6 +614,9 @@ type Change struct {
 	// FromFingerprint, when supplied, must still match during the final
 	// pre-write read. A native selection name can outlive its certificate.
 	FromFingerprint string
+	// ToFingerprint is what the object to select must hold, as far as the engine
+	// knows it. It accompanies FromFingerprint.
+	ToFingerprint string
 	// Restoring is set by the rollback handler for a retained version.
 	Restoring bool
 	// Planned are the selections the plan recorded at this binding, as in

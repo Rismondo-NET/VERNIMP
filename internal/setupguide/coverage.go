@@ -436,6 +436,7 @@ adapter:proxmox-backup
 adapter:proxmox-mail
 adapter:proxmox-ve
 adapter:redfish
+adapter:routeros
 adapter:truenas
 adapter:truenas-core
 adapter:vcenter

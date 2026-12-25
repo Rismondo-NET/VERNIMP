@@ -1236,6 +1236,11 @@ func (d *Deployer) chain(ctx context.Context, job engine.Job) error {
 	if err != nil || present {
 		return err
 	}
+	// The leaf can have been there before, or a while can have passed since it
+	// was imported.
+	if err := checkLiveSelectionsBeforeImport(ctx, s.adapter, t, req, s.places); err != nil {
+		return err
+	}
 	return s.adapter.ImportChain(ctx, t, req)
 }
 
@@ -1597,7 +1602,7 @@ func (d *Deployer) bind(ctx context.Context, job engine.Job, control bool) (err 
 			// The selection is in place but the host did not report that bind done.
 			// Asking again writes nothing; a host that holds the binding refuses.
 		}
-		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName}
+		change := adapters.Change{From: p.Replaces, To: s.dep.ObjectName, FromFingerprint: p.ReplacesFingerprint, ToFingerprint: s.ver.Fingerprint}
 		err := checkWrite(ctx, s.adapter, t, p, change)
 		if err == nil {
 			if err := d.mark(ctx, []store.DeploymentBinding{p}, store.BindWriting); err != nil {

@@ -401,7 +401,9 @@ func (r rollback) restore(ctx context.Context, job engine.Job) error {
 			if atomic, ok := s.adapter.(adapters.AtomicBindingAdapter); ok {
 				return d.restoreAtomic(ctx, s, t, atomic, p, change[p.Key])
 			}
-			return s.adapter.Rollback(ctx, t, []adapters.Binding{selection(p)}, change)
+			c := change[p.Key]
+			c.FromFingerprint, c.ToFingerprint = s.ver.Fingerprint, rollbackFingerprint(p)
+			return s.adapter.Rollback(ctx, t, []adapters.Binding{selection(p)}, map[string]adapters.Change{p.Key: c})
 		}
 		if err := checkWrite(ctx, s.adapter, t, p, change[p.Key]); err != nil {
 			var alone *adapters.PlaceError

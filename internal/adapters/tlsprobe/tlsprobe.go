@@ -103,7 +103,9 @@ func (p *Prober) Probe(ctx context.Context, d *netguard.Dialer, r Request) Resul
 	}
 	var server identity
 	if preface.endsWithoutClient {
-		server.watch(config)
+		server.watch(config) // its proof needs a key exchange that the server signs
+	} else {
+		config.CipherSuites = netguard.ObservationCipherSuites()
 	}
 	conn := tls.Client(raw, config)
 	if err := conn.HandshakeContext(ctx); err != nil && !(server.proven(conn.ConnectionState()) && peerEnded(ctx, err)) {
