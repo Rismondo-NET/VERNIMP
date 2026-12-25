@@ -20,6 +20,7 @@ type HostRoot struct {
 	Wanted, JobID, RequestedBy                       string
 	Requested, Seen                                  time.Time
 	Trusted, Added                                   bool
+	Source                                           string // the file of somebody else that brings it in, if known
 	// The last job.
 	JobState, CauseCode string
 	JobUpdated          time.Time
@@ -32,7 +33,9 @@ func (r HostRoot) Recorded() bool {
 }
 
 const hostRootSelect = `SELECT r.host_id,r.fingerprint,r.ca_profile_id,r.certificate,r.wanted,r.job_id,r.requested_by,r.requested_ms,
-	COALESCE(r.trusted,0),COALESCE(r.added,0),r.seen_ms,COALESCE(j.state,''),COALESCE(j.cause_code,''),COALESCE(j.updated_ms,0)
+	COALESCE(r.trusted,0),COALESCE(r.added,0),r.seen_ms,COALESCE(j.state,''),COALESCE(j.cause_code,''),COALESCE(j.updated_ms,0),
+	COALESCE((SELECT json_extract(o.result,'$.source') FROM worker_operations o WHERE o.job_id=r.job_id AND o.host_id=r.host_id AND o.state='reported' AND o.reported_status='ok'
+		ORDER BY o.offered_ms DESC,o.rowid DESC LIMIT 1),'')
 	FROM host_roots r LEFT JOIN jobs j ON j.id=r.job_id `
 
 func scanHostRoot(row interface{ Scan(...any) error }) (HostRoot, error) {
@@ -40,7 +43,7 @@ func scanHostRoot(row interface{ Scan(...any) error }) (HostRoot, error) {
 	var requested, updated int64
 	var seen sql.NullInt64
 	err := row.Scan(&r.HostID, &r.Fingerprint, &r.CAProfileID, &r.CertificatePEM, &r.Wanted, &r.JobID, &r.RequestedBy, &requested,
-		&r.Trusted, &r.Added, &seen, &r.JobState, &r.CauseCode, &updated)
+		&r.Trusted, &r.Added, &seen, &r.JobState, &r.CauseCode, &updated, &r.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}

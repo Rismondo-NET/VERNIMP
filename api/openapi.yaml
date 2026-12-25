@@ -5826,9 +5826,9 @@ paths:
         '500': {$ref: '#/components/responses/Error'}
   /api/v1/ca-profiles/{id}/trust:
     get:
-      summary: Show on which Windows computers with an agent the roots of a CA are trusted
+      summary: Show on which computers with an agent the roots of a CA are trusted
       operationId: get_root_trust
-      description: "Lists the root certificates of a VERNIMP CA, an AD CS CA or a private ACME directory, and every computer of the tenant with what its agent saw last. A Linux computer has the block trust_windows_only. Contacts nobody. A member of a team gets the roots without the computers."
+      description: "Lists the root certificates of a VERNIMP CA, an AD CS CA or a private ACME directory, and every computer of the tenant with what its agent saw last. Contacts nobody. A member of a team gets the roots without the computers."
       x-role: viewer
       parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -5847,7 +5847,7 @@ paths:
     post:
       summary: Trust a root of a CA on computers, or remove one that VERNIMP added
       operationId: change_root_trust
-      description: "Only for Windows computers. Starts one job for each computer. `trust` needs a single-use approval that names the root, every CA under it and every computer, in every environment; `remove` needs one where production is involved. The agent checks the certificate itself, writes it, and reports what the computer trusts afterwards. A root is changed only from the CA that it is recorded for, and with several CAs under one root the strictest environment decides. If the CAs under the root change before an agent takes the change, it stops with the cause trust_cas_changed. A root that VERNIMP did not add is never removed. A stopped change is not retried as a job but started again here. Removing a root that no agent has taken yet withdraws it without a job. MCP clients cannot do this."
+      description: "For Windows computers, and for Linux computers based on Debian, Ubuntu or Red Hat Enterprise Linux whose local administrator allowed it. Starts one job for each computer. `trust` needs a single-use approval that names the root, every CA under it and every computer, in every environment; `remove` needs one where production is involved. The agent checks the certificate itself, writes it, and reports what the computer trusts afterwards. A root is changed only from the CA that it is recorded for, and with several CAs under one root the strictest environment decides. If the CAs under the root change before an agent takes the change, it stops with the cause trust_cas_changed. A root that VERNIMP did not add is never removed. A stopped change is not retried as a job but started again here. Removing a root that no agent has taken yet withdraws it without a job. MCP clients cannot do this."
       x-role: admin
       parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -13698,7 +13698,8 @@ paths:
         - {name: Vernimp-Agent-Enrollment, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the AD CS submit_csr and retrieve_request operations.}
         - {name: Vernimp-Agent-Enrollment-Recovery, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for reoffered or explicitly authorized AD CS submissions. Requires Vernimp-Agent-Enrollment.}
         - {name: Vernimp-Worker-DNS, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for the dns_challenge operation.}
-        - {name: Vernimp-Trust-Roots, in: header, schema: {type: string, enum: ['on', blocked]}, description: Whether the Windows computer lets the agent change its trusted roots. Without it the agent gets no trust_root and no read_root operation.}
+        - {name: Vernimp-Trust-Roots, in: header, schema: {type: string, enum: ['on', blocked]}, description: 'Whether an agent for Windows can change the trusted roots of the computer. Without the header it gets no trust_root and no read_root operation.'}
+        - {name: Vernimp-Linux-Trust-Roots, in: header, schema: {type: string, enum: ['on', 'off', unsupported, unclear]}, description: 'The same for an agent for Linux.'}
         - {name: Vernimp-Worker-Payload, in: header, schema: {type: string, pattern: '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'}, description: Version of the running Windows PowerShell worker payload.}
         - {name: Vernimp-Agent-Update, in: header, schema: {type: string, enum: ['1']}, description: Advertises support for agent_update.}
         - {name: Vernimp-Agent-Update-ID, in: header, schema: {$ref: '#/components/schemas/WorkerID'}, description: The installed trial or restored update attempt being reconciled by this poll.}
@@ -18037,7 +18038,7 @@ components:
                 action: {type: string, enum: [present, remove]}
             root:
               type: object
-              description: Required for trust_root and read_root. The agent answers with trusted and added, as it read them back.
+              description: Required for trust_root and read_root. The agent answers with trusted and added, as it read them back. A Linux agent adds source, the path of the file that brings in a root that VERNIMP did not add, if it found it.
               additionalProperties: false
               required: [fingerprint]
               properties:
@@ -22294,6 +22295,7 @@ components:
                     state: {type: string, enum: [waiting, removing, trusted, not_trusted, not_checked, failed]}
                     removal: {type: boolean, description: The change that failed was a removal}
                     before: {type: boolean, description: 'The root was there before VERNIMP, which never removes it'}
+                    source: {type: string, description: 'With before, the file on a Linux computer that brings the root in, if the agent found it'}
                     seen: {type: string, format: date-time, description: When the agent last read it back}
                     requested: {type: string, format: date-time}
                     cause: {type: string}

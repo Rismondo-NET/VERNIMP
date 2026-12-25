@@ -745,7 +745,7 @@ func (c *Channel) PollBinary(ctx context.Context, p Peer, version, legacyMode st
 	if agentPoll.Linux != nil && (legacyMode != "" || !agentPoll.Linux.Valid()) {
 		return Lease{}, ErrInvalid
 	}
-	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || !ValidAgentRoot(agentPoll.Root) || !validTrustRoots(agentPoll.TrustRoots) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
+	if !validRoleReport(agentPoll) || !validADCSPermission(agentPoll.ADCSPermission) || !ValidAgentRoot(agentPoll.Root) || !validTrustRoots(agentPoll.TrustRoots, agentPoll.Linux != nil) || (agentPoll.ADCSPermission != "" && agentPoll.Linux != nil) {
 		return Lease{}, ErrInvalid
 	}
 	if payload := agentPoll.WindowsPayloadVersion; payload != "" && (agentPoll.Linux != nil || !updates.ValidVersion(payload)) {
@@ -1008,7 +1008,7 @@ func (c *Channel) Report(ctx context.Context, p Peer, report Report) (err error)
 		if err != nil {
 			return err
 		}
-		if h.Linux == nil && reportsLinuxServices(o, result) {
+		if h.Linux == nil && reportsLinuxServices(o, result) || h.Linux != nil && rootUnproven(o, result) {
 			return ErrInvalid
 		}
 		if r.state == "reported" && r.result == result && r.status == report.Status {

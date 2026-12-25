@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
@@ -28,23 +31,32 @@ const (
 	RootInstall = "install"
 	RootRemove  = "remove"
 
-	TrustRootKind       = "trust_root"
-	TrustRootsHeader    = "Vernimp-Trust-Roots"
-	TrustRootsCondition = "trusted_root_failed"
+	TrustRootKind    = "trust_root"
+	TrustRootsHeader = "Vernimp-Trust-Roots" // of Windows
+	// LinuxTrustRootsHeader is one of its own, so that a server that knows only
+	// the other one ignores its values and does not refuse the poll.
+	LinuxTrustRootsHeader = "Vernimp-Linux-Trust-Roots"
+	TrustRootsCondition   = "trusted_root_failed"
 	// trustRootWait is how long an offer waits for a computer that is away.
 	trustRootWait = 7 * 24 * time.Hour
 	// maxTrustRoot is the longest certificate that fits into a lease.
 	maxTrustRoot = 16 << 10
 )
 
-// What an agent reports in TrustRootsHeader. It can only narrow what the server
+// What an agent reports in the header of its system. It can only narrow what the server
 // offers; the agent decides on its own.
 const (
-	TrustRootsOn      = "on"
-	TrustRootsBlocked = "blocked" // a local administrator stopped all changes
+	TrustRootsOn          = "on"
+	TrustRootsBlocked     = "blocked"     // a local administrator of Windows stopped all changes
+	TrustRootsOff         = "off"         // not allowed on this Linux computer
+	TrustRootsUnsupported = "unsupported" // no known way on this Linux computer
+	TrustRootsUnclear     = "unclear"     // the Linux agent cannot tell which roots it added
 )
 
-func validTrustRoots(v string) bool {
+func validTrustRoots(v string, linux bool) bool {
+	if linux {
+		return slices.Contains([]string{"", TrustRootsOn, TrustRootsOff, TrustRootsUnsupported, TrustRootsUnclear}, v)
+	}
 	return slices.Contains([]string{"", TrustRootsOn, TrustRootsBlocked}, v)
 }
 
@@ -70,10 +82,18 @@ func (r RootTrust) valid(kind string) bool {
 type RootResult struct {
 	Trusted *bool `json:"trusted"`
 	Added   *bool `json:"added"` // by VERNIMP
+	// Source is the file that brings in a root that VERNIMP did not add, if a
+	// Linux agent found it.
+	Source string `json:"source,omitempty"`
+}
+
+// RootSource reports whether a person can read this as the path of a file.
+func RootSource(path string) bool {
+	return len(path) <= 4096 && strings.HasPrefix(path, "/") && utf8.ValidString(path) && !strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 func (r RootResult) valid(o Operation) bool {
-	if r.Trusted == nil || r.Added == nil {
+	if r.Trusted == nil || r.Added == nil || r.Source != "" && (!*r.Trusted || *r.Added || !RootSource(r.Source)) {
 		return false
 	}
 	return o.Kind == ReadRoot || rootDone(o.Root.Action, r)
@@ -84,6 +104,20 @@ func rootDone(action string, r RootResult) bool {
 		return *r.Trusted
 	}
 	return !*r.Added
+}
+
+// rootProven holds a Linux computer to more: that a root is trusted counts only
+// with the file that brings it in, VERNIMP's or the one that is named. Without
+// one, the list can be an older one.
+func rootProven(action string, r RootResult) bool {
+	return rootDone(action, r) && (!*r.Trusted || *r.Added || r.Source != "")
+}
+
+// rootUnproven refuses the report of a removal. An installation needs no more
+// here: the agent itself sees whether its file is missing. See Reconcile.
+func rootUnproven(o Operation, result string) bool {
+	var r RootResult
+	return o.Kind == TrustRoot && o.Root.Action == RootRemove && json.Unmarshal([]byte(result), &r) == nil && r.Trusted != nil && r.Added != nil && !rootProven(o.Root.Action, r)
 }
 
 // TrustableRoots are the root certificates of a CA that a computer can be told
@@ -100,8 +134,6 @@ func TrustableRoots(ca store.CAProfile) ([]*x509.Certificate, error) {
 // cause code. A computer that is only silent can: the change waits for it.
 func (c *Channel) TrustBlock(h Host) string {
 	switch {
-	case h.BindingPlatform() == "linux":
-		return cause.TrustWindowsOnly
 	case h.State == "suspended":
 		return cause.HostSuspended
 	case h.State != "active" || h.ConnectionID == "":
@@ -120,6 +152,12 @@ func (c *Channel) TrustBlock(h Host) string {
 		return ""
 	case TrustRootsBlocked:
 		return cause.TrustBlocked
+	case TrustRootsOff:
+		return cause.TrustPermissionOff
+	case TrustRootsUnsupported:
+		return cause.TrustUnsupported
+	case TrustRootsUnclear:
+		return cause.TrustRecordUnclear
 	}
 	return cause.TrustAgentUpdate
 }
@@ -261,15 +299,18 @@ func (c *Channel) recordRoot(ctx context.Context, tx *sql.Tx, r record, o Operat
 	if !row.Seen.IsZero() && row.Trusted == *seen.Trusted && row.Added == *seen.Added {
 		return nil
 	}
-	return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: r.host, Action: "worker.root_reported", ObjectType: "worker_host", ObjectID: r.host,
-		Detail: map[string]any{"root": o.Root.Fingerprint, "ca_profile": row.CAProfileID, "trusted": *seen.Trusted, "added": *seen.Added, "job": r.job}})
+	detail := map[string]any{"root": o.Root.Fingerprint, "ca_profile": row.CAProfileID, "trusted": *seen.Trusted, "added": *seen.Added, "job": r.job}
+	if seen.Source != "" {
+		detail["source"] = seen.Source
+	}
+	return c.Audit.AppendTx(ctx, tx, audit.Event{Actor: r.host, Action: "worker.root_reported", ObjectType: "worker_host", ObjectID: r.host, Detail: detail})
 }
 
 func rootFailure(result string) error {
 	var report FailureReason
 	_ = json.Unmarshal([]byte(result), &report)
 	switch report.Reason {
-	case cause.TrustBlocked, cause.TrustRootInvalid, cause.TrustRootDistrusted, cause.TrustRootNotUsed:
+	case cause.TrustPermissionOff, cause.TrustUnsupported, cause.TrustRecordUnclear, cause.TrustBlocked, cause.TrustRootInvalid, cause.TrustRootDistrusted, cause.TrustRootNotUsed:
 		return cause.With(remote.Errorf(remote.Terminal, "the agent refused to change the trusted roots"), report.Reason, nil)
 	case "worker_read_only":
 		return cause.With(remote.Errorf(remote.Terminal, "the agent only inspects"), cause.HostInspectOnly, nil)
@@ -336,6 +377,13 @@ func (t trustRoots) Steps(engine.Job) []engine.Step {
 				return false, err
 			}
 			seen, err := t.call(ctx, j, Operation{Kind: ReadRoot, Root: &RootTrust{Fingerprint: row.Fingerprint}})
+			if err != nil {
+				return false, err
+			}
+			h, err := GetHost(ctx, t.c.DB.SQL(), j.SubjectID)
+			if err == nil && h.Linux != nil {
+				return rootProven(rootAction(row.Wanted), seen), nil
+			}
 			return err == nil && rootDone(rootAction(row.Wanted), seen), err
 		},
 	}}

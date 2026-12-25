@@ -26,29 +26,36 @@
   };
   const canChange = (c, root) => canTrust(c, root) || canRemove(c, root);
   const unchecked = (r) => !r || r.state === 'not_checked';
+  /** A Linux computer is as it was set up. That is no fault, and a check cannot be asked for either. */
+  const ASIDE = ['trust_unsupported', 'trust_permission_off'];
+  const ALLOW = 'sudo vernimp-agent allow --trust-roots on';
 
   function stateChip(c, r) {
     if (r?.state === 'trusted') return chip('success', 'Trusted');
     if (r?.state === 'waiting') return chip('info', 'Waiting');
     if (r?.state === 'removing') return chip('info', 'Removing');
+    if (c.block) return chip(ASIDE.includes(c.block) ? 'neutral' : 'warning', c.block === 'trust_permission_off' ? 'Not allowed' : 'Not possible');
     if (r?.state === 'failed') return chip('error', r.removal ? 'Not removed' : 'Failed');
-    // Nothing is wrong with a Linux computer, so it gets no warning.
-    if (c.block) return chip(c.block === 'trust_windows_only' ? 'neutral' : 'warning', 'Not possible');
     return unchecked(r) ? chip('neutral', 'Not checked') : chip('neutral', 'Not trusted');
+  }
+
+  const remedy = (code, c) => V.causes.CODES[code]?.step?.({ code, evidence: { hostId: c.id } }, {})?.text;
+  /** Why nothing can be changed there now, and what to do about it. Who can change something has the command above the list. */
+  function blockText(c, edit) {
+    const next = edit && c.block === 'trust_permission_off' ? 'Run the command above on this computer.' : remedy(c.block, c);
+    return html`${c.blockText}${next && html` ${next}`}`;
   }
 
   function stateText(c, r) {
     const other = r?.ca && (r.ca.name ? html` It belongs to <a href="${'#settings/ca?profile=' + encodeURIComponent(r.ca.id)}" data-leave>${r.ca.name}</a>. Change it there.` : ' The CA that it was added for is deleted. It can only be removed.');
     const seen = c.lastSeen ? html`Last contact ${ago(c.lastSeen)}.` : 'No contact yet.';
-    if (r?.state === 'trusted') return html`${r.before ? 'VERNIMP did not add it, so it does not remove it. ' : ''}Seen by the agent ${ago(r.seen)}.${other}${c.block && html` ${c.blockText}`}`;
+    if (r?.state === 'trusted') return html`${r.before && html`VERNIMP did not add it, so it does not remove it. ${r.source && html`It comes from <code class="break">${r.source}</code>. `}`}Seen by the agent ${ago(r.seen)}.${other}`;
     if (pending(r)) return html`Asked ${ago(r.requested)}. ${seen} VERNIMP stops waiting after 7 days.${other}`;
     if (r?.state === 'failed') {
-      const next = V.causes.CODES[r.cause]?.step?.({ code: r.cause, evidence: { hostId: c.id } }, {})?.text;
+      // While something else is in the way, that comes first, and this is only what happened last.
+      if (c.block) return html`The last request was to ${r.removal ? 'remove' : 'add'} the root.${r.cause !== c.block && html` ${r.causeText}`}${other}`;
+      const next = remedy(r.cause, c);
       return html`${r.causeText}${next && html` ${next}`}${other}`;
-    }
-    if (c.block) {
-      const next = V.causes.CODES[c.block]?.step?.({ code: c.block, evidence: { hostId: c.id } }, {})?.text;
-      return html`${c.blockText}${next && html` ${next}`}`;
     }
     return other || '';
   }
@@ -80,7 +87,7 @@
     const r = stateOf(c, root);
     const text = stateText(c, r);
     const what = html`<span class="root-trust-name"><span class="break">${c.name}</span><small>${[PLATFORM[c.platform], V.ui.ENVIRONMENTS[c.environment]].filter(Boolean).join(' · ')}</small></span>
-      <span class="root-trust-state">${stateChip(c, r)}${text && html`<small>${text}</small>`}</span>`;
+      <span class="root-trust-state">${stateChip(c, r)}${c.block && html`<small>${blockText(c, edit)}</small>`}${text && html`<small>${text}</small>`}</span>`;
     if (!edit) return html`<li class="root-trust-row" data-row="${c.id}">${what}</li>`;
     // Where nothing can be changed there is no box to tick. The state says why.
     if (!canChange(c, root)) return html`<li class="root-trust-row root-trust-fixed" data-row="${c.id}" data-fixed>${what}</li>`;
@@ -127,7 +134,7 @@
       put(root, html`<h2 id="modal-title" tabindex="-1">Trust on computers</h2>
         ${gone && html`<div class="notice">${goneNote()}</div>`}
         ${!now ? html`<p>${ca.source === 'vernimp' ? 'This CA has no root certificate yet. Activate it first.' : 'The settings of this CA hold no root certificate that a computer can be told to trust. It must be signed by itself, with SHA-256 or better.'}</p>`
-          : html`<p>No computer has an agent of VERNIMP yet. Install the agent on the Windows computers that should trust <strong>${now.name}</strong>.</p>`}
+          : html`<p>No computer has an agent of VERNIMP yet. Install the agent on the computers that should trust <strong>${now.name}</strong>.</p>`}
         <div class="dialog-footer"><button type="button" id="root-trust-close">Close</button>${now && edit && html`<a class="button primary" href="#agents" id="root-trust-agents">Open the agents</a>`}</div>`);
       $('#root-trust-close', root).onclick = closeModal;
       $('#root-trust-agents', root)?.addEventListener('click', closeModal);
@@ -139,11 +146,12 @@
     const selected = (test) => view.computers.filter((c) => chosen.has(c.id) && test(c, now));
 
     put(root, html`<div id="root-trust"><h2 id="modal-title" tabindex="-1">Trust on computers</h2>
-      <p>A Windows computer that trusts this root accepts every certificate that ${ca.name} issues. Programs that keep their own list, such as Firefox and Java, may not use it.</p>
+      <p>A computer that trusts this root accepts every certificate that ${ca.name} issues. Programs that keep their own list, such as Firefox and Java, may not use it.</p>
       <div id="root-trust-gone" role="status"></div>
       <div id="root-trust-choice"></div>
       <div id="root-trust-facts"></div>
       <div id="root-trust-successor"></div>
+      <div id="root-trust-allow"></div>
       <div class="filter-row">${view.computers.length > 8 && html`<input type="search" id="root-trust-search" aria-label="Search computers" placeholder="Search computers" autocomplete="off" value="${search}" />`}
         <span id="root-trust-count" role="status"></span>
         ${edit && html`<button type="button" id="root-trust-all">Select all</button><button type="button" id="root-trust-none">Clear selection</button>`}</div>
@@ -159,7 +167,7 @@
       const free = new Set(view.computers.filter((c) => canChange(c, now)).map((c) => c.id));
       for (const id of chosen) if (!free.has(id)) chosen.delete(id);
       const trusted = view.computers.filter((c) => stateOf(c, now)?.state === 'trusted').length;
-      const unknown = view.computers.filter((c) => c.block !== 'trust_windows_only' && unchecked(stateOf(c, now))).length;
+      const unknown = view.computers.filter((c) => !ASIDE.includes(c.block) && unchecked(stateOf(c, now))).length;
       const text = [`Trusted on ${trusted} of ${computers(view.computers.length)}`, unknown && `${unknown} not checked`, chosen.size && `${chosen.size} selected`].filter(Boolean).join(' · ');
       const status = $('#root-trust-count', root);
       if (status.textContent !== text) status.textContent = text;
@@ -235,6 +243,15 @@
         $('#root-trust-add', root).focus();
       };
       if (button) (pick || $('#modal-title', root)).focus();
+      // The command stands once above the list. It is written again only if the number changes, so that Copy keeps the focus.
+      const off = edit ? view.computers.filter((c) => c.block === 'trust_permission_off').length : 0;
+      const allow = $('#root-trust-allow', root);
+      if (allow.dataset.count !== String(off)) {
+        const copied = allow.contains(document.activeElement);
+        allow.dataset.count = off;
+        put(allow, off > 0 && html`<div class="notice"><p>${off === 1 ? '1 Linux computer does' : `${off} Linux computers do`} not allow VERNIMP to change trusted roots yet. An administrator runs this on ${off === 1 ? 'the computer' : 'each of them'}:</p>${V.trust.command(ALLOW, 'the command')}</div>`);
+        if (copied) ($('button', allow) || $('#modal-title', root)).focus();
+      }
       list();
     };
 
@@ -323,6 +340,7 @@
   }
 
   V.rootTrust = {
+    ALLOW,
     /** The button at a CA with roots of its own. Who only reads sees the same list without a choice. */
     button: (ca) => shown(ca) && button(may('manage') ? 'Trust on computers…' : 'Trusted on computers', { action: 'trust-root', data: { id: ca.id, name: ca.name, source: ca.source || '' } }),
     offers: shown,

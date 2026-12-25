@@ -37,6 +37,7 @@ import (
 
 const (
 	linuxState        = "/var/lib/vernimp-agent"
+	linuxTrustedRoots = "/var/lib/vernimp-agent-roots"
 	linuxConfigDir    = "/etc/vernimp-agent"
 	linuxConfigPath   = linuxConfigDir + "/config.json"
 	linuxRootPath     = linuxConfigDir + "/installation-root.pem"
@@ -62,6 +63,7 @@ type linuxConfig struct {
 	InstalledDigest  string                   `json:"installed_sha256,omitempty"`
 	InstalledVersion string                   `json:"installed_version,omitempty"`
 	ServicesOff      bool                     `json:"service_inspection_off,omitempty"`
+	TrustRoots       bool                     `json:"trust_roots,omitempty"`
 	// withheld leaves units without a live check out of the poll, because the
 	// server does not know them. It would refuse the whole poll, and the host
 	// would go offline. It is never stored, see linuxTransport.observeFeatures.
@@ -178,7 +180,7 @@ func (c linuxConfig) advertise(arch string) linuxAdvertisement {
 // other software shares, outside certificate scope.
 func linuxReserved(path string) bool {
 	return slices.ContainsFunc([]string{
-		linuxState, linuxConfigDir, "/etc/systemd", filepath.Dir(linuxLauncher), "/usr/local/bin", "/proc", "/sys", "/dev", "/run", "/home", "/root",
+		linuxState, linuxTrustedRoots, linuxConfigDir, "/etc/systemd", filepath.Dir(linuxLauncher), "/usr/local/bin", "/proc", "/sys", "/dev", "/run", "/home", "/root",
 		"/etc/ssl", "/etc/pki", "/etc/ca-certificates", "/etc/openssl", "/etc/libressl", "/usr/local/etc/ssl", "/usr/local/etc/pki",
 		"/usr/local/share/ca-certificates", "/usr/share/ca-certificates", "/usr/share/pki", "/usr/lib/ssl", "/var/lib/ca-certificates", "/var/lib/pki", "/var/lib/ca-trust",
 		"/etc/ca-trust", "/usr/share/ca-trust", "/usr/share/ssl", "/run/current-system", "/nix/store",
@@ -326,7 +328,11 @@ func linuxUnlock(fd int) {
 }
 
 func linuxAdminLock(ctx context.Context, c clock.Clock, path string) (func(), error) {
-	deadline := c.Now().Add(30 * time.Second)
+	return linuxWaitLock(ctx, c, path, 30*time.Second)
+}
+
+func linuxWaitLock(ctx context.Context, c clock.Clock, path string, wait time.Duration) (func(), error) {
+	deadline := c.Now().Add(wait)
 	for {
 		unlock, err := linuxTryLock(path)
 		if !errors.Is(err, unix.EWOULDBLOCK) {
@@ -390,6 +396,7 @@ type linuxStatus struct {
 	Unchecked   []string                 `json:"unchecked_units,omitempty"`
 	Arch        string                   `json:"arch"`
 	PathRules   map[string]linuxPathRule `json:"path_rules,omitempty"`
+	TrustRoots  string                   `json:"trust_roots"`
 }
 
 func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxConfig) error {
@@ -417,7 +424,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	if err != nil {
 		return err
 	}
-	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, cacheChanged: make(chan struct{}, 1),
+	t.delivery = linuxDelivery{clock: c, vault: v, fetch: t.fetch, units: config.Units, servicesOff: config.ServicesOff, trust: linuxSystemHost.trust(c, config), cacheChanged: make(chan struct{}, 1),
 		files: linuxFiles{clock: c, scope: config.scope(), state: linuxState, run: linuxCommand, show: linuxUnitShow, units: config.Units}}
 	if err := t.delivery.files.scope.cleanTemporaryFiles(); err != nil {
 		return err
@@ -452,6 +459,7 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 	codes.clear()
 	defer codes.clear()
 	t.withheld = func() { refused("unchecked_units_not_known_to_server") }
+	rootsRecovered := false
 	t.afterPoll = func(reply Reply) error {
 		codes.observe(reply, c.Now())
 		status.Mode, status.Condition, status.ClockOffset = modeInspect, linuxPollCondition(reply, t.identity.Expiry, c.Now()), reply.ClockOffset
@@ -464,6 +472,14 @@ func linuxRun(ctx context.Context, c clock.Clock, version string, config linuxCo
 				status.Mode = modeDeliver
 				if err := t.delivery.files.reconcile(); err != nil {
 					status.Condition = "local_hold"
+				}
+				if !rootsRecovered {
+					rootsRecovered = true
+					if err := t.delivery.trust.recover(ctx); errors.Is(err, errLinuxTrustRecord) {
+						refused("trust_record_unclear")
+					} else if err != nil {
+						refused("trust_root_unfinished")
+					}
 				}
 			}
 			status.UpdatePolicy = reply.UpdatePolicy
@@ -551,6 +567,10 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 		if len(args) != 2 {
 			return errLinuxUnit
 		}
+		if args[1] == linuxTrustInstance() {
+			unix.Umask(0022) // what the command writes is for all programs
+			return linuxSystemHost.trustStep(ctx, c, out)
+		}
 		if name, activate := config.containerStep(args[1]); name != "" {
 			containers := linuxContainers{clock: c, state: linuxState, show: linuxUnitShow, run: linuxCommand}
 			return containers.step(ctx, name, *config.Units[name].Container, activate, out)
@@ -603,7 +623,7 @@ func LinuxMain(ctx context.Context, c clock.Clock, version string, args []string
 				},
 			})
 		}
-		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Unchecked: scope.UncheckedUnits, Arch: scope.Arch, PathRules: config.PathRules})
+		return linuxPrintJSON(out, linuxStatus{Status: status, Paths: scope.Paths, Units: scope.Units, PKCS12Units: scope.PKCS12Units, OpenClaw: scope.OpenClawUnits, Unchecked: scope.UncheckedUnits, Arch: scope.Arch, PathRules: config.PathRules, TrustRoots: linuxSystemHost.trust(c, config).report()})
 	default:
 		return errLinuxUsage
 	}

@@ -281,14 +281,15 @@ func (t *linuxTransport) observeFeatures(header http.Header) {
 	if names == "" {
 		return
 	}
+	offers := func(feature string) bool {
+		return slices.ContainsFunc(strings.Split(names, ","), func(name string) bool { return strings.TrimSpace(name) == feature })
+	}
 	before := t.config.withheld
 	t.config.withheld = false
 	if len(t.config.advertise(runtime.GOARCH).UncheckedUnits) == 0 {
 		return
 	}
-	t.config.withheld = !slices.ContainsFunc(strings.Split(names, ","), func(name string) bool {
-		return strings.TrimSpace(name) == workerchan.UncheckedUnitsFeature
-	})
+	t.config.withheld = !offers(workerchan.UncheckedUnitsFeature)
 	if t.config.withheld && !before && t.withheld != nil {
 		t.withheld()
 	}
@@ -316,6 +317,7 @@ func (t *linuxTransport) poll(ctx context.Context, req Request) (Reply, error) {
 		body.ReceiptKeys = keys[index:min(index+workerchan.LinuxReceiptBatch, len(keys))]
 	}
 	headers := make(http.Header)
+	headers.Set(workerchan.LinuxTrustRootsHeader, t.delivery.trust.report())
 	if req.AgentRoot != "" {
 		headers.Set("Vernimp-Agent-Root", req.AgentRoot)
 	}

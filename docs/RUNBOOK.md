@@ -224,7 +224,7 @@ This applies when:
 - The host lost its own key, was reinstalled, or was removed in the console.
 - Somebody installed an older agent by hand after the agent had changed to the root of its tenant.
 
-**A Linux computer moves to another server or customer.** Run `sudo vernimp-agent release` on it, then the setup of the new server. Confirm the computer in the new console and remove it in the old one. A release deletes no data: it sets the two folders of the agent aside, under a name that ends in `.released-` and the time. It also works if the old server no longer exists. If it stops or was interrupted, the guide says what to do. The folders hold the old key: delete them when the computer is removed in the old console. What each message means and how to undo a release: [Linux: release the computer from its server](agents/README.md#linux-release-the-computer-from-its-server).
+**A Linux computer moves to another server or customer.** Run `sudo vernimp-agent release` on it, then the setup of the new server. Confirm the computer in the new console and remove it in the old one. A release deletes no data: it sets the folders of the agent aside, under a name that ends in `.released-` and the time. It also works if the old server no longer exists. If it stops or was interrupted, the guide says what to do. The folders hold the old key: delete them when the computer is removed in the old console. What each message means and how to undo a release: [Linux: release the computer from its server](agents/README.md#linux-release-the-computer-from-its-server).
 
 If the server goes back to a version that does not know tenant roots, agents that have changed wait. They return when the server is updated again.
 
@@ -2269,15 +2269,16 @@ An approval for a production certificate holds until its order is placed or the 
 
 **History** records `ca_reissue.started`, `ca_reissue.paused`, `ca_reissue.resumed`, `ca_reissue.approved`, `ca_reissue.stopped`, `ca_reissue.finished` and, for each certificate, `certificate.reissue_ordered`.
 
-## Trust a root certificate on Windows computers
+## Trust a root certificate on computers
 
-A server with a certificate of an internal CA is trusted only by computers that know the root of this CA. The agent of VERNIMP can add it to the trusted roots of Windows computers. Linux computers stand in the same list as **Not possible**: add the root there with the tools of the distribution.
+A server with a certificate of an internal CA is trusted only by computers that know the root of this CA. The agent of VERNIMP can add it to the trusted roots of Windows computers, and of Linux computers with Debian, Ubuntu, Red Hat Enterprise Linux or a system based on them. On other Linux systems, add the root with the tools of the distribution.
 
 **Before you start.** A computer that trusts a root accepts every certificate of its CA, for every name. Compare the SHA-256 with a source outside VERNIMP. Only a global administrator can do this, and in tenant mode only with the CAs and computers of the open tenant. Each computer needs:
 
 - an agent of this version or later, running as a service. The older agent that runs as a scheduled task cannot do it.
 - **Allow delivery**. An agent in **Inspect only** changes nothing.
-- no local block of changes by VERNIMP, see [Service roles on Windows](agents/README.md#service-roles-on-windows).
+- on Windows, no local block of changes by VERNIMP, see [Service roles on Windows](agents/README.md#service-roles-on-windows).
+- on Linux, the permission of an administrator of the computer. It is off after the installation. This command gives it: `sudo vernimp-agent allow --trust-roots on`. It stays through updates and a repeated setup. `--trust-roots off` takes it back, and roots that VERNIMP added stay trusted.
 
 1. Open **Settings → Certificate authorities** and choose **Trust on computers…** in the menu **…** of the CA. For a VERNIMP CA it is also in the menu on its own page. It exists for VERNIMP CAs, Microsoft AD CS and private ACME directories. Computers know the roots of public CAs already, and for a CA signed by hand VERNIMP does not know the root. For AD CS and private directories, the dialog offers the self-signed roots from the settings of the CA. A root signed with SHA-1 is not offered.
 2. Check the name, the SHA-256 and the end of the root. Select the computers and choose **Trust on … computers…**.
@@ -2285,11 +2286,12 @@ A server with a certificate of an internal CA is trusted only by computers that 
 
 The list shows the state of each computer:
 
-- **Trusted:** the agent read it back on the computer. The time says when. VERNIMP does not look again by itself. If VERNIMP did not add the root, the list says so, and VERNIMP never removes it.
+- **Trusted:** the agent read it back on the computer. The time says when. VERNIMP does not look again by itself. If VERNIMP did not add the root, the list says so, and VERNIMP never removes it. On Linux it also names the file that brings the root in, if the agent found one.
 - **Not checked:** VERNIMP was never asked to change the root there, so it does not know whether the computer trusts it. **Not trusted** means that the agent looked and the root was not there.
 - **Waiting** or **Removing:** the agent does it when it next contacts VERNIMP. A computer can be away. After seven days VERNIMP stops waiting and says so. You can take back a change that still waits.
 - **Failed** or **Not removed:** the cause is below. Correct it, then select the computer and repeat the change. An alert for the computer stays open until then. The job itself cannot be retried: **Try again…** on its page opens this list with the computer selected, and the change needs a new approval.
-- **Not possible:** the reason is below, for example an agent that is too old, or a Linux computer.
+- **Not allowed:** the administrator of this Linux computer has not given the permission yet. The command stands above the list.
+- **Not possible:** the reason is below, for example an agent that is too old, or a Linux system that VERNIMP does not support.
 
 **Remove a root.** Select the computers and choose **Remove from … computers…**. The agent removes only a root that VERNIMP added there. Before you confirm, the dialog names the other CAs in VERNIMP under the same root and says how many valid certificates of them VERNIMP delivered to these computers. It cannot know what else uses the root. If a production computer or CA is involved, this needs an approval too. Connections to servers with certificates of this CA can then fail on these computers.
 
@@ -2297,19 +2299,67 @@ The list shows the state of each computer:
 
 **After the renewal of a VERNIMP root CA**, its new root is not trusted by itself. The page of the CA shows how many computers trust only the previous root. **Review computers…** opens the list with those selected that can be changed now, and nothing changes before you approve it. Keep the previous root until no certificate below it is in use.
 
-**What it does not cover.** The root goes into the list of Windows. Programs that keep their own list, such as Firefox and Java, may not use it. Running services often read the list only at their start. If you delete a CA or remove a computer from VERNIMP, or uninstall the agent, trusted roots stay on the computer. Remove them first if they should go.
+**What it does not cover.** The root goes into the list of the system. Programs that keep their own list, such as Firefox and Java, may not use it. Running services often read the list only at their start. If you delete a CA or remove a computer from VERNIMP, or uninstall the agent, trusted roots stay on the computer. Remove them first if they should go.
 
-**Where it is on the computer.** Under **Trusted Root Certification Authorities** of the local computer (`certlm.msc`), with the friendly name `Added by VERNIMP` and 16 characters. If somebody removes it there, VERNIMP does not add it again.
+**Where it is on Windows.** Under **Trusted Root Certification Authorities** of the local computer (`certlm.msc`), with the friendly name `Added by VERNIMP` and 16 characters. If somebody removes it there, VERNIMP does not add it again.
 
 The agent keeps a receipt for each root before it adds it: `roots.json` in `C:\ProgramData\VERNIMP-Worker`. Only the receipt proves that the root is VERNIMP’s; a name alone does not. If a change was interrupted, for example by a power failure, the agent takes an addition back or completes a removal at its next start or before its next change. Until then the list says that it is not finished.
 
-**After an uninstall** of the agent, the roots stay trusted. What happens to the receipts depends on how you go on:
+**After an uninstall on Windows**, the roots stay trusted. What happens to the receipts depends on how you go on:
 
 - **Uninstall in Installed apps, then setup with the kept identity:** the receipts stay in the folder. The agent goes on with them: it removes its roots when you ask for it, and it ends a change that was interrupted.
 - **Connect again** in the setup: the receipts are set aside with the other records of the former agent. The new agent does not know them, so these roots count as added by somebody else.
 - **`Uninstall-Worker.ps1`:** the receipts are deleted.
 
 In the last two cases, remove a root by hand that should go: open `certlm.msc` and look under **Trusted Root Certification Authorities** for a friendly name that begins with `Added by VERNIMP`. If a change of a root is unfinished, the setup names it with its SHA-256 before it sets the records aside, and `Uninstall-Worker.ps1` stops. Let the agent finish it first, or check the root by hand.
+
+### Trusted roots on Linux
+
+| System | File of a root | Command that the agent runs | List that it reads back |
+| --- | --- | --- | --- |
+| Debian, Ubuntu | `/usr/local/share/ca-certificates/vernimp-MARK.crt` | `update-ca-certificates --fresh` | `/etc/ssl/certs/ca-certificates.crt` |
+| Red Hat Enterprise Linux, Fedora, CentOS | `/etc/pki/ca-trust/source/anchors/vernimp-MARK.crt` | `update-ca-trust extract` | `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` |
+
+`MARK` is 16 random characters. The first line of the file is `# Added by VERNIMP MARK, SHA-256 …`. The agent writes the same mark into its record, `/var/lib/vernimp-agent-roots/receipts.json`, before it adds the root. Only a file that is exactly the one from the record is VERNIMP’s: the same content, owner root, mode 0644 and no hard link. The agent never touches another one, also if it has the same certificate or the same name. If you change or replace the file, or its rights, it is yours. This also holds after a power failure in the middle of a change. While the agent removes a file, it has a name that begins with `.vernimp-`. If it is not VERNIMP’s any more, it gets its name back. If that name is taken, the file stays, and the journal says where: look at it and remove it yourself.
+
+The folder of the files and all folders above it must belong to root, and nobody else may write there. The one exception is `/usr/local` with the group `staff` (50) and mode 2775, as Debian can set it up. The setup of the agent is stricter: it refuses a computer where a group may write in `/usr/local`. Take that right away first.
+
+The service of the agent cannot change these places, and it can only read the record. It asks the root step `vernimp-config-test@.service`, which checks the permission, the key of the agent, the system, the record and the certificate again. While this step runs, `allow`, the setup, `uninstall` and `release` wait for it, up to 45 seconds. What this step did is in the journal: `sudo journalctl -u 'vernimp-config-test@*'`.
+
+After a removal the agent reads the list again. If the root is still in it and another file brings it in, the change is done and the console names that file. If nothing explains it, the change stays unfinished and the agent tries again at its next start or before its next change. This also holds later: the record keeps every removed root, in case another run of the command brings an older list back. If the root was never from VERNIMP and no file explains it, find out where the list has it from. A power failure is handled the same way: an addition is taken back, a removal is completed.
+
+On Debian and Ubuntu, `--fresh` clears the links in `/etc/ssl/certs` that lead to `/usr/share/ca-certificates` and `/usr/local/share/ca-certificates`, and makes them again, with the numbered ones for OpenSSL, such as `1a2b3c4d.0`. For about a second, a program that uses this folder instead of the list can miss a root. Links that you made there by hand go too if they lead into one of the two folders or to nothing, and they do not come back under your name. Your other links and files stay.
+
+Two limits of `update-ca-certificates` on Debian and Ubuntu:
+
+- It does not tell its hooks about a root that was removed. If the package `ca-certificates-java` is installed, Java can go on trusting it. The agent reads only the list of the system, so check `/etc/ssl/certs/java/cacerts` with `keytool` and remove the root there by hand.
+- It does not write the list again if no root is left at all. If the root of VERNIMP was the only one, the removal stays unfinished. Then run `sudo rm /etc/ssl/certs/ca-certificates.crt` and repeat the change in the console.
+
+If somebody deletes the file, VERNIMP does not add it again. The console then still says **Trusted** until the next change.
+
+**After an uninstall** VERNIMP removes none of its roots. The command names each root of the record with its SHA-256 and a command that looks for its file, also those that were removed earlier. It does not check whether the system trusts them. What happens to the record depends on how you go on:
+
+- **`uninstall`, then a setup of the same server:** the record stays, and the agent goes on with it.
+- **`release`, or a setup that starts again with a new key:** the record goes with the other data of the former agent. The command names the roots first. For a later agent, these roots count as added by somebody else.
+
+**Remove a root by hand** if no agent has its record any more, on Debian and Ubuntu:
+
+```sh
+grep -r '^# Added by VERNIMP' /usr/local/share/ca-certificates
+sudo rm /usr/local/share/ca-certificates/vernimp-MARK.crt
+sudo update-ca-certificates --fresh
+```
+
+On Red Hat Enterprise Linux and its relatives, the directory is `/etc/pki/ca-trust/source/anchors` and the last command is `sudo update-ca-trust extract`.
+
+**If the record is full**, usually after more than 200 roots with the removed ones, the agent adds no further one, and its journal says so: remove the roots in the console that should go, then set the record aside and go on as in the two steps below.
+
+**Repair the record of trusted roots.** If the record is damaged, the agent cannot tell which roots are its own. It changes none, and the console shows **Not possible** with this reason. The same happens if the record belongs to another key than the agent has now. Either restore `receipts.json` from a backup of this computer, or go on without it:
+
+1. Set the record aside: `sudo mv /var/lib/vernimp-agent-roots/receipts.json /var/lib/vernimp-agent-roots/receipts.damaged`.
+2. List the files with the `grep` line above. They count as added by somebody else now. Remove by hand those that should go, and run the update command.
+
+The console shows the computer as ready again after the next contact of the agent.
 
 **History** records `worker.root_trust_requested`, `worker.root_removal_requested` and `worker.root_withdrawn` with the computer, the SHA-256 and the approval.
 
