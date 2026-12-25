@@ -25,7 +25,7 @@ func readDiagnostics(w io.Writer, c clock.Clock, view *inventoryView) error {
 		if view != nil {
 			view.status = status
 		}
-		fmt.Fprintln(w, describeTray(status, c.Now()).detail)
+		fmt.Fprintln(w, describeTray(status, "", c.Now()).detail)
 	} else {
 		fmt.Fprintln(w, "Agent status unavailable. Reading the local installation.")
 	}

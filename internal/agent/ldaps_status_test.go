@@ -30,23 +30,23 @@ func TestStatusCarriesAnUnfinishedLdapsSetup(t *testing.T) {
 	}
 }
 
-// The tray says what waits and where to settle it, and the System page says
+// The tray says what waits and where to settle it, and
 // why no agent update is fetched.
 func TestTrayNamesAnUnfinishedLdapsSetup(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	v := describeTray(Status{Condition: "connected", Mode: "deliver", LastContact: now, LdapsSetup: "intent"}, now)
-	if v.glyph != trayAttention || v.title != "Needs attention" || !strings.Contains(v.summary, "first LDAPS setup") || !strings.Contains(v.summary, "VERNIMP console") {
+	v := describeTray(Status{Condition: "connected", Mode: "deliver", LastContact: now, LdapsSetup: "intent"}, "", now)
+	if v.glyph != trayAttention || v.state != "Needs attention" || !strings.Contains(v.summary, "first LDAPS setup") || !strings.Contains(v.summary, "in VERNIMP") {
 		t.Fatalf("tray %+v", v)
 	}
-	if c := v.content(statusSystem, "", false); !strings.Contains(c.summary, "Agent updates wait") {
-		t.Fatalf("system page %q", c.summary)
+	if !strings.Contains(v.summary, "Agent updates wait") {
+		t.Fatalf("status page %q", v.summary)
 	}
 	// A more urgent condition keeps its own words.
-	if v := describeTray(Status{Condition: "local_hold", LastContact: now, LdapsSetup: "intent"}, now); !strings.Contains(v.summary, "on hold") {
+	if v := describeTray(Status{Condition: "local_hold", LastContact: now, LdapsSetup: "intent"}, "", now); !strings.Contains(v.summary, "on hold") || !strings.Contains(trayRow(v.statusPage(), "Updates wait"), "LDAPS setup") {
 		t.Fatalf("hold %+v", v)
 	}
-	if v := describeTray(Status{Condition: "connected", Mode: "deliver", LastContact: now}, now); v.glyph != trayDelivery {
+	if v := describeTray(Status{Condition: "connected", Mode: "deliver", LastContact: now}, "", now); v.glyph != trayDelivery {
 		t.Fatalf("no setup %+v", v)
 	}
 }
