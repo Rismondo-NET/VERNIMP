@@ -36,9 +36,9 @@ Describe 'Worker test shard planner and result aggregator' {
         $shards.Count | Should -Be 5
         $shards[0].Kind | Should -BeExactly 'host-state-serial'
         $serialLeaves = @($shards[0].Files | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object)
-        foreach ($name in 'Pfx.Tests.ps1', 'Safety.Tests.ps1', 'Transport.Tests.ps1') {
-            $serialLeaves | Should -Contain $name
-        }
+        # A file leaves this list only after a review of what it writes on the computer.
+        $serialLeaves | Should -Be @('AgentRoot', 'Exchange', 'ExchangeDelivery', 'HoldTools', 'LoadedFunctions', 'Nps', 'Pfx', 'Roots',
+            'Safety', 'SetupAside', 'SetupLook', 'Transport' | ForEach-Object { "$_.Tests.ps1" })
 
         $allAssigned = @($shards | ForEach-Object { $_.Files } | Sort-Object)
         $allAssigned.Count | Should -Be $testFiles.Count
