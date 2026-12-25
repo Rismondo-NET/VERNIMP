@@ -744,5 +744,5 @@ func (s *Service) setupPlaceStep(ctx context.Context, n *setupNow, p setupPlace,
 		st.person("confirm", causes.FirstDeliveryApproval, map[string]any{"consumerId": consumer.ID, "certificateId": n.cert.ID})
 		return nil
 	}
-	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, st)
+	return s.firstDeliveryStep(ctx, n.cert, consumer, p.binding, n.version, n.setup.Updated, false, st)
 }

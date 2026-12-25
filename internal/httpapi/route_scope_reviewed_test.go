@@ -70,6 +70,8 @@ GET /api/v1/ca-profiles/{id}/reissue tenant session
 GET /api/v1/ca-profiles/{id}/retirement tenant session
 GET /api/v1/ca-profiles/{id}/templates tenant session
 GET /api/v1/ca-profiles/{id}/templates/{templateId} tenant session
+GET /api/v1/ca-reissues tenant session
+GET /api/v1/ca-reissues/{id} tenant session
 GET /api/v1/certificates tenant session
 GET /api/v1/certificates-elsewhere tenant session
 GET /api/v1/certificates/{id} tenant session
@@ -263,6 +265,9 @@ POST /api/v1/ca-profiles/{id}/retire tenant session
 POST /api/v1/ca-profiles/{id}/template-assignments tenant session
 POST /api/v1/ca-profiles/{id}/templates tenant session
 POST /api/v1/ca-profiles/{id}/test tenant session
+POST /api/v1/ca-reissues tenant session
+POST /api/v1/ca-reissues/reauth tenant session
+POST /api/v1/ca-reissues/review tenant session
 POST /api/v1/ca-reissues/{id}/state tenant session
 POST /api/v1/certificates tenant session
 POST /api/v1/certificates/manual tenant session

@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -14,6 +15,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/audit"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsplan"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
@@ -24,12 +26,13 @@ import (
 )
 
 const (
-	// reissueOrders is how many orders of one CA reissue are open at a time.
-	// One that waits for a rate limit of the CA keeps its place, so that no
+	// reissueOrders is how many orders of all reissues are open at one CA at a
+	// time. One that waits for a rate limit of the CA keeps its place, so that no
 	// further ones run into it.
 	reissueOrders = 3
-	// reissueFailures in a row point at the CA or its settings rather than at
-	// one certificate. The reissue then pauses for a person.
+	// reissueFailures in a row, over all reissues, point at the CA or its
+	// settings rather than at one certificate. No reissue orders more from it
+	// until a person tries again.
 	reissueFailures = 5
 )
 
@@ -43,14 +46,24 @@ var (
 // reissueApprovalEnded is the reason of an item whose approval is gone.
 const reissueApprovalEnded = "Its approval has ended."
 
-// What a waiting item needs from a person.
+// reissueSourceFails starts the reason of an item whose CA failed too often,
+// while the certificates of other CAs go on.
+const reissueSourceFails = "Orders keep failing at "
+
+// What an item needs from a person.
 const (
 	reissueNeedsApproval    = "approval"
 	reissueNeedsCertificate = "certificate"
+	reissueNeedsSource      = "source"
+	reissueNeedsDelivery    = "delivery"
 )
 
+// The certificates of a reissue are those of one CA, or a selection from any CA:
+// then the ID of the CA is empty in every function here, and what is refused for
+// the CA of one certificate prevents only that one.
+
 // CAReissueInput chooses what issues the new certificates. An empty target is
-// the same CA, an empty key policy keeps the key type of each certificate.
+// the own CA, an empty key policy keeps the key type of each certificate.
 // ReissueID names an open reissue instead, whose CA and key type stay: the
 // certificates in question are then those of it that need another approval.
 type CAReissueInput struct {
@@ -67,16 +80,27 @@ type CAReissueChoice struct {
 
 type CAReissueReview struct {
 	Items []CAReissueCandidate `json:"items"`
+	// Systems says when each system in the list takes a certificate, Limits what
+	// is known of the limits of each CA.
+	Systems map[string]CAReissueSystem     `json:"systems"`
+	Limits  map[string]*cacatalogue.Limits `json:"limits"`
 }
 
 type CAReissueCandidate struct {
-	CertificateID string                   `json:"certificateId"`
-	Name          string                   `json:"name"`
-	Names         []string                 `json:"names"`
-	Environment   string                   `json:"environment"`
-	KeyPolicy     string                   `json:"keyPolicy"`
-	NotAfter      *time.Time               `json:"notAfter"`
-	Targets       []approval.ReissueTarget `json:"targets"`
+	CertificateID string     `json:"certificateId"`
+	Name          string     `json:"name"`
+	Names         []string   `json:"names"`
+	Environment   string     `json:"environment"`
+	KeyPolicy     string     `json:"keyPolicy"`
+	CAName        string     `json:"caName"`
+	TargetID      string     `json:"targetCaProfileId"`
+	NotAfter      *time.Time `json:"notAfter"`
+	// Revocation is what became of the request to revoke it: revoked, unknown if
+	// the CA did not confirm it, refused if the CA did not get or accept it, or
+	// empty without one.
+	Revocation string                   `json:"revocation"`
+	Limit      CAReissueLimit           `json:"limit"`
+	Targets    []approval.ReissueTarget `json:"targets"`
 	// Production says that the start has to approve this certificate.
 	Production bool `json:"production"`
 	// Blocker is why it cannot be reissued. Notes are what else changes.
@@ -84,39 +108,57 @@ type CAReissueCandidate struct {
 	Notes   []string `json:"notes"`
 	Review  string   `json:"review"`
 
+	// version is the ID of the version that is replaced.
 	version string
 	next    store.Certificate
 	// generation is the one of a VERNIMP CA that the review covers.
 	generation string
 }
 
+// CAReissueHead is a reissue without its certificates. The CA is empty for a
+// selection, the target if each certificate stays at its own CA.
+type CAReissueHead struct {
+	ID         string     `json:"id"`
+	CAID       string     `json:"caProfileId"`
+	CAName     string     `json:"caName"`
+	TargetID   string     `json:"targetCaProfileId"`
+	TargetName string     `json:"targetName"`
+	KeyPolicy  string     `json:"keyPolicy"`
+	State      string     `json:"state"`
+	Note       string     `json:"note"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt"`
+}
+
 type CAReissueView struct {
-	ID         string              `json:"id"`
-	TargetID   string              `json:"targetCaProfileId"`
-	TargetName string              `json:"targetName"`
-	KeyPolicy  string              `json:"keyPolicy"`
-	State      string              `json:"state"`
-	Note       string              `json:"note"`
-	StartedAt  time.Time           `json:"startedAt"`
-	FinishedAt *time.Time          `json:"finishedAt"`
-	AtOnce     int                 `json:"atOnce"`
-	Items      []CAReissueProgress `json:"items"`
+	CAReissueHead
+	Counts CAReissueCounts     `json:"counts"`
+	AtOnce int                 `json:"atOnce"`
+	Items  []CAReissueProgress `json:"items"`
 }
 
 type CAReissueProgress struct {
 	CertificateID string `json:"certificateId"`
 	Name          string `json:"name"`
 	Environment   string `json:"environment"`
+	// CAName is the CA of the certificate now.
+	CAName string `json:"caName"`
 	// State is waiting, ordering, attention, failed, delivering, done,
 	// superseded, renewed, skipped or stopped.
-	State  string `json:"state"`
+	State string `json:"state"`
+	// Group is needs, running, waiting, done or left: what CAReissueCounts counts.
+	Group  string `json:"group"`
 	Reason string `json:"reason"`
-	// Needs says what a waiting certificate needs from a person: approval,
-	// certificate (a change of the certificate), or nothing.
+	// Needs says what a certificate needs from a person: approval, certificate
+	// (a change of the certificate), source (its CA refuses orders), delivery, or
+	// nothing.
 	Needs    string `json:"needs"`
 	JobID    string `json:"jobId"`
 	Bindings int    `json:"bindings"`
 	Verified int    `json:"verifiedBindings"`
+	// OpensAt is when the last system that waits for its maintenance window may
+	// take the certificate.
+	OpensAt *time.Time `json:"opensAt"`
 }
 
 // allowCAReissue reads the account from tx, or from the database without one.
@@ -179,6 +221,53 @@ func (s *Service) reissuePair(ctx context.Context, q store.Querier, id string, i
 		return source, target, invalid("%s does not issue this key type", target.Name)
 	}
 	return source, target, nil
+}
+
+// checkReissueScope refuses a CA or a target that nothing can be ordered with.
+func (s *Service) checkReissueScope(ctx context.Context, q store.Querier, id string, in CAReissueInput) error {
+	if id == "" {
+		id = in.TargetCAProfileID
+	}
+	if id == "" {
+		return nil
+	}
+	_, _, err := s.reissuePair(ctx, q, id, in)
+	if errors.Is(err, store.ErrNotFound) && id == in.TargetCAProfileID {
+		return invalid("unknown CA profile")
+	}
+	return err
+}
+
+// reissueTargets finds the target for the CA of a certificate, and why that one
+// cannot issue for it. Each pair is read once.
+type reissueTargets struct {
+	s     *Service
+	in    CAReissueInput
+	known map[string]reissueTarget
+}
+
+type reissueTarget struct {
+	source, ca store.CAProfile
+	refusal    error
+}
+
+func (t *reissueTargets) of(ctx context.Context, q store.Querier, caID string) (reissueTarget, error) {
+	if out, ok := t.known[caID]; ok {
+		return out, nil
+	}
+	var out reissueTarget
+	var err error
+	out.source, out.ca, err = t.s.reissuePair(ctx, q, caID, t.in)
+	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) {
+		out.refusal, err = err, nil
+	}
+	if err == nil {
+		if t.known == nil {
+			t.known = map[string]reissueTarget{}
+		}
+		t.known[caID] = out
+	}
+	return out, err
 }
 
 // reissued is the certificate as the target CA would issue it. A refusal says
@@ -320,10 +409,12 @@ func issuingConfig(ctx context.Context, q store.Querier, ca store.CAProfile) (co
 
 // reissueCandidate reviews one certificate. The digest covers the version that
 // is replaced, what is ordered, how the CA issues it and where it is delivered,
-// so a later change of any of them is noticed. job is the order being placed,
-// or empty before there is one.
-func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store.Certificate, target store.CAProfile, key, job string) (CAReissueCandidate, error) {
-	out := CAReissueCandidate{CertificateID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, KeyPolicy: c.KeyPolicy, Notes: []string{}, next: c}
+// so a later change of any of them is noticed. reissue is the one that already
+// has the certificate, job the order being placed; both are empty before.
+func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store.Certificate, to reissueTarget, key, reissue, job string) (CAReissueCandidate, error) {
+	target := to.ca
+	out := CAReissueCandidate{CertificateID: c.ID, Name: c.Name, Names: c.Names, Environment: c.Environment, KeyPolicy: c.KeyPolicy,
+		CAName: to.source.Name, TargetID: target.ID, Limit: CAReissueLimit{Domains: []string{}}, Notes: []string{}, next: c}
 	v, err := store.LatestVersion(ctx, q, c.ID)
 	issued := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -331,6 +422,9 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 	}
 	if issued {
 		out.NotAfter, out.version = &v.NotAfter, v.ID
+		if out.Revocation, err = reissueRevocation(ctx, q, v.Fingerprint); err != nil {
+			return out, err
+		}
 	}
 	blocked := func() error {
 		source, err := acmeserver.CertificateSource(ctx, q, c.ID)
@@ -345,6 +439,9 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		} else if external {
 			return invalid("it was signed from a CSR and VERNIMP does not hold its key. Submit a new CSR")
 		}
+		if to.refusal != nil {
+			return to.refusal
+		}
 		if !issued {
 			return invalid("it was not issued yet, so there is nothing to replace")
 		}
@@ -354,6 +451,11 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		var refusal error
 		if out.next, out.Notes, refusal = s.reissued(ctx, q, c, target, key); refusal != nil {
 			return refusal
+		}
+		if waits, err := store.WaitsInCAReissue(ctx, q, c.ID, reissue); err != nil {
+			return err
+		} else if waits {
+			return conflictf("it already waits in another replacement. Stop that one first")
 		}
 		_, err = s.checkIssueOwner(ctx, q, c.ID, job)
 		return err
@@ -368,6 +470,9 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 		return out, err
 	}
 	out.Targets, out.Production = plan.Targets, plan.Production
+	if to.refusal != nil {
+		return out, nil // nothing to review: this CA may have no settings to issue with
+	}
 	if c.CAProfileID != target.ID {
 		if grants, err := s.Approvals.StandingFor(ctx, q, c.ID); err != nil {
 			return out, err
@@ -385,11 +490,12 @@ func (s *Service) reissueCandidate(ctx context.Context, q store.Querier, c store
 	return out, nil
 }
 
-// ReviewCAReissue lists every certificate of a CA with what a reissue would do
-// to it and what prevents it. It changes nothing.
-func (a Acting) ReviewCAReissue(ctx context.Context, id string, in CAReissueInput) (CAReissueReview, error) {
+// ReviewCAReissue lists every certificate of a CA, or of all, with what a
+// reissue would do to it and what prevents it. only limits the list to these
+// certificates: an empty selection is none, nil is all. It changes nothing.
+func (a Acting) ReviewCAReissue(ctx context.Context, id string, in CAReissueInput, only []string) (CAReissueReview, error) {
 	s := a.s
-	out := CAReissueReview{Items: []CAReissueCandidate{}}
+	out := CAReissueReview{Items: []CAReissueCandidate{}, Systems: map[string]CAReissueSystem{}, Limits: map[string]*cacatalogue.Limits{}}
 	if err := a.allowCAReissue(ctx, nil); err != nil {
 		return out, err
 	}
@@ -398,24 +504,36 @@ func (a Acting) ReviewCAReissue(ctx context.Context, id string, in CAReissueInpu
 	if err != nil {
 		return out, err
 	}
-	_, target, err := s.reissuePair(ctx, q, id, in)
-	if err != nil {
+	if err := s.checkReissueScope(ctx, q, id, in); err != nil {
 		return out, err
 	}
 	certs, err := store.ListCertificates(ctx, q)
 	if err != nil {
 		return out, err
 	}
+	wanted := map[string]bool{}
+	for _, c := range only {
+		wanted[c] = true
+	}
+	targets, timing := reissueTargets{s: s, in: in}, reissueTiming{s: s, out: &out}
 	for _, c := range certs {
-		if c.Archived || c.CAProfileID != id || in.ReissueID != "" && approve[c.ID].ID == "" {
+		if c.Archived || id != "" && c.CAProfileID != id || in.ReissueID != "" && approve[c.ID].ID == "" || only != nil && !wanted[c.ID] {
 			continue
 		}
-		item, err := s.reissueCandidate(ctx, q, c, target, in.KeyPolicy, "")
+		target, err := targets.of(ctx, q, c.CAProfileID)
 		if err != nil {
+			return out, err
+		}
+		item, err := s.reissueCandidate(ctx, q, c, target, in.KeyPolicy, in.ReissueID, "")
+		if err != nil {
+			return out, err
+		}
+		if err := timing.add(ctx, q, &item, target.ca); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, item)
 	}
+	slices.SortStableFunc(out.Items, soonestRisk)
 	return out, nil
 }
 
@@ -438,17 +556,17 @@ func (s *Service) reissueToApprove(ctx context.Context, q store.Querier, id stri
 	if in.ReissueID == "" {
 		return store.CAReissue{}, in, nil, nil
 	}
-	r, err := store.LatestCAReissue(ctx, q, id)
+	r, err := store.GetCAReissue(ctx, q, in.ReissueID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return r, in, nil, err
 	}
-	if r.ID != in.ReissueID || r.State != store.ReissueRunning && r.State != store.ReissuePaused {
+	if r.CAProfileID != id || r.State != store.ReissueRunning && r.State != store.ReissuePaused {
 		return r, in, nil, conflictf("this reissue has ended")
 	}
 	if in.TargetCAProfileID != "" || in.KeyPolicy != "" {
 		return r, in, nil, invalid("an open reissue keeps its CA and key type")
 	}
-	in.TargetCAProfileID, in.KeyPolicy = r.TargetCAProfileID, r.KeyPolicy
+	in = reissueInput(r)
 	items, err := store.CAReissueItems(ctx, q, r.ID)
 	if err != nil {
 		return r, in, nil, err
@@ -468,6 +586,9 @@ func (s *Service) reissueToApprove(ctx context.Context, q store.Querier, id stri
 func (s *Service) reissueNeeds(ctx context.Context, q store.Querier, i store.CAReissueItem) (string, error) {
 	if i.State != store.ReissueItemWaiting {
 		return "", nil
+	}
+	if strings.HasPrefix(i.Reason, reissueSourceFails) {
+		return reissueNeedsSource, nil
 	}
 	if i.Reason != "" && i.Reason != reissueApprovalEnded {
 		// An order that is under way ends by itself.
@@ -494,14 +615,10 @@ func (s *Service) chosenForReissue(ctx context.Context, q store.Querier, id stri
 	if err != nil {
 		return nil, err
 	}
-	_, target, err := s.reissuePair(ctx, q, id, in)
-	if err != nil {
+	if err := s.checkReissueScope(ctx, q, id, in); err != nil {
 		return nil, err
 	}
-	if len(choices) == 0 {
-		return nil, invalid("choose at least one certificate")
-	}
-	if in.ReissueID == "" {
+	if in.ReissueID == "" && id != "" {
 		open, err := store.LatestCAReissue(ctx, q, id)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -510,24 +627,33 @@ func (s *Service) chosenForReissue(ctx context.Context, q store.Querier, id stri
 			return nil, conflictf("a reissue of this CA is already open. Open the page again to see it")
 		}
 	}
+	if len(choices) == 0 {
+		return nil, invalid("choose at least one certificate")
+	}
 	var out []CAReissueCandidate
 	seen := map[string]bool{}
+	targets := reissueTargets{s: s, in: in}
 	for _, choice := range choices {
 		c, err := store.GetCertificate(ctx, q, choice.CertificateID)
 		if err != nil {
 			return nil, err
 		}
-		item, err := s.reissueCandidate(ctx, q, c, target, in.KeyPolicy, "")
+		target, err := targets.of(ctx, q, c.CAProfileID)
 		if err != nil {
 			return nil, err
 		}
-		if seen[c.ID] || c.CAProfileID != id || c.Archived || item.Blocker != "" || item.Review != choice.Review ||
+		item, err := s.reissueCandidate(ctx, q, c, target, in.KeyPolicy, in.ReissueID, "")
+		if err != nil {
+			return nil, err
+		}
+		if seen[c.ID] || id != "" && c.CAProfileID != id || c.Archived || item.Blocker != "" || item.Review != choice.Review ||
 			in.ReissueID != "" && approve[c.ID].Review != choice.Review {
 			return nil, conflictf("%s changed since you opened the list. Review it again", c.Name)
 		}
 		seen[c.ID] = true
 		out = append(out, item)
 	}
+	slices.SortStableFunc(out, soonestRisk)
 	return out, nil
 }
 
@@ -572,12 +698,21 @@ func (a Acting) StartCAReissue(ctx context.Context, id string, in CAReissueInput
 			}
 			items, names = append(items, item), append(names, c.CertificateID)
 		}
+		// What failed in replacements that are over says nothing about this one.
+		if open, err := store.OpenCAReissues(ctx, tx); err != nil {
+			return err
+		} else if len(open) == 0 {
+			if err := store.ForgiveReissueFailures(ctx, tx, ""); err != nil {
+				return err
+			}
+		}
 		if err := store.CreateCAReissue(ctx, tx, r, items); err != nil {
 			return err
 		}
 		detail := map[string]any{"reissue": r.ID, "targetCaProfileId": r.TargetCAProfileID, "keyPolicy": r.KeyPolicy, "certificates": names}
 		approval.ConfirmationDetail(ctx, detail)
-		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "ca_reissue.started", ObjectType: "ca_profile", ObjectID: id, Detail: detail})
+		typ, object := reissueObject(r)
+		return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: a.who.ID, Action: "ca_reissue.started", ObjectType: typ, ObjectID: object, Detail: detail})
 	})
 	if err != nil {
 		return CAReissueView{}, err
@@ -612,7 +747,21 @@ func (s *Service) approveReissueItems(ctx context.Context, tx *sql.Tx, actor, id
 	}
 	detail := map[string]any{"reissue": r.ID, "certificates": names}
 	approval.ConfirmationDetail(ctx, detail)
-	return r, s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "ca_reissue.approved", ObjectType: "ca_profile", ObjectID: id, Detail: detail})
+	typ, object := reissueObject(r)
+	return r, s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "ca_reissue.approved", ObjectType: typ, ObjectID: object, Detail: detail})
+}
+
+// reissueObject is what the history and the alert of a reissue are about: its CA,
+// or the reissue itself for a selection.
+func reissueObject(r store.CAReissue) (typ, id string) {
+	if r.CAProfileID == "" {
+		return "ca_reissue", r.ID
+	}
+	return "ca_profile", r.CAProfileID
+}
+
+func reissueInput(r store.CAReissue) CAReissueInput {
+	return CAReissueInput{ReissueID: r.ID, TargetCAProfileID: r.TargetCAProfileID, KeyPolicy: r.KeyPolicy}
 }
 
 // reissueItemRef binds an approval to one item and to what was reviewed for it.
@@ -648,6 +797,10 @@ func (a Acting) SetCAReissueState(ctx context.Context, id, state string) error {
 			return err
 		}
 		from, action := r.State, map[string]string{store.ReissueRunning: "resumed", store.ReissuePaused: "paused", store.ReissueStopped: "stopped"}[state]
+		items, err := store.CAReissueItems(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		switch {
 		case action == "":
 			return invalid("choose running, paused or stopped")
@@ -657,10 +810,6 @@ func (a Acting) SetCAReissueState(ctx context.Context, id, state string) error {
 			return conflictf("this reissue has ended")
 		}
 		if state == store.ReissueStopped {
-			items, err := store.CAReissueItems(ctx, tx, id)
-			if err != nil {
-				return err
-			}
 			for _, i := range items {
 				if i.State != store.ReissueItemWaiting {
 					continue
@@ -674,7 +823,61 @@ func (a Acting) SetCAReissueState(ctx context.Context, id, state string) error {
 	})
 }
 
-func (s *Service) setReissueState(ctx context.Context, tx *sql.Tx, r store.CAReissue, state, note, runs, actor, action string) error {
+// RetryCAReissue lets every reissue order again at the CAs that this one waits
+// for because their orders kept failing. Whoever does it runs this one from
+// then on.
+func (a Acting) RetryCAReissue(ctx context.Context, id string) error {
+	s := a.s
+	if err := a.allow(authz.Manage); err != nil {
+		return err
+	}
+	if err := s.checkRestore(ctx); err != nil {
+		return err
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := a.allowCAReissue(ctx, tx); err != nil {
+			return err
+		}
+		r, err := store.GetCAReissue(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if r.State != store.ReissueRunning {
+			return conflictf("this reissue is not running")
+		}
+		items, err := store.CAReissueItems(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		cas, err := store.CAReissueCAs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var tried []string
+		for _, i := range items {
+			if i.State != store.ReissueItemWaiting || !strings.HasPrefix(i.Reason, reissueSourceFails) {
+				continue
+			}
+			if err := store.SetCAReissueItem(ctx, tx, i.ID, i.State, ""); err != nil {
+				return err
+			}
+			if ca := cmp.Or(r.TargetCAProfileID, cas[i.CertificateID]); !slices.Contains(tried, ca) {
+				tried = append(tried, ca)
+				if err := store.ForgiveReissueFailures(ctx, tx, ca); err != nil {
+					return err
+				}
+			}
+		}
+		if len(tried) == 0 {
+			return nil // another administrator did the same
+		}
+		return s.setReissueState(ctx, tx, r, r.State, "", a.who.ID, a.who.ID, "resumed", tried...)
+	})
+}
+
+// setReissueState records the change. tried are the CAs whose orders failed and
+// that are tried again.
+func (s *Service) setReissueState(ctx context.Context, tx *sql.Tx, r store.CAReissue, state, note, runs, actor, action string, tried ...string) error {
 	if err := store.SetCAReissueState(ctx, tx, r, state, note, runs, s.Clock.Now()); err != nil {
 		return err
 	}
@@ -682,7 +885,11 @@ func (s *Service) setReissueState(ctx context.Context, tx *sql.Tx, r store.CARei
 	if note != "" {
 		detail["reason"] = note
 	}
-	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "ca_reissue." + action, ObjectType: "ca_profile", ObjectID: r.CAProfileID, Detail: detail})
+	if len(tried) != 0 {
+		detail["caProfileIds"] = tried
+	}
+	typ, object := reissueObject(r)
+	return s.Audit.AppendTx(ctx, tx, audit.Event{Actor: actor, Action: "ca_reissue." + action, ObjectType: typ, ObjectID: object, Detail: detail})
 }
 
 // CAReissue is the open reissue of a CA or its last one, nil without any.
@@ -707,26 +914,51 @@ func (a Acting) CAReissue(ctx context.Context, caProfileID string) (*CAReissueVi
 
 func (s *Service) caReissueView(ctx context.Context, r store.CAReissue) (*CAReissueView, error) {
 	q := s.DB.SQL()
-	target, err := store.GetCAProfile(ctx, q, r.TargetCAProfileID)
+	head, err := reissueHead(ctx, q, r)
 	if err != nil {
 		return nil, err
 	}
-	out := &CAReissueView{ID: r.ID, TargetID: target.ID, TargetName: target.Name, KeyPolicy: r.KeyPolicy, State: r.State, Note: r.Note,
-		StartedAt: r.Created, AtOnce: reissueOrders, Items: []CAReissueProgress{}}
+	progress, err := s.reissueProgress(ctx, q, r.ID)
+	return &CAReissueView{CAReissueHead: head, Counts: countReissue(progress), AtOnce: reissueOrders, Items: progress}, err
+}
+
+func reissueHead(ctx context.Context, q store.Querier, r store.CAReissue) (CAReissueHead, error) {
+	out := CAReissueHead{ID: r.ID, CAID: r.CAProfileID, TargetID: r.TargetCAProfileID, KeyPolicy: r.KeyPolicy, State: r.State, Note: r.Note, StartedAt: r.Created}
 	if !r.Finished.IsZero() {
 		out.FinishedAt = &r.Finished
 	}
-	items, err := store.CAReissueItems(ctx, q, r.ID)
+	for id, name := range map[string]*string{r.CAProfileID: &out.CAName, r.TargetCAProfileID: &out.TargetName} {
+		if id == "" {
+			continue
+		}
+		ca, err := store.GetCAProfile(ctx, q, id)
+		if err != nil {
+			return out, err
+		}
+		*name = ca.Name
+	}
+	if r.CAProfileID == r.TargetCAProfileID {
+		out.CAName = out.TargetName
+	}
+	return out, nil
+}
+
+// reissueProgress follows each item to its order and its deliveries.
+func (s *Service) reissueProgress(ctx context.Context, q store.Querier, id string) ([]CAReissueProgress, error) {
+	items, err := store.CAReissueItems(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	issued := map[string]string{}
+	standings, err := store.CAReissueStandings(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	// newest is the version whose delivery counts for a certificate.
+	out, newest := []CAReissueProgress{}, map[string]string{}
 	for _, i := range items {
-		c, err := store.GetCertificate(ctx, q, i.CertificateID)
-		if err != nil {
-			return nil, err
-		}
-		p := CAReissueProgress{CertificateID: c.ID, Name: store.CertificateDisplayName(c.ID, c.Name), Environment: c.Environment, State: i.State, Reason: i.Reason, JobID: i.JobID}
+		now := standings[i.ID]
+		p := CAReissueProgress{CertificateID: i.CertificateID, Name: store.CertificateDisplayName(i.CertificateID, now.Name), Environment: now.Environment, CAName: now.CAName,
+			State: i.State, Reason: i.Reason, JobID: i.JobID}
 		if p.Needs, err = s.reissueNeeds(ctx, q, i); err != nil {
 			return nil, err
 		} else if p.Needs == reissueNeedsApproval {
@@ -735,24 +967,12 @@ func (s *Service) caReissueView(ctx context.Context, r store.CAReissue) (*CAReis
 			p.Reason = "Another order of this certificate has to end first."
 		}
 		if i.State == store.ReissueItemOrdered {
-			job, err := s.Engine.Job(ctx, i.JobID)
-			if err != nil {
-				return nil, err
-			}
-			p.Reason = job.LastError
-			switch job.State {
+			p.Reason = now.JobError
+			switch now.JobState {
 			case engine.JobSucceeded:
 				// The cleanup can have removed the version of an old order.
-				v, err := store.VersionOfIssueJob(ctx, q, i.JobID)
-				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return nil, err
-				}
-				latest, err := store.LatestVersion(ctx, q, c.ID)
-				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return nil, err
-				}
-				if v.ID != "" && v.ID == latest.ID {
-					p.State, p.Reason, issued[c.ID] = "delivering", "", v.ID
+				if now.IssuedVersionID != "" && now.IssuedVersionID == now.LatestVersionID {
+					p.State, p.Reason = "delivering", ""
 				} else {
 					p.State, p.Reason = "superseded", "Issued. A later certificate has replaced it since."
 				}
@@ -764,19 +984,23 @@ func (s *Service) caReissueView(ctx context.Context, r store.CAReissue) (*CAReis
 				p.State = "failed"
 			}
 		}
-		out.Items = append(out.Items, p)
+		if p.State == "delivering" || p.State == "superseded" || p.State == store.ReissueItemRenewed {
+			newest[p.CertificateID] = now.LatestVersionID
+		}
+		out = append(out, p)
 	}
-	counts, err := reports.CountBindingsByCertificate(ctx, q, issued, false, s.Adapters)
+	counts, err := reports.CountBindingsByCertificate(ctx, q, newest, false, s.Adapters)
 	if err != nil {
 		return nil, err
 	}
-	for n := range out.Items {
-		if p := &out.Items[n]; p.State == "delivering" {
-			b := counts[p.CertificateID]
-			if p.Bindings, p.Verified = b.Total, b.Verified; p.Verified == p.Bindings {
-				p.State = "done"
+	for n := range out {
+		p := &out[n]
+		if version := newest[p.CertificateID]; version != "" {
+			if err := s.reissueDelivery(ctx, q, p, version, counts[p.CertificateID].BindingCounts); err != nil {
+				return nil, err
 			}
 		}
+		p.Group = reissueGroup(*p)
 	}
 	return out, nil
 }
@@ -789,12 +1013,20 @@ func (s *Service) runCAReissues(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	busy, err := store.ReissueOrdersByCA(ctx, s.DB.SQL())
+	if err != nil {
+		return err
+	}
+	failures, err := store.ReissueFailuresByCA(ctx, s.DB.SQL())
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, r := range open {
 		if r.State != store.ReissueRunning {
 			continue
 		}
-		if err := s.runCAReissue(ctx, r); err != nil {
+		if err := s.runCAReissue(ctx, r, busy, failures); err != nil {
 			errs = append(errs, fmt.Errorf("reissue %s: %w", r.ID, err))
 		}
 	}
@@ -809,9 +1041,16 @@ func (s *Service) alertCAReissues(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	open, err := store.OpenAlertMessages(ctx, q, "ca_profile", cause.CAReissueWaits)
-	if err != nil {
-		return err
+	type object struct{ typ, id string }
+	open := map[object]string{}
+	for _, typ := range []string{"ca_profile", "ca_reissue"} {
+		messages, err := store.OpenAlertMessages(ctx, q, typ, cause.CAReissueWaits)
+		if err != nil {
+			return err
+		}
+		for id, message := range messages {
+			open[object{typ, id}] = message
+		}
 	}
 	for _, r := range reissues {
 		waits := r.Note
@@ -823,21 +1062,25 @@ func (s *Service) alertCAReissues(ctx context.Context) error {
 		if waits == "" {
 			continue
 		}
-		ca, err := store.GetCAProfile(ctx, q, r.CAProfileID)
-		if err != nil {
-			return err
+		facts := map[string]any{"reissueState": r.State, "waits": waits}
+		if r.CAProfileID != "" {
+			ca, err := store.GetCAProfile(ctx, q, r.CAProfileID)
+			if err != nil {
+				return err
+			}
+			facts["caProfile"] = ca.Name
 		}
-		facts := map[string]any{"caProfile": ca.Name, "reissueState": r.State, "waits": waits}
+		typ, id := reissueObject(r)
 		message := cause.Sentence(cause.Cause{Code: cause.CAReissueWaits, Evidence: facts}, false)
-		if open[ca.ID] != message {
-			if err := s.Audit.RaiseAlertWithEvidence(ctx, q, "ca_profile", ca.ID, cause.CAReissueWaits, message, facts); err != nil {
+		if open[object{typ, id}] != message {
+			if err := s.Audit.RaiseAlertWithEvidence(ctx, q, typ, id, cause.CAReissueWaits, message, facts); err != nil {
 				return err
 			}
 		}
-		delete(open, ca.ID)
+		delete(open, object{typ, id})
 	}
-	for id := range open {
-		if err := s.Audit.CloseAlert(ctx, q, "ca_profile", id, cause.CAReissueWaits); err != nil {
+	for o := range open {
+		if err := s.Audit.CloseAlert(ctx, q, o.typ, o.id, cause.CAReissueWaits); err != nil {
 			return err
 		}
 	}
@@ -861,7 +1104,8 @@ func (s *Service) reissueWaits(ctx context.Context, q store.Querier, r store.CAR
 	var out []string
 	for _, w := range []struct{ needs, one, many string }{
 		{reissueNeedsApproval, "1 certificate needs an approval.", "%d certificates need an approval."},
-		{reissueNeedsCertificate, "1 certificate cannot be ordered at the moment. Open the reissue to see why.", "%d certificates cannot be ordered at the moment. Open the reissue to see why."},
+		{reissueNeedsCertificate, "1 certificate cannot be ordered at the moment. Open the replacement to see why.", "%d certificates cannot be ordered at the moment. Open the replacement to see why."},
+		{reissueNeedsSource, "1 certificate waits because orders keep failing at its CA.", "%d certificates wait because orders keep failing at their CA."},
 	} {
 		if n[w.needs] == 1 {
 			out = append(out, w.one)
@@ -881,24 +1125,26 @@ func sameReissueRun(ctx context.Context, q store.Querier, r store.CAReissue) err
 	return err
 }
 
-// checkReissueRun loads the target CA if this run may still place orders. stop
-// is why a person has to resume it.
-func (s *Service) checkReissueRun(ctx context.Context, q store.Querier, r store.CAReissue) (target store.CAProfile, stop string, err error) {
+// checkReissueRun says whether this run may still place orders. stop is why a
+// person has to resume it.
+func (s *Service) checkReissueRun(ctx context.Context, q store.Querier, r store.CAReissue) (stop string, err error) {
 	if err := sameReissueRun(ctx, q, r); err != nil {
-		return target, "", err
+		return "", err
 	}
 	if err := requireGlobalAdministrator(ctx, q, r.Actor); errors.Is(err, authz.ErrRole) {
-		return target, "The administrator who ran it no longer has that role. Resume it to continue under your account.", nil
+		return "The administrator who ran it no longer has that role. Resume it to continue under your account.", nil
 	} else if err != nil {
-		return target, "", err
+		return "", err
 	}
-	if _, target, err = s.reissuePair(ctx, q, r.CAProfileID, CAReissueInput{TargetCAProfileID: r.TargetCAProfileID, KeyPolicy: r.KeyPolicy}); err != nil {
+	if err = s.checkReissueScope(ctx, q, r.CAProfileID, reissueInput(r)); err != nil {
 		stop, err = refusedFor(err)
 	}
-	return target, stop, err
+	return stop, err
 }
 
-func (s *Service) runCAReissue(ctx context.Context, r store.CAReissue) error {
+// runCAReissue places the next orders of one reissue. busy counts the open
+// orders at each CA and failures those that failed in a row, over all reissues.
+func (s *Service) runCAReissue(ctx context.Context, r store.CAReissue, busy, failures map[string]int) error {
 	q := s.DB.SQL()
 	// Only this run is paused or finished, not one that was resumed meanwhile.
 	end := func(state, note, action string) error {
@@ -914,33 +1160,34 @@ func (s *Service) runCAReissue(ctx context.Context, r store.CAReissue) error {
 	if err != nil {
 		return err
 	}
-	open, waiting, failures := 0, 0, 0
+	cas, err := store.CAReissueCAs(ctx, q, r.ID)
+	if err != nil {
+		return err
+	}
+	// issuer is the CA that gets the order of a waiting item.
+	issuer := func(i store.CAReissueItem) string { return cmp.Or(r.TargetCAProfileID, cas[i.CertificateID]) }
+	open, waiting := 0, map[string]bool{}
 	for _, i := range items {
 		switch i.State {
 		case store.ReissueItemWaiting:
-			waiting++
+			waiting[issuer(i)] = true
 		case store.ReissueItemOrdered:
 			job, err := s.Engine.Job(ctx, i.JobID)
 			if err != nil {
 				return err
 			}
-			switch {
-			case job.State == engine.JobQueued || job.State == engine.JobRunning:
+			if job.State == engine.JobQueued || job.State == engine.JobRunning {
 				open++
-			case job.State == engine.JobSucceeded:
-				failures = 0
-			case i.Run == r.Run:
-				failures++
 			}
 		}
 	}
-	if waiting == 0 {
+	if len(waiting) == 0 {
 		if open > 0 {
 			return nil
 		}
 		return end(store.ReissueFinished, "", "finished")
 	}
-	_, stop, err := s.checkReissueRun(ctx, q, r)
+	stop, err := s.checkReissueRun(ctx, q, r)
 	if errors.Is(err, errReissueRun) {
 		return nil
 	} else if err != nil {
@@ -949,11 +1196,32 @@ func (s *Service) runCAReissue(ctx context.Context, r store.CAReissue) error {
 	if stop != "" {
 		return end(store.ReissuePaused, stop, "paused")
 	}
-	if failures >= reissueFailures {
-		return end(store.ReissuePaused, fmt.Sprintf("The last %d orders failed. Check the first one before you resume.", failures), "paused")
+	// A CA that fails holds up its own certificates, in every reissue.
+	held := map[string]string{}
+	for ca := range waiting {
+		if failures[ca] < reissueFailures {
+			continue
+		}
+		p, err := store.GetCAProfile(ctx, q, ca)
+		if err != nil {
+			return err
+		}
+		held[ca] = fmt.Sprintf("%s%s: the last %d failed. Check one of them under Jobs, then try again.", reissueSourceFails, p.Name, failures[ca])
 	}
 	for _, i := range items {
-		full := open >= reissueOrders
+		ca := issuer(i)
+		full := busy[ca] >= reissueOrders
+		if why := held[ca]; why != "" && i.State == store.ReissueItemWaiting {
+			if i.Reason == why {
+				continue
+			}
+			if err := s.noteReissueItem(ctx, r, i, i.State, why); errors.Is(err, errReissueRun) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			continue
+		}
 		// Without a free place, only a reason that may be gone is read again.
 		if i.State != store.ReissueItemWaiting || full && i.Reason == "" {
 			continue
@@ -967,7 +1235,7 @@ func (s *Service) runCAReissue(ctx context.Context, r store.CAReissue) error {
 			state, reason, err = s.orderReissue(ctx, r, i)
 		}
 		if err == nil && state == store.ReissueItemOrdered {
-			open++
+			busy[ca]++
 		} else if err == nil && (state != i.State || reason != i.Reason) {
 			err = s.noteReissueItem(ctx, r, i, state, reason)
 		}
@@ -999,7 +1267,7 @@ func (s *Service) noteReissueItem(ctx context.Context, r store.CAReissue, i stor
 // asks it to choose, and the transaction that places the order asks it again,
 // naming its job. What a person can still fix leaves the certificate waiting.
 func (s *Service) checkReissueItem(ctx context.Context, q store.Querier, r store.CAReissue, i store.CAReissueItem, job string) (c store.Certificate, item CAReissueCandidate, state, reason string, err error) {
-	target, stop, err := s.checkReissueRun(ctx, q, r)
+	stop, err := s.checkReissueRun(ctx, q, r)
 	if err == nil && stop != "" {
 		err = errReissueRun
 	}
@@ -1014,7 +1282,7 @@ func (s *Service) checkReissueItem(ctx context.Context, q store.Querier, r store
 	if c, err = store.GetCertificate(ctx, q, i.CertificateID); err != nil {
 		return c, item, "", "", err
 	}
-	if c.Archived || c.CAProfileID != r.CAProfileID {
+	if c.Archived || r.CAProfileID != "" && c.CAProfileID != r.CAProfileID {
 		return c, item, store.ReissueItemSkipped, "The certificate was archived or changed its CA after the review.", nil
 	}
 	if s.Engine.Permit != nil {
@@ -1025,7 +1293,13 @@ func (s *Service) checkReissueItem(ctx context.Context, q store.Querier, r store
 			return c, item, "", "", err
 		}
 	}
-	if item, err = s.reissueCandidate(ctx, q, c, target, r.KeyPolicy, job); err != nil {
+	targets := reissueTargets{s: s, in: reissueInput(r)}
+	to, err := targets.of(ctx, q, c.CAProfileID)
+	if err != nil {
+		return c, item, "", "", err
+	}
+	target := to.ca
+	if item, err = s.reissueCandidate(ctx, q, c, to, r.KeyPolicy, r.ID, job); err != nil {
 		return c, item, "", "", err
 	}
 	switch {
@@ -1036,7 +1310,7 @@ func (s *Service) checkReissueItem(ctx context.Context, q store.Querier, r store
 	case item.Blocker != "":
 		return c, item, store.ReissueItemWaiting, item.Blocker, nil
 	case item.Review != i.Review:
-		return c, item, store.ReissueItemSkipped, "Its settings, its bindings or the configuration of the CA changed after the review.", nil
+		return c, item, store.ReissueItemSkipped, "Its settings, its places or the configuration of the CA changed after the review.", nil
 	}
 	if item.Production {
 		if holds, err := s.Approvals.ReissueHolds(ctx, q, i.ApprovalID); err != nil {
@@ -1066,7 +1340,7 @@ func (s *Service) orderReissue(ctx context.Context, r store.CAReissue, i store.C
 		if state, reason = now, why; state != store.ReissueItemOrdered {
 			return errReissueItem
 		}
-		if err := store.OrderCAReissueItem(ctx, tx, i.ID, job, r.Run); err != nil {
+		if err := store.OrderCAReissueItem(ctx, tx, i.ID, job, item.next.CAProfileID); err != nil {
 			return err
 		}
 		if err := store.SetCertificateDefinition(ctx, tx, c, item.next); err != nil {

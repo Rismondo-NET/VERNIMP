@@ -1,0 +1,364 @@
+package lifecycle
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/Rismondo-NET/VERNIMP/internal/authz"
+	"github.com/Rismondo-NET/VERNIMP/internal/cacatalogue"
+	"github.com/Rismondo-NET/VERNIMP/internal/pki"
+	"github.com/Rismondo-NET/VERNIMP/internal/reports"
+	"github.com/Rismondo-NET/VERNIMP/internal/store"
+)
+
+// endedReissues is how many ended reissues the list shows.
+const endedReissues = 20
+
+// CAReissueSystem says when a system takes a certificate that is issued now.
+type CAReissueSystem struct {
+	Paused bool `json:"paused"`
+	// OpensAt is the next maintenance window. Without it, the system takes the
+	// certificate at once.
+	OpensAt *time.Time `json:"opensAt"`
+}
+
+// CAReissueSummary is one reissue in the list.
+type CAReissueSummary struct {
+	CAReissueHead
+	Counts CAReissueCounts `json:"counts"`
+}
+
+// CAReissueCounts says how far a reissue is. Each certificate counts once.
+type CAReissueCounts struct {
+	Total int `json:"total"`
+	// Done are replaced, Needs wait for a person, Left were not replaced.
+	Done    int `json:"done"`
+	Needs   int `json:"needs"`
+	Left    int `json:"left"`
+	Running int `json:"running"`
+	Waiting int `json:"waiting"`
+}
+
+func reissueGroup(p CAReissueProgress) string {
+	switch {
+	case p.Needs != "" || p.State == "failed" || p.State == "attention":
+		return "needs"
+	case p.State == store.ReissueItemSkipped || p.State == store.ReissueItemStopped:
+		return "left"
+	case p.State == store.ReissueItemWaiting || p.OpensAt != nil:
+		return "waiting"
+	case p.State == "ordering" || p.State == "delivering":
+		return "running"
+	}
+	return "done"
+}
+
+func countReissue(items []CAReissueProgress) CAReissueCounts {
+	out := CAReissueCounts{Total: len(items)}
+	of := map[string]*int{"needs": &out.Needs, "left": &out.Left, "waiting": &out.Waiting, "running": &out.Running, "done": &out.Done}
+	for _, i := range items {
+		*of[i.Group]++
+	}
+	return out
+}
+
+// CAReissueLimit says whether the limits of the target CA can slow the order of
+// a certificate down.
+type CAReissueLimit struct {
+	// Counts is no, yes, or unknown for a CA that publishes no limits.
+	Counts string `json:"counts"`
+	// Domains are the registered domains and the IP addresses or networks that
+	// it counts for.
+	Domains []string `json:"domains"`
+	// Again says that the CA issued exactly these names before. Such an order
+	// counts for that set of names only.
+	Again bool `json:"again"`
+}
+
+// reissueRevocation is what became of the request to revoke a certificate. Any
+// request keeps it from being delivered, whatever the CA said.
+func reissueRevocation(ctx context.Context, q store.Querier, fingerprint string) (string, error) {
+	state, err := store.ACMERevocationState(ctx, q, fingerprint)
+	if err != nil {
+		return "", err
+	}
+	switch state {
+	case "revoked", "unknown":
+		return state, nil
+	case "":
+		// Without a request to another CA, it is one of a VERNIMP CA.
+		if blocked, err := store.FingerprintDeliveryBlocked(ctx, q, fingerprint); err != nil || !blocked {
+			return "", err
+		}
+		return "revoked", nil
+	}
+	return "refused", nil
+}
+
+// soonestRisk puts what was to be revoked first and then what expires first.
+// Without an issued certificate there is nothing at risk.
+func soonestRisk(a, b CAReissueCandidate) int {
+	rank := func(c CAReissueCandidate) int64 {
+		switch {
+		case c.NotAfter == nil:
+			return 1<<63 - 1
+		case c.Revocation != "":
+			return int64(slices.Index([]string{"revoked", "unknown", "refused"}, c.Revocation))
+		}
+		return store.Ms(*c.NotAfter)
+	}
+	return cmp.Compare(rank(a), rank(b))
+}
+
+// limitDomains are what a CA counts the names for: the registered domain, which
+// a public suffix is itself, one IPv4 address or the /64 network of an IPv6 one.
+func limitDomains(names []string) []string {
+	out := []string{}
+	for _, name := range names {
+		domain := strings.ToLower(strings.TrimPrefix(name, "*."))
+		if ip, err := netip.ParseAddr(domain); err == nil {
+			if ip = ip.Unmap(); ip.Is6() {
+				domain = netip.PrefixFrom(ip.WithZone(""), 64).Masked().String()
+			} else {
+				domain = ip.String()
+			}
+		} else if registered, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
+			domain = registered
+		}
+		out = append(out, domain)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// nameSet is the same for the same names in any order and spelling.
+func nameSet(names []string) string {
+	set := []string{}
+	for _, name := range names {
+		set = append(set, strings.ToLower(name))
+	}
+	slices.Sort(set)
+	return strings.Join(slices.Compact(set), " ")
+}
+
+func opensAt(c store.Consumer, now time.Time) *time.Time {
+	if w := ConsumerDeliveryWindow(c, now); w != nil && w.State == "outside_window" {
+		return w.OpensAt
+	}
+	return nil
+}
+
+// reissueTiming adds to a review what decides how long its certificates take.
+type reissueTiming struct {
+	s   *Service
+	out *CAReissueReview
+	// issued are the sets of names that each directory issued before.
+	issued map[string]map[string]bool
+}
+
+func (t *reissueTiming) add(ctx context.Context, q store.Querier, item *CAReissueCandidate, target store.CAProfile) error {
+	s, out := t.s, t.out
+	if _, known := out.Limits[target.ID]; !known {
+		entry, _ := cacatalogue.Default().ByDirectory(target.DirectoryURL)
+		out.Limits[target.ID] = entry.Limits
+	}
+	if item.Blocker == "" {
+		if err := t.limit(ctx, q, item, target); err != nil {
+			return err
+		}
+	}
+	for _, t := range item.Targets {
+		if _, known := out.Systems[t.ConsumerID]; known {
+			continue
+		}
+		c, err := store.GetConsumer(ctx, q, t.ConsumerID)
+		if err != nil {
+			return err
+		}
+		out.Systems[c.ID] = CAReissueSystem{Paused: c.Paused, OpensAt: opensAt(c, s.Clock.Now())}
+	}
+	return nil
+}
+
+// limit asks what the order will say: only one that names the certificate it
+// replaces (RFC 9773) is outside the limits, and VERNIMP can name only what the
+// same account ordered. Whether the CA takes such a name, only its directory says
+// when the order is placed.
+func (t *reissueTiming) limit(ctx context.Context, q store.Querier, item *CAReissueCandidate, target store.CAProfile) error {
+	if target.Source == store.CASourceVernimp {
+		item.Limit.Counts = "no"
+		return nil
+	}
+	if t.out.Limits[target.ID] == nil {
+		item.Limit.Counts = "unknown"
+		return nil
+	}
+	v, err := store.GetVersion(ctx, q, item.version)
+	if err != nil {
+		return err
+	}
+	if names, err := t.s.Issuer.NamesReplaced(ctx, target, item.Names, v); err != nil {
+		return err
+	} else if names {
+		item.Limit.Counts = "no"
+		return nil
+	}
+	known, ok := t.issued[target.DirectoryURL]
+	if !ok {
+		leaves, err := store.LeavesOrderedAt(ctx, q, target.DirectoryURL)
+		if err != nil {
+			return err
+		}
+		known = map[string]bool{}
+		for _, pem := range leaves {
+			if certs, err := pki.ParseCertificatesPEM([]byte(pem)); err == nil {
+				names := slices.Clone(certs[0].DNSNames)
+				for _, ip := range certs[0].IPAddresses {
+					names = append(names, ip.String())
+				}
+				known[nameSet(names)] = true
+			}
+		}
+		if t.issued == nil {
+			t.issued = map[string]map[string]bool{}
+		}
+		t.issued[target.DirectoryURL] = known
+	}
+	item.Limit = CAReissueLimit{Counts: "yes", Domains: limitDomains(item.Names), Again: known[nameSet(item.Names)]}
+	return nil
+}
+
+// reissueDelivery says how far the newest version of a certificate got. It is
+// delivering only while something goes on by itself. What ended without proof
+// needs a person.
+func (s *Service) reissueDelivery(ctx context.Context, q store.Querier, p *CAReissueProgress, version string, b reports.BindingCounts) error {
+	p.Bindings, p.Verified = b.Total, b.Verified
+	if b.Verified+b.Unprobed == b.Total {
+		if p.State == "delivering" {
+			p.State = "done"
+		}
+		if b.Unprobed != 0 {
+			p.Reason = strings.TrimSpace(p.Reason + " Delivered. Not every place can be checked live.")
+		}
+		return nil
+	}
+	p.State, p.Reason = "delivering", ""
+	needs := func(format string, args ...any) error {
+		p.Needs, p.Reason, p.OpensAt = reissueNeedsDelivery, fmt.Sprintf(format, args...), nil
+		return nil
+	}
+	if b.Failed != 0 {
+		return needs("The delivery to %s failed. Open the certificate to see why.", countOf(b.Failed, "place", "places"))
+	}
+	waiting, err := store.ConsumersWithoutDelivery(ctx, q, p.CertificateID, version)
+	if err != nil {
+		return err
+	}
+	unproven := b.NotVerified
+	for _, id := range waiting {
+		c, err := store.GetConsumer(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if c.Paused {
+			return needs("Delivery to %s is paused. Resume the system.", c.Name)
+		}
+		places, err := store.ListBindings(ctx, q, id, p.CertificateID)
+		if err != nil {
+			return err
+		}
+		unproven -= len(places)
+		starts, at, err := s.startsByItself(ctx, q, c, p.CertificateID, version, places)
+		if err != nil {
+			return err
+		}
+		if !starts {
+			return needs("The delivery to %s does not start by itself. Open the certificate to see why.", c.Name)
+		}
+		if at != nil && (p.OpensAt == nil || at.After(*p.OpensAt)) {
+			p.OpensAt = at
+		}
+	}
+	if unproven > 0 {
+		return needs("Nothing proves the new certificate on %s, for example after a rollback. Open the certificate to see why.", countOf(unproven, "place", "places"))
+	}
+	return nil
+}
+
+// startsByItself says whether the scheduler starts the first delivery of a
+// version to a system, and when its maintenance window opens if it is closed.
+func (s *Service) startsByItself(ctx context.Context, q store.Querier, c store.Consumer, certificateID, version string, places []store.Binding) (bool, *time.Time, error) {
+	n := slices.IndexFunc(places, func(b store.Binding) bool { return b.FirstDelivery != store.FirstDeliveryHold })
+	if n < 0 {
+		return false, nil, nil
+	}
+	v, err := store.GetVersion(ctx, q, version)
+	if err != nil {
+		return false, nil, err
+	}
+	if admitted, _, err := s.RenewalApproved(ctx, c, v, places[n].ID); err != nil || !admitted {
+		return false, nil, err
+	}
+	cert, err := store.GetCertificate(ctx, q, certificateID)
+	if err != nil {
+		return false, nil, err
+	}
+	since := v.Created
+	if w := ConsumerDeliveryWindow(c, s.Clock.Now()); w != nil && w.OpensAt != nil {
+		since = later(since, *w.OpensAt)
+	}
+	st := &SetupStep{State: SetupWaiting}
+	err = s.firstDeliveryStep(ctx, cert, c, places[n], v, since, true, st)
+	return st.State == SetupWaiting, st.OpensAt, err
+}
+
+// CAReissues lists the open reissues and the last ended ones. They span teams,
+// so a person whose teams limit what they see gets none.
+func (a Acting) CAReissues(ctx context.Context) ([]CAReissueSummary, error) {
+	out := []CAReissueSummary{}
+	if err := a.allow(authz.Read); err != nil {
+		return nil, err
+	}
+	if _, limited := authz.ReadableTeams(ctx); limited {
+		return out, nil
+	}
+	q := a.s.DB.SQL()
+	all, err := store.ListCAReissues(ctx, q, endedReissues)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range all {
+		head, err := reissueHead(ctx, q, r)
+		if err != nil {
+			return nil, err
+		}
+		items, err := a.s.reissueProgress(ctx, q, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, CAReissueSummary{CAReissueHead: head, Counts: countReissue(items)})
+	}
+	return out, nil
+}
+
+// CAReissueByID shows one reissue to everybody who sees all certificates.
+func (a Acting) CAReissueByID(ctx context.Context, id string) (*CAReissueView, error) {
+	if err := a.allow(authz.Read); err != nil {
+		return nil, err
+	}
+	if _, limited := authz.ReadableTeams(ctx); limited {
+		return nil, store.ErrNotFound
+	}
+	r, err := store.GetCAReissue(ctx, a.s.DB.SQL(), id)
+	if err != nil {
+		return nil, err
+	}
+	return a.s.caReissueView(ctx, r)
+}

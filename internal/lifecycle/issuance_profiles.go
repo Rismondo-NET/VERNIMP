@@ -62,7 +62,8 @@ func (s *Service) unusedProfile(ctx context.Context, tx *sql.Tx, typ, id string)
 			{`SELECT 1 FROM certificates WHERE ca_profile_id=?`, "the history of past certificates needs this CA. Choose Retire profile… instead"},
 			{`SELECT 1 FROM certificate_templates WHERE ca_profile_id=?`, "this CA has certificate templates. Remove the unused ones first, or choose Retire profile… instead"},
 			{`SELECT 1 FROM acme_orders WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM adcs_requests WHERE ca_profile_id=?1`, "the history of past orders needs this CA. Choose Retire profile… instead"},
-			{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1`, "certificates were reissued from or to this CA, and their history needs it. Choose Retire profile… instead"},
+			{`SELECT 1 FROM versions WHERE ca_profile_id=?1 UNION ALL SELECT 1 FROM ca_reissues WHERE ca_profile_id=?1 OR target_ca_profile_id=?1
+				UNION ALL SELECT 1 FROM ca_reissue_items WHERE ca_profile_id=?1`, "certificates were reissued from or to this CA, and their history needs it. Choose Retire profile… instead"},
 			{`SELECT 1 FROM secrets WHERE object_id=? AND purpose='acme-account-key'`, "this CA has an account key. Choose Retire profile… instead"},
 		}
 	}

@@ -419,6 +419,7 @@
     if (!parseSort(spec, spec.sort)) orders.unshift(['', 'Standard order']);
     // The controls are bound when the shell has put this markup into the page.
     pending.set(key, { items, spec });
+    drawn.set(key, { items, spec });
     const { count, body, remaining, filtered } = result(key, items, spec);
     const active = narrowed(state);
     const choices = (f) => {
@@ -455,6 +456,11 @@
 
   // ---- behaviour ------------------------------------------------------------------------------
   const pending = new Map();
+  const drawn = new Map();
+  /** All rows of a list on the page that match its search and filters, not only the ones shown so far. */
+  const matching = (key) => { const { items, spec } = drawn.get(key); return select(items, spec, query(key, spec)); };
+  /** Whether a search or a filter narrows a list, also when every row matches it. */
+  const searched = (key) => { const { spec } = drawn.get(key), state = query(key, spec); return terms(state.q).length > 0 || narrowed(state) > 0; };
   let questions = 0; // Changes when a server list is asked something new. A page read begun before is out of date.
   /** Called by the shell after each drawing of a page. */
   function bind(main) {
@@ -737,5 +743,5 @@
     }
   }
 
-  V.tables = { list, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, spread, moveEdge, addressKey, urgency, environmentColumn, environmentFilter, plain, issuerColumn, time, PERIODS };
+  V.tables = { list, matching, searched, bind, query, params, readPages, menuOpen, asked: () => questions, sorted, spread, moveEdge, addressKey, urgency, environmentColumn, environmentFilter, plain, issuerColumn, time, PERIODS };
 })();

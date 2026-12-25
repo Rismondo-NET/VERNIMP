@@ -212,7 +212,7 @@ test('keyboard workflows and the update hold', async t => {
     await page.rules([rule('health', { status: 'ok' }),
       rule('session', { user: { id: 'local', name: 'Test', role, source: 'local' }, serverTime: '2026-12-11T09:00:00Z' }),
       rule('updates', route === 'certificates' ? free : paused(8)), rule('setup-guide', { autoOpen: false }),
-      rule('certificates', { certificates: [] }), rule('team-access', { teams: [] }), rule('alerts', { alerts: [] }),
+      rule('certificates', { certificates: [] }), rule('ca-reissues', { reissues: [] }), rule('team-access', { teams: [] }), rule('alerts', { alerts: [] }),
       rule('ca-profiles', { caProfiles: [{ id: 'one', source: 'acme', name: 'Lab', environment: 'staging' }] }),
       rule('dns-profiles', { dnsProfiles: [] }), { match: () => true, fulfill: { code: 403, text: 'Unavailable' } }]);
     await page.goto(dev.info.url + '/?fixture=offline#' + route);
@@ -491,7 +491,7 @@ test('keyboard workflows and the update hold', async t => {
     // The session already exists before the gate begins refusing new work.
     await page.rules([rule('health', answers.health), rule('session', answers.session),
       rule('updates', { ...updates, hold: { active: false, effects: [] } }),
-      rule('team-access', { teams: [] }), rule('certificates', { certificates: [] }), rule('alerts', { alerts: [] })]);
+      rule('team-access', { teams: [] }), rule('certificates', { certificates: [] }), rule('ca-reissues', { reissues: [] }), rule('alerts', { alerts: [] })]);
     await page.size(390, 844);
     await page.goto(dev.info.url + '/?fixture=hold#certificates');
     await page.wait("document.querySelector('#main h1')?.innerText === 'Certificates'", 'viewer inventory', 5000);

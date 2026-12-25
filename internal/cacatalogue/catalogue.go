@@ -42,6 +42,24 @@ type Entry struct {
 	CAAIssuers []string
 	// CAAExempt marks private issuance services outside public trust.
 	CAAExempt bool
+	// Limits are the numbers the CA publishes, nil where it publishes none.
+	Limits *Limits
+}
+
+// Limits say how many certificates a CA issues in a short time. They do not
+// count for a renewal that names the certificate it replaces (RFC 9773).
+type Limits struct {
+	// Orders is for one account, Domain for one registered domain or IP address,
+	// Exact for one set of names.
+	Orders Allowance `json:"orders"`
+	Domain Allowance `json:"domain"`
+	Exact  Allowance `json:"exact"`
+}
+
+// Allowance is AtOnce, and then one more after every Seconds.
+type Allowance struct {
+	AtOnce  int `json:"atOnce"`
+	Seconds int `json:"seconds"`
 }
 
 // Catalogue is a set of rows.
@@ -75,6 +93,9 @@ var rows = Catalogue{
 		CAAIssuers: []string{"letsencrypt.org"},
 		EAB:        EABNone, Environment: "production", DocsURL: "https://letsencrypt.org/getting-started/",
 		Notes: "Certificates are valid for 90 days by default. Limits include 5 certificates for the same set of names and 50 per registered domain in 7 days. Tested with DNS-01 for a domain and its wildcard.",
+		// https://letsencrypt.org/docs/rate-limits/, as of 5 August 2026.
+		Limits: &Limits{Orders: Allowance{AtOnce: 300, Seconds: 36}, Domain: Allowance{AtOnce: 50, Seconds: 202 * 60},
+			Exact: Allowance{AtOnce: 5, Seconds: 34 * 3600}},
 	},
 	{
 		ID: "letsencrypt-staging", Name: "Let's Encrypt (staging)", DirectoryURL: "https://acme-staging-v02.api.letsencrypt.org/directory",

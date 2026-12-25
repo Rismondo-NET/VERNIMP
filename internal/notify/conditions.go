@@ -250,6 +250,7 @@ var objectWords = map[string]words{
 	"agent_release":        {"Agent release", "agent releases"},
 	"approval":             {"Approval", "approvals"},
 	"ca_profile":           {"Certificate authority", "certificate authorities"},
+	"ca_reissue":           {"Replacement", "replacements"},
 	"certificate":          {"Certificate", "certificates"},
 	"connection_profile":   {"Connection", "connections"},
 	"consumer":             {"System", "systems"},
@@ -312,6 +313,7 @@ var objectQueries = map[string]string{
 	"acme_profile_account": `SELECT name,'',0 FROM acmes_profiles WHERE id=?`,
 	"scep_profile":         `SELECT name,'',0 FROM scep_profiles WHERE id=?`,
 	"discovery_scan_job":   `SELECT name,'',0 FROM discovery_scan_jobs WHERE id=?`,
+	"ca_reissue":           `SELECT 'Replacement of certificates','',0 FROM ca_reissues WHERE id=?`,
 	"system_setup":         `SELECT p.name,'',0 FROM system_setups s JOIN connection_profiles p ON p.id=s.connection_profile_id WHERE s.id=?`,
 	"tenant":               `SELECT ` + store.TenantTitle + `,'',0 FROM tenants WHERE id=?`,
 	"job": `SELECT c.name,'',0 FROM jobs j LEFT JOIN deployments d ON d.id=j.subject_id
@@ -393,6 +395,8 @@ func describeObject(ctx context.Context, q store.Querier, o Object, detail map[s
 		if t.route = "alerts"; sighting != "" {
 			t.route = "discovery/sightings/" + url.PathEscape(sighting)
 		}
+	case "ca_reissue":
+		t.route = "certificates/replace/" + path
 	case "system_setup":
 		t.route = "secure/" + path
 	case "tenant":

@@ -6041,6 +6041,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                certificateIds: {type: array, items: {type: string}, description: Only these certificates.}
                 reissueId: {type: string}
                 targetCaProfileId: {type: string}
                 keyPolicy: {type: string}
@@ -6049,12 +6050,7 @@ paths:
           description: The certificates.
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [items]
-                properties:
-                  items: {type: array, items: {$ref: '#/components/schemas/CAReissueCandidate'}}
+              schema: {$ref: '#/components/schemas/CAReissueReviewResult'}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
@@ -6102,12 +6098,164 @@ paths:
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-reissues:
+    get:
+      summary: List replacements of many certificates
+      description: >-
+        Every open one and the last 20 that ended, newest first, without their certificates. They span teams, so a member
+        of teams gets an empty list.
+      operationId: listCAReissues
+      x-role: viewer
+      responses:
+        '200':
+          description: The replacements.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueList'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Replace selected certificates
+      description: >-
+        As the reissue of a CA, for certificates from any CA. The soonest risk is ordered first: what was to be revoked,
+        then what expires first. Three orders are open at each CA profile at a time, over all replacements, besides those a
+        person retries. If five orders in a row fail at one CA profile, counted over all replacements in the order in which
+        they end, the certificates for that profile wait in every replacement until somebody tries again. The others go on. Ordinary renewals and other orders are not counted
+        in either case. Several of these can be open, but a certificate
+        waits in one only. With production certificates it needs a confirmation and records one approval for each of
+        them. Global administrators only, not available to MCP tokens. Recorded as ca_reissue.started,
+        ca_reissue.approved and certificate.reissue_ordered.
+      operationId: startReplacement
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificates]
+              properties:
+                reissueId: {type: string, description: An open replacement whose ended approvals are given again.}
+                targetCaProfileId: {type: string, description: The CA that issues the new certificates. Empty if each certificate stays at its own CA.}
+                keyPolicy: {type: string, description: The key type of the new certificates. Empty to keep the key type of each.}
+                certificates: {$ref: '#/components/schemas/CAReissueChoices'}
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '200':
+          description: The started replacement.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-reissues/review:
+    post:
+      summary: Review what a replacement would do
+      description: >-
+        Lists the certificates that are not archived, in the order in which they would be replaced, with what prevents it.
+        Changes and orders nothing.
+      operationId: reviewReplacement
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                certificateIds: {type: array, items: {type: string}, description: Only these certificates. An empty list is none of them. All of them if it is missing.}
+                reissueId: {type: string, description: An open replacement whose ended approvals are given again.}
+                targetCaProfileId: {type: string, description: The CA that issues the new certificates. Empty if each certificate stays at its own CA.}
+                keyPolicy: {type: string, description: The key type of the new certificates. Empty to keep the key type of each.}
+      responses:
+        '200':
+          description: The certificates.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueReviewResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-reissues/reauth:
+    post:
+      summary: Begin fresh directory confirmation of a replacement
+      operationId: reauthReplacement
+      x-role: admin
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [certificates]
+              properties:
+                reissueId: {type: string, description: An open replacement whose ended approvals are given again.}
+                targetCaProfileId: {type: string, description: The CA that issues the new certificates. Empty if each certificate stays at its own CA.}
+                keyPolicy: {type: string, description: The key type of the new certificates. Empty to keep the key type of each.}
+                certificates: {$ref: '#/components/schemas/CAReissueChoices'}
+      responses:
+        '200':
+          description: Directory confirmation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueReauth'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/ca-reissues/{id}:
+    get:
+      summary: Show a replacement with its certificates
+      operationId: showReplacement
+      x-role: viewer
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: The replacement.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CAReissueResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /api/v1/ca-reissues/{id}/state:
     post:
       summary: Pause, resume or stop a reissue
       description: >-
         Orders that were already placed go on. After a stop the remaining certificates keep their CA and key type, and
-        their unused approvals are withdrawn. Whoever resumes a reissue runs it from then on.
+        their unused approvals are withdrawn. Whoever resumes a reissue runs it from then on. With tryAgain a running one
+        orders again at the CAs that its certificates wait for because orders kept failing, and so does every other
+        reissue. Pausing and resuming does not do that.
         Recorded as ca_reissue.paused, ca_reissue.resumed or ca_reissue.stopped.
       operationId: setCAReissueState
       x-role: admin
@@ -6127,6 +6275,7 @@ paths:
               required: [state]
               properties:
                 state: {type: string, enum: [running, paused, stopped]}
+                tryAgain: {type: boolean, description: Only with running and for a running one.}
       responses:
         '200':
           description: The new state.
@@ -18574,17 +18723,83 @@ components:
         properties:
           certificateId: {type: string}
           review: {type: string, description: 'From the review of this certificate. It covers the current version, the settings and bindings and how the CA issues. If any of them changed, the start is refused.'}
+    CAReissueReauth:
+      type: object
+      required: [reauthId, url]
+      properties:
+        reauthId: {type: string}
+        url: {type: string}
+    CAReissueReviewResult:
+      type: object
+      additionalProperties: false
+      required: [items, systems, limits]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/CAReissueCandidate'}}
+        systems:
+          type: object
+          description: When each system takes a certificate that is issued now, by its ID.
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [paused, opensAt]
+            properties:
+              paused: {type: boolean}
+              opensAt: {type: string, format: date-time, nullable: true, description: Its next maintenance window. null if it takes the certificate at once.}
+        limits:
+          type: object
+          description: The limits that a CA publishes, by the ID of the CA profile. null where none are known.
+          additionalProperties:
+            type: object
+            nullable: true
+            additionalProperties: false
+            required: [orders, domain, exact]
+            description: New orders of one account, certificates for one registered domain or IP address and certificates for exactly the same names.
+            properties:
+              orders: {$ref: '#/components/schemas/CAAllowance'}
+              domain: {$ref: '#/components/schemas/CAAllowance'}
+              exact: {$ref: '#/components/schemas/CAAllowance'}
+    CAAllowance:
+      type: object
+      additionalProperties: false
+      required: [atOnce, seconds]
+      description: How many a CA allows at once, and after how many seconds each further one.
+      properties:
+        atOnce: {type: integer}
+        seconds: {type: integer}
     CAReissueCandidate:
       type: object
       additionalProperties: false
-      required: [certificateId, name, names, environment, keyPolicy, notAfter, targets, production, blocker, notes, review]
+      required: [certificateId, name, names, environment, keyPolicy, caName, targetCaProfileId, notAfter, revocation, limit, targets, production, blocker, notes, review]
       properties:
         certificateId: {type: string}
         name: {type: string}
         names: {type: array, items: {type: string}}
         environment: {type: string}
         keyPolicy: {type: string}
+        caName: {type: string, description: Its CA now.}
+        targetCaProfileId: {type: string, description: The CA that would issue the new one.}
         notAfter: {type: string, format: date-time, nullable: true}
+        revocation:
+          type: string
+          enum: ['', revoked, unknown, refused]
+          description: >-
+            What became of the request to revoke its current certificate: confirmed by the CA, without an answer, or not
+            accepted by the CA. Empty without a request.
+        limit:
+          type: object
+          additionalProperties: false
+          required: [counts, domains, again]
+          description: Whether the limits of the CA can slow down the order.
+          properties:
+            counts:
+              type: string
+              enum: ['', 'no', 'yes', unknown]
+              description: >-
+                no for a VERNIMP CA, and for an order that names the certificate it replaces (RFC 9773) at a CA with
+                published limits, provided that its directory still offers this when the order is placed. unknown if the CA
+                publishes none that VERNIMP knows. Empty if there will be no order.
+            domains: {type: array, items: {type: string}, description: 'The registered domains, IPv4 addresses and IPv6 networks (/64) it counts for.'}
+            again: {type: boolean, description: 'VERNIMP ordered exactly these names there before, so it counts only for that set of names.'}
         targets: {type: array, items: {type: object}, description: Where the new certificate is delivered.}
         production: {type: boolean, description: Starting the reissue approves this certificate for production.}
         blocker: {type: string, description: Why it cannot be reissued. Empty if it can.}
@@ -18599,46 +18814,88 @@ components:
           type: object
           nullable: true
           additionalProperties: false
-          required: [id, targetCaProfileId, targetName, keyPolicy, state, note, startedAt, finishedAt, atOnce, items]
+          required: [id, caProfileId, caName, targetCaProfileId, targetName, keyPolicy, state, note, startedAt, finishedAt, counts, atOnce, items]
           properties:
             id: {type: string}
-            targetCaProfileId: {type: string}
+            caProfileId: {type: string, description: The CA whose certificates are replaced. Empty for a selection.}
+            caName: {type: string}
+            targetCaProfileId: {type: string, description: Empty if each certificate stays at its own CA.}
             targetName: {type: string}
             keyPolicy: {type: string, description: Empty if each certificate keeps its key type.}
             state: {type: string, enum: [running, paused, stopped, finished]}
             note: {type: string, description: Why VERNIMP paused it.}
             startedAt: {type: string, format: date-time}
             finishedAt: {type: string, format: date-time, nullable: true}
-            atOnce: {type: integer, description: How many orders are open at a time.}
+            counts: {$ref: '#/components/schemas/CAReissueCounts'}
+            atOnce: {type: integer, description: How many orders are open at each CA profile at a time.}
             items:
               type: array
               items:
                 type: object
                 additionalProperties: false
-                required: [certificateId, name, environment, state, reason, needs, jobId, bindings, verifiedBindings]
+                required: [certificateId, name, environment, caName, state, group, reason, needs, jobId, bindings, verifiedBindings, opensAt]
                 properties:
                   certificateId: {type: string}
                   name: {type: string}
                   environment: {type: string}
+                  caName: {type: string, description: Its CA now.}
                   state:
                     type: string
                     enum: [waiting, ordering, attention, failed, delivering, done, superseded, renewed, skipped, stopped]
                     description: >-
-                      done means that the new certificate is issued and verified on every binding. attention and failed
+                      done means that the new certificate is issued and verified on every binding that can be checked live. attention and failed
                       are states of the order job, which is retried as any other. superseded means that a later version
                       has replaced the one from this order. renewed means that a renewal after the review made the order
-                      unnecessary. skipped means that the certificate, its bindings or the configuration of the CA no
-                      longer matched the review.
+                      unnecessary. Both stand only once that later version is delivered. Until then the state is delivering,
+                      as for the order itself, and needs says if its delivery does not go on by itself. skipped means that
+                      the certificate, its bindings or the configuration of the CA no longer matched the review.
+                  group: {type: string, enum: [needs, running, waiting, done, left], description: The one of counts that it belongs to.}
                   reason: {type: string}
                   needs:
                     type: string
-                    enum: ['', approval, certificate]
+                    enum: ['', approval, certificate, source, delivery]
                     description: >-
-                      What a waiting certificate needs from a person: another approval, or the change at the certificate
-                      that reason names. Empty if it goes on by itself.
+                      What a certificate needs from a person: another approval, the change at the certificate that reason
+                      names, a look at its CA, or at its delivery. Empty if it goes on by itself.
                   jobId: {type: string}
                   bindings: {type: integer}
                   verifiedBindings: {type: integer}
+                  opensAt: {type: string, format: date-time, nullable: true, description: The maintenance window that the delivery waits for.}
+    CAReissueList:
+      type: object
+      additionalProperties: false
+      required: [reissues]
+      properties:
+        reissues:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, caProfileId, caName, targetCaProfileId, targetName, keyPolicy, state, note, startedAt, finishedAt, counts]
+            properties:
+              id: {type: string}
+              caProfileId: {type: string, description: The CA whose certificates are replaced. Empty for a selection.}
+              caName: {type: string}
+              targetCaProfileId: {type: string, description: Empty if each certificate stays at its own CA.}
+              targetName: {type: string}
+              keyPolicy: {type: string, description: Empty if each certificate keeps its key type.}
+              state: {type: string, enum: [running, paused, stopped, finished]}
+              note: {type: string, description: Why VERNIMP paused it.}
+              startedAt: {type: string, format: date-time}
+              finishedAt: {type: string, format: date-time, nullable: true}
+              counts: {$ref: '#/components/schemas/CAReissueCounts'}
+    CAReissueCounts:
+      type: object
+      additionalProperties: false
+      required: [total, done, needs, left, running, waiting]
+      description: How far a replacement is. Each certificate counts once.
+      properties:
+        total: {type: integer}
+        done: {type: integer, description: 'Replaced, by its order or by a renewal in the meantime.'}
+        needs: {type: integer, description: 'A person has to act: the order failed, or needs is not empty.'}
+        left: {type: integer, description: 'Not replaced: skipped or stopped.'}
+        running: {type: integer, description: Ordered or on the way to its systems.}
+        waiting: {type: integer, description: Waits for its order or for a maintenance window.}
     ExpiredCertificateCounts:
       type: object
       required: [lab, staging, production]

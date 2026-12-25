@@ -186,7 +186,7 @@ func (s *Service) nextStep(code, kind string, detail map[string]any) string {
 
 // page is where the next step is taken. route is the page of the object.
 func (s *Service) page(ctx context.Context, q store.Querier, code string, o Object, route string, detail map[string]any) (string, error) {
-	if elsewhere := conditionPages[code]; elsewhere != "" {
+	if elsewhere := conditionPages[code]; elsewhere != "" && o.Type != "ca_reissue" {
 		route = elsewhere
 	}
 	switch code {
@@ -195,7 +195,10 @@ func (s *Service) page(ctx context.Context, q store.Querier, code string, o Obje
 			route = profile
 		}
 	case cause.CAReissueWaits:
-		route += url.PathEscape(o.ID)
+		// The replacement of a selection has a page of its own.
+		if o.Type != "ca_reissue" {
+			route += url.PathEscape(o.ID)
+		}
 	case cause.PriorAtomicUploadUnresolved:
 		if job := stringField(detail, "job"); idPattern.MatchString(job) {
 			route = "jobs/" + url.PathEscape(job)
@@ -285,7 +288,7 @@ func (s *Service) Explain(ctx context.Context, q store.Querier, a store.Alert) (
 func buttonName(page, kind string, tenant bool) string {
 	name := pageName(page, tenant)
 	if name == "" {
-		for prefix, word := range map[string]string{"jobs/": "job", "hosts/": "agent", conditionPages[cause.CAReissueWaits]: "reissue"} {
+		for prefix, word := range map[string]string{"jobs/": "job", "hosts/": "agent", conditionPages[cause.CAReissueWaits]: "replacement", "certificates/replace/": "replacement"} {
 			if strings.HasPrefix(page, prefix) {
 				return word
 			}

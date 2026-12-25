@@ -409,7 +409,7 @@ var walkUnreached = func() map[string]string {
 		"POST /api/v1/installation/notification-channels/{id}/test": platform, "GET /api/v1/tenants/{id}/contents": platform,
 		"PUT /api/v1/installation/console-places/{bindingId}": "only a place of the console certificate, see TestTenantConsoleCertificatePlaces",
 		"POST /api/v1/approvals/reauth":                       microsoft, "POST /api/v1/approvals/{id}/confirm/reauth": microsoft, "POST /api/v1/auth/reauth": microsoft,
-		"POST /api/v1/ca-profiles/{id}/reissue/reauth": microsoft, "POST /api/v1/certificates/{id}/change/reauth": microsoft, "POST /api/v1/certificates/{id}/name/reauth": microsoft,
+		"POST /api/v1/ca-profiles/{id}/reissue/reauth": microsoft, "POST /api/v1/ca-reissues/reauth": microsoft, "POST /api/v1/certificates/{id}/change/reauth": microsoft, "POST /api/v1/certificates/{id}/name/reauth": microsoft,
 		"POST /api/v1/consumers/{id}/bindings/{bindingId}/initialization/reauth": microsoft,
 		"GET /api/v1/auth/flows/{id}":                                            "the identifier is known only to the browser that began to sign in",
 		"POST /api/v1/connection-profiles":                                       "no connection of the walk names another object",

@@ -14,6 +14,7 @@ import (
 	"github.com/Rismondo-NET/VERNIMP/internal/approval"
 	"github.com/Rismondo-NET/VERNIMP/internal/authz"
 	"github.com/Rismondo-NET/VERNIMP/internal/cause"
+	"github.com/Rismondo-NET/VERNIMP/internal/deploy"
 	"github.com/Rismondo-NET/VERNIMP/internal/dnsprovider"
 	"github.com/Rismondo-NET/VERNIMP/internal/engine"
 	"github.com/Rismondo-NET/VERNIMP/internal/reports"
@@ -22,7 +23,8 @@ import (
 
 func init() {
 	registerActionRoles(map[string]authz.Action{"ReviewCAReissue": authz.Manage, "CheckCAReissue": authz.Manage,
-		"StartCAReissue": authz.Manage, "SetCAReissueState": authz.Manage, "CAReissue": authz.Manage})
+		"StartCAReissue": authz.Manage, "SetCAReissueState": authz.Manage, "RetryCAReissue": authz.Manage, "CAReissue": authz.Manage,
+		"CAReissues": authz.Read, "CAReissueByID": authz.Read})
 }
 
 type reissueFixture struct{ *initFixture }
@@ -66,7 +68,7 @@ func (f reissueFixture) certificate(c store.Certificate) {
 
 func (f reissueFixture) review(in CAReissueInput) map[string]CAReissueCandidate {
 	f.t.Helper()
-	review, err := f.admin().ReviewCAReissue(f.t.Context(), "ca", in)
+	review, err := f.admin().ReviewCAReissue(f.t.Context(), "ca", in, nil)
 	f.must(err)
 	out := map[string]CAReissueCandidate{}
 	for _, i := range review.Items {
@@ -206,12 +208,12 @@ func TestCAReissueRefusesUnusableTarget(t *testing.T) {
 	f.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "broken", Name: "Broken", Environment: store.EnvLab, Status: "credential_rejected", Created: f.clk.Now()}))
 	f.must(store.CreateCAProfile(ctx, q, store.CAProfile{ID: "inactive", Name: "Inactive", Environment: store.EnvLab, Source: store.CASourceVernimp, Created: f.clk.Now()}))
 	for _, in := range []CAReissueInput{{TargetCAProfileID: "manual"}, {TargetCAProfileID: "broken"}, {TargetCAProfileID: "inactive"}, {TargetCAProfileID: "gone"}, {KeyPolicy: "rsa-512"}} {
-		if _, err := f.admin().ReviewCAReissue(ctx, "ca", in); !errors.Is(err, ErrInvalid) {
+		if _, err := f.admin().ReviewCAReissue(ctx, "ca", in, nil); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v: %v", in, err)
 		}
 	}
 	for _, who := range []Acting{f.as("demoted", authz.Admin), f.as("admin", authz.Operator)} {
-		if _, err := who.ReviewCAReissue(ctx, "ca", CAReissueInput{}); !errors.Is(err, authz.ErrRole) {
+		if _, err := who.ReviewCAReissue(ctx, "ca", CAReissueInput{}, nil); !errors.Is(err, authz.ErrRole) {
 			t.Errorf("review without the role: %v", err)
 		}
 	}
@@ -335,7 +337,7 @@ func TestCAReissueCrashOrdersOnce(t *testing.T) {
 	}
 }
 
-func TestCAReissuePausesAfterFailuresInARow(t *testing.T) {
+func TestCAReissueHoldsAfterFailuresInARow(t *testing.T) {
 	t.Parallel()
 	f := caReissue(t, 9)
 	view := f.start(t.Context(), CAReissueInput{TargetCAProfileID: "next"})
@@ -344,9 +346,17 @@ func TestCAReissuePausesAfterFailuresInARow(t *testing.T) {
 		f.finish(fmt.Sprintf("c%d", n), engine.JobFailed)
 	}
 	f.schedule()
-	f.expect("paused", "failed", "failed", "failed", "failed", "failed", "ordering", "ordering", "waiting", "waiting")
-	f.clk.Advance(time.Second)
+	held := []string{"failed", "failed", "failed", "failed", "failed", "ordering", "ordering", "waiting", "waiting"}
+	f.expect("running", held...)
+	// Only a person who looked at the CA goes on, not a pause and a resume.
+	f.must(f.admin().SetCAReissueState(t.Context(), view.ID, "paused"))
+	if err := f.admin().RetryCAReissue(t.Context(), view.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a paused reissue tried again: %v", err)
+	}
 	f.must(f.admin().SetCAReissueState(t.Context(), view.ID, "running"))
+	f.schedule()
+	f.expect("running", held...)
+	f.must(f.admin().RetryCAReissue(t.Context(), view.ID))
 	f.schedule()
 	f.expect("running", "failed", "failed", "failed", "failed", "failed", "ordering", "ordering", "ordering", "waiting")
 }
@@ -470,13 +480,13 @@ func TestCAReissueWaitsForAPerson(t *testing.T) {
 	f.schedule()
 	f.expect("running", "ordering", "waiting", "waiting", "waiting")
 	needs("", "approval", "approval", "certificate")
-	alert("The reissue of the certificates of Lab CA waits for an administrator. 2 certificates need an approval. 1 certificate cannot be ordered at the moment. Open the reissue to see why.")
+	alert("The replacement of the certificates of Lab CA waits for an administrator. 2 certificates need an approval. 1 certificate cannot be ordered at the moment. Open the replacement to see why.")
 
 	// Resumed: this one goes on by itself.
 	f.exec(`UPDATE certificates SET paused=0 WHERE id='c3'`)
 	f.schedule()
 	needs("", "approval", "approval", "")
-	alert("The reissue of the certificates of Lab CA waits for an administrator. 2 certificates need an approval.")
+	alert("The replacement of the certificates of Lab CA waits for an administrator. 2 certificates need an approval.")
 
 	more := CAReissueInput{ReissueID: view.ID}
 	reviewed := f.review(CAReissueInput{KeyPolicy: "rsa-3072"})
@@ -520,7 +530,7 @@ func TestCAReissueWaitsForAPerson(t *testing.T) {
 	// VERNIMP pauses it: the same alert, with the reason.
 	f.exec(`UPDATE users SET role='operator' WHERE id='admin'`)
 	f.schedule()
-	alert("The reissue of the certificates of Lab CA is paused. The administrator who ran it no longer has that role. Resume it to continue under your account.")
+	alert("The replacement of the certificates of Lab CA is paused. The administrator who ran it no longer has that role. Resume it to continue under your account.")
 	f.exec(`UPDATE users SET role='admin' WHERE id='admin'`)
 	f.must(f.admin().SetCAReissueState(ctx, view.ID, "stopped"))
 	f.schedule()
@@ -599,6 +609,17 @@ func (f reissueFixture) bind(certificate string) {
 	f.must(store.CreateBinding(f.t.Context(), f.db.SQL(), store.Binding{ID: "binding_" + certificate, CertificateID: certificate, ConsumerID: "cons", ConnectionProfileID: "conn", Kind: "ldaps", Created: f.clk.Now()}))
 }
 
+// delivered records a delivery of a version to the place from bind, and with
+// seen that a check found the certificate there.
+func (f reissueFixture) delivered(version, certificate, state, failure string, seen bool) {
+	f.t.Helper()
+	f.exec(`INSERT INTO deployments(id,version_id,consumer_id,certificate_id,state,failure_code,created_ms,updated_ms) VALUES(?1,?1,'cons',?2,?3,?4,1,1)`, version, certificate, state, failure)
+	f.exec(`INSERT INTO deployment_bindings(deployment_id,binding_key,binding_id,kind,params,state,endpoints) VALUES(?,'k',?,'ldaps','{}','verified','[{"host":"dc.example.test","port":636,"sni":""}]')`, version, "binding_"+certificate)
+	if seen {
+		f.exec(`INSERT INTO observations(id,deployment_id,binding_id,host,port,sni,checked_ms,served_leaf_fp,expected_fp,fingerprint_match) VALUES(?1,?1,?2,'dc.example.test',636,'dc.example.test',1,'fp','fp',1)`, version, "binding_"+certificate)
+	}
+}
+
 func (f reissueFixture) grants(state string) (n int) {
 	f.t.Helper()
 	list, err := f.s.Approvals.List(f.t.Context())
@@ -621,7 +642,7 @@ func TestCAReissueChecksAgainWithTheOrder(t *testing.T) {
 		change string
 		state  string
 	}{
-		"renewed at the same CA": {same, `UPDATE versions SET certificate_id='c0' WHERE id='v1_spare'`, "renewed"},
+		"renewed at the same CA": {same, `UPDATE versions SET certificate_id='c0' WHERE id='v1_spare'`, "delivering"}, // the renewed one is on no system yet
 		"renewed before a move":  {other, `UPDATE versions SET certificate_id='c0' WHERE id='v1_spare'`, "skipped"},
 		"names":                  {other, `UPDATE certificates SET names='["other.lab.example.test"]' WHERE id='c0'`, "skipped"},
 		"bindings":               {other, `DELETE FROM bindings WHERE certificate_id='c0'`, "skipped"},
@@ -678,11 +699,9 @@ func TestCAReissueOldPassLeavesTheNextRunAlone(t *testing.T) {
 	old, err := store.GetCAReissue(t.Context(), f.db.SQL(), view.ID)
 	f.must(err)
 	f.must(second.SetCAReissueState(t.Context(), view.ID, "paused"))
-	// The clock steps back while it is paused. The earlier failures stay earlier.
-	f.exec(`UPDATE jobs SET updated_ms=updated_ms+3600000`)
 	f.must(second.SetCAReissueState(t.Context(), view.ID, "running"))
 	f.exec(`UPDATE users SET role='operator' WHERE id='admin'`)
-	f.must(f.s.runCAReissue(t.Context(), old))
+	f.must(f.s.runCAReissue(t.Context(), old, map[string]int{}, map[string]int{}))
 	if state, _ := f.statesAs(second); state != "running" {
 		t.Fatalf("the old pass left the reissue %s", state)
 	}
@@ -690,10 +709,6 @@ func TestCAReissueOldPassLeavesTheNextRunAlone(t *testing.T) {
 	f.must(err)
 	if _, _, err := f.s.orderReissue(t.Context(), old, items[8]); items[8].State != "waiting" || !errors.Is(err, errReissueRun) {
 		t.Fatalf("the old pass ordered %+v: %v", items[8], err)
-	}
-	f.schedule()
-	if state, _ := f.statesAs(second); state != "running" {
-		t.Fatalf("failures of the run before the pause count again: %s", state)
 	}
 }
 
@@ -772,6 +787,8 @@ func TestCAReissueProgressFollowsItsOwnOrder(t *testing.T) {
 	f.expect("running", "delivering", "done")
 	f.clk.Advance(time.Hour)
 	f.version("later", "c0", f.clk.Now(), 200*24*time.Hour)
+	f.expect("running", "delivering", "done") // the later one is on no system yet
+	f.delivered("later", "c0", deploy.StateSucceeded, "", true)
 	f.expect("running", "superseded", "done")
 	// The cleanup removes the version that the order had stored.
 	f.version("later1", "c1", f.clk.Now(), 200*24*time.Hour)
@@ -946,7 +963,7 @@ func TestCAReissueApprovalEndsWithTheRoleOfItsGiver(t *testing.T) {
 				t.Fatalf("it was spent: %v", err)
 			}
 
-			review, err := second.ReviewCAReissue(ctx, "ca", CAReissueInput{ReissueID: view.ID})
+			review, err := second.ReviewCAReissue(ctx, "ca", CAReissueInput{ReissueID: view.ID}, nil)
 			f.must(err)
 			_, err = second.StartCAReissue(f.confirmed(ctx), "ca", CAReissueInput{ReissueID: view.ID}, []CAReissueChoice{{"c0", review.Items[0].Review}})
 			f.must(err)
