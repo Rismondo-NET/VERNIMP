@@ -1,4 +1,5 @@
 # Exercise the pure name selection without running the installer or reading machine identity.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Windows agent package' {
     BeforeAll {
         . "$PSScriptRoot/../Wire.ps1"

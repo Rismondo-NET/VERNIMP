@@ -1551,8 +1551,10 @@ function Get-WorkerGatewayPorts($Row = $null) {
     $ports = @{}
     foreach ($pair in @(@('Http', 1), @('Rpc', 0))) {
         $answer = Invoke-CimMethod -InputObject $Row -MethodName GetIPAndPort -Arguments @{ TransportType = [uint16]$pair[1] } -OperationTimeoutSec 8
-        if ($answer.ReturnValue -ne 0 -or [int]$answer.Port -lt 1 -or [int]$answer.Port -gt 65535) { throw 'binding_role_state_unknown' }
-        $ports[$pair[0]] = [int]$answer.Port
+        $port = 0
+        try { if ($answer.ReturnValue -eq 0) { $port = [int]$answer.Port } } catch { } # a field is missing or no number
+        if ($port -lt 1 -or $port -gt 65535) { throw 'binding_role_state_unknown' }
+        $ports[$pair[0]] = $port
     }
     return $ports
 }

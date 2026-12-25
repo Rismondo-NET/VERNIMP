@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # How the interactive setup looks and how it stays usable: appearance, text size, small windows, states and copying.
 # No enrolment, registry change, service, network or clipboard. What needs a real window has it on a desktop of its own.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Setup wizard: look and use' {
     BeforeAll {
         $setup = [IO.Path]::GetFullPath("$PSScriptRoot/../setup")

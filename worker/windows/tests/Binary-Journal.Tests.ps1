@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # The shell of the test writes the journal, the holds, the mode and the lock with the functions of the product; the bridge
 # in Windows PowerShell 5.1 has to go on from there, and back. In both shells: this is where their formats meet.
-BeforeAll { . "$PSScriptRoot/fixtures/Takeover.ps1" }
+BeforeAll { Set-StrictMode -Version 3; . "$PSScriptRoot/fixtures/Takeover.ps1" }
 
 Describe 'The binary goes on from the state of the script worker' {
     BeforeEach {

@@ -7,6 +7,7 @@
 # no store, registry, network or real worker process is touched.
 
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Clock.ps1"
     . "$base/Wire.ps1"

@@ -33,8 +33,8 @@
       'Remove from Local Computer Personal the certificates the domain controller could select on its own, or let it serve one of them and adopt that. Then check again.'),
     binding_ldaps_served_not_target: settled('swap', 'port 636 serves a certificate other than the chosen version',
       'Only what is served can be adopted. Check again with the version that port 636 serves; a newer version is delivered afterwards the normal way.'),
-    binding_initialize_target_unusable: settled('key', 'the chosen version is on the computer, but not as VERNIMP’s own import',
-      'Remove that copy of the chosen version from Local Computer Personal on the computer, then check again. VERNIMP imports it itself during a first activation.'),
+    binding_initialize_target_unusable: settled('key', 'VERNIMP’s own copy of the chosen version is missing or cannot be used',
+      'If Local Computer Personal on the computer holds a copy that VERNIMP did not import, remove it. Then check again. A first activation imports the version itself.'),
     worker_initialize_consent_required: settled('approval', 'local consent for the first setup is missing',
       'Allow the LDAPS first setup in the VERNIMP agent on the domain controller, then check again. Retrying without consent gets the same answer.'),
 

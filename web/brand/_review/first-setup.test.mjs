@@ -431,6 +431,17 @@ test('every first-setup cause has words; settled ones offer no Retry and lead to
   assert.doesNotMatch(box, new RegExp(fp('b')+ '<'), 'fingerprints are shown as fingerprints, not as raw text');
 });
 
+test('an unusable target is explained whether a foreign copy is there or the import is gone', () => {
+  const V = consoleFor('admin');
+  const code = 'binding_initialize_target_unusable';
+  const cause = V.causes.CODES[code];
+  assert.equal(cause.short, 'VERNIMP’s own copy of the chosen version is missing or cannot be used');
+  const step = /If Local Computer Personal on the computer holds a copy that VERNIMP did not import, remove it\. Then check again\. A first activation imports the version itself\./;
+  assert.match(cause.step({}, { inSetup: true }).text, step);
+  for (const target of [{ ...localLeaf, fingerprint: fp('c') }, { present: false, fingerprint: fp('c') }])
+    assert.match(decision(V, observed({ state: 'refused', reason: code }, { target })).text, step);
+});
+
 test('approvals and jobs name a first setup by its intent, never by the canonical text', () => {
   const V = consoleFor('admin', ['model', 'pieces', 'causes', 'approvals', 'views-ops']);
   assert.equal(V.approvals.ACTION_WORDS.initialize_binding, 'Set up one place for the first time');

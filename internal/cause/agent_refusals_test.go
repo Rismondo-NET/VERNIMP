@@ -31,6 +31,7 @@ func TestAgentFailureSentencesExplainWhatToCheck(t *testing.T) {
 		{AgentBindingSSLFlags, "Inspect sslFlags in IIS", nil},
 		{AgentBindingPreviousMismatch, "Read the computer again before retrying", nil},
 		{AgentHoldStateUnreadable, "could not read holds.json", nil},
+		{InitializeTargetUnusable, "is missing or cannot be used. The certificate must be valid", nil},
 		{AgentBindingReadbackMismatch, "certificate served on the wire", nil},
 		{AgentBindingClearRequiresOperator, "could not restore the previous certificate", map[string]any{"restore": true}},
 		{AgentBindingReadbackMismatch, "holds further IIS writes", map[string]any{"held": true}},

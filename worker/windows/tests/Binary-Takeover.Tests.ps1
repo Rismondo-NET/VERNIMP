@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # Run the bridge against a disposable legacy tree and a Scheduler stand-in. The bridge is always Windows PowerShell 5.1,
 # so this file runs there only. What the shell of the test hands over itself is in Binary-Journal.
-BeforeAll { . "$PSScriptRoot/fixtures/Takeover.ps1" }
+BeforeAll { Set-StrictMode -Version 3; . "$PSScriptRoot/fixtures/Takeover.ps1" }
 
 Describe 'The binary takes over an idle script worker' {
     BeforeEach {
@@ -244,7 +244,7 @@ function Invoke-WorkerRequest($Context, $Route, $Body, $ReportBody, $BudgetMs, [
         $answers[4].status | Should -Be 200
         $answers[6].update_ack | Should -BeExactly 'wau_fixture'
         $answers[7].update_ack | Should -BeExactly 'wau_refused'
-        $answers[8].update.rollback_override_sha256 | Should -BeNullOrEmpty
+        $answers[8].update.PSObject.Properties['rollback_override_sha256'] | Should -BeNullOrEmpty
         (Get-Content -LiteralPath (Join-Path $state 'agent-update.log')) | Should -Match '^\S+ worker_poll_payload_invalid$'
         [IO.File]::ReadAllBytes((Join-Path $state 'agent-download.bin')) | Should -Be @(1,2,3)
         [IO.File]::ReadAllText((Join-Path $state 'agent-proof.json')) | Should -BeExactly '{"manifest":"e30=","signature":"e30="}'

@@ -1,5 +1,6 @@
 # Each program loads only some of the files. A test that loads more, or that replaces a function, does not notice when
 # a program calls a function that it never loads. This follows the calls from each start script instead.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Functions that a program loads' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")

@@ -1,4 +1,5 @@
 # No real enrolment, task, registry, service, network or visible window.
+BeforeAll { Set-StrictMode -Version 3 }
 Describe 'Windows setup wizard' {
     BeforeAll {
         $worker = [IO.Path]::GetFullPath("$PSScriptRoot/..")

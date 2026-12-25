@@ -77,7 +77,7 @@ var agentFailureSentences = map[string]string{
 	InitializeRecoveryUnproven:                "The agent could not confirm that it removed the entry it had added to the NTDS Personal store. Inspect the store and port 636 on the domain controller before retrying the same first setup.",
 	InitializeWriteFailed:                     "The agent could not add the certificate to the empty NTDS Personal store, and the store shows that nothing was added.",
 	InitializePrestateChanged:                 "The domain controller changed since the last check. The agent did not change the selection. Check LDAPS setup again.",
-	InitializeTargetUnusable:                  "Check that the certificate is valid, names this domain controller exactly, allows server authentication and has a working private key.",
+	InitializeTargetUnusable:                  "VERNIMP’s own copy of the certificate on the domain controller is missing or cannot be used. The certificate must be valid, name this domain controller exactly, allow server authentication and have a working private key.",
 	InitializeConsentRequired:                 "The computer needs local consent for first setup. On the domain controller, open VERNIMP Setup and allow first setup, then check again.",
 	"binding_ldaps_restored":                  "LDAPS could not serve the requested certificate. The worker restored the previous NTDS certificate and confirmed it on port 636.",
 	"binding_ldaps_restore_not_serving":       "The worker could not confirm the previous LDAPS certificate on port 636. Check the NTDS store and LDAPS listener before retrying.",

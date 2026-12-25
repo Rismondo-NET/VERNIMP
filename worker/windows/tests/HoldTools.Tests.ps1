@@ -2,6 +2,7 @@
 # The scripts for administrators in the folder that the agent writes at every start. Everything is in
 # throwaway folders under TestDrive: no service, no task and no certificate store is touched.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     . "$base/Windows.ps1"
     . "$base/Clock.ps1"

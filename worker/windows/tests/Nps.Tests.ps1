@@ -2,12 +2,13 @@
 # stood in for by two commands that do what was measured on Windows Server 2025: a file with everything in clear text,
 # taken over as it is, also when a policy then no longer works. All data is invented.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     foreach ($file in @('Clock.ps1','Wire.ps1','State.ps1','Windows.ps1','Agent.ps1')) { . "$base/$file" }
     Initialize-WorkerTls
     function New-NpsLeaf([byte] $Number) {
         $hash = [byte[]]@(1..20 | ForEach-Object { 160 + $Number })
-        $leaf = [pscustomobject]@{ RawData = [byte[]]@($Number); HasPrivateKey = $true; Hash = $hash; Subject = 'CN=radius.example.test'; Extensions = @{ '2.5.29.37' = 'server' }
+        $leaf = [pscustomobject]@{ RawData = [byte[]]@($Number); HasPrivateKey = $true; Archived = $false; Hash = $hash; Subject = 'CN=radius.example.test'; Extensions = @{ '2.5.29.37' = 'server' }
             Thumbprint = [BitConverter]::ToString($hash).Replace('-', ''); NotAfter = [DateTime]::new(2027, $Number, 15, 0, 0, 0, [DateTimeKind]::Utc) }
         $leaf | Add-Member ScriptMethod GetCertHash { return ,$this.Hash }
         $leaf | Add-Member ScriptMethod Dispose {}
@@ -137,10 +138,10 @@ Describe 'Network Policy Server' {
         @($script:steps | Where-Object { $_ -ceq 'import' }).Count | Should -Be 1
         [IO.File]::Exists((Join-Path $directory 'service-changes-3.jsonl')) | Should -BeTrue
         [IO.File]::Exists((Join-Path $directory 'service-changes.jsonl')) | Should -BeFalse
-        (Get-Open).Count | Should -Be 0
+        @(Get-Open).Count | Should -Be 0
         (Invoke-NpsBind 'op_restore' $script:new $script:old).status | Should -BeExactly 'ok'
         $script:nps | Should -BeExactly $before
-        (Get-Open).Count | Should -Be 0
+        @(Get-Open).Count | Should -Be 0
     }
 
     It 'keeps the encoding of the export (<name>) and the case of the hash' -ForEach @(
@@ -325,7 +326,7 @@ Describe 'Network Policy Server' {
             (Invoke-NpsBind 'op_deliver' $script:old $script:new).result.reason | Should -BeExactly 'binding_nps_changed'
             Get-Imports | Should -Be 0
             $script:nps | Should -Match 'name="ap2"'
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
         }
         It 'does not say applied when the policy has <what> after the wait (<when>)' -ForEach @(
             foreach ($when in @('in the 20 seconds', 'while the service was starting')) {
@@ -408,7 +409,7 @@ Describe 'Network Policy Server' {
             $script:start = $script:nps
             $script:onImport = { $script:nps = $script:start; throw 'import failed' }
             (Invoke-NpsBind 'op_deliver' $script:old $script:new).result.reason | Should -BeExactly 'binding_nps_not_applied'
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
         }
         It 'tries an export that fails after the import again' {
             $script:fails = 2
@@ -423,7 +424,7 @@ Describe 'Network Policy Server' {
             @(Get-Open)[0].held | Should -BeExactly 'binding_nps_unreadable'
             $script:onExport = {}
             Restart-Agent
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
             (Read-Nps).result.fingerprint | Should -BeExactly (Get-WorkerSha256 $script:new.RawData)
         }
     }
@@ -441,7 +442,7 @@ Describe 'Network Policy Server' {
             . $stop
             (Invoke-NpsBind 'op_deliver' $script:old $script:new).result.reason | Should -BeExactly 'binding_nps_stopped'
             Test-Has $script:new | Should -BeTrue
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
             $script:onImport = {}; $script:onWait = {}; $script:onExport = {}
             # The next delivery asks again. It has nothing left to import.
             (Invoke-NpsBind 'op_again' $script:old $script:new).result.reason | Should -BeExactly 'binding_nps_stopped'
@@ -466,7 +467,7 @@ Describe 'Network Policy Server' {
             try { [void](Invoke-NpsBind 'op_deliver' $script:old $script:new) } catch { }
             $script:ias.State = 'Stopped'
             Restart-Agent
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
             Test-Has $script:new | Should -BeTrue
             (Invoke-NpsBind 'op_again' $script:old $script:new).result.reason | Should -BeExactly 'binding_nps_stopped'
             $script:ias.State = 'Running'
@@ -480,7 +481,7 @@ Describe 'Network Policy Server' {
             $script:ias.State = 'Start Pending'
             $script:onWait = { param($Seconds) if ($script:elapsed -gt 60) { $script:ias.State = 'Running' } }
             Restart-Agent
-            (Get-Open).Count | Should -Be 0
+            @(Get-Open).Count | Should -Be 0
             $script:elapsed | Should -BeGreaterThan 60
             Test-Has $script:new | Should -BeTrue
         }
@@ -531,7 +532,7 @@ Describe 'Network Policy Server' {
         (Invoke-NpsBind 'op_deliver' $script:old $script:new).result.reason | Should -BeExactly $reason
         $script:nps | Should -BeExactly $before
         Get-Imports | Should -Be 0
-        (Get-Open).Count | Should -Be 0
+        @(Get-Open).Count | Should -Be 0
     }
 
     It 'lists <what> but never changes it' -ForEach @(
@@ -571,7 +572,7 @@ Describe 'Network Policy Server' {
         Clear-WorkerNpsFiles $directory (New-WorkerClock)
         [IO.Directory]::Exists($left) | Should -BeFalse
         Restart-Agent
-        (Get-Open).Count | Should -Be 0
+        @(Get-Open).Count | Should -Be 0
         if ($step -lt 3) { $script:nps | Should -BeExactly $before } else { $script:nps | Should -BeExactly (New-Configuration @((New-Policy 'Wi-Fi & LAN' (New-Eap $script:new.Thumbprint)), (New-Policy 'VPN' (New-Eap $script:old.Thumbprint)))) }
     }
     It 'sees after a restart that the import changed another policy too' {
@@ -594,7 +595,7 @@ Describe 'Network Policy Server' {
         [string](Invoke-NpsBind 'op_restore_again' $script:new $script:old).result['reason'] | Should -BeExactly $reason
         $script:elapsed - $before | Should -BeGreaterOrEqual 20
         Get-Imports | Should -Be 2
-        (Get-Open).Count | Should -Be 0
+        @(Get-Open).Count | Should -Be 0
     }
 
     Context 'The record of its changes' {

@@ -5,6 +5,7 @@
 # NTDS service and the local name. Leaves are synthetic in-memory certificates; every directory is
 # below TestDrive. Nothing touches a real certificate store, service, host or network.
 BeforeAll {
+    Set-StrictMode -Version 3
     $base = Split-Path -Parent $PSScriptRoot
     $script:base = $base
     . "$base/Windows.ps1"; . "$base/Clock.ps1"; . "$base/Wire.ps1"; . "$base/State.ps1"; . "$base/Agent.ps1"
@@ -326,6 +327,7 @@ Describe 'Recovery of the first LDAPS setup with a controller double' {
             @{ name = 'the session cannot ask'; code = 'worker_ldaps_init_no_console'; setup = { Restart-From 1 @() $null }; answer = { throw 'NonInteractive' } }
             @{ name = 'the answer would be piped in'; code = 'worker_ldaps_init_no_console'; setup = { Restart-From 1 @() $null; Mock Test-WorkerInputRedirected { $true } } }
         ) {
+            param($setup, $code, $answer)
             & $setup
             $rows = Get-Text
             $writes = $dc.Writes.Count
