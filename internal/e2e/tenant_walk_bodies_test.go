@@ -248,7 +248,10 @@ var walkBodies = map[string][]func(walkIDs) any{
 		return walkObject("caId", id("issuing_ca_profiles.ca_profile_id"), "pem", walkCSR(), "validityDays", 30)
 	}},
 	"POST /api/v1/mcp/tokens": {func(id walkIDs) any {
-		return walkObject("name", "crossed", "userId", id("users.id"), "ownPassword", adminPassword)
+		return walkObject("name", "crossed", "userId", id("users.id"), "scopes", []string{"certificates:read"}, "ownPassword", adminPassword)
+	}},
+	"PUT /api/v1/mcp/tokens/{id}/scopes": {func(id walkIDs) any {
+		return walkObject("previous", []string{"certificates:read", "systems:read", "work:read"}, "scopes", []string{"work:read"}, "ownPassword", adminPassword)
 	}},
 	"POST /api/v1/hosts/enrollment-codes": {func(id walkIDs) any { return walkObject("name", "crossed", "environment", "lab") }},
 	"PUT /api/v1/settings/access-policy": {func(id walkIDs) any {
@@ -503,7 +506,7 @@ func walkSeed(t *testing.T, s *tenantSite, name string, c cellClient, mark strin
 		c.must(t, 201, "POST", setups, walkSetup(connection, first(`SELECT id FROM ca_profiles WHERE source='acme' AND environment='lab' AND status='ok' ORDER BY id`), first(`SELECT id FROM dns_profiles ORDER BY id`), "setup"+mark+".example.test"))
 	}
 	c.must(t, 200, "PUT", "/api/v1/settings/mcp", walkObject("enabled", true, "labApprovalRequired", true, "productionApprovalRequired", true, "ownPassword", adminPassword))
-	token := c.must(t, 201, "POST", "/api/v1/mcp/tokens", walkObject("name", "token"+mark, "ownPassword", adminPassword))
+	token := c.must(t, 201, "POST", "/api/v1/mcp/tokens", walkObject("name", "token"+mark, "scopes", []string{"certificates:read", "systems:read", "work:read"}, "ownPassword", adminPassword))
 	walkTokens[c.tab], _ = token["token"].(string)
 }
 

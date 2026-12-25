@@ -137,6 +137,8 @@ var minimumRole = map[string]string{
 	"POST /api/v1/mcp/tokens":                         "viewer",
 	"POST /api/v1/mcp/tokens/reauth":                  "viewer",
 	"DELETE /api/v1/mcp/tokens/{id}":                  "viewer",
+	"PUT /api/v1/mcp/tokens/{id}/scopes":              "admin",
+	"POST /api/v1/mcp/tokens/{id}/scopes/reauth":      "admin",
 	"POST /api/v1/mcp/tokens/{id}/delete":             "viewer",
 	"GET /api/v1/users":                               "admin",
 	"POST /api/v1/users":                              "admin",

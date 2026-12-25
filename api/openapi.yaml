@@ -2944,7 +2944,7 @@ paths:
           $ref: '#/components/responses/Error'
     post:
       summary: Create an MCP token and return its credential once
-      description: Users may create their own tokens. Administrators may name another enabled user. In tenant mode the owner must be a local account with a role in the active tenant. Confirm creation with your own password or a fresh directory sign-in. The owner gives the token its current role.
+      description: Users may create their own tokens. Administrators may name another enabled user. In tenant mode the owner must be a local account with a role in the active tenant. Confirm creation with your own password or a fresh directory sign-in. The token never does more than its owner may do today, nor more than the owner could do on the day the token was made. Within that, scopes says which tools it can use. In a tenant only the scopes that end in read are accepted.
       operationId: post_mcp_token
       parameters:
       - $ref: '#/components/parameters/CSRF'
@@ -2955,11 +2955,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [name]
+              required: [name, scopes]
               properties:
                 name: {type: string, minLength: 1, maxLength: 100}
                 userId: {type: string}
                 expiresAt: {type: string, format: date-time, nullable: true}
+                scopes: {$ref: '#/components/schemas/MCPScopes'}
                 ownPassword: {type: string, writeOnly: true}
                 reauthId: {type: string}
       responses:
@@ -2989,11 +2990,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [name]
+              required: [name, scopes]
               properties:
                 name: {type: string, minLength: 1, maxLength: 100}
                 userId: {type: string}
                 expiresAt: {type: string, format: date-time, nullable: true}
+                scopes: {$ref: '#/components/schemas/MCPScopes'}
       responses:
         '200':
           description: Browser destination and confirmation identifier.
@@ -3021,6 +3023,72 @@ paths:
       responses:
         '204':
           description: Revoked.
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/mcp/tokens/{id}/scopes:
+    put:
+      summary: Change what a valid MCP token may do
+      description: >-
+        Administrators only. Confirm with your own password or a fresh directory sign-in for exactly this token and these
+        two lists. previous is the list as you saw it, without which a change could undo somebody else's. If it is not the
+        stored list any more, the answer is 409. A token with beforeScopes always gets 409. Make a new one, switch the client to it, then revoke this one.
+      operationId: put_mcp_token_scopes
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous, scopes]
+              properties:
+                previous: {$ref: '#/components/schemas/MCPScopes'}
+                scopes: {$ref: '#/components/schemas/MCPScopes'}
+                ownPassword: {type: string, writeOnly: true}
+                reauthId: {type: string}
+      responses:
+        '204':
+          description: Changed. The next call of the token follows the new list.
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/mcp/tokens/{id}/scopes/reauth:
+    post:
+      summary: Begin directory confirmation for a change of what an MCP token may do
+      operationId: post_mcp_token_scopes_reauth
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous, scopes]
+              properties:
+                previous: {$ref: '#/components/schemas/MCPScopes'}
+                scopes: {$ref: '#/components/schemas/MCPScopes'}
+      responses:
+        '200':
+          description: Browser destination and confirmation identifier.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reauthId, url]
+                properties:
+                  reauthId: {type: string}
+                  url: {type: string}
         default:
           $ref: '#/components/responses/Error'
   /api/v1/mcp/tokens/{id}/delete:
@@ -17273,9 +17341,14 @@ components:
           type: boolean
           description: A console grant is required for otherwise uncovered MCP actions involving any production object.
         directoryVerificationDays: {type: integer, minimum: 1, maximum: 30, default: 7}
+    MCPScopes:
+      type: array
+      items:
+        type: string
+        enum: [certificates:read, certificates:renew, delivery:deliver, systems:add_computer, systems:read, work:read, work:retry]
     MCPToken:
       type: object
-      required: [id, name, userId, userName, role, createdBy, createdByName, createdAt, lastUsedAt, expiresAt, revokedAt, directory, directoryVerifiedUntil]
+      required: [id, name, userId, userName, role, createdBy, createdByName, createdAt, lastUsedAt, expiresAt, revokedAt, directory, directoryVerifiedUntil, scopes, beforeScopes]
       properties:
         id: {type: string}
         name: {type: string}
@@ -17290,6 +17363,10 @@ components:
         revokedAt: {type: string, format: date-time, nullable: true}
         directory: {type: boolean}
         directoryVerifiedUntil: {type: string, format: date-time, nullable: true}
+        scopes: {$ref: '#/components/schemas/MCPScopes'}
+        beforeScopes:
+          type: boolean
+          description: The token was made before tokens had permissions. It keeps the twelve tools of that release, and scopes is empty. In a tenant only its reading tools work.
     # M7-E sign-in with the directory
     SignInProblem:
       type: object

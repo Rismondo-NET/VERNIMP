@@ -33,7 +33,7 @@ const answers = {
   caCatalogue: { entries: [] },
   dnsProfiles: { dnsProfiles: items((i) => ({ id: `dns_${i}`, name: `item${i}`, provider: 'example-dns', zones: [`zone${i}.example.test`], environment: 'lab', status: 'ok' })) },
   dnsProviders: { providers: [{ id: 'example-dns', displayName: 'Example DNS', fields: [] }] },
-  mcpTokens: { tokens: items((i) => ({ id: `mcpt_${i}`, name: `item${i}`, userName: `Person ${i}`, createdByName: 'Administrator', role: 'viewer', createdAt: at(i), lastUsedAt: at(i), expiresAt: at(i) })) },
+  mcpTokens: { tokens: items((i) => ({ id: `mcpt_${i}`, name: `item${i}`, userName: `Person ${i}`, createdByName: 'Administrator', role: 'viewer', scopes: ['certificates:read'], beforeScopes: false, createdAt: at(i), lastUsedAt: at(i), expiresAt: at(i) })) },
   acmeProfiles: { profiles: items((i) => ({ id: `acp_${i}`, name: `item${i}`, caId: 'ca_1', environment: 'lab', identifiers: [name(i)], challenges: ['dns-01'], keyTypes: ['ecdsa-p256'], validityDays: 90, directory: 'https://acme.example.test/directory' })) },
   acmeKeys: { keys: items((i) => ({ id: `eab_${i}`, label: `item${i}`, createdAt: at(i), accountId: `acct_${i}` })) },
   notificationChannels: { channels: [{ id: 'ch', name: 'Operations', kind: 'smtp' }] },

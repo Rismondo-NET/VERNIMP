@@ -41,7 +41,7 @@ func TestUpdateRollbackResetsMCP(t *testing.T) {
 	must(t, store.PutMCPSettings(f.ctx, q, store.MCPSettings{Enabled: true, DirectoryVerificationDays: 7}))
 	user := store.User{ID: store.NewID("usr"), Username: "rollback-fixture", Role: "admin", Created: now}
 	must(t, store.CreateUser(f.ctx, q, user))
-	token := store.MCPToken{ID: store.NewID("mcpt"), Name: "fixture", UserID: user.ID, CreatedBy: user.ID, Created: now}
+	token := store.MCPToken{ID: store.NewID("mcpt"), Name: "fixture", UserID: user.ID, CreatedBy: user.ID, Scopes: []string{store.MCPBeforeScopes}, Created: now}
 	var digest [32]byte
 	_, err := rand.Read(digest[:])
 	must(t, err)

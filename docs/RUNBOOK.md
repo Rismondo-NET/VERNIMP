@@ -2576,7 +2576,7 @@ VERNIMP always asks again, whatever you chose, for these actions:
 | Switch on an ACME profile, create an EAB credential, renew an ACME grant, approve enrollment for SCEP or EST | Devices get certificates with it long after your session. |
 | Allow a certificate template for Windows logon | Whoever gets such a certificate can sign in to Windows with it. |
 | In **Server settings**: allow public addresses, hosts without a code or hosts outside known networks, add rules for certificate requests, add something as staging or lab, change the source of updates | It lets somebody in for good, or VERNIMP then acts without a person who approves. Other server settings, and taking one of these back, need no new confirmation. |
-| Create an MCP token, change the MCP settings | Tokens can then act without a person who approves. |
+| Create an MCP token, change what a token may do, change the MCP settings | Tokens can then act without a person who approves. |
 | Ask less often | It decides how often VERNIMP asks. |
 
 What counts depends on how you sign in:
@@ -3114,6 +3114,21 @@ The deletion is refused in these cases:
 - An agent update of a production host still holds an update slot. Release the slot under **Updates** once the update has stopped.
 
 Restoring a backup from before the deletion brings the host back in the state of that backup.
+
+## Decide what an MCP token may do
+
+Each token has its own permissions under **Settings → MCP → Tokens**. **New token…** offers three areas to read (certificates; systems and computers; jobs and alerts) and, behind **Allow actions**, four actions: renew certificates, deliver certificates, retry jobs and add computers. A token never does more than its user may do today, nor more than that user could do on the day the token was made. In a tenant a token can only read, and it does not see the computers.
+
+- **The list of tools follows the permissions.** A program that still calls a tool outside them gets the answer `scope_required` with the permission it needs, and the history shows the refused call. `role_forbidden` means that the user of the token is not allowed to do it.
+- **What a token can do exactly** is under **Permissions…** beside it, for everybody who sees the token, also after it has ended. An action that the role of its user does not allow, or allows only for the teams this person manages, is marked with the reason.
+- **Change it later** in the same place. Only administrators can do this, and the confirmation counts for exactly this token and this change. The next call follows the new list. If somebody else changed the token in the meantime, nothing is saved: open it again and look at the current list.
+- **Tokens from before this release** are marked **Made before permissions**. They keep the twelve tools they had, in a tenant the seven that read there, and never get another one. Their permissions cannot be changed. Replace such a token in this order: make a new token with the permissions the program needs, switch the program to it, then revoke the old one. The API refuses a change with 409 and the same advice.
+- **Deliver** installs the latest or a selected older version, everywhere the certificate is used on the chosen system. **Renew** orders at once, also when the certificate is not due, and the new version is delivered like every renewal. **Retry** runs a failed or stopped job again that the user may start: an order, a delivery, a rollback, an import, or the removal of an old certificate from a system. Somebody who manages a team can let a token renew, deliver and retry what belongs to this team, whatever their role; a person still approves each action. **Add a computer** hands out a one-time code; an administrator still confirms the computer.
+- **New tokens end after 90 days** unless you choose another end. **No end date** is possible, and the list shows it.
+- **Without approval**, if the settings allow it, tokens of administrators renew, deliver and retry the kinds of work that VERNIMP knows for this. Everything else waits for a person, in the lab too.
+- **Scripts that create tokens through the API** have to send `scopes`. A request without them gets 400.
+
+If you go back to the release before this one, use the rollback of the update or a backup: both switch MCP off and revoke all its tokens. The older release does not start with the newer database.
 
 ## Delete ended MCP tokens
 

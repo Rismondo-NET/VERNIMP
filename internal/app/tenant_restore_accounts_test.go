@@ -160,7 +160,7 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 			KeyPolicy: "ecdsa-p256", Environment: store.EnvProduction, RenewBeforeDays: 30, Created: clk.Now(), DNSProfileIDs: []string{}, ACMEPreauthorizedOnly: true}))
 		p.client, err = signInTo(ctx, a, "restore-"+name, password, target)
 		splitCheck(t, err)
-		p.token, _ = p.client.must(t, 201, "POST", "/api/v1/mcp/tokens", with(map[string]any{"name": "assistant"}))["token"].(string)
+		p.token, _ = p.client.must(t, 201, "POST", "/api/v1/mcp/tokens", with(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}))["token"].(string)
 		p.client.must(t, 201, "POST", "/api/v1/approvals", map[string]any{"kind": "single_use", "action": "issue", "reason": "first order", "password": password,
 			"objects": []map[string]string{{"type": "certificate", "id": p.certificate}}})
 	}
@@ -271,7 +271,7 @@ func TestTenantRestoreCatchesUp(t *testing.T) {
 	for _, name := range []string{"restore-enabled", "restore-added"} {
 		p, err := signInTo(ctx, a, name, password, target)
 		splitCheck(t, err)
-		p.must(t, 201, "POST", "/api/v1/mcp/tokens", with(map[string]any{"name": "assistant"}))
+		p.must(t, 201, "POST", "/api/v1/mcp/tokens", with(map[string]any{"name": "assistant", "scopes": []string{"certificates:read"}}))
 		var role string
 		splitCheck(t, c.DB.SQL().QueryRowContext(ctx, `SELECT role FROM users WHERE username=? AND disabled=0`, name).Scan(&role))
 		if role != string(authz.Admin) {

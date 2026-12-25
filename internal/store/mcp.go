@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -17,7 +18,15 @@ type MCPToken struct {
 	Directory                       bool
 	DirectoryVerifiedUntil          time.Time
 	TeamGrants                      []TeamGrant
+	Scopes                          []string
 }
+
+// MCPBeforeScopes marks a token from before tokens had permissions. It stands
+// alone. Only the migration writes it. No request may name it.
+const MCPBeforeScopes = "before-scopes"
+
+// BeforeScopes tells a token that keeps the tools it was made for.
+func (t MCPToken) BeforeScopes() bool { return slices.Contains(t.Scopes, MCPBeforeScopes) }
 
 type MCPSettings struct {
 	Enabled                    bool `json:"enabled"`
@@ -77,15 +86,18 @@ func MCPAdmissionPolicy(ctx context.Context, q Querier, tokenID, actor string, n
 	var s MCPSettings
 	var p MCPIdentity
 	var verified sql.NullInt64
-	var grants string
+	var grants, scopes string
 	err := q.QueryRowContext(ctx, `SELECT s.mcp_enabled,s.lab_approval_required,s.production_approval_required,s.directory_verification_days,
-		t.id,t.created_by,u.id,`+mcpRoleSQL+`,u.idp_tenant,u.idp_subject,u.directory_verified_ms,t.team_grants
+		t.id,t.created_by,u.id,`+mcpRoleSQL+`,u.idp_tenant,u.idp_subject,u.directory_verified_ms,t.team_grants,t.scopes
 		FROM mcp_tokens t JOIN users u ON u.id=t.user_id CROSS JOIN mcp_settings s
 		WHERE t.id=? AND t.user_id=? AND t.revoked_ms IS NULL AND (t.expires_ms IS NULL OR t.expires_ms>?)
 			AND u.disabled=0 AND u.request_only=0 AND s.singleton=1 AND s.mcp_enabled=1`, tokenID, actor, Ms(now)).
 		Scan(&s.Enabled, &s.LabApprovalRequired, &s.ProductionApprovalRequired, &s.DirectoryVerificationDays,
-			&p.TokenID, &p.CreatedBy, &p.User.ID, &p.User.Role, &p.User.IDPTenant, &p.User.IDPSubject, &verified, &grants)
+			&p.TokenID, &p.CreatedBy, &p.User.ID, &p.User.Role, &p.User.IDPTenant, &p.User.IDPSubject, &verified, &grants, &scopes)
 	p.DirectoryVerified = FromNullMs(verified)
+	if err == nil {
+		err = json.Unmarshal([]byte(scopes), &p.Scopes)
+	}
 	if err == nil {
 		p.User.TeamGrants, err = effectiveMCPTeams(ctx, q, p.User, grants)
 	}
@@ -102,16 +114,49 @@ func CreateMCPToken(ctx context.Context, q Querier, t MCPToken, digest [32]byte)
 	if !t.Expires.IsZero() {
 		expires = Ms(t.Expires)
 	}
-	_, err := q.ExecContext(ctx, `INSERT INTO mcp_tokens(id,token_hash,name,user_id,created_by,created_ms,expires_ms,global_role,team_grants)
-		VALUES(?,?,?,?,?,?,?,COALESCE(NULLIF(?,''),(SELECT role FROM users WHERE id=?)),?)`, t.ID, digest[:], t.Name, t.UserID, t.CreatedBy, Ms(t.Created), expires, t.Role, t.UserID,
-		jsonString(append([]TeamGrant{}, t.TeamGrants...)))
+	_, err := q.ExecContext(ctx, `INSERT INTO mcp_tokens(id,token_hash,name,user_id,created_by,created_ms,expires_ms,global_role,team_grants,scopes)
+		VALUES(?,?,?,?,?,?,?,COALESCE(NULLIF(?,''),(SELECT role FROM users WHERE id=?)),?,?)`, t.ID, digest[:], t.Name, t.UserID, t.CreatedBy, Ms(t.Created), expires, t.Role, t.UserID,
+		jsonString(append([]TeamGrant{}, t.TeamGrants...)), jsonString(append([]string{}, t.Scopes...)))
 	return mapUnique(err)
+}
+
+// LiveMCPToken returns a token that can still be used, for a change of it.
+func LiveMCPToken(ctx context.Context, q Querier, id string, now time.Time) (MCPToken, error) {
+	t := MCPToken{ID: id}
+	var scopes string
+	err := q.QueryRowContext(ctx, `SELECT name,user_id,scopes FROM mcp_tokens WHERE id=? AND revoked_ms IS NULL AND (expires_ms IS NULL OR expires_ms>?)`,
+		id, Ms(now)).Scan(&t.Name, &t.UserID, &scopes)
+	if err == nil {
+		err = json.Unmarshal([]byte(scopes), &t.Scopes)
+	}
+	return t, notFound(err)
+}
+
+func SetMCPTokenScopes(ctx context.Context, q Querier, id string, scopes []string) error {
+	_, err := q.ExecContext(ctx, `UPDATE mcp_tokens SET scopes=? WHERE id=?`, jsonString(append([]string{}, scopes...)), id)
+	return err
 }
 
 type MCPIdentity struct {
 	TokenID, CreatedBy string
 	User               User
 	DirectoryVerified  time.Time
+	Scopes             []string
+}
+
+// MayUse says whether the token has the permission that the server requires for
+// a tool. It is asked for the call and again where the work is recorded.
+func (p MCPIdentity) MayUse(tool, needs string) bool {
+	if !slices.Contains(p.Scopes, MCPBeforeScopes) {
+		return needs != "" && slices.Contains(p.Scopes, needs)
+	}
+	// The tools of the last release without permissions. Never add one.
+	switch tool {
+	case "list_certificates", "get_certificate", "list_consumers", "get_consumer", "list_hosts", "list_alerts", "list_jobs", "get_job",
+		"renew_certificate", "deliver", "retry_job", "add_host":
+		return true
+	}
+	return false
 }
 
 // ActiveMCPToken resolves the bearer digest and the user's current role in one
@@ -119,12 +164,15 @@ type MCPIdentity struct {
 func ActiveMCPToken(ctx context.Context, q Querier, digest [32]byte, now time.Time) (MCPIdentity, error) {
 	var p MCPIdentity
 	var verified sql.NullInt64
-	var grants string
-	err := q.QueryRowContext(ctx, `SELECT t.id,t.created_by,u.id,`+mcpRoleSQL+`,u.idp_tenant,u.idp_subject,u.directory_verified_ms,t.team_grants
+	var grants, scopes string
+	err := q.QueryRowContext(ctx, `SELECT t.id,t.created_by,u.id,`+mcpRoleSQL+`,u.idp_tenant,u.idp_subject,u.directory_verified_ms,t.team_grants,t.scopes
 		FROM mcp_tokens t JOIN users u ON u.id=t.user_id
 		WHERE t.token_hash=? AND t.revoked_ms IS NULL AND (t.expires_ms IS NULL OR t.expires_ms>?) AND u.disabled=0 AND u.request_only=0`,
-		digest[:], Ms(now)).Scan(&p.TokenID, &p.CreatedBy, &p.User.ID, &p.User.Role, &p.User.IDPTenant, &p.User.IDPSubject, &verified, &grants)
+		digest[:], Ms(now)).Scan(&p.TokenID, &p.CreatedBy, &p.User.ID, &p.User.Role, &p.User.IDPTenant, &p.User.IDPSubject, &verified, &grants, &scopes)
 	p.DirectoryVerified = FromNullMs(verified)
+	if err == nil {
+		err = json.Unmarshal([]byte(scopes), &p.Scopes)
+	}
 	if err == nil {
 		p.User.TeamGrants, err = effectiveMCPTeams(ctx, q, p.User, grants)
 	}
@@ -176,7 +224,7 @@ func ListMCPTokens(ctx context.Context, q Querier, owner string, now time.Time) 
 	rows, err := q.QueryContext(ctx, `SELECT t.id,t.name,t.user_id,t.created_by,
 		COALESCE(NULLIF(u.display_name,''),u.username),CASE WHEN u.request_only THEN 'requester' ELSE `+mcpRoleSQL+` END,t.created_ms,t.last_used_ms,t.expires_ms,t.revoked_ms,
 		COALESCE(NULLIF(creator.display_name,''),creator.username),
-		u.idp_subject<>'',u.directory_verified_ms,s.directory_verification_days
+		u.idp_subject<>'',u.directory_verified_ms,s.directory_verification_days,t.scopes
 		FROM mcp_tokens t JOIN users u ON u.id=t.user_id JOIN users creator ON creator.id=t.created_by CROSS JOIN mcp_settings s
 		WHERE s.singleton=1 AND (?='' OR t.user_id=?) ORDER BY t.created_ms DESC,t.id`,
 		owner, owner)
@@ -190,8 +238,12 @@ func ListMCPTokens(ctx context.Context, q Querier, owner string, now time.Time) 
 		var created int64
 		var used, expires, revoked, verified sql.NullInt64
 		var days int
+		var scopes string
 		if err := rows.Scan(&t.ID, &t.Name, &t.UserID, &t.CreatedBy, &t.UserName, &t.Role, &created, &used, &expires, &revoked,
-			&t.CreatedByName, &t.Directory, &verified, &days); err != nil {
+			&t.CreatedByName, &t.Directory, &verified, &days, &scopes); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(scopes), &t.Scopes); err != nil {
 			return nil, err
 		}
 		t.Created = T(created)

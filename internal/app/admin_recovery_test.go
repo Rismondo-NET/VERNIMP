@@ -191,7 +191,8 @@ func (r *recoveryCheck) endsTokens(t *testing.T) {
 		t.Helper()
 		cell := r.app.splitCells[i]
 		var err error
-		_, tokens[i], err = mcp.Credentials{DB: cell.DB, Audit: cell.Audit, Clock: r.clk, Addresses: cell.Service.Addresses}.Create(ctx, admin, mcp.TokenRequest{Name: "assistant"})
+		_, tokens[i], err = mcp.Credentials{DB: cell.DB, Audit: cell.Audit, Clock: r.clk, Addresses: cell.Service.Addresses, Scopes: []string{"certificates:read"}}.Create(ctx, admin,
+			mcp.TokenRequest{Name: "assistant", Scopes: []string{"certificates:read"}})
 		splitCheck(t, err)
 	}
 	mint := func() {

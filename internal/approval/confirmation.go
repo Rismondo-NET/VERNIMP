@@ -65,6 +65,7 @@ var confirmationRules = map[string]ConfirmationRule{
 	authn.ChangePassword:  {Fresh: true, Why: "whoever finds an open session could keep the account"},
 	"access.configure":    {Fresh: true, Why: lastingAccess},
 	"mcp.token_create":    {Fresh: true, Why: lastingAccess},
+	"mcp.token_scopes":    {Fresh: true, Why: lastingAccess},
 	"mcp.change_settings": {Fresh: true, Why: "it can let every token act without a person who approves"},
 	ConfirmAgainExtend:    {Fresh: true, Why: "it decides how often VERNIMP asks"},
 

@@ -14,7 +14,7 @@ func TestWhatAlwaysAsksAgain(t *testing.T) {
 	t.Parallel()
 	want := []string{
 		ActionCertificateDelete, ConfirmAgainExtend, ActionExpiredKeyErase, ActionExportKey,
-		"ldap.activate", "ldap.configure", "ldap.deactivate", "ldap.remove", "mcp.change_settings", "mcp.token_create", RetentionChange,
+		"ldap.activate", "ldap.configure", "ldap.deactivate", "ldap.remove", "mcp.change_settings", "mcp.token_create", "mcp.token_scopes", RetentionChange,
 		"sign_in.activate", "sign_in.configure", "sign_in.deactivate", "sign_in.prepare", "sign_out_others", "tenant.delete",
 		authn.ChangePassword, authn.ChangeRole, "user.create", "user.enable", authn.ResetPassword, authn.RetireAccount, authn.DeleteAccount,
 		ActionACMEActivate, ActionACMEEAB, ActionACMERenewGrant, ActionSCEPGrant, ActionCATemplateLogon, ActionTrustRoot, "access.configure", ServerSettingsAccess,

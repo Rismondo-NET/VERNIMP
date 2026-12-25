@@ -214,6 +214,7 @@ var crossings = map[string]crossing{
 	"PUT /api/v1/secret-stores/{id}":                                         {scopePlatform, confirmationUse},
 	"PUT /api/v1/cleanup":                                                    {scopePlatform, confirmationUse},
 	"POST /api/v1/mcp/tokens":                                                {scopePlatform, confirmationUse},
+	"PUT /api/v1/mcp/tokens/{id}/scopes":                                     {scopePlatform, confirmationUse},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             {scopePlatform, confirmationUse},
 	"POST /api/v1/requests/{id}/approve":                                     {scopePlatform, confirmationUse},
 	"POST /api/v1/approvals/reauth":                                          {scopePlatform, reauthFlow},
@@ -227,6 +228,7 @@ var crossings = map[string]crossing{
 	"POST /api/v1/secret-stores/{id}/reauth":                                 {scopePlatform, reauthFlow},
 	"POST /api/v1/cleanup/reauth":                                            {scopePlatform, reauthFlow},
 	"POST /api/v1/mcp/tokens/reauth":                                         {scopePlatform, reauthFlow},
+	"POST /api/v1/mcp/tokens/{id}/scopes/reauth":                             {scopePlatform, reauthFlow},
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      {scopePlatform, reauthFlow},
 }
 
@@ -252,6 +254,7 @@ var tenantHandled = map[string]string{
 	"PUT /api/v1/secret-stores/{id}":                                         tenantProof,
 	"PUT /api/v1/cleanup":                                                    tenantProof,
 	"POST /api/v1/mcp/tokens":                                                tenantProof,
+	"PUT /api/v1/mcp/tokens/{id}/scopes":                                     tenantProof,
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle":             tenantProof,
 	"POST /api/v1/certificates/{id}/deletion/reauth":                         tenantReauth,
 	"POST /api/v1/certificates/{id}/change/reauth":                           tenantReauth,
@@ -262,6 +265,7 @@ var tenantHandled = map[string]string{
 	"POST /api/v1/secret-stores/{id}/reauth":                                 tenantReauth,
 	"POST /api/v1/cleanup/reauth":                                            tenantReauth,
 	"POST /api/v1/mcp/tokens/reauth":                                         tenantReauth,
+	"POST /api/v1/mcp/tokens/{id}/scopes/reauth":                             tenantReauth,
 	"POST /api/v1/certificates/{id}/versions/{versionId}/bundle/reauth":      tenantReauth,
 	"POST /api/v1/scep-profiles":                                             tenantIndex,
 	"DELETE /api/v1/scep-profiles/{id}":                                      tenantIndex,

@@ -867,6 +867,8 @@ api:POST /api/v1/mcp/tokens/{id}/delete
 api:GET /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens
 api:POST /api/v1/mcp/tokens/reauth
+api:PUT /api/v1/mcp/tokens/{id}/scopes
+api:POST /api/v1/mcp/tokens/{id}/scopes/reauth
 `},
 	{step: "excluded", reason: "Starting, cancelling or recovering maintenance requires the checks in the platform update or restore runbook.", items: `
 api:POST /api/v1/restore/acknowledge

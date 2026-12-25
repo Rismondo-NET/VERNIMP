@@ -112,7 +112,7 @@ func combinedTables() []projectionTable {
 		{"manual_certificate_profiles", "certificate_id:t subject:t renewal_csr_cancelled_for:t?", `s."certificate_id" COLLATE BINARY`, -1},
 		{"manual_certificate_requests", "id:t certificate_id:t csr_der:b key_secret_id:t created_ms:i version_id:t? chain_trust:t untrusted_acknowledged:i", `s."id" COLLATE BINARY`, -1},
 		{"mcp_settings", "singleton:i mcp_enabled:i lab_approval_required:i production_approval_required:i directory_verification_days:i", `s."singleton"`, -1},
-		{"mcp_tokens", "id:t token_hash:b name:t user_id:t created_by:t created_ms:i last_used_ms:i? expires_ms:i? revoked_ms:i? revoked_reason:t global_role:t team_grants:t", `s."id" COLLATE BINARY`, -1},
+		{"mcp_tokens", "id:t token_hash:b name:t user_id:t created_by:t created_ms:i last_used_ms:i? expires_ms:i? revoked_ms:i? revoked_reason:t global_role:t team_grants:t scopes:t", `s."id" COLLATE BINARY`, -1},
 		{"metrics_access", "id:i token_hash:b? include_certificate_names:i changed_ms:i?", `s."id"`, -1},
 		{"monitor_observations", "observation_id:i endpoint_id:t job_id:t revision:i checked_ms:i status:t cause_code:t fingerprint:t expected_version_id:t? facts:t chain_pem:t changed:i", `s."observation_id"`, -1},
 		{"monitor_policy", "id:i expiry_days:t", `s."id"`, -1},
