@@ -144,6 +144,8 @@ func combinedTables() []projectionTable {
 		{"scep_profiles", "id:t name:t ca_id:t environment:t policy:t enabled:i grant_id:t? created_by:t created_ms:i updated_ms:i stopped_ms:i?", `s."id" COLLATE BINARY`, -1},
 		{"scep_requests", "id:t profile_id:t transaction_id:t message_type:t request_hash:t key_hash:t replaces:t identity:t key_type:t material:b? state:t fail_info:t cause:t challenge_id:t? certificate_id:t? version_id:t? job_id:t decided_by:t report_state:t created_ms:i updated_ms:i challenge_hash:t signer_hash:t", `s."id" COLLATE BINARY`, -1},
 		{"schema_migrations", "version:i name:t applied_ms:i", `s."version"`, -1},
+		{"secret_store_credentials", "secret_id:t store_id:t mount:t path:t form:t fields:t refused_version:t", `s."secret_id" COLLATE BINARY`, -1},
+		{"secret_stores", "id:t name:t kind:t address:t trusted_roots_pem:t namespace:t role_id:t credential_secret_id:t revision:i created_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"secrets", "id:t object_id:t purpose:t key_version:i wrapped_dek:b ciphertext:b created_ms:i", `s."id" COLLATE BINARY`, -1},
 		{"server_settings", "singleton:i revision:i saved:t trial:t reverted:t", `s."singleton"`, -1},
 		{"service_apply_journal", "seq:i intent_id:t job_id:t binding_id:t selection:t prior_evidence:t state:t intended_ms:i decided_ms:i", `s."seq"`, -1},

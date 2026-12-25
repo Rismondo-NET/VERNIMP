@@ -12,7 +12,7 @@ function consoleFor(role) {
     api: { isSample: () => false, ApiError: class extends Error { constructor(message, extra) { super(message); Object.assign(this, extra); } } },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', hash: '' }, URL, URLSearchParams, Intl });
-  for (const script of ['ui', 'tables', 'model', 'views-settings']) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
+  for (const script of ['ui', 'tables', 'model', 'views-settings', 'views-secret-stores']) vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   return V;
 }
 const certificate = (n) => ({ subject: `CN=Example CA ${n}`, issuer: `CN=Example CA ${n}`, fingerprint: String(n).repeat(64), notAfter: '2030-01-01T00:00:00Z' });

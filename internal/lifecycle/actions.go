@@ -1355,6 +1355,11 @@ func (s *Service) doRetry(ctx context.Context, actor string, scope authz.Scope, 
 		}
 		return s.Engine.Job(ctx, j.ID)
 	}
+	return s.retryExplained(ctx, actor, j, options)
+}
+
+// retryExplained is retry with refusals that a person can read.
+func (s *Service) retryExplained(ctx context.Context, actor string, j engine.Job, options RetryOptions) (engine.Job, error) {
 	out, err := s.retry(ctx, actor, j, &options)
 	if err = retryRefusal(j, options, err); err == nil && options.repair != nil {
 		start := options.repair.start
@@ -1428,7 +1433,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 		s.approvalSchedule.nextCleanup = s.Clock.Now().Add(time.Minute)
 		errs = append(errs, (deploy.Retirement{D: s.Deployer}).Schedule(ctx))
 	}
-	errs = append(errs, s.scheduledNetworkCheck(ctx), s.checkRevokedInUse(ctx), s.checkLeakedKeys(ctx))
+	errs = append(errs, s.scheduledNetworkCheck(ctx), s.checkRevokedInUse(ctx), s.checkLeakedKeys(ctx), s.checkStoredCredentials(ctx))
 	if s.Enrollment != nil {
 		errs = append(errs, s.Enrollment.Sweep(ctx))
 	}

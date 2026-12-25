@@ -350,22 +350,24 @@
   function enter(s, problem = '') {
     if (!alive(s)) return;
     let picked = [];
-    const { dnsFields, dnsCredential, eabFields, parseCredential, setupHelp } = V.credentialForms;
+    const { dnsFields, dnsParts, dnsCredential, eabFields, parseCredential, setupHelp } = V.credentialForms;
     const r = s.repair, dns = r.type === 'dns_profile', eab = r.kind === 'eab';
     s.phase = 'input'; s.entering = true; s.saved = false; s.check = ''; s.problem = ''; s.drawn = '';
     $('#modal-title', s.root).textContent = title(s);
     const connection = !dns && !eab;
+    const source = V.stores.choice(s.thing?.fromStore), parts = dns ? dnsParts(s.kind) : V.stores.connectionParts(s.kind);
     const check = connection && s.thing.status === 'credential_rejected' && s.kind;
     V.forms.mount(s.host, {
       id: 'repair-form', labelledBy: 'modal-title', submit: connection || able(s).length ? (first(s) ? 'Save and check' : 'Replace and check') : first(s) ? 'Save' : 'Replace credential', clearSecrets: true, onCancel: () => V.ui.requestModalClose(),
       intro: html`<div id="repair-plan">${work(s)}</div>${connection && setupHelp(s.kind)}
         ${check && html`<p><button type="button" class="link-button" id="repair-stored">Check the stored credential again</button></p>`}`,
-      fields: dns ? dnsFields(s.kind) : eab ? eabFields(true, 'You find both in your account at the CA.')
-        : [{ name: 'token', label: `New ${secret(s)}`, type: 'secret', required: true, hint: s.kind?.connection ? 'Enter the credential value or JSON object required by this service.' : 'Stored encrypted. It replaces the old one.' }],
+      fields: dns ? source.wrap(dnsFields(s.kind), parts) : eab ? eabFields(true, 'You find both in your account at the CA.')
+        : source.wrap([{ name: 'token', label: `New ${secret(s)}`, type: 'secret', required: true, hint: s.kind?.connection ? 'Enter the credential value or JSON object required by this service.' : 'Stored encrypted. It replaces the old one.' }], parts),
       async onSubmit(v) {
         picked = shown(s);
-        const send = () => dns ? ['setDnsCredential', { credential: dnsCredential(s.kind, v) }] : eab ? ['setCaEab', { eabKid: v.eabKid, eabHmacKey: v.eabHmacKey }]
-          : ['setConnectionCredential', { token: s.kind?.connection ? parseCredential(v.token) : v.token }];
+        const fromStore = eab ? undefined : source.read(v, parts);
+        const send = () => dns ? ['setDnsCredential', { credential: dnsCredential(s.kind, v), fromStore }] : eab ? ['setCaEab', { eabKid: v.eabKid, eabHmacKey: v.eabHmacKey }]
+          : ['setConnectionCredential', fromStore ? { fromStore } : { token: s.kind?.connection ? parseCredential(v.token) : v.token }];
         const question = connection && { action: 'credential_replace', connectionProfileId: r.id };
         s.touched = true;
         if (question && (await V.approvals.need(question)).required !== 'none') {

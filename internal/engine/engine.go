@@ -1013,6 +1013,7 @@ func (e *Engine) run(ctx context.Context, job Job) error {
 		ctx = context.WithValue(ctx, requesterKey{}, actor)
 	}
 	for seq, step := range h.Steps(job) {
+		ctx := remote.TrackCredentials(ctx)
 		rec, err := e.step(ctx, job, seq, step.Name)
 		if err != nil {
 			return err

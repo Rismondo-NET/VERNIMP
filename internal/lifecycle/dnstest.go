@@ -53,6 +53,7 @@ type DNSTestResult struct {
 // ignores the cancellation of the request, with a bound of its own: a client
 // that goes away does not leave the record behind.
 func (s *Service) doTestDNSProfile(ctx context.Context, actor, id, zone string) (DNSTestResult, error) {
+	ctx = remote.TrackCredentials(ctx)
 	var out DNSTestResult
 	p, err := store.GetDNSProfile(ctx, s.DB.SQL(), id)
 	if err != nil {

@@ -449,9 +449,12 @@ type dnsProfileView struct {
 	// HasHistory says that records refer to the profile: it can be retired but
 	// not deleted.
 	HasHistory bool `json:"hasHistory,omitempty"`
+	// FromStore is where the credential is read from; absent for a typed one.
+	FromStore *storedInView `json:"fromStore,omitempty"`
 }
 
 type connectionProfileView struct {
+	FromStore                     *storedInView               `json:"fromStore,omitempty"`
 	StoppedDeliveries             []lifecycle.StoppedDelivery `json:"stoppedDeliveries,omitempty"`
 	AvailableTeamIDs              *[]string                   `json:"availableTeamIds,omitempty"`
 	Config                        map[string]string           `json:"config,omitempty"`
@@ -614,6 +617,10 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	stored, err := s.storedIn(c)
+	if err != nil {
+		return failed(err)
+	}
 	out, retired := []dnsProfileView{}, []retiredProfileView{}
 	for _, p := range all {
 		if !p.Retired.IsZero() {
@@ -628,7 +635,7 @@ func (s *Server) listDNSProfiles(c *call) (int, any, error) {
 			}
 		}
 		out = append(out, dnsProfileView{ID: p.ID, Name: p.Name, Provider: p.Provider, Challenge: challenges[p.Provider], Environment: p.Environment, Zones: list(p.Zones), TestCleanup: pending,
-			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, HasHistory: past[p.ID]})
+			AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, HasHistory: past[p.ID], FromStore: viewStoredIn(stored, p.ID)})
 	}
 	return ok(map[string]any{"dnsProfiles": out, "retired": retired})
 }
@@ -654,18 +661,19 @@ func (f *credentialField) UnmarshalJSON(b []byte) error {
 
 func (s *Server) createDNSProfile(c *call) (int, any, error) {
 	var in struct {
-		Name          string          `json:"name"`
-		Provider      string          `json:"provider"`
-		Environment   string          `json:"environment"`
-		Zones         []string        `json:"zones"`
-		Credential    credentialField `json:"credential"`
-		AllowLoopback bool            `json:"allowLoopback"`
+		Name          string                 `json:"name"`
+		Provider      string                 `json:"provider"`
+		Environment   string                 `json:"environment"`
+		Zones         []string               `json:"zones"`
+		Credential    credentialField        `json:"credential"`
+		FromStore     *lifecycle.StoreChoice `json:"fromStore"`
+		AllowLoopback bool                   `json:"allowLoopback"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
 	p, err := s.as(c).CreateDNSProfile(c.r.Context(), lifecycle.DNSProfileInput{Name: in.Name, Provider: in.Provider,
-		Environment: in.Environment, Zones: in.Zones, Credential: in.Credential.value, AllowLoopback: in.AllowLoopback})
+		Environment: in.Environment, Zones: in.Zones, Credential: lifecycle.Credential{Typed: in.Credential.value, From: in.FromStore}, AllowLoopback: in.AllowLoopback})
 	if err != nil {
 		return failed(err)
 	}
@@ -674,12 +682,13 @@ func (s *Server) createDNSProfile(c *call) (int, any, error) {
 
 func (s *Server) setDNSCredential(c *call) (int, any, error) {
 	var in struct {
-		Credential credentialField `json:"credential"`
+		Credential credentialField        `json:"credential"`
+		FromStore  *lifecycle.StoreChoice `json:"fromStore"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
-	if err := s.as(c).SetDNSCredential(c.r.Context(), c.id(), in.Credential.value); err != nil {
+	if err := s.as(c).SetDNSCredential(c.r.Context(), c.id(), lifecycle.Credential{Typed: in.Credential.value, From: in.FromStore}); err != nil {
 		return failed(err)
 	}
 	return nothing()
@@ -804,6 +813,10 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 	if err != nil {
 		return failed(err)
 	}
+	stored, err := s.storedIn(c)
+	if err != nil {
+		return failed(err)
+	}
 	out := []connectionProfileView{}
 	var stopped map[string][]lifecycle.StoppedDelivery
 	if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
@@ -820,7 +833,7 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 		view := connectionProfileView{ID: p.ID, Name: p.Name, Adapter: p.Adapter, Host: p.Host, Port: p.Port, Environment: p.Environment,
 			StoppedDeliveries: stopped[p.ID], AnotherDeviceAnswers: p.DeviceIdentity != "" && exchanged[p.ID],
 			Pins: list(p.Pins), AllowLoopback: p.AllowLoopback, Status: p.Status, StatusDetail: p.StatusDetail, DeviceIdentity: p.DeviceIdentity, NotContactedSinceRestore: uncontacted[p.ID], Config: p.Config,
-			InUse: use.Consumers || use.EnrolledHost, EnvironmentLocked: use.EnrolledHost || use.Production}
+			InUse: use.Consumers || use.EnrolledHost, EnvironmentLocked: use.EnrolledHost || use.Production, FromStore: viewStoredIn(stored, p.ID)}
 		if authz.Allow(authz.Role(c.user.Role), authz.Manage) {
 			teams, err := store.ConnectionTeamIDs(c.r.Context(), s.db(), p.ID)
 			if err != nil {
@@ -850,22 +863,23 @@ func (s *Server) listConnectionProfiles(c *call) (int, any, error) {
 
 func (s *Server) createConnectionProfile(c *call) (int, any, error) {
 	var in struct {
-		Config          map[string]string `json:"config"`
-		Name            string            `json:"name"`
-		Adapter         string            `json:"adapter"`
-		Host            string            `json:"host"`
-		Port            int               `json:"port"`
-		Environment     string            `json:"environment"`
-		Pins            []string          `json:"pins"`
-		TrustedRootsPEM string            `json:"trustedRootsPem"`
-		Token           secretField       `json:"token"`
-		AllowLoopback   bool              `json:"allowLoopback"`
+		Config          map[string]string      `json:"config"`
+		Name            string                 `json:"name"`
+		Adapter         string                 `json:"adapter"`
+		Host            string                 `json:"host"`
+		Port            int                    `json:"port"`
+		Environment     string                 `json:"environment"`
+		Pins            []string               `json:"pins"`
+		TrustedRootsPEM string                 `json:"trustedRootsPem"`
+		Token           secretField            `json:"token"`
+		FromStore       *lifecycle.StoreChoice `json:"fromStore"`
+		AllowLoopback   bool                   `json:"allowLoopback"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
 	p, err := s.as(c).CreateConnectionProfile(c.r.Context(), lifecycle.ConnectionProfileInput{Name: in.Name, Adapter: in.Adapter,
-		Host: in.Host, Port: in.Port, Environment: in.Environment, Pins: in.Pins, TrustedRootsPEM: in.TrustedRootsPEM, Token: in.Token.value, AllowLoopback: in.AllowLoopback, Config: in.Config})
+		Host: in.Host, Port: in.Port, Environment: in.Environment, Pins: in.Pins, TrustedRootsPEM: in.TrustedRootsPEM, Token: lifecycle.Credential{Typed: in.Token.value, From: in.FromStore}, AllowLoopback: in.AllowLoopback, Config: in.Config})
 	if err != nil {
 		return failed(deviceAddressRefused(err))
 	}
@@ -971,17 +985,19 @@ func (s *Server) setConnectionCredential(c *call) (int, any, error) {
 	var in struct {
 		PortChange *lifecycle.DevicePortChange `json:"portChange"`
 		Token      secretField                 `json:"token"`
+		FromStore  *lifecycle.StoreChoice      `json:"fromStore"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
+	token := lifecycle.Credential{Typed: in.Token.value, From: in.FromStore}
 	if in.PortChange != nil {
-		if err := s.as(c).ChangeDevicePort(c.r.Context(), c.id(), *in.PortChange, in.Token.value); err != nil {
+		if err := s.as(c).ChangeDevicePort(c.r.Context(), c.id(), *in.PortChange, token); err != nil {
 			return failed(err)
 		}
 		return nothing()
 	}
-	if err := s.as(c).SetConnectionCredential(c.r.Context(), c.id(), in.Token.value); err != nil {
+	if err := s.as(c).SetConnectionCredential(c.r.Context(), c.id(), token); err != nil {
 		return failed(err)
 	}
 	return nothing()
@@ -999,21 +1015,22 @@ type replacementPlaceView struct {
 // request names the device and key that the check showed.
 func (s *Server) replaceDevice(c *call) (int, any, error) {
 	var in struct {
-		Host            string      `json:"host"`
-		Port            int         `json:"port"`
-		Pins            []string    `json:"pins"`
-		TrustedRootsPEM string      `json:"trustedRootsPem"`
-		Token           secretField `json:"token"`
-		Device          string      `json:"device"`
-		Key             string      `json:"key"`
-		Recorded        string      `json:"recorded"`
-		RecordedAddress string      `json:"recordedAddress"`
+		Host            string                 `json:"host"`
+		Port            int                    `json:"port"`
+		Pins            []string               `json:"pins"`
+		TrustedRootsPEM string                 `json:"trustedRootsPem"`
+		Token           secretField            `json:"token"`
+		FromStore       *lifecycle.StoreChoice `json:"fromStore"`
+		Device          string                 `json:"device"`
+		Key             string                 `json:"key"`
+		Recorded        string                 `json:"recorded"`
+		RecordedAddress string                 `json:"recordedAddress"`
 	}
 	if err := decode(c, &in); err != nil {
 		return failed(err)
 	}
 	out, err := s.as(c).ReplaceDevice(c.r.Context(), c.id(), lifecycle.DeviceReplacement{Host: in.Host, Port: in.Port, Pins: in.Pins,
-		TrustedRootsPEM: in.TrustedRootsPEM, Device: in.Device, Key: in.Key, Recorded: in.Recorded, Address: in.RecordedAddress}, in.Token.value)
+		TrustedRootsPEM: in.TrustedRootsPEM, Device: in.Device, Key: in.Key, Recorded: in.Recorded, Address: in.RecordedAddress}, lifecycle.Credential{Typed: in.Token.value, From: in.FromStore})
 	if why := cause.Of(err); why.Code == cause.DeviceRateLimited { // the console names the time to check again
 		return http.StatusConflict, map[string]any{"error": err.Error(), "cause": newCause(why, false, "warning")}, nil
 	} else if err != nil {
@@ -1187,7 +1204,17 @@ func (s *Server) putTrustedRoots(c *call) (int, any, error) {
 }
 
 func (s *Server) listAdapters(*call) (int, any, error) {
-	return ok(map[string]any{"adapters": s.Service.Adapters.Manifests()})
+	type view struct {
+		adapters.Manifest
+		// StoreFields are the parts of the credential that a secret store can fill.
+		StoreFields []string `json:"storeFields,omitempty"`
+	}
+	out := []view{}
+	for _, m := range s.Service.Adapters.Manifests() {
+		names, _ := lifecycle.CredentialParts(m)
+		out = append(out, view{m, names})
+	}
+	return ok(map[string]any{"adapters": out})
 }
 
 // ---- certificates ----

@@ -127,7 +127,7 @@ func splitKeyProblems(ctx context.Context, tx *sql.Tx, plan store.SplitSecretPla
 		if rows.Scan(&id, &certificate, &object, &purpose, &name) != nil {
 			return nil, nil, false
 		}
-		secret, err := keys.Get(ctx, tx, id, object, purpose)
+		secret, err := keys.Typed(ctx, tx, id, object, purpose) // calls no secret store
 		secret.Zero()
 		if (err != nil || plan != nil && plan[id] == store.SplitSecretUnknown) && !named[id] {
 			if certificate != "" { // the key of an order that did not lead to a version
@@ -192,6 +192,7 @@ const splitSecretOwners = `SELECT s.id,CASE s.purpose WHEN 'certificate-key' THE
 	(SELECT subject_id FROM main.jobs WHERE id=s.object_id AND subject_type='certificate'),(SELECT certificate_id FROM main.versions WHERE order_id=s.object_id),'')
 	ELSE '' END,s.object_id,s.purpose,coalesce((SELECT name FROM main.dns_profiles WHERE id=s.object_id),
 	(SELECT name FROM main.connection_profiles WHERE id=s.object_id),(SELECT name FROM main.ca_profiles WHERE id=s.object_id),
+	(SELECT name FROM main.secret_stores WHERE id=s.object_id),
 	(SELECT name FROM main.notification_channels WHERE id=s.object_id),(SELECT name FROM main.discovery_sources WHERE id=s.object_id),
 	(SELECT hostname FROM main.worker_hosts WHERE id=s.object_id),
 	(SELECT nullif(e.label,'')||' in '||p.name FROM main.acmes_eab e JOIN main.acmes_profiles p ON p.id=e.profile_id WHERE e.id=s.object_id),
@@ -213,6 +214,8 @@ func unreadableCredential(purpose, object, name string) httpapi.ConversionObject
 		return entry("Credential of the DNS provider "+name, "#settings/dns", "Choose Replace credential.")
 	case "device-token", "supplied_secret":
 		return entry("Credential of the connection "+name, "#consumers/connections/"+object, "Choose Replace credential.")
+	case "secret-store-sign-in":
+		return entry("Sign-in of the secret store "+name, "#settings/secret-stores", "Edit the store and enter the secret ID again.")
 	case "certificate_assertion":
 		return entry("Credential of the connection "+name, "#consumers/connections/"+object, "Prepare a replacement there and activate it. Discard one that is prepared already.")
 	case "acme-account-key", "acme-eab-hmac-key":

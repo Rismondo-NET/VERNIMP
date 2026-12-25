@@ -1346,11 +1346,44 @@ Open **Certificates → Add a certificate…**. **Not finished** lists each run 
 
 **Stop following this** and **Discard** delete only the record of the run. Certificates, consumers, bindings, approvals and jobs stay and are managed on their own pages. **History** records every change of a plan, the start with its names and places, each created object and the end. What the scheduler did for the author is marked **By the scheduler**.
 
+## Keep credentials in a secret store
+
+A credential of a DNS provider or a system can stay in OpenBao or HashiCorp Vault. VERNIMP then keeps only where it is, and reads it at every use. Typed credentials go on working as before, and you can mix both. The person who runs the store prepares a read-only access first: [Prepare OpenBao or HashiCorp Vault](SECRET-STORES.md).
+
+1. In the form that asks for the credential, open **Use a secret store** below the field. This is the case for a new DNS provider or system, for **Replace credential…**, and for a changed address or device.
+2. Choose the store. If there is none yet, **Add a secret store…** opens its form in the same place. What you typed stays. Saving a store signs in once.
+3. Enter the mount and the path, and choose **Test access**. VERNIMP names the fields of the secret, never a value. Check which field belongs to which part of the credential, and save.
+
+Only administrators see and change secret stores, and only they point a credential to one. All stores are under **Settings → Secret stores**, with what each one is read for. A store belongs to one tenant. Its address has to be in the [device networks](#manage-device-addresses) of the tenant. A store on the VERNIMP server itself (a loopback address) is not possible.
+
+If a credential cannot be read, nothing is sent to the system or the DNS provider. The order or the delivery tries again by itself with growing waits, and stops for a decision like after any other failure.
+
+| Message | What to do |
+| --- | --- |
+| The store did not answer, or is sealed or in maintenance | Start or unseal the store. Check the firewall between VERNIMP and the store. |
+| The certificate of the store is not trusted | Correct the address or the CA certificate of the store in **Settings → Secret stores**. |
+| The store leads to an address this server may not contact | Add the address to the device networks, or correct the address of the store. |
+| The address does not answer like OpenBao or Vault | Enter the address of the API, without a path. |
+| The store refused the sign-in | The secret ID has ended or was withdrawn, or the role ID is wrong. Ask for a new secret ID and enter it under **Change…**. What waits goes on at once. Until then VERNIMP itself signs in only every 20 minutes. |
+| The store refuses the sign-in without checking it | After several wrong sign-ins the store locks the role for about 15 minutes. Wait or have it [unlocked](SECRET-STORES.md#if-the-store-locks-the-role), then choose **Test…** in **Settings → Secret stores**. If it stays, check the namespace. |
+| The store does not let VERNIMP read the path | Add `read` for the path to the policy of the AppRole. |
+| No secret at this path, or it was deleted | Create or restore it in the store, or choose another path with **Replace credential…**. |
+| The secret does not have the field, or it is empty | Add the field in the store, or choose another field with **Replace credential…**. |
+| The field contains a colon | The system separates user and password with a colon. Use another value. |
+
+**A new value in the store** counts from the next use, without a step in VERNIMP. If a system refused the old value first, VERNIMP looks every five minutes for a newer version and goes on with it. It also continues the deliveries that stopped because of the refusal, under the rules of **Retry delivery**: only the latest delivery, with its approval and in the maintenance window. What has an unknown outcome or stopped for another reason waits for you, and so does an order that stopped at its DNS provider: open the certificate and choose **Retry issuing**.
+
+**Back to a typed credential**: choose **Replace credential…**, set **Secret store** to **None, I enter it here** and enter the value. A store that is still read for something cannot be deleted. VERNIMP names what uses it.
+
+**Backup and restore**: a backup holds the address, the role ID, the encrypted secret ID and the places, not the values. After a restore VERNIMP reads the values that the store has then.
+
+History records who added, changed, tested or deleted a store and who pointed a credential to one. It never holds a value.
+
 ## Check a device connection and resume stopped deliveries
 
 1. **Add connection** and the setup guide sign in to a new device right after saving it. For an existing device, choose **More → Test connection…** on its row or open its connection panel. The read uses the saved token, TLS trust and address policy. It records the device identity on first contact. Even in production this read requires no approval. It cannot prove write access or which certificate a listener serves.
 2. A failed test leaves the connection saved. If the device rejects the credential, further contact stops, and the alert, the delivery and the connection show the same two buttons. **Replace credential…** stores the new credential and checks it once. Production replacement requires a separate single-use approval. **Test the stored credential again…** checks the stored one once, for when the device refused it for another reason that is solved now. If the check fails, nothing is delivered.
-3. Both dialogs list the deliveries that the rejected credential stopped, with their destinations. After a successful check they continue, the oldest first. Clear **Continue the stopped deliveries after a successful check** if they should wait. A delivery that needs an approval, or whose destinations changed since you opened the dialog, stays stopped. The connection then shows how many wait: choose **Resume them…**, or open one and choose **Retry delivery…**. A delivery continues its original job with read-back before repeating a failed step. It never orders another certificate. The server never continues one by itself, so a credential that was replaced or tested through the API leaves them stopped.
+3. Both dialogs list the deliveries that the rejected credential stopped, with their destinations. After a successful check they continue, the oldest first. Clear **Continue the stopped deliveries after a successful check** if they should wait. A delivery that needs an approval, or whose destinations changed since you opened the dialog, stays stopped. The connection then shows how many wait: choose **Resume them…**, or open one and choose **Retry delivery…**. A delivery continues its original job with read-back before repeating a failed step. It never orders another certificate. The server continues one by itself only when the credential changed in a [secret store](#keep-credentials-in-a-secret-store). A credential that was replaced or tested through the API leaves them stopped.
 4. If the connection, job or bindings have changed, reload the consumer and review the current delivery. Paused, archived, rolled back, superseded and earlier versions are outside this shortcut. Check the delivery and the live endpoint on the consumer. History records the connection test, the credential replacement and each confirmed recovery separately. To undo a credential change, replace the current token with a valid one under the same approval rules.
 
 ## Correct a management address or move a consumer
