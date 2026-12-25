@@ -1157,10 +1157,10 @@ function Get-WorkerDirectory { return (Join-Path $PSScriptRoot 'state') }
 function Assert-WorkerStateTree { if (Test-Flag 'service') { throw 'state_subdirectory' } }
 function Read-WorkerIdentityState { if (Test-Flag 'unreadable') { throw 'state_file' }; return @{ key = 'key-name'; public_key = $(if (Test-Flag 'other') { 'new' } else { 'old' }) } }
 function Open-WorkerOperationLock { Note 'operation'; return [IO.File]::Open((Join-Path $PSScriptRoot 'state\operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-function Repair-WorkerJournal { Note 'repair'; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }
+function Repair-WorkerJournal { Note 'repair'; if (Test-Flag 'stuck') { throw 'journal_fault' }; [IO.File]::Delete((Join-Path $PSScriptRoot 'import')) }
 function Unregister-WorkerTask { Note 'unregister' }
-function Open-WorkerJournal { return [pscustomobject]@{ Import = $(if (Test-Flag 'import') { @{} }) } }
-function Get-WorkerUnsettled($Directory, $Journal) { if ($null -ne $Journal.Import) { 'An import is open.' }; if (Test-Flag 'open') { 'A change is open.' } }
+function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return [pscustomobject]@{ Import = $(if (Test-Flag 'import') { @{ fingerprint = 'abc' } }) } }
+function Get-WorkerUnsettled($Directory, $Journal) { if ($null -eq $Journal) { 'The records can''t be read.' } elseif ($null -ne $Journal.Import) { 'An import is open.' }; if (Test-Flag 'open') { 'A change is open.' } }
 function Enter-WorkerUninstall($Directory, $Clock, $Stop, $Unregister, $Operation) {
     Note 'enter'
     # What changed since the uninstaller read the identity, before the agent stops and after it.
@@ -1177,7 +1177,7 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
 '@)
         $run = {
             param([string[]] $flags, [hashtable] $switches = @{})
-            foreach ($name in @('calls.txt', 'service', 'import', 'open', 'late', 'unreadable', 'replaced', 'replaced late', 'other')) { [IO.File]::Delete("$folder/$name") }
+            foreach ($name in @('calls.txt', 'service', 'import', 'open', 'late', 'unreadable', 'replaced', 'replaced late', 'other', 'damaged', 'stuck')) { [IO.File]::Delete("$folder/$name") }
             foreach ($name in $flags) { [IO.File]::WriteAllText("$folder/$name", '') }
             [void](New-Item -ItemType Directory "$folder/state" -Force)
             foreach ($name in @('identity.json', 'journal.json')) { [IO.File]::WriteAllText("$folder/state/$name", '{}') }
@@ -1193,6 +1193,21 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         foreach ($name in [Management.Automation.Language.Parser]::ParseFile("$worker/Clear-WorkerHold.ps1", [ref]$null, [ref]$null).ParamBlock.Parameters.Name.VariablePath.UserPath) { $script:said | Should -BeLike "*with -$name *" }
         & $run @('open', 'import') @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;repair;key key-name;gone'
         $script:said | Should -BeLike 'Not settled. A change is open.*'
+        # Records that can't be read stop it before the agent does. With -Force it goes to the end and says so.
+        & $run @('damaged') | Should -BeExactly '1 operation;identity.json,journal.json'
+        $script:said | Should -BeExactly 'The records of the agent can''t be read, so a change can be unfinished. Nothing was removed. Check the services of this computer, then use -Force.'
+        & $run @('damaged') @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;key key-name;gone'
+        $script:said | Should -BeLike 'Not settled. The records can''t be read.*'
+        # An import that can't be undone is named, and everything stays for the next run.
+        & $run @('import', 'stuck') @{ Force = $true } | Should -BeExactly '1 enter;stop;operation;unregister;repair;identity.json,journal.json'
+        $script:said | Should -BeLike 'An unfinished certificate import can''t be undone: SHA-256 abc *'
+        # A record that can't be deleted is named, and the key stays, so that the next run can finish.
+        $protected = "$folder/state/protected.json"
+        [void](New-Item -ItemType Directory "$folder/state" -Force); [IO.File]::WriteAllText($protected, '{}'); [IO.File]::SetAttributes($protected, 'ReadOnly')
+        & $run @() @{ Force = $true } | Should -BeLike '1 enter;stop;operation;unregister;identity.json,*protected.json'
+        $script:said | Should -BeLike 'This file can''t be deleted: *protected.json The key of the agent is still there.*'
+        [IO.File]::SetAttributes($protected, 'Normal')
+        & $run @() @{ Force = $true } | Should -BeExactly '0 enter;stop;operation;unregister;key key-name;gone'
         # So does what the agent recorded until it stopped.
         & $run @('late') | Should -BeExactly '1 operation;enter;stop;identity.json,journal.json'
         $script:said | Should -BeLike 'An unfinished change is recorded.*'
