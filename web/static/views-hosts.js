@@ -253,20 +253,21 @@
     const pending = report && report !== 'blocked' && saved && report !== 'managed:' + saved;
     const current = report?.split(':')[1];
     const selected = (saved || current || '-').split('+');
+    // A saved service can always be kept or removed, also if the agent cannot take a new one or does not know it.
+    const offered = roleKeys.filter((k) => (current && knowsRole(h, k)) || (saved && selected.includes(k)));
     return panel('Windows service roles', html`
       ${!report ? html`<p>Roles not reported. Use the Windows agent service of version 1.1.35 or later. A scheduled task cannot receive role changes.</p>`
         : report === 'blocked' ? html`<p class="notice">Delivery to Windows services is stopped on this computer. To allow it again, a local administrator runs <code>VERNIMP-Setup.exe</code> there.</p>`
         : html`<p>${report.startsWith('local:') ? 'Local settings' : 'Agent confirmed'} · <strong>${roleNames(current)}</strong></p>`}
-      ${!current && saved && html`<p>Saved in the console · <strong>${roleNames(saved)}</strong>. This selection applies again when the agent can accept it.</p>
-        ${saved !== '-' && h.mode === 'deliver' && may('manage') && !api.isSample() && button('Revoke saved roles…', { action: 'review-host-roles', data: { id: h.id, revoke: 'all' } })}`}
+      ${!current && saved && html`<p>Saved in the console · <strong>${roleNames(saved)}</strong>. This selection applies again when the agent can accept it.</p>`}
       ${pending && html`<p class="notice" role="status">Saved in the console · ${roleNames(saved)}. Waiting for the agent to confirm.</p>`}
       ${h.mode !== 'deliver' ? html`<p>Inspect only is on. Allow delivery before changing service roles.</p>`
-        : may('manage') && current && !api.isSample() && html`<details class="destination" id="host-service-roles">
+        : may('manage') && offered.length > 0 && !api.isSample() && html`<details class="destination" id="host-service-roles">
           <summary>Edit service roles</summary>
           <fieldset><legend>Allow certificate changes on ${h.hostname}</legend>
-          ${roleKeys.filter((k) => knowsRole(h, k)).map((k) => html`<label class="${restartNotes[k] ? 'check dependent' : 'check'}"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}${roleNotes[k] && html`<small>${roleNotes[k]}</small>`}</span></label>`)}
-          <p>A shared SSTP certificate and RD Web Access also need IIS. RD Redirector also needs RDP listener.${!knowsRole(h, 'http_sys_app') && ' HTTP.sys applications need Windows agent 1.1.40 or later.'}${newServices(h)}</p>
-          ${knowsRole(h, 'sql_server') && html`<p>Only this selection can allow ${consoleOnly.filter((k) => knowsRole(h, k)).map((k) => providerLabels[k]).join(', ')}. The local settings of the computer never do.</p>`}
+          ${offered.map((k) => html`<label class="${restartNotes[k] ? 'check dependent' : 'check'}"><input type="checkbox" name="service-role" value="${k}" ${selected.includes(k) && html`checked`} /><span>${providerLabels[k]}${roleNotes[k] && html`<small>${roleNotes[k]}</small>`}</span></label>`)}
+          ${!current ? html`<p>You can only remove services until the agent can accept a new selection.</p>` : html`<p>A shared SSTP certificate and RD Web Access also need IIS. RD Redirector also needs RDP listener.${!knowsRole(h, 'http_sys_app') && ' HTTP.sys applications need Windows agent 1.1.40 or later.'}${newServices(h)}</p>
+          ${knowsRole(h, 'sql_server') && html`<p>Only this selection can allow ${consoleOnly.filter((k) => knowsRole(h, k)).map((k) => providerLabels[k]).join(', ')}. The local settings of the computer never do.</p>`}`}
           <p>Uncheck a service to stop future changes. Installed certificates stay in place. Store-only delivery is separate.</p>
           ${button('Review changes…', { action: 'review-host-roles', data: { id: h.id } })}
           </fieldset></details>`}`, { id: 'windows-service-roles' });
@@ -274,9 +275,9 @@
 
   V.actions.register('review-host-roles', (el) => {
     const h = getHost(el.dataset.id);
-    const revoke = el.dataset.revoke === 'all' && h?.windows_roles && h.windows_roles !== '-';
-    if (!may('manage') || h?.mode !== 'deliver' || (!revoke && !h.windows_role_report?.includes(':')) || h.linux) return;
-    const selected = revoke ? [] : [...el.closest('fieldset').querySelectorAll('input[name="service-role"]:checked')].map((e) => e.value);
+    const now = !!h?.windows_role_report?.includes(':');
+    if (!may('manage') || h?.mode !== 'deliver' || (!now && !h.windows_roles) || h.linux) return;
+    const selected = [...el.closest('fieldset').querySelectorAll('input[name="service-role"]:checked')].map((e) => e.value);
     const roles = roleKeys.filter((k) => selected.includes(k) && (!restartNotes[k] || selected.includes(k.replace(/_restart$/, '')))).join('+') || '-';
     const previous = h.windows_roles || '';
     if (roles === previous) return toast('The selected roles are already saved.');
@@ -290,9 +291,11 @@
         <p>Allow changes to <strong>${roleNames(roles)}</strong></p>
         ${!previous && report.startsWith('local:') && html`<p class="notice">Older agents did not distinguish a local refusal from permission that was never set. Confirm that this computer should accept the selected roles. A local block set of version 1.1.35 or later still takes priority.</p>`}
         ${roleImpact(previous || report.split(':')[1], roles, V.current.data.services)}
-        <p>The console will control these service roles. A previously approved delivery may use them on the next check-in. This does not approve any new delivery.</p>`,
+        <p>${now ? 'The console will control these service roles. A previously approved delivery may use them on the next check-in.'
+          : roles === '-' ? 'No service role comes back when the agent can accept the selection again.'
+          : 'The remaining services apply again when the agent can accept the selection.'} This does not approve any new delivery.</p>`,
       request: () => ['setHostRoles', { params: { id: h.id }, body: { roles, previous, report } }],
-      done: revoke ? 'Saved roles revoked. Existing certificates remain in place.' : 'Roles saved. Refresh this computer after the next agent check-in to confirm.', after: () => V.app.reload(),
+      done: !now ? 'Roles saved. Installed certificates stay in place.' : 'Roles saved. Refresh this computer after the next agent check-in to confirm.', after: () => V.app.reload(),
     });
   });
 

@@ -604,15 +604,36 @@ test('Windows service changes distinguish the last report from a saved policy an
   assert.doesNotMatch(render(), /Waiting for the agent/);
   host.windows_role_report = 'blocked';
   assert.match(render(), /Service changes blocked/);
-  assert.match(render(), /Revoke saved roles/);
-  V.actions.run('review-host-roles', { dataset: { id: 'one', revoke: 'all' } });
+  // A stopped agent takes nothing new. The page offers only what is saved, to remove one or all of it.
+  const offered = () => [...render().matchAll(/name="service-role" value="([a-z_]+)"( checked)?/g)].map(m => m[1] + (m[2] || ''));
+  const save = (...values) => V.actions.run('review-host-roles', { dataset: { id: 'one' }, closest: () => ({ querySelectorAll: () => values.map(value => ({ value })) }) });
+  host.windows_roles = 'iis+ldaps';
+  assert.deepEqual(offered(), ['iis checked', 'ldaps checked']);
+  assert.match(render(), /You can only remove services/);
+  assert.doesNotMatch(render(), /RD Redirector also needs/);
+  save('iis');
+  assert.equal(review.request()[1].body.roles, 'iis');
+  assert.match(review.body.text, /remaining services apply again when the agent can accept/);
+  save();
   assert.equal(review.request()[1].body.roles, '-');
   assert.equal(review.request()[1].body.report, 'blocked');
-  assert.doesNotMatch(review.body.text, /Older agents/);
-  assert.doesNotMatch(render(), /Edit service roles/);
+  assert.match(review.body.text, /No service role comes back/);
+  assert.doesNotMatch(review.body.text, /Older agents|next check-in/);
   host.windows_role_report = '';
   assert.match(render(), /Roles not reported/);
-  assert.doesNotMatch(render(), /Edit service roles/);
+  assert.deepEqual(offered(), ['iis checked', 'ldaps checked']);
+  for (const none of ['-', undefined]) {
+    host.windows_roles = none;
+    assert.doesNotMatch(render(), /Edit service roles/);
+  }
+  // An older agent does not know AD FS. Removing LDAPS keeps it.
+  host.windows_roles = 'adfs+iis+ldaps';
+  host.windows_role_report = 'managed:iis+ldaps';
+  assert.ok(offered().includes('adfs checked'));
+  save('adfs', 'iis');
+  assert.equal(review.request()[1].body.roles, 'adfs+iis');
+  host.windows_roles = 'ldaps';
+  assert.ok(!offered().includes('adfs'));
   host.windows_role_report = 'managed:ldaps';
   const viewer = consoleFor('viewer', ['model', 'pieces', 'views-hosts']);
   assert.doesNotMatch(viewer.views.host.render(data).text, /Edit service roles/);
