@@ -227,12 +227,12 @@ Devices can enroll through a SCEP or EST profile and get their certificate from 
 
 **Client authentication needs care.** With **Supply in the request**, whoever may enroll chooses the name, and Windows can accept the certificate as the sign-in of the account with that name. VERNIMP checks every request against the profile, and the agent checks it again. Any other account with **Enroll** goes around both. Allow user principal names only where they are needed.
 
-**Domain sign-in and KB5014754.** Domain controllers accept a certificate for sign-in only with a strong mapping. AD CS adds the security identifier of the account by itself only when it builds the subject from Active Directory, not with **Supply in the request**. VERNIMP and the agent refuse a request that brings this extension (`1.3.6.1.4.1.311.25.2`), because the device could name any account. Devices that sign in to Active Directory therefore need one of these:
+**Domain sign-in.** Active Directory needs a [strong mapping to the account (KB5014754)](https://support.microsoft.com/en-us/servicing/os/windows-server/2022/05/kb5014754-certificate-based-authentication-changes-on-windows-domain-controllers). With **Supply in the request**, you cannot rely on AD CS to add the account's security identifier (SID). VERNIMP and the agent refuse a request that supplies the SID extension (`1.3.6.1.4.1.311.25.2`). Use one of these mappings.
 
-- With Intune, a URI in the alternative name: `tag:microsoft.com,2022-09-14:sid:{{OnPremisesSecurityIdentifier}}`. Allow it with the URI prefix `tag:microsoft.com,2022-09-14:sid:` in the profile and in `uri_prefixes` of the local file on the agent. A longer prefix with the identifier of your domain is safer. Allow it only together with **Microsoft Intune** as authorization, because Intune confirms the content of each request. With a challenge, a device could name any account.
-- An explicit mapping in `altSecurityIdentities` of the account.
+- For a synchronized user or a hybrid-joined Windows device, set the [Intune URI alternative name](https://learn.microsoft.com/en-us/intune/intune-service/protect/certificates-profile-scep) to `{{OnPremisesSecurityIdentifier}}`. Intune adds the tag. Allow `tag:microsoft.com,2022-09-14:sid:` only with **Microsoft Intune** authorization, both in the profile and in the agent's `uri_prefixes`. A prefix ending partway through the SID never matches.
+- Have the domain administrator set an explicit strong mapping, such as issuer and serial number, in the account's `altSecurityIdentities`.
 
-Certificates for Wi-Fi, VPN or 802.1X that a RADIUS server checks without Active Directory do not need this.
+For [user sign-in with NPS](../DEVICE-CERTIFICATES.md#user-sign-in-with-nps), check domain trust, the issuing CA in NTAuth and access to the revocation list even when a VERNIMP CA signs the certificate. A RADIUS server that checks certificates without Active Directory does not need an AD mapping.
 
 ### VERNIMP CA
 
