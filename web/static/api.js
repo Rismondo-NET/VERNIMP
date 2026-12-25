@@ -636,6 +636,9 @@ ${JSON.stringify(body)}`);
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
   async function call(name, { params = {}, query, body, idempotencyKey, signal } = {}) {
+    // The static public demo has no server: only its fixture answers, and only a read.
+    if (globalThis.document?.documentElement?.dataset?.publicDemo === 'true' && !(sample && ENDPOINTS[name]?.[0] === 'GET'))
+      throw new ApiError('The public demo is read-only: nothing was sent and nothing changed.', { sample: true });
     const chosen = name === 'tenantFile' && files.get(params.kind);
     const customerReport = chosen && /^customerReport/.test(params.kind);
     const file = chosen && [chosen[0], chosen[1], chosen[2]?.replace('{platform}', params.platform), chosen[3]];

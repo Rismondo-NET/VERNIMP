@@ -585,7 +585,7 @@ test('the sample shows its one failure once and adds up', () => {
   assert.equal(rows(page).filter((row) => row.includes('vpn.example.test')).length, 1);
   assert.match(text(rows(page)[1]), /^portal\.example\.test is not issued yet Its first certificate is missing\. .*Open certificate$/);
   assert.match(text(rows(page)[0]), /^vpn\.example\.test was not delivered to VPN gateway/);
-  assert.match(text(card(page, 'panel-renews')), /^Coming up .*1 of 4 renews by itself\. The other 3: 1 in the list above, 1 after an approval, 1 without a planned renewal/);
+  assert.match(text(card(page, 'panel-renews')), /^Coming up .*2 of 4 renew by themselves\. The other 2: 1 in the list above, 1 without a planned renewal/);
   assert.match(text(card(page, 'panel-done')), /fw\.example\.test was delivered to Edge firewall, seen live/);
 });
 

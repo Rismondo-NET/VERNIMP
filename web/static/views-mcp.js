@@ -76,6 +76,8 @@
   }
 
   const readAgain = () => V.app.reload({ behind: true }); // the list, also while a dialog is open
+  const demoNote = () => V.app.publicDemo && html`<p class="muted">The public demo creates no tokens.</p>`;
+  const newToken = (data) => !V.app.publicDemo && button('New token…', { action: 'new-mcp-token', tone: 'primary', data });
   const footer = (host) => $('.form-actions', host).classList.add('dialog-footer'); // as in every other dialog
 
   function linkedApproval() {
@@ -275,7 +277,8 @@
   });
 
   // The server refuses to change such a token with the same sentence.
-  const REPLACE = 'This token was made before permissions and cannot be changed. Make a new token, switch the client to it, then revoke this one.';
+  const OLDER = 'This token was made before permissions and cannot be changed.';
+  const REPLACE = `${OLDER} Make a new token, switch the client to it, then revoke this one.`;
   /** Whose token it is and how long it works, and with `all` also what it can do. */
   function about(t, all) {
     const granted = (from) => from.filter((o) => t.beforeScopes ? !o.needs || !V.ui.inTenant() : t.scopes.includes(o.value));
@@ -299,10 +302,11 @@
     const ended = !!tokenEnd(token);
     if (ended || token.beforeScopes || !may('manage')) {
       const root = openModal(html`${heading}
-        <p>${ended ? 'This token no longer works.' : token.beforeScopes ? REPLACE : 'Only an administrator can change them.'}</p>
+        <p>${ended ? 'This token no longer works.' : token.beforeScopes ? (V.app.publicDemo ? OLDER : REPLACE) : 'Only an administrator can change them.'}</p>
+        ${!ended && token.beforeScopes && demoNote()}
         ${about(token, true)}
         <div class="dialog-footer"><button type="button" data-close>Close</button>
-          ${!ended && token.beforeScopes && button('New token…', { action: 'new-mcp-token', tone: 'primary', data: { user: token.userId } })}</div>`);
+          ${!ended && token.beforeScopes && newToken({ user: token.userId })}</div>`);
       $('[data-close]', root).onclick = closeModal;
       $('#modal-title', root).focus();
       return;
@@ -402,7 +406,7 @@
     },
     render({ enabled, endpoint, examples, tokens, approval, labApprovalRequired, productionApprovalRequired, directoryVerificationDays }) {
       return html`${V.settingsTitle('mcp', 'Connect an MCP client. Each token has its own permissions.',
-        button('New token…', { action: 'new-mcp-token', tone: 'primary' }))}
+        demoNote() || newToken())}
         ${approval && panel('Approval requested', html`<p>Review the action and the objects it affects before granting permission.</p>
           ${button('Review approval…', { action: 'review-mcp-approval', allowed: may('manage'), reason: roleReason('manage') })}`)}
         ${panel('Connection', html`

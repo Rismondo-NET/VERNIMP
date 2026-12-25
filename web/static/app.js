@@ -10,7 +10,34 @@
   const app = (V.app = { session: null, mode: 'live', expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
   const current = (V.current = { name: '', params: {}, data: null, json: '', token: 0, loadedAt: 0 });
 
-  const sampleRequested = () => new URLSearchParams(location.search).has('sample');
+  // Only the static build sets this, in its own copy of index.html. No address and no stored value can.
+  const publicDemo = document.documentElement?.dataset?.publicDemo === 'true';
+  app.publicDemo = publicDemo;
+  if (publicDemo) {
+    // The one rule for the whole demo: no field here takes a password, a secret or a file, whichever view draws it and
+    // however a visitor got there. The view keeps its elements. The visitor sees a sentence in place of the form.
+    const TAKES = 'input[type=password], input[type=file], textarea.secret-text';
+    const closeFields = () => document.querySelectorAll(TAKES).forEach((field) => {
+      const box = (!field.matches(':disabled') && field.form) || field.closest('.field, label') || field;
+      const name = box !== field.form && box.querySelector('label')?.firstChild.textContent.trim();
+      const focused = box.contains(document.activeElement);
+      field.value = '';
+      field.classList.remove('secret-text');
+      if (field.matches('input')) field.type = 'hidden';
+      field.disabled = true;
+      if (box.hidden) return;
+      box.hidden = true;
+      const note = document.createElement('p');
+      note.className = 'notice';
+      note.dataset.demoClosed = '';
+      note.tabIndex = -1;
+      note.textContent = `${name ? `“${name}”` : 'This part'} is closed in the public demo. On a server it asks for a password, a secret or a file. The demo takes none of them.`;
+      box.before(note);
+      if (focused) note.focus();
+    });
+    new MutationObserver(closeFields).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ['type'] });
+  }
+  const sampleRequested = () => publicDemo || new URLSearchParams(location.search).has('sample');
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
@@ -1865,7 +1892,13 @@
     $('#sidebar-status').textContent = who;
     $('#sidebar-status').title = who; // a long version string is cut with an ellipsis; the whole string is here
     $('.status-dot').classList.toggle('offline', app.mode === 'sample');
-    if (app.mode === 'sample')
+    if (publicDemo) {
+      const { demoTag, demoCommit } = document.documentElement.dataset;
+      put($('#banners'), html`<div class="banner">
+        <span><strong>Public demo.</strong> All data is fictional and read-only. Nothing you press is sent.</span>
+        <span id="demo-source">${demoTag ? html`Release <strong>${demoTag}</strong> · Commit <code title="${demoCommit}">${demoCommit.slice(0, 12)}</code>` : 'Local working tree build'}</span>
+      </div>`);
+    } else if (app.mode === 'sample')
       put($('#banners'), html`<div class="banner" role="status"><strong>Sample data.</strong> Nothing shown here is real and nothing you press is sent. <a href="${location.pathname}">Leave sample mode</a></div>`);
     else if (!resumed) put($('#banners'), closedTenants(session));
     if (resumed) {
@@ -1904,7 +1937,7 @@
   api.on('unauthorized', expire);
 
   async function loadSample() {
-    await new Promise((resolve, reject) => {
+    if (!V.sample) await new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'sample.js';
       script.onload = resolve;
@@ -1925,6 +1958,8 @@
       try {
         return await enter(await loadSample());
       } catch (error) {
+        if (publicDemo) return showGate(html`<div class="gate-panel" role="alert"><h1>The demo could not open</h1>
+          <p>Its sample data did not load. Try again.</p><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
         return showUnreachable(error);
       }
     }
@@ -1975,7 +2010,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     takeSetupLink(); // first: nothing may see or send the token
-    if (location.protocol !== 'file:') {
+    if (location.protocol !== 'file:' && !publicDemo) {
       // A manifest cannot be fetched from disk, so it is only linked when served.
       const link = document.createElement('link');
       link.rel = 'manifest';
