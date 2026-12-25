@@ -770,7 +770,7 @@ function Get-OwnedWorkerTask { if (Test-Flag 'task') { return @{} } }
 function Get-WorkerSystemFolder { return $PSScriptRoot }
 function Get-WorkerLocalFqdn { return 'server.example.test' }
 function Initialize-WorkerTls {}
-function Get-SetupKept { if (Test-Flag 'state\identity.json') { return @{ Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Key = $(if (Test-Flag 'rejoined') { 'another-key-of-the-agent' } else { 'reviewed-key-of-the-agent' }); Roots = @(('c' * 64), [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'state\identity.json'))) } } }
+function Get-SetupKept { if (Test-Flag 'state\identity.json') { return @{ Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Key = $(if (Test-Flag 'rejoined') { 'another-key-of-the-agent' } else { 'reviewed-key-of-the-agent' }); Confirmed = !(Test-Flag 'inconsistent'); Roots = @(('c' * 64), [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'state\identity.json'))) } } }
 function Read-SetupConfiguration([string] $Path) { if (Test-Flag 'broken') { throw 'setup_file' }; if ($Path -cne 'C:\Setup\vernimp-setup.json') { throw 'path' }; return @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = ('b' * 64) } }
 function Get-SetupSettings([string] $ServerUrl, [string] $Root) { Note "load $ServerUrl"; if (Test-Flag 'load') { throw [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'load')) }
     # While the settings load, the computer can get another agent.
@@ -786,7 +786,7 @@ function Get-SetupDone { return @{ Step = 'Done' } }
 function Get-SetupDeliveryConsent { return @{ Step = 'Delivery' } }
 function Set-SetupDeliveryConsent($Directory, $Allow, $Fields) { Note "delivery $Allow $($Fields.Confirmation)"; return @{ Step = 'Delivery' } }
 function Open-WorkerOperationLock { if (Test-Flag 'busy') { throw 'in use' }; return [IO.MemoryStream]::new() }
-function Open-WorkerJournal { throw 'not here' }
+function Open-WorkerJournal { if (Test-Flag 'damaged') { throw 'journal_invalid' }; return @{ Import = $null } }
 function Get-WorkerUnsettled($Directory, $Journal) { if (Test-Flag 'open') { 'One change is open.'; 'Another one too.' } }
 function Get-WorkerRequestReceipts {}
 function Get-WorkerFileHash([string] $Path) { return [string](Test-Flag 'open') }
@@ -795,7 +795,7 @@ function Move-SetupAside($Directory, $Operation, $Key) { if (!$Operation.CanRead
 function Install-SetupService { Note 'install'; if (Test-Flag 'blocked') { throw 'service_blocked' } }
 function Add-SetupTrayResult($Result) { return $Result }
 function Get-SetupUpdate { if (Test-Flag 'old') { return @{ Step = 'Update'; From = '1.1.42'; To = '1.1.43' } } }
-function Get-SetupServiceIdentity { if (!(Test-Flag 'waiting')) { throw 'service_identity_active' }; return @{ Key = 'd' * 64; Name = 'server.example.test'; Address = 'https://old.example.test:8444/' } }
+function Get-SetupServiceIdentity { if (!(Test-Flag 'waiting')) { throw 'service_identity_active' }; return @{ Key = $(if (Test-Flag 'swapped') { 'another-key-of-the-agent' } else { 'reviewed-key-of-the-agent' }); Name = 'server.example.test'; Address = 'https://old.example.test:8444/' } }
 function Get-SetupIdentity { return @{ Key = 'd' * 64; Name = 'server.example.test'; Address = 'https://old.example.test:8444/'; Ready = $false; Sent = $true } }
 function Get-SetupMarker { return @{ Key = 'd' * 64; Adoption = $true } }
 function Get-SetupLdapsConsent { if (Test-Flag 'dc') { return @{ Step = 'Ldaps' } } }
@@ -875,7 +875,7 @@ function Clear-SetupMarker { Note 'clear' }
                 'service own old' = 'Update'; 'service own' = 'Adcs'; 'service own dc' = 'Ldaps'
                 # Reopened while the computer waits for its confirmation: the page with the match code, not a question.
                 'service own waiting' = 'Waiting'; 'service own waiting setup_unreachable' = 'Waiting'; 'task own' = 'Review'; 'task own setup_unreachable' = 'Review'
-                'own' = 'Return'; 'own setup_unreachable' = 'Return'
+                'own' = 'Return'; 'own setup_unreachable' = 'Return'; 'own damaged' = 'Failure'
                 'own refused' = 'Again'; 'service own refused' = 'Again'; 'service own old refused' = 'Again'; 'service own refused disabled' = 'Again'; 'task own refused' = 'Again'; 'service own refused open' = 'Again'; 'service own refused busy' = 'Failure'
                 'other' = 'Other'; 'service other' = 'Other'; 'service other old' = 'Other'; 'service other waiting' = 'Other'; 'task other' = 'Other'
                 'other refused' = 'Other'; 'service other refused' = 'Other'; 'other setup_unknown' = 'Other'
@@ -906,7 +906,7 @@ function Clear-SetupMarker { Note 'clear' }
                         'Unreadable' {
                             $result.File | Should -BeExactly (Join-Path $folder 'state\identity.json')
                         }
-                        'Failure' { if ($state -cmatch 'busy') { $result.Message | Should -BeLike '*is working right now. Nothing was changed. Run setup again in a minute.' } elseif ($state -cne 'task') { $result.Message | Should -Match 'its data is gone from .*Nothing was changed.*Uninstall VERNIMP Agent in Windows' } }
+                        'Failure' { if ($state -cmatch 'busy') { $result.Message | Should -BeLike '*is working right now. Nothing was changed. Run setup again in a minute.' } elseif ($state -cmatch 'damaged') { $result.Message | Should -BeLike '*can''t read the records of the agent in *Nothing was changed.*remove the agent completely*' } elseif ($state -cne 'task') { $result.Message | Should -Match 'its data is gone from .*Nothing was changed.*Uninstall VERNIMP Agent in Windows' } }
                     }
                     $seen++
                 }
@@ -916,11 +916,11 @@ function Clear-SetupMarker { Note 'clear' }
 
         It 'changes nothing when the root of the agent is another one than on the page before' {
             $server = @{ ServerUrl = 'https://new.example.test:8444/'; Fingerprint = 'b' * 64 }
-            $data = { @{ Server = $server; Name = 'server.example.test'; RootConfirmed = $true; Code = [Security.SecureString]::new(); Key = $(if ($phase -ceq 'SetAside') { 'reviewed-key-of-the-agent' } else { 'd' * 64 }); Records = $(if ($phase -ceq 'SetAside') { $script:Seen.Records }); Confirmation = 'INITIALIZE' } }
+            $data = { @{ Server = $server; Name = 'server.example.test'; RootConfirmed = $true; Code = [Security.SecureString]::new(); Key = $(if ($phase -cin @('SetAside', 'Look')) { 'reviewed-key-of-the-agent' } else { 'd' * 64 }); Records = $(if ($phase -ceq 'SetAside') { $script:Seen.Records }); Confirmation = 'INITIALIZE' } }
             # Each phase on the computer that it is meant for, and what it then does.
             $phases = [ordered]@{
                 Enrol = @('', "enrol https://new.example.test:8444/ $('b' * 64);marker;install;clear;"); Install = @('task own', 'install;clear;'); Update = @('service own old', 'install;')
-                Return = @('own', 'install;'); SetAside = @('service own refused', 'load https://new.example.test:8444/;aside;')
+                Look = @('service own waiting', ''); Return = @('own', 'install;'); SetAside = @('service own refused', 'load https://new.example.test:8444/;aside;')
                 AllowLdaps = @('service own dc', 'ldaps;'); RevokeLdaps = @('service own dc', 'ldaps;'); AllowAdcs = @('service own', 'adcs;'); RevokeAdcs = @('service own', 'adcs;')
                 AllowDelivery = @('service own dc', 'delivery True INITIALIZE;'); RevokeDelivery = @('service own dc', 'delivery False INITIALIZE;')
                 ShowLdaps = @('service own dc', ''); ShowAdcs = @('service own dc', ''); ShowDelivery = @('service own dc', '')
@@ -948,6 +948,23 @@ function Clear-SetupMarker { Note 'clear' }
             Set-Computer ''
             $unconfirmed = & $data; $unconfirmed.RootConfirmed = $false
             "$((Invoke-Phase 'Enrol' $unconfirmed).Step) $script:Calls" | Should -BeExactly 'Correct '
+        }
+
+        It 'goes on from the page that waits when the computer was confirmed, and to no page about permissions' {
+            $server = (Invoke-Phase 'Server' $sources.name).Server
+            foreach ($state in @('service own waiting', 'service own', 'service own dc', 'service own old')) {
+                Set-Computer $state
+                "$state`: $((Invoke-Phase 'Look' @{ Server = $server; Key = 'reviewed-key-of-the-agent' }).Step) $script:Calls" | Should -BeExactly "$state`: $(if ($state -cmatch 'waiting') { 'Waiting' } else { 'Done' }) "
+                # Another agent of the same server is not the one that the page is about.
+                $other = Invoke-Phase 'Look' @{ Server = $server; Key = 'key-of-the-agent-before' }
+                "$($other.Step) $($other.Message) $script:Calls" | Should -BeExactly 'Failure Another agent took the place of this one while this page was open. Nothing was changed. Run setup again. '
+            }
+            # Replaced while setup read it, or a file that says neither: no match code of another agent, and no success.
+            foreach ($state in @('service own waiting swapped', 'service own inconsistent')) {
+                Set-Computer $state
+                $none = Invoke-Phase 'Look' @{ Server = $server; Key = 'reviewed-key-of-the-agent' }
+                "$state`: $($none.Step) $($none.Message)" | Should -BeLike "$state`: Failure Setup could not read whether this computer was confirmed.*"
+            }
         }
 
         It 'sets a refused agent aside only as the page showed it, and installs a kept one again' {
@@ -1449,6 +1466,9 @@ try {
     Assert-Tray @{ Step = 'Done'; Tray = 'Running' } 'The VERNIMP tray is already running.' $false
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed'; TrayCommand = $command } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $true
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed' } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $false
+    # The last page keeps what an earlier page of the same setup said about the tray. A setup that never started it has only the general note.
+    Assert-Tray @{ Step = 'Done' } 'Setup could not start the VERNIMP tray.' $false
+    $state.Tray = $null
     Assert-Tray @{ Step = 'Done' } 'The tray starts at the next Windows sign-in.' $false
     Assert-Tray @{ Step = 'Submitted'; Key = ('e' * 64); Name = 'server.example.test'; Address = 'https://worker.example.test:8444/'; Adoption = $true; Sent = $true; Tray = 'Unconfirmed'; TrayCommand = $command } 'Setup asked Windows to start the VERNIMP tray but could not confirm that it is running.' $true
     if ($controls.Heading.Text -cne 'Confirm this computer in VERNIMP' -or $controls.MatchCode.Text -cne 'EEEE EEEE EEEE EEEE') { throw 'submitted identity' }

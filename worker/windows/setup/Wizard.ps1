@@ -139,7 +139,7 @@ function New-SetupWindow([string] $Folder) {
 
 # Next is the step of the action button. Permission is the one step that a page about a permission offers. Stop is a
 # second one, only beside allowing delivery. Other and Delivery show another such page. Empty means that there is none.
-$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Stop = ''; Other = ''; Delivery = ''; Server = $null; Key = ''; Open = ''; Scale = 1.0; Shown = 0 }
+$state = @{ ExitCode = 1602; Busy = $false; Next = 'Server'; Permission = ''; Stop = ''; Other = ''; Delivery = ''; Server = $null; Key = ''; Open = ''; Scale = 1.0; Shown = 0; Watch = $null; Tray = $null }
 $window = New-SetupWindow $PSScriptRoot
 $controls = @{}
 foreach ($name in @('Heading','StateRow','StateShape','State','Intro','Ask','Address','Fingerprint',
@@ -156,6 +156,8 @@ $permissions = @('AllowLdaps','RevokeLdaps','AllowAdcs','RevokeAdcs','AllowDeliv
 $panels = @('Ask','Connect','Match','Facts','Review','Roots','FileRow','Advice','Ldaps','Adcs','Delivery','Tray','DcNote')
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+$watch = [Windows.Threading.DispatcherTimer]::new()
+$watch.Interval = [TimeSpan]::FromSeconds(2)
 
 # **Names of the console** in a text are set in semibold. No text, no line.
 function Set-SetupText($Block, [string] $Text) {
@@ -274,6 +276,19 @@ function Show-SetupTray($Result) {
     $controls.TrayCommand.Text = if ($offer) { $command } else { '' }
     $controls.TrayCommandBox.Visibility = if ($offer) { 'Visible' } else { 'Collapsed' }
     $controls.Tray.Visibility = 'Visible'
+}
+
+# The page that waits for the confirmation goes on by itself: the agent writes its identity when it was confirmed.
+function Watch-SetupIdentity($Result) {
+    $state.Watch = $Result['Watch']
+    if ($state.Watch) { $state.Watch.Key = $Result.Key; $watch.Start() }
+}
+function Test-SetupWatch {
+    if ($state.Busy) { return }
+    # A file that can't be looked at ends the waiting too: the step then says why.
+    try { if ([IO.File]::GetLastWriteTimeUtc($state.Watch.File) -eq $state.Watch.Time) { return } } catch { }
+    $watch.Stop()
+    Start-SetupStep 'Look'
 }
 
 # What is left to do on a domain controller. Without $Text nothing is.
@@ -398,11 +413,14 @@ function Set-SetupResult($Result) {
     foreach ($name in $panels) { $controls[$name].IsEnabled = $true }
     Set-SetupStatus ''
     $focus = ''
+    # What happened to the tray stays true on the page after the confirmation.
+    if ($Result['Tray']) { $state.Tray = $Result }
     $new = $Result.Step -notin @('Server', 'Correct', 'Pending')
     if ($new) {
         # Every page starts from the same state. These three stay on the page that is open.
         foreach ($name in $panels) { $controls[$name].Visibility = 'Collapsed' }
         $state.ExitCode = 1602
+        $watch.Stop()
         Clear-SetupOffer
         Set-SetupState 'State' '' ''
         Set-SetupText $controls.Intro ''
@@ -553,6 +571,7 @@ function Set-SetupResult($Result) {
             }
             Show-SetupTray $Result
             Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
+            Watch-SetupIdentity $Result
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
         }
@@ -566,6 +585,8 @@ function Set-SetupResult($Result) {
             $controls.Heading.Text = 'Confirm this computer in VERNIMP'
             Set-SetupState 'State' 'Wait' 'Waiting for approval'
             Set-SetupText $controls.Intro ($confirmIn + $mayClose)
+            if ($state.Tray) { Show-SetupTray $state.Tray }
+            Watch-SetupIdentity $Result
             Show-SetupDcNote $(if ($Result['DomainController']) { $dcLater })
             $controls.Action.Visibility = 'Collapsed'
             $controls.CloseSetup.Content = 'Close'
@@ -603,7 +624,7 @@ function Set-SetupResult($Result) {
                 } else {
                     Set-SetupText $controls.Intro 'Setup could not confirm the connection yet. In VERNIMP, open **Systems**, **Agents** and check the latest contact of this computer. The agent keeps trying by itself.'
                 }
-                Show-SetupTray $Result
+                Show-SetupTray $(if ($state.Tray) { $state.Tray } else { $Result })
                 if ($Result['Delivery']) {
                     $state.Other = 'ShowDelivery'
                     Show-SetupDcNote $(if ($Result.Delivery -ceq 'Stopped') { 'Delivery to Windows services is stopped on this computer, LDAPS included. If VERNIMP is to renew the LDAPS certificate, choose **Delivery...** and allow it there.' }
@@ -658,11 +679,12 @@ function Start-SetupStep([string] $Phase) {
     # Every phase gets the server that the first one found, and compares it with the agent again.
     $state.Fields = @{ Server = $state.Server }
     if ($Phase -cin $permissions) { $state.Fields.Key = $state.Key } # of the agent on the page
+    if ($Phase -ceq 'Look') { $state.Fields.Key = $state.Watch.Key }
     if ($Phase -eq 'Server') {
         if ($controls.Ask.Visibility -eq 'Visible') { $state.Fields.Address = $controls.Address.Text; $state.Fields.Fingerprint = $controls.Fingerprint.Text }
         if ($Program) { $state.Fields.Program = $Program }
         if ($SetupFile) { $state.Fields.SetupFile = $SetupFile }
-    } elseif ($Phase -eq 'Check') {
+    } elseif ($Phase -in @('Check', 'Look')) {
         Set-SetupStatus 'Checking this computer...'
     } elseif ($Phase -eq 'Enrol') {
         Set-SetupStatus $(if ($controls.Code.SecurePassword.Length -gt 0) { 'Checking the root certificate and connecting...' } else { 'Checking the root certificate and sending the request...' })
@@ -726,6 +748,7 @@ function Complete-SetupStep {
     Set-SetupResult $result
 }
 $timer.Add_Tick({ Complete-SetupStep })
+$watch.Add_Tick({ Test-SetupWatch })
 # After a refused value Enter answers again once something was changed.
 $edited = { $controls.Action.IsDefault = $state.Next -ceq 'Enrol'; Update-SetupAction }
 $controls.Code.Add_PasswordChanged($edited)
@@ -780,7 +803,7 @@ $window.Add_SourceInitialized({ Set-SetupAppearance $window })
 $window.Add_Activated({ Set-SetupAppearance $window; Set-SetupLayout $window $window.ActualWidth $window.ActualHeight })
 $window.Add_SizeChanged({ Set-SetupLayout $window $window.ActualWidth $window.ActualHeight })
 $window.Add_Closing({ param($sender, $eventArgs) $eventArgs.Cancel = $state.Busy })
-$window.Add_Closed({ Clear-SetupOffer })
+$window.Add_Closed({ $watch.Stop(); Clear-SetupOffer })
 $window.Add_ContentRendered({ Start-SetupStep 'Server' })
 [void]$window.ShowDialog()
 $controls.Code.Clear()
