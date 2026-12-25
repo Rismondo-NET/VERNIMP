@@ -14,6 +14,7 @@ function Get-WorkerLocalDiagnostics($Directory, $Clock, [string] $OwnKey) {
     $context.CertificateLabels = $true
     $context.ServiceCatalogue = $true
     $context.PolicyNames = $true
+    $context.Exchange = $true
     $local = @{ id = ''; lease = ''; operation = @{ kind = 'inventory' } }
     return Invoke-WorkerOperation $context $local 90 @{} @{}
 }
@@ -244,7 +245,7 @@ function Invoke-WorkerOperation($Context, $Lease, [double] $Deadline, $Journal, 
                     }
                 } elseif ($found.Count -gt 256) { throw 'inventory_limit' }
                 if ($wantDetails -and $Context['ServiceCatalogue'] -and $result.Contains('discovery')) {
-                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline -PolicyNames:($Context['PolicyNames'] -eq $true))
+                    Add-WorkerInventoryServices $Lease $result (Read-WorkerServiceCatalogue $certs $clock $Deadline -PolicyNames:($Context['PolicyNames'] -eq $true) -Exchange:($Context['Exchange'] -eq $true))
                 }
                 if ($wantDetails) { Add-WorkerInventoryDetails $Lease $result $leaves $clock $Deadline -IncludeLabels:($Context['CertificateLabels'] -eq $true) }
                 return $result
@@ -753,6 +754,7 @@ function Invoke-WorkerCycle($Context, $Identity, $Journal) {
     $Context.CertificateLabels = $lease['CertificateLabels'] -eq $true
     $Context.ServiceCatalogue = $lease['ServiceCatalogue'] -eq $true
     $Context.PolicyNames = $lease['PolicyNames'] -eq $true
+    $Context.Exchange = $lease['Exchange'] -eq $true
     $Context.BindingInitialization = $lease['BindingInitialization'] -eq $true
     $Context.LdapsServedNames = $lease['LdapsServedNames'] -eq $true
     $Context.LdapsSelectServed = $lease['LdapsSelectServed'] -eq $true

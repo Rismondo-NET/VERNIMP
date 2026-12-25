@@ -131,6 +131,16 @@ test('a new binding offers the active host’s inspected services, the store fir
   assert.match(fields({ kind: 'sstp' }).kind.hint.text, /could not confirm that this service is installed/);
 });
 
+test('a website that only the computer itself reaches asks for no address to check and says why', async () => {
+  const kinds = [{ ...windowsKinds[0], address_param: 'ip' }];
+  const shown = (fields, values) => ['ownAddress', 'endpoints'].filter((name) => fields[name].showWhen(values));
+  const { fields } = await bindingPage(consoleFor('admin').V, answers({ kinds }));
+  const typed = fields({ kind: 'iis', certificateId: 'cert' });
+  assert.deepEqual([{}, { 'param.ip': '*' }, { 'param.ip': '192.0.2.7' }, { 'param.ip': '127.0.0.1' }, { 'param.ip': '::1' }].map((v) => shown(typed, v)),
+    [['endpoints'], ['endpoints'], ['endpoints'], ['ownAddress'], ['ownAddress']]);
+  assert.match(typed.ownAddress.value, /no live check/);
+});
+
 test('without a usable inspection every supported service stays available and the page says so', async () => {
   for (const [detail, words] of [
     [activeHost, /has not been inspected yet/],

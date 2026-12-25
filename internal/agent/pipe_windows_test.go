@@ -4340,10 +4340,50 @@ func TestInventoryShowsEveryPlace(t *testing.T) {
 	})
 }
 
+// The mail ports of Exchange have their own result, exact names and notes.
+func TestInventoryMailServicesOfExchange(t *testing.T) {
+	r, err := decodeInventory([]byte(`{"certificates":[],"bindings":[],"discovery":{"coverage":{"personal_store":"read","exchange":"read"},"uses":[],"services":[{"service":"exchange","state":"unavailable","uses":[]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := func() (got []string) {
+		for _, s := range (&inventoryControls{view: inventoryView{inventory: r}}).checkedServices() {
+			got = append(got, inventoryService(s.key)+": "+inventoryCoverage(s.state))
+		}
+		return got
+	}
+	if got := strings.Join(states(), ", "); got != "Personal certificate store: Read, Exchange: Read, Exchange mail services: Could not read" {
+		t.Error(got)
+	}
+	r.Discovery.Services[0].State = "absent"
+	if got := strings.Join(states(), ", "); strings.Contains(got, "mail") {
+		t.Error(got)
+	}
+	r, err = decodeInventory([]byte(`{"certificates":[],"bindings":[],"discovery":{"coverage":{"personal_store":"read"},"uses":[],"services":[{"service":"exchange","state":"read","uses":[
+		{"place":"Receive connector on port 25: B_ro","policy":"Büro"},{"place":"Receive connector on port 26: B_ro","policy":"B_ro","note":"no_tls"},{"place":"Receive connector on port 27: B_ro","policy":"Büro","note":"automatic"},
+		{"place":"Send connector: B_ro","policy":"Büro","names":"<I>CN=Example CA<S>CN=mail.example.test"}]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Receive connector on port 25: Büro
+The agent could not read a certificate.
+Receive connector on port 26: B_ro
+STARTTLS was not advertised to this agent.
+Receive connector on port 27: Büro
+The connector names no certificate, and the agent can’t ask its port.
+Send connector: Büro
+Names CN=mail.example.test of issuer CN=Example CA. The agent saw no certificate.`
+	all := (&inventoryControls{view: inventoryView{inventory: r}}).checkedServices()
+	i := slices.IndexFunc(all, func(s checkedService) bool { return s.key == inventoryMail })
+	if got := strings.Join(all[i].places, "\n"); got != want {
+		t.Error(got)
+	}
+}
+
 // Two certificates can have one name, and a name can read like one of the
 // window's own notes. A place shows which certificate it has all the same.
 func TestInventoryPlaceNamesItsCertificate(t *testing.T) {
-	note := inventoryNote("no_tls")
+	note := inventoryNote("sql_server", localUse{Note: "no_tls"})
 	digests := []string{strings.Repeat("1a", 32), strings.Repeat("2b", 32), strings.Repeat("3c", 32)}
 	screen := inventoryScreen{name: "places", view: func(v *inventoryView) {
 		list := v.inventory.Certificates[:3:3]
@@ -4678,7 +4718,8 @@ func TestInventoryResizePreservesPreview(t *testing.T) {
 // A separate test process owns the original submission. Once it exits,
 // the only remaining state is the fake service and its disposable local pipe.
 func TestTrayHistoryAfterProcessExit(t *testing.T) {
-	ctx, cancel := clock.WithTimeout(t.Context(), 15*time.Second)
+	// The first start of this program on a busy computer can take most of it.
+	ctx, cancel := clock.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	if len(os.Args) == 4 && os.Args[2] == "--" {
 		name := os.Args[3]

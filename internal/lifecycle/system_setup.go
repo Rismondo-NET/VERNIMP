@@ -274,7 +274,7 @@ func (a Acting) checkSetupPlan(ctx context.Context, setup *store.SystemSetup) er
 		if place.Params == nil {
 			place.Params = map[string]string{}
 		}
-		if _, err := s.setupKind(conn.Adapter, place.Kind); err != nil {
+		if _, err := s.setupKind(conn.Adapter, place.Kind, place.Params); err != nil {
 			return err
 		}
 		if len(place.Params) > 16 || len(place.Endpoints) > 8 {
@@ -611,7 +611,7 @@ func (a Acting) pairSetupPlace(ctx context.Context, now *setupNow, i int) error 
 	}
 	place := &setup.Plan.Places[i]
 	b, err := a.CreateBinding(ctx, BindingInput{FirstDelivery: store.FirstDeliveryAutomatic, ConsumerID: p.consumer, CertificateID: now.cert.ID,
-		Kind: place.Kind, Params: place.Params, Endpoints: place.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
+		Kind: place.Kind, Params: place.Params, Endpoints: p.want.Endpoints, Names: setup.Plan.Names, Replaced: place.Replaced})
 	if err != nil {
 		return err
 	}
@@ -633,12 +633,12 @@ func truncate(s string, n int) string {
 	return s
 }
 
-func (s *Service) setupKind(adapterType, kind string) (adapters.BindingKind, error) {
+func (s *Service) setupKind(adapterType, kind string, params map[string]string) (adapters.BindingKind, error) {
 	adapter, err := s.Adapters.Get(adapterType)
 	if err != nil {
 		return adapters.BindingKind{}, invalid("%v", err)
 	}
-	k, ok := adapter.Manifest().BindingKind(kind)
+	k, ok := adapter.Manifest().KindAt(kind, params)
 	if !ok {
 		return k, invalid("unknown binding kind %q", kind)
 	}
@@ -669,7 +669,7 @@ func (s *Service) reusableConsumer(ctx context.Context, setup store.SystemSetup,
 			continue
 		}
 		if slices.ContainsFunc(bindings, func(b store.Binding) bool {
-			other, err := s.setupKind(c.Adapter, b.Kind)
+			other, err := s.setupKind(c.Adapter, b.Kind, b.Params)
 			return err != nil || other.OwnConsumer
 		}) {
 			continue

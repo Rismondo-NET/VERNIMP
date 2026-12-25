@@ -252,7 +252,7 @@ test('a rejected device token is replaced and the delivery is followed until it 
   at.certificate = id;
   await bind(at, id, 'fw.' + s.zone);
   await request(`certificates/${id}/issue`);
-  await until('the first delivery', () => binding(at.consumer), (b) => b.deployment?.stage === 'verified');
+  await until('the first delivery', () => binding(at.consumer), (b) => b.deployment?.stage === 'verified' && b.deployment.state === 'succeeded');
   const d = await rejectedDelivery(id, at);
   for (const [hash, heading] of [['#certificates/' + id, /^fw/], ['#deployments/' + d.id, /./]]) {
     await go(hash, heading);
@@ -420,7 +420,7 @@ test('a missing approval is asked for in the same dialog, and backing out change
   at.certificate = id;
   await bind(at, id, 'shop.' + s.zone);
   await request(`certificates/${id}/issue`);
-  await until('the first delivery', () => binding(at.consumer), (b) => b.deployment?.stage === 'verified');
+  await until('the first delivery', () => binding(at.consumer), (b) => b.deployment?.stage === 'verified' && b.deployment.state === 'succeeded');
   const d = await rejectedDelivery(id, at);
   assert.ok((await dev.control('POST', '/fixture/legacy-production-consumer?consumer=' + at.consumer)).ok);
   const day = new Date(Date.now() + 3 * 86400000).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });

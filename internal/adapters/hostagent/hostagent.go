@@ -32,7 +32,7 @@ var _ adapters.Adapter = (*Adapter)(nil)
 func (*Adapter) Manifest() adapters.Manifest {
 	kinds := []adapters.BindingKind{
 		{Kind: "rdgw", DefaultPort: 443, Description: "RD Gateway listener (Windows Server 2019, build 17763, or later)"},
-		{Kind: "iis", Description: "IIS HTTPS site binding (Windows Server 2019, build 17763, or later)", Params: []string{"site", "ip", "port", "hostname"}, Options: []adapters.BindingOption{{
+		{Kind: "iis", Description: "IIS HTTPS site binding (Windows Server 2019, build 17763, or later)", Params: []string{"site", "ip", "port", "hostname"}, AddressParam: "ip", Options: []adapters.BindingOption{{
 			Name: workerchan.IISSSLModeOption, Label: "IIS HTTPS binding mode", Default: workerchan.IISSSLModeAuto,
 			Values: []string{workerchan.IISSSLModeAuto, workerchan.IISSSLModeIP, workerchan.IISSSLModeSNI}, Unlisted: true,
 		}}},

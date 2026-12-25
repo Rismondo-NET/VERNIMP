@@ -48,15 +48,25 @@
     veeam: ['Veeam Backup & Replication', 'Detected only. The agent does not read its certificate. Change it in the Veeam console.'],
     citrix_broker: ['Citrix Delivery Controller', 'Detected only. An HTTPS registration of this service appears as an HTTP.sys application.'],
     web_hosting_store: ['Certificate store Web Hosting', 'An IIS binding that uses this store is listed under IIS.'],
+    exchange: ['Exchange', 'VERNIMP only shows this. Change it in Exchange.'],
     service_stores: ['Certificate store of a service', 'Detected only. Replace the certificate in the store of that service.'],
   };
   const catalogueNotes = { automatic: 'No certificate selected. The service chooses or creates one itself.', missing: 'The agent could not read the selected certificate, so VERNIMP cannot tell when it ends.',
     no_tls: 'No certificate configured.', central_store: 'From the IIS central certificate store.' };
+  // The agent asks the mail ports of Exchange, so an answer that is missing says something else there.
+  const exchangeNotes = { '': 'The agent could not read a certificate.', no_tls: 'STARTTLS was not advertised to this agent.', automatic: 'The connector names no certificate, and the agent cannot ask its port.' };
   /** Uses of one leaf in the service catalogue, in the shape of the discovery uses. */
   const catalogueUses = (discovery, fp) => (discovery?.services || []).flatMap((s) => (s.uses || [])
     .filter((u) => u.fingerprint && sameFingerprint(u.fingerprint, fp)).map((u) => ({ ...u, provider: s.service, place: usePlace(u), label: u.place })));
-  /** A place as a person knows it. The agent gives the exact name of a network policy beside a label, in which different names can look the same. */
-  const usePlace = (u) => u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
+  /** The uses beside the service catalogue. The website of Exchange is listed under IIS, and not again under Exchange. */
+  const sameSite = (iis, u) => iis.provider === 'iis' && u.provider === 'exchange' && 'IIS ' + iis.place === u.place && sameFingerprint(iis.fingerprint, u.fingerprint);
+  const localUses = (discovery) => (discovery?.uses || []).filter((u) => !discovery.uses.some((o) => sameSite(o, u)));
+  const siteNote = (discovery, u) => !discovery.uses.some((o) => sameSite(u, o)) ? '' : /^Exchange Back End /i.test(u.place) ? 'Exchange servers use this website between each other. Normally it keeps its own certificate.' : 'Website of Exchange';
+  const CONNECTOR = /^Receive connector (between servers )?on port (\d+): (.*)$/s, SEND = /^Send connector: /;
+  /** What a connector names in Exchange where the agent saw no certificate: <I>issuer<S>subject. */
+  const connectorNames = (u) => { const [, issuer, subject] = /^<I>(.*)<S>(.*)$/s.exec(u.names) || [, '', u.names]; return `Names ${subject || 'a certificate without a subject'}${issuer && ` of issuer ${issuer}`}${SEND.test(u.place) ? '.' : '; its port cannot be asked.'}`; };
+  /** A place as a person knows it. The agent gives the exact name of a network policy or connector beside a label, in which different names can look the same. */
+  const usePlace = (u) => CONNECTOR.test(u.place) ? String(u.place).replace(CONNECTOR, (_, between, port, label) => `SMTP${between ? ' between servers' : ''}, connector ${u.policy || label}, port ${port}`) : SEND.test(u.place) && u.policy ? `Send connector: ${u.policy}` : u.policy ? `${NETWORK_POLICY.test(u.place) ? 'Network policy' : 'Policy'} ${u.policy}` : String(u.place);
   const NETWORK_POLICY = /^Network policy /;
   /** Why the certificate of a policy of Network Policy Server cannot be changed, or ''. */
   const policyReason = (h, u) => !knowsRole(h, 'nps') ? 'Update the Windows agent to 1.1.46 or later and inspect the computer again. VERNIMP can then renew this certificate.'
@@ -151,7 +161,7 @@
       <p>Not reported. Windows agent 1.1.40 or later also looks for SQL Server, NPS, Web Application Proxy, FTP and other services. Update the agent, then choose Inspect now.</p>`;
     const installed = h?.observations?.inventory?.result?.certificates || [];
     const states = { present: 'Installed · certificate not read', unavailable: 'Could not read', partial: 'Partly read', truncated: 'More entries than shown' };
-    const rows = discovery.services.flatMap((s) => {
+    const rows = discovery.services.filter((s) => s.state !== 'absent').flatMap((s) => {
       const service = html`${catalogueLabel(s.service)}${states[s.state] && html`<small>${states[s.state]}</small>`}`;
       const words = catalogue[s.service]?.[1] || 'Detected only.';
       const renews = (u) => s.service !== 'nps' ? words : policyReason(h, u) || 'Renews when this policy is a place in VERNIMP.';
@@ -160,8 +170,8 @@
       return s.uses.map((u) => {
         const renewal = renews(u);
         const replaced = u.place === REPLACED && NOT_USED;
-        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${u.policy ? usePlace(u) : String(u.place).replace(/(:\d+):$/, '$1')}</span>`,
-          u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : catalogueNotes[u.note] || 'No certificate identified',
+        return { at: Date.parse(u.not_after) || Infinity, cells: [service, html`<span class="break">${u.policy ? usePlace(u) : usePlace(u).replace(/(:\d+):$/, '$1')}</span>`,
+          u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : u.names ? html`<span class="break">${connectorNames(u)}</span>` : s.service === 'exchange' && exchangeNotes[u.note || ''] || catalogueNotes[u.note] || 'No certificate identified',
           u.not_after ? html`${when(u.not_after)}${!replaced && expiryNote(h, u.fingerprint, u.not_after)}` : html`<span class="muted">Not reported</span>`, html`${replaced ? replaced : setup(u) ? html`<p>${renewal}</p>${setup(u)}` : renewal}${u.fingerprint && !replaced && !installed.some((c) => sameFingerprint(c.fingerprint, u.fingerprint)) && certificateWatch(h, u.fingerprint, catalogueLabel(s.service), [s.service])}`] };
       });
     }).sort((a, b) => a.at - b.at);
@@ -314,16 +324,16 @@
     if (!discovery) return html`<p>Service discovery was not reported. Check the Windows agent version and run Inspect now. A certificate without a reported use can still be in use.</p>`;
     const coverage = Object.entries(discovery.coverage);
     const scope = {
-      exchange: 'Local IIS settings plus service assignments from the Exchange snapshot. SMTP connector matches are candidates. Verify them separately.',
+      exchange: 'Local IIS settings plus service assignments from the Exchange snapshot. SMTP connector matches there are candidates. What the mail ports present is under Other services with certificates.',
       adfs: 'One place for the AD FS farm renews the TLS certificate of every server. Set it up on the primary one. Listed are the local TLS settings and public service, token signing and decryption certificates, including rollover identities.',
       ldaps: 'NTDS candidates and local listener observations are separate. A server-side probe is still required.',
       tomcat: 'Local snapshot of configured connectors. Refresh the snapshot after any change. An alias candidate may never be served.',
       rds_role: 'Role assignments from the local broker snapshot. Check other deployments separately.',
     };
     const incomplete = coverage.filter(([,state]) => !['read', 'absent'].includes(state));
-    const uses = [...discovery.uses].sort((a, b) => a.provider.localeCompare(b.provider) || a.place.localeCompare(b.place));
+    const uses = localUses(discovery).sort((a, b) => a.provider.localeCompare(b.provider) || a.place.localeCompare(b.place));
     const stateWords = { absent: 'Not installed', unavailable: 'Could not read', partial: 'Partly read', truncated: 'Result limit reached', unsupported: 'Not supported' };
-    const stateText = (k, v) => v === 'read' ? (uses.some((u) => u.provider === k) || k === 'personal_store' ? 'Read' : 'Read · no references') : stateWords[v] || v;
+    const stateText = (k, v) => v === 'read' ? ((discovery.uses || []).some((u) => u.provider === k) || k === 'personal_store' ? 'Read' : 'Read · no references') : stateWords[v] || v;
     const noUses = h?.linux
       ? discovery.coverage.tomcat === 'read' ? 'No certificate references in the Tomcat snapshot.' : 'The Tomcat snapshot is unavailable or incomplete.'
       : 'No service references reported.';
@@ -333,7 +343,7 @@
       <details><summary>Inspection coverage</summary>
         ${table(['Source', 'Result', 'Scope'], coverage.map(([k, v]) => [providerLabels[k] || k, stateText(k, v), scope[k] || 'Local configuration']), 'Inspection coverage')}</details>
       ${uses.length ? table(['Service', 'Location or observation', 'Certificate', 'Actions'], uses.map((u) => [
-        providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${u.shared && html`<small>Shared registration</small>`}`,
+        providerLabels[u.provider] || u.provider, html`<span class="break">${String(u.place).replace(/(:\d+):$/, '$1')}</span>${siteNote(discovery, u) && html`<small>${siteNote(discovery, u)}</small>`}${u.shared && html`<small>Shared registration</small>`}`,
         u.fingerprint ? ui.leafIdentity(u.fingerprint, [], null, h) : 'No leaf identified',
         serviceActions(h, u, services),
       ]), 'Discovered service settings') : html`<p>${noUses}</p>`}
@@ -638,6 +648,7 @@
   };
   const linuxPlace = (s, u) => u.kind && u.certificate && linuxUnit(s, u) ? { kind: u.kind, params: linuxSuggestion(s, u).params } : null;
   function serviceActions(h, use, services) {
+    if (use.provider === 'exchange') return catalogue.exchange[1];
     if (use.provider === 'nps' && !windowsPlace(h, use)) return '';
     const inventory = h?.observations?.inventory;
     if (h?.id && inventory?.job_id && may('manage') && !api.isSample() && /^[a-f0-9]{64}$/i.test(use.fingerprint) &&
@@ -1345,7 +1356,7 @@
     const rows = [...reported].sort((x, y) => byExpiry(x.c, y.c)).map(({ c, d }) => {
       const known = knownVersions.get(String(c.fingerprint || '').toLowerCase());
       // Where the same inspection saw this certificate in use, so nobody compares fingerprints by eye.
-      const uses = (discovery?.uses || []).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
+      const uses = localUses(discovery).filter((u) => sameFingerprint(u.fingerprint, c.fingerprint)).concat(catalogueUses(discovery, c.fingerprint)).filter((u) => u.place !== REPLACED);
       const replaced = catalogueUses(discovery, c.fingerprint).some((u) => u.place === REPLACED) && NOT_USED;
       const units = h.linux ? (h.observations?.bindings || []).filter(({ binding, result, job_id }) =>
         inventory.job_id && job_id === inventory.job_id && binding?.params?.unit && sameFingerprint(result?.fingerprint, c.fingerprint) &&
@@ -1546,12 +1557,16 @@
       const { params, fill, reason, port, sni, note } = linuxSuggestion(s, u);
       add(u.kind, label, { params, port }, blocked || reason, false, { service: s.label, fill, sni, note });
     }
-    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider));
-    for (const use of [...(discovery?.uses || []), ...(linux ? [] : apps)]) {
+    const apps = catalogueUses(discovery, leaf.fingerprint).filter((u) => V.model.CATALOGUE_KINDS.includes(u.provider) || u.provider === 'exchange');
+    for (const use of [...localUses(discovery), ...(linux ? [] : apps)]) {
       if (!apps.includes(use) && !sameFingerprint(use.fingerprint, leaf.fingerprint)) continue;
+      if (use.provider === 'exchange') {
+        rows.set(use.place, { key: use.place, kind: '', service: catalogue.exchange[0], label: use.place, params: {}, reason: catalogue.exchange[1] });
+        continue;
+      }
       // Windows also lists the registration behind the port of a service that is named itself.
       const port = use.provider === 'http_sys' && /:(\d+)$/.exec(text(use.place))?.[1];
-      if (port && [...(discovery?.uses || []), ...apps].some((o) => o.provider !== 'http_sys' && sameFingerprint(o.fingerprint, use.fingerprint) && text(o.place).split(/\D+/).includes(port))) continue;
+      if (port && [...(discovery?.uses || []), ...apps].some((o) => !['http_sys', 'exchange'].includes(o.provider) && sameFingerprint(o.fingerprint, use.fingerprint) && text(o.place).split(/\D+/).includes(port))) continue;
       // The service list names the same connector with its unit.
       if (use.provider === 'tomcat' && configured.some(({ s }) => s.id === 'tomcat')) continue;
       const kind = use.provider;
@@ -1562,7 +1577,7 @@
         : !suggested ? kind === 'ldaps' ? /:3269$/.test(text(use.place)) ? 'The global catalog uses the certificate of LDAPS on port 636.' : 'Only an identified local listener on port 636 can be selected.'
           : kind === 'adfs' ? 'AD FS manages its token certificates itself. The service communications certificate follows the TLS certificate if both are the same one.'
           : policy || 'The exact destination is unknown. Check the configuration on the computer.' : '';
-      add(kind, use.place, suggested, reason, use.shared, { ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
+      add(kind, use.place, suggested, reason, use.shared, { note: siteNote(discovery, use), ...(suggested?.sni && { sni: suggested.sni }), ...(use.label && { seen: use.label }) });
     }
     for (const read of bindings || []) {
       if (read.kind !== 'read_binding' || read.job_id !== inventory.job_id || !read.binding ||
@@ -1998,7 +2013,7 @@
       const gaps = [...new Set([...expected, ...Object.keys(coverage)])].filter((k) => !['read', 'absent'].includes(coverage[k]));
       const unidentified = discovery?.uses?.filter((u) => !u.fingerprint).length || 0;
       const matches = (fp) => sameFingerprint(fp, leaf.fingerprint);
-      const uses = (discovery?.uses || []).filter((u) => matches(u.fingerprint));
+      const uses = localUses(discovery).filter((u) => matches(u.fingerprint));
       const observations = (h.observations.bindings || []).filter((o) => o.kind === 'read_binding' && o.binding && matches(o.result?.fingerprint));
       const reads = observations.filter((o) => o.job_id === inventory.job_id &&
         (!h.linux || leaf.paths?.includes(certificatePath(o.binding.params))));

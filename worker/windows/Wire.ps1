@@ -67,7 +67,7 @@ function Test-WorkerIpSelector($Value) {
     return ($Value -is [string] -and $Value -cmatch '\A(?:[0-9.]+|[0-9a-f.]*:[0-9a-f:.]*)\z')
 }
 function Test-WorkerPolicyName([string] $Name) {
-    # A name of a network policy that can be sent, kept and shown exactly: 1 to 256 characters that a
+    # A name of a network policy or a connector that can be sent, kept and shown exactly: 1 to 256 characters that a
     # person can see, no space at the ends. The server has the same rule (policyName in windows_services.go).
     if ($Name.Length -lt 1 -or $Name.Length -gt 256 -or [char]::IsWhiteSpace($Name[0]) -or [char]::IsWhiteSpace($Name[$Name.Length - 1])) { return $false }
     for ($i = 0; $i -lt $Name.Length; $i++) {
@@ -524,7 +524,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
             $retry = [int]$delay
         }
         $sharedBinding = $false; $failureReason = $false; $failureDetail = $false; $bindingDiscovery = $false; $extendedDiscovery = $false
-        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $policyNames = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
+        $certificateDetails = $false; $certificateLabels = $false; $serviceCatalogue = $false; $policyNames = $false; $exchangeMail = $false; $bindingInitialization = $false; $ldapsServedNames = $false; $ldapsSelectServed = $false; $legacyKey = $false; $heldBindings = $false
         if ($Route -ceq 'poll' -and $response.Headers.Contains('Vernimp-Worker-Features')) {
             foreach ($features in $response.Headers.GetValues('Vernimp-Worker-Features')) {
                 $names = @($features.Split(',') | ForEach-Object { $_.Trim() })
@@ -536,6 +536,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
                 if ('certificate-labels' -cin $names) { $certificateLabels = $true }
                 if ('service-catalogue' -cin $names) { $serviceCatalogue = $true }
                 if ('service-policy-names' -cin $names) { $policyNames = $true }
+                if ('service-exchange' -cin $names) { $exchangeMail = $true }
                 # Offered only with the lease of a preflight_binding or initialize_binding.
                 if ('binding-initialization' -cin $names) { $bindingInitialization = $true }
                 if ('ldaps-served-names' -cin $names) { $ldapsServedNames = $true }
@@ -550,7 +551,7 @@ function Invoke-WorkerRequest($Context, [string] $Route, $Body, [string] $Report
         }
         $answer = @{ Status = $status; RetryAfter = $retry; Value = $null; SharedBinding = $sharedBinding; FailureReason = $failureReason; FailureDetail = $failureDetail
             BindingDiscovery = $bindingDiscovery; ExtendedDiscovery = $extendedDiscovery; CertificateDetails = $certificateDetails; BindingInitialization = $bindingInitialization; Mode = ''; ConsoleUrl = ''; UpdatePolicy = ''; UpdateAck = ''; AgentSha256 = ''; RollbackOverrideSha256 = ''
-            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; PolicyNames = $policyNames; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
+            CertificateLabels = $certificateLabels; ServiceCatalogue = $serviceCatalogue; PolicyNames = $policyNames; Exchange = $exchangeMail; LdapsServedNames = $ldapsServedNames; LdapsSelectServed = $ldapsSelectServed; LegacyKey = $legacyKey; HeldBindings = $heldBindings; RequestCode = '' }
         if ($Route -ceq 'poll' -and $status -in @(200,204)) {
             if ($RequestTags -and $response.Headers.Contains('Vernimp-Request-Decisions')) {
                 $answer.RequestDecisions = Get-WorkerRequestDecisions @($response.Headers.GetValues('Vernimp-Request-Decisions')) $RequestTags

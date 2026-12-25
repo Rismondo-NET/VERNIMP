@@ -42,7 +42,7 @@ func (s *Service) placedBinding(ctx context.Context, consumerID, bindingID strin
 	if err != nil {
 		return consumer, b, kind, err
 	}
-	kind, ok := adapter.Manifest().BindingKind(b.Kind)
+	kind, ok := adapter.Manifest().KindAt(b.Kind, b.Params)
 	if !ok {
 		return consumer, b, kind, invalid("unknown binding kind %q", b.Kind)
 	}
@@ -308,7 +308,7 @@ func (s *Service) refreshEndpoints(ctx context.Context, tx *sql.Tx, deploymentID
 		return err
 	}
 	for _, b := range bindings {
-		if kind, ok := adapter.Manifest().BindingKind(b.Kind); !ok || kind.EndpointFromTarget || kind.ReadBackOnly {
+		if kind, ok := adapter.Manifest().KindAt(b.Kind, b.Params); !ok || kind.EndpointFromTarget || kind.ReadBackOnly {
 			continue
 		}
 		if err := store.SetDeploymentBindingEndpoints(ctx, tx, dep.ID, b.ID, b.Endpoints, false); err != nil {

@@ -810,16 +810,18 @@ function Get-WorkerCertificates {
             { Invoke-WorkerRequest $badContext 'claim' @{receipt=(New-WorkerSecret)} } | Should -Throw -ExpectedMessage 'tls_certificate_root'
         } finally { $chain.Dispose(); $leaf.Dispose(); $other.Dispose() }
     }
-    It 'honors the shared-binding and failure-reason features only on the poll that advertises them' {
+    It 'honors the shared-binding, failure-reason and service-exchange features only on the poll that advertises them' {
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureReason | Should -BeFalse
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureDetail | Should -BeFalse
+        (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).Exchange | Should -BeFalse
         Set-Fixture 'shared'
         try {
             (Invoke-WorkerRequest $ctx 'claim' @{receipt=(New-WorkerSecret)}).SharedBinding | Should -BeFalse
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeTrue
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureReason | Should -BeTrue
             (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).FailureDetail | Should -BeTrue
+            (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).Exchange | Should -BeTrue
         } finally { Set-Fixture 'normal' }
         (Invoke-WorkerRequest $ctx 'poll' @{agent_version='1.0.0'}).SharedBinding | Should -BeFalse
     }

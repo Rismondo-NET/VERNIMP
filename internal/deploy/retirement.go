@@ -482,7 +482,7 @@ func (r Retirement) checkPlan(ctx context.Context, q store.Querier, old, s subje
 		return retirementHold()
 	}
 	for _, p := range s.places {
-		k, ok := old.adapter.Manifest().BindingKind(p.Kind)
+		k, ok := old.adapter.Manifest().KindAt(p.Kind, p.Params)
 		if !ok || p.SupersededBy != "" || p.Key != selection(p).Key() || p.ConfiguredFP != s.ver.Fingerprint ||
 			!isPaired(p, bindings) || slices.ContainsFunc(bindings, func(b store.Binding) bool { return b.ConnectionProfileID != old.conn.ID }) {
 			return retirementHold()
@@ -523,7 +523,7 @@ func (r Retirement) observeCurrent(ctx context.Context, old, s subject, t adapte
 	seen := 0
 	healthy := true
 	for _, p := range s.places {
-		k, _ := old.adapter.Manifest().BindingKind(p.Kind)
+		k, _ := old.adapter.Manifest().KindAt(p.Kind, p.Params)
 		for _, ep := range p.Endpoints {
 			live := d.probe(ctx, s, ep, s.ver.Fingerprint, k, p.Params)
 			if _, err := d.record(ctx, s, p.BindingID, ep, live, "deploy", s.ver.Fingerprint); err != nil {

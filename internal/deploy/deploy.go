@@ -232,7 +232,7 @@ func (d *Deployer) load(ctx context.Context, job engine.Job) (subject, error) {
 func ApplyProbePolicy(registry *adapters.Registry, adapter string, places []store.DeploymentBinding) {
 	for i := range places {
 		p := &places[i]
-		if registry.ReadBackOnly(adapter, p.Kind) {
+		if registry.ReadBackOnly(adapter, p.Kind, p.Params) {
 			p.Endpoints = nil
 			if p.State == store.BindVerified {
 				p.State = store.BindBound
@@ -305,7 +305,7 @@ func Restorable(m adapters.Manifest, dep store.Deployment, places []store.Deploy
 
 func restorable(m adapters.Manifest, places []store.DeploymentBinding) []store.DeploymentBinding {
 	return slices.DeleteFunc(places, func(p store.DeploymentBinding) bool {
-		kind, _ := m.BindingKind(p.Kind)
+		kind, _ := m.KindAt(p.Kind, p.Params)
 		return kind.CertificateStore
 	})
 }
@@ -894,7 +894,7 @@ func (d *Deployer) pairing(ctx context.Context, s subject, review, targets strin
 	var out []adapters.Binding
 	for i, b := range bindings {
 		sel := adapters.Binding{Kind: b.Kind, Params: b.Params}
-		kind, ok := m.BindingKind(b.Kind)
+		kind, ok := m.KindAt(b.Kind, b.Params)
 		if !ok {
 			return nil, nil, remote.Errorf(remote.Terminal, "unknown binding kind %q", b.Kind)
 		}
@@ -1002,7 +1002,7 @@ func (d *Deployer) plan(ctx context.Context, job engine.Job) error {
 	}
 	var held []separated
 	for i, b := range bindings {
-		kind, _ := m.BindingKind(b.Kind)
+		kind, _ := m.KindAt(b.Kind, b.Params)
 		place, ok := places[wanted[i].Key()]
 		if why := plan.Held[wanted[i].Key()]; !ok && why != nil && kind.OwnConsumer {
 			held = append(held, separated{binding: b.ID, why: why})
@@ -1754,7 +1754,7 @@ func (d *Deployer) observe(ctx context.Context, s subject, places []store.Deploy
 	var mismatch []problem
 	for _, p := range places {
 		want := expected(p)
-		binding, _ := s.adapter.Manifest().BindingKind(p.Kind)
+		binding, _ := s.adapter.Manifest().KindAt(p.Kind, p.Params)
 		for _, ep := range p.Endpoints {
 			res := d.probe(ctx, s, ep, want, binding, p.Params)
 			if _, err := d.record(ctx, s, p.BindingID, ep, res, purpose, want); err != nil {

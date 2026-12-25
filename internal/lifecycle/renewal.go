@@ -734,7 +734,7 @@ func (s *Service) renewalCoverage(ctx context.Context, db store.Querier, certs [
 				item := RenewalBinding{ID: b.ID, Kind: b.Kind, ConsumerID: cn.ID, ConsumerName: cn.Name,
 					Place:              s.Adapters.PlaceName(cn.Adapter, adapters.Binding{Kind: b.Kind, Params: b.Params}),
 					ReceivesPrivateKey: receivesKey, Endpoints: b.Endpoints}
-				if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind) {
+				if s.Adapters.ReadBackOnly(cn.Adapter, b.Kind, b.Params) {
 					item.Endpoints = nil
 				}
 				if preview && publisher != nil {
