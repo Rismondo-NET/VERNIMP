@@ -230,6 +230,7 @@ var filledColumns = map[string]map[string]any{
 	"device_request_proposals":        {"selection": strings.Repeat("b", 64)},
 	"discovery_ct_watches":            {"fallback_source_id": nil},
 	"dns_profiles":                    {"credential_secret_id": sealed{column: "id", purpose: "dns-credential"}},
+	"host_certificate_choices":        {"value": strings.Repeat("d", 64)},
 	"issuing_ca_crl_failures":         {"ca_profile_id": "ca_root", "key_secret_id": issuingKey},
 	"issuing_ca_crl_restore_margin":   {"key_secret_id": issuingKey},
 	"issuing_ca_versions":             {"key_secret_id": issuingKey},
