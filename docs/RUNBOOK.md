@@ -927,7 +927,7 @@ VERNIMP offers `cacerts`, `simpleenroll`, `simplereenroll` and `csrattrs`. It do
 3. Open the port in the firewall for the devices. The port must be the same outside and inside.
 4. Do not put a proxy that ends TLS in front of it. VERNIMP takes the client certificate only from its own TLS connection and never from a header. Forward the TCP port unchanged. The rate limits then also see the address of the device, unless the forwarding hides it.
 
-The listener is separate because it asks each caller for a client certificate. On the port of the console, browsers would show a certificate prompt to everyone who signs in. It uses the certificates of the console and serves nothing but EST. If it cannot open, VERNIMP raises an alert and tries again.
+The listener is separate because it asks each caller for a client certificate. On the port of the console, browsers would show a certificate prompt to everyone who signs in. It uses the certificates of the console and serves nothing but EST. It uses TLS 1.2 and not TLS 1.3, because EST defines the proof that a request belongs to its connection only up to TLS 1.2. A device that only allows TLS 1.3 gets no connection, neither to enroll nor to renew, and VERNIMP then shows no request. Allow TLS 1.2 on such a device before you update VERNIMP from a version up to 0.1.44. If it cannot open, VERNIMP raises an alert and tries again.
 
 The listener holds up to 256 open connections, 16 from one public address and 128 from one private address. With IPv6 all addresses of one /64 network count as one address. The private limit is higher because many devices can share the address of a forwarder. VERNIMP closes further connections at once. If the listener is full or a private address reaches its limit, the alert **Listener is full** opens. It closes after 10 minutes without a closed connection. The listeners for HTTP-01 and TLS-ALPN-01 have the same limits.
 
@@ -942,9 +942,39 @@ The listener holds up to 256 open connections, 16 from one public address and 12
 
 1. Set the clock of the device, or its time server.
 2. Let the device trust the CA of the server certificate. It sends the secret over this connection.
-3. Enter the **EST URL** from the profile page. Some devices ask for the host, the port and a label. The label is the last part of the URL.
+3. Enter the **EST URL** from the profile page. Some devices ask for the host, the port and a label. The label is the last part of the URL. For Aruba access points, see [Aruba access points](#aruba-access-points).
 4. Choose an allowed key, enter an allowed name, and enter the secret as the password. The user name can be anything. With strongSwan, `pki --est` takes the address without the path as `--url` and the label as `--label`.
 5. Start the enrollment and read the outcome under **Enrollments**.
+
+### Aruba access points
+
+Tested with a cluster of AP-505H and AOS 8.13 (Instant). Each access point requests its own certificate, with its serial number and MAC address as the name: `CNXXXXXXXX::00:00:5e:00:53:01`. The profile therefore has to allow such common names, and the secret needs one use for each access point.
+
+1. Import the CA of the EST address over HTTP, FTP or TFTP: `crypto pki-import format pem cert-type TrustedCA <URL of the file> certname vernimp-ca`. These ways don't protect the file, and the access point later sends the secret to whoever has a certificate of this CA. So compare the serial number and the names in `show cert all` with the certificate in VERNIMP before you go on, and transfer the file only in a network that you trust.
+2. Assign it to EST. Without this step the access point closes the connection before it says anything, and VERNIMP shows no request.
+3. Enter the label in three places, each time with a slash in front. Without the slash, the address is wrong. Without the second and third label, only the first step of the enrollment reaches the profile.
+4. Apply the configuration on the conductor. All access points of the cluster take it over.
+
+```text
+configure terminal
+wlan cert-assignment-profile
+pki-cert-assign application est cert-type TrustedCA certname vernimp-ca
+exit
+est profile vernimp
+server-host vernimp.example.test
+server-port 8446
+arbitrary-label /<label>
+arbitrary-label-enrollment /<label>
+arbitrary-label-reenrollment /<label>
+username device
+password <enrollment secret>
+exit
+est-activate vernimp
+end
+commit apply
+```
+
+`show est status` shows the result and `show log ap-debug` the reason of a failure. After three failed attempts the access points stop asking. Correct the cause, then enter `no est-activate`, `commit apply` and activate the profile again.
 
 ### Enroll with openssl and curl
 

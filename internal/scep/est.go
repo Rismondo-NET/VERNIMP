@@ -300,12 +300,8 @@ func parseEST(body []byte, connection *tls.ConnectionState) (*request, error) {
 	if err != nil || req.challenge == "" {
 		return req, err
 	}
+	// Empty with TLS 1.3, which the EST listener does not offer.
 	binding := connection.TLSUnique
-	if connection.Version >= tls.VersionTLS13 { // RFC 9266
-		if binding, err = connection.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32); err != nil {
-			return nil, err
-		}
-	}
 	if len(binding) == 0 || subtle.ConstantTimeCompare([]byte(req.challenge), []byte(base64.StdEncoding.EncodeToString(binding))) != 1 {
 		return req, badCSR(causeBinding)
 	}
