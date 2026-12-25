@@ -255,6 +255,24 @@ function Get-WorkerKeyIdentifiers([byte[]] $Key) {
         }
     } finally { $short.Dispose(); $long.Dispose() }
 }
+function Test-WorkerValidityPeriod($Values) {
+    # Intune makes Windows ask for a validity period, as two pairs of a name and a value. AD CS reads
+    # such pairs like the attributes of a request, so others could name an account or a template. It
+    # uses this one only if EDITF_ATTRIBUTEENDDATE is set, and only to shorten what the template gives.
+    if ($Values.Count -ne 2) { return $false }
+    $found = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($value in $Values) {
+        $bytes = [Convert]::FromBase64String($value.RawData(1))
+        $pair = Read-WorkerDer $bytes 0 $bytes.Length 0x30
+        $name = Read-WorkerDer $bytes $pair.Start $pair.End 30
+        $text = Read-WorkerDer $bytes $name.End $pair.End 30
+        if ($pair.End -ne $bytes.Length -or $text.End -ne $pair.End -or $name.Start -eq $name.End -or $text.Start -eq $text.End) { return $false }
+        $read = foreach ($part in @($name, $text)) { [Text.UnicodeEncoding]::new($true, $false, $true).GetString([byte[]]$bytes[$part.Start..($part.End - 1)]) }
+        $found[$read[0]] = $read[1]
+    }
+    if (!$found.ContainsKey('ValidityPeriod') -or !$found.ContainsKey('ValidityPeriodUnits')) { return $false }
+    return $found['ValidityPeriod'] -cmatch '\A(?:Days|Months|Years)\z' -and $found['ValidityPeriodUnits'] -cmatch '\A[1-9][0-9]{0,4}\z'
+}
 function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
     # The template can honour everything in the request, so whatever is not known
     # and limited here is refused. An error of the decoder is a refusal too.
@@ -267,7 +285,8 @@ function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
         $seen = @{}
         foreach ($attribute in $request.CryptAttributes) {
             $id = $attribute.ObjectId.Value
-            if ($seen.Contains($id) -or $id -cnotin $script:workerDeviceAttributes -or $attribute.Values.Count -ne 1) { return $false }
+            $known = if ($id -ceq '1.3.6.1.4.1.311.13.2.1') { Test-WorkerValidityPeriod $attribute.Values } else { $id -cin $script:workerDeviceAttributes -and $attribute.Values.Count -eq 1 }
+            if ($seen.Contains($id) -or !$known) { return $false }
             $seen[$id] = $true
         }
         $names = [Collections.Generic.List[string]]::new()

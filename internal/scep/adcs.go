@@ -10,6 +10,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -66,7 +67,8 @@ var (
 		{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, // Windows version
 		{1, 3, 6, 1, 4, 1, 311, 21, 20},   // client information
 	}
-	usageOIDs = map[string]asn1.ObjectIdentifier{"server_auth": {1, 3, 6, 1, 5, 5, 7, 3, 1}, "client_auth": {1, 3, 6, 1, 5, 5, 7, 3, 2}}
+	oidNameValue = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1}
+	usageOIDs    = map[string]asn1.ObjectIdentifier{"server_auth": {1, 3, 6, 1, 5, 5, 7, 3, 1}, "client_auth": {1, 3, 6, 1, 5, 5, 7, 3, 2}}
 )
 
 // ordered says that another CA issues the certificates, through a job.
@@ -94,6 +96,7 @@ func namesAccount(san pki.SAN) bool {
 // than the profile says. The CA, not VERNIMP, decides which of these it honours.
 func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 	bad := refuse(wire.BadRequest, causeContent)
+	unknown := func(id asn1.ObjectIdentifier) error { return refuse(wire.BadRequest, causeContent+":"+id.String()) }
 	var body struct {
 		Version    int
 		Subject    asn1.RawValue
@@ -110,9 +113,12 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 			ID     asn1.ObjectIdentifier
 			Values []asn1.RawValue `asn1:"set"`
 		}
-		if rest, err := asn1.Unmarshal(raw.FullBytes, &a); err != nil || len(rest) != 0 || len(a.Values) != 1 || seen[a.ID.String()] ||
-			!slices.ContainsFunc(forwardedElements, a.ID.Equal) {
+		if rest, err := asn1.Unmarshal(raw.FullBytes, &a); err != nil || len(rest) != 0 {
 			return bad
+		}
+		known := len(a.Values) == 1 && slices.ContainsFunc(forwardedElements, a.ID.Equal) || a.ID.Equal(oidNameValue) && isValidityPeriod(a.Values)
+		if !known || seen[a.ID.String()] {
+			return unknown(a.ID)
 		}
 		seen[a.ID.String()] = true
 	}
@@ -150,11 +156,48 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 				return bad
 			}
 		default:
-			return bad
+			return unknown(e.Id)
 		}
 	}
 	return nil
 }
+
+// isValidityPeriod says whether the values are the validity period that Intune
+// makes Windows ask for, and nothing else. AD CS reads such pairs like the
+// attributes of a request, so others could name an account or a template. It
+// uses this one only if EDITF_ATTRIBUTEENDDATE is set, and then only to shorten
+// what the template gives.
+func isValidityPeriod(values []asn1.RawValue) bool {
+	text := func(v asn1.RawValue) string {
+		if v.Class != asn1.ClassUniversal || v.Tag != asn1.TagBMPString {
+			return ""
+		}
+		// encoding/asn1 would drop a NUL at the end, which AD CS could read.
+		var s []byte
+		for i, b := range v.Bytes {
+			if i%2 == 1 {
+				s = append(s, b)
+			} else if b != 0 {
+				return ""
+			}
+		}
+		if len(v.Bytes)%2 != 0 {
+			return ""
+		}
+		return string(s)
+	}
+	found := map[string]string{}
+	for _, v := range values {
+		var pair []asn1.RawValue
+		if rest, err := asn1.Unmarshal(v.FullBytes, &pair); err != nil || len(rest) != 0 || len(pair) != 2 {
+			return false
+		}
+		found[text(pair[0])] = text(pair[1])
+	}
+	return len(values) == 2 && slices.Contains([]string{"Days", "Months", "Years"}, found["ValidityPeriod"]) && periodUnits.MatchString(found["ValidityPeriodUnits"])
+}
+
+var periodUnits = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 
 // keyIdentifier reads the extension Subject Key Identifier. It is empty unless
 // the value has the length of a SHA-1 or SHA-256 hash.
@@ -355,7 +398,7 @@ func (s *Server) complete(ctx context.Context, q store.Querier, p *Profile) erro
 		}
 		if !slices.Contains(approved, id) {
 			p.UnapprovedAgents = append(p.UnapprovedAgents, host.Label())
-		} else if host.SupportsDeviceEnrollment() {
+		} else if host.SupportsDeviceEnrollment() && (p.Authorization != AuthIntune || host.SupportsValidityRequest()) {
 			p.Status = "active"
 		}
 	}

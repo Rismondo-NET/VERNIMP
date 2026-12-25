@@ -29,6 +29,8 @@ type scepDevice struct {
 	url  string
 	key  *rsa.PrivateKey
 	cert *x509.Certificate
+	// change turns the request into one that the library cannot write.
+	change func([]byte) []byte
 }
 
 func newSCEPDevice(w *world, url string) *scepDevice {
@@ -115,6 +117,9 @@ func (d *scepDevice) askWith(certs []*x509.Certificate, kind wire.MessageType, k
 	der, err := x509util.CreateCertificateRequest(rand.Reader, &x509util.CertificateRequest{ChallengePassword: challenge, CertificateRequest: content}, key)
 	if err != nil {
 		d.w.t.Fatal(err)
+	}
+	if d.change != nil {
+		der = d.change(der)
 	}
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {

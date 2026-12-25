@@ -751,6 +751,8 @@ VERNIMP renews it like any other certificate, and the profile uses the new versi
 #### What differs from a VERNIMP CA
 
 - The template sets the validity. A device can renew from 30 days before expiry unless you enter another value.
+- Windows devices that Intune manages also ask for the validity period of their Intune profile. VERNIMP passes that on. The CA uses it only if `EDITF_ATTRIBUTEENDDATE` is set, and then only to issue for a shorter time than the template. This needs version 1.1.50 of the Windows agent. Until an agent that may take the requests has it, the profile shows **Needs an agent update** and these requests wait. Requests of other devices go on. If the update takes more than 24 hours, the job of a waiting request needs attention. Retry it after the update.
+- Whatever else a request contains that VERNIMP does not know is refused, because the CA would get it unchanged. **Enrollments** names the identifier of that part.
 - A shared challenge is not offered, because the CA would see it in the request.
 - The first answer to the device is "wait". It asks again and receives the certificate as soon as the agent has it. **Enrollments** shows **Waiting for AD CS** and the request number of the CA.
 - If the template needs a CA manager, issue or deny the request in the Certification Authority console. VERNIMP asks the CA for up to 24 hours. After that the job needs attention and the device keeps waiting. Issue the request at the CA and retry the job. An answer that the agent gave in time counts also if VERNIMP reads it later. As long as such an answer waits, the request cannot be closed. Retry the job to read it. Only a request that certainly never reached the CA can be closed at any time.

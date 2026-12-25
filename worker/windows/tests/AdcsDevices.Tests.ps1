@@ -44,7 +44,7 @@ BeforeAll {
         return [Security.Cryptography.X509Certificates.X509Extension]::new($Id, $bytes, $false)
     }
     # Adds an attribute that .NET Framework cannot write to a request without a signature.
-    function New-DeviceAttributeCSR([string[]] $Ids, [string] $Encoded = 'DAR0ZXN0', [object[]] $Extensions = @(), [string] $Identifier = '') { # UTF8String "test"
+    function New-DeviceAttributeCSR([string[]] $Ids, [string[]] $Encoded = 'DAR0ZXN0', [object[]] $Extensions = @(), [string] $Identifier = '') { # UTF8String "test"
         $key = [Security.Cryptography.RSACng]::new(2048)
         try { $pub = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=Alex Example', $key,
             [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1).PublicKey
@@ -61,10 +61,12 @@ BeforeAll {
         foreach ($value in $Ids) {
             $id = New-Object -ComObject 'X509Enrollment.CObjectId'
             $id.InitializeFromValue($value)
-            $attribute = New-Object -ComObject 'X509Enrollment.CX509Attribute'
-            $attribute.Initialize($id, 1, $Encoded)
             $values = New-Object -ComObject 'X509Enrollment.CX509Attributes'
-            $values.Add($attribute)
+            foreach ($one in $Encoded) {
+                $attribute = New-Object -ComObject 'X509Enrollment.CX509Attribute'
+                $attribute.Initialize($id, 1, $one)
+                $values.Add($attribute)
+            }
             $crypt = New-Object -ComObject 'X509Enrollment.CCryptAttribute'
             $crypt.InitializeFromValues($values)
             $request.CryptAttributes.Add($crypt)
@@ -201,6 +203,30 @@ Describe 'Limits for SCEP and EST devices' {
         foreach ($id in @('1.3.6.1.4.1.311.13.2.1', '1.3.6.1.4.1.311.2.1.14')) {
             Test-WorkerDeviceRequest (New-DeviceAttributeCSR @($id)) $script:devices | Should -BeFalse
         }
+    }
+    It '<verb> <what> in the attribute that Windows sends for Intune' -TestCases @(
+        @{ verb = 'allows'; what = 'two years'; ok = $true; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits','2') }
+        @{ verb = 'allows'; what = '365 days in the other order'; ok = $true; pairs = @('ValidityPeriodUnits','365'), @('ValidityPeriod','Days') }
+        @{ verb = 'refuses'; what = 'another name'; ok = $false; pairs = @('ValidityPeriod','Years'), @('SAN','upn=admin@example.test') }
+        @{ verb = 'refuses'; what = 'one more name'; ok = $false; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits','2'), @('CertificateTemplate','User') }
+        @{ verb = 'refuses'; what = 'a period alone'; ok = $false; pairs = , @('ValidityPeriod','Years') }
+        @{ verb = 'refuses'; what = 'the same name twice'; ok = $false; pairs = @('ValidityPeriodUnits','2'), @('ValidityPeriodUnits','3') }
+        @{ verb = 'refuses'; what = 'a second line in the period'; ok = $false; pairs = @('ValidityPeriod',"Years`nSAN:upn=admin"), @('ValidityPeriodUnits','2') }
+        @{ verb = 'refuses'; what = 'a second line in the units'; ok = $false; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits',"2`n") }
+        @{ verb = 'refuses'; what = 'a NUL behind the units'; ok = $false; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits',"2$([char]0)") }
+        @{ verb = 'refuses'; what = 'a NUL behind the period'; ok = $false; pairs = @('ValidityPeriod',"Years$([char]0)"), @('ValidityPeriodUnits','2') }
+        @{ verb = 'refuses'; what = 'a name in lower case'; ok = $false; pairs = @('validityperiod','Years'), @('ValidityPeriodUnits','2') }
+        @{ verb = 'refuses'; what = 'a period in lower case'; ok = $false; pairs = @('ValidityPeriod','years'), @('ValidityPeriodUnits','2') }
+        @{ verb = 'refuses'; what = 'a third part'; ok = $false; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits','2','SAN') }
+        @{ verb = 'refuses'; what = 'another kind of text'; ok = $false; tag = 12; pairs = @('ValidityPeriod','Years'), @('ValidityPeriodUnits','2') }
+    ) {
+        param($pairs, $ok, $tag = 30)
+        $encoded = foreach ($pair in $pairs) {
+            $parts = [byte[]]@()
+            foreach ($part in $pair) { $parts += New-Der $tag ([Text.Encoding]::BigEndianUnicode.GetBytes($part)) }
+            [Convert]::ToBase64String((New-Der 0x30 $parts))
+        }
+        Test-WorkerDeviceRequest (New-DeviceAttributeCSR @('1.3.6.1.4.1.311.13.2.1') $encoded) $script:devices | Should -Be $ok
     }
     It 'allows the request of <client>' -TestCases @(
         @{ client = 'certmonger'; id = '1.2.840.113549.1.9.20'; value = 'HgQAcABj' }, # friendly name, BMPString "pc"

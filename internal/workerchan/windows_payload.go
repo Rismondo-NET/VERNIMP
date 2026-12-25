@@ -1,6 +1,7 @@
 package workerchan
 
 import (
+	"bytes"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +17,9 @@ const (
 	// deviceEnrollmentPayload is the first release that checks the names of a
 	// device against limits of its own (Adcs.ps1).
 	deviceEnrollmentPayload = "1.1.42"
+	// validityRequestPayload is the first release that passes on a request with
+	// the validity period that Intune makes Windows ask for (Adcs.ps1).
+	validityRequestPayload = "1.1.50"
 )
 
 // RequiresIISModePayload reports whether the operator chose an explicit IIS mode.
@@ -39,6 +43,18 @@ func (h Host) supportsHTTPSysApp() bool { return h.payloadFrom(httpSysAppPayload
 // SupportsDeviceEnrollment says whether the agent can submit requests of SCEP
 // and EST devices.
 func (h Host) SupportsDeviceEnrollment() bool { return h.payloadFrom(deviceEnrollmentPayload) }
+
+// SupportsValidityRequest says whether the agent can also submit those that
+// Windows makes for Intune.
+func (h Host) SupportsValidityRequest() bool { return h.payloadFrom(validityRequestPayload) }
+
+// nameValue is the encoded identifier of the attribute with that period.
+const nameValue = "\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x0d\x02\x01"
+
+// supportsDeviceRequest says whether the agent can submit this request.
+func (h Host) supportsDeviceRequest(csr []byte) bool {
+	return h.SupportsDeviceEnrollment() && (h.SupportsValidityRequest() || !bytes.Contains(csr, []byte(nameValue)))
+}
 
 // SeparatesHeldServices says whether the agent can name one held service in an
 // inventory instead of refusing all of it.

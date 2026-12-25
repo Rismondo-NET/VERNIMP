@@ -240,7 +240,7 @@ func (c *Channel) Enroll(ctx context.Context, hostID string, o Operation) (Enrol
 		if err := h.requireDelivery(); err != nil {
 			return err
 		}
-		if o.Enrollment.Device && !h.SupportsDeviceEnrollment() {
+		if o.Enrollment.Device && !h.supportsDeviceRequest(o.Enrollment.CSR) {
 			return cause.With(&engine.Wait{After: 5 * time.Minute, Free: true, Reason: "The Windows agent is too old to submit requests of devices. Update it."}, cause.ADCSAgentUpdate, nil)
 		}
 		j, err := engine.JobIn(ctx, tx, call.JobID)
