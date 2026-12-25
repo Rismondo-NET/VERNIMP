@@ -231,7 +231,7 @@ func TestReplaceFailuresCountForTheCAOfTheOrder(t *testing.T) {
 	held := func(id, certificate string) bool {
 		t.Helper()
 		view, items := f.items(id)
-		return view.State == "running" && items[certificate].Needs == "source" && strings.Contains(items[certificate].Reason, "at Lab CA: the last 5 failed")
+		return view.State == "running" && items[certificate].Needs == "source" && strings.Contains(items[certificate].Reason, "at Lab CA: 5 failed in a row")
 	}
 	if !held(second.ID, "c9") || !held(third.ID, "c10") {
 		t.Fatalf("a CA with five failures in a row goes on: %v, %v", f.ordering(second.ID), f.ordering(third.ID))
@@ -255,7 +255,7 @@ func TestReplaceFailuresCountForTheCAOfTheOrder(t *testing.T) {
 			t.Fatalf("a replacement without a waiting certificate is %s", view.State)
 		}
 	}
-	if failures, err := store.ReissueFailuresByCA(ctx, f.db.SQL()); err != nil || failures["ca"] < reissueFailures {
+	if failures, err := store.ReissueFailures(ctx, f.db.SQL(), "ca"); err != nil || failures < reissueFailures {
 		t.Fatalf("%v, %v", failures, err)
 	}
 	fresh := f.startSelected(CAReissueInput{}, "c0")
@@ -347,6 +347,9 @@ func TestReplaceSaysWhatCountsAgainstTheLimits(t *testing.T) {
 	ctx, q := t.Context(), f.db.SQL()
 	const directory, account = "https://acme-v02.api.letsencrypt.org/directory", "https://acme.example.test/account/1"
 	for _, ca := range []store.CAProfile{{ID: "public", Source: store.CASourceACME, DirectoryURL: directory, AccountURL: account},
+		{ID: "same-account", Source: store.CASourceACME, DirectoryURL: directory, AccountURL: account},
+		{ID: "second-account", Source: store.CASourceACME, DirectoryURL: directory, AccountURL: "https://acme.example.test/account/2"},
+		{ID: "no-account", Source: store.CASourceACME, DirectoryURL: directory},
 		{ID: "unknown", Source: store.CASourceACME, DirectoryURL: "https://acme.example.test/directory", AccountURL: account}} {
 		ca.Name, ca.Environment, ca.Created = ca.ID, store.EnvLab, f.clk.Now()
 		f.must(store.CreateCAProfile(ctx, q, ca))
@@ -395,6 +398,29 @@ func TestReplaceSaysWhatCountsAgainstTheLimits(t *testing.T) {
 	}
 	if got := moved["elsewhere"]; !reflect.DeepEqual(got, limit("yes", false, "example.test")) {
 		t.Errorf("elsewhere, moved: %+v", got)
+	}
+
+	// The CA counts by directory and account. A move to another profile with the
+	// same account still names the replaced certificate, one to another account not.
+	if got := of(CAReissueInput{TargetCAProfileID: "same-account"})["named"]; !reflect.DeepEqual(got, limit("no", false)) {
+		t.Errorf("moved within the account: %+v", got)
+	}
+	if got := of(CAReissueInput{TargetCAProfileID: "second-account"})["named"]; !reflect.DeepEqual(got, limit("yes", true, "example.test")) {
+		t.Errorf("moved to another account: %+v", got)
+	}
+	issued("a-same", "same-account", "", true, "f.lab.example.test")
+	issued("a-second", "second-account", "", true, "g.lab.example.test")
+	issued("a-none", "no-account", "", true, "h.lab.example.test")
+	limits := f.selected(CAReissueInput{}).Limits
+	public, same, second, none := limits["public"], limits["same-account"], limits["second-account"], limits["no-account"]
+	if public == nil || same == nil || second == nil || none == nil || limits["unknown"] != nil {
+		t.Fatalf("limits: %+v", limits)
+	}
+	if public.Directory == "" || same.Directory != public.Directory || second.Directory != public.Directory || none.Directory != public.Directory {
+		t.Errorf("one directory: %q %q %q %q", public.Directory, same.Directory, second.Directory, none.Directory)
+	}
+	if public.Account == "" || same.Account != public.Account || second.Account == public.Account || none.Account != "no-account" || second.Account == none.Account {
+		t.Errorf("accounts: %q %q %q %q", public.Account, same.Account, second.Account, none.Account)
 	}
 }
 
@@ -483,8 +509,11 @@ func TestReplaceNeverDeliversForEver(t *testing.T) {
 		"delivered, never checked":  {func(f reissueFixture) { f.delivered("v2_c0", "c0", deploy.StateSucceeded, "", false) }, "Nothing proves"},
 		"a person starts the first": {func(f reissueFixture) { f.exec(`UPDATE bindings SET first_delivery='hold'`) }, "does not start by itself"},
 		"the certificate is paused": {func(f reissueFixture) { f.exec(`UPDATE certificates SET paused=1`) }, "does not start by itself"},
-		"no approval covers it":     {func(f reissueFixture) { f.exec(`UPDATE certificates SET environment='production'`) }, "does not start by itself"},
-		"nothing started it":        {func(f reissueFixture) { f.clk.Advance(setupStartTime + time.Second) }, "does not start by itself"},
+		"no approval covers it": {func(f reissueFixture) {
+			f.exec(`UPDATE certificates SET environment='production',renew_before_days=1`)
+			f.must(f.s.Schedule(f.t.Context()))
+		}, "does not start by itself"},
+		"nothing started it": {func(f reissueFixture) { f.clk.Advance(setupStartTime + time.Second) }, "does not start by itself"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

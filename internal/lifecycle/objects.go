@@ -72,13 +72,16 @@ func conflictf(format string, args ...any) error {
 type Service struct {
 	issuanceSettings *issuancePolicy
 	approvalSchedule approvalSchedule
-	expiryScan       expiryScan
-	nextHostWatch    time.Time
-	nextFoundWatch   time.Time
-	foundWatch       sync.Mutex   // one comparison of the alerts about found certificates at a time
-	heldExpiryAt     atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
-	deviceCodes      deviceCodeCache
-	setupLocks       sync.Map // system setup ID to the gate of its one runner
+	// refusedDeliveries are the first deliveries that the last scheduler pass left
+	// to a person, with the version. It is nil before the first pass.
+	refusedDeliveries atomic.Pointer[map[DeliveryPair]string]
+	expiryScan        expiryScan
+	nextHostWatch     time.Time
+	nextFoundWatch    time.Time
+	foundWatch        sync.Mutex   // one comparison of the alerts about found certificates at a time
+	heldExpiryAt      atomic.Int64 // Last complete local expiry pass, in ms. Read without the scheduler mutex.
+	deviceCodes       deviceCodeCache
+	setupLocks        sync.Map // system setup ID to the gate of its one runner
 
 	DB            *store.DB
 	Clock         clock.Clock

@@ -238,6 +238,9 @@ func (s *Service) forceRenewAs(ctx context.Context, actor string, cert store.Cer
 	if !choice.change.Empty() {
 		spec.Params[store.ChangeParam] = store.JSONString(choice.change)
 	}
+	if choice.yields {
+		spec.Priority = -1
+	}
 	admit := spec.Admit
 	if choice.Delivery == approval.ReissueAfter {
 		// A later retry can change the job's approval without changing which
@@ -1198,6 +1201,9 @@ func (s *Service) retry(ctx context.Context, actor string, j engine.Job, options
 		if options.automatic != nil {
 			return s.admitResume(ctx, tx, job)
 		}
+		if err := takeReissuePlace(ctx, tx, job); err != nil {
+			return "", err
+		}
 		grant, err := s.admitRetry(ctx, tx, job, scope, actor)
 		if err == nil && job.Kind == deploy.Kind && actor != "system" && options.RecoveryConnectionID == "" && grant != "" && grant != job.ApprovalID && job.ApprovalID != "" && job.Params[deploy.ParamDeliveryTargets] != "" {
 			err = s.reissueRetryTargets(ctx, tx, job, scope, grant)
@@ -1369,7 +1375,7 @@ func retryRefusal(j engine.Job, options RetryOptions, err error) error {
 	}
 	var req *approval.RequiredError
 	code := causes.Of(err).Code
-	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.As(err, &req) && !errors.Is(err, approval.ErrUnavailable) &&
+	if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, store.ErrNotFound) && !errors.As(err, &req) && !errors.Is(err, approval.ErrUnavailable) &&
 		code != causes.HostInspectOnly && code != causes.RollbackOutcomeUnknown {
 		return conflictf("%v", err)
 	}
@@ -1599,7 +1605,15 @@ func (s *Service) Schedule(ctx context.Context) error {
 				pass.waits[work] = wait
 			}
 		}
+		if last := s.refusedDeliveries.Load(); last != nil {
+			for pair, version := range *last {
+				if pass.refused[pair] == "" {
+					pass.refused[pair] = version
+				}
+			}
+		}
 	}
+	s.refusedDeliveries.Store(&pass.refused)
 	s.approvalSchedule.waits = pass.waits
 	errs = append(errs, s.continueHeld(ctx))
 	errs = append(errs, s.watchHostCertificates(ctx, policy), s.watchFoundCertificates(ctx, policy))
@@ -1997,7 +2011,7 @@ func (s *Service) resumeAfterCAGenerationChange(ctx context.Context, c store.Cer
 // owns its alert, including gaps in delivery scope even after renewal can run.
 func (s *Service) resumeRenewal(ctx context.Context, prev engine.Job) error {
 	_, err := s.retry(ctx, "system", prev, nil)
-	if errors.Is(err, approval.ErrRequired) || errors.Is(err, errRenewalChanged) {
+	if errors.Is(err, approval.ErrRequired) || errors.Is(err, errRenewalChanged) || errors.Is(err, errReissuePlace) {
 		return nil
 	}
 	return err
@@ -2051,7 +2065,9 @@ func (s *Service) deliverTo(ctx context.Context, pass *approvalPass, c store.Cer
 	if err != nil {
 		return err
 	}
-	if first && !byPerson {
+	if first && byPerson {
+		pass.refuse(consumer.ID, v)
+	} else if first {
 		if err := s.deliverNow(ctx, pass, c, v, consumer, afterReissue, key, nil); err != nil {
 			return err
 		}
@@ -2099,6 +2115,7 @@ func (s *Service) firstKey(ctx context.Context, v store.Version, consumer store.
 func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Certificate, v store.Version, consumer store.Consumer, reissue bool, key string, r *Redelivery) error {
 	work := approvalWork{certificate: c.ID, consumer: consumer.ID, action: approval.ActionDeliver}
 	if pass.waiting(work, v.ID) {
+		pass.refuse(consumer.ID, v)
 		return nil
 	}
 	var err error
@@ -2117,6 +2134,7 @@ func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Ce
 	}
 	why := causes.Of(err)
 	if why.Code == causes.ServiceApplyBlocked || why.Code == causes.DiscoveryImportRestricted {
+		pass.refuse(consumer.ID, v)
 		return nil
 	}
 	if why.Code == causes.PriorAtomicUploadUnresolved {
@@ -2126,6 +2144,7 @@ func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Ce
 		if _, scheduled := why.Evidence["recoveryChecking"]; scheduled {
 			err = s.Audit.CloseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, why.Code)
 		} else {
+			pass.refuse(consumer.ID, v)
 			message := err.Error()
 			err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 				if err := s.Audit.RaiseAlertWithEvidence(ctx, tx, "consumer", consumer.ID, why.Code, message, why.Evidence); err != nil {
@@ -2145,6 +2164,7 @@ func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Ce
 		}
 	}
 	if why.Code == causes.HostInspectOnly {
+		pass.refuse(consumer.ID, v)
 		if err := s.Audit.RaiseAlert(ctx, s.DB.SQL(), "consumer", consumer.ID, causes.HostInspectOnly, err.Error()); err != nil {
 			return err
 		}
@@ -2155,6 +2175,7 @@ func (s *Service) deliverNow(ctx context.Context, pass *approvalPass, c store.Ce
 	}
 	var req *approval.RequiredError
 	if errors.As(err, &req) {
+		pass.refuse(consumer.ID, v)
 		bindings, err := store.ListBindings(ctx, s.DB.SQL(), consumer.ID, c.ID)
 		if err != nil {
 			return err
