@@ -709,17 +709,17 @@
       const weeks = scheduledWeeks(certificates, from, until);
       return html`<div class="reports-page">${title('Reports',
         html`${!may('read') && 'Your teams · '}${count(certificates.length, 'certificate')} · ${count(bindings.total, 'binding')} · As of ${when(new Date(from).toISOString())}`,
-        html`${V.ui.linkButton('Service trust', '#reports/trust')}
+        html`${!V.app.publicDemo && V.ui.linkButton('Service trust', '#reports/trust')}
           <button type="button" data-jump="report-agenda">90-day agenda</button>
-          <button type="button" data-jump="report-downloads">Downloads</button>`)}
-        ${may('read') && V.customerReports.tabs('inventory')}
+          ${!V.app.publicDemo && html`<button type="button" data-jump="report-downloads">Downloads</button>`}`)}
+        ${!V.app.publicDemo && may('read') && V.customerReports.tabs('inventory')}
         ${!alerts && html`<div class="report-warning" role="status">Alert details are unavailable. Certificate dates are still shown.
           <button type="button" data-report-retry>Try again</button></div>`}
         ${dashboard(groups, params, from)}
         ${inventoryCharts(certificates, bindings)}
         ${weeks.some((week) => week.entries.length) && timeline(weeks, from, until)}
         ${agenda(weeks, alertFor, from, certificates.length > 0)}
-        ${panel('Downloads', downloads(V.app.mode === 'sample'), { id: 'report-downloads' })}
+        ${!V.app.publicDemo && panel('Downloads', downloads(V.app.mode === 'sample'), { id: 'report-downloads' })}
       </div>`;
     },
     bind(main, data, params) {

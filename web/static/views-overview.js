@@ -727,7 +727,7 @@
       return `${late ? `, ${count(late, 'certificate')} ${late === 1 ? 'ends' : 'end'} before a new version can be delivered` : ''}${wait ? `, ${count(wait, 'new version')} ${wait === 1 ? 'waits' : 'wait'}` : ''}`; };
     const near = (periods || []).filter((p) => p.state === 'active' || (p.state === 'upcoming' && Date.parse(p.startsAt) - clock.now() < 14 * DAY));
     const parts = [
-      ...near.map((p) => html`<a href="#settings/blackouts">${p.name}</a>: nothing new is delivered to ${p.allSystems ? 'any system' : p.systems.length === 1 ? p.systems[0].name : `${p.systems.length} systems`} ${p.state === 'active' ? '' : html`from ${V.ui.when(p.startsAt)} `}until ${V.ui.when(p.endsAt)}${period(p)}`),
+      ...near.map((p) => html`${V.app.publicDemo ? html`<strong>${p.name}</strong>` : html`<a href="#settings/blackouts">${p.name}</a>`}: nothing new is delivered to ${p.allSystems ? 'any system' : p.systems.length === 1 ? p.systems[0].name : `${p.systems.length} systems`} ${p.state === 'active' ? '' : html`from ${V.ui.when(p.startsAt)} `}until ${V.ui.when(p.endsAt)}${period(p)}`),
       discovery?.total > 0 && html`<a href="#discovery?match=outside">${count(discovery.total, 'certificate')}</a> found outside VERNIMP`,
       discovery?.expiredInUse > 0 && html`<a href="#discovery?match=expired">${count(discovery.expiredInUse, 'certificate')}</a> outside VERNIMP ${discovery.expiredInUse === 1 ? 'has expired and is' : 'have expired and are'} still in use`,
     ].filter(Boolean);
@@ -745,7 +745,9 @@
       const [{ certificates }, { incidents, count: waiting }, inventory, finished, backup, notify, discovery, blackouts, serverChannels, copies] = await Promise.all([
         load('certificates'), load('incidents'), ask('systems', load('systems')),
         ask('what was done', load('finishedJobs', { since: new Date(clock.now() - 7 * DAY).toISOString() })),
-        V.ui.inTenant() ? null : ask('the backup', load('backupStatus')), ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])), ask('discovery', V.discovery.summary()), ask('blackout periods', load('blackouts')),
+        V.app.publicDemo || V.ui.inTenant() ? null : ask('the backup', load('backupStatus')),
+        V.app.publicDemo ? null : ask('notification channels', Promise.all([load('notificationChannels'), load('notificationRules')])),
+        ask('discovery', V.discovery.summary()), ask('blackout periods', load('blackouts')),
         ...platform ? [ask('who is told about the installation', load('installationChannels')), ask('backup copies', load('installationBackup'))] : [],
       ]);
       const guide = manage && !certificates.length && !api.isSample() ? await ask('the setup guide', load('setupGuide')) : null;

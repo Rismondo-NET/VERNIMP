@@ -6,11 +6,14 @@
   const { html, put, clock, dateTime, title, openModal, closeModal, toast, expiryInner, agoText, $ } = V.ui;
   const { api } = V;
   const views = (V.views = V.views || {});
+  const publicDemo = document.documentElement?.dataset?.publicDemo === 'true';
 
-  const app = (V.app = { session: null, mode: 'live', expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
+  const app = (V.app = { session: null, mode: 'live', publicDemo, expired: false, reload: ({ behind } = {}) => refresh({ force: true, behind }), redraw: () => navigate() });
   const current = (V.current = { name: '', params: {}, data: null, json: '', token: 0, loadedAt: 0 });
 
-  const sampleRequested = () => new URLSearchParams(location.search).has('sample');
+  const sampleRequested = () => publicDemo || new URLSearchParams(location.search).has('sample');
+  const demoSections = new Set(['overview', 'certificates', 'systems', 'deployments', 'jobs', 'history', 'alerts', 'approvals', 'reports']);
+  const demoDetails = new Set(['certificate', 'system', 'deployment', 'job', 'reports-inventory']);
 
   // ---- routes ---------------------------------------------------------------------------------
   const TOP = ['overview', 'certificates', 'consumers', 'hosts', 'deployments', 'jobs', 'alerts', 'approvals', 'history', 'requests'];
@@ -244,12 +247,28 @@
     section: '',
     title: 'Not found',
     load: async () => ({}),
-    render: () => title('This page does not exist', 'The address does not lead anywhere in the console.', html`<a class="button primary" href="#overview">Go to the overview</a>`),
+    render: () => title(publicDemo ? 'Page unavailable in this demo' : 'This page does not exist',
+      publicDemo ? 'Use the menu to explore the sample inventory and activity.' : 'The address does not lead anywhere in the console.',
+      html`<a class="button primary" href="#overview">Go to the overview</a>`),
   };
+
+  function resolveRoute(hash) {
+    if (!publicDemo) return parseRoute(hash);
+    if (V.model.listHash(hash).split('?')[0] === '#reports')
+      return { name: 'reports-inventory', params: {}, redirect: '#reports/inventory' };
+    try {
+      const route = parseRoute(hash);
+      if (!route.dialog && (demoSections.has(route.name) && route.name !== 'reports' || demoDetails.has(route.name))) return route;
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+    }
+    return { name: 'not-found', params: {} };
+  }
 
   // ---- chrome ---------------------------------------------------------------------------------
   const teamSections = new Set(['certificates', 'systems', 'deployments', 'jobs', 'alerts', 'approvals', 'hosts', 'requests']);
-  const sectionVisible = (role, section) => V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
+  const sectionVisible = (role, section) => publicDemo ? demoSections.has(section)
+    : V.ui.tenantDirectoryReadOnly?.() ? section === 'certificates'
     : section === 'alerts' && V.ui.canManageTenants?.() ? true
     : section === 'retention' ? V.ui.may('manage') && !api.isSample()
     : section === 'connections' || (section === 'hosts' && role !== 'scoped') ? false // part of the list of systems
@@ -291,7 +310,8 @@
     windowTitle();
   }
   function windowTitle(name = pageName) {
-    document.title = V.ui.inTenant() ? `${name} · ${V.ui.tenantName()} · VERNIMP` : `${name} · VERNIMP`;
+    document.title = publicDemo ? `${name} · VERNIMP public demo`
+      : V.ui.inTenant() ? `${name} · ${V.ui.tenantName()} · VERNIMP` : `${name} · VERNIMP`;
   }
 
   // Page shortcuts and inventory results only navigate. The destination checks access again.
@@ -488,7 +508,7 @@
         return;
       }
     }
-    const route = parseRoute(hash);
+    const route = resolveRoute(hash);
     const address = V.model.canonicalHash(route.redirect || hash);
     if (address !== location.hash) history.replaceState(null, '', address);
     // An action from the search, or a link to the downloads: the button of the page opens its own dialog.
@@ -1783,7 +1803,7 @@
     if (!app.pageVersion && app.mode === 'live' && session.version) app.pageVersion = session.version;
     const resumed = app.expired;
     app.expired = false;
-    if (!session.activeTenantId && !resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
+    if (!publicDemo && !session.activeTenantId && !resumed && !requestHost() && await V.setupGuide.shouldOpen()) history.replaceState(null, '', '#settings/setup');
     if (app.tenantClosed) return;
     tenantContext(session);
     clock.sync(session.serverTime);
@@ -1801,11 +1821,19 @@
     $('#sign-out').hidden = app.mode !== 'live';
     $('#change-password').hidden = app.mode !== 'live' || session.user.source !== 'local';
     // The role is said once, next to the name; the footer keeps the version.
-    const who = app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
+    const who = publicDemo ? 'Public demo' : app.mode === 'sample' ? 'Sample data' : `Version ${session.version || 'unknown'}`;
     $('#sidebar-status').textContent = who;
     $('#sidebar-status').title = who; // a long version string is cut with an ellipsis; the whole string is here
     $('.status-dot').classList.toggle('offline', app.mode === 'sample');
-    if (app.mode === 'sample')
+    if (publicDemo) {
+      $('#operator-identity').hidden = true;
+      $('#account').setAttribute('aria-label', 'Appearance');
+      const { demoTag, demoCommit } = document.documentElement.dataset;
+      put($('#banners'), html`<div class="banner">
+        <span><strong>Public demo.</strong> Explore a fictional certificate inventory. All actions stay in this browser.</span>
+        <span class="break" id="demo-source">${demoTag ? html`Release <strong>${demoTag}</strong> · Commit <code>${demoCommit}</code>` : 'Local working tree build'}</span>
+      </div>`);
+    } else if (app.mode === 'sample')
       put($('#banners'), html`<div class="banner" role="status"><strong>Sample data.</strong> Nothing shown here is real and nothing you press is sent. <a href="${location.pathname}">Leave sample mode</a></div>`);
     else if (!resumed) put($('#banners'), closedTenants(session));
     if (resumed) {
@@ -1852,9 +1880,15 @@
       document.head.append(script);
     });
     const data = V.sample(clock.now());
-    api.useSample(data.handler);
     app.mode = 'sample';
-    return data.session;
+    // The server's existing ?sample mode still shows the administrator perspective.
+    const session = publicDemo ? {
+      user: { id: 'usr_public_demo', name: 'Demo viewer', role: 'viewer' },
+      version: data.session.version,
+      serverTime: data.session.serverTime,
+    } : data.session;
+    api.useSample(publicDemo ? (name, ...args) => name === 'session' ? session : data.handler(name, ...args) : data.handler);
+    return session;
   }
 
   async function start() {
@@ -1865,6 +1899,8 @@
       try {
         return await enter(await loadSample());
       } catch (error) {
+        if (publicDemo) return showGate(html`<div class="gate-panel" role="alert"><h1>The demo could not open</h1>
+          <p>Reload the page to try again.</p><button class="primary" type="button" data-action="reload-view" autofocus>Try again</button></div>`);
         return showUnreachable(error);
       }
     }
@@ -1913,8 +1949,8 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    takeSetupLink(); // first: nothing may see or send the token
-    if (location.protocol !== 'file:') {
+    if (!publicDemo) takeSetupLink(); // first: nothing may see or send the token
+    if (!publicDemo && location.protocol !== 'file:') {
       // A manifest cannot be fetched from disk, so it is only linked when served.
       const link = document.createElement('link');
       link.rel = 'manifest';
@@ -1967,7 +2003,7 @@
     });
     window.addEventListener('hashchange', () => {
       // The link can also be opened in the tab that already shows this page.
-      if (takeSetupLink() && !app.session) return start();
+      if (!publicDemo && takeSetupLink() && !app.session) return start();
       if (app.session && !$('#shell').hidden) navigate({ focus: true });
       else if (!app.session && ($('#device-form') || requestHost()) && !app.bootstrapRequired) start();
     });

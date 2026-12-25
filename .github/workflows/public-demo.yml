@@ -1,0 +1,78 @@
+name: Public demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published stable VERNIMP release tag to build
+        type: string
+        required: true
+      publish:
+        description: Deploy the built artifact to GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vernimp-public-demo
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Rismondo-NET/VERNIMP' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require a published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,publishedAt |
+            jq -e --arg tag "$RELEASE_TAG" \
+              '.tagName == $tag and (.isDraft | not) and (.isPrerelease | not) and .publishedAt != null'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test the fixture and build the demo from the tag
+        env:
+          VERNIMP_DEMO_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f tools/public-demo.mjs ]]; then
+            echo "::error::This release predates the public demo. Choose a newer published stable release."
+            exit 1
+          fi
+          export VERNIMP_DEMO_COMMIT="$(git rev-parse HEAD)"
+          node --test web/brand/_review/public-demo-contract.mjs
+          node tools/public-demo.mjs build
+      - name: Upload the demo
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/public-demo
+
+  deploy:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Deploy the selected release
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

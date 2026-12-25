@@ -324,8 +324,8 @@
     const source = user?.source ? SIGN_IN_SOURCES[user.source] || String(user.source) : '';
     return { roleName, source };
   };
-  const roleReason = (level) =>
-    `Only ${NEEDS[level] === 'admin' ? 'an administrator' : 'an operator or an administrator'} can do this. You are signed in as a ${role()}.`;
+  const roleReason = (level) => V.app?.publicDemo ? 'The public demo is read-only.'
+    : `Only ${NEEDS[level] === 'admin' ? 'an administrator' : 'an operator or an administrator'} can do this. You are signed in as a ${role()}.`;
 
   /**
    * One button. A button the role may not press, or that does not apply now, stays visible and

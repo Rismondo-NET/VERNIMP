@@ -624,11 +624,21 @@ ${JSON.stringify(body)}`);
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
+  function readSample(name, method, params, query) {
+    if (method !== 'GET')
+      throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
+    return sample(name, params, query);
+  }
+
   /**
    * @param {keyof typeof ENDPOINTS | 'tenantFile'} name
    * @param {{params?: Record<string, string>, body?: unknown, idempotencyKey?: string, signal?: AbortSignal}} [options]
    */
   async function call(name, { params = {}, query, body, idempotencyKey, signal } = {}) {
+    if (globalThis.document?.documentElement?.dataset?.publicDemo === 'true') {
+      if (!sample) throw new ApiError('The public demo can only read its local sample data.', { sample: true });
+      return readSample(name, ENDPOINTS[name]?.[0], params, query);
+    }
     const chosen = name === 'tenantFile' && files.get(params.kind);
     const customerReport = chosen && /^customerReport/.test(params.kind);
     const file = chosen && [chosen[0], chosen[1], chosen[2]?.replace('{platform}', params.platform), chosen[3]];
@@ -657,11 +667,7 @@ ${JSON.stringify(body)}`);
     if (name === 'setTenantState' && (!body?.id || body.id === V.app.session.activeTenantId ||
         !['active>suspended', 'suspending>active', 'suspended>active', 'deleting>suspended'].includes(`${body.previousState}>${body.state}`)))
       throw new ApiError('Choose another tenant and review its status.', { status: 400 });
-    if (sample) {
-      if (method !== 'GET')
-        throw new ApiError('Sample data: nothing was sent and nothing changed.', { sample: true });
-      return sample(name, params, query);
-    }
+    if (sample) return readSample(name, method, params, query);
     // Assert the page that initiated the request, never a form value or the destination.
     const shown = V.app?.session;
     const tenant = shown?.activeTenantId;

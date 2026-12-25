@@ -858,12 +858,12 @@
     title: 'History',
     load: readAudit,
     render(data) {
-      return html`${title('History', '', button('Check the history', { action: 'verify-audit', allowed: may('manage'), reason: roleReason('manage') }))}
+      return html`${title('History', '', !V.app.publicDemo && button('Check the history', { action: 'verify-audit', allowed: may('manage'), reason: roleReason('manage') }))}
         <div id="verify-result" role="status" aria-live="polite"></div>
         <section class="panel compact-list" aria-label="History">${data.all ?? data.entries.length ? V.tables.list('audit', data.entries, auditSpec(data))
           : empty('No entries yet', 'Every change is recorded here, with who made it and how it ended.')}</section>
-        <section class="panel panel-flush folds">${V.parts.fold('history-proof', 'How a changed or missing entry is found', '', html`<p>Every entry contains the fingerprint of the entry before it. <strong>Check the history</strong> calculates all of them again and names the first one that does not fit.</p>
-          <p>Fingerprint of the newest entry: <code id="chain-head">${headWords(data.chainHead)}</code></p>`)}</section>`;
+        ${!V.app.publicDemo && html`<section class="panel panel-flush folds">${V.parts.fold('history-proof', 'How a changed or missing entry is found', '', html`<p>Every entry contains the fingerprint of the entry before it. <strong>Check the history</strong> calculates all of them again and names the first one that does not fit.</p>
+          <p>Fingerprint of the newest entry: <code id="chain-head">${headWords(data.chainHead)}</code></p>`)}</section>`}`;
     },
   };
   V.history = { resultKey, resultLabel };
