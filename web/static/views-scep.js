@@ -439,7 +439,7 @@
         <ol>
           <li>In the <strong>Microsoft Entra admin center</strong>, open the app registration with the client ID above.</li>
           <li>Under <strong>Certificates &amp; secrets › Certificates</strong>, upload the certificate from this page. The private key stays in VERNIMP.</li>
-          <li>Under <strong>API permissions</strong>, add two <strong>application permissions</strong>: <code>scep_challenge_provider</code> of <strong>Intune</strong> and <code>Application.Read.All</code> of <strong>Microsoft Graph</strong>.</li>
+          <li>Under <strong>API permissions</strong>, add two <strong>application permissions</strong>: <code>scep_challenge_provider</code> of <strong>Microsoft Intune API</strong> and <code>Application.Read.All</code> of <strong>Microsoft Graph</strong>.</li>
           <li>Choose <strong>Grant admin consent</strong>. Then choose <strong>Check connection</strong> here.</li>
         </ol></details>`}
       ${intuneProfiles(p, ca)}`);

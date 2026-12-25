@@ -409,10 +409,12 @@ func TestRefusedRequestsNameTheCause(t *testing.T) {
 		{"CA", func(d *client) {
 			d.template.ExtraExtensions = []pkix.Extension{{Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 0x03, 0x01, 0x01, 0xff}}}
 		}, wire.BadRequest, causeCA},
+		{"CA after a path length", func(d *client) {
+			d.template.ExtraExtensions = []pkix.Extension{{Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 0x06, 0x02, 0x01, 0x00, 0x01, 0x01, 0xff}}}
+		}, wire.BadRequest, causeCA},
 		{"critical extension", func(d *client) {
 			d.template.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1}, Critical: true, Value: []byte{0x05, 0x00}}}
 		}, wire.BadRequest, causeExtension},
-		{"another key signs", func(d *client) { k := d.key; d.key = deviceKey(t, 2); d.self(); d.key = k }, wire.BadMessageCheck, causeSignerMismatch},
 	} {
 		d := w.device(p, 1, challenge, "device.example.test")
 		test.change(d)
@@ -431,6 +433,48 @@ func TestRefusedRequestsNameTheCause(t *testing.T) {
 	// The same transaction succeeds once the device is corrected.
 	if a := d.enroll(); a.status != wire.SUCCESS {
 		t.Fatalf("corrected request = %+v", a)
+	}
+}
+
+// The extensions are those of a Windows computer that Intune manages. Its basic
+// constraints hold only a path length, which does not ask for a CA. It signs the
+// message with a temporary key, and collects a late certificate with that one.
+func TestARequestOfAWindowsComputer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, nil)
+	p, _ := w.profile("Windows", AuthManual, nil)
+	d := w.device(p, 1, "", "device.example.test")
+	temporary := w.device(p, 2, "", "device.example.test")
+	d.signer, d.signerKey = temporary.signer, temporary.signerKey
+	d.template.ExtraExtensions = []pkix.Extension{
+		{Id: oidKeyUsage, Critical: true, Value: []byte{0x03, 0x02, 0x05, 0xa0}},
+		{Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Value: []byte{0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02}},
+		{Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 0x03, 0x02, 0x01, 0x00}},
+	}
+	if a, b := d.enroll(), d.poll(); a.status != wire.PENDING || b.status != wire.PENDING {
+		t.Fatalf("request = %v, poll %v", a, b)
+	}
+	// It restarts and makes another temporary key.
+	temporary = w.device(p, 4, "", "device.example.test")
+	d.signer, d.signerKey = temporary.signer, temporary.signerKey
+	if a, b := d.enroll(), d.poll(); a.status != wire.PENDING || b.status != wire.PENDING {
+		t.Fatalf("repeated with another temporary key = %v, poll %v", a, b)
+	}
+	list, err := w.s.Requests(w.ctx, p.ID)
+	w.ok(err)
+	if len(list) != 1 {
+		t.Fatalf("%d requests", len(list))
+	}
+	w.ok(w.s.Approve(w.ctx, "admin", p.ID, list[0].ID))
+	a := d.poll()
+	if a.cert == nil || a.cert.IsCA || !d.key.PublicKey.Equal(a.cert.PublicKey) {
+		t.Fatalf("poll after the approval = %v", a)
+	}
+	if b := d.enroll(); b.cert == nil || !b.cert.Equal(a.cert) {
+		t.Fatalf("the repeated request = %v", b)
+	}
+	if thief := w.device(p, 3, "", "device.example.test").poll(); thief.status != wire.FAILURE || thief.info != wire.BadCertID {
+		t.Fatalf("poll with a key of somebody else = %v", thief)
 	}
 }
 
@@ -462,6 +506,10 @@ func TestHostileMessages(t *testing.T) {
 	d.wantRefusal(d.send(d.message(wire.PKCSReq, d.csr(), wrapping{recipient: d.signer})), wire.BadMessageCheck, causeEnvelope)
 	d.wantRefusal(d.send(d.message(wire.PKCSReq, nil, wrapping{content: []byte("not an envelope")})), wire.BadMessageCheck, causeEnvelope)
 	d.wantRefusal(d.send(d.message(wire.PKCSReq, []byte("not a request"), wrapping{})), wire.BadRequest, causeCSR)
+	// The CSR alone proves that the device holds the key it names.
+	unproven := d.csr()
+	unproven[len(unproven)-1] ^= 1
+	d.wantRefusal(d.send(d.message(wire.PKCSReq, unproven, wrapping{})), wire.BadMessageCheck, causeSignature)
 	d.wantRefusal(d.send(d.message(wire.PKCSReq, d.csr(), wrapping{digest: pkcs7.OIDDigestAlgorithmSHA1})), wire.BadAlg, causeAlgorithm)
 	// Every damaged ciphertext gives the same answer: no padding oracle.
 	envelope, err := pkcs7.Encrypt(d.csr(), []*x509.Certificate{d.ra[0]})
