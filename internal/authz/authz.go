@@ -330,7 +330,7 @@ func (p Environments) checkDeviceAddresses(environment, host string, addrs []net
 			return tenantNameRefusal()
 		}
 		if err == nil && p.AgentsOnly(environment, literal) {
-			return fmt.Errorf("%w: the network of the management host is assigned to this tenant for hosts with an agent only. Ask the platform administrator to assign it for connections as well", ErrEnvironment)
+			return fmt.Errorf("%w: the network of the management host is assigned to this tenant for computers with an agent only. Ask the platform administrator to assign it for connections as well", ErrEnvironment)
 		}
 		return fmt.Errorf("%w: the management host is outside the networks of this tenant", ErrEnvironment)
 	case loopback:
