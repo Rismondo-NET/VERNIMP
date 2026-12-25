@@ -402,11 +402,24 @@ func linuxMissing(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
+// linuxSystemd manages the units of the agent. systemd refuses a unit that
+// started five times in ten seconds, and leaves it stopped. A few "allow"
+// commands in a row do that, so the count is reset before each start.
 func linuxSystemd(ctx context.Context, args ...string) error {
+	if reset := linuxResetStarts(args); reset != nil {
+		_ = linuxCommand(ctx, append([]string{linuxSystemctl, "--no-ask-password"}, reset...))
+	}
 	if linuxCommand(ctx, append([]string{linuxSystemctl, "--no-ask-password"}, args...)) != nil {
 		return errors.New("systemd agent management failed")
 	}
 	return nil
+}
+
+func linuxResetStarts(args []string) []string {
+	if len(args) < 2 || args[0] != "start" && args[0] != "restart" {
+		return nil
+	}
+	return append([]string{"reset-failed", "--"}, args[1:]...)
 }
 
 func linuxPrintJSON(out io.Writer, value any) error {
