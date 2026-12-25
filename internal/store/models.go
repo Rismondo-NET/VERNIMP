@@ -1691,6 +1691,13 @@ func CloseAlert(ctx context.Context, q Querier, objectType, objectID, condition 
 	return n == 1, nil
 }
 
+// AlertOpen says whether this alert is open.
+func AlertOpen(ctx context.Context, q Querier, objectType, objectID, condition string) (open bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE object_type=? AND object_id=? AND condition=? AND state='open')`,
+		objectType, objectID, condition).Scan(&open)
+	return open, err
+}
+
 // ConditionClockSkew is the alert that says this server's clock and the dates a
 // CA put into a certificate disagree.
 const ConditionClockSkew = "clock_skew"

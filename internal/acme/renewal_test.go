@@ -264,3 +264,37 @@ func TestRenewalPollRecoversTheSamePickAfterDirectoryOutage(t *testing.T) {
 		clk.Advance(wait)
 	}
 }
+
+// What the scheduler asks before it reserves a read agrees with the reservation.
+func TestRenewalInfoDueAgreesWithTheReservation(t *testing.T) {
+	server := pebbletest.Start(t)
+	s, ca, v := renewalFixture(t, server.DirectoryURL, server.TLSRootsPEM, []byte{1})
+	ctx, now := t.Context(), s.Clock.Now()
+	latest := renewalPoll + ClockStepTolerance
+	for _, tc := range []struct {
+		next time.Duration
+		due  bool
+	}{{-time.Hour, true}, {0, true}, {time.Millisecond, false}, {latest, false}, {latest + time.Millisecond, true}} {
+		if _, err := s.DB.SQL().ExecContext(ctx, `INSERT INTO renewal_info(version_id,next_read_ms) VALUES(?1,?2)
+			ON CONFLICT DO UPDATE SET next_read_ms=?2`, v.ID, store.Ms(now.Add(tc.next))); err != nil {
+			t.Fatal(err)
+		}
+		due, err := s.RenewalInfoDue(ctx, v.ID)
+		if err != nil || due != tc.due {
+			t.Errorf("next read in %s: due %t, %v", tc.next, due, err)
+		}
+		before := server.Requests(pebbletest.PathDirectory)
+		if err := s.RefreshRenewalInfo(ctx, ca, v); err != nil {
+			t.Fatal(err)
+		}
+		if read := server.Requests(pebbletest.PathDirectory) > before; read != tc.due {
+			t.Errorf("next read in %s: read %t", tc.next, read)
+		}
+	}
+	if _, err := s.DB.SQL().ExecContext(ctx, `DELETE FROM renewal_info`); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := s.RenewalInfoDue(ctx, v.ID); err != nil || !due {
+		t.Errorf("never read: due %t, %v", due, err)
+	}
+}

@@ -108,7 +108,9 @@ func VersionDeliveryBlocked(ctx context.Context, q Querier, id string) (bool, er
 // A rollback asks this: it may put a leaked key back, see LeakedVersion.
 func FingerprintDeliveryBlocked(ctx context.Context, q Querier, fp string) (bool, error) {
 	var blocked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM versions v JOIN issuing_ca_revocations r ON r.version_id=v.id WHERE v.fingerprint=?)
+	// CROSS JOIN starts from the revocations: versions has no index on the
+	// fingerprint, and the scheduler asks this for every certificate.
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issuing_ca_revocations r CROSS JOIN versions v ON v.id=r.version_id WHERE v.fingerprint=?)
  OR EXISTS(SELECT 1 FROM acme_revocations WHERE fingerprint=?)`, fp, fp).Scan(&blocked)
 	return blocked, err
 }

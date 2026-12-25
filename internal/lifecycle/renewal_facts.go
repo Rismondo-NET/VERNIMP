@@ -26,16 +26,21 @@ type renewalFacts struct {
 }
 
 // readRenewalFacts reads the facts for the certificates that have an entry in
-// versions, their newest one.
-func (s *Service) readRenewalFacts(ctx context.Context, certs []store.Certificate, versions map[string]store.VersionHead) (renewalFacts, error) {
+// versions, their newest one. The caller may know cas, ordered and clocks
+// already: what is set in f is not read again.
+func (s *Service) readRenewalFacts(ctx context.Context, f renewalFacts, certs []store.Certificate, versions map[string]store.VersionHead) (renewalFacts, error) {
 	q := s.DB.SQL()
-	f := renewalFacts{cas: map[string]store.CAProfile{}, periods: map[string]time.Duration{}}
-	cas, err := store.CAProfilesOf(ctx, q, certs)
-	if err != nil {
-		return f, err
-	}
-	for _, ca := range cas {
-		f.cas[ca.ID] = ca
+	f.periods = map[string]time.Duration{}
+	var err error
+	if f.cas == nil {
+		cas, err := store.CAProfilesOf(ctx, q, certs)
+		if err != nil {
+			return f, err
+		}
+		f.cas = map[string]store.CAProfile{}
+		for _, ca := range cas {
+			f.cas[ca.ID] = ca
+		}
 	}
 	var managed []store.Certificate
 	var ids, versionIDs, windows []string // windows: versions that follow the CA's window
@@ -65,8 +70,10 @@ func (s *Service) readRenewalFacts(ctx context.Context, certs []store.Certificat
 	if len(managed) == 0 {
 		return f, nil
 	}
-	if f.ordered, err = orderTimes(ctx, q, issued); err != nil {
-		return f, err
+	if f.ordered == nil {
+		if f.ordered, err = orderTimes(ctx, q, issued); err != nil {
+			return f, err
+		}
 	}
 	if len(windows) > 0 {
 		if f.info, err = s.Issuer.CachedRenewalInfos(ctx, windows); err != nil {
@@ -76,8 +83,10 @@ func (s *Service) readRenewalFacts(ctx context.Context, certs []store.Certificat
 			return f, err
 		}
 	}
-	if f.clocks, err = s.Issuer.CheckClocks(ctx, managed); err != nil {
-		return f, err
+	if f.clocks == nil {
+		if f.clocks, err = s.Issuer.CheckClocks(ctx, managed); err != nil {
+			return f, err
+		}
 	}
 	if f.leaked, err = store.LeakedRequests(ctx, q, ids); err != nil {
 		return f, err
@@ -135,7 +144,7 @@ func (s *Service) RenewalPlansForReport(ctx context.Context, certs []store.Certi
 	if err != nil {
 		return nil, err
 	}
-	facts, err := s.readRenewalFacts(ctx, certs, versions)
+	facts, err := s.readRenewalFacts(ctx, renewalFacts{}, certs, versions)
 	if err != nil {
 		return nil, err
 	}

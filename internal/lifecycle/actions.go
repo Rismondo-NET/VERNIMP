@@ -1434,7 +1434,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 	errs = append(errs, err)
 	clocks := map[string]*clockState{}
 	profiles := map[string]bool{}
-	manualProfiles := map[string]bool{}
+	cas := map[string]store.CAProfile{}
 	for _, c := range certs {
 		if c.Archived {
 			continue
@@ -1445,7 +1445,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 			var profile store.CAProfile
 			profile, err = store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
 			if err == nil {
-				manualProfiles[c.CAProfileID] = profile.Source == store.CASourceManual
+				cas[c.CAProfileID] = profile
 				allowed, err = s.scheduledCA(ctx, profile)
 			}
 			errs = append(errs, err)
@@ -1455,7 +1455,7 @@ func (s *Service) Schedule(ctx context.Context) error {
 			profiles[c.CAProfileID] = allowed
 		}
 		var forcePending bool
-		manual := manualProfiles[c.CAProfileID]
+		manual := cas[c.CAProfileID].Source == store.CASourceManual
 		if allowed && !c.Paused && !manual {
 			forcePending, err = s.resumeParkedForceRenewal(ctx, c)
 			if err != nil {
@@ -1510,20 +1510,33 @@ func (s *Service) Schedule(ctx context.Context) error {
 		errs = append(errs, s.checkExpiry(ctx, open, policy, v, left, false))
 		if c.Paused {
 			noteClock(clocks, c, check)
-			errs = append(errs, s.clearRenewalApprovalAlerts(ctx, c.ID))
+			errs = append(errs, s.clearRenewalApprovalAlerts(ctx, open, c.ID))
 			continue
 		}
-		if c.RenewBeforeDays == 0 && valid {
-			ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
-			if err == nil && ca.Source == store.CASourceACME {
-				err = s.Issuer.RefreshRenewalInfo(ctx, ca, v)
+		known := renewalFacts{cas: cas, clocks: map[string]acme.ClockCheck{c.ID: check}}
+		if c.RenewBeforeDays == 0 && valid && cas[c.CAProfileID].Source == store.CASourceACME {
+			due, err := s.Issuer.RenewalInfoDue(ctx, v.ID)
+			if err == nil && due {
+				known.clocks = nil // the answer of the CA carries its time
+				var ca store.CAProfile
+				if ca, err = store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID); err == nil {
+					err = s.Issuer.RefreshRenewalInfo(ctx, ca, v)
+				}
 			}
 			errs = append(errs, err)
 		}
-		plan, err := s.RenewalPlan(ctx, c, v)
+		// The policy is as old as the pass. That is enough to see that nothing is
+		// due, and then nothing is ordered in this pass, even if the time comes
+		// while it runs. Whatever is done rests on a plan of its own.
+		plan, err := s.planRenewal(ctx, known, policy.RenewalShare, c, v)
+		at := s.Clock.Now()
+		idle := err == nil && plan.idle(at)
+		if err == nil && !idle {
+			plan, err = s.RenewalPlan(ctx, c, v)
+		}
 		// Before anything is ordered, or while a renewal waits for the clock, the
 		// CA is asked its time and the plan is made again on the answer.
-		if err == nil && !plan.Starts.IsZero() && (plan.Clock.Stop != "" || !s.Clock.Now().Before(plan.OrderAt())) {
+		if err == nil && !idle && !plan.Starts.IsZero() && (plan.Clock.Stop != "" || !s.Clock.Now().Before(plan.OrderAt())) {
 			var asked bool
 			if asked, err = s.probe(ctx, c); err == nil && asked {
 				plan, err = s.RenewalPlan(ctx, c, v)
@@ -1534,7 +1547,10 @@ func (s *Service) Schedule(ctx context.Context) error {
 		} else {
 			noteClock(clocks, c, plan.Clock)
 			errs = append(errs, s.checkEarlyRenewal(ctx, open, c, v, plan), s.checkClockSkew(ctx, open, c, v, plan), s.checkRenewalExtension(ctx, open, c, v, plan))
-			at, stop := s.Clock.Now(), plan.Clock.Parked(c.CAProfileID)
+			if !idle {
+				at = s.Clock.Now()
+			}
+			stop := plan.Clock.Parked(c.CAProfileID)
 			switch {
 			case forcePending:
 				// The outstanding force renewal owns issuance for this certificate.
@@ -1548,14 +1564,14 @@ func (s *Service) Schedule(ctx context.Context) error {
 				errs = append(errs, err)
 			case at.Before(plan.OrderAt()):
 				if stop == nil {
-					errs = append(errs, s.endClockPause(ctx, c.ID, v.ID))
+					errs = append(errs, s.endClockPause(ctx, c, v))
 				}
 			default:
 				// "Early" is a fact about the order, not about the CA's window: it
 				// is recorded only when the order really goes out before the floor.
 				errs = append(errs, s.renew(ctx, pass, c.ID, v.ID, plan.early && at.Before(plan.floor.Add(plan.shift)), stop))
 			}
-			errs = append(errs, s.renewalNotice(ctx, pass, c, v.ID, plan, at, policy.ApprovalNoticeDays))
+			errs = append(errs, s.renewalNotice(ctx, open, pass, c, v.ID, plan, at, policy.ApprovalNoticeDays))
 		}
 		if valid {
 			if err := s.deliverAll(ctx, pass, c, v); err != nil {

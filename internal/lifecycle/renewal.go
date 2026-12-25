@@ -290,14 +290,9 @@ func orderTimes(ctx context.Context, q store.Querier, versions []store.Version) 
 // observeRenewalClock remembers clock evidence in the same transaction as the
 // observation. Read back the stored evidence even when the caller holds an
 // earlier copy of the version (e.g. while walking the clock in a test).
-func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now time.Time) (clockEvidence, error) {
+func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, ordered, now time.Time) (clockEvidence, error) {
 	db := s.DB.SQL()
-	var e clockEvidence
-	ordered, err := orderedAt(ctx, db, v)
-	if err != nil {
-		return e, err
-	}
-	e.ordered = ordered
+	e := clockEvidence{ordered: ordered}
 	disagree := clockDisagrees(ordered, v.NotBefore, v.NotAfter)
 	setBack := now.Before(ordered.Add(-clockStepTolerance))
 	read := func(q store.Querier) error {
@@ -306,6 +301,7 @@ func (s *Service) observeRenewalClock(ctx context.Context, v store.Version, now 
 	if err := read(db); err != nil {
 		return e, err
 	}
+	var err error
 	if (disagree && !e.disagree) || (setBack && !e.setback) {
 		err = s.DB.Tx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE versions SET
@@ -375,29 +371,45 @@ func (p RenewalPlan) paced() RenewalPlan {
 	return p
 }
 
-// RenewalPlan is the plan the scheduler follows. It stores what it observes
-// about the clock first, because the plan is then read from what is stored.
+// RenewalPlan is the plan the scheduler acts on. All of it is read now.
 func (s *Service) RenewalPlan(ctx context.Context, c store.Certificate, v store.Version) (RenewalPlan, error) {
-	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
-	if err != nil {
-		return RenewalPlan{}, err
-	}
-	if ca.Source == store.CASourceManual {
-		return manualRenewalPlan(c, v), nil
-	}
-	evidence, err := s.observeRenewalClock(ctx, v, s.Clock.Now())
-	if err != nil {
-		return RenewalPlan{}, err
-	}
 	policy, err := s.Policy(ctx)
 	if err != nil {
 		return RenewalPlan{}, err
 	}
-	facts, err := s.readRenewalFacts(ctx, []store.Certificate{c}, map[string]store.VersionHead{c.ID: {Version: v}})
+	ca, err := store.GetCAProfile(ctx, s.DB.SQL(), c.CAProfileID)
 	if err != nil {
 		return RenewalPlan{}, err
 	}
-	return facts.plan(c, v, policy.RenewalShare, evidence, s.Clock.Now()), nil
+	return s.planRenewal(ctx, renewalFacts{cas: map[string]store.CAProfile{ca.ID: ca}}, policy.RenewalShare, c, v)
+}
+
+// planRenewal is RenewalPlan with what the caller knows already: the CA profile
+// and perhaps the clock check. It stores what it observes about the clock first,
+// because the plan is then read from what is stored.
+func (s *Service) planRenewal(ctx context.Context, known renewalFacts, share int, c store.Certificate, v store.Version) (RenewalPlan, error) {
+	if known.cas[c.CAProfileID].Source == store.CASourceManual {
+		return manualRenewalPlan(c, v), nil
+	}
+	var err error
+	if known.ordered, err = orderTimes(ctx, s.DB.SQL(), []store.Version{v}); err != nil {
+		return RenewalPlan{}, err
+	}
+	evidence, err := s.observeRenewalClock(ctx, v, known.ordered[v.ID], s.Clock.Now())
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	facts, err := s.readRenewalFacts(ctx, known, []store.Certificate{c}, map[string]store.VersionHead{c.ID: {Version: v}})
+	if err != nil {
+		return RenewalPlan{}, err
+	}
+	return facts.plan(c, v, share, evidence, s.Clock.Now()), nil
+}
+
+// idle says that the plan asks for nothing at this time: no order, no
+// collection of an earlier one and no pause for the clock.
+func (p RenewalPlan) idle(now time.Time) bool {
+	return p.Clock.Stop == "" && now.Before(p.OrderAt())
 }
 
 func (f renewalFacts) correctClock(c store.Certificate, v store.Version, p RenewalPlan, now time.Time) RenewalPlan {
@@ -907,19 +919,19 @@ func (s *Service) PreviewStanding(ctx context.Context, id string) (StandingPrevi
 
 const approvalNotice = "renewal_notice"
 
-func (s *Service) clearRenewalApprovalAlerts(ctx context.Context, certificate string) error {
-	return errors.Join(s.syncApprovalAlert(ctx, "certificate", certificate, ConditionApprovalDue, approvalAlert{}),
-		s.syncApprovalAlert(ctx, "certificate", certificate, ConditionApproval, approvalAlert{}))
+func (s *Service) clearRenewalApprovalAlerts(ctx context.Context, open scheduledAlerts, certificate string) error {
+	return errors.Join(s.closeScheduledAlert(ctx, open, certificate, ConditionApprovalDue),
+		s.closeScheduledAlert(ctx, open, certificate, ConditionApproval))
 }
 
-func (s *Service) renewalNotice(ctx context.Context, pass *approvalPass, c store.Certificate, versionID string, plan RenewalPlan, now time.Time, days int) error {
+func (s *Service) renewalNotice(ctx context.Context, open scheduledAlerts, pass *approvalPass, c store.Certificate, versionID string, plan RenewalPlan, now time.Time, days int) error {
 	at := plan.OrderAt()
 	condition, other := ConditionApprovalDue, ConditionApproval
 	if !now.Before(at) {
 		condition, other = other, condition
 	}
 	if at.IsZero() || now.Before(at.Add(-time.Duration(days)*24*time.Hour)) {
-		return s.clearRenewalApprovalAlerts(ctx, c.ID)
+		return s.clearRenewalApprovalAlerts(ctx, open, c.ID)
 	}
 	work := approvalWork{certificate: c.ID, action: approvalNotice}
 	revision := fmt.Sprintf("%s:%d:%s", versionID, at.UnixMilli(), condition)

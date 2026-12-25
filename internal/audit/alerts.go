@@ -92,6 +92,13 @@ func (w *Writer) CloseRemovedObject(ctx context.Context, tx *sql.Tx, objectType,
 
 // CloseAlertWithReason includes the reason in the alert.closed audit event.
 func (w *Writer) CloseAlertWithReason(ctx context.Context, q store.Querier, objectType, objectID, condition, reason string) error {
+	// Mostly there is nothing to close. Outside a transaction that is found out
+	// without the write lock.
+	if _, ok := q.(*sql.Tx); !ok {
+		if open, err := store.AlertOpen(ctx, q, objectType, objectID, condition); err != nil || !open {
+			return err
+		}
+	}
 	return w.inTx(ctx, q, func(tx *sql.Tx) error {
 		closed, err := store.CloseAlert(ctx, tx, objectType, objectID, condition, w.clk.Now())
 		if err != nil || !closed {

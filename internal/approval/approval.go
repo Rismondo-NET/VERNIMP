@@ -1752,25 +1752,27 @@ func (s *Service) revoke(ctx context.Context, tx *sql.Tx, actor, id string, enro
 }
 
 // Sweep writes the audit row of every approval that expired without being used.
+// It runs with every pass of the scheduler and takes the write lock only when
+// there is something to write, which it then finds out anew.
 func (s *Service) Sweep(ctx context.Context) error {
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE state='active' AND expires_ms<=? AND expires_ms<>0 AND expiry_noted=0`, store.Ms(s.Clock.Now()))
+	var idle bool
+	if err := s.DB.Read(ctx, func(tx *sql.Tx) error {
+		expired, err := s.expiredUnnoted(ctx, tx)
 		if err != nil {
 			return err
 		}
-		var due []Approval
-		for rows.Next() {
-			a, err := scan(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			due = append(due, a)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		missing, over, err := s.approverAlerts(ctx, tx)
+		idle = len(expired)+len(missing)+len(over) == 0
+		return err
+	}); err != nil || idle {
+		return err
+	}
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+		expired, err := s.expiredUnnoted(ctx, tx)
+		if err != nil {
 			return err
 		}
-		for _, a := range due {
+		for _, a := range expired {
 			if _, err := tx.ExecContext(ctx, `UPDATE approvals SET expiry_noted=1 WHERE id=?`, a.ID); err != nil {
 				return err
 			}
@@ -1781,6 +1783,14 @@ func (s *Service) Sweep(ctx context.Context) error {
 		}
 		return s.checkApprovers(ctx, tx)
 	})
+}
+
+func (s *Service) expiredUnnoted(ctx context.Context, tx *sql.Tx) ([]Approval, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM approvals WHERE state='active' AND expires_ms<=? AND expires_ms<>0 AND expiry_noted=0`, store.Ms(s.Clock.Now()))
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows)
 }
 
 // Refused records the refusal of an action for want of an approval. Refusals
