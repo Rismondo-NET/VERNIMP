@@ -83,6 +83,8 @@ Invoke-Step 'unfiltered Go tests' {
 # Without -trimpath, the folder of the checkout is part of every compiled
 # package, and a new worktree compiles all of them again. With it, all checkouts
 # share the build cache. The scripts and tests started from here inherit it.
+$previousGoFlags = $env:GOFLAGS
+try {
 $env:GOFLAGS = "$effective -trimpath".Trim()
 
 # In CI these steps run once, in a job of their own beside the tests.
@@ -113,6 +115,10 @@ Invoke-Step 'e2e worker coverage and failure propagation' {
 }
 Invoke-Step 'CI gate refuses missing, skipped and cancelled jobs' {
     & (Join-Path $PSScriptRoot 'test-ci-gate.ps1')
+    $global:LASTEXITCODE = 0
+}
+Invoke-Step 'check restores Go flags' {
+    & (Join-Path $PSScriptRoot 'test-check-goflags.ps1')
     $global:LASTEXITCODE = 0
 }
 }
@@ -835,3 +841,8 @@ else {
 }
 
 Write-Host ('Test suite: {0:n1} s. Total: {1:n1} s.' -f $suiteSeconds, $total.Elapsed.TotalSeconds)
+}
+finally {
+    if ($null -eq $previousGoFlags) { Remove-Item Env:GOFLAGS -ErrorAction SilentlyContinue }
+    else { $env:GOFLAGS = $previousGoFlags }
+}

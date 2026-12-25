@@ -321,7 +321,7 @@
     return html`<div class="secure-grant">
       ${commands.length > 0 && html`<p>To allow it, an administrator runs this on ${data.name}${wide ? `. ${wide}` : ':'}</p>${commands.map(command)}`}
       ${review && html`<p>${review}</p>${command(V.hostInventory.LINUX_STATUS)}`}
-      ${silent && html`<p>${data.name} does not report this change by itself. ${button(html`Read again<span class="visually-hidden"> after the change for ${p.label}</span>`, { action: 'secure-read', tone: 'link' })}</p>`}</div>`;
+      ${silent && html`<p>${data.name} does not report this change by itself. ${!draft.follow?.stopped && button(html`Read again<span class="visually-hidden"> after the change for ${p.label}</span>`, { action: 'secure-read', tone: 'link' })}</p>`}</div>`;
   }
   const readLineMarkup = (draft, followStopped) => html`Read ${when(draft.read.at)}.${!followStopped && html` ${button('Read again', { action: 'secure-read', tone: 'link' })}`}`;
   const blockedHere = (data, p) => !!data.host && !p.managed && !!(p.reason || !p.kind);
@@ -405,13 +405,16 @@
       <span class="secure-now"><small>${c.signedByHand ? 'Signed by hand' : c.issuer}</small></span><span class="secure-when">${mode(c.issuerEnvironment === 'production' ? c.environment : c.issuerEnvironment)} ${c.notAfter ? ends(c.notAfter) : 'Not ordered yet'}</span></label>`;
   }
 
+  /** Whether the chosen authority checks names through DNS. */
+  const byDNS = (draft) => draft.check?.cas.find((c) => c.id === (draft.caProfileId || draft.check.caProfileId))?.needsDns !== false;
+
   function nameRow(draft, n) {
     const status = draft.status?.[n.name];
     const id = 'name-' + draft.names.indexOf(n);
     return html`<li><label class="secure-dns"><input type="checkbox" data-name="${n.name}" ${n.on && html`checked`} aria-describedby="${id}" />
       <span class="break">${n.name}</span></label>
       <small id="${id}" class="${n.on && status && !status.ok && !status.unchecked ? 'secure-bad' : 'muted'}">${!status ? (draft.checking ? 'Checking…' : '')
-        : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'Needs no DNS validation') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : `Cannot be validated: ${status.reason}.`}</small></li>`;
+        : status.beyondTeam ? `${status.reason}. An administrator can allow it in the settings of the team.` : status.choices && !status.ok && !status.dnsProfileId ? 'Choose the DNS provider for it below.' : status.ok ? (status.dnsProfile ? `Validated through ${status.dnsProfile}` : 'Needs no DNS validation') : status.unchecked ? status.reason && `Could not be checked now: ${status.reason}` : byDNS(draft) ? `Cannot be validated: ${status.reason}.` : `${status.reason}.`}</small></li>`;
   }
 
   /** Folded, because the first answer is right for most. An answer that is not possible stays in sight and says why. */
@@ -690,6 +693,12 @@
           if (line) put(line, followMarkup(data, draft));
           const readLine = $('.secure-read', root);
           if (readLine && draft.read.at) put(readLine, readLineMarkup(draft, !!follow.stopped));
+          if (line && follow.stopped) {
+            for (const link of root.querySelectorAll('.secure-grant [data-action=secure-read]')) {
+              if (link === document.activeElement) line.querySelector('button').focus();
+              link.remove();
+            }
+          }
         };
         const retireGrants = () => {
           draft.follow = { ...draft.follow, stale: true };
@@ -959,7 +968,7 @@
           if (plan.names.some((n) => draft.status?.[n]?.choices && !draft.status[n].ok)) return stop('Choose the DNS provider for the names.', '[data-dns]');
           const refused = plan.names.find((n) => draft.status?.[n] && !draft.status[n].ok && !draft.status[n].unchecked);
           if (refused && draft.status[refused].beyondTeam) return stop(`${data.team} may not use ${refused}. Clear it, or ask an administrator to allow it in the settings of the team.`, `[data-name="${CSS.escape(refused)}"]`);
-          if (refused) return stop(`${refused} cannot be validated. Clear it, or add a DNS provider for it.`, `[data-name="${CSS.escape(refused)}"]`);
+          if (refused) return stop(byDNS(draft) ? `${refused} cannot be validated. Clear it, or add a DNS provider for it.` : `${refused} cannot be used. ${draft.status[refused].reason}.`, `[data-name="${CSS.escape(refused)}"]`);
         }
         busy(true);
         try {
@@ -1334,11 +1343,9 @@
   /** What is true now. That it was finished once is history. */
   const secured = (setup) => setup.state === 'finished' && setup.steps.every((s) => ['done', 'seen'].includes(s.state));
 
-  function heading({ setup, cert }) {
+  function heading({ setup, cert }, allowed) {
     const name = setup.connectionName || setup.review.system || 'a system';
     if (setup.state === 'draft') {
-      // The address was a decision of its own, saved before this review.
-      const allowed = [...drafts.values()].find((d) => d.setupId === setup.id)?.allowed || [];
       return [html`Add a certificate to ${name}`, `Nothing is ordered or delivered yet.${allowed.length ? ` ${list(allowed)} ${allowed.length > 1 ? 'stay' : 'stays'} allowed, also if you discard this.` : ''}`];
     }
     if (setup.state === 'finished' && !secured(setup)) {
@@ -1363,9 +1370,24 @@
     busy: (d) => d.setup?.state === 'open' && (!d.setup.needs || d.setup.needs === 'approval' && !d.setup.mayApprove),
     render(data) {
       if (data.refused) return refusal();
-      const { setup, cert } = data;
+      const { setup, cert, session } = data;
       data.said = notice.get(setup.id);
-      const [name, text] = heading(data);
+      // The address was a decision of its own, saved before this review.
+      // Remember only positions in this version of the review, never the addresses or the form.
+      let allowed = [];
+      if (setup.state === 'draft' && setup.mayManage && setup.mayApprove && !session.activeTenantId) {
+        const { id, version } = setup, user = session.user.id;
+        const hosts = setup.review.places.flatMap((p) => p.endpoints || []).map((e) => e.host);
+        const saved = globalThis.history?.state?.addressReview;
+        const local = [...drafts.values()].find((d) => d.setupId === id && d.version === version)?.allowed;
+        if (local?.length) {
+          allowed = local;
+          data.addressReview = { user, id, version, indices: local.map((host) => hosts.indexOf(host)).filter((i) => i >= 0) };
+        } else if (saved?.id === id && saved.version === version && saved.user === user && Array.isArray(saved.indices)) {
+          allowed = saved.indices.map((i) => hosts[i]).filter(Boolean);
+        }
+      }
+      const [name, text] = heading(data, allowed);
       const done = secured(setup);
       const review = reviewPanel(data);
       // A form that asks again says it at the field; otherwise it stands above the steps.
@@ -1379,6 +1401,9 @@
       const { setup } = data;
       if (!setup) return;
       notice.delete(setup.id);
+      if (data.addressReview) {
+        try { history.replaceState({ ...history.state, addressReview: data.addressReview }, ''); } catch { /* The review still works without history. */ }
+      }
       // What was read of this system before is no longer true once its certificate is there.
       if (setup.state !== 'draft') for (const [key, d] of drafts) if (d.setupId === setup.id || key.startsWith(setup.connectionProfileId + ' ')) drafts.delete(key);
       bindConfirm(root, data);

@@ -12,7 +12,7 @@ const at = (days) => new Date(NOW + days * DAY).toISOString();
 // Values made in the sandbox have its own prototypes.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function flow({ role = 'admin', scripts = [], answer = () => { throw new Error('unexpected call'); } } = {}) {
+function flow({ role = 'admin', scripts = [], history, answer = () => { throw new Error('unexpected call'); } } = {}) {
   const calls = [];
   const V = {
     views: {}, current: { data: {}, name: 'secure' }, settingsTitle: () => '',
@@ -21,7 +21,7 @@ function flow({ role = 'admin', scripts = [], answer = () => { throw new Error('
     forms: { CANCELLED: Symbol('cancelled'), explain: (e) => e.message },
   };
   const ctx = vm.createContext({ window: { Vernimp: V }, location: { origin: 'https://console.example.test', pathname: '/', hash: '' }, URL, URLSearchParams, Intl, setTimeout, document: { querySelector: () => null },
-    localStorage: { getItem: () => null, setItem: () => {} } });
+    history, localStorage: { getItem: () => null, setItem: () => {} } });
   for (const script of ['ui', 'confirm', 'tables', 'model', 'pieces', 'causes', 'causes/generic', 'causes/setup', 'causes/windows_targets', 'approvals', 'views-certs', 'secure-model', 'views-secure', ...scripts])
     vm.runInContext(readFileSync(new URL(`../../static/${script}.js`, import.meta.url), 'utf8'), ctx);
   V.ui.clock.now = () => NOW;
@@ -350,6 +350,29 @@ const page = (s, c = cert(), role) => {
   const { V, inside } = flow({ role });
   return V.views['secure-setup'].render({ setup: inside(s), cert: c && inside(c), session: { user: { source: 'local' } }, kinds: new Map([admin, portal, profile].map((k) => [k.kind, k])) }).text;
 };
+
+test('a reload remembers the separate address decision only for this review', () => {
+  const history = { state: null, replaceState(value) { this.state = structuredClone(value); } };
+  const show = (initial, fields = {}, user = 'admin', activeTenantId = '') => {
+    const { V, inside } = flow({ history });
+    if (initial) V.secure.drafts.set('con', { setupId: 'sup', version: 'v1', allowed: ['fw.example.test'] });
+    const view = V.views['secure-setup'], data = { setup: inside(setup({ state: 'draft', version: 'v1', ...fields })),
+      session: { user: { id: user, role: 'admin' }, activeTenantId }, kinds: new Map([[admin.kind, admin]]) };
+    const text = view.render(data).text;
+    view.bind({ querySelector: () => null }, data);
+    return text;
+  };
+  const reminder = /fw\.example\.test stays allowed, also if you discard this/;
+  assert.match(show(true), reminder);
+  assert.doesNotMatch(JSON.stringify(history.state), /fw\.example\.test/);
+  assert.match(show(false), reminder);
+  assert.doesNotMatch(show(false, { id: 'other' }), reminder);
+  assert.doesNotMatch(show(false, { version: 'v2' }), reminder);
+  assert.doesNotMatch(show(false, {}, 'other'), reminder);
+  assert.doesNotMatch(show(false, {}, 'admin', 'tenant'), reminder);
+  assert.doesNotMatch(show(false, { mayApprove: false }), reminder);
+  assert.doesNotMatch(show(false, { mayManage: false }), reminder);
+});
 
 test('the page draws the state the server names and decides nothing itself', () => {
   // The certificate and its delivery look fine, and the server says otherwise: the server counts.

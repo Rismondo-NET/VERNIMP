@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +67,23 @@ func TestMCPAccessInventory(t *testing.T) {
 	var s Server
 	for _, p := range mcpAccessProblems(mcpAccess, s.routes(), s.mcpTools()) {
 		t.Error(p)
+	}
+	// tools/list is filtered. Check the matrix against registration itself,
+	// including a future tool with a permission no test token has yet.
+	raw, err := os.ReadFile("../e2e/testdata/mcp-rights.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string][]string
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, tool := range s.mcpTools() {
+		got[tool.needs] = append(got[tool.needs], tool.Name)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("registered tools %v differ from TestMCPRightsMatrix expectations %v", got, want)
 	}
 }
 

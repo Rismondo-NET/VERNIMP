@@ -162,7 +162,7 @@ test('a request without a recognized environment that is not unassigned cannot b
   V.current.data = { hosts: [pendingHost({ enrollmentMethod: 'adoption', environment: '' })] };
   V.handlers.get('adopt-host')({ dataset: { id: 'h1' } });
   assert.equal(V.root.markup, '');
-  assert.match(V.toasts.at(-1), /Refresh Agents/);
+  assert.match(V.toasts.at(-1), /Refresh this page/);
   assert.equal(V.performed.length, 0);
 });
 

@@ -87,6 +87,10 @@ test('the update offer discloses escaped plain text ahead of its action', () => 
   assert.match(offer, /<summary>Release notes for 2.0.0<\/summary>[^]*&lt;em&gt;release&lt;\/em&gt;\nLine two[^]*data-action="update-prepare"/);
   assert.doesNotMatch(offer, /<em>release/);
   assert.match(render({ releaseNotes: '' }), /No release notes/);
+  const marked = { releaseNotes: 'Short note\n[Release notes truncated]' };
+  assert.doesNotMatch(render(marked), /longer than 16 KiB|Read all notes on GitHub/);
+  assert.match(render(marked), /Short note\s*\[Release notes truncated\]/);
+  assert.match(render({ ...marked, releaseNotesTruncated: true }), /longer than 16 KiB/);
   assert.doesNotMatch(render({}, 'viewer'), /Line two/);
   assert.match(render({ state: 'Ready to install', actions: ['install'] }), /Line two/);
   assert.match(render({ state: 'Installed outside the console' }), /Line two[^]*data-action="update-prepare"/);

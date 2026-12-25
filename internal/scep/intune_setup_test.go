@@ -272,7 +272,7 @@ func TestIntuneScriptOfListsStaysTheSame(t *testing.T) {
 		for issuer, dns := range map[string]string{issuerVernimp: tc.vernimpDNS, issuerADCS: tc.adDNS} {
 			p := Profile{ID: "scp_1", Issuer: issuer, URL: "https://scep.example.test/scep/scp_1", IntuneCertificate: &IntuneCertificate{PEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("app")}))}}
 			p.Name, p.Settings = "Notebooks", Settings{Authorization: AuthIntune, Names: tc.names}
-			d := intuneDevices{keySize: "size2048", keyUsage: "digitalSignature", usages: [][2]string{{"Client Authentication", "1.3.6.1.5.5.7.3.2"}}, validity: 365 * 24 * time.Hour, threshold: 20, chain: []*x509.Certificate{{Raw: []byte("root")}}}
+			d := intuneDevices{keyUsage: "digitalSignature", usages: [][2]string{{"Client Authentication", "1.3.6.1.5.5.7.3.2"}}, validity: 365 * 24 * time.Hour, threshold: 20, chain: []*x509.Certificate{{Raw: []byte("root")}}}
 			d.subject, d.dnsName = p.intuneSubject()
 			got, err := intuneScript(p, d, "")
 			if err != nil {
@@ -282,6 +282,18 @@ func TestIntuneScriptOfListsStaysTheSame(t *testing.T) {
 				t.Errorf("%s %+v: the script changed: %q, %q", issuer, tc.names, d.subject, d.dnsName)
 			}
 		}
+	}
+}
+
+func TestIntuneScriptAsksForAtMost24Months(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, store.EnvLab, func(p *issuingca.Policy) { p.LeafValidityDays = 1095 })
+	p, _ := w.profile("Notebooks", AuthIntune, func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 1095, 110 })
+	got, err := w.s.IntuneScript(w.ctx, p.ID)
+	w.ok(err)
+	// The certificate still lasts 1095 days, and the threshold counts from that.
+	if !strings.Contains(got.Script, "ValidityDays = 730\n") || got.ValiditySeconds != 1095*86400 || got.RenewalThreshold != 10 {
+		t.Errorf("validity %d s, threshold %d %%, missing %q", got.ValiditySeconds, got.RenewalThreshold, got.Missing)
 	}
 }
 
@@ -332,7 +344,7 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 		if missing == "" {
 			// What the script tells Intune to request is what the profile allows.
 			cn := strings.Replace(strings.TrimPrefix(d.subject, "CN="), intuneDevice, id, 1)
-			r := &request{identity: identity{Subject: []attribute{{"CN", cn}}}, keyType: "rsa-" + strings.TrimPrefix(d.keySize, "size")}
+			r := &request{identity: identity{Subject: []attribute{{"CN", cn}}}, keyType: "rsa-2048"}
 			if err := p.allow(r); err != nil || len(cn) > 64 || r.identity.commonName() != cn {
 				t.Errorf("the profile refuses %q: %v", cn, err)
 			}
@@ -346,8 +358,8 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 		t.Errorf("subject = %q", d.subject)
 	}
 	if d, _ := derive(func(in *ProfileInput) {
-		in.KeyTypes, in.KeyUsages, in.ValidityDays, in.RenewalDays = []string{"rsa-3072", "rsa-4096"}, []string{"digital_signature"}, 100, 7
-	}); d.keySize != "size4096" || d.keyUsage != "digitalSignature" || d.threshold != 7 || d.validity != 100*24*time.Hour {
+		in.KeyTypes, in.KeyUsages, in.ValidityDays, in.RenewalDays = []string{"rsa-2048", "rsa-4096"}, []string{"digital_signature"}, 100, 7
+	}); d.keyUsage != "digitalSignature" || d.threshold != 7 || d.validity != 100*24*time.Hour {
 		t.Errorf("devices = %+v", d)
 	}
 	if d, _ := derive(func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 365, 4 }); d.threshold != 1 {
@@ -356,8 +368,8 @@ func TestIntuneScriptFitsTheProfile(t *testing.T) {
 	if _, missing := derive(func(in *ProfileInput) { in.ValidityDays, in.RenewalDays = 365, 3 }); !strings.Contains(missing, "renewal window") {
 		t.Errorf("a window below one percent: %q", missing)
 	}
-	if _, missing := derive(func(in *ProfileInput) { in.KeyTypes = []string{"rsa-3072"} }); !strings.Contains(missing, "2048 or 4096") {
-		t.Errorf("3072 only: %q", missing)
+	if _, missing := derive(func(in *ProfileInput) { in.KeyTypes = []string{"rsa-3072", "rsa-4096"} }); !strings.Contains(missing, "Allow RSA 2048") {
+		t.Errorf("no key for the TPM: %q", missing)
 	}
 	const wantListMissing = "None of the allowed names fits a whole group of devices. Allow a common name with an asterisk, for example Device-*, or a DNS name with at most 28 characters after the asterisk, for example *.devices.example.test."
 	for _, names := range []Names{{DNS: []string{"vpn.example.test"}}, {DNS: []string{"*.a-domain-that-is-too-long.example.test"}}, {EmailDomains: []string{"example.test"}}} {

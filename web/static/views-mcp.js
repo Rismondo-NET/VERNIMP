@@ -289,7 +289,7 @@
     return html`<dl class="definition">${[
       ['User', `${t.userName} (${roleName(t.role)})`],
       ['Created', `${dateTime(t.createdAt)} by ${t.createdByName}`],
-      ['Ends', t.revokedAt ? `Revoked on ${dateTime(t.revokedAt)}` : t.expiresAt ? dateTime(t.expiresAt) : 'No end date. To set one, make a new token.'],
+      ['Ends', t.revokedAt ? `Revoked on ${dateTime(t.revokedAt)}` : t.expiresAt ? dateTime(t.expiresAt) : V.app.publicDemo ? 'No end date' : 'No end date. To set one, make a new token.'],
       ...(all ? [['May read', list(granted(reads()), 'Nothing')], ['May do', list(granted(ACTIONS), 'Nothing. It cannot change anything.')]] : []),
     ].map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`;
   }
@@ -460,7 +460,7 @@
                 const data = { id: t.id, name: t.name };
                 return rowActions(`mcp-token-more-${t.id}`, t.name, '', [
                   button('Permissions…', { action: 'mcp-token-permissions', data }),
-                  tokenEnd(t) ? button('Delete…', { action: 'delete-mcp-token', data }) : button('Revoke…', { action: 'revoke-mcp-token', data }),
+                  !V.app.publicDemo && (tokenEnd(t) ? button('Delete…', { action: 'delete-mcp-token', data }) : button('Revoke…', { action: 'revoke-mcp-token', data })),
                 ]);
               } },
             ],

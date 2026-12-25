@@ -2596,13 +2596,13 @@
         confirmObject: named,
         request: () => ['confirmHost', { params: { id: h.id }, body: { fingerprint: observed, environment } }],
         done: 'Computer confirmed. It starts in Inspect only.', after,
-        recover: (error) => error?.status === 409 ? { message: `${h.hostname} was not confirmed.`, detail: `${V.forms.plain(error.message)} Refresh Agents to see its current state.`,
-          action: { label: 'Refresh Agents', run: () => V.app.reload() } } : null,
+        recover: (error) => error?.status === 409 ? { message: `${h.hostname} was not confirmed.`, detail: `${V.forms.plain(error.message)} Refresh this page to see its current state.`,
+          action: { label: 'Refresh this page', run: () => V.app.reload() } } : null,
       });
     };
   }
   function adoptDialog(h) {
-    if (!h.unassigned && !ENVIRONMENTS.some(([value]) => value === h.environment)) { toast('This request has no environment. Refresh Agents and try again.'); return; }
+    if (!h.unassigned && !ENVIRONMENTS.some(([value]) => value === h.environment)) { toast('This request has no environment. Refresh this page and try again.'); return; }
     const root = openModal(html`<h2 id="modal-title">Compare and confirm ${h.hostname}</h2>
       <p>This computer asked to join without a code. Confirm it only if you expected it and its screen shows the same name and match code. It starts in Inspect only and receives no keys until you allow delivery.</p>
       ${adoptForm(h, html`<button id="adopt-close" type="button">Cancel</button>`)}`);

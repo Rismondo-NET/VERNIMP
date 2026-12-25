@@ -86,14 +86,15 @@ func (c Candidate) validAsset() bool {
 
 func (c Candidate) Valid() bool { return c.validAsset() && commitRE.MatchString(c.Commit) }
 
+const releaseNotesLimit = 16 << 10
+
 // Bound display-only text independently of the size limit on a catalog page.
 func releaseNotes(body string) string {
-	const limit = 16 << 10
 	body = strings.TrimSpace(body)
-	if len(body) <= limit {
+	if len(body) <= releaseNotesLimit {
 		return body
 	}
-	return strings.ToValidUTF8(body[:limit], "") + "\n[Release notes truncated]"
+	return strings.ToValidUTF8(body[:releaseNotesLimit], "") + "\n[Release notes truncated]"
 }
 
 // releaseDate reads the publication date for display. A date that is missing or

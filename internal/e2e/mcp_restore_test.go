@@ -13,7 +13,10 @@ func TestMCPRestoreRevokesCredentials(t *testing.T) {
 	w := newWorld(t)
 	admin := w.admin()
 	setMCPModes(admin, map[string]any{"enabled": true, "labApprovalRequired": false, "productionApprovalRequired": false})
-	token, tokenID := createMCPToken(t, admin, map[string]any{})
+	token, tokenID := createMCPToken(t, admin, map[string]any{"scopes": []string{"systems:read", "work:retry"}})
+	_, legacy := createMCPToken(t, admin, map[string]any{})
+	mcpBeforeScopes(w, legacy)
+	check := checkStoredMCPPermissions(t, w.app.DB.SQL())
 	mcpResult(t, w.newClient(), token, "ping", nil)
 	_, archive := w.copyBackup()
 	// This revocation is absent from the archived database.
@@ -25,6 +28,7 @@ func TestMCPRestoreRevokesCredentials(t *testing.T) {
 	})
 	backupOK(t, err)
 	w.open()
+	check(w.app.DB.SQL())
 	setting := w.admin().must(200, "GET", mcpSettingsPath, nil)
 	if setting["enabled"] != false || setting["labApprovalRequired"] != true || setting["productionApprovalRequired"] != true {
 		t.Fatal("restoring a snapshot brought back permissive MCP settings")
@@ -32,11 +36,11 @@ func TestMCPRestoreRevokesCredentials(t *testing.T) {
 	if got, _, _ := mcpRequest(t, w.newClient(), "POST", token, mcpRPC("ping", 1, nil), nil); got != 404 {
 		t.Fatalf("restored MCP endpoint: %d, want 404", got)
 	}
-	if n := w.count(`SELECT COUNT(*) FROM mcp_tokens WHERE id=? AND revoked_ms IS NOT NULL AND revoked_reason='restore'`, tokenID); n != 1 {
-		t.Fatal("the restored token was not marked revoked by the restore")
+	if n := w.count(`SELECT COUNT(*) FROM mcp_tokens WHERE id IN (?,?) AND revoked_ms IS NOT NULL AND revoked_reason='restore'`, tokenID, legacy); n != 2 {
+		t.Fatal("the restored tokens were not both marked revoked by the restore")
 	}
 	if n := w.count(`SELECT COUNT(*) FROM audit_log WHERE action='backup.restored'
-		AND json_extract(detail,'$.mcp_tokens_revoked')=1 AND json_extract(detail,'$.mcp_disabled')=1
+		AND json_extract(detail,'$.mcp_tokens_revoked')=2 AND json_extract(detail,'$.mcp_disabled')=1
 		AND json_extract(detail,'$.mcp_approval_modes_reset')=1`); n != 1 {
 		t.Fatal("the restore audit entry omitted MCP invalidation")
 	}

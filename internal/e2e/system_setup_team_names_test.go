@@ -75,6 +75,30 @@ func TestSetupSaysNothingAboutNamesBeforeTheAuthorityIsChosen(t *testing.T) {
 	}
 }
 
+// The name check happens before Review, while the console is still choosing
+// names. A working DNS provider cannot make a name fit an internal CA.
+func TestSetupChecksNamesAgainstTheChosenAuthority(t *testing.T) {
+	w := setupWorld(t)
+	c := w.admin()
+	own := id(w, c.must(201, "POST", issuingCAsPath, map[string]any{
+		"name": "Site CA", "environment": "lab", "allowedNamePatterns": []string{"*.site.example.test"},
+	}))
+	_, _, _, settings, _ := adcsFixture(w)
+	settings["allowedNames"] = []string{"web.site.example.test"}
+	windows := id(w, c.must(201, "POST", adcsPath, settings))
+	for ca, label := range map[string]string{own: "Site CA", windows: "Lab AD CS"} {
+		body := w.setupBody(map[string]any{"places": []any{}, "caProfileId": ca,
+			"names": []string{"web.site.example.test", "outside.example.test"}})
+		out := c.must(200, "POST", setups+"/check", body)
+		names := objects(out["names"])
+		if len(names) != 2 || names[0]["ok"] != true || names[1]["ok"] != false ||
+			names[1]["unchecked"] != nil || names[1]["beyondTeam"] != nil ||
+			!strings.Contains(fmt.Sprint(names[1]["reason"]), label+" does not allow") {
+			t.Errorf("%s name check: %v", label, names)
+		}
+	}
+}
+
 // A CA that needs no DNS changes nothing about what the team may use.
 func TestSetupSaysWhichNamesTheTeamMayUseWithoutDNS(t *testing.T) {
 	w := setupWorld(t)

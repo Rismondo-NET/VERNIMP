@@ -119,6 +119,25 @@ test('dead ends', () => runConsoleWalk('dead ends', async ({ page, dev, capture,
   await looks('dns-review', '#secure-confirm');
   phase('dns providers');
 
+  // ---- an authority that checks no DNS refuses a name: no advice to add a DNS provider ----
+  const inner = { id: 'ca_inner', name: 'Company CA', environment: 'lab', needsDns: false };
+  const refusal = 'Company CA does not allow this name. Choose another name or certificate authority';
+  const real = await must('POST', 'system-setups/check', { connectionProfileId: system.id, plan: { places: [], names: ['fw.example.org'], caProfileId: ca.id, unattended: true } });
+  await page.rules([{ match: (url, m) => m === 'POST' && new URL(url).pathname === '/api/v1/system-setups/check',
+    fulfill: { body: { ...real, cas: [inner], caProfileId: inner.id, names: [{ name: 'fw.example.org', ok: false, reason: refusal }] } } }]);
+  await go(`secure/system/${system.id}`);
+  await seen(`document.querySelectorAll('[data-place]').length > 2`, 'the places');
+  await page.click('[data-place]');
+  await page.fill('#secure-name', 'fw.example.org');
+  await page.clickText('Add name', 'main');
+  await says('#secure-certificate', `/${refusal}\\./`, 'the refusal of the authority');
+  await looks('ca-refuses-name', '#secure-name');
+  await page.clickText('Review', 'main');
+  await says('main', `/fw\\.example\\.org cannot be used\\. ${refusal}\\./`, 'the refusal at the review');
+  assert.doesNotMatch(await main(), /DNS provider|validated/);
+  await page.rules([]);
+  phase('authority without DNS');
+
   // ---- a member hears at once which name is refused, and the wait reaches the administrator ----
   await signIn(member, `secure/system/${system.id}`);
   await seen(`document.querySelectorAll('[data-place]').length === 2`, 'the places for the member');

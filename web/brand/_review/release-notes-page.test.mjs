@@ -161,7 +161,8 @@ test('an administrator reads the notes of an offered release and then decides', 
     await press('PageDown', 34);
     await page.wait(`${$(NOTES)}.scrollTop > 100`, 'Page Down to scroll the notes');
     await press('End', 35);
-    await page.wait(`${$(NOTES)}.scrollTop + ${$(NOTES)}.clientHeight >= ${$(NOTES)}.scrollHeight - 2`, 'End to reach the end of the notes');
+    await page.wait(`${$(NOTES)}.scrollTop + ${$(NOTES)}.clientHeight >= ${$(NOTES)}.scrollHeight - 1`, 'End to reach the end of the notes');
+    await page.idle(); // Let the last scroll event record the position before refreshing.
     // Refreshing the status loses neither the place nor the focus.
     const place = await page.eval(`${$(NOTES)}.scrollTop`);
     await page.eval('Vernimp.app.reload()');
@@ -246,7 +247,7 @@ test('an administrator reads the notes of an offered release and then decides', 
     assert.equal(await buttons(), 'Refresh status|Download & verify|Check again');
 
     // The other states.
-    await offer({ releaseNotes: '```\n' + 'a line of a long block\n'.repeat(40) + '\n[Release notes truncated]' });
+    await offer({ releaseNotes: '```\n' + 'a line of a long block\n'.repeat(40) + '\n[Release notes truncated]', releaseNotesTruncated: true });
     assert.match(await page.text('.update-notes'), /longer than 16 KiB and end early here\. Read all notes on GitHub/);
     assert.equal(await page.eval(`${$('.update-notes > p a')}.href + ' ' + ${$(NOTES)}.lastElementChild.outerHTML`), 'https://github.com/example/vernimp/releases/tag/v2.0.0 <p>[Release notes truncated]</p>');
     await look('truncated');

@@ -152,6 +152,7 @@ before(async () => {
   // Under /console/ is the console of a server, which has the same files and another first page.
   const plain = readFileSync(new URL('../../static/index.html', import.meta.url), 'utf8').replaceAll('../brand/', 'brand/');
   server = createServer((request, response) => {
+    if (request.url.startsWith('/api/')) return request.socket.destroy();
     const [, place, name] = /^\/(demo|console)\/([^?]*)/.exec(request.url) || [];
     const path = name || 'index.html';
     const body = place === 'console' && path === 'index.html' ? plain : place && demo.get(path);
@@ -202,6 +203,25 @@ test('a demo whose sample data is missing says so, asks for nothing and opens on
   }
 });
 
+test('a server that does not answer is named once and offers a retry', async () => {
+  const page = await opened('console/', `document.querySelector('#gate [data-action="reload-view"]')`);
+  assert.equal((await page.text('#gate')).match(/The VERNIMP server did not answer/g)?.length, 1);
+  assert.match(await page.text('#gate'), /Try again/);
+});
+
+test('the demo has a consistent update check', async () => {
+  const page = await opened('demo/#settings/updates');
+  assert.doesNotMatch(await page.text('#main'), /Up to date[^]*Not checked yet/);
+  assert.match(await page.text('#main'), /Checked |Not checked yet/);
+});
+
+test('demo token rows offer permissions alone, including revoked tokens', async () => {
+  const page = await opened('demo/#settings/mcp');
+  assert.equal(await page.exists('#main [data-action="delete-mcp-token"]'), false);
+  assert.equal(await page.exists('#main [data-action="revoke-mcp-token"]'), false);
+  assert.equal(await page.visible('[data-action="mcp-token-permissions"][data-id="mcpt_revoked"]'), true);
+});
+
 test('Settings, MCP offers no new token, on the page and inside the permissions of a token', async () => {
   const page = await opened('demo/#settings/mcp');
   const offers = (where) => page.eval(`document.querySelectorAll('${where} [data-action="new-mcp-token"]').length`);
@@ -211,6 +231,7 @@ test('Settings, MCP offers no new token, on the page and inside the permissions 
   assert.match(await page.text('#modal-title'), /Permissions of Certificate inventory/);
   assert.equal(await offers('#modal'), 0);
   assert.match(await page.text('#modal-body'), /The public demo creates no tokens\./);
+  assert.doesNotMatch(await page.text('#modal-body'), /make a new token/i);
 
   // The dialog behind that button, should another way lead to it.
   await page.eval(`Vernimp.actions.run('new-mcp-token', document.createElement('button'))`);
@@ -253,6 +274,8 @@ test('no way of drawing a password, secret, key or file field gets one into the 
 test('the console of a server keeps every one of these fields', async () => {
   const page = await opened('console/?sample#settings/mcp');
   assert.equal(await page.eval('Vernimp.app.publicDemo'), false);
+  assert.equal(await page.exists('#main [data-action="delete-mcp-token"]'), true);
+  assert.equal(await page.exists('#main [data-action="revoke-mcp-token"]'), true);
   await page.click('#main [data-action="new-mcp-token"]');
   assert.equal(await page.visible('#mcp-token-form-ownPassword'), true);
   await page.eval('Vernimp.ui.closeModal()');

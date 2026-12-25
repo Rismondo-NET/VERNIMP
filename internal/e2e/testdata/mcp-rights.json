@@ -1,0 +1,9 @@
+{
+  "certificates:read": ["list_certificates", "get_certificate"],
+  "systems:read": ["list_consumers", "get_consumer", "list_hosts"],
+  "work:read": ["list_alerts", "list_jobs", "get_job"],
+  "certificates:renew": ["renew_certificate"],
+  "delivery:deliver": ["deliver"],
+  "work:retry": ["retry_job"],
+  "systems:add_computer": ["add_host"]
+}

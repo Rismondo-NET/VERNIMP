@@ -125,7 +125,8 @@
         cell: (s) => s.held.length ? html`<div><span class="break">${s.held[0].name}</span>${s.certificates > 1 && html` <span class="muted">+${s.certificates - 1}</span>`}</div>` : s.certificates ? count(s.certificates, 'certificate', 'certificates') : none },
       { id: 'state', label: 'State', fit: true, type: 'number', words: ['most urgent first', 'most urgent last'], value: rank, cell: (s) => parts.state(s.status.level, stateOf(s)) },
       { id: 'until', label: 'Until', fit: true, type: 'date', first: 'asc', value: until, cell: (s) => until(s) ? date(until(s)) : none },
-      { id: 'next', label: 'Next', cell: (s) => parts.next(s.next) },
+      { id: 'next', label: 'Next', cell: (s) => s.host?.state === 'pending' && manages() && agentWords(s.host)
+        ? confirmButton(s.host, 'link') : parts.next(s.next) },
       { ...V.tables.environmentColumn({ optional: true }) },
       V.tables.plain('team', 'Owner team', (s) => s.consumer?.ownerTeamName),
       V.tables.time('delivered', 'Last delivery', (s) => s.consumer?.lastDeliveryAt),
@@ -411,14 +412,20 @@
   function whatToDo(all, said) {
     const data = { ...all, places: said.places }, s = data.system;
     const row = (text, control, more) => html`<div class="system-repair"><div>${text}</div>${control && html`<div class="actions">${control}</div>`}</div>${more}`;
-    const look = unsure(s) && checkAll(data, 'primary'), others = look ? s.incidents : s.incidents.slice(1), first = !look && s.incidents[0];
+    const look = unsure(s) && checkAll(data, 'primary');
+    // A certificate can determine the headline independently of incident order.
+    const conditions = { leaked: ['leaked_key'], revoked: ['revoked_in_use', 'adcs_request_revoked'] }[s.status.code];
+    const first = !look && (conditions ? s.incidents.find((i) => conditions.includes(i.cause?.code)
+      || i.alerts.some((a) => conditions.includes(a.condition.split(':')[0]))) : s.incidents[0]);
+    const others = s.incidents.filter((i) => i !== first);
     const rest = (agent) => (others.length > 0 || agent) && html`<ul class="work-rows system-others">${others.map((i) => parts.workRow({ level: i.level, title: i.title, text: i.summary !== i.title && ui.localTimes(i.summary), action: repairOf(i, data, '').control }))}
       ${agent && parts.workRow({ level: 'amber', title: agentState(data.host).words, text: agent.note, action: agent.control })}</ul>`;
     if (look) return row(html`<p>Connect to it now to see what it serves.</p>`, look, rest());
-    if (first) {
-      const repair = repairOf(first, data), step = repair.note || first.nextStep;
+    if (s.incidents.length) {
       // What the agent waits for is not hidden behind something else that is open here.
       const agent = !s.incidents.some(aboutAgent) && agentStep(data, '');
+      if (!first) return rest(agent);
+      const repair = repairOf(first, data), step = repair.note || first.nextStep;
       return row(html`${s.reason && !said.named && html`<p><strong>${s.reason.text}</strong></p>`}${!repair.whole && html`<p>${ui.localTimes(first.summary) || first.title}</p>`}${step && step !== first.summary && html`<p class="${!repair.whole && 'muted'}">${step}</p>`}
         ${goesOn(first.nextAttemptAt, first.nextAttemptOf)}${repair.more}`, repair.control, rest(agent));
     }

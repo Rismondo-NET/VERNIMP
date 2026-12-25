@@ -19,6 +19,7 @@ func (s *Server) updateStatus(c *call) (int, any, error) {
 	if c.user.Role != "admin" {
 		// Private release descriptions can contain internal operational detail.
 		v.ReleaseNotes = ""
+		v.NotesTruncated = false
 	}
 	if c.user.Role != "admin" || s.Service.CheckUpdateAllowed(c.r.Context()) != nil {
 		v.Actions = []string{}

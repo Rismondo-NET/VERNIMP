@@ -179,7 +179,7 @@
     const { version, releaseId } = s.candidate, ready = s.state === 'Ready to install';
     const key = `release-notes-${releaseId}${ready ? '-ready' : ''}`;
     const open = reading.key === key && reading.open !== undefined ? reading.open : !ready;
-    const cut = s.releaseNotes?.endsWith(TRUNCATED);
+    const cut = s.releaseNotesTruncated && s.releaseNotes?.endsWith(TRUNCATED);
     // The mark stays where the text stops, also when that is inside a block of code.
     const text = cut ? html`${V.releaseNotes.render(s.releaseNotes.slice(0, -TRUNCATED.length))}<p>${TRUNCATED.trim()}</p>` : s.releaseNotes && V.releaseNotes.render(s.releaseNotes);
     return html`<details class="update-notes" data-detail="${key}" ${open && html`open`}>
