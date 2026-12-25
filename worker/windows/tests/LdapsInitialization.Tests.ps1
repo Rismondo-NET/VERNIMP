@@ -279,6 +279,29 @@ Describe 'Preflight and first setup of the local LDAPS binding' {
         }
     }
 
+    Context 'withdrawing the local consent' {
+        It 'fails when a file stays, removes the others all the same, and says it in words' {
+            Save-WorkerRoleConsent $directory; Save-WorkerEnrollmentConsent $directory
+            Write-WorkerText (Join-Path $directory 'initialize-consent.json') '{}'
+            $reader = [IO.File]::Open((Join-Path $directory 'initialize-consent.json'), 'Open', 'Read', 'Read')
+            try {
+                { Remove-WorkerInitializeConsent $directory } | Should -Throw -ExpectedMessage 'worker_consent_not_withdrawn'
+                { Remove-WorkerHostConsent $directory } | Should -Throw -ExpectedMessage 'worker_consent_not_withdrawn'
+                @('delivery', 'initialize', 'enrollment' | Where-Object { Test-Path -LiteralPath (Join-Path $directory "$_-consent.json") }) | Should -Be @('initialize')
+                # A setup that is complete stays complete. The log names what stayed.
+                Close-WorkerInitializeConsent $ctx | Should -BeFalse
+                [IO.File]::ReadAllText((Join-Path $directory 'worker.log')) | Should -Match 'worker_consent_not_withdrawn'
+                # Also when the log can't be written.
+                $log = [IO.File]::Open((Join-Path $directory 'worker.log'), 'Open', 'ReadWrite', 'None')
+                try { Close-WorkerInitializeConsent $ctx | Should -BeFalse } finally { $log.Dispose() }
+            } finally { $reader.Dispose() }
+            Remove-WorkerHostConsent $directory
+            Remove-WorkerHostConsent $directory
+            Close-WorkerInitializeConsent $ctx | Should -BeTrue
+            Get-WorkerEventText 'worker_consent_not_withdrawn' | Should -Match 'may still count'
+        }
+    }
+
     Context 'adopt the served certificate' {
         It 'keeps the previous wire format and consent rules when the server does not offer selection' {
             $ctx.LdapsSelectServed = $false

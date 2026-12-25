@@ -158,8 +158,8 @@ if ($AllowLdapsInitialization -or $RevokeLdapsInitialization) {
                 Write-Host 'Local consent to the first LDAPS setup revoked.'
                 exit 0
             }
-            try { Assert-WorkerRoleConsent $directory 'ldaps' }
-            catch { Write-Host 'Delivery to LDAPS is not allowed on this host. Rerun with -EnableDelivery first. No changes were made.'; exit 1 }
+            # Whether LDAPS is selected can be decided in VERNIMP only, so just the stop of this computer counts here.
+            if (Test-WorkerRoleBlock $directory) { Write-Host 'Delivery to Windows services is stopped on this computer. Rerun with -EnableDelivery first. No changes were made.'; exit 1 }
             if (Test-WorkerInputRedirected) { Write-Host 'Run this at an interactive console. No changes were made.'; exit 1 }
             Write-Host (Get-WorkerInitializeWarning)
             $answer = try { Read-Host 'Type INITIALIZE to allow the first LDAPS setup for 24 hours' } catch { '' }
@@ -169,7 +169,7 @@ if ($AllowLdapsInitialization -or $RevokeLdapsInitialization) {
             Write-Host ('First LDAPS setup allowed until ' + (ConvertTo-WorkerUtc $utc.AddHours(24)) + '. It still needs its approval in the VERNIMP console.')
         } finally { $operationLock.Dispose() }
     } catch {
-        Write-Host (Get-WorkerEventText $_.Exception.Message)
+        Write-Host (Get-WorkerFailureText $_.Exception.Message)
         exit 1
     }
     exit 0
@@ -198,7 +198,7 @@ if ($RevokeCertificateRequests -or ($AllowCertificateRequests -and $existing)) {
             }
         } finally { $operationLock.Dispose() }
     } catch {
-        Write-Host (Get-WorkerEventText $_.Exception.Message)
+        Write-Host (Get-WorkerFailureText $_.Exception.Message)
         exit 1
     }
     exit 0
@@ -240,13 +240,17 @@ try {
             # scheduled task uses the local mode and must also stop writing.
             $operationLock = Open-WorkerOperationLock $directory
             if ($mode -ceq 'read-only') {
-                Write-WorkerText (Join-Path $directory 'roles-disabled') 'disabled'
-                [IO.File]::Delete((Join-Path $directory 'delivery-consent.json'))
-                Remove-WorkerInitializeConsent $directory
-                Remove-WorkerEnrollmentConsent $directory
-                if ($null -ne (Get-OwnedWorkerTask $directory)) { Set-WorkerMode $directory $true }
+                if (!(Test-WorkerRoleBlock $directory)) { Write-WorkerText (Join-Path $directory 'roles-disabled') 'disabled' }
+                # Neither keeps the other from being done, and both failures are named.
+                $left = ''
+                try { Remove-WorkerHostConsent $directory } catch { $left = $_.Exception.Message }
+                try { if ($null -ne (Get-OwnedWorkerTask $directory)) { Set-WorkerMode $directory $true } }
+                catch { if ($left) { Write-Host (Get-WorkerFailureText $left) }; throw }
+                if ($left) { throw $left }
                 Write-Host 'Local Windows role delivery consent revoked. Change the agent service mode in Hosts.'
             } else {
+                # A permission for the first LDAPS setup from before the stop must not come back with this one.
+                if (Test-WorkerRoleBlock $directory) { Remove-WorkerInitializeConsent $directory }
                 Save-WorkerRoleConsent $directory
                 [IO.File]::Delete((Join-Path $directory 'roles-disabled'))
                 Write-Host 'Local Windows role delivery consent recorded. The agent service uses its server-selected mode.'
@@ -363,7 +367,7 @@ try {
     }
     if ($_.Exception.Message -cin @('worker_mode_switches_conflict','worker_mode_change_cancelled','worker_mode_no_console','powershell_logging_active')) {
         # Decided before anything was created.
-        Write-Host (Get-WorkerEventText $_.Exception.Message)
+        Write-Host (Get-WorkerFailureText $_.Exception.Message)
         exit 1
     }
     if ($enrolmentFailure -ne '') { Write-Host ('Enrollment was not sent. ' + $enrolmentFailure) }

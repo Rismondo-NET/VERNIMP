@@ -726,7 +726,6 @@ try {
         function Read-WorkerPinnedRoot { return [IO.MemoryStream]::new() }
         function Get-WorkerCertificates { return @() }
         function Find-WorkerCertificate { return [IO.MemoryStream]::new() }
-        function Clear-WorkerSecrets {}
         function Invoke-WorkerRequest($Context, $Route, $Body) {
             $script:asked = $Route + ':' + (@($Body.Keys) -join ',')
             if ($script:answer -eq 0) { throw 'transport_not_connected' }
@@ -737,6 +736,8 @@ try {
             foreach ($status in @(0, 200, 202, 400, 403, 409, 429, 503)) {
                 $script:answer = $status
                 Test-SetupKeyRefused 'none' | Should -BeFalse
+                # Known is only the server's own answer about a confirmed agent: it has read the key and refuses just the body.
+                Get-SetupKeyAnswer 'none' | Should -BeExactly $(if ($status -eq 400 -and $client) { 'Known' } else { '' })
             }
             $script:answer = 401
             Test-SetupKeyRefused 'none' | Should -BeTrue
@@ -779,6 +780,9 @@ function Get-SetupSettings([string] $ServerUrl, [string] $Root) { Note "load $Se
     return @{ ServerUrl = $ServerUrl; Fingerprint = 'b' * 64 } }
 function Test-SetupKeyRefused { return (Test-Flag 'refused') }
 function Test-SetupDomainController { return (Test-Flag 'dc') }
+function Get-SetupDone { return @{ Step = 'Done' } }
+function Get-SetupDeliveryConsent { return @{ Step = 'Delivery' } }
+function Set-SetupDeliveryConsent($Directory, $Allow, $Fields) { Note "delivery $Allow $($Fields.Confirmation)"; return @{ Step = 'Delivery' } }
 function Remove-SetupWorker([string] $Key) { Note "remove $Key"; if (Test-Flag 'stuck') { throw 'worker_removal_failed' }; return 'One change was not settled.' }
 function Install-SetupService { Note 'install'; if (Test-Flag 'blocked') { throw 'service_blocked' } }
 function Add-SetupTrayResult($Result) { return $Result }
@@ -906,7 +910,8 @@ function Clear-SetupMarker { Note 'clear' }
                 Enrol = @('', "enrol https://new.example.test:8444/ $('b' * 64);marker;install;clear;"); Install = @('task own', 'install;clear;'); Update = @('service own old', 'install;')
                 Return = @('own', 'install;'); Remove = @('service own refused', 'load https://new.example.test:8444/;remove reviewed-key;')
                 AllowLdaps = @('service own dc', 'ldaps;'); RevokeLdaps = @('service own dc', 'ldaps;'); AllowAdcs = @('service own', 'adcs;'); RevokeAdcs = @('service own', 'adcs;')
-                ShowLdaps = @('service own dc', ''); ShowAdcs = @('service own dc', '')
+                AllowDelivery = @('service own dc', 'delivery True INITIALIZE;'); RevokeDelivery = @('service own dc', 'delivery False INITIALIZE;')
+                ShowLdaps = @('service own dc', ''); ShowAdcs = @('service own dc', ''); ShowDelivery = @('service own dc', '')
             }
             # Steps.ps1 has no phase that this test does not know.
             $all = @($steps.ParamBlock.Parameters[0].Attributes | Where-Object { $_.TypeName.Name -eq 'ValidateSet' } | ForEach-Object { $_.PositionalArguments.Value })
@@ -1049,7 +1054,7 @@ try {
     if ($state.Next -cne 'Return' -or $controls.Action.Content -cne 'Install agent' -or $controls.Action.Visibility -ne 'Visible' -or $controls.Action.IsDefault -or $state.ExitCode -ne 1602) { throw 'return page' }
     if ((Read-Block $controls.Intro) -cnotlike '*kept its access to the server.*' -or $controls.FactComputer.Text -cne 'server.example.test' -or $controls.FactAddress.Text -cne 'https://old.example.test:8444') { throw 'return text' }
     Invoke-Stage $state.Next
-    if ($state.ExitCode -ne 0 -or $controls.Heading.Text -cne 'Windows service installed') { throw 'installed again' }
+    if ($state.ExitCode -ne 0 -or $controls.Heading.Text -cne 'The agent is installed') { throw 'installed again' }
     'success'
 } finally { $window.Close() }
 '@
@@ -1177,6 +1182,50 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         foreach ($line in ($nsi -split "`n" | Where-Object { $_ -match 'ExecWait|nsExec::' })) { $line | Should -Not -Match '\$Arguments' }
         $nsi.Contains('-File "$INSTDIR\Unattended.ps1" -ArgumentFile "$INSTDIR\arguments.txt"$R1''') | Should -BeTrue
         $gui.Contains('param([string] $SetupFile, [string] $Program)') | Should -BeTrue
+    }
+
+    It 'clears away the folder of a setup that was cut off, and no other' {
+        $programs = Join-Path $TestDrive 'Program Files'
+        $id = { 'VERNIMP Setup {' + [guid]::NewGuid().ToString().ToUpperInvariant() + '}' }
+        $own, $left, $half, $open, $nested, $foreign, $empty = 1..7 | ForEach-Object { & $id }
+        $half += '.old'
+        $others = 'VERNIMP Agent', 'VERNIMP Setup {x}', 'VERNIMP Setup', ((& $id) + ' copy')
+        foreach ($name in @($own, $left, $half, $open, $nested, $foreign) + $others) {
+            [void](New-Item -ItemType Directory (Join-Path $programs $name))
+            [IO.File]::WriteAllText((Join-Path $programs "$name/Wizard.ps1"), 'x')
+        }
+        [void](New-Item -ItemType Directory (Join-Path $programs "$nested/inner"))
+        [IO.File]::WriteAllText((Join-Path $programs "$nested/inner/kept.txt"), 'x')
+        # Something that no setup puts there, and a setup that has only just made its folder.
+        [IO.File]::WriteAllText((Join-Path $programs "$foreign/notes.txt"), 'x'); [IO.File]::WriteAllText((Join-Path $programs "$left/arguments.txt"), 'x')
+        [void](New-Item -ItemType Directory (Join-Path $programs $empty))
+        # A folder that only points somewhere else.
+        $target = Join-Path $TestDrive 'elsewhere'; [void](New-Item -ItemType Directory $target); [IO.File]::WriteAllText("$target/kept.txt", 'x')
+        $link = & $id; [void](New-Item -ItemType Junction -Path (Join-Path $programs $link) -Value $target)
+        # The other setup is still open. It works in its folder, as the NSIS program does (SetOutPath).
+        [IO.File]::ReadAllText("$setup/setup.nsi") | Should -Match 'SetOutPath "\$INSTDIR"'
+        $start = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\cmd.exe", '/d /q /k'); $start.WorkingDirectory = Join-Path $programs $open
+        $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true
+        $running = [Diagnostics.Process]::Start($start)
+        try {
+            # Its answer proves that it works in the folder.
+            $running.StandardInput.WriteLine('echo ready'); while ($running.StandardOutput.ReadLine() -cnotmatch 'ready$') { if ($running.HasExited) { throw 'cmd ended' } }
+            Remove-SetupLeftovers (Join-Path $programs $own)
+        } finally { $running.StandardInput.Close(); [void]$running.WaitForExit(30000); $running.Dispose() }
+        $now = @([IO.DirectoryInfo]::new($programs).GetDirectories() | ForEach-Object Name | Sort-Object)
+        $now -join '|' | Should -BeExactly (@(@($own, $open, $nested, $foreign, $empty, $link) + $others | Sort-Object) -join '|')
+        foreach ($name in @($own, $open, $nested, $foreign) + $others) { [IO.File]::Exists((Join-Path $programs "$name/Wizard.ps1")) | Should -BeTrue -Because $name }
+        [IO.File]::Exists((Join-Path $programs "$foreign/notes.txt")) | Should -BeTrue
+        [IO.File]::Exists((Join-Path $programs "$nested/inner/kept.txt")) | Should -BeTrue -Because 'setup itself never makes a folder there'
+        [IO.File]::Exists("$target/kept.txt") | Should -BeTrue
+        # Once the other setup has ended, its folder goes too. From another place nothing is touched.
+        Remove-SetupLeftovers $programs
+        [IO.Directory]::Exists((Join-Path $programs $open)) | Should -BeTrue
+        Remove-SetupLeftovers (Join-Path $programs $own)
+        [IO.Directory]::Exists((Join-Path $programs $open)) | Should -BeFalse
+        [IO.Directory]::Delete((Join-Path $programs $link))
+        $source = [IO.File]::ReadAllText("$setup/Steps.ps1")
+        $source | Should -Match "if \(\`$Phase -ceq 'Check'\) \{ Remove-SetupLeftovers \}"
     }
 
     It 'keeps every NSIS message box off the unattended path' {
@@ -1333,11 +1382,11 @@ function Remove-WorkerIdentity([string] $Key) { Note "key $Key" }
         $enrol.IndexOf('Clear-SetupMarker') | Should -BeLessThan $enrol.IndexOf('Add-SetupTrayResult')
         $install = $body.Substring($body.IndexOf("if (`$Phase -eq 'Install') {"))
         $install.IndexOf('Clear-SetupMarker') | Should -BeLessThan $install.IndexOf('Add-SetupTrayResult')
-        $install | Should -Match ([regex]::Escape("return (Add-SetupTrayResult @{ Step = 'Done' })"))
+        $install | Should -Match ([regex]::Escape('return (Add-SetupTrayResult (Get-SetupDone $directory))'))
         # Check (including the waiting view) never starts anything.
         $check = $body.Substring(0, $body.IndexOf("if (`$Phase -eq 'Enrol') {"))
         # Its part for an uninstalled agent installs only in the phase Return, which the flow test drives.
-        $check.Replace("return (Add-SetupTrayResult @{ Step = 'Done' })", '') | Should -Not -Match 'SetupTray'
+        $check.Replace('return (Add-SetupTrayResult (Get-SetupDone $directory))', '') | Should -Not -Match 'SetupTray'
         $service = $steps.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-SetupService'}, $false).Extent.Text
         $service | Should -Not -Match 'Tray'
         [IO.File]::ReadAllText("$setup/Unattended.ps1") | Should -Not -Match 'SetupTray|SetupDesktop'
@@ -1364,7 +1413,7 @@ function Assert-Tray($Result, [string] $Note, [bool] $Offered) {
 try {
     if ($controls.Tray.Visibility -ne 'Collapsed') { throw 'tray note before install' }
     Assert-Tray @{ Step = 'Done'; Tray = 'Started' } 'Setup started the VERNIMP tray. Its icon is in the notification area' $false
-    if ((Read-Block $controls.Intro) -match 'sign-in' -or $controls.Heading.Text -cne 'Windows service installed') { throw 'done text' }
+    if ((Read-Block $controls.Intro) -match 'sign-in' -or $controls.Heading.Text -cne 'The agent is installed') { throw 'done text' }
     Assert-Tray @{ Step = 'Done'; Tray = 'Running' } 'The VERNIMP tray is already running.' $false
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed'; TrayCommand = $command } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $true
     Assert-Tray @{ Step = 'Done'; Tray = 'Failed' } 'Setup could not start the VERNIMP tray. The tray starts at the next Windows sign-in.' $false

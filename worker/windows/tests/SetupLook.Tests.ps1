@@ -35,11 +35,12 @@ function Set-View([string] $Look, [double] $Scale, [double] $Width, [double] $He
     $window.Dispatcher.Invoke([Action]{}, 'ContextIdle')
 }
 function Get-Place($Control) { return $Control.TransformToAncestor($window.Content).TransformBounds([Windows.Rect]::new(0, 0, $Control.ActualWidth, $Control.ActualHeight)) }
-# The two pages about a permission: Adcs or Ldaps, allowed or not.
+# The three pages about a permission: Adcs, Ldaps or Delivery, allowed or not. Delivery is then stopped, unless More says otherwise.
 function Get-Page([string] $Step, [bool] $Allowed, [hashtable] $More = @{}) {
-    $page = @{ Step = $Step; Name = $agent.Name; Address = $agent.Address; Other = $(if ($Step -ceq 'Adcs') { 'ShowLdaps' } else { 'ShowAdcs' }) }
+    $page = @{ Step = $Step; Key = $agent.Key; Name = $agent.Name; Address = $agent.Address; Other = $(if ($Step -ceq 'Adcs' -or ($Step -ceq 'Delivery' -and $Allowed)) { 'ShowLdaps' } else { 'ShowAdcs' }) }
     $page += if ($Step -ceq 'Adcs') { @{ Allowed = $Allowed; LocalFile = $false; Warning = (Get-WorkerEnrollmentWarning) } }
-        else { @{ RoleConsent = $true; Until = $(if ($Allowed) { '2026-12-25T05:30:00.0000000Z' } else { '' }); Warning = (Get-WorkerInitializeWarning); DeliveryCommand = '& ".\Install-Worker.ps1" -EnableDelivery' } }
+        elseif ($Step -ceq 'Delivery') { @{ Allowed = $Allowed; Stopped = !$Allowed; LocalFile = $false; DomainController = $true } }
+        else { @{ Until = $(if ($Allowed) { '2026-12-25T05:30:00.0000000Z' } else { '' }); Warning = (Get-WorkerInitializeWarning) } }
     foreach ($name in $More.Keys) { $page[$name] = $More[$name] }
     return $page
 }
@@ -52,7 +53,12 @@ $pages = [ordered]@{
     AdcsAllowed = { Set-SetupResult (Get-Page 'Adcs' $true) }
     Ldaps = { Set-SetupResult (Get-Page 'Ldaps' $false) }
     LdapsAllowed = { Set-SetupResult (Get-Page 'Ldaps' $true) }
-    LdapsDelivery = { Set-SetupResult (Get-Page 'Ldaps' $false @{ RoleConsent = $false }) }
+    Delivery = { Set-SetupResult (Get-Page 'Delivery' $false) }
+    DeliveryAllowed = { Set-SetupResult (Get-Page 'Delivery' $true) }
+    DeliveryConsole = { Set-SetupResult (Get-Page 'Delivery' $false @{ Stopped = $false; Other = 'ShowLdaps' }) }
+    DeliveryServer = { Set-SetupResult (Get-Page 'Delivery' $false @{ Stopped = $false; Other = 'ShowAdcs'; DomainController = $false }) }
+    DeliveryHeld = { Set-SetupResult (Get-Page 'Delivery' $false @{ Stopped = $false; Held = $true; Other = 'ShowLdaps' }) }
+    Done = { Set-SetupResult @{ Step = 'Done'; Known = $true; Delivery = 'Console'; DomainController = $true; Tray = 'Started' } }
     Other = { Set-SetupResult @{ Step = 'Other'; Address = 'https://old.example.test:8444/'; Root = $agent.Key; Server = $server; Agent = 'Service' } }
     Failure = { Set-SetupResult @{ Step = 'Failure'; Message = 'It did not finish.' } }
 }
@@ -72,9 +78,9 @@ function Set-Window([string] $Look, [double] $Scale, [double] $Width, [double] $
 function Get-Box($Part) { return $Part.TransformToAncestor($window).TransformBounds([Windows.Rect]::new($Part.RenderSize)) }
 function Get-Parts($Part) { $Part; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($Part); $i++) { Get-Parts ([Windows.Media.VisualTreeHelper]::GetChild($Part, $i)) } }
 # A key as Windows delivers it to this window. Held, it does not come up again and the next one is a repeat.
-function Send-Key([Windows.Input.Key] $Key, [switch] $Held) {
+function Send-Key([Windows.Input.Key] $Key, [switch] $Held, [int] $At = [Environment]::TickCount) {
     foreach ($side in @('PreviewKeyDownEvent'; if (!$Held) { 'PreviewKeyUpEvent' })) {
-        $press = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($window), 0, $Key)
+        $press = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, [Windows.PresentationSource]::FromVisual($window), $At, $Key)
         $press.RoutedEvent = [Windows.Input.Keyboard]::$side
         [void][Windows.Input.InputManager]::Current.ProcessInput($press)
     }
@@ -173,7 +179,7 @@ foreach ($name in $pages.Keys) {
             $page = $controls.Page
             if ($page.ViewportHeight -lt 20) { throw "no room for the page: $where" }
             if ($page.ExtentWidth -gt $page.ViewportWidth + 0.5) { throw "too wide: $where" }
-            foreach ($field in 'ConfiguredRoot', 'MatchCode', 'LdapsConfirmation', 'LdapsDeliveryCommand') {
+            foreach ($field in 'ConfiguredRoot', 'MatchCode', 'LdapsConfirmation', 'DeliveryConfirmation', 'ShowDelivery') {
                 $control = $controls[$field]
                 if (!$control.IsDescendantOf($page.Content) -or $control.ActualWidth -eq 0) { continue }
                 if ((Get-Place $control).Right -gt $size[0]) { throw "cut off: $field, $where" }
@@ -186,7 +192,7 @@ foreach ($name in $pages.Keys) {
 
     It 'shows connecting, waiting and what is allowed without scrolling at the normal size' {
         Invoke-Wizard @'
-foreach ($name in 'Ask', 'Connect', 'Waiting', 'Adcs', 'AdcsAllowed', 'LdapsDelivery') {
+foreach ($name in 'Ask', 'Connect', 'Waiting', 'Adcs', 'AdcsAllowed', 'Done') {
     & $pages[$name]
     # The client area of a window of 640 by 660.
     Set-View 'Light' 1 624 621
@@ -264,6 +270,7 @@ foreach ($view in @(@('Light', 640, 660), @('Dark', 640, 660), @('Contrast', 640
         & $pages[$name]; Wait-Window
         if ($controls.Page.IsTabStop) { $scrolled++ }
         if ($name -ceq 'Ldaps') { $controls.LdapsConfirmation.Text = 'INITIALIZE'; Wait-Window }
+        if ($name -cin 'Delivery', 'DeliveryConsole') { $controls.DeliveryConfirmation.Text = 'ENABLE'; Wait-Window }
         $open = @(Get-Parts $window.Content | Where-Object { $_ -is [Windows.Controls.Control] -and $_.IsVisible -and $_.IsEnabled -and $_.Focusable -and $_.IsTabStop })
         $seen = [Collections.Generic.List[object]]::new()
         while ($seen.Count -le $open.Count) {
@@ -303,7 +310,7 @@ if ($scrolled -lt 5) { throw "the page scrolled only $scrolled times" }
 
     It 'cuts nothing in the footer at the smallest width and at the largest text' {
         Invoke-Wizard -Shown @'
-foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'LdapsDelivery', 'Ask') {
+foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'Delivery', 'DeliveryAllowed', 'DeliveryConsole', 'Done', 'Ask') {
     & $pages[$name]
     # The smallest window at each text size, and one that a small screen makes narrower still.
     foreach ($case in @(@(1, 420), @(1.5, 630), @(2.25, 945), @(2.25, 640))) {
@@ -322,6 +329,28 @@ foreach ($name in 'Review', 'Connect', 'Adcs', 'Ldaps', 'LdapsAllowed', 'LdapsDe
         for ($i = 1; $i -lt $boxes.Count; $i++) { for ($k = 0; $k -lt $i; $k++) { if ($boxes[$i].IntersectsWith($boxes[$k])) { throw "buttons touch: $where" } } }
     }
 }
+'@ | Should -BeExactly 'success'
+    }
+
+    It 'keeps the buttons in one line and says in one line above them what is missing' {
+        Invoke-Wizard -Shown @'
+Set-Window 'Light' 1 640 660
+& $pages.DeliveryConsole; Wait-Window
+$buttons = @($controls.Other, $controls.RevokeDelivery, $controls.CloseSetup, $controls.AllowDelivery)
+function Get-Lines { return ($buttons | ForEach-Object { $box = Get-Box $_; '{0:0} {1:0}' -f $box.Top, $box.Bottom } | Select-Object -Unique) -join ', ' }
+$before = Get-Lines
+if ($before -clike '*,*') { throw "buttons at $before" }
+$reason = Get-Box $controls.Reason
+if ($controls.Reason.Text -cne 'Type ENABLE first.' -or $reason.Height -gt 24) { throw "reason $reason" }
+if ($reason.Bottom -gt (Get-Box $controls.AllowDelivery).Top) { throw 'the reason is not above the buttons' }
+$page = Get-Box $controls.Page
+$controls.DeliveryConfirmation.Text = 'ENABLE'; Wait-Window
+if ($controls.Reason.IsVisible -or !$controls.AllowDelivery.IsEnabled) { throw 'still asks for the word' }
+if ((Get-Lines) -cne $before -or (Get-Box $controls.Page) -ne $page) { throw 'the page moved while typing' }
+# With fewer buttons it stays beside them.
+& $pages.Ldaps; Wait-Window
+$reason = Get-Box $controls.Reason; $button = Get-Box $controls.AllowLdaps
+if ($reason.Top -lt $button.Top -or $reason.Bottom -gt $button.Bottom) { throw "reason $reason beside $button" }
 '@ | Should -BeExactly 'success'
     }
 
@@ -390,6 +419,7 @@ function Start-SetupStep([string] $Phase) { $ran.Add($Phase); if ($ran.Count -lt
 $controls.CloseSetup.Add_Click({ $ran.Add('Close') })
 $retry = @{ Step = 'Unreachable'; Message = 'No answer.' }; $update = @{ Step = 'Update'; From = '1.1.43'; To = '1.1.44' }
 $adcs = Get-Page 'Adcs' $false; $adcsAllowed = Get-Page 'Adcs' $true; $ldaps = Get-Page 'Ldaps' $false; $ldapsAllowed = Get-Page 'Ldaps' $true
+$delivery = Get-Page 'Delivery' $false; $deliveryAllowed = Get-Page 'Delivery' $true; $console = Get-Page 'Delivery' $false @{ Stopped = $false; Other = 'ShowLdaps' }; $done = @{ Step = 'Done'; Known = $true; Delivery = 'Console' }
 $cases = @(
     , @($retry, 'Action', 'Check', $adcs)
     , @($retry, 'Action', 'Check', $adcsAllowed)
@@ -401,15 +431,22 @@ $cases = @(
     , @($adcsAllowed, 'RevokeAdcs', 'RevokeAdcs', $adcs)
     , @($ldaps, 'AllowLdaps', 'AllowLdaps', $ldapsAllowed)
     , @($ldapsAllowed, 'RevokeLdaps', 'RevokeLdaps', $ldaps)
+    , @($delivery, 'AllowDelivery', 'AllowDelivery', $ldaps)
+    , @($deliveryAllowed, 'RevokeDelivery', 'RevokeDelivery', $delivery)
+    , @($console, 'AllowDelivery', 'AllowDelivery', $ldaps)
+    , @($console, 'RevokeDelivery', 'RevokeDelivery', $delivery)
+    , @($ldaps, 'ShowDelivery', 'ShowDelivery', $deliveryAllowed)
+    , @($done, 'Other', 'ShowDelivery', $console)
 )
 $bad = [Collections.Generic.List[string]]::new()
 foreach ($view in @(@(1, 640, 660), @(1, 420, 480), @(2.25, 945, 810))) {
     Set-Window 'Light' $view[0] $view[1] $view[2]
     foreach ($times in 2, 3) { foreach ($case in $cases) {
         $where = "$($view -join ' '), $times clicks on $($case[1]) to $($case[3].Step)"
-        Set-SetupResult $case[0]; if ($case[1] -ceq 'AllowLdaps') { $controls.LdapsConfirmation.Text = 'INITIALIZE' }
+        Set-SetupResult $case[0]; if ($case[1] -ceq 'AllowLdaps') { $controls.LdapsConfirmation.Text = 'INITIALIZE' } elseif ($case[1] -ceq 'AllowDelivery') { $controls.DeliveryConfirmation.Text = 'ENABLE' }
         Wait-Window; $script:next = $case[3]; $ran.Clear()
         Send-Click ([Windows.Point]::new(5, $window.Content.ActualHeight - 5))
+        $controls[$case[1]].BringIntoView(); Wait-Window
         Send-Click (Get-Middle $controls[$case[1]]) $times
         if (($ran -join ' ') -cne $case[2]) { $bad.Add("$where ran '$ran'"); continue }
         # A single click elsewhere answers at once, without waiting.
@@ -435,8 +472,9 @@ function Read-Ran {
 function Get-Held([string] $Name) { return [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($controls[$Name]).GetPattern('Invoke') }
 # A disabled button refuses at once. That is as good as doing nothing.
 function Invoke-Held($Held) { try { $Held.Invoke() } catch { if ("$_" -notmatch 'enabled|ElementNotEnabled' -and $_.Exception.InnerException -isnot [Windows.Automation.ElementNotEnabledException]) { throw } } }
-function Open-Page([string] $Name) { & $pages[$Name]; if ($Name -ceq 'Ldaps') { $controls.LdapsConfirmation.Text = 'INITIALIZE' }; Wait-Window }
-$from = [ordered]@{ AllowAdcs = 'Adcs'; RevokeAdcs = 'AdcsAllowed'; AllowLdaps = 'Ldaps'; RevokeLdaps = 'LdapsAllowed' }
+function Set-Words { $controls.LdapsConfirmation.Text = 'INITIALIZE'; $controls.DeliveryConfirmation.Text = 'ENABLE' }
+function Open-Page([string] $Name) { & $pages[$Name]; Set-Words; Wait-Window }
+$from = [ordered]@{ AllowAdcs = 'Adcs'; RevokeAdcs = 'AdcsAllowed'; AllowLdaps = 'Ldaps'; RevokeLdaps = 'LdapsAllowed'; AllowDelivery = 'Delivery'; RevokeDelivery = 'DeliveryAllowed'; ShowDelivery = 'Ldaps' }
 $bad = [Collections.Generic.List[string]]::new()
 foreach ($name in @($from.Keys) + 'Action' + 'Other') {
     $start = if ($from.Contains($name)) { $from[$name] } elseif ($name -ceq 'Action') { 'Again' } else { 'Adcs' }
@@ -445,21 +483,21 @@ foreach ($name in @($from.Keys) + 'Action' + 'Other') {
     Open-Page $start; Invoke-Held (Get-Held $name)
     $own = Read-Ran; $expected = @{ Action = 'Remove'; Other = 'ShowLdaps' }[$name]; if (!$expected) { $expected = $name }
     if ($own -cne $expected) { throw "$name on its page ran '$own'" }
-    foreach ($to in 'Adcs', 'AdcsAllowed', 'Ldaps', 'LdapsAllowed', 'LdapsDelivery', 'Waiting', 'Failure') {
-        # Other belongs to both pages and only shows the other one.
-        if ($to -ceq $start -or ($name -ceq 'Other' -and $to -cnotin 'Waiting', 'Failure')) { continue }
+    foreach ($to in 'Adcs', 'AdcsAllowed', 'Ldaps', 'LdapsAllowed', 'Delivery', 'DeliveryAllowed', 'DeliveryConsole', 'Done', 'Waiting', 'Failure') {
+        # Two buttons belong to several pages and only show another one. The page for the selection in VERNIMP offers both decisions about delivery itself.
+        if ($to -ceq $start -or ($name -ceq 'Other' -and $to -cnotin 'Waiting', 'Failure') -or ($name -ceq 'ShowDelivery' -and $to -ceq 'LdapsAllowed') -or ($name -clike '*Delivery' -and $to -ceq 'DeliveryConsole' -and $name -cne 'ShowDelivery')) { continue }
         foreach ($late in $true, $false) {
             Open-Page $start; $held = Get-Held $name
             # Pressed after the page has changed, or just before and only then delivered.
             if (!$late) { Invoke-Held $held }
-            & $pages[$to]; if ($to -ceq 'Ldaps') { $controls.LdapsConfirmation.Text = 'INITIALIZE' }
+            & $pages[$to]; Set-Words
             if ($late) { Wait-Window; Invoke-Held $held }
             $did = Read-Ran; if ($did) { $bad.Add("$name of $start on $to, late $late, ran $did") }
         }
     }
 }
 # While the other page is being read, and after it has come.
-foreach ($pair in @(@('Adcs', 'AllowAdcs', 'Ldaps'), @('Ldaps', 'AllowLdaps', 'Adcs'))) {
+foreach ($pair in @(@('Adcs', 'AllowAdcs', 'Ldaps'), @('Ldaps', 'AllowLdaps', 'Adcs'), @('Delivery', 'AllowDelivery', 'Adcs'))) {
     Open-Page $pair[0]; $held = Get-Held $pair[1]; $way = $state.Other
     Invoke-Held (Get-Held 'Other'); Wait-Window; Invoke-Held $held
     $did = Read-Ran; Invoke-Held $held; $did += Read-Ran
@@ -484,9 +522,10 @@ function Start-SetupStep([string] $Phase) { if (!$state.Busy) { $ran.Add($Phase)
 $controls.CloseSetup.Add_Click({ $ran.Add('Close') })
 $who = "Name = 'dc01.example.test'; Address = 'https://agents.example.test:8444/'; Key = '$($agent.Key)'"
 $to = "Server = @{ ServerUrl = 'https://agents.example.test:8444/'; Fingerprint = '$($server.Fingerprint)' }"
-function Get-Answer([string] $Step, [string] $More) { return "@{ Step = '$Step'; $who; Other = '$(if ($Step -ceq 'Adcs') { 'ShowLdaps' } else { 'ShowAdcs' })'; LocalFile = `$false; RoleConsent = `$true; Warning = 'x'; DeliveryCommand = 'x'; $More }" }
+function Get-Answer([string] $Step, [string] $More) { return "@{ Step = '$Step'; $who; Other = '$(if ($Step -ceq 'Adcs') { 'ShowLdaps' } else { 'ShowAdcs' })'; LocalFile = `$false; Warning = 'x'; $More }" }
 $no = 'Allowed = $false'; $yes = 'Allowed = $true'; $none = "Until = ''"; $until = "Until = '2026-12-25T05:30:00.0000000Z'"
 $typed = { & $pages.Ldaps; $controls.LdapsConfirmation.Text = 'INITIALIZE' }
+$typedDelivery = { & $pages.Delivery; $controls.DeliveryConfirmation.Text = 'ENABLE' }
 $check = { Set-SetupResult @{ Step = 'Unreachable'; Message = 'No answer.' } }
 $ask = { & $pages.Connect; $controls.RootConfirmed.IsChecked = $true }
 $cases = @(
@@ -497,6 +536,12 @@ $cases = @(
     , @($pages.AdcsAllowed, 'RevokeAdcs', 'RevokeAdcs', (Get-Answer 'Adcs' "$no; Changed = 'Revoked'"), 'Status')
     , @($pages.AdcsAllowed, 'RevokeAdcs', 'RevokeAdcs', (Get-Answer 'Adcs' "$yes; Message = 'Not saved.'"), 'Status')
     , @($pages.LdapsAllowed, 'RevokeLdaps', 'RevokeLdaps', (Get-Answer 'Ldaps' "$none; Changed = 'Revoked'"), 'Status')
+    , @($typedDelivery, 'AllowDelivery', 'AllowDelivery', (Get-Answer 'Ldaps' "$none; Changed = 'Delivery'"), 'Status')
+    , @($typedDelivery, 'AllowDelivery', 'AllowDelivery', (Get-Answer 'Delivery' "$no; Message = 'Not saved.'"), 'Status')
+    , @($pages.DeliveryAllowed, 'RevokeDelivery', 'RevokeDelivery', (Get-Answer 'Delivery' "$no; Changed = 'Revoked'"), 'Status')
+    , @($pages.DeliveryConsole, 'RevokeDelivery', 'RevokeDelivery', (Get-Answer 'Delivery' "$no; Stopped = `$true; Changed = 'Revoked'"), 'Status')
+    , @($pages.Ldaps, 'ShowDelivery', 'ShowDelivery', (Get-Answer 'Delivery' $yes), 'Heading')
+    , @($pages.Done, 'Other', 'ShowDelivery', (Get-Answer 'Delivery' $no), 'Heading')
     , @($pages.LdapsAllowed, 'Other', 'ShowAdcs', (Get-Answer 'Adcs' $no), 'Heading')
     , @($pages.Adcs, 'Other', 'ShowLdaps', (Get-Answer 'Ldaps' $until), 'Heading')
     , @($check, 'Action', 'Check', (Get-Answer 'Adcs' $no), 'Heading')
@@ -547,12 +592,39 @@ if ($bad.Count) { throw "$($bad.Count): $($bad -join '; ')" }
 # In the field for the word Enter does not allow anything, also with the right word.
 $ran.Clear(); & $typed; Wait-Window; [void]$controls.LdapsConfirmation.Focus()
 Send-Key 'Return'; if ($ran.Count -or !$controls.AllowLdaps.IsEnabled) { throw 'Enter allowed the first LDAPS setup' }
+& $typedDelivery; Wait-Window; [void]$controls.DeliveryConfirmation.Focus()
+Send-Key 'Return'; if ($ran.Count -or !$controls.AllowDelivery.IsEnabled) { throw 'Enter allowed delivery' }
 # After a wrong value Enter asks again only once something was changed.
 $ran.Clear(); & $ask; Set-SetupResult @{ Step = 'Correct'; Field = 'ServerName'; Message = 'Enter the DNS name.' }; Wait-Window
 Send-Key 'Return'; if ($ran.Count) { throw 'asked again' }
 $controls.ServerName.Text = 'dc02.example.test'; Wait-Window
 Send-Key 'Return'; if (($ran -join ' ') -cne 'Enrol') { throw 'Enter does not answer' }
 while ($state.Busy) { [Threading.Thread]::Sleep(20); Wait-Window }
+'@ | Should -BeExactly 'success'
+    }
+
+    It 'closes the last page with Enter only when the key was pressed on it' {
+        Invoke-Wizard -Shown @'
+[IO.File]::WriteAllText([IO.Path]::Combine($PSScriptRoot, 'Steps.ps1'), 'return @{ Step = "Done"; Known = $true; Delivery = "Console"; DomainController = $true }')
+$ran = [Collections.Generic.List[string]]::new(); $controls.CloseSetup.Add_Click({ $ran.Add('Close') })
+& $pages.Review; $controls.Checked.IsChecked = $true; Wait-Window; [void]$controls.Action.Focus()
+# Held from the page before, over the answer.
+Send-Key 'Return' -Held
+if (!$state.Busy) { throw 'did not start' }
+while ($state.Busy) { Send-Key 'Return' -Held; [Threading.Thread]::Sleep(20) }
+foreach ($again in 1..3) { Send-Key 'Return' -Held }
+if ($controls.Heading.Text -cne 'The agent is installed' -or $ran.Count) { throw "a held key: $ran" }
+if (![object]::ReferenceEquals([Windows.Input.Keyboard]::FocusedElement, $controls.Heading)) { throw 'focus' }
+# Pressed while the page before was open, and delivered only now. The key is up again in between.
+$shown = $state.Shown
+Send-Key 'Return' -At ($shown - 1); Send-Key 'Return' -At ($shown - 30000)
+if ($ran.Count) { throw "an early key: $ran" }
+# The counter of Windows can be negative, and jumps once. A real key counts all the same.
+foreach ($now in $shown, -5, [int]::MaxValue) {
+    & $pages.Done; Wait-Window; $state.Shown = $now; $ran.Clear()
+    Send-Key 'Return' -At $(if ($now -eq [int]::MaxValue) { [int]::MinValue + 5 } else { $now + 5 })
+    if (($ran -join ' ') -cne 'Close') { throw "a real key at $now`: $ran" }
+}
 '@ | Should -BeExactly 'success'
     }
 

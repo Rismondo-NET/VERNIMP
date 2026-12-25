@@ -3,7 +3,7 @@
 # must never become PowerShell strings.
 $script:WorkerUtf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:WorkerV1 = @{
-    Version = '1'; Agent = '1.1.44'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
+    Version = '1'; Agent = '1.1.45'; Lease = 120; Claim = 15; Idle = 30; IdleJitter = 5
     RenewDays = 20; RenewSpacing = 3600; Suspended = 300; AuthFailures = 3
 }
 
@@ -231,6 +231,14 @@ function Get-WorkerSha256([byte[]] $Bytes) {
     $hash = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() }
     finally { $hash.Dispose() }
+}
+function Clear-WorkerSecrets($Value, [int] $Depth = 0) {
+    # Disposes every secret holder in a decoded lease, wherever the decoder put it, so that a lease
+    # refused, already seen or expired does not leave its password or token behind.
+    if ($Depth -gt 12) { return }
+    if ($Value -is [Vernimp.Windows.Secret]) { $Value.Dispose() }
+    elseif ($Value -is [Collections.IDictionary]) { foreach ($item in @($Value.Values)) { Clear-WorkerSecrets $item ($Depth + 1) } }
+    elseif ($Value -is [object[]]) { foreach ($item in $Value) { Clear-WorkerSecrets $item ($Depth + 1) } }
 }
 function New-WorkerSecret { return [Vernimp.Windows.Secret]::Generate() }
 function Initialize-WorkerTls {

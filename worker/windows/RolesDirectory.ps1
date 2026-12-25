@@ -470,7 +470,7 @@ function Complete-WorkerLdapsInitialization($Context, $Journal, $Intent, [script
         }
     }
     Add-WorkerLdapsInitEvent $Journal @{ phase = 'init_done'; id = $Intent.id; binding = $Intent.binding; observed = $Intent.written }
-    Remove-WorkerInitializeConsent $Context.Directory
+    $null = Close-WorkerInitializeConsent $Context
 }
 function Get-WorkerLdapsInitReturn($Intent, $Probe) {
     # Whether port 636 shows again what it showed before this setup: nothing (first_activation)
@@ -578,7 +578,7 @@ function Close-WorkerLdapsInitByAdministrator($Context, [scriptblock] $Confirm) 
                 Add-WorkerLdapsInitEvent $journal @{ phase = 'init_abandoned'; id = $pending.id; binding = $pending.binding; others = 0; by = 'administrator' }
             }
         }
-        Remove-WorkerInitializeConsent $Context.Directory
+        if (!(Close-WorkerInitializeConsent $Context)) { Write-Host (Get-WorkerEventText 'worker_consent_not_withdrawn') }
         Write-WorkerLog $Context 'ldaps_init_closed'
         return $true
     } finally { $lock.Dispose() }

@@ -135,6 +135,8 @@ function Read-WorkerIdentityState { return @{ origin = 'https://test.invalid/'; 
         if ($taskPresent) { Write-WorkerText (Join-Path $fixture 'leftover-task') 'fixture flag' }
         Set-WorkerMode $fixture $false
         Save-WorkerRoleConsent $fixture
+        Save-WorkerInitializeConsent $fixture ([datetime]::UtcNow) 24
+        Save-WorkerEnrollmentConsent $fixture
         $withConsent = Get-Tree $fixture
         $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         $installer = Join-Path $fixture 'Install-Worker.ps1'
@@ -150,7 +152,7 @@ function Read-WorkerIdentityState { return @{ origin = 'https://test.invalid/'; 
         ($output | Out-String) | Should -Match 'consent revoked'
         { Assert-WorkerRoleConsent $fixture 'ldaps' } | Should -Throw '*worker_role_consent_required*'
         Read-WorkerMode $fixture | Should -Be $taskPresent
-        $expected = $withConsent -replace '(^|;)delivery-consent\.json:[a-f0-9]{64}(?=;|$)', '' -replace '^;', ''
+        $expected = $withConsent -replace '(^|;)(?:delivery|initialize|enrollment)-consent\.json:[a-f0-9]{64}(?=;|$)', '' -replace '^;', ''
         $disabledHash = Get-WorkerSha256 ([Text.Encoding]::UTF8.GetBytes('disabled'))
         $expected = (@($expected.Split(';')) + @('roles-disabled:' + $disabledHash) | Sort-Object) -join ';'
         Get-WorkerRoleReport @{ Directory = $fixture; ConsoleRoles = 'ldaps' } | Should -BeExactly 'blocked'

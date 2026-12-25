@@ -53,6 +53,9 @@ Describe 'Worker failure reason coverage' {
                 # Provider failures are isolated by the per-provider catch and
                 # become coverage states. Discovery.Tests exercises this boundary.
                 if ($Name -eq 'Read-WorkerBindingDiscovery' -and $next -eq 'Read-WorkerProviderUses') { continue }
+                # A permission that cannot be withdrawn after the setup it was for is logged there
+                # and does not change the result. LdapsInitialization.Tests exercises this.
+                if ($Name -eq 'Close-WorkerInitializeConsent' -and $next -eq 'Remove-WorkerInitializeConsent') { continue }
                 if ($next) { Add-ReachableRefusals $next }
             }
         }

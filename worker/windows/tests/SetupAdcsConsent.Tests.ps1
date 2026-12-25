@@ -26,6 +26,7 @@ Describe 'Setup: consent to certificate requests' {
     }
     BeforeEach {
         $script:Client = 'c' * 64
+        $shown = @{ Key = 'a' * 64 } # the agent on the page
         $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         $null = [IO.Directory]::CreateDirectory($dir)
     }
@@ -35,23 +36,23 @@ Describe 'Setup: consent to certificate requests' {
         $state.Allowed | Should -BeFalse
         $state.LocalFile | Should -BeFalse
         Save-WorkerRoleConsent $dir
-        $after = Set-SetupAdcsConsent $dir $true
+        $after = Set-SetupAdcsConsent $dir $true $shown
         $after.Changed | Should -BeExactly 'Allowed'
         $after.Allowed | Should -BeTrue
         Test-WorkerInitializeConsent $dir ([datetime]'2026-12-14T09:00:00Z') | Should -BeFalse
         Write-WorkerText (Join-Path $dir 'adcs-operations.json') '{"enrollment":[]}'
         (Get-SetupAdcsConsent $dir).LocalFile | Should -BeTrue
-        $after = Set-SetupAdcsConsent $dir $false
+        $after = Set-SetupAdcsConsent $dir $false $shown
         $after.Changed | Should -BeExactly 'Revoked'
         $after.Allowed | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $dir 'delivery-consent.json') | Should -BeTrue
         $script:Client = ''
-        Set-SetupAdcsConsent $dir $true | Should -BeNullOrEmpty
+        Set-SetupAdcsConsent $dir $true $shown | Should -BeNullOrEmpty
         Test-WorkerEnrollmentConsent $dir | Should -BeFalse
     }
     It 'changes nothing while the agent holds the operation lock' {
         $held = Open-WorkerOperationLock $dir
-        try { (Set-SetupAdcsConsent $dir $true).Message | Should -Match 'Nothing was changed' } finally { $held.Dispose() }
+        try { (Set-SetupAdcsConsent $dir $true $shown).Message | Should -Match 'Nothing was changed' } finally { $held.Dispose() }
         Test-WorkerEnrollmentConsent $dir | Should -BeFalse
     }
     It 'passes the choice of a new installation on, and only when it was made' {
@@ -96,7 +97,7 @@ try {
     if ($controls.State.Text -cne 'Not allowed' -or $controls.StateShape.Tag -cne 'Off' -or $controls.AdcsWhat.Text -cne 'WARNING TEXT') { throw 'text' }
     if ($state.Permission -cne 'AllowAdcs' -or $controls.AllowAdcs.Content -cne 'Allow requests' -or $controls.AllowAdcs.IsDefault -or !$controls.AllowAdcs.IsEnabled -or $state.ExitCode -ne 0) { throw 'action' }
     # One button for the permission, and nothing for LDAPS on a computer that is no domain controller.
-    foreach ($name in 'Action', 'Other', 'RevokeAdcs', 'AllowLdaps', 'RevokeLdaps') { if ($controls[$name].Visibility -ne 'Collapsed') { throw "also offers $name" } }
+    foreach ($name in 'Action', 'Other', 'RevokeAdcs', 'AllowLdaps', 'RevokeLdaps', 'AllowDelivery', 'RevokeDelivery', 'DeliveryRow') { if ($controls[$name].Visibility -ne 'Collapsed') { throw "also offers $name" } }
     Invoke-Stage $state.Permission
     if ($controls.State.Text -cne 'Allowed' -or $controls.StateShape.Tag -cne 'Ok' -or $controls.RevokeAdcs.Content -cne 'Stop allowing' -or $controls.Status.Text -notlike 'Certificate requests allowed.*') { throw 'allowed' }
     if ($state.Permission -cne 'RevokeAdcs' -or $controls.RevokeAdcs.Visibility -ne 'Visible' -or $controls.AllowAdcs.Visibility -ne 'Collapsed' -or $controls.AllowAdcs.IsEnabled) { throw 'withdraw' }
@@ -124,7 +125,7 @@ try {
 Describe 'Install-Worker: consent to certificate requests' {
     BeforeAll {
         $base = [IO.Path]::GetFullPath("$PSScriptRoot/..")
-        . "$base/Wire.ps1"; . "$base/State.ps1"; . "$base/Windows.ps1"
+        . "$base/Clock.ps1"; . "$base/Wire.ps1"; . "$base/State.ps1"; . "$base/Windows.ps1"
         Initialize-WorkerTls
         # The part of the installer that changes only this consent, with a state directory in TestDrive.
         $text = [IO.File]::ReadAllText("$base/Install-Worker.ps1")
@@ -146,11 +147,46 @@ Describe 'Install-Worker: consent to certificate requests' {
         Invoke-Consent $dir @{ AllowCertificateRequests = $true } | Should -Match 'done'
         Test-WorkerEnrollmentConsent $dir | Should -BeTrue
         Write-WorkerText (Join-Path $dir 'adcs-operations.json') '{"enrollment":[]}'
+        # Another program reads the file: nothing is called withdrawn, and the message says what to do.
+        $reader = [IO.File]::Open((Join-Path $dir 'enrollment-consent.json'), 'Open', 'Read', 'Read')
+        try { $said = Invoke-Consent $dir @{ RevokeCertificateRequests = $true } } finally { $reader.Dispose() }
+        $said | Should -Match 'could not be withdrawn[\s\S]*failed'
+        $said | Should -Not -Match 'no longer allowed'
         Invoke-Consent $dir @{ RevokeCertificateRequests = $true } | Should -Match 'Remove the file to stop them too'
         Test-WorkerEnrollmentConsent $dir | Should -BeFalse
     }
+    It 'allows the first LDAPS setup unless delivery is stopped here, and withdraws it truthfully' {
+        $from = $text.IndexOf('if ($AllowLdapsInitialization -or'); $to = $text.IndexOf('if ($RevokeCertificateRequests -or')
+        $ldaps = [scriptblock]::Create($text.Substring($from, $to - $from).Replace('exit 1', "return 'failed'").Replace('exit 0', "return 'done'"))
+        $directory = Join-Path $TestDrive 'controller'; $null = [IO.Directory]::CreateDirectory($directory)
+        $file = Join-Path $directory 'initialize-consent.json'
+        $existing = $true
+        foreach ($name in 'EnableDelivery','ReadOnly','AllowDowngrade','ReleaseDirectory','FreshInstallOnly','CodeFile','RequestAdoption') { Set-Variable $name $null }
+        function Assert-WorkerStateTree { param($Directory, [switch] $ServiceInstalled) }
+        function Get-WorkerLocalService { return $null }
+        function Test-WorkerInputRedirected { return $false }
+        function Read-Host { return 'INITIALIZE' }
+        $AllowLdapsInitialization = $true; $RevokeLdapsInitialization = $false
+        Write-WorkerText (Join-Path $directory 'roles-disabled') 'disabled'
+        & $ldaps 6>&1 | Out-String | Should -Match 'stopped on this computer[\s\S]*failed'
+        Test-Path -LiteralPath $file | Should -BeFalse
+        # Nothing is set on this computer: LDAPS can be selected in VERNIMP, as on the page of setup.
+        [IO.File]::Delete((Join-Path $directory 'roles-disabled'))
+        & $ldaps 6>&1 | Out-String | Should -Match 'allowed until[\s\S]*done'
+        Test-Path -LiteralPath $file | Should -BeTrue
+        # What has no words of its own is still said.
+        function Save-WorkerInitializeConsent { throw 'the disk is full' }
+        & $ldaps 6>&1 | Out-String | Should -Match 'the disk is full[\s\S]*failed'
+        $AllowLdapsInitialization = $false; $RevokeLdapsInitialization = $true
+        $reader = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+        try { $said = & $ldaps 6>&1 | Out-String } finally { $reader.Dispose() }
+        $said | Should -Match 'could not be withdrawn[\s\S]*failed'
+        $said | Should -Not -Match 'setup revoked'
+        & $ldaps 6>&1 | Out-String | Should -Match 'setup revoked[\s\S]*done'
+        Test-Path -LiteralPath $file | Should -BeFalse
+    }
     It 'withdraws the consent when the host returns to read-only' {
-        $text | Should -Match "roles-disabled'\) 'disabled'[\s\S]{0,300}Remove-WorkerEnrollmentConsent"
-        [IO.File]::ReadAllText("$base/State.ps1") | Should -Match "Mode -ceq 'read-only'\)[^\r\n]*Remove-WorkerEnrollmentConsent"
+        $text | Should -Match "roles-disabled'\) 'disabled'[\s\S]{0,300}Remove-WorkerHostConsent \`$directory \}"
+        [IO.File]::ReadAllText("$base/State.ps1") | Should -Match "Mode -ceq 'read-only'\)[^\r\n]*Remove-WorkerHostConsent \`$Directory \}"
     }
 }
