@@ -736,7 +736,7 @@ func (files linuxFiles) recover(ctx context.Context, out io.Writer, manage func(
 		return manage(ctx, "start", linuxServiceName)
 	}
 	if err != nil {
-		return err
+		return errors.Join(fmt.Errorf("%s cannot be read, so no file was restored: %w", files.pending(), err), manage(ctx, "start", linuxServiceName))
 	}
 	if tx.Phase == "applied" {
 		return errors.Join(errors.New("transaction is already applied and will be settled on the next delivery poll"),

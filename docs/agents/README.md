@@ -1039,7 +1039,7 @@ A release removes the service and the program, as `uninstall` does. It deletes n
 | `/etc/vernimp-agent` | Settings, what the agent may do here, publisher pins, root certificate | `/etc/vernimp-agent.released-…` |
 | `/var/lib/vernimp-agent` | Key, identity, journal, records of deliveries and updates | `/var/lib/vernimp-agent.released-…` |
 
-Delivered certificates stay where they are, and so do the services that use them. The new agent gets nothing of the old one, and no publisher pins either. Do not copy `release-keys.json` alone from the old folder: the record of later key changes is in the other folder, and without it an old publisher key counts again. If the new server needs pins, use the current ones of your publisher.
+Delivered certificates stay where they are, and so do the services that use them. The new agent gets nothing of the old one, and no publisher pins either. Do not copy `release-keys.json` alone from the old folder: the record of later key changes can be in the other folder, and without it an old publisher key counts again. If the new server needs pins, use the current ones of your publisher.
 
 Reports that the old server does not have yet do not stop a release, also if that server no longer exists. They are kept in the folder, and the command names them. These stop it. Unless the table says otherwise, nothing has changed then:
 

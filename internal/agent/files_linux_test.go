@@ -752,6 +752,30 @@ func TestLinuxRecoverAppliedRestartsForReconciliation(t *testing.T) {
 	}
 }
 
+func TestLinuxRecoverUnreadableChangeStartsAgain(t *testing.T) {
+	t.Parallel()
+	s := newLinuxFileTest(t)
+	if err := os.WriteFile(s.pending(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	failed := errors.New("start failed")
+	manage := func(_ context.Context, args ...string) error {
+		actions = append(actions, args[0])
+		if args[0] == "start" {
+			return failed
+		}
+		return nil
+	}
+	err := s.recover(t.Context(), io.Discard, manage)
+	if !errors.Is(err, errLinuxUnknown) || !errors.Is(err, failed) || !strings.Contains(err.Error(), s.pending()) || !slices.Equal(actions, []string{"stop", "start"}) {
+		t.Fatalf("%v, %v", actions, err)
+	}
+	if raw, err := os.ReadFile(s.pending()); err != nil || string(raw) != "{" {
+		t.Fatalf("changed the unreadable file: %s, %v", raw, err)
+	}
+}
+
 func TestLinuxRecoverFilesRestoresHoldWithoutActivation(t *testing.T) {
 	t.Parallel()
 	s := newLinuxFileTest(t)
@@ -3503,6 +3527,8 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 		config.Paths = []string{"/etc/web-tls"}
 		check(linuxWriteJSON(h.paths.config, config))
 		hostname := o.hostname
+		rotation := filepath.Join(h.paths.state, publisherRotationFile)
+		check(linuxAtomic(rotation, []byte("accepted before "+name), 0600))
 		damage()
 		before := snapshot()
 		for _, answers := range []string{"", "yes\nno\n", "yes\n"} {
@@ -3544,6 +3570,9 @@ func TestLinuxSetupStartsAgainAfterAYes(t *testing.T) {
 		}
 		if info, err := os.Stat(h.paths.state); err != nil || info.Mode().Perm() != 0700 {
 			t.Fatal("unprotected state")
+		}
+		if raw, err := linuxReadPrivate(filepath.Join(h.paths.configDir, publisherRotationFile), updates.SignatureLimit); err != nil || string(raw) != "accepted before "+name {
+			t.Fatalf("forgot the newest publisher key: %s, %v", raw, err)
 		}
 		// It enrolls like a new host from here.
 		e := linuxEnrolment{state: h.paths.state, rootPath: h.paths.root, manage: systemd.manage}
@@ -4124,6 +4153,20 @@ func TestLinuxStageRecordsRotationBeforeStaging(t *testing.T) {
 	next := updateTarget{ID: target.ID, Version: "1.2.5", SHA256: target.SHA256}
 	if _, code, err := gate.verify(p.proof(t, next.Version, next.SHA256, p.private, nil), next, target.Version); err == nil || code != logPublisherRefused {
 		t.Fatalf("revoked publisher accepted after the recorded rotation: %q, %v", code, err)
+	}
+	// Beside the pins, where a setup that starts again keeps it, the record counts as well.
+	kept := filepath.Join(filepath.Dir(u.pinsPath), publisherRotationFile)
+	if err := os.Rename(u.path(publisherRotationFile), kept); err != nil {
+		t.Fatal(err)
+	}
+	if gate, err := u.publisher(); err != nil || gate.trust.Generation() != 1 {
+		t.Fatalf("the kept rotation does not count: %v", err)
+	}
+	if err := linuxAtomic(kept, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.publisher(); !errors.Is(err, errPublisherTrust) {
+		t.Fatalf("a broken kept rotation passed: %v", err)
 	}
 }
 
