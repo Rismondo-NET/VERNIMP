@@ -73,6 +73,10 @@ const ObjectRemoved = "object removed"
 // as "expires soon" once the certificate has ended. It is no resolution.
 const AlertReplaced = "replaced by another alert"
 
+// NotWatched is the reason to close an alert whose cause is still there: nobody
+// watches it any more. It is no resolution either.
+const NotWatched = "warnings turned off"
+
 // CloseRemovedObject closes every open alert of an object that is being removed,
 // and returns their conditions. Call it while the object still exists: a team
 // rule finds its messages through it. The messages lead to the alerts instead of

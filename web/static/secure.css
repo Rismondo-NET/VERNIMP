@@ -93,6 +93,7 @@ a.secure-row:focus-visible {
 /* An action inside a line of text looks like the link it reads as. */
 :is(.secure-check, .secure-read, .secure-end, .secure-confirm, .panel) button.link {
   min-height: 24px;
+  margin-inline: calc(-1 * var(--space-1) - 1px); /* with the border: the words stand in line with the text */
   padding: 0 var(--space-1);
   border-color: transparent;
   background: none;
@@ -105,6 +106,10 @@ a.secure-row:focus-visible {
 }
 .secure-confirm > .actions button.link {
   min-height: var(--control-height);
+}
+/* Beside another button it keeps its distance. */
+:is(.secure-check, .secure-read, .secure-end, .secure-confirm, .panel) .actions > button.link:not(:last-child) {
+  margin-inline-end: 0;
 }
 
 .secure-cause > * + * {
@@ -427,9 +432,6 @@ a.secure-row:focus-visible {
 }
 .secure-track :is(.cause, .actions) {
   margin-top: var(--space-3);
-}
-.secure-end button.link {
-  padding: 0;
 }
 .secure-end {
   margin-top: var(--space-4);

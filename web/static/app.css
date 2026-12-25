@@ -559,8 +559,10 @@ main:focus,
   max-width: var(--measure);
   margin: 0 0 var(--space-1);
 }
+/* The target is wider than the words, which stand in line with the text around them. */
 .link-button {
   min-height: 28px;
+  margin-inline: calc(-1 * var(--space-1));
   padding: 0 var(--space-1);
   border: 0;
   background: transparent;
@@ -4485,7 +4487,7 @@ th:is([aria-sort='ascending'], [aria-sort='descending']) .table-sort {
 .setting-why p {
   margin: var(--space-1) 0 0;
 }
-.setting-list + h3 {
+:is(.setting-list, .table-wrap) + h3, .panel:has(#quiet) h3 {
   margin-top: var(--space-5);
 }
 .setting-results li {

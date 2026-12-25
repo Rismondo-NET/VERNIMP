@@ -60,6 +60,7 @@
   const STATES = {
     ended: 'Certificate has ended', failed: 'Renewal or delivery failed', revoked: 'Revoked certificate served', ends_soon: 'Ends soon',
     running: 'In progress', ok: 'Right certificate', paused: 'Paused', cannot_see: 'Cannot be seen live', unused: 'No certificate yet', undelivered: UNDELIVERED,
+    leaked: 'Key leaked', ca_decides: 'Waits for approval at the CA',
   };
   const needsYou = (status) => ['red', 'amber'].includes(status?.level);
   /** What VERNIMP does by itself, from `next` of a certificate: { kind, at }. */

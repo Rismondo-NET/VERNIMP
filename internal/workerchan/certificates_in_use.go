@@ -1,6 +1,7 @@
 package workerchan
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -31,7 +32,10 @@ type CertificateInUse struct {
 	// taken over from there.
 	Installed bool `json:"installed,omitempty"`
 	// Seen is when the host last said that a service uses it.
-	Seen   time.Time    `json:"seen"`
+	Seen time.Time `json:"seen"`
+	// Named is when an inspection last said that a self-renewing service uses it.
+	// To find it in a store is less, and does not count. Zero if that is not known.
+	Named  time.Time    `json:"named,omitzero"`
 	Places []PlaceInUse `json:"places"`
 }
 
@@ -65,6 +69,118 @@ const (
 // this place is still in use.
 func (p PlaceInUse) Unsure() bool {
 	return p.Service == connector && p.Place == connectorUnsure
+}
+
+// SelfRenewing names the services that renew their certificate by themselves, so
+// that nobody has to. VERNIMP warns about their certificates only where somebody
+// chose to watch them. A service belongs here only if its vendor says so for every
+// installation of it:
+//   - the Microsoft Entra private network connector: "automatically renewed every
+//     couple of months", https://learn.microsoft.com/entra/global-secure-access/concept-connectors#connector-authentication
+//
+// AD FS renews its token certificates only while AutoCertificateRollover is on,
+// and the inspection does not read that.
+func SelfRenewing() []string { return []string{connector} }
+
+// RenewsItself reports whether a service renews its certificate by itself.
+func RenewsItself(service string) bool { return slices.Contains(SelfRenewing(), service) }
+
+// What the latest inspection says about the certificate of a self-renewing service.
+const (
+	SelfRenewalRead   = "read"   // it names the one in use
+	SelfRenewalUnread = "unread" // the service names one that the agent could not read
+	SelfRenewalUnsure = "unsure" // it cannot tell which one is in use
+)
+
+// SelfRenewal is what is known about a service that renews its certificate by itself.
+type SelfRenewal struct {
+	Service string `json:"service"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	// Last is the certificate in use, or else the last one that was seen in use.
+	Last *LastSeen `json:"last,omitempty"`
+}
+
+// LastSeen is a certificate and when an inspection last found it.
+type LastSeen struct {
+	Fingerprint string    `json:"fingerprint"`
+	NotAfter    time.Time `json:"notAfter"`
+	// Leftover: no inspection saw it in use. It lies in the store of the computer,
+	// where a replaced one stays too.
+	Leftover bool `json:"leftover,omitempty"`
+	// SeenAt is missing if the time is not known.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
+}
+
+// LastInUse is the certificate that a service has as far as anybody knows: the
+// one that was last seen in use, and only without one the latest that merely lies
+// in the store, which is the case if the place is Unsure. Equal expiry dates
+// break ties by the smaller fingerprint, matching alert ordering.
+func LastInUse(uses []CertificateInUse, service string) (last CertificateInUse, place PlaceInUse, ok bool) {
+	unsureRank := func(u bool) int {
+		if u {
+			return 0
+		}
+		return 1
+	}
+	for _, u := range uses {
+		for _, p := range u.Places {
+			if p.Service != service {
+				continue
+			}
+			if !ok || cmp.Or(
+				unsureRank(p.Unsure())-unsureRank(place.Unsure()),
+				u.NotAfter.Compare(last.NotAfter),
+				strings.Compare(last.Fingerprint, u.Fingerprint),
+				strings.Compare(place.Place, p.Place),
+			) > 0 {
+				last, place, ok = u, p, true
+			}
+		}
+	}
+	return last, place, ok
+}
+
+// SelfRenewals lists the self-renewing services of a host, from its latest
+// inspection and the list of the certificates in use. One that the inspection does
+// not mention stays, unknown, as long as the list has a certificate of it.
+func SelfRenewals(uses []CertificateInUse, r InventoryResult) []SelfRenewal {
+	out := []SelfRenewal{}
+	for _, service := range SelfRenewing() {
+		v := SelfRenewal{Service: service, Name: ServiceLabel(service), State: SelfRenewalUnsure}
+		last, place, found := LastInUse(uses, service)
+		if d := r.Discovery; d != nil {
+			for _, s := range d.Services {
+				if s.Service != service || s.State == "absent" {
+					continue
+				}
+				found = true
+				for _, u := range s.Uses {
+					if u.Place == connectorInUse && u.Fingerprint != "" {
+						v.State = SelfRenewalRead
+					} else if u.Place == connectorInUse {
+						v.State = SelfRenewalUnread
+					}
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		if last.Fingerprint != "" {
+			v.Last = &LastSeen{Fingerprint: last.Fingerprint, NotAfter: last.NotAfter, Leftover: place.Unsure()}
+			// Another service that uses the same certificate has a time of its own.
+			at := last.Named
+			if v.Last.Leftover && !slices.ContainsFunc(last.Places, func(p PlaceInUse) bool { return p.Service != service }) {
+				at = last.Seen
+			}
+			if !at.IsZero() {
+				v.Last.SeenAt = &at
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // KeepCertificatesInUse takes the last inspection of a host into the list of the
@@ -159,6 +275,9 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 			u.NotAfter = *end
 		}
 		u.Seen = now
+		if RenewsItself(p.Service) && !p.Unsure() {
+			u.Named = now
+		}
 		if !slices.Contains(u.Places, p) {
 			u.Places = append(u.Places, p)
 		}
@@ -235,6 +354,9 @@ func certificatesInUse(last []CertificateInUse, r InventoryResult, now time.Time
 		if u.Seen.IsZero() {
 			u.Seen = old.Seen
 		}
+		if u.Named.IsZero() {
+			u.Named = old.Named
+		}
 		u.Places = append(u.Places, kept...)
 	}
 	out := []CertificateInUse{}
@@ -270,11 +392,12 @@ func (r InventoryResult) complete(p PlaceInUse, named bool) bool {
 	return state == "read" || state == "absent"
 }
 
-// namesConnector reports whether the agent read which certificate the Entra
-// private network connector uses, also when it could not read that certificate.
+// namesConnector reports whether the agent read the certificate that the Entra
+// private network connector uses. If the settings name one that it could not read,
+// an earlier one can still be it. One that is replaced the agent names itself.
 func (r InventoryResult) namesConnector() bool {
 	return r.Discovery != nil && slices.ContainsFunc(r.Discovery.Services, func(s ServiceCertificates) bool {
-		return s.Service == connector && slices.ContainsFunc(s.Uses, func(u ServiceUseSeen) bool { return u.Place == connectorInUse })
+		return s.Service == connector && slices.ContainsFunc(s.Uses, func(u ServiceUseSeen) bool { return u.Place == connectorInUse && u.Fingerprint != "" })
 	})
 }
 

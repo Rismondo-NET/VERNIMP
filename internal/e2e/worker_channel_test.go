@@ -117,6 +117,17 @@ func exerciseWorkerAdminRoutes(t *testing.T, w *world) {
 	whole["elsewhere"] = false
 	w.admin().must(204, "PUT", elsewhere, whole)
 	w.admin().must(400, "PUT", elsewhere, map[string]any{"covers": "computer", "value": "", "elsewhere": true})
+	watch := map[string]any{"covers": "service", "value": "entra_connector", "elsewhere": false}
+	w.user("operator").must(403, "PUT", elsewhere, watch)
+	w.admin().must(204, "PUT", elsewhere, watch)
+	if list := w.user("viewer").must(200, "GET", elsewhere, nil); len(list["choices"].([]any)) != 1 || list["choices"].([]any)[0].(map[string]any)["watched"] != true || len(list["selfRenewing"].([]any)) != 1 {
+		t.Fatalf("the list after a service was watched: %v", list)
+	}
+	watch["elsewhere"] = true
+	w.admin().must(204, "PUT", elsewhere, watch)
+	if list := w.admin().must(200, "GET", elsewhere, nil); len(list["choices"].([]any)) != 0 {
+		t.Fatalf("the list after nobody watches it: %v", list)
+	}
 	if ways := w.user("viewer").must(200, "GET", path+"/certificates-elsewhere?fingerprint="+strings.Repeat("a", 64), nil); len(ways["options"].([]any)) != 0 {
 		t.Fatalf("there are ways to silence a certificate that nothing uses: %v", ways)
 	}

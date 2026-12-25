@@ -12367,8 +12367,8 @@ paths:
         An issuing CA with an unreadable policy or chain raises an issuing_ca_expiry_check_failed alert. Expiry checks continue for other CAs. If a CA retires without a successor, its expiry alert closes and its managed certificates receive issuing_ca_retired alerts.
         Local expiring alerts continue during restore quarantine and update holds. This request is refused during an update hold; GET /api/v1/updates/expiry-warnings lists the stored expiry warnings until the hold ends.
         Consumer warnings include delivery_window_invalid and the binding-specific conditions delivery_window_expiry, live_expiring and live_stale, each of the latter suffixed with a colon and the binding ID.
-        Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors. A certificate that its service renews by itself opens it only when an inspection shows that this did not happen.
-        renewal_unseen opens at most once for a host: the agent cannot tell which certificate the Microsoft Entra private network connector uses now, and the last one it saw ends soon or has ended. It closes when an inspection sees the certificate in use, or none.
+        Host warnings include unmanaged_expiring, suffixed with a colon and the fingerprint: a service uses a certificate that expires and that nothing in VERNIMP renews or monitors. A service that renews its certificate by itself opens neither this nor renewal_unseen until an administrator watches it with PUT /api/v1/certificates-elsewhere.
+        renewal_unseen opens at most once for a host: warnings are on for that service, the agent cannot tell which certificate the Microsoft Entra private network connector uses now, and the last one it saw ends soon or has ended. It closes when an inspection sees the certificate in use, or none.
         A certificate that places on the network served at their last check raises found_expiring once, with the object type found_certificate and the fingerprint as the object. Nothing in VERNIMP renews it, and no monitored endpoint or host warning covers it. A check older than 31 days does not count. While 20 are open for certificates that expire soon, no other one opens for those, and the same counts for those that have expired. Open ones stay, so more can be open after certificates expire. The message counts the others. One that expired more than 31 days ago opens none.
         Consumer warnings report a window opening at or after expiry, the last observed leaf nearing expiry, or missing or outdated endpoint evidence. Stored observations never verify a new delivery.
       operationId: get_alerts
@@ -13663,16 +13663,17 @@ paths:
                         covers: {type: string, enum: [service, issuer, certificate]}
                         value: {type: string}
                         name: {type: string, description: What people call it. Absent if a certificate has only an identifier for a name.}
-                        remains: {type: array, items: {type: string}, description: Services on this host that use the same certificate and keep warning about it.}
                         here: {$ref: '#/components/schemas/CertificateWarningEffect'}
                         everywhere: {$ref: '#/components/schemas/CertificateWarningEffect'}
         '404': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/certificates-elsewhere:
     get:
-      summary: Everything VERNIMP does not warn about
+      summary: Everything VERNIMP does not warn about, and the services that it watches
       description: >-
-        What administrators decided, with who, when and how many certificates each choice covers now.
+        What administrators decided, with who, when and how many certificates each choice covers now. selfRenewing are the
+        services that renew their certificate by themselves. VERNIMP warns about one of these only where a choice with
+        watched says so. The choice for one host comes before the one for every host.
       operationId: listCertificatesElsewhere
       x-role: viewer
       responses:
@@ -13683,11 +13684,31 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [choices]
+                required: [choices, selfRenewing]
                 properties:
                   choices:
                     type: array
                     items: {$ref: '#/components/schemas/CertificateElsewhere'}
+                  selfRenewing:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, quietOn]
+                      properties:
+                        id: {type: string, description: The service key of the inspection.}
+                        name: {type: string}
+                        quietOn:
+                          type: array
+                          description: The hosts where no warning comes although warnings are on for the service on every host, or would be.
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [hostId, host, blockedBy]
+                            properties:
+                              hostId: {type: string}
+                              host: {type: string}
+                              blockedBy: {type: array, items: {$ref: '#/components/schemas/CertificateElsewhere'}, description: The choices that keep it quiet there.}
         default: {$ref: '#/components/responses/Error'}
     put:
       summary: Turn warnings about certificates outside VERNIMP off or on
@@ -13695,8 +13716,10 @@ paths:
         VERNIMP warns with unmanaged_expiring before a certificate expires that a service of a host uses and that nothing in
         VERNIMP renews or monitors. This records that somebody renews it elsewhere, with who and when, and closes the alerts
         that it covers. A choice about a certificate or an issuer without a host also covers found_expiring, the warning about a
-        certificate that a scan found. A choice about a service or an issuer also covers the certificates that come later. Changes are
-        recorded as worker.certificate_warnings_changed.
+        certificate that a scan found. A choice about a service or an issuer also covers the certificates that come later. A service that
+        renews its certificate by itself is quiet without a choice: elsewhere false watches it, on one host or on every one,
+        and elsewhere true ends that. To end it for every host also ends it for each single one. Changes are recorded as
+        worker.certificate_warnings_changed.
       operationId: setCertificatesElsewhere
       x-role: admin
       parameters:
@@ -18060,7 +18083,7 @@ components:
         unassignedAdoptionDisabled: {type: boolean, description: True when unassigned adoption requests cannot be adopted.}
         certificatesElsewhere:
           type: array
-          description: The host detail only. Certificates that somebody renews outside VERNIMP, so VERNIMP does not warn about them. Choices for every host are included.
+          description: The host detail only. Certificates that somebody renews outside VERNIMP, so VERNIMP does not warn about them, and the services that it watches. Choices for every host are included.
           items: {$ref: '#/components/schemas/CertificateElsewhere'}
         certificateStates:
           type: array
@@ -18071,14 +18094,39 @@ components:
             required: [fingerprint, state]
             properties:
               fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
-              state: {type: string, enum: [elsewhere, unsure], description: unsure means that the inspection could not tell whether the certificate is still in use.}
+              state: {type: string, enum: [elsewhere, unsure, renews_itself], description: unsure means that the inspection could not tell whether the certificate is still in use. renews_itself means that only services use it that renew it by themselves and that nobody watches.}
+        selfRenewing:
+          type: array
+          description: The host detail only. Services of this host that renew their certificate by themselves. One that the latest inspection does not mention stays, as unsure, until an inspection proves that it is gone.
+          items:
+            type: object
+            additionalProperties: false
+            required: [service, name, state, watched, warns, blockedBy]
+            properties:
+              service: {type: string, description: The service key of the inspection.}
+              name: {type: string}
+              state: {type: string, enum: [read, unread, unsure], description: 'read: the inspection saw the certificate in use. unread: the service names one that the agent could not read. unsure: the agent cannot tell which one is in use.'}
+              watched: {type: boolean, description: An administrator chose to be warned about it.}
+              warns: {type: boolean, description: VERNIMP warns about it. False if it is not watched or if a choice in blockedBy keeps it quiet.}
+              blockedBy: {type: array, items: {$ref: '#/components/schemas/CertificateElsewhere'}, description: 'The choices that keep it quiet: about its certificate, the issuer, the host or the service here.'}
+              last:
+                type: object
+                description: The certificate in use, or else the last one that was seen in use, or else one that only lies in the store. Absent if there is none.
+                additionalProperties: false
+                required: [fingerprint, notAfter]
+                properties:
+                  fingerprint: {$ref: '#/components/schemas/WorkerFingerprint'}
+                  notAfter: {type: string, format: date-time}
+                  seenAt: {type: string, format: date-time, description: 'The inspection that last saw it in use, or found a leftover in the store. Absent if that is not known.'}
+                  leftover: {type: boolean, description: True if no inspection saw it in use and it only lies in the certificate store. Otherwise absent.}
     CertificateWarningEffect:
       type: object
       additionalProperties: false
       required: [ends]
       properties:
-        ends: {type: integer, minimum: 0, description: How many warnings end now.}
+        ends: {type: integer, minimum: 0, description: How many open warnings end now.}
         services: {type: array, items: {type: string}, description: Services that become quiet. Only for an issuer.}
+        remains: {type: array, items: {type: string}, description: Services on this host that use the same certificate and keep warning about it.}
     CertificateElsewhere:
       type: object
       additionalProperties: false
@@ -18092,6 +18140,7 @@ components:
         by: {type: string, description: Who made the choice.}
         at: {type: string, format: date-time}
         count: {type: integer, minimum: 0, description: How many certificates it covers now. Only in the list.}
+        watched: {type: boolean, description: 'True says the opposite: VERNIMP warns about a service that renews its certificate by itself. Otherwise absent.'}
     HostEnrollmentCode:
       type: object
       required: [id, name, environment, createdAt, uses, devices]

@@ -110,10 +110,11 @@ func TestUnmanagedCertificateWarning(t *testing.T) {
 	expiryAlert(f, condition, false)
 }
 
-// An agent that cannot tell which certificate the connector uses leads to one
+// An agent that cannot tell which certificate a watched connector uses leads to one
 // alert for the computer, and it closes when an inspection can tell.
 func TestConnectorWhoseRenewalCannotBeSeen(t *testing.T) {
 	f := newInitFixture(t)
+	f.watchConnector()
 	end := f.clk.Now().Add(30 * 24 * time.Hour)
 	inventory := func(place string, ends map[string]time.Time) workerchan.InventoryResult {
 		r := workerchan.InventoryResult{Discovery: &workerchan.Discovery{Coverage: map[string]string{"iis": "read"}}}

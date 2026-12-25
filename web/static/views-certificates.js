@@ -26,7 +26,7 @@
   // ---- words of the server --------------------------------------------------------------------
   const STATUS = {
     ...parts.STATES, failed: 'Failed', ended: 'Ended', revoked: 'Revoked', act: parts.NEEDS_YOU, not_right: 'Another certificate served', archived: 'Archived', not_issued: 'Not issued',
-    not_seen: 'Not seen lately', unused: 'On no system', leaked: 'Key leaked', not_accepted: parts.REFUSED, ca_decides: 'Waits for approval at the CA',
+    not_seen: 'Not seen lately', unused: 'On no system', not_accepted: parts.REFUSED,
   };
   // `trouble.kind`: the state in a few words, and what a person does about it when the cause (`trouble.code`) names no repair.
   const APPROVAL = ['approval_due', 'approval_missing'];

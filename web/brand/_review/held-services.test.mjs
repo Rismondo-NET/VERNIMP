@@ -80,8 +80,8 @@ test('an alert about one held service names it and opens its delivery', () => {
   assert.match(render({ ...failed, place: undefined }), /Open system</);
 });
 
-const OPTIONS = [{ covers: 'service', value: 'nps', name: 'Network Policy Server', remains: ['Hyper-V Replica'], here: { ends: 0 }, everywhere: { ends: 2 } },
-  { covers: 'service', value: 'hyperv_replica', name: 'Hyper-V Replica', remains: ['Network Policy Server'], here: { ends: 0 }, everywhere: { ends: 0 } },
+const OPTIONS = [{ covers: 'service', value: 'nps', name: 'Network Policy Server', here: { ends: 0, remains: ['Hyper-V Replica'] }, everywhere: { ends: 2, remains: ['Hyper-V Replica'] } },
+  { covers: 'service', value: 'hyperv_replica', name: 'Hyper-V Replica', here: { ends: 0, remains: ['Network Policy Server'] }, everywhere: { ends: 0, remains: ['Network Policy Server'] } },
   { covers: 'issuer', value: 'Example CA', name: 'Example CA', here: { ends: 1, services: ['Hyper-V Replica', 'Network Policy Server'] }, everywhere: { ends: 9, services: ['Hyper-V Replica', 'IIS', 'Network Policy Server'] } },
   { covers: 'certificate', value: FP, name: 'radius.example.test', here: { ends: 1 }, everywhere: { ends: 1 } }];
 test('handled elsewhere says before saving what will be quiet, and asks the server for exactly that', async () => {
@@ -99,7 +99,7 @@ test('handled elsewhere says before saving what will be quiet, and asks the serv
   f.V.ui.put = (_at, text) => { shown = text; };
   const says = (v) => { form.onChange(v); return shown; };
   assert.equal(says({ what: '0', where: 'here' }), 'No open warning ends. Hyper-V Replica on nps01.example.test uses the same certificate and still warns about it. Later ones are quiet too, also when nobody renews them.');
-  assert.match(says({ what: '0', where: 'all' }), /^2 warnings end on all computers\. Hyper-V Replica on nps01/);
+  assert.match(says({ what: '0', where: 'all' }), /^2 warnings end on all computers\. Hyper-V Replica on nps01.* A computer with a choice of its own keeps it\./);
   assert.match(says({ what: '2', where: 'all' }), /^9 warnings end on all computers\. Quiet on all computers: Hyper-V Replica, IIS and Network Policy Server\. Later ones/);
   await form.onSubmit({ what: '0', where: 'here' });
   await form.onSubmit({ what: '2', where: 'all' });
@@ -120,7 +120,7 @@ test('a certificate that is quiet already says so instead of an empty dialog', a
   assert.match(f.toasts[0], /There is nothing to turn off/);
 });
 
-test('one list says what is quiet, where, since when and by whom, and ends it', () => {
+test('one list says what is quiet, where, since when and by whom, and ends it', async () => {
   const quiet = { choices: [{ covers: 'service', value: 'nps', name: 'Network Policy Server', by: 'Alex Example', at: '2026-12-20T10:00:00Z', count: 3 },
     { hostId: 'wrk_1', host: 'nps01.example.test', covers: 'certificate', value: FP, by: 'Alex Example', at: '2026-12-20T10:00:00Z', count: 0 }] };
   const list = consoleFor().V.hostCertificates.list(quiet).text;
@@ -128,6 +128,20 @@ test('one list says what is quiet, where, since when and by whom, and ends it', 
   assert.match(plain(list), /Only this certificate SHA-256 .* nps01\.example\.test None Alex Example/);
   assert.doesNotMatch(consoleFor('viewer').V.hostCertificates.list(quiet).text, /<button/, 'a viewer reads the list');
   assert.match(plain(consoleFor().V.hostCertificates.list({ choices: [] }).text), /Nothing yet\./);
+  // A service that renews itself has its own way back, which says whether a warning comes.
+  const overlap = {
+    choices: [
+      { hostId: 'wrk_1', host: 'app01.example.test', covers: 'certificate', value: FP, by: 'Alex', at: '2026-12-20T10:00:00Z', count: 1 },
+      { covers: 'certificate', value: FP, by: 'Alex', at: '2026-12-20T10:00:00Z', count: 1 },
+      { hostId: 'wrk_1', host: 'app01.example.test', covers: 'issuer', value: 'Example CA', by: 'Alex', at: '2026-12-20T10:00:00Z', count: 1 },
+      { hostId: 'wrk_1', host: 'app01.example.test', covers: 'service', value: 'entra_connector', name: 'Microsoft Entra private network connector', by: 'Alex', at: '2026-12-20T10:00:00Z', count: 1 },
+    ],
+    selfRenewing: [{ id: 'entra_connector', name: 'Microsoft Entra private network connector', quietOn: [] }],
+  };
+  const overlapHTML = consoleFor().V.hostCertificates.list(overlap).text;
+  assert.match(overlapHTML, /data-action="host-certificate-watch"[^>]*data-id="wrk_1"[^>]*data-covers="certificate"/);
+  assert.match(overlapHTML, /data-action="host-certificate-watch"[^>]*data-id="wrk_1"[^>]*data-covers="issuer"/);
+  assert.match(overlapHTML, /data-action="service-watch"[^>]*data-id="wrk_1"[^>]*data-service="entra_connector"/);
 });
 
 test('the computer page says which certificate is left over or cannot be judged', () => {
@@ -198,10 +212,9 @@ test('an alert about a found certificate opens it, and the choice there covers n
   assert.deepEqual(calls, [{ covers: 'certificate', value: FP, elsewhere: true }, { covers: 'issuer', value: 'Example CA', elsewhere: true }].map((body) => ['setCertificatesElsewhere', { body }]));
   V.form.onSuccess();
   assert.match(toasts[0], /Renewal policy lists what is quiet/);
-  // With another choice left, taking one back does not end the silence.
-  await act('host-certificate-watch', { id: '', covers: 'issuer', value: 'Example CA', quiet: 'still' });
+  // Another choice can still keep it quiet, so this says only what was done.
   await act('host-certificate-watch', { id: '', covers: 'certificate', value: FP });
-  assert.deepEqual(toasts.slice(1), ['Choice removed. The other choice still keeps this certificate quiet.', 'VERNIMP warns again.']);
+  assert.deepEqual(toasts.slice(1), ['Choice removed.']);
 });
 
 test('whoever has to run a script of the agent gets the complete command to copy', () => {

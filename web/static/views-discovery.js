@@ -260,7 +260,7 @@
     for (const choice of chosen) {
       const about = choice.covers === 'issuer' ? html`certificates from <strong class="break">${choice.value}</strong>` : 'this certificate';
       choices.push(['Handled elsewhere', html`<div>VERNIMP does not warn about ${about}. Chosen by ${choice.by}, ${when(choice.at)}.</div>`,
-        manage && button(html`Warn again<span class="visually-hidden"> about ${about}</span>`, { action: 'host-certificate-watch', data: { id: '', covers: choice.covers, value: choice.value, ...(chosen.length > 1 && { quiet: 'still' }) } })]);
+        manage && button(html`Warn again<span class="visually-hidden"> about ${about}</span>`, { action: 'host-certificate-watch', data: { id: '', covers: choice.covers, value: choice.value } })]);
     }
     if (!chosen.length && manage && network(x) && quiet && (x.match.status !== 'matched' || inArchive(x))) {
       choices.push(['Leave it to somebody else', 'If somebody else renews this certificate, turn off the warning before it ends.', action('Handled elsewhere…', 'found-certificate-elsewhere', { id: x.id })]);
