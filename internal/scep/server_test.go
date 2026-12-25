@@ -412,9 +412,6 @@ func TestRefusedRequestsNameTheCause(t *testing.T) {
 		{"CA after a path length", func(d *client) {
 			d.template.ExtraExtensions = []pkix.Extension{{Id: oidBasicConstraints, Critical: true, Value: []byte{0x30, 0x06, 0x02, 0x01, 0x00, 0x01, 0x01, 0xff}}}
 		}, wire.BadRequest, causeCA},
-		{"critical extension", func(d *client) {
-			d.template.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1}, Critical: true, Value: []byte{0x05, 0x00}}}
-		}, wire.BadRequest, causeExtension},
 	} {
 		d := w.device(p, 1, challenge, "device.example.test")
 		test.change(d)

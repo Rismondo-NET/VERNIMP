@@ -108,7 +108,9 @@ test('the built files name nobody real, hold no credential and allow no connecti
   const reserved = /(^|\.)(example|test)(\.(com|net|org))?$/;
   for (const [path, contents] of assets) {
     if (path.startsWith('legal/') || !/\.(html|css|js|svg)$/.test(path)) continue; // license texts name their authors
-    for (const [, host] of contents.matchAll(/(?:https?|wss?):\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi))
+    // The address of a release is put together from the repository in the data, which is a sample here.
+    const written = contents.replaceAll('https://github.com/${s.repository}/releases/tag/', '');
+    for (const [, host] of written.matchAll(/(?:https?|wss?):\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi))
       assert.ok(host === 'www.w3.org' || /^[\d.]+$/.test(host) || reserved.test(host), `${path} names ${host}`);
     for (const [, host] of contents.matchAll(/[\w.+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi))
       assert.match(host, reserved, `${path} has an address at ${host}`);

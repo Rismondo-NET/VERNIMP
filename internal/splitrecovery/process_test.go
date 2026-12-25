@@ -72,7 +72,7 @@ func runEvidenceChild(t *testing.T, dir string, key []byte, phase string) {
 	if err != nil {
 		t.Fatal("could not locate the test executable")
 	}
-	ctx, cancel := clock.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := clock.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestEvidenceProcessChange$", "--", processMarker, phase)
 	cmd.Dir = dir

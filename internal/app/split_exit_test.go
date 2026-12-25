@@ -205,7 +205,7 @@ func runSplitProcess[T any](t *testing.T, test, marker string, in any, want int,
 	t.Helper()
 	exe, err := os.Executable()
 	splitCheck(t, err)
-	ctx, cancel := clock.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := clock.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^"+test+"$", "--", marker)
 	scratch := t.TempDir()

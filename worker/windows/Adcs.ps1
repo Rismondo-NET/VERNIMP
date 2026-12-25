@@ -106,10 +106,13 @@ $script:workerDeviceSubject = @{ # by the encoded object identifier
 }
 $script:workerAccountURI = 'tag:microsoft.com,2022-09-14:sid:'
 $script:workerDeviceUsages = @{ '1.3.6.1.5.5.7.3.1' = 'server_auth'; '1.3.6.1.5.5.7.3.2' = 'client_auth' }
-# These attributes name nothing: extensions, unstructured name, challenge password, unstructured
-# address (Cisco IOS), friendly name (certmonger), key provider, Windows version, client information.
-$script:workerDeviceAttributes = @('1.2.840.113549.1.9.14','1.2.840.113549.1.9.2','1.2.840.113549.1.9.7','1.2.840.113549.1.9.8','1.2.840.113549.1.9.20',
-    '1.3.6.1.4.1.311.13.2.2','1.3.6.1.4.1.311.13.2.3','1.3.6.1.4.1.311.21.20')
+# AD CS reads extensions from these attributes too: Microsoft's own list and the certificate to renew.
+$script:workerRefusedAttributes = @('1.3.6.1.4.1.311.2.1.14','1.3.6.1.4.1.311.13.1')
+# Extensions of Microsoft that AD CS reads, or copies by default: the template by name and by identifier, a
+# Windows account, version and previous certificate of the CA, application policy mappings and constraints,
+# cross-certificate distribution points.
+$script:workerRefusedExtensions = @('1.3.6.1.4.1.311.20.2','1.3.6.1.4.1.311.21.7','1.3.6.1.4.1.311.25.2','1.3.6.1.4.1.311.21.1',
+    '1.3.6.1.4.1.311.21.2','1.3.6.1.4.1.311.21.11','1.3.6.1.4.1.311.21.12','1.3.6.1.4.1.311.10.9.1')
 function Assert-WorkerDeviceLimits($Limits) {
     Assert-WorkerShape $Limits @() @('usages','common_names','dns_names','dns_suffixes','ip_ranges','email_domains','upn_suffixes','uri_prefixes','subject')
     foreach ($kind in $Limits.Keys) {
@@ -274,8 +277,10 @@ function Test-WorkerValidityPeriod($Values) {
     return $found['ValidityPeriod'] -cmatch '\A(?:Days|Months|Years)\z' -and $found['ValidityPeriodUnits'] -cmatch '\A[1-9][0-9]{0,4}\z'
 }
 function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
-    # The template can honour everything in the request, so whatever is not known
-    # and limited here is refused. An error of the decoder is a refusal too.
+    # The template can honour names, usages and the parts refused here. Clients also send parts that
+    # request nothing, and new versions of Windows send new ones, so an unknown part passes. The server
+    # keeps a certificate with an unknown extension of the request from the device. An error of the
+    # decoder is a refusal.
     $com = [Collections.Generic.List[object]]::new()
     try {
         $body = Read-WorkerRequestBody $CSR
@@ -285,11 +290,13 @@ function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
         $seen = @{}
         foreach ($attribute in $request.CryptAttributes) {
             $id = $attribute.ObjectId.Value
-            $known = if ($id -ceq '1.3.6.1.4.1.311.13.2.1') { Test-WorkerValidityPeriod $attribute.Values } else { $id -cin $script:workerDeviceAttributes -and $attribute.Values.Count -eq 1 }
-            if ($seen.Contains($id) -or !$known) { return $false }
+            if ($seen.Contains($id) -or $id -cin $script:workerRefusedAttributes) { return $false }
+            if ($id -ceq '1.2.840.113549.1.9.14' -and $attribute.Values.Count -ne 1) { return $false }
+            if ($id -ceq '1.3.6.1.4.1.311.13.2.1' -and !(Test-WorkerValidityPeriod $attribute.Values)) { return $false }
             $seen[$id] = $true
         }
         $names = [Collections.Generic.List[string]]::new()
+        $seen = @{}
         foreach ($extension in $request.X509Extensions) {
             $id = $extension.ObjectId.Value
             if ($seen.Contains($id)) { return $false }
@@ -346,7 +353,7 @@ function Test-WorkerDeviceRequest([string] $CSR, $Limits) {
                         $names.Add($value)
                     }
                 }
-                default { return $false }
+                default { if ($id -clike '2.5.29.*' -or $id -cin $script:workerRefusedExtensions) { return $false } }
             }
         }
         $named = $names.Count -gt 0

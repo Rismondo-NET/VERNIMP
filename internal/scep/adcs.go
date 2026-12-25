@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" // a key identifier, not a signature
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/asn1"
 	"errors"
@@ -57,16 +58,23 @@ var (
 	oidApplications   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 10} // the Microsoft form of extended key usage
 	oidAccountSID     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 25, 2}
 	oidExtensions     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 14}
-	forwardedElements = []asn1.ObjectIdentifier{ // attributes that name nothing and request nothing
-		oidExtensions,
-		{1, 2, 840, 113549, 1, 9, 2},      // unstructured name
-		{1, 2, 840, 113549, 1, 9, 7},      // challenge password
-		{1, 2, 840, 113549, 1, 9, 8},      // unstructured address, sent by Cisco IOS
-		{1, 2, 840, 113549, 1, 9, 20},     // friendly name, sent by certmonger
-		{1, 3, 6, 1, 4, 1, 311, 13, 2, 2}, // key provider
-		{1, 3, 6, 1, 4, 1, 311, 13, 2, 3}, // Windows version
-		{1, 3, 6, 1, 4, 1, 311, 21, 20},   // client information
+	oidStandard       = asn1.ObjectIdentifier{2, 5, 29} // the extensions of X.509
+	refusedAttributes = []asn1.ObjectIdentifier{        // more attributes that AD CS reads extensions from
+		{1, 3, 6, 1, 4, 1, 311, 2, 1, 14}, // Microsoft's own list of extensions
+		{1, 3, 6, 1, 4, 1, 311, 13, 1},    // the certificate to renew
 	}
+	refusedExtensions = []asn1.ObjectIdentifier{ // Microsoft's own that AD CS reads, or copies by default
+		{1, 3, 6, 1, 4, 1, 311, 20, 2},    // template, by name
+		{1, 3, 6, 1, 4, 1, 311, 21, 7},    // template, by identifier
+		{1, 3, 6, 1, 4, 1, 311, 21, 1},    // version of the CA
+		{1, 3, 6, 1, 4, 1, 311, 21, 2},    // previous certificate of the CA
+		{1, 3, 6, 1, 4, 1, 311, 21, 11},   // application policy mappings
+		{1, 3, 6, 1, 4, 1, 311, 21, 12},   // application policy constraints
+		{1, 3, 6, 1, 4, 1, 311, 10, 9, 1}, // cross-certificate distribution points
+	}
+	// attested is the policy that AD CS adds to a certificate for a key in a TPM.
+	// Its last number says how the CA was convinced.
+	attested     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 21, 30}
 	oidNameValue = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 13, 2, 1}
 	usageOIDs    = map[string]asn1.ObjectIdentifier{"server_auth": {1, 3, 6, 1, 5, 5, 7, 3, 1}, "client_auth": {1, 3, 6, 1, 5, 5, 7, 3, 2}}
 )
@@ -92,11 +100,13 @@ func namesAccount(san pki.SAN) bool {
 	return san.Type == pki.SANURI && strings.HasPrefix(strings.ToLower(san.Value), sidURI)
 }
 
-// checkContent refuses whatever in a CSR could make the CA issue something else
-// than the profile says. The CA, not VERNIMP, decides which of these it honours.
+// checkContent refuses whatever in a CSR is known to make AD CS issue something
+// else than the profile says. Clients also send parts that request nothing, and
+// new versions of Windows send new ones, so an unknown part passes.
+// CheckDeviceCertificate then sees that it had no effect.
 func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 	bad := refuse(wire.BadRequest, causeContent)
-	unknown := func(id asn1.ObjectIdentifier) error { return refuse(wire.BadRequest, causeContent+":"+id.String()) }
+	refused := func(id asn1.ObjectIdentifier) error { return refuse(wire.BadRequest, causeContent+":"+id.String()) }
 	var body struct {
 		Version    int
 		Subject    asn1.RawValue
@@ -116,9 +126,9 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 		if rest, err := asn1.Unmarshal(raw.FullBytes, &a); err != nil || len(rest) != 0 {
 			return bad
 		}
-		known := len(a.Values) == 1 && slices.ContainsFunc(forwardedElements, a.ID.Equal) || a.ID.Equal(oidNameValue) && isValidityPeriod(a.Values)
-		if !known || seen[a.ID.String()] {
-			return unknown(a.ID)
+		if seen[a.ID.String()] || slices.ContainsFunc(refusedAttributes, a.ID.Equal) ||
+			a.ID.Equal(oidExtensions) && len(a.Values) != 1 || a.ID.Equal(oidNameValue) && !isValidityPeriod(a.Values) {
+			return refused(a.ID)
 		}
 		seen[a.ID.String()] = true
 	}
@@ -155,11 +165,27 @@ func (s Settings) checkContent(csr *x509.CertificateRequest) error {
 			if !s.allowsApplications(e.Value) {
 				return bad
 			}
+		case unknownExtension(e.Id):
 		default:
-			return unknown(e.Id)
+			return refused(e.Id)
 		}
 	}
 	return nil
+}
+
+// knownContent says whether checkContent refuses a part for what it is. Older
+// versions also stored the identifiers of parts that pass now.
+func knownContent(id string) bool {
+	return strings.HasPrefix(id, oidStandard.String()+".") ||
+		slices.ContainsFunc(slices.Concat(refusedAttributes, refusedExtensions, []asn1.ObjectIdentifier{oidExtensions, oidNameValue}),
+			func(known asn1.ObjectIdentifier) bool { return known.String() == id })
+}
+
+// unknownExtension says that VERNIMP does not know the extension. It passes in
+// a request, but the CA must not copy it into the certificate.
+func unknownExtension(id asn1.ObjectIdentifier) bool {
+	standard := len(id) > len(oidStandard) && id[:len(oidStandard)].Equal(oidStandard)
+	return !standard && !slices.ContainsFunc(append(refusedExtensions, oidAccountSID, oidApplications, oidSMIME), id.Equal)
 }
 
 // isValidityPeriod says whether the values are the validity period that Intune
@@ -398,7 +424,7 @@ func (s *Server) complete(ctx context.Context, q store.Querier, p *Profile) erro
 		}
 		if !slices.Contains(approved, id) {
 			p.UnapprovedAgents = append(p.UnapprovedAgents, host.Label())
-		} else if host.SupportsDeviceEnrollment() && (p.Authorization != AuthIntune || host.SupportsValidityRequest()) {
+		} else if host.SupportsDeviceEnrollment() && (p.Authorization != AuthIntune || host.SupportsWindowsRequest()) {
 			p.Status = "active"
 		}
 	}
@@ -498,8 +524,17 @@ func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, jo
 	if issued.identity.Subject, _, err = parseSubject(leaf.RawSubject); err != nil {
 		return names, nil
 	}
+	csr, err := s.deviceCSR(ctx, q, job, row)
+	if err != nil {
+		return "", err
+	}
 	hasKeyUsage := false
 	for _, e := range leaf.Extensions {
+		// The template may set the same extension to a value of its own.
+		copied := func(asked pkix.Extension) bool { return asked.Id.Equal(e.Id) && bytes.Equal(asked.Value, e.Value) }
+		if unknownExtension(e.Id) && slices.ContainsFunc(csr.csr.Extensions, copied) {
+			return "AD CS copied an extension from the request that VERNIMP does not know (" + e.Id.String() + ")", nil
+		}
 		switch {
 		case e.Id.Equal(oidSAN):
 			issued.identity.SANs, err = parseSANs(&x509.CertificateRequest{DNSNames: leaf.DNSNames, EmailAddresses: leaf.EmailAddresses,
@@ -542,6 +577,13 @@ func (s *Server) CheckDeviceCertificate(ctx context.Context, q store.Querier, jo
 			id = usageOIDs["client_auth"]
 		}
 		usages = append(usages, id)
+	}
+	// The CA can take the word of whoever sends the request for that. Here this is
+	// the agent, which knows nothing about the key.
+	for _, policy := range leaf.PolicyIdentifiers {
+		if last := len(attested) - 1; len(policy) == len(attested) && policy[:last].Equal(attested[:last]) && policy[last] >= attested[last] && policy[last] <= attested[last]+2 {
+			return "AD CS says in the certificate that the key is in a TPM, which nobody has checked. Turn off key attestation on the template", nil
+		}
 	}
 	if !p.allowsUsages(usages) {
 		return "AD CS returned an extended key usage that the enrollment profile does not allow, or none. Set only the allowed usages on the template", nil

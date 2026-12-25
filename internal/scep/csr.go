@@ -183,10 +183,9 @@ func parseCSR(der []byte, curves bool) (*request, error) {
 			if !pki.EndEntityConstraints(e.Value) {
 				return nil, badCSR(causeCA)
 			}
-		case e.Critical && !e.Id.Equal(oidKeyUsage): // Windows marks the key usage
-			return nil, badCSR(causeExtension)
-			// Every other extension is ignored. Usages, policies and identifiers of
-			// the certificate come from the profile and the CA.
+			// Every other extension is ignored, also a critical one, as Android and
+			// Windows send. Usages, policies and identifiers of the certificate come
+			// from the profile and the CA. For AD CS see checkContent.
 		}
 	}
 	if san != nil {
